@@ -326,7 +326,7 @@ def stretch_error(rates: Rates, key: Key, stretch: tuple, progress: mpmath.mpf) 
     if rates.law == 0:
         change = abs(rates.step(key_b) - rates.step(key_a)) * (b - a)
         return progress * (relative + 2 * u) + 16 * u * change
-    return progress * (relative + 8 * u + mpmath.mpf(2) ** -60)
+    return progress * (relative + mpmath.mpf("14.25") * u + mpmath.mpf(2) ** -60)
 
 
 def draw(randoms: Iterator[int], low: float, high: float) -> float:
@@ -402,12 +402,31 @@ def turning(randoms: Iterator[int]) -> tuple[Rates, Key, float]:
     return rates, Key(draw(randoms, 40.0, 100.0), slope, glide, glide_rate), length
 
 
+def fast() -> list[tuple[Rates, Key, float]]:
+    """Glides of half a key to nine tenths of one, far faster than on their scale, up to their arrival, on the steep
+    ramp of q between keys 59 and 60 under a rate scaling of 60, which no corner of rho breaks, under the exponential
+    law: rho moves by up to an octave and a half within a hundredth of a sample or less, where the rule's higher orders
+    take fewer evaluations than the 3-point rule."""
+    rates = Rates(50.0, 60.0, 49096.0, 1, 48000.0)
+    out = []
+    for glide, rate in ((0.9, 20.0), (-0.9, 20.0), (0.5, 200.0), (0.9, 3.0)):
+        start = 59.05 if glide > 0 else 59.95
+        length = min(1.0, math.log1p(abs(glide) / 3) / rate * (1 - 1e-12))
+        out.append((rates, Key(start, 0.0, glide, rate), length))
+    return out
+
+
 def lines(randoms: Iterator[int]) -> Iterator[list[str | float]]:
     """The references: for each case its progress and the instant at which it reaches a share of it, a sixth of
-    them glides that turn the key."""
+    them glides that turn the key, and last the fast glides."""
     count = 0
-    while count < CASES:
-        rates, key, length = turning(randoms) if count % 6 == 0 else case(randoms)
+    extra = fast()
+    every = CASES + len(extra)
+    while count < every:
+        if count >= CASES:
+            rates, key, length = extra.pop(0)
+        else:
+            rates, key, length = turning(randoms) if count % 6 == 0 else case(randoms)
         pieces = stretches(rates, key, length)
         if len(pieces) > 200:
             continue
@@ -572,8 +591,8 @@ def swung_relative(rates: Rates, key: SwungKey, length: float) -> mpmath.mpf:
     under the dx7 law the error of k_R's mean over a stretch, and under the exponential law twice k_R's own at
     the rule's instants, times a quarter of q's largest slope on the key's range, ln 2 more under the
     exponential law, with twice the tolerance within which a stretch may pass a corner; and the law's own
-    roundings: the length and the product under dx7, the rule's 8u and its truncation's 2^-60 under the
-    exponential law."""
+    roundings: the length and the product under dx7, the n-point rule's (ceil(n/2) + 6.25)u, 14.25u at most, the
+    sum's u and its truncation's 2^-60 under the exponential law."""
     u = mpmath.mpf(U)
     instants = grid(key, length)
     keys = [key.at(t) for t in instants]
@@ -598,7 +617,12 @@ def swung_relative(rates: Rates, key: SwungKey, length: float) -> mpmath.mpf:
         return rates.quarter_error() + slope * (mean + 2 * tolerance) / 4 + 3 * u
     at = u * (2 * largest + (mpmath.mpf("4.35") * (abs(mpmath.mpf(line.glide)) + 3) if line.glide != 0 else 0))
     at += u * 23 * depth
-    return rates.quarter_error() + slope * mpmath.log(2) / 4 * (2 * at + 2 * tolerance) + 9 * u + mpmath.mpf(2) ** -60
+    return (
+        rates.quarter_error()
+        + slope * mpmath.log(2) / 4 * (2 * at + 2 * tolerance)
+        + mpmath.mpf("15.25") * u
+        + mpmath.mpf(2) ** -60
+    )
 
 
 def swung_case(randoms: Iterator[int]) -> tuple[Rates, SwungKey, float]:
@@ -716,16 +740,33 @@ def against() -> SwungKey:
     raise ValueError(message)
 
 
+def swinging() -> list[tuple[Rates, SwungKey, float]]:
+    """Sines of 0.3 to 0.4 keys at a quarter and a half of a turn a sample, one whose depth a fade moves, on the
+    steep ramp of q between keys 59 and 60 under a rate scaling of 60, which no corner of rho breaks, under the
+    exponential law: the rule's higher orders take fewer evaluations there than the 3-point rule; and one of almost no
+    depth at 8 turns a sample, whose bounds' terms of a single derivative of a high order outweigh the products of
+    lower ones, so that the higher orders' parts follow from the bounds of every order."""
+    rates = Rates(50.0, 60.0, 49096.0, 1, 48000.0)
+    line = Key(59.5, 0.0, 0.0, 0.0)
+    swings = [Swing(0, 0.4, 0.0, 0.0, 0.25), Swing(0, 0.4, 0.0, 0.0, 0.5), Swing(0, 0.3, 0.05, 0.1, 0.5)]
+    swings.append(Swing(0, 8e-7, 0.0, 0.3, 8.0))
+    return [(rates, SwungKey(line, swing), 1.0) for swing in swings]
+
+
 def swung_lines(randoms: Iterator[int]) -> Iterator[list[str | float]]:
     """The references of swinging keys: the designed keys under each law, then for each case its progress and the
     instant at which it reaches a share of it, a quarter of them sines that swing the key across the corners of
-    rho."""
+    rho, and last the fast sines on a ramp of q."""
     count = 0
     cases = [*designed(0), *designed(1)]
-    every = SWUNG_CASES + len(cases)
+    extra = swinging()
+    first = len(cases)
+    every = SWUNG_CASES + first + len(extra)
     while count < every:
         if cases:
             rates, key, length = cases.pop(0)
+        elif count >= SWUNG_CASES + first:
+            rates, key, length = extra.pop(0)
         else:
             rates, key, length = swung_turning(randoms) if count % 4 == 0 else swung_case(randoms)
         pieces = swung_stretches(rates, key, length)

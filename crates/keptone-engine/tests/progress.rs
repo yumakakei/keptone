@@ -152,7 +152,7 @@ fn a_piece_spends_its_budget() {
     assert_eq!(advance(&rates, &key, 1.0, None, &mut exact), Some(Reach::Beyond(whole)));
     assert_eq!(exact, 0.0);
     // Under the exponential law a glide's stretch takes the rule's parts, each
-    // a part of the budget.
+    // n/3 of the budget for the n-point rule.
     let exponential = Rates {
         law: RateLaw::Exponential,
         ..rates
@@ -167,7 +167,7 @@ fn a_piece_spends_its_budget() {
     let mut budget = 1e9;
     assert!(advance(&exponential, &glide, 0.5, None, &mut budget).is_some());
     let spent = 1e9 - budget;
-    assert!(spent > 50.0, "{spent} parts");
+    assert!(spent > 10.0 && spent.fract() != 0.0, "{spent} parts");
     let mut short = spent - 1.0;
     assert_eq!(advance(&exponential, &glide, 0.5, None, &mut short), None);
     // A key that holds still takes one stretch, and the target at 0 at once.
@@ -362,7 +362,7 @@ fn swinging_keys_progress_and_reach_within_their_bounds() {
         }
     }
     assert!(
-        progresses == 248 && reaches > 200 && halved > 40,
+        progresses == 252 && reaches > 200 && halved > 40,
         "{progresses}, {reaches}, {halved}"
     );
     println!(

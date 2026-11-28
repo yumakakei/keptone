@@ -37,6 +37,7 @@
 //! events there act; and then the level is read (MATH §0.3).
 
 use keptone_math::eft::two_sum;
+use keptone_math::quadrature::Rule;
 
 use crate::binary64::finite;
 use crate::level::{envelope as envelope_level, total};
@@ -413,7 +414,7 @@ impl Envelope {
     /// that instant, where the next starts and the piece goes on at its
     /// rates; at the sample's end the closed form takes over from there at the
     /// key's speed there. A sample past the budget of `osc.max_pieces` takes
-    /// instead the rule on that many equal parts of the sample, ρ at its
+    /// instead the 3-point rule on that many equal parts of the sample, ρ at its
     /// instants, a segment that ends within a part ending where its progress,
     /// taken as even across the part, reaches its end.
     pub fn run(
@@ -516,7 +517,7 @@ impl Envelope {
         true
     }
 
-    /// The fallback past the budget: the rule on `osc.max_pieces` equal parts
+    /// The fallback past the budget: the 3-point rule on `osc.max_pieces` equal parts
     /// of the sample, the rates' key at its instants from the sample's pieces
     /// or, past their budget, as the key's own fallback took it.
     fn fallback(
@@ -554,13 +555,13 @@ impl Envelope {
         for index in 0..count {
             let start = boundary(index);
             let length = boundary(index + 1) - start;
-            let instants = gauss_instants(length);
+            let instants = gauss_instants(Rule::THREE, length);
             let at_nodes = [0, 1, 2].map(|node| key_at(index, node, start + instants[node]));
             let mut taken = 0.0;
             loop {
                 let rates = self.rates(parameters, settings);
                 let [first, middle, end] = at_nodes.map(|key| rates.step(key));
-                let whole = finite(length * 5.0_f64.mul_add(first + end, 8.0 * middle) / 18.0);
+                let whole = finite(length * Rule::THREE.sum(&[first, middle, end]));
                 let rest = finite(whole * (1.0 - taken));
                 match self.remaining() {
                     Some(left) if left <= rest && whole > 0.0 && ended < ENDS => {

@@ -7,8 +7,9 @@
 // (LICENSES/GPL-3.0-or-later.txt).
 
 //! The pieces of a sample (docs/MATH.md §2.5): each kind of piece's increment,
-//! in closed form or by the rule on the parts that its truncation needs,
-//! against its exact value at binary64 inputs, which
+//! in closed form or by the n-point rule on the parts that its truncation
+//! needs, the rule's order chosen for the fewest evaluations, against its
+//! exact value at binary64 inputs, which
 //! `scripts/pieces_references.py` computed with mpmath's quadrature
 //! (`tests/data/pieces.txt`), within the bound that the parts document; and
 //! the walk over samples of voices whose pitch envelopes, glides,
@@ -21,11 +22,12 @@
 use keptone_engine::control::{Limited, Source, controllers, modulation, pitch_sensitivity};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::peg::{self, PitchEnvelope};
-use keptone_engine::pieces::{Keys, Part, Parts, Piece, Portamento, Shape, Signals, advance, sample, span};
+use keptone_engine::pieces::{Keys, Part, Parts, Piece, Portamento, Shape, Signals, Sizing, advance, sample, span};
 use keptone_engine::pitch::phase::gauss_instants;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::time::Instant;
 use keptone_math::eft::two_sum;
+use keptone_math::quadrature::Rule;
 use keptone_model::voice::Wave;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -62,10 +64,14 @@ fn whole(count: f64) -> u32 {
 /// The increment of an operator over a piece, its parts' increments summed
 /// by two-sums, so that the sum adds no rounding of the first order.
 fn increment(piece: &Piece, ratio: f64, constant: f64, fixed: bool) -> (f64, f64) {
-    let count = whole(piece.count());
+    let sizing = piece.sizing();
+    let count = whole(sizing.parts);
     let (mut high, mut low) = (0.0, 0.0);
     for index in 0..count {
-        let (sum, error) = two_sum(high, piece.part(count, index).increment(ratio, constant, fixed));
+        let (sum, error) = two_sum(
+            high,
+            piece.part(sizing.rule, count, index).increment(ratio, constant, fixed),
+        );
         high = sum;
         low += error;
     }
@@ -75,6 +81,7 @@ fn increment(piece: &Piece, ratio: f64, constant: f64, fixed: bool) -> (f64, f64
 #[test]
 fn pieces_within_their_bound() {
     let (mut checked, mut worst, mut ruled) = (0, 0.0_f64, 0);
+    let mut orders = [0_usize; 14];
     for (kind, x) in references() {
         let [
             length,
@@ -92,11 +99,12 @@ fn pieces_within_their_bound() {
             hi,
             lo,
             bound,
-            fewest,
-        ] = x[..]
+        ] = x[..15]
         else {
-            panic!("sixteen numbers")
+            panic!("fifteen numbers first")
         };
+        let fewest = &x[15..];
+        assert_eq!(fewest.len(), 14, "the fewest parts of each rule");
         let shape = match kind.as_str() {
             "constant" => Shape::Constant(first),
             "linear" => Shape::Linear {
@@ -119,39 +127,81 @@ fn pieces_within_their_bound() {
             depth_slope,
             shape,
         };
-        // The parts: the fewest on which MATH's condition holds, or a few
-        // more, 0.3 % at most: the share 0.999 of the part's length that the
-        // sizing takes, and its step e^(−a₁h₀/6) for e^(−a₁h/6), which costs
-        // at most 0.2 %, B₆ being at least a₁⁶, so that a₁h₀ ≤ 2016000^(1/6)·2⁻¹⁰.
-        let count = piece.count();
-        assert!(
-            fewest <= count && count <= (1.003 * fewest).ceil(),
-            "{kind} {x:?}: {count} parts, the fewest {fewest}"
-        );
+        // The parts: for the rule that the sizing takes, the fewest on which
+        // MATH's condition holds, or a few more, 0.3 % at most: the share
+        // 0.999 of the part's length that the sizing takes, and its share r of
+        // h₀, within 0.01 % of the longest; and of the rules the one whose
+        // parts take the fewest evaluations, n a part, within the excess that
+        // each order's count may have.
+        let sizing = piece.sizing();
+        let n = sizing.rule.order();
+        for (rule, fewest) in Rule::all().zip(fewest) {
+            let parts = piece.parts(rule);
+            assert!(
+                *fewest <= parts && parts <= (1.003 * fewest).ceil(),
+                "{kind} {x:?}: {parts} parts of the {}-point rule, the fewest {fewest}",
+                rule.order()
+            );
+        }
+        // Of the rules, the one whose parts take the fewest evaluations, the
+        // lower order where two take as many.
+        let least = Rule::all()
+            .map(|rule| (real(rule.order()) * piece.parts(rule), rule))
+            .fold(
+                (f64::INFINITY, Rule::THREE),
+                |best, next| if next.0 < best.0 { next } else { best },
+            );
+        assert_eq!((sizing.evaluations(), sizing.rule), least, "{kind} {x:?}");
+        assert_eq!(sizing.parts, piece.parts(sizing.rule));
         let (high, low) = increment(&piece, ratio, constant, fixed != 0.0);
         let error = ((high - hi) + (low - lo)).abs();
+        // The rule's own rounding, (⌈n/2⌉ + 6.25)u of each part's increment
+        // (`keptone_engine::pitch::phase`), beside the reference's bound,
+        // where the piece takes the rule.
+        let own = if is_ruled(&piece) {
+            (real(n.div_ceil(2)) + 6.25) * U * hi.abs() * (1.0 + 1e-6)
+        } else {
+            0.0
+        };
+        let bound = bound + own;
         assert!(
             error <= bound,
             "{kind} {x:?}: {high:e}, exactly {hi:e}, error {error:e} > {bound:e}"
         );
         worst = worst.max(error / bound);
         checked += 1;
-        if piece.count() > 1.0 {
+        if is_ruled(&piece) {
             ruled += 1;
+            orders[n - 3] += 1;
         }
     }
+    let higher: usize = orders[1..].iter().sum();
     assert!(
-        checked > 2000 && ruled > 500,
-        "{checked} pieces, {ruled} on several parts"
+        checked > 2000 && ruled > 1000 && higher > 500,
+        "{checked} pieces, {ruled} by the rule, {higher} of them by an order above 3"
     );
-    println!("pieces: {checked}, {ruled} on several parts, the worst error {worst:.3} of its bound");
+    println!(
+        "pieces: {checked}, {ruled} by the rule, by order from 3 {orders:?}, the worst error {worst:.3} of its bound"
+    );
+}
+
+/// Whether a piece takes the rule rather than the closed form.
+fn is_ruled(piece: &Piece) -> bool {
+    matches!(piece.part(piece.sizing().rule, 1, 0), Part::Rule { .. })
 }
 
 #[test]
 fn a_sine_takes_the_parts_that_math_gives() {
     // MATH §2.5: at the LFO's top speed on its scale and a depth of an
-    // octave, two parts at 44.1 kHz, three at 22.05 kHz and eight at 8 kHz.
-    for (rate, parts) in [(44_100.0, 2.0), (22_050.0, 3.0), (8_000.0, 8.0), (96_000.0, 1.0)] {
+    // octave, the 3-point rule would take two parts at 44.1 kHz, three at
+    // 22.05 kHz and eight at 8 kHz, where one part of the 4-point rule suffices
+    // at 44.1 kHz and 22.05 kHz and one of the 5-point rule at 8 kHz.
+    for (rate, three, order) in [
+        (44_100.0, 2.0, 4),
+        (22_050.0, 3.0, 4),
+        (8_000.0, 8.0, 5),
+        (96_000.0, 1.0, 3),
+    ] {
         let piece = Piece {
             length: 1.0,
             pitch: 0.0,
@@ -165,7 +215,15 @@ fn a_sine_takes_the_parts_that_math_gives() {
                 step: 49.25 / rate,
             },
         };
-        assert_eq!(piece.count(), parts, "{rate} Hz");
+        assert_eq!(piece.parts(Rule::THREE), three, "{rate} Hz");
+        assert_eq!(
+            piece.sizing(),
+            Sizing {
+                rule: Rule::new(order).expect("a rule"),
+                parts: 1.0
+            },
+            "{rate} Hz"
+        );
     }
     // A line takes one part, a glide that does not move adds its offset.
     let line = Piece {
@@ -178,14 +236,14 @@ fn a_sine_takes_the_parts_that_math_gives() {
         depth_slope: 1e-3,
         shape: Shape::Constant(-1.0),
     };
-    assert_eq!(line.count(), 1.0);
+    assert_eq!(line.sizing(), Sizing::ONE);
     let Part::Linear {
         pitch,
         slope,
         fixed_pitch,
         fixed_slope,
         ..
-    } = line.part(1, 0)
+    } = line.part(Rule::THREE, 1, 0)
     else {
         panic!("a line in closed form")
     };
@@ -390,11 +448,11 @@ fn checked_over(parts: &Parts, from: Instant, span: f64, voice: &Voice) -> usize
         Wave::SawDown | Wave::SawUp | Wave::Square | Wave::SampleAndHold
     );
     let step = voice.lfo.step();
-    let count = parts.as_slice().len();
-    for part in parts.as_slice() {
+    let count = parts.len();
+    for part in parts.iter() {
         let length = part.length();
         assert!(length > 0.0, "a part of no length");
-        let instants: Vec<(f64, f64, f64)> = match *part {
+        let instants: Vec<(f64, f64, f64)> = match part {
             Part::Linear {
                 pitch,
                 slope,
@@ -408,9 +466,12 @@ fn checked_over(parts: &Parts, from: Instant, span: f64, voice: &Voice) -> usize
                     (x, slope.mul_add(x, pitch), fixed_slope.mul_add(x, fixed_pitch))
                 })
                 .collect(),
-            Part::Rule { pitches, fixed, .. } => gauss_instants(length)
+            Part::Rule {
+                rule, pitches, fixed, ..
+            } => gauss_instants(rule, length)
                 .into_iter()
                 .zip(pitches.into_iter().zip(fixed))
+                .take(rule.order())
                 .map(|(x, (pitch, fixed))| (x, pitch, fixed))
                 .collect(),
         };
@@ -504,16 +565,21 @@ const TRUNCATION: f64 = f64::from_bits((1023 - 60) << 52);
 /// partial sum.
 fn increment_of(parts: &Parts) -> (f64, f64) {
     let (mut sum, mut bound) = (0.0, 0.0);
-    for part in parts.as_slice() {
+    for part in parts.iter() {
         let value = part.increment(1.0, 0.0, false);
-        let largest = match *part {
+        let (largest, own) = match part {
             Part::Linear {
                 length, pitch, slope, ..
-            } => pitch.abs().max(slope.mul_add(length, pitch).abs()),
-            Part::Rule { pitches, .. } => pitches.into_iter().fold(0.0_f64, |most, pitch| most.max(pitch.abs())),
+            } => (pitch.abs().max(slope.mul_add(length, pitch).abs()), 12.0),
+            Part::Rule { rule, pitches, .. } => (
+                pitches[..rule.order()]
+                    .iter()
+                    .fold(0.0_f64, |most, pitch| most.max(pitch.abs())),
+                real(rule.order().div_ceil(2)) + 6.0,
+            ),
         };
         sum += value;
-        bound += value.abs() * (12.0 * U + TRUNCATION + 0.35 * U * largest) + U * sum.abs();
+        bound += value.abs() * (own * U + TRUNCATION + 0.35 * U * largest) + U * sum.abs();
     }
     (sum, bound)
 }
@@ -548,7 +614,7 @@ fn spans_follow_their_signals() {
             let at = from.after(length).expect("within the sample");
             let rest = voice.clone_at(at);
             span(&mut second, at, 1.0 - length, &rest.signals());
-            let limits = [&whole, &first, &second].map(|parts| parts.as_slice().len() >= 256);
+            let limits = [&whole, &first, &second].map(|parts| parts.len() >= 256);
             if smooth && !limits.contains(&true) {
                 let ((a, a_bound), (b, b_bound), (c, c_bound)) =
                     (increment_of(&first), increment_of(&second), increment_of(&whole));
@@ -564,12 +630,7 @@ fn spans_follow_their_signals() {
                     .fold(0.0, f64::max);
                 let largest = [&whole, &first, &second]
                     .iter()
-                    .flat_map(|parts| {
-                        parts
-                            .as_slice()
-                            .iter()
-                            .map(|part| part.increment(1.0, 0.0, false) / part.length())
-                    })
+                    .flat_map(|parts| parts.iter().map(|part| part.increment(1.0, 0.0, false) / part.length()))
                     .fold(0.0, f64::max);
                 let bound = a_bound
                     + b_bound
@@ -692,7 +753,7 @@ fn pitch_keys_follow_their_signals() {
                 for (index, nodes) in (0_u32..).zip(nodes) {
                     let boundary = |index: u32| if index >= 64 { 1.0 } else { f64::from(index) / 64.0 };
                     let part = boundary(index + 1) - boundary(index);
-                    for (node, instant) in nodes.iter().zip(gauss_instants(part)) {
+                    for (node, instant) in nodes.iter().zip(gauss_instants(Rule::THREE, part)) {
                         let at = from.after(boundary(index) + instant).expect("within the sample");
                         worst = worst.max(check(at, *node));
                     }
@@ -757,7 +818,7 @@ fn a_span_walks_the_lfo_cells_within_it() {
     };
     let mut parts = Parts::new(256).expect("memory");
     sample(&mut parts, start, &voice.signals());
-    assert_eq!(parts.as_slice().len(), 256, "the sample past the budget");
+    assert_eq!(parts.len(), 256, "the sample past the budget");
     span(&mut parts, start, 0.5, &voice.signals());
     let count = checked_over(&parts, start, 0.5, &voice);
     assert!((140..256).contains(&count), "{count} parts in the span");
@@ -849,7 +910,7 @@ fn walks_follow_the_delay() {
             if fading.rise.is_none() && fading.full.is_some_and(|full| full < 1.0) {
                 rising += 1;
             }
-            if parts.as_slice().len() > 1 && fading.full.is_some() && voice.depth < 100.0 {
+            if parts.len() > 1 && fading.full.is_some() && voice.depth < 100.0 {
                 cornered += 1;
             }
             if n == length / 3 {
@@ -898,12 +959,13 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     assert!(voice.lfo.step() > 1000.0);
     let mut parts = Parts::new(16).expect("memory");
     sample(&mut parts, start, &voice.signals());
-    assert_eq!(parts.as_slice().len(), 16);
+    assert_eq!(parts.len(), 16);
     let mut covered = 0.0;
-    for part in parts.as_slice() {
-        let Part::Rule { length, .. } = *part else {
+    for part in parts.iter() {
+        let Part::Rule { length, rule, .. } = part else {
             panic!("the rule's parts")
         };
+        assert_eq!(rule, Rule::THREE, "the fallback's rule");
         assert!((length - 1.0 / 16.0).abs() <= U, "{length}");
         covered += length;
     }
@@ -928,15 +990,15 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     };
     sample(&mut parts, start, &near.signals());
     assert!(
-        parts.as_slice().len() == 16 && parts.as_slice().iter().all(|part| matches!(part, Part::Rule { .. })),
+        parts.len() == 16 && parts.iter().all(|part| matches!(part, Part::Rule { .. })),
         "{:?}",
-        parts.as_slice().first()
+        parts.get(0)
     );
     // The same LFO at its speed on the scale walks the sample exactly.
     let mut slow = voice;
     slow.lfo = Lfo::new(start, 99.0, rate, 7, 0);
     sample(&mut parts, start, &slow.signals());
-    assert_eq!(parts.as_slice().len(), 1);
+    assert_eq!(parts.len(), 1);
 }
 
 #[test]

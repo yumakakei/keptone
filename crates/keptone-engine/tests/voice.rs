@@ -1013,7 +1013,6 @@ fn within_follows(
             };
             pieces::span(&mut parts, from, tau, &signals);
             let increment = parts
-                .as_slice()
                 .iter()
                 .fold(0.0, |sum, part| sum + part.increment(ratio, constant, false));
             let error = apart(out[0].0, before.phase + increment);
@@ -1249,7 +1248,6 @@ fn the_pitch_follows_the_lfo_that_the_voice_follows() {
             pieces::sample(&mut parts, from, &signals);
             phase.advance(
                 parts
-                    .as_slice()
                     .iter()
                     .fold(0.0, |sum, part| sum + part.increment(ratio, constant, false)),
             );

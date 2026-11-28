@@ -10,12 +10,14 @@
 //! voice's pitch within it, its pitch envelope, its portamento and its LFO,
 //! split at every instant where one of them has a corner or a jump, and the
 //! parts on which each operator's phase increment is integrated: in closed form
-//! where the pitch moves linearly, and by the 3-point Gauss–Legendre rule on as
-//! many equal parts as keep its truncation below 2⁻⁶⁰ of each part's integral
-//! elsewhere. A sample whose pieces would take more parts than
-//! `osc.max_pieces`, or whose LFO has more corners and edges in it than that,
-//! is integrated instead by the rule on that many equal parts of the sample,
-//! each signal taken at the rule's instants by its own law.
+//! where the pitch moves linearly, and elsewhere by the n-point Gauss–Legendre
+//! rule, n from 3 to 16, on as many equal parts as keep its truncation below
+//! 2⁻⁶⁰ of each part's integral, the order whose parts take the fewest
+//! evaluations of the pitch. A sample whose pieces would take more of the
+//! rules' work than `osc.max_pieces` parts of the 3-point rule, or whose LFO
+//! has more corners and edges in it than that, is integrated instead by the
+//! 3-point rule on that many equal parts of the sample, each signal taken at
+//! the rule's instants by its own law.
 //!
 //! An operator's pitch is c + λ(τ), τ the samples since the piece's start: c
 //! is the operator's own and holds still within a sample, the key's pitch with
@@ -49,6 +51,7 @@
 use core::f64::consts::{LN_2, LOG2_E, TAU};
 
 use keptone_math::eft::two_product;
+use keptone_math::quadrature::{HIGHEST, Rule};
 use keptone_math::{exp2, exp2m1, log2, sin2pi};
 use keptone_model::voice::Wave;
 
@@ -61,15 +64,25 @@ use crate::pitch::phase::{gauss_increment, gauss_instants, linear_increment};
 use crate::portamento::{Glide, Glissando, Unit};
 use crate::time::Instant;
 
-/// 2016000·2⁻⁶⁰: the rule's truncation on a part of length h is
-/// h⁷|f⁽⁶⁾|/2016000, and its parts are short enough where h⁶B₆e^(a₁h) is at
-/// most this (MATH §2.5).
-const TRUNCATION: f64 = 2_016_000.0 / 1_152_921_504_606_846_976.0;
+/// 2⁻⁶⁰, the share of a part's integral below which the rule's truncation on
+/// it stays (MATH §2.5): the n-point rule's truncation on a part of length h is
+/// h^(2n+1)|f⁽²ⁿ⁾| over the rule's constant K (`Rule::constant`), and its parts
+/// are short enough where h²ⁿB₂ₙe^(a₁h) is at most 2⁻⁶⁰K, 2016000·2⁻⁶⁰ for the
+/// 3-point rule.
+const TARGET: f64 = 1.0 / 1_152_921_504_606_846_976.0;
 
 /// A share below 1 of the part's length that the rule's sizing takes, so that
 /// the roundings of its bounds, a few u of them, never lengthen a part past
 /// its bound.
 const SAFETY: f64 = 0.999;
+
+/// The orders of the derivatives whose bounds the rules' sizing takes: 2n for
+/// the 16-point rule.
+pub(crate) const ORDERS: usize = 2 * HIGHEST;
+
+/// Below this, a part's share e^(−x) of its first length (`share`) lies
+/// within x² of the longest that meets its bound, and is taken as it is.
+const NEWTON: f64 = 1.0 / 256.0;
 
 /// 2⁵³ turns a sample, from which the LFO's phase stands still (MATH §6.1).
 const STILL: f64 = 9_007_199_254_740_992.0;
@@ -127,9 +140,13 @@ pub struct Piece {
 }
 
 /// A part of a sample on which an operator's increment is integrated (MATH
-/// §2.5): in closed form where λ is linear on it, and by the rule at its three
-/// instants elsewhere, for the ratio mode and the fixed mode.
+/// §2.5): in closed form where λ is linear on it, and by the n-point rule at
+/// its n instants elsewhere, for the ratio mode and the fixed mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a part is a value in passing: `Parts` holds a ruled part's pitches apart, n of them"
+)]
 pub enum Part {
     /// λ linear on the part.
     Linear {
@@ -144,14 +161,16 @@ pub enum Part {
         /// λ's slope a sample in the fixed mode.
         fixed_slope: f64,
     },
-    /// λ at the rule's three instants of the part.
+    /// λ at the rule's instants of the part.
     Rule {
         /// Its length in samples.
         length: f64,
-        /// λ at the instants in the ratio mode.
-        pitches: [f64; 3],
-        /// λ at the instants in the fixed mode.
-        fixed: [f64; 3],
+        /// The rule.
+        rule: Rule,
+        /// λ at the instants in the ratio mode, the first n of them.
+        pitches: [f64; HIGHEST],
+        /// λ at the instants in the fixed mode, the first n of them.
+        fixed: [f64; HIGHEST],
     },
 }
 
@@ -171,21 +190,15 @@ impl Part {
                 slope,
                 fixed_pitch,
                 fixed_slope,
-            } => {
-                let (pitch, slope) = if fixed {
-                    (fixed_pitch, fixed_slope)
-                } else {
-                    (pitch, slope)
-                };
-                linear_increment(ratio, constant + pitch, slope, length)
-            }
+            } => linear_part(ratio, constant, fixed, length, [pitch, slope, fixed_pitch, fixed_slope]),
             Self::Rule {
                 length,
+                rule,
                 pitches,
                 fixed: fixed_pitches,
             } => {
                 let pitches = if fixed { fixed_pitches } else { pitches };
-                gauss_increment(ratio, length, pitches.map(|pitch| constant + pitch))
+                rule_part(ratio, constant, length, rule, &pitches)
             }
         }
     }
@@ -197,6 +210,67 @@ impl Part {
             Self::Linear { length, .. } | Self::Rule { length, .. } => length,
         }
     }
+}
+
+/// A linear part's increment: the closed form at λ's start and slope in the
+/// operator's mode.
+fn linear_part(ratio: f64, constant: f64, fixed: bool, length: f64, line: [f64; 4]) -> f64 {
+    let [pitch, slope, fixed_pitch, fixed_slope] = line;
+    let (pitch, slope) = if fixed {
+        (fixed_pitch, fixed_slope)
+    } else {
+        (pitch, slope)
+    };
+    linear_increment(ratio, constant + pitch, slope, length)
+}
+
+/// A ruled part's increment: the rule at c + λ at its instants, the first n
+/// of `pitches`.
+fn rule_part(ratio: f64, constant: f64, length: f64, rule: Rule, pitches: &[f64]) -> f64 {
+    let mut shifted = [0.0; HIGHEST];
+    for (shifted, pitch) in shifted.iter_mut().zip(pitches).take(rule.order()) {
+        *shifted = constant + pitch;
+    }
+    gauss_increment(ratio, length, rule, &shifted)
+}
+
+/// The rule and the count of equal parts on which a piece is integrated (MATH
+/// §2.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sizing {
+    /// The rule.
+    pub rule: Rule,
+    /// The count of equal parts, at least 1, which may be beyond every
+    /// integer, or +∞, where the piece's signals move far beyond their scales.
+    pub parts: f64,
+}
+
+impl Sizing {
+    /// One part of the 3-point rule, the sizing of a piece that takes the
+    /// closed form.
+    pub const ONE: Self = Self {
+        rule: Rule::THREE,
+        parts: 1.0,
+    };
+
+    /// The evaluations of the pitch that its parts take, n a part.
+    #[must_use]
+    pub fn evaluations(&self) -> f64 {
+        self.parts * count_of(self.rule.order())
+    }
+
+    /// The share of the budget of `osc.max_pieces` that its parts take: the
+    /// work of as many parts of the 3-point rule, n/3 a part (MATH §2.5); one
+    /// for a part of the 3-point rule or of the closed form.
+    #[must_use]
+    pub fn cost(&self) -> f64 {
+        self.evaluations() / 3.0
+    }
+}
+
+/// A rule's order as a binary64.
+fn count_of(order: usize) -> f64 {
+    f64::from(u32::try_from(order).unwrap_or(u32::MAX))
 }
 
 /// The complete Bell polynomial B₆ of bounds of the first six derivatives,
@@ -222,20 +296,105 @@ fn bell(bounds: [f64; 6]) -> f64 {
     terms.into_iter().fold(0.0, |sum, term| finite(sum + term))
 }
 
-/// The equal parts of a piece of so many samples on which the rule's
-/// truncation stays below 2⁻⁶⁰ of each part's integral (MATH §2.5), its
-/// integrand f smooth on it and a₁ … a₆ bounds of the first six derivatives of
-/// ln f there: the fewest on which h⁶B₆e^(a₁h) ≤ 2016000·2⁻⁶⁰, or 0.3 % more at
-/// most, as [`Piece::count`] derives them; 1 where B₆ is 0, the rule being
-/// exact there, and beyond every integer, or +∞, where the bounds are.
-pub(crate) fn rule_parts(bounds: [f64; 6], length: f64) -> f64 {
-    let bell = bell(bounds);
+/// The complete Bell polynomials B₀ … B₃₂ of bounds of the first 32
+/// derivatives, by the recurrence Bₘ₊₁ = Σₖ C(m, k)·aₖ₊₁·Bₘ₋ₖ, k from 0 to m,
+/// whose terms are all positive and whose binomials are exact, each product
+/// and sum saturated as [`bell`]'s are.
+fn bells(bounds: &[f64; ORDERS]) -> [f64; ORDERS + 1] {
+    let mut bells = [0.0; ORDERS + 1];
+    bells[0] = 1.0;
+    for order in 0..ORDERS {
+        let (mut sum, mut binomial) = (0.0, 1.0);
+        for k in 0..=order {
+            sum = finite(sum + finite(binomial * finite(bounds[k] * bells[order - k])));
+            binomial = binomial * count_of(order - k) / count_of(k + 1);
+        }
+        bells[order + 1] = sum;
+    }
+    bells
+}
+
+/// The share r of a part's first length h₀ that meets its bound, h₀ =
+/// (2⁻⁶⁰K/B₂ₙ)^(1/(2n)) and x = a₁h₀/(2n): the part h₀r meets h²ⁿB₂ₙe^(a₁h) ≤
+/// 2⁻⁶⁰K where r·e^(xr) ≤ 1. From r = e^(−x), two steps of Newton's
+/// iteration on ln r + xr, a concave function that rises through 0 at the
+/// longest share, so that each step lands below that share and nearer to it;
+/// below 2⁻⁸, e^(−x) as it is, within x² of it. x is at most
+/// (2⁻⁶⁰K)^(1/(2n))/(2n), B₂ₙ being at least a₁²ⁿ: below 0.002 for the
+/// 3-point rule and 0.43 for the 16-point one.
+fn share(x: f64) -> f64 {
+    let mut share = exp2(-x * LOG2_E);
+    if x > NEWTON && share > 0.0 {
+        for _ in 0..2 {
+            let residual = log2(share).mul_add(LN_2, x * share);
+            share -= share * residual / x.mul_add(share, 1.0);
+        }
+    }
+    share
+}
+
+/// The equal parts of a piece of so many samples on which an n-point rule's
+/// truncation stays below 2⁻⁶⁰ of each part's integral (MATH §2.5), B₂ₙ the
+/// complete Bell polynomial of bounds of the first 2n derivatives of ln f and
+/// a₁ the first: the fewest on which h²ⁿB₂ₙe^(a₁h) ≤ 2⁻⁶⁰K, or 0.3 % more at
+/// most; 1 where B₂ₙ is 0, the rule being exact there, and beyond every
+/// integer, or +∞, where the bounds are.
+fn parts_of_rule(rule: Rule, bell: f64, first_bound: f64, length: f64) -> f64 {
     if bell <= 0.0 {
         return 1.0;
     }
-    let first = exp2(log2(TRUNCATION / bell) / 6.0) * SAFETY;
-    let part = first * exp2(-(bounds[0] * first / 6.0) * LOG2_E);
+    let orders = 2.0 * count_of(rule.order());
+    let first = exp2(log2(TARGET * rule.constant() / bell) / orders) * SAFETY;
+    let part = first * share(first_bound * first / orders);
     (length / part).ceil().max(1.0)
+}
+
+/// The rule and the equal parts of a piece of so many samples on which the
+/// rule's truncation stays below 2⁻⁶⁰ of each part's integral (MATH §2.5),
+/// its integrand f smooth on it and `bounds(m)` bounds of the first m
+/// derivatives of ln f there, the rest 0: of the n-point rules, n from 3 to
+/// 16, the one whose parts take the fewest evaluations, n a part, the lower
+/// order where two take as many; each on the fewest parts on which
+/// h²ⁿB₂ₙe^(a₁h) ≤ 2⁻⁶⁰K, or 0.3 % more at most. The 3-point rule is sized
+/// first, from six bounds, and taken where one part of it suffices, as it does
+/// wherever the signals move on their scales.
+pub(crate) fn sizing(bounds: impl Fn(usize) -> [f64; ORDERS], length: f64) -> Sizing {
+    let six = bounds(6);
+    let three = parts_of_rule(
+        Rule::THREE,
+        bell([six[0], six[1], six[2], six[3], six[4], six[5]]),
+        six[0],
+        length,
+    );
+    if three <= 1.0 {
+        return Sizing::ONE;
+    }
+    let all = bounds(ORDERS);
+    let bells = bells(&all);
+    let higher = Rule::all().skip(1).map(|rule| Sizing {
+        rule,
+        parts: parts_of_rule(rule, bells[2 * rule.order()], all[0], length),
+    });
+    fewest(
+        Sizing {
+            rule: Rule::THREE,
+            parts: three,
+        },
+        higher,
+    )
+}
+
+/// Of sizings in ascending order of their rules, the one whose parts take the
+/// fewest evaluations, the first of those that take as many, so that a tie
+/// takes the lower order.
+fn fewest(first: Sizing, rest: impl Iterator<Item = Sizing>) -> Sizing {
+    rest.fold(first, |best, next| {
+        if next.evaluations() < best.evaluations() {
+            next
+        } else {
+            best
+        }
+    })
 }
 
 /// The phase φ₀ + sτ, reduced to [0, 1): the product formed exactly as the sum
@@ -336,19 +495,21 @@ impl Piece {
         }
     }
 
-    /// Bounds a₁ … a₆ of the first six derivatives of λ ln 2 on the piece, in
-    /// the ratio mode, which bound the fixed mode's too: |b| for the pitch
-    /// envelope; (|d| + 1/4)ρᵏ for the glide; for the LFO's pitch A·ℓ, with Aₘ
-    /// and ℓₘ the largest |A| and |ℓ| at the piece's ends, |A′ℓ| for a
-    /// constant wave, |A′|ℓₘ + Aₘ|ℓ′| and 2|A′ℓ′| for a linear one, and
-    /// Aₘωᵏ + k|A′|ωᵏ⁻¹ for a sine, ω = 2πs (Leibniz); each times ln 2. They
-    /// are computed within a few u of themselves, which [`SAFETY`] covers.
-    fn bounds(&self) -> [f64; 6] {
-        let mut bounds = [0.0; 6];
+    /// Bounds a₁ … aₘ of the first m derivatives of λ ln 2 on the piece, m
+    /// from 1 to 32, the rest 0, in the ratio mode, which bound the fixed
+    /// mode's too: |b| for the pitch envelope; (|d| + 1/4)ρᵏ for the glide;
+    /// for the LFO's pitch A·ℓ, with Aₘ and ℓₘ the largest |A| and |ℓ| at the
+    /// piece's ends, |A′ℓ| for a constant wave, |A′|ℓₘ + Aₘ|ℓ′| and 2|A′ℓ′| for
+    /// a linear one, and Aₘωᵏ + k|A′|ωᵏ⁻¹ for a sine, ω = 2πs (Leibniz); each
+    /// times ln 2. They are computed within a few u of themselves, which
+    /// [`SAFETY`] covers.
+    fn bounds(&self, orders: usize) -> [f64; ORDERS] {
+        let orders = orders.min(ORDERS);
+        let mut bounds = [0.0; ORDERS];
         bounds[0] = self.slope.abs();
         if self.glide != 0.0 && self.rate > 0.0 {
             let mut term = self.glide.abs() + 0.25;
-            for bound in &mut bounds {
+            for bound in bounds.iter_mut().take(orders) {
                 term = finite(term * self.rate);
                 *bound = finite(*bound + term);
             }
@@ -365,8 +526,8 @@ impl Piece {
             Shape::Sine { step, .. } => {
                 let omega = finite(TAU * step.abs());
                 let (mut power, mut below) = (omega, 1.0);
-                for (order, bound) in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].into_iter().zip(&mut bounds) {
-                    let term = finite(finite(depth * power) + finite(order * finite(depth_slope * below)));
+                for (order, bound) in (1_u32..).zip(bounds.iter_mut().take(orders)) {
+                    let term = finite(finite(depth * power) + finite(f64::from(order) * finite(depth_slope * below)));
                     *bound = finite(*bound + term);
                     below = power;
                     power = finite(power * omega);
@@ -376,25 +537,47 @@ impl Piece {
         bounds.map(|bound| finite(bound * LN_2))
     }
 
-    /// The parts on which the piece is integrated (MATH §2.5): 1 where λ is
-    /// linear on it, the closed form taking it whole; elsewhere equal parts no
-    /// longer than a length h on which h⁶B₆e^(a₁h) ≤ 2016000·2⁻⁶⁰, B₆ the
-    /// complete Bell polynomial of the bounds a₁ … a₆ of λ ln 2's derivatives,
-    /// so that the rule's truncation on each, h⁷|f⁽⁶⁾|/2016000 with |f⁽⁶⁾| ≤
-    /// B₆·max f and max f ≤ e^(a₁h)·min f on the part, stays below 2⁻⁶⁰ of the
-    /// part's integral. h is 0.999·h₀e^(−0.999·a₁h₀/6), h₀ =
-    /// (2016000·2⁻⁶⁰/B₆)^(1/6), which meets the bound however its bounds round,
-    /// and lies within 0.3 % of the longest length that does, a₁h₀ being at
-    /// most 2016000^(1/6)·2⁻¹⁰ as B₆ is at least a₁⁶: the count passes the
+    /// The rule and the parts on which the piece is integrated (MATH §2.5):
+    /// one part where λ is linear on it, the closed form taking it whole;
+    /// elsewhere the n-point rule, n from 3 to 16, on equal parts no longer
+    /// than a length h on which h²ⁿB₂ₙe^(a₁h) ≤ 2⁻⁶⁰K, B₂ₙ the complete Bell
+    /// polynomial of the bounds a₁ … a₂ₙ of λ ln 2's derivatives and K the
+    /// rule's constant, so that the rule's truncation on each, h^(2n+1)|f⁽²ⁿ⁾|/K
+    /// with |f⁽²ⁿ⁾| ≤ B₂ₙ·max f and max f ≤ e^(a₁h)·min f on the part, stays
+    /// below 2⁻⁶⁰ of the part's integral; of the rules the one whose parts take
+    /// the fewest evaluations of the pitch, the lower order where two take as
+    /// many. h is 0.999·h₀r, h₀ = (2⁻⁶⁰K/B₂ₙ)^(1/(2n)) and r the share that
+    /// `share` gives, which meets the bound however its bounds round, and lies
+    /// within 0.3 % of the longest length that does: the count passes the
     /// fewest by 0.3 % at most. A count, at least 1, which may be beyond every
     /// integer, or +∞, where the piece's signals move far beyond their
     /// scales.
     #[must_use]
-    pub fn count(&self) -> f64 {
+    pub fn sizing(&self) -> Sizing {
+        if self.linear().is_some() {
+            return Sizing::ONE;
+        }
+        sizing(|orders| self.bounds(orders), self.length)
+    }
+
+    /// The parts on which one rule alone would integrate the piece, as
+    /// [`Piece::sizing`] sizes each rule: 1 where λ is linear on it.
+    #[must_use]
+    pub fn parts(&self, rule: Rule) -> f64 {
         if self.linear().is_some() {
             return 1.0;
         }
-        rule_parts(self.bounds(), self.length)
+        if rule == Rule::THREE {
+            let six = self.bounds(6);
+            return parts_of_rule(
+                rule,
+                bell([six[0], six[1], six[2], six[3], six[4], six[5]]),
+                six[0],
+                self.length,
+            );
+        }
+        let all = self.bounds(ORDERS);
+        parts_of_rule(rule, bells(&all)[2 * rule.order()], all[0], self.length)
     }
 
     /// The voice's λ at τ samples into the piece, in the ratio mode and in the
@@ -429,17 +612,17 @@ impl Piece {
         (finite(finite(envelope + glide) + lfo), lfo)
     }
 
-    /// The index-th of `count` parts of the piece, from 0: the whole piece in
-    /// closed form where λ is linear on it, and elsewhere the part from
-    /// L·index/count to L·(index + 1)/count, the last ending at L, with λ at the
-    /// rule's three instants (`crate::pitch::phase::gauss_instants`). Each
-    /// boundary rounds within 2u·L of itself, and a part's length, the
+    /// The index-th of `count` parts of the piece under a rule, from 0: the
+    /// whole piece in closed form where λ is linear on it, and elsewhere the
+    /// part from L·index/count to L·(index + 1)/count, the last ending at L,
+    /// with λ at the rule's instants (`crate::pitch::phase::gauss_instants`).
+    /// Each boundary rounds within 2u·L of itself, and a part's length, the
     /// difference of two boundaries within a factor of 2 of each other, is
     /// exact (Sterbenz), so that the parts tile the piece exactly; an instant
-    /// lies within u·L + 2u·h of its place, h the part's length, which moves λ
+    /// lies within u·L + u·h of its place, h the part's length, which moves λ
     /// there by its slope times that.
     #[must_use]
-    pub fn part(&self, count: u32, index: u32) -> Part {
+    pub fn part(&self, rule: Rule, count: u32, index: u32) -> Part {
         if let Some([pitch, slope, fixed_pitch, fixed_slope]) = self.linear() {
             return Part::Linear {
                 length: self.length,
@@ -459,21 +642,53 @@ impl Piece {
         };
         let start = boundary(index);
         let length = boundary(index.saturating_add(1)) - start;
-        let (mut pitches, mut fixed) = ([0.0; 3], [0.0; 3]);
-        for ((pitch, fixed), instant) in pitches.iter_mut().zip(&mut fixed).zip(gauss_instants(length)) {
+        let (mut pitches, mut fixed) = ([0.0; HIGHEST], [0.0; HIGHEST]);
+        let instants = gauss_instants(rule, length);
+        for ((pitch, fixed), instant) in pitches.iter_mut().zip(&mut fixed).zip(instants).take(rule.order()) {
             (*pitch, *fixed) = self.at(start + instant);
         }
-        Part::Rule { length, pitches, fixed }
+        Part::Rule {
+            length,
+            rule,
+            pitches,
+            fixed,
+        }
     }
 }
 
-/// The parts of a sample, at most `osc.max_pieces` of them, held in memory
-/// that the engine takes when it is prepared, so that the audio thread never
-/// allocates (DESIGN §5).
+/// A part as [`Parts`] holds it: a ruled part's pitches beside the others'.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Held {
+    /// A linear part: its length and λ's start and slope in the two modes.
+    Linear {
+        /// Its length in samples.
+        length: f64,
+        /// λ at its start and its slope, in the ratio mode and the fixed mode.
+        line: [f64; 4],
+    },
+    /// A ruled part: its length, its rule and where its pitches begin.
+    Rule {
+        /// Its length in samples.
+        length: f64,
+        /// The rule.
+        rule: Rule,
+        /// The place of its first pitch.
+        first: usize,
+    },
+}
+
+/// The parts of a sample, at most `osc.max_pieces` of them and as many of the
+/// rules' evaluations as the budget's work allows, three a part of it (MATH
+/// §2.5), held in memory that the engine takes when it is prepared, so that
+/// the audio thread never allocates (DESIGN §5).
 #[derive(Debug, PartialEq)]
 pub struct Parts {
     /// The parts.
-    parts: Vec<Part>,
+    held: Vec<Held>,
+    /// The ruled parts' pitches in the ratio mode, n of them each.
+    pitches: Vec<f64>,
+    /// Their pitches in the fixed mode.
+    fixed: Vec<f64>,
     /// The most that it holds, `osc.max_pieces`.
     limit: u32,
 }
@@ -491,39 +706,142 @@ pub(crate) fn copied<T: Clone>(values: &[T], room: usize) -> Vec<T> {
 impl Clone for Parts {
     fn clone(&self) -> Self {
         Self {
-            parts: copied(&self.parts, self.parts.capacity()),
+            held: copied(&self.held, self.held.capacity()),
+            pitches: copied(&self.pitches, self.pitches.capacity()),
+            fixed: copied(&self.fixed, self.fixed.capacity()),
             limit: self.limit,
         }
     }
 }
 
 impl Parts {
-    /// Room for so many parts, at least 1, or none where the memory cannot be
-    /// had.
+    /// Room for so many parts, at least 1, and three times as many pitches,
+    /// or none where the memory cannot be had.
     #[must_use]
     pub fn new(limit: u32) -> Option<Self> {
         let limit = limit.max(1);
-        let mut parts = Vec::new();
-        parts.try_reserve_exact(usize::try_from(limit).ok()?).ok()?;
-        Some(Self { parts, limit })
+        let count = usize::try_from(limit).ok()?;
+        let pitches = count.checked_mul(3)?;
+        let (mut parts, mut ratio, mut fixed) = (Vec::new(), Vec::new(), Vec::new());
+        parts.try_reserve_exact(count).ok()?;
+        ratio.try_reserve_exact(pitches).ok()?;
+        fixed.try_reserve_exact(pitches).ok()?;
+        Some(Self {
+            held: parts,
+            pitches: ratio,
+            fixed,
+            limit,
+        })
+    }
+
+    /// The count of the last sample's parts.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Whether the last sample has no parts.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// The index-th part of the last sample.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<Part> {
+        let held = self.held.get(index)?;
+        Some(match *held {
+            Held::Linear { length, line } => {
+                let [pitch, slope, fixed_pitch, fixed_slope] = line;
+                Part::Linear {
+                    length,
+                    pitch,
+                    slope,
+                    fixed_pitch,
+                    fixed_slope,
+                }
+            }
+            Held::Rule { length, rule, first } => {
+                let (mut pitches, mut fixed) = ([0.0; HIGHEST], [0.0; HIGHEST]);
+                let last = first + rule.order();
+                pitches[..rule.order()].copy_from_slice(&self.pitches[first..last]);
+                fixed[..rule.order()].copy_from_slice(&self.fixed[first..last]);
+                Part::Rule {
+                    length,
+                    rule,
+                    pitches,
+                    fixed,
+                }
+            }
+        })
     }
 
     /// The parts of the last sample, in their order.
-    #[must_use]
-    pub fn as_slice(&self) -> &[Part] {
-        &self.parts
+    pub fn iter(&self) -> impl Iterator<Item = Part> + '_ {
+        (0..self.held.len()).filter_map(|index| self.get(index))
     }
 
-    /// The most that it holds.
+    /// The most parts that it holds.
     #[must_use]
     pub const fn limit(&self) -> u32 {
         self.limit
     }
 
+    /// An operator's increment over the parts, in turns, for its frequency
+    /// ratio over the engine's rate, its pitch's constant and its mode: the
+    /// parts' increments ([`Part::increment`]) summed in their order, each sum
+    /// within u of itself.
+    #[must_use]
+    pub fn increment(&self, ratio: f64, constant: f64, fixed: bool) -> f64 {
+        self.held.iter().fold(0.0, |sum, held| {
+            let increment = match *held {
+                Held::Linear { length, line } => linear_part(ratio, constant, fixed, length, line),
+                Held::Rule { length, rule, first } => {
+                    let pitches = if fixed { &self.fixed } else { &self.pitches };
+                    rule_part(ratio, constant, length, rule, &pitches[first..first + rule.order()])
+                }
+            };
+            finite(sum + increment)
+        })
+    }
+
+    /// Lets go of the last sample's parts.
+    fn clear(&mut self) {
+        self.held.clear();
+        self.pitches.clear();
+        self.fixed.clear();
+    }
+
     /// Holds a part more, where it has room, which the walk's budget keeps.
-    fn push(&mut self, part: Part) {
-        if self.parts.len() < self.parts.capacity() {
-            self.parts.push(part);
+    fn push(&mut self, part: &Part) {
+        if self.held.len() >= self.held.capacity() {
+            return;
+        }
+        match *part {
+            Part::Linear {
+                length,
+                pitch,
+                slope,
+                fixed_pitch,
+                fixed_slope,
+            } => self.held.push(Held::Linear {
+                length,
+                line: [pitch, slope, fixed_pitch, fixed_slope],
+            }),
+            Part::Rule {
+                length,
+                rule,
+                pitches,
+                fixed,
+            } => {
+                let first = self.pitches.len();
+                if first + rule.order() > self.pitches.capacity() {
+                    return;
+                }
+                self.pitches.extend_from_slice(&pitches[..rule.order()]);
+                self.fixed.extend_from_slice(&fixed[..rule.order()]);
+                self.held.push(Held::Rule { length, rule, first });
+            }
         }
     }
 }
@@ -889,6 +1207,23 @@ fn instant_after(from: Instant, samples: f64) -> Instant {
     from.after(samples).unwrap_or(from)
 }
 
+/// The instant τ samples into a span from its start: a change of the pitch
+/// envelope's or the portamento's that lies τ samples on, its own instant, so
+/// that the walk takes the change there however the samples since the span's
+/// start round, which they do where the span starts within a sample; elsewhere
+/// [`instant_after`].
+#[expect(
+    clippy::float_cmp,
+    reason = "the change whose samples since the span's start are these, exactly"
+)]
+fn landing(from: Instant, samples: f64, changes: [Option<Instant>; 2]) -> Instant {
+    changes
+        .into_iter()
+        .flatten()
+        .find(|change| change.samples_since(from) == samples)
+        .unwrap_or_else(|| instant_after(from, samples))
+}
+
 /// The least of the changes after τ, and of the span's end.
 fn earliest(samples: f64, end: f64, changes: [Option<f64>; 6]) -> f64 {
     changes
@@ -900,21 +1235,25 @@ fn earliest(samples: f64, end: f64, changes: [Option<f64>; 6]) -> f64 {
 
 /// The walk over a span of a sample: its pieces between the instants where a
 /// signal has a corner or a jump, and their parts, while the budget of
-/// `osc.max_pieces` parts lasts, each piece taking one at least; false where
-/// it does not, and at once where the LFO's wave has more corners and edges in
-/// the span than the budget, each of which would take a piece.
+/// `osc.max_pieces` parts of the 3-point rule's work lasts, a part of the
+/// n-point rule taking n/3 of it and a piece one at least ([`Sizing::cost`]);
+/// false where it does not, and at once where the LFO's wave has more corners
+/// and edges in the span than the budget, each of which would take a piece.
+/// The budget keeps the parts within the room of [`Parts`]: each takes one of
+/// it at least, and three of its pitches at most for each one.
 fn walk(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) -> bool {
-    parts.parts.clear();
+    parts.clear();
     let mut budget = f64::from(parts.limit);
     pieces_of(from, length, signals, budget, |_, piece| {
-        let count = piece.count();
-        if count > budget {
+        let sizing = piece.sizing();
+        let cost = sizing.cost();
+        if cost > budget {
             return false;
         }
-        budget -= count;
-        let count = parts_of(count);
+        budget -= cost;
+        let count = parts_of(sizing.parts);
         for index in 0..count {
-            parts.push(piece.part(count, index));
+            parts.push(&piece.part(sizing.rule, count, index));
         }
         true
     })
@@ -942,7 +1281,7 @@ fn pieces_of(
     let corner = saturating_fade(signals.depth, signals.controllers).and_then(|fade_at| fade.reaching(fade_at));
     let mut samples = 0.0;
     while samples < length {
-        let at = instant_after(from, samples);
+        let at = landing(from, samples, [envelope.corner(), portamento.end()]);
         advance(
             &mut envelope,
             signals.pitch_parameters,
@@ -1003,11 +1342,12 @@ fn parts_of(count: f64) -> u32 {
     count as u32
 }
 
-/// The fallback past the budget (MATH §2.5): the rule on `osc.max_pieces`
-/// equal parts of the span, each signal taken at the rule's instants by its
-/// own law, whatever its corners and jumps.
+/// The fallback past the budget (MATH §2.5): the 3-point rule on
+/// `osc.max_pieces` equal parts of the span, each signal taken at the rule's
+/// instants by its own law, whatever its corners and jumps, across which a
+/// higher order would gain nothing.
 fn fallback(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) {
-    parts.parts.clear();
+    parts.clear();
     let count = parts.limit;
     let boundary = |index: u32| {
         if index >= count {
@@ -1021,8 +1361,9 @@ fn fallback(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
     for index in 0..count {
         let start = boundary(index);
         let length = boundary(index + 1) - start;
-        let (mut pitches, mut fixed) = ([0.0; 3], [0.0; 3]);
-        for ((pitch, fixed), instant) in pitches.iter_mut().zip(&mut fixed).zip(gauss_instants(length)) {
+        let (mut pitches, mut fixed) = ([0.0; HIGHEST], [0.0; HIGHEST]);
+        let instants = gauss_instants(Rule::THREE, length);
+        for ((pitch, fixed), instant) in pitches.iter_mut().zip(&mut fixed).zip(instants).take(3) {
             let at = instant_after(from, start + instant);
             advance(
                 &mut envelope,
@@ -1035,7 +1376,12 @@ fn fallback(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
             *pitch = finite(finite(envelope.level(at) + portamento.octaves(at)) + lfo);
             *fixed = lfo;
         }
-        parts.push(Part::Rule { length, pitches, fixed });
+        parts.push(&Part::Rule {
+            length,
+            rule: Rule::THREE,
+            pitches,
+            fixed,
+        });
     }
 }
 
@@ -1236,7 +1582,7 @@ impl Keys {
             if self.pieces.len() >= most {
                 return false;
             }
-            let at = instant_after(from, samples);
+            let at = landing(from, samples, [envelope.corner(), portamento.end()]);
             advance(&mut envelope, parameters, &mut portamento, at, sample_rate);
             let since = |instant: Option<Instant>| instant.map(|instant| instant.samples_since(from));
             let next = earliest(
@@ -1305,7 +1651,7 @@ impl Keys {
             let start = boundary(index);
             let length = boundary(index + 1) - start;
             let mut nodes = [0.0; 3];
-            for (node, instant) in nodes.iter_mut().zip(gauss_instants(length)) {
+            for (node, instant) in nodes.iter_mut().zip(gauss_instants(Rule::THREE, length)) {
                 let at = instant_after(from, start + instant);
                 advance(&mut envelope, parameters, &mut portamento, at, sample_rate);
                 let (offset, _) = portamento.keys(at);
@@ -1380,7 +1726,7 @@ impl Keys {
             let start = boundary(index);
             let length = boundary(index + 1) - start;
             let mut nodes = [0.0; 3];
-            for (node, instant) in nodes.iter_mut().zip(gauss_instants(length)) {
+            for (node, instant) in nodes.iter_mut().zip(gauss_instants(Rule::THREE, length)) {
                 let at = instant_after(from, start + instant);
                 advance(
                     &mut envelope,
@@ -1397,5 +1743,36 @@ impl Keys {
                 self.nodes.push(nodes);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keptone_math::quadrature::Rule;
+
+    use super::{Sizing, fewest};
+
+    /// A sizing of so many parts of the n-point rule.
+    fn of(order: usize, parts: f64) -> Sizing {
+        Sizing {
+            rule: Rule::new(order).expect("a rule"),
+            parts,
+        }
+    }
+
+    #[test]
+    fn the_fewest_evaluations_and_a_tie_to_the_lower_order() {
+        // 12 evaluations by 4 parts of 3, 3 of 4, 2 of 6 and 1 of 12: the
+        // 3-point rule's; and where a higher order takes fewer, that one.
+        let tied = [of(4, 3.0), of(5, 3.0), of(6, 2.0), of(12, 1.0)];
+        assert_eq!(fewest(of(3, 4.0), tied.into_iter()), of(3, 4.0));
+        assert_eq!(fewest(of(3, 5.0), tied.into_iter()), of(4, 3.0));
+        let fewer = [of(4, 2.0), of(8, 1.0), of(16, 1.0)];
+        assert_eq!(fewest(of(3, 9.0), fewer.into_iter()), of(4, 2.0));
+        // A count beyond every integer is never the fewest.
+        assert_eq!(
+            fewest(of(3, f64::INFINITY), [of(5, f64::INFINITY), of(7, 9.0)].into_iter()),
+            of(7, 9.0)
+        );
     }
 }

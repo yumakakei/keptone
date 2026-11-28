@@ -26,6 +26,7 @@ use keptone_engine::pieces::{Keys, Portamento, advance};
 use keptone_engine::pitch::phase::gauss_instants;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::time::Instant;
+use keptone_math::quadrature::Rule;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -550,7 +551,7 @@ fn keys_follow_their_signals() {
                 for (index, nodes) in (0_u32..).zip(nodes) {
                     let boundary = |index: u32| if index >= 64 { 1.0 } else { f64::from(index) / 64.0 };
                     let part = boundary(index + 1) - boundary(index);
-                    for (node, instant) in nodes.iter().zip(gauss_instants(part)) {
+                    for (node, instant) in nodes.iter().zip(gauss_instants(Rule::THREE, part)) {
                         let at = from.after(boundary(index) + instant).expect("within the sample");
                         let expected = expected_key(pitch, portamento, &pitch_parameters, at, rate);
                         // A node takes the signals' laws at its instant as the
@@ -613,7 +614,7 @@ fn span_follows(
         };
         for (index, nodes) in (0_u32..).zip(nodes) {
             let part = boundary(index + 1) - boundary(index);
-            for (node, instant) in nodes.iter().zip(gauss_instants(part)) {
+            for (node, instant) in nodes.iter().zip(gauss_instants(Rule::THREE, part)) {
                 let at = from.after(boundary(index) + instant).expect("within the sample");
                 let expected = expected_key(pitch, portamento, pitch_parameters, at, rate);
                 assert!(
@@ -829,8 +830,9 @@ fn a_span_whose_progress_outruns_the_budget_takes_the_rule_on_its_parts() {
     let boundary = |index: u32| 0.75 * f64::from(index) / 8.0;
     let within = |rate: f64, index: u32| {
         let (start, length) = (boundary(index), boundary(index + 1) - boundary(index));
-        let [first, middle, end] = gauss_instants(length).map(|instant| step(rate, piece.key.at(start + instant)));
-        length * 5.0_f64.mul_add(first + end, 8.0 * middle) / 18.0
+        let instants = gauss_instants(Rule::THREE, length);
+        let nodes = [0, 1, 2].map(|node| step(rate, piece.key.at(start + instants[node])));
+        length * Rule::THREE.sum(&nodes)
     };
     let part = within(300.0, 0);
     let taken = [first / part, (first + second) / part];
@@ -851,7 +853,9 @@ fn a_span_whose_progress_outruns_the_budget_takes_the_rule_on_its_parts() {
     assert_eq!(envelope.stage(), Stage::Segment(2));
     let last = step(
         60.0,
-        piece.key.at(boundary(7) + gauss_instants(boundary(8) - boundary(7))[2]),
+        piece
+            .key
+            .at(boundary(7) + gauss_instants(Rule::THREE, boundary(8) - boundary(7))[2]),
     );
     let fall = target(98.0) - target(50.0);
     let expected = 0.75 + (fall - rest) / last;
@@ -896,9 +900,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
         |level: f64| keptone_engine::level::total(keptone_engine::level::envelope(level).expect("a level"), offset);
     let rho = |rate: f64, key: f64| rates(rate, 7.0, &settings).step(key);
     // The rule's progress over part j of a sample at a rate, from its nodes.
-    let whole = |nodes: &[f64; 3], rate: f64| {
-        (5.0 * (rho(rate, nodes[0]) + rho(rate, nodes[2])) + 8.0 * rho(rate, nodes[1])) / 18.0 / 8.0
-    };
+    let whole = |nodes: &[f64; 3], rate: f64| Rule::THREE.sum(&nodes.map(|node| rho(rate, node))) / 8.0;
     let mut envelope = Envelope::new(&parameters, offset, start);
     envelope.key_on(start, &parameters, &settings, 60.0, offset);
     // Sample 1: segments 0, 1 and 2 end within the first part, the attack
@@ -1031,8 +1033,8 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
     // The rule's progress over each part at a rate, from the key at its nodes.
     let whole = |rate: f64, index: u32| {
         let start = f64::from(index) / 8.0;
-        let [first, middle, end] = gauss_instants(0.125).map(|instant| step(rate, piece.key.at(start + instant)));
-        0.125 * 5.0_f64.mul_add(first + end, 8.0 * middle) / 18.0
+        let instants = gauss_instants(Rule::THREE, 0.125);
+        0.125 * Rule::THREE.sum(&[0, 1, 2].map(|node| step(rate, piece.key.at(start + instants[node]))))
     };
     let target =
         |level: f64| keptone_engine::level::total(keptone_engine::level::envelope(level).expect("a level"), offset);

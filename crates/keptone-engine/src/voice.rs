@@ -413,10 +413,7 @@ fn increment(parts: &Parts, operator: &CompiledOperator, constant: f64, sample_r
         Mode::Ratio => (finite(operator.ratio / sample_rate), false),
         Mode::Fixed => (finite(1.0 / sample_rate), true),
     };
-    parts
-        .as_slice()
-        .iter()
-        .fold(0.0, |sum, part| finite(sum + part.increment(ratio, constant, fixed)))
+    parts.increment(ratio, constant, fixed)
 }
 
 /// A phase in turns run on for so many samples at a step a sample, reduced to

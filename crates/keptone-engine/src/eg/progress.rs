@@ -21,7 +21,8 @@
 //! ρ within kᴿ's range there or has kᴿ monotone (MATH §4.7). Between two of ρ's
 //! corners a piece's stretch is a part of the budget of `osc.max_pieces`, and
 //! so is each halving; under the exponential law with a glide or the LFO each
-//! part of §2.5's rule on a stretch is one.
+//! part of §2.5's n-point rule on a stretch takes n/3 of it, the rule's order
+//! chosen as a piece's is (`crate::pieces`).
 //!
 //! Each function documents its error against the law's exact value at its
 //! binary64 inputs; tests/progress.rs measures each against exact values
@@ -30,11 +31,12 @@
 use core::f64::consts::{LN_2, LOG2_E, PI, TAU};
 
 use keptone_math::eft::two_sum;
+use keptone_math::quadrature;
 use keptone_math::{cos2pi, exp2, exp2m1, log2, log2p1, sin2pi, sinc, sinc_prime};
 
 use super::{RateLaw, rate, speed};
 use crate::binary64::finite;
-use crate::pieces::{Shape, rule_parts, turns_after};
+use crate::pieces::{ORDERS, Shape, Sizing, sizing, turns_after};
 use crate::pitch::phase::{gauss_increment, gauss_instants, linear_increment};
 
 /// The whole keys between which q's group of keys moves (MATH §4.1): q holds
@@ -137,14 +139,15 @@ impl Swing {
         self.depth_at(a).abs().max(self.depth_at(b).abs())
     }
 
-    /// Bounds of |(Aℓ)⁽ᵏ⁾| on [a, b], k = 1 to 6, by Leibniz's rule with A
-    /// linear: Aₘωᵏ + k|A′|ωᵏ⁻¹ for a sine, ω = 2π|s|; |A′|ℓₘ + Aₘ|ℓ′| and
-    /// 2|A′ℓ′| for a linear wave; |A′ℓ| for one that holds still; Aₘ and ℓₘ the
-    /// largest |A| and |ℓ| at the ends. Each within a few u of itself.
-    fn bounds(&self, a: f64, b: f64) -> [f64; 6] {
+    /// Bounds of |(Aℓ)⁽ᵏ⁾| on [a, b], k = 1 to m, m at most 32, the rest 0, by
+    /// Leibniz's rule with A linear: Aₘωᵏ + k|A′|ωᵏ⁻¹ for a sine, ω = 2π|s|;
+    /// |A′|ℓₘ + Aₘ|ℓ′| and 2|A′ℓ′| for a linear wave; |A′ℓ| for one that holds
+    /// still; Aₘ and ℓₘ the largest |A| and |ℓ| at the ends. Each within a few
+    /// u of itself.
+    fn bounds(&self, a: f64, b: f64, orders: usize) -> [f64; ORDERS] {
         let depth = self.largest_depth(a, b);
         let depth_slope = self.depth_slope.abs();
-        let mut bounds = [0.0; 6];
+        let mut bounds = [0.0; ORDERS];
         match self.shape {
             Shape::Constant(value) => bounds[0] = finite(depth_slope * value.abs()),
             Shape::Linear { value, slope } => {
@@ -155,8 +158,8 @@ impl Swing {
             Shape::Sine { step, .. } => {
                 let omega = finite(TAU * step.abs());
                 let (mut power, mut below) = (omega, 1.0);
-                for (order, bound) in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].into_iter().zip(&mut bounds) {
-                    *bound = finite(finite(depth * power) + finite(order * finite(depth_slope * below)));
+                for (order, bound) in (1_u32..).zip(bounds.iter_mut().take(orders.min(ORDERS))) {
+                    *bound = finite(finite(depth * power) + finite(f64::from(order) * finite(depth_slope * below)));
                     below = power;
                     power = finite(power * omega);
                 }
@@ -341,7 +344,7 @@ impl Key {
         } else {
             0.0
         };
-        let swing = self.swing.map_or(0.0, |swing| swing.bounds(a, b)[1]);
+        let swing = self.swing.map_or(0.0, |swing| swing.bounds(a, b, 2)[1]);
         finite(finite(glide + swing) * MARGIN)
     }
 
@@ -388,13 +391,13 @@ impl Key {
         finite(finite(line + glide) + swing)
     }
 
-    /// Bounds of |kᴿ⁽ᵏ⁾| on [a, b], k = 1 to 6: the line's |b|, the glide's
-    /// |g(a)|ρᵏ and the swing's ([`Swing::bounds`]).
-    fn bounds(&self, a: f64, b: f64) -> [f64; 6] {
-        let mut bounds = self.swing.map_or([0.0; 6], |swing| swing.bounds(a, b));
+    /// Bounds of |kᴿ⁽ᵏ⁾| on [a, b], k = 1 to m, m at most 32, the rest 0: the
+    /// line's |b|, the glide's |g(a)|ρᵏ and the swing's ([`Swing::bounds`]).
+    fn bounds(&self, a: f64, b: f64, orders: usize) -> [f64; ORDERS] {
+        let mut bounds = self.swing.map_or([0.0; ORDERS], |swing| swing.bounds(a, b, orders));
         if self.glides() {
             let mut term = self.amplitude_at(a).abs();
-            for bound in &mut bounds {
+            for bound in bounds.iter_mut().take(orders.min(ORDERS)) {
                 term = finite(term * self.rate);
                 *bound = finite(*bound + term);
             }
@@ -666,14 +669,14 @@ impl Walk<'_> {
     /// the exponential law, where ln ρ is ln 2·q′·kᴿ/4 and its constant: the
     /// line's slope, the glide's ρᵏ·|g₀| and the swing's ([`Key::bounds`]),
     /// times ln 2·|q′|/4.
-    fn bounds(&self, a: f64, b: f64, slope: f64) -> [f64; 6] {
+    fn bounds(&self, a: f64, b: f64, slope: f64, orders: usize) -> [f64; ORDERS] {
         let factor = finite(LN_2 * slope.abs() / 4.0);
         if self.key.swing.is_some() {
-            return self.key.bounds(a, b).map(|bound| finite(bound * factor));
+            return self.key.bounds(a, b, orders).map(|bound| finite(bound * factor));
         }
-        let mut bounds = [0.0; 6];
+        let mut bounds = [0.0; ORDERS];
         let mut term = self.key.amplitude_at(a).abs();
-        for bound in &mut bounds {
+        for bound in bounds.iter_mut().take(orders.min(ORDERS)) {
             term = finite(term * self.key.rate);
             *bound = term;
         }
@@ -725,23 +728,24 @@ impl Walk<'_> {
             }
             RateLaw::Exponential => {
                 let q_slope = self.q_slope(key_a, key_b);
-                let parts = rule_parts(self.bounds(a, b, q_slope), length);
-                if parts > *self.budget {
-                    return (0.0, parts);
+                let sizing = sizing(|orders| self.bounds(a, b, q_slope, orders), length);
+                let cost = sizing.cost();
+                if cost > *self.budget {
+                    return (0.0, cost);
                 }
-                (self.rule(a, b, key_a, q_slope, parts), parts)
+                (self.rule(a, b, key_a, q_slope, sizing), cost)
             }
         }
     }
 
-    /// The rule on `parts` equal parts of [a, b], ρ₀·2^(q′(kᴿ − kᴿ(a))/4)
+    /// The sizing's rule on its equal parts of [a, b], ρ₀·2^(q′(kᴿ − kᴿ(a))/4)
     /// at its instants, the parts' boundaries a + (b − a)j/n and their
     /// differences, which tile the stretch exactly, as a piece's parts do
     /// (`crate::pieces`).
-    fn rule(&self, a: f64, b: f64, key_a: f64, q_slope: f64, parts: f64) -> f64 {
+    fn rule(&self, a: f64, b: f64, key_a: f64, q_slope: f64, sizing: Sizing) -> f64 {
         let length = b - a;
         let rho_a = self.rates.step(key_a);
-        let count = whole(parts);
+        let count = whole(sizing.parts);
         let boundary = |index: u32| {
             if index >= count {
                 length
@@ -753,9 +757,13 @@ impl Walk<'_> {
         for index in 0..count {
             let start = boundary(index);
             let part = boundary(index + 1) - start;
-            let exponents =
-                gauss_instants(part).map(|instant| q_slope * finite(self.key.at(a + start + instant) - key_a) / 4.0);
-            let (sum, error) = two_sum(high, gauss_increment(rho_a, part, exponents));
+            let mut exponents = [0.0; quadrature::HIGHEST];
+            let instants = gauss_instants(sizing.rule, part);
+            for (exponent, instant) in exponents.iter_mut().zip(instants).take(sizing.rule.order()) {
+                *exponent = q_slope * finite(self.key.at(a + start + instant) - key_a) / 4.0;
+            }
+            let increment = gauss_increment(rho_a, part, sizing.rule, &exponents[..sizing.rule.order()]);
+            let (sum, error) = two_sum(high, increment);
             high = sum;
             low += error;
         }
@@ -952,7 +960,8 @@ fn whole(parts: f64) -> u32 {
 /// at which the progress reaches it, where the segment ends; none where the
 /// piece would take more parts than the budget leaves, which it spends, each
 /// stretch between two of ρ's corners one, each halving one, and under the
-/// exponential law with a glide or a swing each of the rule's parts on it one.
+/// exponential law with a glide or a swing each of the n-point rule's parts on
+/// it n/3.
 ///
 /// The piece is split at the instant at which a glide turns kᴿ ([`Key`]),
 /// and each monotone stretch at the keys where ρ has a corner (MATH §4.7):
@@ -964,7 +973,8 @@ fn whole(parts: f64) -> u32 {
 /// δq q's error ([`super::rate`]), and the progress within 2u + ε more of
 /// the stretch's law at them, a line's trapezoid, and 16u·|ρ₁ − ρ₀|(b − a)
 /// more where a glide moves kᴿ; the closed form of the exponential law within
-/// 12u, and the rule within 8u and its truncation's 2⁻⁶⁰; and their sum,
+/// 12u, and the n-point rule within (⌈n/2⌉ + 6.25)u, 14.25u at most, and its
+/// truncation's 2⁻⁶⁰; and their sum,
 /// kept by two-sums, within u of itself. A target's instant lies within the
 /// progress's error over ρ there, beside the roundings of the root's formula,
 /// a few u of it, or the search's bracket.
@@ -975,7 +985,7 @@ fn whole(parts: f64) -> u32 {
 /// progress is then its length times ρ at kᴿ's mean there ([`Key`]'s mean),
 /// within ε + 3u of itself relatively with |q′|/4 times the mean's error and
 /// twice kᴿ's rounding, by which a stretch may pass a corner, beside it; and
-/// under the exponential law the rule's, within ε + 9u + 2⁻⁶⁰ with ln 2·|q′|/4
+/// under the exponential law the rule's, within ε + 15.25u + 2⁻⁶⁰ with ln 2·|q′|/4
 /// times twice kᴿ's rounding at the rule's instants and twice that by which a
 /// stretch may pass a corner: a relative bound that holds whatever stretches
 /// the halving takes.

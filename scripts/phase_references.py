@@ -16,7 +16,8 @@ the pitch moves linearly, in closed form with mpmath at 600 bits, at slopes
 from none and barely any to steep, and at pitches from far below 1023 octaves
 to across and above them; and where it moves as a sine, as an LFO moves it, by
 mpmath's quadrature at 50 digits, with the pitches, exact and rounded once, at
-the instants of the 3-point Gauss-Legendre rule; and those instants. A value
+the instants of the n-point Gauss-Legendre rules, n from 3 to 16 in turn
+(scripts/gauss_legendre.py); and those instants for each rule. A value
 beyond binary64's largest finite number is taken at it (MATH §0.5). It writes
 crates/keptone-engine/tests/data/phase.txt: on each line the kind, its inputs
 and its exact value as a double-double, every number as the 16 hexadecimal
@@ -31,6 +32,9 @@ from pathlib import Path
 import mpmath
 
 from binary64 import binades, splitmix64, to_bits, uniform
+from gauss_legendre import HIGHEST as HIGHEST_ORDER
+from gauss_legendre import LOWEST as LOWEST_ORDER
+from gauss_legendre import rule
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "phase.txt"
@@ -51,9 +55,10 @@ HEADER = """\
 # Each line: a kind, its inputs, and its exact value as a double-double (high,
 # low), every number the binary64 bits in hexadecimal:
 #   linear ratio pitch slope length
-#   gauss ratio length lfo_hz depth pitch phase p1 p2 p3 (p = pitch +
-#     depth sin 2 pi (lfo_hz t + phase), p1 to p3 at the rule's instants)
-#   instants length, then the three instants, each a double-double
+#   gauss ratio length lfo_hz depth pitch phase n p1 ... pn (p = pitch +
+#     depth sin 2 pi (lfo_hz t + phase), p1 to pn at the instants of the
+#     n-point rule)
+#   instants n length, then the rule's n instants, each a double-double
 """
 
 type Line = list[str | float]
@@ -145,12 +150,19 @@ def linears(randoms: Iterator[int]) -> Iterator[Line]:
         yield ["linear", ratio, pitch, slope, length, *double_double(linear(ratio, pitch, slope, length))]
 
 
+def nodes(order: int) -> list[mpmath.mpf]:
+    """The n-point rule's nodes on [0, 1], at the working precision."""
+    return [node for node, _ in rule(order)]
+
+
 def gausses(randoms: Iterator[int]) -> Iterator[Line]:
     """Sine pieces, an LFO's speeds on its scale and beyond it, at depths of up
-    to one octave and beyond, the pitches at the rule's exact instants."""
-    node = mpmath.sqrt(mpmath.mpf(3) / 5)
+    to one octave and beyond, the pitches at the exact instants of each rule in
+    turn."""
     speeds = [0.0625, 1.0, 5.0, 20.0, 49.2]
-    for _ in range(GAUSS):
+    orders = range(LOWEST_ORDER, HIGHEST_ORDER + 1)
+    for index in range(GAUSS):
+        order = orders[index % len(orders)]
         ratio = 1.0 if next(randoms) % 4 == 0 else uniform(randoms, 0.5, 62.0)
         length = 1.0 / RATES[next(randoms) % len(RATES)]
         speed = speeds[next(randoms) % len(speeds)] if next(randoms) % 4 else uniform(randoms, 50.0, 2000.0)
@@ -163,21 +175,20 @@ def gausses(randoms: Iterator[int]) -> Iterator[Line]:
             return mpmath.mpf(pitch) + mpmath.mpf(depth) * mpmath.sinpi(2 * (mpmath.mpf(speed) * t + phase))
 
         h = mpmath.mpf(length)
-        instants = [h / 2 * (1 - node), h / 2, h / 2 * (1 + node)]
-        pitches = [float(p(t)) for t in instants]
+        pitches = [float(p(h * x)) for x in nodes(order)]
         with mpmath.workdps(50):
             value = mpmath.mpf(ratio) * mpmath.quad(lambda t: mpmath.power(2, p(t)), [0, h])
-        yield ["gauss", ratio, length, speed, depth, pitch, phase, *pitches, *double_double(value)]
+        yield ["gauss", ratio, length, speed, depth, pitch, phase, float(order), *pitches, *double_double(value)]
 
 
 def instants(randoms: Iterator[int]) -> Iterator[Line]:
-    """The rule's instants, exactly."""
-    node = mpmath.sqrt(mpmath.mpf(3) / 5)
+    """Each rule's instants, exactly."""
     for rate in RATES:
         for length in [1.0 / rate, 0.5 / rate, abs(binades(randoms, -60, 3))]:
             h = mpmath.mpf(length)
-            exact = [h / 2 * (1 - node), h / 2, h / 2 * (1 + node)]
-            yield ["instants", length, *(x for t in exact for x in double_double(t))]
+            for order in range(LOWEST_ORDER, HIGHEST_ORDER + 1):
+                exact = [h * x for x in nodes(order)]
+                yield ["instants", float(order), length, *(x for t in exact for x in double_double(t))]
 
 
 def main() -> None:

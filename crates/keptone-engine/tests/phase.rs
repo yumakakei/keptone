@@ -7,8 +7,8 @@
 // (LICENSES/GPL-3.0-or-later.txt).
 
 //! The phase (docs/MATH.md §2.5): the increments over pieces on which the pitch
-//! moves linearly, in closed form, and smoothly, by the Gauss–Legendre rule,
-//! against their exact values at binary64 inputs, which
+//! moves linearly, in closed form, and smoothly, by the n-point Gauss–Legendre
+//! rules, against their exact values at binary64 inputs, which
 //! `scripts/phase_references.py` computed with mpmath (`tests/data/phase.txt`),
 //! within the bounds that their functions document; and the phase against the
 //! exact sum of its increments, which integers hold.
@@ -16,6 +16,7 @@
 use core::f64::consts::{LN_2, PI};
 
 use keptone_engine::pitch::phase::{Phase, gauss_increment, gauss_instants, linear_increment};
+use keptone_math::quadrature::Rule;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -102,49 +103,86 @@ fn linear_increments_within_their_bound() {
     println!("linear: {checked} references, the worst error {worst:.3} of its bound");
 }
 
+/// A rule's order as the references write it, a binary64.
+fn rule_of(order: f64) -> Rule {
+    let mut n = 0;
+    while f64::from(u32::try_from(n).expect("a small order")) < order {
+        n += 1;
+    }
+    Rule::new(n).expect("a rule's order")
+}
+
+/// The Touchard polynomial Tₘ(c) = Σₖ S(m, k)cᵏ, S the Stirling numbers of the
+/// second kind, by their recurrence S(m + 1, k) = k·S(m, k) + S(m, k − 1).
+fn touchard(m: usize, c: f64) -> f64 {
+    let mut stirling = vec![1.0];
+    for _ in 0..m {
+        let mut next = vec![0.0; stirling.len() + 1];
+        for (k, value) in stirling.iter().enumerate() {
+            next[k] += f64::from(u32::try_from(k).expect("small")) * value;
+            next[k + 1] += value;
+        }
+        stirling = next;
+    }
+    stirling.iter().rev().fold(0.0, |sum, value| sum.mul_add(c, *value))
+}
+
 #[test]
 fn gauss_increments_within_their_bound() {
     let (mut checked, mut worst) = (0, 0.0_f64);
+    let mut orders = [0; 14];
     for x in references("gauss") {
-        let [ratio, length, speed, depth, _, _, first, middle, last, hi, lo] = x[..] else {
-            panic!("eleven numbers")
+        let [ratio, length, speed, depth, _, _, order] = x[..7] else {
+            panic!("seven numbers first")
         };
-        let y = gauss_increment(ratio, length, [first, middle, last]);
-        // The rule errs by h⁷/2016000 times a sixth derivative of 2^p at an
-        // instant of the piece. With p = a + A sin(ωt + φ), 2^p = 2^a·e^(c sin x),
-        // c = A ln 2, x = ωt + φ, whose sixth derivative in x is e^(c sin x)
-        // times the complete Bell polynomial of the derivatives of c sin x, each
-        // at most c in magnitude (Faà di Bruno), so at most e^c·T₆(c), T₆ the
-        // Touchard polynomial c + 31c² + 90c³ + 65c⁴ + 15c⁵ + c⁶. The integral
-        // is at least h·2^a·e^(−c): relatively, (hω)⁶·T₆(c)·e^(2c)/2016000.
+        let rule = rule_of(order);
+        let n = rule.order();
+        let pitches = &x[7..7 + n];
+        let [hi, lo] = x[7 + n..] else { panic!("the value last") };
+        let y = gauss_increment(ratio, length, rule, pitches);
+        // The rule errs by h^(2n+1)/K times a 2n-th derivative of 2^p at an
+        // instant of the piece, K the rule's constant. With p = a + A sin(ωt +
+        // φ), 2^p = 2^a·e^(c sin x), c = A ln 2, x = ωt + φ, whose 2n-th
+        // derivative in x is e^(c sin x) times the complete Bell polynomial of
+        // the derivatives of c sin x, each at most c in magnitude (Faà di
+        // Bruno), so at most e^c·T₂ₙ(c), T₂ₙ the Touchard polynomial. The
+        // integral is at least h·2^a·e^(−c): relatively, (hω)²ⁿ·T₂ₙ(c)·e^(2c)/K.
         let c = depth.abs() * LN_2;
-        let touchard = c * (1.0 + c * (31.0 + c * (90.0 + c * (65.0 + c * (15.0 + c)))));
         let turn = length * 2.0 * PI * speed;
-        let sixth = turn * turn * turn * turn * turn * turn;
-        let truncation = sixth * touchard * keptone_math::exp2(2.0 * depth.abs()) / 2_016_000.0;
-        // The rule's own rounding, 8u, and the pitches' at the instants, each
-        // rounded once from its exact value: ln 2·u of the largest at most.
-        let largest = first.abs().max(middle.abs()).max(last.abs());
-        let rounding = 8.0 * U + LN_2 * U * largest;
+        let power = (0..2 * n).fold(1.0, |power, _| power * turn);
+        let truncation = power * touchard(2 * n, c) * keptone_math::exp2(2.0 * depth.abs()) / rule.constant();
+        // The rule's own rounding, (⌈n/2⌉ + 6.25)u, and the pitches' at the
+        // instants, each rounded once from its exact value: ln 2·u of the
+        // largest at most.
+        let largest = pitches.iter().fold(0.0_f64, |most, pitch| most.max(pitch.abs()));
+        let own = f64::from(u32::try_from(n.div_ceil(2)).expect("small")) + 6.25;
+        let rounding = own * U + LN_2 * U * largest;
         let limit = (rounding + truncation) * hi.abs() * SECOND_ORDER;
         let e = error(y, hi, lo);
         assert!(e <= limit, "gauss{x:?}: {y:e}, exactly {hi:e}, error {e:e} > {limit:e}");
         worst = worst.max(e / limit);
         checked += 1;
+        orders[n - 3] += 1;
     }
     assert_eq!(checked, 500);
+    assert!(orders.iter().all(|count| *count >= 35), "{orders:?}");
     println!("gauss: {checked} references, the worst error {worst:.3} of its bound");
 }
 
 #[test]
 fn the_gauss_instants_within_2u() {
+    let mut checked = 0;
     for x in references("instants") {
-        let instants = gauss_instants(x[0]);
-        for (i, instant) in instants.into_iter().enumerate() {
-            let (hi, lo) = (x[1 + 2 * i], x[2 + 2 * i]);
+        let rule = rule_of(x[0]);
+        let instants = gauss_instants(rule, x[1]);
+        for (i, instant) in instants.into_iter().take(rule.order()).enumerate() {
+            let (hi, lo) = (x[2 + 2 * i], x[3 + 2 * i]);
             assert!(error(instant, hi, lo) <= 2.0 * U * hi, "{x:?}: instant {i} {instant:e}");
         }
+        assert!(instants[rule.order()..].iter().all(|instant| *instant == 0.0));
+        checked += 1;
     }
+    assert_eq!(checked, 7 * 3 * 14);
 }
 
 #[test]
@@ -159,14 +197,19 @@ fn increments_at_these_points() {
     assert_eq!(linear_increment(1.0, 2000.0, 0.0, 0.5), f64::from_bits(2045 << 52));
     assert_eq!(linear_increment(4.0, 1023.0, 1e300, 1.0), f64::MAX);
     assert!(linear_increment(1.0, -1e300, 1e300, 1.0).is_finite());
-    // A constant pitch integrates exactly under the Gauss rule, and a ratio of
-    // 0 stands still.
-    assert_eq!(gauss_increment(1.0, 0.5, [3.0, 3.0, 3.0]), 4.0);
-    assert_eq!(gauss_increment(0.0, 0.5, [3.0, 4.0, 5.0]), 0.0);
-    assert_eq!(
-        gauss_increment(1.0, 1.0, [5000.0, 5000.0, 5000.0]),
-        f64::from_bits(2046 << 52)
-    );
+    // A constant pitch integrates under every rule as its weights sum, within
+    // (⌈n/2⌉ + 6.25)u, a ratio of 0 stands still, and the pitch is held at
+    // 1023 octaves.
+    for rule in Rule::all() {
+        let n = rule.order();
+        let own = f64::from(u32::try_from(n.div_ceil(2)).expect("small")) + 6.25;
+        let still = gauss_increment(1.0, 0.5, rule, &[3.0; 16][..n]);
+        assert!((still - 4.0).abs() <= own * U * 4.0, "{n}: {still}");
+        assert_eq!(gauss_increment(0.0, 0.5, rule, &[3.0, 4.0, 5.0, 6.0][..3]), 0.0);
+        let held = gauss_increment(1.0, 1.0, rule, &[5000.0; 16][..n]);
+        let top = f64::from_bits(2046 << 52);
+        assert!(held.is_finite() && (held - top).abs() <= own * U * top, "{n}: {held}");
+    }
 }
 
 /// A binary64 of magnitude below 2³⁰ and a multiple of 2⁻⁸⁰ as that multiple.

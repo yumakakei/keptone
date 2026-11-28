@@ -23,6 +23,7 @@
 use core::f64::consts::LN_2;
 
 use keptone_math::eft::{two_product, two_sum};
+use keptone_math::quadrature::{HIGHEST, Rule};
 use keptone_math::{exp2, exp2m1};
 
 use super::HIGHEST_PITCH;
@@ -98,46 +99,51 @@ fn closed(ratio: f64, pitch: f64, slope: f64, length: f64) -> f64 {
     scaled(product, whole + rise_whole)
 }
 
-/// √(3/5), correctly rounded: the outer nodes of the 3-point Gauss–Legendre
-/// rule lie at ±√(3/5) of the half-interval.
-const NODE: f64 = f64::from_bits(0x3fe8_c97e_f43f_7248); // 0.7745966692414834
-
-/// The three instants of a piece of `length` seconds, from its start, at which
-/// [`gauss_increment`] takes the pitch: h/2·(1 − √(3/5)), h/2 and
-/// h/2·(1 + √(3/5)). 1 − √(3/5) is exact (Sterbenz) and h/2 too; with the
-/// constant's rounding, u/2 of it, and those of 1 + √(3/5) and of the products,
-/// each instant is within 2u of the exact one relatively.
+/// The instants of a piece of `length` seconds, from its start, at which the
+/// n-point Gauss–Legendre rule takes the pitch ([`gauss_increment`]): h·xᵢ, xᵢ
+/// the rule's nodes on [0, 1] (`keptone_math::quadrature`), each within u of
+/// its value relatively and the product within u more, so that each instant is
+/// within 2u of the exact one relatively. The first n entries are the
+/// instants, in ascending order, and the rest 0.
 #[must_use]
-pub fn gauss_instants(length: f64) -> [f64; 3] {
-    let half = length / 2.0;
-    [half * (1.0 - NODE), half, half * (1.0 + NODE)]
+pub fn gauss_instants(rule: Rule, length: f64) -> [f64; HIGHEST] {
+    let mut instants = [0.0; HIGHEST];
+    for (instant, node) in instants.iter_mut().zip(rule.nodes()) {
+        *instant = length * node;
+    }
+    instants
 }
 
 /// The increment over a piece of `length` seconds on which the pitch moves
-/// smoothly, as a sine LFO moves it, times `ratio`, by the 3-point
-/// Gauss–Legendre rule (MATH §2.5): r·h·(5·2^p₁ + 8·2^p₂ + 5·2^p₃)/18, from the
-/// pitches at the [`gauss_instants`], each held at 1023 octaves.
+/// smoothly, as a sine LFO moves it, times `ratio`, by the n-point
+/// Gauss–Legendre rule (MATH §2.5): r·h·Σwᵢ2^pᵢ, from the pitches at the
+/// [`gauss_instants`], the first n of `pitches`, each held at 1023 octaves.
 ///
-/// The rule integrates a polynomial of degree 5 exactly, and errs by
-/// h⁷/2016000 times a sixth derivative of the integrand at some instant of the
-/// piece; it is for pieces short enough beside the pitch's movement that this
-/// is far below binary64's resolution (MATH §16). Of the rounding: the pitches
-/// are taken relative to the integer nearest the highest, each within
-/// 0.37u of the sum at most, the integer's difference being exact where the
-/// pitches lie within a factor of 2 of it and rounding a little otherwise;
-/// exp2 within 1.86u; the sum of the three, every term positive, three
-/// roundings, the outer terms' sum, the fused step and the division; the
-/// products by r and h two; and the scaling exact in the normal range: within
-/// 8u of the rule's exact value relatively, where the increment and r·h times
-/// the weighed mean lie in the normal range, and r·h below binary64's largest
-/// by a factor of 2.
+/// The rule integrates a polynomial of degree 2n − 1 exactly, and errs by
+/// h^(2n+1) times a 2n-th derivative of the integrand at some instant of the
+/// piece over the rule's constant ([`Rule::constant`]); it is for pieces short
+/// enough beside the pitch's movement that this is far below binary64's
+/// resolution (MATH §16). Of the rounding: the pitches are taken relative to
+/// the integer nearest the highest, each within 0.37u of the sum at most, the
+/// integer's difference being exact where the pitches lie within a factor of 2
+/// of it and rounding a little otherwise; exp2 within 1.86u; the weighted sum,
+/// every term positive, within (⌈n/2⌉ + 2)u ([`Rule::sum`]); the products by r
+/// and h two; and the scaling exact in the normal range: within
+/// (⌈n/2⌉ + 6.25)u of the rule's exact value relatively, 8.25u for the 3-point
+/// rule, where the increment and r·h times the weighted sum lie in the normal
+/// range, and r·h below binary64's largest by a factor of 2.
 #[must_use]
-pub fn gauss_increment(ratio: f64, length: f64, pitches: [f64; 3]) -> f64 {
-    let [first, middle, last] = pitches.map(|pitch| pitch.min(HIGHEST_PITCH));
-    let (whole, _) = split(first.max(middle).max(last));
-    let term = |pitch: f64| exp2(pitch - whole);
-    let mean = 5.0_f64.mul_add(term(first) + term(last), 8.0 * term(middle)) / 18.0;
-    scaled(ratio * length * mean, whole)
+pub fn gauss_increment(ratio: f64, length: f64, rule: Rule, pitches: &[f64]) -> f64 {
+    let count = rule.order().min(pitches.len());
+    let highest = pitches[..count]
+        .iter()
+        .fold(f64::MIN, |highest, pitch| highest.max(pitch.min(HIGHEST_PITCH)));
+    let (whole, _) = split(highest);
+    let mut terms = [0.0; HIGHEST];
+    for (term, pitch) in terms.iter_mut().zip(&pitches[..count]) {
+        *term = exp2(pitch.min(HIGHEST_PITCH) - whole);
+    }
+    scaled(ratio * length * rule.sum(&terms[..count]), whole)
 }
 
 /// An operator's phase in turns, in [0, 1) (MATH §2.5), and what its sums have

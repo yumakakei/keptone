@@ -29,8 +29,11 @@
 //! equation, [`kepler::solve`], whose residual is within 4u max(1, |Φ|), and
 //! the coefficients of its Fourier series, the Kapteyn series, by a DFT and in
 //! tables of Chebyshev series in β, with the bounds of their tail, in
-//! [`kapteyn`]; and the error-free transformations that these are built on and
-//! that the engine shares, in [`eft`].
+//! [`kapteyn`]; the error-free transformations that these are built on and
+//! that the engine shares, in [`eft`]; and the n-point Gauss–Legendre rules on
+//! which the engine integrates the phase and the envelopes' progress where the
+//! pitch moves smoothly (MATH §2.5, §4.7), for n from 3 to 16, in
+//! [`quadrature`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use
@@ -50,9 +53,11 @@ pub mod adaa;
 pub mod coefficients;
 pub mod eft;
 mod exponential;
+mod gauss_legendre;
 pub mod kapteyn;
 pub mod kepler;
 mod logarithm;
+pub mod quadrature;
 mod sinc;
 mod trig;
 

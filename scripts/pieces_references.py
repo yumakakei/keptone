@@ -16,17 +16,20 @@ of the pitch, the pitch envelope's line, a glide toward its target and the LFO's
 and its wave l constant, linear or a sine, in the ratio mode, or the LFO's pitch alone in the fixed mode; by mpmath's
 quadrature at 40 digits, the piece split into enough intervals for it, and in closed form where lambda is linear.
 Beside each it writes the bound within which keptone-engine's increment lies, from the errors that its functions
-document: the closed form's 12u and the rule's 8u, the rule's truncation below 2^-60 of each part's integral, the
-rounding of the parts' instants, and the errors of the pitches that the pieces give the closed form and the rule; and
-the fewest equal parts on which the rule's condition of MATH §2.5 holds, its bounds exact at the binary64 numbers. It
-writes crates/keptone-engine/tests/data/pieces.txt: on each line the wave's kind, the piece's numbers, the operator's,
-the exact value as a double-double and the bound, every number as the 16 hexadecimal digits of its binary64. The
-inputs are special points and draws of SplitMix64 from a fixed seed, so that the file is the same every time.
+document: the closed form's 12u, the rule's truncation below 2^-60 of each part's integral, the rounding of the parts'
+instants, and the errors of the pitches that the pieces give the closed form and the rule, but for the rule's own
+rounding, which depends on the rule that the engine takes and which the test adds; and, for each n-point rule, n from
+3 to 16, the fewest equal parts on which the rule's condition of MATH §2.5 holds, its bounds exact at the binary64
+numbers. It writes crates/keptone-engine/tests/data/pieces.txt: on each line the wave's kind, the piece's numbers, the
+operator's, the exact value as a double-double, the bound and the fewest parts, every number as the 16 hexadecimal
+digits of its binary64. The inputs are special points and draws of SplitMix64 from a fixed seed, so that the file is
+the same every time.
 """
 
 import math
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 import mpmath
@@ -41,6 +44,7 @@ RATES = [8000.0, 22050.0, 44100.0, 48000.0, 96000.0, 192000.0]
 U = 2.0**-53
 TRUNCATION = 2016000.0 / 2.0**60
 SAFETY = 0.999
+ORDERS = range(3, 17)
 KINDS = ("constant", "linear", "sine")
 ERRORS = {"constant": 0.0, "linear": 1.0, "sine": 21.0}
 
@@ -55,9 +59,10 @@ HEADER = """\
 # glide rate depth depth_slope first second ratio constant fixed, first and
 # second the wave's value and slope, its value alone, or its turns and step,
 # fixed 1 for the fixed mode and 0 for the ratio mode; then the exact increment
-# as a double-double (high, low), the bound of keptone-engine's error, and the
-# fewest parts on which MATH §2.5's condition holds, every number the binary64
-# bits in hexadecimal.
+# as a double-double (high, low), the bound of keptone-engine's error but for
+# the rule's own rounding, and the fewest parts on which MATH §2.5's condition
+# holds for each n-point rule, n from 3 to 16, every number the binary64 bits
+# in hexadecimal.
 """
 
 
@@ -147,50 +152,44 @@ class Piece:
         part = first * math.exp(-x1 * first / 6)
         return max(1.0, math.ceil(self.length / part))
 
-    def minimal(self) -> int:
-        """The fewest equal parts on which MATH's condition holds, h^6 B6 e^(a1 h) <= 2016000 2^-60, B6 the complete
-        Bell polynomial of the bounds a1 to a6 of lambda ln 2's derivatives, all exact at the binary64 numbers; 1 for a
-        line."""
+    def minimal(self) -> list[int]:
+        """For each n-point rule, n from 3 to 16, the fewest equal parts on which MATH's condition holds,
+        h^(2n) B_2n e^(a1 h) <= 2^-60 K_n, B_2n the complete Bell polynomial of the bounds a1 to a_2n of lambda ln 2's
+        derivatives and K_n = (2n + 1)((2n)!)^3/(n!)^4, all exact at the binary64 numbers; 1 for a line."""
         if self.linear() is not None:
-            return 1
+            return [1 for _ in ORDERS]
         exact_bounds = self.exact_bounds()
-        x1, x2, x3, x4, x5, x6 = exact_bounds
-        bell = (
-            x1**6
-            + 15 * x1**4 * x2
-            + 20 * x1**3 * x3
-            + 45 * x1**2 * x2**2
-            + 15 * x1**2 * x4
-            + 60 * x1 * x2 * x3
-            + 6 * x1 * x5
-            + 15 * x2**3
-            + 15 * x2 * x4
-            + 10 * x3**2
-            + x6
-        )
-        if bell == 0:
-            return 1
-        limit = mpmath.log(mpmath.mpf(2016000) / mpmath.mpf(2) ** 60)
-        low, high = mpmath.mpf(0), mpmath.power(mpmath.mpf(2016000) / mpmath.mpf(2) ** 60 / bell, mpmath.mpf(1) / 6)
-        for _ in range(200):
-            middle = (low + high) / 2
-            if 6 * mpmath.log(middle) + mpmath.log(bell) + x1 * middle <= limit:
-                low = middle
-            else:
-                high = middle
-        return int(mpmath.ceil(mpmath.mpf(self.length) / high))
+        bells = complete_bell(exact_bounds)
+        fewest = []
+        for n in ORDERS:
+            bell = bells[2 * n]
+            if bell == 0:
+                fewest.append(1)
+                continue
+            constant = mpmath.mpf(Fraction((2 * n + 1) * math.factorial(2 * n) ** 3, math.factorial(n) ** 4))
+            limit = mpmath.log(constant / mpmath.mpf(2) ** 60)
+            low, high = mpmath.mpf(0), mpmath.power(constant / mpmath.mpf(2) ** 60 / bell, mpmath.mpf(1) / (2 * n))
+            for _ in range(80):
+                middle = (low + high) / 2
+                if 2 * n * mpmath.log(middle) + mpmath.log(bell) + exact_bounds[0] * middle <= limit:
+                    low = middle
+                else:
+                    high = middle
+            fewest.append(max(1, int(mpmath.ceil(mpmath.mpf(self.length) / high))))
+        return fewest
 
     def exact_bounds(self) -> list[mpmath.mpf]:
-        """The bounds a1 to a6 in exact arithmetic."""
+        """The bounds a1 to a32 in exact arithmetic."""
         m = mpmath.mpf
         length = m(self.length)
+        orders = 2 * ORDERS[-1]
 
         def ends(start: float, slope: float) -> mpmath.mpf:
             return max(abs(m(start)), abs(m(start) + m(slope) * length))
 
-        bounds = [abs(m(self.slope)), m(0), m(0), m(0), m(0), m(0)]
+        bounds = [abs(m(self.slope))] + [m(0)] * (orders - 1)
         if self.glide != 0 and self.rate > 0:
-            for k in range(6):
+            for k in range(orders):
                 bounds[k] += (abs(m(self.glide)) + m(1) / 4) * m(self.rate) ** (k + 1)
         depth, depth_slope = ends(self.depth, self.depth_slope), abs(m(self.depth_slope))
         if self.kind == "constant":
@@ -200,7 +199,7 @@ class Piece:
             bounds[1] += 2 * depth_slope * abs(m(self.second))
         else:
             omega = 2 * mpmath.pi * abs(m(self.second))
-            for k in range(6):
+            for k in range(orders):
                 bounds[k] += depth * omega ** (k + 1) + (k + 1) * depth_slope * omega**k
         return [bound * mpmath.log(2) for bound in bounds]
 
@@ -226,15 +225,24 @@ class Piece:
 
     def splits(self) -> list[mpmath.mpf]:
         """The points at which the quadrature splits the piece: enough intervals that each holds at most a quarter of
-        the sine's period and a part of the glide's fall that changes it by less than a factor of e."""
+        the sine's period, a part of the glide's fall that changes it by less than a factor of e and four octaves of
+        the pitch envelope's line."""
         length = mpmath.mpf(self.length)
-        intervals = 8
+        intervals = max(8, math.ceil(abs(self.slope) * self.length / 4))
         if self.kind == "sine":
             intervals = max(intervals, math.ceil(4 * abs(self.second) * self.length))
         if self.glide != 0:
             intervals = max(intervals, math.ceil(self.rate * self.length))
         intervals = min(intervals, 400)
         return [length * k / intervals for k in range(intervals + 1)]
+
+
+def complete_bell(bounds: list[mpmath.mpf]) -> list[mpmath.mpf]:
+    """The complete Bell polynomials B_0 to B_m of the bounds, by B_(m+1) = sum over k of C(m, k) a_(k+1) B_(m-k)."""
+    bells = [mpmath.mpf(1)]
+    for order in range(len(bounds)):
+        bells.append(sum(math.comb(order, k) * bounds[k] * bells[order - k] for k in range(order + 1)))
+    return bells
 
 
 def exact(piece: Piece, ratio: float, constant: float, *, fixed: bool) -> mpmath.mpf:
@@ -252,8 +260,8 @@ def exact(piece: Piece, ratio: float, constant: float, *, fixed: bool) -> mpmath
 
 
 def bound(piece: Piece, constant: float, value: mpmath.mpf, *, fixed: bool) -> float:
-    """The bound of keptone-engine's error that its functions document, for the closed form or the rule, beside two
-    steps of the subnormals."""
+    """The bound of keptone-engine's error that its functions document, for the closed form or, but for the rule's
+    own rounding, for the rule, beside two steps of the subnormals."""
     log2 = math.log(2)
     line = piece.linear()
     if line is not None:
@@ -279,7 +287,7 @@ def bound(piece: Piece, constant: float, value: mpmath.mpf, *, fixed: bool) -> f
         error += U * (abs(constant) + largest)
         slope = piece.bounds()[0] / log2
         error += 3 * U * piece.length * slope
-        relative = 8 * U + 2.0**-60 + U + log2 * error
+        relative = 2.0**-60 + U + log2 * error
     return relative * float(abs(value)) * (1 + 1e-6) + 2 * 2.0**-1074
 
 
@@ -368,7 +376,10 @@ def arrival(glide: float, rate: float) -> float:
 def designed() -> list[Piece]:
     """Pieces by hand: each kind with nothing else, with a glide alone, with a fade alone, and with all of them,
     on the scales; a sine at the LFO's top speed on its scale and an octave deep at 8 kHz's sample, which takes eight
-    parts; one at a quarter of the engine's rate; and a glide far faster than on its scale, up to its arrival."""
+    parts of the 3-point rule; one at a quarter of the engine's rate; a glide far faster than on its scale, up to its
+    arrival; and two pitch envelopes of 480 octaves a sample beside a sine of almost no depth, whose first derivative's
+    bound so outweighs the others that the parts' share of their first length is the one that Newton's steps take, on
+    some thirty parts of the higher orders."""
     top = 49.25 / 8000.0
     return [
         Piece("constant", 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0),
@@ -381,6 +392,8 @@ def designed() -> list[Piece]:
         Piece("sine", 1.0, -3.0, -1e-3, 0.5, 1e-3, 0.4, 2e-3, 0.75, top),
         Piece("constant", arrival(3.0, 50.0), 0.0, 0.0, 3.0, 50.0, 0.0, 0.0, 0.0, 0.0),
         Piece("linear", 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, -1.0),
+        Piece("sine", 1.0, -240.0, 480.0, 0.0, 0.0, 1e-9, 0.0, 0.3, 0.01),
+        Piece("sine", 0.5, -120.0, 480.0, 0.0, 0.0, 1e-6, 1e-7, 0.7, 0.2),
     ]
 
 
@@ -392,6 +405,7 @@ def lines(randoms: Iterator[int]) -> Iterator[list[str | float]]:
         if piece.count() <= 2000:
             pieces.append(piece)
     for piece in pieces:
+        fewest = [float(count) for count in piece.minimal()]
         for _ in range(2):
             rate = RATES[next(randoms) % len(RATES)]
             fixed = next(randoms) % 3 == 0
@@ -416,7 +430,7 @@ def lines(randoms: Iterator[int]) -> Iterator[list[str | float]]:
                 hi,
                 lo,
                 bound(piece, constant, value, fixed=fixed),
-                float(piece.minimal()),
+                *fewest,
             ]
             yield [piece.kind, *numbers]
 
