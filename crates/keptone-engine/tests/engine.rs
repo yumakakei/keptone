@@ -8,8 +8,9 @@
 
 //! The engine (docs/MATH.md §0.3, §13, §14): a note through it against its
 //! voice driven apart, bit for bit; the slots that notes take under each
-//! `voice.steal`, `voice.retrigger` and note limit, the sustain pedal, and a
-//! voice that another part takes, which fades out (§13.2); the notes that
+//! `voice.steal`, `voice.retrigger` and note limit, the sustain pedal, a
+//! voice that another part takes, which fades out (§13.2), and a voice that
+//! ends at a sample, free for the notes there (§13.3); the notes that
 //! parts take by their channels, keys, key filters and note shifts (§13.5);
 //! the controllers, the bend, the per-note pitch, the master tune and the
 //! LFO's restart as the voices take them (§2.4, §6.5, §7.1); the portamento's
@@ -566,18 +567,23 @@ fn a_voice_that_another_part_takes_fades_out() {
     }
     assert!(!both.fading(0, 0) && !sounds(&both, 0, 0) && both.sounding() == 1);
     // Under oldest, of the first part's two voices the older fades; with no
-    // glide it ends at once, its output 0 from the note's instant.
+    // glide its output is 0 from the note's instant, and it ends at the next
+    // sample, before that sample's events (MATH §13.3).
     let changes = [
         ("voice.count", Value::Integer(2)),
         ("voice.steal", Value::Choice(1)),
         ("param.level_glide_s", Value::Number(0.0)),
     ];
+    let events = [(0, on(0, 60, 100.0)), (10, on(0, 62, 100.0)), (20, on(1, 64, 100.0))];
     let mut both = prepared(&changes, &two_parts());
-    render(
-        &mut both,
-        &[(0, on(0, 60, 100.0)), (10, on(0, 62, 100.0)), (20, on(1, 64, 100.0))],
-        21,
-    );
+    let [mixed, _] = render(&mut both, &events, 21);
+    assert!(both.fading(0, 0) && sounds(&both, 0, 1) && sounds(&both, 1, 0));
+    assert_eq!(both.sounding(), 2);
+    let [younger, _] = render(&mut prepared(&changes, &two_parts()), &events[1..2], 21);
+    let [taker, _] = render(&mut prepared(&changes, &two_parts()), &events[2..], 21);
+    assert!(younger[20] != 0.0);
+    assert_eq!(mixed[20].to_bits(), (younger[20] + taker[20]).to_bits());
+    render(&mut both, &[], 1);
     assert!(!sounds(&both, 0, 0) && sounds(&both, 0, 1) && sounds(&both, 1, 0));
     assert!(!both.fading(0, 0) && both.sounding() == 2);
     // A fading voice is no longer its note's: the note's release, which comes
@@ -600,6 +606,52 @@ fn a_voice_that_another_part_takes_fades_out() {
         let fade = (1.0 - f64::from(u32::try_from(n - 100).expect("a short test")) / glide).max(0.0);
         let expected = first_alone[n] * fade + second_alone[n];
         assert_eq!(mixed[n].to_bits(), expected.to_bits(), "sample {n}");
+    }
+}
+
+#[test]
+fn a_voice_that_ends_at_a_sample_is_free_for_the_notes_there() {
+    // One voice: a note released, whose operators fall at once while its
+    // pitch envelope falls back from three octaves up for seconds. Rendered
+    // alone, its voice ends at some sample; a second note there finds the
+    // voice ended and free, a new one, as a note on an engine of its own at
+    // that sample (MATH §13.2, §13.3), its pitch envelope from L4: not the
+    // first note's voice taken while it sounds, whose pitch envelope would go
+    // on from three octaves up.
+    let mut part = Part::initial(true);
+    let envelope = &mut part.patch.voice.pitch_envelope;
+    envelope.rates = [value(99.0), value(99.0), value(99.0), value(20.0)];
+    envelope.levels = [value(99.0), value(99.0), value(99.0), value(50.0)];
+    let changes = [("voice.count", Value::Integer(1))];
+    let first = [(0, on(0, 60, 100.0)), (100, off(0, 60))];
+    let mut alone = prepared(&changes, std::slice::from_ref(&part));
+    render(&mut alone, &first, 101);
+    let mut end = 100;
+    while sounds(&alone, 0, 0) {
+        render(&mut alone, &[], 1);
+        end += 1;
+        assert!(end < 10_000, "the first note never ends");
+    }
+    let second = (end, on(0, 64, 100.0));
+    let mut both = prepared(&changes, std::slice::from_ref(&part));
+    render(&mut both, &[first[0], first[1], second], end + 1);
+    let mut new = prepared(&changes, std::slice::from_ref(&part));
+    render(&mut new, &[second], end + 1);
+    for n in end..end + 50 {
+        let at = Instant::at(n);
+        let probe = |engine: &Engine| {
+            let context = engine.context(0).expect("a part");
+            engine.voice(0, 0).and_then(|voice| voice.probe(0, at, &context))
+        };
+        let (taken, fresh) = (probe(&both).expect("a probe"), probe(&new).expect("a probe"));
+        assert_eq!(taken.pitch.to_bits(), fresh.pitch.to_bits(), "sample {n}");
+        assert_eq!(
+            taken.level.map(f64::to_bits),
+            fresh.level.map(f64::to_bits),
+            "sample {n}"
+        );
+        render(&mut both, &[], 1);
+        render(&mut new, &[], 1);
     }
 }
 

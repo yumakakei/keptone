@@ -640,6 +640,12 @@ impl Engine {
     /// block of no samples does nothing. The compiled parts that come with the
     /// block are those that its [`Kind::Patch`] events name, each of which
     /// leaves the part's previous one in its place.
+    ///
+    /// At each sample the voices integrate the sample that ends there, those
+    /// whose notes have ended there end (MATH §13.3), the events act, the
+    /// output is taken, and at every 64th sample the tiny states are flushed
+    /// (§13.4): a voice that ends between two samples is free for the notes
+    /// of the first sample after it, at every rate.
     pub fn render(&mut self, events: &[Event], patches: &mut [CompiledPart], outputs: &mut [&mut [f64]]) {
         let length = outputs.iter().map(|channel| channel.len()).min().unwrap_or(0);
         let mut next = 0;
@@ -649,6 +655,7 @@ impl Engine {
             if let Some(from) = self.sample.checked_sub(1) {
                 self.advance(Instant::at(from));
             }
+            self.end(at);
             while let Some(event) = events.get(next)
                 && (last || usize::try_from(event.offset).is_ok_and(|offset| offset <= index))
             {
@@ -665,7 +672,7 @@ impl Engine {
                     *slot = value;
                 }
             }
-            self.close(at);
+            self.flush();
             self.sample = self.sample.saturating_add(1);
         }
     }
@@ -1309,22 +1316,20 @@ impl Engine {
         output
     }
 
-    /// The tests at the end of an engine sample (MATH §13.3, §13.4): each
-    /// voice whose note has ended, or whose fade has reached 0, ends there;
-    /// and at every 64th sample counted from the engine's first, the voices'
-    /// feedback states below 2⁻⁵⁰⁰ are set to 0.
-    fn close(&mut self, at: Instant) {
+    /// The end of each voice whose note has ended at an engine sample, or
+    /// whose fade has reached 0 there (MATH §13.3), tested before the sample's
+    /// events act, so that a note at an instant that several rates share finds
+    /// the same voices free at each.
+    fn end(&mut self, at: Instant) {
         let Self {
             configuration,
             tuning,
             parts,
             master_tune,
             pool,
-            sample,
             ..
         } = self;
         let glide = finite(configuration.level_glide_s * configuration.sample_rate);
-        let flush = *sample % 64 == 0;
         for part in parts.iter_mut() {
             let PartState { controls, slots, .. } = part;
             let context = controls.context(configuration, tuning, *master_tune);
@@ -1340,9 +1345,20 @@ impl Engine {
                     slot.sustained = false;
                     *pool = pool.saturating_sub(1);
                 }
-                if flush {
-                    slot.voice.flush();
-                }
+            }
+        }
+    }
+
+    /// At every 64th sample counted from the engine's first, after the sample's
+    /// output, the voices' feedback states below 2⁻⁵⁰⁰ are set to 0 (MATH
+    /// §13.4).
+    fn flush(&mut self) {
+        if !self.sample.is_multiple_of(64) {
+            return;
+        }
+        for part in &mut self.parts {
+            for slot in &mut part.slots {
+                slot.voice.flush();
             }
         }
     }
