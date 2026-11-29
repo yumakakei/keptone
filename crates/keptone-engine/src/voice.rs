@@ -349,8 +349,9 @@ fn filled<T: Clone>(count: usize, value: T) -> Option<Vec<T>> {
 }
 
 /// The signals that move a voice's pitch, as they are at an instant (MATH
-/// §2.4), the LFO's the voice's own or its part's.
-fn signals<'s>(motion: Motion, lfo: &'s Lfo, context: &Context<'s>) -> Signals<'s> {
+/// §2.4), the LFO's the voice's own or its part's, with the highest of the
+/// voice's operators' constants.
+fn signals<'s>(motion: Motion, lfo: &'s Lfo, context: &Context<'s>, highest: f64) -> Signals<'s> {
     let patch = context.patch;
     Signals {
         pitch_envelope: motion.envelope,
@@ -362,6 +363,7 @@ fn signals<'s>(motion: Motion, lfo: &'s Lfo, context: &Context<'s>) -> Signals<'
         depth: patch.lfo.pitch_depth,
         controllers: context.pitch_controllers,
         sample_rate: context.configuration.sample_rate,
+        highest,
     }
 }
 
@@ -528,6 +530,12 @@ impl State {
         }
     }
 
+    /// The highest of the operators' constants c over a sample, which the walk
+    /// takes to keep whole periods below 1023 octaves (`crate::pieces`).
+    fn highest(&self, context: &Context<'_>) -> f64 {
+        (0..context.patch.operators.len()).fold(f64::MIN, |highest, k| highest.max(self.constant(k, context)))
+    }
+
     /// The rates' key kᴿ at an instant (MATH §2.6) from a state of what moves
     /// the pitch there: under `frequency` k′ and twelve keys an octave of the
     /// pitch envelope's level and the portamento's offset, as
@@ -662,7 +670,7 @@ impl State {
         }
         let start = self.saved_motion;
         let lfo = self.lfo.as_ref().unwrap_or(context.lfo);
-        let moving = signals(start, lfo, context);
+        let moving = signals(start, lfo, context, self.highest(context));
         pieces::span(&mut self.span_parts, from, samples, &moving);
         rates_keys(
             &mut self.span_keys,
@@ -1200,7 +1208,7 @@ impl Voice {
         let start = state.motion;
         state.saved_motion = start;
         let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
-        let moving = signals(start, lfo, context);
+        let moving = signals(start, lfo, context, state.highest(context));
         pieces::sample(&mut self.parts, from, &moving);
         rates_keys(
             &mut self.keys,

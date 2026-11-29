@@ -13,11 +13,15 @@
 //! where the pitch moves linearly, and elsewhere by the n-point Gauss–Legendre
 //! rule, n from 3 to 16, on as many equal parts as keep its truncation below
 //! 2⁻⁶⁰ of each part's integral, the order whose parts take the fewest
-//! evaluations of the pitch. A sample whose pieces would take more of the
-//! rules' work than `osc.max_pieces` parts of the 3-point rule, or whose LFO
-//! has more corners and edges in it than that, is integrated instead by the
-//! 3-point rule on that many equal parts of the sample, each signal taken at
-//! the rule's instants by its own law.
+//! evaluations of the pitch. Where the LFO turns twice or more on a stretch on
+//! which nothing else has a corner or a jump and no glide moves, its whole
+//! periods are taken together, as one period whose pitch takes the periods'
+//! geometric series ([`Periods`]), so that the work does not grow with them.
+//! A sample whose pieces would take more of the rules' work than
+//! `osc.max_pieces` parts of the 3-point rule, or whose LFO has more corners
+//! and edges in it than that where its periods are not taken together, is
+//! integrated instead by the 3-point rule on that many equal parts of the
+//! sample, each signal taken at the rule's instants by its own law.
 //!
 //! An operator's pitch is c + λ(τ), τ the samples since the piece's start: c
 //! is the operator's own and holds still within a sample, the key's pitch with
@@ -48,7 +52,7 @@
 //! law (`scripts/pieces_references.py`) and the walk's parts against the
 //! signals' own laws.
 
-use core::f64::consts::{LN_2, LOG2_E, TAU};
+use core::f64::consts::{LN_2, LOG2_E, PI, TAU};
 
 use keptone_math::eft::two_product;
 use keptone_math::quadrature::{HIGHEST, Rule};
@@ -60,6 +64,7 @@ use crate::control::{Limited, modulation, saturating_fade};
 use crate::eg::progress::{Key, Swing};
 use crate::lfo::{Fading, Lfo, shape};
 use crate::peg::{self, PitchEnvelope};
+use crate::pitch::HIGHEST_PITCH;
 use crate::pitch::phase::{gauss_increment, gauss_instants, linear_increment};
 use crate::portamento::{Glide, Glissando, Unit};
 use crate::time::Instant;
@@ -83,6 +88,41 @@ pub(crate) const ORDERS: usize = 2 * HIGHEST;
 /// Below this, a part's share e^(−x) of its first length (`share`) lies
 /// within x² of the longest that meets its bound, and is taken as it is.
 const NEWTON: f64 = 1.0 / 256.0;
+
+/// 1.94, above √((π/4 − ln cos(π/4))² + (π/2)²) = 1.936: the bound of the
+/// logarithm of the periods' series on Cauchy's disk ([`Piece`]'s bounds).
+const CAUCHY: f64 = 1.94;
+
+/// Nz above which log₂ S is taken without 2^(Nz), which could overflow
+/// ([`log2_periods`]).
+const LARGE: f64 = 512.0;
+
+/// log₂ S(z), S(z) = Σ 2^(jz) over j from 0 to N − 1 = (2^(Nz) − 1)/(2^z −
+/// 1), the geometric series of N whole periods (MATH §2.5): log₂ N at z = 0;
+/// log₂ of exp2m1(Nz)/exp2m1(z) where Nz is at most 512, of either sign; and
+/// beyond, where 2^(Nz) could overflow, (N − 1)z + L, L = −log₂(1 − 2^(−z))
+/// with 1 − 2^(−z) = −exp2m1(−z), which leaves out log₂(1 − 2^(−Nz)), below
+/// 2⁻⁵¹¹ in magnitude, of a sum above (N − 1)z ≥ Nz/2 > 256.
+///
+/// Up to 512, each exp2m1 is within 1 ulp, 2u, and the quotient within u: the
+/// logarithm within 7.3u + 2u|log₂ S| absolutely; Nz rounds within u|Nz|,
+/// which moves the result by u(|Nz| + 1.45) at most, ∂log₂ S/∂(Nz) being at
+/// most 1 + 1/(|Nz| ln 2). Beyond, (N − 1)z rounds within u(N − 1)z, L within
+/// 2.9u + 1.62u·L, and their sum, log₂ S, within u log₂ S, both terms being
+/// positive: within u(2.9 + 2.62 log₂ S), at most u(9 + 2 log₂ S + Nz), as L
+/// is below 46 where N is below 2⁵³. Within u(9 + 2|log₂ S| + |Nz|) in all,
+/// and z's own error, δ relatively, moves it by δ(|Nz| + 1.45) more.
+fn log2_periods(count: f64, z: f64) -> f64 {
+    if z == 0.0 {
+        return log2(count);
+    }
+    let total = finite(count * z);
+    if total > LARGE {
+        finite(finite((count - 1.0) * z) - log2(-exp2m1(-z)))
+    } else {
+        log2(exp2m1(total) / exp2m1(z))
+    }
+}
 
 /// 2⁵³ turns a sample, from which the LFO's phase stands still (MATH §6.1).
 const STILL: f64 = 9_007_199_254_740_992.0;
@@ -117,7 +157,8 @@ pub enum Shape {
 /// start (MATH §7.3), A = σ(PMS)·D the depth of the LFO's pitch, linear in τ,
 /// and ℓ the LFO's wave (§2.4). A piece with a glide ends at or before the
 /// glide reaches its target, ln(1 + 4|d|)/ρ samples on, as the walk ends it
-/// there: its law past that instant is not the glide's.
+/// there: its law past that instant is not the glide's. A piece of the first
+/// of N whole periods of the LFO ([`Periods`]) stands for all N of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Piece {
     /// Its length in samples.
@@ -137,6 +178,24 @@ pub struct Piece {
     pub depth_slope: f64,
     /// ℓ.
     pub shape: Shape,
+    /// The LFO's whole periods that it stands for, none where it stands for
+    /// itself.
+    pub periods: Option<Periods>,
+}
+
+/// The LFO's whole periods that a piece stands for (MATH §2.5): the piece lies
+/// within the first of N whole periods of a stretch of the sample on which no
+/// signal but the LFO's wave has a corner or a jump and no glide moves, so
+/// that from one period to the next λ goes on by T(b + A′ℓ), T the period, at
+/// the same place of each; its pitch is then λ + log₂ S(T(b + A′ℓ)), S(z)
+/// = Σ 2^(jz) over j from 0 to N − 1, the geometric series of the N periods,
+/// and its integral theirs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Periods {
+    /// N, at least 2.
+    pub count: f64,
+    /// The LFO's step s a sample, 1/T.
+    pub step: f64,
 }
 
 /// A part of a sample on which an operator's increment is integrated (MATH
@@ -160,6 +219,9 @@ pub enum Part {
         fixed_pitch: f64,
         /// λ's slope a sample in the fixed mode.
         fixed_slope: f64,
+        /// The LFO's whole periods that it stands for, 1 where it stands for
+        /// itself ([`Periods`]).
+        periods: f64,
     },
     /// λ at the rule's instants of the part.
     Rule {
@@ -171,6 +233,9 @@ pub enum Part {
         pitches: [f64; HIGHEST],
         /// λ at the instants in the fixed mode, the first n of them.
         fixed: [f64; HIGHEST],
+        /// The LFO's whole periods that it stands for, 1 where it stands for
+        /// itself.
+        periods: f64,
     },
 }
 
@@ -190,12 +255,14 @@ impl Part {
                 slope,
                 fixed_pitch,
                 fixed_slope,
+                ..
             } => linear_part(ratio, constant, fixed, length, [pitch, slope, fixed_pitch, fixed_slope]),
             Self::Rule {
                 length,
                 rule,
                 pitches,
                 fixed: fixed_pitches,
+                ..
             } => {
                 let pitches = if fixed { fixed_pitches } else { pitches };
                 rule_part(ratio, constant, length, rule, &pitches)
@@ -208,6 +275,15 @@ impl Part {
     pub const fn length(&self) -> f64 {
         match *self {
             Self::Linear { length, .. } | Self::Rule { length, .. } => length,
+        }
+    }
+
+    /// The LFO's whole periods that it stands for, 1 where it stands for
+    /// itself: the part takes so many times its length of the sample.
+    #[must_use]
+    pub const fn periods(&self) -> f64 {
+        match *self {
+            Self::Linear { periods, .. } | Self::Rule { periods, .. } => periods,
         }
     }
 }
@@ -359,13 +435,7 @@ fn parts_of_rule(rule: Rule, bell: f64, first_bound: f64, length: f64) -> f64 {
 /// first, from six bounds, and taken where one part of it suffices, as it does
 /// wherever the signals move on their scales.
 pub(crate) fn sizing(bounds: impl Fn(usize) -> [f64; ORDERS], length: f64) -> Sizing {
-    let six = bounds(6);
-    let three = parts_of_rule(
-        Rule::THREE,
-        bell([six[0], six[1], six[2], six[3], six[4], six[5]]),
-        six[0],
-        length,
-    );
+    let three = three_parts(&bounds(6), length);
     if three <= 1.0 {
         return Sizing::ONE;
     }
@@ -373,7 +443,7 @@ pub(crate) fn sizing(bounds: impl Fn(usize) -> [f64; ORDERS], length: f64) -> Si
     let bells = bells(&all);
     let higher = Rule::all().skip(1).map(|rule| Sizing {
         rule,
-        parts: parts_of_rule(rule, bells[2 * rule.order()], all[0], length),
+        parts: higher_parts(rule, &all, &bells, length),
     });
     fewest(
         Sizing {
@@ -382,6 +452,34 @@ pub(crate) fn sizing(bounds: impl Fn(usize) -> [f64; ORDERS], length: f64) -> Si
         },
         higher,
     )
+}
+
+/// The 3-point rule's parts from six bounds ([`parts_of_rule`]), beyond every
+/// integer where a bound or B₆ passes binary64's largest finite number, at
+/// which they are held: a bound so held is less than it is, and the parts that
+/// it would give fewer than the rule needs.
+fn three_parts(six: &[f64; ORDERS], length: f64) -> f64 {
+    let bell = bell([six[0], six[1], six[2], six[3], six[4], six[5]]);
+    if six[..6].iter().any(|bound| *bound >= f64::MAX) || bell >= f64::MAX {
+        return f64::INFINITY;
+    }
+    parts_of_rule(Rule::THREE, bell, six[0], length)
+}
+
+/// An n-point rule's parts from the bounds and their Bell polynomials
+/// ([`parts_of_rule`]), beyond every integer where one of the first 2n
+/// bounds, or of B₀ … B₂ₙ, passes binary64's largest finite number, as
+/// [`three_parts`] has it.
+fn higher_parts(rule: Rule, bounds: &[f64; ORDERS], bells: &[f64; ORDERS + 1], length: f64) -> f64 {
+    let orders = 2 * rule.order();
+    if bounds[..orders]
+        .iter()
+        .chain(&bells[..=orders])
+        .any(|value| *value >= f64::MAX)
+    {
+        return f64::INFINITY;
+    }
+    parts_of_rule(rule, bells[orders], bounds[0], length)
 }
 
 /// Of sizings in ascending order of their rules, the one whose parts take the
@@ -426,6 +524,10 @@ impl Piece {
     /// A·ℓ at the start and its slope, A′ℓ or Aℓ′, round within u each, and
     /// their sums with P and b within u each: λ(0) within u(|A₀ℓ₀| + |λ(0)|),
     /// and the slope within u(|A′ℓ₀| + |Aℓ′| + |λ′|).
+    ///
+    /// For whole periods ([`Periods`]) the line takes their shift
+    /// ([`Piece::shifts`]), which holds still with the wave or, where the wave
+    /// moves, with the depth, which then holds still and takes no wave.
     fn linear(&self) -> Option<[f64; 4]> {
         let pitch = if self.glide == 0.0 {
             self.pitch
@@ -435,7 +537,32 @@ impl Piece {
             return None;
         };
         let (lfo, lfo_slope) = self.lfo_line()?;
-        Some([finite(pitch + lfo), finite(self.slope + lfo_slope), lfo, lfo_slope])
+        let held = match self.shape {
+            Shape::Constant(value) => value,
+            Shape::Sine { turns, step: 0.0 } => -sin2pi(turns),
+            Shape::Linear { .. } | Shape::Sine { .. } => 0.0,
+        };
+        let (shift, fixed_shift) = self.shifts(held);
+        Some([
+            finite(finite(pitch + lfo) + shift),
+            finite(self.slope + lfo_slope),
+            finite(lfo + fixed_shift),
+            lfo_slope,
+        ])
+    }
+
+    /// The shifts of the pitch that whole periods take at a value ℓ of the
+    /// wave, in the ratio mode and in the fixed mode: log₂ S(z) at z = (b +
+    /// A′ℓ)/s and at z = A′ℓ/s ([`log2_periods`]), each z within 3u of itself;
+    /// 0 where the piece stands for itself.
+    fn shifts(&self, wave: f64) -> (f64, f64) {
+        let Some(periods) = self.periods else {
+            return (0.0, 0.0);
+        };
+        let moved = finite(self.depth_slope * wave);
+        let ratio = finite(finite(self.slope + moved) / periods.step);
+        let fixed = finite(moved / periods.step);
+        (log2_periods(periods.count, ratio), log2_periods(periods.count, fixed))
     }
 
     /// The LFO's pitch A·ℓ as a line where it is linear on the piece, its
@@ -534,7 +661,73 @@ impl Piece {
                 }
             }
         }
-        bounds.map(|bound| finite(bound * LN_2))
+        let mut bounds = bounds.map(|bound| finite(bound * LN_2));
+        if let Some(periods) = self.periods {
+            let shift = self.periods_bounds(periods, orders);
+            for (bound, term) in bounds.iter_mut().zip(shift) {
+                *bound = finite(*bound + term);
+            }
+        }
+        bounds
+    }
+
+    /// Bounds of the first m derivatives of ln S(t(σ)) on the piece, the
+    /// periods' shift in nepers, t = T ln 2·(b + A′ℓ): by Faà di Bruno, the
+    /// k-th derivative is Σₘ K⁽ᵐ⁾(t)·Bₖ,ₘ(t′, t″, …), K = ln S as a function of
+    /// t, whose m-th derivative is the m-th cumulant of the periods' index j
+    /// from 0 to L = N − 1 weighed by e^(jt): its mean, from 0 to L, for m = 1,
+    /// and for m ≥ 2 at most 1.94·m!·(2L/π)ᵐ, Cauchy's estimate on a disk of
+    /// radius π/(2L) about t, where e^(w(j − L/2)) keeps a real part of at
+    /// least e^(−π/4)·cos(π/4) and a modulus of at most e^(π/4), so that the
+    /// logarithm of its mean stays within √((π/4 − ln cos(π/4))² + (π/2)²) <
+    /// 1.94. With |t⁽ⁱ⁾| ≤ αωⁱ for a sine, α = T ln 2·|A′| and ω = 2πs, Bₖ,ₘ
+    /// is at most αᵐωᵏS(k, m), S the Stirling numbers of the second kind; for
+    /// a linear wave t is linear, t′ = T ln 2·A′ℓ′, and only K⁽ᵏ⁾t′ᵏ is left;
+    /// for a wave that holds still, or a depth that does, t holds still and
+    /// every derivative is 0.
+    fn periods_bounds(&self, periods: Periods, orders: usize) -> [f64; ORDERS] {
+        let orders = orders.min(ORDERS);
+        let mut bounds = [0.0; ORDERS];
+        let spread = finite(periods.count - 1.0);
+        let scale = finite(2.0 * spread / PI);
+        let alpha = finite(LN_2 * self.depth_slope.abs() / periods.step);
+        // The m-th cumulant's bound times x^m.
+        let cumulant = |order: usize, x: f64| {
+            if order == 1 {
+                return finite(spread * x);
+            }
+            let mut term = CAUCHY;
+            for m in 1..=order {
+                term = finite(finite(term * count_of(m)) * finite(scale * x));
+            }
+            term
+        };
+        match self.shape {
+            Shape::Constant(_) => {}
+            Shape::Linear { slope, .. } => {
+                let first = finite(alpha * slope.abs());
+                for (order, bound) in (1..).zip(bounds.iter_mut().take(orders)) {
+                    *bound = cumulant(order, first);
+                }
+            }
+            Shape::Sine { step, .. } => {
+                let omega = finite(TAU * step.abs());
+                // S(k, m) for k up to the orders, row by row.
+                let mut stirling = [0.0; ORDERS + 1];
+                stirling[0] = 1.0;
+                let mut power = 1.0;
+                for (order, bound) in (1..).zip(bounds.iter_mut().take(orders)) {
+                    for m in (1..=order).rev() {
+                        stirling[m] = finite(count_of(m).mul_add(stirling[m], stirling[m - 1]));
+                    }
+                    stirling[0] = 0.0;
+                    power = finite(power * omega);
+                    let sum = (1..=order).fold(0.0, |sum, m| finite(sum + finite(stirling[m] * cumulant(m, alpha))));
+                    *bound = finite(sum * power);
+                }
+            }
+        }
+        bounds
     }
 
     /// The rule and the parts on which the piece is integrated (MATH §2.5):
@@ -551,7 +744,9 @@ impl Piece {
     /// within 0.3 % of the longest length that does: the count passes the
     /// fewest by 0.3 % at most. A count, at least 1, which may be beyond every
     /// integer, or +∞, where the piece's signals move far beyond their
-    /// scales.
+    /// scales, and an order of which one of the first 2n bounds or of B₀ …
+    /// B₂ₙ passes binary64's largest finite number takes none, its bounds
+    /// being held there below what they are.
     #[must_use]
     pub fn sizing(&self) -> Sizing {
         if self.linear().is_some() {
@@ -568,16 +763,10 @@ impl Piece {
             return 1.0;
         }
         if rule == Rule::THREE {
-            let six = self.bounds(6);
-            return parts_of_rule(
-                rule,
-                bell([six[0], six[1], six[2], six[3], six[4], six[5]]),
-                six[0],
-                self.length,
-            );
+            return three_parts(&self.bounds(6), self.length);
         }
         let all = self.bounds(ORDERS);
-        parts_of_rule(rule, bells(&all)[2 * rule.order()], all[0], self.length)
+        higher_parts(rule, &all, &bells(&all), self.length)
     }
 
     /// The voice's λ at τ samples into the piece, in the ratio mode and in the
@@ -609,7 +798,12 @@ impl Piece {
             Shape::Sine { turns, step } => -sin2pi(turns_after(turns, step, samples)),
         };
         let lfo = finite(depth * wave);
-        (finite(finite(envelope + glide) + lfo), lfo)
+        let pitch = finite(finite(envelope + glide) + lfo);
+        if self.periods.is_none() {
+            return (pitch, lfo);
+        }
+        let (shift, fixed_shift) = self.shifts(wave);
+        (finite(pitch + shift), finite(lfo + fixed_shift))
     }
 
     /// The index-th of `count` parts of the piece under a rule, from 0: the
@@ -623,6 +817,7 @@ impl Piece {
     /// there by its slope times that.
     #[must_use]
     pub fn part(&self, rule: Rule, count: u32, index: u32) -> Part {
+        let periods = self.periods.map_or(1.0, |periods| periods.count);
         if let Some([pitch, slope, fixed_pitch, fixed_slope]) = self.linear() {
             return Part::Linear {
                 length: self.length,
@@ -630,6 +825,7 @@ impl Piece {
                 slope,
                 fixed_pitch,
                 fixed_slope,
+                periods,
             };
         }
         let count = count.max(1);
@@ -652,6 +848,7 @@ impl Piece {
             rule,
             pitches,
             fixed,
+            periods,
         }
     }
 }
@@ -665,6 +862,8 @@ enum Held {
         length: f64,
         /// λ at its start and its slope, in the ratio mode and the fixed mode.
         line: [f64; 4],
+        /// The LFO's whole periods that it stands for.
+        periods: f64,
     },
     /// A ruled part: its length, its rule and where its pitches begin.
     Rule {
@@ -674,6 +873,8 @@ enum Held {
         rule: Rule,
         /// The place of its first pitch.
         first: usize,
+        /// The LFO's whole periods that it stands for.
+        periods: f64,
     },
 }
 
@@ -751,7 +952,7 @@ impl Parts {
     pub fn get(&self, index: usize) -> Option<Part> {
         let held = self.held.get(index)?;
         Some(match *held {
-            Held::Linear { length, line } => {
+            Held::Linear { length, line, periods } => {
                 let [pitch, slope, fixed_pitch, fixed_slope] = line;
                 Part::Linear {
                     length,
@@ -759,9 +960,15 @@ impl Parts {
                     slope,
                     fixed_pitch,
                     fixed_slope,
+                    periods,
                 }
             }
-            Held::Rule { length, rule, first } => {
+            Held::Rule {
+                length,
+                rule,
+                first,
+                periods,
+            } => {
                 let (mut pitches, mut fixed) = ([0.0; HIGHEST], [0.0; HIGHEST]);
                 let last = first + rule.order();
                 pitches[..rule.order()].copy_from_slice(&self.pitches[first..last]);
@@ -771,6 +978,7 @@ impl Parts {
                     rule,
                     pitches,
                     fixed,
+                    periods,
                 }
             }
         })
@@ -795,8 +1003,10 @@ impl Parts {
     pub fn increment(&self, ratio: f64, constant: f64, fixed: bool) -> f64 {
         self.held.iter().fold(0.0, |sum, held| {
             let increment = match *held {
-                Held::Linear { length, line } => linear_part(ratio, constant, fixed, length, line),
-                Held::Rule { length, rule, first } => {
+                Held::Linear { length, line, .. } => linear_part(ratio, constant, fixed, length, line),
+                Held::Rule {
+                    length, rule, first, ..
+                } => {
                     let pitches = if fixed { &self.fixed } else { &self.pitches };
                     rule_part(ratio, constant, length, rule, &pitches[first..first + rule.order()])
                 }
@@ -824,15 +1034,18 @@ impl Parts {
                 slope,
                 fixed_pitch,
                 fixed_slope,
+                periods,
             } => self.held.push(Held::Linear {
                 length,
                 line: [pitch, slope, fixed_pitch, fixed_slope],
+                periods,
             }),
             Part::Rule {
                 length,
                 rule,
                 pitches,
                 fixed,
+                periods,
             } => {
                 let first = self.pitches.len();
                 if first + rule.order() > self.pitches.capacity() {
@@ -840,7 +1053,12 @@ impl Parts {
                 }
                 self.pitches.extend_from_slice(&pitches[..rule.order()]);
                 self.fixed.extend_from_slice(&fixed[..rule.order()]);
-                self.held.push(Held::Rule { length, rule, first });
+                self.held.push(Held::Rule {
+                    length,
+                    rule,
+                    first,
+                    periods,
+                });
             }
         }
     }
@@ -950,6 +1168,11 @@ pub struct Signals<'a> {
     pub controllers: Limited,
     /// The engine's rate fₑ.
     pub sample_rate: f64,
+    /// The highest of the voice's operators' constants c, in octaves (MATH
+    /// §2.2, §2.3): whole periods are taken together only where c, λ's largest
+    /// magnitude on them and log₂ N sum to 1023 octaves at most, as the pitch
+    /// is held there ([`Periods`]).
+    pub highest: f64,
 }
 
 impl Signals<'_> {
@@ -1244,7 +1467,7 @@ fn earliest(samples: f64, end: f64, changes: [Option<f64>; 6]) -> f64 {
 fn walk(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) -> bool {
     parts.clear();
     let mut budget = f64::from(parts.limit);
-    pieces_of(from, length, signals, budget, |_, piece| {
+    pieces_of(from, length, signals, (budget, true), |_, piece| {
         let sizing = piece.sizing();
         let cost = sizing.cost();
         if cost > budget {
@@ -1263,16 +1486,22 @@ fn walk(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) ->
 /// signal has a corner or a jump (MATH §2.5), each given to `visit` with the
 /// samples from the span's start to its start, while `visit` takes it: false
 /// where it does not, and at once where the LFO's wave has as many corners
-/// and edges in the span as `limit`, each of which would take a piece.
+/// and edges in the span as `limit`, each of which would take a piece, and
+/// its periods are not taken together. With `periods`, the walk takes the
+/// LFO's whole periods together where it turns twice or more on a stretch on
+/// which nothing else has a corner or a jump and no glide moves
+/// ([`whole_periods`]): it gives the first period's pieces, which stand for
+/// the N ([`Periods`]), and goes on from the stretch's start plus N/s.
 fn pieces_of(
     from: Instant,
     length: f64,
     signals: &Signals<'_>,
-    limit: f64,
+    (limit, periods): (f64, bool),
     mut visit: impl FnMut(f64, &Piece) -> bool,
 ) -> bool {
     let grid = Grid::new(signals.lfo, signals.wave, from);
-    if grid.cells() * length >= limit {
+    let summable = periods && grid.step > 0.0 && signals.wave != Wave::SampleAndHold;
+    if !summable && grid.cells() * length >= limit {
         return false;
     }
     let mut envelope = signals.pitch_envelope;
@@ -1280,6 +1509,9 @@ fn pieces_of(
     let fade = Fade::new(signals.lfo.fading(from));
     let corner = saturating_fade(signals.depth, signals.controllers).and_then(|fade_at| fade.reaching(fade_at));
     let mut samples = 0.0;
+    // The first of N whole periods, while the walk is within it: where it
+    // ends, where the walk goes on after the N, and the periods.
+    let mut whole: Option<(f64, f64, Periods)> = None;
     while samples < length {
         let at = landing(from, samples, [envelope.corner(), portamento.end()]);
         advance(
@@ -1291,44 +1523,89 @@ fn pieces_of(
         );
         let since = |instant: Option<Instant>| instant.map(|instant| instant.samples_since(from));
         let cell = grid.cell(samples);
-        let next = earliest(
+        let window = earliest(
             samples,
             length,
             [
                 since(envelope.corner()),
                 since(portamento.end()),
-                grid.next(cell),
+                None,
                 Some(fade.rise),
                 Some(fade.full),
                 corner,
             ],
         );
-        let length = next - samples;
-        let middle = samples + length / 2.0;
         let moving = envelope.corner().is_some_and(|corner| corner > at);
         let glide = portamento.glide(at).filter(|(offset, _)| *offset != 0.0);
         let held = match portamento {
             Portamento::Glissando(glissando) => glissando.offset() / 12.0,
             Portamento::Still | Portamento::Glide(_) => 0.0,
         };
+        let pitch = finite(envelope.level(at) + held);
+        let slope = if moving { envelope.slope() } else { 0.0 };
+        if summable && whole.is_none() && glide.is_none_or(|(_, rate)| rate <= 0.0) {
+            // λ's largest magnitude over the window: its pitch with a glide
+            // that holds still and its line at the start, and the depth at the
+            // ends, between which it is linear.
+            let still = glide.map_or(0.0, |(offset, _)| offset);
+            let span = window - samples;
+            let depths = [samples, window].map(|end| signals.depth_at(fade.at(end, samples + span / 2.0)).abs());
+            let line = finite(finite(pitch + still).abs() + finite(slope.abs() * span));
+            let largest = finite(line + depths[0].max(depths[1]));
+            whole = whole_periods(samples, window, grid.step, finite(signals.highest + largest));
+        }
+        let end = whole.map_or(window, |(end, _, _)| end);
+        let next = earliest(samples, end, [grid.next(cell), None, None, None, None, None]);
+        let length = next - samples;
+        let middle = samples + length / 2.0;
         let depth = signals.depth_at(fade.at(samples, middle));
         let depth_end = signals.depth_at(fade.at(next, middle));
         let piece = Piece {
             length,
-            pitch: finite(envelope.level(at) + held),
-            slope: if moving { envelope.slope() } else { 0.0 },
+            pitch,
+            slope,
             glide: glide.map_or(0.0, |(offset, _)| offset),
             rate: glide.map_or(0.0, |(_, rate)| rate),
             depth,
             depth_slope: finite(depth_end - depth) / length,
             shape: grid.shape(signals.lfo, signals.wave, cell, samples),
+            periods: whole.map(|(_, _, periods)| periods),
         };
         if !visit(samples, &piece) {
             return false;
         }
         samples = next;
+        if let Some((end, after, _)) = whole
+            && next >= end
+        {
+            samples = after;
+            whole = None;
+        }
     }
     true
+}
+
+/// The LFO's whole periods within a window of a span, from τ samples to the
+/// window's end, on which no signal but the LFO's wave has a corner or a jump
+/// and no glide moves (MATH §2.5): N, the whole turns that the LFO's phase
+/// makes on the window, which N/s keeps within it; where N is 2 at least and
+/// the voice's highest pitch over the window, its highest constant and λ's
+/// largest magnitude there, `highest`, lies log₂ N or more below 1023
+/// octaves, so that no operator's pitch reaches 1023 octaves on the periods,
+/// their shift included: the first period's end, τ + 1/s, the instant after
+/// the N, τ + N/s, and the periods.
+fn whole_periods(samples: f64, window: f64, step: f64, highest: f64) -> Option<(f64, f64, Periods)> {
+    if step <= 0.0 {
+        return None;
+    }
+    let mut count = finite((window - samples) * step).floor();
+    while count >= 2.0 && samples + count / step > window {
+        count -= 1.0;
+    }
+    if count < 2.0 || finite(highest + log2(count)) > HIGHEST_PITCH {
+        return None;
+    }
+    Some((samples + 1.0 / step, samples + count / step, Periods { count, step }))
 }
 
 /// A count of parts within the budget as a u32: at most `osc.max_pieces`.
@@ -1381,6 +1658,7 @@ fn fallback(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
             rule: Rule::THREE,
             pitches,
             fixed,
+            periods: 1.0,
         });
     }
 }
@@ -1682,7 +1960,7 @@ impl Keys {
             .unwrap_or(usize::MAX)
             .min(self.pieces.capacity());
         let pieces = &mut self.pieces;
-        self.walked = pieces_of(from, length, signals, f64::from(self.limit), |start, piece| {
+        self.walked = pieces_of(from, length, signals, (f64::from(self.limit), false), |start, piece| {
             if pieces.len() >= most {
                 return false;
             }

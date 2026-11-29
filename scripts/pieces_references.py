@@ -20,16 +20,21 @@ document: the closed form's 12u, the rule's truncation below 2^-60 of each part'
 instants, and the errors of the pitches that the pieces give the closed form and the rule, but for the rule's own
 rounding, which depends on the rule that the engine takes and which the test adds; and, for each n-point rule, n from
 3 to 16, the fewest equal parts on which the rule's condition of MATH §2.5 holds, its bounds exact at the binary64
-numbers. It writes crates/keptone-engine/tests/data/pieces.txt: on each line the wave's kind, the piece's numbers, the
-operator's, the exact value as a double-double, the bound and the fewest parts, every number as the 16 hexadecimal
+numbers. Pieces of the first of N whole periods of the LFO stand for all N: their exact value is the integral of
+2^(c + lambda) S_N(z) over the piece, S_N the geometric series of the periods and z the pitch's step from one period
+to the next, which for N up to 16 must agree with the N periods' integrals summed apart. It writes
+crates/keptone-engine/tests/data/pieces.txt: on each line the wave's kind, the piece's numbers, the operator's, the
+exact value as a double-double, the bound, the fewest parts and the periods, every number as the 16 hexadecimal
 digits of its binary64. The inputs are special points and draws of SplitMix64 from a fixed seed, so that the file is
 the same every time.
 """
 
 import math
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import cache
 from pathlib import Path
 
 import mpmath
@@ -40,6 +45,9 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "pieces.txt"
 SEED = 0x7069656365
 PIECES = 1200
+PERIODIC = 360
+CAUCHY = 1.94
+DIRECT = 16
 RATES = [8000.0, 22050.0, 44100.0, 48000.0, 96000.0, 192000.0]
 U = 2.0**-53
 TRUNCATION = 2016000.0 / 2.0**60
@@ -60,9 +68,10 @@ HEADER = """\
 # second the wave's value and slope, its value alone, or its turns and step,
 # fixed 1 for the fixed mode and 0 for the ratio mode; then the exact increment
 # as a double-double (high, low), the bound of keptone-engine's error but for
-# the rule's own rounding, and the fewest parts on which MATH §2.5's condition
-# holds for each n-point rule, n from 3 to 16, every number the binary64 bits
-# in hexadecimal.
+# the rule's own rounding, the fewest parts on which MATH §2.5's condition
+# holds for each n-point rule, n from 3 to 16, and the LFO's whole periods
+# that the piece stands for, N and the step s (0 and 0 for a piece that stands
+# for itself), every number the binary64 bits in hexadecimal.
 """
 
 
@@ -80,6 +89,31 @@ class Piece:
     depth_slope: float
     first: float
     second: float
+    whole: float = 0.0
+    step: float = 0.0
+
+    def periodic(self) -> bool:
+        """Whether the piece stands for N whole periods of the LFO."""
+        return self.whole >= 2
+
+    def shifted(self) -> bool:
+        """Whether the periods' shift moves on the piece: where the fade moves the depth and the wave moves."""
+        return self.periodic() and self.kind != "constant" and self.depth_slope != 0
+
+    def wave_at(self, t: mpmath.mpf) -> mpmath.mpf:
+        """The wave at t samples into the piece, exactly at the binary64 numbers."""
+        if self.kind == "constant":
+            return mpmath.mpf(self.first)
+        if self.kind == "linear":
+            return mpmath.mpf(self.first) + mpmath.mpf(self.second) * t
+        return -mpmath.sinpi(2 * (mpmath.mpf(self.first) + mpmath.mpf(self.second) * t))
+
+    def z(self, t: mpmath.mpf, *, fixed: bool) -> mpmath.mpf:
+        """The pitch's step from one period to the next at t, T(b + A'l), or T A'l in the fixed mode, exactly."""
+        moved = mpmath.mpf(self.depth_slope) * self.wave_at(t)
+        if not fixed:
+            moved += mpmath.mpf(self.slope)
+        return moved / mpmath.mpf(self.step)
 
     def ends(self, start: float, slope: float) -> float:
         """The largest magnitude of a linear quantity at the piece's ends, as the engine takes it."""
@@ -102,6 +136,8 @@ class Piece:
         elif self.kind == "linear" and self.depth_slope == 0:
             lfo, lfo_slope = self.depth * self.first, self.depth * self.second
         else:
+            return None
+        if self.shifted():
             return None
         return pitch + lfo, self.slope + lfo_slope, lfo, lfo_slope, folded
 
@@ -152,17 +188,24 @@ class Piece:
         part = first * math.exp(-x1 * first / 6)
         return max(1.0, math.ceil(self.length / part))
 
-    def minimal(self) -> list[int]:
+    def minimal(self) -> list[float]:
         """For each n-point rule, n from 3 to 16, the fewest equal parts on which MATH's condition holds,
         h^(2n) B_2n e^(a1 h) <= 2^-60 K_n, B_2n the complete Bell polynomial of the bounds a1 to a_2n of lambda ln 2's
-        derivatives and K_n = (2n + 1)((2n)!)^3/(n!)^4, all exact at the binary64 numbers; 1 for a line."""
+        derivatives and K_n = (2n + 1)((2n)!)^3/(n!)^4, all exact at the binary64 numbers; 1 for a line; and beyond
+        every integer where a bound or a Bell polynomial up to B_2n passes binary64's largest finite number, as
+        keptone-engine takes it."""
         if self.linear() is not None:
             return [1 for _ in ORDERS]
         exact_bounds = self.exact_bounds()
         bells = complete_bell(exact_bounds)
         fewest = []
+        largest = mpmath.mpf(sys.float_info.max)
         for n in ORDERS:
             bell = bells[2 * n]
+            if any(value >= largest for value in [*exact_bounds[: 2 * n], *bells[: 2 * n + 1]]):
+                # Beyond binary64's range, where keptone-engine takes no part of the order.
+                fewest.append(math.inf)
+                continue
             if bell == 0:
                 fewest.append(1)
                 continue
@@ -201,7 +244,34 @@ class Piece:
             omega = 2 * mpmath.pi * abs(m(self.second))
             for k in range(orders):
                 bounds[k] += depth * omega ** (k + 1) + (k + 1) * depth_slope * omega**k
-        return [bound * mpmath.log(2) for bound in bounds]
+        bounds = [bound * mpmath.log(2) for bound in bounds]
+        if self.shifted():
+            bounds = [a + b for a, b in zip(bounds, self.shift_bounds(orders), strict=True)]
+        return bounds
+
+    def shift_bounds(self, orders: int) -> list[mpmath.mpf]:
+        """keptone-engine's bounds of the derivatives of ln S_N(t(sigma)), the periods' shift in nepers, in exact
+        arithmetic: the cumulants' bounds, N - 1 for the first and 1.94 m! (2(N - 1)/pi)^m beyond, through Faa di
+        Bruno's formula, with t's derivatives T ln 2 |A'| times the wave's."""
+        m = mpmath.mpf
+        spread = m(self.whole) - 1
+        scale = 2 * spread / mpmath.pi
+        alpha = mpmath.log(2) * abs(m(self.depth_slope)) / m(self.step)
+
+        def cumulant(order: int, x: mpmath.mpf) -> mpmath.mpf:
+            if order == 1:
+                return spread * x
+            return m(CAUCHY) * mpmath.factorial(order) * (scale * x) ** order
+
+        if self.kind == "linear":
+            first = alpha * abs(m(self.second))
+            return [cumulant(k, first) for k in range(1, orders + 1)]
+        omega = 2 * mpmath.pi * abs(m(self.second))
+        out = []
+        for k in range(1, orders + 1):
+            total = sum(stirling(k, j) * cumulant(j, alpha) for j in range(1, k + 1))
+            out.append(total * omega**k)
+        return out
 
     def moving(self, t: mpmath.mpf, *, fixed: bool) -> mpmath.mpf:
         """lambda at t samples into the piece, exactly at the binary64 numbers."""
@@ -237,6 +307,42 @@ class Piece:
         return [length * k / intervals for k in range(intervals + 1)]
 
 
+@cache
+def stirling(n: int, k: int) -> int:
+    """The Stirling number of the second kind S(n, k)."""
+    return sum((-1) ** i * math.comb(k, i) * (k - i) ** n for i in range(k + 1)) // math.factorial(k)
+
+
+def series(count: float, z: mpmath.mpf) -> mpmath.mpf:
+    """S_N(z), the sum of 2^(jz) over j from 0 to N - 1, exactly."""
+    if z == 0:
+        return mpmath.mpf(count)
+    rate = z * mpmath.log(2)
+    return mpmath.expm1(mpmath.mpf(count) * rate) / mpmath.expm1(rate)
+
+
+def periodic_exact(piece: Piece, ratio: float, constant: float, *, fixed: bool) -> mpmath.mpf:
+    """r times the integral of 2^(c + lambda) over the piece and the N - 1 periods after it, lambda going on by z from
+    one period to the next at each place of the piece: over the piece, 2^(c + lambda) times S_N(z) by quadrature;
+    and for N up to 16 the N integrals summed apart, which must agree with it."""
+    c = mpmath.mpf(constant)
+    splits = piece.splits()
+    value = mpmath.quad(
+        lambda t: mpmath.power(2, c + piece.moving(t, fixed=fixed)) * series(piece.whole, piece.z(t, fixed=fixed)),
+        splits,
+    )
+    if piece.whole <= DIRECT:
+        apart = mpmath.mpf(0)
+        for j in range(int(piece.whole)):
+            apart += mpmath.quad(
+                lambda t, j=j: mpmath.power(2, c + piece.moving(t, fixed=fixed) + j * piece.z(t, fixed=fixed)), splits
+            )
+        if abs(apart - value) > mpmath.mpf(10) ** -30 * abs(apart):
+            message = "the periods' series against their sum"
+            raise ValueError(message)
+    return mpmath.mpf(ratio) * value
+
+
 def complete_bell(bounds: list[mpmath.mpf]) -> list[mpmath.mpf]:
     """The complete Bell polynomials B_0 to B_m of the bounds, by B_(m+1) = sum over k of C(m, k) a_(k+1) B_(m-k)."""
     bells = [mpmath.mpf(1)]
@@ -248,6 +354,8 @@ def complete_bell(bounds: list[mpmath.mpf]) -> list[mpmath.mpf]:
 def exact(piece: Piece, ratio: float, constant: float, *, fixed: bool) -> mpmath.mpf:
     """r times the integral of 2^(c + lambda) over the piece, by quadrature, or in closed form where lambda is a
     line."""
+    if piece.periodic():
+        return periodic_exact(piece, ratio, constant, fixed=fixed)
     c = mpmath.mpf(constant)
     if piece.glide == 0 and piece.kind != "sine" and (piece.depth_slope == 0 or piece.kind == "constant"):
         start = piece.moving(mpmath.mpf(0), fixed=fixed)
@@ -288,7 +396,35 @@ def bound(piece: Piece, constant: float, value: mpmath.mpf, *, fixed: bool) -> f
         slope = piece.bounds()[0] / log2
         error += 3 * U * piece.length * slope
         relative = 2.0**-60 + U + log2 * error
+    if piece.periodic():
+        relative += log2 * shift_error(piece, constant, fixed=fixed)
     return relative * float(abs(value)) * (1 + 1e-6) + 2 * 2.0**-1074
+
+
+def shift_error(piece: Piece, constant: float, *, fixed: bool) -> float:
+    """The error in octaves of the periods' shift that keptone-engine adds to the pitch, as its functions document it:
+    log2 S_N within u(9 + 2|log2 S_N| + |Nz|), z's three roundings moving it by 3u(|Nz| + 1.45), the wave's error moving
+    z by A'/s times it and the shift by (N - 1) times that, and the shift's sum with the pitch and its sum with the
+    operator's constant within u of their magnitudes each."""
+    if piece.kind == "constant":
+        waves = [mpmath.mpf(piece.first)]
+    elif piece.kind == "linear":
+        waves = [mpmath.mpf(piece.first), mpmath.mpf(piece.first) + mpmath.mpf(piece.second) * mpmath.mpf(piece.length)]
+    else:
+        waves = [mpmath.mpf(-1), mpmath.mpf(1)]
+    moved = [mpmath.mpf(piece.depth_slope) * w + (0 if fixed else mpmath.mpf(piece.slope)) for w in waves]
+    zs = [x / mpmath.mpf(piece.step) for x in moved]
+    shift = max(abs(float(mpmath.log(series(piece.whole, z), 2))) for z in zs)
+    nz = piece.whole * max(abs(float(z)) for z in zs)
+    wave = ERRORS[piece.kind] * U
+    moving = (piece.whole - 1) * abs(piece.depth_slope) / piece.step * wave
+    largest = (
+        abs(constant)
+        + piece.ends(piece.pitch, piece.slope)
+        + abs(piece.glide)
+        + piece.ends(piece.depth, piece.depth_slope)
+    )
+    return U * (9 + 2 * shift + nz) + 3 * U * (nz + 1.45) + moving + U * (2 * shift + largest)
 
 
 def draw(randoms: Iterator[int], low: float, high: float) -> float:
@@ -397,13 +533,74 @@ def designed() -> list[Piece]:
     ]
 
 
+def periodic_piece(randoms: Iterator[int]) -> Piece:
+    """A piece of the first of N whole periods, as the walk gives them: N from 2 to 16 or far more, the LFO's step N
+    to 4N turns a sample, so that the N periods fit within a sample, a cell of the period of a wave that holds still
+    or is a line, or a part of the period of a sine, the pitch envelope's level and slope, a glide that holds still,
+    and the depth and its fade's slope, on the scales and beyond them."""
+    kind = KINDS[next(randoms) % 3]
+    count = pick(
+        randoms,
+        [
+            lambda: float(2 + next(randoms) % 15),
+            lambda: pick(randoms, [lambda: 100.0, lambda: 1e4, lambda: 1e8, lambda: 3e12]),
+        ],
+    )
+    step = count * draw(randoms, 1.0, 4.0)
+    period = 1.0 / step
+    length = draw(randoms, 0.2, 1.0) * period if kind == "sine" else draw(randoms, 0.05, 0.5) * period
+    pitch = pick(randoms, [lambda: draw(randoms, -4.0, 4.0), lambda: 0.0, lambda: draw(randoms, -20.0, 20.0)])
+    slope = pick(
+        randoms,
+        [lambda: 0.0, lambda: signed(randoms, draw(randoms, 0.0, 11.6 / 8000.0)), lambda: binades(randoms, -30, -4)],
+    )
+    glide = pick(randoms, [lambda: 0.0, lambda: draw(randoms, -2.0, 2.0)])
+    depth = pick(randoms, [lambda: draw(randoms, 0.0, 1.0), lambda: signed(randoms, draw(randoms, 1.0, 6.0))])
+    depth_slope = pick(
+        randoms, [lambda: 0.0, lambda: draw(randoms, 0.0, 1.0 / (0.038 * 8000.0)), lambda: binades(randoms, -20, -3)]
+    )
+    if kind == "constant":
+        first, second = pick(randoms, [lambda: 1.0, lambda: -1.0, lambda: draw(randoms, -1.0, 1.0)]), 0.0
+    elif kind == "linear":
+        first = draw(randoms, -1.0, 1.0)
+        room = (1.0 - first) if next(randoms) & 1 else (-1.0 - first)
+        second = (4.0 if next(randoms) & 1 else 2.0) * step * (1 if room > 0 else -1)
+        if abs(second) * length > abs(room):
+            length = abs(room / second)
+    else:
+        first, second = draw(randoms, 0.0, 1.0), step
+    return Piece(kind, length, pitch, slope, glide, 0.0, depth, depth_slope, first, second, count, step)
+
+
+def designed_periodic() -> list[Piece]:
+    """Pieces of whole periods by hand: a pitch envelope so steep, 1500 octaves a sample, that the shift's exponent Nz
+    passes 1024, beyond which the series is taken without 2^(Nz), for a wave that holds still and for two sines; one
+    falling as fast, whose shift tends to 0; and a fade an octave a sample steep from no depth, a sine's and a
+    triangle's, over two and three periods, whose shift's bounds outweigh the pitch's own, so that the parts follow
+    from the cumulants' bounds. The pitch stays below 1023 octaves on them."""
+    period = 1.0 / 120.0
+    return [
+        Piece("constant", 0.3 * period, -300.0, 1500.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 100.0, 120.0),
+        Piece("constant", 0.3 * period, 300.0, -1500.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 100.0, 120.0),
+        Piece("sine", 0.6 * period, -300.0, 1500.0, 0.0, 0.0, 0.5, 0.0, 0.1, 120.0, 100.0, 120.0),
+        Piece("sine", 0.6 * period, -300.0, 1500.0, 0.0, 0.0, 0.5, 0.0, 0.6, 120.0, 100.0, 120.0),
+        Piece("sine", 0.125, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.3, 4.0, 2.0, 4.0),
+        Piece("sine", 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.7, 6.0, 3.0, 6.0),
+        Piece("linear", 0.06, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, -0.5, 24.0, 3.0, 6.0),
+        Piece("linear", 0.09, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, -0.5, 16.0, 2.0, 4.0),
+    ]
+
+
 def lines(randoms: Iterator[int]) -> Iterator[list[str | float]]:
-    """The references: the designed pieces and drawn ones of each kind, each for a few operators."""
+    """The references: the designed pieces and drawn ones of each kind, each for a few operators, and then pieces of
+    whole periods, drawn and by hand."""
     pieces = designed()
     while len(pieces) < PIECES:
         piece = piece_of(randoms, KINDS[next(randoms) % 3])
         if piece.count() <= 2000:
             pieces.append(piece)
+    pieces += [periodic_piece(randoms) for _ in range(PERIODIC)]
+    pieces += designed_periodic()
     for piece in pieces:
         fewest = [float(count) for count in piece.minimal()]
         for _ in range(2):
@@ -431,6 +628,8 @@ def lines(randoms: Iterator[int]) -> Iterator[list[str | float]]:
                 lo,
                 bound(piece, constant, value, fixed=fixed),
                 *fewest,
+                piece.whole,
+                piece.step,
             ]
             yield [piece.kind, *numbers]
 

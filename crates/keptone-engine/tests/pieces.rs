@@ -22,12 +22,15 @@
 use keptone_engine::control::{Limited, Source, controllers, modulation, pitch_sensitivity};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::peg::{self, PitchEnvelope};
-use keptone_engine::pieces::{Keys, Part, Parts, Piece, Portamento, Shape, Signals, Sizing, advance, sample, span};
+use keptone_engine::pieces::{
+    Keys, Part, Parts, Periods, Piece, Portamento, Shape, Signals, Sizing, advance, sample, span,
+};
 use keptone_engine::pitch::phase::gauss_instants;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::time::Instant;
 use keptone_math::eft::two_sum;
 use keptone_math::quadrature::Rule;
+use keptone_math::{exp2, log2};
 use keptone_model::voice::Wave;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -103,8 +106,11 @@ fn pieces_within_their_bound() {
         else {
             panic!("fifteen numbers first")
         };
-        let fewest = &x[15..];
-        assert_eq!(fewest.len(), 14, "the fewest parts of each rule");
+        let (fewest, whole) = x[15..].split_at(14);
+        let [count, step] = whole[..] else {
+            panic!("the fewest parts of each rule, then the periods")
+        };
+        let periods = (count >= 2.0).then_some(Periods { count, step });
         let shape = match kind.as_str() {
             "constant" => Shape::Constant(first),
             "linear" => Shape::Linear {
@@ -126,6 +132,7 @@ fn pieces_within_their_bound() {
             depth,
             depth_slope,
             shape,
+            periods,
         };
         // The parts: for the rule that the sizing takes, the fewest on which
         // MATH's condition holds, or a few more, 0.3 % at most: the share
@@ -214,6 +221,7 @@ fn a_sine_takes_the_parts_that_math_gives() {
                 turns: 0.0,
                 step: 49.25 / rate,
             },
+            periods: None,
         };
         assert_eq!(piece.parts(Rule::THREE), three, "{rate} Hz");
         assert_eq!(
@@ -235,6 +243,7 @@ fn a_sine_takes_the_parts_that_math_gives() {
         depth: 0.5,
         depth_slope: 1e-3,
         shape: Shape::Constant(-1.0),
+        periods: None,
     };
     assert_eq!(line.sizing(), Sizing::ONE);
     let Part::Linear {
@@ -326,6 +335,7 @@ impl Voice {
             depth: self.depth,
             controllers: self.controllers,
             sample_rate: self.sample_rate,
+            highest: 14.0,
         }
     }
 
@@ -435,12 +445,16 @@ fn checked(parts: &Parts, from: Instant, voice: &Voice) -> usize {
 }
 
 /// Checks the parts of a span of so many samples against the voice's signals:
-/// their lengths tile the span, within the rounding of the pieces' lengths, u
-/// a piece; and at interior instants of each part, the rule's or a linear
-/// part's quarters, λ agrees with the signals' laws within their bound, but
-/// within the uncertainty of a jump of the LFO's wave, its phase's 6u turns
-/// over its step, and that of the instant, which the sum of the lengths before
-/// it carries; returns the parts' count.
+/// their lengths, each times the whole periods that it stands for, tile the
+/// span, within the rounding of the pieces' lengths, u a piece, the walk going
+/// on from a block of whole periods at its start plus N/s, as it does; and at
+/// interior instants of each part that
+/// stands for itself, the rule's or a linear part's quarters, λ agrees with the
+/// signals' laws within their bound, but within the uncertainty of a jump of
+/// the LFO's wave, its phase's 6u turns over its step, and that of the instant,
+/// which the sum of the lengths before it carries; returns the parts' count. A
+/// part of whole periods takes λ with their shift, which
+/// `whole_periods_integrate_as_their_spans` checks.
 fn checked_over(parts: &Parts, from: Instant, span: f64, voice: &Voice) -> usize {
     let (mut start, mut sum_low) = (0.0, 0.0);
     let jumps = matches!(
@@ -449,9 +463,25 @@ fn checked_over(parts: &Parts, from: Instant, span: f64, voice: &Voice) -> usize
     );
     let step = voice.lfo.step();
     let count = parts.len();
+    // A block of whole periods while the parts are within its first period:
+    // its start, its N and how much of the period its parts have covered.
+    let mut block: Option<(f64, f64, f64)> = None;
     for part in parts.iter() {
         let length = part.length();
         assert!(length > 0.0, "a part of no length");
+        if part.periods() > 1.0 {
+            let (begin, count, covered) = block.unwrap_or((start + sum_low, part.periods(), 0.0));
+            assert_eq!(count, part.periods(), "a block of whole periods");
+            let covered = covered + length;
+            if covered >= (1.0 - 1e-9) / step {
+                // The block's end: on from its start plus N/s.
+                (start, sum_low) = (begin + count / step, 0.0);
+                block = None;
+            } else {
+                block = Some((begin, count, covered));
+            }
+            continue;
+        }
         let instants: Vec<(f64, f64, f64)> = match part {
             Part::Linear {
                 pitch,
@@ -495,6 +525,7 @@ fn checked_over(parts: &Parts, from: Instant, span: f64, voice: &Voice) -> usize
         start = sum;
         sum_low += error;
     }
+    assert!(block.is_none(), "a block of whole periods left open");
     let total = start + sum_low;
     assert!(
         (total - span).abs() <= 2.0 * U * real(count),
@@ -615,7 +646,10 @@ fn spans_follow_their_signals() {
             let rest = voice.clone_at(at);
             span(&mut second, at, 1.0 - length, &rest.signals());
             let limits = [&whole, &first, &second].map(|parts| parts.len() >= 256);
-            if smooth && !limits.contains(&true) {
+            let periodic = [&whole, &first, &second]
+                .iter()
+                .any(|parts| parts.iter().any(|part| part.periods() > 1.0));
+            if smooth && !limits.contains(&true) && !periodic {
                 let ((a, a_bound), (b, b_bound), (c, c_bound)) =
                     (increment_of(&first), increment_of(&second), increment_of(&whole));
                 // Each walk's λ lies within the voice's tolerance of the
@@ -686,6 +720,7 @@ fn a_swinging_key_never_holds_still() {
         depth,
         controllers: controllers(&[]),
         sample_rate: rate,
+        highest: 14.0,
     };
     let mut keys = Keys::new(64).expect("memory");
     keys.pitch_walk(Instant::at(100), 52.75, -1.5, &signals(99.0));
@@ -780,9 +815,11 @@ fn pitch_keys_follow_their_signals() {
 
 #[test]
 fn a_span_walks_the_lfo_cells_within_it() {
-    // A triangle whose sample holds some 300 cells, past a budget of 256, and
-    // a span of half the sample, which holds some 150: the sample takes the
-    // rule on equal parts, and the span is walked, each of its cells a part.
+    // A sample and hold whose sample holds some 300 values, past a budget of
+    // 256, and a span of half the sample, which holds some 150: the sample
+    // takes the rule on equal parts, and the span is walked, each of its
+    // values a part. The sample and hold, whose every period has a value of
+    // its own, is the one wave whose whole periods are not taken together.
     let rate = 48_000.0;
     let start = Instant::at(0);
     let parameters = peg::Parameters {
@@ -794,12 +831,12 @@ fn a_span_walks_the_lfo_cells_within_it() {
         lfo.key_on(start, true, 0.0, rate);
         lfo
     };
-    // The speed at which a sample holds 300 half-turn cells, 150 turns, found
-    // by bisection, the step rising with the speed.
+    // The speed at which a sample holds 300 values, 300 turns, found by
+    // bisection, the step rising with the speed.
     let (mut low, mut high) = (0.0, 1e30);
     for _ in 0..200 {
         let middle = f64::midpoint(low, high);
-        if at_speed(middle).step() < 150.0 {
+        if at_speed(middle).step() < 300.0 {
             low = middle;
         } else {
             high = middle;
@@ -810,7 +847,7 @@ fn a_span_walks_the_lfo_cells_within_it() {
         parameters,
         portamento: Portamento::Still,
         lfo: at_speed(high),
-        wave: Wave::Triangle,
+        wave: Wave::SampleAndHold,
         sensitivity: pitch_sensitivity(7.0),
         depth: 99.0,
         controllers: controllers(&[]),
@@ -827,14 +864,15 @@ fn a_span_walks_the_lfo_cells_within_it() {
 #[test]
 fn walks_meet_every_edge() {
     // The LFO's waves of corners and edges at audio rates and their scales'
-    // full depth, from a few corners in a sample to dozens: each sample's
+    // full depth, from none in a sample to a few, below two turns of the LFO a
+    // sample, where no whole periods are taken together: each sample's
     // pieces meet them all, each its own part.
     let mut random = Random(0x6564_6765);
     let mut edges = 0;
     for scenario in 0..48 {
         let rate = [8_000.0, 22_050.0, 48_000.0][scenario % 3];
         let wave = [Wave::Triangle, Wave::SawDown, Wave::SawUp, Wave::Square][scenario / 3 % 4];
-        let speed = random.pick(&[300.0, 700.0, 1500.0, 2500.0]);
+        let speed = random.pick(&[300.0, 700.0, 1000.0, 1100.0]);
         let start = Instant::at(0);
         let parameters = peg::Parameters {
             rates: [99.0; 4],
@@ -861,7 +899,7 @@ fn walks_meet_every_edge() {
         }
     }
     println!("edges: {edges}");
-    assert!(edges > 30_000, "{edges} corners and edges");
+    assert!(edges > 10_000, "{edges} corners and edges");
 }
 
 #[test]
@@ -972,17 +1010,17 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     assert_eq!(covered, 1.0);
     checked(&parts, start, &voice);
     // Just below the step at which the phase stands still, 2⁵³ turns a
-    // sample, the sample's corners lie closer than binary64 tells its phases
-    // apart: the walk takes the rule's equal parts at once.
+    // sample, the sample and hold's values lie closer than binary64 tells its
+    // phases apart: the walk takes the rule's equal parts at once.
     let mut fast = Lfo::new(start, 1.9e11, rate, 7, 0);
     fast.key_on(start, true, 0.0, rate);
     assert!((1_125_899_906_842_624.0..9_007_199_254_740_992.0).contains(&fast.step()));
-    let near = Voice {
+    let mut near = Voice {
         envelope: PitchEnvelope::new(&voice.parameters, start),
         parameters: voice.parameters,
         portamento: Portamento::Still,
         lfo: fast,
-        wave: Wave::Triangle,
+        wave: Wave::SampleAndHold,
         sensitivity: voice.sensitivity,
         depth: 99.0,
         controllers: controllers(&[]),
@@ -994,11 +1032,293 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
         "{:?}",
         parts.get(0)
     );
+    // A triangle and a square there take their whole periods together, some
+    // 7·10¹⁵ of them, on a few parts: ∫2^(Aℓ) over the sample is the mean
+    // over a period, (2^A − 2^(−A))/(2A ln 2) for the triangle, whose ℓ runs
+    // evenly over [−1, 1], and (2^A + 2^(−A))/2 for the square, but for what
+    // is left past the whole periods, less than a period, 2T·2^A at most. The
+    // periods' shift log₂ N, some 52.6, rounds within u of it and its sum with
+    // λ within u of that, which moves the increment by ln 2·u·2·53, beside the
+    // closed form's 12u and the shift's own bound, u(9 + 2·52.6), times ln 2.
+    let depth = near.sensitivity * modulation(near.depth, 1.0, near.controllers).value;
+    let period = 1.0 / near.lfo.step();
+    for (wave, mean) in [
+        (
+            Wave::Triangle,
+            (exp2(depth) - exp2(-depth)) / (2.0 * depth * core::f64::consts::LN_2),
+        ),
+        (Wave::Square, f64::midpoint(exp2(depth), exp2(-depth))),
+    ] {
+        near.wave = wave;
+        sample(&mut parts, start, &near.signals());
+        assert!(parts.len() <= 6, "{} parts", parts.len());
+        assert!(parts.iter().any(|part| part.periods() > 1e15));
+        let increment = parts.increment(1.0, 0.0, false);
+        let bound = core::f64::consts::LN_2 * U * (2.0 * 53.0 + 9.0 + 2.0 * 52.6) * mean + 12.0 * U * mean;
+        assert!(
+            (increment - mean).abs() <= bound + 2.0 * period * exp2(depth),
+            "{wave:?}: {increment} against {mean}"
+        );
+    }
     // The same LFO at its speed on the scale walks the sample exactly.
     let mut slow = voice;
     slow.lfo = Lfo::new(start, 99.0, rate, 7, 0);
     sample(&mut parts, start, &slow.signals());
     assert_eq!(parts.len(), 1);
+}
+
+/// A voice of `whole_periods_integrate_as_their_spans`, and the turns that its
+/// LFO makes a sample: each wave of a corner, an edge or none at 8, 48 and
+/// 192 kHz, a fade's rise over its first samples or none, the pitch envelope
+/// moving or still.
+fn periodic_voice(random: &mut Random, scenario: usize) -> (Voice, f64) {
+    let rate = [8_000.0, 48_000.0, 192_000.0][scenario % 3];
+    let wave = [Wave::Triangle, Wave::SawDown, Wave::SawUp, Wave::Square, Wave::Sine][scenario / 3 % 5];
+    let fading = scenario / 15 % 2 == 1;
+    let moving = scenario / 30 % 2 == 1;
+    let start = Instant::at(0);
+    let parameters = peg::Parameters {
+        rates: if moving { [60.0, 99.0, 99.0, 99.0] } else { [99.0; 4] },
+        levels: if moving { [70.0, 50.0, 50.0, 50.0] } else { [50.0; 4] },
+    };
+    let mut envelope = PitchEnvelope::new(&parameters, start);
+    if moving {
+        envelope.key_on(start, &parameters, rate);
+    }
+    // The speed at which a sample holds so many turns, by bisection.
+    let turns = random.uniform(2.0, 800.0);
+    let seed = random.next();
+    let at_speed = |speed: f64| Lfo::new(start, speed, rate, seed, 0);
+    let (mut low, mut high) = (0.0, 1e30);
+    for _ in 0..200 {
+        let middle = f64::midpoint(low, high);
+        if at_speed(middle).step() < turns {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let mut lfo = at_speed(high);
+    // A delay whose rise runs over the first samples: 0.001 waits some 38 μs
+    // and rises over as long.
+    lfo.key_on(start, true, if fading { 0.001 } else { 0.0 }, rate);
+    let voice = Voice {
+        envelope,
+        parameters,
+        portamento: Portamento::Still,
+        lfo,
+        wave,
+        sensitivity: pitch_sensitivity(random.pick(&[3.0, 7.0])),
+        depth: random.pick(&[40.0, 99.0]),
+        controllers: controllers(&[]),
+        sample_rate: rate,
+    };
+    (voice, turns)
+}
+
+#[test]
+fn whole_periods_integrate_as_their_spans() {
+    // An LFO of each wave that turns from 2 to 800 times a sample, at a depth
+    // that holds and at one that a fade moves, with the pitch envelope still
+    // and moving: the sample's parts, its whole periods taken together, are
+    // few, and their increment is that of the sample walked in spans of 3/4
+    // of a period each, none of which holds two periods, within the walks'
+    // bounds and that of the periods' shift.
+    let mut random = Random(0x7065_7269_6f64);
+    let mut compared = 0;
+    let mut worst = 0.0_f64;
+    for scenario in 0..120 {
+        let (mut voice, turns) = periodic_voice(&mut random, scenario);
+        let wave = voice.wave;
+        let (mut whole, mut parts) = (Parts::new(256).expect("memory"), Parts::new(256).expect("memory"));
+        for n in 1..=12_u64 {
+            let from = Instant::at(n - 1);
+            sample(&mut whole, from, &voice.signals());
+            let periodic = whole.iter().any(|part| part.periods() > 1.0);
+            assert!(whole.len() <= 64, "{} parts", whole.len());
+            if periodic {
+                // The spans, each 3/4 of a period, from the signals at their
+                // starts.
+                let period = 1.0 / voice.lfo.step();
+                let piece = 0.75 * period;
+                // The spans' increments summed by two-sums, so that the sum
+                // adds no rounding of the first order.
+                // Their boundaries are k times 3/4 of a period, rounded, and their
+                // lengths the differences, which are exact, so that they tile
+                // the sample exactly.
+                let (mut total, mut low, mut bound, mut largest) = (0.0, 0.0, 0.0, 0.0_f64);
+                let boundary = |k: u32| (f64::from(k) * piece).min(1.0);
+                let mut k = 0;
+                while boundary(k) < 1.0 {
+                    let at = boundary(k);
+                    let length = boundary(k + 1) - at;
+                    k += 1;
+                    let instant = from.after(at).expect("within the sample");
+                    let rest = voice.clone_at(instant);
+                    span(&mut parts, instant, length, &rest.signals());
+                    assert!(parts.iter().all(|part| part.periods() < 2.0));
+                    let (value, value_bound) = increment_of(&parts);
+                    let (sum, error) = two_sum(total, value);
+                    total = sum;
+                    low += error;
+                    bound += value_bound;
+                    largest = largest.max(value / length);
+                }
+                total += low;
+                let (value, value_bound) = increment_of(&whole);
+                // The periods' shift: log₂ S within u(9 + 2|log₂ S| +
+                // |Nz|), z's roundings 3u(|Nz| + 1.45) more, the wave's error,
+                // 21u for a sine, times (N − 1)|A′|/s; |Nz| at most (|b| +
+                // |A′|) over the sample's whole periods, A′ at most σ·D over
+                // the rise's length, and |log₂ S| at most log₂ N + |Nz| + 1.
+                let slope = voice.envelope.slope().abs();
+                let fading_at = voice.lfo.fading(from);
+                let full = voice.sensitivity * modulation(voice.depth, 1.0, voice.controllers).value;
+                let depth_slope = if fading_at.full.is_some() || fading_at.rise.is_some() {
+                    full.abs() / fading_at.length.max(1e-300)
+                } else {
+                    0.0
+                };
+                let nz = slope + depth_slope;
+                let log = log2(voice.lfo.step()) + nz + 1.0;
+                let shift = U * (9.0 + 2.0 * log + nz + 3.0 * (nz + 1.45) + 2.0 * log) + 21.0 * U * depth_slope;
+                // As in `spans_follow_their_signals`: λ's laws evaluated from
+                // other anchors, and the spans' bounds rounding apart.
+                let tolerance = [0.0, 0.5, 1.0 - 1e-9]
+                    .map(|x| voice.at(from.after(x).expect("within the sample")).2)
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                let bound = value_bound
+                    + bound
+                    + U * total.abs()
+                    + core::f64::consts::LN_2 * shift * value.abs()
+                    + 2.0 * core::f64::consts::LN_2 * tolerance * (value.abs() + total.abs())
+                    + 8.0 * U * largest;
+                let error = (value - total).abs();
+                assert!(
+                    error <= bound,
+                    "scenario {scenario} ({wave:?}, {turns} turns), sample {n}: {value} against {total}, error {error:e} > {bound:e}"
+                );
+                worst = worst.max(error / bound);
+                compared += 1;
+            }
+            let to = Instant::at(n);
+            advance(
+                &mut voice.envelope,
+                &voice.parameters,
+                &mut voice.portamento,
+                to,
+                voice.sample_rate,
+            );
+        }
+    }
+    println!("whole periods: {compared} samples against their spans, the worst {worst:.3} of the bound");
+    assert!(compared > 600, "{compared} samples compared");
+}
+
+#[test]
+fn whole_periods_stay_below_the_highest_pitch() {
+    // A triangle of 100.5 turns a sample, its third sample: the walk takes N
+    // whole periods together only where the voice's highest constant c, with
+    // λ's largest magnitude M and log₂ N, stays below 1023 octaves, so that no
+    // operator's pitch reaches it on them, M being the pitch P, the pitch
+    // envelope's level with a glide that holds still, the envelope's slope b
+    // over the sample and the depth A at its end, the larger: at rest at 0 and
+    // at L4 = 99, rising some 0.95 octave a sample, with a glide an octave
+    // away at a speed of 0, and with A rising as the delay's fade does over
+    // the sample. All 100 periods where c lies 10⁻⁹ octave below 1023 −
+    // log₂ 100 − M, fewer 10⁻⁹ above it, or above it by half of P, b, A or
+    // the rise of A over the sample; none where a glide moves.
+    let rate = 48_000.0;
+    let start = Instant::at(0);
+    let from = Instant::at(2);
+    let (mut low, mut high) = (0.0, 1e30);
+    for _ in 0..200 {
+        let middle = f64::midpoint(low, high);
+        if Lfo::new(start, middle, rate, 0, 0).step() < 100.5 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let mut parts = Parts::new(256).expect("memory");
+    let largest = |parts: &Parts| parts.iter().map(|part| part.periods()).fold(0.0, f64::max);
+    for (rates, levels, keyed, held, delay) in [
+        ([99.0; 4], [50.0; 4], false, 0.0, 0.0),
+        ([99.0; 4], [99.0; 4], false, 0.0, 0.0),
+        ([1e6, 99.0, 99.0, 99.0], [99.0, 99.0, 99.0, 50.0], true, 0.0, 0.0),
+        ([99.0; 4], [50.0; 4], false, -1.0, 0.0),
+        // A delay that waits some 1.8 samples and rises over as many.
+        ([99.0; 4], [50.0; 4], false, 0.0, 0.001),
+    ] {
+        let parameters = peg::Parameters { rates, levels };
+        let mut envelope = PitchEnvelope::new(&parameters, start);
+        if keyed {
+            envelope.key_on(start, &parameters, rate);
+        }
+        let mut lfo = Lfo::new(start, high, rate, 0, 0);
+        if delay > 0.0 {
+            lfo.key_on(start, true, delay, rate);
+        }
+        let voice = Voice {
+            envelope,
+            parameters,
+            portamento: if held == 0.0 {
+                Portamento::Still
+            } else {
+                Portamento::Glide(Glide::new(start, held, 0.0, Unit::Octaves, rate))
+            },
+            lfo,
+            wave: Wave::Triangle,
+            sensitivity: pitch_sensitivity(7.0),
+            depth: 99.0,
+            controllers: controllers(&[]),
+            sample_rate: rate,
+        };
+        let level = (envelope.level(from) + held).abs();
+        let slope = if envelope.corner().is_some_and(|corner| corner > from) {
+            envelope.slope().abs()
+        } else {
+            0.0
+        };
+        assert_eq!(slope > 0.9, keyed, "{slope}");
+        let depth_at = |n: u64| {
+            let fade = voice.lfo.fade(Instant::at(n));
+            (voice.sensitivity * modulation(voice.depth, fade, voice.controllers).value).abs()
+        };
+        let (depth, rise) = (depth_at(3), depth_at(3) - depth_at(2));
+        assert!(depth > 0.1, "{depth}");
+        assert_eq!(rise > 0.1, delay > 0.0, "{rise}");
+        // M bounds |λ| over the sample, and is the walk's own at its start,
+        // which the walk's sums and the fade's own law round within 10⁻¹² of
+        // the test's.
+        let magnitude = (level + slope) + depth;
+        let limit = 1023.0 - log2(100.0) - magnitude;
+        let beyond = [2e-9, level, slope, depth, rise]
+            .into_iter()
+            .filter(|term| *term > 0.0)
+            .map(|term| (limit + term / 2.0, false));
+        for (highest, all) in [(14.0, true), (limit - 1e-9, true)].into_iter().chain(beyond) {
+            let mut signals = voice.signals();
+            signals.highest = highest;
+            sample(&mut parts, from, &signals);
+            for part in parts.iter().filter(|part| part.periods() > 1.0) {
+                assert!(
+                    (highest + magnitude) + log2(part.periods()) <= 1023.0 + 1e-12,
+                    "the highest constant {highest}: {} periods",
+                    part.periods()
+                );
+            }
+            assert_eq!(largest(&parts) >= 100.0, all, "the highest constant {highest}");
+        }
+        if !keyed && held == 0.0 && delay == 0.0 {
+            let mut gliding = voice.clone();
+            let kappa = portamento::speed(99.0).expect("a glide");
+            gliding.portamento = Portamento::Glide(Glide::new(start, 1.0, kappa, Unit::Octaves, rate));
+            sample(&mut parts, from, &gliding.signals());
+            assert_eq!(largest(&parts), 1.0, "a glide");
+        }
+    }
 }
 
 #[test]

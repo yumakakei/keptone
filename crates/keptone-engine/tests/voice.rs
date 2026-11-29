@@ -463,6 +463,7 @@ impl Driven {
                     depth: patch.lfo.pitch_depth,
                     controllers: rig.pitch_controllers,
                     sample_rate: RATE,
+                    highest: base / 12.0,
                 };
                 self.keys.pitch_span(from, length, base, rig.bend, &signals);
             }
@@ -1010,6 +1011,9 @@ fn within_follows(
                 depth: patch.lfo.pitch_depth,
                 controllers: NONE,
                 sample_rate: RATE,
+                // The LFO's speeds here hold no whole periods in a sample,
+                // so that the operators' highest constant decides nothing.
+                highest: 20.0,
             };
             pieces::span(&mut parts, from, tau, &signals);
             let increment = parts
@@ -1244,6 +1248,9 @@ fn the_pitch_follows_the_lfo_that_the_voice_follows() {
                 depth: rig.patch.lfo.pitch_depth,
                 controllers: NONE,
                 sample_rate: RATE,
+                // The LFO's speeds here hold no whole periods in a sample,
+                // so that the operators' highest constant decides nothing.
+                highest: 20.0,
             };
             pieces::sample(&mut parts, from, &signals);
             phase.advance(
@@ -1267,6 +1274,86 @@ fn the_pitch_follows_the_lfo_that_the_voice_follows() {
                 constant + ((moving.level(Instant::at(n)) + 0.0) + modulated)
             );
         }
+    }
+}
+
+#[test]
+fn whole_periods_wait_for_the_highest_constant_of_the_voice() {
+    // OP1 at its key and OP2 fixed far beyond its scale, at some 1020
+    // octaves, under a triangle of 100.5 turns a sample: its 100 whole periods
+    // would carry OP2's pitch past 1023 octaves, so that the voice takes no
+    // more of them together than OP2's pitch allows, for OP1 too, over each
+    // sample and over half of it. OP1's phase at each sample's end and
+    // half-way through it against the walks whose highest constant is OP2's,
+    // bit for bit, while the walk whose highest is OP1's own takes more
+    // periods together.
+    let mut patch = Patch::init();
+    patch.voice.pitch_sensitivity = value(7.0);
+    patch.voice.lfo.pitch_depth = value(99.0);
+    patch.voice.lfo.delay = value(0.0);
+    patch.voice.lfo.wave = Wave::Triangle;
+    let (mut low, mut high) = (0.0, 1e30);
+    for _ in 0..200 {
+        let middle = f64::midpoint(low, high);
+        if Lfo::new(Instant::at(0), middle, RATE, 0, 0).step() < 100.5 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    patch.voice.lfo.speed = value(high);
+    let fixed = &mut patch.voice.operators[1];
+    fixed.mode = Mode::Fixed;
+    fixed.coarse = value(3.0);
+    // φ(3) = 3: OP2's pitch is log₂ 10·(3 + FINE/100) octaves.
+    fixed.fine = value(100.0 * (1020.0 / core::f64::consts::LOG2_10 - 3.0));
+    let rig = Rig::new(&[("lfo.scope", Value::Choice(0))], &patch);
+    let highest = rig.patch.operators[1].fixed_pitch;
+    assert!((highest - 1020.0).abs() < 0.01, "{highest}");
+    let context = rig.context();
+    let mut voice = rig.voice();
+    let (key, on) = (64.0, 100);
+    run(&mut voice, &context, 1, on);
+    let at = Instant::at(on);
+    voice.key_on(at, note(key, 100.0, 0.0), Portamento::Still, 0, &context);
+    voice.output(at, &context);
+    let mut moving = PitchEnvelope::new(&rig.patch.pitch_envelope, at);
+    moving.key_on(at, &rig.patch.pitch_envelope, RATE);
+    let mut parts = Parts::new(rig.configuration.max_pieces).expect("memory");
+    let (ratio, constant) = (rig.patch.operators[0].ratio / RATE, rig.tuning.pitch(key));
+    let mut phase = keptone_engine::pitch::phase::Phase::ZERO;
+    let mut out = [(0.0, 0.0); 6];
+    let largest = |parts: &Parts| parts.iter().map(|part| part.periods()).fold(0.0, f64::max);
+    for n in on + 1..=on + 200 {
+        let from = Instant::at(n - 1);
+        let signals = |highest| Signals {
+            pitch_envelope: moving,
+            pitch_parameters: &rig.patch.pitch_envelope,
+            portamento: Portamento::Still,
+            lfo: &rig.lfo,
+            wave: Wave::Triangle,
+            sensitivity: rig.patch.pitch_sensitivity,
+            depth: rig.patch.lfo.pitch_depth,
+            controllers: NONE,
+            sample_rate: RATE,
+            highest,
+        };
+        pieces::sample(&mut parts, from, &signals(constant));
+        let together = largest(&parts);
+        pieces::span(&mut parts, from, 0.5, &signals(highest));
+        let mut within = phase;
+        within.advance(parts.increment(ratio, constant, false));
+        pieces::sample(&mut parts, from, &signals(highest));
+        assert!(largest(&parts) < together, "sample {n}");
+        phase.advance(parts.increment(ratio, constant, false));
+        voice.advance(from, &context);
+        voice.within(0.5, &mut out, &context);
+        assert_eq!(out[0].0, within.turns(), "sample {n}, half-way");
+        voice.output(Instant::at(n), &context);
+        let probe = voice.probe(0, Instant::at(n), &context).expect("a probe");
+        assert_eq!(probe.phase, phase.turns(), "sample {n}");
+        let mut still = Portamento::Still;
+        advance(&mut moving, &rig.patch.pitch_envelope, &mut still, Instant::at(n), RATE);
     }
 }
 
