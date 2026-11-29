@@ -207,6 +207,10 @@ pub struct Envelope {
     stage: Stage,
     /// Its piece of law.
     piece: Piece,
+    /// The instant at which its piece of law began: its segment, its hold or
+    /// its rest, or a change that re-anchored it; the piece's own start moves on
+    /// with the samples that a moving rates' key drives.
+    anchored: Instant,
     /// The offset O at its segment's start (MATH §4.7).
     offset: f64,
     /// The progress that its segment made before its piece started, which its
@@ -232,6 +236,7 @@ impl Envelope {
                 law,
                 end: None,
             },
+            anchored: at,
             offset,
             counted: 0.0,
         }
@@ -241,6 +246,14 @@ impl Envelope {
     #[must_use]
     pub const fn stage(&self) -> Stage {
         self.stage
+    }
+
+    /// The instant at which its piece of law began: where its segment, its
+    /// hold or its rest began, at a key event or where the segment before it
+    /// ended, or where a change re-anchored it (MATH §4.4, §4.7).
+    #[must_use]
+    pub const fn start(&self) -> Instant {
+        self.anchored
     }
 
     /// The progress of its piece at an instant: what it had made by its start
@@ -303,10 +316,12 @@ impl Envelope {
             Stage::Segment(2) => {
                 self.stage = Stage::Held;
                 self.piece.end = None;
+                self.anchored = at;
             }
             Stage::Segment(_) => {
                 self.stage = Stage::Resting;
                 self.piece.end = None;
+                self.anchored = at;
             }
             Stage::Held | Stage::Resting => {}
         }
@@ -645,6 +660,7 @@ impl Envelope {
             0.0
         };
         let end = matches!(self.stage, Stage::Segment(_)).then(|| moved.max(waited - self.counted));
+        self.anchored = at;
         self.piece = Piece {
             start: at,
             base: 0.0,

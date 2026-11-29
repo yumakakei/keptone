@@ -297,12 +297,19 @@ pub struct Probe {
     /// Its gain g at the instant (MATH §3.4, §7.2, §8.5).
     pub gain: f64,
     /// Its level T at the instant, its offset O included and the amplitude
-    /// modulation not; none where it is silent.
+    /// modulation not, as its envelope's piece of law at the voice's last
+    /// instant gives it there, an end of a segment between them not taken;
+    /// none where it is silent.
     pub level: Option<f64>,
     /// Its pitch in octaves at the instant, log₂ of its frequency over its
     /// ratio in the ratio mode and of its frequency in the fixed mode (MATH
     /// §2.2, §2.3).
     pub pitch: f64,
+    /// Its envelope's stage at the voice's last instant (MATH §4).
+    pub stage: Stage,
+    /// The instant at which its envelope's piece of law began, by the voice's
+    /// last instant: its segment, its hold or its rest, or a change.
+    pub since: Instant,
 }
 
 /// What moves a voice's pitch at an instant, as MATH §16's suites read it
@@ -854,9 +861,11 @@ impl Voice {
     }
 
     /// What an operator gives at an instant at or after its last sample's end,
-    /// before its next sample: its θ at its last instant, and its gain, level
-    /// and pitch at the instant, as MATH §16's suites read them; none beyond
-    /// its operators or before its first note.
+    /// before its next sample: its θ and its envelope's stage at its last
+    /// instant, and its gain, level and pitch at the instant, the gain and the
+    /// level from its envelope's piece of law at its last instant, as MATH
+    /// §16's suites read them; none beyond its operators or before its first
+    /// note.
     #[must_use]
     pub fn probe(&self, k: usize, at: Instant, context: &Context<'_>) -> Option<Probe> {
         let state = &self.state;
@@ -878,6 +887,8 @@ impl Voice {
             gain: state.gain(k, operator, at, motion, context),
             level: state.level(k, operator, at, motion, context),
             pitch,
+            stage: operator.envelope.stage(),
+            since: operator.envelope.start(),
         })
     }
 

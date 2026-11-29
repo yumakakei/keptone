@@ -6,7 +6,7 @@
 # license, in the machine-readable form of the REUSE specification: the GNU
 # General Public License, version 3 or any later version
 # (LICENSES/GPL-3.0-or-later.txt).
-"""Write the references of a voice's pitch at four rates for keptone-engine's tests.
+"""Write the references of a voice's pitch and its operators' levels at four rates for keptone-engine's tests.
 
     python3 scripts/rate_references.py
 
@@ -20,15 +20,26 @@ control_references.py compute and follow, imported from them, with the keys' pit
 §2.1-§2.3. It records, at every third instant of the grid, at the sample after each event and after each end of a pitch
 envelope's segment and at samples of each rate's own drawn at random, each voice's pitch envelope's level, its stage
 and the instant at which its piece began, the LFO's wave and fade, and the pitches of OP1 in the ratio mode and OP2 in
-the fixed mode; beside each value a bound on keptone-engine's error, first order in u = 2^-53, which it follows from
-the errors that keptone-engine's functions document through every piece of law, and none, a NaN, for a value that lies
-so near a jump or a boundary that keptone-engine may take either side of it. The exact values are the same at every
-rate where the instant is: so are the rates at the instants they share, within the sum of their bounds. It writes
+the fixed mode.
+
+Its level scenarios run OP1's and OP2's envelopes (§4) from their offsets at whole output levels, velocity
+sensitivities and velocities (§3.2): where the rates' key holds still, under `scaling.rate_key = level` or a pitch
+envelope at rest at 0, as scripts/envelope_references.py runs an envelope; and where the pitch envelope moves it, the
+envelopes driven over each sample as scripts/drive_references.py drives them. It records each operator's level, its
+stage and the instant at which its piece began, at every instant of the grid where the envelopes are driven and every
+third elsewhere, at the sample after each event and after each end of a segment, and at samples of each rate's own.
+
+Beside each value it gives a bound on keptone-engine's error, first order in u = 2^-53, which it follows from the
+errors that keptone-engine's functions document through every piece of law, and none, a NaN, for a value that lies so
+near a jump or a boundary that keptone-engine may take either side of it. The exact values are the same at every rate
+where the instant is: so are the rates at the instants they share, within the sum of their bounds. It writes
 crates/keptone-engine/tests/data/rate.txt, every number as the 16 hexadecimal digits of its binary64, so that the file
 is the same every time.
 """
 
 import copy
+import itertools
+import math
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -46,6 +57,9 @@ from control_references import (
     pitch_sensitivity,
     pitch_sensitivity_error,
 )
+from drive_references import Driven, key_pieces
+from envelope_references import Envelope as OperatorEnvelope
+from level_references import offset as level_offset
 from lfo_references import MASK, Lfo, streams
 from peg_references import Envelope
 from pitch_references import FIXED_DETUNE_STEP, MEASURED_HIGHEST, MEASURED_LOWEST, phi
@@ -81,6 +95,14 @@ HEADER = """\
 #     the fade and its bound, and the pitches of OP1 and OP2 and their bounds:
 #     each value the binary64 nearest to the exact one, within u/2 of it,
 #     which the bound leaves out, and a NaN bound where it is not compared
+#   levels driven rate_key law, R1..R4 L1..L4 of the pitch envelope,
+#     TRANSPOSE, then OP1's and OP2's R1..R4 L1..L4, rate scaling, output level
+#     and velocity sensitivity, and the length in steps of 1/300 s; then its
+#     events: on step key velocity | off step key
+#   rate fe, then its checks: level sample slot, then for OP1 and OP2 T and
+#     its bound (-inf and 0 where it is silent), the stage, and the instant in
+#     samples at which its piece began and its bound, NaN where they lie so
+#     near the end of a segment that keptone-engine may not have taken it yet
 """
 
 type Line = list[str | float]
@@ -562,6 +584,324 @@ def designed() -> list[Scenario]:
     return made
 
 
+@dataclass
+class LevelScenario:
+    """A part's patch as an operator's level takes it, and its notes on the grid: whether the rates' key moves, as
+    the pitch envelope moves it under `scaling.rate_key = frequency` and the engine drives the envelopes' progress
+    over each sample, or holds still, under `level` or where the pitch envelope rests at 0; the rates' key and the
+    rate law; and OP1's and OP2's envelopes, rate scalings, output levels and velocity sensitivities."""
+
+    driven: int
+    rate_key: int
+    law: int
+    pitch_rates: list[float]
+    pitch_levels: list[float]
+    transpose: float
+    operators: list[dict]
+    length: int
+    events: list[Line] = field(default_factory=list)
+
+    def head(self) -> Line:
+        """The scenario's line."""
+        numbers: list[float] = [float(self.driven), float(self.rate_key), float(self.law)]
+        numbers += [*self.pitch_rates, *self.pitch_levels, self.transpose]
+        for operator in self.operators:
+            numbers += [*operator["rates"], *operator["levels"], operator["scaling"]]
+            numbers += [operator["output"], operator["sensitivity"]]
+        return ["levels", *numbers, float(self.length)]
+
+    def settings(self, rate: int) -> dict:
+        """The envelopes' settings at a rate: `eg.clock_hz`, `eg.attack_jump` and `eg.static_segments` at their
+        defaults, and the scenario's rate law."""
+        return {"rate": float(rate), "clock": 49096.0, "law": self.law, "jump": 1, "waits": 1}
+
+
+@dataclass
+class LevelVoice:
+    """A note's voice for its levels: its slot, its key and its key after transposition, its pitch envelope, OP1's
+    and OP2's envelopes and offsets, and the instant at which each envelope's piece began, with its error."""
+
+    slot: int
+    key: int
+    transposed: Fraction
+    pitch: Envelope
+    envelopes: list
+    offsets: list[mpmath.mpf | None]
+    since: list[Value]
+
+
+class LevelPart:
+    """A part at a rate as its operators' levels take it: the voices of its notes."""
+
+    def __init__(self, scenario: LevelScenario, rate: int) -> None:
+        """A part with no note yet."""
+        self.scenario, self.rate = scenario, rate
+        self.voices: list[LevelVoice] = []
+        self.ends: list[tuple[int, int, mpmath.mpf, mpmath.mpf]] = []
+
+    def key_on(self, sample: int, key: int, velocity: float) -> None:
+        """A key-on: a voice in the next slot, its pitch envelope from L4 and each operator's envelope from its rest
+        at L4's level at its offset, the rates' key k' where it holds still."""
+        scenario = self.scenario
+        transposed = Fraction(key) + Fraction(scenario.transpose) - 24
+        pitch = Envelope({"rates": scenario.pitch_rates, "levels": scenario.pitch_levels}, float(self.rate))
+        pitch.key_on(mpmath.mpf(sample))
+        envelopes, offsets = [], []
+        for operator in scenario.operators:
+            found = level_offset([operator["output"], 0.0, 0.0, operator["sensitivity"], velocity])
+            offset = None if found is None else exact(found[0])
+            parameters = {"rates": operator["rates"], "levels": operator["levels"], "scaling": operator["scaling"]}
+            if offset is None:
+                envelopes.append(None)
+            elif scenario.driven:
+                driven = Driven(parameters, scenario.settings(self.rate), float(offset))
+                driven.key_on()
+                envelopes.append(driven)
+            else:
+                envelope = OperatorEnvelope(parameters, scenario.settings(self.rate), float(transposed), float(offset))
+                envelope.key_on(mpmath.mpf(sample), offset)
+                envelopes.append(envelope)
+            offsets.append(offset)
+        since = [(mpmath.mpf(sample), mpmath.mpf(0)) for _ in envelopes]
+        self.voices.append(LevelVoice(len(self.voices), key, transposed, pitch, envelopes, offsets, since))
+
+    def key_off(self, sample: int, key: int) -> None:
+        """A key-off: the voices of the key in segment 3 from where they are, but where it has begun."""
+        for voice in self.voices:
+            if voice.key != key:
+                continue
+            voice.pitch.key_off(mpmath.mpf(sample))
+            for k, envelope in enumerate(voice.envelopes):
+                if envelope is None or envelope.stage == 3:
+                    continue
+                if self.scenario.driven:
+                    envelope.key_off()
+                else:
+                    envelope.key_off(mpmath.mpf(sample), voice.offsets[k])
+                voice.since[k] = (mpmath.mpf(sample), mpmath.mpf(0))
+
+    def settle(self, sample: int) -> None:
+        """Takes the still envelopes' ends up to a sample, each where the next piece begins."""
+        for voice in self.voices:
+            for k, envelope in enumerate(voice.envelopes):
+                if envelope is None:
+                    continue
+                while (end := envelope.end()) is not None and end[0] <= sample:
+                    voice.since[k] = end
+                    self.ends.append((voice.slot, k, end[0], end[1]))
+                    envelope.next(voice.offsets[k])
+
+    def drive(self, sample: int) -> None:
+        """Drives each voice's envelopes over the sample that ends at a sample, the rates' key k' + 12 P_EG on the
+        pitch envelope's pieces, each end where the next piece begins."""
+        for voice in self.voices:
+            pieces = key_pieces(voice.pitch, sample, float(voice.transposed))
+            for k, envelope in enumerate(voice.envelopes):
+                if envelope is None:
+                    continue
+                ends: list[tuple[mpmath.mpf, mpmath.mpf]] = []
+                envelope.drive(pieces, mpmath.mpf(sample - 1), ends)
+                for end in ends:
+                    voice.since[k] = end
+                    self.ends.append((voice.slot, k, end[0], end[1]))
+
+    def record(self, sample: int, voice: LevelVoice) -> tuple[int, int, list[tuple]]:
+        """A voice's values at a sample: for OP1 and OP2 T or None with its error, the stage, and the instant at
+        which its piece began with its error."""
+        values = []
+        for k, envelope in enumerate(voice.envelopes):
+            start, start_error = voice.since[k]
+            if envelope is None:
+                values.append((None, mpmath.mpf(0), 5, start, start_error))
+                continue
+            if self.scenario.driven:
+                level, error = envelope.level()
+            else:
+                level, error = envelope.level(mpmath.mpf(sample), voice.offsets[k])
+            stage = 4 if envelope.held else 5 if envelope.resting else envelope.stage
+            values.append((level, error, stage, start, start_error))
+        return sample, voice.slot, values
+
+
+type Record = tuple[int, int, list[tuple]]
+type End = tuple[int, int, mpmath.mpf, mpmath.mpf]
+
+
+def level_line(record: Record, ends: list[End]) -> Line:
+    """A check's line from a voice's values at a sample, an envelope's end within ten times its error of the
+    sample marking its values there, where keptone-engine may not have taken it yet or may have taken it already."""
+    sample, slot, values = record
+    numbers: list[float] = [float(sample), float(slot)]
+    for k, (level, error, stage, start, start_error) in enumerate(values):
+        close = any(s == slot and j == k and abs(instant - sample) <= 10 * bound for s, j, instant, bound in ends)
+        if level is None:
+            numbers += [-math.inf, NAN if close else 0.0]
+        else:
+            numbers += [float(level), NAN if close else float(error)]
+        numbers += [NAN if close else float(stage), float(start), NAN if close else float(start_error)]
+    return ["level", *numbers]
+
+
+def level_run(scenario: LevelScenario, rate: int, recorded: Callable[[int], bool]) -> tuple[list[Record], list[End]]:
+    """A level scenario at a rate: each voice's values at the samples that are recorded, and the envelopes' ends,
+    by slot and operator; every sample where the envelopes are driven, and elsewhere the events' samples and those
+    recorded."""
+    part = LevelPart(scenario, rate)
+    records: list[Record] = []
+    end = scenario.length * rate // GRID
+    at = {(int(event[1]) * rate) // GRID for event in scenario.events}
+    samples = range(end + 1) if scenario.driven else sorted(at | {n for n in range(end + 1) if recorded(n)})
+    for sample in samples:
+        if scenario.driven:
+            if sample > 0:
+                part.drive(sample)
+        else:
+            part.settle(sample)
+        for event in (event for event in scenario.events if (int(event[1]) * rate) // GRID == sample):
+            if event[0] == "on":
+                part.key_on(sample, int(event[2]), float(event[3]))
+            else:
+                part.key_off(sample, int(event[2]))
+        if not scenario.driven:
+            part.settle(sample)
+        if recorded(sample):
+            records.extend(part.record(sample, voice) for voice in part.voices)
+    return records, part.ends
+
+
+def level_evaluations(scenario: LevelScenario, rate: int, randoms: Iterator[int]) -> set[int]:
+    """The samples at which a rate's levels are checked: every step of the grid where the envelopes are driven and
+    every third elsewhere, the sample after each event, and three of the rate's own drawn at random."""
+    end = scenario.length * rate // GRID
+    stride = 1 if scenario.driven else 3
+    shared = {step * rate // GRID for step in range(0, scenario.length + 1, stride)}
+    after = {(int(event[1]) * rate) // GRID + 1 for event in scenario.events}
+    drawn = {int(next(randoms) % end) for _ in range(3)}
+    return {sample for sample in shared | after | drawn if sample <= end}
+
+
+def operator_of(randoms: Iterator[int]) -> dict:
+    """An operator's envelope drawn at random: rates fast enough that segments end within a scenario, levels, a rate
+    scaling, a whole output level and velocity sensitivity."""
+
+    def rate() -> float:
+        return pick(randoms, [lambda: draw(randoms, 70.0, 99.0), lambda: float(whole(randoms, 75, 99))])
+
+    def level() -> float:
+        return pick(randoms, [lambda: draw(randoms, 0.0, 99.0), lambda: float(whole(randoms, 0, 99))])
+
+    return {
+        "rates": [rate() for _ in range(4)],
+        "levels": [level() for _ in range(4)],
+        "scaling": pick(randoms, [lambda: float(whole(randoms, 0, 7)), lambda: draw(randoms, 0.0, 7.0)]),
+        "output": float(whole(randoms, 50, 99)),
+        "sensitivity": float(whole(randoms, 0, 7)),
+    }
+
+
+def notes_of(randoms: Iterator[int], length: int) -> list[Line]:
+    """Notes over so many steps, their whole velocities, and their releases."""
+    events: list[Line] = []
+    held: list[int] = []
+    for step in range(length):
+        roll = next(randoms) % 6
+        if roll == 0 and len(held) < 3:
+            key = whole(randoms, 36, 84)
+            if key not in held:
+                held.append(key)
+                events.append(["on", float(step), float(key), float(whole(randoms, 1, 127))])
+        elif roll == 1 and held:
+            events.append(["off", float(step), float(held.pop(int(next(randoms) % len(held))))])
+    return events
+
+
+def level_drawn(randoms: Iterator[int], driven: int) -> LevelScenario:
+    """A level scenario drawn at random: where the envelopes are driven, a pitch envelope that moves the rates' key,
+    some of its rates far faster than their scale, under `frequency`, over 15 steps; elsewhere one under `level`, or
+    one at rest at 0 under `frequency`, over 60."""
+    rate_key = 0 if driven else int(next(randoms) & 1)
+
+    def pitch_rate() -> float:
+        return pick(randoms, [lambda: draw(randoms, 80.0, 99.0), lambda: float(whole(randoms, 80, 99)), lambda: 1e7])
+
+    moving = driven or rate_key == 1
+    scenario = LevelScenario(
+        driven=driven,
+        rate_key=rate_key,
+        law=int(next(randoms) & 1),
+        pitch_rates=[pitch_rate() for _ in range(4)],
+        pitch_levels=[draw(randoms, 0.0, 99.0) if moving else 50.0 for _ in range(4)],
+        transpose=float(whole(randoms, 12, 36)),
+        operators=[operator_of(randoms), operator_of(randoms)],
+        length=15 if driven else 60,
+    )
+    scenario.events = notes_of(randoms, scenario.length)
+    if not any(event[0] == "on" for event in scenario.events):
+        scenario.events.insert(0, ["on", 0.0, 60.0, 100.0])
+    return scenario
+
+
+def level_designed() -> list[LevelScenario]:
+    """Level scenarios by hand: two whose rates' key holds still, under `level` with a pitch envelope that moves and
+    under `frequency` with one at rest, the second under the exponential law; and two driven, a slow and a fast pitch
+    envelope moving the key across ramps of q, each with notes that overlap and releases within it."""
+    first = {"rates": [90.0, 70.0, 60.0, 75.0], "levels": [99.0, 70.0, 50.0, 0.0], "scaling": 3.0}
+    second = {"rates": [85.0, 80.0, 50.0, 90.0], "levels": [80.0, 60.0, 70.0, 10.0], "scaling": 5.0}
+    operators = [{**first, "output": 90.0, "sensitivity": 2.0}, {**second, "output": 70.0, "sensitivity": 5.0}]
+    driven = [
+        {"rates": [95.0, 90.0, 85.0, 97.0], "levels": [99.0, 60.0, 80.0, 0.0], "scaling": 7.0},
+        {"rates": [92.0, 88.0, 96.0, 90.0], "levels": [90.0, 30.0, 75.0, 20.0], "scaling": 4.5},
+    ]
+    driven_operators = [
+        {**driven[0], "output": 99.0, "sensitivity": 3.0},
+        {**driven[1], "output": 80.0, "sensitivity": 7.0},
+    ]
+    still_notes: list[Line] = [
+        ["on", 1.0, 60.0, 100.0],
+        ["on", 10.0, 72.0, 64.0],
+        ["off", 25.0, 60.0],
+        ["off", 40.0, 72.0],
+    ]
+    driven_notes: list[Line] = [
+        ["on", 0.0, 64.0, 110.0],
+        ["on", 4.0, 52.0, 70.0],
+        ["off", 8.0, 64.0],
+        ["off", 12.0, 52.0],
+    ]
+    return [
+        LevelScenario(0, 1, 0, [80.0, 70.0, 90.0, 60.0], [99.0, 20.0, 70.0, 50.0], 24.0, operators, 60, still_notes),
+        LevelScenario(0, 0, 1, [80.0, 70.0, 90.0, 60.0], [50.0] * 4, 30.0, operators, 60, still_notes),
+        LevelScenario(
+            1, 0, 0, [90.0, 80.0, 99.0, 85.0], [99.0, 30.0, 70.0, 50.0], 24.0, driven_operators, 15, driven_notes
+        ),
+        LevelScenario(
+            1, 0, 1, [1e7, 95.0, 1e7, 90.0], [0.0, 99.0, 40.0, 50.0], 24.0, driven_operators, 15, driven_notes
+        ),
+    ]
+
+
+def level_scenarios(randoms: Iterator[int]) -> Iterator[Line]:
+    """Each level scenario's lines: its head, its events, and its checks at each rate, run once for the instants at
+    which its envelopes' segments end, to which the first sample after each end is added, and run again."""
+    drawn_ones = [level_drawn(randoms, driven) for driven in (0, 0, 1, 1)]
+    for scenario in [*level_designed(), *drawn_ones]:
+        yield scenario.head()
+        yield from scenario.events
+        for rate in RATES:
+            with mpmath.workdps(40):
+                evaluations = level_evaluations(scenario, rate, randoms)
+                end = scenario.length * rate // GRID
+                if scenario.driven:
+                    records, ends = level_run(scenario, rate, lambda _: True)
+                else:
+                    _, ends = level_run(scenario, rate, lambda n, chosen=evaluations | {end}: n in chosen)
+                evaluations |= {int(mpmath.floor(instant)) + 1 for _, _, instant, _ in ends if instant < end}
+                if not scenario.driven:
+                    records, _ = level_run(scenario, rate, lambda n, chosen=evaluations: n in chosen)
+            yield ["rate", float(rate)]
+            yield from (level_line(record, ends) for record in records if record[0] in evaluations)
+
+
 def scenarios(randoms: Iterator[int]) -> Iterator[Line]:
     """Each scenario's lines: its head, its events, and its checks at each rate, run once for
     the instants at which its pitch envelopes' segments end, to which the first sample after
@@ -586,7 +926,7 @@ def main() -> None:
     LOWEST, HIGHEST = mpmath.mpf(MEASURED_LOWEST), mpmath.mpf(MEASURED_HIGHEST)
     randoms = splitmix64(SEED)
     out = [HEADER.rstrip("\n")]
-    for name, *numbers in scenarios(randoms):
+    for name, *numbers in itertools.chain(scenarios(randoms), level_scenarios(randoms)):
         out.append(" ".join([str(name), *(f"{to_bits(float(x)):016x}" for x in numbers)]))
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text("\n".join(out) + "\n", encoding="utf-8")
