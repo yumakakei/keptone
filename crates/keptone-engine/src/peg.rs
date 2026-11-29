@@ -204,6 +204,14 @@ impl PitchEnvelope {
         self.stage
     }
 
+    /// The instant at which its piece of law began: where its segment began,
+    /// at a key event or where the segment before it ended, or where a change
+    /// re-anchored it (MATH §4.7, §5).
+    #[must_use]
+    pub const fn start(&self) -> Instant {
+        self.piece.start
+    }
+
     /// The progress of its piece at an instant, from its start: none before it.
     fn progress(&self, at: Instant) -> f64 {
         finite(self.piece.step * at.samples_since(self.piece.start).max(0.0))

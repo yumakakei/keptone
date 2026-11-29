@@ -305,6 +305,24 @@ pub struct Probe {
     pub pitch: f64,
 }
 
+/// What moves a voice's pitch at an instant, as MATH §16's suites read it
+/// through a probe: its pitch envelope's level, the envelope's stage and the
+/// instant at which its piece began (MATH §5), and the wave ℓ and the fade w
+/// of the LFO that the voice takes, its part's or its own (§6.2, §6.4, §6.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Controls {
+    /// The pitch envelope's level in octaves.
+    pub pitch_envelope: f64,
+    /// The pitch envelope's stage.
+    pub pitch_stage: Stage,
+    /// The instant at which the pitch envelope's piece began.
+    pub pitch_since: Instant,
+    /// ℓ.
+    pub wave: f64,
+    /// w.
+    pub fade: f64,
+}
+
 /// The state of a voice that its signals keep: its note, its keys, its
 /// operators now and at the last sample's start, and what moves its pitch.
 #[derive(Debug, Clone)]
@@ -812,6 +830,27 @@ impl Voice {
     #[must_use]
     pub fn pitch_envelope(&self, at: Instant, context: &Context<'_>) -> f64 {
         self.state.motion.at(at, context).envelope.level(at)
+    }
+
+    /// What moves its pitch at an instant at or after its last sample's end,
+    /// before its next sample, as MATH §16's suites read it: its pitch
+    /// envelope taken to the instant through the ends of its segments, and the
+    /// LFO that it takes there; none before its first note.
+    #[must_use]
+    pub fn controls(&self, at: Instant, context: &Context<'_>) -> Option<Controls> {
+        let state = &self.state;
+        if state.note.is_none() || !state.holds(context) {
+            return None;
+        }
+        let envelope = state.motion.at(at, context).envelope;
+        let lfo = state.lfo(context);
+        Some(Controls {
+            pitch_envelope: envelope.level(at),
+            pitch_stage: envelope.stage(),
+            pitch_since: envelope.start(),
+            wave: lfo.wave(at, context.patch.lfo.wave),
+            fade: lfo.fade(at),
+        })
     }
 
     /// What an operator gives at an instant at or after its last sample's end,
