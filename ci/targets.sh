@@ -24,11 +24,13 @@
 #
 # With `test`, each build's tests run too, where the processor has what the
 # build needs: AVX-512 F, BW, CD, DQ and VL besides x86-64-v3's AVX2, FMA, BMI1,
-# BMI2, F16C, LZCNT and MOVBE. Where /proc/cpuinfo does not list one of those
-# flags, the build is not tested, and the flags it lacks and the line of the
-# processor's flags are printed, so that a runner whose processor has the level,
-# though /proc/cpuinfo does not say so, can be told from one whose processor
-# lacks it.
+# BMI2, F16C, LZCNT and MOVBE. Which of them it has, LLVM finds, as it finds
+# them for -C target-cpu=native: from CPUID, and from XGETBV, which says
+# whether the operating system keeps the registers that a feature needs.
+# /proc/cpuinfo would not do: MSYS2's, on Windows, lists no LZCNT for an Intel
+# processor, which has it (an Intel Xeon Platinum 8573C's, among them). Where
+# the processor lacks one of them, the build is not tested, and the features
+# that it lacks and the processor that LLVM names are printed.
 set -euo pipefail
 
 case "$(uname -s)" in
@@ -40,19 +42,20 @@ Linux) triple=x86_64-unknown-linux-gnu ;;
     ;;
 esac
 
-# The flags of a list that /proc/cpuinfo, which MSYS2 has on Windows too, does
-# not list, on one line: nothing where it lists them all.
+# The features of a list, by rustc's names, that the processor lacks, on one
+# line: nothing where it has them all.
 missing() {
-    local flag
+    local features feature
     local absent=()
-    for flag in "$@"; do
-        grep -qw -- "$flag" /proc/cpuinfo 2>/dev/null || absent+=("$flag")
+    features=$(rustc --print cfg -C target-cpu=native) || return
+    for feature in "$@"; do
+        grep -qxF -- "target_feature=\"$feature\"" <<<"$features" || absent+=("$feature")
     done
     echo "${absent[*]}"
 }
 
 builds=(
-    'v4 ["-C", "target-cpu=x86-64-v4"] avx2 fma bmi1 bmi2 f16c abm movbe avx512f avx512bw avx512cd avx512dq avx512vl'
+    'v4 ["-C", "target-cpu=x86-64-v4"] avx2 fma bmi1 bmi2 f16c lzcnt movbe avx512f avx512bw avx512cd avx512dq avx512vl'
 )
 for build in "${builds[@]}"; do
     name=${build%% *}
@@ -68,8 +71,9 @@ for build in "${builds[@]}"; do
         if [[ -z $lacking ]]; then
             cargo test "${arguments[@]}"
         else
-            echo "note: /proc/cpuinfo does not list $lacking, of ${needs[*]}; the build is not tested"
-            grep -m 1 '^flags' /proc/cpuinfo || echo "note: /proc/cpuinfo has no line of flags"
+            echo "note: the processor lacks $lacking, of ${needs[*]}; the build is not tested"
+            cpus=$(rustc --print target-cpus)
+            grep -m 1 -w native <<<"$cpus" || echo "note: rustc names no host processor"
         fi
     fi
 done
