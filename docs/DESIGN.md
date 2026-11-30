@@ -316,7 +316,7 @@ The audio thread: `clap_plugin.process` and everything it calls.
 
 ### 9.4 Subnormals
 
-The floating-point environment is never changed (MATH §0.2). Subnormals are avoided structurally (MATH §13.4). A test feeds every recursive state adversarial small values and asserts that no subnormal is ever produced.
+The floating-point environment is never changed (MATH §0.2). Subnormals are avoided structurally (MATH §13.4). A test feeds every recursive state adversarial small values and asserts that none keeps a subnormal from one sample to the next, and that where the gains lie on the scales no gain and no operator's output is subnormal (MATH §16).
 
 ## 10. Assembly and vector code
 

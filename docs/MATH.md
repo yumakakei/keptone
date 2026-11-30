@@ -724,7 +724,7 @@ Targets: sinc ≤ 2 ulp; sinc′ ≤ 2 ulp for $`\left|u\right| \lt 1/2`$, and w
 
 ### 12.3 Exponentials
 
-$`\exp_2(z)`$: split $`z = k + r`$ with $`r \in [-1/2, 1/2]`$, evaluate a minimax polynomial for $`2^r`$, and scale exactly by building $`2^k`$ from exponent bits. Gains are bounded away from subnormals (§13.4). $`\mathrm{e}^{-x} = \exp_2(-x\,\log_2\,\mathrm{e})`$. Target ≤ 1 ulp against `cr_exp2`.
+$`\exp_2(z)`$: split $`z = k + r`$ with $`r \in [-1/2, 1/2]`$, evaluate a minimax polynomial for $`2^r`$, and scale exactly by building $`2^k`$ from exponent bits. On the scales and at the defaults, gains are bounded away from subnormals (§13.4). $`\mathrm{e}^{-x} = \exp_2(-x\,\log_2\,\mathrm{e})`$. Target ≤ 1 ulp against `cr_exp2`.
 
 ### 12.4 Logarithms
 
@@ -761,9 +761,13 @@ A voice ends when no key or sustain holds it and every carrier of its graph has 
 
 No recursive state is allowed to decay into subnormals:
 
-- A gain is 0 where its envelope's level lies below $`T_{\text{end}}`$ (§4.6), and at least $`10^{-10}`$ above it at the default, before amplitude modulation lowers it by a bounded amount (§7.2).
-- The relaxation state of §9.6 and every decimator state are set to exact zero when their voice, or the whole engine, has been silent for $`\lceil\texttt{engine.idle\_s}\cdot f_{\mathrm{e}}\rceil`$ engine samples, `engine.idle_s` 0.5 s by default, counted from the first at which it is silent: a voice is silent where every operator's gain is 0 (§4.6, §8.5), and the engine where every voice is silent or has ended.
-- In addition, at every engine sample $`n`$ that is a multiple of 64, counted from the engine's first, every IIR state whose magnitude is below $`2^{-500}`$ is set to zero. The rule is a function of the state and of $`n`$ alone, so block independence (§0.3) holds.
+- A gain is 0 where its envelope's level lies below $`T_{\text{end}}`$ (§4.6), and at least $`10^{-10}`$ above it at the default, before amplitude modulation lowers it, on the scales by at most $`A_{\mathrm{max}}`$ steps, 8 octaves at the default (§7.2): on the scales and at the defaults, a gain is 0 or at least $`10^{-10}/256`$, except where a switch's ramp takes it down (§8.5).
+- The feedback's states (§9.6, §9.7) and every decimator's are set to exact zero when their voice, or the whole engine, has been silent for $`\lceil\texttt{engine.idle\_s}\cdot f_{\mathrm{e}}\rceil`$ engine samples, `engine.idle_s` 0.5 s by default, counted from the first at which it is silent: a voice is silent where every operator's gain is 0 (§4.6, §8.5), and the engine where every voice is silent or has ended.
+- In addition, at every engine sample, after its output, each of these states whose magnitude is below $`2^{-500}`$ is set to zero, so that none keeps a subnormal from one sample to the next, however fast it decays. The rule is a function of the state alone, so block independence (§0.3) holds.
+
+A state of at least $`2^{-500}`$ in magnitude stays normal times any factor of at least $`2^{-522}`$. Where the phases lie at 0, as a key-on with OSC KEY SYNC sets them (§2.5) and a frequency of 0 keeps them, an operator's output is its gain times $`\sin\,2\pi\mu`$, near $`2\pi g\mu`$, so that a state reaches the outputs along a chain of modulators times about $`2\pi g\kappa`$ at the fed-back operator and $`2\pi g`$ at each below it: at least $`2^{-46}`$ and $`2^{-39}`$ for an FB of 1 or more and gains on the scales, which keep the outputs normal along the five links that six operators can make.
+
+Every other value is computed as IEEE 754 gives it. An operation takes a subnormal operand only where a value that it is given is itself that small, or near enough to become so: a parameter just above its scale's 0, as an FB below $`2^{-1015}`$ gives κ (§9.1); a gain that a setting or a parameter takes there, as an `eg.end_db` below about −5800 dB or an amplitude modulation deeper than the scales give, by `am.max_steps` or by an AMS beyond its scale, can (§7.2); a switch's or a fade's factor near the end of a very long `param.level_glide_s` (§8.5, §13.2); a gain far below those of the scales on a chain whose phases lie at 0; or a small `output.gain` (§14). The operation's result is then IEEE 754's, at its cost in time, and no state keeps it from one sample to the next.
 
 ### 13.5 Parts
 
@@ -865,7 +869,7 @@ An error in ulp is measured from the correctly rounded result, in units in the l
 | Parsers | random mutations of the seeds (SplitMix64) plus `fuzz/regressions/` on every test run; libFuzzer in CI | never a panic; every input is accepted or rejected |
 | Finiteness | random patches, their numbers beyond their scales up to binary64's largest finite number, × random event streams × random settings | output always finite; the audio thread never allocates (RTSan) |
 | Limits of the instrument | each law of §0.7's table at random parameters on their scales, at their ends and beyond them, against the law with its limits and the law without them | on the scales, the law with its limits; beyond them, the law without its limits wherever the second evaluation reaches none; continuous at the scales' ends |
-| Subnormals | inputs that drive the relaxation's lag, dx7-discrete's earlier outputs, the decimators and a decay to level 0 toward the subnormals | no subnormal reached; the states zeroed at the samples §13.4 names |
+| Subnormals | parts, settings and input drawn as for finiteness; inputs that drive toward the subnormals the relaxation's lag, dx7-discrete's earlier outputs, a loop's last solution and the decimators, the phases lying at 0 after a key-on; and a decay to level 0 under the deepest amplitude modulation on the scales | after every sample, no state between 0 and $`2^{-500}`$ in magnitude, so none subnormal; where the gains lie on the scales, no gain and no operator's output subnormal; a voice's states 0 from the sample at which it has been silent for $`\lceil\texttt{engine.idle\_s}\cdot f_{\mathrm{e}}\rceil`$ samples |
 
 ## 17. Settings index
 

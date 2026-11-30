@@ -1,0 +1,340 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! What the tests of keptone-engine share: a random source, and parts,
+//! settings and input whose every number is drawn on its scale, between its
+//! steps, beyond its ends or of any magnitude up to binary64's largest finite
+//! number, of either sign, as the suites of finiteness and of subnormals
+//! render them (docs/MATH.md §16).
+
+#![allow(dead_code, reason = "each test file takes what it needs of this module")]
+
+use keptone_engine::compile::CompiledPart;
+use keptone_engine::engine::{Controller, Engine, Key, Kind};
+use keptone_model::dx7ii::Index;
+use keptone_model::function::{Assign, Polyphony, PortamentoMode};
+use keptone_model::part::{KeyFilter, NoteShift, Part};
+use keptone_model::settings::{Bounds, Kind as SettingKind, SPECS, Settings, Value};
+use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
+
+/// `SplitMix64`, the tests' random source.
+pub struct Random(pub u64);
+
+impl Random {
+    /// The next output.
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A number from 0 up to 1.
+    pub fn unit(&mut self) -> f64 {
+        f64::from(u32::try_from(self.next() >> 40).expect("24 bits")) / 16_777_216.0
+    }
+
+    /// A number below a count.
+    pub fn below(&mut self, count: u64) -> u64 {
+        self.next() % count
+    }
+
+    /// An index below a count.
+    pub fn index(&mut self, count: usize) -> usize {
+        usize::try_from(self.below(u64::try_from(count).expect("a count"))).expect("an index")
+    }
+
+    /// Whether a draw of one in so many comes up.
+    pub fn one_in(&mut self, count: u64) -> bool {
+        self.below(count) == 0
+    }
+
+    /// A finite binary64 of 0 or above, its bits drawn evenly, so that every
+    /// binade from the subnormals to binary64's largest is as likely.
+    pub fn magnitude(&mut self) -> f64 {
+        f64::from_bits(self.below(0x7ff0_0000_0000_0000))
+    }
+
+    /// A number of a scale of 0 to `end`: on the scale, whole or between its
+    /// steps, a little beyond its ends, of any magnitude of either sign, or one
+    /// of binary64's extremes.
+    pub fn wild(&mut self, end: f64) -> f64 {
+        let unit = self.unit();
+        match self.below(9) {
+            0 => (unit * (end + 1.0)).floor(),
+            1 => unit * end,
+            2 => unit.mul_add(1.4 * end + 4.0, -0.2 * end - 2.0),
+            3 | 4 => self.magnitude(),
+            5 | 6 => -self.magnitude(),
+            7 => [f64::MAX, -f64::MAX][self.index(2)],
+            _ => [0.0, f64::MIN_POSITIVE, -f64::MIN_POSITIVE, 5e-324, end, end + 1.0][self.index(6)],
+        }
+    }
+
+    /// A parameter of a scale of 0 to `MAX`, drawn as [`Random::wild`] draws.
+    pub fn parameter<const MAX: u8>(&mut self) -> Parameter<MAX> {
+        Parameter::new(self.wild(f64::from(MAX))).expect("a finite value")
+    }
+
+    /// A number within a setting's bounds, of any magnitude that they allow.
+    pub fn within(&mut self, bounds: Bounds) -> f64 {
+        let small = 1e-6 * self.unit();
+        let value = match bounds {
+            Bounds::Positive => self.magnitude().max(5e-324),
+            Bounds::NonNegative => self.magnitude(),
+            Bounds::Negative => -self.magnitude().max(5e-324),
+            Bounds::Open => self.unit().clamp(small.max(5e-324), 1.0 - 1e-9),
+            Bounds::HalfOpen => self.unit().min(1.0 - 1e-9),
+        };
+        if self.one_in(2) {
+            value
+        } else {
+            match bounds {
+                Bounds::Positive | Bounds::NonNegative => 1e-3 + 10.0 * self.unit(),
+                Bounds::Negative => -1e-3 - 300.0 * self.unit(),
+                Bounds::Open | Bounds::HalfOpen => value,
+            }
+        }
+    }
+}
+
+/// Settings drawn within their bounds, each one in three at its default:
+/// those that milestone M3 does not compute at its values (DESIGN §16), the
+/// counts small enough for a quick render.
+pub fn drawn_settings(random: &mut Random) -> Settings {
+    let mut settings = Settings::new();
+    for (number, spec) in (0_u16..).zip(&SPECS) {
+        let value = match spec.name {
+            "engine.oversampling" => Value::Integer(1),
+            "adaa.order" | "tuning.source" => Value::Choice(0),
+            "feedback.series_beta_max" => Value::Number(0.0),
+            "graph.operators" => Value::Integer(6),
+            "voice.count" => Value::Integer(1 + random.below(8)),
+            "osc.max_pieces" => Value::Integer(1 + random.below(96)),
+            "feedback.max_substeps" => Value::Integer(1 + random.below(24)),
+            "feedback.max_iterations" => Value::Integer(1 + random.below(20)),
+            _ if random.one_in(3) => continue,
+            _ => match spec.kind {
+                SettingKind::Switch => Value::Switch(random.one_in(2)),
+                SettingKind::Choice(names) => Value::Choice(u8::try_from(random.index(names.len())).expect("a choice")),
+                SettingKind::Number(bounds) | SettingKind::NumberOrAutomatic(bounds) => {
+                    Value::Number(random.within(bounds))
+                }
+                SettingKind::Count(least) => Value::Integer(least + random.below(3)),
+                SettingKind::PowerOfTwo => Value::Integer(1),
+                SettingKind::Seed => Value::Integer(random.next()),
+            },
+        };
+        assert!(settings.set(number, value), "{}", spec.name);
+    }
+    settings
+}
+
+/// A part whose every number is drawn as [`Random::wild`] draws it, its
+/// switches, choices, channels and keys drawn too.
+pub fn drawn_part(random: &mut Random) -> Part {
+    const CURVES: [Curve; 4] = [
+        Curve::NegativeLinear,
+        Curve::NegativeExponential,
+        Curve::PositiveExponential,
+        Curve::PositiveLinear,
+    ];
+    const WAVES: [Wave; 6] = [
+        Wave::Triangle,
+        Wave::SawDown,
+        Wave::SawUp,
+        Wave::Square,
+        Wave::Sine,
+        Wave::SampleAndHold,
+    ];
+    let mut part = Part::initial(true);
+    let voice = &mut part.patch.voice;
+    for operator in &mut voice.operators {
+        for k in 0..4 {
+            operator.envelope.rates[k] = random.parameter();
+            operator.envelope.levels[k] = random.parameter();
+        }
+        operator.break_point = random.parameter();
+        operator.left_depth = random.parameter();
+        operator.right_depth = random.parameter();
+        operator.left_curve = CURVES[random.index(4)];
+        operator.right_curve = CURVES[random.index(4)];
+        operator.rate_scaling = random.parameter();
+        operator.amplitude_sensitivity = random.parameter();
+        operator.velocity_sensitivity = random.parameter();
+        operator.output_level = random.parameter();
+        operator.mode = if random.one_in(3) { Mode::Fixed } else { Mode::Ratio };
+        operator.coarse = random.parameter();
+        operator.fine = random.parameter();
+        operator.detune = random.parameter();
+        operator.on = !random.one_in(6);
+    }
+    for k in 0..4 {
+        voice.pitch_envelope.rates[k] = random.parameter();
+        voice.pitch_envelope.levels[k] = random.parameter();
+    }
+    voice.algorithm = Algorithm::new(u8::try_from(1 + random.below(32)).expect("a number")).expect("an algorithm");
+    voice.feedback = random.parameter();
+    voice.oscillator_sync = !random.one_in(3);
+    voice.lfo.speed = random.parameter();
+    voice.lfo.delay = random.parameter();
+    voice.lfo.pitch_depth = random.parameter();
+    voice.lfo.amplitude_depth = random.parameter();
+    voice.lfo.sync = random.one_in(2);
+    voice.lfo.wave = WAVES[random.index(6)];
+    voice.pitch_sensitivity = random.parameter();
+    voice.transpose = random.parameter();
+    let function = &mut part.function;
+    function.polyphony = if random.one_in(3) {
+        Polyphony::Mono
+    } else {
+        Polyphony::Poly
+    };
+    function.pitch_bend_range = random.parameter();
+    function.pitch_bend_step = random.parameter();
+    function.portamento_mode = if random.one_in(2) {
+        PortamentoMode::Follow
+    } else {
+        PortamentoMode::Retain
+    };
+    function.glissando = random.one_in(3);
+    function.portamento_time = random.parameter();
+    for controller in [
+        &mut function.modulation_wheel,
+        &mut function.foot_controller,
+        &mut function.breath_controller,
+        &mut function.aftertouch,
+    ] {
+        controller.range = random.parameter();
+        let step = u8::try_from(random.below(8)).expect("a step");
+        controller.assign = Assign::from_step(step).expect("an assignment");
+    }
+    part.omni = !random.one_in(4);
+    part.channel = Index::new(u8::try_from(random.below(2)).expect("a channel")).expect("a channel");
+    let (low, high) = (random.below(128), random.below(128));
+    part.lowest_key = Index::new(u8::try_from(low.min(high)).expect("a key")).expect("a key");
+    part.highest_key = Index::new(u8::try_from(low.max(high)).expect("a key")).expect("a key");
+    part.key_filter = [KeyFilter::All, KeyFilter::Odd, KeyFilter::Even][random.index(3)];
+    part.note_shift = NoteShift::new(random.wild(24.0)).expect("a finite shift");
+    part.note_limit = core::num::NonZeroU32::new(u32::try_from(random.below(4)).expect("a limit"));
+    part
+}
+
+/// A key.
+pub fn key(random: &mut Random) -> Key {
+    Key::new(u8::try_from(random.below(128)).expect("a key")).expect("a key")
+}
+
+/// Random input over so many samples, its numbers drawn as [`Random::wild`]
+/// draws them: notes on two channels and their releases, the four
+/// controllers, the bend, the sustain pedal, the portamento's foot switch,
+/// per-note pitches, the master tune and new compiled patches, about one
+/// event every 30 samples.
+pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: usize) -> Vec<(u64, Kind)> {
+    const CONTROLLERS: [Controller; 4] = [
+        Controller::Wheel,
+        Controller::Foot,
+        Controller::Breath,
+        Controller::Aftertouch,
+    ];
+    let mut events = Vec::new();
+    for at in 0..samples {
+        if !random.one_in(30) {
+            continue;
+        }
+        let channel = u8::try_from(random.below(2)).expect("a channel");
+        let kind = match random.below(13) {
+            0..=2 => Kind::NoteOn {
+                channel,
+                key: key(random),
+                velocity: random.wild(127.0),
+                id: None,
+            },
+            3 | 4 => Kind::NoteOff {
+                channel,
+                key: key(random),
+                id: None,
+            },
+            5 => Kind::Controller {
+                channel,
+                controller: CONTROLLERS[random.index(4)],
+                position: random.wild(1.0),
+            },
+            6 => Kind::Bend {
+                channel,
+                position: random.wild(1.0),
+            },
+            7 => Kind::Sustain {
+                channel,
+                on: random.one_in(2),
+            },
+            8 => Kind::PerNote {
+                channel,
+                key: key(random),
+                id: None,
+                keys: random.wild(12.0),
+            },
+            9 => Kind::Portamento {
+                channel,
+                on: random.one_in(2),
+            },
+            10 | 11 => Kind::Patch {
+                part: random.index(parts),
+                index: random.index(patches),
+            },
+            _ => Kind::MasterTune {
+                cents: random.wild(100.0),
+            },
+        };
+        events.push((at, kind));
+    }
+    events
+}
+
+/// A drawn render: its engine, prepared in drawn settings at a drawn host rate
+/// with two drawn parts, the compiled parts that its input brings in, the
+/// input, a label that names its seed and rate, and the random source, which
+/// goes on from the draws.
+pub struct Drawn {
+    /// The engine.
+    pub engine: Engine,
+    /// The compiled parts that the input's [`Kind::Patch`] events name.
+    pub patches: Vec<CompiledPart>,
+    /// The input, each event at its absolute sample.
+    pub events: Vec<(u64, Kind)>,
+    /// The seed and the host rate.
+    pub label: String,
+    /// The random source, after the draws.
+    pub random: Random,
+}
+
+/// The drawn render of a seed over so many samples; a configuration that the
+/// engine refuses, as one beyond memory, is drawn again.
+pub fn drawn(seed: u64, samples: u64) -> Drawn {
+    let mut random = Random(seed);
+    loop {
+        let settings = drawn_settings(&mut random);
+        let rate = [8000.0, 22_050.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0, 384_000.0][random.index(7)];
+        let parts: Vec<Part> = (0..2).map(|_| drawn_part(&mut random)).collect();
+        let Ok(engine) = Engine::new(&settings, rate, &parts) else {
+            continue;
+        };
+        let patches: Vec<CompiledPart> = (0..3)
+            .map(|_| CompiledPart::new(&drawn_part(&mut random), engine.configuration()))
+            .collect();
+        let events = drawn_events(&mut random, samples, patches.len(), parts.len());
+        let label = format!("seed {seed} at {rate} Hz");
+        return Drawn {
+            engine,
+            patches,
+            events,
+            label,
+            random,
+        };
+    }
+}

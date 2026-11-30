@@ -767,6 +767,14 @@ impl Memory {
         }
     }
 
+    /// Every state that it keeps from one sample to the next, by the operator
+    /// that each stage's feedback edge enters: Y, yᵇ\[n − 1\] or the last yᵇ
+    /// for each operator, then yᵇ\[n − 2\] for each, 0 where no stage enters
+    /// the operator.
+    pub fn states(&self) -> impl Iterator<Item = f64> + '_ {
+        self.lagged.iter().chain(&self.before).copied()
+    }
+
     /// Sets every stage's state to 0, its voice going on, as MATH §13.4 does
     /// once a voice has been silent for `engine.idle_s`.
     pub fn zero(&mut self) {
@@ -775,7 +783,7 @@ impl Memory {
     }
 
     /// Sets each state whose magnitude lies below 2⁻⁵⁰⁰ to 0, as MATH §13.4
-    /// does at every 64th engine sample.
+    /// does at every engine sample.
     pub fn flush(&mut self) {
         for state in self.lagged.iter_mut().chain(self.before.iter_mut()) {
             if state.abs() < TINY {

@@ -1385,8 +1385,15 @@ impl Voice {
     }
 
     /// Sets its feedback's states below 2⁻⁵⁰⁰ in magnitude to 0, as MATH §13.4
-    /// does at every 64th engine sample.
+    /// does at every engine sample.
     pub fn flush(&mut self) {
         self.memory.flush();
+    }
+
+    /// What its feedback keeps from one sample to the next (MATH §9.6, §9.7),
+    /// as MATH §16's suites read it.
+    #[must_use]
+    pub const fn memory(&self) -> &Memory {
+        &self.memory
     }
 }

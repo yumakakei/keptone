@@ -136,7 +136,7 @@ impl Discrete {
     }
 
     /// Sets each output before whose magnitude lies below 2⁻⁵⁰⁰ to 0, as MATH
-    /// §13.4 does at every 64th engine sample.
+    /// §13.4 does at every engine sample.
     pub fn flush(&mut self) {
         for state in [&mut self.previous, &mut self.before] {
             if state.abs() < TINY {
@@ -271,7 +271,7 @@ impl Relaxation {
     }
 
     /// Sets Y to 0 where its magnitude lies below 2⁻⁵⁰⁰, as MATH §13.4 does at
-    /// every 64th engine sample.
+    /// every engine sample.
     pub fn flush(&mut self) {
         if self.lagged.abs() < TINY {
             self.lagged = 0.0;

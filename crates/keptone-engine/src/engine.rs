@@ -643,9 +643,9 @@ impl Engine {
     ///
     /// At each sample the voices integrate the sample that ends there, those
     /// whose notes have ended there end (MATH §13.3), the events act, the
-    /// output is taken, and at every 64th sample the tiny states are flushed
-    /// (§13.4): a voice that ends between two samples is free for the notes
-    /// of the first sample after it, at every rate.
+    /// output is taken, and the tiny states are flushed (§13.4): a voice that
+    /// ends between two samples is free for the notes of the first sample
+    /// after it, at every rate.
     pub fn render(&mut self, events: &[Event], patches: &mut [CompiledPart], outputs: &mut [&mut [f64]]) {
         let length = outputs.iter().map(|channel| channel.len()).min().unwrap_or(0);
         let mut next = 0;
@@ -1349,13 +1349,10 @@ impl Engine {
         }
     }
 
-    /// At every 64th sample counted from the engine's first, after the sample's
-    /// output, the voices' feedback states below 2⁻⁵⁰⁰ are set to 0 (MATH
-    /// §13.4).
+    /// At every sample, after its output, the voices' feedback states below
+    /// 2⁻⁵⁰⁰ are set to 0 (MATH §13.4), so that none keeps a subnormal from
+    /// one sample to the next, however fast it decays.
     fn flush(&mut self) {
-        if !self.sample.is_multiple_of(64) {
-            return;
-        }
         for part in &mut self.parts {
             for slot in &mut part.slots {
                 slot.voice.flush();
