@@ -1342,3 +1342,88 @@ fn a_glissando_advances_as_its_steps_do() {
     }
     assert_eq!(stepped.offset(), 0.0);
 }
+
+#[test]
+fn a_depth_whose_slope_binary64_does_not_hold_takes_the_rule_on_equal_parts() {
+    // A DELAY of 10⁻¹², whose two stages last some 2·10⁻⁹ samples each, so that
+    // the LFO's depth rises within the first sample: at σ = 10²⁹⁰ the walk
+    // takes the rise as a line of the square's pitch, its slope some 5·10²⁹⁸
+    // octaves a sample, and at σ = 10³⁰⁰ the slope passes binary64's largest
+    // number, so that the sample takes the fallback's equal parts, at whose
+    // instants each signal is taken by its own law.
+    let rate = 48_000.0;
+    let start = Instant::at(0);
+    let parameters = peg::Parameters {
+        rates: [99.0; 4],
+        levels: [50.0; 4],
+    };
+    for (sensitivity, walked) in [(1e290, true), (1e300, false)] {
+        let mut lfo = Lfo::new(start, 30.0, rate, 7, 0);
+        lfo.key_on(start, true, 1e-12, rate);
+        let voice = Voice {
+            envelope: PitchEnvelope::new(&parameters, start),
+            parameters,
+            portamento: Portamento::Still,
+            lfo,
+            wave: Wave::Square,
+            sensitivity,
+            depth: 99.0,
+            controllers: controllers(&[]),
+            sample_rate: rate,
+        };
+        let mut parts = Parts::new(16).expect("memory");
+        sample(&mut parts, start, &voice.signals());
+        if walked {
+            assert!(
+                parts.len() == 3 && parts.iter().all(|part| matches!(part, Part::Linear { .. })),
+                "σ {sensitivity:e}: {} parts",
+                parts.len()
+            );
+        } else {
+            assert_eq!(parts.len(), 16, "σ {sensitivity:e}");
+            for part in parts.iter() {
+                let Part::Rule { length, rule, .. } = part else {
+                    panic!("the rule's parts")
+                };
+                assert_eq!(rule, Rule::THREE, "the fallback's rule");
+                assert!((length - 1.0 / 16.0).abs() <= U, "{length}");
+            }
+        }
+        assert!(parts.increment(1.0, 0.0, false).is_finite(), "σ {sensitivity:e}");
+    }
+}
+
+#[test]
+fn a_part_holds_its_pitch_within_binary64() {
+    // c + λ beyond binary64's largest number on either side, on a line and at
+    // the rule's instants: the sum is held there (MATH §0.5), so that the
+    // increment is 0 below and the pitch's 1023 octaves above, where an
+    // infinite pitch would give a NaN; the closed form within 12u and the
+    // 3-point rule within 8.25u.
+    for (lambda, expected) in [(-f64::MAX, 0.0), (f64::MAX, exp2(1023.0))] {
+        let line = Part::Linear {
+            length: 1.0,
+            pitch: lambda,
+            slope: 0.0,
+            fixed_pitch: lambda,
+            fixed_slope: 0.0,
+            periods: 1.0,
+        };
+        let rule = Part::Rule {
+            length: 1.0,
+            rule: Rule::THREE,
+            pitches: [lambda; 16],
+            fixed: [lambda; 16],
+            periods: 1.0,
+        };
+        for (part, bound) in [(line, 12.0 * U), (rule, 8.25 * U)] {
+            for fixed in [false, true] {
+                let increment = part.increment(1.0, lambda, fixed);
+                assert!(
+                    (increment - expected).abs() <= bound * expected,
+                    "{part:?}, fixed {fixed}: {increment:e}"
+                );
+            }
+        }
+    }
+}

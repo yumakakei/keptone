@@ -62,10 +62,13 @@ pub fn kappa(fb: f64) -> f64 {
 
 /// β of MATH §9.1 in radians, the loop gain 2πκg for κ and the operator's
 /// gain g, which moves with its envelope during a note: within 3u relatively,
-/// 2π's rounding and the two products'.
+/// 2π's rounding and the two products'. κg is formed first: where it passes
+/// binary64's largest finite number, so does 2πκg, which then takes that
+/// number (MATH §0.5); where β lies within binary64, no product on the way
+/// leaves it, as 2πκ would where κ lies within a factor 2π of the largest.
 #[must_use]
 pub fn beta(kappa: f64, gain: f64) -> f64 {
-    finite(TAU * kappa * gain)
+    finite(TAU * finite(kappa * gain))
 }
 
 /// The operator's output y = g sin Θ of MATH §9.4, Θ − β sin Θ = Φ, at its
@@ -203,15 +206,19 @@ fn reduced(turns: f64) -> f64 {
 ///
 /// Each substep of h = 1/(m·fₑ) solves the trapezoidal rule's equation
 /// F(Y) = (1 + a)Y − (1 − a)Yₖ − a·yₖ − a·g sin(2π(θ + κY)) = 0, a = h/(2τ),
-/// by Newton from Yₖ inside its bracket, Y within a·g/(1 + a) of
-/// ((1 − a)Yₖ + a·yₖ)/(1 + a), bisecting where a step leaves it, and stopping
+/// taken over 1 + a, Y − d·Yₖ − c·(yₖ + g sin(2π(θ + κY))) = 0 with c = a/(1 +
+/// a) and d = (1 − a)/(1 + a), whose coefficients lie within 1 of 0 for every
+/// a, so that no term leaves binary64 where Y and the outputs do not, as
+/// (1 + a)Y would for an a beyond 2⁶⁴: by Newton from Yₖ inside its bracket, Y
+/// within c·g of d·Yₖ + c·yₖ, bisecting where a step leaves it, and stopping
 /// where a step moves θ + κY by at most 2u·max(1/(2π), |θ + κY|) turns, θ + κY
-/// reduced to a half turn, or after `feedback.max_iterations`. F's evaluation
-/// rounds within u(3|(1 + a)Y| + 4|(1 − a)Yₖ| + 5.5a|yₖ| + 3.5a·g), yₖ's own
-/// rounding among them, each sine's argument within u|θ + κY| turns, and a,
-/// within 3u of itself, moves it by 3u|Y − Yₖ|: the step's Y lies within that
-/// over |F′(Y)| = |1 + a − a·β cos 2π(θ + κY)|, and the stopping rule's step,
-/// of the root of its equation at its binary64 inputs and Yₖ.
+/// reduced to a half turn, or after `feedback.max_iterations`. Over 1 + a, the
+/// equation's evaluation rounds within u(3|Y| + 4|d·Yₖ| + 5.5c|yₖ| + 6.5c·g),
+/// yₖ's own rounding among them, c within 2u and d within 3u of themselves,
+/// each sine's argument within u|θ + κY| turns, and a, within 3u of itself,
+/// moves it by 3u|Y − Yₖ|/(1 + a): the step's Y lies within that over
+/// |1 − c·β cos 2π(θ + κY)|, F′(Y)/(1 + a), and the stopping rule's step, of
+/// the root of its equation at its binary64 inputs and Yₖ.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Relaxation {
     /// Y, the lagged fed-back signal, in the unit of the output.
@@ -280,7 +287,7 @@ fn solve(start: f64, before: f64, phase: f64, gain: f64, kappa: f64, a: f64, max
         Fed {
             turns,
             value: finite(gain * sin2pi(turns)),
-            slope: finite(gain * TAU * kappa * cos2pi(turns)),
+            slope: finite(TAU * finite(gain * (kappa * cos2pi(turns)))),
         }
     })
 }
@@ -301,14 +308,17 @@ pub(crate) struct Fed {
 /// The root of a trapezoidal substep's equation F(Y) = (1 + a)Y − (1 − a)Yₖ −
 /// a·yₖ − a·G(Y) = 0 of the relaxation (MATH §9.6, §9.7), from the lagged value
 /// Yₖ and the output yₖ at the substep's start, a, a bound of |G| at its end
-/// and κ: by Newton from Yₖ inside its bracket, Y within a·|bound|/(1 + a) of
-/// ((1 − a)Yₖ + a·yₖ)/(1 + a), bisecting where a step leaves it, and stopping
-/// where a step moves the fed-back phase by at most 2u·max(1/(2π), |θ + μ +
-/// κY|) turns, that phase reduced to a half turn, or after
-/// `feedback.max_iterations`. A self-loop's G is g sin 2π(θ + κY) ([`Relaxation`],
-/// whose documentation bounds the root's error); a loop's, its operators
-/// composed. F′ = 1 + a − a·G′ lies above 0 where a(B − 1) < 1, B a bound of
-/// |G′|, which the substeps keep, so that the root is unique.
+/// and κ, the equation taken over 1 + a, Y − d·Yₖ − c·(yₖ + G(Y)) = 0 with c =
+/// a/(1 + a) and d = (1 − a)/(1 + a), within 1 of 0 for every a, so that no
+/// term on the way leaves binary64 where Y and the outputs lie within it: by
+/// Newton from Yₖ inside its bracket, Y within c·|bound| of d·Yₖ + c·yₖ,
+/// bisecting where a step leaves it, and stopping where a step moves the
+/// fed-back phase by at most 2u·max(1/(2π), |θ + μ + κY|) turns, that phase
+/// reduced to a half turn, or after `feedback.max_iterations`. A self-loop's G
+/// is g sin 2π(θ + κY) ([`Relaxation`], whose documentation bounds the root's
+/// error); a loop's, its operators composed. F′/(1 + a) = 1 − c·G′ lies above
+/// 0 where a(B − 1) < 1, B a bound of |G′|, which the substeps keep, so that
+/// the root is unique.
 pub(crate) fn trapezoid(
     start: f64,
     before: f64,
@@ -318,13 +328,15 @@ pub(crate) fn trapezoid(
     max_iterations: u32,
     mut fed: impl FnMut(f64) -> Fed,
 ) -> f64 {
-    let centre = finite(finite((1.0 - a) * start + a * before) / (1.0 + a));
-    let reach = finite(a * bound.abs() / (1.0 + a));
+    let c = a / (1.0 + a);
+    let d = (1.0 - a) / (1.0 + a);
+    let centre = d.mul_add(start, c * before);
+    let reach = c * bound.abs();
     let (mut low, mut high) = (centre - reach, centre + reach);
     let mut lagged = start.max(low).min(high);
     for _ in 0..max_iterations {
         let at = fed(lagged);
-        let residual = finite((1.0 + a).mul_add(lagged, -finite((1.0 - a) * start)) - a * before - a * at.value);
+        let residual = lagged - d.mul_add(start, c * (before + at.value));
         if residual > 0.0 {
             high = lagged;
         } else if residual < 0.0 {
@@ -332,7 +344,7 @@ pub(crate) fn trapezoid(
         } else {
             break;
         }
-        let slope = finite(1.0 + a - a * at.slope);
+        let slope = finite(1.0 - c * at.slope);
         let step = -residual / slope;
         let next = lagged + step;
         if (step * kappa).abs() <= 2.0 * U * reduced(at.turns).abs().max(ONE_RADIAN) {

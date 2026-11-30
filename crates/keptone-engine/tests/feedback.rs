@@ -298,3 +298,17 @@ fn the_feedback_gives_these_exactly() {
     let after = faint.output(0.25, 1.0, 2.5e159);
     assert_eq!(after, sin2pi(0.25));
 }
+
+#[test]
+fn the_loop_gain_keeps_what_binary64_holds() {
+    // β = 2πκg forms κg first: at κ = 2¹⁰²², within a factor 2π of binary64's
+    // largest number, and g = 2⁻⁴⁰, κg = 2⁹⁸² is exact and β the rounded 2π
+    // times it, exactly, where 2πκ would pass the largest number on the way;
+    // at κ there and g = 0 it is 0, and where κg passes it, β takes it.
+    let power = |k: u64| f64::from_bits((1023 + k) << 52);
+    let tiny = f64::from_bits((1023 - 40) << 52);
+    assert_eq!(beta(power(1022), tiny).to_bits(), (TAU * power(982)).to_bits());
+    assert_eq!(beta(f64::MAX, 0.0), 0.0);
+    assert_eq!(beta(f64::MAX, 2.0), f64::MAX);
+    assert_eq!(beta(-f64::MAX, 2.0), -f64::MAX);
+}

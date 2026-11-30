@@ -245,7 +245,8 @@ impl Part {
     /// r/fₑ·∫2^(c + λ) dτ, the pitch held at 1023 octaves (MATH §2.2). c + λ
     /// rounds within u/2 of itself, which moves the increment by ln 2·u/2·|c +
     /// λ| relatively, beside the closed form's or the rule's errors
-    /// (`crate::pitch::phase`).
+    /// (`crate::pitch::phase`), and is held at binary64's largest finite
+    /// number, with its sign, where it would pass it (MATH §0.5).
     #[must_use]
     pub fn increment(&self, ratio: f64, constant: f64, fixed: bool) -> f64 {
         match *self {
@@ -289,7 +290,7 @@ impl Part {
 }
 
 /// A linear part's increment: the closed form at λ's start and slope in the
-/// operator's mode.
+/// operator's mode, c + λ held within binary64.
 fn linear_part(ratio: f64, constant: f64, fixed: bool, length: f64, line: [f64; 4]) -> f64 {
     let [pitch, slope, fixed_pitch, fixed_slope] = line;
     let (pitch, slope) = if fixed {
@@ -297,15 +298,15 @@ fn linear_part(ratio: f64, constant: f64, fixed: bool, length: f64, line: [f64; 
     } else {
         (pitch, slope)
     };
-    linear_increment(ratio, constant + pitch, slope, length)
+    linear_increment(ratio, finite(constant + pitch), slope, length)
 }
 
 /// A ruled part's increment: the rule at c + λ at its instants, the first n
-/// of `pitches`.
+/// of `pitches`, each sum held within binary64.
 fn rule_part(ratio: f64, constant: f64, length: f64, rule: Rule, pitches: &[f64]) -> f64 {
     let mut shifted = [0.0; HIGHEST];
     for (shifted, pitch) in shifted.iter_mut().zip(pitches).take(rule.order()) {
-        *shifted = constant + pitch;
+        *shifted = finite(constant + pitch);
     }
     gauss_increment(ratio, length, rule, &shifted)
 }
@@ -592,7 +593,9 @@ impl Piece {
     /// its law's quarter of an octave 3 keys; the LFO's pitch joins the line
     /// where it is linear on the piece ([`Piece::lfo_line`]) and is the key's
     /// swing elsewhere, its depth 12A keys. Each product by 12 and each sum
-    /// rounds within u of itself.
+    /// rounds within u of itself, and is held within binary64 where it would
+    /// pass its largest number, a key far beyond the rate scaling's last group
+    /// (MATH §4.1), whose rate it leaves as it is.
     fn key(&self, base: f64, bend: f64) -> Key {
         let (lfo, lfo_slope, swing) = match self.lfo_line() {
             Some((value, slope)) => (value, slope, None),
@@ -791,7 +794,7 @@ impl Piece {
             let falling = exp2m1(-(self.rate * samples) * LOG2_E);
             (from + 0.25).mul_add(falling, from).max(0.0).copysign(self.glide)
         };
-        let depth = self.depth_slope.mul_add(samples, self.depth);
+        let depth = finite(self.depth_slope.mul_add(samples, self.depth));
         let wave = match self.shape {
             Shape::Constant(value) => value,
             Shape::Linear { value, slope } => slope.mul_add(samples, value),
@@ -1487,7 +1490,10 @@ fn walk(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) ->
 /// samples from the span's start to its start, while `visit` takes it: false
 /// where it does not, and at once where the LFO's wave has as many corners
 /// and edges in the span as `limit`, each of which would take a piece, and
-/// its periods are not taken together. With `periods`, the walk takes the
+/// its periods are not taken together, or where the depth of the LFO's pitch
+/// changes over a piece at a slope that binary64 does not hold, which only
+/// the rule at the instants that the fallback takes, at which each signal is
+/// taken by its own law, keeps. With `periods`, the walk takes the
 /// LFO's whole periods together where it turns twice or more on a stretch on
 /// which nothing else has a corner or a jump and no glide moves
 /// ([`whole_periods`]): it gives the first period's pieces, which stand for
@@ -1560,6 +1566,10 @@ fn pieces_of(
         let middle = samples + length / 2.0;
         let depth = signals.depth_at(fade.at(samples, middle));
         let depth_end = signals.depth_at(fade.at(next, middle));
+        let depth_slope = (depth_end - depth) / length;
+        if !depth_slope.is_finite() {
+            return false;
+        }
         let piece = Piece {
             length,
             pitch,
@@ -1567,7 +1577,7 @@ fn pieces_of(
             glide: glide.map_or(0.0, |(offset, _)| offset),
             rate: glide.map_or(0.0, |(_, rate)| rate),
             depth,
-            depth_slope: finite(depth_end - depth) / length,
+            depth_slope,
             shape: grid.shape(signals.lfo, signals.wave, cell, samples),
             periods: whole.map(|(_, _, periods)| periods),
         };

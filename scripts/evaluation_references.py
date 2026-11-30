@@ -151,8 +151,8 @@ def finite(x: float) -> float:
 
 
 def beta64(kappa: float, gain: float) -> float:
-    """feedback::beta in binary64: (2 pi kappa) g."""
-    return finite(TAU * kappa * gain)
+    """feedback::beta in binary64: 2 pi (kappa g)."""
+    return finite(TAU * finite(kappa * gain))
 
 
 def lag64(beta: float, onset: float, tau: float) -> float:
@@ -447,7 +447,7 @@ def integrate(case: Case, graph: Graph, state: State, n: int, before: dict) -> b
         g_value, g_error = last.outputs[frm]
         slope = last.derivative(root)
         derivative = 1 + a - a * slope
-        rounding = U * (3 * abs((1 + a) * root) + 4 * abs((1 - a) * value) + 3 * a * abs(yk) + 2 * a * abs(g_value))
+        rounding = U * (3 * abs((1 + a) * root) + 4 * abs((1 - a) * value) + 4 * a * abs(yk) + 4 * a * abs(g_value))
         rounding += a * g_error
         carried = abs(1 - a) * value_error + a * yk_error
         value_error = (rounding + carried) / abs(derivative) + stop(last, root, case.kappa)

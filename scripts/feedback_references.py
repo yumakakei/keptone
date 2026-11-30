@@ -266,74 +266,84 @@ class Substep:
 
 def relaxations(randoms: Iterator[int]) -> Iterator[Line]:
     """Sequences of the relaxation's samples, each of trapezoidal substeps, from a new
-    voice's Y, with the bounds of the engine's errors followed through them."""
-    u = ulps()
+    voice's Y, with the bounds of the engine's errors followed through them: sixty drawn, and
+    two where a substep's a lies far beyond 2^64, at which (1 + a)Y passes binary64's largest
+    number while Y does not, one at gains of 2^950 and one at the smallest positive tau,
+    whose a binary64 holds at its largest number."""
     for _ in range(60):
         rate = pick(randoms, [lambda: 48000.0, lambda: 44100.0, lambda: 96000.0])
         k = pick(randoms, [lambda: 2.0**-3, lambda: 2.0**-2, lambda: 2.0**-1, lambda: uniform(randoms, -0.4, 0.8)])
         tau = pick(randoms, [lambda: 1.5 / 49096, lambda: uniform(randoms, 1e-6, 1e-4)])
         yield ["relaxation", k, tau, rate]
-        kk = exact(Fraction(k))
-        lagged = (mpmath.mpf(0), mpmath.mpf(0))
         phase, speed = uniform(randoms, 0.0, 1.0), uniform(randoms, 0.0, 0.05)
         gain, slope = uniform(randoms, 0.2, 2.0), uniform(randoms, -1e-3, 1e-3)
-        for n in range(1, 13):
-            pairs = []
-            m_values = [0]
-            beta_max = max(abs(2 * math.pi * k * (gain + slope * (n - 1))), abs(2 * math.pi * k * (gain + slope * n)))
-            excess = beta_max - 1
-            m = 1 if excess <= 0 else math.floor(excess / (2 * tau * rate)) + 1
-            m = min(m, 8)
-            if excess > 0 and 1 / (m * rate) >= 2 * tau / excess:
-                m_values = []
-            for j in range(m + 1):
-                t = Fraction(n - 1) + Fraction(j, m)
-                pairs.append(
-                    (float((Fraction(phase) + Fraction(speed) * t) % 1), float(Fraction(gain) + Fraction(slope) * t))
-                )
-            if not m_values:
-                break
-            a = exact(Fraction(1)) / (2 * exact(Fraction(tau)) * exact(Fraction(rate)) * m)
-            for j in range(1, m + 1):
-                (p0, g0), (p1, g1) = pairs[j - 1], pairs[j]
-                start, start_error = lagged
-                arg0 = exact(Fraction(p0)) + kk * start
-                before = exact(Fraction(g0)) * mpmath.sin(2 * mpmath.pi * arg0)
-                cos0 = abs(mpmath.cos(2 * mpmath.pi * arg0))
-                before_error = exact(Fraction(g0)) * 2 * mpmath.pi * cos0 * (abs(kk) * start_error + u * abs(arg0))
-                before_error += mpmath.mpf("2.46") * u * abs(before)
-                value = Substep(start, before, p1, g1, kk, a).root()
-                arg1 = exact(Fraction(p1)) + kk * value
-                g1x = exact(Fraction(g1))
-                derivative = 1 + a - a * g1x * 2 * mpmath.pi * kk * mpmath.cos(2 * mpmath.pi * arg1)
-                rounding = u * (
-                    3 * abs((1 + a) * value) + 4 * abs((1 - a) * start) + mpmath.mpf("5.5") * a * abs(before)
-                )
-                rounding += u * mpmath.mpf("3.5") * a * abs(g1x)
-                rounding += a * g1x * 2 * mpmath.pi * abs(mpmath.cos(2 * mpmath.pi * arg1)) * u * abs(arg1)
-                rounding += 3 * u * abs(value - start)
-                carried = abs(1 - a) * start_error + a * before_error
-                reduced = arg1 - mpmath.nint(arg1)
-                stop = 2 * u * max(1 / (2 * mpmath.pi), abs(reduced)) / max(abs(kk), mpmath.mpf(2) ** -60)
-                lagged = (value, (rounding + carried) / abs(derivative) + stop)
-            p_end, g_end = pairs[-1]
-            arg = exact(Fraction(p_end)) + kk * lagged[0]
-            g_endx = exact(Fraction(g_end))
-            y = g_endx * mpmath.sin(2 * mpmath.pi * arg)
-            y_error = (
-                g_endx * 2 * mpmath.pi * abs(mpmath.cos(2 * mpmath.pi * arg)) * (abs(kk) * lagged[1] + u * abs(arg))
+        yield from sequence((rate, k, tau), (phase, speed, gain, slope))
+    for rate, k, tau, gain in ((48000.0, 2.0**-1000, 1e-300, 2.0**950), (8000.0, 2.0**-2, 5e-324, 0.5)):
+        yield ["relaxation", k, tau, rate]
+        yield from sequence((rate, k, tau), (0.1, 0.01, gain, 0.0))
+
+
+def sequence(settings: tuple[float, float, float], laws: tuple[float, float, float, float]) -> Iterator[Line]:
+    """A sequence's samples at a rate, kappa and tau, its phase and gain lines in samples from
+    their values and slopes."""
+    u = ulps()
+    rate, k, tau = settings
+    phase, speed, gain, slope = laws
+    kk = exact(Fraction(k))
+    lagged = (mpmath.mpf(0), mpmath.mpf(0))
+    for n in range(1, 13):
+        pairs = []
+        m_values = [0]
+        beta_max = max(abs(2 * math.pi * k * (gain + slope * (n - 1))), abs(2 * math.pi * k * (gain + slope * n)))
+        excess = beta_max - 1
+        m = 1 if excess <= 0 else math.floor(excess / (2 * tau * rate)) + 1
+        m = min(m, 8)
+        if excess > 0 and 1 / (m * rate) >= 2 * tau / excess:
+            m_values = []
+        for j in range(m + 1):
+            t = Fraction(n - 1) + Fraction(j, m)
+            pairs.append(
+                (float((Fraction(phase) + Fraction(speed) * t) % 1), float(Fraction(gain) + Fraction(slope) * t))
             )
-            y_error += mpmath.mpf("2.46") * u * abs(y)
-            flat = [x for pair in pairs for x in pair]
-            yield [
-                "sample",
-                float(m),
-                *flat,
-                *double_double(y),
-                float(y_error),
-                *double_double(lagged[0]),
-                float(lagged[1]),
-            ]
+        if not m_values:
+            break
+        a = exact(Fraction(1)) / (2 * exact(Fraction(tau)) * exact(Fraction(rate)) * m)
+        for j in range(1, m + 1):
+            (p0, g0), (p1, g1) = pairs[j - 1], pairs[j]
+            start, start_error = lagged
+            arg0 = exact(Fraction(p0)) + kk * start
+            before = exact(Fraction(g0)) * mpmath.sin(2 * mpmath.pi * arg0)
+            cos0 = abs(mpmath.cos(2 * mpmath.pi * arg0))
+            before_error = exact(Fraction(g0)) * 2 * mpmath.pi * cos0 * (abs(kk) * start_error + u * abs(arg0))
+            before_error += mpmath.mpf("2.46") * u * abs(before)
+            value = Substep(start, before, p1, g1, kk, a).root()
+            arg1 = exact(Fraction(p1)) + kk * value
+            g1x = exact(Fraction(g1))
+            derivative = 1 + a - a * g1x * 2 * mpmath.pi * kk * mpmath.cos(2 * mpmath.pi * arg1)
+            rounding = u * (3 * abs((1 + a) * value) + 4 * abs((1 - a) * start) + mpmath.mpf("5.5") * a * abs(before))
+            rounding += u * mpmath.mpf("6.5") * a * abs(g1x)
+            rounding += a * g1x * 2 * mpmath.pi * abs(mpmath.cos(2 * mpmath.pi * arg1)) * u * abs(arg1)
+            rounding += 3 * u * abs(value - start)
+            carried = abs(1 - a) * start_error + a * before_error
+            reduced = arg1 - mpmath.nint(arg1)
+            stop = 2 * u * max(1 / (2 * mpmath.pi), abs(reduced)) / max(abs(kk), mpmath.mpf(2) ** -60)
+            lagged = (value, (rounding + carried) / abs(derivative) + stop)
+        p_end, g_end = pairs[-1]
+        arg = exact(Fraction(p_end)) + kk * lagged[0]
+        g_endx = exact(Fraction(g_end))
+        y = g_endx * mpmath.sin(2 * mpmath.pi * arg)
+        y_error = g_endx * 2 * mpmath.pi * abs(mpmath.cos(2 * mpmath.pi * arg)) * (abs(kk) * lagged[1] + u * abs(arg))
+        y_error += mpmath.mpf("2.46") * u * abs(y)
+        flat = [x for pair in pairs for x in pair]
+        yield [
+            "sample",
+            float(m),
+            *flat,
+            *double_double(y),
+            float(y_error),
+            *double_double(lagged[0]),
+            float(lagged[1]),
+        ]
 
 
 def main() -> None:
