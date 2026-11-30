@@ -862,6 +862,7 @@ An error in ulp is measured from the correctly rounded result, in units in the l
 | Block independence | random block splits, with events and new compiled patches at random samples, vs one block | **bit-identical** |
 | Kernel contracts | every form (portable and vector) at every ISA level (with Intel SDE where the runner lacks it) vs the high-precision reference | each kernel's stated bound (§0.2), e.g. ≤ 1 ulp for sin2pi |
 | Reproducibility | same build, same kernels, same settings and input, rendered twice in different processes with different thread timing | **bit-identical** |
+| Portable form | the conformance renders of `bench/baselines.toml`, each a patch of `conformance/patches/` that `keptone-tools render` plays with its arguments, on every system, processor and build that runs the tests | the WAV file's SHA-256 the baseline's, **bit for bit** (§0.2) |
 | Forms agree on the engine | a full render with `engine.kernels = auto` vs `portable`, non-chaotic patches | ≤ the error budget the contracts imply (derived per patch class; start at −200 dBFS) |
 | Chaotic regimes | as above, patches with β > 1 | long-term spectrum (Welch) within 0.1 dB below 20 kHz; level statistics within 0.1 dB |
 | Alias metric | each patch of `conformance/patches/` rendered at $`f_{\mathrm{s}}`$ and by the reference renderer (`engine.oversampling = 64`, FIR decimation, `adaa.order = 0`); the residual's energy below min(20 kHz, 0.45 $`f_{\mathrm{s}}`$), in dB relative to the signal | regression baselines in `bench/baselines.toml`; may only improve |

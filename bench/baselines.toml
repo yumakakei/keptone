@@ -1,0 +1,147 @@
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This file is part of Keptone. The SPDX lines name its copyright holder and its
+# license, in the machine-readable form of the REUSE specification: the GNU
+# General Public License, version 3 or any later version
+# (LICENSES/GPL-3.0-or-later.txt).
+#
+# The regression baselines of docs/MATH.md §16. Each [render.NAME] is a render
+# of `keptone-tools render` (docs/DESIGN.md §11.5): the native state of
+# conformance/patches/ that it plays, written by scripts/conformance_patches.py,
+# the arguments that it takes beside `--state` and `-o`, and the SHA-256 of the
+# WAV file that it writes, which crates/keptone-tools/tests/conformance.rs
+# renders and checks on every system, processor and build that runs the tests:
+# the portable form gives the same bits on every processor with FMA (MATH
+# §0.2). A digest changes only with a change to the sound that is meant, and
+# the commit that makes it says why.
+
+[render.init]
+state = "init.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "5ba7bea5a812ee3cefc4c7bf1ed9a5998c33b71371b3f67aa684bb6244d0b378"
+
+[render.pair]
+state = "pair.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "830e9244ebf3a1edcc9156c9d746b449e3ca99978b87487f3d8b2b46675594e0"
+
+[render.pair-random-blocks]
+state = "pair.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5", "--blocks", "random:7"]
+sha256 = "830e9244ebf3a1edcc9156c9d746b449e3ca99978b87487f3d8b2b46675594e0"
+
+[render.pair-44100]
+state = "pair.json"
+arguments = ["--rate", "44100", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "c258dd971877036c892aa5fc8f9c2301c510fca266525a805ea64b2634520be8"
+
+[render.pair-96000]
+state = "pair.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "0.25"]
+sha256 = "79d4ff24ecde2b65d86f42e020046e71cbabfb8e14d50f435a104dd6c2d1f293"
+
+[render.pair-velocity]
+state = "pair.json"
+arguments = ["--velocity", "33.5", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "d898e9045727a7b6a654f324af25bdc0e11f6a180fa987c584c3ac70f4f758a6"
+
+[render.pair-mono]
+state = "pair.json"
+arguments = ["--set", "output.channels=mono", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "1d29a8dbc9556c340c073c602e0edf1cd46b55ee4ab4eb7b1a3f846f472cd9aa"
+
+[render.pair-f32]
+state = "pair.json"
+arguments = ["--format", "f32", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "83401e24d1cc3cb8f082173b1c2945c1bd03fdd2d1180806863a4564ea3823b7"
+
+[render.feedback]
+state = "feedback.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "2b330292726ab7c263c3efae6f83ea4b88a7e23d682b1a5be1c559a7045c08f2"
+
+[render.feedback-discrete]
+state = "feedback.json"
+arguments = ["--set", "feedback.model=dx7-discrete", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "c778e63ebd5981af291771b3689d6ae750b6a3a855be9254bacf450d96002e99"
+
+[render.feedback-clamp]
+state = "feedback.json"
+arguments = ["--set", "feedback.model=clamp", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "2ad8ae0ae891a6904fb30bc15511fed9925990459de82b0e50c9c484fbe903b2"
+
+[render.feedback-192000]
+state = "feedback.json"
+arguments = ["--rate", "192000", "--hold", "0.05", "--max-seconds", "0.1"]
+sha256 = "96d804c5d830695a10b9491a0a5367be1bcc5a4d6032484c5e655b4103c18241"
+
+[render.loop3]
+state = "loop3.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "797f1698b743446cb29bb0c07520aa5579ff30ee703a879047f66551fd9ce8f9"
+
+[render.loop2]
+state = "loop2.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "4169e3672e740baac3a4e2ff125e83bef8d8e6070de2534958937129a75166a6"
+
+[render.loop3-clamp]
+state = "loop3.json"
+arguments = ["--set", "feedback.model=clamp", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "410a4379a63ada1a73aa70c58ccf1a1e233040661fb841d9da07139e82b01da8"
+
+[render.loop2-discrete]
+state = "loop2.json"
+arguments = ["--set", "feedback.model=dx7-discrete", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "584f704e0a0f57902dbf20f1c4ce30691cbaa0840612a454055d2dedfd88dcd4"
+
+[render.envelope]
+state = "envelope.json"
+arguments = ["--note", "72", "--hold", "0.4", "--max-seconds", "0.8"]
+sha256 = "c8932782c428b1a796ee56491daf9c6de204fd45a878f0df3104b8c8d0d8c46f"
+
+[render.pitch-envelope]
+state = "pitch_envelope.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "b1cb44c789fe09fe151b5b8bb6ae9473f083053e60c8d8fa07701bdd5a8a9a0c"
+
+[render.lfo-triangle]
+state = "lfo_triangle.json"
+arguments = ["--hold", "0.4", "--max-seconds", "0.6"]
+sha256 = "5664eb8b1462686ac526b42de9d39b11a886fd6ed80b7d10f83eb44abc3d5351"
+
+[render.lfo-sine]
+state = "lfo_sine.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "40e615ad0e028c3d3322c7418d96c3a1911da3429a61c4402014da82129c5102"
+
+[render.lfo-sample-hold]
+state = "lfo_sample_hold.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "0bd359d3bd3cc79e11aa12c458cff2eb4fd12024d618fd4f4446fd8ece65b08e"
+
+[render.fixed]
+state = "fixed.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "4037f88837fa9485bc2fa8373a8e80c57787d387b40966f64a767fcfeb2f7ddb"
+
+[render.layered]
+state = "layered.json"
+arguments = ["--note", "64", "--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "ed83d615932e55b6bfe47be428630fcc42b03238c315b26d7c75b63f79b9525c"
+
+[render.beyond]
+state = "beyond.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "aef22d3e32d8ab03de86a5a443613306a4b3da5fde9d73e05351697fcf7f2e20"
+
+[render.held-pitch]
+state = "held_pitch.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "ae1bc5b26a881699d498b72f69606b6af9ded85f5907e9a39548e7b86f49cb40"
+
+[render.swing]
+state = "swing.json"
+arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
+sha256 = "abf7b41871d1b826f382c09e854cf3b4357b61715b87cf2c8ea7e76b9e4619ac"

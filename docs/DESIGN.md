@@ -88,7 +88,7 @@ fuzz/
   libfuzzer/        cargo-fuzz crate (nightly; outside the workspace)
   dict/  seeds/  regressions/<target>/
 bench/baselines.toml
-scripts/            Python (ruff-checked): mpmath references, Sollya drivers, filter design checks, fuzz seeds
+scripts/            Python (ruff-checked): mpmath references, Sollya drivers, filter design checks, fuzz seeds, conformance patches
 ci/                 setup.sh  core-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  wrappers.sh  fuzz.sh  sanitizers.sh
 thirdparty/         git submodules, pinned commits (§12)
 docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  DEPENDENCIES.md
@@ -450,7 +450,7 @@ As kiral and JPEG-Unround:
 
 GitHub Actions, plain git checkout, no third-party actions:
 
-1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in dev and release, at every level the runner has, with the files of CORE-MATH that `ci/core-math.sh` fetches for them.
+1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in dev and release, at every level the runner has, with the files of CORE-MATH that `ci/core-math.sh` fetches for them, the conformance renders' digests against `bench/baselines.toml` among them (MATH §16).
 2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**: SDE runs on a machine of one's own.
 3. **wrappers**: CMake builds of VST3, AUv2 (macOS) and standalone; then clap-validator, pluginval at strictness 10, and auval.
 4. **sanitizers**:
