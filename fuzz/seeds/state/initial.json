@@ -55,7 +55,8 @@
     "feedback.max_substeps": 64,
     "feedback.relaxation_onset": 0.9,
     "scaling.rate_key": "frequency",
-    "osc.max_pieces": 256
+    "osc.max_pieces": 256,
+    "feedback.substep_factor": 2
   },
   "tuning": {
     "scale": null,

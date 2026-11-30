@@ -146,6 +146,8 @@ pub struct Feedback {
     pub relaxation_onset: f64,
     /// `feedback.max_substeps`.
     pub max_substeps: u32,
+    /// `feedback.substep_factor`.
+    pub substep_factor: u32,
 }
 
 impl Feedback {
@@ -162,6 +164,7 @@ impl Feedback {
             max_iterations: iterations(settings, "feedback.max_iterations", 16),
             relaxation_onset: number(settings, "feedback.relaxation_onset", 0.9),
             max_substeps: iterations(settings, "feedback.max_substeps", 64),
+            substep_factor: iterations(settings, "feedback.substep_factor", 2),
         }
     }
 }

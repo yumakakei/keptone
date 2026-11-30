@@ -307,7 +307,8 @@ impl Plan {
     ///
     /// τ and the substeps are taken at the larger of the loop gain's
     /// magnitudes at the sample's two ends, B of §9.7, β for a self-loop
-    /// ([`feedback::lag`], [`feedback::substeps`]), and each substep's root by
+    /// ([`feedback::lag`], [`feedback::substeps`]), the substeps' count times
+    /// `feedback.substep_factor`, and each substep's root by
     /// `crate::feedback`'s Newton iteration within its bracket.
     pub fn integrate(
         &self,
@@ -354,7 +355,9 @@ impl Plan {
             if tau <= 0.0 {
                 continue;
             }
-            let steps = feedback::substeps(largest, tau, sample_rate, settings.max_substeps).max(1);
+            let steps = feedback::substeps(largest, tau, sample_rate, settings.max_substeps)
+                .max(1)
+                .saturating_mul(settings.substep_factor.max(1));
             let a = finite(1.0 / (2.0 * tau * sample_rate * f64::from(steps)));
             scratch[..count].copy_from_slice(&before[..count]);
             from[..count].copy_from_slice(&start[..count]);

@@ -129,6 +129,7 @@ impl Case {
                 max_iterations: count(iterations),
                 relaxation_onset: onset,
                 max_substeps: count(substeps),
+                substep_factor: 1,
             },
             rate,
             laws,
@@ -258,6 +259,7 @@ fn a_loop_that_no_model_solves_gives_nothing() {
         max_iterations: 16,
         relaxation_onset: 0.9,
         max_substeps: 64,
+        substep_factor: 1,
     };
     let mut memory = Memory::new(3).expect("memory");
     let mut outputs = [1.0; 3];
@@ -275,7 +277,8 @@ fn a_loop_that_no_model_solves_gives_nothing() {
     assert_eq!(given.to_bits(), 0);
 }
 
-/// The feedback's default settings but its model and τ.
+/// The feedback's default settings but its model and `feedback.substep_factor`,
+/// 1, at which `scripts/evaluation_references.py` counts the substeps.
 fn settings(model: FeedbackModel) -> Feedback {
     Feedback {
         model,
@@ -284,6 +287,7 @@ fn settings(model: FeedbackModel) -> Feedback {
         max_iterations: 16,
         relaxation_onset: 0.9,
         max_substeps: 64,
+        substep_factor: 1,
     }
 }
 

@@ -146,7 +146,7 @@ const fn count(name: &'static str, least: u64, default: u64) -> Spec {
 }
 
 /// How many settings there are.
-pub const COUNT: usize = 54;
+pub const COUNT: usize = 55;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -229,6 +229,7 @@ pub const SPECS: [Spec; COUNT] = [
     number("feedback.relaxation_onset", Bounds::HalfOpen, 0.9),
     choice("scaling.rate_key", &["frequency", "level"]),
     count("osc.max_pieces", 1, 256),
+    count("feedback.substep_factor", 1, 2),
 ];
 
 /// The number of a setting of a name, if one has it.

@@ -33,7 +33,7 @@ fn table() -> Vec<(String, String, String)> {
 
 /// The settings that are counts, which the table writes as "≥ 1" or "≥ 0"
 /// as it writes a number.
-const COUNTS: [&str; 7] = [
+const COUNTS: [&str; 8] = [
     "graph.operators",
     "feedback.max_iterations",
     "voice.count",
@@ -41,6 +41,7 @@ const COUNTS: [&str; 7] = [
     "json.max_depth",
     "feedback.max_substeps",
     "osc.max_pieces",
+    "feedback.substep_factor",
 ];
 
 /// A number as the table writes a default: with a minus sign, a power of two,
@@ -140,6 +141,7 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(51));
     assert_eq!(settings::number_of("scaling.rate_key"), Some(52));
     assert_eq!(settings::number_of("osc.max_pieces"), Some(53));
+    assert_eq!(settings::number_of("feedback.substep_factor"), Some(54));
 }
 
 /// The number after the last setting's.
@@ -199,6 +201,9 @@ fn each_setting_takes_its_values() {
         ("osc.max_pieces", Value::Integer(0), false),
         ("osc.max_pieces", Value::Integer(1), true),
         ("osc.max_pieces", Value::Number(256.0), false),
+        ("feedback.substep_factor", Value::Integer(0), false),
+        ("feedback.substep_factor", Value::Integer(1), true),
+        ("feedback.substep_factor", Value::Number(2.0), false),
     ];
     for (name, value, takes) in cases {
         let before = settings.clone();
