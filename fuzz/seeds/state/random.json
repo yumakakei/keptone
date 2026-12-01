@@ -25,7 +25,7 @@
     "feedback.series_epsilon": 65.78462631270047,
     "alias.epsilon": -0.000052970587316493226,
     "adaa.order": "2",
-    "adaa.tau2": 1714.8294542417689,
+    "adaa.tau2": 0.14944730283109203,
     "adaa.order2_kernel": "bilbao",
     "adaa.modulators": false,
     "adaa.interp": "linear",

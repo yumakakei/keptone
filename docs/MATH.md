@@ -632,7 +632,7 @@ ADAA-2 [BILBAO-ADAA] is twice the second divided difference of $`F_2(x) = -\sin(
 ```
 
 - The two first differences are well conditioned in closed form. Only the outer quotient can cancel, when $`h = x_n - x_{n-2}`$ is small (a stalled or reversing phase in through-zero FM).
-- When $`\left|h\right| \lt`$ `adaa.tau2` (default $`2^{-10}`$ turns), use the symmetric expansion about $`a = (x_n + x_{n-2})/2`$, $`b = x_{n-1}`$:
+- When $`\left|h\right| \lt`$ `adaa.tau2` (default $`2^{-10}`$ turns, at most ¼, so that the expansion's remainder below stays under $`1.1 \cdot 10^{-3}`$ and its terms within binary64), use the symmetric expansion about $`a = (x_n + x_{n-2})/2`$, $`b = x_{n-1}`$:
 
   $`\displaystyle \hat y_n \approx 2\left(\partial_a F_2[a,b] + \frac{h^2}{24}\,\partial_a^3 F_2[a,b]\right),\qquad \partial_a F_2[a,b] = \frac{1}{2}\,\sin\,\pi(a+b)\,\mathrm{sinc}(a-b) - \frac{\cos\,\pi(a+b)\,\mathrm{sinc}'(a-b)}{2\pi}`$
 
@@ -646,7 +646,7 @@ ADAA-2 [BILBAO-ADAA] is twice the second divided difference of $`F_2(x) = -\sin(
   - The expansion without the $`h^2`$ term errs 8·10⁻⁹ at $`10^{-4}`$.
   - With the $`h^2`$ term it errs 3·10⁻¹³ at $`10^{-3}`$. The crossover near $`2^{-10}`$ keeps the worst case about 3·10⁻¹³.
 - Check: three equal points give $`\hat y = \sin\,2\pi x`$.
-- The kernel takes $`x_{n-1}`$, $`\Delta_n`$ and $`\Delta_{n-1}`$, so that $`h = \Delta_n + \Delta_{n-1}`$, and reduces $`x_{n-1}`$ exactly first. Its quantities are formed so that none leaves binary64 where the result does not (§0.5): the expansion's half-difference as $`0.5\Delta_n - 0.5\Delta_{n-1}`$, which $`\Delta_n - \Delta_{n-1}`$ would take past binary64's largest number where the two lie near it with opposite signs, and the quotient divided by $`h`$ before π. Target: within $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute, with $`u = 2^{-53}`$ and $`\tau_2`$ = `adaa.tau2`: $`5.5 \cdot 10^{-13}`$ for the default (§16). The first part bounds the quotient, whose rounding the division by $`\pi h`$ amplifies; the second, the expansion's remainder and rounding.
+- The kernel takes $`x_{n-1}`$, $`\Delta_n`$ and $`\Delta_{n-1}`$, so that $`h = \Delta_n + \Delta_{n-1}`$, and reduces $`x_{n-1}`$ exactly first. Its quantities are formed so that none leaves binary64 where the result does not (§0.5): the expansion's half-difference as $`0.5\Delta_n - 0.5\Delta_{n-1}`$, which $`\Delta_n - \Delta_{n-1}`$ would take past binary64's largest number where the two lie near it with opposite signs, and $`h`$ as its half, $`0.5\Delta_n + 0.5\Delta_{n-1}`$, the quotient divided by that half and then by 2π, so that neither $`h`$ nor $`\pi h`$ leaves binary64 where the two lie near it with the same sign. Above the subnormals the halvings are exact, so that each sum rounds as the plain one does. Target: within $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute, with $`u = 2^{-53}`$ and $`\tau_2`$ = `adaa.tau2`: $`5.5 \cdot 10^{-13}`$ for the default (§16). The first part bounds the quotient, whose rounding the division by $`\pi h`$ amplifies; the second, the expansion's remainder and rounding.
 - The delay is 1 sample. For a steady partial (constant $`\Delta`$) the response is $`\mathrm{sinc}^2(f/f_{\mathrm{e}})`$.
 - The formula is [BILBAO-ADAA]'s. It equals the triangular-kernel filtering of the piecewise-linear $`x(t)`$ **only when $`\Delta`$ is the same over both samples**. By the Hermite–Genocchi formula it is the integral of $`\sin\,2\pi\xi`$ against the hat B-spline on the knots $`x_{n-2}`$, $`x_{n-1}`$, $`x_n`$: a kernel in the phase, which a change of the increment reshapes and a reversal of the phase moves off $`x_{n-1}`$, where the triangular kernel is the tent of two samples in time. The two agree exactly where $`\Delta_n = \Delta_{n-1}`$ and differ elsewhere, most where the phase reverses: at $`\Delta_n = 0.3`$ and $`\Delta_{n-1} = -0.1`$ from a quarter turn, the triangular kernel gives 0.852 and Bilbao's 0.621.
 - `adaa.order2_kernel = bilbao | triangular`, default `bilbao`. `triangular` filters $`x(t)`$, linear between samples, by the tent, ADAA-1's box convolved with itself, in closed form: with $`r`$ the reduced $`x_{n-1}`$, $`m = r + \Delta_n/2`$ and $`m' = r - \Delta_{n-1}/2`$,
@@ -1016,7 +1016,7 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `feedback.series_epsilon` | 2⁻⁵³ | > 0 | 9.5 |
 | `alias.epsilon` | −180 dB | < 0 | 9.5 |
 | `adaa.order` | 2 | 0 / 1 / 2 | 10 |
-| `adaa.tau2` | 2⁻¹⁰ | > 0 | 10.3 |
+| `adaa.tau2` | 2⁻¹⁰ | (0, 1/4] | 10.3 |
 | `adaa.order2_kernel` | bilbao | bilbao / triangular | 10.3 |
 | `adaa.modulators` | true | bool | 10.6 |
 | `adaa.interp` | linear | linear / cubic | 10.6 |

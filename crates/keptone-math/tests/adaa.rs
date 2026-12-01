@@ -48,7 +48,9 @@ fn first_order_within_9_units() {
     let rows = rows(include_str!("data/adaa1.txt"));
     let (mut worst, mut at) = (0.0_f64, (0.0, 0.0));
     for row in &rows {
-        let error = absolute_error(first_order(row[0], row[1]), row[2], row[3]);
+        let y = first_order(row[0], row[1]);
+        assert!(y.is_finite(), "ADAA-1 at {row:?}: {y}");
+        let error = absolute_error(y, row[2], row[3]);
         if error > worst {
             (worst, at) = (error, (row[0], row[1]));
         }
@@ -71,9 +73,11 @@ fn second_order_within_its_bound() {
         let mut worst = [(0.0_f64, [0.0; 3]); 2];
         for row in &rows {
             let (x, delta, previous) = (row[0], row[1], row[2]);
-            let error = absolute_error(second_order(x, delta, previous, tau2), row[3], row[4]);
-            let h = delta + previous;
-            let branch = usize::from(h.abs() < tau2 || h == 0.0);
+            let y = second_order(x, delta, previous, tau2);
+            assert!(y.is_finite(), "ADAA-2 at {row:?}, tau2 = {tau2:e}: {y}");
+            let error = absolute_error(y, row[3], row[4]);
+            let half = 0.5 * delta + 0.5 * previous;
+            let branch = usize::from(half.abs() < 0.5 * tau2 || half == 0.0);
             if error > worst[branch].0 {
                 worst[branch] = (error, [x, delta, previous]);
             }

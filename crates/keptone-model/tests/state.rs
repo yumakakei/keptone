@@ -134,6 +134,7 @@ fn random_setting(random: &mut SplitMix64, kind: settings::Kind) -> settings::Va
         Bounds::Negative => -magnitude,
         Bounds::Open => unit(random).max(f64::MIN_POSITIVE),
         Bounds::HalfOpen => unit(random),
+        Bounds::Quarter => 0.25 * (1.0 - unit(random)),
     };
     match kind {
         settings::Kind::Switch => settings::Value::Switch(random.below(2) == 1),
@@ -793,6 +794,7 @@ fn the_document_lists_every_member_by_its_name_and_number() {
         Bounds::Negative => "a number below 0",
         Bounds::Open => "a number above 0 and below 1",
         Bounds::HalfOpen => "a number of at least 0 and below 1",
+        Bounds::Quarter => "a number above 0 and at most 1/4",
     };
     let specs: Vec<(String, String)> = SPECS
         .iter()

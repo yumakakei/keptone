@@ -334,12 +334,18 @@ def random_setting(numbers: Iterator[int], written: str) -> object:
         return 1 << next(numbers) % 7
     if written.endswith('`"auto"`') and next(numbers) & 1:
         return "auto"
+    # Every value is drawn whatever the setting, in this order, so that each setting takes as many numbers as
+    # any other and a setting's bounds leave the values of those after it as they are.
     magnitude = 10.0 ** (uniform(numbers) * 12 - 6)
+    zero = not next(numbers) & 1
+    open_unit = uniform(numbers) or 0.5
+    unit = uniform(numbers)
     bounded = {
         "a number above 0": magnitude,
-        "a number of at least 0": magnitude if next(numbers) & 1 else 0.0,
+        "a number of at least 0": 0.0 if zero else magnitude,
         "a number below 0": -magnitude,
-        "a number above 0 and below 1": uniform(numbers) or 0.5,
-        "a number of at least 0 and below 1": uniform(numbers),
+        "a number above 0 and below 1": open_unit,
+        "a number of at least 0 and below 1": unit,
+        "a number above 0 and at most 1/4": 0.25 * (1.0 - unit),
     }
     return bounded[written.removesuffix(', or `"auto"`')]

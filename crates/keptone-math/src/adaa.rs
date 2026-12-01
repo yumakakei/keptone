@@ -20,7 +20,7 @@
 //! 2⁻⁵³; `scripts/rounding_bounds.py` computes their constants from the bounds
 //! of sin2pi, cos2pi, sinc and sinc′.
 
-use core::f64::consts::PI;
+use core::f64::consts::{PI, TAU};
 
 use crate::sinc::{sinc, sinc_derivatives};
 use crate::trig::{cos2pi, sin2pi};
@@ -45,18 +45,24 @@ pub fn first_order(x: f64, delta: f64) -> f64 {
 
 /// ADAA-2 (MATH §10.3): twice the second divided difference of
 /// F₂(x) = −sin(2πx)/(4π²) at xₙ = x + Δ, xₙ₋₁ = x and xₙ₋₂ = x − Δ′, with
-/// Δ = Δₙ, Δ′ = Δₙ₋₁ and `tau2` the setting `adaa.tau2` (MATH §17); within
-/// max(4.81u/τ₂ + 4.35u, 0.271τ₂⁴ + 14u) absolute, 5.5 · 10⁻¹³ for the
-/// default, [`DEFAULT_TAU2`].
+/// Δ = Δₙ, Δ′ = Δₙ₋₁ and `tau2` the setting `adaa.tau2`, above 0 and at most
+/// 1/4 (MATH §17); within max(4.81u/τ₂ + 4.35u, 0.271τ₂⁴ + 14u) absolute,
+/// 5.5 · 10⁻¹³ for the default, [`DEFAULT_TAU2`], and finite for every finite
+/// input.
 ///
-/// Where h = Δ + Δ′ is at least τ₂ in size, the quotient of the difference of
-/// the two first differences, each −cos π(a + b) sinc(a − b)/(2π) in closed
-/// form, by h. The difference cancels as h shrinks: the products in it are
-/// within 4.92u and 3.92u of their values, and 2π · u/2 each for the roundings
-/// of their arguments, 15.11u in all, which the division by πh turns into
-/// 4.81u/|h|; with the roundings of h, π, their product, the division and the
-/// difference, error ≤ 4.81u/|h| + 4.35u, largest at |h| = τ₂, 5.47 · 10⁻¹³
-/// for the default.
+/// h = Δ + Δ′ is held as its half, 0.5Δ + 0.5Δ′, which above the subnormals
+/// is exactly half of h as binary64 rounds it, and which stays within binary64
+/// where Δ and Δ′ lie near its largest number with the same sign (MATH §0.5).
+///
+/// Where h is at least τ₂ in size, the quotient of the difference of the two
+/// first differences, each −cos π(a + b) sinc(a − b)/(2π) in closed form, by
+/// πh, taken as the difference over h/2 and then over 2π, so that no
+/// intermediate leaves binary64 either. The difference cancels as h shrinks:
+/// the products in it are within 4.92u and 3.92u of their values, and 2π · u/2
+/// each for the roundings of their arguments, 15.11u in all, which the
+/// division by πh turns into 4.81u/|h|; with the roundings of h, 2π, the two
+/// divisions and the difference, error ≤ 4.81u/|h| + 4.35u, largest at
+/// |h| = τ₂, 5.47 · 10⁻¹³ for the default.
 ///
 /// Below τ₂, the expansion about a = (xₙ + xₙ₋₂)/2 and b = xₙ₋₁ of MATH §10.3,
 /// 2∂ₐF₂[a, b] + (h²/12) ∂ₐ³F₂[a, b]. Its remainder is at most
@@ -68,18 +74,21 @@ pub fn first_order(x: f64, delta: f64) -> f64 {
 #[must_use]
 pub fn second_order(x: f64, delta: f64, previous: f64, tau2: f64) -> f64 {
     let r = x - x.round_ties_even();
-    let h = delta + previous;
-    if h.abs() < tau2 || h == 0.0 {
-        return expansion(r, delta, previous, h);
+    let half = 0.5 * delta + 0.5 * previous;
+    if half.abs() < 0.5 * tau2 || half == 0.0 {
+        return expansion(r, delta, previous, 2.0 * half);
     }
     let later = cos2pi(0.5_f64.mul_add(delta, r)) * sinc(delta);
     let numerator = cos2pi((-0.5_f64).mul_add(previous, r)).mul_add(sinc(previous), -later);
-    numerator / (PI * h)
+    numerator / half / TAU
 }
 
 /// The expansion of ADAA-2 for small h, in r, Δ and Δ′ (MATH §10.3). With
 /// d = a − b = (Δ − Δ′)/2 and a + b = 2x + d, so that sin π(a + b) is
-/// sin 2πm for m = r + d/2,
+/// sin 2πm for m = r + d/2, d formed as 0.5Δ − 0.5Δ′ and d/2 as
+/// 0.25Δ − 0.25Δ′, which above the subnormals are exactly a half and a quarter
+/// of Δ − Δ′ as binary64 rounds it, and which stay within binary64 where Δ and
+/// Δ′ lie near its largest number with opposite signs (MATH §0.5),
 ///
 /// - 2∂ₐF₂ = sin 2πm · sinc d − cos 2πm · sinc′ d/π, and
 /// - ∂ₐ³F₂ = sin 2πm · (3/2 · sinc″ d − π²/2 · sinc d)
@@ -92,9 +101,8 @@ pub fn second_order(x: f64, delta: f64, previous: f64, tau2: f64) -> f64 {
 /// the operations. The second term is below π²h²/12 < 0.823h² in size, and its
 /// errors, below 10⁻¹³ h², are negligible.
 fn expansion(r: f64, delta: f64, previous: f64, h: f64) -> f64 {
-    let difference = delta - previous;
-    let d = 0.5 * difference;
-    let m = 0.25_f64.mul_add(difference, r);
+    let d = 0.5 * delta - 0.5 * previous;
+    let m = r + (0.25 * delta - 0.25 * previous);
     let (sine, cosine) = (sin2pi(m), cos2pi(m));
     let (s0, s1, s2, s3) = sinc_derivatives(d);
     let first = sine.mul_add(s0, -(cosine * s1) / PI);
@@ -128,5 +136,52 @@ mod tests {
         assert!(first_order(f64::NAN, 0.1).is_nan() && first_order(f64::INFINITY, 0.1).is_nan());
         assert!(second_order(0.1, f64::NAN, 0.1, DEFAULT_TAU2).is_nan());
         assert!(second_order(f64::INFINITY, 0.1, 0.1, DEFAULT_TAU2).is_nan());
+    }
+
+    /// `SplitMix64`'s next output (MATH §6.3).
+    fn next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (*state ^ (*state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A finite binary64 of either sign, its bits drawn evenly, or one of the
+    /// extremes.
+    fn finite(state: &mut u64) -> f64 {
+        let bits = next(state);
+        match bits % 8 {
+            0 => f64::MAX,
+            1 => -f64::MAX,
+            _ => f64::from_bits(((bits >> 1) % 0x7ff0_0000_0000_0000) | ((bits & 1) << 63)),
+        }
+    }
+
+    #[test]
+    fn every_finite_input_gives_a_finite_output() {
+        let mut state = 0x6164_6161_2066_696e;
+        for _ in 0..200_000 {
+            let (x, delta, previous) = (finite(&mut state), finite(&mut state), finite(&mut state));
+            let opposite = -delta;
+            for tau2 in [DEFAULT_TAU2, 0.25] {
+                for (d, p) in [(delta, previous), (delta, opposite), (delta, delta)] {
+                    let y = second_order(x, d, p, tau2);
+                    assert!(y.is_finite(), "second_order({x:e}, {d:e}, {p:e}, {tau2}) = {y}");
+                }
+            }
+            let y = first_order(x, delta);
+            assert!(y.is_finite(), "first_order({x:e}, {delta:e}) = {y}");
+        }
+    }
+
+    /// Where h nears binary64's largest number and the difference does not
+    /// vanish, the result is the small number that it is, which πh would have
+    /// taken to 0: 2/(π² · MAX) at x = 1/4, Δ = MAX and Δ′ = 1/2.
+    #[test]
+    fn a_large_h_keeps_a_small_result() {
+        let y = second_order(0.25, f64::MAX, 0.5, DEFAULT_TAU2);
+        let expected = 2.0 / (core::f64::consts::PI * core::f64::consts::PI) / f64::MAX;
+        assert!(y > 0.0, "{y:e}");
+        assert!((y - expected).abs() <= 1e-12 * expected, "{y:e} against {expected:e}");
     }
 }

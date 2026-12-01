@@ -22,10 +22,11 @@ Computes with mpmath, the binary64 inputs taken as exact and sums of them formed
 
 with mpmath's sinpi and cospi, which reduce their arguments exactly. The inputs are special points -- a still
 phase, constant increments, a reversing phase, D + P on either side of the settings 2^-12, 2^-10 and 2^-8 of
-adaa.tau2, large phases -- and random inputs from SplitMix64 with fixed seeds, so that the files are the same
-every time. On each line are the inputs and the reference as a double-double, every number the 16 hexadecimal
-digits of its binary64, in crates/keptone-math/tests/data/: adaa1.txt (x, D), adaa2.txt (x, D, P) and
-sinc_derivatives.txt (u, sinc'' u, sinc''' u).
+adaa.tau2, large phases -- random inputs from SplitMix64 with fixed seeds, so that the files are the same every
+time, and, last, increments up to binary64's largest, opposite and alike. On each line are the inputs and the
+reference as a double-double, every number the 16 hexadecimal digits of its binary64, in
+crates/keptone-math/tests/data/: adaa1.txt (x, D), adaa2.txt (x, D, P) and sinc_derivatives.txt (u, sinc'' u,
+sinc''' u).
 """
 
 import math
@@ -40,6 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates" / "keptone-math" / "tests" / "data"
 THRESHOLDS = (2.0**-12, 2.0**-10, 2.0**-8)
 PHASES = (0.0, 0.1, 0.25, 0.375, -0.3, 0.5, 0.75, 1.0e6 + 0.125, -12.3456)
+EXTREMES = (2.0**52 - 0.5, 2.0**60, 1.0e154, 1.0e300, sys.float_info.max)
 GUARD = 160
 
 # The head of each file written, which names its copyright holder and license as
@@ -115,7 +117,7 @@ def first_order_inputs() -> list[tuple[float, float]]:
         large = next(randoms) % 8 == 0
         x = uniform(randoms, -1.0e6, 1.0e6) if large else uniform(randoms, -4.0, 4.0)
         out.append((x, binades(randoms, -40, 6)))
-    return special + out
+    return special + out + [(x, s * d) for x in PHASES for d in EXTREMES for s in (1.0, -1.0)]
 
 
 def second_order_inputs() -> list[tuple[float, float, float]]:
@@ -148,7 +150,19 @@ def second_order_inputs() -> list[tuple[float, float, float]]:
             h = abs(binades(randoms, -60, -14))
         h = -h if next(randoms) & 1 else h
         out.append((x, delta, h - delta))
-    return special + out
+    return special + out + extreme_second_order_inputs()
+
+
+def extreme_second_order_inputs() -> list[tuple[float, float, float]]:
+    """Increments up to binary64's largest: opposite, so that h is small or 0 and the expansion's half-difference
+    lies near the largest; and alike, so that h would pass it."""
+    out = []
+    for x in PHASES:
+        for d in EXTREMES:
+            for gap in (0.0, 2.0**-12, 0.1):
+                out += [(x, d, -d + gap), (x, -d, d - gap)]
+            out += [(x, d, d), (x, -d, -d), (x, d, 0.75 * d), (x, d, 0.3)]
+    return out
 
 
 def derivative_inputs() -> list[float]:

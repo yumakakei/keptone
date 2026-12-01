@@ -58,7 +58,7 @@ Keptone writes the members of each object in the order this document gives them,
 | 20 | `feedback.series_epsilon` | a number above 0 |
 | 21 | `alias.epsilon` | a number below 0 |
 | 22 | `adaa.order` | `"0"`, `"1"`, `"2"` |
-| 23 | `adaa.tau2` | a number above 0 |
+| 23 | `adaa.tau2` | a number above 0 and at most 1/4 |
 | 24 | `adaa.order2_kernel` | `"bilbao"`, `"triangular"` |
 | 25 | `adaa.modulators` | `true`, `false` |
 | 26 | `adaa.interp` | `"linear"`, `"cubic"` |

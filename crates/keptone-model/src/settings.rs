@@ -29,6 +29,8 @@ pub enum Bounds {
     Open,
     /// 0 or above, and below 1.
     HalfOpen,
+    /// Above 0 and at most 1/4.
+    Quarter,
 }
 
 impl Bounds {
@@ -42,6 +44,7 @@ impl Bounds {
                 Self::Negative => value < 0.0,
                 Self::Open => value > 0.0 && value < 1.0,
                 Self::HalfOpen => (0.0..1.0).contains(&value),
+                Self::Quarter => value > 0.0 && value <= 0.25,
             }
     }
 }
@@ -184,7 +187,7 @@ pub const SPECS: [Spec; COUNT] = [
         default: Value::Choice(2),
     },
     // 2⁻¹⁰.
-    number("adaa.tau2", Bounds::Positive, 1.0 / 1024.0),
+    number("adaa.tau2", Bounds::Quarter, 1.0 / 1024.0),
     choice("adaa.order2_kernel", &["bilbao", "triangular"]),
     switch("adaa.modulators", true),
     choice("adaa.interp", &["linear", "cubic"]),

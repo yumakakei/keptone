@@ -245,7 +245,7 @@ def adaa(
     print("ADAA-2's quotient, absolute:")
     show("the difference of the two products, at most (u)", numerator)
     show("over pi h: the coefficient of u/|h|", numerator / pi)
-    show("h, pi, the product, the division and the difference, relative, at most (u)", relative)
+    show("h, 2 pi, the two divisions and the difference, relative, at most (u)", relative)
     show("at |h| = 2^-10, at most", numerator / pi * U / tau2 + relative * U)
     remainder = (2 * pi) ** 4 / 5760
     terms = {"d": 0, "m": 0, "trig": 0, "sinc": 0, "prime": 0, "operations": 0, "total": 0}

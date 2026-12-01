@@ -90,6 +90,7 @@ fn every_setting_of_math_17() {
                     "< 0" => Bounds::Negative,
                     "(0, 1)" => Bounds::Open,
                     "[0, 1)" => Bounds::HalfOpen,
+                    "(0, 1/4]" => Bounds::Quarter,
                     other => panic!("{name}: bounds {other}"),
                 };
                 assert_eq!(bounds, expected, "{name}");
@@ -177,6 +178,11 @@ fn each_setting_takes_its_values() {
         ("feedback.beta_clamp", Value::Number(0.0), false),
         ("feedback.series_beta_max", Value::Number(0.0), true),
         ("feedback.series_beta_max", Value::Number(1.0), false),
+        ("adaa.tau2", Value::Number(0.25), true),
+        ("adaa.tau2", Value::Number(5e-324), true),
+        ("adaa.tau2", Value::Number(0.25_f64.next_up()), false),
+        ("adaa.tau2", Value::Number(0.0), false),
+        ("adaa.tau2", Value::Number(-0.0), false),
         ("output.passband_hz", Value::Number(18000.0), true),
         ("output.passband_hz", Value::Automatic, true),
         ("engine.oversampling", Value::Integer(4), true),

@@ -90,6 +90,8 @@ impl Random {
             Bounds::Negative => -self.magnitude().max(5e-324),
             Bounds::Open => self.unit().clamp(small.max(5e-324), 1.0 - 1e-9),
             Bounds::HalfOpen => self.unit().min(1.0 - 1e-9),
+            // One draw, as Positive's, so that the draws after it stay.
+            Bounds::Quarter => self.magnitude().clamp(5e-324, 0.25),
         };
         if self.one_in(2) {
             value
@@ -97,6 +99,7 @@ impl Random {
             match bounds {
                 Bounds::Positive | Bounds::NonNegative => 1e-3 + 10.0 * self.unit(),
                 Bounds::Negative => -1e-3 - 300.0 * self.unit(),
+                Bounds::Quarter => 0.25 * (1.0 - self.unit()),
                 Bounds::Open | Bounds::HalfOpen => value,
             }
         }
