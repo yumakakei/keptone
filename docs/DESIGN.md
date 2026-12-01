@@ -130,7 +130,7 @@ The lints follow kiral and JPEG-Unround exactly: `unsafe_op_in_unsafe_fn = forbi
 
 - **Ownership only moves; it is never shared.** A `CompiledPatch` is built on the main thread and published through a triple-buffer mailbox (latest wins), one for each part (§6.4). The audio thread takes it as an event (MATH §0.3): a host's change at its own sample, and one published from the main thread at the first sample of the block in which the audio thread finds it, which is the instant it enters the engine's input. It returns the previous one through the retire ring. Memory is freed on the main thread.
 - **Commands** (note events from the GUI keyboard, settings that need no reallocation) go through a bounded SPSC ring, and the audio thread stamps each at the first sample of the block in which it takes it. A full ring is reported, never waited on.
-- **Reallocation** (voice count, part count, the output's channels, oversampling, operator count) needs CLAP's `deactivate`/`activate`. Changing these settings asks the host to restart the plugin (`clap_host.request_restart`).
+- **Reallocation** (voice count, part count, the output's channels, oversampling, operator count, and what fixes the output's latency or its filters: `adaa.order`, `adaa.modulators`, `adaa.droop_eq`, `adaa.droop_eq_hz`, `resample.filter`, `resample.stopband_db`; MATH §10.5, §14) needs CLAP's `deactivate`/`activate`. Changing these settings asks the host to restart the plugin (`clap_host.request_restart`).
 - **Host SysEx and MIDI** arrive on the audio thread inside `process`. They are copied raw into a bounded ring (no parsing), decoded on the main thread, and come back as a `CompiledPatch` or `Command`. Real-time notes and controllers are handled on the audio thread from fixed-size events.
 - **ADLplug-Next's rule** carries over: if the audio thread ever has to touch something the main thread may be rebuilding, it *tries* the lock and plays silence for that block if it cannot get it. The design aims to need no lock at all. Any `try_lock` that remains carries a comment giving its reason (cf. ADLplug-Next `sources/utility/realtime.h`).
 
@@ -141,16 +141,16 @@ The lints follow kiral and JPEG-Unround exactly: `unsafe_op_in_unsafe_fn = forbi
 `CompiledPatch::new(&Patch, &Function, &Configuration) -> CompiledPatch` is total: a part's patch, its function data and the engine's configuration, the settings it takes typed, which the engine checks when it is prepared and refuses by name where M3 does not compute them (§16). A patch is what a part plays (§6.4): a DX7 voice, with the DX7II's supplement and fractional scaling where it has them. Each part's patch is compiled by itself, with the part's own parameters, so that a change to one part recompiles that part alone.
 
 - What depends on the patch alone, a table's value or a law's, is resolved into binary64 coefficients; what depends on a note, its key and its velocity, at the note's key-on.
-- The algorithm graph is reduced to SCCs, an evaluation order, ADAA offsets $`s_k`$ (MATH §10.5) and delay-line requirements.
+- The algorithm graph is reduced to SCCs, an evaluation order, the ADAA offsets $`s_k`$ and the instants at which each operator is evaluated (MATH §10.5).
 - The Kapteyn tables are prepared if any operator might need them (MATH §9.5). Large tables are built on the worker thread before the patch that needs them is published, so that a patch reaches the audio thread complete and no output depends on when the worker finishes (MATH §0.2).
 
 ### 6.2 Render loop (audio thread)
 
 For each engine sample, voices are processed in **structure-of-arrays** form, with the lanes holding voices, those of every part alike: L = 4 on AVX2, 8 on AVX-512, 2 on NEON.
 
-1. Advance the control laws in closed form: EG levels, pitch, the LFO, and gains at the times MATH §10.4 asks for.
-2. Evaluate the SCCs in order: feedback solves (MATH §9) and ADAA operators (MATH §10).
-3. Sum the carriers.
+1. Advance the control laws in closed form: EG levels, pitch, the LFO, and gains at the times MATH §10.4 asks for. Each voice keeps, for its last $`s_{\mathrm{out}} f_{\mathrm{e}} + 2`$ engine samples, what each of its operators takes at its own instant (MATH §10.5): its phase and its increment, its gain at its kernel's instants, the values that a lagging feedback stage's substeps take (MATH §9.6), and the graph in effect. The controls run forward and each operator reads the values of its own instant; the memory is taken at activation.
+2. Evaluate the SCCs in order, each operator at its own instant: feedback solves (MATH §9) and ADAA operators (MATH §10).
+3. Sum each part's carriers at the output's instant; each part's equaliser and decimators give a host sample every $`M`$ engine samples (MATH §14).
 
 Lanes are independent and each lane runs the same instruction sequence. A voice's result therefore does not depend on which lane it lands in or how many voices are active, which reproducibility needs: there must be no "scalar tail" path that rounds differently from the vector body. Sums across voices happen after the lanes, in the order of each part's slots (MATH §13.2). Events split the block at their sample offsets.
 
@@ -192,7 +192,7 @@ The DX7's family adds to the DX7 what a second voice, performances and more tone
 - Extensions implemented:
   - params (with polyphonic modulation per note id), state, note-ports (CLAP + MIDI 1.0 + MIDI 2.0 dialects), whose channels, MIDI 2.0's groups among them, reach the parts that receive them (§6.4);
   - audio-ports with `CLAP_AUDIO_PORT_SUPPORTS_64BITS` and `CLAP_AUDIO_PORT_PREFERS_64BITS`: one output port, stereo, or mono as `output.channels` says (MATH §14);
-  - latency, tail, voice-info, note-name, thread-check, render (offline/realtime hint), gui (§8), timer-support/posix-fd-support where the platform layer needs them, and preset-load later.
+  - latency (the output's, $`N_{\mathrm{lat}}`$ host samples, MATH §10.5), tail, voice-info, note-name, thread-check, render (offline/realtime hint), gui (§8), timer-support/posix-fd-support where the platform layer needs them, and preset-load later.
 
 ### 7.2 VST3, AUv2 and standalone via clap-wrapper
 
@@ -400,7 +400,7 @@ A part plays in the tuning that `tuning.source` gives (MATH §2.1), or in a micr
 - Its settings: every setting at its default, or the state's, then M3's values of `engine.oversampling`, `adaa.order` and `feedback.series_beta_max`, then each `--set NAME=VALUE` in its order: a switch `true` or `false`, a choice by its name, a number in binary64, `auto` for a number that MATH gives as a formula, and an integer in decimal (MATH §17). The engine refuses at its preparation what M3 does not compute (§16), and the render ends there, naming the setting.
 - Its rate: `--rate HZ`, a whole number of samples a second from 1 to 2³² − 1, 48 000 by default.
 - Its blocks: `--blocks N`, blocks of N samples, 512 by default, or `--blocks random:SEED`, blocks of 1 to 4096 samples that SplitMix64 draws from the seed (MATH §6.3). A render is the same whatever its blocks (MATH §0.3).
-- Its length: until no voice sounds once the key has been released, `--max-seconds S` at most, 60 by default, and then without the frames at its end that are 0 in every channel, so that its length, too, is the same whatever its blocks.
+- Its length: from the output's host sample $`N_{\mathrm{lat}}`$, the first that the input's first sample reaches (MATH §10.5), until every voice has ended, its output too (MATH §13.3), once the key has been released, and every part's filters hold 0 (MATH §13.4, §14), `--max-seconds S` at most, 60 by default, and then without the frames at its end that are 0 in every channel, so that its length, too, is the same whatever its blocks.
 - Its output, `-o FILE`: a WAV file of IEEE floating-point samples (format tag 3), of 64 bits by default and of 32 with `--format f32`, each binary64 rounded to the nearest binary32 then and one beyond binary32's largest number taken at it with its sign, as MATH §0.5 takes binary64's, little-endian; of two channels under `output.channels = stereo` and of one under `mono`; with a `fmt ` chunk of 18 bytes and no extension, a `fact` chunk that gives the count of frames and the `data` chunk, and nothing else, so that a render gives the same bytes on every system. A render whose chunks would not fit RIFF's 32-bit sizes is refused.
 
 ## 12. Dependencies
