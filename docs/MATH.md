@@ -604,7 +604,7 @@ x_n = \theta_k(t_n - s_k) + \mu_k[n]
 ```
 
 - $`s_k`$ is the evaluation offset of §10.5.
-- The **unwrapped** increment $`\Delta_n = x_n - x_{n-1}`$ is computed directly as (phase increment) + (difference of $`\mu`$). It is never the difference of wrapped values.
+- The **unwrapped** increment $`\Delta_n = x_n - x_{n-1}`$ is computed directly as (phase increment) + (difference of $`\mu`$). It is never the difference of wrapped values. Where the phase jumps inside a kernel's support, the increment is taken on each side of the jump, as §10.9 says.
 
 ### 10.2 First order (ADAA-1)
 
@@ -643,13 +643,18 @@ ADAA-2 [BILBAO-ADAA] is twice the second divided difference of $`F_2(x) = -\sin(
   - The expansion without the $`h^2`$ term errs 8·10⁻⁹ at $`10^{-4}`$.
   - With the $`h^2`$ term it errs 3·10⁻¹³ at $`10^{-3}`$. The crossover near $`2^{-10}`$ keeps the worst case about 3·10⁻¹³.
 - Check: three equal points give $`\hat y = \sin\,2\pi x`$.
-- The kernel takes $`x_{n-1}`$, $`\Delta_n`$ and $`\Delta_{n-1}`$, so that $`h = \Delta_n + \Delta_{n-1}`$, and reduces $`x_{n-1}`$ exactly first. Target: within $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute, with $`u = 2^{-53}`$ and $`\tau_2`$ = `adaa.tau2`: $`5.5 \cdot 10^{-13}`$ for the default (§16). The first part bounds the quotient, whose rounding the division by $`\pi h`$ amplifies; the second, the expansion's remainder and rounding.
+- The kernel takes $`x_{n-1}`$, $`\Delta_n`$ and $`\Delta_{n-1}`$, so that $`h = \Delta_n + \Delta_{n-1}`$, and reduces $`x_{n-1}`$ exactly first. Its quantities are formed so that none leaves binary64 where the result does not (§0.5): the expansion's half-difference as $`0.5\Delta_n - 0.5\Delta_{n-1}`$, which $`\Delta_n - \Delta_{n-1}`$ would take past binary64's largest number where the two lie near it with opposite signs, and the quotient divided by $`h`$ before π. Target: within $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute, with $`u = 2^{-53}`$ and $`\tau_2`$ = `adaa.tau2`: $`5.5 \cdot 10^{-13}`$ for the default (§16). The first part bounds the quotient, whose rounding the division by $`\pi h`$ amplifies; the second, the expansion's remainder and rounding.
 - The delay is 1 sample. For a steady partial (constant $`\Delta`$) the response is $`\mathrm{sinc}^2(f/f_{\mathrm{e}})`$.
-- The formula is [BILBAO-ADAA]'s. It equals the triangular-kernel filtering of the piecewise-linear $`x(t)`$ **only when $`\Delta`$ is the same over both samples**. When the increment changes, it is a different (cheaper) approximation. This was checked numerically: it agrees with the triangular kernel to 10⁻¹⁴ for linear $`x`$ and differs for kinked $`x`$. `adaa.order2_kernel = bilbao | triangular`, default `bilbao`. `triangular` integrates $`\int_0^1 t\,\sin\,2\pi(a + t d)\,\mathrm{d}t`$ and its mirror exactly. These have closed forms with a small-$`\left|d\right|`$ series (cf. the exact piecewise formulae in [GABRIELLI-POLYADAA]'s background). Derive and test it in M4, then choose the default by the alias metric.
+- The formula is [BILBAO-ADAA]'s. It equals the triangular-kernel filtering of the piecewise-linear $`x(t)`$ **only when $`\Delta`$ is the same over both samples**. By the Hermite–Genocchi formula it is the integral of $`\sin\,2\pi\xi`$ against the hat B-spline on the knots $`x_{n-2}`$, $`x_{n-1}`$, $`x_n`$: a kernel in the phase, which a change of the increment reshapes and a reversal of the phase moves off $`x_{n-1}`$, where the triangular kernel is the tent of two samples in time. The two agree exactly where $`\Delta_n = \Delta_{n-1}`$ and differ elsewhere, most where the phase reverses: at $`\Delta_n = 0.3`$ and $`\Delta_{n-1} = -0.1`$ from a quarter turn, the triangular kernel gives 0.852 and Bilbao's 0.621.
+- `adaa.order2_kernel = bilbao | triangular`, default `bilbao`. `triangular` filters $`x(t)`$, linear between samples, by the tent, ADAA-1's box convolved with itself, in closed form: with $`r`$ the reduced $`x_{n-1}`$, $`m = r + \Delta_n/2`$ and $`m' = r - \Delta_{n-1}/2`$,
+
+  $`\displaystyle \hat y_n = \frac{1}{2}\left(\mathrm{sinc}\,\Delta_{n-1}\,\sin\,2\pi m' + \mathrm{sinc}\,\Delta_n\,\sin\,2\pi m\right) + \frac{\cos\,2\pi m\,\mathrm{sinc}'\Delta_n - \cos\,2\pi m'\,\mathrm{sinc}'\Delta_{n-1}}{2\pi}`$
+
+  the mean of the two samples' boxes, each about its own midpoint, and a correction by their slopes, each half the integral of §10.9 over one sample. It needs neither $`h`$ nor $`\tau_2`$ and divides by nothing; sinc and sinc′ are taken as §12.2 takes them. It costs about what Bilbao's form costs: each half a sine and cosine of its midpoint and the pair sinc, sinc′, the half of sample $`n - 1`$ computed once, at $`n - 1`$. A first-order analysis bounds each half by $`5.21u`$, at $`\left|\Delta\right| = 1/2`$, and the kernel by $`11.4u \approx 1.3 \cdot 10^{-15}`$, against Bilbao's $`5.5 \cdot 10^{-13}`$ at the default $`\tau_2`$; its target is derived as the other kernels' are (§16). The alias metric chooses the default (§16).
 
 ### 10.4 Envelope gain
 
-The output is $`\hat y_n \cdot g_k(t)`$, with $`g_k`$ evaluated at the kernel's centre: $`t_n - s_k - 1/(2f_{\mathrm{e}})`$ for ADAA-1, $`t_n - s_k - 1/f_{\mathrm{e}}`$ for ADAA-2. The EG's closed form evaluates at fractional times exactly (§4).
+The output is $`\hat y_n \cdot g_k(t)`$, with $`g_k`$ evaluated at the kernel's centre: $`t_n - s_k - 1/(2f_{\mathrm{e}})`$ for ADAA-1, $`t_n - s_k - 1/f_{\mathrm{e}}`$ for ADAA-2. The EG's closed form evaluates at fractional times exactly (§4). Where the gain jumps inside the kernel's support, §10.9 says which value each part of it takes.
 
 ### 10.5 Delay alignment without delay lines
 
@@ -702,6 +707,23 @@ with $`\sigma = (\Theta_n + \Theta_{n-1})/2`$ and $`\delta = (\Theta_n - \Theta_
 - **Any other stage**, a self-loop under `relaxation` with a lag or under `dx7-discrete`, or a loop through several operators (§9.6, §9.7), is averaged as an operator of §10.1 whose $`x`$ is its solved phase, $`\theta + \mu`$ with the fed-back term in $`\mu`$, taken as linear between instants.
 - **The band-limited form** (§9.5) weights each harmonic $`n`$ by $`\mathrm{sinc}^r(nf/f_{\mathrm{e}})`$, the kernel's response at its frequency, and is evaluated at the stamp, $`D_r`$ before the stage's instant, so that it differs from the averaged point form by the aliasing alone.
 - **At κ = 0** (FB 0, §9.1) a stage's solution is its operators' plain outputs, $`\Theta = \Phi`$, and its average §10.2's or §10.3's: the edge then changes nothing, and a feedback grows from 0 continuously, in its delay and its response as in its value.
+
+### 10.9 Jumps inside a kernel
+
+The phase jumps where a key-on resets it (§2.5: OSC KEY SYNC, or `osc.free_phase_start` at `zero` or `random`), and the gain where an attack starts at $`T_{\text{jump}}`$ (§4.3), where the amplitude modulation's square or sample and hold steps (§6.2, §7.2), where a switch or a fade moves at `param.level_glide_s` 0 (§8.5, §13.2), and where a voice starts (§13.2). Where such a jump falls inside a kernel's support, between the instants of the samples that it averages, the kernel is split there into parts, and the signal is averaged as it jumps:
+
+- On each part $`x`$ is linear, from its value at the part's start to its value at the part's end: the phase on the part's own side of the jump, and $`\mu`$ taken linearly between its samples, so that the part's increment is the phase's there plus $`\mu`$'s difference.
+- Each part takes the gain at its instant nearest the kernel's centre: the centre itself in the part that holds it, and the jump, from the part's own side, in any other. Before a voice's first note the gain is 0.
+
+A part $`[a, b]`$ of a sample, on which $`x = x_0 + t\Delta`$ and the kernel weighs by $`\alpha + \beta t`$, 1 for ADAA-1's box and $`t`$ or $`1 - t`$ for the halves of the triangular kernel (§10.3), contributes
+
+```math
+\int_a^b (\alpha + \beta t)\,\sin\,2\pi(x_0 + t\Delta)\,\mathrm{d}t = L\left(w\,\mathrm{sinc}\,\delta\,\sin\,2\pi m - \beta L\,\frac{\cos\,2\pi m\,\mathrm{sinc}'\delta}{2\pi}\right)
+```
+
+with $`L = b - a`$, $`\delta = L\Delta`$, and $`m`$ and $`w`$ the phase and the weight at the part's midpoint; the kernel's average is the sum of its parts', each times its gain. Over a whole sample it is §10.2's and §10.3's own form, so that a sample where nothing jumps is one part. A self-loop's delay-free solution (§10.8), whose $`\Phi`$ is linear on each part, takes the same integral with its antiderivatives in $`\Phi`$, by parts: $`\Phi'^{-1}\,(\alpha + \beta t)\,F_1 - \beta\,\Phi'^{-2}F_2`$ between the part's ends, with $`\Phi' = \mathrm{d}\Phi/\mathrm{d}t`$; for ADAA-1's box that is $`L`$ times §10.8's quotient over the part.
+
+Bilbao's divided difference has no parts: it takes $`x_{n-1}`$ as one value, which a jump of the phase makes two. A sample whose support holds a jump is averaged by the triangular kernel under `adaa.order2_kernel = bilbao` too. A change of graph that gives an operator other modulators or other instants (§8.3, §10.5) restarts its kernel at the output's instant of the change: the samples before it take the operator's $`x`$ there, held still, so that its first average after the change is its point value.
 
 ## 11. Internal oversampling (`keptone-engine::resample`)
 
@@ -861,7 +883,7 @@ An error in ulp is measured from the correctly rounded result, in units in the l
 | --- | --- | --- |
 | sin2pi, cos2pi, exp2, log2, log2p1, exp2m1 | against CORE-MATH, ≥ 10⁸ random inputs and special points | ≤ 1 ulp |
 | sinc, sinc' | against MPFR-precision references (`scripts/` with mpmath) | ≤ 2 ulp; sinc' for $`\left\|u\right\| \ge 1/2`$: ≤ $`9 \cdot 2^{-53}`$ absolute |
-| ADAA-1, ADAA-2 | against mpmath references of the closed forms and of the divided difference, the inputs exact (`scripts/adaa_references.py`): special points (still, steady and reversing phases, $`h`$ on either side of $`\tau_2`$) and random inputs; ADAA-2 at $`\tau_2 = 2^{-12}, 2^{-10}, 2^{-8}`$; three equal points give $`\sin\,2\pi x`$ | ≤ $`9 \cdot 2^{-53}`$ absolute; ≤ $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute |
+| ADAA-1, ADAA-2 | against mpmath references of the closed forms and of the divided difference, the inputs exact (`scripts/adaa_references.py`): special points (still, steady and reversing phases, $`h`$ on either side of $`\tau_2`$) and random inputs; ADAA-2 at $`\tau_2 = 2^{-12}, 2^{-10}, 2^{-8}`$; three equal points give $`\sin\,2\pi x`$; the triangular kernel and §10.9's parts against their integrals, at equal and differing increments, reversals, and $`\left\|\Delta\right\|`$ at $`2^{-6}`$, ½, $`2^{60}`$ and binary64's largest; samples whose support holds a jump of the phase or the gain against the quadrature of the signal as it jumps | ≤ $`9 \cdot 2^{-53}`$ absolute; ≤ $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute; the triangular kernel and the parts within their bounds from rounding analysis, derived beside the test |
 | Feedback operators' kernels | §10.8's averages of a self-loop's delay-free solution against mpmath's quadrature of $`\sin\,\Theta`$ over samples whose $`\Phi`$ is linear, β of both signs up to `feedback.beta_clamp`, at still, slow and fast phases; at κ = 0 against §10.2's and §10.3's | within a bound from rounding analysis, derived beside the test; at κ = 0 **bit-identical** |
 | Kepler solver | residual over a β × Φ grid (β ∈ [0, 0.999], 10⁶ points), and iteration counts; the same nearer the cusp, β up to 1 − 2⁻⁵² and Φ down to 10⁻³⁰⁰, the residual in double-double | $`\left\| h(\Theta) - \Phi\right\| \le 4u\,\mathrm{max}(1,\left\|\Phi\right\|)`$; ≤ 8 iterations |
 | Kapteyn coefficients | against mpmath for n ≤ 2000, β on a grid (`scripts/kapteyn_references.py`): the DFT up to β = 0.95, the table of the defaults inside its domain; Kapteyn's inequality and the tail bound on the same references | ≤ 1e-15 absolute |
