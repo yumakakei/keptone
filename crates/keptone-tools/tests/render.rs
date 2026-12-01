@@ -385,7 +385,7 @@ fn the_arguments_that_do_not_read_are_refused() {
         "--set",
         "syx.accept_bad_checksum=false",
         "--set",
-        "adaa.droop_eq_hz=auto",
+        "output.passband_hz=auto",
         "--blocks",
         "64",
         "--format",
@@ -403,7 +403,7 @@ fn the_arguments_that_do_not_read_are_refused() {
         [
             (number("voice.count"), Value::Integer(8)),
             (number("syx.accept_bad_checksum"), Value::Switch(false)),
-            (number("adaa.droop_eq_hz"), Value::Automatic),
+            (number("output.passband_hz"), Value::Automatic),
         ]
     );
     assert_eq!((all.blocks, all.format), (Blocks::Fixed(64), Format::F32));

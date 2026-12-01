@@ -144,6 +144,10 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("feedback.substep_factor"), Some(54));
     assert_eq!(settings::number_of("feedback.series_taper"), Some(55));
     assert_eq!(settings::number_of("feedback.series_blend"), Some(56));
+    assert_eq!(settings::number_of("adaa.droop_eq_max_db"), Some(57));
+    assert_eq!(settings::number_of("adaa.droop_eq_tolerance_db"), Some(58));
+    // A setting renamed before Keptone's first release keeps its number.
+    assert_eq!(settings::number_of("output.passband_hz"), Some(28));
 }
 
 /// The number after the last setting's.
@@ -173,8 +177,8 @@ fn each_setting_takes_its_values() {
         ("feedback.beta_clamp", Value::Number(0.0), false),
         ("feedback.series_beta_max", Value::Number(0.0), true),
         ("feedback.series_beta_max", Value::Number(1.0), false),
-        ("adaa.droop_eq_hz", Value::Number(18000.0), true),
-        ("adaa.droop_eq_hz", Value::Automatic, true),
+        ("output.passband_hz", Value::Number(18000.0), true),
+        ("output.passband_hz", Value::Automatic, true),
         ("engine.oversampling", Value::Integer(4), true),
         ("engine.oversampling", Value::Integer(3), false),
         ("engine.oversampling", Value::Integer(0), false),
@@ -211,6 +215,10 @@ fn each_setting_takes_its_values() {
         ("feedback.series_blend", Value::Number(0.999), true),
         ("feedback.series_blend", Value::Number(1.0), false),
         ("feedback.series_blend", Value::Integer(0), false),
+        ("adaa.droop_eq_max_db", Value::Number(12.0), true),
+        ("adaa.droop_eq_max_db", Value::Number(0.0), false),
+        ("adaa.droop_eq_tolerance_db", Value::Number(1e-6), true),
+        ("adaa.droop_eq_tolerance_db", Value::Number(-0.01), false),
     ];
     for (name, value, takes) in cases {
         let before = settings.clone();

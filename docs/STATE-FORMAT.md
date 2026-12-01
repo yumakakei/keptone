@@ -31,7 +31,7 @@ Keptone writes the members of each object in the order this document gives them,
 
 ## 3. Settings
 
-`settings` holds every setting of MATH §17 by its name, in the order of MATH's table, which gives each one's default. A setting's number is its place in that table, and its ID's (§6). `adaa.droop_eq_hz` holds `"auto"` for its default, which MATH gives as a formula of the host's rate.
+`settings` holds every setting of MATH §17 by its name, in the order of MATH's table, which gives each one's default. A setting's number is its place in that table, and its ID's (§6). `output.passband_hz` holds `"auto"` for its default, which MATH gives as a formula of the host's rate.
 
 | Number | Name | Written as |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ Keptone writes the members of each object in the order this document gives them,
 | 25 | `adaa.modulators` | `true`, `false` |
 | 26 | `adaa.interp` | `"linear"`, `"cubic"` |
 | 27 | `adaa.droop_eq` | `"auto"`, `"on"`, `"off"` |
-| 28 | `adaa.droop_eq_hz` | a number above 0, or `"auto"` |
+| 28 | `output.passband_hz` | a number above 0, or `"auto"` |
 | 29 | `engine.oversampling` | a power of two: 1, 2, 4 and on |
 | 30 | `engine.kernels` | `"auto"`, `"portable"` |
 | 31 | `resample.filter` | `"iir"`, `"fir"` |
@@ -92,6 +92,8 @@ Keptone writes the members of each object in the order this document gives them,
 | 54 | `feedback.substep_factor` | an integer of at least 1 |
 | 55 | `feedback.series_taper` | a number of at least 0 and below 1 |
 | 56 | `feedback.series_blend` | a number of at least 0 and below 1 |
+| 57 | `adaa.droop_eq_max_db` | a number above 0 |
+| 58 | `adaa.droop_eq_tolerance_db` | a number above 0 |
 
 ## 4. Tuning
 

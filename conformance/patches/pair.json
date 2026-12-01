@@ -30,7 +30,7 @@
     "adaa.modulators": true,
     "adaa.interp": "linear",
     "adaa.droop_eq": "auto",
-    "adaa.droop_eq_hz": "auto",
+    "output.passband_hz": "auto",
     "engine.oversampling": 2,
     "engine.kernels": "auto",
     "resample.filter": "iir",
@@ -58,7 +58,9 @@
     "osc.max_pieces": 256,
     "feedback.substep_factor": 2,
     "feedback.series_taper": 0.1,
-    "feedback.series_blend": 0.05
+    "feedback.series_blend": 0.05,
+    "adaa.droop_eq_max_db": 6,
+    "adaa.droop_eq_tolerance_db": 0.01
   },
   "tuning": {
     "scale": null,

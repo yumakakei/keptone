@@ -48,7 +48,7 @@ Keptone computes an **ideal DX7**: the continuous-time signal that the DX7's par
 
 ### 0.3 Two independences the implementation guarantees
 
-1. **Sample-rate independence.** Every law below is written in seconds and hertz. Rendering one input at 44.1, 48, 96 or 192 kHz gives signals that agree in the audible band, each without its latency (§10.5), to within the tolerances of §16. The control signals are functions of continuous time, between the samples as well (§2.5), and a segment starts where the one before it ends (item 2), so that at the instants two rates share they agree to within the rounding of their evaluation. The only exception is a setting documented as rate-dependent (for example `feedback.model = dx7-discrete`, §9.6).
+1. **Sample-rate independence.** Every law below is written in seconds and hertz. Rendering one input at 44.1, 48, 96 or 192 kHz gives signals that agree in the audible band, each without its latency (§10.5), to within the tolerances of §16. The control signals are functions of continuous time, between the samples as well (§2.5), and a segment starts where the one before it ends (item 2), so that at the instants two rates share they agree to within the rounding of their evaluation. The exceptions are a setting documented as rate-dependent (for example `feedback.model = dx7-discrete`, §9.6) and the index that ADAA on modulators lowers by a share that the rate sets (§10.6).
 2. **Block independence.** The output does not depend on how the host splits time into blocks. The engine's input is a stream of timed events, each at an engine sample and in an order: notes, controllers, the bend, the sustain pedal, per-note pitch, changes of parameters and settings, and a part's new compiled patch (DESIGN §5). The events of a sample act at its instant, in their order, before the sample there is computed: a law they change takes its new form from that instant on. An operator that a kernel averages is evaluated at an instant before the sample's, and the output at a sample is the voices' at an instant before it (§10.5): each operator takes every law and every event as they were at its own instant, so that an event reaches an operator when the operator's instant reaches the event's, and the output when the output's does. No quantity is updated once per block, and nothing happens at a block's boundary: what the engine tests and resets of its own accord, a voice's end (§13.3), idleness and the flush of tiny states (§13.4), happens at engine samples that the input and the count of samples since the engine's first fix, a voice's end before the sample's events and the flush after its output. Every law that runs in segments, the envelopes (§4, §5), the LFO's delay and phase (§6) and the portamento (§7.3), is evaluated in closed form from its segment's start, an instant (§0.1): a segment that ends between two samples starts the next at the instant it ends, and a sample at or after that instant takes the new segment. Rendering one input with random block sizes is bit-identical to rendering it in one block (§16).
 
 ### 0.4 Provenance and the duty to verify
@@ -677,17 +677,22 @@ In a general graph (§8.4) an operator can be needed at several instants: one th
 
 ### 10.6 Limits
 
-ADAA assumes $`x`$ is linear between samples. A modulator well above $`f_{\mathrm{e}}/4`$ bends it, and the residual alias then grows with the modulation index. `adaa.interp = linear | cubic`; `cubic` follows [ZB-INTERP] (later milestone). ADAA also does not remove aliasing already present in $`\mu`$. ADAA on modulators is on by default (`adaa.modulators = true`).
+ADAA assumes $`x`$ is linear between samples. A modulator well above $`f_{\mathrm{e}}/4`$ bends it, and the residual alias then grows with the modulation index. `adaa.interp = linear | cubic`; `cubic` follows [ZB-INTERP] (later milestone). ADAA also does not remove aliasing already present in $`\mu`$. ADAA on modulators is on by default (`adaa.modulators = true`). Its kernel filters a modulator's output as it filters a carrier's (§10.7), so that a modulator's index falls by $`\mathrm{sinc}^r`$ of its frequency over $`f_{\mathrm{e}}`$, which no equaliser of the output undoes: a modulator of 10 kHz under ADAA-2 loses 4.2 % of its index at $`f_{\mathrm{e}}`$ = 88.2 kHz, 3.5 % at 96 kHz and 0.9 % at 192 kHz, a timbre that changes with the rate in the audible band (§0.3). The tests bound it across the rates, and the alias metric and the spectra across the rates choose the default (§16).
 
 ### 10.7 Passband droop
 
-The response is $`\mathrm{sinc}^r(f/f_{\mathrm{e}})`$: at 20 kHz, −0.6 dB per order at $`f_{\mathrm{e}}`$ = 96 kHz and −3.2 dB per order at 44.1 kHz. `adaa.droop_eq = auto | on | off`.
+The response is $`\mathrm{sinc}^r(f/f_{\mathrm{e}})`$: at 20 kHz, −0.6 dB per order at $`f_{\mathrm{e}}`$ = 96 kHz and −3.2 dB per order at 44.1 kHz. The kernel of order $`r`$ is a box of one sample convolved with itself $`r - 1`$ times, so that where $`x`$ is linear between samples it filters the operator's output at each of its frequencies by $`\mathrm{sinc}^r`$, a response that an equaliser of the carriers' sum undoes, up to the error of that interpolation; a modulator's droop changes its index instead (§10.6). `adaa.droop_eq = auto | on | off`.
 
-- `on`: a fixed minimum-phase FIR at $`f_{\mathrm{e}}`$ inverts $`\mathrm{sinc}^r`$ up to `adaa.droop_eq_hz` (default min(20 kHz, 0.45 $`f_{\mathrm{s}}`$)), with gain capped at +6 dB.
-- `auto` (default): `on` when $`M = 1`$, `off` otherwise.
+- `on`: each part's equaliser, a minimum-phase FIR at $`f_{\mathrm{e}}`$ (§14), keeps its response within `adaa.droop_eq_tolerance_db` (default 0.01 dB) of a target up to `output.passband_hz` (default min(20 kHz, 0.45 $`f_{\mathrm{s}}`$)). The target's boost is $`B(f) = -20r\,\log_{10}\mathrm{sinc}(f/f_{\mathrm{e}})`$ decibels taken through a soft minimum with the cap $`C`$ = `adaa.droop_eq_max_db` (default 6 dB), with $`w = C/8`$:
+
+  $`\displaystyle S(B) = w\,\ln\frac{1 + \mathrm{e}^{-C/w}}{\mathrm{e}^{-B/w} + \mathrm{e}^{-C/w}}`$
+
+  0 at 0 Hz, within $`w\,\mathrm{e}^{(B - C)/w}`$ of $`B`$ below the cap (0.0014 dB at the default 20 kHz, ADAA-2 and 96 kHz) and tending to the cap above it: a function of $`f`$ analytic over the whole band, so that its fit converges fast, where a cap's kink would leave it to converge as the reciprocal of its terms. At $`M = 1`$ the cap acts within the band: under ADAA-2 at 44.1 kHz the inverse reaches +6 dB at 19.53 kHz.
+- The equaliser is designed at activation, without an FFT. The target's natural log magnitude, $`L(\omega) = S\cdot\ln\,10/20`$ at $`\omega = 2\pi f/f_{\mathrm{e}}`$, is fitted by a cosine series of $`P`$ terms, $`L \approx c_0 + 2\sum_{k=1}^{P-1} c_k\,\cos\,k\omega`$, with $`c_0`$ and $`2c_k`$ the Chebyshev coefficients of $`L(\arccos\,t)`$, a DCT-I of its values at the Chebyshev–Lobatto points, and $`P`$ a power of two from 8, doubled until the fit lies within the tolerance. The taps are those of $`H = \exp(c_0 + 2\sum_{k \ge 1} c_k z^{-k})`$, $`h_0 = \mathrm{e}^{c_0}`$ and $`n h_n = \sum_{k=1}^{n} 2k\,c_k\,h_{n-k}`$ from $`H' = (\ln H)'H`$, as many as bring the response within the tolerance: $`\ln H`$ is analytic outside the unit circle, so that $`H`$ has no zero there and is minimum-phase. The design is refused by name where its memory cannot be had.
+- `auto` (default): `on` where `adaa.order` is above 0 and the droop at `output.passband_hz` exceeds the tolerance, as it does at the defaults (ADAA-2 at $`M = 2`$ leaves −1.26 dB at 20 kHz from a 48 kHz host, −1.47 dB at 19.845 kHz from 44.1 kHz); `off` otherwise.
 - With `adaa.order = 0` there is no droop, and no equaliser runs.
 
-The droop depends on the instantaneous frequency, so the equaliser is exact only for steady partials. The tests measure the residual.
+The tests measure the residual (§16).
 
 ### 10.8 Feedback operators
 
@@ -742,7 +747,7 @@ Host sample $`i`$ is engine sample $`M i`$: an event that the host gives at its 
 
 $`m`$ cascaded ×2 halfband stages. `resample.filter = iir | fir`.
 
-- `iir` (default): two-path polyphase allpass elliptic halfband [VALENZUELA, HIIR]. Coefficients are designed in binary64 at activation from `resample.stopband_db` (default 150) and the transition band. The last stage passes to min(20 kHz, 0.45 $`f_{\mathrm{s}}`$). Its phase is not linear: its group delay changes with frequency, from its least near 0 Hz to several times that at the passband's edge. Its delay, which the output's latency takes (§10.5), is its group delay at 0 Hz, rounded to the nearest whole host sample, a tie to the even one; the rest of its delay is its response's own.
+- `iir` (default): two-path polyphase allpass elliptic halfband [VALENZUELA, HIIR]. Coefficients are designed in binary64 at activation from `resample.stopband_db` (default 150) and the transition band. The last stage passes to `output.passband_hz` (§10.7). Its phase is not linear: its group delay changes with frequency, from its least near 0 Hz to several times that at the passband's edge. Its delay, which the output's latency takes (§10.5), is its group delay at 0 Hz, rounded to the nearest whole host sample, a tie to the even one; the rest of its delay is its response's own.
 - `fir`: linear-phase halfband FIR (Parks–McClellan). Its delay, the same at every frequency, $`(n - 1)/2`$ of its input samples for a stage of $`n`$ taps, the output's latency takes whole (§10.5).
 
 Each part's filters take its voices' sum, before its volume, its pan and `output.gain` (§14): decimation is linear, so it commutes with the sum, and no gain, however small, takes a filter's state toward the flush of §13.4.
@@ -963,7 +968,7 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `adaa.modulators` | true | bool | 10.6 |
 | `adaa.interp` | linear | linear / cubic | 10.6 |
 | `adaa.droop_eq` | auto | auto / on / off | 10.7 |
-| `adaa.droop_eq_hz` | min(20000, 0.45 $`f_{\mathrm{s}}`$) | > 0 | 10.7 |
+| `output.passband_hz` | min(20000, 0.45 $`f_{\mathrm{s}}`$) | > 0 | 10.7, 11.2 |
 | `engine.oversampling` | 2 | 1, 2, 4, … | 11 |
 | `engine.kernels` | auto | auto / portable | 0.2 |
 | `resample.filter` | iir | iir / fir | 11.2 |
@@ -992,3 +997,5 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `feedback.substep_factor` | 2 | ≥ 1 | 9.6 |
 | `feedback.series_taper` | 0.1 | [0, 1) | 9.5 |
 | `feedback.series_blend` | 0.05 | [0, 1) | 9.5 |
+| `adaa.droop_eq_max_db` | 6 | > 0 | 10.7 |
+| `adaa.droop_eq_tolerance_db` | 0.01 | > 0 | 10.7 |

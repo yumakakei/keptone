@@ -146,7 +146,7 @@ const fn count(name: &'static str, least: u64, default: u64) -> Spec {
 }
 
 /// How many settings there are.
-pub const COUNT: usize = 57;
+pub const COUNT: usize = 59;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -190,7 +190,7 @@ pub const SPECS: [Spec; COUNT] = [
     choice("adaa.interp", &["linear", "cubic"]),
     choice("adaa.droop_eq", &["auto", "on", "off"]),
     Spec {
-        name: "adaa.droop_eq_hz",
+        name: "output.passband_hz",
         kind: Kind::NumberOrAutomatic(Bounds::Positive),
         default: Value::Automatic,
     },
@@ -232,6 +232,8 @@ pub const SPECS: [Spec; COUNT] = [
     count("feedback.substep_factor", 1, 2),
     number("feedback.series_taper", Bounds::HalfOpen, 0.1),
     number("feedback.series_blend", Bounds::HalfOpen, 0.05),
+    number("adaa.droop_eq_max_db", Bounds::Positive, 6.0),
+    number("adaa.droop_eq_tolerance_db", Bounds::Positive, 0.01),
 ];
 
 /// The number of a setting of a name, if one has it.

@@ -122,9 +122,12 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             // settings, the rate, the parts and the input, is the one that the
             // seeds of tests/finiteness.rs's edges were found with.
             "feedback.substep_factor" => Value::Integer(1 + Random(random.0 ^ 0x6a09_e667_f3bc_c908).below(3)),
-            // The series, which milestone M3 does not compute, at its
-            // defaults, drawing nothing.
-            "feedback.series_taper" | "feedback.series_blend" => continue,
+            // The series' and the equaliser's, which milestone M3 does not
+            // compute, at their defaults, drawing nothing.
+            "feedback.series_taper"
+            | "feedback.series_blend"
+            | "adaa.droop_eq_max_db"
+            | "adaa.droop_eq_tolerance_db" => continue,
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),

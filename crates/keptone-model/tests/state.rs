@@ -273,9 +273,9 @@ const REFUSED: [(&str, &str, &str, &str); 29] = [
         "a value that the setting does not take",
     ),
     (
-        "\"adaa.droop_eq_hz\": \"auto\"",
-        "\"adaa.droop_eq_hz\": \"off\"",
-        "/settings/adaa.droop_eq_hz",
+        "\"output.passband_hz\": \"auto\"",
+        "\"output.passband_hz\": \"off\"",
+        "/settings/output.passband_hz",
         "a value that the setting does not take",
     ),
     (
@@ -401,10 +401,10 @@ fn a_refusal_says_where() {
         "\"voice.op6.eg.rate.1\": 99",
         "\"voice.op6.eg.rate.1\": 1e400",
     ));
-    assert_eq!((error.line, error.column), (101, 7));
+    assert_eq!((error.line, error.column), (103, 7));
     assert_eq!(
         error.to_string(),
-        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 101, column 7"
+        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 103, column 7"
     );
     // The opening brace of the object that lacks a member.
     let error = refusal(&initial_with("    \"lfo.seed\": 0,\n", ""));
@@ -416,7 +416,7 @@ fn a_refusal_says_where() {
     let error = refusal(&initial_with("      \"part.on\": false,\n", ""));
     assert_eq!(
         (error.pointer.as_str(), error.line, error.column),
-        ("/parts/1/part.on", 255, 5)
+        ("/parts/1/part.on", 257, 5)
     );
     // The text itself, where it is not JSON, or not an object.
     let error = refusal("{\"format\": }");
