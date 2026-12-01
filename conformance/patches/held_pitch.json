@@ -56,7 +56,9 @@
     "feedback.relaxation_onset": 0.9,
     "scaling.rate_key": "level",
     "osc.max_pieces": 256,
-    "feedback.substep_factor": 2
+    "feedback.substep_factor": 2,
+    "feedback.series_taper": 0.1,
+    "feedback.series_blend": 0.05
   },
   "tuning": {
     "scale": null,

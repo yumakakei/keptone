@@ -142,6 +142,8 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("scaling.rate_key"), Some(52));
     assert_eq!(settings::number_of("osc.max_pieces"), Some(53));
     assert_eq!(settings::number_of("feedback.substep_factor"), Some(54));
+    assert_eq!(settings::number_of("feedback.series_taper"), Some(55));
+    assert_eq!(settings::number_of("feedback.series_blend"), Some(56));
 }
 
 /// The number after the last setting's.
@@ -204,6 +206,11 @@ fn each_setting_takes_its_values() {
         ("feedback.substep_factor", Value::Integer(0), false),
         ("feedback.substep_factor", Value::Integer(1), true),
         ("feedback.substep_factor", Value::Number(2.0), false),
+        ("feedback.series_taper", Value::Number(0.0), true),
+        ("feedback.series_taper", Value::Number(1.0), false),
+        ("feedback.series_blend", Value::Number(0.999), true),
+        ("feedback.series_blend", Value::Number(1.0), false),
+        ("feedback.series_blend", Value::Integer(0), false),
     ];
     for (name, value, takes) in cases {
         let before = settings.clone();
