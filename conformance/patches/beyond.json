@@ -26,7 +26,7 @@
     "alias.epsilon": -180,
     "adaa.order": "2",
     "adaa.tau2": 0.0009765625,
-    "adaa.order2_kernel": "bilbao",
+    "adaa.order2_kernel": "triangular",
     "adaa.modulators": true,
     "adaa.interp": "linear",
     "adaa.droop_eq": "auto",

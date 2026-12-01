@@ -188,7 +188,11 @@ pub const SPECS: [Spec; COUNT] = [
     },
     // 2⁻¹⁰.
     number("adaa.tau2", Bounds::Quarter, 1.0 / 1024.0),
-    choice("adaa.order2_kernel", &["bilbao", "triangular"]),
+    Spec {
+        name: "adaa.order2_kernel",
+        kind: Kind::Choice(&["bilbao", "triangular"]),
+        default: Value::Choice(1),
+    },
     switch("adaa.modulators", true),
     choice("adaa.interp", &["linear", "cubic"]),
     choice("adaa.droop_eq", &["auto", "on", "off"]),

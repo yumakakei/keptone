@@ -598,6 +598,8 @@ The loop's ideal is the delay-free system $`y = G(y)`$, with $`G`$ the composed 
 
 ## 10. Antialiasing of phase modulation (`keptone-math::adaa`, `keptone-engine::graph`)
 
+Antiderivative antialiasing averages each operator's output, $`\sin\,2\pi x(t)`$ with $`x`$ linear between samples, against a kernel in time: for the order $`r`$, the cardinal B-spline of order $`r`$, a box of one sample convolved with itself $`r - 1`$ times, centred $`D_r`$ before the operator's instant (§10.5). So it filters $`x(t)`$ by that kernel exactly, and its response is $`\mathrm{sinc}^r(f/f_{\mathrm{e}})`$ for every partial whose $`x`$ is linear, whatever the increments, as the equaliser (§10.7) and the alias metric (§16.1) take it. Each sample contributes the integrals over it of $`t^k\,\sin\,2\pi x(t)`$, $`k \lt r`$, which every kernel that covers the sample shares, each in closed form in the sample's increment and with bounded weights, so that a stalled or reversing phase cancels nothing: ADAA-1 is the box (§10.2) and ADAA-2 the tent (§10.3), and a higher order adds the integrals of higher powers of $`t`$. A feedback stage's operators (§10.8) and the parts of a sample that a jump splits (§10.9) take the same integrals.
+
 ### 10.1 Input
 
 For operator $`k`$ at engine sample $`n`$:
@@ -625,7 +627,20 @@ Here $`\mathrm{sinc}\,u = \sin(\pi u)/(\pi u)`$.
 
 ### 10.3 Second order (ADAA-2, default)
 
-ADAA-2 [BILBAO-ADAA] is twice the second divided difference of $`F_2(x) = -\sin(2\pi x)/(4\pi^2)`$:
+ADAA-2 averages $`\sin\,2\pi x(t)`$ against the tent of two samples about $`x_{n-1}`$, ADAA-1's box convolved with itself: with $`r`$ the reduced $`x_{n-1}`$, $`m = r + \Delta_n/2`$ and $`m' = r - \Delta_{n-1}/2`$, in closed form,
+
+```math
+\hat y_n = \frac{1}{2}\left(\mathrm{sinc}\,\Delta_{n-1}\,\sin\,2\pi m' + \mathrm{sinc}\,\Delta_n\,\sin\,2\pi m\right) + \frac{\cos\,2\pi m\,\mathrm{sinc}'\Delta_n - \cos\,2\pi m'\,\mathrm{sinc}'\Delta_{n-1}}{2\pi}
+```
+
+the mean of the two samples' boxes, each about its own midpoint, and a correction by their slopes, each half the integral of §10.9 over one sample.
+
+- It needs neither $`h`$ nor $`\tau_2`$ and divides by no quantity that can vanish; sinc and sinc′ are taken as §12.2 takes them. It costs about what one divided difference costs: each half a sine and cosine of its midpoint and the pair sinc, sinc′, the half of sample $`n - 1`$ computed once, at $`n - 1`$.
+- The delay is 1 sample, and the response $`\mathrm{sinc}^2(f/f_{\mathrm{e}})`$ for every partial whose $`x`$ is linear, whatever its increments (§10.7).
+- Check: a still phase gives $`\hat y = \sin\,2\pi x`$.
+- A first-order analysis bounds each half by $`5.11u`$, at $`\left|\Delta\right| = 1/2`$, its midpoint rounded once, and the kernel by $`13.3u \approx 1.5 \cdot 10^{-15}`$; its target is derived as the other kernels' are (§16).
+
+`adaa.order2_kernel = bilbao | triangular`, default `triangular`, the tent above. `bilbao` takes instead, for a plain operator, [BILBAO-ADAA]'s twice the second divided difference of $`F_2(x) = -\sin(2\pi x)/(4\pi^2)`$:
 
 ```math
 \hat y_n = 2\,\frac{F_2[x_n, x_{n-1}] - F_2[x_{n-1}, x_{n-2}]}{x_n - x_{n-2}},\qquad F_2[a,b] = -\frac{\cos\,\pi(a+b)\,\mathrm{sinc}(a-b)}{2\pi}
@@ -649,11 +664,8 @@ ADAA-2 [BILBAO-ADAA] is twice the second divided difference of $`F_2(x) = -\sin(
 - The kernel takes $`x_{n-1}`$, $`\Delta_n`$ and $`\Delta_{n-1}`$, so that $`h = \Delta_n + \Delta_{n-1}`$, and reduces $`x_{n-1}`$ exactly first. Its quantities are formed so that none leaves binary64 where the result does not (§0.5): the expansion's half-difference as $`0.5\Delta_n - 0.5\Delta_{n-1}`$, which $`\Delta_n - \Delta_{n-1}`$ would take past binary64's largest number where the two lie near it with opposite signs, and $`h`$ as its half, $`0.5\Delta_n + 0.5\Delta_{n-1}`$, the quotient divided by that half and then by 2π, so that neither $`h`$ nor $`\pi h`$ leaves binary64 where the two lie near it with the same sign. Above the subnormals the halvings are exact, so that each sum rounds as the plain one does. Target: within $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute, with $`u = 2^{-53}`$ and $`\tau_2`$ = `adaa.tau2`: $`5.5 \cdot 10^{-13}`$ for the default (§16). The first part bounds the quotient, whose rounding the division by $`\pi h`$ amplifies; the second, the expansion's remainder and rounding.
 - The delay is 1 sample. For a steady partial (constant $`\Delta`$) the response is $`\mathrm{sinc}^2(f/f_{\mathrm{e}})`$.
 - The formula is [BILBAO-ADAA]'s. It equals the triangular-kernel filtering of the piecewise-linear $`x(t)`$ **only when $`\Delta`$ is the same over both samples**. By the Hermite–Genocchi formula it is the integral of $`\sin\,2\pi\xi`$ against the hat B-spline on the knots $`x_{n-2}`$, $`x_{n-1}`$, $`x_n`$: a kernel in the phase, which a change of the increment reshapes and a reversal of the phase moves off $`x_{n-1}`$, where the triangular kernel is the tent of two samples in time. The two agree exactly where $`\Delta_n = \Delta_{n-1}`$ and differ elsewhere, most where the phase reverses: at $`\Delta_n = 0.3`$ and $`\Delta_{n-1} = -0.1`$ from a quarter turn, the triangular kernel gives 0.852 and Bilbao's 0.621.
-- `adaa.order2_kernel = bilbao | triangular`, default `bilbao`. `triangular` filters $`x(t)`$, linear between samples, by the tent, ADAA-1's box convolved with itself, in closed form: with $`r`$ the reduced $`x_{n-1}`$, $`m = r + \Delta_n/2`$ and $`m' = r - \Delta_{n-1}/2`$,
 
-  $`\displaystyle \hat y_n = \frac{1}{2}\left(\mathrm{sinc}\,\Delta_{n-1}\,\sin\,2\pi m' + \mathrm{sinc}\,\Delta_n\,\sin\,2\pi m\right) + \frac{\cos\,2\pi m\,\mathrm{sinc}'\Delta_n - \cos\,2\pi m'\,\mathrm{sinc}'\Delta_{n-1}}{2\pi}`$
-
-  the mean of the two samples' boxes, each about its own midpoint, and a correction by their slopes, each half the integral of §10.9 over one sample. It needs neither $`h`$ nor $`\tau_2`$ and divides by no quantity that can vanish; sinc and sinc′ are taken as §12.2 takes them. It costs about what Bilbao's form costs: each half a sine and cosine of its midpoint and the pair sinc, sinc′, the half of sample $`n - 1`$ computed once, at $`n - 1`$. A first-order analysis bounds each half by $`5.11u`$, at $`\left|\Delta\right| = 1/2`$, its midpoint rounded once, and the kernel by $`13.3u \approx 1.5 \cdot 10^{-15}`$, against Bilbao's $`5.5 \cdot 10^{-13}`$ at the default $`\tau_2`$; its target is derived as the other kernels' are (§16). The alias metric chooses the default (§16).
+A feedback stage (§10.8) and a sample whose support holds a jump (§10.9) take the tent under either setting: Bilbao's divided difference has no parts for a jump, and for the Kepler operator no closed form of the expansion that a reversing phase needs, where the tent's sides are integrals with bounded weights, in closed form at every speed. The alias metric measures `bilbao` beside the tent (§16.1), which decides whether the option stays.
 
 ### 10.4 Envelope gain
 
@@ -707,10 +719,10 @@ F_1 = -\cos\,\Theta - \frac{\beta}{2}\,\sin^2\,\Theta,\qquad F_2 = \frac{\beta\T
 and ADAA-1's average over a sample is
 
 ```math
-\hat y_n = \frac{F_1(\Theta_n) - F_1(\Theta_{n-1})}{\Phi_n - \Phi_{n-1}} = \frac{\sin\,\sigma - (\beta/2)\,\sin\,2\sigma\,\cos\,\delta}{\delta/\sin\,\delta - \beta\,\cos\,\sigma}
+\hat y_n = \frac{F_1(\Theta_n) - F_1(\Theta_{n-1})}{\Phi_n - \Phi_{n-1}} = \frac{\mathrm{sinc}(\delta/\pi)\,(\sin\,\sigma - (\beta/2)\,\sin\,2\sigma\,\cos\,\delta)}{1 - \beta\,\cos\,\sigma\,\mathrm{sinc}(\delta/\pi)}
 ```
 
-with $`\sigma = (\Theta_n + \Theta_{n-1})/2`$ and $`\delta = (\Theta_n - \Theta_{n-1})/2`$, the second form free of the first's cancellation near a still phase, where $`\delta/\sin\,\delta`$ tends to 1 and $`\hat y_n`$ to $`\sin\,\sigma`$. ADAA-2's kernel (§10.3) takes $`F_2(\Theta)/(4\pi^2)`$ in place of $`-\sin(2\pi x)/(4\pi^2)`$, which it is at β = 0, its divided differences in $`x = \Phi/(2\pi)`$. The average needs no solution beyond the point form's: $`\Theta`$ at each instant is the one §9.4 finds there.
+with $`\sigma = (\Theta_n + \Theta_{n-1})/2`$ and $`\delta = (\Theta_n - \Theta_{n-1})/2`$, the second form free of the first's cancellation near a still phase, where $`\mathrm{sinc}(\delta/\pi)`$ tends to 1 and $`\hat y_n`$ to $`\sin\,\sigma`$, and defined at every δ, its denominator at least $`1 - \left|\beta\right|`$. ADAA-2 takes the tent of §10.3 under either `adaa.order2_kernel`. Each sample's side, the integrals over it of $`1 - t`$ and of $`t`$ times $`\sin\,\Theta`$, would by parts be differences of $`F_1`$ and $`F_2`$ over the sample's $`\Phi_n - \Phi_{n-1}`$ and its square, which cancel as the phase slows. It is taken instead in Θ, where the substitution makes the integrand a sum of sines and cosines of multiples of Θ and of their products with Θ, in closed form in the half-sum and the half-difference of the sample's two Θs: it cancels nothing at any speed, and at β = 0 it is §10.3's side. The average needs no solution beyond the point form's: $`\Theta`$ at each instant is the one §9.4 finds there.
 
 - **Any other stage**, a self-loop under `relaxation` with a lag or under `dx7-discrete`, or a loop through several operators (§9.6, §9.7), is averaged as an operator of §10.1 whose $`x`$ is its solved phase, $`\theta + \mu`$ with the fed-back term in $`\mu`$, taken as linear between instants.
 - **The band-limited form** (§9.5) weights each harmonic $`n`$ by $`\mathrm{sinc}^r(nf/f_{\mathrm{e}})`$, the kernel's response at its frequency, and is evaluated at the stamp, $`D_r`$ before the stage's instant, so that it differs from the averaged point form by the aliasing alone.
@@ -729,7 +741,7 @@ A part $`[a, b]`$ of a sample, on which $`x = x_0 + t\Delta`$ and the kernel wei
 \int_a^b (\alpha + \beta t)\,\sin\,2\pi(x_0 + t\Delta)\,\mathrm{d}t = L\left(w\,\mathrm{sinc}\,\delta\,\sin\,2\pi m - \beta L\,\frac{\cos\,2\pi m\,\mathrm{sinc}'\delta}{2\pi}\right)
 ```
 
-with $`L = b - a`$, $`\delta = L\Delta`$, and $`m`$ and $`w`$ the phase and the weight at the part's midpoint; the kernel's average is the sum of its parts', each times its gain. Over a whole sample it is §10.2's and §10.3's own form, so that a sample where nothing jumps is one part. A self-loop's delay-free solution (§10.8), whose $`\Phi`$ is linear on each part, takes the same integral with its antiderivatives in $`\Phi`$, by parts: $`\Phi'^{-1}\,(\alpha + \beta t)\,F_1 - \beta\,\Phi'^{-2}F_2`$ between the part's ends, with $`\Phi' = \mathrm{d}\Phi/\mathrm{d}t`$; for ADAA-1's box that is $`L`$ times §10.8's quotient over the part.
+with $`L = b - a`$, $`\delta = L\Delta`$, and $`m`$ and $`w`$ the phase and the weight at the part's midpoint; the kernel's average is the sum of its parts', each times its gain. Over a whole sample it is §10.2's and §10.3's own form, so that a sample where nothing jumps is one part. A self-loop's delay-free solution (§10.8), whose $`\Phi`$ is linear on each part, takes the same integral in Θ, as §10.8 takes a sample's side: its weight, linear in $`t`$ and so in $`\Phi = \Theta - \beta\,\sin\,\Theta`$, times $`\sin\,\Theta\,(1 - \beta\,\cos\,\Theta)`$, in closed form over the part's two Θs; for ADAA-1's box that is $`L`$ times §10.8's quotient over the part.
 
 Bilbao's divided difference has no parts: it takes $`x_{n-1}`$ as one value, which a jump of the phase makes two. A sample whose support holds a jump is averaged by the triangular kernel under `adaa.order2_kernel = bilbao` too. A change of graph that gives an operator other modulators or other instants (§8.3, §10.5) restarts its kernel at the output's instant of the change: the samples before it take the operator's $`x`$ there, held still, so that its first average after the change is its point value.
 
@@ -1017,7 +1029,7 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `alias.epsilon` | −180 dB | < 0 | 9.5 |
 | `adaa.order` | 2 | 0 / 1 / 2 | 10 |
 | `adaa.tau2` | 2⁻¹⁰ | (0, 1/4] | 10.3 |
-| `adaa.order2_kernel` | bilbao | bilbao / triangular | 10.3 |
+| `adaa.order2_kernel` | triangular | bilbao / triangular | 10.3 |
 | `adaa.modulators` | true | bool | 10.6 |
 | `adaa.interp` | linear | linear / cubic | 10.6 |
 | `adaa.droop_eq` | auto | auto / on / off | 10.7 |
