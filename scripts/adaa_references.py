@@ -23,10 +23,15 @@ Computes with mpmath, the binary64 inputs taken as exact and sums of them formed
 with mpmath's sinpi and cospi, which reduce their arguments exactly. The inputs are special points -- a still
 phase, constant increments, a reversing phase, D + P on either side of the settings 2^-12, 2^-10 and 2^-8 of
 adaa.tau2, large phases -- random inputs from SplitMix64 with fixed seeds, so that the files are the same every
-time, and, last, increments up to binary64's largest, opposite and alike. On each line are the inputs and the
-reference as a double-double, every number the 16 hexadecimal digits of its binary64, in
-crates/keptone-math/tests/data/: adaa1.txt (x, D), adaa2.txt (x, D, P) and sinc_derivatives.txt (u, sinc'' u,
-sinc''' u).
+time, and, last, increments up to binary64's largest, opposite and alike; and
+
+- the triangular kernel of ADAA-2 (§10.3), the boxes' mean and the slopes' difference over 2 pi, and a part of
+  a sample (§10.9), L (w sinc d sin 2 pi m - beta L cos 2 pi m sinc'(d)/(2 pi)), both checked against mpmath's
+  quadrature of the integrals they stand for, at their special points and random ones.
+
+On each line are the inputs and the reference as a double-double, every number the 16 hexadecimal digits of its
+binary64, in crates/keptone-math/tests/data/: adaa1.txt (x, D), adaa2.txt (x, D, P), sinc_derivatives.txt
+(u, sinc'' u, sinc''' u), triangular.txt (x, D, P) and parts.txt (m, d, L, w, beta).
 """
 
 import math
@@ -90,6 +95,66 @@ def adaa2(x: float, delta: float, previous: float) -> mpmath.mpf:
         later = mpmath.cospi(2 * xs + d1) * sinc(d1)
         earlier = mpmath.cospi(2 * xs - d2) * sinc(d2)
         return +((earlier - later) / (mpmath.pi * h))
+
+
+def lost(v: float) -> int:
+    """The bits that sinc'(v) = (cos pi v - sinc v)/v cancels near 0: about twice v's binade below 1."""
+    return 2 * max(0, -math.frexp(v)[1]) if v != 0 else 0
+
+
+def sinc_prime(v: mpmath.mpf) -> mpmath.mpf:
+    """sinc' v = (cos pi v - sinc v)/v, sinc' 0 = 0, at the working precision."""
+    return mpmath.mpf(0) if v == 0 else (mpmath.cospi(v) - sinc(v)) / v
+
+
+def triangular(x: float, delta: float, previous: float) -> mpmath.mpf:
+    """The tent about x of the sides D and P (MATH 10.3): the boxes' mean and the slopes' difference over 2 pi."""
+    with mpmath.workprec(span(x, delta, previous) + max(lost(delta), lost(previous))):
+        xs, d, p = mpmath.mpf(x), mpmath.mpf(delta), mpmath.mpf(previous)
+        later, earlier = 2 * xs + d, 2 * xs - p
+        boxes = sinc(p) * mpmath.sinpi(earlier) + sinc(d) * mpmath.sinpi(later)
+        slopes = mpmath.cospi(later) * sinc_prime(d) - mpmath.cospi(earlier) * sinc_prime(p)
+        return +(boxes / 2 + slopes / (2 * mpmath.pi))
+
+
+def part(midpoint: float, increment: float, length: float, weight: float, slope: float) -> mpmath.mpf:
+    """A part of a sample (MATH 10.9): L (w sinc d sin 2 pi m - beta L cos 2 pi m sinc'(d)/(2 pi))."""
+    with mpmath.workprec(span(midpoint, increment, length, weight, slope) + lost(increment)):
+        m, d, span_, w, b = (mpmath.mpf(v) for v in (midpoint, increment, length, weight, slope))
+        correction = b * span_ * mpmath.cospi(2 * m) * sinc_prime(d) / (2 * mpmath.pi)
+        return +(span_ * (w * sinc(d) * mpmath.sinpi(2 * m) - correction))
+
+
+def tent(x: float, delta: float, previous: float) -> mpmath.mpf:
+    """The triangular kernel's integral by mpmath's quadrature, at 30 digits."""
+
+    def integrand(t: mpmath.mpf) -> mpmath.mpf:
+        return (1 - abs(t)) * mpmath.sinpi(2 * (x + t * (delta if t >= 0 else previous)))
+
+    return mpmath.quad(integrand, [-1, 0, 1])
+
+
+def weighted(midpoint: float, increment: float, length: float, weight: float, slope: float) -> mpmath.mpf:
+    """A part's integral by mpmath's quadrature, at 30 digits."""
+
+    def integrand(s: mpmath.mpf) -> mpmath.mpf:
+        return (weight + slope * s) * mpmath.sinpi(2 * (midpoint + s * increment / length))
+
+    return mpmath.quad(integrand, [-length / 2, length / 2])
+
+
+def check_against_quadrature() -> None:
+    """The closed forms against mpmath's quadrature of the integrals they stand for, a few of each."""
+    with mpmath.workdps(30):
+        tolerance = mpmath.mpf(10) ** -25
+        for row in ((0.25, 0.3, -0.1), (-0.3, 0.5, 0.5), (0.7, 1.5, -0.25), (0.1, 0.01, 0.02)):
+            error = abs(tent(*row) - triangular(*row))
+            if error > tolerance:
+                raise ValueError(f"the triangular kernel at {row} errs {error} from its integral")
+        for row in ((0.1, 0.3, 0.4, 0.7, -1.0), (-0.4, 1.7, 0.6, 0.2, 0.5), (0.25, 0.02, 1.0, 0.5, 1.0)):
+            error = abs(weighted(*row) - part(*row))
+            if error > tolerance:
+                raise ValueError(f"a part at {row} errs {error} from its integral")
 
 
 def sinc_derivatives(u: float) -> tuple[mpmath.mpf, mpmath.mpf]:
@@ -173,6 +238,46 @@ def derivative_inputs() -> list[float]:
     return special + [-u for u in special] + [binades(randoms, -30, 7) for _ in range(400)]
 
 
+def triangular_inputs() -> list[tuple[float, float, float]]:
+    """The special points of the triangular kernel -- still, equal and differing increments, reversals, |D| at
+    2^-6, 1/2, 2^60 and binary64's largest -- then random ones, a third with equal increments and a third
+    reversing."""
+    sizes = [0.0, 2.0**-1074, 2.0**-40, *neighbours(2.0**-6, 1), 0.1, *neighbours(0.5, 1), 1.0, 1.5, 3.7]
+    sizes += list(EXTREMES)
+    special = [(x, s * d, s * d) for x in PHASES for d in sizes for s in (1.0, -1.0)]
+    special += [(x, d, -d) for x in PHASES for d in sizes]
+    special += [(x, 0.3, -0.1) for x in PHASES] + [(x, 0.5, 2.0**-6) for x in PHASES]
+    special += [(x, d, 0.25) for x in PHASES for d in EXTREMES]
+    randoms = splitmix64(0x61646161_34)
+    out = []
+    for k in range(2400):
+        large = next(randoms) % 8 == 0
+        x = uniform(randoms, -1.0e6, 1.0e6) if large else uniform(randoms, -2.0, 2.0)
+        delta = binades(randoms, -30, 6)
+        previous = delta if k % 3 == 0 else -delta if k % 3 == 1 else binades(randoms, -30, 6)
+        out.append((x, delta, previous))
+    return special + out
+
+
+def part_inputs() -> list[tuple[float, float, float, float, float]]:
+    """The special points of a part -- the box (w 1, beta 0), the triangular kernel's halves (w 1/2, beta -1 and 1),
+    parts short and whole, increments at 2^-6, 1/2, 2^60 and binary64's largest -- then random ones, the length in
+    (0, 1], the weight in [0, 1] and the slope in [-1, 1]."""
+    increments = [0.0, 2.0**-1074, 2.0**-40, *neighbours(2.0**-6, 1), 0.1, *neighbours(0.5, 1), 1.0, 2.5]
+    increments += list(EXTREMES)
+    shapes = ((1.0, 0.0), (0.5, -1.0), (0.5, 1.0), (0.0, 1.0))
+    lengths = (2.0**-30, 0.25, 0.5, 1.0)
+    special = [(m, d, length, w, b) for m in PHASES for d in increments for length in lengths for w, b in shapes]
+    randoms = splitmix64(0x61646161_35)
+    out = []
+    for _ in range(2400):
+        large = next(randoms) % 8 == 0
+        m = uniform(randoms, -1.0e6, 1.0e6) if large else uniform(randoms, -1.0, 1.0)
+        length = uniform(randoms, 0.0, 1.0) or 1.0
+        out.append((m, binades(randoms, -30, 6), length, uniform(randoms, 0.0, 1.0), uniform(randoms, -1.0, 1.0)))
+    return special + out
+
+
 def write(name: str, header: str, lines: list[str]) -> None:
     """One reference file, its header naming the copyright holder and license as every file does."""
     (DATA / name).write_text(HEADER + f"# {header}\n" + "\n".join(lines) + "\n", encoding="utf-8")
@@ -193,6 +298,11 @@ def main() -> int:
     write(
         "sinc_derivatives.txt", "u, sinc'' u (high, low), sinc''' u (high, low): binary64 bits in hexadecimal.", lines
     )
+    check_against_quadrature()
+    lines = [line([x, d, p, *double_double(triangular(x, d, p))]) for x, d, p in triangular_inputs()]
+    write("triangular.txt", "x, D, P, the triangular kernel (high, low): binary64 bits in hexadecimal.", lines)
+    lines = [line([*row, *double_double(part(*row))]) for row in part_inputs()]
+    write("parts.txt", "m, d, L, w, beta, the part (high, low): binary64 bits in hexadecimal.", lines)
     return 0
 
 

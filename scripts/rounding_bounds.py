@@ -271,6 +271,40 @@ def adaa(
     show("at |h| = 2^-10, at most", remainder * tau2**4 + terms["total"] * U)
 
 
+def triangular(
+    sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf, prime_ulp: mpmath.mpf, prime_absolute: mpmath.mpf
+) -> None:
+    """ADAA-2's triangular kernel and the parts of MATH 10.9 (keptone-math's adaa), from the bounds of the
+    functions they take: each side's box sinc(D) sin 2 pi m and slope cos 2 pi m sinc'(D), m = r + D/2 rounded
+    once, and the parts' L (w sinc d sin 2 pi m - beta L cos 2 pi m sinc'(d)/(2 pi)) from exact inputs."""
+    pi = mpmath.pi
+    tau = 1 + abs(2 * mpmath.mpf(math.pi) - 2 * pi) / (2 * pi) / U
+    side = box_most = slope_most = mpmath.mpf(0)
+    at = mpmath.mpf(0)
+    weights = slopes = mpmath.mpf(0)
+    for v in grid(mpmath.mpf(0), mpmath.mpf(64)):
+        s0, s1, _ = sinc_values(v) if v > 0 else (mpmath.mpf(1), mpmath.mpf(0), -(pi**2) / 3)
+        e1 = (prime_ulp * ulps(s1) if s1 != 0 else 0) if v < mpmath.mpf(1) / 2 else prime_absolute
+        half_m = ulps(mpmath.mpf(0.5) + v / 2) / 2
+        box = abs(s0) * (sinc_relative + sine_relative + 1) + 2 * pi * abs(s0) * half_m
+        slope = e1 + abs(s1) * (sine_relative + 1) + 2 * pi * abs(s1) * half_m
+        this = box / 2 + slope / (2 * pi)
+        if this > side:
+            side, at = this, v
+        box_most, slope_most = max(box_most, abs(s0)), max(slope_most, abs(s1))
+        weights = max(weights, abs(s0) * (sinc_relative + sine_relative + 2 + 2))
+        slopes = max(slopes, (e1 + abs(s1) * (sine_relative + 3 + tau + 2)) / (2 * pi))
+    final = box_most + (1 + tau) * 2 * slope_most / (2 * pi) + 1
+    print("ADAA-2's triangular kernel, absolute:")
+    show("each side, its midpoint's rounding included, at most (u)", side)
+    show("at |D|", at)
+    show("the sum, the difference, the division by 2 pi and the fused step, at most (u)", final)
+    show("in all, at most (u)", 2 * side + final)
+    print("A part of MATH 10.9, its inputs exact, absolute, in units of u |L|:")
+    show("the coefficient of |w|", weights)
+    show("the coefficient of |beta L|", slopes)
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -367,6 +401,7 @@ def main() -> int:
     sinc_relative, prime_absolute = sinc_and_closed_form(max(sin_ulp, cos_ulp), sine_relative)
     sinc_higher(sinc_relative, prime_ulp, prime_absolute)
     adaa(sine_relative, sinc_relative, prime_ulp, prime_absolute)
+    triangular(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     return 0
 
 

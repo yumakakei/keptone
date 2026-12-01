@@ -12,9 +12,13 @@
 //! within the bound its documentation derives, for the thresholds 2⁻¹², 2⁻¹⁰
 //! (the default of `adaa.tau2`) and 2⁻⁸ (docs/MATH.md §10, §16). The inputs
 //! include h = Δ + Δ′ on either side of each threshold, so that both branches
-//! of ADAA-2 are measured where they meet.
+//! of ADAA-2 are measured where they meet. The triangular kernel and the parts
+//! of MATH §10.9 against their references (`tests/data/triangular.txt` and
+//! `parts.txt`) within the bounds of their documentation, and against one
+//! another.
 
-use keptone_math::adaa::{DEFAULT_TAU2, first_order, second_order};
+use keptone_math::adaa::{DEFAULT_TAU2, first_order, part, second_order, triangular};
+use keptone_math::sin2pi;
 
 /// u = 2⁻⁵³.
 const U: f64 = 1.0 / 9_007_199_254_740_992.0;
@@ -100,5 +104,90 @@ fn second_order_within_its_bound() {
             expansion.0 <= bound(tau2),
             "ADAA-2 expansion, tau2 = {tau2:e}: {expansion:?}"
         );
+    }
+}
+
+/// The bound of `tent`'s documentation, for the triangular kernel.
+const TRIANGULAR: f64 = 13.3 * U;
+
+/// The bound of `part`'s documentation for a part of length L, weight w and
+/// slope β.
+fn part_bound(length: f64, weight: f64, slope: f64) -> f64 {
+    U * length.abs() * 7.92_f64.mul_add(weight.abs(), 3.11 * (slope * length).abs())
+}
+
+#[test]
+fn triangular_within_its_bound() {
+    let rows = rows(include_str!("data/triangular.txt"));
+    let (mut worst, mut at) = (0.0_f64, [0.0; 3]);
+    for row in &rows {
+        let y = triangular(row[0], row[1], row[2]);
+        assert!(y.is_finite(), "the triangular kernel at {row:?}: {y}");
+        let error = absolute_error(y, row[3], row[4]);
+        if error > worst {
+            (worst, at) = (error, [row[0], row[1], row[2]]);
+        }
+    }
+    println!(
+        "triangular: worst {:.3} * 2^-53 at {at:?}, over {} references",
+        worst / U,
+        rows.len()
+    );
+    assert!(worst <= TRIANGULAR, "the triangular kernel: {worst:e} at {at:?}");
+}
+
+#[test]
+fn parts_within_their_bound() {
+    let rows = rows(include_str!("data/parts.txt"));
+    let (mut worst, mut at) = (0.0_f64, [0.0; 5]);
+    for row in &rows {
+        let y = part(row[0], row[1], row[2], row[3], row[4]);
+        assert!(y.is_finite(), "a part at {row:?}: {y}");
+        let error = absolute_error(y, row[5], row[6]);
+        let share = if error == 0.0 {
+            0.0
+        } else {
+            error / part_bound(row[2], row[3], row[4])
+        };
+        if share > worst {
+            (worst, at) = (share, [row[0], row[1], row[2], row[3], row[4]]);
+        }
+    }
+    println!(
+        "parts: worst {worst:.3} of the bound at {at:?}, over {} references",
+        rows.len()
+    );
+    assert!(worst <= 1.0, "a part: {worst} of its bound at {at:?}");
+}
+
+/// The triangular kernel is the sum of its two sides as parts of a whole
+/// sample, the later of weight 1 − t and the earlier of weight t, from the
+/// same midpoints; where the increments are equal it is Bilbao's form; and a
+/// still phase gives its sine. Each within the sum of the bounds of what it
+/// compares.
+#[test]
+fn the_kernel_agrees_with_its_parts_and_with_bilbao() {
+    let rows = rows(include_str!("data/triangular.txt"));
+    for row in &rows {
+        let (x, delta, previous) = (row[0], row[1], row[2]);
+        let r = x - x.round_ties_even();
+        let (later, earlier) = (0.5_f64.mul_add(delta, r), (-0.5_f64).mul_add(previous, r));
+        let sides = part(later, delta, 1.0, 0.5, -1.0) + part(earlier, previous, 1.0, 0.5, 1.0);
+        let tri = triangular(x, delta, previous);
+        let parts = TRIANGULAR + 2.0 * part_bound(1.0, 0.5, 1.0) + U;
+        assert!(
+            (tri - sides).abs() <= parts,
+            "{row:?}: {tri:e} against its parts {sides:e}"
+        );
+        if delta.to_bits() == previous.to_bits() {
+            let bilbao = second_order(x, delta, previous, DEFAULT_TAU2);
+            assert!(
+                (tri - bilbao).abs() <= TRIANGULAR + bound(DEFAULT_TAU2),
+                "{row:?}: {tri:e} against Bilbao's {bilbao:e}"
+            );
+        }
+    }
+    for x in [0.0, 0.1, 0.25, -0.3, 0.5, 12.375] {
+        assert_eq!(triangular(x, 0.0, 0.0), sin2pi(x), "triangular({x}, 0, 0)");
     }
 }
