@@ -464,19 +464,19 @@ so that 15 gives 99 and the steps between give values between the range's steps.
 
 ### 8.1 Algorithm data
 
-The 32 algorithms are data: edges $`j \to k`$, the carrier set, and the feedback edges, each algorithm a graph of six operators like any other (§8.4). They are transcribed from the chart printed on the instruments' panels [DX7-PANEL] and checked against two independent encodings, [SHIRRIFF-ALG] and [MSFA]'s `FmCore::algorithms` (VERIFICATION V16). A test asserts that all three agree in one canonical form, each algorithm's edges, each of unit gain, its carriers and its feedback edges, into which `scripts/algorithm_sources.py` decodes MSFA's flags and the OPS's control bits that [SHIRRIFF-ALG] reads. Algorithms 4 and 6 have feedback loops that span several operators, closed by the edges from OP4 and from OP5 to OP6 [DX7-PANEL, SHIRRIFF-ALG, MSFA]. The rest have at most a self-loop. A feedback edge whose FB is 0 is not in the graph (§9.1).
+The 32 algorithms are data: edges $`j \to k`$, the carrier set, and the feedback edges, each algorithm a graph of six operators like any other (§8.4). They are transcribed from the chart printed on the instruments' panels [DX7-PANEL] and checked against two independent encodings, [SHIRRIFF-ALG] and [MSFA]'s `FmCore::algorithms` (VERIFICATION V16). A test asserts that all three agree in one canonical form, each algorithm's edges, each of unit gain, its carriers and its feedback edges, into which `scripts/algorithm_sources.py` decodes MSFA's flags and the OPS's control bits that [SHIRRIFF-ALG] reads. Algorithms 4 and 6 have feedback loops that span several operators, closed by the edges from OP4 and from OP5 to OP6 [DX7-PANEL, SHIRRIFF-ALG, MSFA]. The rest have at most a self-loop. A feedback edge is in the graph at every FB, its κ 0 at FB 0 (§9.1), so that FB never changes an algorithm's components.
 
 ### 8.2 Evaluation order
 
 1. Decompose the graph into strongly connected components (SCCs). An SCC is one operator without feedback, one operator with a self-loop, or a multi-operator loop.
 2. Topologically order the SCCs.
 3. In each sample, evaluate the SCCs in that order, because phase modulation uses the *same-instant* output of the modulator.
-4. Solve each SCC that contains feedback by §9. Every other operator uses §10 (or a point sample when `adaa.order = 0`).
+4. Solve each SCC that contains feedback by §9. Every output that leaves its SCC, to another operator or to the output, is averaged by §10's kernel, a feedback stage's as §10.8 says, or taken as a point sample where `adaa.order = 0`, or for a modulator where `adaa.modulators` is false.
 5. An operator's $`\mu_k`$ adds its modulators' outputs in the order of their operators' numbers, OP1 first, and a voice adds its carriers in that order (§14), so that each sum's order is fixed (§0.2).
 
 ### 8.3 Per-voice algorithm
 
-The OPS can run a different algorithm in each voice; the DX7 does not use this [SHIRRIFF-REG]. A voice plays its part's compiled patch (DESIGN §6.2), and a patch that changes while it sounds (§0.3) acts on it from the change's instant: its phases and its envelopes go on, re-anchored as §4.7 says, and an operator whose strongly connected component the change alters, as a new algorithm or a feedback to or from 0 does, starts its feedback state anew there, as a new voice's starts (§9.6). The graph, which operators modulate which and the instants at which §10.5 evaluates them, changes at the output's instant: the output at a sample whose instant lies at or after the change's takes the new graph, while every other law of the new patch reaches each operator at its own instant (§10.5). `graph.algorithm_scope = patch | voice`, default `patch`. With `voice`, a sounding voice keeps the graph that it started with, its algorithm and its feedback edges with their gains $`\kappa`$, which come with a graph (§8.4), and takes the rest of the new patch; a note that takes a sounding voice gives it the part's graph then, the feedback state of each operator whose component that alters starting anew as above.
+The OPS can run a different algorithm in each voice; the DX7 does not use this [SHIRRIFF-REG]. A voice plays its part's compiled patch (DESIGN §6.2), and a patch that changes while it sounds (§0.3) acts on it from the change's instant: its phases and its envelopes go on, re-anchored as §4.7 says, and an operator whose strongly connected component the change alters, as a new algorithm does (a feedback to or from 0 does not, its edge staying, §8.1), starts its feedback state anew there, as a new voice's starts (§9.6). The graph, which operators modulate which and the instants at which §10.5 evaluates them, changes at the output's instant: the output at a sample whose instant lies at or after the change's takes the new graph, while every other law of the new patch reaches each operator at its own instant (§10.5). `graph.algorithm_scope = patch | voice`, default `patch`. With `voice`, a sounding voice keeps the graph that it started with, its algorithm and its feedback edges with their gains $`\kappa`$, which come with a graph (§8.4), and takes the rest of the new patch; a note that takes a sounding voice gives it the part's graph then, the feedback state of each operator whose component that alters starting anew as above.
 
 ### 8.4 User graphs
 
@@ -494,7 +494,7 @@ An operator switched off (parameter 155 [DX7-MANUAL]) gives nothing, as a carrie
 y[n] = g\,\sin\left(2\pi\left(\theta[n] + \kappa\,\frac{y[n-1] + y[n-2]}{2}\right)\right),\qquad \kappa = 2^{\text{FB} - 8}\ \text{turns per unit},\ \text{FB} = 1\dots 7
 ```
 
-FB = 0 means no feedback: the operator has no feedback edge (§8.1). Between the steps κ is interpolated (§0.6), from 0 at FB 0, so that a feedback grows from nothing; above 7 the steps go on as the formula gives them, and below 0 along the first step, so that κ falls below 0 and the feedback is inverted. The mean of the last two outputs is Tomisawa's anti-hunting filter, which the OPS forms in an adder of its own and scales by a power of two for each step of FB [SHIRRIFF-ALG, LEVIEN-HW, AJXS-ANALYSIS, MSFA `compute_fb`]; the scale of κ, MSFA's, is provisional (VERIFICATION V17). In radians the loop gain is
+FB = 0 means no feedback: κ = 0, the edge staying in the graph (§8.1), so that the operator's output is a plain operator's (§10.8). Between the steps κ is interpolated (§0.6), from 0 at FB 0, so that a feedback grows from nothing; above 7 the steps go on as the formula gives them, and below 0 along the first step, so that κ falls below 0 and the feedback is inverted. The mean of the last two outputs is Tomisawa's anti-hunting filter, which the OPS forms in an adder of its own and scales by a power of two for each step of FB [SHIRRIFF-ALG, LEVIEN-HW, AJXS-ANALYSIS, MSFA `compute_fb`]; the scale of κ, MSFA's, is provisional (VERIFICATION V17). In radians the loop gain is
 
 ```math
 \beta = 2\pi\kappa g
@@ -554,7 +554,7 @@ For a feedback operator that nothing else modulates, $`\Phi`$ advances uniformly
 y(t) = g\,\frac{2}{\beta}\sum_{n=1}^{\infty}\frac{J_n(n\beta)}{n}\,\sin(2\pi n\theta(t))
 ```
 
-This is the operator's exact Fourier series. Truncating it at the Nyquist frequency gives the **alias-free** signal at the host rate.
+This is the operator's exact Fourier series. Truncating it at the Nyquist frequency gives the **alias-free** signal at the host rate. Passed on, it takes the kernel's response and delay, as §10.8 says.
 
 - **Coefficients.** $`a_n(\beta) = 2J_n(n\beta)/(n\beta)`$ are the Fourier sine coefficients of $`\sin\,\Theta(\Phi)`$.
   - Compute them by a real DFT of $`\sin\,\Theta(\Phi_m)`$ on $`K`$ equispaced Φ, using §9.4's solver at each point. For a periodic analytic function this converges geometrically [TW-TRAP]. Bessel's integral at large $`n`$ is ill-conditioned [BOOST-TRAP]; this DFT is not, because every sample it sums is bounded by 1.
@@ -591,7 +591,7 @@ The default is provisional. Decide it by listening tests with patches that use F
 
 ### 9.7 Multi-operator loops (algorithms 4 and 6)
 
-The loop's ideal is the delay-free system $`y = G(y)`$, with $`G`$ the composed operators. Its gain is bounded by $`B = \prod_j 2\pi\kappa_j g_j`$ over the loop's operators, $`\kappa_j`$ the feedback edge's κ for the operator it enters and 1 for the others. The models of §9.6 act on the loop as on a self-loop, B in place of β and at every B, so that nothing switches where B crosses 1: `relaxation` lags the fed-back $`y_{\mathrm{b}}`$, the output of the operator that the feedback edge leaves, as §9.6 lags y, its lag growing from `feedback.relaxation_onset`; `dx7-discrete` feeds back §9.1's mean of $`y_{\mathrm{b}}`$'s two previous samples; and `clamp` scales κ so that B is at most `feedback.beta_clamp`. The loop's operators are evaluated from the one the feedback enters to the one it leaves. Where the loop takes its delay-free solution, below the onset under `relaxation` and at every B under `clamp`, B < 1 and the system contracts in $`y_{\mathrm{b}}`$ on $`[-g_{\mathrm{b}}, g_{\mathrm{b}}]`$: it is solved as one equation in $`y_{\mathrm{b}}`$ by Newton inside that bracket, bisecting where a step leaves it, from the previous sample's value, 0 for a new voice, stopped as §9.4 stops and after `feedback.max_iterations`. The series form is not used for loops.
+The loop's ideal is the delay-free system $`y = G(y)`$, with $`G`$ the composed operators. Its gain is bounded by $`B = \prod_j 2\pi\kappa_j g_j`$ over the loop's operators, $`\kappa_j`$ the feedback edge's κ for the operator it enters and 1 for the others. The models of §9.6 act on the loop as on a self-loop, B in place of β and at every B, so that nothing switches where B crosses 1: `relaxation` lags the fed-back $`y_{\mathrm{b}}`$, the output of the operator that the feedback edge leaves, as §9.6 lags y, its lag growing from `feedback.relaxation_onset`; `dx7-discrete` feeds back §9.1's mean of $`y_{\mathrm{b}}`$'s two previous samples; and `clamp` scales κ so that B is at most `feedback.beta_clamp`. The loop's operators are evaluated from the one the feedback enters to the one it leaves. Where the loop takes its delay-free solution, below the onset under `relaxation` and at every B under `clamp`, B < 1 and the system contracts in $`y_{\mathrm{b}}`$ on $`[-g_{\mathrm{b}}, g_{\mathrm{b}}]`$: it is solved as one equation in $`y_{\mathrm{b}}`$ by Newton inside that bracket, bisecting where a step leaves it, from the previous sample's value, 0 for a new voice, stopped as §9.4 stops and after `feedback.max_iterations`. The series form is not used for loops. A component that one feedback edge does not close, one that modulation edges alone close or that holds more than one feedback edge, which no built-in algorithm has, is silent: its law comes with the user graphs that can make one (§8.4, DESIGN §16).
 
 ## 10. Antialiasing of phase modulation (`keptone-math::adaa`, `keptone-engine::graph`)
 
@@ -659,7 +659,7 @@ A kernel of order $`r`$ averages its operator's output about an instant $`D_r`$ 
 s_j = s_k - D_j,\qquad s_c = s_{\mathrm{out}} - D_c\ \text{for every carrier}\ c
 ```
 
-The operators of a feedback SCC, solved together at one instant (§9), share one $`s`$ and have $`D = 0`$.
+The operators of a feedback SCC, solved together at one instant (§9), share one $`s`$; the outputs that leave the SCC are averaged as any operator's are (§10.8), with $`D = D_r`$.
 
 $`s_{\mathrm{out}}`$ is fixed at activation, the same for every graph of `graph.operators` $`= N`$ operators, so that no patch, algorithm or part moves the output in time: the least whole number of engine samples, at least $`N D_r`$, or $`D_r`$ where `adaa.modulators` is false, for which $`s_{\mathrm{out}} f_{\mathrm{s}}`$ plus the decimators' delay (§11.2) is a whole number $`N_{\mathrm{lat}}`$ of host samples. No path to the output passes more than $`N`$ operators, so no $`s`$ is below 0. $`N_{\mathrm{lat}}`$ is the output's latency, which the host is told (DESIGN §7.1) and the offline renderer leaves out (DESIGN §11.5). At the defaults, ADAA-2 at $`M = 2`$, $`s_{\mathrm{out}}`$ is 6 engine samples, 3 host samples, to which the decimators' delay adds.
 
@@ -680,6 +680,28 @@ The response is $`\mathrm{sinc}^r(f/f_{\mathrm{e}})`$: at 20 kHz, −0.6 dB per 
 - With `adaa.order = 0` there is no droop, and no equaliser runs.
 
 The droop depends on the instantaneous frequency, so the equaliser is exact only for steady partials. The tests measure the residual.
+
+### 10.8 Feedback operators
+
+A feedback stage (§9) solves its operators together at its instant, the fed-back terms within it point values there, and passes on the outputs that leave it averaged by the kernel of order $`r`$, as any operator's are, with $`D = D_r`$ (§10.5). So every output reaches the operators it modulates and the output with the same delay and the same response, whatever the model of §9.6 and the form of §9.5: a change of method changes nothing but the aliasing, and the equaliser of §10.7 is right for every carrier.
+
+A self-loop that takes its delay-free solution (§9.4: `relaxation` below its onset, `clamp`) gives $`g\,\sin\,\Theta`$, a function of its phase $`\Phi = 2\pi(\theta + \mu)`$, which the kernel takes as linear between instants as it takes $`x`$ (§10.1). Its average then has a closed form in $`\Theta`$: since $`\mathrm{d}\Phi = (1 - \beta\,\cos\,\Theta)\,\mathrm{d}\Theta`$, the antiderivatives of $`\sin\,\Theta`$ in $`\Phi`$ are
+
+```math
+F_1 = -\cos\,\Theta - \frac{\beta}{2}\,\sin^2\,\Theta,\qquad F_2 = \frac{\beta\Theta}{4} + \frac{3\beta}{8}\,\sin\,2\Theta + \frac{\beta^2}{6}\,\sin^3\,\Theta - \sin\,\Theta
+```
+
+and ADAA-1's average over a sample is
+
+```math
+\hat y_n = \frac{F_1(\Theta_n) - F_1(\Theta_{n-1})}{\Phi_n - \Phi_{n-1}} = \frac{\sin\,\sigma - (\beta/2)\,\sin\,2\sigma\,\cos\,\delta}{\delta/\sin\,\delta - \beta\,\cos\,\sigma}
+```
+
+with $`\sigma = (\Theta_n + \Theta_{n-1})/2`$ and $`\delta = (\Theta_n - \Theta_{n-1})/2`$, the second form free of the first's cancellation near a still phase, where $`\delta/\sin\,\delta`$ tends to 1 and $`\hat y_n`$ to $`\sin\,\sigma`$. ADAA-2's kernel (§10.3) takes $`F_2(\Theta)/(4\pi^2)`$ in place of $`-\sin(2\pi x)/(4\pi^2)`$, which it is at β = 0, its divided differences in $`x = \Phi/(2\pi)`$. The average needs no solution beyond the point form's: $`\Theta`$ at each instant is the one §9.4 finds there.
+
+- **Any other stage**, a self-loop under `relaxation` with a lag or under `dx7-discrete`, or a loop through several operators (§9.6, §9.7), is averaged as an operator of §10.1 whose $`x`$ is its solved phase, $`\theta + \mu`$ with the fed-back term in $`\mu`$, taken as linear between instants.
+- **The band-limited form** (§9.5) weights each harmonic $`n`$ by $`\mathrm{sinc}^r(nf/f_{\mathrm{e}})`$, the kernel's response at its frequency, and is evaluated at the stamp, $`D_r`$ before the stage's instant, so that it differs from the averaged point form by the aliasing alone.
+- **At κ = 0** (FB 0, §9.1) a stage's solution is its operators' plain outputs, $`\Theta = \Phi`$, and its average §10.2's or §10.3's: the edge then changes nothing, and a feedback grows from 0 continuously, in its delay and its response as in its value.
 
 ## 11. Internal oversampling (`keptone-engine::resample`)
 
@@ -840,6 +862,7 @@ An error in ulp is measured from the correctly rounded result, in units in the l
 | sin2pi, cos2pi, exp2, log2, log2p1, exp2m1 | against CORE-MATH, ≥ 10⁸ random inputs and special points | ≤ 1 ulp |
 | sinc, sinc' | against MPFR-precision references (`scripts/` with mpmath) | ≤ 2 ulp; sinc' for $`\left\|u\right\| \ge 1/2`$: ≤ $`9 \cdot 2^{-53}`$ absolute |
 | ADAA-1, ADAA-2 | against mpmath references of the closed forms and of the divided difference, the inputs exact (`scripts/adaa_references.py`): special points (still, steady and reversing phases, $`h`$ on either side of $`\tau_2`$) and random inputs; ADAA-2 at $`\tau_2 = 2^{-12}, 2^{-10}, 2^{-8}`$; three equal points give $`\sin\,2\pi x`$ | ≤ $`9 \cdot 2^{-53}`$ absolute; ≤ $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute |
+| Feedback operators' kernels | §10.8's averages of a self-loop's delay-free solution against mpmath's quadrature of $`\sin\,\Theta`$ over samples whose $`\Phi`$ is linear, β of both signs up to `feedback.beta_clamp`, at still, slow and fast phases; at κ = 0 against §10.2's and §10.3's | within a bound from rounding analysis, derived beside the test; at κ = 0 **bit-identical** |
 | Kepler solver | residual over a β × Φ grid (β ∈ [0, 0.999], 10⁶ points), and iteration counts; the same nearer the cusp, β up to 1 − 2⁻⁵² and Φ down to 10⁻³⁰⁰, the residual in double-double | $`\left\| h(\Theta) - \Phi\right\| \le 4u\,\mathrm{max}(1,\left\|\Phi\right\|)`$; ≤ 8 iterations |
 | Kapteyn coefficients | against mpmath for n ≤ 2000, β on a grid (`scripts/kapteyn_references.py`): the DFT up to β = 0.95, the table of the defaults inside its domain; Kapteyn's inequality and the tail bound on the same references | ≤ 1e-15 absolute |
 | Series vs point solution | where both apply and the tail is negligible | ≤ 1e-14 |
