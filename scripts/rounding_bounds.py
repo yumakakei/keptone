@@ -488,6 +488,29 @@ def halfband_response(sine_relative: mpmath.mpf) -> None:
     show("H: the constant (u)", (s + 4) / 2)
 
 
+def kaiser_taps() -> None:
+    """The taps of a Kaiser-windowed halfband (keptone-math's kaiser::taps, MATH 11.2), relative, in u, beta and d
+    exact. A tap's q = (beta/(2d))^2 (d - n)(d + n): the quotient rounds once, 2d being exact for d below 2^52, its
+    square doubles that and rounds, the product (d - n)(d + n) rounds once beyond 2^53, and the last product once;
+    the norm's q = beta^2/4 rounds once. Each term of I_0's series is the one before times q/j^2, j^2 exact, so that
+    the j-th errs by j (e + 2) for q's error e; the terms' j averages sqrt(q) I_1/I_0 < sqrt(q) = x/2; the two-sum
+    keeps the additions' errors, so that the sum rounds once at the end, and the terms left out weigh at most 2^-56
+    = 1/8 of u. The quotient of the two sums, 1/pi's representation, the product and the division by n round once
+    each. With x at most |beta|, a tap is within (coefficient |beta| + constant) u; the terms of second order are
+    below 10^-24 of it for |beta| below 714, where the norm stays finite."""
+    tap_q = 1 + 2 * 1 + 1 + 1
+    norm_q = mpmath.mpf(1)
+    series = 1 + mpmath.mpf(1) / 8
+    coefficient = (tap_q + 2) / 2 + (norm_q + 2) / 2
+    constant = 2 * series + 4
+    print("The taps of a Kaiser-windowed halfband, relative:")
+    show("a tap's q (u)", tap_q)
+    show("I_0: the coefficient of x/2 (u), the tap's", tap_q + 2)
+    show("I_0: the constant (u)", series)
+    show("a tap: the coefficient of |beta| (u)", coefficient)
+    show("a tap: the constant (u)", constant)
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -590,6 +613,7 @@ def main() -> int:
     fourier(sine_relative)
     halfband_nome(sine_relative)
     halfband_response(sine_relative)
+    kaiser_taps()
     return 0
 
 
