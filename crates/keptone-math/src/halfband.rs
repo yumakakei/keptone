@@ -11,7 +11,8 @@
 //! \[HIIR\]'s formulas, with the nome computed exactly from Jacobi's λ of the
 //! selectivity or of its complement, whichever gives the smaller nome. Here
 //! are a stage's nome, the order that an attenuation asks of it, its
-//! coefficients, its delay at 0 Hz and its response.
+//! coefficients, its delay at 0 Hz and its response, and the cascade of
+//! stages from the engine's rate to the host's.
 
 use core::f64::consts::{FRAC_1_SQRT_2, LOG2_10};
 
@@ -316,6 +317,57 @@ fn far(exponent: f64, index: u128, size: u128) -> (f64, f64) {
 pub fn delay(coefficients: &[f64]) -> f64 {
     let sections: f64 = coefficients.iter().map(|&a| 2.0 * (1.0 - a) / (1.0 + a)).sum();
     f64::midpoint(sections, 1.0)
+}
+
+/// A cascade of elliptic halfband stages decimating by 2ᵐ from the engine's
+/// rate to the host's (MATH §11.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cascade {
+    /// Each stage's coefficients, from the engine's rate down: stage j, from
+    /// 1, takes its input at 2^(m−j+1) times the host's rate.
+    pub stages: Vec<Vec<f64>>,
+    /// The cascade's group delay at 0 Hz in host samples, each stage's
+    /// [`delay`] in its input samples over 2^(m−j+1), summed from stage 1.
+    pub delay: f64,
+}
+
+impl Cascade {
+    /// The delay that the output's latency takes (MATH §10.5, §11.2): the
+    /// cascade's delay at 0 Hz rounded to the nearest whole host sample, a tie
+    /// to the even one.
+    #[must_use]
+    pub fn whole_delay(&self) -> f64 {
+        self.delay.round_ties_even()
+    }
+}
+
+/// The cascade of m = `stages` elliptic halfbands from 2ᵐfₛ to fₛ, fₛ =
+/// `host_rate`, each passing [0, fₚ], fₚ = `passband`, and stopping the band
+/// that its decimation folds onto it by A = `attenuation` decibels (MATH
+/// §11.2): stage j's passband is fₚ/Rⱼ cycles per input sample, Rⱼ =
+/// 2^(m−j+1)fₛ, and its coefficients are [`coefficients`] of the [`order`] of
+/// its [`nome`]. With no stage the cascade is empty and its delay 0.
+///
+/// `None` where a stage's passband is not in (0, 1/4) of its rate, as a
+/// passband at or above fₛ/2 is where m is at least 1, which MATH refuses, or
+/// where an order or its coefficients' memory cannot be had. The delay is
+/// within the sum of its stages' bounds, each over 2^(m−j+1), and m u of
+/// itself for the sum.
+#[must_use]
+pub fn cascade(host_rate: f64, stages: u32, passband: f64, attenuation: f64) -> Option<Cascade> {
+    let mut out = Cascade {
+        stages: Vec::new(),
+        delay: 0.0,
+    };
+    out.stages.try_reserve_exact(usize::try_from(stages).ok()?).ok()?;
+    for j in 1..=stages {
+        let ratio = exp2(f64::from(stages - j + 1));
+        let p = passband / (host_rate * ratio);
+        let a = coefficients(p, order(nome(p)?, attenuation)?)?;
+        out.delay += delay(&a) / ratio;
+        out.stages.push(a);
+    }
+    Some(out)
 }
 
 /// The response H = (A₀(z²) + z⁻¹A₁(z²))/2 at z = e^(2πit), t = `turns` cycles

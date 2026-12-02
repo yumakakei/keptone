@@ -25,7 +25,10 @@ decimal, a_c as a double-double and its bound in u, which rounding analysis give
 halfband::coefficients computes it, in the nome of k or of k'; each design's delay at 0 Hz from them, lines "delay";
 and, with the coefficients rounded to binary64 within [0, 1 - u], at 50 digits, its response at ten frequencies,
 lines "response", and its stopband's peak power and where it lies, lines "peak", each peak checked against the exact
-design's k1/(1 + k1) within what rounding the coefficients can change.
+design's k1/(1 + k1) within what rounding the coefficients can change. Last, it writes cascades of stages from the
+engine's rate to the host's, lines "cascade" with the number of stages in decimal, the host's rate, the passband and
+the attenuation, the delay at 0 Hz in host samples as a double-double and its bound, and each stage's order in
+decimal.
 """
 
 import sys
@@ -332,6 +335,36 @@ def stopband_theory(p: float, n: int) -> mpmath.mpf:
     return k1 / (1 + k1)
 
 
+def cascade_references() -> list[str]:
+    """The cascades' lines: the defaults' at M = 2, more stages at 48 kHz and 44.1 kHz, and a passband of 10^-300 Hz,
+    whose selectivity's square binary64 holds as 0; each stage's passband f_p/R_j as binary64 divides it, its exact
+    order, coefficients and delay, and the cascade's delay in host samples with the bound that its stages'
+    coefficients' bounds and its roundings give."""
+    lines = []
+    cascades = [(44100.0, 1, 19845.0, 150.0), (48000.0, 1, 20000.0, 150.0), (96000.0, 1, 20000.0, 150.0)]
+    cascades += [(192000.0, 1, 20000.0, 150.0), (48000.0, 2, 20000.0, 150.0), (48000.0, 6, 20000.0, 150.0)]
+    cascades += [(48000.0, 7, 20000.0, 150.0), (44100.0, 2, 19845.0, 100.0), (44100.0, 2, 19845.0, 200.0)]
+    cascades += [(48000.0, 1, 1e-300, 150.0)]
+    for fs, m, fp, a in cascades:
+        total, bound, orders = mpmath.mpf(0), mpmath.mpf(0), []
+        for j in range(1, m + 1):
+            ratio = 2.0 ** (m - j + 1)
+            pj = fp / (fs * ratio)
+            n, distance = order(nome(pj), a)
+            if distance < 1e-10:
+                raise ValueError(f"the order at f_s = {fs}, stage {j} lies too near an odd number")
+            orders.append(n)
+            references = coefficient_references(pj, n)
+            stage = (sum(2 * (1 - c) / (1 + c) for c, _ in references) + 1) / 2
+            moved = sum(2 * factor * U * c / (1 + c) ** 2 for c, factor in references)
+            total += stage / ratio
+            bound += (moved + (len(references) + 3) * U * stage) / ratio
+        bound += m * U * total
+        numbers = line([fs, fp, a, *double_double(total), float(bound)])
+        lines.append(f"cascade {m} {numbers} {' '.join(str(n) for n in orders)}")
+    return lines
+
+
 def main() -> int:
     """Write the references."""
     mpmath.mp.dps = 60
@@ -382,6 +415,7 @@ def main() -> int:
             if abs(mpmath.sqrt(power) - mpmath.sqrt(theory)) > moved * (1 + mpmath.mpf(10) ** -6):
                 raise ValueError(f"the stopband's peak at p = {p}, N = {n}: {power} against k1/(1 + k1) = {theory}")
             lines.append(f"peak {line([p])} {n} {line([float(where), *double_double(power)])}")
+    lines += cascade_references()
     OUTPUT.write_text(HEADER + "\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {len(lines)} references to {OUTPUT.relative_to(ROOT)}")
     return 0

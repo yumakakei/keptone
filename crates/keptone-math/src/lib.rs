@@ -37,7 +37,7 @@
 //! [`quadrature`]; the discrete Fourier transform of the alias metric's
 //! spectra (MATH §12.6, §16.1), in [`fft`]; and the nome, the order, the
 //! coefficients, the delay and the response of the decimators' elliptic
-//! halfbands (MATH §11.2), in [`halfband`].
+//! halfbands and their cascade (MATH §11.2), in [`halfband`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use

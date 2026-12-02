@@ -17,11 +17,12 @@
 //! Hz, the defaults' as MATH §11.2 gives them; and the response of the designs'
 //! coefficients rounded to binary64 against mpmath's, at their stopbands' peaks
 //! too, every design's stopband attenuated as its order asks, and the stages
-//! power complementary.
+//! power complementary; and the cascades' stages and delays, the defaults' as
+//! MATH §11.2 gives them.
 
 use std::collections::BTreeMap;
 
-use keptone_math::halfband::{coefficients, delay, nome, order, response};
+use keptone_math::halfband::{Cascade, cascade, coefficients, delay, nome, order, response};
 use keptone_math::log2;
 
 /// u = 2⁻⁵³.
@@ -394,5 +395,59 @@ fn power_complementary() {
             let bound = 2.0 * delta * (lower + upper) + 2.0 * delta * delta + 6.0 * U;
             assert!((sum - 1.0).abs() <= bound, "p = {passband}, t = {turns}: {sum}");
         }
+    }
+}
+
+#[test]
+fn cascades() {
+    let mut count = 0;
+    for words in lines("cascade") {
+        let stages: u32 = words[1].parse().expect("a number of stages");
+        let (rate, passband, attenuation) = (bits(words[2]), bits(words[3]), bits(words[4]));
+        let (reference, low, bound) = (bits(words[5]), bits(words[6]), bits(words[7]));
+        let orders: Vec<usize> = words[8..].iter().map(|w| w.parse().expect("an order")).collect();
+        let design = cascade(rate, stages, passband, attenuation).expect("a cascade");
+        let sizes: Vec<usize> = design.stages.iter().map(|a| 2 * a.len() + 1).collect();
+        assert_eq!(sizes, orders, "{rate} Hz, {stages} stages");
+        let error = ((design.delay - reference) - low).abs();
+        assert!(
+            error <= bound,
+            "{rate} Hz, {stages} stages: delay {} errs by {error:e}, beyond {bound:e}",
+            design.delay
+        );
+        count += 1;
+    }
+    assert!(count >= 9, "{count} cascades");
+    // MATH §11.2: at the defaults (M = 2) the decimators delay by 3, 3, 2 and 1
+    // whole host samples from 44.1, 48, 96 and 192 kHz.
+    for (rate, passband, whole) in [
+        (44100.0, 19845.0, 3.0),
+        (48000.0, 20000.0, 3.0),
+        (96000.0, 20000.0, 2.0),
+        (192_000.0, 20000.0, 1.0),
+    ] {
+        let design = cascade(rate, 1, passband, 150.0).expect("a cascade");
+        assert_eq!(
+            design.whole_delay().to_bits(),
+            f64::to_bits(whole),
+            "{rate} Hz: {}",
+            design.delay
+        );
+    }
+    // No stage: an empty cascade without delay; a passband at or above half the
+    // host's rate refused where there is a stage.
+    let empty = cascade(48000.0, 0, 30000.0, 150.0).expect("no stage");
+    assert!(empty.stages.is_empty() && empty.delay == 0.0);
+    for passband in [24000.0, 30000.0] {
+        assert_eq!(cascade(48000.0, 1, passband, 150.0), None, "{passband}");
+    }
+    assert_eq!(cascade(48000.0, 2, 20000.0, 0.0), None, "no attenuation");
+    // A tie goes to the even whole number.
+    for (value, whole) in [(2.5, 2.0), (3.5, 4.0), (-0.5, -0.0)] {
+        let tie = Cascade {
+            stages: Vec::new(),
+            delay: value,
+        };
+        assert_eq!(tie.whole_delay().to_bits(), f64::to_bits(whole), "{value}");
     }
 }
