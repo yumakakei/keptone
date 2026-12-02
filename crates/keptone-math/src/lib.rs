@@ -34,7 +34,8 @@
 //! that the engine shares, in [`eft`]; and the n-point Gauss–Legendre rules on
 //! which the engine integrates the phase and the envelopes' progress where the
 //! pitch moves smoothly (MATH §2.5, §4.7), for n from 3 to 16, in
-//! [`quadrature`].
+//! [`quadrature`]; and the discrete Fourier transform of the alias metric's
+//! spectra (MATH §12.6, §16.1), in [`fft`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use
@@ -54,6 +55,7 @@ pub mod adaa;
 pub mod coefficients;
 pub mod eft;
 mod exponential;
+pub mod fft;
 mod gauss_legendre;
 pub mod kapteyn;
 pub mod kepler;

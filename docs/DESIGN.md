@@ -67,7 +67,7 @@ REUSE.toml  LICENSE  LICENSES/  README.md  README.ja.md  .gitignore  .gitattribu
 .github/workflows/ci.yml  fuzz.yml       # the CI jobs of §13.2 (fuzz.yml the daily fuzzing), each running a script of ci/
 crates/
   keptone-cpu/        processor features and the level in effect (as kiral-cpu)
-  keptone-math/       reference elementary functions, ADAA, Kepler, Kapteyn tables
+  keptone-math/       reference elementary functions, ADAA, Kepler, Kapteyn tables, the FFT
   keptone-kernels/    vector forms of keptone-math/engine loops, per architecture (§10)
   keptone-model/      patches, function data, operator graphs, DX7 SysEx/.syx, state format, tuning files
   keptone-engine/     voices, envelopes, LFO, graph, feedback, oversampling, mixing

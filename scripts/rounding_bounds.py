@@ -404,6 +404,23 @@ def kapteyn_series(sine_relative: mpmath.mpf) -> None:
     show("second order without N over the first, at most (u)", max(rest_a / first_a, rest_b / first_b))
 
 
+def fourier(sine_relative: mpmath.mpf) -> None:
+    """A stage of keptone-math's radix-2 transform (MATH 12.6), relative to its result in the 2-norm, in u. The
+    twiddle w is within mu = sine u of its value, cos2pi's and sin2pi's relative errors on parts whose squares sum to
+    1; each part of the product w b is one product and one fused step, within u of its part and u (1 + u) of the
+    product's other term, (2 + u) u |w| |b| in all; and each part of the two sums rounds once, within u of the sum.
+    With kappa = mu + (2 + u) u (1 + mu), the butterfly (a, b) -> (a + w b, a - w b) errs by at most
+    sqrt 2 kappa |b| + sqrt 2 u (1 + kappa) |(a, b)|, and its result's norm is sqrt 2 |(a, b)|: eta = kappa + u (1 +
+    kappa). Over t stages the errors grow as ((1 + eta)^t - 1) |y|, each stage being sqrt 2 times a unitary map."""
+    u = mpmath.mpf(2) ** -53
+    mu = sine_relative * u
+    kappa = mu + (2 + u) * u * (1 + mu)
+    eta = kappa + u * (1 + kappa)
+    print("The discrete Fourier transform, a stage, relative in the 2-norm:")
+    show("eta (u)", eta / u)
+    show("((1 + eta)^t - 1)/t at t = 64 (u)", ((1 + eta) ** 64 - 1) / 64 / u)
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -503,6 +520,7 @@ def main() -> int:
     triangular(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     kepler_sides(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     kapteyn_series(sine_relative)
+    fourier(sine_relative)
     return 0
 
 

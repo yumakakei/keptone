@@ -802,7 +802,7 @@ Estimate each carrier's bandwidth $`B = 2(\Delta f + f_{\text{mod}})`$ [CARSON],
 
 ## 12. Elementary functions (`keptone-math`)
 
-All are portable Rust (the reference) with optional vector forms (DESIGN §10). The engine and the tools compute every elementary function with these, never with the system's libm, whose results differ between systems and versions (§0.2). Their tests compare against [CORE-MATH]'s correctly rounded functions, and sinc and sinc′, which CORE-MATH does not have, against references computed with mpmath (§16).
+All are portable Rust (the reference) with optional vector forms (DESIGN §10). The engine and the tools compute every elementary function with these, never with the system's libm, whose results differ between systems and versions (§0.2). Their tests compare against [CORE-MATH]'s correctly rounded functions, and sinc, sinc′ and the discrete Fourier transform of §12.6, which CORE-MATH does not have, against references computed with mpmath (§16).
 
 ### 12.1 sin and cos of turns
 
@@ -833,6 +833,10 @@ $`\log_2\,x`$: split $`x = 2^{k} m`$ from the exponent bits, exactly, with $`m \
 ### 12.5 exp2m1
 
 $`\mathrm{exp2m1}(z) = 2^{z} - 1`$, computed without the cancellation of $`\exp_2(z) - 1`$ near 0, from a minimax approximation of $`(2^{z} - 1)/z`$ there, designed with [SOLLYA], and with extra precision where the subtraction would round the result more than once. It gives §2.5's closed form. Target ≤ 1 ulp against `cr_exp2m1`.
+
+### 12.6 The discrete Fourier transform
+
+$`y_k = \sum_{j=0}^{N-1} x_j\,\mathrm{e}^{-2\pi\mathrm{i}jk/N}`$ for $`N = 2^t`$, which the alias metric's spectra take (§16.1), by radix-2 decimation in time: the inputs in bit-reversed order, then $`t`$ stages of butterflies $`(a, b) \to (a + wb, a - wb)`$, with $`w = \mathrm{e}^{-2\pi\mathrm{i}k/N}`$ from `cos2pi` and `sin2pi` at the exact $`k/N`$ and each part of a product $`wb`$ one fused step. Every operation is in one order for one $`N`$, so that the transform is the same number wherever its input is (§0.2). Each stage maps its input to $`\sqrt{2}`$ times a unitary map of it, so that where each stage's roundings are within η of its result in the 2-norm, the transform is within $`((1 + \eta)^t - 1)\left\|y\right\|_2`$ of its exact value, below $`t\eta\left\|y\right\|_2/(1 - t\eta)`$ where $`t\eta \lt 1`$, as [HIGHAM] Theorem 24.2 bounds it with $`\eta = \mu + \gamma_4(\sqrt{2} + \mu)`$, $`\gamma_4 = 4u/(1 - 4u)`$, for products not fused. Here a product errs by at most $`(2u + u^2)\left|w\right|\left|b\right|`$, the twiddle by μ, the error of `cos2pi` and `sin2pi`, at most $`1.46u`$, and each part of the two sums rounds once, so that $`\eta = \mu + 3u`$ to first order, a stage's error as [BRISEBARRE-FFT] Theorem 7 has it for fused products, below $`4.46u`$, and the bound is below $`4.47tu\left\|y\right\|_2`$. Real data take the transform of their complex form, and its bins up to $`N/2`$.
 
 ## 13. Voices (`keptone-engine::voice`)
 
@@ -934,6 +938,7 @@ An error in ulp is measured from the correctly rounded result, in units in the l
 | What | Check | Tolerance |
 | --- | --- | --- |
 | sin2pi, cos2pi, exp2, log2, log2p1, exp2m1 | against CORE-MATH, ≥ 10⁸ random inputs and special points | ≤ 1 ulp |
+| Discrete Fourier transform | §12.6's transform of real and complex data uniform on $`[-1, 1)`$, $`N = 2^t`$ for $`t`$ up to 16, against the same recurrence in mpmath at 200 bits, itself checked against the plain sum up to $`N = 64`$ (`scripts/fft_references.py`): every bin up to $`N = 1024`$, 64 bins beyond; an impulse, a constant, one number, and lengths that are not powers of two | the bins' 2-norm of error within $`4.47tu\left\|y\right\|_2`$; the impulse's ones, the constant's $`Nc`$ and zeros, and one number, exactly |
 | sinc, sinc' | against MPFR-precision references (`scripts/` with mpmath) | ≤ 2 ulp; sinc' for $`\left\|u\right\| \ge 1/2`$: ≤ $`9 \cdot 2^{-53}`$ absolute |
 | ADAA-1, ADAA-2 | against mpmath references of the closed forms and of the divided difference, the inputs exact (`scripts/adaa_references.py`): special points (still, steady and reversing phases, $`h`$ on either side of $`\tau_2`$) and random inputs; ADAA-2 at $`\tau_2 = 2^{-12}, 2^{-10}, 2^{-8}`$; three equal points give $`\sin\,2\pi x`$; the triangular kernel and §10.9's parts against their integrals, at equal and differing increments, reversals, and $`\left\|\Delta\right\|`$ at $`2^{-6}`$, ½, $`2^{60}`$ and binary64's largest; samples whose support holds a jump of the phase or the gain against the quadrature of the signal as it jumps | ≤ $`9 \cdot 2^{-53}`$ absolute; ≤ $`\mathrm{max}(4.81u/\tau_2 + 4.35u,\ 0.271\tau_2^4 + 14u)`$ absolute; the triangular kernel and the parts within their bounds from rounding analysis, derived beside the test |
 | Feedback operators' kernels | §10.8's averages of a self-loop's delay-free solution against mpmath's quadrature of $`\sin\,\Theta`$ over samples whose $`\Phi`$ is linear, β of both signs up to `feedback.beta_clamp`, at still, slow and fast phases; at κ = 0 against §10.2's and §10.3's | within a bound from rounding analysis, derived beside the test; at κ = 0 **bit-identical** |
