@@ -106,6 +106,13 @@ fi
 # input of that size takes when nothing has gone wrong.
 limits=(-max_len=16384 -timeout=10 -rss_limit_mb=2048)
 
+# llvm-symbolizer names each function that an input newly covers, which
+# libFuzzer prints, from the target's own debug information; where
+# DEBUGINFOD_URLS is set, as Ubuntu sets it for login shells, it first asks the
+# servers named there, a wait of seconds to minutes, bound to the network, that
+# the target's fuzzing time pays. The variable is not passed on.
+unset DEBUGINFOD_URLS
+
 # How a stopped target shows: the status timeout keeps for the time running
 # out, and the ones that a program ended by a signal leaves behind.
 was_stopped() {  # status
