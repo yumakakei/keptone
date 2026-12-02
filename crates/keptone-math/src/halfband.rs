@@ -12,7 +12,8 @@
 //! selectivity or of its complement, whichever gives the smaller nome. Here
 //! are a stage's nome, the order that an attenuation asks of it, its
 //! coefficients, its delay at 0 Hz and its response, and the cascade of
-//! stages from the engine's rate to the host's.
+//! stages from the engine's rate to the host's, with its delay and its
+//! response.
 
 use core::f64::consts::{FRAC_1_SQRT_2, LOG2_10};
 
@@ -338,6 +339,26 @@ impl Cascade {
     #[must_use]
     pub fn whole_delay(&self) -> f64 {
         self.delay.round_ties_even()
+    }
+
+    /// The cascade's response at t = `turns` cycles per host sample, the
+    /// decimators' response that the alias metric takes (MATH §16.1): the
+    /// product of its stages' [`response`]s from its last stage, stage j at
+    /// t/2^(m−j+1) cycles per its input sample, as (real, imaginary) parts, 1
+    /// where there is no stage. Each stage, of size at most 1, is within its
+    /// bound, and each fused complex product adds 2u, so that the response is
+    /// within the sum of the stages' bounds and 2u for each product. It
+    /// allocates nothing.
+    #[must_use]
+    pub fn response(&self, turns: f64) -> (f64, f64) {
+        let mut out = (1.0_f64, 0.0_f64);
+        let mut scale = 0.5;
+        for stage in self.stages.iter().rev() {
+            let h = response(stage, turns * scale);
+            out = (out.0.mul_add(h.0, -(out.1 * h.1)), out.0.mul_add(h.1, out.1 * h.0));
+            scale *= 0.5;
+        }
+        out
     }
 }
 

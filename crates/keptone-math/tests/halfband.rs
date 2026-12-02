@@ -18,7 +18,7 @@
 //! coefficients rounded to binary64 against mpmath's, at their stopbands' peaks
 //! too, every design's stopband attenuated as its order asks, and the stages
 //! power complementary; and the cascades' stages and delays, the defaults' as
-//! MATH §11.2 gives them.
+//! MATH §11.2 gives them, and their responses against their exact designs'.
 
 use std::collections::BTreeMap;
 
@@ -450,4 +450,34 @@ fn cascades() {
         };
         assert_eq!(tie.whole_delay().to_bits(), f64::to_bits(whole), "{value}");
     }
+}
+
+#[test]
+fn cascade_responses() {
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for words in lines("cascaderesponse") {
+        let stages: u32 = words[1].parse().expect("a number of stages");
+        let (rate, passband, attenuation) = (bits(words[2]), bits(words[3]), bits(words[4]));
+        let turns = bits(words[5]);
+        let (re, re_lo, im, im_lo) = (bits(words[6]), bits(words[7]), bits(words[8]), bits(words[9]));
+        let tolerance = bits(words[10]);
+        let h = cascade(rate, stages, passband, attenuation)
+            .expect("a cascade")
+            .response(turns);
+        let error = ((h.0 - re) - re_lo).hypot((h.1 - im) - im_lo);
+        assert!(
+            error <= tolerance,
+            "{rate} Hz, {stages} stages, t = {turns}: errs by {error:e}, beyond {tolerance:e}"
+        );
+        worst = worst.max(error / tolerance);
+        count += 1;
+    }
+    assert!(count >= 63, "{count} responses");
+    println!("cascades' responses: the worst {worst:.3} of the tolerance, over {count}");
+    let none = cascade(48000.0, 0, 20000.0, 150.0).expect("no stage").response(0.3);
+    assert_eq!(
+        (none.0.to_bits(), none.1.to_bits()),
+        (1.0_f64.to_bits(), 0.0_f64.to_bits()),
+        "no stage"
+    );
 }

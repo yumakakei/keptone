@@ -28,7 +28,8 @@ lines "response", and its stopband's peak power and where it lies, lines "peak",
 design's k1/(1 + k1) within what rounding the coefficients can change. Last, it writes cascades of stages from the
 engine's rate to the host's, lines "cascade" with the number of stages in decimal, the host's rate, the passband and
 the attenuation, the delay at 0 Hz in host samples as a double-double and its bound, and each stage's order in
-decimal.
+decimal; and each cascade's response, lines "cascaderesponse", that of its exact design at seven frequencies with its
+tolerance in binary64.
 """
 
 import sys
@@ -346,7 +347,7 @@ def cascade_references() -> list[str]:
     cascades += [(48000.0, 7, 20000.0, 150.0), (44100.0, 2, 19845.0, 100.0), (44100.0, 2, 19845.0, 200.0)]
     cascades += [(48000.0, 1, 1e-300, 150.0)]
     for fs, m, fp, a in cascades:
-        total, bound, orders = mpmath.mpf(0), mpmath.mpf(0), []
+        total, bound, orders, designs = mpmath.mpf(0), mpmath.mpf(0), [], []
         for j in range(1, m + 1):
             ratio = 2.0 ** (m - j + 1)
             pj = fp / (fs * ratio)
@@ -355,6 +356,7 @@ def cascade_references() -> list[str]:
                 raise ValueError(f"the order at f_s = {fs}, stage {j} lies too near an odd number")
             orders.append(n)
             references = coefficient_references(pj, n)
+            designs.append((ratio, references))
             stage = (sum(2 * (1 - c) / (1 + c) for c, _ in references) + 1) / 2
             moved = sum(2 * factor * U * c / (1 + c) ** 2 for c, factor in references)
             total += stage / ratio
@@ -362,7 +364,26 @@ def cascade_references() -> list[str]:
         bound += m * U * total
         numbers = line([fs, fp, a, *double_double(total), float(bound)])
         lines.append(f"cascade {m} {numbers} {' '.join(str(n) for n in orders)}")
+        lines += cascade_responses(fs, m, fp, a, designs)
     return lines
+
+
+def cascade_responses(fs: float, m: int, fp: float, a: float, designs: list) -> list[str]:
+    """The cascade's response, the product of its stages' at t/2^(m-j+1), of its exact coefficients at seven
+    frequencies, and its tolerance in binary64: each coefficient's bound moving its stage by at most its change over
+    (1 - a)^2, each stage's evaluation within ((sigma + 2) n + 5.46)u/2, sigma = 24.2, and 2u each product."""
+    out = []
+    moved = sum(sum(factor * U * c / (1 - c) ** 2 for c, factor in references) for _, references in designs)
+    evaluation = sum((mpmath.mpf("26.2") * len(references) + mpmath.mpf("5.46")) * U / 2 for _, references in designs)
+    tolerance = moved + evaluation + 2 * U * max(m - 1, 0)
+    with mpmath.workdps(50):
+        for t in (0.0, 0.05, 0.2, 0.3, fp / fs, 0.49, 0.5):
+            h = mpmath.mpc(1)
+            for ratio, references in designs:
+                h *= response([c for c, _ in references], mpmath.mpf(t) / ratio)
+            numbers = line([fs, fp, a, t, *double_double(h.real), *double_double(h.imag), float(tolerance)])
+            out.append(f"cascaderesponse {m} {numbers}")
+    return out
 
 
 def main() -> int:
