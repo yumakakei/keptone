@@ -15,11 +15,16 @@
 //! 0.17 dB of it but for the bound's own rounding; Kaiser's estimates; and the
 //! designs: the defaults' as MATH §11.2 gives them, and every design meeting
 //! its condition first on its way up from its start, the floor's attenuation
-//! where the attenuation asked for lies beyond the floor.
+//! where the attenuation asked for lies beyond the floor; the responses of the
+//! script's halfbands at fourteen frequencies within the bound that
+//! `kaiser::response` documents; and the cascades, their delays, the
+//! defaults' as MATH §11.2 gives them, and their responses.
 
 use std::collections::BTreeMap;
 
-use keptone_math::kaiser::{ATTESTED, Bound, Design, beta, bound, design, half_length, taps};
+use keptone_math::kaiser::{
+    ATTESTED, Bound, Cascade, Design, beta, bound, cascade, design, half_length, response, taps,
+};
 use keptone_math::{cos2pi, exp2, log2, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -424,4 +429,87 @@ fn designs_beyond_the_floor_are_alike() {
     for (passband, attenuation) in [(0.0, 150.0), (0.25, 150.0), (0.1, 0.0), (0.1, -1.0), (0.1, f64::NAN)] {
         assert_eq!(design(passband, attenuation), None, "p = {passband}, A = {attenuation}");
     }
+}
+
+#[test]
+fn responses_within_their_bound() {
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for words in include_str!("data/kaiser.txt")
+        .lines()
+        .map(|line| line.split(' ').collect::<Vec<_>>())
+        .filter(|words| words[0] == "response")
+    {
+        let half: u64 = words[1].parse().expect("d");
+        let (turns, beta) = (bits(words[2]), bits(words[3]));
+        let (real, imaginary) = (bits(words[4]) + bits(words[5]), bits(words[6]) + bits(words[7]));
+        let h = taps(half, beta).expect("a design");
+        let (a, b) = h.iter().enumerate().fold((0.0_f64, 0.0_f64), |(a, b), (k, &x)| {
+            let c = if k == 0 { x.abs() } else { 2.0 * x.abs() };
+            (f64::from(u32::try_from(k).expect("k")).mul_add(c, a), b + c)
+        });
+        let size = real.mul_add(real, imaginary * imaginary).sqrt();
+        let limit = U * (8.8_f64.mul_add(a, 3.5 * b) + 5.6 * size);
+        let got = response(&h, turns);
+        let error = (got.0 - real).abs().max((got.1 - imaginary).abs());
+        assert!(
+            error <= limit,
+            "d = {half}, t = {turns}: {got:?} errs by {error:e}, beyond {limit:e}"
+        );
+        worst = worst.max(error / limit);
+        count += 1;
+    }
+    assert!(count >= 140, "{count} responses");
+    println!("responses: the worst {worst:.3} of the bound, over {count}");
+    assert_eq!(response(&[], 0.1), (0.0, 0.0), "no tap");
+}
+
+#[test]
+fn cascades_at_the_defaults() {
+    // The decimators' delays at M = 2, in host samples (MATH §11.2).
+    for (host, delay) in [(44_100.0, 50.5), (48_000.0, 30.5), (96_000.0, 9.5), (192_000.0, 7.5)] {
+        let passband = f64::min(0.45 * host, 20_000.0);
+        let Cascade { stages, delay: got } = cascade(host, 1, passband, 150.0).expect("a cascade");
+        assert_eq!(got, delay, "{host} Hz");
+        assert_eq!(stages, vec![design(passband / (2.0 * host), 150.0).expect("a design")]);
+    }
+}
+
+#[test]
+fn cascades_take_their_stages_designs() {
+    let empty = cascade(48_000.0, 0, 30_000.0, 150.0).expect("no stage");
+    assert_eq!(empty.stages, Vec::new());
+    assert_eq!(empty.delay, 0.0);
+    assert_eq!(empty.response(0.3), (1.0, 0.0));
+    for stages in [1_u32, 2, 3, 6] {
+        let c = cascade(48_000.0, stages, 20_000.0, 120.0).expect("a cascade");
+        assert_eq!(c.stages.len(), usize::try_from(stages).expect("m"));
+        let mut delay = 0.0;
+        for (j, stage) in (1..=stages).zip(&c.stages) {
+            let ratio = f64::from(1_u32 << (stages - j + 1));
+            assert_eq!(
+                stage,
+                &design(20_000.0 / (48_000.0 * ratio), 120.0).expect("a design"),
+                "stage {j}"
+            );
+            delay += f64::from(u32::try_from(stage.taps.len() - 1).expect("d")) / ratio;
+        }
+        assert_eq!(c.delay, delay, "m = {stages}");
+        // The product of the stages' responses from the last, each at its own
+        // input's frequency.
+        for turns in [0.0, 0.05, 0.2, 0.4, 0.5] {
+            let mut out = (1.0_f64, 0.0_f64);
+            for (index, stage) in c.stages.iter().enumerate().rev() {
+                let j = u32::try_from(index).expect("j") + 1;
+                let h = response(&stage.taps, turns / f64::from(1_u32 << (stages - j + 1)));
+                out = (out.0.mul_add(h.0, -(out.1 * h.1)), out.0.mul_add(h.1, out.1 * h.0));
+            }
+            assert_eq!(c.response(turns), out, "m = {stages}, t = {turns}");
+        }
+        // The passband passes within the stopbands' ripples.
+        let pass = c.response(0.1);
+        let size = pass.0.mul_add(pass.0, pass.1 * pass.1).sqrt();
+        assert!((size - 1.0).abs() <= 1e-5, "m = {stages}: |H| = {size}");
+    }
+    assert_eq!(cascade(48_000.0, 1, 24_000.0, 150.0), None, "a passband at fₛ/2");
+    assert_eq!(cascade(48_000.0, 2, 30_000.0, 150.0), None, "a passband above fₛ/2");
 }

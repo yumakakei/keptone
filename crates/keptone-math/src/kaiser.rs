@@ -10,11 +10,13 @@
 //! form of `resample.filter`: the ideal halfband's taps under a Kaiser window
 //! \[KAISER\], whose I₀ is summed from its power series. Here are a stage's
 //! taps, Kaiser's estimates of its window and its length, the bound of its
-//! stopband by Szegő's inequality, and its design for an attenuation.
+//! stopband by Szegő's inequality, its design for an attenuation and its
+//! response, and the cascade of stages from the engine's rate to the host's,
+//! with its delay and its response.
 
 use core::f64::consts::{FRAC_1_PI, LOG2_10, TAU};
 
-use crate::eft::two_sum;
+use crate::eft::{two_product, two_sum};
 use crate::{cos2pi, exp2, log2, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -188,7 +190,7 @@ pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
             sin2pi(whole_f64(u128::from(i)) / quarter)
         };
         let lambda = -4.0 * (s * s * stop);
-        largest = largest.max(cosine_sum(taps, lambda).abs());
+        largest = largest.max(cosine_sum(taps, lambda, true).abs());
     }
     let value = (largest + rounding) / divisor * 4.0_f64.mul_add(U, 1.0);
     value.is_finite().then_some(Bound {
@@ -198,12 +200,13 @@ pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
     })
 }
 
-/// Σ cₖ cos kθ, c₀ = h₀ and cₖ = 2(−1)ᵏhₖ, at λ = −4 sin²(θ/2) = `lambda`,
-/// by Reinsch's modification of Clenshaw's recurrence as [`bound`] says.
-fn cosine_sum(taps: &[f64], lambda: f64) -> f64 {
+/// Σ cₖ cos kθ, c₀ = h₀ and cₖ = 2hₖ, or 2(−1)ᵏhₖ where `alternate`, at
+/// λ = −4 sin²(θ/2) = `lambda`, by Reinsch's modification of Clenshaw's
+/// recurrence as [`bound`] says; the taps hold h₀ at least.
+fn cosine_sum(taps: &[f64], lambda: f64, alternate: bool) -> f64 {
     let (mut b, mut delta) = (0.0_f64, 0.0_f64);
     for (k, &h) in taps.iter().enumerate().skip(1).rev() {
-        let c = if k % 2 == 0 { 2.0 * h } else { -2.0 * h };
+        let c = if alternate && k % 2 == 1 { -2.0 * h } else { 2.0 * h };
         delta += lambda.mul_add(b, c);
         b += delta;
     }
@@ -255,6 +258,99 @@ pub fn design(passband: f64, attenuation: f64) -> Option<Design> {
         current = stage(passband, transition, current.attenuation + 1.0)?;
     }
     Some(current)
+}
+
+/// The response H(z) = Σ hₙz⁻⁽ⁿ⁺ᵈ⁾ of the Kaiser-windowed halfband of these taps
+/// hₙ, n from 0 to d, at z = e^(2πit), t = `turns` cycles per input sample, as
+/// (real, imaginary) parts: e^(−2πitd) times its zero-phase response
+/// Σ cₖ cos 2πkt, c₀ = h₀ and cₖ = 2hₖ (MATH §11.2), which the alias metric's
+/// output stage takes (MATH §16.1). t is reduced exactly to r in [−1/2, 1/2];
+/// where |r| ≤ 1/4 the sum is Reinsch's recurrence from λ = −4 sin² πr, as
+/// [`bound`] sums it, and elsewhere from λ = −4 cos² πr for the coefficients
+/// (−1)ᵏcₖ, the same at 1/2 − |r|; and the phase r·d is taken modulo 1
+/// exactly through a two-product, rounded once. With A = Σ k|cₖ| and
+/// B = Σ|cₖ|, the zero-phase response is within u(8.8A + 3.5B) of its value,
+/// the 3.92u of λ counting now as a change of the frequency, of 3.92u tan(πr)
+/// at most; the phase's rounding, at most πu of an angle, [`cos2pi`]'s and
+/// [`sin2pi`]'s 1.46u and the two products add 5.6u|H|, as
+/// `scripts/rounding_bounds.py` computes. With no tap it is 0; it allocates
+/// nothing.
+#[must_use]
+pub fn response(taps: &[f64], turns: f64) -> (f64, f64) {
+    let Some(last) = taps.len().checked_sub(1) else {
+        return (0.0, 0.0);
+    };
+    let r = turns - turns.round_ties_even();
+    let zero_phase = if r.abs() <= 0.25 {
+        let s = sin2pi(0.5 * r);
+        cosine_sum(taps, -4.0 * (s * s), false)
+    } else {
+        let c = cos2pi(0.5 * r);
+        cosine_sum(taps, -4.0 * (c * c), true)
+    };
+    let (high, low) = two_product(r, whole_f64(u128::try_from(last).unwrap_or(u128::MAX)));
+    let phase = (high - high.round_ties_even()) + low;
+    (zero_phase * cos2pi(phase), -(zero_phase * sin2pi(phase)))
+}
+
+/// A cascade of Kaiser-windowed halfband stages decimating by 2ᵐ from the
+/// engine's rate to the host's (MATH §11.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cascade {
+    /// Each stage's design, from the engine's rate down: stage j, from 1,
+    /// takes its input at 2^(m−j+1) times the host's rate.
+    pub stages: Vec<Design>,
+    /// The cascade's delay in host samples, the same at every frequency: each
+    /// stage's d over 2^(m−j+1), summed from stage 1, exact for m up to 30.
+    pub delay: f64,
+}
+
+impl Cascade {
+    /// The cascade's response at t = `turns` cycles per host sample, the
+    /// decimators' response that the alias metric takes (MATH §16.1): the
+    /// product of its stages' [`response`]s from its last stage, stage j at
+    /// t/2^(m−j+1) cycles per its input sample, as (real, imaginary) parts, 1
+    /// where there is no stage. Each stage is within its bound, and each fused
+    /// complex product adds 2u, so that the response is within the sum of the
+    /// stages' bounds and 2u for each product. It allocates nothing.
+    #[must_use]
+    pub fn response(&self, turns: f64) -> (f64, f64) {
+        let mut out = (1.0_f64, 0.0_f64);
+        let mut scale = 0.5;
+        for stage in self.stages.iter().rev() {
+            let h = response(&stage.taps, turns * scale);
+            out = (out.0.mul_add(h.0, -(out.1 * h.1)), out.0.mul_add(h.1, out.1 * h.0));
+            scale *= 0.5;
+        }
+        out
+    }
+}
+
+/// The cascade of m = `stages` Kaiser-windowed halfbands from 2ᵐfₛ to fₛ, fₛ =
+/// `host_rate`, each passing [0, fₚ], fₚ = `passband`, and stopping the band
+/// that its decimation folds onto it by A = `attenuation` decibels (MATH
+/// §11.2): stage j's passband is fₚ/Rⱼ cycles per input sample, Rⱼ =
+/// 2^(m−j+1)fₛ, and its taps are its [`design`]. With no stage the cascade is
+/// empty and its delay 0.
+///
+/// `None` where a stage's passband is not in (0, 1/4) of its rate, as a
+/// passband at or above fₛ/2 is where m is at least 1, which MATH refuses, or
+/// where a design or its memory cannot be had.
+#[must_use]
+pub fn cascade(host_rate: f64, stages: u32, passband: f64, attenuation: f64) -> Option<Cascade> {
+    let mut out = Cascade {
+        stages: Vec::new(),
+        delay: 0.0,
+    };
+    out.stages.try_reserve_exact(usize::try_from(stages).ok()?).ok()?;
+    for j in 1..=stages {
+        let ratio = exp2(f64::from(stages - j + 1));
+        let stage = design(passband / (host_rate * ratio), attenuation)?;
+        let half = u128::try_from(stage.taps.len() - 1).unwrap_or(u128::MAX);
+        out.delay += whole_f64(half) / ratio;
+        out.stages.push(stage);
+    }
+    Some(out)
 }
 
 /// The design of Kaiser's estimates for the design attenuation `attenuation`,

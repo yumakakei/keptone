@@ -20,7 +20,9 @@ operations Python's floats round alike, and their stopband's largest magnitude a
 tap refined by golden sections about its four largest. It writes crates/keptone-math/tests/data/kaiser.txt: lines "tap"
 with d and n in decimal and beta and h_n as a double-double, and lines "peak" with d in decimal, the passband p in
 cycles per sample, beta, the largest magnitude as a double-double and the taps' sum in order, by which the tests know
-that their taps are these, every binary64 in hexadecimal.
+that their taps are these; and the response of the first ten of those halfbands at fourteen frequencies, e^(-2 pi i t d)
+sum c_k cos 2 pi k t with c_0 = h_0 and c_k = 2 h_k, at 30 digits, lines "response" with d in decimal, t, beta and the
+real and imaginary parts as double-doubles, every binary64 in hexadecimal.
 """
 
 import math
@@ -44,7 +46,8 @@ HEADER = """\
 #
 # Written by scripts/kaiser_references.py with mpmath; do not edit.
 # tap, d and n in decimal, beta and h_n (high, low); peak, d in decimal, p, beta, the stopband's largest magnitude
-# (high, low) and the taps' sum: binary64 bits in hexadecimal.
+# (high, low) and the taps' sum; response, d in decimal, t, beta and H (real high, low, imaginary high, low): binary64
+# bits in hexadecimal.
 """
 
 # Rust's FRAC_1_PI, the binary64 nearest 1/pi, and 2^-56, where the binary64 taps' series ends.
@@ -167,6 +170,21 @@ def stopband_peak(taps: list[float], p: float) -> mpmath.mpf:
         return +best
 
 
+def stage_response(taps: list[float], turns: float) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """e^(-2 pi i t d) sum c_k cos 2 pi k t, c_0 = h_0 and c_k = 2 h_k, at 30 digits."""
+    with mpmath.workdps(30):
+        t = mpmath.mpf(turns)
+        zero = mpmath.mpf(taps[0]) + sum(2 * mpmath.mpf(h) * mpmath.cospi(2 * k * t) for k, h in enumerate(taps) if k)
+        angle = -2 * t * (len(taps) - 1)
+        return +(zero * mpmath.cospi(angle)), +(zero * mpmath.sinpi(angle))
+
+
+def frequencies(p: float) -> list[float]:
+    """Where the references take a stage's response: its passband, the forms' switch at a quarter turn and either
+    side of it, its stopband, and beyond a turn."""
+    return [0.0, 0.01, p / 2, p, 0.25 - 2.0**-40, 0.25, 0.25 + 2.0**-40, 0.5 - p, 0.45, 0.5, -0.3, -0.25, 1.2, 37.25]
+
+
 def peak_cases(randoms: object) -> list[tuple[int, float, float]]:
     """The halfbands whose stopbands the references measure: d, p and beta."""
     cases = [
@@ -200,10 +218,17 @@ def main() -> int:
         for n in chosen(half, randoms):
             high, low = double_double(tap(half, beta, n))
             out.append(f"tap {half} {n} " + line([beta, high, low]) + "\n")
-    for half, p, beta in peak_cases(randoms):
+    cases = peak_cases(randoms)
+    for half, p, beta in cases:
         taps = binary64_taps(half, beta)
         high, low = double_double(stopband_peak(taps, p))
         out.append(f"peak {half} " + line([p, beta, high, low, plain_sum(taps)]) + "\n")
+    for half, p, beta in cases[:10]:
+        taps = binary64_taps(half, beta)
+        for turns in frequencies(p):
+            real, imaginary = stage_response(taps, turns)
+            numbers = [turns, beta, *double_double(real), *double_double(imaginary)]
+            out.append(f"response {half} " + line(numbers) + "\n")
     OUTPUT.write_text("".join(out), encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(ROOT)}, {len(out) - 1} lines")
     return 0

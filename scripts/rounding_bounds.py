@@ -547,6 +547,21 @@ def kaiser_bound(sine_relative: mpmath.mpf) -> None:
     show("sin^2 pi p, relatively (u)", 2 * sine_relative + 1)
 
 
+def kaiser_response(sine_relative: mpmath.mpf) -> None:
+    """The response of a Kaiser-windowed halfband (keptone-math's kaiser::response, MATH 11.2), absolute, in u.
+    The zero-phase sum is kaiser_bound's at theta = 2 pi |r| or pi - 2 pi |r|, at most pi/2, with lambda's error now
+    a change of the frequency: sin2pi or cos2pi of r/2, the halving exact, within s, its square 2s + 1, which moves
+    the sum by at most that times t A, as kapteyn_series has it. The phase r d is a two-product, its whole part
+    taken off exactly and its parts added once, within u/2 of a turn, pi u of an angle; cos2pi and sin2pi err by s
+    relatively, and the two products by u, which, on the unit circle, add (pi + s + 1)|H|."""
+    root2 = mpmath.sqrt(2)
+    lam = 2 * sine_relative + 1
+    print("The response of a Kaiser-windowed halfband, absolute:")
+    show("the zero-phase sum: the coefficient of u A", 2 + 2 * root2 + lam)
+    show("the zero-phase sum: the coefficient of u B", 2 + root2)
+    show("the phase and the products: the coefficient of u |H|", mpmath.pi + sine_relative + 1)
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -651,6 +666,7 @@ def main() -> int:
     halfband_response(sine_relative)
     kaiser_taps()
     kaiser_bound(sine_relative)
+    kaiser_response(sine_relative)
     return 0
 
 

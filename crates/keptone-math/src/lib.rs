@@ -38,8 +38,8 @@
 //! spectra (MATH §12.6, §16.1), in [`fft`]; and the nome, the order, the
 //! coefficients, the delay and the response of the decimators' elliptic
 //! halfbands and their cascade (MATH §11.2), in [`halfband`], and the taps,
-//! the stopband's bound and the design of their Kaiser-windowed halfbands, in
-//! [`kaiser`].
+//! the stopband's bound, the design and the response of their Kaiser-windowed
+//! halfbands and their cascade, in [`kaiser`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use
