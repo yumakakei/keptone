@@ -7,9 +7,9 @@
 # (LICENSES/GPL-3.0-or-later.txt).
 """The native state as docs/STATE-FORMAT.md specifies it, written apart from keptone-model and its tests.
 
-A part's members, their values and what they are as a part starts are read from the document's tables, and the
-settings' defaults from the table of docs/MATH.md §17. Numbers are written as ECMAScript writes them [ECMA-262], from
-the digits of Python's repr, the fewest that read back as the binary64 and, of two as near, the even, as ECMAScript
+A part's members, their values and what they are as a part starts are read from the document's tables, and the settings'
+defaults from the table of MATH §17, docs/math/17-settings.md. Numbers are written as ECMAScript writes them [ECMA-262],
+from the digits of Python's repr, the fewest that read back as the binary64 and, of two as near, the even, as ECMAScript
 takes them; the patch's digest is the SHA-256 of its members in RFC 8785's canonical form [RFC8785]; and the text is
 laid out as STATE-FORMAT.md §1 says that Keptone lays it out. scripts/fuzz_seeds.py writes states with it, which the
 tests of keptone-model read and write back byte for byte.
@@ -237,7 +237,8 @@ def part_members() -> list[Member]:
 def settings() -> list[tuple[str, str, object]]:
     """Every setting, in the order of STATE-FORMAT.md §3: its name, what it is written as, and its default as MATH §17
     gives it."""
-    defaults = {cells[0].strip("`"): cells[1] for cells in tables(ROOT / "docs" / "MATH.md")["17. Settings index"]}
+    rows = tables(ROOT / "docs" / "math" / "17-settings.md")["17. Settings index"]
+    defaults = {cells[0].strip("`"): cells[1] for cells in rows}
     return [
         (name.strip("`"), written, default(written, defaults[name.strip("`")]))
         for _, name, written in tables(ROOT / "docs" / "STATE-FORMAT.md")["3. Settings"]

@@ -92,6 +92,7 @@ scripts/            Python (ruff-checked): mpmath references, Sollya drivers, fi
 ci/                 setup.sh  core-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  wrappers.sh  fuzz.sh  sanitizers.sh
 thirdparty/         git submodules, pinned commits (§12)
 docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  DEPENDENCIES.md
+  math/             MATH.md's sections, a file each
   mockups/          editor mockups (HTML, PNG) and their README
 assets/themes/      the built-in themes (*.keptone-theme), embedded in keptone-ui
 ```

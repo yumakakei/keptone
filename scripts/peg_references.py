@@ -41,7 +41,7 @@ from binary64 import binades, neighbours, splitmix64, to_bits, uniform
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "peg.txt"
-MATH = ROOT / "docs" / "MATH.md"
+MATH = ROOT / "docs" / "math" / "05-pitch-envelope.md"
 SEED = 0x7069746368
 SCENARIOS = 120
 RANDOM = 600

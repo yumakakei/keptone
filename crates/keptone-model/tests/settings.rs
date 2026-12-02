@@ -6,10 +6,10 @@
 // General Public License, version 3 or any later version
 // (LICENSES/GPL-3.0-or-later.txt).
 
-//! The settings against docs/MATH.md §17, whose table this file reads: every
-//! row a setting, in its order, its name, its values and its default as the
-//! table gives them; and each setting takes what its values are, and nothing
-//! else.
+//! The settings against MATH §17, docs/math/17-settings.md, whose table this
+//! file reads: every row a setting, in its order, its name, its values and its
+//! default as the table gives them; and each setting takes what its values
+//! are, and nothing else.
 
 use keptone_model::id::{Area, ParameterId};
 use keptone_model::settings::{self, Bounds, Kind, SPECS, Settings, Value};
@@ -17,8 +17,8 @@ use keptone_model::settings::{self, Bounds, Kind, SPECS, Settings, Value};
 /// The rows of MATH §17's table: each setting's name, default and values, as
 /// the table writes them.
 fn table() -> Vec<(String, String, String)> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/MATH.md");
-    let math = std::fs::read_to_string(path).expect("docs/MATH.md");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/math/17-settings.md");
+    let math = std::fs::read_to_string(path).expect("docs/math/17-settings.md");
     let start = math.find("## 17. Settings index").expect("MATH §17");
     math[start..]
         .lines()

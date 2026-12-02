@@ -1,0 +1,29 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+
+This file is part of Keptone. The SPDX lines name its copyright
+holder and its license, in the machine-readable form of the REUSE
+specification: the GNU General Public License, version 3 or any later version
+(LICENSES/GPL-3.0-or-later.txt).
+-->
+
+[The mathematics of Keptone](../MATH.md)
+
+## 14. Output (`keptone-engine::mix`)
+
+A part's sum at engine sample $`n`$ is its voices' carriers at the output's instant $`t_n - s_{\mathrm{out}}`$ (§10.5), mono (§13.5):
+
+```math
+S[n] = \sum_{\text{voices}}\sum_{c\in\text{carriers}} y_c[n]
+```
+
+its voices taken in the order of the part's slots (§13.2), and each voice's carriers in the order of their numbers (§8.2). Each part has filters of its own: where ADAA's droop is equalised (§10.7), its equaliser takes $`S`$ at $`f_{\mathrm{e}}`$, and its decimators then take it to the host's rate (§11.2), so that host sample $`i`$ of the part's sum comes after them; at $`M = 1`$ there are no decimators.
+
+- The output is one port. With `output.channels = stereo`, the default, it has two channels, and each part's sum, at the host's rate and after its filters, goes to both, scaled by its volume and placed by its pan, as $`((\texttt{output.gain}\cdot S)\cdot v)\cdot q`$ for the part's sum $`S`$, its volume $`v`$ and the pan's gain $`q`$ for the channel: at the centre, the pan's default, $`q = 1`$ on both. With `mono` it has one channel, which takes every part's sum, scaled by its volume, without its pan. The port adds the parts in the order of their indices. `output.gain`, the volumes and the pans act after the filters, so that no gain, however small, takes a filter's state toward the flush of §13.4. The pan's law and per-operator pan are later settings; outputs beyond these are the host's, another instance on another track (DESIGN §1).
+- `output.gain` defaults to 0.5, which puts one full-scale carrier at 0 dBFS.
+- `output.carrier_normalization = none | count | sqrt-count`, default `none` (DX7): `count` divides a voice's sum by the number of its graph's carriers, switched off or not, and `sqrt-count` by that number's square root.
+- When the host offers 64-bit ports, the output stays binary64. Otherwise it is rounded to nearest binary32 with no dither: the signal's own floor is far below binary32's resolution. Each product and sum of the output is taken no further than the format's largest finite number, so that a gain, a volume or a pan beyond its scale gives no infinity, and so no NaN.
+- There is no limiter or soft clip; that is the host's business.
+
+Previous: [13. Voices](13-voices.md) · Next: [15. What is removed, and what is kept](15-removed.md)
