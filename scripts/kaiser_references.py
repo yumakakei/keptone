@@ -14,10 +14,16 @@ A Kaiser-windowed halfband of 2d + 1 taps and window beta has h_0 = 1/2, 0 at ev
 sin(pi n/2)/(pi n) I_0(beta sqrt(1 - (n/d)^2))/I_0(beta) (docs/MATH.md §11.2). This script computes those taps at 60
 digits with mpmath's I_0, for designed pairs of d and beta -- d from 1 to 4999, beta from 0 and the least subnormal to
 713.9, just below where I_0(beta) leaves binary64 at about 713.99 -- and for random ones, at the first odd taps, the
-last, the middle one and random ones. It writes crates/keptone-math/tests/data/kaiser.txt: lines "tap" with d and n in
-decimal and beta and h_n as a double-double, every binary64 in hexadecimal.
+last, the middle one and random ones. And for halfbands of Kaiser's estimates of d and beta at attenuations from 20 to
+262 dB, the defaults' stages among them, and random ones, it computes the taps as keptone-math does in binary64, whose
+operations Python's floats round alike, and their stopband's largest magnitude at 30 digits, from a grid of 40 points a
+tap refined by golden sections about its four largest. It writes crates/keptone-math/tests/data/kaiser.txt: lines "tap"
+with d and n in decimal and beta and h_n as a double-double, and lines "peak" with d in decimal, the passband p in
+cycles per sample, beta, the largest magnitude as a double-double and the taps' sum in order, by which the tests know
+that their taps are these, every binary64 in hexadecimal.
 """
 
+import math
 import sys
 from pathlib import Path
 
@@ -37,8 +43,13 @@ HEADER = """\
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Written by scripts/kaiser_references.py with mpmath; do not edit.
-# tap, d and n in decimal, beta and h_n (high, low) as binary64 bits in hexadecimal.
+# tap, d and n in decimal, beta and h_n (high, low); peak, d in decimal, p, beta, the stopband's largest magnitude
+# (high, low) and the taps' sum: binary64 bits in hexadecimal.
 """
+
+# Rust's FRAC_1_PI, the binary64 nearest 1/pi, and 2^-56, where the binary64 taps' series ends.
+FRAC_1_PI = float.fromhex("0x1.45f306dc9c883p-2")
+TINY = 2.0**-56
 
 
 def tap(half: int, beta: float, n: int) -> mpmath.mpf:
@@ -64,6 +75,120 @@ def drawn(randoms: object, low: float, high: float) -> tuple[int, float]:
     return max(1, int(abs(binades(randoms, 0, 12)))), uniform(randoms, low, high)
 
 
+def two_sum(a: float, b: float) -> tuple[float, float]:
+    """a + b as the rounded sum and its error, Knuth's two-sum."""
+    s = a + b
+    a_part = s - b
+    b_part = s - a_part
+    return s, (a - a_part) + (b - b_part)
+
+
+def bessel_i0(q: float) -> float:
+    """I_0(2 sqrt q) as keptone-math's kaiser::taps sums it, in binary64."""
+    total, low, term, j = 1.0, 0.0, 1.0, 1.0
+    while True:
+        term *= q / (j * j)
+        total, error = two_sum(total, term)
+        low += error
+        following = j + 1.0
+        if term <= TINY * total and 2.0 * q <= following * following:
+            return total + low
+        j = following
+
+
+def binary64_taps(half: int, beta: float) -> list[float]:
+    """keptone-math's kaiser::taps(d, beta), operation for operation in binary64."""
+    norm = bessel_i0(0.25 * (beta * beta))
+    scale = beta / (2.0 * float(half))
+    square = scale * scale
+    out = [0.5]
+    for n in range(1, half + 1):
+        if n % 2 == 0:
+            out.append(0.0)
+            continue
+        h = bessel_i0(square * float((half - n) * (half + n))) / norm * FRAC_1_PI / float(n)
+        out.append(h if n % 4 == 1 else -h)
+    return out
+
+
+def plain_sum(values: list[float]) -> float:
+    """The values added from the first, each sum rounded, as Rust's iterator sums them; Python's own sum carries
+    the roundings."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total
+
+
+def kaiser_beta(attenuation: float) -> float:
+    """Kaiser's beta for an attenuation in decibels."""
+    if attenuation > 50.0:
+        return 0.1102 * (attenuation - 8.7)
+    if attenuation >= 21.0:
+        return 0.5842 * (attenuation - 21.0) ** 0.4 + 0.07886 * (attenuation - 21.0)
+    return 0.0
+
+
+def kaiser_half(attenuation: float, transition: float) -> int:
+    """d of Kaiser's length, L = 2d + 1 one less than a multiple of 4 and at least 3."""
+    length = max(3, math.ceil((attenuation - 7.95) / (2.285 * 2 * math.pi * transition) + 1))
+    length += (7 - length % 4) % 4
+    return (length - 1) // 2
+
+
+def stopband_peak(taps: list[float], p: float) -> mpmath.mpf:
+    """The largest |sum c_k cos k theta| over theta in [0, 2 pi p], c_0 = h_0 and c_k = 2 (-1)^k h_k, at 30
+    digits: a grid of 40 points a tap, refined by golden sections about its four largest local maxima."""
+    with mpmath.workdps(30):
+        c = [mpmath.mpf(taps[0])] + [2 * mpmath.mpf(h) * (1 if k % 2 == 0 else -1) for k, h in enumerate(taps) if k]
+        top = 2 * mpmath.pi * mpmath.mpf(p)
+
+        def magnitude(theta: mpmath.mpf) -> mpmath.mpf:
+            x = mpmath.cos(theta)
+            b1 = b2 = mpmath.mpf(0)
+            for ck in reversed(c[1:]):
+                b1, b2 = ck + 2 * x * b1 - b2, b1
+            return abs(c[0] + x * b1 - b2)
+
+        size = 40 * len(taps)
+        values = [magnitude(top * j / size) for j in range(size + 1)]
+        peaks = [j for j in range(size + 1) if values[j] >= max(values[max(j - 1, 0)], values[min(j + 1, size)])]
+        best = max(values)
+        golden = (mpmath.sqrt(5) - 1) / 2
+        for j in sorted(peaks, key=lambda j: -values[j])[:4]:
+            a, b = top * max(j - 1, 0) / size, top * min(j + 1, size) / size
+            for _ in range(80):
+                left, right = b - golden * (b - a), a + golden * (b - a)
+                if magnitude(left) > magnitude(right):
+                    b = right
+                else:
+                    a = left
+            best = max(best, magnitude((a + b) / 2))
+        return +best
+
+
+def peak_cases(randoms: object) -> list[tuple[int, float, float]]:
+    """The halfbands whose stopbands the references measure: d, p and beta."""
+    cases = [
+        (101, 19845.0 / 88200.0, kaiser_beta(152.0)),
+        (61, 20000.0 / 96000.0, kaiser_beta(152.0)),
+        (19, 20000.0 / 192000.0, kaiser_beta(152.0)),
+        (15, 20000.0 / 384000.0, kaiser_beta(156.0)),
+        (179, 19845.0 / 88200.0, kaiser_beta(262.09179540382007)),
+    ]
+    for attenuation in (20.0, 60.0, 100.0, 150.0, 200.0):
+        for p in (0.225, 0.2, 0.1, 0.05, 0.01, 0.24, 0.249):
+            half = kaiser_half(attenuation, 0.5 - 2.0 * p)
+            if half <= 400:
+                cases.append((half, p, kaiser_beta(attenuation)))
+    while len(cases) < 60:
+        p, attenuation = uniform(randoms, 0.001, 0.249), uniform(randoms, 20.0, 250.0)
+        half = kaiser_half(attenuation, 0.5 - 2.0 * p)
+        if half <= 400:
+            cases.append((half, p, kaiser_beta(attenuation)))
+    return cases
+
+
 def main() -> int:
     """Write the references."""
     randoms = splitmix64(0x6B6169736572)
@@ -75,6 +200,10 @@ def main() -> int:
         for n in chosen(half, randoms):
             high, low = double_double(tap(half, beta, n))
             out.append(f"tap {half} {n} " + line([beta, high, low]) + "\n")
+    for half, p, beta in peak_cases(randoms):
+        taps = binary64_taps(half, beta)
+        high, low = double_double(stopband_peak(taps, p))
+        out.append(f"peak {half} " + line([p, beta, high, low, plain_sum(taps)]) + "\n")
     OUTPUT.write_text("".join(out), encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(ROOT)}, {len(out) - 1} lines")
     return 0

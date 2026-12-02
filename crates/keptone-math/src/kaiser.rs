@@ -9,11 +9,25 @@
 //! The decimators' Kaiser-windowed halfbands (docs/MATH.md §11.2), the `fir`
 //! form of `resample.filter`: the ideal halfband's taps under a Kaiser window
 //! \[KAISER\], whose I₀ is summed from its power series. Here are a stage's
-//! taps.
+//! taps, Kaiser's estimates of its window and its length, the bound of its
+//! stopband by Szegő's inequality, and its design for an attenuation.
 
-use core::f64::consts::FRAC_1_PI;
+use core::f64::consts::{FRAC_1_PI, LOG2_10, TAU};
 
 use crate::eft::two_sum;
+use crate::{cos2pi, exp2, log2, sin2pi};
+
+/// u = 2⁻⁵³.
+const U: f64 = f64::EPSILON / 2.0;
+
+/// 20 log₁₀ 2⁵³, the attenuation of u, which no bound of a stopband in
+/// binary64 attests, the floor being at least 4u: a design asked for more than
+/// this starts here, and is the same as one asked for this (MATH §11.2).
+pub const ATTESTED: f64 = 319.091_795_403_820_1;
+
+/// 2²⁰, the largest d whose points [`bound`] places within 37ud of iπ/J, J =
+/// 8d; beyond it their sines no longer tell their places apart that well.
+const LARGEST_HALF: u64 = 1 << 20;
 
 /// 2⁻⁵⁶: once the terms of I₀'s series fall by half at least from one to the
 /// next, the series ends at its first term below this share of its sum.
@@ -70,6 +84,198 @@ pub fn taps(half: u64, beta: f64) -> Option<Vec<f64>> {
     Some(out)
 }
 
+/// Kaiser's estimate of the window's β for an attenuation of A = `attenuation`
+/// decibels \[KAISER\] (MATH §11.2): 0.1102(A − 8.7) above 50 dB,
+/// 0.5842(A − 21)^0.4 + 0.07886(A − 21) from 21 to 50 dB, the power through
+/// [`exp2`] and [`log2`], and 0 below 21 dB, as binary64 computes them.
+#[must_use]
+pub fn beta(attenuation: f64) -> f64 {
+    if attenuation > 50.0 {
+        0.1102 * (attenuation - 8.7)
+    } else if attenuation >= 21.0 {
+        let above = attenuation - 21.0;
+        0.5842_f64.mul_add(exp2(0.4 * log2(above)), 0.078_86 * above)
+    } else {
+        0.0
+    }
+}
+
+/// d of Kaiser's length for an attenuation of A = `attenuation` decibels and a
+/// transition of Δ = `transition` cycles per sample \[KAISER\] (MATH §11.2):
+/// L = 2d + 1 is the least number one less than a multiple of 4, and at least
+/// 3, that is at least (A − 7.95)/(2.285 · 2πΔ) + 1 as binary64 computes it.
+/// `None` where that is not a number or L would exceed 2⁶⁴ − 1.
+#[must_use]
+pub fn half_length(attenuation: f64, transition: f64) -> Option<u64> {
+    let length = (attenuation - 7.95) / (2.285 * TAU * transition) + 1.0;
+    if length.is_nan() || length > 18_446_744_073_709_549_568.0 {
+        return None;
+    }
+    let least = whole(length.max(3.0).ceil());
+    Some((least + (7 - least % 4) % 4 - 1) / 2)
+}
+
+/// What attests the stopband of a Kaiser-windowed halfband (MATH §11.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bound {
+    /// The bound, (M + E)/c, M the largest magnitude at the points: at least
+    /// the stopband's largest magnitude, for the taps as they are.
+    pub value: f64,
+    /// E, which bounds the rounding of each point's sum.
+    pub rounding: f64,
+    /// c, cos(π/16 + 37ud²) taken down by 8u, the share of the stopband's
+    /// largest magnitude that Szegő's inequality guarantees at the points.
+    pub divisor: f64,
+}
+
+/// The bound of the stopband of the halfband of these taps hₙ, n from 0 to
+/// d, whose passband is p = `passband` cycles per input sample (MATH §11.2). With θ =
+/// π − ω the stopband is θ in [0, 2πp], where the response is Σ cₖ cos kθ,
+/// c₀ = h₀ and cₖ = 2(−1)ᵏhₖ, and sin(θ/2) = sin(ψ/2) sin πp makes it a
+/// cosine polynomial H̃(ψ) of degree d on [0, π], whose largest magnitude is
+/// the stopband's; by Szegő's inequality \[SZEGO\] that magnitude times
+/// cos(dρ) is reached at a point within ρ < π/(2d) of every ψ.
+///
+/// The points are ψᵢ = iπ/J, i from 0 to J = 8d. sin² πp, from [`sin2pi`]
+/// of p/2 within 3.92u, is taken up by 8u, so that the points' interval of θ
+/// holds the stopband. A point's λ = −4 sin²(θ/2) is −4 times sin²(ψᵢ/2), from
+/// [`sin2pi`] of the rounded i/(4J) and 1 at i = J, times that: within
+/// 6.92u of its value relatively, which places the point within
+/// 6.92u tan(ψᵢ/2), at most 37ud, of iπ/J, the first and the last exactly,
+/// for d up to 2²⁰. Each H̃(ψᵢ) is summed by Reinsch's modification of Clenshaw's
+/// recurrence from λ, as `kapteyn::series` sums its sines: δₖ = λbₖ₊₁ + cₖ +
+/// δₖ₊₁ and bₖ = δₖ + bₖ₊₁ from k = d down to 1, b and δ 0 above d, and
+/// H̃ = (λ/2)b₁ + (c₀ + δ₁). The steps' roundings reach the sum through the
+/// recurrence's solutions, cos kθ and its differences, of sizes at most 1 and
+/// 2 sin(θ/2), with θ at most π/2, so that, with A = Σ k|cₖ| and B = Σ|cₖ|,
+/// the sum is within u((2 + 2√2)A + (2 + √2)B) to first order, which E =
+/// u(4.9A + 3.5B) + (d + 1)2⁻¹⁰⁷⁴ bounds with the terms of second order and
+/// the steps that underflow, as `scripts/rounding_bounds.py` computes. So the
+/// bound (M + E)/c, M the largest magnitude at the points and c = cos(π/16 +
+/// 37ud²) taken down by 8u below [`cos2pi`]'s error, is at least the stopband's
+/// largest magnitude for the taps as they are, and at most 2 % (0.17 dB) above
+/// it but for E; it is rounded up by its own operations' errors.
+///
+/// `None` where there is no tap but h₀, where d exceeds 2²⁰, where a tap is not
+/// finite, or where p is not in (0, 1/4). It allocates nothing.
+#[must_use]
+pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
+    let half = u64::try_from(taps.len().checked_sub(1)?).ok()?;
+    if half == 0 || half > LARGEST_HALF || !(passband > 0.0 && passband < 0.25) {
+        return None;
+    }
+    if !taps.iter().all(|h| h.is_finite()) {
+        return None;
+    }
+    let d = whole_f64(u128::from(half));
+    let sine = sin2pi(0.5 * passband);
+    let stop = (sine * sine) * 8.0_f64.mul_add(U, 1.0);
+    let divisor = cos2pi((37.0 * U * d) * d / TAU + 1.0 / 32.0) * 8.0_f64.mul_add(-U, 1.0);
+    let (mut weighted, mut sum) = (0.0_f64, 0.0_f64);
+    for (k, &h) in (0_u32..).zip(taps) {
+        let magnitude = if k == 0 { h.abs() } else { 2.0 * h.abs() };
+        weighted += f64::from(k) * magnitude;
+        sum += magnitude;
+    }
+    let rounding = U * 4.9_f64.mul_add(weighted, 3.5 * sum) + (d + 1.0) * f64::from_bits(1);
+    let points = 8 * half;
+    let quarter = whole_f64(u128::from(4 * points));
+    let mut largest = 0.0_f64;
+    for i in 0..=points {
+        let s = if i == points {
+            1.0
+        } else {
+            sin2pi(whole_f64(u128::from(i)) / quarter)
+        };
+        let lambda = -4.0 * (s * s * stop);
+        largest = largest.max(cosine_sum(taps, lambda).abs());
+    }
+    let value = (largest + rounding) / divisor * 4.0_f64.mul_add(U, 1.0);
+    value.is_finite().then_some(Bound {
+        value,
+        rounding,
+        divisor,
+    })
+}
+
+/// Σ cₖ cos kθ, c₀ = h₀ and cₖ = 2(−1)ᵏhₖ, at λ = −4 sin²(θ/2) = `lambda`,
+/// by Reinsch's modification of Clenshaw's recurrence as [`bound`] says.
+fn cosine_sum(taps: &[f64], lambda: f64) -> f64 {
+    let (mut b, mut delta) = (0.0_f64, 0.0_f64);
+    for (k, &h) in taps.iter().enumerate().skip(1).rev() {
+        let c = if k % 2 == 0 { 2.0 * h } else { -2.0 * h };
+        delta += lambda.mul_add(b, c);
+        b += delta;
+    }
+    (0.5 * lambda).mul_add(b, taps[0] + delta)
+}
+
+/// A stage's design (MATH §11.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Design {
+    /// Its taps hₙ, n from 0 to d.
+    pub taps: Vec<f64>,
+    /// Its design attenuation, the decibels for which Kaiser's estimates gave
+    /// it.
+    pub attenuation: f64,
+    /// Its window's β, Kaiser's estimate for its design attenuation.
+    pub beta: f64,
+    /// Its stopband's [`bound`].
+    pub bound: f64,
+    /// Its floor: four times the bound's E and what the taps' rounding can
+    /// change of the response, (5|β| + 6.3)u times the sum of 2|hₙ| over
+    /// n ≥ 1, over the bound's divisor.
+    pub floor: f64,
+}
+
+/// The design of the stage whose passband is p = `passband` cycles per input
+/// sample for an attenuation of A = `attenuation` decibels (MATH §11.2): the
+/// taps of Kaiser's estimates for a design attenuation that starts at A, or,
+/// where 10^(−A/20) lies below the floor of the design for A, or for
+/// [`ATTESTED`] where A is above it, at that floor's attenuation, and rises by
+/// 1 dB at a time until the bound is at most 10^(−A/20), or the floor where
+/// that is larger. Where A asks for more than the floor, the design is so the
+/// first from the floor's attenuation up that reaches its floor.
+///
+/// `None` where p is not in (0, 1/4), where A is not above 0, or where a
+/// design on the way has no taps or no bound.
+#[must_use]
+pub fn design(passband: f64, attenuation: f64) -> Option<Design> {
+    if !(passband > 0.0 && passband < 0.25 && attenuation > 0.0) {
+        return None;
+    }
+    let transition = 0.5 - 2.0 * passband;
+    let target = exp2(-(attenuation * LOG2_10) / 20.0);
+    let mut current = stage(passband, transition, attenuation.min(ATTESTED))?;
+    if target < current.floor {
+        let start = -(20.0 / LOG2_10) * log2(current.floor);
+        current = stage(passband, transition, start)?;
+    }
+    while current.bound > target.max(current.floor) {
+        current = stage(passband, transition, current.attenuation + 1.0)?;
+    }
+    Some(current)
+}
+
+/// The design of Kaiser's estimates for the design attenuation `attenuation`,
+/// with its bound and its floor.
+fn stage(passband: f64, transition: f64, attenuation: f64) -> Option<Design> {
+    let beta = beta(attenuation);
+    let half = half_length(attenuation, transition)?;
+    let taps = taps(half, beta)?;
+    let attest = bound(&taps, passband)?;
+    let weight: f64 = taps.iter().skip(1).map(|h| 2.0 * h.abs()).sum();
+    let changed = 5.0_f64.mul_add(beta.abs(), 6.3) * U * weight + whole_f64(u128::from(half)) * f64::from_bits(4);
+    let floor = 4.0 * (attest.rounding + changed) / attest.divisor;
+    Some(Design {
+        taps,
+        attenuation,
+        beta,
+        bound: attest.value,
+        floor,
+    })
+}
+
 /// I₀(2√q), x = 2√q, by its power series Σ qʲ/(j!)² as [`taps`] says; `None`
 /// where it is not finite.
 fn bessel_i0(q: f64) -> Option<f64> {
@@ -89,6 +295,17 @@ fn bessel_i0(q: f64) -> Option<f64> {
         }
         j = next;
     }
+}
+
+/// A whole binary64 of [0, 2⁶⁴) as an integer.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole binary64 of [0, 2⁶⁴) converts exactly"
+)]
+fn whole(value: f64) -> u64 {
+    value as u64
 }
 
 /// A whole number as binary64, rounded where it is beyond 2⁵³.

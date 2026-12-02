@@ -6,22 +6,28 @@
 // General Public License, version 3 or any later version
 // (LICENSES/GPL-3.0-or-later.txt).
 
-//! The Kaiser-windowed halfbands' taps against mpmath (docs/MATH.md §11.2,
-//! §16): every tap of `tests/data/kaiser.txt`, which
-//! `scripts/kaiser_references.py` computes at 60 digits, within the bound that
-//! `kaiser::taps` documents, for windows from β = 0 to just below where I₀(β)
-//! leaves binary64; and the taps' exact values and their refusals.
+//! The Kaiser-windowed halfbands against mpmath (docs/MATH.md §11.2, §16):
+//! every tap of `tests/data/kaiser.txt`, which `scripts/kaiser_references.py`
+//! computes at 60 digits, within the bound that `kaiser::taps` documents, for
+//! windows from β = 0 to just below where I₀(β) leaves binary64, and the taps'
+//! exact values and their refusals; the bound of every stopband that the
+//! script measures at 30 digits at least its largest magnitude, and within
+//! 0.17 dB of it but for the bound's own rounding; Kaiser's estimates; and the
+//! designs: the defaults' as MATH §11.2 gives them, and every design meeting
+//! its condition first on its way up from its start, the floor's attenuation
+//! where the attenuation asked for lies beyond the floor.
 
 use std::collections::BTreeMap;
 
-use keptone_math::kaiser::taps;
+use keptone_math::kaiser::{ATTESTED, Bound, Design, beta, bound, design, half_length, taps};
+use keptone_math::{cos2pi, exp2, log2, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
 
 /// The taps' bound: (5|β| + 6.3)u of a tap relatively, and 2⁻¹⁰⁷³ where it is
 /// subnormal.
-fn bound(beta: f64, tap: f64) -> f64 {
+fn tap_bound(beta: f64, tap: f64) -> f64 {
     5.0_f64.mul_add(beta.abs(), 6.3) * U * tap.abs() + f64::from_bits(1 << 1)
 }
 
@@ -59,7 +65,7 @@ fn taps_within_their_bound() {
         let h = taps(half, beta).expect("a design whose norm is finite");
         for (n, high, low) in expected {
             let error = ((h[n] - high) - low).abs();
-            let limit = bound(beta, high);
+            let limit = tap_bound(beta, high);
             assert!(
                 error <= limit,
                 "d = {half}, β = {beta:e}, n = {n}: {:e} errs by {error:e}, beyond {limit:e}",
@@ -94,7 +100,7 @@ fn taps_are_exact_where_they_are_whole_or_zero() {
                 let ideal = core::f64::consts::FRAC_1_PI / f64::from(u32::try_from(n).expect("n"));
                 let size = if n % 4 == 1 { tap } else { -tap };
                 assert!(
-                    size >= 0.0 && size <= ideal + bound(beta, ideal),
+                    size >= 0.0 && size <= ideal + tap_bound(beta, ideal),
                     "d = {half}, β = {beta:e}: h{n} = {tap:e}"
                 );
             }
@@ -132,4 +138,290 @@ fn designs_beyond_binary64_are_refused() {
     assert!(taps(5, 713.98).is_some(), "I₀(713.98) is below binary64's largest");
     assert_eq!(taps(5, 713.99), None, "I₀(713.99) is beyond it");
     assert_eq!(taps(u64::MAX, 1.0), None, "memory that cannot be had");
+}
+
+/// The references of a stopband: d, p, β, its largest magnitude as a
+/// double-double and the taps' sum.
+fn peaks() -> Vec<(u64, f64, f64, f64, f64, f64)> {
+    include_str!("data/kaiser.txt")
+        .lines()
+        .map(|line| line.split(' ').collect::<Vec<_>>())
+        .filter(|words| words[0] == "peak")
+        .map(|words| {
+            let half: u64 = words[1].parse().expect("d");
+            (
+                half,
+                bits(words[2]),
+                bits(words[3]),
+                bits(words[4]),
+                bits(words[5]),
+                bits(words[6]),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn bounds_hold_their_stopbands() {
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for (half, passband, beta, high, low, sum) in peaks() {
+        let h = taps(half, beta).expect("a design");
+        // The taps are those whose stopband the script measured.
+        assert_eq!(h.iter().sum::<f64>().to_bits(), sum.to_bits(), "d = {half}, β = {beta}");
+        let Bound {
+            value,
+            rounding,
+            divisor,
+        } = bound(&h, passband).expect("a bound");
+        let peak = high + low;
+        assert!(
+            value >= peak,
+            "d = {half}, p = {passband}: the bound {value:e} below {peak:e}"
+        );
+        // The points may lie just beyond the stopband's edge, where the
+        // response rises at most Σk|cₖ| ≤ E/(4.9u) times the 8u of θ there.
+        let slack = (peak + 4.0 * rounding) / divisor * 8.0_f64.mul_add(U, 1.0);
+        assert!(value <= slack, "d = {half}, p = {passband}: {value:e} beyond {slack:e}");
+        if rounding < 1e-6 * peak {
+            worst = worst.max(20.0 * log2(value / peak) / core::f64::consts::LOG2_10);
+        }
+        count += 1;
+    }
+    assert!(count >= 60, "{count} stopbands");
+    assert!(worst <= 0.17, "the bound {worst} dB above the largest magnitude");
+    println!("bounds at most {worst:.4} dB above their stopbands' largest magnitudes, over {count}");
+}
+
+/// (αx + γ) times the polynomial of these Chebyshev coefficients, cut at degree
+/// 9: x Tₖ = (Tₖ₋₁ + Tₖ₊₁)/2 for k ≥ 1, x T₀ = T₁.
+fn affine(alpha: f64, gamma: f64, q: &[f64; 10]) -> [f64; 10] {
+    let mut x = [0.0; 10];
+    for (k, &c) in q.iter().enumerate() {
+        if k == 0 {
+            x[1] += c;
+        } else {
+            x[k - 1] += c / 2.0;
+            if k + 1 < 10 {
+                x[k + 1] += c / 2.0;
+            }
+        }
+    }
+    let mut out = [0.0; 10];
+    for k in 0..10 {
+        out[k] = alpha.mul_add(x[k], gamma * q[k]);
+    }
+    out
+}
+
+/// Taps of d = 9 whose stopband, in the bound's own ψ, cos θ = (1 − S) +
+/// S cos ψ with S = sin² πp as `kaiser::bound` takes it, is
+/// H̃(ψ) = cos 8ψ − ε(1 − (cos ψ − cos(π/8))²/4), whose envelope lies in
+/// [0, 1] on [−1, 1]: of the Chebyshev series of
+/// P(x) = H̃ at cos ψ = y = (x − (1 − S))/S, cₖ, the taps h₀ = c₀ and
+/// hₖ = (−1)ᵏcₖ/2.
+fn extremal(passband: f64, epsilon: f64) -> Vec<f64> {
+    let sine = sin2pi(0.5 * passband);
+    let s = (sine * sine) * 8.0_f64.mul_add(U, 1.0);
+    let (alpha, gamma) = (1.0 / s, -(1.0 - s) / s);
+    let mut one = [0.0; 10];
+    one[0] = 1.0;
+    let (mut previous, mut current) = (one, affine(alpha, gamma, &one));
+    for _ in 2..=8 {
+        let twice = affine(alpha, gamma, &current);
+        let mut next = [0.0; 10];
+        for k in 0..10 {
+            next[k] = 2.0_f64.mul_add(twice[k], -previous[k]);
+        }
+        (previous, current) = (current, next);
+    }
+    let peak = cos2pi(1.0 / 16.0);
+    let mut shifted = affine(alpha, gamma, &one);
+    shifted[0] -= peak;
+    let mut square = affine(alpha, gamma, &shifted);
+    for k in 0..10 {
+        square[k] = (-peak).mul_add(shifted[k], square[k]);
+    }
+    (0..10)
+        .map(|k| {
+            let c = epsilon.mul_add(0.25_f64.mul_add(square[k], -one[k]), current[k]);
+            if k == 0 {
+                c
+            } else if k % 2 == 0 {
+                c / 2.0
+            } else {
+                -c / 2.0
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn bounds_hold_a_stopband_of_szegos_extreme() {
+    // H̃'s largest magnitude, 1 + ε, lies at ψ = π/8 alone: on the point i = 9
+    // of J = 8d = 72, and midway between two of 36, where cos 8ψ has fallen to
+    // cos(π/9) = 0.940. The even peaks, 1 − ε times the envelope, lie on the
+    // points of both, so that half the points would bound H̃ by about
+    // (0.940 + ε)/0.981 = 1.06, below 1 + ε = 1.1.
+    let epsilon = 0.1;
+    for passband in [0.24, 0.2] {
+        let h = extremal(passband, epsilon);
+        let at = bound(&h, passband).expect("a bound");
+        assert!(
+            at.value >= 1.0 + epsilon - 1e-6,
+            "p = {passband}: the bound {} below 1 + ε",
+            at.value
+        );
+        let most = ((1.0 + epsilon) * (1.0 + 1e-6) + 2.0 * at.rounding) / at.divisor;
+        assert!(at.value <= most, "p = {passband}: the bound {} beyond {most}", at.value);
+    }
+}
+
+#[test]
+fn bounds_refuse_what_they_cannot_attest() {
+    let h = taps(5, 3.0).expect("a design");
+    for passband in [0.0, -0.1, 0.25, 0.3, f64::NAN] {
+        assert_eq!(bound(&h, passband), None, "p = {passband}");
+    }
+    assert_eq!(bound(&[0.5], 0.1), None, "h₀ alone");
+    assert_eq!(bound(&[], 0.1), None, "no taps");
+    let mut wrong = h.clone();
+    wrong[3] = f64::NAN;
+    assert_eq!(bound(&wrong, 0.1), None, "a tap not finite");
+    let mut long = vec![0.0; (1 << 20) + 2];
+    long[0] = 0.5;
+    assert_eq!(bound(&long, 0.1), None, "d beyond 2²⁰");
+    long.pop();
+    assert!(bound(&long[..3], 0.1).is_some());
+}
+
+#[test]
+fn kaiser_estimates() {
+    // β against its formula at 40 digits; the power through exp2 and log2.
+    for (attenuation, exact) in [
+        (150.0, 15.571_26),
+        (50.0, 4.533_514_120_981_248),
+        (30.0, 2.116_624_861_140_98),
+        (21.5, 0.482_170_809_077_687_3),
+    ] {
+        let got = beta(attenuation);
+        assert!(
+            (got - exact).abs() <= 4.0 * U * exact,
+            "β({attenuation}) = {got}, exactly {exact}"
+        );
+    }
+    assert_eq!(beta(21.0), 0.0);
+    assert_eq!(beta(20.9), 0.0);
+    assert_eq!(beta(f64::NAN), 0.0);
+    // (142.05)/(2.285 · 2π · 0.05) + 1 = 198.88…: L = 199, d = 99.
+    assert_eq!(half_length(150.0, 0.05), Some(99));
+    // 196.88… + 1 and so 200, then 203: d = 101.
+    assert_eq!(half_length(152.0, 0.05), Some(101));
+    assert_eq!(half_length(0.0, 0.4), Some(1), "L at least 3");
+    assert_eq!(half_length(f64::NAN, 0.1), None);
+    assert_eq!(half_length(150.0, 0.0), None, "no transition");
+    for (attenuation, transition) in [(60.0, 0.3), (100.0, 0.01), (151.0, 0.0833), (200.0, 0.002)] {
+        let half = half_length(attenuation, transition).expect("a length");
+        assert_eq!(half % 2, 1, "L = 2d + 1 one less than a multiple of 4");
+    }
+    let exact = 20.0 * 53.0 * core::f64::consts::LOG10_2;
+    assert!((ATTESTED - exact).abs() <= 2.0 * U * exact, "20 log₁₀ 2⁵³");
+}
+
+/// The bound and the floor of Kaiser's estimates for a design attenuation, as
+/// `kaiser::design` takes them.
+fn stage(passband: f64, attenuation: f64) -> (f64, f64) {
+    let b = beta(attenuation);
+    let h = taps(half_length(attenuation, 0.5 - 2.0 * passband).expect("d"), b).expect("taps");
+    let at = bound(&h, passband).expect("a bound");
+    let weight: f64 = h.iter().skip(1).map(|x| 2.0 * x.abs()).sum();
+    let half = f64::from(u32::try_from(h.len() - 1).expect("d"));
+    let changed = 5.0_f64.mul_add(b.abs(), 6.3) * U * weight + half * f64::from_bits(4);
+    (at.value, 4.0 * (at.rounding + changed) / at.divisor)
+}
+
+#[test]
+fn designs_meet_their_condition_first_on_their_way() {
+    let mut count = 0;
+    for passband in [0.225, 20000.0 / 96000.0, 0.15, 0.1, 0.05, 0.01] {
+        for attenuation in [20.0, 60.0, 120.0, 150.0, 200.0, 250.0, 300.0, 1000.0] {
+            let Design {
+                taps: h,
+                attenuation: chosen,
+                beta: b,
+                bound: value,
+                floor,
+            } = design(passband, attenuation).expect("a design");
+            let target = exp2(-(attenuation * core::f64::consts::LOG2_10) / 20.0);
+            assert!(value <= target.max(floor), "p = {passband}, A = {attenuation}");
+            assert_eq!(b, beta(chosen));
+            assert_eq!(
+                h,
+                taps(half_length(chosen, 0.5 - 2.0 * passband).expect("d"), b).expect("taps")
+            );
+            // Its start: A, or the floor's attenuation of the design for A, or
+            // for ATTESTED above it.
+            let (_, probe) = stage(passband, attenuation.min(ATTESTED));
+            let start = if target < probe {
+                -(20.0 / core::f64::consts::LOG2_10) * log2(probe)
+            } else {
+                attenuation
+            };
+            let steps = chosen - start;
+            assert!(
+                steps >= 0.0 && steps.fract() == 0.0,
+                "p = {passband}, A = {attenuation}: {chosen} from {start}"
+            );
+            if steps >= 1.0 {
+                let (value, floor) = stage(passband, chosen - 1.0);
+                assert!(
+                    value > target.max(floor),
+                    "p = {passband}, A = {attenuation}: {} met",
+                    chosen - 1.0
+                );
+            }
+            if target < probe {
+                assert!(
+                    chosen < attenuation.min(ATTESTED),
+                    "the floor's design below the probe's"
+                );
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 48);
+}
+
+#[test]
+fn designs_at_the_defaults() {
+    // The last stage at M = 2 from 44.1, 48, 96 and 192 kHz, the passband
+    // 0.45 fₛ up to 20 kHz (MATH §11.2).
+    for (host, attenuation, length) in [
+        (44_100.0, 152.0, 203),
+        (48_000.0, 152.0, 123),
+        (96_000.0, 152.0, 39),
+        (192_000.0, 156.0, 31),
+    ] {
+        let passband = f64::min(0.45 * host, 20_000.0) / (2.0 * host);
+        let d = design(passband, 150.0).expect("a design");
+        assert_eq!(d.attenuation, attenuation, "{host} Hz");
+        assert_eq!(2 * d.taps.len() - 1, length, "{host} Hz");
+        assert!(d.bound <= 3.162_277_660_168_379e-8, "{host} Hz: {}", d.bound);
+    }
+}
+
+#[test]
+fn designs_beyond_the_floor_are_alike() {
+    let passband = 19_845.0 / 88_200.0;
+    let at = design(passband, ATTESTED).expect("a design");
+    for attenuation in [ATTESTED + 1.0, 1e4, 1e300, f64::INFINITY] {
+        assert_eq!(design(passband, attenuation), Some(at.clone()), "A = {attenuation}");
+    }
+    assert!(
+        at.bound <= at.floor && at.taps.len() < 200,
+        "{} taps",
+        2 * at.taps.len() - 1
+    );
+    for (passband, attenuation) in [(0.0, 150.0), (0.25, 150.0), (0.1, 0.0), (0.1, -1.0), (0.1, f64::NAN)] {
+        assert_eq!(design(passband, attenuation), None, "p = {passband}, A = {attenuation}");
+    }
 }

@@ -511,6 +511,42 @@ def kaiser_taps() -> None:
     show("a tap: the constant (u)", constant)
 
 
+def kaiser_bound(sine_relative: mpmath.mpf) -> None:
+    """The bound of a Kaiser-windowed halfband's stopband (keptone-math's kaiser::bound, MATH 11.2). Each point's
+    sum of c_k cos k theta, theta at most pi/2 and t = tan(theta/2) at most 1, from its binary64 lambda, absolute, in
+    units of u A and u B, A = sum k |c_k| and B = sum |c_k|: the computed delta_k and b_k are the exact values of the
+    recurrence with each step's roundings added, rho_k in delta_k, at most u (|lambda b_{k+1} + c_k| + |delta_k|), and
+    sigma_k in b_k, at most u |b_k|; rho_k reaches the sum times cos k theta, at most 1, and sigma_k times
+    cos k theta - cos (k - 1) theta, at most 2 sin(theta/2). As |U_m| <= 1/sin theta and |U_m - U_{m-1}| <=
+    sec(theta/2), |lambda b_{k+1}| sums to at most 2 t A, |delta_k| to sec(theta/2) A, |c_k| to B, and
+    2 sin(theta/2) |b_k| to sec(theta/2) A; the last step rounds c_0 + delta_1, at most c_0 + sec(theta/2) B, and the
+    fused step, at most |H| <= B. Each term grows with t, so that the largest is at t = 1. The terms of second order
+    are below (2.67N + 7.8)u of the first, as kapteyn_series finds for the same recurrence, and the computed A and B
+    within N u of themselves: the constants' rounding up covers both for N below 2^40.
+
+    The points: sin2pi of the rounded i/(4J) is within (1 + s)u of sin(psi_i/2), the argument's rounding moving the
+    sine by at most its own share as |x cot x| <= 1; its square adds a rounding, and the product by S another, so
+    that sin^2(theta/2) is within rho = 2(1 + s) + 2 of the point's at psi_i relatively. A relative change rho of
+    sin^2(psi/2) moves psi by at most rho tan(psi/2)/sqrt((1 - rho u)(1 - rho u tan^2(psi/2))), with
+    tan(psi_i/2) <= cot(pi/(2J)) <= 16d/pi below psi_J = pi, which stays exact: at most the coefficient below times
+    u d for d up to 2^20. S = sin2pi(p/2)^2 is within 2s + 1 of sin^2 pi p, which 8u covers; the divisor's cos2pi
+    errs by s, and its turns' rounding by less than 0.1u."""
+    root2 = mpmath.sqrt(2)
+    first_a = 2 + 2 * root2
+    first_b = 2 + root2
+    rho = 2 * (1 + sine_relative) + 2
+    largest = 2**20
+    tangent = 16 * mpmath.mpf(largest) / mpmath.pi
+    root = 1 / mpmath.sqrt((1 - rho * U) * (1 - rho * U * tangent**2))
+    print("The bound of a Kaiser-windowed halfband's stopband:")
+    show("a point's sum: the coefficient of u A", first_a)
+    show("a point's sum: the coefficient of u B", first_b)
+    show("a point's sin^2(theta/2), relatively (u)", rho)
+    show("the root at d = 2^20", root)
+    show("a point's place: the coefficient of u d", rho * 16 / mpmath.pi * root)
+    show("sin^2 pi p, relatively (u)", 2 * sine_relative + 1)
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -614,6 +650,7 @@ def main() -> int:
     halfband_nome(sine_relative)
     halfband_response(sine_relative)
     kaiser_taps()
+    kaiser_bound(sine_relative)
     return 0
 
 
