@@ -22,8 +22,10 @@ double-double, and lines "order" with p, A, N in decimal and the relative distan
 2(log2 e - 2 - log2(1 - e))/log2 q from the nearest odd number, every binary64 in hexadecimal. It also writes,
 for twenty designs, each coefficient a_c through mpmath's sn at 100 digits, lines "coefficient" with p, N and c in
 decimal, a_c as a double-double and its bound in u, which rounding analysis gives at its exact values as
-halfband::coefficients computes it, in the nome of k or of k'; and each design's delay at 0 Hz from them, lines
-"delay".
+halfband::coefficients computes it, in the nome of k or of k'; each design's delay at 0 Hz from them, lines "delay";
+and, with the coefficients rounded to binary64 within [0, 1 - u], at 50 digits, its response at ten frequencies,
+lines "response", and its stopband's peak power and where it lies, lines "peak", each peak checked against the exact
+design's k1/(1 + k1) within what rounding the coefficients can change.
 """
 
 import sys
@@ -292,6 +294,44 @@ def coefficient_references(p: float, n: int) -> list[tuple[mpmath.mpf, mpmath.mp
         return out
 
 
+def response(coefficients: list[float], turns: mpmath.mpf) -> mpmath.mpc:
+    """H = (A0(z^2) + z^-1 A1(z^2))/2 at z = e^(2 pi i t), the paths the products of their sections, odd-numbered
+    in path 0, at the working precision."""
+    z2 = mpmath.expjpi(-4 * turns)
+    paths = [mpmath.mpc(1), mpmath.mpc(1)]
+    for c, a in enumerate(coefficients):
+        paths[c % 2] *= (a + z2) / (1 + a * z2)
+    return (paths[0] + mpmath.expjpi(-2 * turns) * paths[1]) / 2
+
+
+def peak(coefficients: list[float], p: float) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """The stopband's peak power over [1/2 - p, 1/2] and where it lies: a grid of 64 points a coefficient, then a
+    golden-section search, 80 steps, about each of its four largest interior points."""
+    low, high = mpmath.mpf(1) / 2 - mpmath.mpf(p), mpmath.mpf(1) / 2
+    grid = 64 * len(coefficients) + 64
+    values = [abs(response(coefficients, low + (high - low) * j / grid)) ** 2 for j in range(grid + 1)]
+    best = max((v, low + (high - low) * j / grid) for j, v in enumerate(values))
+    golden = (mpmath.sqrt(5) - 1) / 2
+    for j in sorted(range(1, grid), key=lambda i: -values[i])[:4]:
+        a, b = low + (high - low) * (j - 1) / grid, low + (high - low) * (j + 1) / grid
+        for _ in range(80):
+            c1, c2 = b - golden * (b - a), a + golden * (b - a)
+            if abs(response(coefficients, c1)) > abs(response(coefficients, c2)):
+                b = c2
+            else:
+                a = c1
+        middle = (a + b) / 2
+        best = max(best, (abs(response(coefficients, middle)) ** 2, middle))
+    return best
+
+
+def stopband_theory(p: float, n: int) -> mpmath.mpf:
+    """k1/(1 + k1), k1 = theta2(0, q^N)^2/theta3(0, q^N)^2, the exact design's stopband peak power."""
+    q1 = nome(p) ** n
+    k1 = (mpmath.jtheta(2, 0, q1) / mpmath.jtheta(3, 0, q1)) ** 2
+    return k1 / (1 + k1)
+
+
 def main() -> int:
     """Write the references."""
     mpmath.mp.dps = 60
@@ -324,6 +364,24 @@ def main() -> int:
             lines.append(f"coefficient {line([p])} {n} {c} {line([*double_double(a), float(bound)])}")
             delay += 2 * (1 - a) / (1 + a)
         lines.append(f"delay {line([p])} {n} {line([*double_double((delay + 1) / 2)])}")
+        exact = [a for a, _ in coefficient_references(p, n)]
+        # Rounded to binary64 and kept within [0, 1 - u], as halfband::coefficients keeps them.
+        rounded = [min(float(a), 1 - 2.0**-53) for a in exact]
+        # Rounding a coefficient moves H by at most its change over (1 - a)^2, a section's derivative in a being
+        # (1 - z^-4)/(1 + a z^-2)^2, of size at most 2/(1 - a)^2, and H halving it.
+        moved = sum(abs(a - mpmath.mpf(r)) / (1 - a) ** 2 for a, r in zip(exact, rounded, strict=True))
+        with mpmath.workdps(50):
+            turns = [mpmath.mpf(x) for x in (0.0, p / 2, p, 0.125, 0.25 - 2.0**-30, 0.25, 0.3, 0.5 - p, 0.45, 0.5)]
+            for x in turns:
+                h = response(rounded, x)
+                lines.append(
+                    f"response {line([p])} {n} {line([float(x), *double_double(h.real), *double_double(h.imag)])}"
+                )
+            power, where = peak(rounded, p)
+            theory = stopband_theory(p, n)
+            if abs(mpmath.sqrt(power) - mpmath.sqrt(theory)) > moved * (1 + mpmath.mpf(10) ** -6):
+                raise ValueError(f"the stopband's peak at p = {p}, N = {n}: {power} against k1/(1 + k1) = {theory}")
+            lines.append(f"peak {line([p])} {n} {line([float(where), *double_double(power)])}")
     OUTPUT.write_text(HEADER + "\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {len(lines)} references to {OUTPUT.relative_to(ROOT)}")
     return 0

@@ -11,7 +11,7 @@
 //! \[HIIR\]'s formulas, with the nome computed exactly from Jacobi's λ of the
 //! selectivity or of its complement, whichever gives the smaller nome. Here
 //! are a stage's nome, the order that an attenuation asks of it, its
-//! coefficients and its delay at 0 Hz.
+//! coefficients, its delay at 0 Hz and its response.
 
 use core::f64::consts::{FRAC_1_SQRT_2, LOG2_10};
 
@@ -316,6 +316,49 @@ fn far(exponent: f64, index: u128, size: u128) -> (f64, f64) {
 pub fn delay(coefficients: &[f64]) -> f64 {
     let sections: f64 = coefficients.iter().map(|&a| 2.0 * (1.0 - a) / (1.0 + a)).sum();
     f64::midpoint(sections, 1.0)
+}
+
+/// The response H = (A₀(z²) + z⁻¹A₁(z²))/2 at z = e^(2πit), t = `turns` cycles
+/// per input sample, of the elliptic halfband stage of these coefficients
+/// (MATH §11.2), each path the product of its sections (a + z⁻²)/(1 + az⁻²), as
+/// (real, imaginary) parts. A section is
+///
+/// ((2(1 + a²) cos²ω − (1 − a)²) − i sin 2ω (1 − a)(1 + a))/((1 − a)² + 4a cos²ω)
+///
+/// at ω = 2πt, the plain form's 2a + cos 2ω (1 + a²) and 1 + 2a cos 2ω + a²
+/// written so that they do not cancel where cos 2ω nears −1 and a nears 1,
+/// which the halfband's middle and its last coefficients bring together: each
+/// term is at most twice the denominator, so that a section, of size 1, errs
+/// by at most σ = 24.2u; each fused product of a path's sections adds σ and 2u,
+/// z⁻¹ errs by sin2pi's 1.46u, and the sum of the paths rounds each part once,
+/// so that H is within ((σ + 2)n + 5.46)u/2 ≤ 13.1nu + 2.73u of its value
+/// absolutely, n the coefficients' number, as `scripts/rounding_bounds.py`
+/// computes. It allocates nothing.
+#[must_use]
+pub fn response(coefficients: &[f64], turns: f64) -> (f64, f64) {
+    let (cosine, sine) = (cos2pi(turns), sin2pi(turns));
+    let double = sin2pi(2.0 * turns);
+    let mut paths = [(1.0_f64, 0.0_f64); 2];
+    for (c, &a) in coefficients.iter().enumerate() {
+        let below = 1.0 - a;
+        let square = below * below;
+        let real = (2.0 * a.mul_add(a, 1.0) * cosine).mul_add(cosine, -square);
+        let imaginary = -(double * (below * (1.0 + a)));
+        let denominator = (4.0 * a * cosine).mul_add(cosine, square);
+        let section = (real / denominator, imaginary / denominator);
+        let path = &mut paths[c % 2];
+        *path = (
+            path.0.mul_add(section.0, -(path.1 * section.1)),
+            path.0.mul_add(section.1, path.1 * section.0),
+        );
+    }
+    let [first, second] = paths;
+    // z⁻¹A₁ with z⁻¹ = cos ω − i sin ω.
+    let later = (
+        cosine.mul_add(second.0, sine * second.1),
+        cosine.mul_add(second.1, -(sine * second.0)),
+    );
+    (f64::midpoint(first.0, later.0), f64::midpoint(first.1, later.1))
 }
 
 /// 1 − 2⁻⁵³, the largest binary64 below 1, above which no coefficient is

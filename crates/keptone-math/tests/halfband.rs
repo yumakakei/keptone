@@ -12,13 +12,16 @@
 //! the bound that `halfband::nome` documents, MATH's sweep of 600 transitions
 //! among them; the order of the binary64 nome for attenuations from 10⁻³ to
 //! 10⁶ dB the least odd number of the exact condition, the defaults' among them;
-//! and the coefficients against mpmath's through sn, each within the bound that
-//! the script writes beside it from rounding analysis, and the stages' delays at
-//! 0 Hz, the defaults' as MATH §11.2 gives them.
+//! the coefficients against mpmath's through sn, each within the bound that the
+//! script writes beside it from rounding analysis, and the stages' delays at 0
+//! Hz, the defaults' as MATH §11.2 gives them; and the response of the designs'
+//! coefficients rounded to binary64 against mpmath's, at their stopbands' peaks
+//! too, every design's stopband attenuated as its order asks, and the stages
+//! power complementary.
 
 use std::collections::BTreeMap;
 
-use keptone_math::halfband::{coefficients, delay, nome, order};
+use keptone_math::halfband::{coefficients, delay, nome, order, response};
 use keptone_math::log2;
 
 /// u = 2⁻⁵³.
@@ -253,4 +256,143 @@ fn coefficient_domains() {
         assert!(a.iter().all(|a| (0.0..1.0).contains(a)), "p = {p:e}: {a:?}");
     }
     assert_eq!(delay(&[]), 0.5, "path 1's one sample, halved");
+}
+
+/// [`response`]'s bound for n coefficients: ((σ + 2)n + 5.46)u/2, σ = 24.2.
+fn response_bound(n: usize) -> f64 {
+    let n = f64::from(u32::try_from(n).expect("small"));
+    26.2_f64.mul_add(n, 5.46) * U / 2.0
+}
+
+/// The designs' coefficients as the references round them to binary64,
+/// within [0, 1 − u] as `coefficients` keeps them.
+fn rounded(designs: &Designs, p: f64, n: u64) -> Vec<f64> {
+    designs[&(p.to_bits(), n)].iter().map(|r| r.0.min(1.0 - U)).collect()
+}
+
+#[test]
+fn responses_within_their_bound() {
+    let designs = designs();
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for words in lines("response") {
+        let (p, n): (f64, u64) = (bits(words[1]), words[2].parse().expect("an order"));
+        let a = rounded(&designs, p, n);
+        let turns = bits(words[3]);
+        let (re, re_lo, im, im_lo) = (bits(words[4]), bits(words[5]), bits(words[6]), bits(words[7]));
+        let h = response(&a, turns);
+        let error = ((h.0 - re) - re_lo).hypot((h.1 - im) - im_lo);
+        let bound = response_bound(a.len());
+        assert!(
+            error <= bound,
+            "p = {p}, N = {n}, t = {turns}: H errs by {error:e}, beyond {bound:e}"
+        );
+        worst = worst.max(error / bound);
+        count += 1;
+    }
+    assert!(count >= 100, "{count} responses");
+    println!("responses: the worst {worst:.3} of the bound, over {count}");
+}
+
+#[test]
+fn stopband_peaks() {
+    let designs = designs();
+    let mut count = 0;
+    for words in lines("peak") {
+        let (p, n): (f64, u64) = (bits(words[1]), words[2].parse().expect("an order"));
+        let a = rounded(&designs, p, n);
+        let (at, power) = (bits(words[3]), bits(words[4]) + bits(words[5]));
+        // At the exact peak, |H| is the peak's root within the response's bound.
+        let h = response(&a, at);
+        let error = (h.0.hypot(h.1) - power.sqrt()).abs();
+        assert!(
+            error <= response_bound(a.len()),
+            "p = {p}, N = {n}: |H| = {} at the peak",
+            h.0.hypot(h.1)
+        );
+        count += 1;
+    }
+    assert!(count >= 12, "{count} peaks");
+}
+
+/// The stopband's peak power of these coefficients over [1/2 − p, 1/2]: a grid
+/// of 64 points a coefficient, then a golden-section search of 80 steps about
+/// each of its four largest interior points.
+fn peak(a: &[f64], p: f64) -> f64 {
+    let power = |t: f64| {
+        let h = response(a, t);
+        h.0.mul_add(h.0, h.1 * h.1)
+    };
+    let (low, width) = (0.5 - p, p);
+    let grid = 64 * a.len() + 64;
+    let step = width / f64::from(u32::try_from(grid).expect("small"));
+    let values: Vec<f64> = (0..=grid)
+        .map(|j| power(step.mul_add(f64::from(u32::try_from(j).expect("small")), low)))
+        .collect();
+    let mut best = values.iter().copied().fold(0.0, f64::max);
+    let mut order: Vec<usize> = (1..grid).collect();
+    order.sort_by(|&i, &j| values[j].total_cmp(&values[i]));
+    let golden = (5.0_f64.sqrt() - 1.0) / 2.0;
+    for &j in order.iter().take(4) {
+        let index = f64::from(u32::try_from(j).expect("small"));
+        let (mut left, mut right) = (step.mul_add(index - 1.0, low), step.mul_add(index + 1.0, low));
+        for _ in 0..80 {
+            let (c1, c2) = (
+                golden.mul_add(-(right - left), right),
+                golden.mul_add(right - left, left),
+            );
+            if power(c1) > power(c2) {
+                right = c2;
+            } else {
+                left = c1;
+            }
+        }
+        best = best.max(power(f64::midpoint(left, right)));
+    }
+    best
+}
+
+#[test]
+fn designs_meet_their_attenuation() {
+    let mut count = 0;
+    for p in [
+        19845.0 / 88200.0,
+        20000.0 / 96000.0,
+        20000.0 / 192_000.0,
+        20000.0 / 384_000.0,
+        0.01,
+        0.249,
+    ] {
+        for attenuation in [20.0, 60.0, 100.0, 150.0, 200.0] {
+            let n = order(nome(p).expect("a passband"), attenuation).expect("an order");
+            let a = coefficients(p, n).expect("a design");
+            let root = peak(&a, p).sqrt() + response_bound(a.len());
+            let limit = 10.0_f64.powf(-attenuation / 10.0);
+            assert!(
+                root * root <= limit,
+                "p = {p}, A = {attenuation}: N = {n}, peak {:e}",
+                root * root
+            );
+            count += 1;
+        }
+    }
+    println!("designs: {count} meet their attenuation");
+}
+
+#[test]
+fn power_complementary() {
+    // |H(t)|² + |H(1/2 − t)|² = 1 for any real coefficients, the paths being
+    // allpass: within 2δ(|H(t)| + |H(1/2 − t)|) + 2δ², δ the response's bound,
+    // and 6u for the sum's own roundings, hypot's 1 ulp a size twice and two.
+    for (passband, size) in [(19845.0 / 88200.0, 25), (0.25 - 1e-6, 99)] {
+        let design = coefficients(passband, size).expect("a design");
+        let delta = response_bound(design.len());
+        for step in 0..=200 {
+            let turns = 0.25 * f64::from(step) / 200.0;
+            let (low, high) = (response(&design, turns), response(&design, 0.5 - turns));
+            let (lower, upper) = (low.0.hypot(low.1), high.0.hypot(high.1));
+            let sum = lower.mul_add(lower, upper * upper);
+            let bound = 2.0 * delta * (lower + upper) + 2.0 * delta * delta + 6.0 * U;
+            assert!((sum - 1.0).abs() <= bound, "p = {passband}, t = {turns}: {sum}");
+        }
+    }
 }

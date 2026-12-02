@@ -464,6 +464,30 @@ def halfband_nome(sine_relative: mpmath.mpf) -> None:
     show("q at e^-pi, k > 1/sqrt 2 (u)", mpmath.log(2) * (mpmath.pi / mpmath.log(2)) * exponent + mpmath.mpf("1.86"))
 
 
+def halfband_response(sine_relative: mpmath.mpf) -> None:
+    """The response of an elliptic halfband stage (keptone-math's halfband::response, MATH 11.2), absolute, in u,
+    the coefficients exact and in (0, 1). A section's real part's numerator 2(1 + a^2) cos^2 - (1 - a)^2 takes
+    1 + a^2 (u), the products by cos (u and the cosine's error each), the fused step (u) and (1 - a)^2 (3u); its
+    terms are at most 2 and 1 times the denominator 4a cos^2 + (1 - a)^2, which errs by at most 4.91u of itself
+    (its two positive terms' errors and its rounding); the imaginary part's -sin 2w (1 - a)(1 + a) errs by 4u and
+    the sine's. So a section, of size 1, errs in its real part by 2 (2 + 2s) + 3 plus its size times the
+    denominator's error and the quotient's u, and in its imaginary part by its size times 4 + s, the denominator's
+    and the quotient's; sigma bounds their Euclidean sum on the unit circle. Each fused complex product of a path
+    adds sigma of its section and 2u of its own; z^-1 errs by s; the sum rounds each part once; the halving is
+    exact. So H errs by at most ((sigma + 2) n + s + 4)/2."""
+    s = sine_relative
+    denominator = max(1 + 2 * s, mpmath.mpf(3)) + 1
+    real_fixed = 2 * (2 + 2 * s) + 3
+    real_scaled = denominator + 2
+    imaginary_scaled = 4 + s + denominator + 1
+    sigma = real_fixed + max(real_scaled, imaginary_scaled)
+    print("The response of an elliptic halfband stage, absolute:")
+    show("the denominator, relatively (u)", denominator)
+    show("a section, sigma (u)", sigma)
+    show("H: the coefficient of n (u)", (sigma + 2) / 2)
+    show("H: the constant (u)", (s + 4) / 2)
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -565,6 +589,7 @@ def main() -> int:
     kapteyn_series(sine_relative)
     fourier(sine_relative)
     halfband_nome(sine_relative)
+    halfband_response(sine_relative)
     return 0
 
 

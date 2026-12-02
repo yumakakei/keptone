@@ -36,8 +36,8 @@
 //! pitch moves smoothly (MATH §2.5, §4.7), for n from 3 to 16, in
 //! [`quadrature`]; the discrete Fourier transform of the alias metric's
 //! spectra (MATH §12.6, §16.1), in [`fft`]; and the nome, the order, the
-//! coefficients and the delay of the decimators' elliptic halfbands (MATH
-//! §11.2), in [`halfband`].
+//! coefficients, the delay and the response of the decimators' elliptic
+//! halfbands (MATH §11.2), in [`halfband`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use
