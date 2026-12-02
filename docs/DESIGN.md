@@ -101,7 +101,7 @@ assets/themes/      the built-in themes (*.keptone-theme), embedded in keptone-u
 | Crate | Role | `unsafe` | Depends on |
 | --- | --- | --- | --- |
 | keptone-cpu | Features and level in effect; `KEPTONE_ISA=<level>` caps it and `KEPTONE_KERNELS=portable` forces the reference (kiral's `Request`). | forbid | std |
-| keptone-math | Reference functions (MATH §9, §10, §12), all `#[inline]`, all scalar binary64 with `mul_add`. | forbid | — |
+| keptone-math | Reference functions (MATH §9, §10, §11.2's designs, §12), all `#[inline]`, all scalar binary64 with `mul_add`. | forbid | — |
 | keptone-kernels | Vector forms, one module per architecture (§10). Each call into assembly is one `unsafe` block whose comment says what was checked. | per-arch modules only | keptone-cpu, keptone-math |
 | keptone-model | Typed patch model, every number any finite binary64 (MATH §0.5); the operator graph, of any number of operators, with the DX7's 32 algorithms as graphs (MATH §8); DX7 codecs (1-voice, 32-voice packed, the DX7II's supplements, performances, system set-up, micro tunings and fractional scalings, the TX802's performances and system set-up, the DX1's and the TX7's performances, parameter change incl. function group 2, the DX7's panel switches, the DX7II's switch remote and supplements, and the TX7's changes, request messages); parts and patches as Keptone plays them, the settings of MATH §17, and the parameters' stable IDs and names (§7.4); native state (docs/STATE-FORMAT.md); `.scl` and `.kbm`. | forbid | keptone-math (checksums need nothing else) |
 | keptone-engine | MATH §1–§14, parts among them (§6.4). Owns no threads and allocates only in `prepare()`. | forbid | keptone-math, keptone-kernels, keptone-model |

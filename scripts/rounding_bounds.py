@@ -421,6 +421,49 @@ def fourier(sine_relative: mpmath.mpf) -> None:
     show("((1 + eta)^t - 1)/t at t = 64 (u)", ((1 + eta) ** 64 - 1) / 64 / u)
 
 
+def halfband_nome(sine_relative: mpmath.mpf) -> None:
+    """The nome of an elliptic halfband stage (keptone-math's halfband::nome, MATH 11.2), relative, in u, inputs
+    exact. tan pi p is sin2pi over cos2pi of p/2, k its square; Delta = 1/2 - 2p rounds once, which moves sin pi Delta
+    by at most u of itself (|x cot x| <= 1 below pi/2), sin2pi adds its own, the square root halves them and rounds,
+    and k' divides it by the rounded square of the cosine. Where k <= 1/sqrt 2, lambda = (k k)/2 over (1 + k')
+    (1 + sqrt k')^2: 1 + k' takes at most half of k''s error and rounds, as 1 + sqrt k' does of the root's, the
+    square doubles its error and rounds, and the product and the quotient round. Elsewhere Delta is exact, 2p lying in
+    [1/4, 1], and the complement's lambda is half of sin2pi over cos2pi of Delta/4. Jacobi's last step
+    q <- lambda (1 + 2q^4)/(1 + q^8) adds 4u, its fused steps, product and quotient rounding once each, q^4's error
+    weighing 2q^4 < 7e-6 of its sum, and the steps' residue and the terms left out below 1.5e-19 and 3.2e-22 of q.
+    log2 q' errs by q''s error over ln 2 and by its own 0.81 ulp, at most 1.62u of itself, |log2 q'| being at least
+    pi log2 e; (pi log2 e)^2, correctly rounded, and the quotient add 2u; and q = 2^(log2 q) errs by ln 2 |log2 q|
+    times that and by exp2's 0.93 ulp, 1.86u."""
+    s = sine_relative
+    tangent = 2 * s + 1
+    k = 2 * tangent + 1
+    sine = 1 + s
+    complement = sine / 2 + 1 + (2 * s + 1) + 1
+    root = complement / 2 + 1
+    denominator = (complement / 2 + 1) + (2 * (root / 2 + 1) + 1) + 1
+    lam = (2 * k + 1) + denominator + 1
+    q = mpmath.exp(-mpmath.pi)
+    fourth = 4 * (lam + 5) + 3
+    rest = 2 * q**4 * fourth + mpmath.mpf("1.5e-19") / U + mpmath.mpf("3.2e-22") / U
+    step = 4 + rest
+    complement_lambda = 2 * s + 1
+    complement_q = complement_lambda + step
+    log_absolute = complement_q / mpmath.log(2)
+    log_relative = log_absolute / (mpmath.pi / mpmath.log(2)) + mpmath.mpf("1.62")
+    exponent = log_relative + 2
+    print("The nome of an elliptic halfband stage, relative:")
+    show("k (u)", k)
+    show("k' (u)", complement)
+    show("lambda, k <= 1/sqrt 2 (u)", lam)
+    show("q, k <= 1/sqrt 2 (u)", lam + step)
+    show("the complement's lambda (u)", complement_lambda)
+    show("q' (u)", complement_q)
+    show("log2 q', absolute, beside 1.62u |log2 q'| (u)", log_absolute)
+    show("log2 q', relative, at most (u)", log_relative)
+    show("log2 q, relative (u)", exponent)
+    show("q at e^-pi, k > 1/sqrt 2 (u)", mpmath.log(2) * (mpmath.pi / mpmath.log(2)) * exponent + mpmath.mpf("1.86"))
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -521,6 +564,7 @@ def main() -> int:
     kepler_sides(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     kapteyn_series(sine_relative)
     fourier(sine_relative)
+    halfband_nome(sine_relative)
     return 0
 
 
