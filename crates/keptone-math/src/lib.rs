@@ -28,7 +28,8 @@
 //! `adaa.tau2`; and the feedback operator of MATH §9: the solver of Kepler's
 //! equation, [`kepler::solve`], whose residual is within 4u max(1, |Φ|), and
 //! the coefficients of its Fourier series, the Kapteyn series, by a DFT and in
-//! tables of Chebyshev series in β, with the bounds of their tail, in
+//! tables of Chebyshev series in β, with the bounds of their tail, and the
+//! series' sum by Reinsch's modification of Clenshaw's recurrence, in
 //! [`kapteyn`]; the error-free transformations that these are built on and
 //! that the engine shares, in [`eft`]; and the n-point Gauss–Legendre rules on
 //! which the engine integrates the phase and the envelopes' progress where the

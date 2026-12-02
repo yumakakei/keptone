@@ -16,7 +16,9 @@
 //! \[BOOST-TRAP\]. Kapteyn's inequality, |Jₙ(nβ)| ≤ Ω(β)ⁿ \[DLMF-10.14
 //! (10.14.8)\], bounds the series' tail, and so the number of terms to keep. A
 //! [`Table`] holds each aₙ as a Chebyshev series in β on [0, βₘₐₓ], built at
-//! activation and evaluated by Clenshaw's recurrence without allocating.
+//! activation and evaluated by Clenshaw's recurrence without allocating; and
+//! [`series`] sums a series of sines, the table's among them, by Clenshaw's
+//! recurrence with Reinsch's modification.
 
 use core::f64::consts::LOG2_E;
 
@@ -239,6 +241,54 @@ impl Table {
         out[held..].fill(0.0);
         Some(held)
     }
+}
+
+/// Σ cₙ sin 2πnθ for n from 1 to N, cₙ = `coefficients[n − 1]` and θ =
+/// `turns`: the series of MATH §9.5, summed by Clenshaw's recurrence with
+/// Reinsch's modification. θ is reduced exactly to r in [−1/2, 1/2], x = 2πr.
+/// For |r| ≤ 1/4, λ = −4 sin² πr, dₖ = λbₖ₊₁ + cₖ + dₖ₊₁ and bₖ = dₖ + bₖ₊₁,
+/// from k = N down, b and d 0 above N; otherwise μ′ = 4 cos² πr,
+/// eₖ = μ′bₖ₊₁ + cₖ − eₖ₊₁ and bₖ = eₖ − bₖ₊₁. The sum is b₁ sin x. Clenshaw's
+/// own recurrence, bₖ = cₖ + 2 cos x · bₖ₊₁ − bₖ₊₂, loses 2 − 2 cos x near
+/// x = 0 and 2 + 2 cos x near x = π, which λ and μ′ hold, from the sine and the
+/// cosine of half the angle; and the second form is the first at π − |x| for
+/// the coefficients (−1)ⁿ⁺¹cₙ, with the same roundings, so that one bound
+/// holds for every θ.
+///
+/// With A = Σ n|cₙ| and B = Σ|cₙ|, the sum is within u(8.8A + 3.5B) of the
+/// exact sum at the binary64 θ, and (N + 1)·2⁻¹⁰⁷⁵ more where steps underflow.
+/// To first order, with x′ = min(|x|, π − |x|), at most π/2: the steps'
+/// roundings reach the sum through the recurrence's solutions, sin kx and its
+/// differences, and add u(2 tan(x′/2) + 2 sec(x′/2))A + uB; the error of λ or
+/// μ′, 3.92u of it, is a change of x that adds 3.92u tan(x′/2)·A; and the
+/// product by sin x adds its sine's 1.46u and its own rounding, 2.46u·B. That
+/// is 8.75u·A + 3.46u·B at x′ = π/2, where each term is largest, as
+/// `scripts/rounding_bounds.py` computes; the terms of second order, below
+/// (2.67N + 7.8)u of it, are within the constants' rounding up for N below
+/// 2⁴⁰. For the Kapteyn coefficients A = Σ naₙ = 1/(1 − β) and B ≤ A, so that
+/// their series errs by at most 12.3u/(1 − β), whatever weights in [0, 1] its
+/// coefficients take. The sum is finite wherever 4A is, and 0 where N is 0 or
+/// r is 0 or ±1/2; it allocates nothing.
+#[must_use]
+pub fn series(coefficients: &[f64], turns: f64) -> f64 {
+    let r = turns - turns.round_ties_even();
+    let (mut b, mut d) = (0.0_f64, 0.0_f64);
+    if r.abs() <= 0.25 {
+        let s = sin2pi(0.5 * r);
+        let lambda = -4.0 * (s * s);
+        for &c in coefficients.iter().rev() {
+            d += lambda.mul_add(b, c);
+            b += d;
+        }
+    } else {
+        let s = cos2pi(0.5 * r);
+        let mu = 4.0 * (s * s);
+        for &c in coefficients.iter().rev() {
+            d = mu.mul_add(b, c) - d;
+            b = d - b;
+        }
+    }
+    b * sin2pi(r)
 }
 
 /// The Chebyshev series of every aₙ from its values at the M + 1

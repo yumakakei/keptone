@@ -13,10 +13,24 @@
 //! (`feedback.series_beta_max` = 0.8, `feedback.series_epsilon` = 2⁻⁵³) at
 //! points of its domain between those it was built from and at its end. The
 //! same references hold Kapteyn's inequality and the tail bound to account.
+//!
+//! The sums of sines of [`series`] are measured against mpmath's
+//! (`tests/data/series.txt`, from the same script) within their bound, and the
+//! series of the table, summed so, against the point form of §9.4 (MATH §16,
+//! "Series vs point solution").
 
+mod common;
+
+use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
-use keptone_math::kapteyn::{Table, coefficients, omega, tail_bound, terms};
+use common::{SplitMix64, ulp};
+use keptone_math::kapteyn::{Table, coefficients, omega, series, tail_bound, terms};
+use keptone_math::kepler::{DEFAULT_MAX_ITERATIONS, solve};
+use keptone_math::sin2pi;
+
+/// u = 2⁻⁵³.
+const U: f64 = f64::EPSILON / 2.0;
 
 /// ε = 2⁻⁵³, the default of `feedback.series_epsilon`.
 const EPSILON: f64 = f64::EPSILON / 2.0;
@@ -115,4 +129,133 @@ fn kapteyn_inequality_and_the_tail_bound() {
     }
     // N_K of the defaults: 366, as the same bound gives it at 40 digits in mpmath.
     assert_eq!(terms(0.8, EPSILON), Some(366));
+}
+
+/// [`series`]'s bound for these coefficients: u(8.8A + 3.5B) and (N + 1)·2⁻¹⁰⁷⁴,
+/// above its (N + 1)·2⁻¹⁰⁷⁵ for the underflows, with A = Σ n|cₙ| and B = Σ|cₙ|
+/// raised by 2⁻⁴⁰ of themselves for their own roundings here, below Nu of them
+/// for the N of these tests.
+fn series_bound(c: &[f64]) -> f64 {
+    let (mut a, mut b) = (0.0_f64, 0.0_f64);
+    for (n, &x) in (1_u32..).zip(c) {
+        a = f64::from(n).mul_add(x.abs(), a);
+        b += x.abs();
+    }
+    let count = f64::from(u32::try_from(c.len()).expect("small"));
+    U * 8.8_f64.mul_add(a, 3.5 * b) * (1.0 + 2.0_f64.powi(-40)) + (count + 1.0) * f64::from_bits(1)
+}
+
+/// The N coefficients as `scripts/kapteyn_references.py`'s
+/// `series_coefficients` makes them: vₙ uniform on [−1, 1) from `SplitMix64`, of random sign (kind 0),
+/// positive (1) or of alternating signs from + (2), times decayⁿ⁻¹, each power
+/// and product rounded.
+fn sum_coefficients(seed: u64, count: usize, kind: u32, decay: f64) -> Vec<f64> {
+    let mut random = SplitMix64(seed);
+    let mut scale = 1.0;
+    (1..=count)
+        .map(|n| {
+            let v = -1.0 + 2.0 * random.unit();
+            let v = match kind {
+                0 => v,
+                1 => v.abs(),
+                _ if n % 2 == 1 => v.abs(),
+                _ => -v.abs(),
+            };
+            let c = v * scale;
+            scale *= decay;
+            c
+        })
+        .collect()
+}
+
+#[test]
+fn sums_of_sines_within_their_bound() {
+    let bits = |word: &str| f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal bits"));
+    let (mut worst, mut at, mut count) = (0.0_f64, String::new(), 0_u32);
+    for line in include_str!("data/series.txt").lines().filter(|l| !l.starts_with('#')) {
+        let words: Vec<&str> = line.split(' ').collect();
+        let seed: u64 = words[0].parse().expect("a seed");
+        let size: usize = words[1].parse().expect("N");
+        let kind: u32 = words[2].parse().expect("a kind");
+        let (decay, turns) = (bits(words[3]), bits(words[4]));
+        let (high, low) = (bits(words[5]), bits(words[6]));
+        let c = sum_coefficients(seed, size, kind, decay);
+        let sum = series(&c, turns);
+        let error = ((sum - high) - low).abs();
+        let bound = series_bound(&c);
+        assert!(error <= bound, "{line}: {sum:e} errs by {error:e}, beyond {bound:e}");
+        if error / bound > worst {
+            (worst, at) = (error / bound, line.to_owned());
+        }
+        // Exact where the sum is: without coefficients, or at a multiple of a
+        // half turn.
+        let r = turns - turns.round_ties_even();
+        if size == 0 || (2.0 * r).fract() == 0.0 {
+            assert_eq!(sum, 0.0, "{line}");
+        }
+        count += 1;
+    }
+    println!("sums of sines: the worst {worst:.3} of the bound, at {at}, over {count} references");
+}
+
+/// MATH §16, "Series vs point solution": the series of the table of the
+/// defaults, summed to its N by [`series`] without a taper, against §9.4's
+/// point form, at the references' βs up to 0.8, of both signs, and at Φ on a
+/// grid and at random. A negative β sums the coefficients (−1)ⁿ⁺¹aₙ(|β|) and
+/// takes −sin Θ half a turn away (§9.5). The bound: the table's errors against
+/// `kapteyn.txt` and the references' own, half an ulp and 10⁻²⁰ for each
+/// coefficient they leave out; the tail beyond N ([`tail_bound`]); the sum's
+/// ([`series`]); and the point form's, Kepler's residual 4u max(1, |Φ|) over
+/// 1 − β, the least slope of Θ − β sin Θ, and sin2pi's 1.46u.
+#[test]
+fn the_series_is_the_point_form() {
+    let table = Table::new(0.8, EPSILON).expect("the table of the defaults");
+    let mut out = vec![0.0; table.len()];
+    let mut random = SplitMix64(0x7365_7269_6573);
+    let mut phases: Vec<f64> = (-32..=32).map(|k| f64::from(k) / 64.0).collect();
+    phases.extend((0..16).map(|_| random.unit() - 0.5));
+    let (mut worst, mut at, mut count) = (0.0_f64, (0.0, 0.0), 0_u32);
+    for (bits, reference) in references() {
+        let beta = f64::from_bits(bits);
+        if beta > table.beta_max() {
+            continue;
+        }
+        let held = table.coefficients(beta, &mut out).expect("in the domain");
+        let ours = &out[..held];
+        let alternating: Vec<f64> = ours
+            .iter()
+            .zip([1.0, -1.0].iter().cycle())
+            .map(|(a, s)| a * s)
+            .collect();
+        let mut table_error = 0.0;
+        for (n, &a) in ours.iter().enumerate() {
+            let (expected, own) = reference.get(n).map_or((0.0, 1e-20), |&r| (r, 0.5 * ulp(r)));
+            table_error += (a - expected).abs() + own;
+        }
+        let tail = tail_bound(beta, u64::try_from(held).expect("small"));
+        let sum = series_bound(ours);
+        for &phi in &phases {
+            for (coefficients, shift, sign) in [(ours, 0.0, 1.0), (&alternating[..], 0.5, -1.0)] {
+                let point = sign * sin2pi(solve(phi - shift, beta, DEFAULT_MAX_ITERATIONS).turns);
+                let r = (phi - shift) - (phi - shift).round_ties_even();
+                let kepler = 4.0 * U * (TAU * r.abs()).max(1.0) / (1.0 - beta) + 1.46 * U;
+                let bound = table_error + tail + sum + kepler;
+                let difference = (series(coefficients, phi) - point).abs();
+                assert!(
+                    difference <= bound,
+                    "beta = {}, phi = {phi}: {difference:e} beyond {bound:e}",
+                    sign * beta
+                );
+                if difference / bound > worst {
+                    (worst, at) = (difference / bound, (sign * beta, phi));
+                }
+                count += 1;
+            }
+        }
+    }
+    println!(
+        "the series against the point form: the worst {worst:.3} of the bound, at beta = {}, phi = {}, over \
+         {count} points",
+        at.0, at.1
+    );
 }

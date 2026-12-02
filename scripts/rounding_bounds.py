@@ -363,6 +363,47 @@ def kepler_sides(
     show("the slope: and a constant", 2 * pi)
 
 
+def kapteyn_series(sine_relative: mpmath.mpf) -> None:
+    """Reinsch's sum of sum c_n sin(n x), n from 1 to N (keptone-math's kapteyn::series, MATH 9.5), in units of
+    u A and u B, A = sum n |c_n| and B = sum |c_n|, with x' = min(|x|, pi - |x|) <= pi/2 and t = tan(x'/2) <= 1;
+    the second form is the first at x' for the coefficients (-1)^(n+1) c_n, its roundings the same.
+
+    The computed d_k and b_k are the exact values of the recurrence at the computed lambda, with each step's
+    roundings added: rho_k in d_k, at most u (|lambda b_{k+1} + c_k| + |d_k|), and sigma_k in b_k, at most u |b_k|.
+    The recurrence's matrix has trace 2 cos x and determinant 1, its powers U_{m-1} A - U_{m-2}, so that rho_k
+    reaches the sum times sin x U_{k-1}(cos x) = sin kx, at most 1, and sigma_k times sin kx - sin (k - 1) x, at most
+    2 sin(x/2). As |U_m| <= 1/sin x and |U_m - U_{m-1}| <= sec(x/2), |lambda b_{k+1}| sums to at most 2 t A, |d_k|
+    to sec(x/2) A, |c_k| to B, and 2 sin(x/2) |b_k| to sec(x/2) A. lambda's relative error e moves x by e t and the
+    sum by at most e (k t + (1 - t^2)/2) |c_k| <= e k |c_k|; the product by sin x adds (sine + 1) |S| <= (sine + 1) B.
+    Each term grows with t, so that the largest is at t = 1.
+
+    Second order: the propagated errors e_k of the computed b_k and d_k are sums over j >= k of rho_j and sigma_j
+    times entries of the matrix's powers, which the factors |lambda|, 1 and 2 sin(x/2) of the first-order terms
+    multiply into at most 2 t + 2 sec(x/2) for rho_j and (4 + 4 sqrt 2) sin(x/2) for sigma_j; summed over the k <= j,
+    at most N times, with sum |rho_j| <= u ((2 t + sec) A + B) and sum |sigma_j| sin(x/2) <= u sec A/2. And without
+    N: the product by sin x on the first-order error, (sine + 1) times it; sin x/sin x^ within e/2 of 1 on the steps'
+    terms; the fused step's (1 + u) on its own; and the change of x to second order, below e^2 times its first."""
+    root2 = mpmath.sqrt(2)
+    lam = 2 * sine_relative + 1
+    first_a = 2 + 2 * root2 + lam
+    first_b = 1 + sine_relative + 1
+    rho_a, rho_b = 2 + root2, mpmath.mpf(1)
+    second_a = (2 + 2 * root2) * rho_a + (4 + 4 * root2) * root2 / 2
+    second_b = (2 + 2 * root2) * rho_b
+    print("Reinsch's sum of a series of sines, absolute, A = sum n |c_n|, B = sum |c_n|:")
+    show("lambda's relative error (u)", lam)
+    show("the coefficient of u A", first_a)
+    show("the coefficient of u B", first_b)
+    show("second order: the coefficient of N u^2 A", second_a)
+    show("second order: the coefficient of N u^2 B", second_b)
+    show("second order over the first, at most (N u)", max(second_a / first_a, second_b / first_b))
+    rest_a = (sine_relative + 1) * first_a + lam / 2 * (2 + 2 * root2) + rho_a + lam**2
+    rest_b = (sine_relative + 1) * first_b + lam / 2 + rho_b + lam**2
+    show("second order without N: the coefficient of u^2 A", rest_a)
+    show("second order without N: the coefficient of u^2 B", rest_b)
+    show("second order without N over the first, at most (u)", max(rest_a / first_a, rest_b / first_b))
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -461,6 +502,7 @@ def main() -> int:
     adaa(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     triangular(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     kepler_sides(sine_relative, sinc_relative, prime_ulp, prime_absolute)
+    kapteyn_series(sine_relative)
     return 0
 
 
