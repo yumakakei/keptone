@@ -19,7 +19,11 @@ and random ones -- checked against mpmath's qfrom at 300 digits, whose own form 
 digits it errs by 10^-11 at p = 2^-46; and N exactly from those nomes for attenuations from 10^-3 to 10^6 dB. It
 writes crates/keptone-math/tests/data/halfband.txt: lines "nome", or "sweep" for MATH's sweep, with p and q as a
 double-double, and lines "order" with p, A, N in decimal and the relative distance of the bound
-2(log2 e - 2 - log2(1 - e))/log2 q from the nearest odd number, every binary64 in hexadecimal.
+2(log2 e - 2 - log2(1 - e))/log2 q from the nearest odd number, every binary64 in hexadecimal. It also writes,
+for twenty designs, each coefficient a_c through mpmath's sn at 100 digits, lines "coefficient" with p, N and c in
+decimal, a_c as a double-double and its bound in u, which rounding analysis gives at its exact values as
+halfband::coefficients computes it, in the nome of k or of k'; and each design's delay at 0 Hz from them, lines
+"delay".
 """
 
 import sys
@@ -91,6 +95,203 @@ def order(q: mpmath.mpf, attenuation: float) -> tuple[int, mpmath.mpf]:
     return n, abs(bound - nearest) / abs(bound) if bound != 0 else mpmath.mpf(1)
 
 
+U = mpmath.mpf(2) ** -53
+SINE = mpmath.mpf("1.457")  # sin2pi's and cos2pi's relative error, at most, in u (scripts/rounding_bounds.py)
+TINY = mpmath.mpf(2) ** -80
+
+
+LOG2 = mpmath.log(2)
+EXP2 = mpmath.mpf("1.86")  # exp2's relative error, at most, in u: 0.93 ulp
+EXP2M1 = mpmath.mpf("1.24")  # exp2m1's: 0.62 ulp
+OWN = mpmath.mpf("36.81")  # q's relative error where k <= 1/sqrt 2 (halfband::nome, scripts/rounding_bounds.py)
+OTHER = mpmath.mpf("7.92")  # q''s where k > 1/sqrt 2
+LOGARITHM = mpmath.mpf("1.62")  # log2's 0.81 ulp, relative
+
+
+def power_error(scale: mpmath.mpf, x: mpmath.mpf, error: mpmath.mpf, rounded: int) -> mpmath.mpf:
+    """The relative error, in u, of 2^(-E x) as exp2 of the rounded product of E and x: E within `error`u, x's
+    `rounded` roundings and the product's, each u of E x, and exp2's own; where 2^(-E x) is below 2^-1000, where
+    the error of E as binary64 holds it is beyond the analysis, its whole size twice over."""
+    value = mpmath.power(2, -scale * x)
+    if x == 0:
+        return mpmath.mpf(0)
+    if value < mpmath.mpf(2) ** -1000:
+        return 2 / U
+    return LOG2 * (abs(x) * error + abs(scale * x) * (rounded + 1)) + EXP2
+
+
+def near_bound(scale: mpmath.mpf, n: int, c: int) -> mpmath.mpf:
+    """x's relative error, in u, as halfband::coefficients computes it in the nome q = 2^-E, E = `scale`, at
+    z' = pi (N - 2c)/(2N): G s1 theta4/(theta3^2 + 4 sqrt(q) s2^2), G = theta4(0)^2/(theta3(0) s2(0))."""
+    error = OWN / LOG2 + LOGARITHM * scale
+    gap = n - 2 * c
+    s1 = s2 = t3 = t4 = mpmath.mpf(0)
+    e1 = e2 = e3 = e4 = mpmath.mpf(0)
+    first = None
+    m = 0
+    while True:
+        odd_e, square_e = m * (m + 1), m * m
+        odd, square = mpmath.power(2, -scale * odd_e), mpmath.power(2, -scale * square_e)
+        if m > 0 and odd * (2 * m + 1) < TINY and square < TINY:
+            break
+        sign = 1 if m % 2 == 0 else -1
+        theta = mpmath.mpf((2 * m + 1) * gap % (4 * n)) / (4 * n)
+        sine, cosine = mpmath.sin(2 * mpmath.pi * theta), mpmath.cos(2 * mpmath.pi * theta)
+        if first is None:
+            first = (abs(sine), abs(cosine))
+        p_odd = power_error(scale, mpmath.mpf(odd_e), error, 0)
+        e1 += abs(odd * sine) * (p_odd + SINE) + odd * 2 * mpmath.pi * theta * abs(cosine)
+        s1 += sign * odd * sine
+        e1 += abs(s1)
+        e2 += abs(odd * cosine) * (p_odd + SINE) + odd * 2 * mpmath.pi * theta * abs(sine)
+        s2 += odd * cosine
+        e2 += abs(s2)
+        if m > 0:
+            phi = mpmath.mpf(m * gap % (2 * n)) / (2 * n)
+            c2, s_2 = mpmath.cos(2 * mpmath.pi * phi), mpmath.sin(2 * mpmath.pi * phi)
+            p_square = power_error(scale, mpmath.mpf(square_e), error, 0)
+            term = abs(square * c2) * (p_square + SINE) + square * 2 * mpmath.pi * phi * abs(s_2)
+            t3 += square * c2
+            e3 += term + abs(t3)
+            t4 += sign * square * c2
+            e4 += term + abs(t4)
+        m += 1
+    e1 += 2 * TINY * first[0] / U
+    e2 += 2 * TINY * first[1] / U
+    e3 += 2 * TINY / U
+    e4 += 2 * TINY / U
+    theta3, theta4 = 1 + 2 * t3, 1 + 2 * t4
+    d3, d4 = 2 * e3 + abs(theta3), 2 * e4 + abs(theta4)
+    root = mpmath.power(2, -scale / 2)
+    root_error = power_error(scale, mpmath.mpf(1) / 2, error, -1)
+    squares = 4 * root * s2 * s2
+    e_squares = 2 * e2 / abs(s2) + root_error + 2
+    denominator = theta3**2 + squares
+    e_denominator = (2 * abs(theta3) * d3 + squares * e_squares + denominator) / denominator
+    e_numerator = e1 / abs(s1) + d4 / abs(theta4) + 1
+    return gain_error(scale, error) + e_numerator + 1 + e_denominator + 1
+
+
+def gain_error(scale: mpmath.mpf, error: mpmath.mpf) -> mpmath.mpf:
+    """G's relative error, in u: theta4(0)^2/(theta3(0) s2(0)) from its series in q = 2^-E, summed plainly."""
+    total = t3 = t4 = mpmath.mpf(0)
+    e0 = e3 = e4 = mpmath.mpf(0)
+    m = 0
+    while True:
+        odd_e, square_e = m * (m + 1), m * m
+        odd, square = mpmath.power(2, -scale * odd_e), mpmath.power(2, -scale * square_e)
+        if m > 0 and odd < TINY and square < TINY:
+            break
+        total += odd
+        e0 += odd * power_error(scale, mpmath.mpf(odd_e), error, 0) + total
+        if m > 0:
+            term = square * power_error(scale, mpmath.mpf(square_e), error, 0)
+            t3 += square
+            e3 += term + t3
+            t4 += square if m % 2 == 0 else -square
+            e4 += term + abs(t4)
+        m += 1
+    e0 += 2 * TINY / U
+    e3 += 2 * TINY / U
+    e4 += 2 * TINY / U
+    theta3, theta4 = 1 + 2 * t3, 1 + 2 * t4
+    d3, d4 = (2 * e3 + theta3) / theta3, (2 * e4 + abs(theta4)) / abs(theta4)
+    return 2 * d4 + d3 + e0 / total + 3
+
+
+def pair_term(scale: mpmath.mpf, n: int, c: int, m: int, error: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """theta3(iy')'s and theta4(iy')'s term m >= 1, 2^(-E' P) + 2^(-E' Q), and its error in u, the sum rounding."""
+    lower = mpmath.mpf(m * ((m - 1) * n + 2 * c)) / n
+    upper = mpmath.mpf(m * ((m + 1) * n - 2 * c)) / n
+    p1, p2 = mpmath.power(2, -scale * lower), mpmath.power(2, -scale * upper)
+    pair = p1 + p2
+    return pair, p1 * power_error(scale, lower, error, 1) + p2 * power_error(scale, upper, error, 1) + pair
+
+
+def far_bound(scale: mpmath.mpf, n: int, c: int) -> mpmath.mpf:
+    """x's relative error, in u, as halfband::coefficients computes it in the nome q' = 2^-E', E' = `scale`:
+    (k'/sqrt k) S C/(theta3(iy')^2 + theta4(iy')^2)."""
+    error = OTHER / LOG2 + LOGARITHM * scale
+    gap = n - 2 * c
+    s = big_c = t3 = t4 = mpmath.mpf(0)
+    es = ec = e3 = e4 = mpmath.mpf(0)
+    first = None
+    m = 0
+    while True:
+        if (
+            m > 1
+            and 2 * mpmath.power(2, -scale * m * (m - 1)) < TINY
+            and mpmath.power(2, -scale * m * m) * (2 * m + 1) < TINY
+        ):
+            break
+        sign = 1 if m % 2 == 0 else -1
+        odd = 2 * m + 1
+        a = mpmath.mpf(odd * (odd * n - 2 * gap)) / (4 * n)
+        rising = mpmath.power(2, -scale * a)
+        e_rising = power_error(scale, a, error, 1)
+        d = mpmath.mpf(odd * gap) / n
+        x = -scale * d
+        falling = mpmath.power(2, x) - 1
+        share = LOG2 * mpmath.power(2, x) / (1 - mpmath.power(2, x))
+        e_falling = share * (d * error + 2 * scale * d) + EXP2M1
+        term = sign * rising * (-falling)
+        if first is None:
+            first = (abs(term), abs(rising * (2 + falling)))
+        es += abs(term) * (e_rising + e_falling)
+        s += term
+        es += abs(s)
+        two = 2 + falling
+        e_two = (abs(falling) * e_falling + abs(two)) / abs(two)
+        ec += abs(rising * two) * (e_rising + e_two)
+        big_c += rising * two
+        ec += abs(big_c)
+        if m > 0:
+            pair, e_pair = pair_term(scale, n, c, m, error)
+            t3 += pair
+            e3 += e_pair + abs(t3)
+            t4 += sign * pair
+            e4 += e_pair + abs(t4)
+        m += 1
+    es += 2 * TINY * first[0] / U
+    ec += 2 * TINY * first[1] / U
+    e3 += 2 * TINY / U
+    e4 += 2 * TINY / U
+    theta3, theta4 = 1 + t3, 1 + t4
+    d3, d4 = e3 + abs(theta3), e4 + abs(theta4)
+    denominator = theta3**2 + theta4**2
+    e_denominator = (2 * abs(theta3) * d3 + 2 * abs(theta4) * d4 + theta4**2 + denominator) / denominator
+    e_numerator = es / abs(s) + ec / abs(big_c) + 1
+    return mpmath.mpf("4.69") + e_numerator + 1 + e_denominator + 1
+
+
+def coefficient_references(p: float, n: int) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
+    """Each coefficient a_c of the stage of passband p and order N through sn, at 100 digits, and its bound in u
+    from rounding analysis at its exact values, as halfband::coefficients computes it: in the nome of k where
+    k <= 1/sqrt 2, in that of k' elsewhere, and the larger of the two within 10^-12 of 1/sqrt 2, where k's
+    rounding may take either."""
+    with mpmath.workdps(100):
+        pp = mpmath.mpf(p)
+        k = mpmath.tan(mpmath.pi * pp) ** 2
+        m = k * k
+        big_k = mpmath.ellipk(m)
+        scale = -mpmath.log(nome(p), 2)
+        other = mpmath.pi**2 / (LOG2**2 * scale)
+        switch = 1 / mpmath.sqrt(2)
+        out = []
+        for c in range(1, (n - 1) // 2 + 1):
+            w = mpmath.sqrt(k) * mpmath.ellipfun("sn", 2 * c * big_k / n, m=m)
+            x = mpmath.sqrt((1 - k * w * w) * (1 - w * w / k)) / (1 + w * w)
+            a = (1 - x) / (1 + x)
+            if abs(k - switch) < mpmath.mpf(10) ** -12:
+                ex = max(near_bound(scale, n, c), far_bound(other, n, c))
+            elif k <= switch:
+                ex = near_bound(scale, n, c)
+            else:
+                ex = far_bound(other, n, c)
+            out.append((a, ex * 2 * x / abs(1 - x * x) + 3))
+        return out
+
+
 def main() -> int:
     """Write the references."""
     mpmath.mp.dps = 60
@@ -112,6 +313,17 @@ def main() -> int:
             n, distance = order(q, a)
             hexadecimal = line([p, a]).split(" ")
             lines.append(f"order {hexadecimal[0]} {hexadecimal[1]} {n} {line([float(distance)])}")
+    designs = [(19845.0 / 88200.0, 25), (20000.0 / 96000.0, 21), (20000.0 / 192000.0, 11), (20000.0 / 384000.0, 9)]
+    designs += [(19845.0 / 88200.0, 7), (19845.0 / 88200.0, 41), (0.01, 3), (0.01, 9), (2.0**-20, 3)]
+    designs += [(0.25 - 2.0**-10, 61), (0.25 - 1e-6, 99), (0.25 - 2.0**-40, 199)]
+    designs += [(0.2225, 15), (0.2226, 15), (0.25 - 2.0**-54, 301), (1e-80, 9), (1e-100, 9), (2.0**-520, 5)]
+    designs += [(2.0**-600, 5), (2.0**-1074, 3)]
+    for p, n in designs:
+        delay = mpmath.mpf(0)
+        for c, (a, bound) in enumerate(coefficient_references(p, n), 1):
+            lines.append(f"coefficient {line([p])} {n} {c} {line([*double_double(a), float(bound)])}")
+            delay += 2 * (1 - a) / (1 + a)
+        lines.append(f"delay {line([p])} {n} {line([*double_double((delay + 1) / 2)])}")
     OUTPUT.write_text(HEADER + "\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {len(lines)} references to {OUTPUT.relative_to(ROOT)}")
     return 0

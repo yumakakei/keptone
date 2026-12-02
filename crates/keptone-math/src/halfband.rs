@@ -10,11 +10,12 @@
 //! polyphase allpass filters \[VALENZUELA\] designed at activation by
 //! \[HIIR\]'s formulas, with the nome computed exactly from Jacobi's λ of the
 //! selectivity or of its complement, whichever gives the smaller nome. Here
-//! are a stage's nome and the order that an attenuation asks of it.
+//! are a stage's nome, the order that an attenuation asks of it, its
+//! coefficients and its delay at 0 Hz.
 
 use core::f64::consts::{FRAC_1_SQRT_2, LOG2_10};
 
-use crate::exponential::exp2;
+use crate::exponential::{exp2, exp2m1};
 use crate::logarithm::{log2, log2p1};
 use crate::trig::{cos2pi, sin2pi};
 
@@ -49,17 +50,28 @@ const PI_LOG2_E_SQUARED: f64 = 20.542_288_455_223_82;
 /// q, below k²/16, rounds to 0 as it is computed.
 #[must_use]
 pub fn nome(passband: f64) -> Option<f64> {
-    let (nome, complementary) = smaller(passband)?;
-    Some(if complementary {
-        exp2(PI_LOG2_E_SQUARED / log2(nome))
+    let stage = stage(passband)?;
+    Some(if stage.complementary {
+        exp2(PI_LOG2_E_SQUARED / log2(stage.nome))
     } else {
-        nome
+        stage.nome
     })
 }
 
-/// The smaller of the nomes of k and of k′ for p in (0, 1/4), as [`nome`]
-/// computes it, and whether it is k′'s.
-fn smaller(passband: f64) -> Option<(f64, bool)> {
+/// What a stage's design takes of its passband p: the smaller of the nomes of
+/// k and of k′, as [`nome`] computes it, and whether it is k′'s; and k′/√k =
+/// 2√(sin πΔ)/sin 2πp, the factor of its coefficients' cn·dn, within 4.69u of
+/// its value relatively: the square root of [`nome`]'s sin πΔ, within 2.46u,
+/// then within 2.23u, sin2pi's 1.46u and the division. k′/√k is +∞ where
+/// sin 2πp is subnormal, where the coefficients do not take it.
+struct Stage {
+    nome: f64,
+    complementary: bool,
+    complement_over_root: f64,
+}
+
+/// [`Stage`] for p in (0, 1/4), as [`nome`] computes it.
+fn stage(passband: f64) -> Option<Stage> {
     if !(passband > 0.0 && passband < 0.25) {
         return None;
     }
@@ -68,13 +80,23 @@ fn smaller(passband: f64) -> Option<(f64, bool)> {
     let tangent = sine / cosine;
     let k = tangent * tangent;
     let transition = 0.5 - 2.0 * passband;
+    let root = sin2pi(0.5 * transition).sqrt();
+    let complement_over_root = 2.0 * root / sin2pi(passband);
     if k > FRAC_1_SQRT_2 {
         let quarter = 0.25 * transition;
-        return Some((jacobi(0.5 * sin2pi(quarter) / cos2pi(quarter)), true));
+        return Some(Stage {
+            nome: jacobi(0.5 * sin2pi(quarter) / cos2pi(quarter)),
+            complementary: true,
+            complement_over_root,
+        });
     }
-    let complement = sin2pi(0.5 * transition).sqrt() / (cosine * cosine);
+    let complement = root / (cosine * cosine);
     let sum = 1.0 + complement.sqrt();
-    Some((jacobi(0.5 * (k * k) / ((1.0 + complement) * (sum * sum))), false))
+    Some(Stage {
+        nome: jacobi(0.5 * (k * k) / ((1.0 + complement) * (sum * sum))),
+        complementary: false,
+        complement_over_root,
+    })
 }
 
 /// The nome q of Jacobi's λ ≤ 0.04322, the λ of moduli up to 1/√2: the root of
@@ -92,6 +114,239 @@ fn jacobi(lambda: f64) -> f64 {
         q = lambda * 2.0_f64.mul_add(fourth, 1.0) / fourth.mul_add(fourth, 1.0);
     }
     q
+}
+
+/// The coefficients a₁, …, a_((N−1)/2) of the elliptic halfband stage that
+/// passes [0, p] cycles per input sample, p = `passband`, of order N =
+/// `order` (MATH §11.2): the odd-numbered of path 0 and the even-numbered of
+/// path 1, each in [0, 1 − u], u = 2⁻⁵³. `None` unless p is in (0, 1/4) and N
+/// is odd and at least 3, or where their memory cannot be had.
+///
+/// MATH's w = √k sn(2cK/N, k) gives x = √((1 − kw²)(1 − w²/k))/(1 + w²) =
+/// dn·cn/(1 + w²), which the theta functions of the nome give \[DLMF-22.2\]
+/// at z′ = π/2 − cπ/N = π(N − 2c)/(2N), θ₂, θ₃ and θ₄ of cπ/N being θ₁, θ₄
+/// and θ₃ of z′, as
+///
+/// x = (k′/√k) θ₁(z′)θ₄(z′)/(θ₃(z′)² + θ₂(z′)²),
+///
+/// so that 1 − w²/k = cn² and 1 − kw² = dn², which cancel as sn nears 1, are
+/// never formed. Where k ≤ 1/√2, so that the nome q is at most e^(−π), the
+/// theta functions are its series \[DLMF-20.2\]: θ₁ and θ₂ are 2q^(1/4) s₁ and
+/// 2q^(1/4) s₂, s₁ = Σ (−1)ᵐ q^(m(m+1)) sin (2m + 1)z′ and
+/// s₂ = Σ q^(m(m+1)) cos (2m + 1)z′, and θ₃ and θ₄ are 1 + 2 Σ (±1)ᵐ q^(m²)
+/// cos 2mz′; and k′/√k = θ₄(0)²/(θ₃(0)θ₂(0)) \[DLMF-22.2 (22.2.2)\] takes
+/// 2q^(1/4) out of the quotient:
+///
+/// x = G s₁θ₄/(θ₃² + 4√q s₂²), G = θ₄(0)²/(θ₃(0) s₂(0)).
+///
+/// Where k > 1/√2, q nears 1 as the transition narrows, and its series would
+/// cancel; Jacobi's imaginary transformation \[DLMF-20.7 (20.7.30–20.7.33)\]
+/// takes θ₁, θ₂, θ₃ and θ₄ of z′ to −iθ₁, θ₄, θ₃ and θ₂ of iy′, y′ = z′/T with
+/// T = K(k′)/K(k), in the nome of k′, q′ = e^(−π/T), below e^(−π), each times
+/// one factor, so that
+///
+/// x = (k′/√k) S C/(θ₃(iy′)² + θ₄(iy′)²),
+///
+/// S = −iθ₁(iy′) = Σ (−1)ᵐ (2^(−E′Aₘ) − 2^(−E′Bₘ)) and C = θ₂(iy′) =
+/// Σ (2^(−E′Aₘ) + 2^(−E′Bₘ)), θ₃ and θ₄ of iy′ being 1 + Σ (±1)ᵐ (2^(−E′Pₘ) +
+/// 2^(−E′Qₘ)), with E′ = −log₂ q′ and Aₘ = (2m + 1)((2m + 1)N − 2(N − 2c))/(4N),
+/// Bₘ = Aₘ + Dₘ, Dₘ = (2m + 1)(N − 2c)/N, Pₘ = m((m − 1)N + 2c)/N and
+/// Qₘ = m((m + 1)N − 2c)/N, each a whole number divided by a whole number
+/// once; S's differences as −2^(−E′Aₘ)(2^(−E′Dₘ) − 1) through [`exp2m1`]; and
+/// k′/√k as 2√(sin πΔ)/sin 2πp. q and q′ are those that [`nome`] takes from
+/// Jacobi's λ, and the powers of q are 2^(−Ee), E = −log₂ q. In both forms each
+/// sum of terms of both signs falls by a factor of at most 3e^(−π) < 0.13 from
+/// its first term to its second, so that it does not cancel, but for θ₄(iy′),
+/// which nears 0 as z′ nears π/2 and only adds its square to θ₃(iy′)², at
+/// least 1. Each series is summed from m = 0 until its terms fall below 2⁻⁸⁰
+/// of its first, within 6 terms; no quantity leaves binary64 at any passband,
+/// the powers of q being 0 where q is, which leaves x = sin z′. Then
+/// a = (1 − x)/(1 + x).
+///
+/// Each coefficient is within the bound that `scripts/halfband_references.py`
+/// writes beside it from rounding analysis at its exact values: E within
+/// 53.12u + 1.62u · E and E′ within 11.43u + 1.62u · E′, q being within 36.81u
+/// and q′ within 7.92u and log2 within 0.81 ulp; a power 2^(−EX) or 2^(−E′X)
+/// within ln 2 times X's share of that and 2u · EX, X and the product rounding
+/// once each, and exp2's 1.86u; 2^(−Y) − 1 within its share of Y's error and
+/// exp2m1's 1.24u; a sine or cosine within 1.46u and its angle's rounding; each
+/// addition within u of its sum, the products and quotients each u, and k′/√k
+/// within 4.69u; and a = (1 − x)/(1 + x) taking x's error times 2x/(1 − x²)
+/// and 3u. At the defaults' last stages the bounds are at most 1420u, where
+/// the first coefficient lies near 0, and 3240u as Δ falls to 2⁻⁵³. a is
+/// taken within [0, 1 − u], the exact one lying in (0, 1), so that a
+/// coefficient within u/2 of 1, which would round to 1 and put its section's
+/// poles on the unit circle, is 1 − u.
+#[must_use]
+pub fn coefficients(passband: f64, order: u64) -> Option<Vec<f64>> {
+    let stage = stage(passband)?;
+    if order < 3 || order.is_multiple_of(2) {
+        return None;
+    }
+    let count = usize::try_from((order - 1) / 2).ok()?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(count).ok()?;
+    let size = u128::from(order);
+    let exponent = -log2(stage.nome);
+    let factor = if stage.complementary {
+        stage.complement_over_root
+    } else {
+        gain(exponent)
+    };
+    for index in 1..=u128::try_from(count).ok()? {
+        let (numerator, denominator) = if stage.complementary {
+            far(exponent, index, size)
+        } else {
+            near(exponent, index, size)
+        };
+        out.push(coefficient(factor * numerator / denominator));
+    }
+    Some(out)
+}
+
+/// a = (1 − x)/(1 + x), taken within [0, 1 − u]: the exact a lies in (0, 1),
+/// but x within u/4 of 0 would round it to 1, and x rounded above 1 below 0.
+fn coefficient(x: f64) -> f64 {
+    ((1.0 - x) / (1.0 + x)).clamp(0.0, BELOW_ONE)
+}
+
+/// G = θ₄(0)²/(θ₃(0) s₂(0)) = 2q^(1/4) k′/√k in the nome q = 2^(−E), its
+/// series summed until their terms fall below 2⁻⁸⁰.
+fn gain(exponent: f64) -> f64 {
+    let (mut odd_sum, mut t3, mut t4) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut term: u128 = 0;
+    loop {
+        let odd = power(exponent, term * (term + 1));
+        let square = power(exponent, term * term);
+        if term > 0 && odd < TINY && square < TINY {
+            break;
+        }
+        odd_sum += odd;
+        if term > 0 {
+            t3 += square;
+            t4 += if term.is_multiple_of(2) { square } else { -square };
+        }
+        term += 1;
+    }
+    let (theta3, theta4) = (2.0_f64.mul_add(t3, 1.0), 2.0_f64.mul_add(t4, 1.0));
+    theta4 * theta4 / (theta3 * odd_sum)
+}
+
+/// s₁θ₄ and θ₃² + 4√q s₂² at z′ = π(N − 2c)/(2N) in the nome q = 2^(−E), for
+/// c = `index` and N = `size`.
+fn near(exponent: f64, index: u128, size: u128) -> (f64, f64) {
+    let gap = size - 2 * index;
+    let (mut s1, mut s2, mut t3, mut t4) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut term: u128 = 0;
+    loop {
+        let odd = power(exponent, term * (term + 1));
+        let square = power(exponent, term * term);
+        if term > 0 && odd * whole_f64(2 * term + 1) < TINY && square < TINY {
+            break;
+        }
+        let sign = if term.is_multiple_of(2) { 1.0 } else { -1.0 };
+        // (2m + 1)z′ and 2mz′ in turns: (2m + 1)(N − 2c)/(4N) and m(N − 2c)/(2N),
+        // reduced.
+        let angle = quotient((2 * term + 1) * gap % (4 * size), 4 * size);
+        s1 = (sign * odd).mul_add(sin2pi(angle), s1);
+        s2 = odd.mul_add(cos2pi(angle), s2);
+        if term > 0 {
+            let cosine = cos2pi(quotient(term * gap % (2 * size), 2 * size));
+            t3 = square.mul_add(cosine, t3);
+            t4 = (sign * square).mul_add(cosine, t4);
+        }
+        term += 1;
+    }
+    let (theta3, theta4) = (2.0_f64.mul_add(t3, 1.0), 2.0_f64.mul_add(t4, 1.0));
+    let root = exp2(-0.5 * exponent);
+    (s1 * theta4, theta3.mul_add(theta3, 4.0 * (root * (s2 * s2))))
+}
+
+/// S·C and θ₃(iy′)² + θ₄(iy′)² in the nome q′ = 2^(−E′), E′ = `exponent`, for
+/// c = `index` and N = `size`: the terms of S and C are 2^(−E′Aₘ) times
+/// 1 − 2^(−E′Dₘ) and 1 + 2^(−E′Dₘ), and those of θ₃ and θ₄ are
+/// 2^(−E′Pₘ) + 2^(−E′Qₘ), until 2q′^(m(m−1)) and (2m + 1)q′^(m²), which bound
+/// them beside their first, fall below 2⁻⁸⁰.
+fn far(exponent: f64, index: u128, size: u128) -> (f64, f64) {
+    let gap = size - 2 * index;
+    let (mut sinh_sum, mut cosh_sum, mut t3, mut t4) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut term: u128 = 0;
+    loop {
+        if term > 1
+            && 2.0 * power(exponent, term * (term - 1)) < TINY
+            && power(exponent, term * term) * whole_f64(2 * term + 1) < TINY
+        {
+            break;
+        }
+        let sign = if term.is_multiple_of(2) { 1.0 } else { -1.0 };
+        // Aₘ: (2m + 1)((2m + 1)N − 2(N − 2c)) over 4N, below 0 only at m = 0
+        // where 4c < N.
+        let (odd, double) = (2 * term + 1, 2 * gap);
+        let rising = if odd * size >= double {
+            quotient(odd * (odd * size - double), 4 * size)
+        } else {
+            -quotient(odd * (double - odd * size), 4 * size)
+        };
+        let rising = exp2(-(exponent * rising));
+        let falling = exp2m1(-(exponent * quotient(odd * gap, size)));
+        sinh_sum = (sign * rising).mul_add(-falling, sinh_sum);
+        cosh_sum = rising.mul_add(2.0 + falling, cosh_sum);
+        if term > 0 {
+            let lower = quotient(term * ((term - 1) * size + 2 * index), size);
+            let upper = quotient(term * ((term + 1) * size - 2 * index), size);
+            let pair = exp2(-(exponent * lower)) + exp2(-(exponent * upper));
+            t3 += pair;
+            t4 += sign * pair;
+        }
+        term += 1;
+    }
+    let (theta3, theta4) = (1.0 + t3, 1.0 + t4);
+    (sinh_sum * cosh_sum, theta3.mul_add(theta3, theta4 * theta4))
+}
+
+/// The group delay at 0 Hz of the elliptic halfband stage of these
+/// coefficients, in its input samples (MATH §11.2): the mean of its paths'
+/// delays there, a section delaying by 2(1 − a)/(1 + a) and path 1 by one
+/// sample more than its sections, so that the mean is half of all the
+/// sections' delays and that sample, whichever path each section is in. Each
+/// section's delay is within 3u of its value, their sum, of positive terms,
+/// within the number of its terms times u of itself, and the last addition and
+/// the halving add u.
+#[must_use]
+pub fn delay(coefficients: &[f64]) -> f64 {
+    let sections: f64 = coefficients.iter().map(|&a| 2.0 * (1.0 - a) / (1.0 + a)).sum();
+    f64::midpoint(sections, 1.0)
+}
+
+/// 1 − 2⁻⁵³, the largest binary64 below 1, above which no coefficient is
+/// taken, so that every section keeps its poles inside the unit circle.
+const BELOW_ONE: f64 = 0.999_999_999_999_999_9;
+
+/// 2⁻⁸⁰, below which a theta series' terms are left out.
+const TINY: f64 = 8.271_806_125_530_277e-25;
+
+/// q^e = 2^(−E·e) for a whole e: 1 for e = 0, whatever E is, and 0 where it
+/// is below binary64.
+fn power(exponent: f64, e: u128) -> f64 {
+    if e == 0 {
+        return 1.0;
+    }
+    exp2(-(exponent * whole_f64(e)))
+}
+
+/// numerator/denominator, both whole and at most 2⁵³, rounded once.
+fn quotient(numerator: u128, denominator: u128) -> f64 {
+    whole_f64(numerator) / whole_f64(denominator)
+}
+
+/// A whole number as binary64, rounded where it is beyond 2⁵³.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a count's binary64, exact below 2⁵³, where every one of these is"
+)]
+fn whole_f64(value: u128) -> f64 {
+    value as f64
 }
 
 /// The order N of the elliptic halfband stage of nome q = `nome` whose
@@ -131,4 +386,17 @@ pub fn order(nome: f64, attenuation: f64) -> Option<u64> {
 )]
 fn whole(value: f64) -> u64 {
     value as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BELOW_ONE, coefficient};
+
+    #[test]
+    fn coefficients_stay_within_their_range() {
+        assert_eq!(coefficient(0.5), 1.0 / 3.0);
+        assert_eq!(coefficient(1e-17), BELOW_ONE, "x within u/4 of 0");
+        assert_eq!(coefficient(1.0 + f64::EPSILON), 0.0, "x rounded above 1");
+        assert_eq!(BELOW_ONE, 1.0 - f64::EPSILON / 2.0);
+    }
 }
