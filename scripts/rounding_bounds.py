@@ -276,7 +276,7 @@ def triangular(
 ) -> None:
     """ADAA-2's triangular kernel and the parts of MATH 10.9 (keptone-math's adaa), from the bounds of the
     functions they take: each side's box sinc(D) sin 2 pi m and slope cos 2 pi m sinc'(D), m = r + D/2 rounded
-    once, and the parts' L (w sinc d sin 2 pi m - beta L cos 2 pi m sinc'(d)/(2 pi)) from exact inputs."""
+    once, and the parts' L (w sinc d sin 2 pi m - gamma L cos 2 pi m sinc'(d)/(2 pi)) from exact inputs."""
     pi = mpmath.pi
     tau = 1 + abs(2 * mpmath.mpf(math.pi) - 2 * pi) / (2 * pi) / U
     side = box_most = slope_most = mpmath.mpf(0)
@@ -302,7 +302,65 @@ def triangular(
     show("in all, at most (u)", 2 * side + final)
     print("A part of MATH 10.9, its inputs exact, absolute, in units of u |L|:")
     show("the coefficient of |w|", weights)
-    show("the coefficient of |beta L|", slopes)
+    show("the coefficient of |gamma L|", slopes)
+
+
+def kepler_sides(
+    sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf, prime_ulp: mpmath.mpf, prime_absolute: mpmath.mpf
+) -> None:
+    """A feedback stage's box and slope (keptone-math's kepler_side, MATH 10.8), inputs exact, trigonometric values
+    at their largest: the box s0 (sin - (beta/2) sin 2 sigma cos delta)/D, D = 1 - beta cos s0, and the slope's
+    numerator cos s1 + beta lean - (beta/2) cos 2 sigma s1(2u) - (pi/4) beta^2 s0^2 sin(pi u) (cos + cos 3 sigma/3)
+    over D^2, each error a polynomial in |beta| whose coefficients are the largest over the increment u."""
+    pi = mpmath.pi
+    pi_error = abs(mpmath.mpf(math.pi) - pi) / pi / U
+    # The box: the inner fused step sin - (beta/2) sin 2 sigma cos delta, its terms' errors and its rounding of at
+    # most 1 + |beta|/2; times s0, s0's error and the product; and D's error, which the quotient takes as |B| <= 1.
+    inner = (sine_relative + 1, (1 + 2 * sine_relative) / 2 + mpmath.mpf(1) / 2)
+    times = sinc_relative + 1
+    box_one = inner[0] + times
+    box_beta = inner[1] + times / 2
+    d_error = 1 + sine_relative + sinc_relative
+    print("A feedback stage's box and slope, absolute, inputs exact (u):")
+    show("the box: the coefficient of 1/D", box_one)
+    show("the box: the coefficient of |beta|/D", box_beta + d_error)
+    show("the box: and a constant, D's rounding and the division", 2)
+    worst = [mpmath.mpf(0)] * 3
+    lean_most = mpmath.mpf(0)
+    points = [*grid(mpmath.mpf(2) ** -20, mpmath.mpf(1)), *grid(mpmath.mpf(1), mpmath.mpf(64))]
+    points += [mpmath.mpf(1) / 4 * (1 + s * mpmath.mpf(2) ** -40) for s in (-1, 1)]
+    for v in points:
+        s0, s1, _ = sinc_values(v)
+        d0, d1, _ = sinc_values(2 * v)
+        e1 = prime_ulp * ulps(s1) if v < mpmath.mpf(1) / 2 else prime_absolute
+        e1d = prime_ulp * ulps(d1) if 2 * v < mpmath.mpf(1) / 2 else prime_absolute
+        lean = (1 - d0) / (2 * v)
+        if v < mpmath.mpf(1) / 4:
+            # u Q(u^2)/(4 pi): Q within 2u, the product, the division, and pi.
+            e_lean = abs(lean) * (2 + 1 + 1 + pi_error)
+        else:
+            # (1 - sinc 2u)/(2u): sinc's error, the subtraction and the division.
+            e_lean = (sinc_relative * abs(d0) + abs(1 - d0)) / (2 * v) + abs(lean)
+        lean_most = max(lean_most, abs(lean))
+        # (pi/4) beta^2 s0^2 sin(pi u) w, w = cos 3 sigma/3 + cos sigma: six products and pi; s0 twice, the sine;
+        # and w's own error: cos 3 sigma's, 3r's rounding (u |3r| <= 3u/2, 2 pi times it), 1/3's, cos's, its step.
+        size = pi / 4 * s0**2 * abs(mpmath.sinpi(v))
+        w_error = (sine_relative + 3 * pi) / 3 + mpmath.mpf(1) / 3 + sine_relative + mpmath.mpf(4) / 3
+        quadratic = size * mpmath.mpf(4) / 3
+        e_quadratic = size * ((6 + pi_error + 2 * sinc_relative + sine_relative) * mpmath.mpf(4) / 3 + w_error)
+        # The innermost step rounds at most (|beta|/2)|s1(2u)| + |T4|, the next |beta| |lean| more, the outer |s1|
+        # more: so |s1(2u)|/2 and |T4| round three times, |lean| twice and |s1| once.
+        zero = e1 + sine_relative * abs(s1) + abs(s1)
+        one = (sine_relative + 1) * abs(d1) / 2 + e1d / 2 + e_lean + 3 * abs(d1) / 2 + 2 * abs(lean)
+        two = e_quadratic + 3 * quadratic
+        worst = [max(w, c) for w, c in zip(worst, (zero, one, two), strict=True)]
+    # C = numerator/(D D): the product and the quotient round, and D's relative error twice, |C| <= pi/2:
+    # (pi/2)(2 u (d_error |beta|/D + 1) + 2u), the term in |beta|/D taken over D^2 as D <= 2.
+    show("|lean| = |(1 - sinc 2u)/(2u)|, at most", lean_most)
+    show("the slope: the coefficient of 1/D^2", worst[0])
+    show("the slope: the coefficient of |beta|/D^2", worst[1] + 2 * pi * d_error)
+    show("the slope: the coefficient of beta^2/D^2", worst[2])
+    show("the slope: and a constant", 2 * pi)
 
 
 def binary64(text: str) -> mpmath.mpf:
@@ -402,6 +460,7 @@ def main() -> int:
     sinc_higher(sinc_relative, prime_ulp, prime_absolute)
     adaa(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     triangular(sine_relative, sinc_relative, prime_ulp, prime_absolute)
+    kepler_sides(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     return 0
 
 

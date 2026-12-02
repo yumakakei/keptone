@@ -26,12 +26,12 @@ adaa.tau2, large phases -- random inputs from SplitMix64 with fixed seeds, so th
 time, and, last, increments up to binary64's largest, opposite and alike; and
 
 - the triangular kernel of ADAA-2 (§10.3), the boxes' mean and the slopes' difference over 2 pi, and a part of
-  a sample (§10.9), L (w sinc d sin 2 pi m - beta L cos 2 pi m sinc'(d)/(2 pi)), both checked against mpmath's
+  a sample (§10.9), L (w sinc d sin 2 pi m - gamma L cos 2 pi m sinc'(d)/(2 pi)), both checked against mpmath's
   quadrature of the integrals they stand for, at their special points and random ones.
 
 On each line are the inputs and the reference as a double-double, every number the 16 hexadecimal digits of its
 binary64, in crates/keptone-math/tests/data/: adaa1.txt (x, D), adaa2.txt (x, D, P), sinc_derivatives.txt
-(u, sinc'' u, sinc''' u), triangular.txt (x, D, P) and parts.txt (m, d, L, w, beta).
+(u, sinc'' u, sinc''' u), triangular.txt (x, D, P) and parts.txt (m, d, L, w, gamma).
 """
 
 import math
@@ -118,7 +118,7 @@ def triangular(x: float, delta: float, previous: float) -> mpmath.mpf:
 
 
 def part(midpoint: float, increment: float, length: float, weight: float, slope: float) -> mpmath.mpf:
-    """A part of a sample (MATH 10.9): L (w sinc d sin 2 pi m - beta L cos 2 pi m sinc'(d)/(2 pi))."""
+    """A part of a sample (MATH 10.9): L (w sinc d sin 2 pi m - gamma L cos 2 pi m sinc'(d)/(2 pi))."""
     with mpmath.workprec(span(midpoint, increment, length, weight, slope) + lost(increment)):
         m, d, span_, w, b = (mpmath.mpf(v) for v in (midpoint, increment, length, weight, slope))
         correction = b * span_ * mpmath.cospi(2 * m) * sinc_prime(d) / (2 * mpmath.pi)
@@ -155,6 +155,55 @@ def check_against_quadrature() -> None:
             error = abs(weighted(*row) - part(*row))
             if error > tolerance:
                 raise ValueError(f"a part at {row} errs {error} from its integral")
+    # Where beta is negative and the sample long, Theta moves fast near pi, where 1 - beta cos Theta is least, and
+    # the quadrature takes 50 digits to reach the tolerance.
+    with mpmath.workdps(50):
+        tolerance = mpmath.mpf(10) ** -25
+        for row in ((0.05, 0.1, 0.5), (-0.16, 0.19, 0.8), (0.48, 0.064, 0.95), (0.33, 0.87, -0.8), (0.1, 1e-6, 0.3)):
+            box, slope = kepler_side(*row)
+            later, average = feedback_sides(*row)
+            error = max(abs(box - average), abs(box / 2 + slope / (2 * mpmath.pi) - later))
+            if error > tolerance:
+                raise ValueError(f"a feedback stage's side at {row} errs {error} from its integrals")
+
+
+def kepler_side(midpoint: float, increment: float, beta: float) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """A feedback stage's box and slope over a sample (MATH 10.8), sigma = 2 pi midpoint and delta = pi increment
+    the half-sum and half-difference of its two Thetas: B = S(d)(sin s - (beta/2) sin 2s cos d)/D and
+    C = (pi/(2 D^2))(2 cos s S'(d) - beta cos 2s S'(2d) + beta (1 - S(2d))/d - (beta^2/2) S(d)^2 sin d (cos s +
+    cos 3s/3)), D = 1 - beta cos s S(d), at a precision raised by the bits that (1 - S(2d))/d cancels."""
+    with mpmath.workprec(span(midpoint, increment, beta) + 2 * lost(increment)):
+        s, d, b = 2 * mpmath.pi * mpmath.mpf(midpoint), mpmath.pi * mpmath.mpf(increment), mpmath.mpf(beta)
+        small = mpmath.sin(d) / d if d != 0 else mpmath.mpf(1)
+        double = mpmath.sin(2 * d) / (2 * d) if d != 0 else mpmath.mpf(1)
+        prime = (mpmath.cos(d) - small) / d if d != 0 else mpmath.mpf(0)
+        prime_double = (mpmath.cos(2 * d) - double) / (2 * d) if d != 0 else mpmath.mpf(0)
+        lean = (1 - double) / d if d != 0 else mpmath.mpf(0)
+        denominator = 1 - b * mpmath.cos(s) * small
+        box = small * (mpmath.sin(s) - b / 2 * mpmath.sin(2 * s) * mpmath.cos(d)) / denominator
+        bracket = 2 * mpmath.cos(s) * prime - b * mpmath.cos(2 * s) * prime_double + b * lean
+        bracket -= b**2 / 2 * small**2 * mpmath.sin(d) * (mpmath.cos(s) + mpmath.cos(3 * s) / 3)
+        return +box, +(mpmath.pi / (2 * denominator**2) * bracket)
+
+
+def feedback_sides(midpoint: float, increment: float, beta: float) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """The integral of (1 - t) sin Theta and the average of sin Theta over a sample on which Phi = Theta - beta sin
+    Theta runs linearly between the two Thetas of kepler_side, by mpmath's quadrature, Theta found by bisection."""
+    s, d, b = 2 * mpmath.pi * mpmath.mpf(midpoint), mpmath.pi * mpmath.mpf(increment), mpmath.mpf(beta)
+    start, end = s - d, s + d
+    phi_start, phi_end = start - b * mpmath.sin(start), end - b * mpmath.sin(end)
+
+    def theta(t: mpmath.mpf) -> mpmath.mpf:
+        target = phi_start + t * (phi_end - phi_start)
+        low, high = min(start, end) - 2, max(start, end) + 2
+        for _ in range(160):
+            middle = (low + high) / 2
+            low, high = (middle, high) if middle - b * mpmath.sin(middle) < target else (low, middle)
+        return (low + high) / 2
+
+    later = mpmath.quad(lambda t: (1 - t) * mpmath.sin(theta(t)), [0, mpmath.mpf(1) / 2, 1])
+    average = mpmath.quad(lambda t: mpmath.sin(theta(t)), [0, mpmath.mpf(1) / 2, 1])
+    return later, average
 
 
 def sinc_derivatives(u: float) -> tuple[mpmath.mpf, mpmath.mpf]:
@@ -260,7 +309,7 @@ def triangular_inputs() -> list[tuple[float, float, float]]:
 
 
 def part_inputs() -> list[tuple[float, float, float, float, float]]:
-    """The special points of a part -- the box (w 1, beta 0), the triangular kernel's halves (w 1/2, beta -1 and 1),
+    """The special points of a part -- the box (w 1, gamma 0), the triangular kernel's halves (w 1/2, gamma -1 and 1),
     parts short and whole, increments at 2^-6, 1/2, 2^60 and binary64's largest -- then random ones, the length in
     (0, 1], the weight in [0, 1] and the slope in [-1, 1]."""
     increments = [0.0, 2.0**-1074, 2.0**-40, *neighbours(2.0**-6, 1), 0.1, *neighbours(0.5, 1), 1.0, 2.5]
@@ -276,6 +325,24 @@ def part_inputs() -> list[tuple[float, float, float, float, float]]:
         length = uniform(randoms, 0.0, 1.0) or 1.0
         out.append((m, binades(randoms, -30, 6), length, uniform(randoms, 0.0, 1.0), uniform(randoms, -1.0, 1.0)))
     return special + out
+
+
+def kepler_side_inputs() -> list[tuple[float, float, float]]:
+    """The special points of a feedback stage's side -- still, slow, a quarter turn on either side, half a turn and
+    beyond a turn, beta 0, of both signs and near the cusp -- then random ones, and increments up to binary64's
+    largest."""
+    midpoints = (0.0, 0.1, 0.25, 0.375, -0.3, 0.5)
+    increments = [0.0, 2.0**-1074, 1e-300, 2.0**-40, 2.0**-20, 0.01, *neighbours(0.25, 1), 0.1, 0.5, 1.0, 1.5]
+    increments += [3.7, 64.3]
+    betas = (0.0, 0.3, -0.3, 0.8, -0.8, 0.95, -0.95, 0.999, -0.999)
+    special = [(m, s * u, b) for m in midpoints for u in increments for s in (1.0, -1.0) for b in betas]
+    randoms = splitmix64(0x61646161_36)
+    out = []
+    for _ in range(2000):
+        m = uniform(randoms, -0.5, 0.5)
+        out.append((m, binades(randoms, -30, 6), uniform(randoms, -0.999, 0.999)))
+    extreme = [(m, s * u, b) for m in midpoints for u in EXTREMES for s in (1.0, -1.0) for b in (0.5, -0.8)]
+    return special + out + extreme
 
 
 def write(name: str, header: str, lines: list[str]) -> None:
@@ -302,7 +369,16 @@ def main() -> int:
     lines = [line([x, d, p, *double_double(triangular(x, d, p))]) for x, d, p in triangular_inputs()]
     write("triangular.txt", "x, D, P, the triangular kernel (high, low): binary64 bits in hexadecimal.", lines)
     lines = [line([*row, *double_double(part(*row))]) for row in part_inputs()]
-    write("parts.txt", "m, d, L, w, beta, the part (high, low): binary64 bits in hexadecimal.", lines)
+    write("parts.txt", "m, d, L, w, gamma, the part (high, low): binary64 bits in hexadecimal.", lines)
+    lines = []
+    for row in kepler_side_inputs():
+        box, slope = kepler_side(*row)
+        lines.append(line([*row, *double_double(box), *double_double(slope)]))
+    write(
+        "kepler_sides.txt",
+        "midpoint, increment, beta, the box (high, low), the slope (high, low): binary64 bits in hexadecimal.",
+        lines,
+    )
     return 0
 
 

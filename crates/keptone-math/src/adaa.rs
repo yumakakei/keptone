@@ -10,8 +10,9 @@
 //! average of sin 2πx over one sample, x moving linearly between samples, in
 //! the closed forms of the first order \[PARKER-ADAA\] and the second, by
 //! Bilbao's divided difference \[BILBAO-ADAA\] and by the triangular kernel;
-//! and the average over a part of a sample, where a jump splits it (MATH
-//! §10.9).
+//! the average over a part of a sample, where a jump splits it (MATH §10.9);
+//! and a sample's box and slope for a feedback stage's delay-free solution,
+//! sin Θ with Θ − β sin Θ = Φ (MATH §10.8).
 //!
 //! The inputs are the phase at the previous sample, x = xₙ₋₁ in turns, and the
 //! increments of the phase over the sample and over the one before it,
@@ -24,8 +25,12 @@
 
 use core::f64::consts::{PI, TAU};
 
+use crate::kepler;
 use crate::sinc::{sinc, sinc_derivatives, sinc_prime};
 use crate::trig::{cos2pi, sin2pi};
+
+/// 2⁵², from which every binary64 is an integer.
+const INTEGERS_FROM: f64 = 4_503_599_627_370_496.0;
 
 /// 2⁻¹⁰ turns, the default of `adaa.tau2` (MATH §17): below it in
 /// |xₙ − xₙ₋₂|, [`second_order`] takes its expansion.
@@ -135,26 +140,92 @@ pub fn tent(later: (f64, f64), earlier: (f64, f64)) -> f64 {
 }
 
 /// A part of a sample (MATH §10.9): the integral over a part of length L of
-/// (w + βs) sin 2π(m + sδ/L), s running over [−L/2, L/2] from the part's
+/// (w + γs) sin 2π(m + sδ/L), s running over [−L/2, L/2] from the part's
 /// midpoint, in closed form,
 ///
-/// L(w sinc δ sin 2πm − βL cos 2πm sinc′δ/(2π)),
+/// L(w sinc δ sin 2πm − γL cos 2πm sinc′δ/(2π)),
 ///
 /// with m = `midpoint`, the phase at the part's midpoint, δ = `increment`, the
 /// phase's increment over the part, L = `length`, w = `weight`, the kernel's
-/// weight at the midpoint, and β = `slope`, the weight's slope over the
-/// sample: w = 1 and β = 0 for ADAA-1's box, w = ½ and β = −1 for the later
-/// side of the triangular kernel and β = 1 for the earlier. The inputs taken
-/// as exact, within u|L|(7.92|w| + 3.11|βL|) absolute: the box's three factors,
+/// weight at the midpoint, and γ = `slope`, the weight's slope over the
+/// sample: w = 1 and γ = 0 for ADAA-1's box, w = ½ and γ = −1 for the later
+/// side of the triangular kernel and γ = 1 for the earlier. The inputs taken
+/// as exact, within u|L|(7.92|w| + 3.11|γL|) absolute: the box's three factors,
 /// sinc's relative 2.46u and sin2pi's 1.46u; the slope's four factors and the
 /// division by 2π, cos2pi's 1.46u and sinc′'s error; and the difference and
 /// the product by L, as `scripts/rounding_bounds.py` computes them. Finite for
-/// every finite m and δ where L, w and β are at most 1 in size.
+/// every finite m and δ where L, w and γ are at most 1 in size.
 #[must_use]
 pub fn part(midpoint: f64, increment: f64, length: f64, weight: f64, slope: f64) -> f64 {
     let average = weight * sinc(increment) * sin2pi(midpoint);
     let correction = slope * length * cos2pi(midpoint) * sinc_prime(increment) / TAU;
     length * (average - correction)
+}
+
+/// A sample's box and slope for a feedback stage's delay-free solution,
+/// sin Θ with Θ − β sin Θ = Φ, Φ linear over the sample (MATH §10.8): with σ
+/// and δ the half-sum and the half-difference of the sample's two Θs, in
+/// turns `midpoint` = σ/(2π) and `increment` = 2δ/(2π), unwrapped, S(z) =
+/// sin z/z and D = 1 − β cos σ S(δ),
+///
+/// B = S(δ)(sin σ − (β/2) sin 2σ cos δ)/D, the average of sin Θ over the
+/// sample, ADAA-1's, and
+///
+/// C = (π/(2D²))(2 cos σ S′(δ) − β cos 2σ S′(2δ) + β(1 − S(2δ))/δ
+/// − (β²/2) S(δ)² sin δ (cos σ + cos 3σ/3)),
+///
+/// for which ½B + C/(2π) and ½B − C/(2π) are the integrals over the sample of
+/// 1 − t and of t times sin Θ, t its time from its start: so [`tent`] of two
+/// such sides is the triangular kernel of the stage; and a part of a sample,
+/// of length L, on which the kernel weighs by w at its middle and its weight
+/// moves by γ a sample, contributes L(wB − γL·C/(2π)), B and C of the part's
+/// own two Θs, as [`part`] does for a plain operator. At β = 0 they are
+/// [`side`]'s, bit for bit.
+///
+/// In turns S(δ) is sinc of the increment u and S′(δ) its sinc′ over π, and
+/// (1 − S(2δ))/(2δ/π) = (1 − sinc 2u)/(2u), which cancels as u shrinks, is
+/// u·Q(u²)/(4π) below a quarter turn, Q(τ²) = (2πτ − sin 2πτ)/τ³ the
+/// polynomial of the Kepler solver's cusp; above, 1 − sinc 2u is far from 0.
+/// Every factor is bounded and none cancels, so that the box is within
+/// u(5.92 + 9.10|β|)/D + 2u absolute and the slope within
+/// u(12.2 + 44.8|β| + 13.0β²)/D² + 6.3u, as `scripts/rounding_bounds.py`
+/// computes them from the bounds of sin2pi, cos2pi, sinc and sinc′; D is at
+/// least 1 − |β|, and the bounds grow as it shrinks, as the solution's own
+/// sensitivity does near the cusp. β is to lie below 1 in size, as the
+/// delay-free solution's does.
+#[must_use]
+pub fn kepler_side(midpoint: f64, increment: f64, beta: f64) -> (f64, f64) {
+    let r = midpoint - midpoint.round_ties_even();
+    let u = increment;
+    if beta == 0.0 {
+        return side(r, u);
+    }
+    let (s0, s1) = (sinc(u), sinc_prime(u));
+    // From 2⁵² on, twice the increment is an even integer, where sinc is 0 and
+    // sinc′ is 1/(2u): it is not formed, as near binary64's largest number it
+    // would leave binary64 (MATH §0.5).
+    let (s0_double, s1_double) = if u.abs() < INTEGERS_FROM {
+        (sinc(2.0 * u), sinc_prime(2.0 * u))
+    } else {
+        (0.0, 0.5 / u)
+    };
+    let (sine, cosine) = (sin2pi(r), cos2pi(r));
+    let (sine_double, cosine_double) = (sin2pi(2.0 * r), cos2pi(2.0 * r));
+    let cosine_triple = cos2pi(3.0 * r);
+    let (half_sine, half_cosine) = (sin2pi(0.5 * u), cos2pi(0.5 * u));
+    let d = (-beta * cosine).mul_add(s0, 1.0);
+    let average = s0 * (-0.5 * beta * sine_double).mul_add(half_cosine, sine) / d;
+    let lean = if u.abs() < kepler::CUSP_BELOW {
+        0.25 * u * kepler::excess_over_cube(u) / PI
+    } else {
+        0.5 * ((1.0 - s0_double) / u)
+    };
+    let quadratic = 0.25 * PI * beta * beta * s0 * s0 * half_sine * cosine_triple.mul_add(1.0 / 3.0, cosine);
+    let numerator = cosine.mul_add(
+        s1,
+        beta.mul_add(lean, (-0.5 * beta * cosine_double).mul_add(s1_double, -quadratic)),
+    );
+    (average, numerator / (d * d))
 }
 
 /// The expansion of ADAA-2 for small h, in r, Δ and Δ′ (MATH §10.3). With
@@ -188,7 +259,7 @@ fn expansion(r: f64, delta: f64, previous: f64, h: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_TAU2, first_order, part, second_order, triangular};
+    use super::{DEFAULT_TAU2, first_order, kepler_side, part, second_order, triangular};
     use crate::sin2pi;
 
     #[test]
@@ -258,6 +329,13 @@ mod tests {
             assert!(
                 y.is_finite(),
                 "part({x:e}, {delta:e}, {length}, {weight}, {slope}) = {y}"
+            );
+            // A feedback stage's side, β below 1 in size.
+            let beta = unit(next(&mut state)) * 0.999_999;
+            let (average, slope) = kepler_side(x, delta, beta);
+            assert!(
+                average.is_finite() && slope.is_finite(),
+                "kepler_side({x:e}, {delta:e}, {beta}) = ({average}, {slope})"
             );
         }
     }

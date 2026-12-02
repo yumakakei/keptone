@@ -15,10 +15,11 @@
 //! of ADAA-2 are measured where they meet. The triangular kernel and the parts
 //! of MATH §10.9 against their references (`tests/data/triangular.txt` and
 //! `parts.txt`) within the bounds of their documentation, and against one
-//! another.
+//! another; and a feedback stage's box and slope (`tests/data/kepler_sides.txt`)
+//! within theirs, and at β = 0 a sine's side bit for bit.
 
-use keptone_math::adaa::{DEFAULT_TAU2, first_order, part, second_order, triangular};
-use keptone_math::sin2pi;
+use keptone_math::adaa::{DEFAULT_TAU2, first_order, kepler_side, part, second_order, side, triangular};
+use keptone_math::{cos2pi, sin2pi, sinc};
 
 /// u = 2⁻⁵³.
 const U: f64 = 1.0 / 9_007_199_254_740_992.0;
@@ -190,4 +191,58 @@ fn the_kernel_agrees_with_its_parts_and_with_bilbao() {
     for x in [0.0, 0.1, 0.25, -0.3, 0.5, 12.375] {
         assert_eq!(triangular(x, 0.0, 0.0), sin2pi(x), "triangular({x}, 0, 0)");
     }
+}
+
+/// The bounds of `kepler_side`'s documentation for the box and the slope,
+/// with D a little below its value at the inputs, so that D's own rounding is
+/// on the bounds' side.
+fn kepler_bounds(midpoint: f64, increment: f64, beta: f64) -> (f64, f64) {
+    let d = (-beta * cos2pi(midpoint)).mul_add(sinc(increment), 1.0) - 8.0 * U;
+    let size = beta.abs();
+    let box_bound = U * 9.10_f64.mul_add(size, 5.92) / d + 2.0 * U;
+    let slope_bound = U * 13.0_f64.mul_add(beta * beta, 44.8_f64.mul_add(size, 12.2)) / (d * d) + 6.3 * U;
+    (box_bound, slope_bound)
+}
+
+#[test]
+fn feedback_sides_within_their_bounds() {
+    let rows = rows(include_str!("data/kepler_sides.txt"));
+    let (mut worst_box, mut worst_slope) = ((0.0_f64, [0.0; 3]), (0.0_f64, [0.0; 3]));
+    for row in &rows {
+        let (midpoint, increment, beta) = (row[0], row[1], row[2]);
+        let (average, slope) = kepler_side(midpoint, increment, beta);
+        assert!(
+            average.is_finite() && slope.is_finite(),
+            "a feedback side at {row:?}: {average}, {slope}"
+        );
+        let (box_bound, slope_bound) = kepler_bounds(midpoint, increment, beta);
+        let shares = (
+            absolute_error(average, row[3], row[4]) / box_bound,
+            absolute_error(slope, row[5], row[6]) / slope_bound,
+        );
+        if shares.0 > worst_box.0 {
+            worst_box = (shares.0, [midpoint, increment, beta]);
+        }
+        if shares.1 > worst_slope.0 {
+            worst_slope = (shares.1, [midpoint, increment, beta]);
+        }
+        if beta == 0.0 {
+            let plain = side(midpoint, increment);
+            assert_eq!(
+                (average.to_bits(), slope.to_bits()),
+                (plain.0.to_bits(), plain.1.to_bits()),
+                "at beta 0, {row:?}"
+            );
+        }
+    }
+    println!(
+        "feedback sides: the box worst {:.3} of its bound at {:?}, the slope {:.3} at {:?}, over {} references",
+        worst_box.0,
+        worst_box.1,
+        worst_slope.0,
+        worst_slope.1,
+        rows.len()
+    );
+    assert!(worst_box.0 <= 1.0, "a feedback side's box: {worst_box:?}");
+    assert!(worst_slope.0 <= 1.0, "a feedback side's slope: {worst_slope:?}");
 }
