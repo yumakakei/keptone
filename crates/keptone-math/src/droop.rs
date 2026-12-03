@@ -68,14 +68,21 @@ const MOST_POINTS: f64 = 9_007_199_254_740_992.0;
 /// relatively, reach it by at most themselves, and its own roundings add at
 /// most 2.55ub below the cap and 1.42uC′ above it, b and C′ at most r ln(π/2)
 /// there: so L is within 7ur and 2⁻¹⁰⁷² of its value, the last term for a cap
-/// whose w is subnormal, as `scripts/rounding_bounds.py` computes.
+/// whose w is subnormal, as `scripts/rounding_bounds.py` computes. Where w
+/// underflows to 0, L is the lesser of b and C′, within that.
+///
+/// b is formed as 0 − (r ln 2) log₂ sinc t, which is the negation exactly but
+/// +0 where the logarithm is 0, and the lesser of b and C′ is taken by
+/// comparison: `f64::min` leaves open which of two zeros of either sign it
+/// returns, and gives −0 for min(−0, +0) on AArch64 where it gives +0 on
+/// x86-64, while L is to be the same number on every processor (MATH §0.2).
 #[must_use]
 pub fn target(turns: f64, order: u32, cap: f64) -> f64 {
     let cap = cap * NEPERS;
     let width = 0.125 * cap;
-    let boost = -(f64::from(order) * LN_2) * log2(sinc(turns));
+    let boost = 0.0 - (f64::from(order) * LN_2) * log2(sinc(turns));
     if width <= 0.0 {
-        return boost.min(cap);
+        return if boost <= cap { boost } else { cap };
     }
     if boost <= cap {
         let rise = exp2m1(boost / width * LOG2_E);
