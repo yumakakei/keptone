@@ -25,8 +25,12 @@ i, and L and its second derivative in omega = 2 pi t at t = min(p, 1/2)(i/128), 
 them, each as a double-double: L'' = sigma b'' - sigma (1 - sigma) b'^2/w, sigma = 1/(1 + e^-z) and
 z = (C' - b)/w, b' = r(1/omega - cot(omega/2)/2) and b'' = r(-1/omega^2 + 1/(4 sin^2(omega/2))), 0 and r/12 at
 omega = 0; and lines "knee" with r, p, C, and the point of [0, p] where |L''| is largest and L'' there, for caps
-whose knee lies at the middle of the passband, where |L''| comes nearest the bound of MATH 10.7's check. Every
-binary64 is in hexadecimal.
+whose knee lies at the middle of the passband, where |L''| comes nearest the bound of MATH 10.7's check; for ten
+series of coefficients c_k, eight drawn as fits' fall or larger and two of large c_0, lines "series" with the
+coefficients, "tap" with the exact taps h_n of H = exp(c_0 + 2 sum c_k z^-k), h_0 = e^(c_0) and
+n h_n = sum 2k c_k h_(n - k), and "tail" with the exact sum of |h_n| over n > M, the taps taken on until they fall
+below 10^-45 of the largest; and for five filters of random taps, lines "filter" with the taps and "response" with t
+and sum h_n e^(-2 pi i n t) at eleven frequencies. Every binary64 is in hexadecimal.
 """
 
 import sys
@@ -51,7 +55,10 @@ HEADER = """\
 # target, r in decimal, C, t, L (high, low); fitted, r in decimal, p, C, t, T (high, low); dct, N in decimal and
 # the N + 1 values; coefficient, N and k in decimal, c_k (high, low); design, its number and r in decimal, p, C;
 # dense, the design's number and i in decimal, L (high, low) and L'' (high, low); knee, r in decimal, p, C, t and
-# L'' (high, low): binary64 bits in hexadecimal.
+# L'' (high, low); series, its number in decimal and c_0 ... c_N; tap, the series' number and n in decimal and h_n
+# (high, low); tail, the series' number and M in decimal and the sum of |h_n| over n > M (high, low); filter, its
+# number in decimal and its taps; response, the filter's number in decimal, t and H (real high, low, imaginary
+# high, low): binary64 bits in hexadecimal.
 """
 
 # The defaults' passband, min(20 kHz, 0.45 fs), at a host's rate, as binary64 computes it.
@@ -162,6 +169,79 @@ def steepest(r: int, p: float, cap: float) -> tuple[mpmath.mpf, mpmath.mpf]:
         return middle, curvature(middle, r, cap)
 
 
+def exact_taps(coefficients: list[float], count: int) -> list[mpmath.mpf]:
+    """h_0 ... h_(count - 1) of H = exp(c_0 + 2 sum c_k z^-k): h_0 = e^(c_0) and n h_n = sum 2k c_k h_(n - k)."""
+    with mpmath.workdps(DIGITS):
+        c = [mpmath.mpf(x) for x in coefficients]
+        h = [mpmath.exp(c[0])]
+        for n in range(1, count):
+            h.append(sum(2 * k * c[k] * h[n - k] for k in range(1, min(n, len(c) - 1) + 1)) / n)
+        return h
+
+
+def exact_tail(coefficients: list[float], last: int) -> mpmath.mpf:
+    """The sum of |h_n| over n > last, the taps taken on until N + 8 in a row lie below 10^-45 of the largest."""
+    with mpmath.workdps(DIGITS):
+        c = [mpmath.mpf(x) for x in coefficients]
+        terms = len(c) - 1
+        h = [mpmath.exp(c[0])]
+        largest, quiet, total = abs(h[0]), 0, mpmath.mpf(0)
+        for n in range(1, 50000):
+            value = sum(2 * k * c[k] * h[n - k] for k in range(1, min(n, terms) + 1)) / n
+            h.append(value)
+            largest = max(largest, abs(value))
+            if n > last:
+                total += abs(value)
+            quiet = quiet + 1 if abs(value) < mpmath.mpf(10) ** -45 * largest else 0
+            if n > last and quiet > terms + 8:
+                return +total
+        raise ValueError("the taps did not fall away")
+
+
+def exact_response(taps: list[float], turns: float) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """The sum of h_n e^(-2 pi i n t), as (real, imaginary)."""
+    with mpmath.workdps(DIGITS):
+        t = mpmath.mpf(turns)
+        real = sum(mpmath.mpf(h) * mpmath.cospi(2 * n * t) for n, h in enumerate(taps))
+        imaginary = -sum(mpmath.mpf(h) * mpmath.sinpi(2 * n * t) for n, h in enumerate(taps))
+        return +real, +imaginary
+
+
+def drawn_series(randoms: object, terms: int, size: float) -> list[float]:
+    """c_0 uniform on [-1, 1), and c_k on [-size/k^2, size/k^2), as fits' coefficients fall."""
+    return [uniform(randoms, -1.0, 1.0)] + [uniform(randoms, -size, size) / (k * k) for k in range(1, terms + 1)]
+
+
+def series_lines(randoms: object) -> list[str]:
+    """The lines of ten series of coefficients, their exact taps and the sums of those left out: eight drawn, and two
+    of large c_0, whose exponential's rounding grows with it."""
+    series = [drawn_series(randoms, terms, 0.6) for terms in (0, 1, 2, 8, 16, 64)]
+    series += [[uniform(randoms, -2.0, 2.0) for _ in range(5)], drawn_series(randoms, 8, 3.0)]
+    series += [[25.3, 0.3, -0.1, 0.05], [-30.7, 0.2, 0.1]]
+    out = []
+    for number, c in enumerate(series):
+        out.append(f"series {number} " + line(c) + "\n")
+        count = 3 * (len(c) - 1) + 24
+        out.extend(
+            f"tap {number} {n} " + line(list(double_double(h))) + "\n" for n, h in enumerate(exact_taps(c, count))
+        )
+        lasts = sorted({0, len(c) - 1, 2 * (len(c) - 1) + 5, count - 1})
+        out.extend(f"tail {number} {last} " + line(list(double_double(exact_tail(c, last)))) + "\n" for last in lasts)
+    return out
+
+
+def filter_lines(randoms: object) -> list[str]:
+    """The lines of five filters of random taps and their exact responses at eleven frequencies."""
+    out = []
+    for number, length in enumerate((1, 2, 7, 31, 200)):
+        taps = [uniform(randoms, -1.0, 1.0) / (n + 1) for n in range(length)]
+        out.append(f"filter {number} " + line(taps) + "\n")
+        for turns in (0.0, 0.01, 0.1, 0.25 - 2.0**-40, 0.25, 0.3, 0.49, 0.5, -0.2, 1.7, 37.25):
+            real, imaginary = exact_response(taps, turns)
+            out.append(f"response {number} " + line([turns, *double_double(real), *double_double(imaginary)]) + "\n")
+    return out
+
+
 def main() -> int:
     """Write the references."""
     randoms = splitmix64(0x64726F6F70)
@@ -204,6 +284,8 @@ def main() -> int:
     for r, p, cap in knees():
         t, second = steepest(r, p, cap)
         out.append(f"knee {r} " + line([p, cap, float(t), *double_double(second)]) + "\n")
+    out += series_lines(randoms)
+    out += filter_lines(randoms)
     OUTPUT.write_text("".join(out), encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(ROOT)}, {len(out) - 1} lines")
     return 0

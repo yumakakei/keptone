@@ -6,17 +6,20 @@
 // General Public License, version 3 or any later version
 // (LICENSES/GPL-3.0-or-later.txt).
 
-//! The droop equaliser's fit (docs/MATH.md §10.7): the target, the inverse of
-//! the kernels' droop sincʳ taken through a soft minimum with the cap, in
-//! nepers; the function fitted, the target up to the passband and flattened
-//! above it; the cosine series that interpolates it, by a DCT-I; the check
-//! that attests the series' error over the passband; and the fit, whose terms
-//! are doubled until its check attests it within half the tolerance, or within
-//! the floor that its own rounding sets.
+//! The droop equaliser (docs/MATH.md §10.7): the target, the inverse of the
+//! kernels' droop sincʳ taken through a soft minimum with the cap, in nepers;
+//! the function fitted, the target up to the passband and flattened above it;
+//! the cosine series that interpolates it, by a DCT-I; the check that attests
+//! the series' error over the passband; the fit, whose terms are doubled until
+//! its check attests it within half the tolerance, or within the floor that its
+//! own rounding sets; the taps of the series' exponential, minimum-phase, with
+//! the bounds of their rounding and of those left out; the design, whose taps
+//! are added until its response is attested within the tolerance; the
+//! response; and the rule by which `auto` takes the equaliser.
 
 use core::f64::consts::{LN_2, LN_10, LOG2_E, TAU};
 
-use crate::{cos2pi, cosines, exp2, exp2m1, log2, log2p1, sinc};
+use crate::{cos2pi, cosines, exp2, exp2m1, kapteyn, log2, log2p1, sinc};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -47,6 +50,18 @@ const SUBNORMAL: f64 = f64::from_bits(4);
 
 /// 2⁵³, above which the check's points are not counted.
 const MOST_POINTS: f64 = 9_007_199_254_740_992.0;
+
+/// e^(c₀)'s error from [`exp2`] of c₀ log₂ e, over u: (1 + 0.127) ln 2 log₂ e
+/// = 1.127 of |c₀| for the product's rounding and log₂ e's representation,
+/// beside exp2's 1 ulp of its result, taken up.
+const START: (f64, f64) = (1.2, 2.1);
+
+/// The exponents e of [`tail`]'s radii ρ = 2^s, s = 2ᵉ and 1.5 · 2ᵉ, run from
+/// this to [`HIGHEST_RADIUS`]: every k·s is then a binary64 exactly.
+const LOWEST_RADIUS: i32 = -24;
+
+/// The last exponent of [`tail`]'s radii.
+const HIGHEST_RADIUS: i32 = 8;
 
 /// The target's natural log magnitude L(t), in nepers, at t = `turns` cycles
 /// per engine sample, |t| ≤ 1/2, for ADAA of order r = `order` and the cap
@@ -174,7 +189,7 @@ pub fn coefficients(values: &[f64]) -> Option<Vec<f64>> {
 /// A = 2Σₖ k|cₖ| and B = |c₀| + 2Σₖ|cₖ|. With no coefficient it is 0.
 #[must_use]
 pub fn series(coefficients: &[f64], turns: f64) -> f64 {
-    cosines::zero_phase(coefficients, turns)
+    cosines::zero_phase(coefficients, turns, 2.0)
 }
 
 /// D₂ of the series of these coefficients cₖ, k from 0 to N, over the passband
@@ -318,6 +333,291 @@ pub fn fit(passband: f64, order: u32, cap: f64, tolerance: f64) -> Option<Fit> {
         }
         n = n.checked_mul(2)?;
     }
+}
+
+/// The taps hₙ, n from 0 to M, of H = exp(c₀ + 2Σₖ cₖ z⁻ᵏ), with the bound
+/// of each one's rounding (MATH §10.7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taps {
+    /// The taps hₙ as binary64 computes them.
+    pub values: Vec<f64>,
+    /// eₙ, at least |ĥₙ − hₙ|, hₙ the exact tap of H for the coefficients as
+    /// they are.
+    pub errors: Vec<f64>,
+}
+
+/// The taps hₙ, n from 0 to M = `last`, of H = exp(c₀ + 2Σₖ cₖ z⁻ᵏ) for these
+/// coefficients cₖ, k from 0 to N (MATH §10.7), with the bound eₙ of each
+/// one's rounding: h₀ = e^(c₀), [`exp2`] of c₀ log₂ e, and
+///
+/// n hₙ = Σₖ wₖ hₙ₋ₖ, k from 1 to K = min(n, N), wₖ = 2k cₖ,
+///
+/// from H′ = (ln H)′H, each sum fused term by term from k = 1 and divided by
+/// n. Each tap errs by at most
+///
+/// eₙ = (Σₖ |wₖ| eₙ₋ₖ + γ_{K+2} Σₖ |wₖ| |ĥₙ₋ₖ|)/n,
+///
+/// the earlier taps' errors carried by the recurrence, and the rounding of its
+/// K fused steps, of each wₖ and of the division, γₙ = nu/(1 − nu): the
+/// division's u|ĥₙ| is at most u/n of the sum Σₖ |wₖ| |ĥₙ₋ₖ|, which γ_{K+2}
+/// holds with the rest; e₀ = (1.2|c₀| + 2.1)u ĥ₀, the exponent's rounding
+/// through 2^x's slope and exp2's own. Each eₙ is taken up by 2(K + 4)u of
+/// itself, which covers its own rounding.
+///
+/// `None` where there is no coefficient or one is not finite, or where the
+/// memory of the taps and their bounds cannot be had.
+#[must_use]
+pub fn taps(coefficients: &[f64], last: usize) -> Option<Taps> {
+    let mut recurrence = Recurrence::new(coefficients)?;
+    while recurrence.taps.values.len() <= last {
+        recurrence.next()?;
+    }
+    Some(recurrence.taps)
+}
+
+/// A bound of Σ |hₙ| over n > M = `last`, the taps of H = exp(c₀ + 2Σₖ cₖ z⁻ᵏ)
+/// for these coefficients cₖ, k from 0 to N, that a design of M + 1 taps
+/// leaves out (MATH §10.7). H is a polynomial's exponential in ζ = z⁻¹, so
+/// entire, and by Cauchy's estimate |hₙ| ≤ M(ρ)ρ⁻ⁿ for every ρ > 0, M(ρ) the
+/// largest |H| on |ζ| = ρ, at most exp(c₀ + 2Σₖ |cₖ|ρᵏ); so that for ρ > 1
+///
+/// Σ over n > M of |hₙ| ≤ M(ρ)ρ^(−(M+1))/(1 − 1/ρ).
+///
+/// The bound is the least of these over ρ = 2^s, s = 2ᵉ and 1.5 · 2ᵉ for e from
+/// −24 to 8, so that ρ comes within 2⁻²⁴ of 1, where N is large, and ks and
+/// (M + 1)s are exact: each in base 2, log₂ M(ρ) = (c₀ + 2Σₖ |cₖ|2^(ks)) log₂ e
+/// from [`exp2`] of ks, and log₂(1 − 1/ρ) = log₂(−[`exp2m1`](−s)), every
+/// rounding taken up, and one exp2 at the end. It is +∞ where no radius gives
+/// a finite bound, and 0 where there is no coefficient beyond c₀ and M is past
+/// the one tap that H then has.
+#[must_use]
+pub fn tail(coefficients: &[f64], last: usize) -> f64 {
+    tail_at(&radii(coefficients), last)
+}
+
+/// The response H(e^(2πit)) = Σₙ hₙ e^(−2πint) of these taps hₙ, n from 0 to
+/// M, at t = `turns`, as (real, imaginary) parts (MATH §10.7), which the alias
+/// metric's output stage takes (MATH §16.1): the real part
+/// h₀ + Σ hₙ cos 2πnt by Reinsch's recurrence in one of its two forms, as the
+/// halfbands' zero-phase sum is taken (MATH §11.2), and the imaginary part
+/// −Σ hₙ sin 2πnt as [`kapteyn::series`] sums it. With A = Σ n|hₙ| and
+/// B = Σ|hₙ|, each part is within u(8.8A + 3.5B) + (M + 1)2⁻¹⁰⁷⁴ of its value.
+/// With no tap it is 0; it allocates nothing.
+#[must_use]
+pub fn response(taps: &[f64], turns: f64) -> (f64, f64) {
+    let Some(rest) = taps.get(1..) else {
+        return (0.0, 0.0);
+    };
+    (cosines::zero_phase(taps, turns, 1.0), -kapteyn::series(rest, turns))
+}
+
+/// Whether `adaa.droop_eq = auto` takes the equaliser (MATH §10.7): where the
+/// droop at the passband's edge, b(tₚ) = −r ln sinc tₚ for the order
+/// r = `order` and tₚ = `passband` taken as 1/2 where it is above, exceeds the
+/// tolerance τ = `tolerance` decibels, both in nepers as [`target`] and
+/// [`fit`] take them; with r = 0 the droop is +0, below every tolerance. b is
+/// within 5.03ur of its value, and where it lies that close to τ either answer
+/// keeps the response within τ to that.
+#[must_use]
+pub fn needed(passband: f64, order: u32, tolerance: f64) -> bool {
+    let boost = 0.0 - (f64::from(order) * LN_2) * log2(sinc(passband.min(0.5)));
+    boost > tolerance * NEPERS
+}
+
+/// What attests the response of an equaliser's taps over the passband
+/// (MATH §10.7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Attest {
+    /// The bound of the response's log magnitude's error over the passband,
+    /// in nepers: ε − ln(1 − Δe^ε), ε the fit's bound and Δ the taps'
+    /// rounding and tail.
+    pub bound: f64,
+    /// Four times what the taps' rounding alone moves the log magnitude by,
+    /// −4 ln(1 − Re^ε), R the rounding's sum: with ε, the response's
+    /// floor.
+    pub floor: f64,
+    /// The goal, the larger of the tolerance in nepers, taken down by 4u, and
+    /// ε and the floor.
+    pub goal: f64,
+}
+
+/// What attests the response of these taps h₀ … hₘ of the fit's series'
+/// exponential H, with the bounds of their rounding, for the tolerance
+/// τ = `tolerance` decibels (MATH §10.7). On the passband |H| = e^(T̂) is at
+/// least e^(−ε), ε the fit's bound, as T̂ ≥ L − ε ≥ −ε, so that taps
+/// that differ from H's by Δ in all, the sum R of their rounding bounds and
+/// the [`tail`] T of those left out, change its log magnitude by at most
+/// −ln(1 − Δe^ε): the bound is ε and that, and the goal the larger of τ
+/// in nepers, taken down by 4u, and ε − 4 ln(1 − Re^ε). Δe^ε is
+/// formed with e^ε, R and their product taken up, and each logarithm by
+/// [`log2p1`], taken up.
+///
+/// `None` where there is no tap or the taps' rounding alone reaches
+/// e^(−ε), so that it attests nothing.
+#[must_use]
+pub fn attest(fit: &Fit, taps: &Taps, tolerance: f64) -> Option<Attest> {
+    attested(fit, taps, tolerance, &radii(&fit.coefficients))
+}
+
+/// [`attest`] with the radii of [`tail`] given.
+fn attested(fit: &Fit, taps: &Taps, tolerance: f64, radii: &[(f64, f64)]) -> Option<Attest> {
+    let last = taps.values.len().checked_sub(1)?;
+    let grow = exp2(fit.bound * LOG2_E) * 4.0_f64.mul_add(U, 1.0);
+    let rounding = taps.errors.iter().sum::<f64>() * (whole_f64(last) + 2.0).mul_add(2.0 * U, 1.0);
+    let own = rounding * grow;
+    if own.is_nan() || own >= 1.0 {
+        return None;
+    }
+    let reach = (rounding + tail_at(radii, last)) * grow * 2.0_f64.mul_add(U, 1.0);
+    let share = if reach < 1.0 {
+        -(LN_2 * log2p1(-reach)) * 4.0_f64.mul_add(U, 1.0)
+    } else {
+        f64::INFINITY
+    };
+    let floor = -(4.0 * LN_2 * log2p1(-own)) * 4.0_f64.mul_add(U, 1.0);
+    let whole = (tolerance * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
+    Some(Attest {
+        bound: (fit.bound + share) * 2.0_f64.mul_add(U, 1.0),
+        floor,
+        goal: whole.max(fit.bound + floor),
+    })
+}
+
+/// The equaliser's design, its fit and its taps, and what attests them
+/// (MATH §10.7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Design {
+    /// Its fit, whose series' exponential the taps are.
+    pub fit: Fit,
+    /// Its taps h₀ … hₘ, with the bounds of their rounding.
+    pub taps: Taps,
+    /// What attests its response, whose bound is at most its goal.
+    pub attest: Attest,
+}
+
+/// The equaliser for the passband tₚ = `passband` cycles per engine sample,
+/// taken as 1/2 where it is above, the order r = `order`, the cap C = `cap`
+/// decibels and the tolerance τ = `tolerance` decibels (MATH §10.7): the
+/// [`fit`] and the first M + 1 [`taps`] of its series' exponential, M the
+/// least from 0 at which [`attest`]'s bound is at most its goal. The tail
+/// falls as M grows, so that the bound falls toward the rounding's share,
+/// which the goal's second term holds, and the loop ends.
+///
+/// `None` where the fit is `None`, where the taps' rounding alone reaches
+/// e^(−ε), or where the memory cannot be had.
+#[must_use]
+pub fn design(passband: f64, order: u32, cap: f64, tolerance: f64) -> Option<Design> {
+    let fit = fit(passband, order, cap, tolerance)?;
+    let radii = radii(&fit.coefficients);
+    let mut recurrence = Recurrence::new(&fit.coefficients)?;
+    loop {
+        let attest = attested(&fit, &recurrence.taps, tolerance, &radii)?;
+        if attest.bound <= attest.goal {
+            return Some(Design {
+                fit,
+                taps: recurrence.taps,
+                attest,
+            });
+        }
+        recurrence.next()?;
+    }
+}
+
+/// The recurrence of [`taps`], one tap at a time.
+struct Recurrence {
+    /// wₖ = 2k cₖ, k from 1 to N, as binary64 rounds them.
+    weights: Vec<f64>,
+    /// The taps and their bounds so far.
+    taps: Taps,
+}
+
+impl Recurrence {
+    /// The recurrence at h₀, or `None` as [`taps`] says.
+    fn new(coefficients: &[f64]) -> Option<Self> {
+        let first = *coefficients.first()?;
+        if !coefficients.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let mut weights = Vec::new();
+        weights.try_reserve_exact(coefficients.len() - 1).ok()?;
+        for (k, &c) in coefficients.iter().enumerate().skip(1) {
+            weights.push(2.0 * whole_f64(k) * c);
+        }
+        let start = exp2(first * LOG2_E);
+        let error = START.0.mul_add(first.abs(), START.1) * U * start;
+        let mut taps = Taps {
+            values: Vec::new(),
+            errors: Vec::new(),
+        };
+        taps.values.try_reserve(1).ok()?;
+        taps.errors.try_reserve(1).ok()?;
+        taps.values.push(start);
+        taps.errors.push(error);
+        Some(Self { weights, taps })
+    }
+
+    /// The next tap and its bound, or `None` where their memory cannot be had.
+    fn next(&mut self) -> Option<()> {
+        let n = self.taps.values.len();
+        let count = n.min(self.weights.len());
+        let (mut sum, mut carried, mut size) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (k, &w) in self.weights.iter().take(count).enumerate() {
+            let earlier = n - 1 - k;
+            sum = w.mul_add(self.taps.values[earlier], sum);
+            carried = w.abs().mul_add(self.taps.errors[earlier], carried);
+            size = w.abs().mul_add(self.taps.values[earlier].abs(), size);
+        }
+        let index = whole_f64(n);
+        let value = sum / index;
+        let steps = (whole_f64(count) + 2.0) * U;
+        let gamma = steps / (1.0 - steps);
+        let error = gamma.mul_add(size, carried) / index * (whole_f64(count) + 4.0).mul_add(2.0 * U, 1.0);
+        self.taps.values.try_reserve(1).ok()?;
+        self.taps.errors.try_reserve(1).ok()?;
+        self.taps.values.push(value);
+        self.taps.errors.push(error);
+        Some(())
+    }
+}
+
+/// For each radius ρ = 2^s of [`tail`], s and log₂ M(ρ) − log₂(1 − 1/ρ), each
+/// taken up.
+fn radii(coefficients: &[f64]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let Some((&first, rest)) = coefficients.split_first() else {
+        return out;
+    };
+    let terms = whole_f64(rest.len());
+    for e in LOWEST_RADIUS..=HIGHEST_RADIUS {
+        for factor in [1.0, 1.5] {
+            let s = factor * exp2(f64::from(e));
+            let mut sum = 0.0_f64;
+            for (k, &c) in (1_u32..).zip(rest) {
+                sum = c.abs().mul_add(exp2(f64::from(k) * s), sum);
+            }
+            let size = 2.0_f64.mul_add(sum, first.abs());
+            let log = 2.0_f64.mul_add(sum, first) * LOG2_E + (terms + 12.0) * U * 2.0 * size;
+            let gap = -log2(-exp2m1(-s));
+            let held = (log + gap.abs().mul_add(8.0 * U, gap)) * 4.0_f64.mul_add(U, 1.0);
+            out.push((s, held));
+        }
+    }
+    out
+}
+
+/// [`tail`] from the radii's exponents.
+fn tail_at(radii: &[(f64, f64)], last: usize) -> f64 {
+    let after = whole_f64(last) + 1.0;
+    let mut smallest = f64::INFINITY;
+    for &(s, held) in radii {
+        let exponent = held - after * s;
+        let exponent = exponent + 4.0 * U * (held.abs() + after * s);
+        let bound = exp2(exponent) * 4.0_f64.mul_add(U, 1.0);
+        if bound < smallest {
+            smallest = bound;
+        }
+    }
+    smallest
 }
 
 /// Whether tₚ, r and C are within the domain of [`check`] and [`fit`].

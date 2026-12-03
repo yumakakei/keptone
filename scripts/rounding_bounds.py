@@ -679,6 +679,18 @@ def droop() -> None:
     show("the function fitted: the coefficient of u r", target + 2 * shift)
 
 
+def droop_taps(exponential_below: mpmath.mpf) -> None:
+    """The equaliser's first tap, e^(c_0) as keptone-math's droop::taps takes it, exp2 of c_0 log2 e, relatively, in
+    u: the product and log2 e's representation move the exponent by (1 + d_e)u of c_0 log2 e, which 2^x's slope
+    ln 2 makes (1 + d_e)u |c_0|, and exp2 adds its own error, at most its error in ulp below 1, twice that
+    relatively."""
+    log2 = mpmath.log(2)
+    de = abs(binary64("0x1.71547652b82fep0") - 1 / log2) * log2 / U
+    print("The droop equaliser's first tap, relatively (u):")
+    show("the coefficient of |c_0|", 1 + de)
+    show("exp2's own", 2 * exponential_below)
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -785,6 +797,7 @@ def main() -> int:
     kaiser_bound(sine_relative)
     kaiser_response(sine_relative)
     droop()
+    droop_taps(mpmath.mpf("0.8559"))
     return 0
 
 

@@ -39,9 +39,11 @@
 //! coefficients, the delay and the response of the decimators' elliptic
 //! halfbands and their cascade (MATH §11.2), in [`halfband`], and the taps,
 //! the stopband's bound, the design and the response of their Kaiser-windowed
-//! halfbands and their cascade, in [`kaiser`]; and the fit of the equaliser
-//! of the kernels' droop (MATH §10.7), its target, the function it fits, its
-//! coefficients and the check that attests it, in [`droop`].
+//! halfbands and their cascade, in [`kaiser`]; and the equaliser of the
+//! kernels' droop (MATH §10.7), its target, the function it fits, its
+//! coefficients and the check that attests them, its taps with the bounds of
+//! their rounding and of those left out, its design and its response, and the
+//! rule by which `auto` takes it, in [`droop`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use

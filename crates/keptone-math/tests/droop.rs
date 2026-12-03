@@ -20,8 +20,12 @@
 //! floor's place where the tolerance lies below it; the flattened series'
 //! convergence against the target's own; and the refusals.
 
+use core::f64::consts::LN_2;
 use keptone_math::cos2pi;
-use keptone_math::droop::{check, coefficients, curvature, fit, fitted, series, target};
+use keptone_math::droop::{
+    attest, check, coefficients, curvature, design, fit, fitted, needed, response, series, tail, taps, target,
+};
+use keptone_math::log2;
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -524,4 +528,252 @@ fn refusals() {
         Some(1)
     );
     assert_eq!(check(&c, 0.0, 2, 6.0, 1e-3).map(|checked| checked.points), Some(1));
+}
+
+/// A series of the references: its coefficients, its exact taps as
+/// double-doubles, and the exact sums of |hₙ| beyond M.
+struct Series {
+    coefficients: Vec<f64>,
+    taps: Vec<(f64, f64)>,
+    tails: Vec<(usize, f64, f64)>,
+}
+
+fn all_series() -> Vec<Series> {
+    let mut out: Vec<Series> = Vec::new();
+    for words in lines("series") {
+        out.push(Series {
+            coefficients: words[2..].iter().map(|word| bits(word)).collect(),
+            taps: Vec::new(),
+            tails: Vec::new(),
+        });
+    }
+    for words in lines("tap") {
+        let number: usize = words[1].parse().expect("a series' number");
+        out[number].taps.push((bits(words[3]), bits(words[4])));
+    }
+    for words in lines("tail") {
+        let number: usize = words[1].parse().expect("a series' number");
+        let last: usize = words[2].parse().expect("M");
+        out[number].tails.push((last, bits(words[3]), bits(words[4])));
+    }
+    assert_eq!(out.len(), 10);
+    out
+}
+
+#[test]
+fn taps_within_their_bounds() {
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for case in all_series() {
+        let last = case.taps.len() - 1;
+        let made = taps(&case.coefficients, last).expect("taps");
+        assert_eq!((made.values.len(), made.errors.len()), (last + 1, last + 1));
+        for (n, (&value, &(high, low))) in made.values.iter().zip(&case.taps).enumerate() {
+            let error = ((value - high) - low).abs();
+            let limit = made.errors[n];
+            assert!(
+                error <= limit,
+                "N = {}, n = {n}: {value:e} errs by {error:e}, beyond {limit:e}",
+                case.coefficients.len() - 1
+            );
+            if limit > 0.0 {
+                worst = worst.max(error / limit);
+            }
+            count += 1;
+        }
+    }
+    assert!(count >= 400, "{count} taps");
+    println!("the worst {worst:.3} of the bound over {count} taps");
+}
+
+#[test]
+fn tails_hold_the_taps_left_out() {
+    let (mut loosest, mut count) = (0.0_f64, 0);
+    for case in all_series() {
+        for &(last, high, low) in &case.tails {
+            let bound = tail(&case.coefficients, last);
+            let exact = high + low;
+            assert!(
+                exact <= bound,
+                "N = {}, M = {last}: the tail {exact:e} beyond the bound {bound:e}",
+                case.coefficients.len() - 1
+            );
+            if exact > 0.0 && bound.is_finite() {
+                loosest = loosest.max(bound / exact);
+            }
+            count += 1;
+        }
+    }
+    assert!(count >= 30, "{count} tails");
+    println!("the bounds at most {loosest:.3e} times their tails, over {count}");
+}
+
+#[test]
+fn responses_within_their_bound() {
+    let mut filters: Vec<Vec<f64>> = Vec::new();
+    for words in lines("filter") {
+        filters.push(words[2..].iter().map(|word| bits(word)).collect());
+    }
+    let mut worst = 0.0_f64;
+    for words in lines("response") {
+        let taps: &[f64] = &filters[words[1].parse::<usize>().expect("a filter's number")];
+        let (turns, real, imaginary) = (
+            bits(words[2]),
+            bits(words[3]) + bits(words[4]),
+            bits(words[5]) + bits(words[6]),
+        );
+        let (weighted, plain) = (0_u32..).zip(taps).fold((0.0_f64, 0.0_f64), |(a, b), (n, h)| {
+            (f64::from(n).mul_add(h.abs(), a), b + h.abs())
+        });
+        let limit = U * 8.8_f64.mul_add(weighted, 3.5 * plain)
+            + f64::from(u32::try_from(taps.len()).expect("a count")) * f64::from_bits(1);
+        let (re, im) = response(taps, turns);
+        for (value, exact) in [(re, real), (im, imaginary)] {
+            let error = (value - exact).abs();
+            assert!(
+                error <= limit,
+                "M = {}, t = {turns}: {value:e} errs by {error:e}",
+                taps.len() - 1
+            );
+            worst = worst.max(error / limit);
+        }
+    }
+    assert_eq!(response(&[], 0.3), (0.0, 0.0));
+    println!("the worst {worst:.3} of the bound over the responses");
+}
+
+/// The tolerances a design is tried at: fewer where its passband reaches 1/2.
+fn tolerances(design: &Design) -> &'static [f64] {
+    if design.passband > 0.49 {
+        &[1.0, 0.01]
+    } else {
+        &[1.0, 0.01, 1e-4]
+    }
+}
+
+#[test]
+fn designs_attest_their_responses() {
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for case in designs() {
+        for &tolerance in tolerances(&case) {
+            let made = design(case.passband, case.order, case.cap, tolerance).expect("a design");
+            let check = made.attest;
+            assert!(check.bound <= check.goal);
+            let whole = (tolerance * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
+            assert_eq!(check.goal.to_bits(), whole.max(made.fit.bound + check.floor).to_bits());
+            let taps = &made.taps.values;
+            let (weighted, plain) = (0_u32..).zip(taps).fold((0.0_f64, 0.0_f64), |(a, b), (n, h)| {
+                (f64::from(n).mul_add(h.abs(), a), b + h.abs())
+            });
+            let evaluation = U * 8.8_f64.mul_add(weighted, 3.5 * plain)
+                + f64::from(u32::try_from(taps.len()).expect("a count")) * f64::from_bits(1);
+            for (i, &(high, low, _, _)) in case.dense.iter().enumerate() {
+                let (re, im) = response(taps, dense_turns(&case, i));
+                let square = re.mul_add(re, im * im);
+                let size = square.sqrt();
+                let log = 0.5 * LN_2 * log2(square);
+                let slack = 4.0 * evaluation / size + 16.0 * U * (1.0 + log.abs());
+                let error = ((log - high) - low).abs();
+                assert!(
+                    error <= check.bound + slack,
+                    "p = {:e}, C = {:e}, tolerance {tolerance:e}, i = {i}: {error:e} beyond {:e}",
+                    case.passband,
+                    case.cap,
+                    check.bound
+                );
+                worst = worst.max(error / check.bound);
+                count += 1;
+            }
+        }
+    }
+    println!("the worst error at the dense points, {worst:.3} of its design's bound, over {count} points");
+}
+
+#[test]
+fn designs_take_the_fewest_taps() {
+    for case in designs() {
+        for &tolerance in tolerances(&case) {
+            let made = design(case.passband, case.order, case.cap, tolerance).expect("a design");
+            let last = made.taps.values.len() - 1;
+            let again = attest(&made.fit, &made.taps, tolerance).expect("an attest");
+            assert_eq!(again, made.attest);
+            if last > 0 {
+                let fewer = taps(&made.fit.coefficients, last - 1).expect("taps");
+                assert_eq!(fewer.values[..], made.taps.values[..last]);
+                let before = attest(&made.fit, &fewer, tolerance).expect("an attest");
+                assert!(
+                    before.bound > before.goal,
+                    "p = {:e}: {last} taps would have met it",
+                    case.passband
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn designs_at_the_defaults() {
+    for (host, factor, terms, count) in [
+        (44100.0, 2.0, 8, 11),
+        (48000.0, 2.0, 8, 10),
+        (96000.0, 2.0, 8, 8),
+        (192_000.0, 2.0, 8, 7),
+        (44100.0, 1.0, 16, 19),
+        (48000.0, 1.0, 16, 19),
+        (48000.0, 4.0, 8, 8),
+    ] {
+        let made = design(passband(host, factor), 2, 6.0, 0.01).expect("a design");
+        assert_eq!(
+            (made.fit.coefficients.len() - 1, made.taps.values.len()),
+            (terms, count),
+            "{host} Hz, M = {factor}"
+        );
+        assert!(made.attest.bound <= 0.01 * NEPERS);
+        assert!(needed(passband(host, factor), 2, 0.01));
+    }
+}
+
+#[test]
+fn auto_takes_the_equaliser_where_the_droop_exceeds_the_tolerance() {
+    let p = passband(48000.0, 2.0);
+    let droop = -2.0 * LN_2 * log2(keptone_math::sinc(p)) / NEPERS;
+    assert!(droop > 1.25 && droop < 1.27, "{droop}");
+    assert!(needed(p, 2, droop * 0.999));
+    assert!(!needed(p, 2, droop * 1.001));
+    assert!(!needed(p, 0, 0.01));
+    assert!(!needed(0.0, 2, 1e-300));
+    assert!(
+        needed(0.68, 1, 3.9),
+        "a passband beyond 1/2 is 1/2: r ln(π/2) is 3.92 dB"
+    );
+    assert!(!needed(0.68, 1, 3.93));
+}
+
+#[test]
+fn designs_below_the_floor_take_it() {
+    let p = passband(48000.0, 2.0);
+    let made = design(p, 2, 6.0, 1e-14).expect("a design");
+    let check = made.attest;
+    assert!(check.goal > 1e-14 * NEPERS, "{:e}", check.goal);
+    assert_eq!(check.goal.to_bits(), (made.fit.bound + check.floor).to_bits());
+    assert!(check.bound <= check.goal);
+    assert_eq!(design(p, 2, 6.0, 1e-100), Some(made));
+}
+
+#[test]
+fn a_target_all_but_flat_takes_one_tap() {
+    let made = design(passband(48000.0, 2.0), 2, 1e-300, 0.01).expect("a design");
+    assert_eq!(made.taps.values.len(), 1);
+    assert!(made.attest.bound <= made.attest.goal);
+}
+
+#[test]
+fn designs_refuse_what_fits_refuse() {
+    let p = passband(48000.0, 2.0);
+    assert_eq!(design(p, 0, 6.0, 0.01), None);
+    assert_eq!(design(p, 2, f64::NAN, 0.01), None);
+    assert_eq!(design(p, 2, 6.0, 0.0), None);
+    assert_eq!(taps(&[], 3), None);
+    assert_eq!(taps(&[1.0, f64::NAN], 3), None);
+    assert_eq!(taps(&[0.0], 0).map(|made| made.values), Some(vec![1.0]));
+    assert_eq!(tail(&[0.5], 0), 0.0_f64.max(tail(&[0.5], 0)));
 }

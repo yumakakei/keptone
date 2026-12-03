@@ -190,7 +190,7 @@ pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
             sin2pi(whole_f64(u128::from(i)) / quarter)
         };
         let lambda = -4.0 * (s * s * stop);
-        largest = largest.max(cosines::sum(taps, lambda, true).abs());
+        largest = largest.max(cosines::sum(taps, lambda, true, 2.0).abs());
     }
     let value = (largest + rounding) / divisor * 4.0_f64.mul_add(U, 1.0);
     value.is_finite().then_some(Bound {
@@ -267,7 +267,7 @@ pub fn response(taps: &[f64], turns: f64) -> (f64, f64) {
     let Some(last) = taps.len().checked_sub(1) else {
         return (0.0, 0.0);
     };
-    let zero_phase = cosines::zero_phase(taps, turns);
+    let zero_phase = cosines::zero_phase(taps, turns, 2.0);
     let r = turns - turns.round_ties_even();
     let (high, low) = two_product(r, whole_f64(u128::try_from(last).unwrap_or(u128::MAX)));
     let phase = (high - high.round_ties_even()) + low;
