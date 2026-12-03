@@ -562,6 +562,123 @@ def kaiser_response(sine_relative: mpmath.mpf) -> None:
     show("the phase and the products: the coefficient of u |H|", mpmath.pi + sine_relative + 1)
 
 
+def droop_errors() -> dict[str, mpmath.mpf]:
+    """The relative errors, in u, of the droop equaliser's constants in binary64: ln 2, log2 e, ln 10/20 as binary64
+    computes it, and K = ln(1 + e^-8) and k = e^-8/(1 + e^-8) correctly rounded."""
+    log2 = mpmath.log(2)
+    nepers = mpmath.log(10) / 20
+    soft = mpmath.log(1 + mpmath.exp(-8))
+    knee = mpmath.exp(-8) / (1 + mpmath.exp(-8))
+    return {
+        "ln2": abs(binary64("0x1.62e42fefa39efp-1") - log2) / log2 / U,
+        "log2e": abs(binary64("0x1.71547652b82fep0") - 1 / log2) * log2 / U,
+        "nepers": abs(mpmath.mpf(float.fromhex("0x1.26bb1bbb55516p1") / 20.0) - nepers) / nepers / U,
+        "K": abs(mpmath.mpf(float(soft)) - soft) / soft / U,
+        "k": abs(mpmath.mpf(float(knee)) - knee) / knee / U,
+    }
+
+
+def droop_cap_slope(rho: mpmath.mpf) -> mpmath.mpf:
+    """|dF/dC'| C'/min(b, C') at b = rho C', F the soft minimum."""
+    k = mpmath.log(1 + mpmath.exp(-8))
+    y = 8 * abs(1 - rho)
+    s = mpmath.exp(-y) / (1 + mpmath.exp(-y))
+    q = k - mpmath.log(1 + mpmath.exp(-y))
+    if rho <= 1:
+        return abs(q / 8 + s * rho) / rho
+    return abs(1 + q / 8 - s * rho)
+
+
+def droop_below(z: mpmath.mpf, errors: dict[str, mpmath.mpf]) -> mpmath.mpf:
+    """The target's local roundings below the cap, over u b, at z = b/w."""
+    e = mpmath.expm1(z)
+    a = mpmath.exp(-8) / (1 + mpmath.exp(-8)) * e
+    share = a / ((1 + a) * mpmath.log1p(a))
+    growth = z * mpmath.exp(z) / e
+    relative = 2 + share * (errors["k"] + 1 + 2 + growth * (2 + errors["log2e"])) + errors["ln2"] + 1
+    return mpmath.log1p(a) / z * relative + 1
+
+
+def droop_above(y: mpmath.mpf, errors: dict[str, mpmath.mpf]) -> mpmath.mpf:
+    """The target's local roundings above the cap, over u C', at y = (b - C')/w."""
+    k = mpmath.log(1 + mpmath.exp(-8))
+    s = mpmath.exp(-y) / (1 + mpmath.exp(-y))
+    soft = mpmath.log(1 + mpmath.exp(-y))
+    inner = s * (2 + y * (3 + errors["log2e"])) + soft * (2 + errors["ln2"]) + abs(k - soft) + errors["K"] * k
+    return inner / 8 + (1 + k / 8)
+
+
+def droop_map(y: mpmath.mpf) -> mpmath.mpf:
+    """The error of the place t' = t_p + (1/2 - t_p) s, over u in turns, at y = 1 - x, for 1/2 - t_p at most 1/2."""
+    cs = [mpmath.mpf(35) / 32, -mpmath.mpf(35) / 64, mpmath.mpf(7) / 32, -mpmath.mpf(5) / 128]
+    y2 = y * y
+    h1 = cs[2] + cs[3] * y2
+    h2 = cs[1] + h1 * y2
+    h3 = cs[0] + h2 * y2
+    v = h3 * y2
+    horner = (abs(h1) * y2 * y2 + abs(h2) * y2 + abs(h3)) * y2 + abs(v)
+    dv_dy2 = cs[0] + 2 * cs[1] * y2 + 3 * cs[2] * y2**2 + 4 * cs[3] * y2**3
+    slope_y = (35 * y - 35 * y**3 + 21 * y**5 - 5 * y**7) / 16
+    s = mpmath.mpf(93) / 128 - v
+    return (slope_y * 3 + abs(dv_dy2) * y2 + horner + abs(s) + s) / 2 + mpmath.mpf(1) / 2
+
+
+def droop() -> None:
+    """The droop equaliser's target and the function fitted (keptone-math's droop::target and droop::fitted, MATH
+    10.7), absolute, in units of u r, to first order; sinc within 1.96 ulp of its value, log2, log2p1, exp2 and
+    exp2m1 within 1 ulp, so 2u relatively, and every operation's rounding u.
+
+    The boost b = -(r ln 2) log2 sinc t: sinc t in [2/pi, 1) within 1.96u moves log2 by 1.96u/(s ln 2), log2 adds 2u
+    of itself, and ln 2's representation, the product r ln 2 and the product by the logarithm add theirs, so that b
+    is within u(1.96/s + b_max (4 + d2)) r, b at most b_max r = r ln(pi/2). The cap C' = C fl(ln 10/20) errs by
+    (dN + 1)u relatively. The soft minimum F(b, C') = min(b, C') + (C'/8)(K - ln(1 + e^-y)), y = |C' - b|/(C'/8) and
+    K = ln(1 + e^-8), has slopes dF/db in (0, 1) and |dF/dC'| at most (1 + K/8) min(b, C')/C', which the sweep
+    below confirms, so that b's error reaches F by at most itself and C''s by at most (dN + 1)(1 + K/8) b_max r.
+
+    Below the cap, with z = b/w at most 8, w = C'/8: F = b - w ln(1 + k e^z - k), k = e^-8/(1 + e^-8), from b/w
+    and the product by log2 e (2u and log2 e's representation, which reach exp2m1's result times z e^z/(e^z - 1)),
+    exp2m1 (2u), k's representation and the product by it, log2p1 (2u of itself, and its argument's error times
+    A/((1 + A) ln(1 + A))), and the product by ln 2, each relative to w ln(1 + A) <= b ln(1 + A)/z; the fused step
+    adds u|F|, at most u b. Above it, with y = (b - C')/w: F = C' + w(K - ln(1 + e^-y)), from b - C', the division
+    and the product by log2 e (3u and log2 e's, which reach exp2's result times y), exp2 (2u), log2p1 (2u of itself
+    and its argument's error times e^-y/(1 + e^-y)), ln 2's and K's representations and the fused step (u|q|), all
+    times w, and the last fused step, u|F| <= u C'(1 + K/8), C' below b. Either is at most b_max r times its sup.
+
+    The function fitted above the passband, T(t) = L(t_p + (1/2 - t_p) s(x)): x from t - t_p and 1/2 - t_p within
+    3u relatively, y = 1 - x within 3u, V(y) by Horner's fused steps in y^2 after y^2's rounding, s = 93/128 - V and
+    t' from one fused step, within the sup below of t' in turns; L's slope in t is at most 2 pi r g(pi) = 2r."""
+    errors = droop_errors()
+    k = mpmath.log(1 + mpmath.exp(-8))
+    b_max = mpmath.log(mpmath.pi / 2)
+    s_min = 2 / mpmath.pi - mpmath.mpf("1.96") * U
+    db = mpmath.mpf("1.96") / s_min + b_max * (4 + errors["ln2"])
+    steps = [mpmath.mpf(i) / 512 for i in range(1, 512 * 8 + 1)]
+    slope = max(*(droop_cap_slope(mpmath.mpf(r) / 64) for r in range(1, 64 * 8 + 1)), 1 + k / 8)
+    dc = (errors["nepers"] + 1) * slope
+    local_below = max(droop_below(z, errors) for z in steps)
+    far = [mpmath.mpf(2) ** j for j in range(4, 11)]
+    local_above = max(droop_above(y, errors) for y in [mpmath.mpf(0), *steps, *far])
+    target = db + b_max * (dc + max(local_below, local_above))
+    shift = max(droop_map(mpmath.mpf(i) / 4096) for i in range(4097))
+    print("The droop equaliser's target, absolute, in u r (MATH 10.7):")
+    show("ln 2's representation, relatively (u)", errors["ln2"])
+    show("log2 e's", errors["log2e"])
+    show("ln 10/20's", errors["nepers"])
+    show("K = ln(1 + e^-8)'s", errors["K"])
+    show("k = e^-8/(1 + e^-8)'s", errors["k"])
+    knee = mpmath.exp(-8) / (1 + mpmath.exp(-8))
+    nepers = float.fromhex("0x1.26bb1bbb55516p1") / 20.0
+    print(f"  K and k in binary64: {float(k).hex()}, {float(knee).hex()}; ln 10/20: {nepers.hex()}")
+    show("b, the coefficient of u r", db)
+    show("|dF/dC'| C'/min(b, C'), at most", slope)
+    show("the cap's error through F, over u b_max r", dc)
+    show("below the cap, the local roundings over u b", local_below)
+    show("above it, over u C'", local_above)
+    show("the target: the coefficient of u r", target)
+    show("t' in turns, at most (u)", shift)
+    show("the function fitted: the coefficient of u r", target + 2 * shift)
+
+
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -667,6 +784,7 @@ def main() -> int:
     kaiser_taps()
     kaiser_bound(sine_relative)
     kaiser_response(sine_relative)
+    droop()
     return 0
 
 

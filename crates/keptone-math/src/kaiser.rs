@@ -17,7 +17,7 @@
 use core::f64::consts::{FRAC_1_PI, LOG2_10, TAU};
 
 use crate::eft::{two_product, two_sum};
-use crate::{cos2pi, exp2, log2, sin2pi};
+use crate::{cos2pi, cosines, exp2, log2, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -190,7 +190,7 @@ pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
             sin2pi(whole_f64(u128::from(i)) / quarter)
         };
         let lambda = -4.0 * (s * s * stop);
-        largest = largest.max(cosine_sum(taps, lambda, true).abs());
+        largest = largest.max(cosines::sum(taps, lambda, true).abs());
     }
     let value = (largest + rounding) / divisor * 4.0_f64.mul_add(U, 1.0);
     value.is_finite().then_some(Bound {
@@ -198,19 +198,6 @@ pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
         rounding,
         divisor,
     })
-}
-
-/// Σ cₖ cos kθ, c₀ = h₀ and cₖ = 2hₖ, or 2(−1)ᵏhₖ where `alternate`, at
-/// λ = −4 sin²(θ/2) = `lambda`, by Reinsch's modification of Clenshaw's
-/// recurrence as [`bound`] says; the taps hold h₀ at least.
-fn cosine_sum(taps: &[f64], lambda: f64, alternate: bool) -> f64 {
-    let (mut b, mut delta) = (0.0_f64, 0.0_f64);
-    for (k, &h) in taps.iter().enumerate().skip(1).rev() {
-        let c = if alternate && k % 2 == 1 { -2.0 * h } else { 2.0 * h };
-        delta += lambda.mul_add(b, c);
-        b += delta;
-    }
-    (0.5 * lambda).mul_add(b, taps[0] + delta)
 }
 
 /// A stage's design (MATH §11.2).
@@ -280,14 +267,8 @@ pub fn response(taps: &[f64], turns: f64) -> (f64, f64) {
     let Some(last) = taps.len().checked_sub(1) else {
         return (0.0, 0.0);
     };
+    let zero_phase = cosines::zero_phase(taps, turns);
     let r = turns - turns.round_ties_even();
-    let zero_phase = if r.abs() <= 0.25 {
-        let s = sin2pi(0.5 * r);
-        cosine_sum(taps, -4.0 * (s * s), false)
-    } else {
-        let c = cos2pi(0.5 * r);
-        cosine_sum(taps, -4.0 * (c * c), true)
-    };
     let (high, low) = two_product(r, whole_f64(u128::try_from(last).unwrap_or(u128::MAX)));
     let phase = (high - high.round_ties_even()) + low;
     (zero_phase * cos2pi(phase), -(zero_phase * sin2pi(phase)))

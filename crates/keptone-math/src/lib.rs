@@ -39,7 +39,9 @@
 //! coefficients, the delay and the response of the decimators' elliptic
 //! halfbands and their cascade (MATH §11.2), in [`halfband`], and the taps,
 //! the stopband's bound, the design and the response of their Kaiser-windowed
-//! halfbands and their cascade, in [`kaiser`].
+//! halfbands and their cascade, in [`kaiser`]; and the fit of the equaliser
+//! of the kernels' droop (MATH §10.7), its target, the function it fits, its
+//! coefficients and the check that attests it, in [`droop`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use
@@ -57,6 +59,8 @@
 
 pub mod adaa;
 pub mod coefficients;
+mod cosines;
+pub mod droop;
 pub mod eft;
 mod exponential;
 pub mod fft;

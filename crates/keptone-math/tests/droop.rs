@@ -1,0 +1,527 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! The droop equaliser's fit against mpmath (docs/MATH.md §10.7, §16): the
+//! target of every line of `tests/data/droop.txt`, which
+//! `scripts/droop_references.py` computes at 60 digits, within the bound that
+//! `droop::target` documents, for orders 1 to 3 and caps from the least
+//! subnormal binary64 to the largest finite one; the function fitted above the
+//! passband within its bound; the DCT-I's coefficients within theirs, and the
+//! series interpolating its values; the curvature at least the error's second
+//! derivative, and the check's bound at least the error, at 129 points of the
+//! passbands of 22 designs, for the fits themselves, for series that their
+//! check's points could not see between them and for goals from 1 neper down;
+//! the fits: the defaults' terms, each fit the first to meet its goal, and the
+//! floor's place where the tolerance lies below it; the flattened series'
+//! convergence against the target's own; and the refusals.
+
+use keptone_math::cos2pi;
+use keptone_math::droop::{check, coefficients, curvature, fit, fitted, series, target};
+
+/// u = 2⁻⁵³.
+const U: f64 = f64::EPSILON / 2.0;
+
+/// ln 10/20, the nepers of a decibel.
+const NEPERS: f64 = core::f64::consts::LN_10 / 20.0;
+
+/// The defaults' passband, min(20 kHz, 0.45 fₛ), over the engine's rate.
+fn passband(host: f64, factor: f64) -> f64 {
+    f64::min(20000.0, 0.45 * host) / (host * factor)
+}
+
+fn bits(word: &str) -> f64 {
+    f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal bits"))
+}
+
+/// The lines of the references of this kind, split into words.
+fn lines(kind: &str) -> Vec<Vec<&'static str>> {
+    include_str!("data/droop.txt")
+        .lines()
+        .map(|line| line.split(' ').collect::<Vec<_>>())
+        .filter(|words| words[0] == kind)
+        .collect()
+}
+
+/// The target's bound: 7ur and 2⁻¹⁰⁷².
+fn target_bound(order: u32) -> f64 {
+    7.0 * U * f64::from(order) + f64::from_bits(4)
+}
+
+/// The function fitted's bound: 14ur and 2⁻¹⁰⁷².
+fn fitted_bound(order: u32) -> f64 {
+    14.0 * U * f64::from(order) + f64::from_bits(4)
+}
+
+/// The series' rounding, u(8.8A + 3.5B) + (N + 1)2⁻¹⁰⁷⁴.
+fn evaluation(c: &[f64]) -> f64 {
+    let (mut weighted, mut plain) = (0.0_f64, 0.0_f64);
+    for (k, &value) in (0_u32..).zip(c) {
+        let size = if k == 0 { value.abs() } else { 2.0 * value.abs() };
+        weighted += f64::from(k) * size;
+        plain += size;
+    }
+    U * 8.8_f64.mul_add(weighted, 3.5 * plain) + f64::from(u32::try_from(c.len()).expect("a count")) * f64::from_bits(1)
+}
+
+/// A design of the references: r, p, C, and at t = min(p, 1/2)(i/128), L and
+/// L″ in ω, each a double-double.
+struct Design {
+    order: u32,
+    passband: f64,
+    cap: f64,
+    dense: Vec<(f64, f64, f64, f64)>,
+}
+
+fn designs() -> Vec<Design> {
+    let mut out: Vec<Design> = Vec::new();
+    for words in lines("design") {
+        out.push(Design {
+            order: words[2].parse().expect("r"),
+            passband: bits(words[3]),
+            cap: bits(words[4]),
+            dense: Vec::new(),
+        });
+    }
+    for words in lines("dense") {
+        let number: usize = words[1].parse().expect("a design's number");
+        out[number]
+            .dense
+            .push((bits(words[3]), bits(words[4]), bits(words[5]), bits(words[6])));
+    }
+    assert_eq!(out.len(), 22);
+    out
+}
+
+/// t of the dense point i of a design.
+fn dense_turns(design: &Design, i: usize) -> f64 {
+    design.passband.min(0.5) * (f64::from(u32::try_from(i).expect("an index")) / 128.0)
+}
+
+/// The values of the function fitted, or of the target where `flatten` is
+/// false, at the N + 1 points j/(2N).
+fn values(n: u32, design: &Design, flatten: bool) -> Vec<f64> {
+    (0..=n)
+        .map(|j| {
+            let t = f64::from(j) / f64::from(2 * n);
+            if flatten {
+                fitted(t, design.passband, design.order, design.cap)
+            } else {
+                target(t, design.order, design.cap)
+            }
+        })
+        .collect()
+}
+
+/// The largest |T̂ − L| of a series at a design's dense points, the series as
+/// binary64 sums it.
+fn dense_error(c: &[f64], design: &Design) -> f64 {
+    let mut worst = 0.0_f64;
+    for (i, &(high, low, _, _)) in design.dense.iter().enumerate() {
+        let error = ((series(c, dense_turns(design, i)) - high) - low).abs();
+        worst = worst.max(error);
+    }
+    worst
+}
+
+#[test]
+fn targets_within_their_bound() {
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for words in lines("target") {
+        let order: u32 = words[1].parse().expect("r");
+        let (cap, t, high, low) = (bits(words[2]), bits(words[3]), bits(words[4]), bits(words[5]));
+        let value = target(t, order, cap);
+        let error = ((value - high) - low).abs();
+        let limit = target_bound(order);
+        assert!(
+            error <= limit,
+            "r = {order}, C = {cap:e}, t = {t:e}: {value:e} errs by {error:e}, beyond {limit:e}"
+        );
+        worst = worst.max(error / limit);
+        count += 1;
+    }
+    assert!(count >= 2000, "{count} targets");
+    println!("the worst {worst:.3} of the bound over {count} targets");
+}
+
+#[test]
+fn targets_rise_from_zero_to_the_cap() {
+    for order in 1..=3 {
+        for cap in [f64::from_bits(1), 1e-300, 1e-6, 0.01, 1.0, 6.0, 20.0, 1e300] {
+            assert_eq!(target(0.0, order, cap).to_bits(), 0, "r = {order}, C = {cap:e}");
+            let top = cap * NEPERS * (1.0 + 3.4e-4 / 8.0) + target_bound(order);
+            let mut previous = 0.0;
+            for i in 1..=512 {
+                let t = f64::from(i) / 1024.0;
+                let value = target(t, order, cap);
+                assert!(
+                    value <= top,
+                    "r = {order}, C = {cap:e}, t = {t}: {value:e} above the cap"
+                );
+                assert!(
+                    value >= previous - 2.0 * target_bound(order),
+                    "r = {order}, C = {cap:e}, t = {t}: {value:e} falls"
+                );
+                previous = value;
+            }
+        }
+    }
+}
+
+#[test]
+fn fitted_within_their_bound() {
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for words in lines("fitted") {
+        let order: u32 = words[1].parse().expect("r");
+        let (p, cap, t, high, low) = (
+            bits(words[2]),
+            bits(words[3]),
+            bits(words[4]),
+            bits(words[5]),
+            bits(words[6]),
+        );
+        let value = fitted(t, p, order, cap);
+        let error = ((value - high) - low).abs();
+        let limit = fitted_bound(order);
+        assert!(
+            error <= limit,
+            "r = {order}, p = {p:e}, C = {cap:e}, t = {t:e}: {value:e} errs by {error:e}, beyond {limit:e}"
+        );
+        worst = worst.max(error / limit);
+        count += 1;
+    }
+    assert!(count >= 200, "{count} values");
+    println!("the worst {worst:.3} of the bound over {count} values above the passbands");
+}
+
+#[test]
+fn fitted_is_the_target_up_to_the_passband() {
+    for design in designs() {
+        for (i, _) in design.dense.iter().enumerate() {
+            let t = dense_turns(&design, i);
+            assert_eq!(
+                fitted(t, design.passband, design.order, design.cap).to_bits(),
+                target(t, design.order, design.cap).to_bits()
+            );
+        }
+    }
+    for i in 0..=64 {
+        let t = f64::from(i) / 128.0;
+        assert_eq!(fitted(t, 0.68, 2, 6.0).to_bits(), target(t, 2, 6.0).to_bits());
+    }
+    let p = passband(48000.0, 2.0);
+    let at = (0.5 - p).mul_add(93.0 / 128.0, p);
+    assert_eq!(fitted(0.5, p, 2, 6.0).to_bits(), target(at, 2, 6.0).to_bits());
+}
+
+/// A DCT-I case of the references: N, its values, and the exact coefficients
+/// as double-doubles.
+type Dct = (u32, Vec<f64>, Vec<(f64, f64)>);
+
+fn dcts() -> Vec<Dct> {
+    let mut out: Vec<Dct> = Vec::new();
+    for words in lines("dct") {
+        let values = words[2..].iter().map(|word| bits(word)).collect();
+        out.push((words[1].parse().expect("N"), values, Vec::new()));
+    }
+    for words in lines("coefficient") {
+        let n: u32 = words[1].parse().expect("N");
+        let case = out.iter_mut().find(|case| case.0 == n).expect("its values");
+        case.2.push((bits(words[3]), bits(words[4])));
+    }
+    out
+}
+
+#[test]
+fn coefficients_within_their_bound() {
+    let mut worst = 0.0_f64;
+    for (n, values, expected) in dcts() {
+        assert_eq!(values.len(), expected.len());
+        let c = coefficients(&values).expect("N a power of two");
+        let largest = values.iter().fold(0.0_f64, |most, v| most.max(v.abs()));
+        let steps = f64::from(n + 3) * U;
+        let gamma = steps / (1.0 - steps);
+        for (k, (&value, &(high, low))) in c.iter().zip(&expected).enumerate() {
+            let error = ((value - high) - low).abs();
+            let limit = if k == expected.len() - 1 {
+                gamma * largest / 2.0
+            } else {
+                gamma * largest
+            };
+            assert!(
+                error <= limit,
+                "N = {n}, k = {k}: {value:e} errs by {error:e}, beyond {limit:e}"
+            );
+            worst = worst.max(error / limit);
+        }
+        for (j, &value) in (0_u32..).zip(&values) {
+            let t = f64::from(j) / f64::from(2 * n);
+            let error = (series(&c, t) - value).abs();
+            let limit = evaluation(&c) + f64::from(2 * n + 1) * gamma * largest;
+            assert!(
+                error <= limit,
+                "N = {n}, j = {j}: the series errs by {error:e} at its point"
+            );
+        }
+    }
+    println!("the worst {worst:.3} of the bound over the coefficients");
+}
+
+#[test]
+fn coefficients_refuse_what_is_not_a_power_of_two() {
+    assert_eq!(coefficients(&[]), None);
+    assert_eq!(coefficients(&[1.0]), None);
+    assert_eq!(coefficients(&[1.0, 2.0, 3.0, 4.0]), None);
+    assert_eq!(coefficients(&[1.0; 7]), None);
+    assert_eq!(coefficients(&[1.0, 1.0]), Some(vec![1.0, 0.0]));
+    assert_eq!(coefficients(&[3.0, 3.0, 3.0]), Some(vec![3.0, 0.0, 0.0]));
+}
+
+/// T̂″ in ω of a series at t: −2Σₖ k²cₖ cos 2πkt.
+fn second(c: &[f64], t: f64) -> (f64, f64) {
+    let (mut sum, mut size) = (0.0_f64, 0.0_f64);
+    for (k, &value) in (0_u32..).zip(c).skip(1) {
+        let weight = 2.0 * f64::from(k) * f64::from(k) * value;
+        sum -= weight * cos2pi(f64::from(k) * t);
+        size += weight.abs();
+    }
+    (sum, size)
+}
+
+/// The coefficient vectors that the checks are tried on, for a design: the
+/// series of no term, its series of 8, 16 and 32 terms, flattened and not, and
+/// these with ripples at k = N/2 and N, of 10⁻³ and 10⁻¹ nepers.
+fn series_of(design: &Design) -> Vec<Vec<f64>> {
+    let mut out = vec![vec![0.0]];
+    for n in [8_u32, 16, 32] {
+        for flatten in [true, false] {
+            let c = coefficients(&values(n, design, flatten)).expect("a series");
+            for (k, size) in [(n / 2, 1e-3), (n, 1e-3), (n / 2, 1e-1), (n, 1e-1)] {
+                let mut rippled = c.clone();
+                rippled[usize::try_from(k).expect("an index")] += size;
+                out.push(rippled);
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn curvatures_hold_the_errors_second_derivative() {
+    let mut worst = 0.0_f64;
+    for design in designs() {
+        for c in series_of(&design) {
+            let bound = curvature(&c, design.passband, design.order);
+            let slack = f64::from(4 * u32::try_from(c.len()).expect("a count") + 64) * U;
+            for (i, &(_, _, high, low)) in design.dense.iter().enumerate() {
+                let (value, size) = second(&c, dense_turns(&design, i));
+                let error = ((value - high) - low).abs() - slack * size;
+                assert!(
+                    error <= bound,
+                    "r = {}, p = {:e}, C = {:e}, i = {i}: |E''| = {error:e} beyond {bound:e}",
+                    design.order,
+                    design.passband,
+                    design.cap
+                );
+                worst = worst.max(error / bound);
+            }
+        }
+    }
+    println!("the worst |E''| at the dense points, {worst:.3} of the curvature");
+}
+
+#[test]
+fn curvatures_hold_the_target_at_its_knees() {
+    let mut worst = 0.0_f64;
+    let mut count = 0;
+    for words in lines("knee") {
+        let order: u32 = words[1].parse().expect("r");
+        let (p, cap, high, low) = (bits(words[2]), bits(words[3]), bits(words[5]), bits(words[6]));
+        let size = (high + low).abs();
+        let bound = curvature(&[0.0], p, order);
+        assert!(
+            size <= bound,
+            "r = {order}, p = {p:e}, C = {cap:e}: |L''| = {size:e} beyond {bound:e}"
+        );
+        worst = worst.max(size / bound);
+        count += 1;
+    }
+    assert_eq!(count, 15);
+    println!("the knees' |L''|, at most {worst:.3} of the curvature");
+}
+
+#[test]
+fn checks_hold_the_error_at_the_dense_points() {
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for design in designs() {
+        for c in series_of(&design) {
+            for goal in [1.0, 1e-2, 1e-3, 1e-4, 1e-5] {
+                let checked = check(&c, design.passband, design.order, design.cap, goal).expect("a check");
+                let error = dense_error(&c, &design) - evaluation(&c);
+                assert!(
+                    error <= checked.bound,
+                    "r = {}, p = {:e}, C = {:e}, N = {}, goal {goal:e}: the error {error:e} beyond the bound {:e}",
+                    design.order,
+                    design.passband,
+                    design.cap,
+                    c.len() - 1,
+                    checked.bound
+                );
+                worst = worst.max(error / checked.bound);
+                count += 1;
+            }
+        }
+    }
+    assert!(count >= 3000, "{count} checks");
+    println!("the worst error at the dense points, {worst:.3} of its check's bound, over {count} checks");
+}
+
+#[test]
+fn fits_at_the_defaults() {
+    for (host, factor, terms) in [
+        (44100.0, 2.0, 8),
+        (48000.0, 2.0, 8),
+        (96000.0, 2.0, 8),
+        (192_000.0, 2.0, 8),
+        (44100.0, 1.0, 16),
+        (48000.0, 1.0, 16),
+        (96000.0, 1.0, 8),
+        (192_000.0, 1.0, 8),
+        (44100.0, 4.0, 8),
+        (48000.0, 4.0, 8),
+        (96000.0, 4.0, 8),
+        (192_000.0, 4.0, 8),
+    ] {
+        let made = fit(passband(host, factor), 2, 6.0, 0.01).expect("a fit");
+        assert_eq!(made.coefficients.len() - 1, terms, "{host} Hz, M = {factor}");
+        let half = 0.5 * (0.01 * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
+        assert_eq!(made.goal.to_bits(), half.to_bits(), "{host} Hz, M = {factor}: the goal");
+        assert!(made.bound <= made.goal && made.floor < 1e-12);
+    }
+}
+
+#[test]
+fn fits_are_the_first_to_meet_their_goal() {
+    let mut count = 0;
+    for design in designs() {
+        // A passband that reaches 1/2 holds the kink that the series sees
+        // there, which it meets with 8192 terms at 10⁻⁴ dB; one just below
+        // flattens over a narrow band, with 2048 terms at 10⁻⁶ dB.
+        let tolerances: &[f64] = match design.passband {
+            p if p >= 0.5 => &[1.0, 0.01],
+            p if p > 0.49 => &[1.0, 0.01, 1e-4],
+            _ => &[1.0, 0.01, 1e-4, 1e-6],
+        };
+        for &tolerance in tolerances {
+            let made = fit(design.passband, design.order, design.cap, tolerance).expect("a fit");
+            let n = made.coefficients.len() - 1;
+            assert!(n >= 8 && n.is_power_of_two());
+            let half = 0.5 * (tolerance * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
+            assert_eq!(made.goal.to_bits(), half.max(made.floor).to_bits());
+            assert!(made.bound <= made.goal);
+            let error = dense_error(&made.coefficients, &design) - evaluation(&made.coefficients);
+            assert!(
+                error <= made.bound,
+                "tolerance {tolerance:e}: {error:e} beyond {:e}",
+                made.bound
+            );
+            let again = check(&made.coefficients, design.passband, design.order, design.cap, made.goal);
+            assert_eq!(
+                again.map(|c| (c.bound.to_bits(), c.points)),
+                Some((made.bound.to_bits(), made.points))
+            );
+            if n > 8 && made.goal > made.floor {
+                let fewer = coefficients(&values(u32::try_from(n / 2).expect("N"), &design, true)).expect("a series");
+                let before = check(&fewer, design.passband, design.order, design.cap, made.goal).expect("a check");
+                assert!(
+                    before.bound > made.goal,
+                    "tolerance {tolerance:e}: N = {} would have met it",
+                    n / 2
+                );
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 85);
+}
+
+#[test]
+fn tolerances_below_the_floor_take_it() {
+    let p = passband(48000.0, 2.0);
+    let made = fit(p, 2, 6.0, 1e-12).expect("a fit");
+    assert!(made.goal > 0.5 * 1e-12 * NEPERS);
+    assert_eq!(made.goal.to_bits(), made.floor.to_bits());
+    assert!(made.bound <= made.floor);
+    assert_eq!(made.coefficients.len() - 1, 128);
+    for tolerance in [1e-14, 1e-100, f64::from_bits(1)] {
+        assert_eq!(fit(p, 2, 6.0, tolerance), Some(made.clone()), "tolerance {tolerance:e}");
+    }
+    println!(
+        "48 kHz, M = 2: N = {} and the floor {:e} dB",
+        made.coefficients.len() - 1,
+        made.floor / NEPERS
+    );
+}
+
+#[test]
+fn passbands_beyond_half_are_half() {
+    assert_eq!(fit(0.68, 2, 6.0, 0.01), fit(0.5, 2, 6.0, 0.01));
+    assert_eq!(fit(f64::MAX, 1, 6.0, 0.01), fit(0.5, 1, 6.0, 0.01));
+}
+
+#[test]
+fn the_flattened_series_converges_faster() {
+    let wanted = (passband(48000.0, 2.0).to_bits(), 6.0_f64.to_bits(), 2);
+    let design = designs()
+        .into_iter()
+        .find(|d| (d.passband.to_bits(), d.cap.to_bits(), d.order) == wanted);
+    let design = design.expect("48 kHz at M = 2");
+    let decibels = |n: u32, flatten: bool| {
+        dense_error(&coefficients(&values(n, &design, flatten)).expect("a series"), &design) / NEPERS
+    };
+    let (flat16, flat64, plain16, plain64) = (
+        decibels(16, true),
+        decibels(64, true),
+        decibels(16, false),
+        decibels(64, false),
+    );
+    println!("N = 16: {flat16:.3e} dB flattened, {plain16:.3e} as it is; N = 64: {flat64:.3e}, {plain64:.3e}");
+    assert!(flat16 < 1.8e-6 && flat64 < 1.8e-9, "{flat16:e}, {flat64:e}");
+    assert!(plain16 > 8.0e-4 && plain64 > 6.0e-5, "{plain16:e}, {plain64:e}");
+}
+
+#[test]
+fn refusals() {
+    let p = passband(48000.0, 2.0);
+    assert!(fit(p, 2, 6.0, 0.01).is_some());
+    assert_eq!(fit(p, 0, 6.0, 0.01), None);
+    for cap in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(fit(p, 2, cap, 0.01), None, "C = {cap}");
+    }
+    for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(fit(p, 2, 6.0, tolerance), None, "tolerance {tolerance}");
+    }
+    for bad in [-1.0, -0.0001, f64::NAN] {
+        assert_eq!(fit(bad, 2, 6.0, 0.01), None, "p = {bad}");
+    }
+    let c = fit(p, 2, 6.0, 0.01).expect("a fit").coefficients;
+    assert!(check(&c, p, 2, 6.0, 1e-3).is_some());
+    assert_eq!(check(&[], p, 2, 6.0, 1e-3), None);
+    assert_eq!(check(&[1.0, f64::NAN], p, 2, 6.0, 1e-3), None);
+    assert_eq!(check(&c, p, 0, 6.0, 1e-3), None);
+    assert_eq!(check(&c, p, 2, 0.0, 1e-3), None);
+    assert_eq!(check(&c, f64::NAN, 2, 6.0, 1e-3), None);
+    for goal in [0.0, -1.0, f64::NAN, 1e-300] {
+        assert_eq!(check(&c, p, 2, 6.0, goal), None, "goal {goal:e}");
+    }
+    assert_eq!(
+        check(&c, p, 2, 6.0, f64::INFINITY).map(|checked| checked.points),
+        Some(1)
+    );
+    assert_eq!(check(&c, 0.0, 2, 6.0, 1e-3).map(|checked| checked.points), Some(1));
+}
