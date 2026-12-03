@@ -37,6 +37,7 @@
 //! `tuning.modulation` give these intervals (§2.1). tests/voice.rs checks the
 //! voice against the laws that it composes, each of which its own tests check.
 
+use keptone_math::MinMax;
 use keptone_math::eft::two_product;
 use keptone_model::voice::Mode;
 
@@ -162,11 +163,11 @@ impl Ramp {
         if glide <= 0.0 {
             return if self.on { 1.0 } else { 0.0 };
         }
-        let moved = at.samples_since(self.start).max(0.0) / glide;
+        let moved = at.samples_since(self.start).at_least(0.0) / glide;
         if self.on {
-            (self.from + moved).min(1.0)
+            (self.from + moved).at_most(1.0)
         } else {
-            (self.from - moved).max(0.0)
+            (self.from - moved).at_least(0.0)
         }
     }
 }
@@ -196,7 +197,7 @@ impl LevelRamp {
         if glide <= 0.0 {
             return 1.0;
         }
-        at.samples_since(self.start).max(0.0) / glide
+        at.samples_since(self.start).at_least(0.0) / glide
     }
 
     /// The ramp that takes an operator's offset from one side of a change to
@@ -453,7 +454,7 @@ fn run_on(turns: f64, step: f64, samples: f64) -> f64 {
     if step.abs() >= STILL {
         return turns;
     }
-    let (high, low) = two_product(step, samples.max(0.0));
+    let (high, low) = two_product(step, samples.at_least(0.0));
     if !high.is_finite() {
         return turns;
     }
@@ -558,7 +559,7 @@ impl State {
     /// The highest of the operators' constants c over a sample, which the walk
     /// takes to keep whole periods below 1023 octaves (`crate::pieces`).
     fn highest(&self, context: &Context<'_>) -> f64 {
-        (0..context.patch.operators.len()).fold(f64::MIN, |highest, k| highest.max(self.constant(k, context)))
+        (0..context.patch.operators.len()).fold(f64::MIN, |highest, k| highest.at_least(self.constant(k, context)))
     }
 
     /// The rates' key kᴿ at an instant (MATH §2.6) from a state of what moves
@@ -686,7 +687,7 @@ impl State {
             }
             return;
         }
-        let at = from.after(samples.min(1.0)).unwrap_or(from);
+        let at = from.after(samples.at_most(1.0)).unwrap_or(from);
         if samples >= 1.0 {
             for (k, slot) in out.iter_mut().enumerate().take(count) {
                 *slot = self.value(k, &self.operators[k], at, self.motion, context);
@@ -1226,7 +1227,7 @@ impl Voice {
                 let operator = state.operators.get(carrier)?;
                 state.level(carrier, operator, at, state.motion, context)
             })
-            .fold(f64::NEG_INFINITY, f64::max)
+            .fold(f64::NEG_INFINITY, f64::at_least)
     }
 
     /// Records the end of its note at an instant (MATH §13.3): it sounds no

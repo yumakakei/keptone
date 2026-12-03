@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 use keptone_engine::eg::envelope::Stage;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
 use keptone_engine::time::Instant;
+use keptone_math::MinMax;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Mode, Value as Parameter, Wave};
@@ -376,7 +377,7 @@ fn scenarios_agree(first: usize, last: usize) {
                 render_to(&mut engine, &events, sample);
                 let (read, ratios) = read(&engine, x, &label);
                 for (worst, ratio) in worst.iter_mut().zip(ratios) {
-                    *worst = worst.max(ratio);
+                    *worst = worst.at_least(ratio);
                 }
                 checked += 1;
                 if (sample * GRID).is_multiple_of(*rate) {
@@ -585,7 +586,7 @@ fn levels_agree(driven: bool) {
                 let label = format!("level scenario {number} at {rate} Hz, sample {sample}, slot {}", x[1]);
                 let (read, ratios) = read_levels(&engine, x, &label);
                 for (worst, ratio) in worst.iter_mut().zip(ratios) {
-                    *worst = worst.max(ratio);
+                    *worst = worst.at_least(ratio);
                 }
                 checked += 1;
                 if (sample * GRID).is_multiple_of(*rate) {
@@ -845,7 +846,7 @@ fn audio_checks(scenario: &Audio, number: usize, checks: &AudioRate, shared: &mu
                 x[1]
             );
             if bound > 0.0 {
-                worst[0] = worst[0].max(difference / bound);
+                worst[0] = worst[0].at_least(difference / bound);
             }
             checked += 1;
             if let Some(step) = step {
@@ -870,7 +871,7 @@ fn audio_checks(scenario: &Audio, number: usize, checks: &AudioRate, shared: &mu
                     "{label}, slot {slot}: OP{}'s phase {phase:e} against {reference:e}, {difference:e} > {bound:e}",
                     k + 1
                 );
-                worst[1] = worst[1].max(difference / bound);
+                worst[1] = worst[1].at_least(difference / bound);
                 *read = [phase, reference, x[3 + 2 * k]];
             }
             checked += 1;
@@ -945,7 +946,7 @@ fn audio_agrees(first: usize, last: usize) {
             let (count, errors) = audio_checks(scenario, number, checks, &mut shared);
             checked += count;
             for (worst, error) in worst.iter_mut().zip(errors) {
-                *worst = worst.max(error);
+                *worst = worst.at_least(error);
             }
         }
         pairs += compare_audio(number, &shared);

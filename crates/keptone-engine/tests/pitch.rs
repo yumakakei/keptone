@@ -18,6 +18,7 @@ use keptone_engine::pitch::{
     FixedDetune, HIGHEST_PITCH, TransposeOctave, TwelveTet, detune, fixed_detune, fixed_pitch, frequency, ratio, shift,
     transposed_key, transposition,
 };
+use keptone_math::MinMax;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -107,7 +108,7 @@ fn check(name: &str, law: impl Fn(&[f64]) -> f64, bound: impl Fn(&[f64], f64) ->
             value[0]
         );
         if limit > 0.0 {
-            worst = worst.max(e / limit);
+            worst = worst.at_least(e / limit);
         }
         count += 1;
     }

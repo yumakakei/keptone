@@ -16,6 +16,7 @@
 
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Controller, Engine, Key, Kind};
+use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Assign, Polyphony, PortamentoMode};
 use keptone_model::part::{KeyFilter, NoteShift, Part};
@@ -85,11 +86,11 @@ impl Random {
     pub fn within(&mut self, bounds: Bounds) -> f64 {
         let small = 1e-6 * self.unit();
         let value = match bounds {
-            Bounds::Positive => self.magnitude().max(5e-324),
+            Bounds::Positive => self.magnitude().at_least(5e-324),
             Bounds::NonNegative => self.magnitude(),
-            Bounds::Negative => -self.magnitude().max(5e-324),
-            Bounds::Open => self.unit().clamp(small.max(5e-324), 1.0 - 1e-9),
-            Bounds::HalfOpen => self.unit().min(1.0 - 1e-9),
+            Bounds::Negative => -self.magnitude().at_least(5e-324),
+            Bounds::Open => self.unit().clamp(small.at_least(5e-324), 1.0 - 1e-9),
+            Bounds::HalfOpen => self.unit().at_most(1.0 - 1e-9),
             // One draw, as Positive's, so that the draws after it stay.
             Bounds::Quarter => self.magnitude().clamp(5e-324, 0.25),
         };

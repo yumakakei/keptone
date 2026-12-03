@@ -27,7 +27,7 @@
 //! against the law's exact value at its binary64 inputs; tests/eg.rs measures
 //! each against exact values (`scripts/eg_references.py`).
 
-use keptone_math::{exp2, exp2m1, log2p1};
+use keptone_math::{MinMax, exp2, exp2m1, log2p1};
 
 use crate::binary64::{finite, scaled, split};
 use crate::level::FULL_SCALE;
@@ -71,7 +71,7 @@ pub fn rate(rate: f64, sensitivity: f64, key: f64) -> f64 {
             between(sensitivity, |sensitivity| {
                 between(key, |key| {
                     let value = unbounded(rate, sensitivity, key);
-                    if bounded { value.min(63.0) } else { value }
+                    if bounded { value.at_most(63.0) } else { value }
                 })
             })
         })
@@ -156,7 +156,7 @@ const PER_HALVING: f64 = f64::from_bits(0x3f77_1547_652b_82fe);
 #[must_use]
 pub fn jump(start: f64, target: f64) -> f64 {
     if start < JUMP && start < target {
-        target.min(JUMP)
+        target.at_most(JUMP)
     } else {
         start
     }
@@ -242,7 +242,7 @@ pub const WAIT: f64 = 480.0;
 /// the product and the twentieth round once each: within 3u relatively.
 #[must_use]
 pub fn wait(first: bool, moved: f64) -> f64 {
-    let wait = WAIT * (1.0 - moved.abs().min(1.0));
+    let wait = WAIT * (1.0 - moved.abs().at_most(1.0));
     if first { wait / 20.0 } else { wait }
 }
 

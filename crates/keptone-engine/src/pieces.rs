@@ -56,7 +56,7 @@ use core::f64::consts::{LN_2, LOG2_E, PI, TAU};
 
 use keptone_math::eft::two_product;
 use keptone_math::quadrature::{HIGHEST, Rule};
-use keptone_math::{exp2, exp2m1, log2, sin2pi};
+use keptone_math::{MinMax, exp2, exp2m1, log2, sin2pi};
 use keptone_model::voice::Wave;
 
 use crate::binary64::finite;
@@ -423,7 +423,7 @@ fn parts_of_rule(rule: Rule, bell: f64, first_bound: f64, length: f64) -> f64 {
     let orders = 2.0 * count_of(rule.order());
     let first = exp2(log2(TARGET * rule.constant() / bell) / orders) * SAFETY;
     let part = first * share(first_bound * first / orders);
-    (length / part).ceil().max(1.0)
+    (length / part).ceil().at_least(1.0)
 }
 
 /// The rule and the equal parts of a piece of so many samples on which the
@@ -513,7 +513,7 @@ impl Piece {
     /// The largest magnitude of a linear quantity over the piece, at one of its
     /// ends.
     fn ends(&self, start: f64, slope: f64) -> f64 {
-        start.abs().max(finite(slope.mul_add(self.length, start)).abs())
+        start.abs().at_least(finite(slope.mul_add(self.length, start)).abs())
     }
 
     /// λ as P + bτ where it is linear on the piece, in the ratio mode and in the
@@ -792,7 +792,7 @@ impl Piece {
         } else {
             let from = self.glide.abs();
             let falling = exp2m1(-(self.rate * samples) * LOG2_E);
-            (from + 0.25).mul_add(falling, from).max(0.0).copysign(self.glide)
+            (from + 0.25).mul_add(falling, from).at_least(0.0).copysign(self.glide)
         };
         let depth = finite(self.depth_slope.mul_add(samples, self.depth));
         let wave = match self.shape {
@@ -1243,7 +1243,7 @@ impl Grid {
             return 0.0;
         }
         let (high, low) = two_product(self.step, samples);
-        let mut cell = (((high + low) + self.turns) / self.width).floor().max(0.0);
+        let mut cell = (((high + low) + self.turns) / self.width).floor().at_least(0.0);
         if cell > 0.0 && self.start_of(cell) > samples {
             cell -= 1.0;
         }
@@ -1456,7 +1456,7 @@ fn earliest(samples: f64, end: f64, changes: [Option<f64>; 6]) -> f64 {
         .into_iter()
         .flatten()
         .filter(|change| *change > samples)
-        .fold(end, f64::min)
+        .fold(end, f64::at_most)
 }
 
 /// The walk over a span of a sample: its pieces between the instants where a
@@ -1557,7 +1557,7 @@ fn pieces_of(
             let span = window - samples;
             let depths = [samples, window].map(|end| signals.depth_at(fade.at(end, samples + span / 2.0)).abs());
             let line = finite(finite(pitch + still).abs() + finite(slope.abs() * span));
-            let largest = finite(line + depths[0].max(depths[1]));
+            let largest = finite(line + depths[0].at_least(depths[1]));
             whole = whole_periods(samples, window, grid.step, finite(signals.highest + largest));
         }
         let end = whole.map_or(window, |(end, _, _)| end);

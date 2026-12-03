@@ -21,6 +21,7 @@ use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Memory, Plan};
+use keptone_math::MinMax;
 use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::voice::Algorithm;
 
@@ -207,7 +208,7 @@ fn outputs_within_their_bound() {
                     k + 1
                 );
                 if bound > 0.0 {
-                    worst = worst.max(e / bound);
+                    worst = worst.at_least(e / bound);
                 }
             }
             let [hi, lo, bound] = row[19..22] else { panic!("a sum") };

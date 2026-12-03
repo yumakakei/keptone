@@ -17,6 +17,7 @@
 use keptone_engine::eg::envelope::Stage;
 use keptone_engine::peg::{Parameters, PitchEnvelope, level, speed};
 use keptone_engine::time::Instant;
+use keptone_math::MinMax;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -118,7 +119,7 @@ fn the_levels_and_the_speeds_within_their_bounds() {
             x[1]
         );
         if limit > 0.0 {
-            worst = worst.max(e / limit);
+            worst = worst.at_least(e / limit);
         }
     }
     assert!(levels > 500 && speeds > 500, "{levels} levels, {speeds} speeds");
@@ -177,7 +178,7 @@ fn the_pitch_envelope_runs_its_scenarios_as_the_references_do() {
                     x[1]
                 );
                 if limit > 0.0 {
-                    worst = worst.max(e / limit);
+                    worst = worst.at_least(e / limit);
                 }
                 state.envelope.next(&state.parameters, state.rate);
                 ends += 1;
@@ -205,7 +206,7 @@ fn the_pitch_envelope_runs_its_scenarios_as_the_references_do() {
                 let limit = x[3] * SECOND_ORDER;
                 assert!(e <= limit, "level at {at}: {y}, exactly {}: {e:e} > {limit:e}", x[1]);
                 if limit > 0.0 {
-                    worst = worst.max(e / limit);
+                    worst = worst.at_least(e / limit);
                 }
                 samples += 1;
             }

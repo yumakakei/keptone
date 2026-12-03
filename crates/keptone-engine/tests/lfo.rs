@@ -22,6 +22,7 @@ use std::collections::HashSet;
 use keptone_engine::lfo::{Lfo, frequency, shape, stages};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
+use keptone_math::MinMax;
 use keptone_model::voice::Wave;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -202,7 +203,7 @@ fn the_frequency_the_waves_and_the_stages_within_their_bounds() {
                 x[0]
             );
             if limit > 0.0 {
-                worst = worst.max(e / limit);
+                worst = worst.at_least(e / limit);
             }
         }
     }
@@ -255,7 +256,7 @@ fn the_lfo_runs_its_scenarios_as_the_references_do() {
                 let e = error(turns, x[1], x[2]);
                 let limit = x[3] * SECOND_ORDER;
                 assert!(e <= limit, "phase at {n}: {turns}, exactly {}: {e:e} > {limit:e}", x[1]);
-                worst_phase = worst_phase.max(e / limit);
+                worst_phase = worst_phase.at_least(e / limit);
                 assert_eq!(state.lfo.draws(at), bits[4], "values drawn by {n}");
                 assert_eq!(state.lfo.wave(at, Wave::SampleAndHold), x[5], "S&H at {n}");
                 for wave in &WAVES[..5] {
@@ -266,7 +267,7 @@ fn the_lfo_runs_its_scenarios_as_the_references_do() {
                 let limit = x[8] * SECOND_ORDER;
                 assert!(e <= limit, "fade at {n}: {fade}, exactly {}: {e:e} > {limit:e}", x[6]);
                 if limit > 0.0 {
-                    worst_fade = worst_fade.max(e / limit);
+                    worst_fade = worst_fade.at_least(e / limit);
                 }
                 samples += 1;
             }

@@ -22,6 +22,7 @@
 
 use core::f64::consts::LOG2_E;
 
+use crate::MinMax;
 use crate::eft::{two_product, two_sum};
 use crate::exponential::exp2;
 use crate::kepler::{DEFAULT_MAX_ITERATIONS, solve};
@@ -302,9 +303,9 @@ fn chebyshev(values: &[Vec<f64>], nodes: u32, epsilon: f64, dft_noise: f64) -> O
     let weight = |j: u32| if j == 0 || j == nodes { 0.5 } else { 1.0 };
     let mut series = Vec::with_capacity(values[0].len());
     for n in 0..values[0].len() {
-        let scale = values.iter().map(|v| v[n].abs()).fold(0.0, f64::max);
+        let scale = values.iter().map(|v| v[n].abs()).fold(0.0, f64::at_least);
         let noise = 2.0 * (0.6 * U).mul_add(scale, dft_noise) / size.sqrt();
-        let floor = (epsilon / size).max(4.0 * noise);
+        let floor = (epsilon / size).at_least(4.0 * noise);
         let mut c: Vec<f64> = (0..=nodes)
             .map(|k| {
                 let (mut hi, mut lo) = (0.0, 0.0);

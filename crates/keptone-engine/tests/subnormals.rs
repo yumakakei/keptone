@@ -25,6 +25,7 @@ use common::{Drawn, drawn};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Key, Kind};
 use keptone_engine::time::Instant;
+use keptone_math::MinMax;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Kind as SettingKind, SPECS, Settings, Value};
 use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
@@ -160,7 +161,7 @@ fn assert_normal(engine: &Engine, n: u64, label: &str) -> f64 {
                 "{label}, sample {n}, operator {k}: a gain of {gain:e}"
             );
             if gain > 0.0 {
-                least = least.min(gain);
+                least = least.at_most(gain);
             }
         }
     }
@@ -263,13 +264,13 @@ fn decay(case: &Decay, samples: u64) {
     let (mut deepest, mut faintest, mut least) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
     each_sample(&mut engine, (&events, &mut patches), samples, |engine, n| {
         assert_flushed(engine, n, &label);
-        least = least.min(assert_normal(engine, n, &label));
+        least = least.at_most(assert_normal(engine, n, &label));
         if n >= 1200 {
             for state in states(engine) {
                 if state != 0.0 {
-                    deepest = deepest.min(state.abs());
+                    deepest = deepest.at_most(state.abs());
                     if state.abs() < 2.0 * TINY {
-                        faintest = faintest.min(state.abs());
+                        faintest = faintest.at_most(state.abs());
                     }
                 }
             }
@@ -409,7 +410,7 @@ fn a_decay_to_level_0_under_the_deepest_amplitude_modulation_reaches_no_subnorma
         let mut ended = None;
         each_sample(&mut engine, (&events, &mut []), samples, |engine, n| {
             assert_flushed(engine, n, &label);
-            least = least.min(assert_normal(engine, n, &label));
+            least = least.at_most(assert_normal(engine, n, &label));
             if ended.is_none() && engine.voice(0, 0).is_some_and(|voice| voice.ending().is_some()) {
                 ended = Some(n);
             }

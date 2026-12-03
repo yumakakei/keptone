@@ -36,7 +36,7 @@ use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::eft::two_product;
-use keptone_math::{exp2, log2, sin2pi};
+use keptone_math::{MinMax, exp2, log2, sin2pi};
 use keptone_model::function::Function;
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
@@ -240,7 +240,7 @@ fn the_phases_run_at_their_operators_frequencies() {
     for (k, ratio, pitch) in [(0, 3.0, ratio_pitch), (1, 1.0, fixed_pitch)] {
         let step = ratio * exp2(pitch) / RATE;
         let probe = voice.probe(k, at, &context).expect("a probe");
-        let magnitude = log2(440.0).max(pitch.abs()) + 1.0;
+        let magnitude = log2(440.0).at_least(pitch.abs()) + 1.0;
         let error = apart(probe.phase, fraction(step, samples));
         let bound = phase_bound(step, samples, magnitude);
         println!("operator {k}'s phase: {:.3} of its bound", error / bound);
@@ -809,18 +809,26 @@ fn switches_ramp_their_operators_gains() {
     for n in 101..=140 {
         step(&mut voice, &context, n);
         let (actual, full) = factor(&voice, n);
-        assert_eq!(actual, full * (1.0 - count(n - 100) / glide).max(0.0), "sample {n}");
+        assert_eq!(
+            actual,
+            full * (1.0 - count(n - 100) / glide).at_least(0.0),
+            "sample {n}"
+        );
     }
     // On again from where it is; a switch to where it moves changes nothing.
     voice.switch(Instant::at(140), 0, true, &context);
-    let from = (1.0 - 40.0 / glide).max(0.0);
+    let from = (1.0 - 40.0 / glide).at_least(0.0);
     for n in 141..=300 {
         step(&mut voice, &context, n);
         if n == 150 {
             voice.switch(Instant::at(n), 0, true, &context);
         }
         let (actual, full) = factor(&voice, n);
-        assert_eq!(actual, full * (from + count(n - 140) / glide).min(1.0), "sample {n}");
+        assert_eq!(
+            actual,
+            full * (from + count(n - 140) / glide).at_most(1.0),
+            "sample {n}"
+        );
     }
     // A held voice does not end, though its carrier is off, its factor at 0;
     // released, it ends once the factor reaches 0, its envelope still above
@@ -830,7 +838,11 @@ fn switches_ramp_their_operators_gains() {
         step(&mut voice, &context, n);
         assert!(!voice.ended(Instant::at(n), &context), "sample {n}");
         let (actual, full) = factor(&voice, n);
-        assert_eq!(actual, full * (1.0 - count(n - 300) / glide).max(0.0), "sample {n}");
+        assert_eq!(
+            actual,
+            full * (1.0 - count(n - 300) / glide).at_least(0.0),
+            "sample {n}"
+        );
     }
     voice.switch(Instant::at(500), 0, true, &context);
     run(&mut voice, &context, 501, 700);
@@ -1020,7 +1032,7 @@ fn within_follows(
                 .iter()
                 .fold(0.0, |sum, part| sum + part.increment(ratio, constant, false));
             let error = apart(out[0].0, before.phase + increment);
-            worst = worst.max(error / WITHIN);
+            worst = worst.at_least(error / WITHIN);
             assert!(error <= WITHIN, "sample {n} at {tau}");
             driven.keys(&rig, key, from, tau, moving);
             let mut span = start;
@@ -1323,7 +1335,7 @@ fn whole_periods_wait_for_the_highest_constant_of_the_voice() {
     let (ratio, constant) = (rig.patch.operators[0].ratio / RATE, rig.tuning.pitch(key));
     let mut phase = keptone_engine::pitch::phase::Phase::ZERO;
     let mut out = [(0.0, 0.0); 6];
-    let largest = |parts: &Parts| parts.iter().map(|part| part.periods()).fold(0.0, f64::max);
+    let largest = |parts: &Parts| parts.iter().map(|part| part.periods()).fold(0.0, f64::at_least);
     for n in on + 1..=on + 200 {
         let from = Instant::at(n - 1);
         let signals = |highest| Signals {
@@ -1399,7 +1411,7 @@ fn a_per_note_pitch_moves_the_pitch_and_under_pitch_the_scaling() {
                 - rig.offset(0, key, VELOCITY).expect("an offset");
             assert!(moved != 0.0);
             // Each level rounds within u of itself, and so do the differences.
-            assert!((after - before - moved).abs() <= 4.0 * U * after.abs().max(before.abs()));
+            assert!((after - before - moved).abs() <= 4.0 * U * after.abs().at_least(before.abs()));
         } else {
             assert_eq!(after.to_bits(), before.to_bits(), "{choice}");
         }
@@ -1469,7 +1481,7 @@ fn a_change_ramps_each_operator_s_offset_in_t() {
     let held = level(&voice, 0, 1000).expect("a level");
     let offsets = [0, 1].map(|k| rigs[k].offset(0, 60.0, 100.0).expect("an offset"));
     let moved = offsets[1] - offsets[0];
-    let share = |from: u64, n: u64| (count(n - from) / glide).min(1.0);
+    let share = |from: u64, n: u64| (count(n - from) / glide).at_most(1.0);
     let check =
         |voice: &mut Voice, k: usize, range: core::ops::RangeInclusive<u64>, expected: &dyn Fn(u64) -> Option<f64>| {
             for n in range {

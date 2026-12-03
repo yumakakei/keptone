@@ -30,7 +30,7 @@ use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::time::Instant;
 use keptone_math::eft::two_sum;
 use keptone_math::quadrature::Rule;
-use keptone_math::{exp2, log2};
+use keptone_math::{MinMax, exp2, log2};
 use keptone_model::voice::Wave;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -175,7 +175,7 @@ fn pieces_within_their_bound() {
             error <= bound,
             "{kind} {x:?}: {high:e}, exactly {hi:e}, error {error:e} > {bound:e}"
         );
-        worst = worst.max(error / bound);
+        worst = worst.at_least(error / bound);
         checked += 1;
         if is_ruled(&piece) {
             ruled += 1;
@@ -513,8 +513,8 @@ fn checked_over(parts: &Parts, from: Instant, span: f64, voice: &Voice) -> usize
             // phase, 6u turns over its step and the count of samples' u(Δ + 1)
             // in each evaluation, of where the walk puts it.
             let edge = if step > 0.0 { 8.0 * U / step } else { 0.0 } + 8.0 * U * (elapsed(at) + 1.0);
-            let near = jumps && x.min(length - x) <= 32.0 * U * real(count) + edge;
-            let error = (pitch - expected).abs().max((fixed - expected_fixed).abs());
+            let near = jumps && x.at_most(length - x) <= 32.0 * U * real(count) + edge;
+            let error = (pitch - expected).abs().at_least((fixed - expected_fixed).abs());
             assert!(
                 error <= tolerance || near,
                 "at {position} of the sample from {from:?}: {pitch} and {fixed}, the signals {expected} and \
@@ -601,11 +601,11 @@ fn increment_of(parts: &Parts) -> (f64, f64) {
         let (largest, own) = match part {
             Part::Linear {
                 length, pitch, slope, ..
-            } => (pitch.abs().max(slope.mul_add(length, pitch).abs()), 12.0),
+            } => (pitch.abs().at_least(slope.mul_add(length, pitch).abs()), 12.0),
             Part::Rule { rule, pitches, .. } => (
                 pitches[..rule.order()]
                     .iter()
-                    .fold(0.0_f64, |most, pitch| most.max(pitch.abs())),
+                    .fold(0.0_f64, |most, pitch| most.at_least(pitch.abs())),
                 real(rule.order().div_ceil(2)) + 6.0,
             ),
         };
@@ -661,11 +661,11 @@ fn spans_follow_their_signals() {
                 let tolerance = [0.0, 0.5, 1.0 - 1e-9]
                     .map(|x| voice.at(from.after(x).expect("within the sample")).2)
                     .into_iter()
-                    .fold(0.0, f64::max);
+                    .fold(0.0, f64::at_least);
                 let largest = [&whole, &first, &second]
                     .iter()
                     .flat_map(|parts| parts.iter().map(|part| part.increment(1.0, 0.0, false) / part.length()))
-                    .fold(0.0, f64::max);
+                    .fold(0.0, f64::at_least);
                 let bound = a_bound
                     + b_bound
                     + c_bound
@@ -677,7 +677,7 @@ fn spans_follow_their_signals() {
                     error <= bound,
                     "sample {n}, span {length}: {a} + {b} against {c}, error {error:e} > {bound:e}"
                 );
-                worst = worst.max(error / bound);
+                worst = worst.at_least(error / bound);
                 compared += 1;
             }
             spans += 1;
@@ -760,7 +760,7 @@ fn pitch_keys_follow_their_signals() {
             let check = |at: Instant, got: f64| {
                 let (pitch, _, tolerance) = voice.at(at);
                 let expected = 12.0_f64.mul_add(pitch, base) + bend;
-                let bound = 12.0 * tolerance + 8.0 * U * expected.abs().max(64.0);
+                let bound = 12.0 * tolerance + 8.0 * U * expected.abs().at_least(64.0);
                 assert!((got - expected).abs() <= bound, "sample {n}: {got} against {expected}");
                 (got - expected).abs() / bound
             };
@@ -775,7 +775,7 @@ fn pitch_keys_follow_their_signals() {
                     for share in [0.25, 0.5, 0.75] {
                         let x = share * piece.length;
                         let at = from.after(piece.start + x).expect("within the sample");
-                        worst = worst.max(check(at, piece.key.at(x)));
+                        worst = worst.at_least(check(at, piece.key.at(x)));
                     }
                     covered += piece.length;
                 }
@@ -790,7 +790,7 @@ fn pitch_keys_follow_their_signals() {
                     let part = boundary(index + 1) - boundary(index);
                     for (node, instant) in nodes.iter().zip(gauss_instants(Rule::THREE, part)) {
                         let at = from.after(boundary(index) + instant).expect("within the sample");
-                        worst = worst.max(check(at, *node));
+                        worst = worst.at_least(check(at, *node));
                     }
                 }
                 rules += 1;
@@ -1147,7 +1147,7 @@ fn whole_periods_integrate_as_their_spans() {
                 // lengths the differences, which are exact, so that they tile
                 // the sample exactly.
                 let (mut total, mut low, mut bound, mut largest) = (0.0, 0.0, 0.0, 0.0_f64);
-                let boundary = |k: u32| (f64::from(k) * piece).min(1.0);
+                let boundary = |k: u32| (f64::from(k) * piece).at_most(1.0);
                 let mut k = 0;
                 while boundary(k) < 1.0 {
                     let at = boundary(k);
@@ -1162,7 +1162,7 @@ fn whole_periods_integrate_as_their_spans() {
                     total = sum;
                     low += error;
                     bound += value_bound;
-                    largest = largest.max(value / length);
+                    largest = largest.at_least(value / length);
                 }
                 total += low;
                 let (value, value_bound) = increment_of(&whole);
@@ -1175,7 +1175,7 @@ fn whole_periods_integrate_as_their_spans() {
                 let fading_at = voice.lfo.fading(from);
                 let full = voice.sensitivity * modulation(voice.depth, 1.0, voice.controllers).value;
                 let depth_slope = if fading_at.full.is_some() || fading_at.rise.is_some() {
-                    full.abs() / fading_at.length.max(1e-300)
+                    full.abs() / fading_at.length.at_least(1e-300)
                 } else {
                     0.0
                 };
@@ -1187,7 +1187,7 @@ fn whole_periods_integrate_as_their_spans() {
                 let tolerance = [0.0, 0.5, 1.0 - 1e-9]
                     .map(|x| voice.at(from.after(x).expect("within the sample")).2)
                     .into_iter()
-                    .fold(0.0, f64::max);
+                    .fold(0.0, f64::at_least);
                 let bound = value_bound
                     + bound
                     + U * total.abs()
@@ -1199,7 +1199,7 @@ fn whole_periods_integrate_as_their_spans() {
                     error <= bound,
                     "scenario {scenario} ({wave:?}, {turns} turns), sample {n}: {value} against {total}, error {error:e} > {bound:e}"
                 );
-                worst = worst.max(error / bound);
+                worst = worst.at_least(error / bound);
                 compared += 1;
             }
             let to = Instant::at(n);
@@ -1242,7 +1242,7 @@ fn whole_periods_stay_below_the_highest_pitch() {
         }
     }
     let mut parts = Parts::new(256).expect("memory");
-    let largest = |parts: &Parts| parts.iter().map(|part| part.periods()).fold(0.0, f64::max);
+    let largest = |parts: &Parts| parts.iter().map(|part| part.periods()).fold(0.0, f64::at_least);
     for (rates, levels, keyed, held, delay) in [
         ([99.0; 4], [50.0; 4], false, 0.0, 0.0),
         ([99.0; 4], [99.0; 4], false, 0.0, 0.0),

@@ -18,7 +18,7 @@ mod common;
 
 use common::{Dd, SplitMix64, TWO_PI, sin2pi_dd};
 use keptone_math::kepler::{DEFAULT_MAX_ITERATIONS, Solution, solve};
-use keptone_math::sin2pi;
+use keptone_math::{MinMax, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -29,7 +29,7 @@ fn residual_ratio(phase: f64, beta: f64, solution: Solution) -> f64 {
     let r = phase - phase.round_ties_even();
     let gap = Dd(solution.turns, 0.0).add(Dd(-r, 0.0));
     let value = TWO_PI.mul(gap).add(Dd(beta, 0.0).mul(sin2pi_dd(solution.turns)).neg());
-    let bound = 4.0 * U * (core::f64::consts::TAU * r.abs()).max(1.0);
+    let bound = 4.0 * U * (core::f64::consts::TAU * r.abs()).at_least(1.0);
     value.value().abs() / bound
 }
 

@@ -36,6 +36,7 @@
 //! as a sample at or after a segment's end takes the next segment; then the
 //! events there act; and then the level is read (MATH §0.3).
 
+use keptone_math::MinMax;
 use keptone_math::eft::two_sum;
 use keptone_math::quadrature::Rule;
 
@@ -115,9 +116,9 @@ impl Law {
             Self::Still(level) => level,
             Self::Fall { from, to } => {
                 let fallen = finite(from - progress);
-                Some(to.map_or(fallen, |to| fallen.max(to)))
+                Some(to.map_or(fallen, |to| fallen.at_least(to)))
             }
-            Self::Rise { from, to } => Some(attack(from, progress).min(to)),
+            Self::Rise { from, to } => Some(attack(from, progress).at_most(to)),
         }
     }
 }
@@ -152,7 +153,7 @@ fn target(level: f64, offset: f64) -> Option<f64> {
 
 /// A level as the DX7 takes it, no lower than its floor, −∞ at the floor.
 fn shown(level: Option<f64>) -> f64 {
-    level.map_or(FLOOR, |level| level.max(FLOOR))
+    level.map_or(FLOOR, |level| level.at_least(FLOOR))
 }
 
 /// The law of a segment that the DX7 does not see rise, its own level going
@@ -259,7 +260,7 @@ impl Envelope {
     /// The progress of its piece at an instant: what it had made by its start
     /// and its step times the samples since, none before it.
     fn progress(&self, at: Instant) -> f64 {
-        let moved = finite(self.piece.step * at.samples_since(self.piece.start).max(0.0));
+        let moved = finite(self.piece.step * at.samples_since(self.piece.start).at_least(0.0));
         finite(self.piece.base + (self.piece.low + moved))
     }
 
@@ -383,7 +384,7 @@ impl Envelope {
     /// counts at no step: the progress that a sample on which the rates' key
     /// moves adds to.
     fn freeze(&mut self, at: Instant) {
-        let moved = finite(self.piece.step * at.samples_since(self.piece.start).max(0.0));
+        let moved = finite(self.piece.step * at.samples_since(self.piece.start).at_least(0.0));
         let (base, error) = two_sum(self.piece.base, finite(self.piece.low + moved));
         self.piece.base = base;
         self.piece.low = error;
@@ -410,7 +411,7 @@ impl Envelope {
     /// The progress left in its segment from its base, none where it holds.
     fn remaining(&self) -> Option<f64> {
         let made = finite(self.piece.base + self.piece.low);
-        self.piece.end.map(|end| finite(end - made).max(0.0))
+        self.piece.end.map(|end| finite(end - made).at_least(0.0))
     }
 
     /// Runs it over the sample that runs one engine sample from an instant
@@ -580,7 +581,7 @@ impl Envelope {
                 let rest = finite(whole * (1.0 - taken));
                 match self.remaining() {
                     Some(left) if left <= rest && whole > 0.0 && ended < ENDS => {
-                        taken = (taken + left / whole).min(1.0);
+                        taken = (taken + left / whole).at_most(1.0);
                         let at = instant_after(from, start + taken * length);
                         self.add(left);
                         self.finish(at, parameters, settings, at_nodes[1], offset(at));
@@ -659,7 +660,7 @@ impl Envelope {
         } else {
             0.0
         };
-        let end = matches!(self.stage, Stage::Segment(_)).then(|| moved.max(waited - self.counted));
+        let end = matches!(self.stage, Stage::Segment(_)).then(|| moved.at_least(waited - self.counted));
         self.anchored = at;
         self.piece = Piece {
             start: at,

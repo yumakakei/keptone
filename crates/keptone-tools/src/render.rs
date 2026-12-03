@@ -399,16 +399,16 @@ fn syx_parts(bytes: &[u8], voice: usize, options: syx::Options) -> Result<(Vec<P
     Err(Error::NoVoice)
 }
 
-/// A whole count of samples of 0 or more as a u64, binary64's 2⁶⁴ and beyond
-/// taken at u64's largest.
+/// A whole count of samples as a u64: binary64's 2⁶⁴ and beyond taken at
+/// u64's largest, and what lies below 0 at 0.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "a whole binary64 of [0, 2⁶⁴) converts exactly, and Rust's conversion saturates beyond"
+    reason = "a whole binary64 of [0, 2⁶⁴) converts exactly; Rust's conversion saturates at both ends, a NaN at 0"
 )]
 fn whole(count: f64) -> u64 {
-    count.max(0.0) as u64
+    count as u64
 }
 
 /// The first sample at or after so many seconds at a rate.

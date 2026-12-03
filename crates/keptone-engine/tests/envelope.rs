@@ -17,6 +17,7 @@
 use keptone_engine::eg::RateLaw;
 use keptone_engine::eg::envelope::{Envelope, Parameters, Settings, Stage};
 use keptone_engine::time::Instant;
+use keptone_math::MinMax;
 
 /// The bounds below are first order in u; their terms of the order of u² are
 /// far below this share of them.
@@ -143,7 +144,7 @@ fn the_envelope_runs_its_scenarios_as_the_references_do() {
                     x[1]
                 );
                 if limit > 0.0 {
-                    worst = worst.max(error / limit);
+                    worst = worst.at_least(error / limit);
                 }
                 state
                     .envelope
@@ -191,7 +192,7 @@ fn the_envelope_runs_its_scenarios_as_the_references_do() {
                         x[1]
                     );
                     if limit > 0.0 {
-                        worst = worst.max(error / limit);
+                        worst = worst.at_least(error / limit);
                     }
                 }
                 levels += 1;

@@ -20,7 +20,7 @@
 //! tests/level.rs measures each against exact values
 //! (`scripts/level_references.py`).
 
-use keptone_math::{exp2, log2};
+use keptone_math::{MinMax, exp2, log2};
 use keptone_model::voice::Curve;
 
 use crate::binary64::{finite, scaled, split};
@@ -112,12 +112,12 @@ pub fn distance(key: f64, break_point: f64) -> f64 {
 #[must_use]
 pub fn scaling_curve(shape: Curve, distance: f64) -> f64 {
     match shape {
-        Curve::NegativeLinear | Curve::PositiveLinear => finite(8.0 * distance).min(255.0),
+        Curve::NegativeLinear | Curve::PositiveLinear => finite(8.0 * distance).at_most(255.0),
         Curve::NegativeExponential | Curve::PositiveExponential => {
             if distance < 10.0 {
                 distance
             } else {
-                (2.094 * exp2(distance.min(28.0) / 4.0)).min(255.0)
+                (2.094 * exp2(distance.at_most(28.0) / 4.0)).at_most(255.0)
             }
         }
     }
@@ -166,7 +166,7 @@ fn signed_scaling(distance: f64, left: Side, right: Side) -> Scaling {
     let curve_value = scaling_curve(side.curve, u);
     let at = |depth: f64| unbounded(curve_value, depth);
     let nearer_end = side.depth.clamp(0.0, 99.0);
-    let on_scale = between(nearer_end, |depth| at(depth).min(127.0));
+    let on_scale = between(nearer_end, |depth| at(depth).at_most(127.0));
     let value = if (0.0..=99.0).contains(&side.depth) {
         on_scale
     } else {
@@ -316,7 +316,7 @@ pub fn offset(output_level: f64, scaling: Scaling, sensitivity: f64, velocity: f
         return None;
     }
     let velocity_on_scale = velocity_offset(sensitivity.clamp(0.0, 7.0), velocity);
-    let taken = (HIGHEST_OFFSET - 32.0_f64.mul_add(lambda_on_scale, velocity_on_scale)).min(0.0);
+    let taken = (HIGHEST_OFFSET - 32.0_f64.mul_add(lambda_on_scale, velocity_on_scale)).at_most(0.0);
     let velocity = if (0.0..=7.0).contains(&sensitivity) {
         velocity_on_scale
     } else {
@@ -383,6 +383,6 @@ pub const HIGHEST_LEVEL: f64 = 249_344.0;
 /// two steps of the subnormals below.
 #[must_use]
 pub fn gain(level: f64) -> f64 {
-    let (whole, part) = split(level.min(HIGHEST_LEVEL) / 256.0);
+    let (whole, part) = split(level.at_most(HIGHEST_LEVEL) / 256.0);
     scaled(exp2(part), whole - 14.0)
 }

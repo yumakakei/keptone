@@ -21,7 +21,7 @@
 
 use std::f64::consts::{LN_2, LOG2_E};
 
-use keptone_math::{exp2m1, log2p1};
+use keptone_math::{MinMax, exp2m1, log2p1};
 
 use crate::binary64::finite;
 use crate::peg;
@@ -133,10 +133,10 @@ impl Glide {
     /// where it reaches the target on.
     #[must_use]
     pub fn offset(&self, at: Instant) -> f64 {
-        let samples = at.samples_since(self.start).max(0.0);
+        let samples = at.samples_since(self.start).at_least(0.0);
         let from = self.offset.abs();
         let falling = exp2m1(-(self.rate * samples) * LOG2_E);
-        let distance = (from + self.unit.quarter()).mul_add(falling, from).max(0.0);
+        let distance = (from + self.unit.quarter()).mul_add(falling, from).at_least(0.0);
         distance.copysign(self.offset)
     }
 
@@ -347,7 +347,7 @@ impl Glissando {
     /// 0 from where it reaches the target on.
     #[must_use]
     pub fn glide(&self, at: Instant) -> f64 {
-        let samples = at.samples_since(self.start).max(0.0);
+        let samples = at.samples_since(self.start).at_least(0.0);
         let direction = self.direction();
         let glide = finite((direction * self.step).mul_add(samples, self.glide));
         if direction * glide >= 0.0 { 0.0 } else { glide }

@@ -109,7 +109,11 @@ fn random_value(random: &mut SplitMix64, kind: Kind) -> f64 {
     let number = |random: &mut SplitMix64, least: f64, most: f64| match random.below(6) {
         0 => least,
         1 => most,
-        2 => (least + unit(random) * (most - least + 1.0)).floor().min(most),
+        2 => {
+            // The lesser by comparison: clippy refuses f64::min (clippy.toml).
+            let drawn = (least + unit(random) * (most - least + 1.0)).floor();
+            if drawn < most { drawn } else { most }
+        }
         3 => least + unit(random) * (most - least),
         // Beyond the scale's ends, as far as 10³⁰⁰ (docs/MATH.md §0.5).
         4 => most + 10.0_f64.powf(unit(random) * 300.0),
@@ -132,7 +136,15 @@ fn random_setting(random: &mut SplitMix64, kind: settings::Kind) -> settings::Va
         Bounds::NonNegative if random.below(2) == 0 => 0.0,
         Bounds::Positive | Bounds::NonNegative => magnitude,
         Bounds::Negative => -magnitude,
-        Bounds::Open => unit(random).max(f64::MIN_POSITIVE),
+        Bounds::Open => {
+            // The greater by comparison: clippy refuses f64::max (clippy.toml).
+            let drawn = unit(random);
+            if drawn > f64::MIN_POSITIVE {
+                drawn
+            } else {
+                f64::MIN_POSITIVE
+            }
+        }
         Bounds::HalfOpen => unit(random),
         Bounds::Quarter => 0.25 * (1.0 - unit(random)),
     };

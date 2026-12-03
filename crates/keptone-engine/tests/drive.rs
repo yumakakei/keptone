@@ -26,6 +26,7 @@ use keptone_engine::pieces::{Keys, Portamento, advance};
 use keptone_engine::pitch::phase::gauss_instants;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::time::Instant;
+use keptone_math::MinMax;
 use keptone_math::quadrature::Rule;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -155,7 +156,7 @@ fn driven_envelopes_within_their_bound() {
                     x[0],
                     x[1]
                 );
-                worst = worst.max(error / x[1]);
+                worst = worst.at_least(error / x[1]);
                 ends += 1;
             }
             let to = Instant::at(n);
@@ -175,7 +176,7 @@ fn driven_envelopes_within_their_bound() {
                     x[1],
                     x[2]
                 );
-                worst = worst.max(error / x[2]);
+                worst = worst.at_least(error / x[2]);
             }
             levels += 1;
             if n == scenario.release {
@@ -434,7 +435,7 @@ fn fastest(parameters: &Parameters, settings: &Settings, key: f64) -> f64 {
         .rates
         .iter()
         .map(|&rate| rates(rate, parameters.rate_scaling, settings).step(key))
-        .fold(0.0, f64::max)
+        .fold(0.0, f64::at_least)
 }
 
 /// A segment's rates at a rate R, with a rate scaling, under an envelope's
@@ -464,7 +465,7 @@ const fn rates(rate: f64, sensitivity: f64, settings: &Settings) -> Rates {
 /// the slopes pass on: 11ρ times the drift. In all, below 1.02·10⁵u +
 /// 12u|T| + 11ρ·drift, within 64u·max(|T|, 4096) + 11ρ·drift.
 fn agreement(level: f64, fastest: f64, drift: f64) -> f64 {
-    64.0 * U * level.abs().max(4096.0) + 11.0 * fastest * drift
+    64.0 * U * level.abs().at_least(4096.0) + 11.0 * fastest * drift
 }
 
 #[test]
@@ -535,7 +536,7 @@ fn keys_follow_their_signals() {
                         // u(|b| + |kᴿ|), b the key's slope in keys a sample; and
                         // each side's sums within 3u|kᴿ|: below 800u + 7u|kᴿ| +
                         // 2u|b|.
-                        let bound = 256.0 * U * expected.abs().max(64.0) + 4.0 * U * piece.key.slope.abs();
+                        let bound = 256.0 * U * expected.abs().at_least(64.0) + 4.0 * U * piece.key.slope.abs();
                         assert!(
                             (got - expected).abs() <= bound,
                             "case {case}, sample {n}: {got} against {expected}"
@@ -557,7 +558,7 @@ fn keys_follow_their_signals() {
                         // A node takes the signals' laws at its instant as the
                         // key here does: within the pieces' bound.
                         assert!(
-                            (node - expected).abs() <= 256.0 * U * expected.abs().max(64.0),
+                            (node - expected).abs() <= 256.0 * U * expected.abs().at_least(64.0),
                             "case {case}, sample {n}: a node {node} against {expected}"
                         );
                     }
@@ -593,7 +594,7 @@ fn span_follows(
             let at = from.after(piece.start + x).expect("within the sample");
             let expected = expected_key(pitch, portamento, pitch_parameters, at, rate);
             let got = piece.key.at(x);
-            let bound = 256.0 * U * expected.abs().max(64.0) + 4.0 * U * piece.key.slope.abs();
+            let bound = 256.0 * U * expected.abs().at_least(64.0) + 4.0 * U * piece.key.slope.abs();
             assert!(
                 (got - expected).abs() <= bound,
                 "from {from:?}, a span of {length}: {got} against {expected}"
@@ -618,7 +619,7 @@ fn span_follows(
                 let at = from.after(boundary(index) + instant).expect("within the sample");
                 let expected = expected_key(pitch, portamento, pitch_parameters, at, rate);
                 assert!(
-                    (node - expected).abs() <= 256.0 * U * expected.abs().max(64.0),
+                    (node - expected).abs() <= 256.0 * U * expected.abs().at_least(64.0),
                     "from {from:?}: a node of a span {node} against {expected}"
                 );
             }
@@ -721,8 +722,8 @@ fn an_envelope_runs_over_two_spans_as_over_one() {
         );
         let mut split = whole;
         let fastest = fastest(&scenario.envelope, &settings, 127.0)
-            .max(fastest(&scenario.envelope, &settings, 0.0))
-            .max(fastest(&scenario.envelope, &settings, 60.0));
+            .at_least(fastest(&scenario.envelope, &settings, 0.0))
+            .at_least(fastest(&scenario.envelope, &settings, 60.0));
         let (mut drift, mut last) = (0.0, 0.0);
         let mut still = Portamento::Still;
         for n in 1..=scenario.samples {
@@ -768,7 +769,7 @@ fn an_envelope_runs_over_two_spans_as_over_one() {
                     // 70u of a progress below 4352 + |T|, and below 420 in an
                     // attack of a slope of 10.3 at most (see `agreement`):
                     // below 6.4·10⁵u + 74u|T| with the laws' roundings.
-                    let bound = 256.0 * U * x.abs().max(4096.0) + 11.0 * fastest * drift;
+                    let bound = 256.0 * U * x.abs().at_least(4096.0) + 11.0 * fastest * drift;
                     assert!((x - y).abs() <= bound, "at sample {n}: {x} against {y}");
                 }
                 (x, y) => assert_eq!(x, y, "at sample {n}"),
@@ -817,7 +818,7 @@ fn a_span_whose_progress_outruns_the_budget_takes_the_rule_on_its_parts() {
         |level: f64| keptone_engine::level::total(keptone_engine::level::envelope(level).expect("a level"), offset);
     let first = keptone_engine::eg::attack_progress(keptone_engine::eg::jump(16.0, target(99.0)), target(99.0));
     let moved = target(99.0) - target(98.0);
-    let second = moved.max(keptone_engine::eg::wait(false, moved));
+    let second = moved.at_least(keptone_engine::eg::wait(false, moved));
     // Segments 0 and 1 end within its first part; segment 2 falls on from the
     // span's end, where the closed form takes over at the speed of the key at
     // the last part's last node: its end lies the progress left over that
@@ -914,7 +915,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     let first = keptone_engine::eg::attack_progress(keptone_engine::eg::jump(16.0, target(99.0)), target(99.0));
     let fall = |from: f64, to: f64| {
         let moved = from - to;
-        moved.max(keptone_engine::eg::wait(false, moved))
+        moved.at_least(keptone_engine::eg::wait(false, moved))
     };
     let (second, third) = (fall(target(99.0), target(98.0)), fall(target(98.0), target(97.0)));
     assert!(second >= 479.0 && third >= 1.0, "{second} {third}");
@@ -1040,7 +1041,7 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
         |level: f64| keptone_engine::level::total(keptone_engine::level::envelope(level).expect("a level"), offset);
     let first = keptone_engine::eg::attack_progress(keptone_engine::eg::jump(16.0, target(99.0)), target(99.0));
     let moved = target(99.0) - target(98.0);
-    let second = moved.max(keptone_engine::eg::wait(false, moved));
+    let second = moved.at_least(keptone_engine::eg::wait(false, moved));
     let part = whole(300.0, 0);
     let taken = [first / part, (first + second) / part];
     let rest = (1.0 - taken[1]).mul_add(whole(60.0, 0), (1..8).map(|index| whole(60.0, index)).sum::<f64>());

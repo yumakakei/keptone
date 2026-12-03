@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use keptone_math::kaiser::{
     ATTESTED, Bound, Cascade, Design, beta, bound, cascade, design, half_length, response, taps,
 };
-use keptone_math::{cos2pi, exp2, log2, sin2pi};
+use keptone_math::{MinMax, cos2pi, exp2, log2, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -188,7 +188,7 @@ fn bounds_hold_their_stopbands() {
         let slack = (peak + 4.0 * rounding) / divisor * 8.0_f64.mul_add(U, 1.0);
         assert!(value <= slack, "d = {half}, p = {passband}: {value:e} beyond {slack:e}");
         if rounding < 1e-6 * peak {
-            worst = worst.max(20.0 * log2(value / peak) / core::f64::consts::LOG2_10);
+            worst = worst.at_least(20.0 * log2(value / peak) / core::f64::consts::LOG2_10);
         }
         count += 1;
     }
@@ -357,7 +357,7 @@ fn designs_meet_their_condition_first_on_their_way() {
                 floor,
             } = design(passband, attenuation).expect("a design");
             let target = exp2(-(attenuation * core::f64::consts::LOG2_10) / 20.0);
-            assert!(value <= target.max(floor), "p = {passband}, A = {attenuation}");
+            assert!(value <= target.at_least(floor), "p = {passband}, A = {attenuation}");
             assert_eq!(b, beta(chosen));
             assert_eq!(
                 h,
@@ -365,7 +365,7 @@ fn designs_meet_their_condition_first_on_their_way() {
             );
             // Its start: A, or the floor's attenuation of the design for A, or
             // for ATTESTED above it.
-            let (_, probe) = stage(passband, attenuation.min(ATTESTED));
+            let (_, probe) = stage(passband, attenuation.at_most(ATTESTED));
             let start = if target < probe {
                 -(20.0 / core::f64::consts::LOG2_10) * log2(probe)
             } else {
@@ -379,14 +379,14 @@ fn designs_meet_their_condition_first_on_their_way() {
             if steps >= 1.0 {
                 let (value, floor) = stage(passband, chosen - 1.0);
                 assert!(
-                    value > target.max(floor),
+                    value > target.at_least(floor),
                     "p = {passband}, A = {attenuation}: {} met",
                     chosen - 1.0
                 );
             }
             if target < probe {
                 assert!(
-                    chosen < attenuation.min(ATTESTED),
+                    chosen < attenuation.at_most(ATTESTED),
                     "the floor's design below the probe's"
                 );
             }
@@ -406,7 +406,7 @@ fn designs_at_the_defaults() {
         (96_000.0, 152.0, 39),
         (192_000.0, 156.0, 31),
     ] {
-        let passband = f64::min(0.45 * host, 20_000.0) / (2.0 * host);
+        let passband = f64::at_most(0.45 * host, 20_000.0) / (2.0 * host);
         let d = design(passband, 150.0).expect("a design");
         assert_eq!(d.attenuation, attenuation, "{host} Hz");
         assert_eq!(2 * d.taps.len() - 1, length, "{host} Hz");
@@ -450,12 +450,12 @@ fn responses_within_their_bound() {
         let size = real.mul_add(real, imaginary * imaginary).sqrt();
         let limit = U * (8.8_f64.mul_add(a, 3.5 * b) + 5.6 * size);
         let got = response(&h, turns);
-        let error = (got.0 - real).abs().max((got.1 - imaginary).abs());
+        let error = (got.0 - real).abs().at_least((got.1 - imaginary).abs());
         assert!(
             error <= limit,
             "d = {half}, t = {turns}: {got:?} errs by {error:e}, beyond {limit:e}"
         );
-        worst = worst.max(error / limit);
+        worst = worst.at_least(error / limit);
         count += 1;
     }
     assert!(count >= 140, "{count} responses");
@@ -467,7 +467,7 @@ fn responses_within_their_bound() {
 fn cascades_at_the_defaults() {
     // The decimators' delays at M = 2, in host samples (MATH §11.2).
     for (host, delay) in [(44_100.0, 50.5), (48_000.0, 30.5), (96_000.0, 9.5), (192_000.0, 7.5)] {
-        let passband = f64::min(0.45 * host, 20_000.0);
+        let passband = f64::at_most(0.45 * host, 20_000.0);
         let Cascade { stages, delay: got } = cascade(host, 1, passband, 150.0).expect("a cascade");
         assert_eq!(got, delay, "{host} Hz");
         assert_eq!(stages, vec![design(passband / (2.0 * host), 150.0).expect("a design")]);

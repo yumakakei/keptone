@@ -32,7 +32,7 @@ use core::f64::consts::{LN_2, LOG2_E, PI, TAU};
 
 use keptone_math::eft::two_sum;
 use keptone_math::quadrature;
-use keptone_math::{cos2pi, exp2, exp2m1, log2, log2p1, sin2pi, sinc, sinc_prime};
+use keptone_math::{MinMax, cos2pi, exp2, exp2m1, log2, log2p1, sin2pi, sinc, sinc_prime};
 
 use super::{RateLaw, rate, speed};
 use crate::binary64::finite;
@@ -136,7 +136,7 @@ impl Swing {
 
     /// The largest |A| on [a, b], at one of its ends.
     fn largest_depth(&self, a: f64, b: f64) -> f64 {
-        self.depth_at(a).abs().max(self.depth_at(b).abs())
+        self.depth_at(a).abs().at_least(self.depth_at(b).abs())
     }
 
     /// Bounds of |(Aℓ)⁽ᵏ⁾| on [a, b], k = 1 to m, m at most 32, the rest 0, by
@@ -151,7 +151,7 @@ impl Swing {
         match self.shape {
             Shape::Constant(value) => bounds[0] = finite(depth_slope * value.abs()),
             Shape::Linear { value, slope } => {
-                let wave = slope.mul_add(a, value).abs().max(slope.mul_add(b, value).abs());
+                let wave = slope.mul_add(a, value).abs().at_least(slope.mul_add(b, value).abs());
                 bounds[0] = finite(finite(depth_slope * wave) + finite(depth * slope.abs()));
                 bounds[1] = 2.0 * finite(depth_slope * slope.abs());
             }
@@ -267,7 +267,7 @@ impl Key {
         } else {
             let from = self.glide.abs();
             let falling = exp2m1(-(self.rate * samples) * LOG2_E);
-            let offset = (from + 3.0).mul_add(falling, from).max(0.0).copysign(self.glide);
+            let offset = (from + 3.0).mul_add(falling, from).at_least(0.0).copysign(self.glide);
             finite(line + offset)
         };
         match self.swing {
@@ -288,7 +288,7 @@ impl Key {
         } else {
             let from = self.glide.abs();
             let falling = exp2m1(-(self.rate * samples) * LOG2_E);
-            (from + 3.0).mul_add(falling, from).max(0.0).copysign(self.glide)
+            (from + 3.0).mul_add(falling, from).at_least(0.0).copysign(self.glide)
         };
         Self {
             key: self.slope.mul_add(samples, self.key),
@@ -358,7 +358,7 @@ impl Key {
             5.0 * (self.glide.abs() + 3.0)
         };
         let swing = self.swing.map_or(0.0, |swing| 24.0 * swing.largest_depth(a, b));
-        finite(finite(finite(4.0 * key_a.abs().max(key_b.abs())) + glide) + swing) * U
+        finite(finite(finite(4.0 * key_a.abs().at_least(key_b.abs())) + glide) + swing) * U
     }
 
     /// The mean of kᴿ over [a, b], about its middle c and with L = b − a: the
@@ -379,7 +379,7 @@ impl Key {
         } else {
             let from = self.glide.abs();
             let falling = exp2m1(-(self.rate * a) * LOG2_E);
-            let start = (from + 3.0).mul_add(falling, from).max(0.0).copysign(self.glide);
+            let start = (from + 3.0).mul_add(falling, from).at_least(0.0).copysign(self.glide);
             if self.glides() {
                 let x = finite(self.rate * length);
                 finite(start - finite(finite(self.amplitude_at(a) * x) * second_mean(x)))
@@ -472,14 +472,14 @@ fn quarter(rates: &Rates, ramp: f64, start: f64, to: f64) -> Option<f64> {
         return None;
     }
     let up = to > start;
-    let end = if up { to.min(ramp + 1.0) } else { to.max(ramp) };
+    let end = if up { to.at_most(ramp + 1.0) } else { to.at_least(ramp) };
     let (from_q, to_q) = (rates.q(start), rates.q(end));
     let rising = to_q > from_q;
     let (least, most) = rates.multiples();
     let mut m = if rising {
-        ((from_q / 4.0).floor() + 1.0).max(least)
+        ((from_q / 4.0).floor() + 1.0).at_least(least)
     } else {
-        ((from_q / 4.0).ceil() - 1.0).min(most)
+        ((from_q / 4.0).ceil() - 1.0).at_most(most)
     };
     // A start at a crossing that rounds before it takes the next multiple.
     for _ in 0..2 {
@@ -787,7 +787,7 @@ impl Walk<'_> {
             let root = match self.rates.law {
                 RateLaw::Dx7 => {
                     let slope = finite(self.rates.step(key_b) - rho_a) / length;
-                    let discriminant = finite(rho_a * rho_a + 2.0 * finite(slope * target)).max(0.0);
+                    let discriminant = finite(rho_a * rho_a + 2.0 * finite(slope * target)).at_least(0.0);
                     2.0 * target / (rho_a + discriminant.sqrt())
                 }
                 RateLaw::Exponential => {
@@ -855,9 +855,9 @@ impl Walk<'_> {
         if let Some(target) = target
             && finite(done + progress) >= target
         {
-            let left = finite(target - done).max(0.0);
+            let left = finite(target - done).at_least(0.0);
             let samples = self.solve(start, end, key_start, key_stop, left);
-            return Taken::At(Reach::Within(finite(start + samples).min(length)));
+            return Taken::At(Reach::Within(finite(start + samples).at_most(length)));
         }
         let (sum, error) = two_sum(self.high, progress);
         self.high = sum;
@@ -912,8 +912,11 @@ impl Walk<'_> {
             let span = b - a;
             let curvature = self.key.curvature(a, b);
             let chord = finite(finite(curvature * span) * span) / 8.0;
-            let reach = (chord - self.key.tolerance(key_a, key_b, a, b)).max(0.0);
-            let (low, high) = (finite(key_a.min(key_b) - reach), finite(key_a.max(key_b) + reach));
+            let reach = (chord - self.key.tolerance(key_a, key_b, a, b)).at_least(0.0);
+            let (low, high) = (
+                finite(key_a.at_most(key_b) - reach),
+                finite(key_a.at_least(key_b) + reach),
+            );
             let taken = if knot(self.rates, low, high).is_none() {
                 self.take((a, b), (key_a, key_b), length, target)
             } else if depth >= HALVINGS || self.key.derivative(f64::midpoint(a, b)).abs() > finite(curvature * span) {

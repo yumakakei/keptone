@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 
 use keptone_math::halfband::{Cascade, cascade, coefficients, delay, nome, order, response};
-use keptone_math::log2;
+use keptone_math::{MinMax, log2};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -43,7 +43,7 @@ fn bound(q: f64) -> f64 {
     let own = 36.81 * U * q;
     let complement = (core::f64::consts::LN_2 * log2(q).abs()).mul_add(6.14 * U, 1.86 * U) * q;
     if (q - SWITCH).abs() <= 1e-9 * SWITCH {
-        own.max(complement)
+        own.at_least(complement)
     } else if q < SWITCH {
         own
     } else {
@@ -81,7 +81,7 @@ fn nomes_within_their_bound() {
                 (worst, at) = (error / limit, p);
             }
             if reference.0 >= f64::MIN_POSITIVE {
-                largest = largest.max(error / reference.0);
+                largest = largest.at_least(error / reference.0);
             }
             count += 1;
         }
@@ -268,7 +268,10 @@ fn response_bound(n: usize) -> f64 {
 /// The designs' coefficients as the references round them to binary64,
 /// within [0, 1 − u] as `coefficients` keeps them.
 fn rounded(designs: &Designs, p: f64, n: u64) -> Vec<f64> {
-    designs[&(p.to_bits(), n)].iter().map(|r| r.0.min(1.0 - U)).collect()
+    designs[&(p.to_bits(), n)]
+        .iter()
+        .map(|r| r.0.at_most(1.0 - U))
+        .collect()
 }
 
 #[test]
@@ -287,7 +290,7 @@ fn responses_within_their_bound() {
             error <= bound,
             "p = {p}, N = {n}, t = {turns}: H errs by {error:e}, beyond {bound:e}"
         );
-        worst = worst.max(error / bound);
+        worst = worst.at_least(error / bound);
         count += 1;
     }
     assert!(count >= 100, "{count} responses");
@@ -329,7 +332,7 @@ fn peak(a: &[f64], p: f64) -> f64 {
     let values: Vec<f64> = (0..=grid)
         .map(|j| power(step.mul_add(f64::from(u32::try_from(j).expect("small")), low)))
         .collect();
-    let mut best = values.iter().copied().fold(0.0, f64::max);
+    let mut best = values.iter().copied().fold(0.0, f64::at_least);
     let mut order: Vec<usize> = (1..grid).collect();
     order.sort_by(|&i, &j| values[j].total_cmp(&values[i]));
     let golden = (5.0_f64.sqrt() - 1.0) / 2.0;
@@ -347,7 +350,7 @@ fn peak(a: &[f64], p: f64) -> f64 {
                 left = c1;
             }
         }
-        best = best.max(power(f64::midpoint(left, right)));
+        best = best.at_least(power(f64::midpoint(left, right)));
     }
     best
 }
@@ -469,7 +472,7 @@ fn cascade_responses() {
             error <= tolerance,
             "{rate} Hz, {stages} stages, t = {turns}: errs by {error:e}, beyond {tolerance:e}"
         );
-        worst = worst.max(error / tolerance);
+        worst = worst.at_least(error / tolerance);
         count += 1;
     }
     assert!(count >= 63, "{count} responses");

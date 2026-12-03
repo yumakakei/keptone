@@ -38,6 +38,7 @@
 
 use core::f64::consts::{PI, TAU};
 
+use crate::MinMax;
 use crate::coefficients::{
     KEPLER_0_HI, KEPLER_0_LO, KEPLER_2, KEPLER_4, KEPLER_6, KEPLER_8, KEPLER_10, KEPLER_12, KEPLER_14, KEPLER_16,
     KEPLER_18, KEPLER_20,
@@ -111,9 +112,9 @@ fn solve_reduced(r: f64, beta: f64, max_iterations: u32) -> Solution {
     }
     let epsilon = beta / TAU;
     let complement = 1.0 - beta;
-    let (floor, ceiling) = (r, (r + epsilon).min(0.5));
+    let (floor, ceiling) = (r, (r + epsilon).at_most(0.5));
     // max and min, not clamp, which would panic on a NaN.
-    let mut tau = (markley(TAU * r, beta) / TAU).max(floor).min(ceiling);
+    let mut tau = (markley(TAU * r, beta) / TAU).at_least(floor).at_most(ceiling);
     let (mut low, mut high) = (floor, ceiling);
     // Whether the bracket's top is still the bound r + ε (or 1/2), which no
     // evaluation has replaced: the residual there is not negative.
@@ -131,8 +132,8 @@ fn solve_reduced(r: f64, beta: f64, max_iterations: u32) -> Solution {
             break;
         }
         let step = -f / slope;
-        if step.abs() <= 2.0 * U * tau.abs().max(ONE_RADIAN) {
-            tau = (tau + step).max(floor).min(ceiling);
+        if step.abs() <= 2.0 * U * tau.abs().at_least(ONE_RADIAN) {
+            tau = (tau + step).at_least(floor).at_most(ceiling);
             break;
         }
         let next = tau + step;

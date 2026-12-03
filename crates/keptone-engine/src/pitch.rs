@@ -21,7 +21,7 @@
 
 use core::f64::consts::LOG2_10;
 
-use keptone_math::{exp2, log2};
+use keptone_math::{MinMax, exp2, log2};
 
 use crate::binary64::{finite, scaled, split};
 
@@ -278,6 +278,6 @@ pub const HIGHEST_PITCH: f64 = 1023.0;
 /// 0.
 #[must_use]
 pub fn frequency(ratio: f64, pitch: f64) -> f64 {
-    let (whole, part) = split(pitch.min(HIGHEST_PITCH));
+    let (whole, part) = split(pitch.at_most(HIGHEST_PITCH));
     scaled(ratio * exp2(part), whole)
 }

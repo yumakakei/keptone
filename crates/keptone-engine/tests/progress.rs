@@ -19,6 +19,7 @@
 use keptone_engine::eg::RateLaw;
 use keptone_engine::eg::progress::{Key, Rates, Reach, Swing, advance};
 use keptone_engine::pieces::Shape;
+use keptone_math::MinMax;
 
 /// The references: each line's kind and its numbers.
 fn references() -> Vec<(String, Vec<f64>)> {
@@ -90,7 +91,7 @@ fn progresses_within_their_bound() {
             e <= bound,
             "{x:?}: {progress:e}, exactly {hi:e}, error {e:e} > {bound:e}"
         );
-        worst = worst.max(e / bound);
+        worst = worst.at_least(e / bound);
         checked += 1;
         if budget < 1e9 - 1.0 {
             split += 1;
@@ -114,7 +115,7 @@ fn reaches_within_their_bound() {
         };
         let e = error(at, hi, lo);
         assert!(e <= bound, "{x:?}: {at:e}, exactly {hi:e}, error {e:e} > {bound:e}");
-        worst = worst.max(e / bound);
+        worst = worst.at_least(e / bound);
         checked += 1;
     }
     assert!(checked > 600, "{checked} targets");
@@ -343,7 +344,7 @@ fn swinging_keys_progress_and_reach_within_their_bounds() {
                 e <= bound,
                 "{x:?}: {progress:e}, exactly {hi:e}, error {e:e} > {bound:e}"
             );
-            worst_progress = worst_progress.max(e / bound);
+            worst_progress = worst_progress.at_least(e / bound);
             progresses += 1;
             if budget < 1e9 - 2.0 {
                 halved += 1;
@@ -357,7 +358,7 @@ fn swinging_keys_progress_and_reach_within_their_bounds() {
             };
             let e = error(at, hi, lo);
             assert!(e <= bound, "{x:?}: {at:e}, exactly {hi:e}, error {e:e} > {bound:e}");
-            worst_reach = worst_reach.max(e / bound);
+            worst_reach = worst_reach.at_least(e / bound);
             reaches += 1;
         }
     }

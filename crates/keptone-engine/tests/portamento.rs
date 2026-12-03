@@ -19,7 +19,7 @@ use std::f64::consts::LN_2;
 
 use keptone_engine::portamento::{Glide, Glissando, Unit, speed};
 use keptone_engine::time::Instant;
-use keptone_math::log2;
+use keptone_math::{MinMax, log2};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -156,7 +156,7 @@ fn the_speed_within_its_bound() {
                     x[0],
                     x[1]
                 );
-                worst = worst.max(e / limit);
+                worst = worst.at_least(e / limit);
                 speeds += 1;
             }
             "nospeed" => assert_eq!(speed(x[0]), None, "speed({:e})", x[0]),
@@ -199,7 +199,7 @@ fn the_portamento_runs_its_scenarios_as_the_references_do() {
                 let limit = x[2] * SECOND_ORDER;
                 assert!(e <= limit, "end, exactly {}: {e:e} > {limit:e}", x[0]);
                 if limit > 0.0 {
-                    worst_end = worst_end.max(e / limit);
+                    worst_end = worst_end.at_least(e / limit);
                 }
                 state.motion.next();
                 ends += 1;
@@ -238,7 +238,7 @@ fn the_portamento_runs_its_scenarios_as_the_references_do() {
                 let limit = x[3] * SECOND_ORDER;
                 assert!(e <= limit, "offset at {n}: {y}, exactly {}: {e:e} > {limit:e}", x[1]);
                 if limit > 0.0 {
-                    worst_offset = worst_offset.max(e / limit);
+                    worst_offset = worst_offset.at_least(e / limit);
                 }
                 samples += 1;
             }
@@ -253,7 +253,7 @@ fn the_portamento_runs_its_scenarios_as_the_references_do() {
                 let limit = x[3] * SECOND_ORDER;
                 assert!(e <= limit, "glide at {n}: {y}, exactly {}: {e:e} > {limit:e}", x[1]);
                 if limit > 0.0 {
-                    worst_glide = worst_glide.max(e / limit);
+                    worst_glide = worst_glide.at_least(e / limit);
                 }
                 glides += 1;
             }

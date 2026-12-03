@@ -17,7 +17,7 @@
 use core::f64::consts::{FRAC_1_PI, LOG2_10, TAU};
 
 use crate::eft::{two_product, two_sum};
-use crate::{cos2pi, cosines, exp2, log2, sin2pi};
+use crate::{MinMax, cos2pi, cosines, exp2, log2, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -113,7 +113,7 @@ pub fn half_length(attenuation: f64, transition: f64) -> Option<u64> {
     if length.is_nan() || length > 18_446_744_073_709_549_568.0 {
         return None;
     }
-    let least = whole(length.max(3.0).ceil());
+    let least = whole(length.at_least(3.0).ceil());
     Some((least + (7 - least % 4) % 4 - 1) / 2)
 }
 
@@ -190,7 +190,7 @@ pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
             sin2pi(whole_f64(u128::from(i)) / quarter)
         };
         let lambda = -4.0 * (s * s * stop);
-        largest = largest.max(cosines::sum(taps, lambda, true, 2.0).abs());
+        largest = largest.at_least(cosines::sum(taps, lambda, true, 2.0).abs());
     }
     let value = (largest + rounding) / divisor * 4.0_f64.mul_add(U, 1.0);
     value.is_finite().then_some(Bound {
@@ -236,12 +236,12 @@ pub fn design(passband: f64, attenuation: f64) -> Option<Design> {
     }
     let transition = 0.5 - 2.0 * passband;
     let target = exp2(-(attenuation * LOG2_10) / 20.0);
-    let mut current = stage(passband, transition, attenuation.min(ATTESTED))?;
+    let mut current = stage(passband, transition, attenuation.at_most(ATTESTED))?;
     if target < current.floor {
         let start = -(20.0 / LOG2_10) * log2(current.floor);
         current = stage(passband, transition, start)?;
     }
-    while current.bound > target.max(current.floor) {
+    while current.bound > target.at_least(current.floor) {
         current = stage(passband, transition, current.attenuation + 1.0)?;
     }
     Some(current)

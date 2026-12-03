@@ -17,6 +17,7 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, LOG2_10};
 
+use crate::MinMax;
 use crate::exponential::{exp2, exp2m1};
 use crate::logarithm::{log2, log2p1};
 use crate::trig::{cos2pi, sin2pi};
@@ -489,7 +490,7 @@ pub fn order(nome: f64, attenuation: f64) -> Option<u64> {
     if bound.is_nan() || bound >= 18_446_744_073_709_551_616.0 {
         return None;
     }
-    let whole = whole(bound.max(3.0).ceil());
+    let whole = whole(bound.at_least(3.0).ceil());
     Some(if whole.is_multiple_of(2) { whole + 1 } else { whole })
 }
 

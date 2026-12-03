@@ -23,7 +23,7 @@
 //! measures each against exact values (`scripts/control_references.py`).
 
 use keptone_math::eft::two_product;
-use keptone_math::log2;
+use keptone_math::{MinMax, log2};
 
 use crate::binary64::finite;
 use crate::steps::{between, lerp, scale_value};
@@ -82,7 +82,7 @@ impl Limited {
     /// bound where it lies beyond it, and the first that value plus the
     /// difference between the two at the limit's input.
     fn at_most(self, bound: f64) -> Self {
-        let on_scale = self.on_scale.min(bound);
+        let on_scale = self.on_scale.at_most(bound);
         Self {
             value: passed(on_scale, self),
             on_scale,
@@ -91,7 +91,7 @@ impl Limited {
 
     /// A limit at least a bound, likewise.
     fn at_least(self, bound: f64) -> Self {
-        let on_scale = self.on_scale.max(bound);
+        let on_scale = self.on_scale.at_least(bound);
         Self {
             value: passed(on_scale, self),
             on_scale,
@@ -282,7 +282,7 @@ pub fn lfo_pitch(pms: f64, depth: f64, wave: f64) -> f64 {
 #[must_use]
 pub fn kept(bias: Limited, depth: Limited, wave: f64) -> f64 {
     let room = finite(SATURATION - bias.on_scale);
-    let held = depth.on_scale.min(room);
+    let held = depth.on_scale.at_most(room);
     let modulation = finite(held + finite(depth.value - depth.on_scale));
     finite((-modulation).mul_add((1.0 - wave) / 2.0, 1.0 - bias.value))
 }
@@ -378,7 +378,7 @@ fn bend_at(position: f64, range: f64, step: f64) -> f64 {
         return finite(position * range);
     }
     let most = (12.0 / step).floor();
-    let steps = floor_of_product(position.abs(), most + 0.5).min(most);
+    let steps = floor_of_product(position.abs(), most + 0.5).at_most(most);
     (steps * step).copysign(position)
 }
 

@@ -16,6 +16,7 @@
 use core::f64::consts::{LN_2, PI};
 
 use keptone_engine::pitch::phase::{Phase, gauss_increment, gauss_instants, linear_increment};
+use keptone_math::MinMax;
 use keptone_math::quadrature::Rule;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -67,7 +68,7 @@ fn linear_increments_within_their_bound() {
         let mean = if rise == 0.0 {
             1.0
         } else {
-            1.0 / (rise.abs() * LN_2).max(1.0)
+            1.0 / (rise.abs() * LN_2).at_least(1.0)
         };
         if pitch.abs() >= BIG
             || rise.abs() >= BIG
@@ -93,7 +94,7 @@ fn linear_increments_within_their_bound() {
             e <= limit,
             "linear{x:?}: {y:e}, exactly {hi:e}, error {e:e} > {limit:e}"
         );
-        worst = worst.max(e / limit);
+        worst = worst.at_least(e / limit);
         checked += 1;
     }
     assert!(
@@ -154,13 +155,13 @@ fn gauss_increments_within_their_bound() {
         // The rule's own rounding, (⌈n/2⌉ + 6.25)u, and the pitches' at the
         // instants, each rounded once from its exact value: ln 2·u of the
         // largest at most.
-        let largest = pitches.iter().fold(0.0_f64, |most, pitch| most.max(pitch.abs()));
+        let largest = pitches.iter().fold(0.0_f64, |most, pitch| most.at_least(pitch.abs()));
         let own = f64::from(u32::try_from(n.div_ceil(2)).expect("small")) + 6.25;
         let rounding = own * U + LN_2 * U * largest;
         let limit = (rounding + truncation) * hi.abs() * SECOND_ORDER;
         let e = error(y, hi, lo);
         assert!(e <= limit, "gauss{x:?}: {y:e}, exactly {hi:e}, error {e:e} > {limit:e}");
-        worst = worst.max(e / limit);
+        worst = worst.at_least(e / limit);
         checked += 1;
         orders[n - 3] += 1;
     }

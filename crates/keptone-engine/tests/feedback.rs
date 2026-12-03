@@ -17,7 +17,7 @@
 use std::f64::consts::TAU;
 
 use keptone_engine::feedback::{Discrete, Relaxation, beta, clamped, kappa, lag, point, substeps};
-use keptone_math::sin2pi;
+use keptone_math::{MinMax, sin2pi};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -97,7 +97,7 @@ fn the_laws_within_their_bounds() {
             _ => continue,
         };
         counted[index] += 1;
-        worst[index] = worst[index].max(share);
+        worst[index] = worst[index].at_least(share);
     }
     assert!(counted.iter().all(|&n| n >= 400), "{counted:?}");
     println!("κ, β, point and clamped: {counted:?} lines, the worst errors {worst:.3?} of their bounds");
@@ -125,7 +125,7 @@ fn the_recurrence_and_the_relaxation_run_as_the_references_do() {
                     panic!("a recurrence first");
                 };
                 let y = state.output(x[0], x[1], *kappa);
-                worst_step = worst_step.max(within("step", y, x[2], x[3], x[4]));
+                worst_step = worst_step.at_least(within("step", y, x[2], x[3], x[4]));
                 steps += 1;
             }
             "sample" => {
@@ -141,8 +141,8 @@ fn the_recurrence_and_the_relaxation_run_as_the_references_do() {
                 };
                 let y = state.output(at, m, *kappa, *tau, *rate, ITERATIONS);
                 let rest = &x[end..];
-                worst_output = worst_output.max(within("output", y, rest[0], rest[1], rest[2]));
-                worst_lag = worst_lag.max(within("lag", state.lagged(), rest[3], rest[4], rest[5]));
+                worst_output = worst_output.at_least(within("output", y, rest[0], rest[1], rest[2]));
+                worst_lag = worst_lag.at_least(within("lag", state.lagged(), rest[3], rest[4], rest[5]));
                 samples += 1;
             }
             other => panic!("a line of {other}"),

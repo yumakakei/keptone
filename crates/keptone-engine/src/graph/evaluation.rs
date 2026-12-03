@@ -35,7 +35,7 @@
 
 use std::f64::consts::TAU;
 
-use keptone_math::{cos2pi, sin2pi};
+use keptone_math::{MinMax, cos2pi, sin2pi};
 use keptone_model::graph::{Graph, Kind};
 
 use super::Component;
@@ -349,7 +349,7 @@ impl Plan {
                 ends_taken = true;
             }
             let ends = [&*start, &*end].map(|at| self.gain(stage, |k| at[k].1).abs());
-            let largest = ends[0].max(ends[1]);
+            let largest = ends[0].at_least(ends[1]);
             let tau = feedback::lag(largest, settings.relaxation_onset, settings.tau_s);
             lagging[entered] = tau > 0.0;
             if tau <= 0.0 {

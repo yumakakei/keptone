@@ -21,7 +21,7 @@
 //! then the events there act, and then the level is read, as the operators'
 //! envelopes are (MATH §0.3).
 
-use keptone_math::exp2;
+use keptone_math::{MinMax, exp2};
 
 use crate::binary64::finite;
 use crate::eg::envelope::Stage;
@@ -150,9 +150,9 @@ impl Piece {
     /// the target from there on.
     fn level(self, progress: f64) -> f64 {
         if self.to >= self.from {
-            finite(self.from + progress).min(self.to)
+            finite(self.from + progress).at_most(self.to)
         } else {
-            finite(self.from - progress).max(self.to)
+            finite(self.from - progress).at_least(self.to)
         }
     }
 }
@@ -214,7 +214,7 @@ impl PitchEnvelope {
 
     /// The progress of its piece at an instant, from its start: none before it.
     fn progress(&self, at: Instant) -> f64 {
-        finite(self.piece.step * at.samples_since(self.piece.start).max(0.0))
+        finite(self.piece.step * at.samples_since(self.piece.start).at_least(0.0))
     }
 
     /// The level in octaves at an instant at or after its piece's start.

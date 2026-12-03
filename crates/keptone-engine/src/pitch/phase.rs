@@ -24,7 +24,7 @@ use core::f64::consts::LN_2;
 
 use keptone_math::eft::{two_product, two_sum};
 use keptone_math::quadrature::{HIGHEST, Rule};
-use keptone_math::{exp2, exp2m1};
+use keptone_math::{MinMax, exp2, exp2m1};
 
 use super::HIGHEST_PITCH;
 use crate::binary64::{finite, scaled, split};
@@ -94,7 +94,7 @@ fn closed(ratio: f64, pitch: f64, slope: f64, length: f64) -> f64 {
     let mean = mean_of_falling(rise.abs());
     let correction = if rise > 0.0 { LN_2.mul_add(rise_lo, 1.0) } else { 1.0 };
     let (whole, part) = split(pitch);
-    let (rise_whole, rise_part) = split(rise.max(0.0));
+    let (rise_whole, rise_part) = split(rise.at_least(0.0));
     let product = ratio * length * mean * exp2(part + rise_part) * correction;
     scaled(product, whole + rise_whole)
 }
@@ -135,13 +135,13 @@ pub fn gauss_instants(rule: Rule, length: f64) -> [f64; HIGHEST] {
 #[must_use]
 pub fn gauss_increment(ratio: f64, length: f64, rule: Rule, pitches: &[f64]) -> f64 {
     let count = rule.order().min(pitches.len());
-    let highest = pitches[..count]
-        .iter()
-        .fold(f64::MIN, |highest, pitch| highest.max(pitch.min(HIGHEST_PITCH)));
+    let highest = pitches[..count].iter().fold(f64::MIN, |highest, pitch| {
+        highest.at_least(pitch.at_most(HIGHEST_PITCH))
+    });
     let (whole, _) = split(highest);
     let mut terms = [0.0; HIGHEST];
     for (term, pitch) in terms.iter_mut().zip(&pitches[..count]) {
-        *term = exp2(pitch.min(HIGHEST_PITCH) - whole);
+        *term = exp2(pitch.at_most(HIGHEST_PITCH) - whole);
     }
     scaled(ratio * length * rule.sum(&terms[..count]), whole)
 }

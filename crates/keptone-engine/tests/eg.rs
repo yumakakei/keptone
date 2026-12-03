@@ -17,6 +17,7 @@
 //! keeps provisional, pinned.
 
 use keptone_engine::eg::{JUMP, KNEE, RateLaw, WAIT, attack, attack_progress, jump, rate, speed, wait};
+use keptone_math::MinMax;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -61,7 +62,7 @@ fn check(law: &str, inputs: usize, compute: impl Fn(&[f64]) -> f64, bound: impl 
         let e = error(y, hi, lo);
         assert!(e <= limit, "{law}{x:?}: {y:e}, exactly {hi:e}, error {e:e} > {limit:e}");
         if limit > 0.0 {
-            worst = worst.max(e / limit);
+            worst = worst.at_least(e / limit);
         }
         count += 1;
     }
@@ -197,7 +198,7 @@ fn the_attack_within_its_bound() {
             } else if progress > knee * (1.0 + 16.0 * U) {
                 above
             } else {
-                below.max(above)
+                below.at_least(above)
             };
             bound * SECOND_ORDER
         },

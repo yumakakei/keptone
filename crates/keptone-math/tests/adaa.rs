@@ -19,7 +19,7 @@
 //! within theirs, and at β = 0 a sine's side bit for bit.
 
 use keptone_math::adaa::{DEFAULT_TAU2, first_order, kepler_side, part, second_order, side, triangular};
-use keptone_math::{cos2pi, sin2pi, sinc};
+use keptone_math::{MinMax, cos2pi, sin2pi, sinc};
 
 /// u = 2⁻⁵³.
 const U: f64 = 1.0 / 9_007_199_254_740_992.0;
@@ -45,7 +45,7 @@ fn absolute_error(y: f64, hi: f64, lo: f64) -> f64 {
 fn bound(tau2: f64) -> f64 {
     let quotient = 4.81 * U / tau2 + 4.35 * U;
     let expansion = 0.271 * tau2.powi(4) + 14.0 * U;
-    quotient.max(expansion)
+    quotient.at_least(expansion)
 }
 
 #[test]

@@ -18,7 +18,7 @@ use keptone_engine::level::{
     FULL_SCALE, HIGHEST_LEVEL, HIGHEST_OFFSET, Scaling, Side, curve, distance, envelope, gain, group, keyboard_scaling,
     offset, scaling_curve, total, velocity_offset,
 };
-use keptone_math::log2;
+use keptone_math::{MinMax, log2};
 use keptone_model::voice::Curve;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -70,7 +70,7 @@ fn check(law: &str, compute: impl Fn(&[f64]) -> f64, bound: impl Fn(&[f64], f64)
             value[0]
         );
         if limit > 0.0 {
-            worst = worst.max(e / limit);
+            worst = worst.at_least(e / limit);
         }
         count += 1;
     }
@@ -238,7 +238,7 @@ fn the_keyboard_scaling_within_its_bound() {
                 "scaling{x:?}: {y:e}, exactly {hi:e}, error {e:e} > {limit:e}"
             );
             if limit > 0.0 {
-                worst = worst.max(e / limit);
+                worst = worst.at_least(e / limit);
             }
         }
         count += 1;
@@ -303,7 +303,7 @@ fn the_velocity_within_its_bound_and_the_dx7s_at_every_step_of_its_scales() {
             x[2]
         );
         if limit > 0.0 {
-            worst = worst.max(e / limit);
+            worst = worst.at_least(e / limit);
         }
         count += 1;
     }
@@ -350,7 +350,7 @@ fn offset_bound(x: &[f64]) -> f64 {
     let part_on_scale = velocity_offset(sensitivity.clamp(0.0, 7.0), velocity);
     let (error_part, error_part_on_scale) = (9.0 * U * largest, 9.0 * U * largest_on_scale);
     let total_on_scale = 32.0_f64.mul_add(lambda_on_scale, part_on_scale);
-    let taken = (HIGHEST_OFFSET - total_on_scale).min(0.0);
+    let taken = (HIGHEST_OFFSET - total_on_scale).at_most(0.0);
     let error_taken = if total_on_scale > HIGHEST_OFFSET - 1.0 {
         32.0 * error_sum_on_scale + error_part_on_scale + U * total_on_scale.abs()
     } else {
@@ -359,7 +359,7 @@ fn offset_bound(x: &[f64]) -> f64 {
     let total = 32.0_f64.mul_add(lambda, part);
     let linear = 32.0 * error_lambda + error_part + U * (total.abs() + (total + taken).abs()) + error_taken;
     let at_one = 32.0 + part + taken;
-    let logarithm = log2(lambda.max(f64::MIN_POSITIVE));
+    let logarithm = log2(lambda.at_least(f64::MIN_POSITIVE));
     let logarithmic = error_part
         + U * ((32.0 + part).abs() + at_one.abs())
         + error_taken
@@ -371,7 +371,7 @@ fn offset_bound(x: &[f64]) -> f64 {
     } else if lambda <= 1.0 - 2.0 * error_lambda {
         logarithmic
     } else {
-        linear.max(logarithmic)
+        linear.at_least(logarithmic)
     };
     bound * SECOND_ORDER + slack
 }
@@ -393,7 +393,7 @@ fn the_offset_within_its_bound() {
             x[5]
         );
         if limit > 0.0 {
-            worst = worst.max(e / limit);
+            worst = worst.at_least(e / limit);
         }
         count += 1;
     }

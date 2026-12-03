@@ -34,6 +34,7 @@ use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
 use keptone_engine::voice::{Context, Note, Voice};
+use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::part::{KeyFilter, NoteShift, Part};
@@ -556,7 +557,7 @@ fn a_voice_that_another_part_takes_fades_out() {
         let fade = if n < 100 {
             1.0
         } else {
-            (1.0 - f64::from(u32::try_from(n - 100).expect("a short test")) / glide).max(0.0)
+            (1.0 - f64::from(u32::try_from(n - 100).expect("a short test")) / glide).at_least(0.0)
         };
         let expected = if n < 196 {
             first_alone[n] * fade + second_alone[n]
@@ -603,7 +604,7 @@ fn a_voice_that_another_part_takes_fades_out() {
     let [first_alone, _] = render(&mut prepared(&changes, &two_parts()), &[(0, on(0, 60, 100.0))], samples);
     let [second_alone, _] = render(&mut prepared(&changes, &two_parts()), &[second(1)], samples);
     for n in 100..196 {
-        let fade = (1.0 - f64::from(u32::try_from(n - 100).expect("a short test")) / glide).max(0.0);
+        let fade = (1.0 - f64::from(u32::try_from(n - 100).expect("a short test")) / glide).at_least(0.0);
         let expected = first_alone[n] * fade + second_alone[n];
         assert_eq!(mixed[n].to_bits(), expected.to_bits(), "sample {n}");
     }
@@ -1527,7 +1528,7 @@ fn a_mono_part_s_legato_takes_the_new_key_s_note() {
             let change = offset(72.0) - offset(60.0);
             assert!(change > 0.0);
             assert!(
-                (moved - kept - change).abs() <= 8.0 * f64::EPSILON * moved.abs().max(kept.abs()),
+                (moved - kept - change).abs() <= 8.0 * f64::EPSILON * moved.abs().at_least(kept.abs()),
                 "{choice}"
             );
         } else {

@@ -19,7 +19,7 @@
 
 use core::f64::consts::{LN_2, LN_10, LOG2_E, TAU};
 
-use crate::{cos2pi, cosines, exp2, exp2m1, kapteyn, log2, log2p1, sinc};
+use crate::{MinMax, cos2pi, cosines, exp2, exp2m1, kapteyn, log2, log2p1, sinc};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -126,7 +126,7 @@ pub fn target(turns: f64, order: u32, cap: f64) -> f64 {
 /// 6.5ur. So T is within 14ur and 2⁻¹⁰⁷² of its value.
 #[must_use]
 pub fn fitted(turns: f64, passband: f64, order: u32, cap: f64) -> f64 {
-    let top = passband.min(0.5);
+    let top = passband.at_most(0.5);
     if turns <= top {
         return target(turns, order, cap);
     }
@@ -208,7 +208,7 @@ pub fn series(coefficients: &[f64], turns: f64) -> f64 {
 pub fn curvature(coefficients: &[f64], passband: f64, order: u32) -> f64 {
     let n = whole_f64(coefficients.len().saturating_sub(1));
     let (_, _, curved) = sums(coefficients);
-    let top = passband.min(0.5);
+    let top = passband.at_most(0.5);
     let square = top * top;
     let below = 1.0 - square;
     let g1 = (1.0 + square) / (12.0 * (below * below));
@@ -253,12 +253,12 @@ pub fn check(coefficients: &[f64], passband: f64, order: u32, cap: f64, goal: f6
     if !valid(passband, order, cap) || goal.is_nan() || goal <= 0.0 || !coefficients.iter().all(|c| c.is_finite()) {
         return None;
     }
-    let top = passband.min(0.5);
+    let top = passband.at_most(0.5);
     let n = whole_f64(last);
     let (weighted, plain, _) = sums(coefficients);
     let d2 = curvature(coefficients, top, order);
     let omega = TAU * top;
-    let count = (omega * (d2 / (2.0 * goal)).sqrt()).ceil().max(1.0);
+    let count = (omega * (d2 / (2.0 * goal)).sqrt()).ceil().at_least(1.0);
     if count.is_nan() || count > MOST_POINTS {
         return None;
     }
@@ -267,7 +267,7 @@ pub fn check(coefficients: &[f64], passband: f64, order: u32, cap: f64, goal: f6
     for i in 0..=points {
         let turns = top * (whole_f64_u64(i) / count);
         let error = series(coefficients, turns) - target(turns, order, cap);
-        largest = largest.max(error.abs());
+        largest = largest.at_least(error.abs());
     }
     let spacing = omega * (1.0 / count + 4.0 * U);
     let sampling = spacing * spacing * d2 * 0.125;
@@ -320,7 +320,7 @@ pub fn fit(passband: f64, order: u32, cap: f64, tolerance: f64) -> Option<Fit> {
         let values = values(n, passband, order, cap)?;
         let coefficients = coefficients(&values)?;
         let floor = 4.0 * floor_of(&coefficients, &values, order);
-        let goal = half.max(floor);
+        let goal = half.at_least(floor);
         let attest = check(&coefficients, passband, order, cap, goal)?;
         if attest.bound <= goal {
             return Some(Fit {
@@ -420,7 +420,7 @@ pub fn response(taps: &[f64], turns: f64) -> (f64, f64) {
 /// keeps the response within τ to that.
 #[must_use]
 pub fn needed(passband: f64, order: u32, tolerance: f64) -> bool {
-    let boost = 0.0 - (f64::from(order) * LN_2) * log2(sinc(passband.min(0.5)));
+    let boost = 0.0 - (f64::from(order) * LN_2) * log2(sinc(passband.at_most(0.5)));
     boost > tolerance * NEPERS
 }
 
@@ -479,7 +479,7 @@ fn attested(fit: &Fit, taps: &Taps, tolerance: f64, radii: &[(f64, f64)]) -> Opt
     Some(Attest {
         bound: (fit.bound + share) * 2.0_f64.mul_add(U, 1.0),
         floor,
-        goal: whole.max(fit.bound + floor),
+        goal: whole.at_least(fit.bound + floor),
     })
 }
 
@@ -664,7 +664,7 @@ fn rounding(order: u32, coefficient: f64) -> f64 {
 fn floor_of(coefficients: &[f64], values: &[f64], order: u32) -> f64 {
     let n = whole_f64(coefficients.len() - 1);
     let (weighted, plain, _) = sums(coefficients);
-    let largest = values.iter().fold(0.0_f64, |most, value| most.max(value.abs()));
+    let largest = values.iter().fold(0.0_f64, |most, value| most.at_least(value.abs()));
     let steps = (n + 4.0) * U;
     let gamma = steps / (1.0 - steps);
     evaluation(weighted, plain, n)

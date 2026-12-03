@@ -20,6 +20,7 @@ use keptone_engine::control::{
     Limited, Source, amplitude_sensitivity, attenuation, bend, bend_position, bias, controllers, depth, kept,
     lfo_pitch, modulation, pitch_sensitivity,
 };
+use keptone_math::MinMax;
 use keptone_model::settings::{self, SPECS};
 
 /// The bounds below are first order in u; their terms of the order of u² are
@@ -143,7 +144,7 @@ fn the_laws_within_their_bounds() {
                 "{word}{:?}: {y:e}, exactly {hi:e}, error {e:e} > {limit:e}",
                 &x[..x.len().min(9)]
             );
-            entry.1 = entry.1.max(e / limit);
+            entry.1 = entry.1.at_least(e / limit);
         }
     }
     for (word, least) in [

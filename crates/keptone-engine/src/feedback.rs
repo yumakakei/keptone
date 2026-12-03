@@ -25,7 +25,7 @@
 use std::f64::consts::TAU;
 
 use keptone_math::kepler;
-use keptone_math::{cos2pi, sin2pi};
+use keptone_math::{MinMax, cos2pi, sin2pi};
 
 use crate::binary64::{finite, scaled};
 use crate::steps::between;
@@ -333,7 +333,7 @@ pub(crate) fn trapezoid(
     let centre = d.mul_add(start, c * before);
     let reach = c * bound.abs();
     let (mut low, mut high) = (centre - reach, centre + reach);
-    let mut lagged = start.max(low).min(high);
+    let mut lagged = start.at_least(low).at_most(high);
     for _ in 0..max_iterations {
         let at = fed(lagged);
         let residual = lagged - d.mul_add(start, c * (before + at.value));
@@ -347,8 +347,8 @@ pub(crate) fn trapezoid(
         let slope = finite(1.0 - c * at.slope);
         let step = -residual / slope;
         let next = lagged + step;
-        if (step * kappa).abs() <= 2.0 * U * reduced(at.turns).abs().max(ONE_RADIAN) {
-            return next.max(low).min(high);
+        if (step * kappa).abs() <= 2.0 * U * reduced(at.turns).abs().at_least(ONE_RADIAN) {
+            return next.at_least(low).at_most(high);
         }
         lagged = if low < next && next < high {
             next
@@ -380,7 +380,7 @@ pub(crate) fn fixed_point(
 ) -> f64 {
     let reach = bound.abs();
     let (mut low, mut high) = (-reach, reach);
-    let mut value = start.max(low).min(high);
+    let mut value = start.at_least(low).at_most(high);
     for _ in 0..max_iterations {
         let at = fed(value);
         let residual = finite(value - at.value);
@@ -394,8 +394,8 @@ pub(crate) fn fixed_point(
         let slope = finite(1.0 - at.slope);
         let step = -residual / slope;
         let next = value + step;
-        if (step * kappa).abs() <= 2.0 * U * reduced(at.turns).abs().max(ONE_RADIAN) {
-            return next.max(low).min(high);
+        if (step * kappa).abs() <= 2.0 * U * reduced(at.turns).abs().at_least(ONE_RADIAN) {
+            return next.at_least(low).at_most(high);
         }
         value = if low < next && next < high {
             next

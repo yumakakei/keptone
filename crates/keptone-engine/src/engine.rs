@@ -32,6 +32,7 @@
 //! in its place: the part's voices go on under it as §4.7 and §8.3 say.
 //! Milestone M3 renders at the host's rate, `engine.oversampling` at 1.
 
+use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::part;
 use keptone_model::settings::Settings;
@@ -423,7 +424,7 @@ fn faded(start: Instant, at: Instant, glide: f64) -> f64 {
     if glide <= 0.0 {
         return 0.0;
     }
-    (1.0 - at.samples_since(start).max(0.0) / glide).max(0.0)
+    (1.0 - at.samples_since(start).at_least(0.0) / glide).at_least(0.0)
 }
 
 /// The glide of a part's portamento from a key to a note's key after

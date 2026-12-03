@@ -21,11 +21,11 @@
 //! convergence against the target's own; and the refusals.
 
 use core::f64::consts::LN_2;
-use keptone_math::cos2pi;
 use keptone_math::droop::{
     attest, check, coefficients, curvature, design, fit, fitted, needed, response, series, tail, taps, target,
 };
 use keptone_math::log2;
+use keptone_math::{MinMax, cos2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -35,7 +35,7 @@ const NEPERS: f64 = core::f64::consts::LN_10 / 20.0;
 
 /// The defaults' passband, min(20 kHz, 0.45 fₛ), over the engine's rate.
 fn passband(host: f64, factor: f64) -> f64 {
-    f64::min(20000.0, 0.45 * host) / (host * factor)
+    f64::at_most(20000.0, 0.45 * host) / (host * factor)
 }
 
 fn bits(word: &str) -> f64 {
@@ -103,7 +103,7 @@ fn designs() -> Vec<Design> {
 
 /// t of the dense point i of a design.
 fn dense_turns(design: &Design, i: usize) -> f64 {
-    design.passband.min(0.5) * (f64::from(u32::try_from(i).expect("an index")) / 128.0)
+    design.passband.at_most(0.5) * (f64::from(u32::try_from(i).expect("an index")) / 128.0)
 }
 
 /// The values of the function fitted, or of the target where `flatten` is
@@ -127,7 +127,7 @@ fn dense_error(c: &[f64], design: &Design) -> f64 {
     let mut worst = 0.0_f64;
     for (i, &(high, low, _, _)) in design.dense.iter().enumerate() {
         let error = ((series(c, dense_turns(design, i)) - high) - low).abs();
-        worst = worst.max(error);
+        worst = worst.at_least(error);
     }
     worst
 }
@@ -145,7 +145,7 @@ fn targets_within_their_bound() {
             error <= limit,
             "r = {order}, C = {cap:e}, t = {t:e}: {value:e} errs by {error:e}, beyond {limit:e}"
         );
-        worst = worst.max(error / limit);
+        worst = worst.at_least(error / limit);
         count += 1;
     }
     assert!(count >= 2000, "{count} targets");
@@ -195,7 +195,7 @@ fn fitted_within_their_bound() {
             error <= limit,
             "r = {order}, p = {p:e}, C = {cap:e}, t = {t:e}: {value:e} errs by {error:e}, beyond {limit:e}"
         );
-        worst = worst.max(error / limit);
+        worst = worst.at_least(error / limit);
         count += 1;
     }
     assert!(count >= 200, "{count} values");
@@ -246,7 +246,7 @@ fn coefficients_within_their_bound() {
     for (n, values, expected) in dcts() {
         assert_eq!(values.len(), expected.len());
         let c = coefficients(&values).expect("N a power of two");
-        let largest = values.iter().fold(0.0_f64, |most, v| most.max(v.abs()));
+        let largest = values.iter().fold(0.0_f64, |most, v| most.at_least(v.abs()));
         let steps = f64::from(n + 3) * U;
         let gamma = steps / (1.0 - steps);
         for (k, (&value, &(high, low))) in c.iter().zip(&expected).enumerate() {
@@ -260,7 +260,7 @@ fn coefficients_within_their_bound() {
                 error <= limit,
                 "N = {n}, k = {k}: {value:e} errs by {error:e}, beyond {limit:e}"
             );
-            worst = worst.max(error / limit);
+            worst = worst.at_least(error / limit);
         }
         for (j, &value) in (0_u32..).zip(&values) {
             let t = f64::from(j) / f64::from(2 * n);
@@ -332,7 +332,7 @@ fn curvatures_hold_the_errors_second_derivative() {
                     design.passband,
                     design.cap
                 );
-                worst = worst.max(error / bound);
+                worst = worst.at_least(error / bound);
             }
         }
     }
@@ -352,7 +352,7 @@ fn curvatures_hold_the_target_at_its_knees() {
             size <= bound,
             "r = {order}, p = {p:e}, C = {cap:e}: |L''| = {size:e} beyond {bound:e}"
         );
-        worst = worst.max(size / bound);
+        worst = worst.at_least(size / bound);
         count += 1;
     }
     assert_eq!(count, 15);
@@ -376,7 +376,7 @@ fn checks_hold_the_error_at_the_dense_points() {
                     c.len() - 1,
                     checked.bound
                 );
-                worst = worst.max(error / checked.bound);
+                worst = worst.at_least(error / checked.bound);
                 count += 1;
             }
         }
@@ -426,7 +426,7 @@ fn fits_are_the_first_to_meet_their_goal() {
             let n = made.coefficients.len() - 1;
             assert!(n >= 8 && n.is_power_of_two());
             let half = 0.5 * (tolerance * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
-            assert_eq!(made.goal.to_bits(), half.max(made.floor).to_bits());
+            assert_eq!(made.goal.to_bits(), half.at_least(made.floor).to_bits());
             assert!(made.bound <= made.goal);
             let error = dense_error(&made.coefficients, &design) - evaluation(&made.coefficients);
             assert!(
@@ -576,7 +576,7 @@ fn taps_within_their_bounds() {
                 case.coefficients.len() - 1
             );
             if limit > 0.0 {
-                worst = worst.max(error / limit);
+                worst = worst.at_least(error / limit);
             }
             count += 1;
         }
@@ -598,7 +598,7 @@ fn tails_hold_the_taps_left_out() {
                 case.coefficients.len() - 1
             );
             if exact > 0.0 && bound.is_finite() {
-                loosest = loosest.max(bound / exact);
+                loosest = loosest.at_least(bound / exact);
             }
             count += 1;
         }
@@ -634,7 +634,7 @@ fn responses_within_their_bound() {
                 "M = {}, t = {turns}: {value:e} errs by {error:e}",
                 taps.len() - 1
             );
-            worst = worst.max(error / limit);
+            worst = worst.at_least(error / limit);
         }
     }
     assert_eq!(response(&[], 0.3), (0.0, 0.0));
@@ -659,7 +659,10 @@ fn designs_attest_their_responses() {
             let check = made.attest;
             assert!(check.bound <= check.goal);
             let whole = (tolerance * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
-            assert_eq!(check.goal.to_bits(), whole.max(made.fit.bound + check.floor).to_bits());
+            assert_eq!(
+                check.goal.to_bits(),
+                whole.at_least(made.fit.bound + check.floor).to_bits()
+            );
             let taps = &made.taps.values;
             let (weighted, plain) = (0_u32..).zip(taps).fold((0.0_f64, 0.0_f64), |(a, b), (n, h)| {
                 (f64::from(n).mul_add(h.abs(), a), b + h.abs())
@@ -680,7 +683,7 @@ fn designs_attest_their_responses() {
                     case.cap,
                     check.bound
                 );
-                worst = worst.max(error / check.bound);
+                worst = worst.at_least(error / check.bound);
                 count += 1;
             }
         }
@@ -775,5 +778,5 @@ fn designs_refuse_what_fits_refuse() {
     assert_eq!(taps(&[], 3), None);
     assert_eq!(taps(&[1.0, f64::NAN], 3), None);
     assert_eq!(taps(&[0.0], 0).map(|made| made.values), Some(vec![1.0]));
-    assert_eq!(tail(&[0.5], 0), 0.0_f64.max(tail(&[0.5], 0)));
+    assert_eq!(tail(&[0.5], 0), 0.0_f64.at_least(tail(&[0.5], 0)));
 }

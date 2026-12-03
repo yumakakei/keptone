@@ -10,6 +10,8 @@
 //! of one, at which every law that runs in segments starts its segments, and
 //! from which it counts their time.
 
+use keptone_math::MinMax;
+
 /// An instant of MATH §0.1: an engine sample n and a fraction η of one, from 0
 /// up to 1, at t = (n + η)/fₑ. Instants order by their samples and then by
 /// their fractions, as their times do.
@@ -84,7 +86,7 @@ impl Instant {
     /// exact: the instant lies within u(η + count) samples of the exact one.
     #[must_use]
     pub fn after(self, count: f64) -> Option<Self> {
-        let total = self.fraction + count.max(0.0);
+        let total = self.fraction + count.at_least(0.0);
         let whole = total.floor();
         if !whole.is_finite() || whole >= 18_446_744_073_709_551_616.0 {
             return None;

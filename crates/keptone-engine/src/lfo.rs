@@ -18,7 +18,7 @@
 //! its key-ons and changes (MATH §6.5).
 
 use keptone_math::eft::two_product;
-use keptone_math::{exp2, log2, sin2pi};
+use keptone_math::{MinMax, exp2, log2, sin2pi};
 use keptone_model::voice::Wave;
 
 use crate::binary64::{finite, scaled};
@@ -50,7 +50,7 @@ const STILL: f64 = 9_007_199_254_740_992.0;
 fn advance(speed: f64) -> f64 {
     let a = scale_value(speed);
     if a < 160.0 {
-        11.0 * a.max(1.0) / 65536.0
+        11.0 * a.at_least(1.0) / 65536.0
     } else {
         a / 65536.0 * (11.0 + ((a - 160.0) / 4.0).floor())
     }
@@ -138,7 +138,7 @@ fn stages_at(delay: f64) -> (f64, f64) {
     let rest = a - 16.0 * group;
     let increment = scaled(16.0 + rest, 2.0 + group);
     let wait = finite(65536.0 / (increment * TICK));
-    let rise = 256.0 / ((increment / 256.0).floor().max(1.0) * TICK);
+    let rise = 256.0 / ((increment / 256.0).floor().at_least(1.0) * TICK);
     (wait, rise)
 }
 
@@ -229,7 +229,7 @@ impl Fade {
     /// the full depth once the rise's does. A stage that rounds to no length
     /// at all is over at once.
     fn at(&self, at: Instant) -> (Stage, f64) {
-        let samples = at.samples_since(self.start).max(0.0);
+        let samples = at.samples_since(self.start).at_least(0.0);
         match self.stage {
             Stage::Full => (Stage::Full, 1.0),
             Stage::Waiting => {
@@ -273,7 +273,7 @@ impl Fade {
             full: None,
             length: 0.0,
         };
-        let samples = at.samples_since(self.start).max(0.0);
+        let samples = at.samples_since(self.start).at_least(0.0);
         match self.stage {
             Stage::Full => FULL,
             Stage::Waiting => {
@@ -375,7 +375,7 @@ impl Phase {
         if self.step >= STILL {
             return (self.turns, 0);
         }
-        let samples = at.samples_since(self.start).max(0.0);
+        let samples = at.samples_since(self.start).at_least(0.0);
         let (high, low) = two_product(self.step, samples);
         let whole = high.floor();
         let part = (high - whole) + (low + self.turns);

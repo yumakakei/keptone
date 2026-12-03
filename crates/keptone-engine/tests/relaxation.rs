@@ -18,7 +18,7 @@
 //! bit.
 
 use keptone_engine::engine::{Engine, Event, Key, Kind};
-use keptone_math::exp2;
+use keptone_math::{MinMax, exp2};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Value as Parameter};
@@ -105,7 +105,10 @@ fn render(case: &Case, factor: u64) -> Vec<f64> {
 
 /// The largest magnitude of a combination of two renders, sample by sample.
 fn largest(a: &[f64], b: &[f64], combined: impl Fn(f64, f64) -> f64) -> f64 {
-    a.iter().zip(b).map(|(&x, &y)| combined(x, y).abs()).fold(0.0, f64::max)
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| combined(x, y).abs())
+        .fold(0.0, f64::at_least)
 }
 
 /// Renders a case at the default factor, 2, at 4, 8 and 16 and at its
@@ -149,9 +152,9 @@ fn converges(case: &Case) {
         let fourth = first - 4.0 * second;
         let sixth = fourth - 16.0 * (second - 4.0 * third);
         [
-            largest[0].max(first.abs()),
-            largest[1].max(fourth.abs()),
-            largest[2].max(sixth.abs()),
+            largest[0].at_least(first.abs()),
+            largest[1].at_least(fourth.abs()),
+            largest[2].at_least(sixth.abs()),
         ]
     });
     let share = 2.0 / f64::from(u32::try_from(case.reference).expect("a factor"));

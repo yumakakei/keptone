@@ -8,3 +8,13 @@
 #
 # Names that documentation writes as names, not as code ("..": and clippy's own).
 doc-valid-idents = ["AArch64", "AppKit", "AUv2", "FreeType", "HarfBuzz", "SysEx", ".."]
+#
+# f64's and f32's min and max refused: where +0 and −0 meet they may give
+# either, and processors and builds differ in which they give; every crate
+# takes keptone-math's MinMax instead (docs/MATH.md §0.2, docs/DESIGN.md §4).
+disallowed-methods = [
+    { path = "f64::min", reason = "may give either zero where +0 and −0 meet: take keptone-math's MinMax (MATH §0.2)" },
+    { path = "f64::max", reason = "may give either zero where +0 and −0 meet: take keptone-math's MinMax (MATH §0.2)" },
+    { path = "f32::min", reason = "may give either zero where +0 and −0 meet: take keptone-math's MinMax (MATH §0.2)" },
+    { path = "f32::max", reason = "may give either zero where +0 and −0 meet: take keptone-math's MinMax (MATH §0.2)" },
+]
