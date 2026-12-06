@@ -308,10 +308,11 @@ pub enum Source<'a> {
 }
 
 /// A render's frames, before they are written: its samples, the channels of
-/// each frame interleaved, from the output's host sample Nₗₐₜ and without the
-/// frames at its end that are 0 in every channel; its engine's configuration
-/// and its decimators' design, whose response the alias metric takes (MATH
-/// §16.1); and what reading the patch found that it read all the same.
+/// each frame interleaved, from the output's first host sample, its first Nₗₐₜ
+/// frames standing before the input's first sample, and without the frames at
+/// its end that are 0 in every channel; its engine's configuration and its
+/// decimators' design, whose response the alias metric takes (MATH §16.1);
+/// and what reading the patch found that it read all the same.
 #[derive(Debug, Clone)]
 pub struct Frames {
     /// The samples, the channels of each frame interleaved.
@@ -323,6 +324,10 @@ pub struct Frames {
     pub configuration: Configuration,
     /// The engine's decimators' design.
     pub design: Design,
+    /// The frames before the input's first sample, the output's latency
+    /// Nₗₐₜ: the output's filters respond there already, before the instant
+    /// that the latency marks (MATH §10.5, §16.1).
+    pub latency: usize,
     /// Whether it ran to its own end, every voice ended and the engine quiet
     /// once the key had been released, and not to `--max-seconds`.
     pub ended: bool,
@@ -464,15 +469,19 @@ fn sample_at(seconds: f64, rate: u32) -> u64 {
 /// the settings or the rate, and where the render does not fit a WAV file.
 pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
     let frames = frames(source, options)?;
-    let wav = wav::write(&frames.samples, frames.channels, options.rate, options.format).map_err(Error::Wav)?;
+    // The frames from the output's host sample Nₗₐₜ on, the first that the
+    // input's first sample reaches.
+    let from = frames.latency.saturating_mul(usize::from(frames.channels));
+    let samples = frames.samples.get(from..).unwrap_or_default();
+    let wav = wav::write(samples, frames.channels, options.rate, options.format).map_err(Error::Wav)?;
     Ok(Render {
         wav,
         findings: frames.findings,
     })
 }
 
-/// One note of a patch rendered as options say into its frames, as [`render`]
-/// writes them (docs/DESIGN.md §11.5).
+/// One note of a patch rendered as options say into its frames, which
+/// [`render`] writes from the latency's end (docs/DESIGN.md §11.5).
 ///
 /// # Errors
 ///
@@ -553,11 +562,8 @@ pub fn frames(source: Source<'_>, options: &Options) -> Result<Frames, Error> {
             .map_err(|_| Error::Memory)?;
         let (first, second) = (&mut left[..span], &mut right[..span]);
         engine.render(&events, &mut [], &mut [first, second]);
-        // The block's frames from the output's host sample Nₗₐₜ on.
-        let first = usize::try_from(latency.saturating_sub(done))
-            .unwrap_or(usize::MAX)
-            .min(span);
-        for index in first..span {
+        // Every frame, those before the output's host sample Nₗₐₜ among them.
+        for index in 0..span {
             samples.push(left[index]);
             if stereo {
                 samples.push(right[index]);
@@ -574,6 +580,7 @@ pub fn frames(source: Source<'_>, options: &Options) -> Result<Frames, Error> {
         channels,
         configuration: *engine.configuration(),
         design: engine.design().clone(),
+        latency: usize::try_from(latency).map_err(|_| Error::Memory)?,
         ended: done > release && engine.sounding() == 0 && engine.quiet(),
         findings,
     })

@@ -119,6 +119,13 @@ fn read(bytes: &[u8]) -> Wav {
 /// interleaved from the output's host sample Nₗₐₜ, and its frames at the end
 /// that are 0 in both left out.
 fn reference(parts: &[Part], options: &Options, samples: u64) -> Vec<f64> {
+    let (frames, latency) = everything(parts, options, samples);
+    frames[2 * latency..].to_vec()
+}
+
+/// The engine's render as [`reference`] renders it, but from the output's
+/// first host sample, and its latency Nₗₐₜ.
+fn everything(parts: &[Part], options: &Options, samples: u64) -> (Vec<f64>, usize) {
     let mut settings = Settings::new();
     for (name, value) in UNCOMPUTED {
         assert!(settings.set(settings::number_of(name).expect("a setting"), value));
@@ -151,16 +158,11 @@ fn reference(parts: &[Part], options: &Options, samples: u64) -> Vec<f64> {
     ];
     engine.render(&events, &mut [], &mut [&mut left, &mut right]);
     let latency = usize::try_from(engine.latency()).expect("a latency");
-    let mut frames: Vec<f64> = left
-        .iter()
-        .zip(&right)
-        .skip(latency)
-        .flat_map(|(&l, &r)| [l, r])
-        .collect();
+    let mut frames: Vec<f64> = left.iter().zip(&right).flat_map(|(&l, &r)| [l, r]).collect();
     while frames.len() >= 2 && frames[frames.len() - 2..].iter().all(|&sample| sample == 0.0) {
         frames.truncate(frames.len() - 2);
     }
-    frames
+    (frames, latency)
 }
 
 /// The sample of the options' release: the first at or after `--hold`, whole
@@ -203,6 +205,31 @@ fn a_voice_renders_as_the_engine_renders_its_note() {
         &options(&["--hold", "0.5", "--note", "57"]),
     ));
     assert_ne!(louder.samples, wav.samples);
+}
+
+#[test]
+fn the_frames_begin_before_the_latency() {
+    // At M = 2 under both filters: a render's frames are the engine's from its
+    // first host sample, the first Nₗₐₜ of them before the input's first
+    // sample, where the windowed filters ring already and the elliptic ones
+    // respond, and the file holds them from Nₗₐₜ on.
+    for filter in ["iir", "fir"] {
+        let set = format!("resample.filter={filter}");
+        let options = options(&["--hold", "0.05", "--set", &set]);
+        let source = single(&voice());
+        let frames = render::frames(Source::Syx(&source), &options).expect("frames");
+        let (expected, latency) = everything(&played(&voice()), &options, 48_000);
+        assert_eq!(frames.latency, latency, "{filter}");
+        assert!(latency > 0, "{filter}");
+        let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&frames.samples), bits(&expected), "{filter}");
+        assert!(
+            frames.samples[..2 * latency].iter().any(|&sample| sample != 0.0),
+            "{filter}"
+        );
+        let wav = read(&rendered(Source::Syx(&source), &options));
+        assert_eq!(bits(&wav.samples), bits(&frames.samples[2 * latency..]), "{filter}");
+    }
 }
 
 #[test]

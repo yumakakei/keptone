@@ -15,23 +15,25 @@
 //! ([`render::frames`]), and twice more as the reference: with
 //! `engine.oversampling` at 64 and at 128, `adaa.order` at 0,
 //! `resample.filter = fir` and `resample.stopband_db` 20 dB above the render's,
-//! every other setting as the render's. Each runs from its latency's end to its
-//! own end, which it must reach within `--max-seconds`: a render cut there would
-//! not take the output stage's response as the whole signal does, its window's
-//! edge filtered otherwise by each. Their discrete Fourier transforms, each channel zero-padded to N
-//! samples, the least power of two at least twice the longer of the two, are
-//! compared at the bins of the passband, f ≤ `output.passband_hz`: the
-//! reference's Y′ taken through the render's output stage, Ŷ = (H/H′)·Y′, H
-//! the render's decimators' response with the delay that the latency takes
-//! removed and H′ the reference's likewise, and ρ = Σ|Y − Ŷ|²/Σ|Ŷ|² over
-//! every channel. The kernels' droop sinc^r is 1 and no equaliser runs, as
-//! `adaa.order` is 0, the only order that the engine computes yet. The
-//! reference at 64 times is checked against the one at 128 by ρ′, each divided
-//! by its own response: where 10 log₁₀ ρ′ lies at least 20 dB below 10 log₁₀ ρ
-//! the metric is 10 log₁₀ ρ, and elsewhere 10 log₁₀(100ρ′), the least that the
-//! reference resolves. Every quantity is a binary64, the transforms
-//! keptone-math's, so that the metric is the same number wherever its renders
-//! are the same.
+//! every other setting as the render's. Each runs from its first output sample,
+//! its frames before the latency at the negative times that they stand for, to
+//! its own end, which it must reach within `--max-seconds`: a render cut there,
+//! or at its latency, would not take the output stage's response as the whole
+//! signal does, its window's edge filtered otherwise by each. Their discrete
+//! Fourier transforms, each channel zero-padded to N samples, the least power
+//! of two at least twice the longer of the two, the frames before the latency
+//! at the end, where the transform's circle puts negative times, are compared
+//! at the bins of the passband, f ≤ `output.passband_hz`: the reference's Y′
+//! taken through the render's output stage, Ŷ = (H/H′)·Y′, H the render's
+//! decimators' response with the delay that the latency takes removed and H′
+//! the reference's likewise, and ρ = Σ|Y − Ŷ|²/Σ|Ŷ|² over every channel. The
+//! kernels' droop sinc^r is 1 and no equaliser runs, as `adaa.order` is 0, the
+//! only order that the engine computes yet. The reference at 64 times is
+//! checked against the one at 128 by ρ′, each divided by its own response:
+//! where 10 log₁₀ ρ′ lies at least 20 dB below 10 log₁₀ ρ the metric is 10
+//! log₁₀ ρ, and elsewhere 10 log₁₀(100ρ′), the least that the reference
+//! resolves. Every quantity is a binary64, the transforms keptone-math's, so
+//! that the metric is the same number wherever its renders are the same.
 
 use core::f64::consts::LOG10_2;
 
@@ -122,7 +124,9 @@ fn norm(a: (f64, f64)) -> f64 {
 }
 
 /// Each channel's transform's bins from 0 to N/2, its samples zero-padded to
-/// N; none where its memory cannot be had.
+/// N, those before the latency at the end, where the transform's circle puts
+/// the negative times that they stand for; none where its memory cannot be
+/// had, or where the frames do not fit N.
 fn spectra(frames: &Frames, length: usize) -> Option<Vec<Vec<(f64, f64)>>> {
     let channels = usize::from(frames.channels);
     let mut out = Vec::new();
@@ -130,8 +134,12 @@ fn spectra(frames: &Frames, length: usize) -> Option<Vec<Vec<(f64, f64)>>> {
     for channel in 0..channels {
         let mut padded = Vec::new();
         padded.try_reserve_exact(length).ok()?;
-        padded.extend(frames.samples.iter().skip(channel).step_by(channels));
         padded.resize(length, 0.0);
+        let early = frames.latency.min(length);
+        for (n, &sample) in frames.samples.iter().skip(channel).step_by(channels).enumerate() {
+            let place = if n < early { length - early + n } else { n - early };
+            *padded.get_mut(place)? = sample;
+        }
         out.push(fft::real(&padded)?);
     }
     Some(out)

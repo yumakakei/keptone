@@ -108,10 +108,11 @@ fn reciprocal(b: (f64, f64)) -> (f64, f64) {
 }
 
 /// The transform of x zero-padded to N = `length`, a power of two, at the
-/// bins 0 to `bins` − 1, by its definition: Xₖ = Σₙ xₙ e^(−2πikn/N), each
-/// twiddle from cos2pi and sin2pi at the exact kn mod N over N, the terms
-/// summed in the order of n.
-fn transform(x: &[f64], length: u64, bins: u64) -> Vec<(f64, f64)> {
+/// bins 0 to `bins` − 1, by its definition: Xₖ = Σₙ xₙ e^(−2πikn/N), its
+/// first `early` samples at n − N, the negative times that they stand for
+/// (MATH §16.1), each twiddle from cos2pi and sin2pi at the exact kn mod N over
+/// N, the terms summed in the order of the samples.
+fn transform(x: &[f64], early: u64, length: u64, bins: u64) -> Vec<(f64, f64)> {
     let size = real(length);
     let twiddles: Vec<(f64, f64)> = (0..length)
         .map(|j| (cos2pi(real(j) / size), sin2pi(real(j) / size)))
@@ -120,7 +121,8 @@ fn transform(x: &[f64], length: u64, bins: u64) -> Vec<(f64, f64)> {
         .map(|k| {
             let mut sum = (0.0, 0.0);
             for (n, &value) in (0_u64..).zip(x) {
-                let (c, s) = twiddles[usize::try_from((k * n) & (length - 1)).expect("an index")];
+                let place = (n + length - early) & (length - 1);
+                let (c, s) = twiddles[usize::try_from((k * place) & (length - 1)).expect("an index")];
                 sum.0 += value * c;
                 sum.1 -= value * s;
             }
@@ -178,7 +180,11 @@ fn by_definition(
         sum_b += one_b * one_b;
         energy_a += xa.iter().map(|x| x * x).sum::<f64>();
         energy_b += xb.iter().map(|x| x * x).sum::<f64>();
-        let (ya, yb) = (transform(&xa, length, bins), transform(&xb, length, bins));
+        let early = |frames: &Frames| u64::try_from(frames.latency).expect("a latency");
+        let (ya, yb) = (
+            transform(&xa, early(first), length, bins),
+            transform(&xb, early(second), length, bins),
+        );
         for ((&(wa, wb), &za), &zb) in weights.iter().zip(&ya).zip(&yb) {
             let (pa, pb) = (times(wa, za), times(wb, zb));
             let difference = (pa.0 - pb.0, pa.1 - pb.1);

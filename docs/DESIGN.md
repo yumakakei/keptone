@@ -408,7 +408,7 @@ A part plays in the tuning that `tuning.source` gives (MATH §2.1), or in a micr
 
 `keptone-tools alias` gives the alias metric of MATH §16.1 of one note of a patch: the input, the note, the settings, the rate, the blocks and `--max-seconds` as `keptone-tools render` takes them (§11.5), without `-o` and `--format`.
 
-- It renders the note as `render` does, and twice more as the reference: with `engine.oversampling` at 64 and at 128, `adaa.order` at 0, `resample.filter = fir` and `resample.stopband_db` 20 dB above the render's, every other setting as the render's. Each must reach its own end within `--max-seconds`.
+- It renders the note as `render` does, and twice more as the reference: with `engine.oversampling` at 64 and at 128, `adaa.order` at 0, `resample.filter = fir` and `resample.stopband_db` 20 dB above the render's, every other setting as the render's. Each must reach its own end within `--max-seconds`, and each is taken from its first output sample, the frames before the latency at the negative times that they stand for (MATH §16.1).
 - It prints the metric in decibels, then the render's 10 log₁₀ ρ against the reference at 64 times and that reference's 10 log₁₀ ρ′ against the one at 128, each the shortest decimal that reads back as its binary64.
 - It gives no metric, and exits with 1 naming why, where a render is not made, where the render's `feedback.model` is `dx7-discrete`, where a render is cut by `--max-seconds`, and where the reference holds nothing in the passband; arguments that do not read exit with 2 after the usage, as `render`'s do.
 
