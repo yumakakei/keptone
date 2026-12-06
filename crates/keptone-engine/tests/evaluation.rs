@@ -467,3 +467,57 @@ fn the_relaxation_of_a_loop_converges_at_order_two() {
         println!("algorithm {algorithm}: differences {differences:?}");
     }
 }
+
+#[test]
+fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
+    // FB 0 keeps its feedback edge at κ 0 (MATH §8.1, §9.1), where a stage
+    // gives its operators' plain outputs (§10.8): every algorithm's graph with
+    // its feedback edge at κ 0 gives the outputs of the graph without it, bit
+    // for bit, under every model, over samples whose θ and g move.
+    let law = |k: usize, n: f64| {
+        let index = f64::from(u32::try_from(k).expect("small"));
+        let theta = (0.07 * index).mul_add(n, 0.13 * index);
+        let gain = (0.002 * n).mul_add(-1.0, 1.5 - 0.2 * index);
+        (theta, gain)
+    };
+    for algorithm in 1..=32 {
+        let algorithm = Algorithm::new(algorithm).expect("1 to 32");
+        let with = plan_of(&Graph::of_algorithm(algorithm, true), 0.0);
+        let without = plan_of(&Graph::of_algorithm(algorithm, false), 0.0);
+        for model in [
+            FeedbackModel::Relaxation,
+            FeedbackModel::Dx7Discrete,
+            FeedbackModel::Clamp,
+        ] {
+            let settings = settings(model);
+            let (mut memory, mut plain) = (Memory::new(6).expect("memory"), Memory::new(6).expect("memory"));
+            let (mut outputs, mut expected, mut before) = ([0.0; 6], [0.0; 6], [0.0; 6]);
+            for n in 0..64_u32 {
+                let n = f64::from(n);
+                if n > 0.0 {
+                    with.integrate(
+                        &mut memory,
+                        |s, out: &mut [(f64, f64)]| {
+                            for (k, slot) in out.iter_mut().enumerate() {
+                                *slot = law(k, (n - 1.0) + s);
+                            }
+                        },
+                        &before,
+                        &settings,
+                        48_000.0,
+                    );
+                }
+                let sum = with.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
+                let plain_sum = without.output(&mut plain, |k| law(k, n), &settings, None, &mut expected);
+                let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&outputs), bits(&expected), "{algorithm:?}, {model:?}, sample {n}");
+                assert_eq!(
+                    sum.to_bits(),
+                    plain_sum.to_bits(),
+                    "{algorithm:?}, {model:?}, sample {n}"
+                );
+                before = outputs;
+            }
+        }
+    }
+}

@@ -19,10 +19,10 @@
 //! more than the tail's bound where the frequency passes the choice of the
 //! form, and tending to the plain operator as β falls to 0, at every
 //! frequency; a self-loop that another operator modulates kept to its point
-//! form; the engine's table, refused where it cannot be made; and a voice's
-//! self-loop, under `relaxation` and `clamp`, its ratio 2 and its pitch moved
-//! by the LFO, the form at each sample, its θ, g, β and frequency the voice's
-//! there, and its state the point form's.
+//! form, and one at κ 0 a plain operator; the engine's table, refused where it
+//! cannot be made; and a voice's self-loop, under `relaxation` and `clamp`,
+//! its ratio 2 and its pitch moved by the LFO, the form at each sample, its θ,
+//! g, β and frequency the voice's there, and its state the point form's.
 
 use std::sync::OnceLock;
 
@@ -464,6 +464,108 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_point_form() {
     let modulated = point(phases[0] + outputs[1], gains[0], beta(kappa, gains[0]), ITERATIONS);
     assert_eq!(outputs[0].to_bits(), modulated.to_bits(), "operator 0's point form");
     assert_eq!(sum.to_bits(), outputs[0].to_bits());
+}
+
+#[test]
+fn a_self_loop_at_kappa_0_is_a_plain_operator() {
+    // FB 0 keeps its self-loop at κ 0 (MATH §8.1), where the operator's output
+    // is the plain one, g sin 2πθ, bit for bit, under every model, the
+    // band-limited form given or not (§10.8): at frequencies below the taper,
+    // in it and past the Nyquist frequency, where the form would give it
+    // within its roundings, not bit for bit.
+    let graph = Graph::new(
+        1,
+        [Edge {
+            from: 0,
+            to: 0,
+            kind: EdgeKind::Feedback,
+        }],
+        [0],
+    )
+    .expect("a graph");
+    let feedback = [FeedbackEdge {
+        from: 0,
+        to: 0,
+        kappa: 0.0,
+    }];
+    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    // Three phases and gains of their own, and 64 across two turns with gains
+    // of either sign: at β 0 the form sums the table's coefficients there, 1
+    // and the others below 10⁻¹⁷, which give the plain output within its
+    // roundings but not always its bits.
+    let cases: Vec<(f64, f64)> = [(0.3, 1.5), (0.71, 0.2), (0.0, 1.0)]
+        .into_iter()
+        .chain((0..64_u32).map(|k| (f64::from(k) / 32.0 - 0.9961, 1.5 - 0.7 * f64::from(k % 5))))
+        .collect();
+    for model in [
+        FeedbackModel::Relaxation,
+        FeedbackModel::Dx7Discrete,
+        FeedbackModel::Clamp,
+    ] {
+        let settings = Feedback {
+            model,
+            tau_s: 1.5 / 49_096.0,
+            beta_clamp: 0.999,
+            max_iterations: ITERATIONS,
+            relaxation_onset: 0.9,
+            max_substeps: 64,
+            substep_factor: 2,
+            series_epsilon: U,
+            band: band(0.1, 0.05, 0.0),
+        };
+        for nu in [0.01, 0.47, 0.6] {
+            for &(phase, gain) in &cases {
+                let mut memory = Memory::new(1).expect("memory");
+                let mut room = vec![0.0; table().len()];
+                let frequency = |_: usize| nu;
+                let series = Series {
+                    table: table(),
+                    room: &mut room,
+                    frequency: &frequency,
+                };
+                let mut outputs = [0.0];
+                plan.output(&mut memory, |_| (phase, gain), &settings, Some(series), &mut outputs);
+                let expected = gain * sin2pi(phase);
+                assert_eq!(outputs[0].to_bits(), expected.to_bits(), "{model:?}, ν {nu}, θ {phase}");
+            }
+        }
+    }
+    // And modulated by another operator, at θ + μ.
+    let edges = [
+        Edge {
+            from: 0,
+            to: 0,
+            kind: EdgeKind::Feedback,
+        },
+        Edge {
+            from: 1,
+            to: 0,
+            kind: EdgeKind::Modulation,
+        },
+    ];
+    let graph = Graph::new(2, edges, [0]).expect("a graph");
+    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    let settings = Feedback {
+        model: FeedbackModel::Clamp,
+        tau_s: 1.5 / 49_096.0,
+        beta_clamp: 0.999,
+        max_iterations: ITERATIONS,
+        relaxation_onset: 0.9,
+        max_substeps: 64,
+        substep_factor: 2,
+        series_epsilon: U,
+        band: band(0.1, 0.05, 0.0),
+    };
+    let mut memory = Memory::new(2).expect("memory");
+    let mut outputs = [0.0; 2];
+    let (phases, gains) = ([0.3, 0.2], [1.5, 0.8]);
+    plan.output(&mut memory, |k| (phases[k], gains[k]), &settings, None, &mut outputs);
+    let modulator = gains[1] * sin2pi(phases[1]);
+    assert_eq!(outputs[1].to_bits(), modulator.to_bits());
+    assert_eq!(
+        outputs[0].to_bits(),
+        (gains[0] * sin2pi(phases[0] + modulator)).to_bits()
+    );
 }
 
 /// Settings at their defaults but those given, `adaa.order` at 0 and

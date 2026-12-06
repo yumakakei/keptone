@@ -540,7 +540,9 @@ impl Plan {
     /// where a clamp is given, which it gives; its output, written into
     /// outputs, is that solution, or the band-limited form where the series is
     /// given, nothing else modulates the operator and |β| lies below
-    /// `feedback.series_beta_max` (MATH §9.5).
+    /// `feedback.series_beta_max` (MATH §9.5). At κ = 0, FB 0, both are the
+    /// plain operator's output g sin 2π(θ + μ), as an operator on no loop gives
+    /// it, bit for bit (MATH §9.1, §10.8).
     fn kepler(
         &self,
         stage: &Loop,
@@ -553,6 +555,12 @@ impl Plan {
         let to = stage.to;
         let (phase, gain) = at(to);
         let turns = phase + self.modulation(to, outputs, 0.0, 0.0);
+        if stage.kappa == 0.0 {
+            // FB 0: the plain operator's output, Θ = Φ (MATH §9.1, §10.8).
+            let plain = finite(gain * sin2pi(turns));
+            outputs[to] = plain;
+            return plain;
+        }
         let beta = feedback::beta(stage.kappa, gain);
         let beta = clamp.map_or(beta, |clamp| beta.clamp(-clamp, clamp));
         let point = feedback::point(turns, gain, beta, settings.max_iterations);

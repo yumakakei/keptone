@@ -2282,6 +2282,25 @@ fn a_change_that_alters_a_component_starts_its_feedback_anew() {
 }
 
 #[test]
+fn a_change_of_fb_from_0_keeps_the_feedback_state() {
+    // Under feedback.model = dx7-discrete: algorithm 1 at FB 0, whose
+    // self-loop on OP6 stays in the graph at κ 0 (MATH §8.1), changed at sample
+    // 1000 to FB 7, which alters no component (§8.3): its state, the two
+    // outputs before, goes on, so that its first output there feeds them back,
+    // where a state started anew would feed back 0, as FB 0 does.
+    let changes = [("feedback.model", Value::Choice(1))];
+    let events = [(10, on(0, 60, 100.0)), (1000, patch(0, 0))];
+    let mut raised = prepared(&changes, &[audible(1, 0.0)]);
+    let mut patches = [compiled(&raised, &audible(1, 7.0))];
+    let [x, _] = patched(&mut raised, &events, &mut patches, 1001);
+    let mut kept = prepared(&changes, &[audible(1, 0.0)]);
+    let mut patches = [compiled(&kept, &audible(1, 0.0))];
+    let [y, _] = patched(&mut kept, &events, &mut patches, 1001);
+    assert_eq!(x[999].to_bits(), y[999].to_bits());
+    assert_ne!(x[1000].to_bits(), y[1000].to_bits());
+}
+
+#[test]
 fn a_note_that_takes_a_sounding_voice_gives_it_the_part_s_graph() {
     // Under graph.algorithm_scope = voice and feedback.model = dx7-discrete,
     // the sounding voice keeps algorithm 1's self-loop on OP6 through a change

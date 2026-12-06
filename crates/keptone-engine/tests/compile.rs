@@ -336,12 +336,10 @@ fn the_voice_init_compiles_as_the_laws_take_it() {
         assert_eq!(operator.detune, 7.0);
         assert!(operator.on);
     }
-    // Algorithm 1 with FB 0: no feedback edge, OP6 down to OP1 in order.
-    assert_eq!(
-        compiled.graph,
-        Graph::of_algorithm(Algorithm::new(1).expect("1"), false)
-    );
-    assert_eq!(compiled.feedback.len(), 0);
+    // Algorithm 1 with FB 0: its self-loop on OP6 at κ 0 (MATH §8.1, §9.1).
+    assert_eq!(compiled.graph, Graph::of_algorithm(Algorithm::new(1).expect("1"), true));
+    assert_eq!(compiled.feedback.len(), 1);
+    assert_eq!(compiled.feedback[0].kappa.to_bits(), 0.0_f64.to_bits());
     assert_eq!(compiled.components, components(&compiled.graph));
     assert_eq!(compiled.pitch_envelope.rates, [99.0; 4]);
     assert_eq!(compiled.pitch_envelope.levels, [50.0; 4]);
@@ -484,7 +482,7 @@ fn checked(compiled: &CompiledPatch, patch: &Patch, function: &Function) {
         assert_eq!(compiled.envelope.rate_scaling, operator.rate_scaling.get());
     }
     let fb = voice.feedback.get();
-    assert_eq!(compiled.graph, Graph::of_algorithm(voice.algorithm, fb != 0.0));
+    assert_eq!(compiled.graph, Graph::of_algorithm(voice.algorithm, true));
     assert_eq!(compiled.components, components(&compiled.graph));
     let feedback_edges = compiled
         .graph
@@ -493,7 +491,7 @@ fn checked(compiled: &CompiledPatch, patch: &Patch, function: &Function) {
         .filter(|edge| edge.kind == Kind::Feedback)
         .count();
     assert_eq!(compiled.feedback.len(), feedback_edges);
-    assert_eq!(feedback_edges, usize::from(fb != 0.0));
+    assert_eq!(feedback_edges, 1, "a feedback edge at every FB");
     for edge in &compiled.feedback {
         assert_eq!(edge.kappa.to_bits(), kappa(fb).to_bits());
     }
@@ -548,19 +546,16 @@ fn the_feedback_edges_and_the_loops_compile() {
         for fb in [0.0, 0.5, 7.0, -1.0] {
             patch.voice.feedback = value(fb);
             let compiled = CompiledPatch::new(&patch, &Function::initial(), &configuration);
-            assert_eq!(
-                compiled.feedback.len(),
-                usize::from(fb != 0.0),
-                "algorithm {number}, FB {fb}"
-            );
+            // A feedback edge at every FB, κ 0 at FB 0 (MATH §8.1).
+            assert_eq!(compiled.feedback.len(), 1, "algorithm {number}, FB {fb}");
             let loops = compiled
                 .components
                 .iter()
                 .filter(|component| matches!(component, Component::Loop(_)))
                 .count();
             // The edges from OP4 and from OP5 to OP6 close the loops of
-            // algorithms 4 and 6; every other has at most a self-loop.
-            let expected = usize::from(fb != 0.0 && (number == 4 || number == 6));
+            // algorithms 4 and 6 at every FB; every other has a self-loop.
+            let expected = usize::from(number == 4 || number == 6);
             assert_eq!(loops, expected, "algorithm {number}, FB {fb}");
             if let Some(edge) = compiled.feedback.first() {
                 let (from, to) = match number {

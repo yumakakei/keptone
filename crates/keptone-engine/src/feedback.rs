@@ -46,8 +46,8 @@ const TINY: f64 = f64::from_bits((1023 - 500) << 52);
 /// κ of MATH §9.1 in turns per unit of output at a FB: 2^(FB − 8) at FB 1 to 7,
 /// and at the whole FBs above as that formula gives them; linear between
 /// whole FBs (§0.6), from 0 at FB 0; and along its first step below 0, where κ
-/// and the feedback are inverted. FB exactly 0 has no feedback edge (§8.1),
-/// which the graph says.
+/// and the feedback are inverted. At FB 0 κ is 0, its feedback edge staying
+/// in the graph (§8.1), where a stage gives its operators' plain outputs.
 ///
 /// Exact at whole FBs, binary64's largest finite number where 2^(FB − 8) lies
 /// beyond it, and below 0, where it is FB·2⁻⁷, but where it is subnormal;

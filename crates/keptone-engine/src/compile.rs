@@ -236,8 +236,9 @@ impl CompiledPatch {
     pub fn new(patch: &Patch, function: &Function, configuration: &Configuration) -> Self {
         let voice: &Voice = &patch.voice;
         let fb = voice.feedback.get();
-        // FB exactly 0 has no feedback edge (MATH §8.1, §9.1).
-        let graph = Graph::of_algorithm(voice.algorithm, fb != 0.0);
+        // A feedback edge at every FB, its κ 0 at FB 0 (MATH §8.1, §9.1), so
+        // that FB to or from 0 changes no component (§8.3).
+        let graph = Graph::of_algorithm(voice.algorithm, true);
         let feedback: Vec<FeedbackEdge> = graph
             .edges()
             .iter()
