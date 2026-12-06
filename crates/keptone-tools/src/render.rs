@@ -101,11 +101,10 @@ pub struct Options {
     pub output: OsString,
 }
 
-/// The settings that milestone M3 does not compute yet, at the values that it
-/// computes, which a render takes unless `--set` gives others (docs/DESIGN.md
-/// §16).
-pub const M3: [(&str, Value); 3] = [
-    ("engine.oversampling", Value::Integer(1)),
+/// The settings whose values the engine does not compute yet, at the values
+/// that it computes, which a render takes unless `--set` gives others
+/// (docs/DESIGN.md §16).
+pub const UNCOMPUTED: [(&str, Value); 2] = [
     ("adaa.order", Value::Choice(0)),
     ("feedback.series_beta_max", Value::Number(0.0)),
 ];
@@ -333,10 +332,11 @@ impl fmt::Display for Error {
             Self::State(error) => write!(formatter, "the state does not read: {error}"),
             Self::Setting(name) => write!(formatter, "{name} does not take its value"),
             Self::Refused(Refusal::Setting { name, value }) => {
-                write!(formatter, "milestone M3 does not compute {name} at {value:?}")
+                write!(formatter, "the engine does not take {name} at {value:?}")
             }
             Self::Refused(Refusal::HostRate(rate)) => write!(formatter, "the engine does not take the rate {rate}"),
             Self::Refused(Refusal::Memory) => write!(formatter, "the memory for the voices cannot be had"),
+            Self::Refused(Refusal::Decimators) => write!(formatter, "the decimators cannot be made"),
             Self::Wav(wav::Error::Channels) => write!(formatter, "the samples make no whole frames"),
             Self::Wav(wav::Error::Size) => write!(formatter, "the render does not fit a WAV file's 32-bit sizes"),
             Self::Memory => write!(formatter, "the memory for the render cannot be had"),
@@ -346,10 +346,10 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Settings with milestone M3's values of what it does not compute yet, then
-/// the changes that `--set` gives, in their order.
+/// Settings with the values that the engine computes of what it does not
+/// compute yet, then the changes that `--set` gives, in their order.
 fn configured(mut settings: Settings, changes: &[(u16, Value)]) -> Result<Settings, Error> {
-    let fixed = M3
+    let fixed = UNCOMPUTED
         .iter()
         .filter_map(|&(name, value)| Some((settings::number_of(name)?, value)));
     for (number, value) in fixed.chain(changes.iter().copied()) {
@@ -445,13 +445,19 @@ pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
     let mut engine = Engine::new(&settings, f64::from(options.rate), &parts).map_err(Error::Refused)?;
     let stereo = engine.configuration().channels == Channels::Stereo;
     let channels: u16 = if stereo { 2 } else { 1 };
+    // The output's frames from its host sample Nₗₐₜ, the first that the
+    // input's first sample reaches (MATH §10.5), as many as `--max-seconds`
+    // gives at most.
+    let latency = engine.latency();
     let total = sample_at(options.max_seconds, options.rate).max(1);
+    let end = latency.saturating_add(total);
     let release = sample_at(options.hold, options.rate);
     // The most frames that the chunks of a WAV file hold within RIFF's
     // 32-bit sizes: its headers' 50 bytes, then the frames.
     let width = u64::from(channels) * if options.format == Format::F64 { 8 } else { 4 };
     let room = (u64::from(u32::MAX) - 50) / width;
-    let longest = usize::try_from(options.blocks.longest().min(total).min(room)).map_err(|_| Error::Memory)?;
+    let longest = usize::try_from(options.blocks.longest().min(end).min(room.saturating_add(latency)))
+        .map_err(|_| Error::Memory)?;
     let (mut left, mut right) = (Vec::new(), Vec::new());
     left.try_reserve_exact(longest).map_err(|_| Error::Memory)?;
     right.try_reserve_exact(longest).map_err(|_| Error::Memory)?;
@@ -459,10 +465,10 @@ pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
     right.resize(longest, 0.0);
     let mut samples: Vec<f64> = Vec::new();
     let (mut done, mut block) = (0, 0);
-    while done < total && !(done > release && engine.sounding() == 0) {
-        let length = options.blocks.length(block).min(total - done);
+    while done < end && !(done > release && engine.sounding() == 0 && engine.quiet()) {
+        let length = options.blocks.length(block).min(end - done);
         block += 1;
-        if done + length > room {
+        if (done + length).saturating_sub(latency) > room {
             return Err(Error::Wav(wav::Error::Size));
         }
         let mut events = Vec::with_capacity(2);
@@ -494,8 +500,12 @@ pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
             .map_err(|_| Error::Memory)?;
         let (first, second) = (&mut left[..span], &mut right[..span]);
         engine.render(&events, &mut [], &mut [first, second]);
-        for (index, &sample) in left[..span].iter().enumerate() {
-            samples.push(sample);
+        // The block's frames from the output's host sample Nₗₐₜ on.
+        let first = usize::try_from(latency.saturating_sub(done))
+            .unwrap_or(usize::MAX)
+            .min(span);
+        for index in first..span {
+            samples.push(left[index]);
             if stereo {
                 samples.push(right[index]);
             }

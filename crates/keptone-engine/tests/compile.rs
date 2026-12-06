@@ -219,9 +219,10 @@ fn the_configuration_reads_every_choice() {
 }
 
 #[test]
-fn the_configuration_refuses_what_m3_does_not_compute() {
+fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
     // The defaults themselves: `feedback.series_beta_max` is the first in MATH
-    // §17's order of the three that M3 does not compute at their defaults.
+    // §17's order of the two that the engine does not compute yet at their
+    // defaults.
     assert_eq!(
         Configuration::new(&Settings::new(), 48_000.0),
         Err(Refusal::Setting {
@@ -237,8 +238,6 @@ fn the_configuration_refuses_what_m3_does_not_compute() {
         ("feedback.series_beta_max", Value::Number(0.5)),
         ("adaa.order", Value::Choice(1)),
         ("adaa.order", Value::Choice(2)),
-        ("engine.oversampling", Value::Integer(2)),
-        ("engine.oversampling", Value::Integer(8)),
     ] {
         let mut refused = settings();
         assert!(set(&mut refused, name, value), "{name}");
@@ -248,6 +247,38 @@ fn the_configuration_refuses_what_m3_does_not_compute() {
             "{name}"
         );
     }
+    // Oversampling is taken at every M, its decimators' passband below half
+    // the host's rate: at or above it the last stage has no transition, and
+    // the passband is refused by name, while at M = 1 there is no stage.
+    for factor in [1, 2, 8, 1 << 20] {
+        let mut taken = settings();
+        assert!(set(&mut taken, "engine.oversampling", Value::Integer(factor)));
+        let configuration = Configuration::new(&taken, 48_000.0).expect("a configuration");
+        assert_eq!(configuration.stages, factor.trailing_zeros());
+        assert_eq!(
+            configuration.sample_rate.to_bits(),
+            (48_000.0 * f64::from(u32::try_from(factor).expect("a factor"))).to_bits()
+        );
+        assert_eq!(configuration.passband_hz.to_bits(), 20_000.0_f64.to_bits());
+        for passband in [23_999.999_999, 24_000.0, 1e300] {
+            let mut edge = taken.clone();
+            assert!(set(&mut edge, "output.passband_hz", Value::Number(passband)));
+            let result = Configuration::new(&edge, 48_000.0);
+            if factor == 1 || passband < 24_000.0 {
+                assert!(result.is_ok(), "M = {factor}, {passband} Hz");
+            } else {
+                assert_eq!(
+                    result,
+                    Err(Refusal::Setting {
+                        name: "output.passband_hz",
+                        value: Value::Number(passband),
+                    })
+                );
+            }
+        }
+    }
+    let low = Configuration::new(&settings(), 8_000.0).expect("a configuration");
+    assert_eq!(low.passband_hz.to_bits(), 3_600.0_f64.to_bits());
     // Every pair of the two scalings' keys is taken, the rates' key of the
     // level's with the level's key at the voice's pitch, which the LFO moves,
     // among them.

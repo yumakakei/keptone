@@ -20,9 +20,10 @@
 //! Each stage's states whose magnitude lies below 2⁻⁵⁰⁰ are set to 0 at each
 //! of its own input samples, after its output (MATH §13.4).
 
-use keptone_math::kaiser;
+use keptone_math::{halfband, kaiser};
 
 use crate::binary64::finite;
+use crate::configuration::{Configuration, Filter};
 
 /// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
 const TINY: f64 = f64::from_bits((1023 - 500) << 52);
@@ -321,4 +322,115 @@ impl Decimators {
             Stages::Windowed(stages) => stages.iter().all(Windowed::holds_zero),
         }
     }
+}
+
+/// The decimators' design for a configuration (MATH §11.2), which every part's
+/// decimators take, with the output's latency Nₗₐₜ in host samples and the
+/// delay sₒᵤₜ in engine samples that aligns the output with it (§10.5): with
+/// no kernel of §10, sₒᵤₜ is the least whole number of engine samples for
+/// which sₒᵤₜ/M plus the decimators' delay is a whole number, Nₗₐₜ.
+#[derive(Debug, Clone)]
+pub struct Design {
+    /// The stages' coefficients or taps.
+    cascade: Cascade,
+    /// Nₗₐₜ.
+    latency: u64,
+    /// sₒᵤₜ.
+    delay: u64,
+}
+
+/// A design's stages.
+#[derive(Debug, Clone)]
+enum Cascade {
+    /// No stage, at M = 1.
+    None,
+    /// Elliptic halfbands.
+    Elliptic(halfband::Cascade),
+    /// Kaiser-windowed halfbands.
+    Windowed(kaiser::Cascade),
+}
+
+impl Design {
+    /// The design of a configuration's decimators; none where it cannot be
+    /// made: where its memory cannot be had, or where a windowed stage would
+    /// pass the 2²⁰ taps a half that its stopband's bound reaches. Under `iir`
+    /// the decimators' delay is their group delay at 0 Hz rounded to a whole
+    /// host sample, so that sₒᵤₜ is 0 and Nₗₐₜ that sample; under `fir` it is
+    /// Σⱼ dⱼ/2^(m−j+1) host samples, which with sₒᵤₜ = M⌈delay⌉ − Σⱼ dⱼ2^(j−1),
+    /// in whole numbers, makes Nₗₐₜ = ⌈delay⌉.
+    #[must_use]
+    pub fn new(configuration: &Configuration) -> Option<Self> {
+        let (host, stages) = (configuration.host_rate, configuration.stages);
+        let (passband, attenuation) = (configuration.passband_hz, configuration.stopband_db);
+        if stages == 0 {
+            return Some(Self {
+                cascade: Cascade::None,
+                latency: 0,
+                delay: 0,
+            });
+        }
+        match configuration.filter {
+            Filter::Elliptic => {
+                let cascade = halfband::cascade(host, stages, passband, attenuation)?;
+                let latency = whole(cascade.whole_delay())?;
+                Some(Self {
+                    cascade: Cascade::Elliptic(cascade),
+                    latency,
+                    delay: 0,
+                })
+            }
+            Filter::Windowed => {
+                let cascade = kaiser::cascade(host, stages, passband, attenuation)?;
+                // Σⱼ dⱼ2^(j−1), the delay in engine samples, each dⱼ below 2²¹
+                // and j at most 63, so that it holds in u128.
+                let mut samples: u128 = 0;
+                for (j, stage) in (0_u32..).zip(&cascade.stages) {
+                    let half = u128::try_from(stage.taps.len().checked_sub(1)?).ok()?;
+                    samples = samples.checked_add(half.checked_shl(j)?)?;
+                }
+                let factor = 1_u128.checked_shl(stages)?;
+                let latency = samples.div_ceil(factor);
+                Some(Self {
+                    cascade: Cascade::Windowed(cascade),
+                    latency: u64::try_from(latency).ok()?,
+                    delay: u64::try_from(latency.checked_mul(factor)? - samples).ok()?,
+                })
+            }
+        }
+    }
+
+    /// Nₗₐₜ, the output's latency in host samples, which the host is told.
+    #[must_use]
+    pub const fn latency(&self) -> u64 {
+        self.latency
+    }
+
+    /// sₒᵤₜ, the engine samples by which a part's sum is delayed before its
+    /// decimators, so that the output's latency is Nₗₐₜ.
+    #[must_use]
+    pub const fn delay(&self) -> u64 {
+        self.delay
+    }
+
+    /// A part's decimators of this design, at rest; none where their memory
+    /// cannot be had.
+    #[must_use]
+    pub fn decimators(&self) -> Option<Decimators> {
+        match &self.cascade {
+            Cascade::None => Some(Decimators::none()),
+            Cascade::Elliptic(cascade) => Decimators::elliptic(&cascade.stages),
+            Cascade::Windowed(cascade) => Decimators::windowed(&cascade.stages),
+        }
+    }
+}
+
+/// A whole binary64 of [0, 2⁶⁴) as a u64, none beyond.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole binary64 of [0, 2⁶⁴) converts exactly, which the test before it ensures"
+)]
+fn whole(value: f64) -> Option<u64> {
+    ((0.0..18_446_744_073_709_551_616.0).contains(&value) && value.fract() == 0.0).then_some(value as u64)
 }

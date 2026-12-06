@@ -57,3 +57,13 @@ pub(crate) fn finite(value: f64) -> f64 {
 pub(crate) fn same(a: f64, b: f64) -> bool {
     a.to_bits() == b.to_bits()
 }
+
+/// A count below 2⁵³ as a binary64, exactly; a larger one within u of itself.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a u64 rounds to the nearest binary64, exactly below 2⁵³"
+)]
+pub(crate) fn counted(count: u64) -> f64 {
+    count as f64
+}

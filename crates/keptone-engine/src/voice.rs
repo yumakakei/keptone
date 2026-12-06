@@ -1355,6 +1355,13 @@ impl Voice {
         }
     }
 
+    /// Whether it is silent (MATH §13.4): it does not sound, or every
+    /// operator's gain was 0 at its last output.
+    #[must_use]
+    pub fn silent(&self, context: &Context<'_>) -> bool {
+        !self.state.sounds(context) || self.silent > 0.0
+    }
+
     /// Whether its note has ended at an instant (MATH §13.3): no key or pedal
     /// holds it, and each carrier of its graph is switched off, its factor at
     /// 0, or in segment 3 or the rest after it with its level, O included and

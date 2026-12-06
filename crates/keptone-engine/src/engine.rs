@@ -11,13 +11,16 @@
 //! is its input, and its output, rendered an engine sample at a time.
 //!
 //! Each engine sample n is taken in the order of MATH §0.3. Every voice that
-//! sounds integrates the sample from n − 1 by the laws that held over it; the
-//! events of sample n act, in their order; every part sums its voices in the
-//! order of its slots and the output adds the parts in the order of their
-//! indices (§14); then each voice's end is tested (§13.3), and at every 64th
-//! sample, counted from the engine's first, its feedback's tiny states are
-//! set to 0 (§13.4). Nothing happens at a block's boundary, so that a render
-//! does not depend on how the host splits its samples into blocks.
+//! sounds integrates the sample from n − 1 by the laws that held over it; each
+//! voice's end is tested (§13.3); the events of sample n act, in their order,
+//! where n is a host sample's, M·i for host sample i (§11.1); every part sums
+//! its voices in the order of its slots, and its sum goes on, delayed by sₒᵤₜ
+//! engine samples to the output's instant (§10.5), through its decimators to
+//! the host's rate (§11.2), where the output adds the parts in the order of
+//! their indices (§14); then the tiny states of the voices' feedback are set
+//! to 0 (§13.4), as the decimators set theirs at each of their own samples.
+//! Nothing happens at a block's boundary, so that a render does not depend on
+//! how the host splits its samples into blocks.
 //!
 //! A part takes the notes of the channels it receives within its keys and its
 //! key filter (§13.5), each into one of its slots as §13.2 allocates them,
@@ -30,14 +33,13 @@
 //! says, fingered or full time. A part's new compiled patch comes with a block
 //! and takes the part's place at its event's sample, the part's own going back
 //! in its place: the part's voices go on under it as §4.7 and §8.3 say.
-//! Milestone M3 renders at the host's rate, `engine.oversampling` at 1.
 
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::part;
 use keptone_model::settings::Settings;
 
-use crate::binary64::{finite, same};
+use crate::binary64::{counted, finite, same};
 use crate::compile::{CompiledFunction, CompiledPart};
 use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control::{self, Limited, Source};
@@ -46,6 +48,7 @@ use crate::pieces::{Portamento, copied};
 use crate::pitch::{TwelveTet, transposed_key};
 use crate::portamento::{Glide, Glissando, Unit};
 use crate::random::Streams;
+use crate::resample::{Decimators, Design};
 use crate::time::Instant;
 use crate::voice::{Context, Note, Voice};
 
@@ -388,6 +391,53 @@ impl Mono {
     }
 }
 
+/// What a part keeps of its output (MATH §10.5, §11.2, §14): its last sₒᵤₜ
+/// sums, which reach the output's instant in turn, its decimators, and how
+/// many engine samples it has been silent at the engine's present instant.
+#[derive(Debug)]
+struct Output {
+    /// Its last sₒᵤₜ sums, the one that leaves next at `next`.
+    delayed: Vec<f64>,
+    /// Where the sum that leaves next is.
+    next: usize,
+    /// Its decimators.
+    decimators: Decimators,
+    /// How many samples it has been silent, each of its voices silent or
+    /// ended (MATH §13.4), counted as a voice counts its own.
+    silent: f64,
+}
+
+impl Clone for Output {
+    fn clone(&self) -> Self {
+        Self {
+            delayed: copied(&self.delayed, self.delayed.capacity()),
+            next: self.next,
+            decimators: self.decimators.clone(),
+            silent: self.silent,
+        }
+    }
+}
+
+impl Output {
+    /// Its sum at the present instant taken in, and the one at the output's
+    /// instant, sₒᵤₜ engine samples before, given.
+    fn delay(&mut self, sum: f64) -> f64 {
+        let length = self.delayed.len();
+        let Some(slot) = self.delayed.get_mut(self.next) else {
+            return sum;
+        };
+        let out = core::mem::replace(slot, sum);
+        self.next = (self.next + 1) % length;
+        out
+    }
+
+    /// Whether it gives 0 until a voice sounds: every sum that it keeps is 0,
+    /// and its decimators hold 0.
+    fn quiet(&self) -> bool {
+        self.delayed.iter().all(|&sum| sum == 0.0) && self.decimators.holds_zero()
+    }
+}
+
 /// A part of the engine (MATH §13.5).
 #[derive(Debug, Clone)]
 struct PartState {
@@ -397,6 +447,8 @@ struct PartState {
     slots: Vec<Slot>,
     /// The keys that it holds while it plays mono.
     mono: Mono,
+    /// Its output's delay and decimators.
+    output: Output,
 }
 
 impl PartState {
@@ -488,6 +540,15 @@ pub struct Engine {
     parts: Vec<PartState>,
     /// The engine sample that it computes next, from 0.
     sample: u64,
+    /// The host sample that it gives next, from 0.
+    host: u64,
+    /// Nₗₐₜ, the output's latency in host samples (MATH §10.5).
+    latency: u64,
+    /// sₒᵤₜ, the engine samples by which each part's sum reaches the output's
+    /// instant, as a binary64, exact.
+    delay: f64,
+    /// ⌈`engine.idle_s`·fₑ⌉ (MATH §13.4).
+    idle: f64,
     /// The master tune in octaves (MATH §2.4).
     master_tune: f64,
     /// How many voices sound, as the pool of MATH §13.1 counts them.
@@ -501,15 +562,19 @@ impl Engine {
     /// An engine prepared in settings at a host rate, its parts from those
     /// given in their order, those not given as they start (MATH §13.5), the
     /// first on and every other off, and those beyond `part.count` left out:
-    /// every part's `voice.count` slots and their voices taken now, as the
-    /// engine is prepared and never on the audio thread (MATH §13.1).
+    /// every part's `voice.count` slots and their voices, and its decimators,
+    /// taken now, as the engine is prepared and never on the audio thread
+    /// (MATH §11.2, §13.1).
     ///
     /// # Errors
     ///
-    /// The configuration's refusal (`Configuration::new`), and
+    /// The configuration's refusal (`Configuration::new`),
+    /// [`Refusal::Decimators`] where the decimators cannot be made, and
     /// [`Refusal::Memory`] where the memory cannot be had.
     pub fn new(settings: &Settings, host_rate: f64, parts: &[part::Part]) -> Result<Self, Refusal> {
         let configuration = Configuration::new(settings, host_rate)?;
+        let design = Design::new(&configuration).ok_or(Refusal::Decimators)?;
+        let delay = usize::try_from(design.delay()).map_err(|_| Refusal::Memory)?;
         let mut built = Vec::new();
         built
             .try_reserve_exact(configuration.part_count)
@@ -572,13 +637,31 @@ impl Engine {
                 up: None,
                 sounding: None,
             };
-            built.push(PartState { controls, slots, mono });
+            let mut delayed = Vec::new();
+            delayed.try_reserve_exact(delay).map_err(|_| Refusal::Memory)?;
+            delayed.resize(delay, 0.0);
+            let output = Output {
+                delayed,
+                next: 0,
+                decimators: design.decimators().ok_or(Refusal::Memory)?,
+                silent: 0.0,
+            };
+            built.push(PartState {
+                controls,
+                slots,
+                mono,
+                output,
+            });
         }
         Ok(Self {
             tuning: TwelveTet::new(configuration.a4_hz),
+            idle: (configuration.idle_s * configuration.sample_rate).ceil(),
+            delay: counted(design.delay()),
+            latency: design.latency(),
             configuration,
             parts: built,
             sample: 0,
+            host: 0,
             master_tune: 0.0,
             pool: 0,
             order: 0,
@@ -595,6 +678,21 @@ impl Engine {
     #[must_use]
     pub const fn sample(&self) -> u64 {
         self.sample
+    }
+
+    /// Nₗₐₜ, the output's latency in host samples (MATH §10.5), which the host
+    /// is told: the output's host sample Nₗₐₜ is the first that its input's
+    /// first sample reaches.
+    #[must_use]
+    pub const fn latency(&self) -> u64 {
+        self.latency
+    }
+
+    /// Whether its output gives 0 until a voice sounds: every part's sums that
+    /// its delay keeps are 0, and its decimators hold 0 (MATH §13.4, §14).
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        self.parts.iter().all(|part| part.output.quiet())
     }
 
     /// How many voices sound, as the pool of MATH §13.1 counts them: those
@@ -631,39 +729,52 @@ impl Engine {
         )
     }
 
-    /// Renders a block of samples into the output's channels, the events that
-    /// come with it acting each at its sample, in their order (MATH §0.3):
-    /// under `output.channels = stereo` each part's sum at the centre goes to
-    /// both of the first two channels given, and under `mono` to the first
-    /// (§14). The block runs as long as the shortest channel given; an event
-    /// whose sample lies beyond the block acts at its last sample, and one that
-    /// comes after an event of a later sample acts at that later sample. A
-    /// block of no samples does nothing. The compiled parts that come with the
-    /// block are those that its [`Kind::Patch`] events name, each of which
-    /// leaves the part's previous one in its place.
+    /// Renders a block of host samples into the output's channels, the events
+    /// that come with it acting each at its sample, in their order (MATH
+    /// §0.3): under `output.channels = stereo` each part's sum at the centre
+    /// goes to both of the first two channels given, and under `mono` to the
+    /// first (§14). The block runs as long as the shortest channel given; an
+    /// event whose sample lies beyond the block acts at its last sample, and
+    /// one that comes after an event of a later sample acts at that later
+    /// sample. A block of no samples does nothing. The compiled parts that
+    /// come with the block are those that its [`Kind::Patch`] events name, each
+    /// of which leaves the part's previous one in its place.
     ///
-    /// At each sample the voices integrate the sample that ends there, those
+    /// Host sample i is engine sample M·i (§11.1): its events act there, and
+    /// the decimators give it from the engine samples up to there. At each
+    /// engine sample the voices integrate the sample that ends there, those
     /// whose notes have ended there end (MATH §13.3), the events act, the
     /// output is taken, and the tiny states are flushed (§13.4): a voice that
     /// ends between two samples is free for the notes of the first sample
     /// after it, at every rate.
     pub fn render(&mut self, events: &[Event], patches: &mut [CompiledPart], outputs: &mut [&mut [f64]]) {
         let length = outputs.iter().map(|channel| channel.len()).min().unwrap_or(0);
+        let factor = 1_u64.checked_shl(self.configuration.stages).unwrap_or(u64::MAX);
         let mut next = 0;
         for index in 0..length {
             let last = index + 1 == length;
-            let at = Instant::at(self.sample);
-            if let Some(from) = self.sample.checked_sub(1) {
-                self.advance(Instant::at(from));
-            }
-            self.end(at);
-            while let Some(event) = events.get(next)
-                && (last || usize::try_from(event.offset).is_ok_and(|offset| offset <= index))
-            {
-                self.act(&event.kind, at, patches);
-                next += 1;
-            }
-            let value = self.output(at);
+            let target = self.host.saturating_mul(factor);
+            let value = loop {
+                let at = Instant::at(self.sample);
+                if let Some(from) = self.sample.checked_sub(1) {
+                    self.advance(Instant::at(from));
+                }
+                self.end(at);
+                if self.sample == target {
+                    while let Some(event) = events.get(next)
+                        && (last || usize::try_from(event.offset).is_ok_and(|offset| offset <= index))
+                    {
+                        self.act(&event.kind, at, patches);
+                        next += 1;
+                    }
+                }
+                let given = self.output(at);
+                self.flush();
+                self.sample = self.sample.saturating_add(1);
+                if let Some(value) = given {
+                    break value;
+                }
+            };
             let channels = match self.configuration.channels {
                 Channels::Stereo => 2,
                 Channels::Mono => 1,
@@ -673,8 +784,7 @@ impl Engine {
                     *slot = value;
                 }
             }
-            self.flush();
-            self.sample = self.sample.saturating_add(1);
+            self.host = self.host.saturating_add(1);
         }
     }
 
@@ -780,7 +890,9 @@ impl Engine {
                     ..
                 } = self;
                 for part in parts.iter_mut() {
-                    let PartState { controls, slots, mono } = part;
+                    let PartState {
+                        controls, slots, mono, ..
+                    } = part;
                     let context = controls.context(configuration, tuning, *master_tune);
                     for slot in slots.iter_mut() {
                         if slot.playing() && slot.identity.is_some_and(|note| note.named(channel, key.get(), id)) {
@@ -1286,23 +1398,35 @@ impl Engine {
         }
     }
 
-    /// The output at an instant after its events (MATH §14):
-    /// `output.gain` times each part's sum of its voices in the order of its
-    /// slots, a fading voice's output scaled by its fade, added in the order
-    /// of the parts' indices, each product and sum no further than binary64's
-    /// largest finite number.
-    fn output(&mut self, at: Instant) -> f64 {
+    /// The output at an engine sample's instant after its events (MATH §10.5,
+    /// §11.2, §14): each part's sum of its voices in the order of its slots, a
+    /// fading voice's output scaled by its fade, delayed by sₒᵤₜ engine samples
+    /// to the output's instant and taken through its decimators; and where
+    /// they give a host sample, `output.gain` times each part's, added in the
+    /// order of the parts' indices, each product and sum no further than
+    /// binary64's largest finite number. A part's decimators are set to 0
+    /// once it has been silent at the output's instant for
+    /// ⌈`engine.idle_s`·fₑ⌉ engine samples, at least one, each of its voices
+    /// silent or ended (§13.4).
+    fn output(&mut self, at: Instant) -> Option<f64> {
         let Self {
             configuration,
             tuning,
             parts,
             master_tune,
+            delay,
+            idle,
             ..
         } = self;
         let glide = finite(configuration.level_glide_s * configuration.sample_rate);
-        let mut output = 0.0;
+        let mut output = None;
         for part in parts.iter_mut() {
-            let PartState { controls, slots, .. } = part;
+            let PartState {
+                controls,
+                slots,
+                output: pipe,
+                ..
+            } = part;
             let context = controls.context(configuration, tuning, *master_tune);
             let mut sum = 0.0;
             for slot in slots.iter_mut() {
@@ -1312,7 +1436,16 @@ impl Engine {
                 }
                 sum = finite(sum + voice);
             }
-            output = finite(output + finite(configuration.output_gain * sum));
+            let silent = slots.iter().all(|slot| slot.voice.silent(&context));
+            pipe.silent = if silent { pipe.silent + 1.0 } else { 0.0 };
+            let delayed = pipe.delay(sum);
+            let given = pipe.decimators.push(delayed);
+            if pipe.silent - *delay >= idle.at_least(1.0) {
+                pipe.decimators.zero();
+            }
+            if let Some(host) = given {
+                output = Some(finite(output.unwrap_or(0.0) + finite(configuration.output_gain * host)));
+            }
         }
         output
     }

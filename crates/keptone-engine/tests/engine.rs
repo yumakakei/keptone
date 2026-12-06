@@ -866,16 +866,22 @@ fn events_act_at_their_samples_within_the_block() {
 
 #[test]
 fn the_engine_refuses_what_it_cannot_prepare() {
-    let refused = Engine::new(&settings(&[("engine.oversampling", Value::Integer(2))]), RATE, &[]);
-    assert!(matches!(
-        refused,
-        Err(Refusal::Setting {
-            name: "engine.oversampling",
-            ..
-        })
-    ));
+    let refused = Engine::new(&settings(&[("adaa.order", Value::Choice(1))]), RATE, &[]);
+    assert!(matches!(refused, Err(Refusal::Setting { name: "adaa.order", .. })));
     let huge = Engine::new(&settings(&[("voice.count", Value::Integer(1 << 50))]), RATE, &[]);
     assert!(matches!(huge, Err(Refusal::Memory)));
+    // A windowed stage whose transition asks for more than the 2²⁰ taps a
+    // half that its bound reaches: a passband 10⁻⁴ Hz below half the rate.
+    let narrow = Engine::new(
+        &settings(&[
+            ("engine.oversampling", Value::Integer(2)),
+            ("resample.filter", Value::Choice(1)),
+            ("output.passband_hz", Value::Number(0.5 * RATE - 1e-4)),
+        ]),
+        RATE,
+        &[],
+    );
+    assert!(matches!(narrow, Err(Refusal::Decimators)));
 }
 
 /// `SplitMix64`, the tests' random source.

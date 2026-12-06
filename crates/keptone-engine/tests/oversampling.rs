@@ -1,0 +1,346 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! The engine at M = 2ᵐ (docs/MATH.md §10.5, §11, §13.4, §14): its output
+//! the one that the engine at M = 1 gives at the engine's rate, delayed by
+//! sₒᵤₜ and taken through the decimators, bit for bit; the output's latency
+//! at the defaults; under `fir` its output aligned with the input by it, as
+//! the engine at the host's rate gives it, within the decimators' passband
+//! ripple; its renders the same whatever the blocks; its parts' filters set
+//! to 0 once they have been silent long enough; and its drawn renders
+//! finite.
+
+mod common;
+
+use common::{Random, drawn_events, drawn_part, drawn_settings};
+use keptone_engine::compile::CompiledPart;
+use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::resample::Design;
+use keptone_math::{MinMax, halfband, kaiser};
+use keptone_model::part::Part;
+use keptone_model::settings::{self, Settings, Value};
+use keptone_model::voice::Parameter;
+
+/// Settings that the engine takes, at M = 1 and the decimators' defaults,
+/// changed as given.
+fn settings(changes: &[(&str, Value)]) -> Settings {
+    let mut settings = Settings::new();
+    for &(name, value) in [
+        ("adaa.order", Value::Choice(0)),
+        ("feedback.series_beta_max", Value::Number(0.0)),
+        ("engine.oversampling", Value::Integer(1)),
+    ]
+    .iter()
+    .chain(changes)
+    {
+        assert!(
+            settings.set(settings::number_of(name).expect("a setting"), value),
+            "{name}"
+        );
+    }
+    settings
+}
+
+/// A note's start or its release on channel 0.
+fn note(key: u8, on: bool) -> Kind {
+    let key = Key::new(key).expect("a key");
+    if on {
+        Kind::NoteOn {
+            channel: 0,
+            key,
+            velocity: 100.0,
+            id: None,
+        }
+    } else {
+        Kind::NoteOff {
+            channel: 0,
+            key,
+            id: None,
+        }
+    }
+}
+
+/// The first channel of an engine's render of events at host samples, in
+/// blocks of the lengths given in turn, the last repeated.
+fn render(engine: &mut Engine, events: &[(u64, Kind)], samples: u64, blocks: &[u64]) -> Vec<f64> {
+    let (mut out, mut done, mut block) = (Vec::new(), 0, 0);
+    while done < samples {
+        let length = blocks[block.min(blocks.len() - 1)].min(samples - done);
+        block += 1;
+        let within: Vec<Event> = events
+            .iter()
+            .filter(|(at, _)| (done..done + length).contains(at))
+            .map(|&(at, kind)| Event {
+                offset: u32::try_from(at - done).expect("a short block"),
+                kind,
+            })
+            .collect();
+        let size = usize::try_from(length).expect("a short block");
+        let (mut left, mut right) = (vec![0.0; size], vec![0.0; size]);
+        engine.render(&within, &mut [], &mut [&mut left, &mut right]);
+        assert_eq!(left, right);
+        out.extend(left);
+        done += length;
+    }
+    out
+}
+
+/// A part playing VOICE INIT with every operator heard through algorithm 5,
+/// feedback on OP6 and the LFO moving the pitch, so that the voice's output
+/// holds more than one partial and moves.
+fn played() -> Part {
+    let mut part = Part::initial(true);
+    let voice = &mut part.patch.voice;
+    let mut set =
+        |number: u8, value: f64| assert!(voice.set_value(Parameter::new(number).expect("a parameter"), value));
+    set(134, 4.0);
+    set(135, 6.0);
+    for operator in 0..6 {
+        set(operator * 21 + 16, 80.0);
+    }
+    set(137, 70.0);
+    set(139, 30.0);
+    part
+}
+
+/// The engine at M under a filter, at a host rate, against the engine at M = 1
+/// at the engine's rate: the latter's output, delayed by sₒᵤₜ and taken
+/// through a part's decimators of the former's design, is the former's, bit
+/// for bit. `output.gain` is 1, so that the gain after the decimators and the
+/// gain before them are the same product; one part plays, the other being
+/// off, so that the parts' sums are the same sums.
+#[test]
+fn the_engine_at_m_runs_as_at_its_rate_through_its_decimators() {
+    for (host, factor, filter) in [
+        (48_000.0, 2_u64, 0_u8),
+        (48_000.0, 2, 1),
+        (44_100.0, 4, 0),
+        (44_100.0, 4, 1),
+        (96_000.0, 2, 1),
+        (8_000.0, 8, 0),
+    ] {
+        let label = format!("{host} Hz, M = {factor}, filter {filter}");
+        let changes = [("output.gain", Value::Number(1.0))];
+        let oversampled = [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("resample.filter", Value::Choice(filter)),
+            ("output.gain", Value::Number(1.0)),
+        ];
+        let parts = [played()];
+        let mut engine = Engine::new(&settings(&oversampled), host, &parts).expect("an engine");
+        let rate = host * f64::from(u32::try_from(factor).expect("a factor"));
+        let mut plain = Engine::new(&settings(&changes), rate, &parts).expect("an engine");
+        let design = Design::new(engine.configuration()).expect("a design");
+        let events = [
+            (0, note(60, true)),
+            (37, note(67, true)),
+            (900, note(60, false)),
+            (1500, note(67, false)),
+        ];
+        let scaled: Vec<(u64, Kind)> = events.iter().map(|&(at, kind)| (at * factor, kind)).collect();
+        let samples = 4000;
+        let given = render(&mut engine, &events, samples, &[samples]);
+        let fast = render(&mut plain, &scaled, samples * factor, &[samples * factor]);
+        let mut decimators = design.decimators().expect("decimators");
+        let delay = usize::try_from(design.delay()).expect("a delay");
+        let delayed = core::iter::repeat_n(0.0, delay).chain(fast.iter().copied());
+        let expected: Vec<f64> = delayed.filter_map(|x| decimators.push(x)).take(given.len()).collect();
+        assert_eq!(expected.len(), given.len(), "{label}");
+        for (k, (a, b)) in given.iter().zip(&expected).enumerate() {
+            // The same bits, zeros of either sign alike: the output adds an
+            // off part's +0 after the playing part's sum, which a −0 does not
+            // keep.
+            let same = a.to_bits() == b.to_bits() || (*a == 0.0 && *b == 0.0);
+            assert!(same, "{label}, host sample {k}: {a:e} against {b:e}");
+        }
+        assert!(given.iter().any(|&x| x.abs() > 0.01), "{label}: heard");
+    }
+}
+
+/// Nₗₐₜ at the defaults: under `iir` the decimators' group delay at 0 Hz
+/// rounded to a whole host sample, 3, 3, 2 and 1 at M = 2 from 44.1, 48, 96
+/// and 192 kHz; under `fir` the whole number above their delay, 51, 31, 10
+/// and 8; at M = 4 as their designs give it; and 0 at M = 1.
+#[test]
+fn the_latency_is_the_decimators_delay() {
+    let rates = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
+    for (host, (elliptic, windowed)) in rates.into_iter().zip([(3, 51), (3, 31), (2, 10), (1, 8)]) {
+        for (filter, expected) in [(0, elliptic), (1, windowed)] {
+            let changes = [
+                ("engine.oversampling", Value::Integer(2)),
+                ("resample.filter", Value::Choice(filter)),
+            ];
+            let engine = Engine::new(&settings(&changes), host, &[]).expect("an engine");
+            assert_eq!(engine.latency(), expected, "{host} Hz, filter {filter}");
+        }
+        let passband = 20_000.0_f64.at_most(0.45 * host);
+        let elliptic = halfband::cascade(host, 2, passband, 150.0).expect("a design");
+        let windowed = kaiser::cascade(host, 2, passband, 150.0).expect("a design");
+        for (filter, delay) in [(0, elliptic.whole_delay()), (1, windowed.delay.ceil())] {
+            let changes = [
+                ("engine.oversampling", Value::Integer(4)),
+                ("resample.filter", Value::Choice(filter)),
+            ];
+            let engine = Engine::new(&settings(&changes), host, &[]).expect("an engine");
+            let latency = u32::try_from(engine.latency()).expect("a latency");
+            assert_eq!(
+                f64::from(latency).to_bits(),
+                delay.to_bits(),
+                "{host} Hz, M = 4, filter {filter}"
+            );
+        }
+        let engine = Engine::new(&settings(&[]), host, &[]).expect("an engine");
+        assert_eq!(engine.latency(), 0);
+    }
+}
+
+/// Under `fir`, at M = 2 from 48 kHz, the output delayed by Nₗₐₜ is the input
+/// that the engine at the host's rate gives: VOICE INIT's note at 440 Hz,
+/// once its attack is over, within the decimator's passband ripple there, the
+/// same as its stopband's, at most 10⁻⁷·⁵ relatively at 152 dB, and the
+/// voice's own rounding at the two rates, near 10⁻¹⁴: 10⁻⁷ is far below the
+/// 0.029 by which a host sample's misalignment would move a sine of 440 Hz
+/// at an amplitude of 0.5.
+#[test]
+fn the_windowed_output_is_aligned_by_the_latency() {
+    let host = 48_000.0;
+    let changes = [
+        ("engine.oversampling", Value::Integer(2)),
+        ("resample.filter", Value::Choice(1)),
+    ];
+    let parts = [Part::initial(true)];
+    let mut engine = Engine::new(&settings(&changes), host, &parts).expect("an engine");
+    let mut plain = Engine::new(&settings(&[]), host, &parts).expect("an engine");
+    let events = [(0, note(69, true))];
+    let given = render(&mut engine, &events, 9600, &[512]);
+    let expected = render(&mut plain, &events, 9600, &[512]);
+    let latency = usize::try_from(engine.latency()).expect("a latency");
+    assert_eq!(latency, 31);
+    let mut worst = 0.0_f64;
+    for k in 2400..9000 {
+        worst = worst.at_least((given[k + latency] - expected[k]).abs());
+    }
+    assert!(worst < 1e-7, "{worst:e}");
+    assert!(expected[2400..9000].iter().any(|&x| x.abs() > 0.4));
+    println!("the output delayed by its latency within {worst:.2e} of the input's");
+}
+
+/// A render at M = 2 and 4, under both filters, is the same, bit for bit,
+/// whatever its blocks.
+#[test]
+fn renders_at_m_do_not_depend_on_their_blocks() {
+    let mut random = Random(0x626c_6f63_6b73);
+    for (factor, filter) in [(2, 0), (2, 1), (4, 0), (4, 1)] {
+        let changes = [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("resample.filter", Value::Choice(filter)),
+        ];
+        let parts = [played()];
+        let events = [(0, note(60, true)), (333, note(64, true)), (2000, note(60, false))];
+        let mut whole = Engine::new(&settings(&changes), 44_100.0, &parts).expect("an engine");
+        let expected = render(&mut whole, &events, 3000, &[3000]);
+        let blocks: Vec<u64> = (0..64).map(|_| 1 + random.below(300)).collect();
+        let mut split = Engine::new(&settings(&changes), 44_100.0, &parts).expect("an engine");
+        let given = render(&mut split, &events, 3000, &blocks);
+        let bits = |values: &[f64]| values.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+        assert_eq!(bits(&given), bits(&expected), "M = {factor}, filter {filter}");
+    }
+}
+
+/// A part's filters are set to 0 once it has been silent at the output's
+/// instant for ⌈`engine.idle_s`·fₑ⌉ engine samples, at least one (MATH
+/// §13.4): after the last voice ends, the output is quiet within sₒᵤₜ and that
+/// many engine samples and a host sample more, while the elliptic decimators'
+/// tail would have rung on, and then it stays exactly 0.
+#[test]
+fn silent_parts_set_their_filters_to_zero() {
+    for (filter, idle) in [(0, 0.004), (1, 0.004), (0, 0.0)] {
+        let changes = [
+            ("engine.oversampling", Value::Integer(2)),
+            ("resample.filter", Value::Choice(filter)),
+            ("engine.idle_s", Value::Number(idle)),
+        ];
+        let mut engine = Engine::new(&settings(&changes), 48_000.0, &[Part::initial(true)]).expect("an engine");
+        render(&mut engine, &[(0, note(60, true)), (100, note(60, false))], 200, &[200]);
+        assert!(!engine.quiet());
+        // sₒᵤₜ is 0 under `iir` and 1 under `fir`; ⌈0.004·96 000⌉ = 384 engine
+        // samples, 192 host samples.
+        let within = if idle > 0.0 { 194 } else { 2 };
+        let (mut ended, mut host) = (None, 200_u64);
+        loop {
+            render(&mut engine, &[], 1, &[1]);
+            host += 1;
+            if ended.is_none() && engine.sounding() == 0 {
+                ended = Some(host);
+            }
+            if let Some(end) = ended
+                && engine.quiet()
+            {
+                assert!(
+                    host - end <= within,
+                    "filter {filter}: quiet {} host samples after the end",
+                    host - end
+                );
+                break;
+            }
+            assert!(host < 40_000, "filter {filter}: never quiet");
+        }
+        let silence = render(&mut engine, &[], 300, &[300]);
+        assert!(silence.iter().all(|&x| x == 0.0) && engine.quiet());
+    }
+}
+
+/// Drawn renders as tests/finiteness.rs draws them, at M of 2, 4 and 8 under
+/// both filters, the passband automatic: every host sample finite.
+#[test]
+fn drawn_renders_at_m_are_finite() {
+    for seed in 1..=12_u64 {
+        let mut random = Random(seed);
+        let mut choices = Random(seed ^ 0x6f76_6572);
+        let mut settings = drawn_settings(&mut random);
+        let factor = 2_u64 << choices.below(3);
+        let filter = u8::try_from(choices.below(2)).expect("a choice");
+        for (name, value) in [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("resample.filter", Value::Choice(filter)),
+            ("output.passband_hz", Value::Automatic),
+            ("resample.stopband_db", Value::Number(20.0 + 280.0 * choices.unit())),
+        ] {
+            assert!(settings.set(settings::number_of(name).expect("a setting"), value));
+        }
+        let rate = [8000.0, 22_050.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0][random.index(6)];
+        let parts: Vec<Part> = (0..2).map(|_| drawn_part(&mut random)).collect();
+        let Ok(mut engine) = Engine::new(&settings, rate, &parts) else {
+            continue;
+        };
+        let mut patches: Vec<CompiledPart> = (0..3)
+            .map(|_| CompiledPart::new(&drawn_part(&mut random), engine.configuration()))
+            .collect();
+        let events = drawn_events(&mut random, 1500, patches.len(), parts.len());
+        let mut done = 0;
+        while done < 1500 {
+            let length = (1 + random.below(300)).min(1500 - done);
+            let within: Vec<Event> = events
+                .iter()
+                .filter(|(at, _)| (done..done + length).contains(at))
+                .map(|&(at, kind)| Event {
+                    offset: u32::try_from(at - done).expect("a short block"),
+                    kind,
+                })
+                .collect();
+            let size = usize::try_from(length).expect("a short block");
+            let (mut left, mut right) = (vec![0.0; size], vec![0.0; size]);
+            engine.render(&within, &mut patches, &mut [&mut left, &mut right]);
+            assert!(
+                left.iter().chain(&right).all(|x| x.is_finite()),
+                "seed {seed} at {rate} Hz, M = {factor}, filter {filter}"
+            );
+            done += length;
+        }
+    }
+}

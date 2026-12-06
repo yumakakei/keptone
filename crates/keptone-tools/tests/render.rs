@@ -21,7 +21,7 @@ use keptone_model::settings::{self, Settings, Value};
 use keptone_model::state::{self, State};
 use keptone_model::syx::{self, Channel};
 use keptone_model::voice::{Rounding, Value as Parameter, Voice};
-use keptone_tools::render::{self, Blocks, Error, M3, Options, Source};
+use keptone_tools::render::{self, Blocks, Error, Options, Source, UNCOMPUTED};
 use keptone_tools::wav::{self, Format};
 
 /// Arguments as the binary takes them.
@@ -114,12 +114,13 @@ fn read(bytes: &[u8]) -> Wav {
 }
 
 /// The engine's render of the options' note in one block of so many samples,
-/// in settings with milestone M3's values and those of `--set`, its parts
-/// given, both channels interleaved, and its frames at the end that are 0 in
-/// both left out.
+/// in settings with the values that the engine computes of what it does not
+/// compute yet and those of `--set`, its parts given, both channels
+/// interleaved from the output's host sample Nₗₐₜ, and its frames at the end
+/// that are 0 in both left out.
 fn reference(parts: &[Part], options: &Options, samples: u64) -> Vec<f64> {
     let mut settings = Settings::new();
-    for (name, value) in M3 {
+    for (name, value) in UNCOMPUTED {
         assert!(settings.set(settings::number_of(name).expect("a setting"), value));
     }
     for &(number, value) in &options.settings {
@@ -149,7 +150,13 @@ fn reference(parts: &[Part], options: &Options, samples: u64) -> Vec<f64> {
         },
     ];
     engine.render(&events, &mut [], &mut [&mut left, &mut right]);
-    let mut frames: Vec<f64> = left.iter().zip(&right).flat_map(|(&l, &r)| [l, r]).collect();
+    let latency = usize::try_from(engine.latency()).expect("a latency");
+    let mut frames: Vec<f64> = left
+        .iter()
+        .zip(&right)
+        .skip(latency)
+        .flat_map(|(&l, &r)| [l, r])
+        .collect();
     while frames.len() >= 2 && frames[frames.len() - 2..].iter().all(|&sample| sample == 0.0) {
         frames.truncate(frames.len() - 2);
     }
@@ -296,15 +303,23 @@ fn a_held_note_ends_at_the_longest_render() {
 
 #[test]
 fn what_cannot_render_is_refused() {
-    // The engine refuses what milestone M3 does not compute; a file without a
+    // The engine refuses what it does not compute yet, and a passband at or
+    // above half the host's rate where there are decimators; a file without a
     // voice, and a voice that the dump does not hold, give no render; a state
     // that does not read neither.
     let source = single(&voice());
     let refused = |more: &[&str]| render::render(Source::Syx(&source), &options(more)).err();
     assert!(matches!(
-        refused(&["--set", "engine.oversampling=2"]),
+        refused(&["--set", "adaa.order=1"]),
         Some(Error::Refused(keptone_engine::configuration::Refusal::Setting {
-            name: "engine.oversampling",
+            name: "adaa.order",
+            ..
+        }))
+    ));
+    assert!(matches!(
+        refused(&["--set", "engine.oversampling=2", "--set", "output.passband_hz=24000"]),
+        Some(Error::Refused(keptone_engine::configuration::Refusal::Setting {
+            name: "output.passband_hz",
             ..
         }))
     ));

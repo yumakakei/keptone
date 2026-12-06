@@ -13,7 +13,10 @@
 //! milestone M3 does not compute, which it refuses by name, so that no render
 //! differs silently from MATH (DESIGN §16).
 
+use keptone_math::MinMax;
 use keptone_model::settings::{self, Settings, Value};
+
+use crate::binary64::scaled;
 
 use crate::eg::RateLaw;
 use crate::eg::envelope;
@@ -72,8 +75,10 @@ fn iterations(settings: &Settings, name: &'static str, default: u64) -> u32 {
 /// Why the engine refuses a configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Refusal {
-    /// A setting whose value milestone M3 does not compute (DESIGN §16), by
-    /// its name, with the value it has.
+    /// A setting whose value the engine does not compute yet (DESIGN §16), or
+    /// that it cannot take, as a passband at or above half the host's rate
+    /// where there are decimators (MATH §11.2), by its name, with the value it
+    /// has.
     Setting {
         /// The setting's name, as MATH §17 gives it.
         name: &'static str,
@@ -86,6 +91,10 @@ pub enum Refusal {
     /// §13.1), which the engine takes when it is prepared and never on the
     /// audio thread, and which cannot be had.
     Memory,
+    /// The decimators that the settings ask for (MATH §11.2), which cannot be
+    /// made: their memory cannot be had, or a windowed stage would pass the
+    /// 2²⁰ taps a half that its stopband's bound reaches.
+    Decimators,
 }
 
 /// Where a voice's oscillators start when OSC KEY SYNC is off (MATH §2.5):
@@ -169,21 +178,49 @@ impl Feedback {
     }
 }
 
-/// The first setting, in MATH §17's order, whose value M3 does not compute
-/// (DESIGN §16): each of these five must have the one value that it computes.
+/// The first setting, in MATH §17's order, whose value the engine does not
+/// compute yet (DESIGN §16): each of these four must have the one value that
+/// it computes.
 fn refused(settings: &Settings) -> Option<Refusal> {
     [
         ("tuning.source", Value::Choice(0)),
         ("graph.operators", Value::Integer(6)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         ("adaa.order", Value::Choice(0)),
-        ("engine.oversampling", Value::Integer(1)),
     ]
     .into_iter()
     .find_map(|(name, computed)| {
         let given = value(settings, name);
         (given != computed).then_some(Refusal::Setting { name, value: given })
     })
+}
+
+/// The decimators' filter (MATH §11.2): `resample.filter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    /// Elliptic halfbands, two-path polyphase allpasses: `iir`.
+    Elliptic,
+    /// Kaiser-windowed halfbands, linear-phase: `fir`.
+    Windowed,
+}
+
+/// fₚ, `output.passband_hz`: its value, or min(20 000, 0.45 fₛ) where it is
+/// automatic; refused where there are decimators, m stages above 0, and it
+/// lies at or above half the host's rate, which leaves the last stage no
+/// transition (MATH §11.2).
+fn passband(settings: &Settings, host_rate: f64, stages: u32) -> Result<f64, Refusal> {
+    let given = value(settings, "output.passband_hz");
+    let hz = match given {
+        Value::Number(hz) => hz,
+        _ => 20000.0_f64.at_most(0.45 * host_rate),
+    };
+    if stages > 0 && hz >= 0.5 * host_rate {
+        return Err(Refusal::Setting {
+            name: "output.passband_hz",
+            value: given,
+        });
+    }
+    Ok(hz)
 }
 
 /// How a part takes a voice when it has none to spare (MATH §13.2):
@@ -277,8 +314,17 @@ pub enum RateKey {
 pub struct Configuration {
     /// The host's rate fₛ.
     pub host_rate: f64,
-    /// The engine's rate fₑ = M·fₛ, M being `engine.oversampling`, 1 in M3.
+    /// The engine's rate fₑ = M·fₛ, M being `engine.oversampling`.
     pub sample_rate: f64,
+    /// m, M = 2ᵐ: the decimators' stages (MATH §11).
+    pub stages: u32,
+    /// `resample.filter`.
+    pub filter: Filter,
+    /// `resample.stopband_db`, A.
+    pub stopband_db: f64,
+    /// `output.passband_hz`, fₚ: its value, or min(20 000, 0.45 fₛ) where it is
+    /// automatic.
+    pub passband_hz: f64,
     /// `tuning.a4_hz`.
     pub a4_hz: f64,
     /// `tuning.transpose_octave`.
@@ -336,11 +382,13 @@ pub struct Configuration {
 
 impl Configuration {
     /// The configuration of a host rate and a set of settings, or the reason it
-    /// is refused: a host rate that is not finite and above 0, or the first in
-    /// MATH §17's order of `engine.oversampling` above 1, `adaa.order` above
-    /// 0, `feedback.series_beta_max` above 0, `tuning.source` other than
-    /// `12-tet` and `graph.operators` other than 6, whose values M3 does not
-    /// compute (DESIGN §16).
+    /// is refused: a host rate that is not finite and above 0; the first in
+    /// MATH §17's order of `adaa.order` above 0, `feedback.series_beta_max`
+    /// above 0, `tuning.source` other than `12-tet` and `graph.operators`
+    /// other than 6, whose values the engine does not compute yet (DESIGN
+    /// §16); and, where `engine.oversampling` is above 1, `output.passband_hz`
+    /// at or above half the host's rate, which leaves the last decimator no
+    /// transition (MATH §11.2).
     ///
     /// # Errors
     ///
@@ -352,11 +400,20 @@ impl Configuration {
         if let Some(refusal) = refused(settings) {
             return Err(refusal);
         }
-        // M = 1 in M3, which refuses every other.
-        let sample_rate = host_rate;
+        let stages = integer(settings, "engine.oversampling", 2).trailing_zeros();
+        // fₑ = 2ᵐfₛ, exact, and no further than binary64's largest number.
+        let sample_rate = scaled(host_rate, f64::from(stages));
+        let passband_hz = passband(settings, host_rate, stages)?;
         Ok(Self {
             host_rate,
             sample_rate,
+            stages,
+            filter: match choice(settings, "resample.filter") {
+                0 => Filter::Elliptic,
+                _ => Filter::Windowed,
+            },
+            stopband_db: number(settings, "resample.stopband_db", 150.0),
+            passband_hz,
             a4_hz: number(settings, "tuning.a4_hz", 440.0),
             transpose_octave: match choice(settings, "tuning.transpose_octave") {
                 0 => TransposeOctave::Keys,
