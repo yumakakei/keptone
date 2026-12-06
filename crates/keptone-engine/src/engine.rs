@@ -11,14 +11,17 @@
 //! is its input, and its output, rendered an engine sample at a time.
 //!
 //! Each engine sample n is taken in the order of MATH §0.3. Every voice that
-//! sounds integrates the sample from n − 1 by the laws that held over it; each
-//! voice's end is tested (§13.3); the events of sample n act, in their order,
-//! where n is a host sample's, M·i for host sample i (§11.1); every part sums
-//! its voices in the order of its slots, and its sum goes on, delayed by sₒᵤₜ
-//! engine samples to the output's instant (§10.5), through its decimators to
-//! the host's rate (§11.2), where the output adds the parts in the order of
-//! their indices (§14); then the tiny states of the voices' feedback are set
-//! to 0 (§13.4), as the decimators set theirs at each of their own samples.
+//! sounds integrates the sample from n − 1 by the laws that held over it, and
+//! each records what its evaluation takes of the sample; each voice's end is
+//! tested (§13.3); the events of sample n act, in their order, where n is a
+//! host sample's, M·i for host sample i (§11.1), and each voice records the
+//! instant after them; then every voice is evaluated at the output's instant,
+//! sₒᵤₜ engine samples before (§10.5), from its record there, every part sums
+//! its voices in the order of its slots, and its sum goes through its
+//! decimators to the host's rate (§11.2), where the output adds the parts in
+//! the order of their indices (§14); then the tiny states of the voices'
+//! feedback are set to 0 (§13.4), as the decimators set theirs at each of their
+//! own samples.
 //! Nothing happens at a block's boundary, so that a render does not depend on
 //! how the host splits its samples into blocks.
 //!
@@ -40,7 +43,7 @@ use keptone_model::dx7ii::Index;
 use keptone_model::part;
 use keptone_model::settings::Settings;
 
-use crate::binary64::{counted, finite, same};
+use crate::binary64::{finite, same};
 use crate::compile::{CompiledFunction, CompiledPart};
 use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control::{self, Limited, Source};
@@ -51,7 +54,7 @@ use crate::portamento::{Glide, Glissando, Unit};
 use crate::random::Streams;
 use crate::resample::{Decimators, Design};
 use crate::time::Instant;
-use crate::voice::{Context, Note, Voice};
+use crate::voice::{Context, Note, Voice, faded};
 
 /// One of MIDI's 128 keys.
 pub type Key = Index<127>;
@@ -393,51 +396,15 @@ impl Mono {
     }
 }
 
-/// What a part keeps of its output (MATH §10.5, §11.2, §14): its last sₒᵤₜ
-/// sums, which reach the output's instant in turn, its decimators, and how
-/// many engine samples it has been silent at the engine's present instant.
-#[derive(Debug)]
+/// What a part keeps of its output (MATH §11.2, §14): its decimators, and how
+/// many engine samples it has been silent at the output's instant.
+#[derive(Debug, Clone)]
 struct Output {
-    /// Its last sₒᵤₜ sums, the one that leaves next at `next`.
-    delayed: Vec<f64>,
-    /// Where the sum that leaves next is.
-    next: usize,
     /// Its decimators.
     decimators: Decimators,
     /// How many samples it has been silent, each of its voices silent or
     /// ended (MATH §13.4), counted as a voice counts its own.
     silent: f64,
-}
-
-impl Clone for Output {
-    fn clone(&self) -> Self {
-        Self {
-            delayed: copied(&self.delayed, self.delayed.capacity()),
-            next: self.next,
-            decimators: self.decimators.clone(),
-            silent: self.silent,
-        }
-    }
-}
-
-impl Output {
-    /// Its sum at the present instant taken in, and the one at the output's
-    /// instant, sₒᵤₜ engine samples before, given.
-    fn delay(&mut self, sum: f64) -> f64 {
-        let length = self.delayed.len();
-        let Some(slot) = self.delayed.get_mut(self.next) else {
-            return sum;
-        };
-        let out = core::mem::replace(slot, sum);
-        self.next = (self.next + 1) % length;
-        out
-    }
-
-    /// Whether it gives 0 until a voice sounds: every sum that it keeps is 0,
-    /// and its decimators hold 0.
-    fn quiet(&self) -> bool {
-        self.delayed.iter().all(|&sum| sum == 0.0) && self.decimators.holds_zero()
-    }
 }
 
 /// A part of the engine (MATH §13.5).
@@ -468,17 +435,6 @@ impl PartState {
     fn playing(&self) -> usize {
         self.slots.iter().filter(|slot| slot.playing()).count()
     }
-}
-
-/// The fade of a voice that another part took, at an instant (MATH §13.2):
-/// from 1 at the instant at which it was taken down to 0 over
-/// `param.level_glide_s`, linearly, as a switch moves its operator's factor
-/// (§8.5), and 0 at once where that is 0.
-fn faded(start: Instant, at: Instant, glide: f64) -> f64 {
-    if glide <= 0.0 {
-        return 0.0;
-    }
-    (1.0 - at.samples_since(start).at_least(0.0) / glide).at_least(0.0)
 }
 
 /// The glide of a part's portamento from a key to a note's key after
@@ -531,9 +487,10 @@ fn moved(
 }
 
 /// A part's slots, `voice.count` of them, each with a voice that has had no
-/// note and its room for so many Kapteyn coefficients and substeps (MATH
-/// §13.1): [`Refusal::Memory`] where the memory cannot be had.
-fn slots(configuration: &Configuration, terms: usize, steps: u32) -> Result<Vec<Slot>, Refusal> {
+/// note and its room for so many Kapteyn coefficients and substeps and the
+/// records of so many samples (MATH §10.5, §13.1): [`Refusal::Memory`] where
+/// the memory cannot be had.
+fn slots(configuration: &Configuration, terms: usize, steps: u32, depth: usize) -> Result<Vec<Slot>, Refusal> {
     let mut slots = Vec::new();
     slots
         .try_reserve_exact(configuration.voice_count)
@@ -544,6 +501,7 @@ fn slots(configuration: &Configuration, terms: usize, steps: u32) -> Result<Vec<
             configuration.max_pieces,
             terms,
             steps,
+            depth,
             Instant::at(0),
         )
         .ok_or(Refusal::Memory)?;
@@ -603,9 +561,9 @@ pub struct Engine {
     host: u64,
     /// Nₗₐₜ, the output's latency in host samples (MATH §10.5).
     latency: u64,
-    /// sₒᵤₜ, the engine samples by which each part's sum reaches the output's
-    /// instant, as a binary64, exact.
-    delay: f64,
+    /// sₒᵤₜ, the engine samples by which the output's instant lies before the
+    /// sample's, at which the voices are evaluated (MATH §10.5).
+    delay: u64,
     /// ⌈`engine.idle_s`·fₑ⌉ (MATH §13.4).
     idle: f64,
     /// The decimators' design, which every part's decimators take.
@@ -639,7 +597,11 @@ impl Engine {
         let design = Design::new(&configuration).ok_or(Refusal::Decimators)?;
         let series = series(&configuration)?;
         let (terms, steps) = (series.as_ref().map_or(0, Table::len), configuration.feedback.steps());
-        let delay = usize::try_from(design.delay()).map_err(|_| Refusal::Memory)?;
+        // The records of sₒᵤₜ + 1 samples, the evaluation's and those after it.
+        let depth = usize::try_from(design.delay())
+            .ok()
+            .and_then(|delay| delay.checked_add(1))
+            .ok_or(Refusal::Memory)?;
         let mut built = Vec::new();
         built
             .try_reserve_exact(configuration.part_count)
@@ -657,7 +619,7 @@ impl Engine {
                 streams.part,
                 0,
             );
-            let slots = slots(&configuration, terms, steps)?;
+            let slots = slots(&configuration, terms, steps, depth)?;
             let none = Limited {
                 value: 0.0,
                 on_scale: 0.0,
@@ -686,12 +648,7 @@ impl Engine {
                 up: None,
                 sounding: None,
             };
-            let mut delayed = Vec::new();
-            delayed.try_reserve_exact(delay).map_err(|_| Refusal::Memory)?;
-            delayed.resize(delay, 0.0);
             let output = Output {
-                delayed,
-                next: 0,
                 decimators: design.decimators().ok_or(Refusal::Memory)?,
                 silent: 0.0,
             };
@@ -708,7 +665,7 @@ impl Engine {
                 series,
             },
             idle: (configuration.idle_s * configuration.sample_rate).ceil(),
-            delay: counted(design.delay()),
+            delay: design.delay(),
             latency: design.latency(),
             design,
             configuration,
@@ -748,11 +705,14 @@ impl Engine {
         &self.design
     }
 
-    /// Whether its output gives 0 until a voice sounds: every part's sums that
-    /// its delay keeps are 0, and its decimators hold 0 (MATH §13.4, §14).
+    /// Whether its output gives 0 until a voice sounds: no voice's record that
+    /// its evaluation has yet to take sounds, and every part's decimators hold
+    /// 0 (MATH §13.4, §14).
     #[must_use]
     pub fn quiet(&self) -> bool {
-        self.parts.iter().all(|part| part.output.quiet())
+        self.parts
+            .iter()
+            .all(|part| part.output.decimators.holds_zero() && part.slots.iter().all(|slot| slot.voice.quiet()))
     }
 
     /// How many voices sound, as the pool of MATH §13.1 counts them: those
@@ -1344,6 +1304,7 @@ impl Engine {
         let state = &mut self.parts[part];
         if let Some(held) = state.slots.get_mut(slot) {
             held.fading = Some(at);
+            held.voice.fade(at);
         }
         state.mono.sounding = None;
         self.pool = self.pool.saturating_sub(1);
@@ -1459,15 +1420,17 @@ impl Engine {
     }
 
     /// The output at an engine sample's instant after its events (MATH §10.5,
-    /// §11.2, §14): each part's sum of its voices in the order of its slots, a
-    /// fading voice's output scaled by its fade, delayed by sₒᵤₜ engine samples
-    /// to the output's instant and taken through its decimators; and where
-    /// they give a host sample, `output.gain` times each part's, added in the
-    /// order of the parts' indices, each product and sum no further than
-    /// binary64's largest finite number. A part's decimators are set to 0
-    /// once it has been silent at the output's instant for
-    /// ⌈`engine.idle_s`·fₑ⌉ engine samples, at least one, each of its voices
-    /// silent or ended (§13.4).
+    /// §11.2, §14): each voice records the instant, and is evaluated at the
+    /// output's instant, sₒᵤₜ engine samples before, from its record there, a
+    /// fading voice's output scaled by its fade there; each part sums its voices
+    /// in the order of its slots and takes the sum through its decimators; and
+    /// where they give a host sample, the output is `output.gain` times each
+    /// part's, added in the order of the parts' indices, each product and sum
+    /// no further than binary64's largest finite number. Before the output's
+    /// instant reaches the engine's first sample, the voices give nothing. A
+    /// part's decimators are set to 0 once it has been silent at the output's
+    /// instant for ⌈`engine.idle_s`·fₑ⌉ engine samples, at least one, each of
+    /// its voices silent or ended (§13.4).
     fn output(&mut self, at: Instant) -> Option<f64> {
         let Self {
             configuration,
@@ -1478,7 +1441,7 @@ impl Engine {
             idle,
             ..
         } = self;
-        let glide = finite(configuration.level_glide_s * configuration.sample_rate);
+        let evaluated = at.sample().checked_sub(*delay).map(Instant::at);
         let mut output = None;
         for part in parts.iter_mut() {
             let PartState {
@@ -1490,17 +1453,16 @@ impl Engine {
             let context = controls.context(configuration, shared, *master_tune);
             let mut sum = 0.0;
             for slot in slots.iter_mut() {
-                let mut voice = slot.voice.output(at, &context);
-                if let Some(start) = slot.fading {
-                    voice = finite(voice * faded(start, at, glide));
-                }
-                sum = finite(sum + voice);
+                slot.voice.record(at, &context);
+                let Some(evaluated) = evaluated else {
+                    continue;
+                };
+                sum = finite(sum + slot.voice.evaluate(evaluated, &context));
             }
-            let silent = slots.iter().all(|slot| slot.voice.silent(&context));
+            let silent = slots.iter().all(|slot| slot.voice.silent());
             pipe.silent = if silent { pipe.silent + 1.0 } else { 0.0 };
-            let delayed = pipe.delay(sum);
-            let given = pipe.decimators.push(delayed);
-            if pipe.silent - *delay >= idle.at_least(1.0) {
+            let given = pipe.decimators.push(sum);
+            if pipe.silent >= idle.at_least(1.0) {
                 pipe.decimators.zero();
             }
             if let Some(host) = given {

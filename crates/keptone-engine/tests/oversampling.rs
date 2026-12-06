@@ -13,8 +13,10 @@
 //! the engine at the host's rate gives it, within the decimators' passband
 //! ripple; its design's response the one by which a cosine reaches the
 //! output's frames; its renders the same whatever the blocks; its parts'
-//! filters set to 0 once they have been silent long enough; and its drawn
-//! renders finite.
+//! filters set to 0 once they have been silent long enough, under `iir` at
+//! their count of idle samples exactly; the engine not quiet while a voice's
+//! record that its evaluation has yet to take sounds; and its drawn renders
+//! finite.
 
 mod common;
 
@@ -22,6 +24,7 @@ use common::{Random, drawn_events, drawn_part, drawn_settings};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Key, Kind};
 use keptone_engine::resample::Design;
+use keptone_engine::voice::Voice;
 use keptone_math::{MinMax, cos2pi, halfband, kaiser, sin2pi};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
@@ -355,6 +358,53 @@ fn silent_parts_set_their_filters_to_zero() {
         let silence = render(&mut engine, &[], 300, &[300]);
         assert!(silence.iter().all(|&x| x == 0.0) && engine.quiet());
     }
+}
+
+/// Under `iir` sₒᵤₜ is 0, so that a part whose one voice ends at engine sample
+/// E is silent from E on, and its decimators are set to 0 at E + n − 1, n =
+/// ⌈`engine.idle_s`·fₑ⌉ (MATH §13.4): the engine is quiet first once the host
+/// sample that holds that engine sample has been rendered, ⌈(E + n − 1)/2⌉,
+/// as the decimators give host sample h at engine sample 2h, their state
+/// decaying far above 2⁻⁵⁰⁰ until then; for counts of either parity.
+#[test]
+fn a_part_s_filters_are_set_to_zero_after_their_count_of_idle_samples() {
+    for count in [384_u32, 385] {
+        let idle = (f64::from(count) - 0.5) / 96_000.0;
+        let changes = [
+            ("engine.oversampling", Value::Integer(2)),
+            ("resample.filter", Value::Choice(0)),
+            ("engine.idle_s", Value::Number(idle)),
+        ];
+        let mut engine = Engine::new(&settings(&changes), 48_000.0, &[Part::initial(true)]).expect("an engine");
+        assert_eq!(engine.design().delay(), 0);
+        assert_eq!((idle * 96_000.0).ceil(), f64::from(count));
+        render(&mut engine, &[(0, note(60, true)), (100, note(60, false))], 200, &[200]);
+        let mut rendered = 200_u64;
+        while !engine.quiet() {
+            render(&mut engine, &[], 1, &[1]);
+            rendered += 1;
+            assert!(rendered < 40_000, "count {count}: never quiet");
+        }
+        let end = engine.voice(0, 0).and_then(Voice::ending).expect("an end").sample();
+        assert_eq!(rendered - 1, u64::midpoint(end, u64::from(count)), "count {count}");
+    }
+}
+
+/// Under `fir` at 48 kHz and M = 2, sₒᵤₜ is one engine sample: once a note's
+/// first host sample has been rendered, which the decimators give at the
+/// engine's first sample, they have taken only 0, the output's instant lying
+/// before the engine's first sample, while the voice's record of its key-on,
+/// which sounds, is yet to be evaluated, so that the engine is not quiet.
+#[test]
+fn a_record_in_flight_keeps_the_engine_from_quiet() {
+    let changes = [
+        ("engine.oversampling", Value::Integer(2)),
+        ("resample.filter", Value::Choice(1)),
+    ];
+    let mut engine = Engine::new(&settings(&changes), 48_000.0, &[Part::initial(true)]).expect("an engine");
+    assert_eq!(engine.design().delay(), 1);
+    assert_eq!(render(&mut engine, &[(0, note(60, true))], 1, &[1]), [0.0]);
+    assert!(!engine.quiet());
 }
 
 /// Drawn renders as tests/finiteness.rs draws them, at M of 2, 4 and 8 under

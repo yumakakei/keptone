@@ -358,6 +358,42 @@ impl Plan {
         })
     }
 
+    /// The operators whose frequency the band-limited form of a self-loop can
+    /// take at an instant (MATH §9.5), with the self-loop's κ: each
+    /// self-loop's, where nothing else modulates its operator and its κ is not
+    /// 0, in the stages' order. The form takes the frequency where the loop
+    /// gain, at most `feedback.beta_clamp` in magnitude under `clamp`, lies
+    /// below `feedback.series_beta_max` in magnitude.
+    pub fn series_operators(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.stages.iter().filter_map(|stage| match stage {
+            Stage::Feedback(stage)
+                if stage.kappa != 0.0 && self.order(stage).len() == 1 && self.unmodulated(stage.to) =>
+            {
+                Some((stage.to, stage.kappa))
+            }
+            Stage::Feedback(_) | Stage::Operator(_) | Stage::Silent(_) => None,
+        })
+    }
+
+    /// Marks in `renewed`, by the operator that each stage's feedback edge
+    /// enters, the stages of this plan whose component, its operators and its
+    /// feedback edge, the old plan does not have: those whose memory starts
+    /// anew where a voice that sounds takes this plan in place of the old
+    /// (MATH §8.3), as [`Memory::renew_changed`] renews them. The others' marks
+    /// stay as they were.
+    pub fn changed(&self, old: &Plan, renewed: &mut [bool]) {
+        for stage in &self.stages {
+            let Stage::Feedback(stage) = stage else {
+                continue;
+            };
+            if !kept(old, self, stage)
+                && let Some(mark) = renewed.get_mut(stage.to)
+            {
+                *mark = true;
+            }
+        }
+    }
+
     /// The lag of each feedback stage over an engine sample whose operators'
     /// θ and g at its two ends are `start` and `end`, by their indices (MATH
     /// §9.6, §9.7), into `lags` in the order of [`Plan::feedback_stages`], as
@@ -892,16 +928,25 @@ impl Memory {
             let Stage::Feedback(stage) = stage else {
                 continue;
             };
-            let kept = old.stages.iter().any(|before| {
-                matches!(before, Stage::Feedback(before)
-                    if before.to == stage.to
-                        && before.from == stage.from
-                        && same_operators(old.order(before), new.order(stage)))
-            });
-            if !kept && stage.to < self.lagged.len() {
+            if !kept(old, new, stage) && stage.to < self.lagged.len() {
                 self.lagged[stage.to] = 0.0;
                 self.before[stage.to] = 0.0;
                 self.fresh[stage.to] = true;
+            }
+        }
+    }
+
+    /// Renews the memory of each stage whose feedback edge enters an operator
+    /// that `renewed` marks, by the operators' indices, as [`Memory::renew`]
+    /// renews them all and [`Memory::renew_changed`] those that a new plan
+    /// alters ([`Plan::changed`]).
+    pub fn renew_operators(&mut self, renewed: &[bool]) {
+        let marked = renewed.iter().zip(self.fresh.iter_mut()).enumerate();
+        for (k, (&mark, fresh)) in marked {
+            if mark {
+                self.lagged[k] = 0.0;
+                self.before[k] = 0.0;
+                *fresh = true;
             }
         }
     }
@@ -930,6 +975,17 @@ impl Memory {
             }
         }
     }
+}
+
+/// Whether an old plan has a stage of a new plan's: a feedback stage of the
+/// same feedback edge on the same operators (MATH §8.3).
+fn kept(old: &Plan, new: &Plan, stage: &Loop) -> bool {
+    old.stages.iter().any(|before| {
+        matches!(before, Stage::Feedback(before)
+            if before.to == stage.to
+                && before.from == stage.from
+                && same_operators(old.order(before), new.order(stage)))
+    })
 }
 
 /// Whether two stages' orders hold the same operators.

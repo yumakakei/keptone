@@ -51,6 +51,7 @@ use crate::configuration::{
 use crate::control::{Limited, kept, lowering, modulation};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, Envelope, Stage};
+use crate::feedback::beta;
 use crate::graph::evaluation::{Lag, Memory, Plan, Sampled, Series};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
@@ -778,22 +779,123 @@ impl State {
     }
 }
 
+/// The fade of a voice that another part took, at an instant (MATH §13.2):
+/// from 1 at the instant at which it was taken down to 0 over
+/// `param.level_glide_s`, linearly, as a switch moves its operator's factor
+/// (§8.5), and 0 at once where that is 0.
+pub(crate) fn faded(start: Instant, at: Instant, glide: f64) -> f64 {
+    if glide <= 0.0 {
+        return 0.0;
+    }
+    (1.0 - at.samples_since(start).at_least(0.0) / glide).at_least(0.0)
+}
+
+/// What a voice records of an engine sample for its evaluation (MATH §9.6,
+/// §10.5), which takes the sample at an instant after its own: the
+/// relaxation's record of the sample, its operators' θ and g at its instant
+/// after its events and the frequencies there of the self-loops whose
+/// band-limited form the series gives, whether it sounds there, and what the
+/// events did to its evaluation, the stages whose feedback starts anew and the
+/// graph that it takes.
+#[derive(Debug, Clone)]
+struct Record {
+    /// Whether the voice sounded over the sample and recorded the relaxation's
+    /// values.
+    integrated: bool,
+    /// Its operators' θ and g at the sample's start, after the events there.
+    start: Vec<(f64, f64)>,
+    /// At its end, before its events.
+    end: Vec<(f64, f64)>,
+    /// Its graph's feedback stages' lags over it, room for one for each
+    /// operator.
+    lags: Vec<Lag>,
+    /// The stages' operators' θ and g at their substeps' instants, room for
+    /// each operator at the most substeps that a sample takes.
+    substeps: Vec<(f64, f64)>,
+    /// How many of `substeps` it holds.
+    used: usize,
+    /// Whether the voice sounds at the sample's instant, after its events.
+    sounds: bool,
+    /// Its operators' θ and g there.
+    values: Vec<(f64, f64)>,
+    /// Their frequencies there in cycles an engine sample, for the operators
+    /// whose self-loops the series can take, 0 for the others.
+    frequencies: Vec<f64>,
+    /// The operators whose stages' feedback the events start anew, by the
+    /// operator that each stage's feedback edge enters.
+    renewed: Vec<bool>,
+    /// Whether the events start a new voice, whose count of silent samples
+    /// starts anew.
+    fresh: bool,
+    /// The graph that the events give the evaluation, by its index among the
+    /// voice's.
+    plan: Option<usize>,
+    /// Where the fade of a voice that another part took started, at its
+    /// instant (MATH §13.2), none for a voice that no part has taken.
+    fading: Option<Instant>,
+}
+
+impl Record {
+    /// A record of a voice of so many operators with room for so many
+    /// substeps a sample, none where its memory cannot be had.
+    fn new(operators: usize, steps: u32) -> Option<Self> {
+        Some(Self {
+            integrated: false,
+            start: filled(operators, (0.0, 0.0))?,
+            end: filled(operators, (0.0, 0.0))?,
+            lags: filled(operators, Lag::default())?,
+            substeps: filled(
+                usize::try_from(steps.saturating_sub(1)).ok()?.checked_mul(operators)?,
+                (0.0, 0.0),
+            )?,
+            used: 0,
+            sounds: false,
+            values: filled(operators, (0.0, 0.0))?,
+            frequencies: filled(operators, 0.0)?,
+            renewed: filled(operators, false)?,
+            fresh: false,
+            plan: None,
+            fading: None,
+        })
+    }
+
+    /// Opened for a sample: nothing recorded of it yet.
+    fn open(&mut self) {
+        self.integrated = false;
+        self.used = 0;
+        self.sounds = false;
+        self.renewed.fill(false);
+        self.fresh = false;
+        self.plan = None;
+    }
+}
+
 /// One voice of a part (MATH §13), a slot that keeps what its last note
 /// leaves for the next (§13.2).
 #[derive(Debug, Clone)]
 pub struct Voice {
     /// What its signals keep.
     state: State,
-    /// What its feedback keeps (MATH §9.6, §9.7).
+    /// What its feedback keeps (MATH §9.6, §9.7), at the instant of its last
+    /// evaluation.
     memory: Memory,
-    /// The graph that it keeps under `graph.algorithm_scope = voice`, its
-    /// part's at its last note's key-on (MATH §8.3), its room taken when the
-    /// engine is prepared.
-    plan: Plan,
-    /// Its operators' outputs at its last instant.
+    /// The graphs that it plays (MATH §8.3), room for each taken when the
+    /// engine is prepared: the one that its evaluation takes, and those that
+    /// its records in flight give it; under `graph.algorithm_scope = voice`
+    /// its part's at its notes' key-ons, under `patch` its part's at its new
+    /// notes' and at the changes of its patch while it plays.
+    plans: Vec<Plan>,
+    /// The latest of them, at the instant of its last record.
+    latest: usize,
+    /// The one that its evaluation takes.
+    evaluating: usize,
+    /// What it records of its last samples, a ring of so many that its
+    /// evaluation can take the sample that lies sₒᵤₜ before the last.
+    records: Vec<Record>,
+    /// Its operators' outputs at the instant of its last evaluation.
     outputs: Vec<f64>,
-    /// Its operators' θ and g at its last instant.
-    values: Vec<(f64, f64)>,
+    /// Whether it sounded there.
+    sounding: bool,
     /// Room for the Kapteyn coefficients of a self-loop's band-limited form at
     /// an instant (MATH §9.5), as many as the engine's table holds.
     room: Vec<f64>,
@@ -801,31 +903,31 @@ pub struct Voice {
     parts: Parts,
     /// The rates' key over it (MATH §4.7).
     keys: Keys,
-    /// The samples, up to its last, at which every operator's gain has been 0
-    /// since the last at which one was not (MATH §13.4).
+    /// The samples, up to its last evaluated, at which every operator's gain
+    /// has been 0 since the last at which one was not (MATH §13.4).
     silent: f64,
-    /// What it records of its last sample for the relaxation (MATH §9.6), as
-    /// [`Sampled`] holds it: its operators' θ and g at the sample's start.
-    start: Vec<(f64, f64)>,
-    /// At its end, before its events.
-    end: Vec<(f64, f64)>,
-    /// Its graph's feedback stages' lags over it, room for one for each operator.
-    lags: Vec<Lag>,
-    /// The stages' operators' θ and g at their substeps' instants, room for
-    /// each operator at the most substeps that a sample takes.
-    substeps: Vec<(f64, f64)>,
+    /// Where its fade started, another part having taken it (MATH §13.2),
+    /// none since its last note's key-on.
+    fading: Option<Instant>,
+    /// The sample of its last record and of its last evaluation, none before
+    /// the first.
+    recorded: Option<u64>,
+    /// The sample of its last evaluation.
+    evaluated: Option<u64>,
 }
 
 impl Voice {
     /// A voice of so many operators that has had no note, from an instant on,
     /// the budget of a sample's parts `osc.max_pieces`, with room for so many
-    /// Kapteyn coefficients, the terms of the engine's table (MATH §9.5), and
-    /// for its operators' values at so many substeps of a sample, the most
-    /// that the relaxation takes ([`crate::configuration::Feedback::steps`]):
-    /// its memory taken now, as the engine is prepared and never on the audio
+    /// Kapteyn coefficients, the terms of the engine's table (MATH §9.5), for
+    /// its operators' values at so many substeps of a sample, the most that
+    /// the relaxation takes ([`crate::configuration::Feedback::steps`]), and
+    /// for the records of so many samples, sₒᵤₜ + 1 at least for an
+    /// evaluation sₒᵤₜ samples after its record (MATH §10.5), 1 at least: its
+    /// memory taken now, as the engine is prepared and never on the audio
     /// thread (MATH §13.1), or none where it cannot be had.
     #[must_use]
-    pub fn new(operators: usize, max_pieces: u32, terms: usize, steps: u32, at: Instant) -> Option<Self> {
+    pub fn new(operators: usize, max_pieces: u32, terms: usize, steps: u32, depth: usize, at: Instant) -> Option<Self> {
         let operator = Operator {
             phase: Phase::ZERO,
             envelope: Envelope::new(&RESTING, SILENT, at),
@@ -855,21 +957,34 @@ impl Voice {
                 span_keys: Keys::new(max_pieces)?,
             },
             memory: Memory::new(operators)?,
-            plan: Plan::room(operators)?,
+            plans: filled(depth.max(1).checked_add(1)?, Plan::room(operators)?)?,
+            latest: 0,
+            evaluating: 0,
+            records: filled(depth.max(1), Record::new(operators, steps)?)?,
             outputs: filled(operators, 0.0)?,
-            values: filled(operators, (0.0, 0.0))?,
+            sounding: false,
             room: filled(terms, 0.0)?,
             parts: Parts::new(max_pieces)?,
             keys: Keys::new(max_pieces)?,
             silent: 0.0,
-            start: filled(operators, (0.0, 0.0))?,
-            end: filled(operators, (0.0, 0.0))?,
-            lags: filled(operators, Lag::default())?,
-            substeps: filled(
-                usize::try_from(steps.saturating_sub(1)).ok()?.checked_mul(operators)?,
-                (0.0, 0.0),
-            )?,
+            fading: None,
+            recorded: None,
+            evaluated: None,
         })
+    }
+
+    /// The index of an instant's record in its ring.
+    fn slot(&self, at: Instant) -> usize {
+        let depth = u64::try_from(self.records.len()).unwrap_or(u64::MAX).max(1);
+        usize::try_from(at.sample() % depth).unwrap_or(0)
+    }
+
+    /// The index among its graphs at which its events give it a graph at an
+    /// instant: the one that an earlier event there gave it, or the next.
+    fn plan_at(&self, at: Instant) -> usize {
+        self.records[self.slot(at)]
+            .plan
+            .unwrap_or_else(|| (self.latest + 1) % self.plans.len())
     }
 
     /// The note it plays or played last, none before its first.
@@ -898,7 +1013,8 @@ impl Voice {
         self.state.ended
     }
 
-    /// Its operators' outputs at its last instant, OP1 first.
+    /// Its operators' outputs at the instant of its last evaluation, OP1
+    /// first.
     #[must_use]
     pub fn outputs(&self) -> &[f64] {
         &self.outputs
@@ -985,7 +1101,10 @@ impl Voice {
     pub fn key_on(&mut self, at: Instant, note: Note, portamento: Portamento, nth: u64, context: &Context<'_>) {
         let state = &mut self.state;
         let scoped = context.configuration.algorithm_scope == AlgorithmScope::Voice;
-        if !state.holds(context) || (scoped && !self.plan.has_room_for(&context.patch.plan)) {
+        // A graph is taken under voice scope at every key-on, and under patch
+        // scope at a new voice's.
+        let takes = scoped || state.note.is_none() || state.ended.is_some();
+        if !state.holds(context) || (takes && !self.plans[0].has_room_for(&context.patch.plan)) {
             return;
         }
         let (patch, configuration) = (context.patch, context.configuration);
@@ -1005,6 +1124,7 @@ impl Voice {
             ScalingKey::OnsetPitch | ScalingKey::Pitch => finite(state.transposed + note.per_note),
         };
         state.note = Some(note);
+        self.fading = None;
         state.held = true;
         state.motion.envelope.key_on(at, &patch.pitch_envelope, rate);
         state.motion.portamento = portamento;
@@ -1045,15 +1165,20 @@ impl Voice {
                 .envelope
                 .key_on(at, &compiled.envelope, &configuration.envelope, key, offset);
         }
-        if scoped {
+        // What the key-on does to the evaluation, which takes it at its instant.
+        let (index, slot) = (self.slot(at), self.plan_at(at));
+        let record = &mut self.records[index];
+        if takes {
             if !fresh {
-                self.memory.renew_changed(&self.plan, &patch.plan);
+                patch.plan.changed(&self.plans[self.latest], &mut record.renewed);
             }
-            self.plan.copy_from(&patch.plan);
+            self.plans[slot].copy_from(&patch.plan);
+            self.latest = slot;
+            record.plan = Some(slot);
         }
         if fresh {
-            self.memory.renew();
-            self.silent = 0.0;
+            record.renewed.fill(true);
+            record.fresh = true;
         }
     }
 
@@ -1266,8 +1391,18 @@ impl Voice {
                 lfo.set_delay(at, is.delay, rate);
             }
         }
-        if configuration.algorithm_scope == AlgorithmScope::Patch && old.patch.plan != new.patch.plan {
-            self.memory.renew_changed(&old.patch.plan, &new.patch.plan);
+        if configuration.algorithm_scope == AlgorithmScope::Patch
+            && old.patch.plan != new.patch.plan
+            && self.plans[0].has_room_for(&new.patch.plan)
+        {
+            // The new graph, which the evaluation takes at the change's
+            // instant, the feedback of each stage that it alters anew.
+            let (index, slot) = (self.slot(at), self.plan_at(at));
+            let record = &mut self.records[index];
+            new.patch.plan.changed(&old.patch.plan, &mut record.renewed);
+            self.plans[slot].copy_from(&new.patch.plan);
+            self.latest = slot;
+            record.plan = Some(slot);
         }
     }
 
@@ -1275,7 +1410,7 @@ impl Voice {
     /// `graph.algorithm_scope = voice`, its part's under `patch`.
     fn plan<'s>(&'s self, context: &Context<'s>) -> &'s Plan {
         match context.configuration.algorithm_scope {
-            AlgorithmScope::Voice => &self.plan,
+            AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &context.patch.plan,
         }
     }
@@ -1309,15 +1444,20 @@ impl Voice {
     }
 
     /// Integrates the sample that runs one engine sample from an instant by the
-    /// laws that held over it (MATH §0.3): each operator's phase by its
-    /// increment over the sample's pieces (§2.5), its envelope run over the
-    /// sample at the rates' key (§4.7), the pitch envelope and the portamento
-    /// taken to the sample's end, and the relaxation's lags (§9.6), from what
-    /// it records of the sample ([`Sampled`]): its operators' θ and g at the
-    /// sample's two ends, each feedback stage's lag, and the stage's operators'
-    /// θ and g at its substeps' instants, as [`Voice::within`] gives them.
-    /// Nothing for a voice that does not sound.
+    /// laws that held over it (MATH §0.3), its record opened first: each
+    /// operator's phase by its increment over the sample's pieces (§2.5), its
+    /// envelope run over the sample at the rates' key (§4.7), and the pitch
+    /// envelope and the portamento taken to the sample's end; and under
+    /// `relaxation` it records what the relaxation's lags take of the sample
+    /// (§9.6, [`Sampled`]), which its evaluation integrates: its operators' θ
+    /// and g at the sample's two ends, each feedback stage's lag, and the
+    /// stage's operators' θ and g at its substeps' instants, as
+    /// [`Voice::within`] gives them. Nothing more for a voice that does not
+    /// sound.
     pub fn advance(&mut self, from: Instant, context: &Context<'_>) {
+        let to = from.after(1.0).unwrap_or(from);
+        let index = self.slot(to);
+        self.records[index].open();
         let state = &mut self.state;
         if !state.sounds(context) {
             return;
@@ -1325,7 +1465,6 @@ impl Voice {
         let (patch, configuration) = (context.patch, context.configuration);
         let count = patch.operators.len();
         let rate = configuration.sample_rate;
-        let to = from.after(1.0).unwrap_or(from);
         state.from = from;
         state.saved[..count].copy_from_slice(&state.operators[..count]);
         let start = state.motion;
@@ -1359,7 +1498,7 @@ impl Voice {
         }
         state.motion = start.at(to, context);
         let plan = match configuration.algorithm_scope {
-            AlgorithmScope::Voice => &self.plan,
+            AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &patch.plan,
         };
         let feedback = &configuration.feedback;
@@ -1369,15 +1508,16 @@ impl Voice {
         // What the relaxation takes of the sample, recorded: θ and g at its
         // two ends, each feedback stage's lag, and the stages' operators' θ
         // and g at their substeps' instants.
-        state.within(0.0, &mut self.start[..count], context);
-        state.within(1.0, &mut self.end[..count], context);
-        plan.lags(&self.start, &self.end, feedback, rate, &mut self.lags);
+        let record = &mut self.records[index];
+        state.within(0.0, &mut record.start[..count], context);
+        state.within(1.0, &mut record.end[..count], context);
+        plan.lags(&record.start, &record.end, feedback, rate, &mut record.lags);
         let mut first = 0_usize;
-        for (order, lag) in plan.feedback_stages().zip(&self.lags) {
+        for (order, lag) in plan.feedback_stages().zip(&record.lags) {
             for j in 1..lag.steps {
                 let Some(slots) = first
                     .checked_add(order.len())
-                    .and_then(|last| self.substeps.get_mut(first..last))
+                    .and_then(|last| record.substeps.get_mut(first..last))
                 else {
                     break;
                 };
@@ -1390,13 +1530,8 @@ impl Voice {
                 );
             }
         }
-        let sampled = Sampled {
-            start: &self.start,
-            end: &self.end,
-            lags: &self.lags,
-            substeps: &self.substeps[..first],
-        };
-        plan.integrate(&mut self.memory, &sampled, &self.outputs, feedback, rate);
+        record.used = first;
+        record.integrated = true;
     }
 
     /// Its operators' θ in turns and gains g at τ samples into the last sample
@@ -1411,29 +1546,90 @@ impl Voice {
         }
     }
 
-    /// Its output at an instant after the events there (MATH §1, §8.2, §14):
-    /// its operators' θ and g there through its graph, the feedback as
-    /// `feedback.model` says, and the carriers' sum divided by their count or
-    /// its square root as `output.carrier_normalization` says, switched off or
-    /// not; 0 for a voice that does not sound. Its count of silent samples goes
-    /// on, and once it reaches ⌈`engine.idle_s`·fₑ⌉ its feedback's states are
-    /// set to 0 (§13.4).
-    pub fn output(&mut self, at: Instant, context: &Context<'_>) -> f64 {
+    /// Starts its fade at an instant, another part having taken it (MATH
+    /// §13.2): its evaluations from that instant on scale its output by the
+    /// fade, until its next note's key-on.
+    pub fn fade(&mut self, at: Instant) {
+        self.fading = Some(at);
+    }
+
+    /// Records what its evaluation takes of an instant after the events there
+    /// (MATH §10.5): whether it sounds there, and where it does its operators'
+    /// θ and g there and, where the engine's series is given, the frequencies
+    /// there of the operators whose self-loops the series takes there (§9.5).
+    pub fn record(&mut self, at: Instant, context: &Context<'_>) {
+        let index = self.slot(at);
+        self.recorded = Some(at.sample());
         let state = &self.state;
-        if !state.sounds(context) {
-            return 0.0;
+        let record = &mut self.records[index];
+        record.sounds = state.sounds(context);
+        record.fading = self.fading;
+        if !record.sounds {
+            return;
         }
         let (patch, configuration) = (context.patch, context.configuration);
-        let count = patch.operators.len();
-        for k in 0..count {
-            self.values[k] = state.value(k, &state.operators[k], at, state.motion, context);
+        for k in 0..patch.operators.len() {
+            record.values[k] = state.value(k, &state.operators[k], at, state.motion, context);
         }
-        let values = &self.values;
-        let plan = match configuration.algorithm_scope {
-            AlgorithmScope::Voice => &self.plan,
-            AlgorithmScope::Patch => &patch.plan,
-        };
-        let frequency = |k: usize| state.frequency(k, at, context);
+        if context.series.is_some() {
+            let plan = match configuration.algorithm_scope {
+                AlgorithmScope::Voice => &self.plans[self.latest],
+                AlgorithmScope::Patch => &patch.plan,
+            };
+            let feedback = &configuration.feedback;
+            let clamp = (feedback.model == FeedbackModel::Clamp).then_some(feedback.beta_clamp);
+            for (k, kappa) in plan.series_operators() {
+                // The frequency where the form takes it, the loop gain as the
+                // evaluation forms it.
+                let beta = beta(kappa, record.values[k].1);
+                let beta = clamp.map_or(beta, |clamp| beta.clamp(-clamp, clamp));
+                if beta.abs() < feedback.band.beta_max
+                    && let Some(frequency) = record.frequencies.get_mut(k)
+                {
+                    *frequency = state.frequency(k, at, context);
+                }
+            }
+        }
+    }
+
+    /// Its output at an instant from its record there (MATH §1, §8.2, §10.5,
+    /// §14), an instant whose record its ring still holds: the relaxation's
+    /// lags over the sample by the graph that held over it (§9.6); then what
+    /// the events there did to its evaluation, the stages whose feedback they
+    /// start anew and the graph that they give it; then its operators' θ and g
+    /// there through that graph, the feedback as `feedback.model` says, and
+    /// the carriers' sum divided by their count or its square root as
+    /// `output.carrier_normalization` says, switched off or not; 0 where it
+    /// does not sound there. Its count of silent samples goes on, and once it
+    /// reaches ⌈`engine.idle_s`·fₑ⌉ its feedback's states are set to 0
+    /// (§13.4).
+    pub fn evaluate(&mut self, at: Instant, context: &Context<'_>) -> f64 {
+        let configuration = context.configuration;
+        let (feedback, rate) = (&configuration.feedback, configuration.sample_rate);
+        self.evaluated = Some(at.sample());
+        let record = &self.records[self.slot(at)];
+        if record.integrated {
+            let sampled = Sampled {
+                start: &record.start,
+                end: &record.end,
+                lags: &record.lags,
+                substeps: &record.substeps[..record.used],
+            };
+            self.plans[self.evaluating].integrate(&mut self.memory, &sampled, &self.outputs, feedback, rate);
+        }
+        self.memory.renew_operators(&record.renewed);
+        if record.fresh {
+            self.silent = 0.0;
+        }
+        if let Some(slot) = record.plan {
+            self.evaluating = slot;
+        }
+        self.sounding = record.sounds;
+        if !record.sounds {
+            return 0.0;
+        }
+        let plan = &self.plans[self.evaluating];
+        let frequency = |k: usize| record.frequencies.get(k).copied().unwrap_or(0.0);
         let series = context.series.map(|table| Series {
             table,
             room: &mut self.room,
@@ -1441,32 +1637,59 @@ impl Voice {
         });
         let sum = plan.output(
             &mut self.memory,
-            |k| values[k],
-            &configuration.feedback,
+            |k| record.values[k],
+            feedback,
             series,
             &mut self.outputs,
         );
-        if values[..count].iter().all(|&(_, gain)| gain == 0.0) {
+        let count = context.patch.operators.len().min(record.values.len());
+        if record.values[..count].iter().all(|&(_, gain)| gain == 0.0) {
             self.silent += 1.0;
-            if self.silent >= (configuration.idle_s * configuration.sample_rate).ceil() {
+            if self.silent >= (configuration.idle_s * rate).ceil() {
                 self.memory.zero();
             }
         } else {
             self.silent = 0.0;
         }
         let carriers = u32::try_from(plan.carriers().len()).map_or(f64::MAX, f64::from);
-        match configuration.normalization {
+        let normalized = match configuration.normalization {
             Normalization::Count if carriers > 0.0 => sum / carriers,
             Normalization::SqrtCount if carriers > 0.0 => sum / carriers.sqrt(),
             Normalization::None | Normalization::Count | Normalization::SqrtCount => sum,
+        };
+        match record.fading {
+            Some(start) => finite(normalized * faded(start, at, glide(context))),
+            None => normalized,
         }
     }
 
-    /// Whether it is silent (MATH §13.4): it does not sound, or every
-    /// operator's gain was 0 at its last output.
+    /// Its output at an instant after the events there, recorded and evaluated
+    /// at once, as the engine evaluates it where sₒᵤₜ is 0: [`Voice::record`],
+    /// then [`Voice::evaluate`].
+    pub fn output(&mut self, at: Instant, context: &Context<'_>) -> f64 {
+        self.record(at, context);
+        self.evaluate(at, context)
+    }
+
+    /// Whether it is silent at its last evaluation's instant (MATH §13.4): it
+    /// did not sound there, or every operator's gain there was 0.
     #[must_use]
-    pub fn silent(&self, context: &Context<'_>) -> bool {
-        !self.state.sounds(context) || self.silent > 0.0
+    pub fn silent(&self) -> bool {
+        !self.sounding || self.silent > 0.0
+    }
+
+    /// Whether none of the records that its evaluation has yet to take sounds,
+    /// so that their evaluations give 0.
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        let Some(recorded) = self.recorded else {
+            return true;
+        };
+        let first = self.evaluated.map_or(0, |evaluated| evaluated.saturating_add(1));
+        (first..=recorded)
+            .rev()
+            .take(self.records.len())
+            .all(|sample| !self.records[self.slot(Instant::at(sample))].sounds)
     }
 
     /// Whether its note has ended at an instant (MATH §13.3): no key or pedal

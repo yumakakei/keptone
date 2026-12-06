@@ -36,6 +36,7 @@ use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::eft::two_product;
+use keptone_math::kapteyn::Table;
 use keptone_math::{MinMax, exp2, log2, sin2pi};
 use keptone_model::function::Function;
 use keptone_model::patch::Patch;
@@ -157,6 +158,7 @@ impl Rig {
             self.configuration.max_pieces,
             0,
             self.configuration.feedback.steps(),
+            1,
             Instant::at(0),
         )
         .expect("memory")
@@ -1203,10 +1205,10 @@ fn idleness_leaves_a_sounding_voice_s_feedback_alone() {
 
 #[test]
 fn a_voice_without_room_for_its_patch_does_nothing() {
-    assert!(Voice::new(usize::MAX, 256, 0, 128, Instant::at(0)).is_none());
+    assert!(Voice::new(usize::MAX, 256, 0, 128, 1, Instant::at(0)).is_none());
     let rig = Rig::new(&[], &held(true));
     let context = rig.context();
-    let mut voice = Voice::new(5, 256, 0, 128, Instant::at(0)).expect("memory");
+    let mut voice = Voice::new(5, 256, 0, 128, 1, Instant::at(0)).expect("memory");
     voice.key_on(Instant::at(0), note(60.0, 100.0, 0.0), Portamento::Still, 0, &context);
     assert!(voice.note().is_none() && !voice.held());
     assert_eq!(step(&mut voice, &context, 1), 0.0);
@@ -1814,4 +1816,203 @@ fn a_ramp_gives_way_to_a_note_and_to_levels_below_the_end_level() {
     run(&mut voice, &context(3), 1001, 1100);
     voice.change(Instant::at(1100), &context(3), &context(2));
     assert_eq!(level(&voice, 2, 1100), Some(low));
+}
+
+/// What a voice takes from a rig, with a table of the series or none.
+fn with_series<'a>(rig: &'a Rig, series: Option<&'a Table>) -> Context<'a> {
+    let mut context = rig.context();
+    context.series = series;
+    context
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one timeline of notes, changes and a fade")]
+fn a_voice_evaluated_after_its_records_gives_what_it_gives_at_once() {
+    // Two voices take the same notes and changes; the first is evaluated at
+    // each instant at once, the second keeps the records of four samples and
+    // is evaluated three after each (MATH §10.5). Through a new voice, its key
+    // taken again while it sounds, a change of FB at each of eight samples,
+    // which keeps its feedback's component and under the patch's scope gives
+    // it a new graph in each record, a change of patch from algorithm 1 to 4,
+    // which alters the component, its key-off, its end, a new voice after it,
+    // two changes of patch within each of six samples, its fade as another
+    // part takes it, its end once the fade has reached 0, and a new voice at
+    // once, the second's output, its operators' outputs and its feedback's
+    // states are the first's three samples before, bit for bit, under each
+    // feedback model, both scopes of the graph, and with the band-limited form
+    // given where the engine would build its table. The fade scales the
+    // output of a third voice that no part takes as MATH §13.2 says, and the
+    // second's records in flight are quiet once its evaluation has taken the
+    // last that sounds.
+    let lag = 3_u64;
+    let table = Table::new(0.8, U).expect("the defaults' table");
+    let mut lowered = fed_back();
+    lowered.voice.feedback = value(6.5);
+    let mut changed = fed_back();
+    changed.voice.algorithm = Algorithm::new(4).expect("an algorithm");
+    let note = note(60.0, 100.0, 0.0);
+    for model in [0_u8, 1, 2] {
+        for scope in [0_u8, 1] {
+            let settings = [
+                ("feedback.model", Value::Choice(model)),
+                ("graph.algorithm_scope", Value::Choice(scope)),
+            ];
+            let first = Rig::new(&settings, &fed_back());
+            let (lower, second) = (Rig::new(&settings, &lowered), Rig::new(&settings, &changed));
+            let series = (model != 1).then_some(&table);
+            let context = |rig| with_series(rig, series);
+            let glide = first.configuration.level_glide_s * first.configuration.sample_rate;
+            let fade = |n: u64| (1.0 - count(n - 1400) / glide).at_least(0.0);
+            let (mut now, mut plain) = (first.voice(), first.voice());
+            let mut later = Voice::new(
+                6,
+                first.configuration.max_pieces,
+                0,
+                first.configuration.feedback.steps(),
+                4,
+                Instant::at(0),
+            )
+            .expect("memory");
+            let mut given: Vec<(f64, Vec<f64>, Vec<f64>)> = Vec::new();
+            let (mut rig, mut end, mut faded, mut renewed, mut scaled) = (&first, None, None, false, 0);
+            for n in 0..1800_u64 {
+                let at = Instant::at(n);
+                if n > 0 {
+                    for voice in [&mut now, &mut later, &mut plain] {
+                        voice.advance(Instant::at(n - 1), &context(rig));
+                    }
+                }
+                if end.is_none() && n > 700 && now.ended(at, &context(rig)) {
+                    end = Some(n);
+                    for voice in [&mut now, &mut later, &mut plain] {
+                        voice.end(at);
+                    }
+                }
+                // The taken voices end where their fade has reached 0, as the
+                // engine ends them.
+                if faded.is_none() && n > 1400 && fade(n) <= 0.0 {
+                    faded = Some(n);
+                    for voice in [&mut now, &mut later] {
+                        voice.end(at);
+                    }
+                }
+                let again = end.is_some_and(|end| n == end + 10);
+                for (index, voice) in [&mut now, &mut later, &mut plain].into_iter().enumerate() {
+                    let taken = index < 2;
+                    match n {
+                        0 | 300 => voice.key_on(at, note, Portamento::Still, n, &context(rig)),
+                        // FB 7 and 6.5 in turn, one change a sample.
+                        400..=407 => {
+                            let (from, to) = if n % 2 == 0 { (&first, &lower) } else { (&lower, &first) };
+                            voice.change(at, &context(from), &context(to));
+                        }
+                        500 => voice.change(at, &context(&first), &context(&second)),
+                        700 => voice.key_off(at, &context(&second)),
+                        // Two changes within one sample, back to algorithm 1
+                        // and on to 4 again: one change of graph a record.
+                        900..=905 => {
+                            voice.change(at, &context(&second), &context(&first));
+                            voice.change(at, &context(&first), &context(&second));
+                        }
+                        1400 if taken => voice.fade(at),
+                        _ if again || (taken && faded.is_some_and(|faded| n == faded + 1)) => {
+                            voice.key_on(at, note, Portamento::Still, n, &context(rig));
+                        }
+                        _ => {}
+                    }
+                }
+                rig = match n {
+                    400..=406 if n % 2 == 0 => &lower,
+                    400..=407 => &first,
+                    500 => &second,
+                    _ => rig,
+                };
+                renewed |= again;
+                let output = now.output(at, &context(rig));
+                given.push((output, now.outputs().to_vec(), now.memory().states().collect()));
+                let unfaded = plain.output(at, &context(rig));
+                if (1400..faded.unwrap_or(u64::MAX)).contains(&n) {
+                    assert_eq!(
+                        output.to_bits(),
+                        (unfaded * fade(n)).to_bits(),
+                        "model {model}, scope {scope}, sample {n}: the fade"
+                    );
+                    scaled += usize::from(unfaded.abs() > 0.01);
+                }
+                later.record(at, &context(rig));
+                let Some(m) = n.checked_sub(lag) else {
+                    continue;
+                };
+                let output = later.evaluate(Instant::at(m), &context(rig));
+                let (expected, outputs, states) = &given[usize::try_from(m).expect("a sample")];
+                let label = format!("model {model}, scope {scope}, sample {m}");
+                assert_eq!(output.to_bits(), expected.to_bits(), "{label}: the output");
+                assert!(
+                    later
+                        .outputs()
+                        .iter()
+                        .zip(outputs)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{label}: the operators' outputs"
+                );
+                assert!(
+                    later
+                        .memory()
+                        .states()
+                        .zip(states)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{label}: the feedback's states"
+                );
+                // Its records in flight sound until the evaluation has taken
+                // them: the end's own is the first that does not.
+                if end.is_some_and(|end| n + 2 == end + lag) {
+                    assert!(!later.quiet() && now.quiet(), "{label}: in flight");
+                }
+                if end.is_some_and(|end| n + 1 == end + lag) {
+                    assert!(later.quiet(), "{label}: all taken");
+                }
+            }
+            let label = format!("model {model}, scope {scope}");
+            assert!(renewed, "{label}: a new voice after the end");
+            assert!(scaled > 0, "{label}: a fade heard");
+            let faded = usize::try_from(faded.expect("the fade's end")).expect("a sample");
+            assert!(given[..faded].iter().any(|(output, ..)| output.abs() > 0.01));
+            assert!(
+                given[faded..].iter().any(|(output, ..)| output.abs() > 0.01),
+                "{label}: a new voice after the fade"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sample_is_integrated_by_the_graph_that_held_over_it() {
+    // Under the relaxation OP6's self-loop at FB 7 lags. At sample 400 a
+    // change of patch to FB 6.5 keeps its component and its feedback's state
+    // (MATH §8.3), and the sample before it is integrated by FB 7, the graph
+    // that held over it (§0.3): OP6's lagged state there is a voice's that
+    // kept FB 7, bit for bit, and the next sample's is not.
+    let mut lowered = fed_back();
+    lowered.voice.feedback = value(6.5);
+    let (kept, changed) = (Rig::new(&[], &fed_back()), Rig::new(&[], &lowered));
+    let (mut a, mut b) = (kept.voice(), kept.voice());
+    let note = note(60.0, 100.0, 0.0);
+    for voice in [&mut a, &mut b] {
+        voice.key_on(Instant::at(0), note, Portamento::Still, 0, &kept.context());
+        voice.output(Instant::at(0), &kept.context());
+        for n in 1..400 {
+            step(voice, &kept.context(), n);
+        }
+        voice.advance(Instant::at(399), &kept.context());
+    }
+    let at = Instant::at(400);
+    a.change(at, &kept.context(), &changed.context());
+    a.output(at, &changed.context());
+    b.output(at, &kept.context());
+    let lagged = |voice: &Voice| voice.memory().states().nth(5).expect("OP6's state");
+    assert!(lagged(&a).abs() > 0.01);
+    assert_eq!(lagged(&a).to_bits(), lagged(&b).to_bits());
+    step(&mut a, &changed.context(), 401);
+    step(&mut b, &kept.context(), 401);
+    assert_ne!(lagged(&a), lagged(&b));
 }

@@ -181,6 +181,7 @@ fn a_note_plays_as_its_voice_driven_apart() {
         configuration.max_pieces,
         0,
         configuration.feedback.steps(),
+        1,
         Instant::at(0),
     )
     .expect("memory");
@@ -1970,6 +1971,7 @@ fn a_note_through_a_patch_change_plays_as_its_voice_changed_apart() {
         configuration.max_pieces,
         0,
         configuration.feedback.steps(),
+        1,
         Instant::at(0),
     )
     .expect("memory");
