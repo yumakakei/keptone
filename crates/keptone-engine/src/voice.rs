@@ -39,6 +39,7 @@
 
 use keptone_math::MinMax;
 use keptone_math::eft::two_product;
+use keptone_math::kapteyn::Table;
 use keptone_model::voice::Mode;
 
 use crate::binary64::{finite, same};
@@ -49,13 +50,13 @@ use crate::configuration::{
 use crate::control::{Limited, kept, lowering, modulation};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, Envelope, Stage};
-use crate::graph::evaluation::{Memory, Plan};
+use crate::graph::evaluation::{Memory, Plan, Series};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
 use crate::pieces::{self, Keys, Parts, Portamento, Signals};
 use crate::pitch::phase::Phase;
-use crate::pitch::{TwelveTet, detune, transposed_key};
+use crate::pitch::{TwelveTet, detune, frequency, transposed_key};
 use crate::portamento::{Glide, Glissando, Unit};
 use crate::random::{self, Streams};
 use crate::time::Instant;
@@ -114,6 +115,9 @@ pub struct Context<'a> {
     pub configuration: &'a Configuration,
     /// The tuning, 12-TET in milestone M3.
     pub tuning: &'a TwelveTet,
+    /// The table of the Kapteyn coefficients, where the band-limited form of
+    /// a self-loop can apply (MATH §9.5).
+    pub series: Option<&'a Table>,
     /// The part's LFO, which the voice follows under `lfo.scope = part` and
     /// from which its own takes the phase without LFO SYNC under `voice`.
     pub lfo: &'a Lfo,
@@ -556,6 +560,37 @@ impl State {
         }
     }
 
+    /// An operator's pitch in octaves at an instant (MATH §2.2–§2.5), log₂ of
+    /// its frequency over its ratio in the ratio mode and of its frequency in
+    /// the fixed mode: its constant c with, in the ratio mode, the pitch
+    /// envelope's level and the portamento's offset there, and the LFO's pitch
+    /// there, each sum within u of itself.
+    fn pitch(&self, k: usize, at: Instant, context: &Context<'_>) -> f64 {
+        let lfo = self.lfo_pitch(at, context);
+        match context.patch.operators[k].mode {
+            Mode::Ratio => {
+                let motion = self.motion.at(at, context);
+                let moved = finite(motion.envelope.level(at) + motion.portamento.octaves(at));
+                finite(self.constant(k, context) + finite(moved + lfo))
+            }
+            Mode::Fixed => finite(self.constant(k, context) + lfo),
+        }
+    }
+
+    /// An operator's frequency at an instant in cycles an engine sample, its
+    /// sign dropped (MATH §9.5): its ratio over the engine's rate, or 1 over
+    /// it in the fixed mode, times 2 to its [`State::pitch`] there
+    /// (`crate::pitch::frequency`).
+    fn frequency(&self, k: usize, at: Instant, context: &Context<'_>) -> f64 {
+        let operator = &context.patch.operators[k];
+        let rate = context.configuration.sample_rate;
+        let ratio = match operator.mode {
+            Mode::Ratio => finite(operator.ratio / rate),
+            Mode::Fixed => finite(1.0 / rate),
+        };
+        frequency(ratio, self.pitch(k, at, context)).abs()
+    }
+
     /// The highest of the operators' constants c over a sample, which the walk
     /// takes to keep whole periods below 1023 octaves (`crate::pieces`).
     fn highest(&self, context: &Context<'_>) -> f64 {
@@ -741,6 +776,9 @@ pub struct Voice {
     outputs: Vec<f64>,
     /// Its operators' θ and g at its last instant.
     values: Vec<(f64, f64)>,
+    /// Room for the Kapteyn coefficients of a self-loop's band-limited form at
+    /// an instant (MATH §9.5), as many as the engine's table holds.
+    room: Vec<f64>,
     /// The parts of the last sample (MATH §2.5).
     parts: Parts,
     /// The rates' key over it (MATH §4.7).
@@ -752,11 +790,12 @@ pub struct Voice {
 
 impl Voice {
     /// A voice of so many operators that has had no note, from an instant on,
-    /// the budget of a sample's parts `osc.max_pieces`: its memory taken now,
-    /// as the engine is prepared and never on the audio thread (MATH §13.1),
-    /// or none where it cannot be had.
+    /// the budget of a sample's parts `osc.max_pieces`, with room for so many
+    /// Kapteyn coefficients, the terms of the engine's table (MATH §9.5): its
+    /// memory taken now, as the engine is prepared and never on the audio
+    /// thread (MATH §13.1), or none where it cannot be had.
     #[must_use]
-    pub fn new(operators: usize, max_pieces: u32, at: Instant) -> Option<Self> {
+    pub fn new(operators: usize, max_pieces: u32, terms: usize, at: Instant) -> Option<Self> {
         let operator = Operator {
             phase: Phase::ZERO,
             envelope: Envelope::new(&RESTING, SILENT, at),
@@ -789,6 +828,7 @@ impl Voice {
             plan: Plan::room(operators)?,
             outputs: filled(operators, 0.0)?,
             values: filled(operators, (0.0, 0.0))?,
+            room: filled(terms, 0.0)?,
             parts: Parts::new(max_pieces)?,
             keys: Keys::new(max_pieces)?,
             silent: 0.0,
@@ -874,20 +914,13 @@ impl Voice {
             return None;
         }
         let operator = state.operators.get(k)?;
+        context.patch.operators.get(k)?;
         let motion = state.motion.at(at, context);
-        let lfo = state.lfo_pitch(at, context);
-        let pitch = match context.patch.operators.get(k)?.mode {
-            Mode::Ratio => {
-                let moved = finite(motion.envelope.level(at) + motion.portamento.octaves(at));
-                finite(state.constant(k, context) + finite(moved + lfo))
-            }
-            Mode::Fixed => finite(state.constant(k, context) + lfo),
-        };
         Some(Probe {
             phase: operator.phase.turns(),
             gain: state.gain(k, operator, at, motion, context),
             level: state.level(k, operator, at, motion, context),
-            pitch,
+            pitch: state.pitch(k, at, context),
             stage: operator.envelope.stage(),
             since: operator.envelope.start(),
         })
@@ -1333,10 +1366,17 @@ impl Voice {
             AlgorithmScope::Voice => &self.plan,
             AlgorithmScope::Patch => &patch.plan,
         };
+        let frequency = |k: usize| state.frequency(k, at, context);
+        let series = context.series.map(|table| Series {
+            table,
+            room: &mut self.room,
+            frequency: &frequency,
+        });
         let sum = plan.output(
             &mut self.memory,
             |k| values[k],
             &configuration.feedback,
+            series,
             &mut self.outputs,
         );
         if values[..count].iter().all(|&(_, gain)| gain == 0.0) {

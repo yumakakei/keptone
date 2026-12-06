@@ -176,7 +176,7 @@ fn a_note_plays_as_its_voice_driven_apart() {
         position: 0.0,
         range: 99.0,
     };
-    let mut voice = Voice::new(6, configuration.max_pieces, Instant::at(0)).expect("memory");
+    let mut voice = Voice::new(6, configuration.max_pieces, 0, Instant::at(0)).expect("memory");
     let mut ended = false;
     for n in 0..samples {
         let at = Instant::at(n);
@@ -187,6 +187,7 @@ fn a_note_plays_as_its_voice_driven_apart() {
             patch: &part.patch,
             configuration: &configuration,
             tuning: &tuning,
+            series: None,
             lfo: &lfo,
             note_shift: 0.0,
             pitch_controllers: control::controllers(&[wheel]),
@@ -1895,6 +1896,7 @@ fn context_of<'a>(
         patch: &part.patch,
         configuration,
         tuning,
+        series: None,
         lfo,
         note_shift: part.note_shift,
         pitch_controllers: control::controllers(&[wheel]),
@@ -1945,7 +1947,7 @@ fn a_note_through_a_patch_change_plays_as_its_voice_changed_apart() {
     let [left, _] = patched(&mut engine, &events, &mut patches, samples);
     let streams = Streams::of(configuration.lfo_seed, 0);
     let mut lfo = Lfo::new(Instant::at(0), before.patch.lfo.speed, RATE, streams.part, 0);
-    let mut voice = Voice::new(6, configuration.max_pieces, Instant::at(0)).expect("memory");
+    let mut voice = Voice::new(6, configuration.max_pieces, 0, Instant::at(0)).expect("memory");
     let mut ended = false;
     for n in 0..samples {
         let at = Instant::at(n);

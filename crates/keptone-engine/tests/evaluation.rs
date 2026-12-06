@@ -19,11 +19,22 @@
 
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel};
+use keptone_engine::feedback::Band;
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Memory, Plan};
 use keptone_math::MinMax;
 use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::voice::Algorithm;
+
+/// The band-limited form's settings with `feedback.series_beta_max` at 0, so
+/// that every self-loop takes its point form (MATH §9.5), as the references
+/// compute it.
+const NO_SERIES: Band = Band {
+    beta_max: 0.0,
+    taper: 0.1,
+    blend: 0.05,
+    alias: 1e-9,
+};
 
 /// The references: each line's kind and its numbers.
 fn references() -> Vec<(String, Vec<f64>)> {
@@ -131,6 +142,8 @@ impl Case {
                 relaxation_onset: onset,
                 max_substeps: count(substeps),
                 substep_factor: 1,
+                series_epsilon: f64::EPSILON / 2.0,
+                band: NO_SERIES,
             },
             rate,
             laws,
@@ -192,9 +205,13 @@ fn outputs_within_their_bound() {
                     case.rate,
                 );
             }
-            let sum = case
-                .plan
-                .output(&mut memory, |k| case.laws[k].at(n, n), &case.settings, &mut outputs);
+            let sum = case.plan.output(
+                &mut memory,
+                |k| case.laws[k].at(n, n),
+                &case.settings,
+                None,
+                &mut outputs,
+            );
             for (k, output) in outputs.iter().enumerate() {
                 let [hi, lo, bound] = row[1 + 3 * k..4 + 3 * k] else {
                     panic!("an output")
@@ -261,20 +278,22 @@ fn a_loop_that_no_model_solves_gives_nothing() {
         relaxation_onset: 0.9,
         max_substeps: 64,
         substep_factor: 1,
+        series_epsilon: f64::EPSILON / 2.0,
+        band: NO_SERIES,
     };
     let mut memory = Memory::new(3).expect("memory");
     let mut outputs = [1.0; 3];
-    let sum = plan.output(&mut memory, |_| (0.125, 1.5), &settings, &mut outputs);
+    let sum = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut outputs);
     let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&outputs[..2]), [0, 0]);
     assert_eq!(sum.to_bits(), outputs[2].to_bits());
     assert_eq!(sum.to_bits(), (1.5 * keptone_math::sin2pi(0.125)).to_bits());
     // Outputs or a memory that hold fewer operators than the plan give nothing.
     let mut short = [7.0; 2];
-    let given = plan.output(&mut memory, |_| (0.125, 1.5), &settings, &mut short);
+    let given = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut short);
     assert_eq!((given.to_bits(), bits(&short)), (0, bits(&[7.0; 2])));
     let mut small = Memory::new(2).expect("memory");
-    let given = plan.output(&mut small, |_| (0.125, 1.5), &settings, &mut outputs);
+    let given = plan.output(&mut small, |_| (0.125, 1.5), &settings, None, &mut outputs);
     assert_eq!(given.to_bits(), 0);
 }
 
@@ -289,6 +308,8 @@ fn settings(model: FeedbackModel) -> Feedback {
         relaxation_onset: 0.9,
         max_substeps: 64,
         substep_factor: 1,
+        series_epsilon: f64::EPSILON / 2.0,
+        band: NO_SERIES,
     }
 }
 
@@ -303,7 +324,7 @@ fn a_memory_is_renewed_where_its_component_changes() {
     let at = |k: usize| (0.1 + 0.07 * f64::from(u32::try_from(k).expect("small")), 1.25);
     let run = |plan: &Plan, memory: &mut Memory| {
         let mut outputs = [0.0; 6];
-        plan.output(memory, at, &settings, &mut outputs);
+        plan.output(memory, at, &settings, None, &mut outputs);
         outputs.map(f64::to_bits)
     };
     let mut fresh = Memory::new(6).expect("memory");
@@ -355,7 +376,7 @@ fn a_memory_is_renewed_where_its_component_changes() {
                 48_000.0,
             );
         }
-        plan.output(memory, at, &relaxation, &mut outputs);
+        plan.output(memory, at, &relaxation, None, &mut outputs);
         outputs.map(f64::to_bits)
     };
     let started = lagging(&one, &mut Memory::new(6).expect("memory"), false);
@@ -369,13 +390,13 @@ fn a_memory_is_renewed_where_its_component_changes() {
     let mut tiny = Memory::new(6).expect("memory");
     let quiet = |_: usize| (0.25, 1e-200);
     let mut outputs = [0.0; 6];
-    one.output(&mut tiny, quiet, &settings, &mut outputs);
-    one.output(&mut tiny, quiet, &settings, &mut outputs);
+    one.output(&mut tiny, quiet, &settings, None, &mut outputs);
+    one.output(&mut tiny, quiet, &settings, None, &mut outputs);
     let mut flushed = tiny.clone();
     flushed.flush();
     assert_ne!(flushed, tiny);
     let mut loud = Memory::new(6).expect("memory");
-    one.output(&mut loud, at, &settings, &mut outputs);
+    one.output(&mut loud, at, &settings, None, &mut outputs);
     let mut unchanged = loud.clone();
     unchanged.flush();
     assert_eq!(unchanged, loud);
@@ -425,7 +446,7 @@ fn the_relaxation_of_a_loop_converges_at_order_two() {
                         rate,
                     );
                 }
-                plan.output(&mut memory, |k| law(k, n / rate), &settings, &mut outputs);
+                plan.output(&mut memory, |k| law(k, n / rate), &settings, None, &mut outputs);
                 before = outputs;
             }
             let leaving = if algorithm == 4 { 3 } else { 4 };

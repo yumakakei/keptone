@@ -105,10 +105,7 @@ pub struct Options {
 /// The settings whose values the engine does not compute yet, at the values
 /// that it computes, which a render takes unless `--set` gives others
 /// (docs/DESIGN.md §16).
-pub const UNCOMPUTED: [(&str, Value); 2] = [
-    ("adaa.order", Value::Choice(0)),
-    ("feedback.series_beta_max", Value::Number(0.0)),
-];
+pub const UNCOMPUTED: [(&str, Value); 1] = [("adaa.order", Value::Choice(0))];
 
 /// The value that a text gives a setting: a switch's `true` or `false`, a
 /// choice's name, a number's binary64, `auto` for a number that MATH gives as
@@ -375,6 +372,9 @@ impl fmt::Display for Error {
             Self::Refused(Refusal::HostRate(rate)) => write!(formatter, "the engine does not take the rate {rate}"),
             Self::Refused(Refusal::Memory) => write!(formatter, "the memory for the voices cannot be had"),
             Self::Refused(Refusal::Decimators) => write!(formatter, "the decimators cannot be made"),
+            Self::Refused(Refusal::Series) => {
+                write!(formatter, "the table of the feedback's Kapteyn series cannot be made")
+            }
             Self::Wav(wav::Error::Channels) => write!(formatter, "the samples make no whole frames"),
             Self::Wav(wav::Error::Size) => write!(formatter, "the render does not fit a WAV file's 32-bit sizes"),
             Self::Memory => write!(formatter, "the memory for the render cannot be had"),

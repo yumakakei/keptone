@@ -67,3 +67,14 @@ pub(crate) fn same(a: f64, b: f64) -> bool {
 pub(crate) fn counted(count: u64) -> f64 {
     count as f64
 }
+
+/// ⌊x⌋ as a count: 0 below 1 and for NaN, and the largest u64 from 2⁶⁴ on.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Rust's conversion of a binary64 to a u64 saturates, and takes NaN to 0"
+)]
+pub(crate) fn floor_count(x: f64) -> u64 {
+    x.floor() as u64
+}

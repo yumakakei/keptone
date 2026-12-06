@@ -34,6 +34,24 @@ fn options(more: &[&str]) -> Options {
     render::parse_options(&arguments(&[&base[..], more].concat())).expect("options")
 }
 
+/// The options of [`options`] with `feedback.series_beta_max` at 0, which
+/// spares the renders of a voice with no self-loop the table of the Kapteyn
+/// coefficients (MATH §9.5), and more.
+fn plain(more: &[&str]) -> Options {
+    let base = [
+        "in.syx",
+        "--rate",
+        "8000",
+        "--hold",
+        "0.02",
+        "--max-seconds",
+        "1",
+        "--set",
+        "feedback.series_beta_max=0",
+    ];
+    render::parse_options(&arguments(&[&base[..], more].concat())).expect("options")
+}
+
 /// A voice's single dump.
 fn single(voice: &Voice) -> Vec<u8> {
     syx::write_voice(voice, Channel::new(0).expect("a channel"), Rounding::Nearest).0
@@ -60,9 +78,9 @@ fn bright() -> Voice {
     voice
 }
 
-/// The metric of a voice's note, as options say.
+/// The metric of a voice's note, as [`plain`] options say.
 fn metric(voice: &Voice, more: &[&str]) -> Result<Metric, Error> {
-    alias::metric(Source::Syx(&single(voice)), &options(more))
+    alias::metric(Source::Syx(&single(voice)), &plain(more))
 }
 
 /// The unit roundoff of binary64, 2⁻⁵³.
@@ -201,9 +219,9 @@ fn by_definition(
     )
 }
 
-/// The frames of a voice's note, as options say.
+/// The frames of a voice's note, as [`plain`] options say.
 fn frames(voice: &Voice, more: &[&str]) -> Frames {
-    render::frames(Source::Syx(&single(voice)), &options(more)).expect("frames")
+    render::frames(Source::Syx(&single(voice)), &plain(more)).expect("frames")
 }
 
 /// The metric is MATH §16.1's ρ and ρ′ in decibels, which the test computes
@@ -288,6 +306,49 @@ fn more_oversampling_aliases_less() {
         before = metric.decibels;
         println!("M = {factor}: {} dB", metric.decibels);
     }
+}
+
+/// OP6 alone on algorithm 32, its own modulator at FB 3, so that |β|, at most
+/// 2π·2⁻⁵ times its gain of 2 at OL 99, 0.39, stays below the blend of
+/// `feedback.series_beta_max`, the envelope rising and falling at R 70, so
+/// that its own steps fold little.
+fn self_loop() -> Voice {
+    let mut voice = Voice::init();
+    voice.operators[5].envelope.rates[0] = Parameter::new(70.0).expect("a rate");
+    voice.operators[5].envelope.rates[3] = Parameter::new(70.0).expect("a rate");
+    voice.algorithm = Algorithm::new(32).expect("algorithm 32");
+    voice.feedback = Parameter::new(3.0).expect("a feedback");
+    for (k, operator) in voice.operators.iter_mut().enumerate() {
+        let level = if k == 5 { 99.0 } else { 0.0 };
+        operator.output_level = Parameter::new(level).expect("a level");
+    }
+    voice
+}
+
+#[test]
+fn the_series_aliases_less_than_the_point_form() {
+    // A self-loop at C5, 523 Hz, at an 8 kHz host and M = 1: its point form
+    // folds the harmonics above 4 kHz onto the passband, the ninth at
+    // 4.71 kHz onto 3.29 kHz, 2J₉(9β)/(9β) of g, near −72 dB, where the
+    // band-limited form of MATH §9.5 has none, so that what remains of the
+    // latter's metric, near −87 dB, is what the rest of the note folds.
+    let source = single(&self_loop());
+    let measured = |more: &[&str]| {
+        let words = [
+            &["--note", "72", "--hold", "0.1", "--set", "engine.oversampling=1"][..],
+            more,
+        ]
+        .concat();
+        alias::metric(Source::Syx(&source), &options(&words)).expect("a metric")
+    };
+    let series = measured(&[]);
+    let point = measured(&["--set", "feedback.series_beta_max=0"]);
+    println!(
+        "the series {} dB, the point form {} dB",
+        series.decibels, point.decibels
+    );
+    assert!(series.decibels < point.decibels - 10.0, "{series:?} against {point:?}");
+    assert!(series.reference <= series.measured - 20.0, "{series:?}");
 }
 
 #[test]

@@ -31,14 +31,14 @@ use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
 
-/// Settings at their defaults but for the three that `keptone-tools render`
-/// sets to M3's values (DESIGN §16).
+/// Settings at their defaults but `engine.oversampling` at 1 and
+/// `adaa.order` at 0, the one value of it that the engine computes yet
+/// (DESIGN §16).
 fn settings() -> Settings {
     let mut settings = Settings::new();
     for (name, value) in [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
     ] {
         assert!(set(&mut settings, name, value), "{name}");
     }
@@ -76,6 +76,17 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.feedback.relaxation_onset, 0.9);
     assert_eq!(configuration.feedback.max_substeps, 64);
     assert_eq!(configuration.feedback.substep_factor, 2);
+    assert_eq!(configuration.feedback.series_epsilon, f64::EPSILON / 2.0);
+    assert_eq!(configuration.feedback.band.beta_max, 0.8);
+    assert_eq!(configuration.feedback.band.taper, 0.1);
+    assert_eq!(configuration.feedback.band.blend, 0.05);
+    // 10^(−180/20) = 10⁻⁹, within the (1.39|x| + 2)u that its computation
+    // documents, x = −9 log₂10, and the literal's u/2.
+    let within = |value: f64, exact: f64, decades: f64| {
+        let x = decades * core::f64::consts::LOG2_10;
+        (value - exact).abs() <= (1.39 * x.abs() + 2.5) * (f64::EPSILON / 2.0) * exact
+    };
+    assert!(within(configuration.feedback.band.alias, 1e-9, 9.0));
     assert_eq!(configuration.max_pieces, 256);
     assert_eq!(configuration.voice_count, 16);
     assert_eq!(configuration.idle_s, 0.5);
@@ -97,6 +108,11 @@ fn the_configuration_reads_every_setting_it_takes() {
         ("feedback.relaxation_onset", Value::Number(0.25)),
         ("feedback.max_substeps", Value::Integer(9)),
         ("feedback.substep_factor", Value::Integer(4)),
+        ("feedback.series_beta_max", Value::Number(0.5)),
+        ("feedback.series_epsilon", Value::Number(1e-12)),
+        ("feedback.series_taper", Value::Number(0.25)),
+        ("feedback.series_blend", Value::Number(0.0)),
+        ("alias.epsilon", Value::Number(-120.0)),
         ("osc.max_pieces", Value::Integer(12)),
         ("voice.count", Value::Integer(5)),
         ("engine.idle_s", Value::Number(2.0)),
@@ -119,6 +135,11 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.feedback.relaxation_onset, 0.25);
     assert_eq!(configuration.feedback.max_substeps, 9);
     assert_eq!(configuration.feedback.substep_factor, 4);
+    assert_eq!(configuration.feedback.series_epsilon, 1e-12);
+    assert_eq!(configuration.feedback.band.beta_max, 0.5);
+    assert_eq!(configuration.feedback.band.taper, 0.25);
+    assert_eq!(configuration.feedback.band.blend, 0.0);
+    assert!(within(configuration.feedback.band.alias, 1e-6, 6.0));
     assert_eq!(configuration.max_pieces, 12);
     assert_eq!(configuration.voice_count, 5);
     assert_eq!(configuration.idle_s, 2.0);
@@ -220,14 +241,13 @@ fn the_configuration_reads_every_choice() {
 
 #[test]
 fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
-    // The defaults themselves: `feedback.series_beta_max` is the first in MATH
-    // §17's order of the two that the engine does not compute yet at their
-    // defaults.
+    // The defaults themselves: `adaa.order` is the one that the engine does not
+    // compute yet at its default.
     assert_eq!(
         Configuration::new(&Settings::new(), 48_000.0),
         Err(Refusal::Setting {
-            name: "feedback.series_beta_max",
-            value: Value::Number(0.8),
+            name: "adaa.order",
+            value: Value::Choice(2),
         })
     );
     for (name, value) in [
@@ -235,7 +255,6 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         ("tuning.source", Value::Choice(2)),
         ("graph.operators", Value::Integer(4)),
         ("graph.operators", Value::Integer(7)),
-        ("feedback.series_beta_max", Value::Number(0.5)),
         ("adaa.order", Value::Choice(1)),
         ("adaa.order", Value::Choice(2)),
     ] {

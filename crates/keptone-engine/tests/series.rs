@@ -1,0 +1,637 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! The band-limited form of a self-loop (docs/MATH.md §9.5, §16): the taper's
+//! and the blend's weights, exact at their ends and raised cosines between;
+//! the form against its law, the point form where |β| is at or above
+//! `feedback.series_beta_max`, where the frequency is 0 and where the tail
+//! beyond the taper's start lies below the alias amplitude, and elsewhere the
+//! table's series, its harmonics from the second tapered and its fundamental
+//! whole, which the test sums term by term, blended with the point form; the
+//! two signs of β half a turn apart, bit for bit; the form continuous within
+//! its roundings as the frequency takes a harmonic into the taper and out at
+//! the Nyquist frequency and as |β| passes the blend's ends, stepping by no
+//! more than the tail's bound where the frequency passes the choice of the
+//! form, and tending to the plain operator as β falls to 0, at every
+//! frequency; a self-loop that another operator modulates kept to its point
+//! form; the engine's table, refused where it cannot be made; and a voice's
+//! self-loop, under `relaxation` and `clamp`, its ratio 2 and its pitch moved
+//! by the LFO, the form at each sample, its θ, g, β and frequency the voice's
+//! there, and its state the point form's.
+
+use std::sync::OnceLock;
+
+use keptone_engine::compile::FeedbackEdge;
+use keptone_engine::configuration::{Feedback, FeedbackModel, Refusal};
+use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::feedback::{Band, band_limited, beta, blend, kappa, point, taper};
+use keptone_engine::graph::components;
+use keptone_engine::graph::evaluation::{Memory, Plan, Series};
+use keptone_engine::pitch::frequency;
+use keptone_engine::time::Instant;
+use keptone_math::kapteyn::{Table, tail_bound};
+use keptone_math::{MinMax, sin2pi};
+use keptone_model::graph::{Edge, Graph, Kind as EdgeKind};
+use keptone_model::part::Part;
+use keptone_model::settings::{self, Settings, Value};
+use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
+
+/// u = 2⁻⁵³.
+const U: f64 = f64::EPSILON / 2.0;
+
+/// `feedback.max_iterations` at its default.
+const ITERATIONS: u32 = 16;
+
+/// The table of the defaults, `feedback.series_beta_max` 0.8 and
+/// `feedback.series_epsilon` 2⁻⁵³, which the engine builds from them too,
+/// built once for the tests that share it.
+fn table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| Table::new(0.8, U).expect("the table of the defaults"))
+}
+
+/// γ(n) = nu/(1 − nu), the bound of n roundings in a row.
+fn gamma(n: f64) -> f64 {
+    n * U / (1.0 - n * U)
+}
+
+/// A whole number as binary64, exactly below 2⁵³.
+fn real(n: usize) -> f64 {
+    f64::from(u32::try_from(n).expect("below 2³²"))
+}
+
+/// ⌊x⌋ as a count, 0 below 1 and the largest u64 from 2⁶⁴ on.
+fn count(x: f64) -> u64 {
+    if x >= 18_446_744_073_709_551_616.0 {
+        u64::MAX
+    } else if x >= 1.0 {
+        format!("{}", x.floor()).parse().expect("a whole number")
+    } else {
+        0
+    }
+}
+
+/// The band of `feedback.series_beta_max` 0.8 with a taper, a blend and an
+/// alias amplitude.
+const fn band(taper: f64, blend: f64, alias: f64) -> Band {
+    Band {
+        beta_max: 0.8,
+        taper,
+        blend,
+        alias,
+    }
+}
+
+#[test]
+fn the_taper_and_the_blend_are_raised_cosines() {
+    for tau in [0.0, 0.1, 0.4, 0.999] {
+        let start = 0.5 * (1.0 - tau);
+        for x in [0.0, 1e-300, 0.5 * start, start] {
+            assert_eq!(taper(x, tau).to_bits(), 1.0_f64.to_bits(), "τ {tau}, x {x}");
+        }
+        // With no taper, the Nyquist frequency itself keeps its weight of 1.
+        let nyquist = if tau > 0.0 { 0.0_f64 } else { 1.0 };
+        assert_eq!(taper(0.5, tau).to_bits(), nyquist.to_bits(), "τ {tau} at 1/2");
+        for x in [0.500_000_000_000_1, 0.75, 1e300] {
+            assert_eq!(taper(x, tau).to_bits(), 0.0_f64.to_bits(), "τ {tau}, x {x}");
+        }
+    }
+    // (1 + cos 2πs)/2 at s = 1/8, 1/4, 3/8 and 1/3, where the argument is
+    // (nearly) exact, within the 8u that the weight documents.
+    for (x, tau, expected) in [
+        (0.3125, 0.5, 0.853_553_390_593_273_8),
+        (0.375, 0.5, 0.5),
+        (0.4375, 0.5, 0.146_446_609_406_726_24),
+        (0.375, 0.75, 0.25),
+    ] {
+        let given = taper(x, tau);
+        assert!((given - expected).abs() <= 8.0 * U, "τ {tau}, x {x}: {given}");
+    }
+    // Symmetric about the middle of the taper, and falling across it.
+    let mut before = 1.0;
+    for j in 1..64 {
+        let tau = 0.1;
+        let start = 0.5 * (1.0 - tau);
+        let s = 0.5 * tau * real(j) / 64.0;
+        let sum = taper(start + s, tau) + taper(0.5 - s, tau);
+        assert!((sum - 1.0).abs() <= 16.0 * U, "s {s}: {sum}");
+        let given = taper(start + s, tau);
+        assert!(given <= before, "s {s}");
+        before = given;
+    }
+    for (beta_max, b) in [(0.8, 0.05), (0.8, 0.0), (0.03, 0.05), (0.5, 0.5)] {
+        let start = beta_max - b;
+        for magnitude in [0.0, start.at_least(0.0), 0.5 * start.at_least(0.0)] {
+            if magnitude <= start && magnitude < beta_max {
+                assert_eq!(blend(magnitude, beta_max, b).to_bits(), 1.0_f64.to_bits());
+            }
+        }
+        for magnitude in [beta_max, 0.9, 1.0, 1e300] {
+            assert_eq!(blend(magnitude, beta_max, b).to_bits(), 0.0_f64.to_bits());
+        }
+    }
+    // (1 + cos πs)/2 at s = 1/4 and 1/2.
+    for (magnitude, expected) in [(0.7625, 0.853_553_390_593_273_8), (0.775, 0.5)] {
+        let given = blend(magnitude, 0.8, 0.05);
+        assert!((given - expected).abs() <= 16.0 * U, "|β| {magnitude}: {given}");
+    }
+}
+
+/// Σ cₙ sin 2πnr term by term, r the phase reduced exactly to [−1/2, 1/2],
+/// and the bound of the difference between that sum and the form's own,
+/// Reinsch's: each term within |cₙ|(2πn|r| + 1.46)u, its argument's rounding
+/// and the sine's, the sum within γ(N) of its terms' magnitudes, and Reinsch's
+/// within u(8.8A + 3.5B), A = Σ n|cₙ| and B = Σ|cₙ| (`keptone_math::kapteyn`).
+fn sum_of_sines(coefficients: &[f64], turns: f64) -> (f64, f64) {
+    let r = turns - turns.round_ties_even();
+    let (mut sum, mut terms, mut weighted, mut magnitudes) = (0.0, 0.0, 0.0, 0.0);
+    for (n, &c) in coefficients.iter().enumerate() {
+        let n = real(n + 1);
+        sum += c * sin2pi(n * r);
+        terms += c.abs() * (std::f64::consts::TAU * n * r.abs() + 1.46) * U;
+        weighted += n * c.abs();
+        magnitudes += c.abs();
+    }
+    let reinsch = U * 8.8f64.mul_add(weighted, 3.5 * magnitudes);
+    let bound = terms + gamma(real(coefficients.len())) * magnitudes + reinsch;
+    (sum, bound * (1.0 + 1e-6))
+}
+
+/// What MATH §9.5 gives at a phase, a gain, a β and a frequency in cycles an
+/// engine sample, from the point form there, as the test computes it, and the
+/// bound of the form's difference from it: the point form itself, exactly,
+/// where |β| is at or above βₘₐₓ, where the frequency is 0 and where the tail
+/// beyond Nₜ = max(⌊(1 − τ)/(2ν)⌋, 1) lies below the alias amplitude;
+/// elsewhere the table's coefficients to max(⌊1/(2ν)⌋, 1) times g, the
+/// fundamental's whole and the others' times the taper's weights, summed by
+/// [`sum_of_sines`] half a turn away for a negative β, and blended with the
+/// point form, the blend's arithmetic within 2u of its result and u of the
+/// difference that it weights.
+fn expected(point: f64, phase: f64, gain: f64, beta: f64, nu: f64, band: &Band) -> (f64, f64) {
+    let magnitude = beta.abs();
+    if !(magnitude < band.beta_max && nu.abs() > 0.0) {
+        return (point, 0.0);
+    }
+    let nu = nu.abs();
+    if tail_bound(magnitude, count(0.5 * (1.0 - band.taper) / nu).max(1)) < band.alias {
+        return (point, 0.0);
+    }
+    let harmonics = usize::try_from(count(0.5 / nu))
+        .unwrap_or(usize::MAX)
+        .max(1)
+        .min(table().len());
+    let mut coefficients = vec![0.0; harmonics];
+    table()
+        .coefficients(magnitude, &mut coefficients)
+        .expect("in the domain");
+    let scale = if beta < 0.0 { -gain } else { gain };
+    for (n, c) in coefficients.iter_mut().enumerate() {
+        let weight = if n == 0 {
+            1.0
+        } else {
+            taper(real(n + 1) * nu, band.taper)
+        };
+        *c = (scale * *c) * weight;
+    }
+    let turns = if beta < 0.0 { phase - 0.5 } else { phase };
+    let (sum, bound) = sum_of_sines(&coefficients, turns);
+    let weight = blend(magnitude, band.beta_max, band.blend);
+    let value = weight.mul_add(sum - point, point);
+    let rounding = 2.0 * U * value.abs() + U * weight * (sum - point).abs();
+    (value, weight * bound + rounding)
+}
+
+/// The form at a phase, a gain, a β and a frequency, from the point form there.
+fn form(phase: f64, gain: f64, beta: f64, nu: f64, band: &Band) -> (f64, f64) {
+    let solution = point(phase, gain, beta, ITERATIONS);
+    let mut room = vec![0.0; table().len()];
+    let given = band_limited(solution, phase, gain, beta, nu, band, table(), &mut room);
+    (given, solution)
+}
+
+#[test]
+fn the_form_is_its_law() {
+    let (mut worst, mut series, mut points) = (0.0_f64, 0_u32, 0_u32);
+    for &(taper, b, alias) in &[(0.1, 0.05, 1e-9), (0.1, 0.05, 0.0), (0.0, 0.0, 0.0), (0.4, 0.3, 1e-6)] {
+        let band = band(taper, b, alias);
+        for beta in [
+            0.0,
+            1e-12,
+            -3e-10,
+            0.1,
+            -0.3,
+            0.5,
+            -0.76,
+            0.79,
+            0.799_999_999,
+            0.8,
+            -0.95,
+        ] {
+            for nu in [0.0, 1e-6, 0.003, 0.02, 0.1, 0.3, 0.46, 0.49, 0.5, 0.6, 3.7, -0.02] {
+                for gain in [1.0, 0.3, -9.536_743_164_062_5e-7, 3.7e5] {
+                    for phase in [0.0, 0.03, 0.25, -0.31, 0.5, 0.77, 12.6] {
+                        let (given, solution) = form(phase, gain, beta, nu, &band);
+                        let (value, bound) = expected(solution, phase, gain, beta, nu, &band);
+                        if bound == 0.0 {
+                            assert_eq!(given.to_bits(), value.to_bits(), "β {beta}, ν {nu}: the point form");
+                            points += 1;
+                        } else {
+                            let error = (given - value).abs();
+                            assert!(
+                                error <= bound,
+                                "β {beta}, ν {nu}, g {gain}, θ {phase}, τ {taper}, b {b}: {given} against \
+                                 {value} ± {bound:e}"
+                            );
+                            worst = worst.at_least(error / bound);
+                            series += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(series > 1000 && points > 1000, "{series} series, {points} point forms");
+    println!("{series} series within {worst:.3} of their bounds, {points} point forms");
+}
+
+#[test]
+fn the_signs_of_beta_lie_half_a_turn_apart() {
+    let band = band(0.1, 0.05, 0.0);
+    for beta in [0.1, 0.5, 0.77, 0.799] {
+        for nu in [0.001, 0.02, 0.3, 0.47] {
+            for phase in [0.0, 0.1, 0.375, 0.6, 0.9] {
+                let (negative, _) = form(phase, 0.7, -beta, nu, &band);
+                let (positive, _) = form(phase - 0.5, 0.7, beta, nu, &band);
+                // The same bits, but for a 0's sign where the sum is 0.
+                let same = negative.to_bits() == (-positive).to_bits() || (negative == 0.0 && positive == 0.0);
+                assert!(same, "β {beta}, ν {nu}, θ {phase}: {negative} against {positive}");
+            }
+        }
+    }
+}
+
+/// The bound of a change of the form between two arguments one ulp apart: twice
+/// its own roundings' bound, 12.3u|g|/(1 − |β|) for the sum and the point
+/// form's, and |g|/(1 − |β|) times the change of the argument times the
+/// steepest that the weights make the form there, π/τ for the taper.
+fn step_bound(gain: f64, beta: f64, change: f64, steepness: f64) -> f64 {
+    let scale = gain.abs() / (1.0 - beta.abs());
+    2.0 * 16.0 * U * scale + scale * change * steepness
+}
+
+#[test]
+fn the_form_is_continuous_in_the_frequency_and_in_beta() {
+    let gain = 0.9;
+    for &(taper, b) in &[(0.1, 0.05), (0.3, 0.2)] {
+        let band = band(taper, b, 0.0);
+        for beta in [0.3, 0.6, 0.78] {
+            for phase in [0.1, 0.3, 0.45] {
+                // A harmonic n from the second reaching the Nyquist frequency,
+                // where it leaves the sum at a weight of 0, and the taper's
+                // start, where its weight leaves 1; and the fundamental at
+                // those frequencies, which it passes at its weight of 1.
+                for n in [1_u32, 2, 7, 31] {
+                    for edge in [0.5 / f64::from(n), 0.5 * (1.0 - taper) / f64::from(n)] {
+                        let above = edge.next_up();
+                        let (at, _) = form(phase, gain, beta, edge, &band);
+                        let (after, _) = form(phase, gain, beta, above, &band);
+                        let bound = step_bound(gain, beta, above - edge, f64::from(n) * std::f64::consts::PI / taper);
+                        assert!(
+                            (at - after).abs() <= bound,
+                            "β {beta}, harmonic {n} at ν {edge}: {at} against {after}"
+                        );
+                    }
+                }
+                // |β| through the blend's ends.
+                for edge in [0.8 - b, 0.8] {
+                    let below = edge.next_down();
+                    let (at, _) = form(phase, gain, edge, 0.02, &band);
+                    let (before, _) = form(phase, gain, below, 0.02, &band);
+                    let bound = step_bound(gain, edge, edge - below, 1.0 + std::f64::consts::PI / b);
+                    assert!(
+                        (at - before).abs() <= bound,
+                        "|β| through {edge}: {before} against {at}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_form_steps_by_no_more_than_the_tail_where_its_choice_turns() {
+    // At the alias amplitude of the defaults, 10⁻⁹, the frequency at which Nₜ
+    // reaches the least N whose tail lies below it: there the point form, and
+    // one ulp above it the series, which differ by no more than the tail
+    // beyond N − 1, below 10⁻⁹/Ω of g, and the two forms' roundings.
+    let alias = 1e-9;
+    for (taper, beta) in [(0.1, 0.3), (0.1, 0.6), (0.1, 0.7), (0.4, 0.5)] {
+        let band = band(taper, 0.05, alias);
+        let mut n = 1_u64;
+        while tail_bound(beta, n) >= alias {
+            n += 1;
+        }
+        let edge = 0.5 * (1.0 - taper) / f64::from(u32::try_from(n).expect("small"));
+        assert!(count(0.5 * (1.0 - taper) / edge) >= n, "the edge's Nₜ");
+        let above = edge.next_up();
+        assert!(count(0.5 * (1.0 - taper) / above) < n, "the series above the edge");
+        for phase in [0.05, 0.2, 0.4] {
+            let (at, solution) = form(phase, 1.0, beta, edge, &band);
+            assert_eq!(at.to_bits(), solution.to_bits(), "the point form at the edge");
+            let (after, _) = form(phase, 1.0, beta, above, &band);
+            let bound = tail_bound(beta, n - 1) + step_bound(1.0, beta, 0.0, 0.0);
+            let step = (at - after).abs();
+            assert!(step <= bound, "β {beta}, N {n}: a step of {step:e} beyond {bound:e}");
+            assert!(step <= alias / 0.5, "β {beta}: {step:e}");
+        }
+    }
+}
+
+#[test]
+fn the_form_tends_to_the_plain_operator_as_beta_falls_to_0() {
+    // The fundamental keeps its weight of 1 at every frequency (MATH §9.5), in
+    // the taper and past the Nyquist frequency too, so that as β falls to 0
+    // the form tends to the plain operator, g sin 2πθ, which κ 0 gives (§9.1,
+    // §10.8). The operator itself, g sin Θ with Θ − 2πθ = β sin Θ, lies within
+    // |g||β| of it, and the form within |g| times the tail beyond the
+    // fundamental of the operator, Σ over n ≥ 2 of |aₙ| ≤ tail_bound(|β|, 1),
+    // the taper's weights lying in [0, 1]. Beside them lie the table's
+    // coefficients, each within 1.2·10⁻¹⁶ of aₙ (§9.5's measure of the
+    // defaults' table), and the roundings: the coefficients' 10u, the sum's
+    // 12.3u and the blend's 3u times |g|/(1 − |β|), or the point form's
+    // 5πu|g|/(1 − |β|) + 2.5u|g| (`feedback::point`), and the plain
+    // operator's sine and product, 2.5u|g|: within 32u|g|/(1 − |β|) in all.
+    let mut worst = 0.0_f64;
+    for &(taper, b, alias) in &[(0.1, 0.05, 1e-9), (0.1, 0.05, 0.0), (0.0, 0.0, 0.0), (0.4, 0.3, 1e-6)] {
+        let band = band(taper, b, alias);
+        for beta in [1e-3, -1e-3, 1e-6, -2e-8, 1e-12] {
+            for nu in [0.01, 0.3, 0.46, 0.47, 0.49, 0.5, 0.500_000_1, 0.6, 3.7] {
+                let terms = usize::try_from(count(0.5 / nu))
+                    .expect("a count")
+                    .max(1)
+                    .min(table().len());
+                for (phase, gain) in [(0.3, 1.5), (0.71, 0.2), (0.125, -1.0)] {
+                    let (given, _) = form(phase, gain, beta, nu, &band);
+                    let plain = gain * sin2pi(phase);
+                    let distance = beta.abs() + tail_bound(beta.abs(), 1);
+                    let roundings = real(terms) * 1.2e-16 + 32.0 * U / (1.0 - beta.abs());
+                    let bound = gain.abs() * (distance + roundings);
+                    let error = (given - plain).abs();
+                    assert!(
+                        error <= bound,
+                        "β {beta}, ν {nu}, θ {phase}, τ {taper}: {given} against {plain} ± {bound:e}"
+                    );
+                    worst = worst.at_least(error / (gain.abs() * distance));
+                }
+            }
+        }
+    }
+    println!("the form within {worst:.3} of |g|(|β| + the tail beyond the fundamental) of the plain operator");
+}
+
+#[test]
+fn a_self_loop_that_another_operator_modulates_keeps_its_point_form() {
+    // Operator 0 feeds back to itself, as the 32 algorithms' self-loops do,
+    // and operator 1 modulates it too, as a graph of M8b's may: MATH §9.5's
+    // series is for an operator that nothing else modulates, so that it takes
+    // its point form, at θ + μ, while operator 1's own self-loop takes the
+    // series.
+    let edges = [
+        Edge {
+            from: 0,
+            to: 0,
+            kind: EdgeKind::Feedback,
+        },
+        Edge {
+            from: 1,
+            to: 0,
+            kind: EdgeKind::Modulation,
+        },
+        Edge {
+            from: 1,
+            to: 1,
+            kind: EdgeKind::Feedback,
+        },
+    ];
+    let graph = Graph::new(2, edges, [0]).expect("a graph");
+    let kappa = 0.05;
+    let feedback: Vec<FeedbackEdge> = graph
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == EdgeKind::Feedback)
+        .map(|edge| FeedbackEdge {
+            from: edge.from,
+            to: edge.to,
+            kappa,
+        })
+        .collect();
+    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    let settings = Feedback {
+        model: FeedbackModel::Clamp,
+        tau_s: 1.5 / 49_096.0,
+        beta_clamp: 0.999,
+        max_iterations: ITERATIONS,
+        relaxation_onset: 0.9,
+        max_substeps: 64,
+        substep_factor: 2,
+        series_epsilon: U,
+        band: band(0.1, 0.05, 0.0),
+    };
+    let (gains, phases, nu) = ([1.5, 2.0], [0.3, 0.1], 0.07);
+    let mut memory = Memory::new(2).expect("memory");
+    let mut room = vec![0.0; table().len()];
+    let frequency = |_: usize| nu;
+    let series = Series {
+        table: table(),
+        room: &mut room,
+        frequency: &frequency,
+    };
+    let mut outputs = [0.0; 2];
+    let sum = plan.output(
+        &mut memory,
+        |k| (phases[k], gains[k]),
+        &settings,
+        Some(series),
+        &mut outputs,
+    );
+    let (one, _) = form(phases[1], gains[1], beta(kappa, gains[1]), nu, &settings.band);
+    assert_eq!(outputs[1].to_bits(), one.to_bits(), "operator 1's series");
+    let modulated = point(phases[0] + outputs[1], gains[0], beta(kappa, gains[0]), ITERATIONS);
+    assert_eq!(outputs[0].to_bits(), modulated.to_bits(), "operator 0's point form");
+    assert_eq!(sum.to_bits(), outputs[0].to_bits());
+}
+
+/// Settings at their defaults but those given, `adaa.order` at 0 and
+/// `engine.oversampling` at 1.
+fn settings(changes: &[(&str, Value)]) -> Settings {
+    let mut settings = Settings::new();
+    for &(name, value) in [
+        ("adaa.order", Value::Choice(0)),
+        ("engine.oversampling", Value::Integer(1)),
+        ("output.gain", Value::Number(1.0)),
+    ]
+    .iter()
+    .chain(changes)
+    {
+        assert!(
+            settings.set(settings::number_of(name).expect("a setting"), value),
+            "{name}"
+        );
+    }
+    settings
+}
+
+#[test]
+fn the_engine_takes_its_table_where_it_can_be_made() {
+    let parts = [Part::initial(true)];
+    let huge = [
+        ("feedback.series_beta_max", Value::Number(0.9999)),
+        ("feedback.series_epsilon", Value::Number(1e-300)),
+    ];
+    assert_eq!(
+        Engine::new(&settings(&huge), 48_000.0, &parts).err(),
+        Some(Refusal::Series)
+    );
+    let discrete = [huge[0], huge[1], ("feedback.model", Value::Choice(1))];
+    assert!(Engine::new(&settings(&discrete), 48_000.0, &parts).is_ok());
+    let none = [("feedback.series_beta_max", Value::Number(0.0))];
+    assert!(Engine::new(&settings(&none), 48_000.0, &parts).is_ok());
+    assert!(Engine::new(&settings(&[]), 48_000.0, &parts).is_ok());
+}
+
+/// A part whose voice is OP6 alone, its own modulator at a FB, on algorithm
+/// 32, the others silent, at twice the key's frequency, COARSE 2, its pitch
+/// moved by the LFO's sine at SPEED 60 and PMD 40: its envelope rising at once
+/// to L1 = 99, falling at R2 = 45 to L2 = 75, held there, and released at
+/// R4 = 60.
+fn self_loop(feedback: f64) -> Part {
+    let mut part = Part::initial(true);
+    let voice = &mut part.patch.voice;
+    voice.algorithm = Algorithm::new(32).expect("algorithm 32");
+    voice.feedback = Parameter::new(feedback).expect("a feedback");
+    voice.operators[5].coarse = Parameter::new(2.0).expect("a coarse");
+    voice.lfo.wave = Wave::Sine;
+    voice.lfo.speed = Parameter::new(60.0).expect("a speed");
+    voice.lfo.pitch_depth = Parameter::new(40.0).expect("a depth");
+    for (k, operator) in voice.operators.iter_mut().enumerate() {
+        let level = if k == 5 { 99.0 } else { 0.0 };
+        operator.output_level = Parameter::new(level).expect("a level");
+    }
+    let envelope = &mut voice.operators[5].envelope;
+    for (j, (rate, level)) in [(99.0, 99.0), (45.0, 75.0), (99.0, 75.0), (60.0, 0.0)]
+        .into_iter()
+        .enumerate()
+    {
+        envelope.rates[j] = Parameter::new(rate).expect("a rate");
+        envelope.levels[j] = Parameter::new(level).expect("a level");
+    }
+    part
+}
+
+#[test]
+fn a_self_loop_takes_the_form_at_each_sample() {
+    let rate = 48_000.0;
+    for (model, fb, key, clamp) in [
+        (0_u8, 5.0, 84_u8, 0.999),
+        (2, 6.0, 84, 0.999),
+        (2, 6.0, 84, 0.5),
+        (0, 5.0, 60, 0.999),
+        (2, 6.0, 36, 0.999),
+    ] {
+        let changes = [
+            ("feedback.model", Value::Choice(model)),
+            ("feedback.beta_clamp", Value::Number(clamp)),
+        ];
+        let configuration_settings = settings(&changes);
+        let mut engine = Engine::new(&configuration_settings, rate, &[self_loop(fb)]).expect("an engine");
+        let band = engine.configuration().feedback.band;
+        let clamp = engine.configuration().feedback.beta_clamp;
+        let on = Kind::NoteOn {
+            channel: 0,
+            key: Key::new(key).expect("a key"),
+            velocity: 100.0,
+            id: None,
+        };
+        let off = Kind::NoteOff {
+            channel: 0,
+            key: Key::new(key).expect("a key"),
+            id: None,
+        };
+        let mut room = vec![0.0; table().len()];
+        let (mut forms, mut blended, mut points) = (0_u32, 0_u32, 0_u32);
+        let mut before = f64::INFINITY;
+        for n in 0..9000_u64 {
+            let events: Vec<Event> = match n {
+                0 => vec![Event { offset: 0, kind: on }],
+                7000 => vec![Event { offset: 0, kind: off }],
+                _ => Vec::new(),
+            };
+            let (mut left, mut right) = ([0.0], [0.0]);
+            engine.render(&events, &mut [], &mut [&mut left, &mut right]);
+            let context = engine.context(0).expect("a part");
+            let voice = engine.voice(0, 0).expect("a voice");
+            let Some(probe) = voice.probe(5, Instant::at(n), &context) else {
+                continue;
+            };
+            let ratio = context.patch.operators[5].ratio;
+            let nu = frequency(ratio / rate, probe.pitch).abs();
+            let full = beta(kappa(fb), probe.gain);
+            let loop_gain = if model == 2 { full.clamp(-clamp, clamp) } else { full };
+            let lags = before.at_least(loop_gain.abs()) > engine.configuration().feedback.relaxation_onset;
+            before = loop_gain.abs();
+            if model == 0 && lags {
+                // The relaxation lags where |β| passes its onset at either end
+                // of the sample (MATH §9.6).
+                continue;
+            }
+            let solution = point(probe.phase, probe.gain, loop_gain, ITERATIONS);
+            let expected = band_limited(
+                solution,
+                probe.phase,
+                probe.gain,
+                loop_gain,
+                nu,
+                &band,
+                table(),
+                &mut room,
+            );
+            // The relaxation's Y, and the clamp's state, is the point form still.
+            let state = voice.memory().states().nth(5).expect("OP6's state");
+            assert_eq!(state.to_bits(), solution.to_bits(), "model {model}, sample {n}: Y");
+            let same = left[0].to_bits() == expected.to_bits() || (left[0] == 0.0 && expected == 0.0);
+            assert!(
+                same,
+                "model {model}, FB {fb}, key {key}, sample {n}: {} against {expected}",
+                left[0]
+            );
+            let weight = blend(loop_gain.abs(), band.beta_max, band.blend);
+            if expected.to_bits() == solution.to_bits() {
+                points += 1;
+            } else if weight < 1.0 {
+                blended += 1;
+            } else {
+                forms += 1;
+            }
+        }
+        println!(
+            "model {model}, FB {fb}, key {key}, clamp {clamp}: {forms} series, {blended} blended, {points} point forms"
+        );
+        if key == 84 && clamp > 0.8 {
+            assert!(
+                forms > 100 && blended > 10,
+                "model {model}: {forms} series, {blended} blended"
+            );
+        }
+        if clamp < 0.8 {
+            assert!(forms > 1000, "a clamp of {clamp}: {forms} series");
+        }
+        if key == 36 {
+            assert!(points > 1000, "model {model}, key {key}: {points} point forms");
+        }
+    }
+}

@@ -35,13 +35,14 @@
 //! in its place: the part's voices go on under it as §4.7 and §8.3 say.
 
 use keptone_math::MinMax;
+use keptone_math::kapteyn::Table;
 use keptone_model::dx7ii::Index;
 use keptone_model::part;
 use keptone_model::settings::Settings;
 
 use crate::binary64::{counted, finite, same};
 use crate::compile::{CompiledFunction, CompiledPart};
-use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusal, Retrigger, Steal};
+use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control::{self, Limited, Source};
 use crate::lfo::Lfo;
 use crate::pieces::{Portamento, copied};
@@ -290,11 +291,12 @@ impl Controls {
     }
 
     /// What its voices take from it.
-    fn context<'a>(&'a self, configuration: &'a Configuration, tuning: &'a TwelveTet, master_tune: f64) -> Context<'a> {
+    fn context<'a>(&'a self, configuration: &'a Configuration, shared: &'a Shared, master_tune: f64) -> Context<'a> {
         Context {
             patch: &self.compiled.patch,
             configuration,
-            tuning,
+            tuning: &shared.tuning,
+            series: shared.series.as_ref(),
             lfo: &self.lfo,
             note_shift: self.compiled.note_shift,
             pitch_controllers: self.pitch,
@@ -528,14 +530,41 @@ fn moved(
     }
 }
 
+/// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
+/// that a configuration asks for (MATH §9.5): none where that setting is 0 or
+/// `feedback.model` is `dx7-discrete`, under which the band-limited form never
+/// applies, and [`Refusal::Series`] where it cannot be made.
+fn series(configuration: &Configuration) -> Result<Option<Table>, Refusal> {
+    let feedback = &configuration.feedback;
+    if feedback.band.beta_max > 0.0 && feedback.model != FeedbackModel::Dx7Discrete {
+        Table::new(feedback.band.beta_max, feedback.series_epsilon)
+            .map(Some)
+            .ok_or(Refusal::Series)
+    } else {
+        Ok(None)
+    }
+}
+
+/// What every part's voices take from the engine but its configuration: the
+/// tuning and the table of the Kapteyn coefficients.
+#[derive(Debug, Clone)]
+struct Shared {
+    /// The tuning, 12-TET until milestone M5.
+    tuning: TwelveTet,
+    /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
+    /// (MATH §9.5), where the band-limited form can apply: none where that
+    /// setting is 0 or `feedback.model` is `dx7-discrete`.
+    series: Option<Table>,
+}
+
 /// The engine (MATH §0.3, §13, §14): the configuration that it was prepared
 /// with, its parts, and the sample that it computes next.
 #[derive(Debug, Clone)]
 pub struct Engine {
     /// Its configuration, fixed when it is prepared.
     configuration: Configuration,
-    /// Its tuning, 12-TET in milestone M3.
-    tuning: TwelveTet,
+    /// Its tuning and its table of the Kapteyn coefficients.
+    shared: Shared,
     /// Its parts, `part.count` of them.
     parts: Vec<PartState>,
     /// The engine sample that it computes next, from 0.
@@ -564,18 +593,22 @@ impl Engine {
     /// An engine prepared in settings at a host rate, its parts from those
     /// given in their order, those not given as they start (MATH §13.5), the
     /// first on and every other off, and those beyond `part.count` left out:
-    /// every part's `voice.count` slots and their voices, and its decimators,
-    /// taken now, as the engine is prepared and never on the audio thread
-    /// (MATH §11.2, §13.1).
+    /// every part's `voice.count` slots and their voices, its decimators, and
+    /// the table of the Kapteyn coefficients where the band-limited form can
+    /// apply, taken now, as the engine is prepared and never on the audio
+    /// thread (MATH §9.5, §11.2, §13.1).
     ///
     /// # Errors
     ///
     /// The configuration's refusal (`Configuration::new`),
-    /// [`Refusal::Decimators`] where the decimators cannot be made, and
+    /// [`Refusal::Decimators`] where the decimators cannot be made,
+    /// [`Refusal::Series`] where the table cannot be made, and
     /// [`Refusal::Memory`] where the memory cannot be had.
     pub fn new(settings: &Settings, host_rate: f64, parts: &[part::Part]) -> Result<Self, Refusal> {
         let configuration = Configuration::new(settings, host_rate)?;
         let design = Design::new(&configuration).ok_or(Refusal::Decimators)?;
+        let series = series(&configuration)?;
+        let terms = series.as_ref().map_or(0, Table::len);
         let delay = usize::try_from(design.delay()).map_err(|_| Refusal::Memory)?;
         let mut built = Vec::new();
         built
@@ -599,7 +632,7 @@ impl Engine {
                 .try_reserve_exact(configuration.voice_count)
                 .map_err(|_| Refusal::Memory)?;
             for _ in 0..configuration.voice_count {
-                let voice = Voice::new(configuration.operators, configuration.max_pieces, Instant::at(0))
+                let voice = Voice::new(configuration.operators, configuration.max_pieces, terms, Instant::at(0))
                     .ok_or(Refusal::Memory)?;
                 slots.push(Slot {
                     voice,
@@ -656,7 +689,10 @@ impl Engine {
             });
         }
         Ok(Self {
-            tuning: TwelveTet::new(configuration.a4_hz),
+            shared: Shared {
+                tuning: TwelveTet::new(configuration.a4_hz),
+                series,
+            },
             idle: (configuration.idle_s * configuration.sample_rate).ceil(),
             delay: counted(design.delay()),
             latency: design.latency(),
@@ -735,7 +771,7 @@ impl Engine {
         let part = self.parts.get(part)?;
         Some(
             part.controls
-                .context(&self.configuration, &self.tuning, self.master_tune),
+                .context(&self.configuration, &self.shared, self.master_tune),
         )
     }
 
@@ -803,14 +839,14 @@ impl Engine {
     fn advance(&mut self, from: Instant) {
         let Self {
             configuration,
-            tuning,
+            shared,
             parts,
             master_tune,
             ..
         } = self;
         for part in parts.iter_mut() {
             let PartState { controls, slots, .. } = part;
-            let context = controls.context(configuration, tuning, *master_tune);
+            let context = controls.context(configuration, shared, *master_tune);
             for slot in slots.iter_mut() {
                 slot.voice.advance(from, &context);
             }
@@ -894,7 +930,7 @@ impl Engine {
             Kind::PerNote { channel, key, id, keys } => {
                 let Self {
                     configuration,
-                    tuning,
+                    shared,
                     parts,
                     master_tune,
                     ..
@@ -903,7 +939,7 @@ impl Engine {
                     let PartState {
                         controls, slots, mono, ..
                     } = part;
-                    let context = controls.context(configuration, tuning, *master_tune);
+                    let context = controls.context(configuration, shared, *master_tune);
                     for slot in slots.iter_mut() {
                         if slot.playing() && slot.identity.is_some_and(|note| note.named(channel, key.get(), id)) {
                             slot.voice.set_per_note(keys, &context);
@@ -947,7 +983,7 @@ impl Engine {
             controls.lfo.set_delay(at, is.delay, rate);
         }
         let switched = old.patch.function.mono != controls.compiled.patch.function.mono;
-        let new = controls.context(&self.configuration, &self.tuning, self.master_tune);
+        let new = controls.context(&self.configuration, &self.shared, self.master_tune);
         let previous = Context {
             patch: &old.patch,
             note_shift: old.note_shift,
@@ -1022,7 +1058,7 @@ impl Engine {
     fn poly_glide(&mut self, part: usize, slot: usize, key: u8, at: Instant) -> Portamento {
         let Self {
             configuration,
-            tuning,
+            shared,
             parts,
             master_tune,
             ..
@@ -1038,7 +1074,7 @@ impl Engine {
                 glide(function, configuration, at, from, target)
             });
         }
-        let context = controls.context(configuration, tuning, *master_tune);
+        let context = controls.context(configuration, shared, *master_tune);
         for (other, held) in slots.iter_mut().enumerate() {
             let up = held.voice.note().is_some() && held.fading.is_none() && !(held.playing() && held.down);
             if other != slot && up {
@@ -1137,19 +1173,19 @@ impl Engine {
             let state = &mut self.parts[part];
             let context = state
                 .controls
-                .context(&self.configuration, &self.tuning, self.master_tune);
+                .context(&self.configuration, &self.shared, self.master_tune);
             state.slots[slot].voice.set_per_note(held.per_note, &context);
         } else {
             let portamento = self.mono_glide(part, identity.key, false, at);
             let Self {
                 configuration,
-                tuning,
+                shared,
                 parts,
                 master_tune,
                 ..
             } = self;
             let PartState { controls, slots, .. } = &mut parts[part];
-            let context = controls.context(configuration, tuning, *master_tune);
+            let context = controls.context(configuration, shared, *master_tune);
             let first = &mut slots[0];
             first
                 .voice
@@ -1172,7 +1208,7 @@ impl Engine {
         if !glides {
             return Portamento::Still;
         }
-        let context = controls.context(&self.configuration, &self.tuning, self.master_tune);
+        let context = controls.context(&self.configuration, &self.shared, self.master_tune);
         let target = controls.transposed(key, &self.configuration);
         moved(
             function,
@@ -1221,7 +1257,7 @@ impl Engine {
         let fresh = !self.parts[part].slots[slot].playing();
         let Self {
             configuration,
-            tuning,
+            shared,
             parts,
             master_tune,
             order,
@@ -1235,7 +1271,7 @@ impl Engine {
             controls.lfo.key_on(at, sync, delay, configuration.sample_rate);
         }
         let nth = controls.notes;
-        let context = controls.context(configuration, tuning, *master_tune);
+        let context = controls.context(configuration, shared, *master_tune);
         let held = &mut slots[slot];
         let note = Note {
             key: f64::from(identity.key),
@@ -1305,7 +1341,7 @@ impl Engine {
         let state = &self.parts[part];
         let context = state
             .controls
-            .context(&self.configuration, &self.tuning, self.master_tune);
+            .context(&self.configuration, &self.shared, self.master_tune);
         state.slots[slot].voice.loudest(at, &context)
     }
 
@@ -1367,7 +1403,7 @@ impl Engine {
     fn release(&mut self, part: usize, slot: usize, at: Instant) {
         let Self {
             configuration,
-            tuning,
+            shared,
             parts,
             master_tune,
             order,
@@ -1381,7 +1417,7 @@ impl Engine {
         if controls.sustain {
             held.sustained = true;
         } else {
-            let context = controls.context(configuration, tuning, *master_tune);
+            let context = controls.context(configuration, shared, *master_tune);
             held.voice.key_off(at, &context);
         }
     }
@@ -1391,7 +1427,7 @@ impl Engine {
     fn sustain(&mut self, part: usize, on: bool, at: Instant) {
         let Self {
             configuration,
-            tuning,
+            shared,
             parts,
             master_tune,
             ..
@@ -1401,7 +1437,7 @@ impl Engine {
         if on {
             return;
         }
-        let context = controls.context(configuration, tuning, *master_tune);
+        let context = controls.context(configuration, shared, *master_tune);
         for held in slots.iter_mut().filter(|slot| slot.sustained) {
             held.sustained = false;
             held.voice.key_off(at, &context);
@@ -1421,7 +1457,7 @@ impl Engine {
     fn output(&mut self, at: Instant) -> Option<f64> {
         let Self {
             configuration,
-            tuning,
+            shared,
             parts,
             master_tune,
             delay,
@@ -1437,7 +1473,7 @@ impl Engine {
                 output: pipe,
                 ..
             } = part;
-            let context = controls.context(configuration, tuning, *master_tune);
+            let context = controls.context(configuration, shared, *master_tune);
             let mut sum = 0.0;
             for slot in slots.iter_mut() {
                 let mut voice = slot.voice.output(at, &context);
@@ -1467,7 +1503,7 @@ impl Engine {
     fn end(&mut self, at: Instant) {
         let Self {
             configuration,
-            tuning,
+            shared,
             parts,
             master_tune,
             pool,
@@ -1476,7 +1512,7 @@ impl Engine {
         let glide = finite(configuration.level_glide_s * configuration.sample_rate);
         for part in parts.iter_mut() {
             let PartState { controls, slots, .. } = part;
-            let context = controls.context(configuration, tuning, *master_tune);
+            let context = controls.context(configuration, shared, *master_tune);
             for slot in slots.iter_mut() {
                 if let Some(start) = slot.fading {
                     if faded(start, at, glide) <= 0.0 || slot.voice.ended(at, &context) {

@@ -138,6 +138,7 @@ impl Rig {
             patch: &self.patch,
             configuration: &self.configuration,
             tuning: &self.tuning,
+            series: None,
             lfo: &self.lfo,
             note_shift: self.note_shift,
             pitch_controllers: self.pitch_controllers,
@@ -151,7 +152,7 @@ impl Rig {
 
     /// A voice of six operators from sample 0 on.
     fn voice(&self) -> Voice {
-        Voice::new(6, self.configuration.max_pieces, Instant::at(0)).expect("memory")
+        Voice::new(6, self.configuration.max_pieces, 0, Instant::at(0)).expect("memory")
     }
 
     /// The key k′ of a key (MATH §2.1).
@@ -1195,10 +1196,10 @@ fn idleness_leaves_a_sounding_voice_s_feedback_alone() {
 
 #[test]
 fn a_voice_without_room_for_its_patch_does_nothing() {
-    assert!(Voice::new(usize::MAX, 256, Instant::at(0)).is_none());
+    assert!(Voice::new(usize::MAX, 256, 0, Instant::at(0)).is_none());
     let rig = Rig::new(&[], &held(true));
     let context = rig.context();
-    let mut voice = Voice::new(5, 256, Instant::at(0)).expect("memory");
+    let mut voice = Voice::new(5, 256, 0, Instant::at(0)).expect("memory");
     voice.key_on(Instant::at(0), note(60.0, 100.0, 0.0), Portamento::Still, 0, &context);
     assert!(voice.note().is_none() && !voice.held());
     assert_eq!(step(&mut voice, &context, 1), 0.0);

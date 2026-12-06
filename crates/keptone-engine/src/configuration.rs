@@ -9,17 +9,20 @@
 //! The engine's configuration: the settings of docs/MATH.md §17 that the
 //! engine takes, typed, from those of the native state
 //! (`keptone_model::settings`), with the host's rate and the engine's, fixed
-//! when the engine is prepared (DESIGN §5); and the settings whose values
-//! milestone M3 does not compute, which it refuses by name, so that no render
+//! when the engine is prepared (DESIGN §5); and the settings whose values the
+//! engine does not compute yet, which it refuses by name, so that no render
 //! differs silently from MATH (DESIGN §16).
 
-use keptone_math::MinMax;
+use core::f64::consts::LOG2_10;
+
+use keptone_math::{MinMax, exp2};
 use keptone_model::settings::{self, Settings, Value};
 
 use crate::binary64::scaled;
 
 use crate::eg::RateLaw;
 use crate::eg::envelope;
+use crate::feedback::Band;
 use crate::pitch::{FixedDetune, TransposeOctave};
 
 /// What a setting is: on or off, a choice's index, a number or an integer.
@@ -95,6 +98,11 @@ pub enum Refusal {
     /// made: their memory cannot be had, or a windowed stage would pass the
     /// 2²⁰ taps a half that its stopband's bound reaches.
     Decimators,
+    /// The table of the Kapteyn coefficients that the settings ask for (MATH
+    /// §9.5), which cannot be made: its terms, its DFT's phases or its points
+    /// pass what `keptone-math::kapteyn` allows, `feedback.series_beta_max`
+    /// near 1 and `feedback.series_epsilon` small.
+    Series,
 }
 
 /// Where a voice's oscillators start when OSC KEY SYNC is off (MATH §2.5):
@@ -157,6 +165,13 @@ pub struct Feedback {
     pub max_substeps: u32,
     /// `feedback.substep_factor`.
     pub substep_factor: u32,
+    /// `feedback.series_epsilon`, the tail of the Kapteyn coefficients that
+    /// the table leaves out (MATH §9.5).
+    pub series_epsilon: f64,
+    /// The band-limited form's settings: `feedback.series_beta_max`,
+    /// `feedback.series_taper`, `feedback.series_blend` and `alias.epsilon`'s
+    /// amplitude.
+    pub band: Band,
 }
 
 impl Feedback {
@@ -174,18 +189,28 @@ impl Feedback {
             relaxation_onset: number(settings, "feedback.relaxation_onset", 0.9),
             max_substeps: iterations(settings, "feedback.max_substeps", 64),
             substep_factor: iterations(settings, "feedback.substep_factor", 2),
+            series_epsilon: number(settings, "feedback.series_epsilon", f64::EPSILON / 2.0),
+            band: Band {
+                beta_max: number(settings, "feedback.series_beta_max", 0.8),
+                taper: number(settings, "feedback.series_taper", 0.1),
+                blend: number(settings, "feedback.series_blend", 0.05),
+                // 10^(ε/20) = 2^x, x = ε·log₂10/20, within (1.39|x| + 2)u of
+                // itself where it is normal: the constant's and the product's
+                // roundings move x by 2u|x|, which moves 2^x by ln 2 times
+                // that, and exp2 errs by 0.93 ulp.
+                alias: exp2(number(settings, "alias.epsilon", -180.0) * (LOG2_10 / 20.0)),
+            },
         }
     }
 }
 
 /// The first setting, in MATH §17's order, whose value the engine does not
-/// compute yet (DESIGN §16): each of these four must have the one value that
+/// compute yet (DESIGN §16): each of these three must have the one value that
 /// it computes.
 fn refused(settings: &Settings) -> Option<Refusal> {
     [
         ("tuning.source", Value::Choice(0)),
         ("graph.operators", Value::Integer(6)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
         ("adaa.order", Value::Choice(0)),
     ]
     .into_iter()
@@ -383,10 +408,9 @@ pub struct Configuration {
 impl Configuration {
     /// The configuration of a host rate and a set of settings, or the reason it
     /// is refused: a host rate that is not finite and above 0; the first in
-    /// MATH §17's order of `adaa.order` above 0, `feedback.series_beta_max`
-    /// above 0, `tuning.source` other than `12-tet` and `graph.operators`
-    /// other than 6, whose values the engine does not compute yet (DESIGN
-    /// §16); and, where `engine.oversampling` is above 1, `output.passband_hz`
+    /// MATH §17's order of `adaa.order` above 0, `tuning.source` other than
+    /// `12-tet` and `graph.operators` other than 6, whose values the engine
+    /// does not compute yet (DESIGN §16); and, where `engine.oversampling` is above 1, `output.passband_hz`
     /// at or above half the host's rate, which leaves the last decimator no
     /// transition (MATH §11.2).
     ///

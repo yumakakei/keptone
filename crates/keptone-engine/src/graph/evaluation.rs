@@ -35,6 +35,7 @@
 
 use std::f64::consts::TAU;
 
+use keptone_math::kapteyn::Table;
 use keptone_math::{MinMax, cos2pi, sin2pi};
 use keptone_model::graph::{Graph, Kind};
 
@@ -47,6 +48,29 @@ use crate::pieces::copied;
 
 /// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
 const TINY: f64 = f64::from_bits((1023 - 500) << 52);
+
+/// What a self-loop's band-limited form takes at an instant (MATH §9.5): the
+/// table of the Kapteyn coefficients, room for an instant's coefficients, and
+/// an operator's frequency there in cycles an engine sample, by its index,
+/// which the form asks for only where it may apply.
+pub struct Series<'a> {
+    /// The table of the coefficients.
+    pub table: &'a Table,
+    /// Room for an instant's coefficients, the table's terms at most.
+    pub room: &'a mut [f64],
+    /// An operator's frequency at the instant in cycles an engine sample.
+    pub frequency: &'a dyn Fn(usize) -> f64,
+}
+
+impl core::fmt::Debug for Series<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("Series")
+            .field("table", &self.table)
+            .field("room", &self.room.len())
+            .finish_non_exhaustive()
+    }
+}
 
 /// A modulator of an operator: the operator whose output adds to its phase,
 /// and whether the edge is its stage's feedback edge, whose term the stage's
@@ -400,10 +424,13 @@ impl Plan {
     ///   is at most `feedback.beta_clamp`.
     ///
     /// A self-loop's delay-free solution is Kepler's equation's
-    /// ([`feedback::point`], [`feedback::clamped`]); a loop's is
+    /// ([`feedback::point`], at β clamped under `clamp`); a loop's is
     /// `crate::feedback`'s Newton iteration from the previous sample's yᵇ, 0
-    /// for a renewed memory. Where `outputs` or the memory holds fewer
-    /// operators than the plan, nothing is written and the sum is 0.
+    /// for a renewed memory. Where the series is given, a self-loop that
+    /// nothing else modulates takes the band-limited form where its delay-free
+    /// solution stands, [`feedback::band_limited`] from that solution, while Y
+    /// is still the solution (MATH §9.5). Where `outputs` or the memory holds
+    /// fewer operators than the plan, nothing is written and the sum is 0.
     ///
     /// θ + μ rounds within u|θ + μ| turns, μ's sum within (m − 1)u of its m
     /// terms' magnitudes and κ's product within u, sin2pi within 1.46u and the
@@ -416,6 +443,7 @@ impl Plan {
         memory: &mut Memory,
         at: impl Fn(usize) -> (f64, f64),
         settings: &Feedback,
+        mut series: Option<Series<'_>>,
         outputs: &mut [f64],
     ) -> f64 {
         let count = self.operators();
@@ -434,7 +462,7 @@ impl Plan {
                         outputs[k] = 0.0;
                     }
                 }
-                Stage::Feedback(stage) => self.feedback(stage, memory, &at, settings, outputs),
+                Stage::Feedback(stage) => self.feedback(stage, memory, &at, settings, &mut series, outputs),
             }
         }
         self.carriers
@@ -450,6 +478,7 @@ impl Plan {
         memory: &mut Memory,
         at: &impl Fn(usize) -> (f64, f64),
         settings: &Feedback,
+        series: &mut Option<Series<'_>>,
         outputs: &mut [f64],
     ) {
         let count = self.operators();
@@ -476,7 +505,7 @@ impl Plan {
                 if lagging[to] {
                     self.feed(stage, stage.kappa, lagged[to], at, scratch, slopes, outputs);
                 } else if single {
-                    lagged[to] = self.kepler(stage, at, settings, None, outputs);
+                    lagged[to] = self.kepler(stage, at, settings, None, series, outputs);
                 } else {
                     lagged[to] = self.solve(stage, stage.kappa, lagged[to], at, settings, scratch, slopes);
                     self.feed(stage, stage.kappa, lagged[to], at, scratch, slopes, outputs);
@@ -490,7 +519,7 @@ impl Plan {
             }
             FeedbackModel::Clamp => {
                 if single {
-                    lagged[to] = self.kepler(stage, at, settings, Some(settings.beta_clamp), outputs);
+                    lagged[to] = self.kepler(stage, at, settings, Some(settings.beta_clamp), series, outputs);
                 } else {
                     let magnitude = loop_gain.abs();
                     let kappa = if magnitude > settings.beta_clamp {
@@ -508,25 +537,44 @@ impl Plan {
 
     /// A self-loop's delay-free solution at the instant, Kepler's equation's
     /// at θ + μ, its modulators' outputs but its own in μ, with |β| clamped
-    /// where a clamp is given, written into outputs and given.
+    /// where a clamp is given, which it gives; its output, written into
+    /// outputs, is that solution, or the band-limited form where the series is
+    /// given, nothing else modulates the operator and |β| lies below
+    /// `feedback.series_beta_max` (MATH §9.5).
     fn kepler(
         &self,
         stage: &Loop,
         at: &impl Fn(usize) -> (f64, f64),
         settings: &Feedback,
         clamp: Option<f64>,
+        series: &mut Option<Series<'_>>,
         outputs: &mut [f64],
     ) -> f64 {
         let to = stage.to;
         let (phase, gain) = at(to);
         let turns = phase + self.modulation(to, outputs, 0.0, 0.0);
         let beta = feedback::beta(stage.kappa, gain);
-        let output = match clamp {
-            Some(clamp) => feedback::clamped(turns, gain, beta, clamp, settings.max_iterations),
-            None => feedback::point(turns, gain, beta, settings.max_iterations),
+        let beta = clamp.map_or(beta, |clamp| beta.clamp(-clamp, clamp));
+        let point = feedback::point(turns, gain, beta, settings.max_iterations);
+        outputs[to] = match series {
+            Some(series) if beta.abs() < settings.band.beta_max && self.unmodulated(to) => feedback::band_limited(
+                point,
+                turns,
+                gain,
+                beta,
+                (series.frequency)(to),
+                &settings.band,
+                series.table,
+                series.room,
+            ),
+            _ => point,
         };
-        outputs[to] = output;
-        output
+        point
+    }
+
+    /// Whether nothing but its own feedback edge modulates an operator.
+    fn unmodulated(&self, k: usize) -> bool {
+        self.modulators_of(k).iter().all(|modulator| modulator.feedback)
     }
 
     /// A loop's delay-free solution yᵇ at the instant, at a κ, from a start,

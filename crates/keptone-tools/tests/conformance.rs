@@ -190,13 +190,13 @@ fn every_patch_plays_in_a_render() {
 
 #[test]
 fn a_render_in_two_processes_writes_the_same_bytes() {
-    // The engine of milestone M3 runs on the thread that calls it, with none
-    // of its own: two processes, the second in blocks drawn at random, and the
-    // bytes of the render in this one.
+    // The engine runs on the thread that calls it, with none of its own: two
+    // processes, the second in blocks drawn at random, and the bytes of the
+    // render in this one, the table of the Kapteyn coefficients built in each.
     let case = cases()
         .into_iter()
-        .find(|case| case.name == "feedback")
-        .expect("render.feedback");
+        .find(|case| case.name == "feedback-series")
+        .expect("render.feedback-series");
     let binary = env!("CARGO_BIN_EXE_keptone-tools");
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     for (blocks, file) in [("512", "conformance-512.wav"), ("random:11", "conformance-random.wav")] {

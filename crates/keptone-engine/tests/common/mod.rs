@@ -108,8 +108,11 @@ impl Random {
 }
 
 /// Settings drawn within their bounds, each one in three at its default:
-/// those that milestone M3 does not compute at its values (DESIGN §16), the
-/// counts small enough for a quick render.
+/// those that the engine does not compute yet at its values (DESIGN §16),
+/// `feedback.series_beta_max` at 0, which spares each render the table of the
+/// Kapteyn coefficients and keeps the draws of the edges that
+/// tests/finiteness.rs renders (it draws the series apart), and the counts
+/// small enough for a quick render.
 pub fn drawn_settings(random: &mut Random) -> Settings {
     let mut settings = Settings::new();
     for (number, spec) in (0_u16..).zip(&SPECS) {
@@ -126,8 +129,8 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             // settings, the rate, the parts and the input, is the one that the
             // seeds of tests/finiteness.rs's edges were found with.
             "feedback.substep_factor" => Value::Integer(1 + Random(random.0 ^ 0x6a09_e667_f3bc_c908).below(3)),
-            // The series' and the equaliser's, which milestone M3 does not
-            // compute, at their defaults, drawing nothing.
+            // The series' and the equaliser's at their defaults, drawing
+            // nothing.
             "feedback.series_taper"
             | "feedback.series_blend"
             | "adaa.droop_eq_max_db"
@@ -330,9 +333,16 @@ pub struct Drawn {
 /// The drawn render of a seed over so many samples; a configuration that the
 /// engine refuses, as one beyond memory, is drawn again.
 pub fn drawn(seed: u64, samples: u64) -> Drawn {
+    drawn_with(seed, samples, |_| {})
+}
+
+/// A render drawn as [`drawn`] draws it, its settings changed as given once
+/// they are drawn.
+pub fn drawn_with(seed: u64, samples: u64, change: impl Fn(&mut Settings)) -> Drawn {
     let mut random = Random(seed);
     loop {
-        let settings = drawn_settings(&mut random);
+        let mut settings = drawn_settings(&mut random);
+        change(&mut settings);
         let rate = [8000.0, 22_050.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0, 384_000.0][random.index(7)];
         let parts: Vec<Part> = (0..2).map(|_| drawn_part(&mut random)).collect();
         let Ok(engine) = Engine::new(&settings, rate, &parts) else {

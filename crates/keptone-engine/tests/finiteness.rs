@@ -12,13 +12,15 @@
 //! within their bounds, at host rates from 8 kHz to 384 kHz, played by random
 //! input whose numbers are drawn so too and that brings in new compiled
 //! patches drawn so, rendered in blocks of random lengths: every sample of
-//! the output is finite.
+//! the output is finite; and so with the band-limited form of the self-loops
+//! (MATH §9.5), its taper and blend drawn, wherever it applies.
 
 mod common;
 
-use common::{Drawn, Random, drawn};
+use common::{Drawn, Random, drawn, drawn_with};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Kind};
+use keptone_model::settings::{self, Settings, Value};
 
 /// Renders the events over so many samples from the engine's next, in blocks
 /// of random lengths, the compiled parts given, and asserts that every sample
@@ -100,5 +102,43 @@ fn more_drawn_renders_are_finite() {
 fn still_more_drawn_renders_are_finite() {
     for seed in 41..=60 {
         drawn_render(seed, 3000);
+    }
+}
+
+/// The band-limited form's settings drawn from a stream of the seed's own:
+/// `feedback.series_beta_max` at 0.3, 0.5 or 0.8, whose tables are quick to
+/// build, `feedback.series_epsilon` at its default, the taper and the blend
+/// anywhere in [0, 1), and `alias.epsilon` at binary64's least, so that the
+/// series stands wherever |β| allows it, whatever its tail.
+fn series(seed: u64) -> impl Fn(&mut Settings) {
+    move |settings: &mut Settings| {
+        let mut random = Random(seed ^ 0xbb67_ae85_84ca_a73b);
+        let beta_max = [0.3, 0.5, 0.8][random.index(3)];
+        for (name, value) in [
+            ("feedback.series_beta_max", Value::Number(beta_max)),
+            ("feedback.series_epsilon", Value::Number(f64::EPSILON / 2.0)),
+            ("feedback.series_taper", Value::Number(0.999 * random.unit())),
+            ("feedback.series_blend", Value::Number(0.999 * random.unit())),
+            ("alias.epsilon", Value::Number(f64::MIN)),
+        ] {
+            assert!(
+                settings.set(settings::number_of(name).expect("a setting"), value),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn drawn_renders_with_the_series_are_finite() {
+    for seed in 61..=72 {
+        let Drawn {
+            mut engine,
+            mut patches,
+            events,
+            label,
+            mut random,
+        } = drawn_with(seed, 3000, series(seed));
+        render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
     }
 }

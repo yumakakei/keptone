@@ -24,10 +24,11 @@
 
 use std::f64::consts::TAU;
 
+use keptone_math::kapteyn::{self, Table, tail_bound};
 use keptone_math::kepler;
 use keptone_math::{MinMax, cos2pi, sin2pi};
 
-use crate::binary64::{finite, scaled};
+use crate::binary64::{finite, floor_count, scaled};
 use crate::steps::between;
 
 /// 2⁻⁷, κ at FB 1, the slope of its first step.
@@ -97,6 +98,125 @@ pub fn point(phase: f64, gain: f64, beta: f64, max_iterations: u32) -> f64 {
 #[must_use]
 pub fn clamped(phase: f64, gain: f64, beta: f64, beta_clamp: f64, max_iterations: u32) -> f64 {
     point(phase, gain, beta.clamp(-beta_clamp, beta_clamp), max_iterations)
+}
+
+/// The settings of the band-limited form of MATH §9.5.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Band {
+    /// `feedback.series_beta_max`: the form takes a |β| below it.
+    pub beta_max: f64,
+    /// `feedback.series_taper`, the taper τ.
+    pub taper: f64,
+    /// `feedback.series_blend`, the blend's width b.
+    pub blend: f64,
+    /// 10^(`alias.epsilon`/20): the amplitude, relative to the operator's gain,
+    /// below which the series' tail beyond its taper's start lets the point
+    /// form stand for the series.
+    pub alias: f64,
+}
+
+/// The weight w of a harmonic at x cycles an engine sample under a taper τ
+/// (MATH §9.5): 1 up to (1 − τ)/2, then a raised cosine,
+/// (1 + cos 2π(x − (1 − τ)/2)/τ)/2, from 1 there to 0 at 1/2, and 0 from 1/2
+/// on; with τ = 0, 1 up to 1/2 and at it, the harmonic at the Nyquist
+/// frequency kept whole. Exactly 1 and 0 at the ends; between them within 8u
+/// of its value at the binary64 x and τ, the cosine's argument rounding thrice
+/// within half a turn and the cosine within 1.46u.
+#[must_use]
+pub fn taper(x: f64, taper: f64) -> f64 {
+    let start = 0.5 * (1.0 - taper);
+    if x <= start {
+        1.0
+    } else if x >= 0.5 {
+        0.0
+    } else {
+        f64::midpoint(1.0, cos2pi((x - start) / taper))
+    }
+}
+
+/// The blend's weight at |β| (MATH §9.5): 1 up to βₘₐₓ − b, then a raised
+/// cosine, (1 + cos π(|β| − βₘₐₓ + b)/b)/2, from 1 there to 0 at βₘₐₓ, and 0
+/// from βₘₐₓ on; with b = 0, 1 below βₘₐₓ. Exactly 1 and 0 at the ends; between
+/// them within 8u of its value at the binary64 |β|, βₘₐₓ and b.
+#[must_use]
+pub fn blend(magnitude: f64, beta_max: f64, blend: f64) -> f64 {
+    let start = beta_max - blend;
+    if magnitude >= beta_max {
+        0.0
+    } else if magnitude <= start {
+        1.0
+    } else {
+        f64::midpoint(1.0, cos2pi(0.5 * ((magnitude - start) / blend)))
+    }
+}
+
+/// A self-loop's output by MATH §9.5's band-limited form, at an instant at
+/// which nothing but its own output modulates it, from its point form's output
+/// there (§9.4, at β clamped where the model clamps it), its phase θ in turns,
+/// its gain g, its loop gain β and its frequency ν in cycles an engine sample,
+/// whose sign it ignores: the point form where |β| is at or above βₘₐₓ, where
+/// ν is 0 or not a number, and where the tail bound beyond the taper's start,
+/// Σ over n > Nₜ = max(⌊(1 − τ)/(2ν)⌋, 1) of |aₙ(|β|)| ([`tail_bound`]), lies
+/// below the alias amplitude, the two forms then differing by less than that
+/// times |g|; and otherwise the series g Σ aₙ(β) wₙ sin 2πnθ to
+/// n = min(max(⌊1/(2ν)⌋, 1), N), N the table's terms, aₙ from the table, w₁ = 1
+/// and wₙ = w(nν) from n = 2 on, w the [`taper`], and for a negative β
+/// −g Σ aₙ(|β|) wₙ sin 2πn(θ − 1/2), blended with the point form by the
+/// [`blend`]'s weight: point + weight·(series − point). The fundamental keeps
+/// its weight of 1 at every frequency, past the Nyquist frequency too, where
+/// it aliases as the plain operator's sine does, so that the form tends to
+/// that operator, g sin 2πθ, as β falls to 0. `room` holds the coefficients,
+/// as many as it has room for.
+///
+/// Each coefficient gaₙwₙ is within 2u of itself and the weight's 8u of the
+/// product, the table's aₙ as `keptone_math::kapteyn::Table` gives it; their
+/// sum within u(8.8A + 3.5B), A = Σ n|gaₙw| ≤ |g|/(1 − |β|) and B ≤ A, so
+/// within 12.3u|g|/(1 − |β|) (`keptone_math::kapteyn::series`); the blend's
+/// difference and fused step within u of themselves and its weight's 8u of the
+/// difference. Each operation that can overflow takes binary64's largest
+/// finite number (MATH §0.5); it allocates nothing.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the form takes the point form, the operator's state and the table"
+)]
+#[must_use]
+pub fn band_limited(
+    point: f64,
+    phase: f64,
+    gain: f64,
+    beta: f64,
+    frequency: f64,
+    band: &Band,
+    table: &Table,
+    room: &mut [f64],
+) -> f64 {
+    let (magnitude, nu) = (beta.abs(), frequency.abs());
+    if !(magnitude < band.beta_max && magnitude <= table.beta_max() && nu > 0.0) {
+        return point;
+    }
+    // The fundamental, which the taper leaves whole, is always among the terms
+    // that the series sums.
+    if tail_bound(magnitude, floor_count(0.5 * (1.0 - band.taper) / nu).max(1)) < band.alias {
+        return point;
+    }
+    let harmonics = usize::try_from(floor_count(0.5 / nu)).unwrap_or(usize::MAX).max(1);
+    let count = harmonics.min(room.len()).min(table.len());
+    let room = &mut room[..count];
+    let Some(held) = table.coefficients(magnitude, room) else {
+        return point;
+    };
+    let scale = if beta < 0.0 { -gain } else { gain };
+    for (n, coefficient) in (1_u32..).zip(room.iter_mut()) {
+        let weight = if n == 1 {
+            1.0
+        } else {
+            taper(f64::from(n) * nu, band.taper)
+        };
+        *coefficient = finite(scale * *coefficient) * weight;
+    }
+    let turns = if beta < 0.0 { phase - 0.5 } else { phase };
+    let series = finite(kapteyn::series(&room[..held], turns));
+    finite(blend(magnitude, band.beta_max, band.blend).mul_add(finite(series - point), point))
 }
 
 /// `feedback.model = dx7-discrete` (MATH §9.6), the DX7's recurrence of §9.1 at
