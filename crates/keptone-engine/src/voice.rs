@@ -45,14 +45,14 @@ use keptone_model::voice::Mode;
 use crate::binary64::{finite, same};
 use crate::compile::{CompiledFunction, CompiledOperator, CompiledPatch};
 use crate::configuration::{
-    AlgorithmScope, Configuration, FeedbackModel, FreePhaseStart, LfoScope, Modulation, Normalization, RateKey,
-    ScalingKey,
+    AlgorithmScope, Configuration, Feedback, FeedbackModel, FreePhaseStart, LfoScope, Modulation, Normalization,
+    RateKey, ScalingKey,
 };
 use crate::control::{Limited, kept, lowering, modulation};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, Envelope, Stage};
 use crate::feedback::beta;
-use crate::graph::evaluation::{Lag, Memory, Plan, Sampled, Series};
+use crate::graph::evaluation::{Lag, Memory, Plan, Recorded, Sampled, Series};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
@@ -715,19 +715,22 @@ impl State {
     /// integrated, into `out` (see [`Voice::within`]).
     fn within(&mut self, samples: f64, out: &mut [(f64, f64)], context: &Context<'_>) {
         let count = context.patch.operators.len().min(out.len()).min(self.operators.len());
-        self.within_of(samples, 0..count, out, context);
+        self.within_of(samples, 0..count, out, &mut [], context);
     }
 
     /// The θ and g of the operators `operators` at τ samples into the last
     /// sample that it integrated, into `out` in their order: at 0 from their
     /// states at the sample's start, at 1 at its end before its events, and
     /// between them from their states at the start run over the part of the
-    /// sample up to τ, as the sample itself is walked and run.
+    /// sample up to τ, as the sample itself is walked and run; there, each
+    /// phase's increment over that part into `steps` in the same order, as far
+    /// as it reaches.
     fn within_of(
         &mut self,
         samples: f64,
         operators: impl IntoIterator<Item = usize>,
         out: &mut [(f64, f64)],
+        steps: &mut [f64],
         context: &Context<'_>,
     ) {
         let (patch, configuration) = (context.patch, context.configuration);
@@ -760,12 +763,14 @@ impl State {
             &moving,
             context,
         );
-        for (slot, k) in operators {
+        for (position, (slot, k)) in operators.enumerate() {
             let compiled = &patch.operators[k];
             let mut operator = self.saved[k];
-            operator
-                .phase
-                .advance(increment(&self.span_parts, compiled, self.constant(k, context), rate));
+            let step = increment(&self.span_parts, compiled, self.constant(k, context), rate);
+            operator.phase.advance(step);
+            if let Some(slot) = steps.get_mut(position) {
+                *slot = step;
+            }
             operator.envelope.run(
                 from,
                 &self.span_keys,
@@ -790,6 +795,40 @@ pub(crate) fn faded(start: Instant, at: Instant, glide: f64) -> f64 {
     (1.0 - at.samples_since(start).at_least(0.0) / glide).at_least(0.0)
 }
 
+/// A voice's operators' outputs under a kernel, into `outputs`, and the
+/// carriers' sum, each component at its own instant from the records of a
+/// ring that follow the output's instant `at`, `last` the latest recorded
+/// ([`Plan::averaged`]): 0, `outputs` set to 0 and nothing that the kernels
+/// keep moved, where none of the records that its components take sounds there
+/// or sounded over its sample; a record beyond `last` is taken as one where
+/// the voice did not sound.
+fn averaged(
+    plan: &Plan,
+    records: &[Record],
+    last: Option<u64>,
+    at: Instant,
+    memory: &mut Memory,
+    feedback: &Feedback,
+    outputs: &mut [f64],
+) -> f64 {
+    let depth = u64::try_from(records.len()).unwrap_or(u64::MAX).max(1);
+    let (base, last) = (at.sample(), last.unwrap_or(0));
+    let record_at = |j: u64| {
+        let sample = base.saturating_add(j);
+        (sample <= last).then(|| &records[usize::try_from(sample % depth).unwrap_or(0)])
+    };
+    let reach = plan.reach().div_ceil(2);
+    if !(0..=reach)
+        .filter_map(record_at)
+        .any(|recorded| recorded.sounds || recorded.sounded)
+    {
+        outputs.fill(0.0);
+        return 0.0;
+    }
+    let recorded = |k: usize, j: u64| record_at(j).map_or_default(|record| record.of(k));
+    plan.averaged(memory, recorded, feedback, outputs)
+}
+
 /// What a voice records of an engine sample for its evaluation (MATH §9.6,
 /// §10.5), which takes the sample at an instant after its own: the
 /// relaxation's record of the sample, its operators' θ and g at its instant
@@ -799,9 +838,11 @@ pub(crate) fn faded(start: Instant, at: Instant, glide: f64) -> f64 {
 /// graph that it takes.
 #[derive(Debug, Clone)]
 struct Record {
-    /// Whether the voice sounded over the sample and recorded the relaxation's
-    /// values.
-    integrated: bool,
+    /// Whether the voice sounded over the sample and recorded what its
+    /// evaluation takes of it: under the relaxation its record of the sample,
+    /// and under a kernel (MATH §10) its operators' θ and g at the sample's end
+    /// before its events, in `end`, and their increments.
+    sounded: bool,
     /// Its operators' θ and g at the sample's start, after the events there.
     start: Vec<(f64, f64)>,
     /// At its end, before its events.
@@ -833,6 +874,12 @@ struct Record {
     /// Where the fade of a voice that another part took started, at its
     /// instant (MATH §13.2), none for a voice that no part has taken.
     fading: Option<Instant>,
+    /// Each operator's phase increment over the sample.
+    step: Vec<f64>,
+    /// Under ADAA-1, each operator's θ and g at the sample's middle.
+    middle: Vec<(f64, f64)>,
+    /// Its phase's increment over the sample's first half.
+    first: Vec<f64>,
 }
 
 impl Record {
@@ -840,7 +887,7 @@ impl Record {
     /// substeps a sample, none where its memory cannot be had.
     fn new(operators: usize, steps: u32) -> Option<Self> {
         Some(Self {
-            integrated: false,
+            sounded: false,
             start: filled(operators, (0.0, 0.0))?,
             end: filled(operators, (0.0, 0.0))?,
             lags: filled(operators, Lag::default())?,
@@ -856,12 +903,39 @@ impl Record {
             fresh: false,
             plan: None,
             fading: None,
+            step: filled(operators, 0.0)?,
+            middle: filled(operators, (0.0, 0.0))?,
+            first: filled(operators, 0.0)?,
         })
+    }
+
+    /// What it holds of operator k as a kernel takes it ([`Recorded`]): its
+    /// values after the events where the voice sounds there, and the rest where
+    /// it sounded over the sample, each 0 otherwise.
+    fn of(&self, k: usize) -> Recorded {
+        let after = if self.sounds {
+            self.values.get(k).copied().unwrap_or_default()
+        } else {
+            (0.0, 0.0)
+        };
+        if !self.sounded {
+            return Recorded {
+                after,
+                ..Recorded::default()
+            };
+        }
+        Recorded {
+            after,
+            before: self.end.get(k).copied().unwrap_or_default(),
+            step: self.step.get(k).copied().unwrap_or(0.0),
+            middle: self.middle.get(k).copied().unwrap_or_default(),
+            first: self.first.get(k).copied().unwrap_or(0.0),
+        }
     }
 
     /// Opened for a sample: nothing recorded of it yet.
     fn open(&mut self) {
-        self.integrated = false;
+        self.sounded = false;
         self.used = 0;
         self.sounds = false;
         self.renewed.fill(false);
@@ -1011,6 +1085,17 @@ impl Voice {
     #[must_use]
     pub const fn ending(&self) -> Option<Instant> {
         self.state.ended
+    }
+
+    /// What it recorded of operator k at an instant that its ring holds, as a
+    /// kernel of MATH §10 takes it ([`Recorded`]), as MATH §16's suites read
+    /// it: none after its last record or before the first that its ring still
+    /// holds.
+    #[must_use]
+    pub fn recorded(&self, k: usize, at: Instant) -> Option<Recorded> {
+        let (last, sample) = (self.recorded?, at.sample());
+        let depth = u64::try_from(self.records.len()).ok()?;
+        (sample <= last && last - sample < depth).then(|| self.records[self.slot(at)].of(k))
     }
 
     /// Its operators' outputs at the instant of its last evaluation, OP1
@@ -1502,15 +1587,38 @@ impl Voice {
             AlgorithmScope::Patch => &patch.plan,
         };
         let feedback = &configuration.feedback;
-        if feedback.model != FeedbackModel::Relaxation {
+        let order = configuration.kernel.order;
+        let relaxation = feedback.model == FeedbackModel::Relaxation;
+        if !relaxation && order == 0 {
+            return;
+        }
+        let record = &mut self.records[index];
+        state.within(1.0, &mut record.end[..count], context);
+        if order > 0 {
+            // What the kernels take of the sample (MATH §10.1, §10.4): each
+            // phase's increment over it, and under ADAA-1 θ and g at its middle
+            // with the increment over its first half.
+            for (step, operator) in record.step.iter_mut().zip(&state.operators[..count]) {
+                *step = operator.step;
+            }
+            if order == 1 {
+                state.within_of(
+                    0.5,
+                    0..count,
+                    &mut record.middle[..count],
+                    &mut record.first[..count],
+                    context,
+                );
+            }
+            record.sounded = true;
+        }
+        if !relaxation {
             return;
         }
         // What the relaxation takes of the sample, recorded: θ and g at its
         // two ends, each feedback stage's lag, and the stages' operators' θ
         // and g at their substeps' instants.
-        let record = &mut self.records[index];
         state.within(0.0, &mut record.start[..count], context);
-        state.within(1.0, &mut record.end[..count], context);
         plan.lags(&record.start, &record.end, feedback, rate, &mut record.lags);
         let mut first = 0_usize;
         for (order, lag) in plan.feedback_stages().zip(&record.lags) {
@@ -1526,12 +1634,13 @@ impl Voice {
                     f64::from(j) / f64::from(lag.steps),
                     order.iter().copied(),
                     slots,
+                    &mut [],
                     context,
                 );
             }
         }
         record.used = first;
-        record.integrated = true;
+        record.sounded = true;
     }
 
     /// Its operators' θ in turns and gains g at τ samples into the last sample
@@ -1596,19 +1705,22 @@ impl Voice {
     /// §14), an instant whose record its ring still holds: the relaxation's
     /// lags over the sample by the graph that held over it (§9.6); then what
     /// the events there did to its evaluation, the stages whose feedback they
-    /// start anew and the graph that they give it; then its operators' θ and g
-    /// there through that graph, the feedback as `feedback.model` says, and
-    /// the carriers' sum divided by their count or its square root as
-    /// `output.carrier_normalization` says, switched off or not; 0 where it
-    /// does not sound there. Its count of silent samples goes on, and once it
-    /// reaches ⌈`engine.idle_s`·fₑ⌉ its feedback's states are set to 0
-    /// (§13.4).
+    /// start anew, the graph that they give it and the kernels that the graph
+    /// restarts (§10.9); then its operators' outputs through that graph, the
+    /// feedback as `feedback.model` says: without a kernel from their θ and g
+    /// there, and under one each component at its own instant from the records
+    /// that follow, as far as the plan's [`Plan::reach`] goes, which the ring
+    /// must hold ([`Plan::averaged`]); and the carriers' sum divided by their
+    /// count or its square root as `output.carrier_normalization` says,
+    /// switched off or not; 0 where it does not sound there. Its count of
+    /// silent samples goes on, and once it reaches ⌈`engine.idle_s`·fₑ⌉ its
+    /// feedback's states are set to 0 (§13.4).
     pub fn evaluate(&mut self, at: Instant, context: &Context<'_>) -> f64 {
         let configuration = context.configuration;
         let (feedback, rate) = (&configuration.feedback, configuration.sample_rate);
         self.evaluated = Some(at.sample());
         let record = &self.records[self.slot(at)];
-        if record.integrated {
+        if record.sounded {
             let sampled = Sampled {
                 start: &record.start,
                 end: &record.end,
@@ -1622,26 +1734,43 @@ impl Voice {
             self.silent = 0.0;
         }
         if let Some(slot) = record.plan {
+            self.memory.restart(&self.plans[self.evaluating], &self.plans[slot]);
             self.evaluating = slot;
         }
         self.sounding = record.sounds;
-        if !record.sounds {
-            return 0.0;
-        }
         let plan = &self.plans[self.evaluating];
-        let frequency = |k: usize| record.frequencies.get(k).copied().unwrap_or(0.0);
-        let series = context.series.map(|table| Series {
-            table,
-            room: &mut self.room,
-            frequency: &frequency,
-        });
-        let sum = plan.output(
-            &mut self.memory,
-            |k| record.values[k],
-            feedback,
-            series,
-            &mut self.outputs,
-        );
+        let sum = if plan.kernel().order > 0 {
+            let sum = averaged(
+                plan,
+                &self.records,
+                self.recorded,
+                at,
+                &mut self.memory,
+                feedback,
+                &mut self.outputs,
+            );
+            if !record.sounds {
+                return 0.0;
+            }
+            sum
+        } else {
+            if !record.sounds {
+                return 0.0;
+            }
+            let frequency = |k: usize| record.frequencies.get(k).copied().unwrap_or(0.0);
+            let series = context.series.map(|table| Series {
+                table,
+                room: &mut self.room,
+                frequency: &frequency,
+            });
+            plan.output(
+                &mut self.memory,
+                |k| record.values[k],
+                feedback,
+                series,
+                &mut self.outputs,
+            )
+        };
         let count = context.patch.operators.len().min(record.values.len());
         if record.values[..count].iter().all(|&(_, gain)| gain == 0.0) {
             self.silent += 1.0;

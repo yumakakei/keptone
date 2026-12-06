@@ -250,7 +250,13 @@ impl CompiledPatch {
             })
             .collect();
         let components = components(&graph);
-        let plan = Plan::new(&graph, &components, &feedback);
+        let plan = Plan::aligned(
+            &graph,
+            &components,
+            &feedback,
+            configuration.kernel,
+            configuration.operators,
+        );
         Self {
             operators: voice
                 .operators

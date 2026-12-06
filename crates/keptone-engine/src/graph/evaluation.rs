@@ -6,12 +6,14 @@
 // General Public License, version 3 or any later version
 // (LICENSES/GPL-3.0-or-later.txt).
 
-//! A voice's operators at an engine sample (docs/MATH.md §1, §8.2, §9): its
-//! graph's strongly connected components in their order of evaluation, an
-//! operator on no loop by its point sample y = g sin 2π(θ + μ), as milestone
-//! M3 computes no antiderivative antialiasing (§10), and a self-loop and a
-//! loop through several operators by the model that `feedback.model` names
-//! (§9.6, §9.7); and the sum of the carriers' outputs.
+//! A voice's operators at an engine sample (docs/MATH.md §1, §8.2, §9, §10):
+//! its graph's strongly connected components in their order of evaluation,
+//! an operator on no loop by its point sample y = g sin 2π(θ + μ) where no
+//! kernel averages it, and a self-loop and a loop through several operators by
+//! the model that `feedback.model` names (§9.6, §9.7); under a kernel of §10,
+//! each component at its own instant (§10.5) and each operator's output
+//! averaged by the kernel ([`Plan::averaged`]); and the sum of the carriers'
+//! outputs.
 //!
 //! A sample is evaluated in two steps. [`Plan::integrate`] takes the lags of
 //! the relaxation over the sample, by the laws that held over it, from what
@@ -36,12 +38,14 @@
 
 use std::f64::consts::TAU;
 
+use keptone_math::adaa;
 use keptone_math::kapteyn::Table;
 use keptone_math::{MinMax, cos2pi, sin2pi};
 use keptone_model::graph::{Graph, Kind};
 
 use super::Component;
-use crate::binary64::finite;
+use super::alignment::{Alignment, Kernel, need};
+use crate::binary64::{finite, same};
 use crate::compile::FeedbackEdge;
 use crate::configuration::{Feedback, FeedbackModel};
 use crate::feedback::{self, Fed};
@@ -81,6 +85,28 @@ pub struct Sampled<'a> {
     pub substeps: &'a [(f64, f64)],
 }
 
+/// What a voice recorded of an operator at an engine sample, as a kernel of
+/// MATH §10 takes it: θ in turns and g at the sample's instant after its
+/// events and before them, the phase's increment over the sample, and θ and g
+/// at the sample's middle with the increment over its first half, which
+/// ADAA-1 takes. A gain after the events is 0 where the voice does not sound
+/// there, and the values before them, the increments and the middle's are 0
+/// where it did not sound over the sample, so that before a voice's first
+/// note its gain is 0 (§10.9).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Recorded {
+    /// θ and g at the sample's instant after its events.
+    pub after: (f64, f64),
+    /// θ and g there before its events.
+    pub before: (f64, f64),
+    /// The phase's increment over the sample, in turns.
+    pub step: f64,
+    /// θ and g at the sample's middle.
+    pub middle: (f64, f64),
+    /// The phase's increment over the sample's first half, in turns.
+    pub first: f64,
+}
+
 /// What a self-loop's band-limited form takes at an instant (MATH §9.5): the
 /// table of the Kapteyn coefficients, room for an instant's coefficients, and
 /// an operator's frequency there in cycles an engine sample, by its index,
@@ -105,14 +131,18 @@ impl core::fmt::Debug for Series<'_> {
 }
 
 /// A modulator of an operator: the operator whose output adds to its phase,
-/// and whether the edge is its stage's feedback edge, whose term the stage's
-/// model gives.
+/// whether the edge is its stage's feedback edge, whose term the stage's
+/// model gives, and whether it lies within the operator's component, whose
+/// operators take one another's values at their instant under a kernel (MATH
+/// §10.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Modulator {
     /// The operator that modulates.
     from: usize,
     /// Whether the edge is the feedback edge of the stage that it lies in.
     feedback: bool,
+    /// Whether the operator that modulates lies in the same component.
+    inner: bool,
 }
 
 /// A run of one of a plan's flat vectors: its start and its length.
@@ -166,8 +196,9 @@ struct Loop {
 }
 
 /// What a voice evaluates at each engine sample (MATH §8.2): its graph's
-/// strongly connected components in their order, each operator's modulators
-/// and the carriers, in flat vectors. A copy keeps the room of each vector, so
+/// strongly connected components in their order, each operator's modulators,
+/// the carriers and the instants at which the components are evaluated under
+/// its kernel (§10.5), in flat vectors. A copy keeps the room of each vector, so
 /// that a voice's copy holds what [`Plan::room`] took.
 #[derive(Debug, PartialEq)]
 pub struct Plan {
@@ -181,6 +212,11 @@ pub struct Plan {
     runs: Vec<Run>,
     /// The carriers, ascending.
     carriers: Vec<usize>,
+    /// Each operator's lead: the half engine samples by which the instant at
+    /// which its component is evaluated follows the output's (MATH §10.5).
+    leads: Vec<u64>,
+    /// The kernel of MATH §10 under which it was planned.
+    kernel: Kernel,
 }
 
 impl Clone for Plan {
@@ -191,20 +227,52 @@ impl Clone for Plan {
             modulators: copied(&self.modulators, self.modulators.capacity()),
             runs: copied(&self.runs, self.runs.capacity()),
             carriers: copied(&self.carriers, self.carriers.capacity()),
+            leads: copied(&self.leads, self.leads.capacity()),
+            kernel: self.kernel,
         }
     }
 }
 
+/// No kernel: every operator at the output's instant.
+const POINT: Kernel = Kernel {
+    order: 0,
+    modulators: true,
+};
+
 impl Plan {
-    /// The plan of a graph, its components in their order of evaluation
-    /// (`super::components`) and its feedback edges with their κ (MATH §9.1):
-    /// a self-loop is a stage of one operator, and a loop through several
-    /// operators a stage where one feedback edge closes it and its other edges
-    /// leave no loop; another loop is silent. A self-loop's edge that is no
-    /// feedback edge, which no algorithm has, is one of κ = 1, a modulation of
-    /// unit gain.
+    /// The plan of a graph without a kernel, every operator at the output's
+    /// instant: [`Plan::aligned`] at order 0.
     #[must_use]
     pub fn new(graph: &Graph, components: &[Component], feedback: &[FeedbackEdge]) -> Self {
+        Self::aligned(graph, components, feedback, POINT, graph.operators())
+    }
+
+    /// The plan of a graph under a kernel, its components in their order of
+    /// evaluation (`super::components`) and its feedback edges with their κ
+    /// (MATH §9.1), for the graphs of `operators` operators that a
+    /// configuration takes (`graph.operators`): a self-loop is a stage of one
+    /// operator, and a loop through several operators a stage where one
+    /// feedback edge closes it and its other edges leave no loop; another loop
+    /// is silent. A self-loop's edge that is no feedback edge, which no
+    /// algorithm has, is one of κ = 1, a modulation of unit gain.
+    ///
+    /// Each operator is evaluated at its component's instant (MATH §10.5),
+    /// which follows the output's by the operator's lead: the graph's
+    /// alignment ([`Alignment`]) taken with the output at the [`need`] of
+    /// every graph of that many operators, so that a lead does not depend on
+    /// sₒᵤₜ, which is at least that need. A graph whose alignment evaluates a
+    /// component at two instants or takes an output that an evaluation gave
+    /// samples before, which none of the built-in algorithms does (§10.5), has
+    /// each component at the first of its instants until user graphs take the
+    /// rest (DESIGN §16, M8b).
+    #[must_use]
+    pub fn aligned(
+        graph: &Graph,
+        components: &[Component],
+        feedback: &[FeedbackEdge],
+        kernel: Kernel,
+        operators: usize,
+    ) -> Self {
         let kappa = |from: usize, to: usize| {
             feedback
                 .iter()
@@ -248,18 +316,47 @@ impl Plan {
                 },
             });
         }
+        // Each operator's component, whose operators take one another's values
+        // at their instant under a kernel.
+        let count = graph.operators();
+        let mut component_of = vec![usize::MAX; count];
+        for (index, component) in components.iter().enumerate() {
+            for &k in component.operators() {
+                if let Some(slot) = component_of.get_mut(k) {
+                    *slot = index;
+                }
+            }
+        }
         let mut modulators = Vec::new();
-        let mut runs = Vec::with_capacity(graph.operators());
-        for k in 0..graph.operators() {
+        let mut runs = Vec::with_capacity(count);
+        for k in 0..count {
             let start = modulators.len();
             modulators.extend(graph.edges_to(k).iter().map(|edge| Modulator {
                 from: edge.from,
                 feedback: closing.contains(&(edge.from, edge.to)),
+                inner: component_of.get(edge.from) == component_of.get(k),
             }));
             runs.push(Run {
                 start,
                 len: modulators.len() - start,
             });
+        }
+        let output = need(operators.max(count), kernel).unwrap_or(0);
+        let mut leads = vec![None; count];
+        if let Some(alignment) = Alignment::new(graph, components, kernel, output) {
+            for evaluation in alignment.evaluations() {
+                let lead = output.saturating_sub(evaluation.offset);
+                let operators = components
+                    .get(evaluation.component)
+                    .map_or(&[][..], Component::operators);
+                for &k in operators {
+                    if let Some(slot) = leads.get_mut(k)
+                        && slot.is_none()
+                    {
+                        *slot = Some(lead);
+                    }
+                }
+            }
         }
         Self {
             stages,
@@ -267,6 +364,8 @@ impl Plan {
             modulators,
             runs,
             carriers: graph.carriers().to_vec(),
+            leads: leads.into_iter().map(|lead| lead.unwrap_or(0)).collect(),
+            kernel,
         }
     }
 
@@ -283,6 +382,8 @@ impl Plan {
             modulators: Vec::new(),
             runs: Vec::new(),
             carriers: Vec::new(),
+            leads: Vec::new(),
+            kernel: POINT,
         };
         plan.stages.try_reserve_exact(operators).ok()?;
         plan.members.try_reserve_exact(operators).ok()?;
@@ -291,6 +392,7 @@ impl Plan {
             .ok()?;
         plan.runs.try_reserve_exact(operators).ok()?;
         plan.carriers.try_reserve_exact(operators).ok()?;
+        plan.leads.try_reserve_exact(operators).ok()?;
         Some(plan)
     }
 
@@ -303,6 +405,7 @@ impl Plan {
             && other.modulators.len() <= self.modulators.capacity()
             && other.runs.len() <= self.runs.capacity()
             && other.carriers.len() <= self.carriers.capacity()
+            && other.leads.len() <= self.leads.capacity()
     }
 
     /// Copies another plan into its own room, neither allocating nor freeing
@@ -321,6 +424,9 @@ impl Plan {
             self.runs.extend_from_slice(&other.runs);
             self.carriers.clear();
             self.carriers.extend_from_slice(&other.carriers);
+            self.leads.clear();
+            self.leads.extend_from_slice(&other.leads);
+            self.kernel = other.kernel;
         }
         fits
     }
@@ -329,6 +435,27 @@ impl Plan {
     #[must_use]
     pub fn carriers(&self) -> &[usize] {
         &self.carriers
+    }
+
+    /// The kernel under which it was planned.
+    #[must_use]
+    pub const fn kernel(&self) -> Kernel {
+        self.kernel
+    }
+
+    /// Operator k's lead, the half engine samples by which the instant at
+    /// which it is evaluated follows the output's (MATH §10.5), 0 beyond its
+    /// operators.
+    #[must_use]
+    pub fn lead(&self, k: usize) -> u64 {
+        self.leads.get(k).copied().unwrap_or(0)
+    }
+
+    /// The greatest of its operators' leads, which the records that a voice
+    /// keeps reach.
+    #[must_use]
+    pub fn reach(&self) -> u64 {
+        self.leads.iter().copied().max().unwrap_or(0)
     }
 
     /// A feedback stage's operators in their order of evaluation.
@@ -592,6 +719,175 @@ impl Plan {
             .fold(0.0, |sum, &carrier| finite(sum + outputs[carrier]))
     }
 
+    /// The operators' outputs, into `outputs` by their indices, and the
+    /// carriers' sum at the output's instant under the plan's kernel of order
+    /// 1 or 2 (MATH §10): each component at its own instant, which follows the
+    /// output's by its lead (§10.5), the components in their order, each
+    /// operator's x = θ + μ there (§10.1) and its output averaged by the kernel
+    /// about the instant that the lead stamps, the carriers' the output's, and
+    /// its value g sin 2πx at its instant, which the operators of its component
+    /// and, under `adaa.modulators = false`, those that it modulates take.
+    /// `recorded(k, j)` gives what the voice recorded of operator k at the
+    /// j-th engine sample after the output's instant, 0 for the output's own,
+    /// as far as [`Plan::reach`] goes. Where the memory or `outputs` holds
+    /// fewer operators than the plan, nothing is written and the sum is 0.
+    ///
+    /// ADAA-2 takes the tent of §10.3 from two samples' sides: the side of the
+    /// sample that ends at the operator's instant, from x at its start, the
+    /// value after the events there, with its increment, the phase's over the
+    /// sample and μ's difference (§10.1), and the side that the operator's
+    /// last evaluation took; each times the gain at the centre, the instant
+    /// between them, from its own side (§10.9), before the events there for the
+    /// earlier and after them for the later, so that a phase that a key-on
+    /// resets, a gain that it starts and a voice's first note, before which the
+    /// gain is 0, are averaged as they jump. ADAA-1 at a whole sample's instant
+    /// takes its sample's box (§10.2) times the gain at the sample's middle;
+    /// at a half sample's, the box from x at the last evaluation's instant to
+    /// x at its own: one part where nothing jumps at the sample's instant
+    /// between them, its gain the one there, and two halves where something
+    /// does, §10.9's parts, the phases on their own sides and μ linear, each
+    /// times the gain there from its own side. A jump within a sample is
+    /// averaged as though there were none. A component at κ = 0 gives its
+    /// operators' plain outputs averaged (§10.8); one at another κ, its point
+    /// solution at its instant, unaveraged, until the feedback stages' kernels
+    /// come, before which the engine takes no kernel (DESIGN §16). An operator
+    /// whose kernel restarts ([`Memory::restart`]) takes its x held still
+    /// before its instant, so that its first average is its value there times
+    /// the gain at the centre (§10.9).
+    pub fn averaged(
+        &self,
+        memory: &mut Memory,
+        recorded: impl Fn(usize, u64) -> Recorded,
+        settings: &Feedback,
+        outputs: &mut [f64],
+    ) -> f64 {
+        let count = self.operators();
+        if !memory.holds(count) || outputs.len() < count {
+            return 0.0;
+        }
+        for stage in &self.stages {
+            match stage {
+                Stage::Operator(k) => self.average(*k, memory, &recorded, outputs),
+                Stage::Feedback(stage) if stage.kappa == 0.0 => {
+                    for &k in self.order(stage) {
+                        self.average(k, memory, &recorded, outputs);
+                    }
+                }
+                Stage::Feedback(stage) => {
+                    let lead = self.lead(stage.to);
+                    let at = |k: usize| {
+                        let values = recorded(k, lead.div_ceil(2));
+                        if lead.is_multiple_of(2) {
+                            values.after
+                        } else {
+                            values.middle
+                        }
+                    };
+                    self.feedback(stage, memory, &at, settings, &mut None, outputs);
+                    for &k in self.order(stage) {
+                        memory.points[k] = outputs[k];
+                    }
+                }
+                Stage::Silent(operators) => {
+                    for &k in operators.of(&self.members) {
+                        outputs[k] = 0.0;
+                        memory.points[k] = 0.0;
+                    }
+                }
+            }
+        }
+        self.carriers
+            .iter()
+            .fold(0.0, |sum, &carrier| finite(sum + outputs[carrier]))
+    }
+
+    /// Operator k's average by the kernel, into `outputs`, and its value at
+    /// its instant, into the memory's points (see [`Plan::averaged`]). Its μ
+    /// adds its modulators' outputs in their ascending order: the average of
+    /// one outside its component where the kernel averages the outputs that
+    /// modulate, else its value, and the value of one within it; its feedback
+    /// edge's term is 0, its κ being 0.
+    fn average(&self, k: usize, memory: &mut Memory, recorded: &impl Fn(usize, u64) -> Recorded, outputs: &mut [f64]) {
+        let modulators_averaged = self.kernel.order > 0 && self.kernel.modulators;
+        let mu = self.modulators_of(k).iter().fold(0.0, |sum, modulator| {
+            let term = if modulator.feedback {
+                0.0
+            } else if modulator.inner || !modulators_averaged {
+                memory.points[modulator.from]
+            } else {
+                outputs[modulator.from]
+            };
+            finite(sum + term)
+        });
+        let lead = self.lead(k);
+        let restart = core::mem::replace(&mut memory.restart[k], false);
+        let before = memory.mu[k];
+        let increment = |step: f64| finite(step + finite(mu - before));
+        let (averaged, point, x) = if lead.is_multiple_of(2) {
+            let now = recorded(k, lead / 2);
+            let turns = now.after.0 + mu;
+            let x = reduced(turns);
+            let point = finite(now.after.1 * sin2pi(turns));
+            let (start, delta) = if restart {
+                (x, 0.0)
+            } else {
+                (memory.start[k], increment(now.step))
+            };
+            let averaged = if self.kernel.order >= 2 {
+                let centre = recorded(k, (lead / 2).saturating_sub(1));
+                let side = adaa::side(0.5_f64.mul_add(delta, start), delta);
+                let earlier = if restart { side } else { memory.side[k] };
+                memory.side[k] = side;
+                let (before, after) = (centre.before.1, centre.after.1);
+                if same(before, after) {
+                    finite(after * adaa::tent(side, earlier))
+                } else {
+                    let early = finite(before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU));
+                    finite(early + finite(after * 0.5_f64.mul_add(side.0, side.1 / TAU)))
+                }
+            } else {
+                finite(now.middle.1 * adaa::first_order(start, delta))
+            };
+            (averaged, point, x)
+        } else {
+            let index = lead.div_ceil(2);
+            let (now, previous) = (recorded(k, index), recorded(k, index.saturating_sub(1)));
+            let turns = now.middle.0 + mu;
+            let x = reduced(turns);
+            let point = finite(now.middle.1 * sin2pi(turns));
+            let (before, after) = (previous.before, previous.after);
+            let averaged = if restart {
+                let value = sin2pi(x);
+                if same(before.1, after.1) {
+                    finite(after.1 * value)
+                } else {
+                    finite(finite(0.5 * before.1 * value) + finite(0.5 * after.1 * value))
+                }
+            } else {
+                let start = memory.start[k];
+                // The second half of the sample before, which the box takes
+                // from x at the last evaluation's instant to the sample's.
+                let second = finite(previous.step - previous.first);
+                if same(before.0, after.0) && same(before.1, after.1) {
+                    finite(after.1 * adaa::first_order(start, increment(finite(second + now.first))))
+                } else {
+                    let middle = f64::midpoint(memory.mu[k], mu);
+                    let early = finite(second + finite(middle - memory.mu[k]));
+                    let late = finite(now.first + finite(mu - middle));
+                    let joined = reduced(after.0 + middle);
+                    let a = adaa::part(0.5_f64.mul_add(early, start), early, 0.5, 1.0, 0.0);
+                    let b = adaa::part(0.5_f64.mul_add(late, joined), late, 0.5, 1.0, 0.0);
+                    finite(finite(before.1 * a) + finite(after.1 * b))
+                }
+            };
+            (averaged, point, x)
+        };
+        outputs[k] = averaged;
+        memory.points[k] = point;
+        memory.start[k] = x;
+        memory.mu[k] = mu;
+    }
+
     /// A feedback stage's outputs at the sample's instant (see
     /// [`Plan::output`]).
     fn feedback(
@@ -824,6 +1120,11 @@ impl Plan {
     }
 }
 
+/// x reduced to [−½, ½] by its nearest whole number of turns, exactly.
+fn reduced(x: f64) -> f64 {
+    x - x.round_ties_even()
+}
+
 /// The operators that a loop's operators run through, in an order in which
 /// each comes after its modulators but the feedback edge's, with the feedback
 /// edge's ends: none where the loop is closed by more than one feedback edge,
@@ -882,6 +1183,18 @@ pub struct Memory {
     from: Vec<(f64, f64)>,
     /// At its end.
     to: Vec<(f64, f64)>,
+    /// Under a kernel (MATH §10), each operator's μ at its last evaluation.
+    mu: Vec<f64>,
+    /// x there, after the events, reduced to [−½, ½].
+    start: Vec<f64>,
+    /// The side of the triangular kernel that its last evaluation took
+    /// (§10.3).
+    side: Vec<(f64, f64)>,
+    /// Whether its kernel restarts at its next evaluation (§10.9).
+    restart: Vec<bool>,
+    /// Its value at its instant, which the operators of its component and
+    /// those that take its value rather than its average take.
+    points: Vec<f64>,
 }
 
 impl Memory {
@@ -904,12 +1217,32 @@ impl Memory {
             slopes: filled(operators, 0.0)?,
             from: filled(operators, (0.0, 0.0))?,
             to: filled(operators, (0.0, 0.0))?,
+            mu: filled(operators, 0.0)?,
+            start: filled(operators, 0.0)?,
+            side: filled(operators, (0.0, 0.0))?,
+            restart: filled(operators, false)?,
+            points: filled(operators, 0.0)?,
         })
     }
 
     /// Whether it holds so many operators.
     fn holds(&self, operators: usize) -> bool {
         self.lagged.len() >= operators
+    }
+
+    /// Marks for a restart the kernel of each operator of an old plan to which
+    /// a new plan gives other modulators, another instant or a kernel of
+    /// another order, so that at its next evaluation it takes its x held still
+    /// before its instant (MATH §10.9). A voice's first plan, after the empty
+    /// one that it was given room for, restarts nothing: before its first note
+    /// its gains are 0.
+    pub fn restart(&mut self, old: &Plan, new: &Plan) {
+        let operators = new.operators().min(old.operators());
+        for (k, mark) in self.restart.iter_mut().enumerate().take(operators) {
+            *mark |= old.kernel != new.kernel
+                || old.leads.get(k) != new.leads.get(k)
+                || old.modulators_of(k) != new.modulators_of(k);
+        }
     }
 
     /// Renews every stage's memory, as a new voice's: its voice starts at the
