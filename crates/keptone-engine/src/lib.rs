@@ -55,6 +55,8 @@
 //!   and in [`pitch::phase`] the phase that the frequency advances;
 //! - [`random`]: the random source, `SplitMix64` read at counters, and a part's
 //!   streams;
+//! - [`resample`]: a part's decimators, the halfband stages that take its sum
+//!   from the engine's rate down to the host's;
 //! - [`time`]: the instants at which segments start and from which they count
 //!   their time;
 //! - [`voice`]: one voice, the note it plays and its operators' phases,
@@ -77,6 +79,7 @@ pub mod pieces;
 pub mod pitch;
 pub mod portamento;
 pub mod random;
+pub mod resample;
 mod steps;
 pub mod time;
 pub mod voice;

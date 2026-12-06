@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// General Public License, version 3 or any later version
+// (LICENSES/GPL-3.0-or-later.txt).
+
+//! The decimators (docs/MATH.md §11.2): a part's cascade of ×2 halfband
+//! stages from the engine's rate down to the host's, each stage a
+//! two-path polyphase allpass under `resample.filter = iir` or a
+//! Kaiser-windowed halfband under `fir`, run a sample at a time.
+//!
+//! Stage j, from 1, takes its input at 2^(m−j+1) times the host's rate and
+//! gives an output at each of its even input samples, from the inputs up to
+//! that one, so that the cascade gives host sample i from the engine samples
+//! up to M·i (MATH §11.1). The designs come from `keptone-math`'s
+//! `halfband::cascade` and `kaiser::cascade`; the memory of every stage is
+//! taken when the decimators are made, and running them allocates nothing.
+//! Each stage's states whose magnitude lies below 2⁻⁵⁰⁰ are set to 0 at each
+//! of its own input samples, after its output (MATH §13.4).
+
+use keptone_math::kaiser;
+
+use crate::binary64::finite;
+
+/// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
+const TINY: f64 = f64::from_bits((1023 - 500) << 52);
+
+/// A state of magnitude below 2⁻⁵⁰⁰ taken as 0, others as they are.
+fn flushed(state: f64) -> f64 {
+    if state.abs() < TINY { 0.0 } else { state }
+}
+
+/// One first-order allpass section (a + z⁻¹)/(1 + az⁻¹) of a path, at the
+/// path's rate, half its stage's input rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Section {
+    /// Its coefficient a, in (0, 1).
+    coefficient: f64,
+    /// Its last input x₁.
+    input: f64,
+    /// Its last output y₁.
+    output: f64,
+}
+
+impl Section {
+    /// Its output for an input: y = a(x − y₁) + x₁, the difference rounded
+    /// once and the rest one fused step, each no further than binary64's
+    /// largest finite number (MATH §0.5).
+    fn run(&mut self, x: f64) -> f64 {
+        let y = finite(self.coefficient.mul_add(finite(x - self.output), self.input));
+        self.input = x;
+        self.output = y;
+        y
+    }
+}
+
+/// One path of an elliptic stage: its sections in the order of their
+/// coefficients' numbers, each the input of the next.
+fn run(path: &mut [Section], x: f64) -> f64 {
+    path.iter_mut().fold(x, |x, section| section.run(x))
+}
+
+/// An elliptic halfband stage of `iir` (MATH §11.2): H(z) = (A₀(z²) +
+/// z⁻¹A₁(z²))/2, the coefficients alternating between the paths, the
+/// odd-numbered in A₀ and the even-numbered in A₁. Its input xₙ of even n = 2k
+/// goes through A₀ at half the input rate, that of odd n = 2k − 1 through A₁,
+/// and at each even n it gives yₖ = ((A₀e)ₖ + (A₁o)ₖ)/2, eₖ = x₂ₖ and oₖ =
+/// x₂ₖ₋₁, H's output at n = 2k.
+#[derive(Debug, Clone)]
+struct Elliptic {
+    /// Path 0's sections, A₀.
+    even: Vec<Section>,
+    /// Path 1's sections, A₁.
+    odd: Vec<Section>,
+    /// Path 1's output for the odd input before the next even one, 0 before
+    /// any.
+    pending: f64,
+    /// Whether its next input is an odd one.
+    odd_next: bool,
+}
+
+impl Elliptic {
+    /// The stage of these coefficients at rest; none where its memory cannot
+    /// be had.
+    fn new(coefficients: &[f64]) -> Option<Self> {
+        let section = |&coefficient: &f64| Section {
+            coefficient,
+            input: 0.0,
+            output: 0.0,
+        };
+        let mut even = Vec::new();
+        even.try_reserve_exact(coefficients.len().div_ceil(2)).ok()?;
+        even.extend(coefficients.iter().step_by(2).map(section));
+        let mut odd = Vec::new();
+        odd.try_reserve_exact(coefficients.len() / 2).ok()?;
+        odd.extend(coefficients.iter().skip(1).step_by(2).map(section));
+        Some(Self {
+            even,
+            odd,
+            pending: 0.0,
+            odd_next: false,
+        })
+    }
+
+    /// Takes one input sample, and gives its output where the sample is an
+    /// even one: half the paths' sum, rounded once, no further than binary64's
+    /// largest finite number. Its states below 2⁻⁵⁰⁰ are then set to 0.
+    fn push(&mut self, x: f64) -> Option<f64> {
+        let out = if self.odd_next {
+            self.pending = run(&mut self.odd, x);
+            None
+        } else {
+            let even = run(&mut self.even, x);
+            Some(0.5 * finite(even + self.pending))
+        };
+        self.odd_next = !self.odd_next;
+        for section in self.even.iter_mut().chain(self.odd.iter_mut()) {
+            section.input = flushed(section.input);
+            section.output = flushed(section.output);
+        }
+        self.pending = flushed(self.pending);
+        out
+    }
+
+    /// Sets every state to 0, its phase kept, so that it goes on giving its
+    /// outputs at the same samples.
+    fn zero(&mut self) {
+        for section in self.even.iter_mut().chain(self.odd.iter_mut()) {
+            section.input = 0.0;
+            section.output = 0.0;
+        }
+        self.pending = 0.0;
+    }
+
+    /// Whether every state holds 0.
+    fn holds_zero(&self) -> bool {
+        self.pending == 0.0
+            && self
+                .even
+                .iter()
+                .chain(&self.odd)
+                .all(|section| section.input == 0.0 && section.output == 0.0)
+    }
+}
+
+/// A Kaiser-windowed halfband stage of `fir` (MATH §11.2): of 2d + 1 taps hₘ =
+/// h_|m − d|, d odd, so that at each even input n it gives Σₘ hₘxₙ₋ₘ, its
+/// delay d input samples. The taps at even distances from the middle but the
+/// middle's are 0 and take no part: the sum runs over the pairs of inputs
+/// at the odd distances j from the middle, from j = d down to 1, each pair's
+/// sum rounded once and taken by one fused step, and the middle's input last,
+/// times h₀ = 1/2.
+#[derive(Debug, Clone)]
+struct Windowed {
+    /// The taps from h₀, d + 1 of them.
+    taps: Vec<f64>,
+    /// The last 2d + 1 inputs, each where it was written, the latest at
+    /// `next − 1` round the ring.
+    ring: Vec<f64>,
+    /// Where the next input goes.
+    next: usize,
+    /// Whether its next input is an odd one.
+    odd_next: bool,
+}
+
+impl Windowed {
+    /// The stage of these taps, from h₀, at rest; none where its memory
+    /// cannot be had or where it has no tap.
+    fn new(taps: &[f64]) -> Option<Self> {
+        let length = taps.len().checked_sub(1)?.checked_mul(2)?.checked_add(1)?;
+        let mut kept = Vec::new();
+        kept.try_reserve_exact(taps.len()).ok()?;
+        kept.extend_from_slice(taps);
+        let mut ring = Vec::new();
+        ring.try_reserve_exact(length).ok()?;
+        ring.resize(length, 0.0);
+        Some(Self {
+            taps: kept,
+            ring,
+            next: 0,
+            odd_next: false,
+        })
+    }
+
+    /// Takes one input sample and gives its output where the sample is an even
+    /// one; the sample is then kept, as 0 where its magnitude lies below
+    /// 2⁻⁵⁰⁰.
+    fn push(&mut self, x: f64) -> Option<f64> {
+        let length = self.ring.len();
+        let latest = self.next;
+        self.ring[latest] = x;
+        self.next = (latest + 1) % length;
+        let even = !self.odd_next;
+        self.odd_next = !self.odd_next;
+        let out = even.then(|| {
+            let half = self.taps.len() - 1;
+            // The input m samples before the latest is at latest − m round the
+            // ring, the middle's at m = d.
+            let at = |m: usize| self.ring[(latest + length - m) % length];
+            let mut sum = 0.0_f64;
+            for j in (1..=half).rev().step_by(2) {
+                let pair = finite(at(half - j) + at(half + j));
+                sum = finite(self.taps[j].mul_add(pair, sum));
+            }
+            finite(self.taps[0].mul_add(at(half), sum))
+        });
+        self.ring[latest] = flushed(x);
+        out
+    }
+
+    /// Sets every input it keeps to 0, its phase kept.
+    fn zero(&mut self) {
+        self.ring.fill(0.0);
+    }
+
+    /// Whether every input it keeps is 0.
+    fn holds_zero(&self) -> bool {
+        self.ring.iter().all(|&x| x == 0.0)
+    }
+}
+
+/// A part's decimators (MATH §11.2): its m stages from the engine's rate down,
+/// none at M = 1.
+#[derive(Debug, Clone)]
+pub struct Decimators {
+    /// Its stages.
+    stages: Stages,
+}
+
+/// The stages of a cascade.
+#[derive(Debug, Clone)]
+enum Stages {
+    /// No stage: the engine runs at the host's rate.
+    None,
+    /// Elliptic halfbands, `resample.filter = iir`.
+    Elliptic(Vec<Elliptic>),
+    /// Kaiser-windowed halfbands, `fir`.
+    Windowed(Vec<Windowed>),
+}
+
+impl Decimators {
+    /// No stage, as at M = 1: each sample at the engine's rate is the host's.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self { stages: Stages::None }
+    }
+
+    /// Elliptic stages of these coefficients, from the engine's rate down, as
+    /// `keptone-math`'s `halfband::Cascade` holds them, at rest; none where
+    /// their memory cannot be had.
+    #[must_use]
+    pub fn elliptic(stages: &[Vec<f64>]) -> Option<Self> {
+        if stages.is_empty() {
+            return Some(Self::none());
+        }
+        let mut built = Vec::new();
+        built.try_reserve_exact(stages.len()).ok()?;
+        for coefficients in stages {
+            built.push(Elliptic::new(coefficients)?);
+        }
+        Some(Self {
+            stages: Stages::Elliptic(built),
+        })
+    }
+
+    /// Kaiser-windowed stages of these designs, from the engine's rate down,
+    /// as `keptone-math`'s `kaiser::Cascade` holds them, at rest; none where
+    /// their memory cannot be had or a design has no tap.
+    #[must_use]
+    pub fn windowed(stages: &[kaiser::Design]) -> Option<Self> {
+        Self::taps(stages.iter().map(|stage| stage.taps.as_slice()))
+    }
+
+    /// Kaiser-windowed stages of these taps, each from h₀, d + 1 of them, d
+    /// odd, from the engine's rate down, at rest; none where their memory
+    /// cannot be had or a stage has no tap.
+    pub fn taps<'a>(stages: impl ExactSizeIterator<Item = &'a [f64]>) -> Option<Self> {
+        if stages.len() == 0 {
+            return Some(Self::none());
+        }
+        let mut built = Vec::new();
+        built.try_reserve_exact(stages.len()).ok()?;
+        for taps in stages {
+            built.push(Windowed::new(taps)?);
+        }
+        Some(Self {
+            stages: Stages::Windowed(built),
+        })
+    }
+
+    /// Takes one sample at the engine's rate, and gives the sample at the
+    /// host's rate that the cascade gives after it, if any: at M = 1 the
+    /// sample itself.
+    pub fn push(&mut self, x: f64) -> Option<f64> {
+        match &mut self.stages {
+            Stages::None => Some(x),
+            Stages::Elliptic(stages) => stages.iter_mut().try_fold(x, |x, stage| stage.push(x)),
+            Stages::Windowed(stages) => stages.iter_mut().try_fold(x, |x, stage| stage.push(x)),
+        }
+    }
+
+    /// Sets every state to 0 (MATH §13.4), each stage's phase kept, so that
+    /// the cascade goes on giving its outputs at the same samples.
+    pub fn zero(&mut self) {
+        match &mut self.stages {
+            Stages::None => {}
+            Stages::Elliptic(stages) => stages.iter_mut().for_each(Elliptic::zero),
+            Stages::Windowed(stages) => stages.iter_mut().for_each(Windowed::zero),
+        }
+    }
+
+    /// Whether every state holds 0, so that the cascade gives 0 until a sample
+    /// that is not 0 comes.
+    #[must_use]
+    pub fn holds_zero(&self) -> bool {
+        match &self.stages {
+            Stages::None => true,
+            Stages::Elliptic(stages) => stages.iter().all(Elliptic::holds_zero),
+            Stages::Windowed(stages) => stages.iter().all(Windowed::holds_zero),
+        }
+    }
+}
