@@ -14,10 +14,11 @@
 //! (§9.6, §9.7); and the sum of the carriers' outputs.
 //!
 //! A sample is evaluated in two steps. [`Plan::integrate`] takes the lags of
-//! the relaxation over the sample, by the laws that held over it, θ and g at
-//! the instants of its substeps; then the sample's events act (MATH §0.3);
-//! and [`Plan::output`] gives the operators' outputs at the sample's instant,
-//! θ, g and κ taken there. What the feedback keeps from sample to sample is
+//! the relaxation over the sample, by the laws that held over it, from what
+//! the voice records of it ([`Sampled`]): θ and g at its two ends and at the
+//! instants of each feedback stage's substeps, whose count [`Plan::lags`]
+//! gives; then the sample's events act (MATH §0.3); and [`Plan::output`] gives
+//! the operators' outputs at the sample's instant, θ, g and κ taken there. What the feedback keeps from sample to sample is
 //! a [`Memory`], which a voice takes when the engine is prepared; neither
 //! step allocates. A plan keeps its stages, their operators and the
 //! operators' modulators in flat vectors, so that a voice can copy its part's
@@ -48,6 +49,37 @@ use crate::pieces::copied;
 
 /// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
 const TINY: f64 = f64::from_bits((1023 - 500) << 52);
+
+/// A feedback stage's lag of the relaxation over an engine sample (MATH §9.6):
+/// τ, at the larger of the stage's loop gains' magnitudes at the sample's two
+/// ends, and the substeps' count, `feedback.max_substeps` at most times
+/// `feedback.substep_factor`; 0 substeps where τ is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Lag {
+    /// τ in seconds.
+    pub tau: f64,
+    /// The substeps' count.
+    pub steps: u32,
+}
+
+/// What a voice records of an engine sample for the relaxation (MATH §9.6),
+/// by the laws that held over the sample: its operators' θ in turns and gains
+/// g at the sample's two ends, by their indices, each feedback stage's
+/// [`Lag`], in the order of [`Plan::feedback_stages`], and each stage's
+/// operators' θ and g at its substeps' instants within the sample, j/m of it
+/// for j from 1 to m − 1, m its substeps' count, the stages in turn, each
+/// stage's instants in turn and its operators in its order at each.
+#[derive(Debug, Clone, Copy)]
+pub struct Sampled<'a> {
+    /// θ and g at the sample's start, the instant before.
+    pub start: &'a [(f64, f64)],
+    /// At its end, its own instant, before its events.
+    pub end: &'a [(f64, f64)],
+    /// Each feedback stage's lag.
+    pub lags: &'a [Lag],
+    /// The stages' operators' θ and g at their substeps' instants.
+    pub substeps: &'a [(f64, f64)],
+}
 
 /// What a self-loop's band-limited form takes at an instant (MATH §9.5): the
 /// table of the Kapteyn coefficients, room for an instant's coefficients, and
@@ -316,34 +348,81 @@ impl Plan {
         self.runs.len()
     }
 
+    /// Its feedback stages' operators, each stage's in the order in which the
+    /// stage evaluates them, the stages in their order: the operators whose θ
+    /// and g a voice records at each stage's substeps (MATH §9.6).
+    pub fn feedback_stages(&self) -> impl Iterator<Item = &[usize]> {
+        self.stages.iter().filter_map(|stage| match stage {
+            Stage::Feedback(stage) => Some(self.order(stage)),
+            Stage::Operator(_) | Stage::Silent(_) => None,
+        })
+    }
+
+    /// The lag of each feedback stage over an engine sample whose operators'
+    /// θ and g at its two ends are `start` and `end`, by their indices (MATH
+    /// §9.6, §9.7), into `lags` in the order of [`Plan::feedback_stages`], as
+    /// many as it has room for: τ at the larger of the stage's loop gain's
+    /// magnitudes at the two ends, B of §9.7, β for a self-loop
+    /// ([`feedback::lag`]), and where τ is above 0 the substeps' count
+    /// ([`feedback::substeps`], `feedback.max_substeps` at most, 1 at least)
+    /// times `feedback.substep_factor`. Every stage's, whether its memory is
+    /// renewed or not; nothing where `start` or `end` holds fewer operators
+    /// than the plan.
+    pub fn lags(
+        &self,
+        start: &[(f64, f64)],
+        end: &[(f64, f64)],
+        settings: &Feedback,
+        sample_rate: f64,
+        lags: &mut [Lag],
+    ) {
+        if start.len() < self.operators() || end.len() < self.operators() {
+            return;
+        }
+        let stages = self.stages.iter().filter_map(|stage| match stage {
+            Stage::Feedback(stage) => Some(stage),
+            Stage::Operator(_) | Stage::Silent(_) => None,
+        });
+        for (stage, lag) in stages.zip(lags.iter_mut()) {
+            let ends = [start, end].map(|at| self.gain(stage, |k| at[k].1).abs());
+            let largest = ends[0].at_least(ends[1]);
+            let tau = feedback::lag(largest, settings.relaxation_onset, settings.tau_s);
+            let steps = if tau > 0.0 {
+                feedback::substeps(largest, tau, sample_rate, settings.max_substeps)
+                    .max(1)
+                    .saturating_mul(settings.substep_factor.max(1))
+            } else {
+                0
+            };
+            *lag = Lag { tau, steps };
+        }
+    }
+
     /// The lags of the relaxation over an engine sample (MATH §9.6, §9.7),
-    /// by the laws that held over it: `values(τ, out)` writes every
-    /// operator's θ in turns and its gain g at τ samples into the sample, from
-    /// 0, the instant before, to 1, the sample's own, as those laws give them
-    /// there, into `out`, by the operators' indices; it is asked once for each
-    /// instant that a stage takes. `before` holds the operators' outputs at
-    /// the instant before, at which a stage's modulators outside it, which
-    /// none of the DX7's algorithms has (§8.1), are held over the substeps;
-    /// user graphs (M8b) will take them at the substeps' instants. Nothing
-    /// under the other models, which keep no lag, nor for a renewed memory,
-    /// whose voice starts at the next output's instant, nor where the memory
-    /// or `before` holds fewer operators than the plan.
-    ///
-    /// τ and the substeps are taken at the larger of the loop gain's
-    /// magnitudes at the sample's two ends, B of §9.7, β for a self-loop
-    /// ([`feedback::lag`], [`feedback::substeps`]), the substeps' count times
-    /// `feedback.substep_factor`, and each substep's root by
+    /// by the laws that held over it, from what its voice recorded of it,
+    /// `sampled`: each feedback stage's τ and substeps as [`Plan::lags`] gives
+    /// them, its operators' θ and g at each substep's instant, and at the
+    /// sample's two ends, from 0, the instant before, to 1, the sample's own.
+    /// `before` holds the operators' outputs at the instant before, at which a
+    /// stage's modulators outside it, which none of the DX7's algorithms has
+    /// (§8.1), are held over the substeps; user graphs (M8b) will take them at
+    /// the substeps' instants. Nothing under the other models, which keep no
+    /// lag, nor for a renewed memory, whose voice starts at the next output's
+    /// instant, nor where the memory, `before` or the record holds fewer
+    /// operators or stages than the plan; and each substep's root by
     /// `crate::feedback`'s Newton iteration within its bracket.
     pub fn integrate(
         &self,
         memory: &mut Memory,
-        mut values: impl FnMut(f64, &mut [(f64, f64)]),
+        sampled: &Sampled<'_>,
         before: &[f64],
         settings: &Feedback,
         sample_rate: f64,
     ) {
         let count = self.operators();
-        if settings.model != FeedbackModel::Relaxation || !memory.holds(count) || before.len() < count {
+        let held = memory.holds(count) && before.len() >= count;
+        let recorded = sampled.start.len() >= count && sampled.end.len() >= count;
+        if settings.model != FeedbackModel::Relaxation || !held || !recorded {
             return;
         }
         let Memory {
@@ -352,45 +431,52 @@ impl Plan {
             lagging,
             scratch,
             slopes,
-            start,
-            end,
             from,
             to,
             ..
         } = memory;
-        let mut ends_taken = false;
-        for stage in &self.stages {
-            let Stage::Feedback(stage) = stage else {
-                continue;
+        let stages = self.stages.iter().filter_map(|stage| match stage {
+            Stage::Feedback(stage) => Some(stage),
+            Stage::Operator(_) | Stage::Silent(_) => None,
+        });
+        let mut first = 0_usize;
+        for (n, stage) in stages.enumerate() {
+            let Some(&Lag { tau, steps }) = sampled.lags.get(n) else {
+                return;
             };
+            let order = self.order(stage);
+            // Its operators' values at its substeps' instants.
+            let span = usize::try_from(steps.saturating_sub(1))
+                .ok()
+                .and_then(|instants| instants.checked_mul(order.len()));
+            let Some(last) = span.and_then(|span| first.checked_add(span)) else {
+                return;
+            };
+            let Some(values) = sampled.substeps.get(first..last) else {
+                return;
+            };
+            first = last;
             let entered = stage.to;
             if fresh[entered] {
                 continue;
             }
-            if !ends_taken {
-                values(0.0, &mut start[..count]);
-                values(1.0, &mut end[..count]);
-                ends_taken = true;
-            }
-            let ends = [&*start, &*end].map(|at| self.gain(stage, |k| at[k].1).abs());
-            let largest = ends[0].at_least(ends[1]);
-            let tau = feedback::lag(largest, settings.relaxation_onset, settings.tau_s);
             lagging[entered] = tau > 0.0;
             if tau <= 0.0 {
                 continue;
             }
-            let steps = feedback::substeps(largest, tau, sample_rate, settings.max_substeps)
-                .max(1)
-                .saturating_mul(settings.substep_factor.max(1));
             let a = finite(1.0 / (2.0 * tau * sample_rate * f64::from(steps)));
             scratch[..count].copy_from_slice(&before[..count]);
-            from[..count].copy_from_slice(&start[..count]);
+            from[..count].copy_from_slice(&sampled.start[..count]);
             let mut value = lagged[entered];
+            let mut instants = values.chunks_exact(order.len().max(1));
             for j in 1..=steps {
                 if j >= steps {
-                    to[..count].copy_from_slice(&end[..count]);
-                } else {
-                    values(f64::from(j) / f64::from(steps), &mut to[..count]);
+                    to[..count].copy_from_slice(&sampled.end[..count]);
+                } else if let Some(instant) = instants.next() {
+                    // The stage's own operators alone: the others are not read.
+                    for (&k, &value) in order.iter().zip(instant) {
+                        to[k] = value;
+                    }
                 }
                 let yielded = self.chain(stage, stage.kappa, value, |k| from[k], scratch, slopes);
                 let bound = to[stage.from].1;
@@ -756,11 +842,7 @@ pub struct Memory {
     scratch: Vec<f64>,
     /// Their derivatives in the fed-back value.
     slopes: Vec<f64>,
-    /// The operators' θ and g at the sample's start.
-    start: Vec<(f64, f64)>,
-    /// At its end.
-    end: Vec<(f64, f64)>,
-    /// At a substep's start.
+    /// The operators' θ and g at a substep's start.
     from: Vec<(f64, f64)>,
     /// At its end.
     to: Vec<(f64, f64)>,
@@ -784,8 +866,6 @@ impl Memory {
             lagging: filled(operators, false)?,
             scratch: filled(operators, 0.0)?,
             slopes: filled(operators, 0.0)?,
-            start: filled(operators, (0.0, 0.0))?,
-            end: filled(operators, (0.0, 0.0))?,
             from: filled(operators, (0.0, 0.0))?,
             to: filled(operators, (0.0, 0.0))?,
         })

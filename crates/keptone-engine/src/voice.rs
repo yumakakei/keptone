@@ -45,12 +45,13 @@ use keptone_model::voice::Mode;
 use crate::binary64::{finite, same};
 use crate::compile::{CompiledFunction, CompiledOperator, CompiledPatch};
 use crate::configuration::{
-    AlgorithmScope, Configuration, FreePhaseStart, LfoScope, Modulation, Normalization, RateKey, ScalingKey,
+    AlgorithmScope, Configuration, FeedbackModel, FreePhaseStart, LfoScope, Modulation, Normalization, RateKey,
+    ScalingKey,
 };
 use crate::control::{Limited, kept, lowering, modulation};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, Envelope, Stage};
-use crate::graph::evaluation::{Memory, Plan, Series};
+use crate::graph::evaluation::{Lag, Memory, Plan, Sampled, Series};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
@@ -712,19 +713,36 @@ impl State {
     /// Its operators' θ and g at τ samples into the last sample that it
     /// integrated, into `out` (see [`Voice::within`]).
     fn within(&mut self, samples: f64, out: &mut [(f64, f64)], context: &Context<'_>) {
+        let count = context.patch.operators.len().min(out.len()).min(self.operators.len());
+        self.within_of(samples, 0..count, out, context);
+    }
+
+    /// The θ and g of the operators `operators` at τ samples into the last
+    /// sample that it integrated, into `out` in their order: at 0 from their
+    /// states at the sample's start, at 1 at its end before its events, and
+    /// between them from their states at the start run over the part of the
+    /// sample up to τ, as the sample itself is walked and run.
+    fn within_of(
+        &mut self,
+        samples: f64,
+        operators: impl IntoIterator<Item = usize>,
+        out: &mut [(f64, f64)],
+        context: &Context<'_>,
+    ) {
         let (patch, configuration) = (context.patch, context.configuration);
-        let count = patch.operators.len().min(out.len()).min(self.operators.len());
+        let known = patch.operators.len().min(self.operators.len());
         let rate = configuration.sample_rate;
         let from = self.from;
+        let operators = out.iter_mut().zip(operators).filter(|&(_, k)| k < known);
         if samples <= 0.0 {
-            for (k, slot) in out.iter_mut().enumerate().take(count) {
+            for (slot, k) in operators {
                 *slot = self.value(k, &self.saved[k], from, self.saved_motion, context);
             }
             return;
         }
         let at = from.after(samples.at_most(1.0)).unwrap_or(from);
         if samples >= 1.0 {
-            for (k, slot) in out.iter_mut().enumerate().take(count) {
+            for (slot, k) in operators {
                 *slot = self.value(k, &self.operators[k], at, self.motion, context);
             }
             return;
@@ -741,7 +759,7 @@ impl State {
             &moving,
             context,
         );
-        for (k, slot) in out.iter_mut().enumerate().take(count) {
+        for (slot, k) in operators {
             let compiled = &patch.operators[k];
             let mut operator = self.saved[k];
             operator
@@ -786,16 +804,28 @@ pub struct Voice {
     /// The samples, up to its last, at which every operator's gain has been 0
     /// since the last at which one was not (MATH §13.4).
     silent: f64,
+    /// What it records of its last sample for the relaxation (MATH §9.6), as
+    /// [`Sampled`] holds it: its operators' θ and g at the sample's start.
+    start: Vec<(f64, f64)>,
+    /// At its end, before its events.
+    end: Vec<(f64, f64)>,
+    /// Its graph's feedback stages' lags over it, room for one for each operator.
+    lags: Vec<Lag>,
+    /// The stages' operators' θ and g at their substeps' instants, room for
+    /// each operator at the most substeps that a sample takes.
+    substeps: Vec<(f64, f64)>,
 }
 
 impl Voice {
     /// A voice of so many operators that has had no note, from an instant on,
     /// the budget of a sample's parts `osc.max_pieces`, with room for so many
-    /// Kapteyn coefficients, the terms of the engine's table (MATH §9.5): its
-    /// memory taken now, as the engine is prepared and never on the audio
+    /// Kapteyn coefficients, the terms of the engine's table (MATH §9.5), and
+    /// for its operators' values at so many substeps of a sample, the most
+    /// that the relaxation takes ([`crate::configuration::Feedback::steps`]):
+    /// its memory taken now, as the engine is prepared and never on the audio
     /// thread (MATH §13.1), or none where it cannot be had.
     #[must_use]
-    pub fn new(operators: usize, max_pieces: u32, terms: usize, at: Instant) -> Option<Self> {
+    pub fn new(operators: usize, max_pieces: u32, terms: usize, steps: u32, at: Instant) -> Option<Self> {
         let operator = Operator {
             phase: Phase::ZERO,
             envelope: Envelope::new(&RESTING, SILENT, at),
@@ -832,6 +862,13 @@ impl Voice {
             parts: Parts::new(max_pieces)?,
             keys: Keys::new(max_pieces)?,
             silent: 0.0,
+            start: filled(operators, (0.0, 0.0))?,
+            end: filled(operators, (0.0, 0.0))?,
+            lags: filled(operators, Lag::default())?,
+            substeps: filled(
+                usize::try_from(steps.saturating_sub(1)).ok()?.checked_mul(operators)?,
+                (0.0, 0.0),
+            )?,
         })
     }
 
@@ -1275,9 +1312,11 @@ impl Voice {
     /// laws that held over it (MATH §0.3): each operator's phase by its
     /// increment over the sample's pieces (§2.5), its envelope run over the
     /// sample at the rates' key (§4.7), the pitch envelope and the portamento
-    /// taken to the sample's end, and the relaxation's lags (§9.6), which take
-    /// θ and g at instants within the sample from [`Voice::within`]. Nothing
-    /// for a voice that does not sound.
+    /// taken to the sample's end, and the relaxation's lags (§9.6), from what
+    /// it records of the sample ([`Sampled`]): its operators' θ and g at the
+    /// sample's two ends, each feedback stage's lag, and the stage's operators'
+    /// θ and g at its substeps' instants, as [`Voice::within`] gives them.
+    /// Nothing for a voice that does not sound.
     pub fn advance(&mut self, from: Instant, context: &Context<'_>) {
         let state = &mut self.state;
         if !state.sounds(context) {
@@ -1323,13 +1362,41 @@ impl Voice {
             AlgorithmScope::Voice => &self.plan,
             AlgorithmScope::Patch => &patch.plan,
         };
-        plan.integrate(
-            &mut self.memory,
-            |samples, out| state.within(samples, out, context),
-            &self.outputs,
-            &configuration.feedback,
-            rate,
-        );
+        let feedback = &configuration.feedback;
+        if feedback.model != FeedbackModel::Relaxation {
+            return;
+        }
+        // What the relaxation takes of the sample, recorded: θ and g at its
+        // two ends, each feedback stage's lag, and the stages' operators' θ
+        // and g at their substeps' instants.
+        state.within(0.0, &mut self.start[..count], context);
+        state.within(1.0, &mut self.end[..count], context);
+        plan.lags(&self.start, &self.end, feedback, rate, &mut self.lags);
+        let mut first = 0_usize;
+        for (order, lag) in plan.feedback_stages().zip(&self.lags) {
+            for j in 1..lag.steps {
+                let Some(slots) = first
+                    .checked_add(order.len())
+                    .and_then(|last| self.substeps.get_mut(first..last))
+                else {
+                    break;
+                };
+                first += order.len();
+                state.within_of(
+                    f64::from(j) / f64::from(lag.steps),
+                    order.iter().copied(),
+                    slots,
+                    context,
+                );
+            }
+        }
+        let sampled = Sampled {
+            start: &self.start,
+            end: &self.end,
+            lags: &self.lags,
+            substeps: &self.substeps[..first],
+        };
+        plan.integrate(&mut self.memory, &sampled, &self.outputs, feedback, rate);
     }
 
     /// Its operators' θ in turns and gains g at τ samples into the last sample

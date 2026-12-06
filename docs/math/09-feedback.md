@@ -115,6 +115,8 @@ Where β ≥ 1 no delay-free ideal exists (§9.3), and `feedback.model` says wha
 | `dx7-discrete` | §9.1 at the engine rate, at every β. A new voice starts with its two earlier outputs at 0. | **no**: the timbre changes with $`f_{\mathrm{e}}`$ (documented) |
 | `clamp` | §9.4 with β replaced by min(β, `feedback.beta_clamp`), default 0.999, at every β | yes |
 
+Under `relaxation` a voice records each sample's operators' θ and $`g`$ at its two ends, and each feedback stage's operators' at its substeps' instants, from which the stage's integration takes the laws that held over the sample (§0.3). The voice takes room for them when it is allocated (§13.1), `feedback.max_substeps` times `feedback.substep_factor` instants for each operator, and the engine refuses its settings where that room cannot be had.
+
 The default is provisional. Decide it by listening tests with patches that use FB 6–7 (DESIGN §15).
 
 ### 9.7 Multi-operator loops (algorithms 4 and 6)

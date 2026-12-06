@@ -530,6 +530,36 @@ fn moved(
     }
 }
 
+/// A part's slots, `voice.count` of them, each with a voice that has had no
+/// note and its room for so many Kapteyn coefficients and substeps (MATH
+/// §13.1): [`Refusal::Memory`] where the memory cannot be had.
+fn slots(configuration: &Configuration, terms: usize, steps: u32) -> Result<Vec<Slot>, Refusal> {
+    let mut slots = Vec::new();
+    slots
+        .try_reserve_exact(configuration.voice_count)
+        .map_err(|_| Refusal::Memory)?;
+    for _ in 0..configuration.voice_count {
+        let voice = Voice::new(
+            configuration.operators,
+            configuration.max_pieces,
+            terms,
+            steps,
+            Instant::at(0),
+        )
+        .ok_or(Refusal::Memory)?;
+        slots.push(Slot {
+            voice,
+            identity: None,
+            down: false,
+            sustained: false,
+            started: 0,
+            released: 0,
+            fading: None,
+        });
+    }
+    Ok(slots)
+}
+
 /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
 /// that a configuration asks for (MATH §9.5): none where that setting is 0 or
 /// `feedback.model` is `dx7-discrete`, under which the band-limited form never
@@ -608,7 +638,7 @@ impl Engine {
         let configuration = Configuration::new(settings, host_rate)?;
         let design = Design::new(&configuration).ok_or(Refusal::Decimators)?;
         let series = series(&configuration)?;
-        let terms = series.as_ref().map_or(0, Table::len);
+        let (terms, steps) = (series.as_ref().map_or(0, Table::len), configuration.feedback.steps());
         let delay = usize::try_from(design.delay()).map_err(|_| Refusal::Memory)?;
         let mut built = Vec::new();
         built
@@ -627,23 +657,7 @@ impl Engine {
                 streams.part,
                 0,
             );
-            let mut slots = Vec::new();
-            slots
-                .try_reserve_exact(configuration.voice_count)
-                .map_err(|_| Refusal::Memory)?;
-            for _ in 0..configuration.voice_count {
-                let voice = Voice::new(configuration.operators, configuration.max_pieces, terms, Instant::at(0))
-                    .ok_or(Refusal::Memory)?;
-                slots.push(Slot {
-                    voice,
-                    identity: None,
-                    down: false,
-                    sustained: false,
-                    started: 0,
-                    released: 0,
-                    fading: None,
-                });
-            }
+            let slots = slots(&configuration, terms, steps)?;
             let none = Limited {
                 value: 0.0,
                 on_scale: 0.0,

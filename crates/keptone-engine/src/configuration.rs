@@ -199,6 +199,21 @@ pub struct Feedback {
 }
 
 impl Feedback {
+    /// The most substeps that the relaxation takes over an engine sample
+    /// (MATH §9.6): `feedback.max_substeps`, 1 at least, times
+    /// `feedback.substep_factor`, 1 at least, at most the largest u32, as
+    /// [`crate::graph::evaluation::Plan::lags`] counts them.
+    #[must_use]
+    pub const fn steps(&self) -> u32 {
+        let most = if self.max_substeps > 1 { self.max_substeps } else { 1 };
+        let factor = if self.substep_factor > 1 {
+            self.substep_factor
+        } else {
+            1
+        };
+        most.saturating_mul(factor)
+    }
+
     /// The feedback's settings of a set of settings.
     fn new(settings: &Settings) -> Self {
         Self {

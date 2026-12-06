@@ -248,3 +248,26 @@ fn the_loops_converge_at_order_2() {
         });
     }
 }
+
+#[test]
+fn a_loop_s_render_does_not_depend_on_a_cap_that_it_does_not_reach() {
+    // Algorithm 4's loop at FB 7 and OL 90, B 96, takes 33 substeps a sample
+    // at the fewest, below `feedback.max_substeps` at 64 and at 128 alike: the
+    // renders are the same bits, each voice's record holding the loop's three
+    // operators' values at every substep whatever the cap.
+    let case = |changes: &'static [(&'static str, Value)]| Case {
+        label: "algorithm 4",
+        algorithm: 4,
+        feedback: 7.0,
+        output_level: 90.0,
+        changes,
+        leaving: 3,
+        samples: 120,
+        reference: 128,
+    };
+    let bits = |case: &Case| render(case, 1).iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let low = bits(&case(&[("feedback.max_substeps", Value::Integer(64))]));
+    let high = bits(&case(&[("feedback.max_substeps", Value::Integer(128))]));
+    assert_eq!(low, high);
+    assert!(low.iter().any(|&x| f64::from_bits(x) != 0.0));
+}

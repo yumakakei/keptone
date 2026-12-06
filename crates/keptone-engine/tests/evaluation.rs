@@ -19,9 +19,9 @@
 
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel};
-use keptone_engine::feedback::Band;
+use keptone_engine::feedback::{Band, beta, lag, substeps};
 use keptone_engine::graph::components;
-use keptone_engine::graph::evaluation::{Memory, Plan};
+use keptone_engine::graph::evaluation::{Lag, Memory, Plan, Sampled};
 use keptone_math::MinMax;
 use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::voice::Algorithm;
@@ -151,6 +151,44 @@ impl Case {
     }
 }
 
+/// Integrates a sample as a voice does (MATH §9.6), from what it records of
+/// the sample through `values(τ, out)`, every operator's θ and g at τ samples
+/// into it: its two ends, each feedback stage's lag as [`Plan::lags`] counts
+/// it, and the stages' operators' values at their substeps' instants.
+fn integrate_sample(
+    plan: &Plan,
+    memory: &mut Memory,
+    mut values: impl FnMut(f64, &mut [(f64, f64)]),
+    before: &[f64],
+    settings: &Feedback,
+    rate: f64,
+) {
+    let count = plan.operators();
+    let (mut start, mut end, mut all) = (
+        vec![(0.0, 0.0); count],
+        vec![(0.0, 0.0); count],
+        vec![(0.0, 0.0); count],
+    );
+    values(0.0, &mut start);
+    values(1.0, &mut end);
+    let mut lags = vec![Lag::default(); count];
+    plan.lags(&start, &end, settings, rate, &mut lags);
+    let mut substeps = Vec::new();
+    for (order, lag) in plan.feedback_stages().zip(&lags) {
+        for j in 1..lag.steps {
+            values(f64::from(j) / f64::from(lag.steps), &mut all);
+            substeps.extend(order.iter().map(|&k| all[k]));
+        }
+    }
+    let sampled = Sampled {
+        start: &start,
+        end: &end,
+        lags: &lags,
+        substeps: &substeps,
+    };
+    plan.integrate(memory, &sampled, before, settings, rate);
+}
+
 /// A graph's plan, its feedback edges at a κ.
 fn plan_of(graph: &Graph, kappa: f64) -> Plan {
     let feedback: Vec<FeedbackEdge> = graph
@@ -193,7 +231,8 @@ fn outputs_within_their_bound() {
             index += 1;
             let n = row[0];
             if n > 0.0 {
-                case.plan.integrate(
+                integrate_sample(
+                    &case.plan,
                     &mut memory,
                     |s, out: &mut [(f64, f64)]| {
                         for (k, slot) in out.iter_mut().enumerate() {
@@ -314,6 +353,167 @@ fn settings(model: FeedbackModel) -> Feedback {
 }
 
 #[test]
+fn the_feedback_stages_take_their_lags_from_the_sample_s_ends() {
+    let settings = settings(FeedbackModel::Relaxation);
+    let rate = 48_000.0;
+    // Algorithm 4's loop through OP4, OP5 and OP6 is one stage of three
+    // operators, whose loop gain at gains of 0.01 lies far below the onset and
+    // at 0.4 above it.
+    let looped = plan_of(
+        &Graph::of_algorithm(Algorithm::new(4).expect("an algorithm"), true),
+        0.5,
+    );
+    let stages: Vec<Vec<usize>> = looped
+        .feedback_stages()
+        .map(|order| {
+            let mut sorted = order.to_vec();
+            sorted.sort_unstable();
+            sorted
+        })
+        .collect();
+    assert_eq!(stages, [vec![3, 4, 5]]);
+    for (gain, lagging) in [(0.01, false), (0.4, true)] {
+        let mut lags = [Lag::default(); 6];
+        looped.lags(&[(0.0, gain); 6], &[(0.25, gain); 6], &settings, rate, &mut lags);
+        assert_eq!(lags[0].tau > 0.0, lagging, "gain {gain}");
+        assert_eq!(lags[0].steps > 0, lagging, "gain {gain}");
+    }
+    // Algorithm 1's self-loop on OP6, at κ 0.5, β = 2πκg: the lag at the larger
+    // of the loop gain's magnitudes at the sample's two ends, and the substeps
+    // as crate::feedback counts them.
+    let plan = plan_of(
+        &Graph::of_algorithm(Algorithm::new(1).expect("an algorithm"), true),
+        0.5,
+    );
+    let stages: Vec<Vec<usize>> = plan.feedback_stages().map(<[usize]>::to_vec).collect();
+    assert_eq!(stages, [vec![5]]);
+    for (low, high) in [(0.1, 0.2), (0.2, 0.4), (5.0, 0.1), (-3.0, 0.2)] {
+        let (start, end) = ([(0.0, low); 6], [(0.25, high); 6]);
+        let mut lags = [Lag::default(); 6];
+        plan.lags(&start, &end, &settings, rate, &mut lags);
+        let largest = beta(0.5, low).abs().at_least(beta(0.5, high).abs());
+        let tau = lag(largest, settings.relaxation_onset, settings.tau_s);
+        let steps = if tau > 0.0 {
+            substeps(largest, tau, rate, settings.max_substeps).max(1) * settings.substep_factor.max(1)
+        } else {
+            0
+        };
+        assert_eq!(lags[0], Lag { tau, steps }, "g {low} to {high}");
+        assert_eq!(lags[1], Lag::default(), "one stage alone");
+        // Ends that hold fewer operators than the plan give nothing.
+        let mut untouched = [Lag::default(); 6];
+        plan.lags(&start[..5], &end, &settings, rate, &mut untouched);
+        assert_eq!(untouched, [Lag::default(); 6]);
+    }
+}
+
+#[test]
+fn an_integration_takes_nothing_from_a_short_record() {
+    // Algorithm 1's self-loop at a loop gain above the onset, where the
+    // relaxation lags over several substeps: a record that holds fewer lags or
+    // fewer substeps' values than the plan needs leaves the memory as it was,
+    // and the whole record moves it.
+    let settings = settings(FeedbackModel::Relaxation);
+    let rate = 48_000.0;
+    let graph = Graph::of_algorithm(Algorithm::new(1).expect("an algorithm"), true);
+    let plan = plan_of(&graph, 0.5);
+    let start = [(0.1, 5.0); 6];
+    let end = [(0.15, 5.0); 6];
+    let mut lags = [Lag::default(); 6];
+    plan.lags(&start, &end, &settings, rate, &mut lags);
+    let steps = lags[0].steps;
+    assert!(steps > 2, "{steps} substeps");
+    let values: Vec<(f64, f64)> = (1..steps)
+        .map(|j| (0.1 + 0.05 * f64::from(j) / f64::from(steps), 5.0))
+        .collect();
+    let primed = || {
+        let mut memory = Memory::new(6).expect("memory");
+        let mut outputs = [0.0; 6];
+        plan.output(&mut memory, |k| start[k], &settings, None, &mut outputs);
+        memory
+    };
+    let sample = |lags: &[Lag], substeps: &[(f64, f64)]| {
+        let mut memory = primed();
+        let sampled = Sampled {
+            start: &start,
+            end: &end,
+            lags,
+            substeps,
+        };
+        plan.integrate(&mut memory, &sampled, &[0.0; 6], &settings, rate);
+        memory.states().collect::<Vec<f64>>()
+    };
+    let before: Vec<f64> = primed().states().collect();
+    assert_eq!(sample(&lags[..0], &values), before, "no lag");
+    assert_eq!(sample(&lags, &values[..values.len() - 1]), before, "a substep short");
+    assert_ne!(sample(&lags, &values), before, "the whole record");
+}
+
+#[test]
+fn two_feedback_stages_integrate_from_one_record_as_each_alone() {
+    // Two self-loops, OP1's and OP2's, both carriers, at gains whose loop
+    // gains lie above the onset, so that each lags over substeps of a count of
+    // its own: integrated from one record, each stage's state is what it is
+    // integrated alone.
+    let settings = settings(FeedbackModel::Relaxation);
+    let rate = 48_000.0;
+    let edge = |k| Edge {
+        from: k,
+        to: k,
+        kind: Kind::Feedback,
+    };
+    let graph = |edges: &[Edge]| Graph::new(2, edges.iter().copied(), [0, 1]).expect("a graph");
+    let both = plan_of(&graph(&[edge(0), edge(1)]), 0.5);
+    let first = plan_of(&graph(&[edge(0)]), 0.5);
+    let second = plan_of(&graph(&[edge(1)]), 0.5);
+    let law = |k: usize, s: f64| {
+        if k == 0 {
+            (0.1 + 0.02 * s, 5.0)
+        } else {
+            (0.3 + 0.015 * s, 3.0)
+        }
+    };
+    let mut lags = [Lag::default(); 2];
+    both.lags(
+        &[law(0, 0.0), law(1, 0.0)],
+        &[law(0, 1.0), law(1, 1.0)],
+        &settings,
+        rate,
+        &mut lags,
+    );
+    // OP2's stage first, as the plan evaluates the highest operator first.
+    assert!(lags[1].steps > lags[0].steps && lags[0].steps > 1, "{lags:?}");
+    let run = |plan: &Plan| -> Vec<f64> {
+        let mut memory = Memory::new(2).expect("memory");
+        let (mut outputs, mut before) = ([0.0; 2], [0.0; 2]);
+        for n in 0..32_u32 {
+            let n = f64::from(n);
+            if n > 0.0 {
+                integrate_sample(
+                    plan,
+                    &mut memory,
+                    |s, out: &mut [(f64, f64)]| {
+                        for (k, slot) in out.iter_mut().enumerate() {
+                            *slot = law(k, (n - 1.0) + s);
+                        }
+                    },
+                    &before,
+                    &settings,
+                    rate,
+                );
+            }
+            plan.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
+            before = outputs;
+        }
+        memory.states().collect()
+    };
+    let (together, one, two) = (run(&both), run(&first), run(&second));
+    assert_eq!(together[0].to_bits(), one[0].to_bits(), "OP1's Y");
+    assert_eq!(together[1].to_bits(), two[1].to_bits(), "OP2's Y");
+    assert!(together[0] != 0.0 && together[1] != 0.0);
+}
+
+#[test]
 fn a_memory_is_renewed_where_its_component_changes() {
     // Under the DX7's recurrence a stage's output depends on its two outputs
     // before: a memory renewed gives a new voice's first output again, and one
@@ -364,7 +564,8 @@ fn a_memory_is_renewed_where_its_component_changes() {
     let lagging = |plan: &Plan, memory: &mut Memory, integrate: bool| {
         let mut outputs = [0.0; 6];
         if integrate {
-            plan.integrate(
+            integrate_sample(
+                plan,
                 memory,
                 |_, out: &mut [(f64, f64)]| {
                     for (k, slot) in out.iter_mut().enumerate() {
@@ -434,7 +635,8 @@ fn the_relaxation_of_a_loop_converges_at_order_two() {
             for n in 0..=samples {
                 let n = f64::from(n);
                 if n > 0.0 {
-                    plan.integrate(
+                    integrate_sample(
+                        &plan,
                         &mut memory,
                         |s, out: &mut [(f64, f64)]| {
                             for (k, slot) in out.iter_mut().enumerate() {
@@ -495,7 +697,8 @@ fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
             for n in 0..64_u32 {
                 let n = f64::from(n);
                 if n > 0.0 {
-                    with.integrate(
+                    integrate_sample(
+                        &with,
                         &mut memory,
                         |s, out: &mut [(f64, f64)]| {
                             for (k, slot) in out.iter_mut().enumerate() {

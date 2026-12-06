@@ -176,7 +176,14 @@ fn a_note_plays_as_its_voice_driven_apart() {
         position: 0.0,
         range: 99.0,
     };
-    let mut voice = Voice::new(6, configuration.max_pieces, 0, Instant::at(0)).expect("memory");
+    let mut voice = Voice::new(
+        6,
+        configuration.max_pieces,
+        0,
+        configuration.feedback.steps(),
+        Instant::at(0),
+    )
+    .expect("memory");
     let mut ended = false;
     for n in 0..samples {
         let at = Instant::at(n);
@@ -871,6 +878,17 @@ fn the_engine_refuses_what_it_cannot_prepare() {
     assert!(matches!(refused, Err(Refusal::Setting { name: "adaa.order", .. })));
     let huge = Engine::new(&settings(&[("voice.count", Value::Integer(1 << 50))]), RATE, &[]);
     assert!(matches!(huge, Err(Refusal::Memory)));
+    // Room for every operator's values at the most substeps of a sample that
+    // the relaxation can take, 2³² − 1 of them.
+    let substeps = Engine::new(
+        &settings(&[
+            ("feedback.max_substeps", Value::Integer(u64::from(u32::MAX))),
+            ("feedback.substep_factor", Value::Integer(2)),
+        ]),
+        RATE,
+        &[],
+    );
+    assert!(matches!(substeps, Err(Refusal::Memory)));
     // A windowed stage whose transition asks for more than the 2²⁰ taps a
     // half that its bound reaches: a passband 10⁻⁴ Hz below half the rate.
     let narrow = Engine::new(
@@ -1947,7 +1965,14 @@ fn a_note_through_a_patch_change_plays_as_its_voice_changed_apart() {
     let [left, _] = patched(&mut engine, &events, &mut patches, samples);
     let streams = Streams::of(configuration.lfo_seed, 0);
     let mut lfo = Lfo::new(Instant::at(0), before.patch.lfo.speed, RATE, streams.part, 0);
-    let mut voice = Voice::new(6, configuration.max_pieces, 0, Instant::at(0)).expect("memory");
+    let mut voice = Voice::new(
+        6,
+        configuration.max_pieces,
+        0,
+        configuration.feedback.steps(),
+        Instant::at(0),
+    )
+    .expect("memory");
     let mut ended = false;
     for n in 0..samples {
         let at = Instant::at(n);
