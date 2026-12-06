@@ -22,6 +22,7 @@ use keptone_engine::configuration::{
 use keptone_engine::control::{amplitude_sensitivity, pitch_sensitivity};
 use keptone_engine::eg::RateLaw;
 use keptone_engine::feedback::kappa;
+use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::graph::{Component, components};
 use keptone_engine::pitch::{FixedDetune, TransposeOctave, fixed_pitch, ratio};
 use keptone_engine::portamento;
@@ -70,6 +71,13 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.lfo_seed, 0);
     assert_eq!(configuration.am_max_steps, 2048.0);
     assert_eq!(configuration.operators, 6);
+    assert_eq!(
+        configuration.kernel,
+        Kernel {
+            order: 0,
+            modulators: true
+        }
+    );
     assert_eq!(configuration.feedback.tau_s, 1.5 / 49_096.0);
     assert_eq!(configuration.feedback.beta_clamp, 0.999);
     assert_eq!(configuration.feedback.max_iterations, 16);
@@ -102,6 +110,7 @@ fn the_configuration_reads_every_setting_it_takes() {
         ("param.level_glide_s", Value::Number(0.0)),
         ("lfo.seed", Value::Integer(u64::MAX)),
         ("am.max_steps", Value::Number(1000.0)),
+        ("adaa.modulators", Value::Switch(false)),
         ("feedback.tau_s", Value::Number(1e-5)),
         ("feedback.beta_clamp", Value::Number(0.5)),
         ("feedback.max_iterations", Value::Integer(3)),
@@ -129,6 +138,7 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.level_glide_s, 0.0);
     assert_eq!(configuration.lfo_seed, u64::MAX);
     assert_eq!(configuration.am_max_steps, 1000.0);
+    assert!(!configuration.kernel.modulators);
     assert_eq!(configuration.feedback.tau_s, 1e-5);
     assert_eq!(configuration.feedback.beta_clamp, 0.5);
     assert_eq!(configuration.feedback.max_iterations, 3);

@@ -37,7 +37,8 @@
 //!   the delay-free point solution and the models for a loop gain of 1 and
 //!   more: relaxation, the DX7's recurrence and clamp;
 //! - [`graph`]: the order in which a voice evaluates its operators, a graph's
-//!   strongly connected components, for any graph;
+//!   strongly connected components, for any graph, and the instants at which
+//!   it evaluates them under the kernels of antialiasing;
 //! - [`level`]: the level curve, an operator's offset from its output level,
 //!   its keyboard level scaling and the key's velocity, the envelope's part of
 //!   an operator's total level, the total level and its gain;

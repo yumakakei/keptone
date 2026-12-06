@@ -13,7 +13,10 @@
 //!
 //! Any graph has them, whatever its operators and its loops (MATH §8.4); the
 //! DX7's algorithms are graphs like any other (`keptone_model::graph`).
+//! [`alignment`] gives the instants at which the voice evaluates them under
+//! the kernels of MATH §10, and [`evaluation`] evaluates them.
 
+pub mod alignment;
 pub mod evaluation;
 
 use std::collections::BinaryHeap;

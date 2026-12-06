@@ -23,6 +23,7 @@ use crate::binary64::scaled;
 use crate::eg::RateLaw;
 use crate::eg::envelope;
 use crate::feedback::Band;
+use crate::graph::alignment::Kernel;
 use crate::pitch::{FixedDetune, TransposeOctave};
 
 /// What a setting is: on or off, a choice's index, a number or an integer.
@@ -37,6 +38,29 @@ fn switch(settings: &Settings, name: &'static str, default: bool) -> bool {
     match value(settings, name) {
         Value::Switch(on) => on,
         _ => default,
+    }
+}
+
+/// The settings that an envelope takes, `eg.clock_hz`, `eg.rate_law`,
+/// `eg.attack_jump` and `eg.static_segments`, with the engine's rate.
+fn envelope(settings: &Settings, sample_rate: f64) -> envelope::Settings {
+    envelope::Settings {
+        sample_rate,
+        clock_hz: number(settings, "eg.clock_hz", 49096.0),
+        rate_law: match choice(settings, "eg.rate_law") {
+            0 => RateLaw::Dx7,
+            _ => RateLaw::Exponential,
+        },
+        attack_jump: switch(settings, "eg.attack_jump", true),
+        waits: choice(settings, "eg.static_segments") == 0,
+    }
+}
+
+/// The kernel of MATH §10 that `adaa.order` and `adaa.modulators` give.
+fn kernel(settings: &Settings) -> Kernel {
+    Kernel {
+        order: choice(settings, "adaa.order"),
+        modulators: switch(settings, "adaa.modulators", true),
     }
 }
 
@@ -383,6 +407,9 @@ pub struct Configuration {
     pub algorithm_scope: AlgorithmScope,
     /// `graph.operators`.
     pub operators: usize,
+    /// The kernel of MATH §10 that `adaa.order` and `adaa.modulators` give,
+    /// of order 0 while the engine refuses the orders above it.
+    pub kernel: Kernel,
     /// The feedback's settings.
     pub feedback: Feedback,
     /// `voice.count`.
@@ -458,16 +485,7 @@ impl Configuration {
                 _ => FreePhaseStart::Random,
             },
             max_pieces: iterations(settings, "osc.max_pieces", 256),
-            envelope: envelope::Settings {
-                sample_rate,
-                clock_hz: number(settings, "eg.clock_hz", 49096.0),
-                rate_law: match choice(settings, "eg.rate_law") {
-                    0 => RateLaw::Dx7,
-                    _ => RateLaw::Exponential,
-                },
-                attack_jump: switch(settings, "eg.attack_jump", true),
-                waits: choice(settings, "eg.static_segments") == 0,
-            },
+            envelope: envelope(settings, sample_rate),
             end_db: number(settings, "eg.end_db", -200.0),
             level_glide_s: number(settings, "param.level_glide_s", 0.002),
             scaling_key: match choice(settings, "scaling.key") {
@@ -490,6 +508,7 @@ impl Configuration {
                 _ => AlgorithmScope::Voice,
             },
             operators: count(settings, "graph.operators", 6),
+            kernel: kernel(settings),
             feedback: Feedback::new(settings),
             voice_count: count(settings, "voice.count", 16),
             steal: match choice(settings, "voice.steal") {

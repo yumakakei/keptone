@@ -25,6 +25,7 @@ use keptone_math::{cos2pi, halfband, kaiser, sin2pi};
 
 use crate::binary64::finite;
 use crate::configuration::{Configuration, Filter};
+use crate::graph::alignment::need;
 
 /// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
 const TINY: f64 = f64::from_bits((1023 - 500) << 52);
@@ -327,9 +328,10 @@ impl Decimators {
 
 /// The decimators' design for a configuration (MATH §11.2), which every part's
 /// decimators take, with the output's latency Nₗₐₜ in host samples and the
-/// delay sₒᵤₜ in engine samples that aligns the output with it (§10.5): with
-/// no kernel of §10, sₒᵤₜ is the least whole number of engine samples for
-/// which sₒᵤₜ/M plus the decimators' delay is a whole number, Nₗₐₜ.
+/// output's offset sₒᵤₜ in engine samples (§10.5): the least whole number of
+/// engine samples, at least the kernels' need for every graph of
+/// `graph.operators` operators ([`need`]), for which sₒᵤₜ/M plus the
+/// decimators' delay is a whole number, Nₗₐₜ.
 #[derive(Debug, Clone)]
 pub struct Design {
     /// The stages' coefficients or taps.
@@ -353,44 +355,49 @@ enum Cascade {
 
 impl Design {
     /// The design of a configuration's decimators; none where it cannot be
-    /// made: where its memory cannot be had, or where a windowed stage would
-    /// pass the 2²⁰ taps a half that its stopband's bound reaches. Under `iir`
-    /// the decimators' delay is their group delay at 0 Hz rounded to a whole
-    /// host sample, so that sₒᵤₜ is 0 and Nₗₐₜ that sample; under `fir` it is
-    /// Σⱼ dⱼ/2^(m−j+1) host samples, which with sₒᵤₜ = M⌈delay⌉ − Σⱼ dⱼ2^(j−1),
-    /// in whole numbers, makes Nₗₐₜ = ⌈delay⌉.
+    /// made: where its memory cannot be had, where a windowed stage would pass
+    /// the 2²⁰ taps a half that its stopband's bound reaches, or where the
+    /// kernels' need passes 2⁶⁴ − 1. With s the need in engine samples, half
+    /// of [`need`]'s half samples rounded up: under `iir` the decimators'
+    /// delay is their group delay at 0 Hz rounded to a whole host sample, so
+    /// that sₒᵤₜ = M⌈s/M⌉ and Nₗₐₜ that sample and ⌈s/M⌉; under `fir` it is
+    /// Σⱼ dⱼ/2^(m−j+1) host samples, which with
+    /// sₒᵤₜ = M⌈(s + Σⱼ dⱼ2^(j−1))/M⌉ − Σⱼ dⱼ2^(j−1), in whole numbers, makes
+    /// Nₗₐₜ that ceiling; with no stage, at M = 1, sₒᵤₜ = Nₗₐₜ = s.
     #[must_use]
     pub fn new(configuration: &Configuration) -> Option<Self> {
         let (host, stages) = (configuration.host_rate, configuration.stages);
         let (passband, attenuation) = (configuration.passband_hz, configuration.stopband_db);
+        let least = need(configuration.operators, configuration.kernel)?.div_ceil(2);
         if stages == 0 {
             return Some(Self {
                 cascade: Cascade::None,
-                latency: 0,
-                delay: 0,
+                latency: least,
+                delay: least,
             });
         }
         match configuration.filter {
             Filter::Elliptic => {
                 let cascade = halfband::cascade(host, stages, passband, attenuation)?;
-                let latency = whole(cascade.whole_delay())?;
+                let factor = 1_u64.checked_shl(stages)?;
+                let after = least.div_ceil(factor);
                 Some(Self {
+                    latency: whole(cascade.whole_delay())?.checked_add(after)?,
                     cascade: Cascade::Elliptic(cascade),
-                    latency,
-                    delay: 0,
+                    delay: after.checked_mul(factor)?,
                 })
             }
             Filter::Windowed => {
                 let cascade = kaiser::cascade(host, stages, passband, attenuation)?;
                 // Σⱼ dⱼ2^(j−1), the delay in engine samples, each dⱼ below 2²¹
-                // and j at most 63, so that it holds in u128.
+                // and j at most 63, so that it holds in u128 with the need.
                 let mut samples: u128 = 0;
                 for (j, stage) in (0_u32..).zip(&cascade.stages) {
                     let half = u128::try_from(stage.taps.len().checked_sub(1)?).ok()?;
                     samples = samples.checked_add(half.checked_shl(j)?)?;
                 }
                 let factor = 1_u128.checked_shl(stages)?;
-                let latency = samples.div_ceil(factor);
+                let latency = samples.checked_add(u128::from(least))?.div_ceil(factor);
                 Some(Self {
                     cascade: Cascade::Windowed(cascade),
                     latency: u64::try_from(latency).ok()?,
@@ -406,8 +413,9 @@ impl Design {
         self.latency
     }
 
-    /// sₒᵤₜ, the engine samples by which a part's sum is delayed before its
-    /// decimators, so that the output's latency is Nₗₐₜ.
+    /// sₒᵤₜ, the engine samples by which the output's instant lies before the
+    /// sample's (MATH §10.5), and by which the engine delays a part's sum
+    /// before its decimators, so that the output's latency is Nₗₐₜ.
     #[must_use]
     pub const fn delay(&self) -> u64 {
         self.delay
