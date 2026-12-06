@@ -288,14 +288,18 @@ impl Glissando {
 
     /// The steps of [`Glissando::possible`] whose instants lie at or before an
     /// instant, by bisection, the instants being non-decreasing: at most 54
-    /// halvings, however many steps they are.
+    /// halvings, however many steps they are. The middle of [low, high] is
+    /// low + ⌊(high − low + 1)/2⌋, exact for the whole numbers of [0, 2⁵³]
+    /// and above low wherever high is: ⌊(low + high + 1)/2⌋, whose sum passes
+    /// 2⁵³ once the steps pass 2⁵², rounds an odd sum to an even one and can
+    /// give low itself, where the bisection would not end.
     fn steps_by(&self, at: Instant) -> f64 {
         if self.glide == 0.0 || self.step <= 0.0 {
             return 0.0;
         }
         let (mut low, mut high) = (0.0, self.possible());
         while high > low {
-            let middle = ((low + high + 1.0) / 2.0).floor();
+            let middle = low + f64::midpoint(high - low, 1.0).floor();
             if self
                 .step_at(self.steps + middle - 1.0)
                 .is_some_and(|instant| instant <= at)

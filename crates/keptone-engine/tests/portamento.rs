@@ -338,3 +338,28 @@ fn the_portamento_gives_these_exactly() {
     glissando.next();
     assert_eq!(glissando.offset(), 2.0);
 }
+
+#[test]
+fn a_glissando_counts_steps_beyond_2_52() {
+    // A glissando 10¹⁷ keys below its target at 2.4·10¹⁶ keys a sample, so
+    // that a fraction of a sample holds steps between 2⁵² and 2⁵³, the most
+    // that it counts at once: their count by bisection ends, at every
+    // fraction, where a middle taken as ⌊(low + high + 1)/2⌋ rounded its sum
+    // past 2⁵³ back onto low and never ended. The key heard then lies the
+    // count's keys up from where it started, within the count's rounding.
+    let rate = 48_000.0;
+    let speed = 2.4e16 * rate / 36.0;
+    for k in 0..64_u32 {
+        let fraction = 0.19 + 0.0001 * f64::from(k);
+        let mut glissando = Glissando::new(Instant::at(0), -1e17, speed, rate);
+        let to = Instant::at(0).after(fraction).expect("an instant");
+        glissando.advance(to);
+        let stepped = glissando.offset() + 1e17;
+        let expected = (2.4e16 * fraction).floor();
+        assert!(
+            (stepped - expected).abs() <= 2.0 * 16.0,
+            "fraction {fraction}: {stepped:e} against {expected:e}"
+        );
+        assert!(stepped > 4.0e15 && stepped < 9.0e15, "{stepped:e}");
+    }
+}
