@@ -549,6 +549,8 @@ pub struct Engine {
     delay: f64,
     /// ⌈`engine.idle_s`·fₑ⌉ (MATH §13.4).
     idle: f64,
+    /// The decimators' design, which every part's decimators take.
+    design: Design,
     /// The master tune in octaves (MATH §2.4).
     master_tune: f64,
     /// How many voices sound, as the pool of MATH §13.1 counts them.
@@ -658,6 +660,7 @@ impl Engine {
             idle: (configuration.idle_s * configuration.sample_rate).ceil(),
             delay: counted(design.delay()),
             latency: design.latency(),
+            design,
             configuration,
             parts: built,
             sample: 0,
@@ -686,6 +689,13 @@ impl Engine {
     #[must_use]
     pub const fn latency(&self) -> u64 {
         self.latency
+    }
+
+    /// The design of its decimators (MATH §11.2), whose response the alias
+    /// metric takes (§16.1).
+    #[must_use]
+    pub const fn design(&self) -> &Design {
+        &self.design
     }
 
     /// Whether its output gives 0 until a voice sounds: every part's sums that

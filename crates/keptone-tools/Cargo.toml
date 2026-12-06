@@ -22,6 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 keptone-engine = { path = "../keptone-engine" }
+keptone-math = { path = "../keptone-math" }
 keptone-model = { path = "../keptone-model" }
 
 [lints]

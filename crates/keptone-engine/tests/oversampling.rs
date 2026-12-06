@@ -11,9 +11,10 @@
 //! sₒᵤₜ and taken through the decimators, bit for bit; the output's latency
 //! at the defaults; under `fir` its output aligned with the input by it, as
 //! the engine at the host's rate gives it, within the decimators' passband
-//! ripple; its renders the same whatever the blocks; its parts' filters set
-//! to 0 once they have been silent long enough; and its drawn renders
-//! finite.
+//! ripple; its design's response the one by which a cosine reaches the
+//! output's frames; its renders the same whatever the blocks; its parts'
+//! filters set to 0 once they have been silent long enough; and its drawn
+//! renders finite.
 
 mod common;
 
@@ -21,7 +22,7 @@ use common::{Random, drawn_events, drawn_part, drawn_settings};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Key, Kind};
 use keptone_engine::resample::Design;
-use keptone_math::{MinMax, halfband, kaiser};
+use keptone_math::{MinMax, cos2pi, halfband, kaiser, sin2pi};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::Parameter;
@@ -228,6 +229,67 @@ fn the_windowed_output_is_aligned_by_the_latency() {
     assert!(worst < 1e-7, "{worst:e}");
     assert!(expected[2400..9000].iter().any(|&x| x.abs() > 0.4));
     println!("the output delayed by its latency within {worst:.2e} of the input's");
+}
+
+/// A whole number below 2³² as binary64.
+fn real(n: u64) -> f64 {
+    f64::from(u32::try_from(n).expect("below 2³²"))
+}
+
+/// A design's response is the one by which a part's decimators take a cosine
+/// to the output's frames, the output's latency left out (MATH §16.1): a
+/// cosine of t cycles a host sample at the engine's rate, delayed by sₒᵤₜ and
+/// taken through the decimators of the design, gives at host sample Nₗₐₜ + k,
+/// from k = 4096 on, where the elliptic stages' transients have fallen below
+/// 10⁻⁷⁰ of the input, Re(H e^(2πitk)), H the design's response, under `iir`
+/// and `fir`, in the passband and beyond it. The tolerance, 10⁻⁹, lies far
+/// above the rounding of the running stages, of the phases and of the
+/// responses, below 10⁻¹² here, and far below what the response would change
+/// with its delay left out, taken unrounded under `iir` or turned the other
+/// way, 10⁻³ and more at 1 kHz and at 0.8 of the passband.
+#[test]
+fn the_response_of_a_design_is_the_one_its_frames_take() {
+    for (host, factor, filter) in [
+        (48_000.0, 2_u64, 0_u8),
+        (48_000.0, 2, 1),
+        (44_100.0, 4, 0),
+        (44_100.0, 4, 1),
+        (96_000.0, 2, 1),
+        (8_000.0, 8, 0),
+    ] {
+        let changes = [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("resample.filter", Value::Choice(filter)),
+        ];
+        let parts = [Part::initial(true)];
+        let engine = Engine::new(&settings(&changes), host, &parts).expect("an engine");
+        let design = Design::new(engine.configuration()).expect("a design");
+        let (latency, delay) = (design.latency(), design.delay());
+        let passband = engine.configuration().passband_hz;
+        for frequency in [1000.0, 0.8 * passband, 0.75 * host] {
+            let turns = frequency / host;
+            let response = design.response(turns);
+            let mut decimators = design.decimators().expect("decimators");
+            let step = turns / real(factor);
+            let (mut worst, mut outputs) = (0.0_f64, 0);
+            for n in 0..(6144 * factor + delay) {
+                let x = if n < delay { 0.0 } else { cos2pi(step * real(n - delay)) };
+                let Some(y) = decimators.push(x) else {
+                    continue;
+                };
+                if outputs >= latency + 4096 {
+                    let at = turns * real(outputs - latency);
+                    let expected = response.0.mul_add(cos2pi(at), -(response.1 * sin2pi(at)));
+                    worst = worst.at_least((y - expected).abs());
+                }
+                outputs += 1;
+            }
+            assert!(
+                worst < 1e-9,
+                "{host} Hz, M = {factor}, filter {filter}, {frequency} Hz: {worst:e}"
+            );
+        }
+    }
 }
 
 /// A render at M = 2 and 4, under both filters, is the same, bit for bit,

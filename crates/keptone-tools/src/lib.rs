@@ -8,11 +8,12 @@
 
 //! `keptone-tools`, Keptone's command line, as a library that its binary and
 //! its tests share: the offline renderer, `render` (docs/DESIGN.md §11.5), and
-//! the WAV files that it writes. The reference renderer and the alias metric
-//! (docs/MATH.md §16), the inspection and conversion of `.syx` files,
-//! benchmarks and the replay of regressions come with the milestones that
-//! give them (docs/DESIGN.md §16).
+//! the WAV files that it writes; and the alias metric, `alias` (docs/MATH.md
+//! §16.1, DESIGN §11.6), with its reference renders. The inspection and
+//! conversion of `.syx` files, benchmarks and the replay of regressions come
+//! with the milestones that give them (docs/DESIGN.md §16).
 #![forbid(unsafe_code)]
 
+pub mod alias;
 pub mod render;
 pub mod wav;

@@ -19,13 +19,15 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use keptone_tools::render::{self, Input, Source};
+use keptone_tools::alias;
+use keptone_tools::render::{self, Input, Options, Source};
 
 const USAGE: &str = "\
 usage: keptone-tools <command> [options]
 
 commands:
   render    one note of a patch rendered to a WAV file
+  alias     the alias metric of such a render, its options without -o
 
 keptone-tools render --help gives its options.";
 
@@ -33,6 +35,7 @@ fn main() -> ExitCode {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     match arguments.split_first() {
         Some((command, rest)) if command == "render" => run_render(rest),
+        Some((command, rest)) if command == "alias" => run_alias(rest),
         Some((help, _)) if help == "--help" || help == "-h" || help == "help" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -90,4 +93,53 @@ fn run_render(arguments: &[OsString]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// The bytes of the options' input, or the message why they cannot be read.
+fn input(options: &Options) -> Result<Vec<u8>, String> {
+    let path = match &options.input {
+        Input::Syx(path) | Input::State(path) => path,
+    };
+    std::fs::read(path).map_err(|error| format!("{}: {error}", path.to_string_lossy()))
+}
+
+fn run_alias(arguments: &[OsString]) -> ExitCode {
+    if arguments
+        .iter()
+        .any(|argument| argument == "--help" || argument == "-h")
+    {
+        println!("{}", render::USAGE);
+        return ExitCode::SUCCESS;
+    }
+    let options = match render::parse_options(arguments) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("keptone-tools alias: {message}\n\n{}", render::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    let bytes = match input(&options) {
+        Ok(bytes) => bytes,
+        Err(message) => {
+            eprintln!("keptone-tools alias: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let source = match options.input {
+        Input::Syx(_) => Source::Syx(&bytes),
+        Input::State(_) => Source::State(&bytes),
+    };
+    match alias::metric(source, &options) {
+        Ok(metric) => {
+            println!(
+                "{} dB (the render against the reference at 64 times {} dB, that reference against the one at 128 {} dB)",
+                metric.decibels, metric.measured, metric.reference
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("keptone-tools alias: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

@@ -113,7 +113,7 @@ assets/themes/      the built-in themes (*.keptone-theme), embedded in keptone-u
 | keptone-render | The scene type and one backend per file: `cpu.rs` (reference rasteriser), `d3d11.rs`, `metal.rs`, `vulkan.rs`; shaders per backend; device sharing and fallback (§8.2–8.4). | yes, in backend files only | platform |
 | keptone-ui | Editor state, layout, widgets, the algorithm graph editor, undo, text via FreeType + HarfBuzz (C, submodules). Builds scenes; never touches a GPU API. | forbid except a `text` FFI module | render (scene type), host (read-only views) |
 | keptone-sys | OS calls the others need, declared by hand (no `libc`, `windows-sys` or `objc2` crates), as in kiral-sys. | yes | std |
-| keptone-tools | Offline renderer (WAV/f64), reference renderer, alias metric, `.syx` tools, benchmarks, regression replay. | forbid | engine, model |
+| keptone-tools | Offline renderer (WAV/f64), reference renderer, alias metric, `.syx` tools, benchmarks, regression replay. | forbid | engine, math, model |
 
 The lints follow kiral and JPEG-Unround exactly: `unsafe_op_in_unsafe_fn = forbid`, `missing_docs`, `missing_debug_implementations` and `unused_qualifications` denied, clippy `pedantic` denied, and `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block`, `cast_lossless` and `as_conversions` denied. A crate that needs no `unsafe` forbids it in its root. In keptone-engine and keptone-tools, clippy's `disallowed-methods` refuses f64's elementary functions (`ln`, `log2`, `exp`, `exp2`, `powf`, `powi`, `sin`, `cos` and the rest), which call the system's libm: they take keptone-math's (MATH §12). In every crate it refuses f64's and f32's `min` and `max`, which may give either zero where +0 and −0 meet [RUST-F64]: a crate takes keptone-math's `MinMax`, which orders −0 below +0, or compares where it does not depend on keptone-math (MATH §0.2).
 
@@ -403,6 +403,14 @@ A part plays in the tuning that `tuning.source` gives (MATH §2.1), or in a micr
 - Its blocks: `--blocks N`, blocks of N samples, 512 by default, or `--blocks random:SEED`, blocks of 1 to 4096 samples that SplitMix64 draws from the seed (MATH §6.3). A render is the same whatever its blocks (MATH §0.3).
 - Its length: from the output's host sample $`N_{\mathrm{lat}}`$, the first that the input's first sample reaches (MATH §10.5), until every voice has ended, its output too (MATH §13.3), once the key has been released, and every part's filters hold 0 (MATH §13.4, §14), `--max-seconds S` at most, 60 by default, and then without the frames at its end that are 0 in every channel, so that its length, too, is the same whatever its blocks.
 - Its output, `-o FILE`: a WAV file of IEEE floating-point samples (format tag 3), of 64 bits by default and of 32 with `--format f32`, each binary64 rounded to the nearest binary32 then and one beyond binary32's largest number taken at it with its sign, as MATH §0.5 takes binary64's, little-endian; of two channels under `output.channels = stereo` and of one under `mono`; with a `fmt ` chunk of 18 bytes and no extension, a `fact` chunk that gives the count of frames and the `data` chunk, and nothing else, so that a render gives the same bytes on every system. A render whose chunks would not fit RIFF's 32-bit sizes is refused.
+
+### 11.6 The alias metric
+
+`keptone-tools alias` gives the alias metric of MATH §16.1 of one note of a patch: the input, the note, the settings, the rate, the blocks and `--max-seconds` as `keptone-tools render` takes them (§11.5), without `-o` and `--format`.
+
+- It renders the note as `render` does, and twice more as the reference: with `engine.oversampling` at 64 and at 128, `adaa.order` at 0, `resample.filter = fir` and `resample.stopband_db` 20 dB above the render's, every other setting as the render's. Each must reach its own end within `--max-seconds`.
+- It prints the metric in decibels, then the render's 10 log₁₀ ρ against the reference at 64 times and that reference's 10 log₁₀ ρ′ against the one at 128, each the shortest decimal that reads back as its binary64.
+- It gives no metric, and exits with 1 naming why, where a render is not made, where the render's `feedback.model` is `dx7-discrete`, where a render is cut by `--max-seconds`, and where the reference holds nothing in the passband; arguments that do not read exit with 2 after the usage, as `render`'s do.
 
 ## 12. Dependencies
 

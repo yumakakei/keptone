@@ -20,7 +20,8 @@
 //! Each stage's states whose magnitude lies below 2⁻⁵⁰⁰ are set to 0 at each
 //! of its own input samples, after its output (MATH §13.4).
 
-use keptone_math::{halfband, kaiser};
+use keptone_math::eft::two_product;
+use keptone_math::{cos2pi, halfband, kaiser, sin2pi};
 
 use crate::binary64::finite;
 use crate::configuration::{Configuration, Filter};
@@ -410,6 +411,26 @@ impl Design {
     #[must_use]
     pub const fn delay(&self) -> u64 {
         self.delay
+    }
+
+    /// The decimators' response at t = `turns` cycles per host sample with the
+    /// delay that the output's latency takes removed, Hdec(t)·e^(2πitd), as
+    /// (real, imaginary) parts, which the alias metric takes (MATH §16.1): d is
+    /// the elliptic cascade's delay at 0 Hz rounded to a whole host sample, or
+    /// the windowed cascade's delay; 1 with no stage. The phase td is taken
+    /// modulo 1 exactly through a two-product and rounded once, and each part
+    /// of the product is fused.
+    #[must_use]
+    pub fn response(&self, turns: f64) -> (f64, f64) {
+        let (h, delay) = match &self.cascade {
+            Cascade::None => return (1.0, 0.0),
+            Cascade::Elliptic(cascade) => (cascade.response(turns), cascade.whole_delay()),
+            Cascade::Windowed(cascade) => (cascade.response(turns), cascade.delay),
+        };
+        let (high, low) = two_product(turns, delay);
+        let phase = (high - high.round_ties_even()) + low;
+        let (c, s) = (cos2pi(phase), sin2pi(phase));
+        (h.0.mul_add(c, -(h.1 * s)), h.0.mul_add(s, h.1 * c))
     }
 
     /// A part's decimators of this design, at rest; none where their memory

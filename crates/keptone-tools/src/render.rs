@@ -22,9 +22,10 @@
 use std::ffi::OsString;
 use std::fmt;
 
-use keptone_engine::configuration::{Channels, Refusal};
+use keptone_engine::configuration::{Channels, Configuration, Refusal};
 use keptone_engine::engine::{Engine, Event, Key, Kind};
 use keptone_engine::random;
+use keptone_engine::resample::Design;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Kind as Takes, SPECS, Settings, Value};
 use keptone_model::state;
@@ -162,6 +163,20 @@ usage: keptone-tools render (<voice.syx> | --state <state.json>) -o <out.wav> [o
 /// setting that has no such name or does not take the value, and an input
 /// given twice or not at all, or no output.
 pub fn parse(arguments: &[OsString]) -> Result<Options, String> {
+    let options = parse_options(arguments)?;
+    if options.output.is_empty() {
+        return Err("no output: -o with a WAV file".to_owned());
+    }
+    Ok(options)
+}
+
+/// The options that the arguments give, as [`parse`] reads them, the output
+/// not required: that of `-o`, or empty where it is not given.
+///
+/// # Errors
+///
+/// As [`parse`]'s, but for the output.
+pub fn parse_options(arguments: &[OsString]) -> Result<Options, String> {
     let mut input = None;
     let mut output = None;
     let mut options = Options {
@@ -227,7 +242,7 @@ pub fn parse(arguments: &[OsString]) -> Result<Options, String> {
         }
     }
     options.input = input.ok_or("no input: a .syx file, or --state with a state")?;
-    options.output = output.ok_or("no output: -o with a WAV file")?;
+    options.output = output.unwrap_or_default();
     Ok(options)
 }
 
@@ -293,6 +308,29 @@ pub enum Source<'a> {
     Syx(&'a [u8]),
     /// A native state's.
     State(&'a [u8]),
+}
+
+/// A render's frames, before they are written: its samples, the channels of
+/// each frame interleaved, from the output's host sample Nₗₐₜ and without the
+/// frames at its end that are 0 in every channel; its engine's configuration
+/// and its decimators' design, whose response the alias metric takes (MATH
+/// §16.1); and what reading the patch found that it read all the same.
+#[derive(Debug, Clone)]
+pub struct Frames {
+    /// The samples, the channels of each frame interleaved.
+    pub samples: Vec<f64>,
+    /// The channels of each frame: 2 under `output.channels = stereo`, 1
+    /// under `mono`.
+    pub channels: u16,
+    /// The engine's configuration.
+    pub configuration: Configuration,
+    /// The engine's decimators' design.
+    pub design: Design,
+    /// Whether it ran to its own end, every voice ended and the engine quiet
+    /// once the key had been released, and not to `--max-seconds`.
+    pub ended: bool,
+    /// What reading the patch found, each as text.
+    pub findings: Vec<String>,
 }
 
 /// A render: the WAV file's bytes, and what reading the patch found that it
@@ -425,6 +463,21 @@ fn sample_at(seconds: f64, rate: u32) -> u64 {
 /// not read, where a setting does not take its value, where the engine refuses
 /// the settings or the rate, and where the render does not fit a WAV file.
 pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
+    let frames = frames(source, options)?;
+    let wav = wav::write(&frames.samples, frames.channels, options.rate, options.format).map_err(Error::Wav)?;
+    Ok(Render {
+        wav,
+        findings: frames.findings,
+    })
+}
+
+/// One note of a patch rendered as options say into its frames, as [`render`]
+/// writes them (docs/DESIGN.md §11.5).
+///
+/// # Errors
+///
+/// As [`render`]'s, but for the WAV file, which it does not write.
+pub fn frames(source: Source<'_>, options: &Options) -> Result<Frames, Error> {
     let defaults = configured(Settings::new(), &options.settings)?;
     let (settings, parts, findings) = match source {
         Source::Syx(bytes) => {
@@ -516,6 +569,12 @@ pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
     while samples.len() >= width && samples[samples.len() - width..].iter().all(|&sample| sample == 0.0) {
         samples.truncate(samples.len() - width);
     }
-    let wav = wav::write(&samples, channels, options.rate, options.format).map_err(Error::Wav)?;
-    Ok(Render { wav, findings })
+    Ok(Frames {
+        samples,
+        channels,
+        configuration: *engine.configuration(),
+        design: engine.design().clone(),
+        ended: done > release && engine.sounding() == 0 && engine.quiet(),
+        findings,
+    })
 }
