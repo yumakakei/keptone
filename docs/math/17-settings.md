@@ -39,8 +39,6 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `feedback.series_epsilon` | 2⁻⁵³ | > 0 | 9.5 |
 | `alias.epsilon` | −180 dB | < 0 | 9.5 |
 | `adaa.order` | 2 | 0 / 1 / 2 | 10 |
-| `adaa.tau2` | 2⁻¹⁰ | (0, 1/4] | 10.3 |
-| `adaa.order2_kernel` | triangular | bilbao / triangular | 10.3 |
 | `adaa.modulators` | true | bool | 10.6 |
 | `adaa.interp` | linear | linear / cubic | 10.6 |
 | `adaa.droop_eq` | auto | auto / on / off | 10.7 |

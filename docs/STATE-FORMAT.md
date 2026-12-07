@@ -58,42 +58,40 @@ Keptone writes the members of each object in the order this document gives them,
 | 20 | `feedback.series_epsilon` | a number above 0 |
 | 21 | `alias.epsilon` | a number below 0 |
 | 22 | `adaa.order` | `"0"`, `"1"`, `"2"` |
-| 23 | `adaa.tau2` | a number above 0 and at most 1/4 |
-| 24 | `adaa.order2_kernel` | `"bilbao"`, `"triangular"` |
-| 25 | `adaa.modulators` | `true`, `false` |
-| 26 | `adaa.interp` | `"linear"`, `"cubic"` |
-| 27 | `adaa.droop_eq` | `"auto"`, `"on"`, `"off"` |
-| 28 | `output.passband_hz` | a number above 0, or `"auto"` |
-| 29 | `engine.oversampling` | a power of two: 1, 2, 4 and on |
-| 30 | `engine.kernels` | `"auto"`, `"portable"` |
-| 31 | `resample.filter` | `"iir"`, `"fir"` |
-| 32 | `resample.stopband_db` | a number above 0 |
-| 33 | `voice.count` | an integer of at least 1 |
-| 34 | `voice.steal` | `"dx7"`, `"oldest"`, `"quietest"`, `"released-first"` |
-| 35 | `voice.retrigger` | `"same-voice"`, `"new-voice"` |
-| 36 | `engine.idle_s` | a number of at least 0 |
-| 37 | `part.count` | an integer of at least 1 |
-| 38 | `part.function_source` | `"patch"`, `"part"` |
-| 39 | `output.gain` | a number of at least 0 |
-| 40 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
-| 41 | `output.channels` | `"stereo"`, `"mono"` |
-| 42 | `syx.accept_bad_checksum` | `true`, `false` |
-| 43 | `syx.out_of_range` | `"clamp"`, `"reject"` |
-| 44 | `syx.export_rounding` | `"nearest"`, `"floor"` |
-| 45 | `syx.performance_sensitivity` | `"linear"`, `"firmware"` |
-| 46 | `json.max_depth` | an integer of at least 0 |
-| 47 | `tuning.transpose_octave` | `"keys"`, `"period"` |
-| 48 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
-| 49 | `tuning.modulation` | `"pitch"`, `"keys"` |
-| 50 | `feedback.max_substeps` | an integer of at least 1 |
-| 51 | `feedback.relaxation_onset` | a number of at least 0 and below 1 |
-| 52 | `scaling.rate_key` | `"frequency"`, `"level"` |
-| 53 | `osc.max_pieces` | an integer of at least 1 |
-| 54 | `feedback.substep_factor` | an integer of at least 1 |
-| 55 | `feedback.series_taper` | a number of at least 0 and below 1 |
-| 56 | `feedback.series_blend` | a number of at least 0 and below 1 |
-| 57 | `adaa.droop_eq_max_db` | a number above 0 |
-| 58 | `adaa.droop_eq_tolerance_db` | a number above 0 |
+| 23 | `adaa.modulators` | `true`, `false` |
+| 24 | `adaa.interp` | `"linear"`, `"cubic"` |
+| 25 | `adaa.droop_eq` | `"auto"`, `"on"`, `"off"` |
+| 26 | `output.passband_hz` | a number above 0, or `"auto"` |
+| 27 | `engine.oversampling` | a power of two: 1, 2, 4 and on |
+| 28 | `engine.kernels` | `"auto"`, `"portable"` |
+| 29 | `resample.filter` | `"iir"`, `"fir"` |
+| 30 | `resample.stopband_db` | a number above 0 |
+| 31 | `voice.count` | an integer of at least 1 |
+| 32 | `voice.steal` | `"dx7"`, `"oldest"`, `"quietest"`, `"released-first"` |
+| 33 | `voice.retrigger` | `"same-voice"`, `"new-voice"` |
+| 34 | `engine.idle_s` | a number of at least 0 |
+| 35 | `part.count` | an integer of at least 1 |
+| 36 | `part.function_source` | `"patch"`, `"part"` |
+| 37 | `output.gain` | a number of at least 0 |
+| 38 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
+| 39 | `output.channels` | `"stereo"`, `"mono"` |
+| 40 | `syx.accept_bad_checksum` | `true`, `false` |
+| 41 | `syx.out_of_range` | `"clamp"`, `"reject"` |
+| 42 | `syx.export_rounding` | `"nearest"`, `"floor"` |
+| 43 | `syx.performance_sensitivity` | `"linear"`, `"firmware"` |
+| 44 | `json.max_depth` | an integer of at least 0 |
+| 45 | `tuning.transpose_octave` | `"keys"`, `"period"` |
+| 46 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
+| 47 | `tuning.modulation` | `"pitch"`, `"keys"` |
+| 48 | `feedback.max_substeps` | an integer of at least 1 |
+| 49 | `feedback.relaxation_onset` | a number of at least 0 and below 1 |
+| 50 | `scaling.rate_key` | `"frequency"`, `"level"` |
+| 51 | `osc.max_pieces` | an integer of at least 1 |
+| 52 | `feedback.substep_factor` | an integer of at least 1 |
+| 53 | `feedback.series_taper` | a number of at least 0 and below 1 |
+| 54 | `feedback.series_blend` | a number of at least 0 and below 1 |
+| 55 | `adaa.droop_eq_max_db` | a number above 0 |
+| 56 | `adaa.droop_eq_tolerance_db` | a number above 0 |
 
 ## 4. Tuning
 

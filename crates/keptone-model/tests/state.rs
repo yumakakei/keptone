@@ -146,7 +146,6 @@ fn random_setting(random: &mut SplitMix64, kind: settings::Kind) -> settings::Va
             }
         }
         Bounds::HalfOpen => unit(random),
-        Bounds::Quarter => 0.25 * (1.0 - unit(random)),
     };
     match kind {
         settings::Kind::Switch => settings::Value::Switch(random.below(2) == 1),
@@ -414,10 +413,10 @@ fn a_refusal_says_where() {
         "\"voice.op6.eg.rate.1\": 99",
         "\"voice.op6.eg.rate.1\": 1e400",
     ));
-    assert_eq!((error.line, error.column), (103, 7));
+    assert_eq!((error.line, error.column), (101, 7));
     assert_eq!(
         error.to_string(),
-        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 103, column 7"
+        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 101, column 7"
     );
     // The opening brace of the object that lacks a member.
     let error = refusal(&initial_with("    \"lfo.seed\": 0,\n", ""));
@@ -429,7 +428,7 @@ fn a_refusal_says_where() {
     let error = refusal(&initial_with("      \"part.on\": false,\n", ""));
     assert_eq!(
         (error.pointer.as_str(), error.line, error.column),
-        ("/parts/1/part.on", 257, 5)
+        ("/parts/1/part.on", 255, 5)
     );
     // The text itself, where it is not JSON, or not an object.
     let error = refusal("{\"format\": }");
@@ -806,7 +805,6 @@ fn the_document_lists_every_member_by_its_name_and_number() {
         Bounds::Negative => "a number below 0",
         Bounds::Open => "a number above 0 and below 1",
         Bounds::HalfOpen => "a number of at least 0 and below 1",
-        Bounds::Quarter => "a number above 0 and at most 1/4",
     };
     let specs: Vec<(String, String)> = SPECS
         .iter()

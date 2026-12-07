@@ -7,19 +7,16 @@
 // (LICENSES/GPL-3.0-or-later.txt).
 
 //! ADAA-1 and ADAA-2 against references that mpmath computed from the inputs
-//! taken as exact (`tests/data/adaa1.txt` and `adaa2.txt`, written by
-//! `scripts/adaa_references.py`): ADAA-1 within 9 · 2⁻⁵³ absolute, and ADAA-2
-//! within the bound its documentation derives, for the thresholds 2⁻¹², 2⁻¹⁰
-//! (the default of `adaa.tau2`) and 2⁻⁸ (docs/MATH.md §10, §16). The inputs
-//! include h = Δ + Δ′ on either side of each threshold, so that both branches
-//! of ADAA-2 are measured where they meet. The triangular kernel and the parts
-//! of MATH §10.9 against their references (`tests/data/triangular.txt` and
-//! `parts.txt`) within the bounds of their documentation, and against one
-//! another; and a feedback stage's box and slope (`tests/data/kepler_sides.txt`)
-//! within theirs, and at β = 0 a sine's side bit for bit.
+//! taken as exact, written by `scripts/adaa_references.py` (docs/MATH.md §10,
+//! §16): ADAA-1 (`tests/data/adaa1.txt`) within 9 · 2⁻⁵³ absolute; ADAA-2's
+//! triangular kernel and the parts of MATH §10.9 (`tests/data/triangular.txt`
+//! and `parts.txt`) within the bounds of their documentation, and against one
+//! another and the kernel's response; and a feedback stage's box and slope
+//! (`tests/data/kepler_sides.txt`) within theirs, and at β = 0 a sine's side
+//! bit for bit.
 
-use keptone_math::adaa::{DEFAULT_TAU2, first_order, kepler_side, part, second_order, side, triangular};
-use keptone_math::{MinMax, cos2pi, sin2pi, sinc};
+use keptone_math::adaa::{first_order, kepler_side, part, side, triangular};
+use keptone_math::{cos2pi, sin2pi, sinc};
 
 /// u = 2⁻⁵³.
 const U: f64 = 1.0 / 9_007_199_254_740_992.0;
@@ -39,13 +36,6 @@ fn rows(text: &str) -> Vec<Vec<f64>> {
 /// |y − (hi + lo)|: y − hi is exact where the two are close (Sterbenz's lemma).
 fn absolute_error(y: f64, hi: f64, lo: f64) -> f64 {
     ((y - hi) - lo).abs()
-}
-
-/// The bound of `second_order`'s documentation for a threshold τ₂.
-fn bound(tau2: f64) -> f64 {
-    let quotient = 4.81 * U / tau2 + 4.35 * U;
-    let expansion = 0.271 * tau2.powi(4) + 14.0 * U;
-    quotient.at_least(expansion)
 }
 
 #[test]
@@ -68,44 +58,6 @@ fn first_order_within_9_units() {
         rows.len()
     );
     assert!(worst <= 9.0 * U, "ADAA-1: {worst:e} at {at:?}");
-}
-
-#[test]
-fn second_order_within_its_bound() {
-    let rows = rows(include_str!("data/adaa2.txt"));
-    for tau2 in [2.0_f64.powi(-12), DEFAULT_TAU2, 2.0_f64.powi(-8)] {
-        // The worst error of each branch, and where it is.
-        let mut worst = [(0.0_f64, [0.0; 3]); 2];
-        for row in &rows {
-            let (x, delta, previous) = (row[0], row[1], row[2]);
-            let y = second_order(x, delta, previous, tau2);
-            assert!(y.is_finite(), "ADAA-2 at {row:?}, tau2 = {tau2:e}: {y}");
-            let error = absolute_error(y, row[3], row[4]);
-            let half = 0.5 * delta + 0.5 * previous;
-            let branch = usize::from(half.abs() < 0.5 * tau2 || half == 0.0);
-            if error > worst[branch].0 {
-                worst[branch] = (error, [x, delta, previous]);
-            }
-        }
-        let [quotient, expansion] = worst;
-        println!(
-            "ADAA-2, tau2 = 2^{}: quotient worst {:.3e} at {:?}, expansion worst {:.3e} at {:?}, bound {:.3e}",
-            tau2.log2(),
-            quotient.0,
-            quotient.1,
-            expansion.0,
-            expansion.1,
-            bound(tau2)
-        );
-        assert!(
-            quotient.0 <= bound(tau2),
-            "ADAA-2 quotient, tau2 = {tau2:e}: {quotient:?}"
-        );
-        assert!(
-            expansion.0 <= bound(tau2),
-            "ADAA-2 expansion, tau2 = {tau2:e}: {expansion:?}"
-        );
-    }
 }
 
 /// The bound of `tent`'s documentation, for the triangular kernel.
@@ -163,11 +115,13 @@ fn parts_within_their_bound() {
 
 /// The triangular kernel is the sum of its two sides as parts of a whole
 /// sample, the later of weight 1 − t and the earlier of weight t, from the
-/// same midpoints; where the increments are equal it is Bilbao's form; and a
+/// same midpoints; where the increments are equal it is its response at a
+/// steady partial, sinc²(Δ) sin 2πx (MATH §10.3), which sinc's relative 2.46u
+/// twice, sin2pi's 1.46u and two products put within 8.4u of its value; and a
 /// still phase gives its sine. Each within the sum of the bounds of what it
 /// compares.
 #[test]
-fn the_kernel_agrees_with_its_parts_and_with_bilbao() {
+fn the_kernel_agrees_with_its_parts_and_its_response() {
     let rows = rows(include_str!("data/triangular.txt"));
     for row in &rows {
         let (x, delta, previous) = (row[0], row[1], row[2]);
@@ -181,10 +135,10 @@ fn the_kernel_agrees_with_its_parts_and_with_bilbao() {
             "{row:?}: {tri:e} against its parts {sides:e}"
         );
         if delta.to_bits() == previous.to_bits() {
-            let bilbao = second_order(x, delta, previous, DEFAULT_TAU2);
+            let steady = sinc(delta) * sinc(delta) * sin2pi(x);
             assert!(
-                (tri - bilbao).abs() <= TRIANGULAR + bound(DEFAULT_TAU2),
-                "{row:?}: {tri:e} against Bilbao's {bilbao:e}"
+                (tri - steady).abs() <= TRIANGULAR + 8.4 * U,
+                "{row:?}: {tri:e} against the response's {steady:e}"
             );
         }
     }

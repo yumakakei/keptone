@@ -8,33 +8,29 @@
 
 //! Antiderivative antialiasing of the sine of a phase (docs/MATH.md §10): the
 //! average of sin 2πx over one sample, x moving linearly between samples, in
-//! the closed forms of the first order \[PARKER-ADAA\] and the second, by
-//! Bilbao's divided difference \[BILBAO-ADAA\] and by the triangular kernel;
-//! the average over a part of a sample, where a jump splits it (MATH §10.9);
-//! and a sample's box and slope for a feedback stage's delay-free solution,
-//! sin Θ with Θ − β sin Θ = Φ (MATH §10.8).
+//! the closed forms of the first order \[PARKER-ADAA\] and of the second, the
+//! triangular kernel, the tent of two samples in time; the average over a part
+//! of a sample, where a jump splits it (MATH §10.9); and a sample's box and
+//! slope for a feedback stage's delay-free solution, sin Θ with Θ − β sin Θ = Φ
+//! (MATH §10.8).
 //!
 //! The inputs are the phase at the previous sample, x = xₙ₋₁ in turns, and the
 //! increments of the phase over the sample and over the one before it,
 //! Δₙ = xₙ − xₙ₋₁ and Δₙ₋₁ = xₙ₋₁ − xₙ₋₂, which the engine computes directly
-//! (MATH §10.1). Both functions first reduce x exactly to r = x − round(x),
-//! |r| ≤ 1/2, so that their errors do not grow with |x|. The bounds are
-//! absolute, an output being an average of a sine, at most 1 in size, and u is
-//! 2⁻⁵³; `scripts/rounding_bounds.py` computes their constants from the bounds
-//! of sin2pi, cos2pi, sinc and sinc′.
+//! (MATH §10.1). [`first_order`] and [`triangular`] first reduce x exactly to
+//! r = x − round(x), |r| ≤ 1/2, so that their errors do not grow with |x|. The
+//! bounds are absolute, an output being an average of a sine, at most 1 in
+//! size, and u is 2⁻⁵³; `scripts/rounding_bounds.py` computes their constants
+//! from the bounds of sin2pi, cos2pi, sinc and sinc′.
 
 use core::f64::consts::{PI, TAU};
 
 use crate::kepler;
-use crate::sinc::{sinc, sinc_derivatives, sinc_prime};
+use crate::sinc::{sinc, sinc_prime};
 use crate::trig::{cos2pi, sin2pi};
 
 /// 2⁵², from which every binary64 is an integer.
 const INTEGERS_FROM: f64 = 4_503_599_627_370_496.0;
-
-/// 2⁻¹⁰ turns, the default of `adaa.tau2` (MATH §17): below it in
-/// |xₙ − xₙ₋₂|, [`second_order`] takes its expansion.
-pub const DEFAULT_TAU2: f64 = 0.000_976_562_5;
 
 /// ADAA-1 (MATH §10.2): ∫₀¹ sin 2π(x + τΔ) dτ = sinc(Δ) sin 2π(x + Δ/2), with
 /// x = xₙ₋₁ and Δ = Δₙ, within 9 · 2⁻⁵³ absolute.
@@ -48,46 +44,6 @@ pub const DEFAULT_TAU2: f64 = 0.000_976_562_5;
 pub fn first_order(x: f64, delta: f64) -> f64 {
     let r = x - x.round_ties_even();
     sinc(delta) * sin2pi(0.5_f64.mul_add(delta, r))
-}
-
-/// ADAA-2 (MATH §10.3): twice the second divided difference of
-/// F₂(x) = −sin(2πx)/(4π²) at xₙ = x + Δ, xₙ₋₁ = x and xₙ₋₂ = x − Δ′, with
-/// Δ = Δₙ, Δ′ = Δₙ₋₁ and `tau2` the setting `adaa.tau2`, above 0 and at most
-/// 1/4 (MATH §17); within max(4.81u/τ₂ + 4.35u, 0.271τ₂⁴ + 14u) absolute,
-/// 5.5 · 10⁻¹³ for the default, [`DEFAULT_TAU2`], and finite for every finite
-/// input.
-///
-/// h = Δ + Δ′ is held as its half, 0.5Δ + 0.5Δ′, which above the subnormals
-/// is exactly half of h as binary64 rounds it, and which stays within binary64
-/// where Δ and Δ′ lie near its largest number with the same sign (MATH §0.5).
-///
-/// Where h is at least τ₂ in size, the quotient of the difference of the two
-/// first differences, each −cos π(a + b) sinc(a − b)/(2π) in closed form, by
-/// πh, taken as the difference over h/2 and then over 2π, so that no
-/// intermediate leaves binary64 either. The difference cancels as h shrinks:
-/// the products in it are within 4.92u and 3.92u of their values, and 2π · u/2
-/// each for the roundings of their arguments, 15.11u in all, which the
-/// division by πh turns into 4.81u/|h|; with the roundings of h, 2π, the two
-/// divisions and the difference, error ≤ 4.81u/|h| + 4.35u, largest at
-/// |h| = τ₂, 5.47 · 10⁻¹³ for the default.
-///
-/// Below τ₂, the expansion about a = (xₙ + xₙ₋₂)/2 and b = xₙ₋₁ of MATH §10.3,
-/// 2∂ₐF₂[a, b] + (h²/12) ∂ₐ³F₂[a, b]. Its remainder is at most
-/// h⁴ (2π)⁴/5760 ≤ 0.271h⁴, as ∂ₐ⁵F₂[a, b] is the mean of t⁵ F₂⁽⁶⁾ over t in
-/// [0, 1] and |F₂⁽⁶⁾| ≤ (2π)⁴, and its evaluation rounds by at most 14u, as the
-/// comment on the private function that evaluates it shows: error ≤
-/// 0.271τ₂⁴ + 14u, 2.48 · 10⁻¹³ for the default. h = 0 takes the expansion
-/// whatever τ₂ is, and three equal points, Δ = Δ′ = 0, give sin2pi(x).
-#[must_use]
-pub fn second_order(x: f64, delta: f64, previous: f64, tau2: f64) -> f64 {
-    let r = x - x.round_ties_even();
-    let half = 0.5 * delta + 0.5 * previous;
-    if half.abs() < 0.5 * tau2 || half == 0.0 {
-        return expansion(r, delta, previous, 2.0 * half);
-    }
-    let later = cos2pi(0.5_f64.mul_add(delta, r)) * sinc(delta);
-    let numerator = cos2pi((-0.5_f64).mul_add(previous, r)).mul_add(sinc(previous), -later);
-    numerator / half / TAU
 }
 
 /// ADAA-2 by the triangular kernel (MATH §10.3): the tent of two samples about
@@ -228,38 +184,9 @@ pub fn kepler_side(midpoint: f64, increment: f64, beta: f64) -> (f64, f64) {
     (average, numerator / (d * d))
 }
 
-/// The expansion of ADAA-2 for small h, in r, Δ and Δ′ (MATH §10.3). With
-/// d = a − b = (Δ − Δ′)/2 and a + b = 2x + d, so that sin π(a + b) is
-/// sin 2πm for m = r + d/2, d formed as 0.5Δ − 0.5Δ′ and d/2 as
-/// 0.25Δ − 0.25Δ′, which above the subnormals are exactly a half and a quarter
-/// of Δ − Δ′ as binary64 rounds it, and which stay within binary64 where Δ and
-/// Δ′ lie near its largest number with opposite signs (MATH §0.5),
-///
-/// - 2∂ₐF₂ = sin 2πm · sinc d − cos 2πm · sinc′ d/π, and
-/// - ∂ₐ³F₂ = sin 2πm · (3/2 · sinc″ d − π²/2 · sinc d)
-///   + cos 2πm · (3π/2 · sinc′ d − sinc‴ d/(2π)),
-///
-/// as `scripts/adaa_derivatives.py` derives them. The first term rounds by at
-/// most 13.62u, over all d, of which at most 2.92u comes from Δ − Δ′, which d
-/// and m share and which rounds by u|d|; 3.60u from the rounding of m; 1.67u
-/// from the sine and cosine; 2.46u from sinc; 2.81u from sinc′; and 2.0u from
-/// the operations. The second term is below π²h²/12 < 0.823h² in size, and its
-/// errors, below 10⁻¹³ h², are negligible.
-fn expansion(r: f64, delta: f64, previous: f64, h: f64) -> f64 {
-    let d = 0.5 * delta - 0.5 * previous;
-    let m = r + (0.25 * delta - 0.25 * previous);
-    let (sine, cosine) = (sin2pi(m), cos2pi(m));
-    let (s0, s1, s2, s3) = sinc_derivatives(d);
-    let first = sine.mul_add(s0, -(cosine * s1) / PI);
-    let sine_part = 1.5_f64.mul_add(s2, -0.5 * PI * PI * s0);
-    let cosine_part = (1.5 * PI).mul_add(s1, -s3 / (2.0 * PI));
-    let third = sine.mul_add(sine_part, cosine * cosine_part);
-    (h * h / 12.0).mul_add(third, first)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_TAU2, first_order, kepler_side, part, second_order, triangular};
+    use super::{first_order, kepler_side, part, triangular};
     use crate::sin2pi;
 
     #[test]
@@ -267,20 +194,14 @@ mod tests {
         for x in [0.0, 0.1, 0.25, -0.3, 0.5, 0.75, 12.375, -1.0e6 - 0.125] {
             let sine = sin2pi(x);
             assert_eq!(first_order(x, 0.0), sine, "first_order({x}, 0)");
-            assert_eq!(second_order(x, 0.0, 0.0, DEFAULT_TAU2), sine, "second_order({x}, 0, 0)");
-            assert_eq!(
-                second_order(x, 0.0, 0.0, 0.0),
-                sine,
-                "second_order({x}, 0, 0) with tau2 = 0"
-            );
+            assert_eq!(triangular(x, 0.0, 0.0), sine, "triangular({x}, 0, 0)");
         }
     }
 
     #[test]
     fn non_finite_inputs_give_nan() {
         assert!(first_order(f64::NAN, 0.1).is_nan() && first_order(f64::INFINITY, 0.1).is_nan());
-        assert!(second_order(0.1, f64::NAN, 0.1, DEFAULT_TAU2).is_nan());
-        assert!(second_order(f64::INFINITY, 0.1, 0.1, DEFAULT_TAU2).is_nan());
+        assert!(triangular(0.1, f64::NAN, 0.1).is_nan() && triangular(f64::INFINITY, 0.1, 0.1).is_nan());
     }
 
     /// `SplitMix64`'s next output (MATH §6.3).
@@ -307,13 +228,6 @@ mod tests {
         let mut state = 0x6164_6161_2066_696e;
         for _ in 0..200_000 {
             let (x, delta, previous) = (finite(&mut state), finite(&mut state), finite(&mut state));
-            let opposite = -delta;
-            for tau2 in [DEFAULT_TAU2, 0.25] {
-                for (d, p) in [(delta, previous), (delta, opposite), (delta, delta)] {
-                    let y = second_order(x, d, p, tau2);
-                    assert!(y.is_finite(), "second_order({x:e}, {d:e}, {p:e}, {tau2}) = {y}");
-                }
-            }
             let y = first_order(x, delta);
             assert!(y.is_finite(), "first_order({x:e}, {delta:e}) = {y}");
             let y = triangular(x, delta, previous);
@@ -338,16 +252,5 @@ mod tests {
                 "kepler_side({x:e}, {delta:e}, {beta}) = ({average}, {slope})"
             );
         }
-    }
-
-    /// Where h nears binary64's largest number and the difference does not
-    /// vanish, the result is the small number that it is, which πh would have
-    /// taken to 0: 2/(π² · MAX) at x = 1/4, Δ = MAX and Δ′ = 1/2.
-    #[test]
-    fn a_large_h_keeps_a_small_result() {
-        let y = second_order(0.25, f64::MAX, 0.5, DEFAULT_TAU2);
-        let expected = 2.0 / (core::f64::consts::PI * core::f64::consts::PI) / f64::MAX;
-        assert!(y > 0.0, "{y:e}");
-        assert!((y - expected).abs() <= 1e-12 * expected, "{y:e} against {expected:e}");
     }
 }

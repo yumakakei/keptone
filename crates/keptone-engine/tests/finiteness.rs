@@ -17,10 +17,13 @@
 
 mod common;
 
+use core::fmt::Write as _;
+
 use common::{Drawn, Random, drawn, drawn_with};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Kind};
-use keptone_model::settings::{self, Settings, Value};
+use keptone_model::settings::{self, SPECS, Settings, Value};
+use keptone_model::sha256;
 
 /// Renders the events over so many samples from the engine's next, in blocks
 /// of random lengths, the compiled parts given, and asserts that every sample
@@ -65,6 +68,7 @@ fn drawn_render(seed: u64, samples: u64) {
         events,
         label,
         mut random,
+        ..
     } = drawn(seed, samples);
     render_finite(&mut engine, (&events, &mut patches), samples, &mut random, &label);
 }
@@ -83,6 +87,42 @@ fn the_renders_at_binary64_s_edges_are_finite() {
     for seed in EDGES {
         drawn_render(seed, 3000);
     }
+}
+
+/// A seed of [`EDGES`] takes its render to its edge only while every draw of
+/// [`drawn`] is the one with which it was found: [`draws`], pinned here,
+/// stands for them.
+#[test]
+fn the_edges_draw_what_they_were_found_with() {
+    let digests = [
+        0x62cd_52c4_80fa_3404,
+        0xf196_51c2_4153_a2ab,
+        0x719a_c686_e8a0_e667,
+        0x9a7e_7309_2618_286c,
+        0xcef4_98ef_6e71_1ea8,
+    ];
+    for (seed, digest) in EDGES.into_iter().zip(digests) {
+        assert_eq!(draws(seed), digest, "seed {seed}");
+    }
+}
+
+/// The first eight bytes, read big-endian, of the SHA-256 of a seed's draws in
+/// [`drawn`] over 3000 samples: of each setting that it draws away from its
+/// default, its name and its value, which a setting added at its default
+/// leaves out; of its host rate; and of the random source's state after every
+/// draw, which, `SplitMix64` moving it by one step a draw, counts them.
+fn draws(seed: u64) -> u64 {
+    let drawn = drawn(seed, 3000);
+    let mut text = String::new();
+    for (number, spec) in (0_u16..).zip(&SPECS) {
+        let value = drawn.settings.get(number).expect("a setting");
+        if value != spec.default {
+            write!(text, "{}={value:?};", spec.name).expect("a string");
+        }
+    }
+    write!(text, "{};{:016x}", drawn.label, drawn.random.0).expect("a string");
+    let digest = sha256::digest(text.as_bytes());
+    u64::from_be_bytes(digest[..8].try_into().expect("eight bytes"))
 }
 
 #[test]
@@ -139,6 +179,7 @@ fn drawn_renders_with_the_series_are_finite() {
             events,
             label,
             mut random,
+            ..
         } = drawn_with(seed, 3000, series(seed));
         render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
     }

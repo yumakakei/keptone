@@ -29,8 +29,6 @@ pub enum Bounds {
     Open,
     /// 0 or above, and below 1.
     HalfOpen,
-    /// Above 0 and at most 1/4.
-    Quarter,
 }
 
 impl Bounds {
@@ -44,7 +42,6 @@ impl Bounds {
                 Self::Negative => value < 0.0,
                 Self::Open => value > 0.0 && value < 1.0,
                 Self::HalfOpen => (0.0..1.0).contains(&value),
-                Self::Quarter => value > 0.0 && value <= 0.25,
             }
     }
 }
@@ -149,7 +146,7 @@ const fn count(name: &'static str, least: u64, default: u64) -> Spec {
 }
 
 /// How many settings there are.
-pub const COUNT: usize = 59;
+pub const COUNT: usize = 57;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -185,13 +182,6 @@ pub const SPECS: [Spec; COUNT] = [
         name: "adaa.order",
         kind: Kind::Choice(&["0", "1", "2"]),
         default: Value::Choice(2),
-    },
-    // 2⁻¹⁰.
-    number("adaa.tau2", Bounds::Quarter, 1.0 / 1024.0),
-    Spec {
-        name: "adaa.order2_kernel",
-        kind: Kind::Choice(&["bilbao", "triangular"]),
-        default: Value::Choice(1),
     },
     switch("adaa.modulators", true),
     choice("adaa.interp", &["linear", "cubic"]),

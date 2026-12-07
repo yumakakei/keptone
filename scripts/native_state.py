@@ -347,6 +347,5 @@ def random_setting(numbers: Iterator[int], written: str) -> object:
         "a number below 0": -magnitude,
         "a number above 0 and below 1": open_unit,
         "a number of at least 0 and below 1": unit,
-        "a number above 0 and at most 1/4": 0.25 * (1.0 - unit),
     }
     return bounded[written.removesuffix(', or `"auto"`')]

@@ -91,8 +91,6 @@ impl Random {
             Bounds::Negative => -self.magnitude().at_least(5e-324),
             Bounds::Open => self.unit().clamp(small.at_least(5e-324), 1.0 - 1e-9),
             Bounds::HalfOpen => self.unit().at_most(1.0 - 1e-9),
-            // One draw, as Positive's, so that the draws after it stay.
-            Bounds::Quarter => self.magnitude().clamp(5e-324, 0.25),
         };
         if self.one_in(2) {
             value
@@ -100,7 +98,6 @@ impl Random {
             match bounds {
                 Bounds::Positive | Bounds::NonNegative => 1e-3 + 10.0 * self.unit(),
                 Bounds::Negative => -1e-3 - 300.0 * self.unit(),
-                Bounds::Quarter => 0.25 * (1.0 - self.unit()),
                 Bounds::Open | Bounds::HalfOpen => value,
             }
         }
@@ -116,6 +113,9 @@ impl Random {
 pub fn drawn_settings(random: &mut Random) -> Settings {
     let mut settings = Settings::new();
     for (number, spec) in (0_u16..).zip(&SPECS) {
+        if spec.name == "adaa.modulators" {
+            dropped(random);
+        }
         let value = match spec.name {
             "engine.oversampling" => Value::Integer(1),
             "adaa.order" | "tuning.source" => Value::Choice(0),
@@ -150,6 +150,26 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
         assert!(settings.set(number, value), "{}", spec.name);
     }
     settings
+}
+
+/// The draws of a number above 0 and at most 1/4 and of a choice of two, each
+/// left at its default one time in three, as [`drawn_settings`] draws them,
+/// dropped before `adaa.modulators`: they keep each draw after them, of the
+/// settings, the rate, the parts and the input, the one with which the seeds
+/// of tests/finiteness.rs's edges were found.
+fn dropped(random: &mut Random) {
+    if !random.one_in(3) {
+        // `Random::within`'s: its small number, its magnitude, its coin, and a
+        // unit where the coin falls on the other side.
+        random.unit();
+        random.magnitude();
+        if !random.one_in(2) {
+            random.unit();
+        }
+    }
+    if !random.one_in(3) {
+        random.index(2);
+    }
 }
 
 /// A part whose every number is drawn as [`Random::wild`] draws it, its
@@ -314,12 +334,16 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
 }
 
 /// A drawn render: its engine, prepared in drawn settings at a drawn host rate
-/// with two drawn parts, the compiled parts that its input brings in, the
-/// input, a label that names its seed and rate, and the random source, which
-/// goes on from the draws.
+/// with two drawn parts, those settings and parts, the compiled parts that its
+/// input brings in, the input, a label that names its seed and rate, and the
+/// random source, which goes on from the draws.
 pub struct Drawn {
     /// The engine.
     pub engine: Engine,
+    /// The settings in which it was prepared, as drawn and changed.
+    pub settings: Settings,
+    /// The parts with which it was prepared.
+    pub parts: Vec<Part>,
     /// The compiled parts that the input's [`Kind::Patch`] events name.
     pub patches: Vec<CompiledPart>,
     /// The input, each event at its absolute sample.
@@ -355,6 +379,8 @@ pub fn drawn_with(seed: u64, samples: u64, change: impl Fn(&mut Settings)) -> Dr
         let label = format!("seed {seed} at {rate} Hz");
         return Drawn {
             engine,
+            settings,
+            parts,
             patches,
             events,
             label,

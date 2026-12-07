@@ -23,10 +23,10 @@
 //!   rounding of 1 + x, each within 1 ulp;
 //!
 //! the closed forms of antiderivative antialiasing of MATH §10, in [`adaa`]:
-//! [`adaa::first_order`], within 9 · 2⁻⁵³ absolute, and
-//! [`adaa::second_order`], within 5.5 · 10⁻¹³ absolute for the default of
-//! `adaa.tau2`; and the feedback operator of MATH §9: the solver of Kepler's
-//! equation, [`kepler::solve`], whose residual is within 4u max(1, |Φ|), and
+//! [`adaa::first_order`], within 9 · 2⁻⁵³ absolute, and the triangular
+//! kernel, [`adaa::triangular`], within 13.3 · 2⁻⁵³ absolute; and the
+//! feedback operator of MATH §9: the solver of Kepler's equation,
+//! [`kepler::solve`], whose residual is within 4u max(1, |Φ|), and
 //! the coefficients of its Fourier series, the Kapteyn series, by a DFT and in
 //! tables of Chebyshev series in β, with the bounds of their tail, and the
 //! series' sum by Reinsch's modification of Clenshaw's recurrence, in

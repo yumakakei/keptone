@@ -201,37 +201,14 @@ def ulps(v: mpmath.mpf) -> mpmath.mpf:
     return mpmath.mpf(2) ** (mpmath.floor(mpmath.log(abs(v), 2)) - 52) / U
 
 
-def sinc_values(v: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf, mpmath.mpf]:
-    """sinc v, sinc' v and sinc'' v for v > 0, sinc'' from u sinc'' + 2 sinc' + pi^2 u sinc = 0."""
+def sinc_values(v: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """sinc v and sinc' v for v > 0."""
     s0 = mpmath.sinpi(v) / (mpmath.pi * v)
-    s1 = (mpmath.cospi(v) - s0) / v
-    return s0, s1, -(mpmath.pi**2) * s0 - 2 * s1 / v
+    return s0, (mpmath.cospi(v) - s0) / v
 
 
-def sinc_higher(sinc_relative: mpmath.mpf, prime_ulp: mpmath.mpf, prime_absolute: mpmath.mpf) -> None:
-    """sinc'' and sinc''' from |u| = 1/4 on, where sinc_derivatives takes the equation and its derivative."""
-    pi2 = mpmath.pi**2
-    second = third = mpmath.mpf(0)
-    for v in grid(mpmath.mpf(1) / 4, mpmath.mpf(64)):
-        s0, s1, s2 = sinc_values(v)
-        e1 = prime_ulp * ulps(s1) if v < mpmath.mpf(1) / 2 else prime_absolute
-        # sinc'' = -pi^2 sinc - 2 sinc'/u: the parts' errors, and three roundings at most of the size of the parts.
-        e2 = pi2 * sinc_relative * abs(s0) + 2 * e1 / v + 3 * (pi2 * abs(s0) + 2 * abs(s1) / v)
-        # sinc''' = -(3 sinc'' + pi^2 sinc)/u - pi^2 sinc': likewise.
-        size = (3 * abs(s2) + pi2 * abs(s0)) / v + pi2 * abs(s1)
-        e3 = (3 * e2 + pi2 * sinc_relative * abs(s0)) / v + pi2 * e1 + 4 * size
-        second, third = max(second, e2), max(third, e3)
-    print("sinc'' and sinc''', |u| >= 1/4, absolute:")
-    show("sinc'', at most (u)", second)
-    show("sinc'', at most", second * U)
-    show("sinc''', at most (u)", third)
-    show("sinc''', at most", third * U)
-
-
-def adaa(
-    sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf, prime_ulp: mpmath.mpf, prime_absolute: mpmath.mpf
-) -> None:
-    """ADAA-1 and ADAA-2 (keptone-math's adaa), from the bounds of the functions they take."""
+def adaa(sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf) -> None:
+    """ADAA-1 (keptone-math's adaa), from the bounds of the functions it takes."""
     pi = mpmath.pi
     product = sinc_relative + sine_relative + 1
     far = max(abs(sinc_values(v)[0]) * (product + pi * ulps(mpmath.mpf(0.5) + v / 2)) for v in grid(1, 1024))
@@ -239,36 +216,6 @@ def adaa(
     show("sinc, sin2pi and their product, at most (u)", product)
     show("with the midpoint's rounding, |D| < 1, at most (u)", product + pi)
     show("from |D| = 1 on, at most (u)", far)
-    numerator = product + (product - 1) + 2 * pi
-    relative = 4 + abs(mpmath.mpf(math.pi) - pi) / pi / U
-    tau2 = mpmath.mpf(2) ** -10
-    print("ADAA-2's quotient, absolute:")
-    show("the difference of the two products, at most (u)", numerator)
-    show("over pi h: the coefficient of u/|h|", numerator / pi)
-    show("h, 2 pi, the two divisions and the difference, relative, at most (u)", relative)
-    show("at |h| = 2^-10, at most", numerator / pi * U / tau2 + relative * U)
-    remainder = (2 * pi) ** 4 / 5760
-    terms = {"d": 0, "m": 0, "trig": 0, "sinc": 0, "prime": 0, "operations": 0, "total": 0}
-    for v in grid(mpmath.mpf(2) ** -12, mpmath.mpf(64)):
-        s0, s1, s2 = sinc_values(v)
-        part = {
-            "d": v * (pi * abs(s0) + 2 * abs(s1) + abs(s2) / pi),
-            "m": pi * ulps(mpmath.mpf(0.5) + v / 2) * (abs(s0) + abs(s1) / pi),
-            "trig": sine_relative * (abs(s0) + abs(s1) / pi),
-            "sinc": sinc_relative * abs(s0),
-            "prime": (prime_ulp * ulps(s1) if v < mpmath.mpf(1) / 2 else prime_absolute) / pi,
-            "operations": abs(s1) * (2 + relative - 4) / pi + abs(s0) + abs(s1) / pi,
-        }
-        part["total"] = sum(part.values())
-        for name, value in part.items():
-            terms[name] = max(terms[name], value)
-    print("ADAA-2's expansion, absolute:")
-    show("the remainder: the coefficient of h^4, (2 pi)^4/5760", remainder)
-    show("the term in h^2: the coefficient of h^2, pi^2/12", pi**2 / 12)
-    for name in ("d", "m", "trig", "sinc", "prime", "operations"):
-        show(f"the rounding of the first term, from {name}, at most (u)", terms[name])
-    show("the rounding of the first term, at most (u)", terms["total"])
-    show("at |h| = 2^-10, at most", remainder * tau2**4 + terms["total"] * U)
 
 
 def triangular(
@@ -283,7 +230,7 @@ def triangular(
     at = mpmath.mpf(0)
     weights = slopes = mpmath.mpf(0)
     for v in grid(mpmath.mpf(0), mpmath.mpf(64)):
-        s0, s1, _ = sinc_values(v) if v > 0 else (mpmath.mpf(1), mpmath.mpf(0), -(pi**2) / 3)
+        s0, s1 = sinc_values(v) if v > 0 else (mpmath.mpf(1), mpmath.mpf(0))
         e1 = (prime_ulp * ulps(s1) if s1 != 0 else 0) if v < mpmath.mpf(1) / 2 else prime_absolute
         half_m = ulps(mpmath.mpf(0.5) + v / 2) / 2
         box = abs(s0) * (sinc_relative + sine_relative + 1) + 2 * pi * abs(s0) * half_m
@@ -330,8 +277,8 @@ def kepler_sides(
     points = [*grid(mpmath.mpf(2) ** -20, mpmath.mpf(1)), *grid(mpmath.mpf(1), mpmath.mpf(64))]
     points += [mpmath.mpf(1) / 4 * (1 + s * mpmath.mpf(2) ** -40) for s in (-1, 1)]
     for v in points:
-        s0, s1, _ = sinc_values(v)
-        d0, d1, _ = sinc_values(2 * v)
+        s0, s1 = sinc_values(v)
+        d0, d1 = sinc_values(2 * v)
         e1 = prime_ulp * ulps(s1) if v < mpmath.mpf(1) / 2 else prime_absolute
         e1d = prime_ulp * ulps(d1) if 2 * v < mpmath.mpf(1) / 2 else prime_absolute
         lean = (1 - d0) / (2 * v)
@@ -785,8 +732,7 @@ def main() -> int:
     prime_ulp = sinc_derivative(c)
     sine_relative = max(sin_relative, cos_relative)
     sinc_relative, prime_absolute = sinc_and_closed_form(max(sin_ulp, cos_ulp), sine_relative)
-    sinc_higher(sinc_relative, prime_ulp, prime_absolute)
-    adaa(sine_relative, sinc_relative, prime_ulp, prime_absolute)
+    adaa(sine_relative, sinc_relative)
     triangular(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     kepler_sides(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     kapteyn_series(sine_relative)

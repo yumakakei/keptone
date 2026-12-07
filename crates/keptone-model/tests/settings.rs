@@ -90,7 +90,6 @@ fn every_setting_of_math_17() {
                     "< 0" => Bounds::Negative,
                     "(0, 1)" => Bounds::Open,
                     "[0, 1)" => Bounds::HalfOpen,
-                    "(0, 1/4]" => Bounds::Quarter,
                     other => panic!("{name}: bounds {other}"),
                 };
                 assert_eq!(bounds, expected, "{name}");
@@ -134,21 +133,21 @@ fn numbers_names_and_ids() {
     }
     assert_eq!(settings.get(beyond()), None);
     // A setting added later takes the next number, whatever its section.
-    assert_eq!(settings::number_of("json.max_depth"), Some(46));
-    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(47));
-    assert_eq!(settings::number_of("scaling.key"), Some(48));
-    assert_eq!(settings::number_of("tuning.modulation"), Some(49));
-    assert_eq!(settings::number_of("feedback.max_substeps"), Some(50));
-    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(51));
-    assert_eq!(settings::number_of("scaling.rate_key"), Some(52));
-    assert_eq!(settings::number_of("osc.max_pieces"), Some(53));
-    assert_eq!(settings::number_of("feedback.substep_factor"), Some(54));
-    assert_eq!(settings::number_of("feedback.series_taper"), Some(55));
-    assert_eq!(settings::number_of("feedback.series_blend"), Some(56));
-    assert_eq!(settings::number_of("adaa.droop_eq_max_db"), Some(57));
-    assert_eq!(settings::number_of("adaa.droop_eq_tolerance_db"), Some(58));
-    // A setting renamed before Keptone's first release keeps its number.
-    assert_eq!(settings::number_of("output.passband_hz"), Some(28));
+    assert_eq!(settings::number_of("json.max_depth"), Some(44));
+    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(45));
+    assert_eq!(settings::number_of("scaling.key"), Some(46));
+    assert_eq!(settings::number_of("tuning.modulation"), Some(47));
+    assert_eq!(settings::number_of("feedback.max_substeps"), Some(48));
+    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(49));
+    assert_eq!(settings::number_of("scaling.rate_key"), Some(50));
+    assert_eq!(settings::number_of("osc.max_pieces"), Some(51));
+    assert_eq!(settings::number_of("feedback.substep_factor"), Some(52));
+    assert_eq!(settings::number_of("feedback.series_taper"), Some(53));
+    assert_eq!(settings::number_of("feedback.series_blend"), Some(54));
+    assert_eq!(settings::number_of("adaa.droop_eq_max_db"), Some(55));
+    assert_eq!(settings::number_of("adaa.droop_eq_tolerance_db"), Some(56));
+    // A renamed setting keeps its place in the table.
+    assert_eq!(settings::number_of("output.passband_hz"), Some(26));
 }
 
 /// The number after the last setting's.
@@ -178,11 +177,6 @@ fn each_setting_takes_its_values() {
         ("feedback.beta_clamp", Value::Number(0.0), false),
         ("feedback.series_beta_max", Value::Number(0.0), true),
         ("feedback.series_beta_max", Value::Number(1.0), false),
-        ("adaa.tau2", Value::Number(0.25), true),
-        ("adaa.tau2", Value::Number(5e-324), true),
-        ("adaa.tau2", Value::Number(0.25_f64.next_up()), false),
-        ("adaa.tau2", Value::Number(0.0), false),
-        ("adaa.tau2", Value::Number(-0.0), false),
         ("output.passband_hz", Value::Number(18000.0), true),
         ("output.passband_hz", Value::Automatic, true),
         ("engine.oversampling", Value::Integer(4), true),
