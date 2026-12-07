@@ -85,11 +85,40 @@ pub fn beta(kappa: f64, gain: f64) -> f64 {
 /// g·(|cos Θ|·δΘ + 1.46u|sin Θ|) + u|y|.
 #[must_use]
 pub fn point(phase: f64, gain: f64, beta: f64, max_iterations: u32) -> f64 {
-    if beta < 0.0 {
-        let solution = kepler::solve(phase - 0.5, -beta, max_iterations);
-        finite(-gain * sin2pi(solution.turns))
+    finite(gain * solved(phase, beta, max_iterations).sine)
+}
+
+/// A delay-free solution of Kepler's equation as a kernel takes it (MATH
+/// §10.8): Θ's offset from Φ in turns, Θ − Φ = (β/(2π)) sin Θ, which the
+/// operator's x = θ + μ takes as the term of its feedback edge, so that x is
+/// Θ in turns, and sin Θ, of which [`point`] gives g times.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Solved {
+    /// Θ − Φ in turns.
+    pub offset: f64,
+    /// sin Θ.
+    pub sine: f64,
+}
+
+/// [`point`]'s solution of Θ − β sin Θ = Φ at the phase φ = Φ/(2π) in turns
+/// and a β of magnitude below 1, a negative β solved half a turn away: its
+/// offset, the solver's turns less the reduced phase that it solved at, which
+/// lie on one side of 0 (`keptone_math::kepler::solve`), exact where they lie
+/// within a factor 2 of each other and within half an ulp of the larger
+/// otherwise, and sin2pi of the solver's turns, negated for a negative β, as
+/// Θ = Ψ + π gives sin Θ = −sin Ψ.
+#[must_use]
+pub fn solved(phase: f64, beta: f64, max_iterations: u32) -> Solved {
+    let (solved_at, magnitude) = if beta < 0.0 {
+        (phase - 0.5, -beta)
     } else {
-        finite(gain * sin2pi(kepler::solve(phase, beta, max_iterations).turns))
+        (phase, beta)
+    };
+    let solution = kepler::solve(solved_at, magnitude, max_iterations);
+    let sine = sin2pi(solution.turns);
+    Solved {
+        offset: solution.turns - (solved_at - solved_at.round_ties_even()),
+        sine: if beta < 0.0 { -sine } else { sine },
     }
 }
 
