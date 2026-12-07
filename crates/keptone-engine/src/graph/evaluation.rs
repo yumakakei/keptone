@@ -48,7 +48,7 @@ use super::alignment::{Alignment, Input, Kernel, need};
 use crate::binary64::{finite, same};
 use crate::compile::FeedbackEdge;
 use crate::configuration::{Feedback, FeedbackModel};
-use crate::feedback::{self, Fed};
+use crate::feedback::{self, Band, Fed};
 use crate::pieces::copied;
 
 /// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
@@ -89,10 +89,12 @@ pub struct Sampled<'a> {
 /// MATH §10 takes it: θ in turns and g at the sample's instant after its
 /// events and before them, the phase's increment over the sample, and θ and g
 /// at the sample's middle with the increment over its first half, which
-/// ADAA-1 takes. A gain after the events is 0 where the voice does not sound
-/// there, and the values before them, the increments and the middle's are 0
-/// where it did not sound over the sample, so that before a voice's first
-/// note its gain is 0 (§10.9).
+/// ADAA-1 takes; and for an operator whose self-loop the band-limited form
+/// may take (§9.5, §10.8), its frequency at the instant and, under ADAA-1, at
+/// the middle. A gain and a frequency after the events are 0 where the voice
+/// does not sound there, and the values before them, the increments and the
+/// middle's are 0 where it did not sound over the sample, so that before a
+/// voice's first note its gain is 0 (§10.9).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Recorded {
     /// θ and g at the sample's instant after its events.
@@ -105,6 +107,13 @@ pub struct Recorded {
     pub middle: (f64, f64),
     /// The phase's increment over the sample's first half, in turns.
     pub first: f64,
+    /// The operator's frequency at the sample's instant after its events, in
+    /// cycles an engine sample, where the voice recorded it there for the
+    /// band-limited form, its loop gain lying below `feedback.series_beta_max`
+    /// at the graph that the voice recorded it by, and 0 elsewhere.
+    pub frequency: f64,
+    /// Under ADAA-1, its frequency at the sample's middle, recorded alike.
+    pub middle_frequency: f64,
 }
 
 /// What a self-loop's band-limited form takes at an instant (MATH §9.5): the
@@ -127,6 +136,27 @@ impl core::fmt::Debug for Series<'_> {
             .field("table", &self.table)
             .field("room", &self.room.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// What a self-loop's band-limited form takes under a kernel (MATH §10.8):
+/// the table of the Kapteyn coefficients and room for a sample's
+/// coefficients, the table's terms at most; the frequencies come with the
+/// voice's records ([`Recorded`]).
+pub struct Kapteyn<'a> {
+    /// The table of the coefficients.
+    pub table: &'a Table,
+    /// Room for a sample's coefficients.
+    pub room: &'a mut [f64],
+}
+
+impl core::fmt::Debug for Kapteyn<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("Kapteyn")
+            .field("table", &self.table)
+            .field("room", &self.room.len())
+            .finish()
     }
 }
 
@@ -821,9 +851,12 @@ impl Plan {
     /// its operators averaged on its solved phase, the solution's term in μ, a
     /// self-loop's delay-free solution in Θ by §10.8's sides, Θ at a sample's
     /// end before its events solved anew where θ, g or κ jump there, and β the
-    /// mean of β at the sample's ends; the band-limited form, which §10.8
-    /// weights by the kernel's response, is not taken under a kernel yet, and
-    /// the engine takes no kernel until it is (DESIGN §16). An operator
+    /// mean of β at the sample's ends. Where `series` gives the table, such a
+    /// self-loop that nothing else modulates takes §9.5's band-limited form:
+    /// its value at its instant, where an operator takes that value, and its
+    /// average, where an operator or the output takes that, the series
+    /// weighted by the kernel's response at the stamp (MATH §10.8), the
+    /// frequencies those that the voice recorded ([`Recorded`]). An operator
     /// whose kernel restarts ([`Memory::restart`]) takes its x held still
     /// before its instant, so that its first average is its value there times
     /// the gain at the centre, and an output that an evaluation takes of it
@@ -833,6 +866,7 @@ impl Plan {
         memory: &mut Memory,
         recorded: impl Fn(usize, u64) -> Recorded,
         settings: &Feedback,
+        mut series: Option<Kapteyn<'_>>,
         outputs: &mut [f64],
     ) -> f64 {
         let count = self.operators();
@@ -848,10 +882,10 @@ impl Plan {
             };
             let lead = evaluation.lead;
             match stage {
-                Stage::Operator(k) => self.average(*k, evaluation, memory, &recorded, outputs, None),
+                Stage::Operator(k) => self.average(*k, evaluation, memory, &recorded, outputs, None, None),
                 Stage::Feedback(stage) if stage.kappa == 0.0 => {
                     for &k in self.order(stage) {
-                        self.average(k, evaluation, memory, &recorded, outputs, None);
+                        self.average(k, evaluation, memory, &recorded, outputs, None, None);
                     }
                 }
                 Stage::Feedback(stage) => {
@@ -863,8 +897,26 @@ impl Plan {
                             values.middle
                         }
                     };
+                    // A self-loop's value at its instant is §9.5's form where
+                    // an operator takes it, at the frequency recorded there.
+                    let frequency = |k: usize| {
+                        let values = recorded(k, lead.div_ceil(2));
+                        if lead.is_multiple_of(2) {
+                            values.frequency
+                        } else {
+                            values.middle_frequency
+                        }
+                    };
+                    let mut instant = series
+                        .as_mut()
+                        .filter(|_| self.taken_as(stage.to, false))
+                        .map(|kapteyn| Series {
+                            table: kapteyn.table,
+                            room: &mut *kapteyn.room,
+                            frequency: &frequency,
+                        });
                     let inputs = evaluation.inputs.of(&self.takes);
-                    let solution = self.feedback(stage, memory, &at, settings, &mut None, outputs, inputs);
+                    let solution = self.feedback(stage, memory, &at, settings, &mut instant, outputs, inputs);
                     let clamp = (settings.model == FeedbackModel::Clamp).then_some(settings.beta_clamp);
                     let single = stage.order.len == 1;
                     for &k in self.order(stage) {
@@ -873,12 +925,13 @@ impl Plan {
                             point: outputs[k],
                             looped: (single && k == stage.to).then_some(Looped {
                                 kappa: stage.kappa,
+                                band: settings.band,
                                 clamp,
                                 iterations: settings.max_iterations,
                                 delayless: solution.delayless,
                             }),
                         };
-                        self.average(k, evaluation, memory, &recorded, outputs, Some(fed));
+                        self.average(k, evaluation, memory, &recorded, outputs, Some(fed), series.as_mut());
                     }
                 }
                 Stage::Silent(operators) => {
@@ -907,7 +960,12 @@ impl Plan {
     /// otherwise what its stage's solution gives (`fed`, MATH §10.8), so that
     /// x = θ + μ is the stage's solved phase, and its value then the stage's
     /// output. A self-loop's delay-free solution takes §10.8's sides in Θ,
-    /// every other operator §10.3's.
+    /// every other operator §10.3's; and where `series` gives the table, its
+    /// average is §10.8's band-limited form where that stands ([`Plan::banded`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an operator's average takes all that it depends on"
+    )]
     fn average(
         &self,
         k: usize,
@@ -916,6 +974,7 @@ impl Plan {
         recorded: &impl Fn(usize, u64) -> Recorded,
         outputs: &mut [f64],
         fed: Option<Feeding>,
+        series: Option<&mut Kapteyn<'_>>,
     ) {
         let lead = evaluation.lead;
         let own = slot(k, lead);
@@ -950,6 +1009,10 @@ impl Plan {
         } else {
             Self::half(&taking, memory, recorded, lead.div_ceil(2))
         };
+        let averaged = match (series, taking.looped) {
+            (Some(kapteyn), Some(kept)) => self.banded(&taking, &kept, memory, recorded, lead, averaged, kapteyn),
+            _ => averaged,
+        };
         outputs[k] = averaged;
         if restart {
             memory.hold(own, averaged, point);
@@ -959,10 +1022,93 @@ impl Plan {
         memory.start[own] = x;
         memory.mu[own] = mu;
         if let Some(kept) = looped {
+            // Whether nothing jumped at a whole sample's instant, the centre of
+            // the next evaluation's tent (§10.8).
+            memory.steady[own] = !restart
+                && lead.is_multiple_of(2)
+                && same(now.before.0, now.after.0)
+                && same(now.before.1, now.after.1)
+                && same(memory.kappa[own], kept.looped.kappa);
             memory.beta[own] = kept.beta;
             memory.kappa[own] = kept.looped.kappa;
             memory.outer[own] = kept.outer;
         }
+    }
+
+    /// A self-loop's average under the kernel by §10.8's band-limited form,
+    /// from the average of its point form, `averaged`, which stands for it
+    /// where another operator modulates it, where no operator nor the output
+    /// takes its average, and where the kernel's support holds a jump (MATH
+    /// §10.8): where the kernel restarts (§10.9), and where θ, g or κ jump at
+    /// the stamp, Dᵣ before the instant, which is the last evaluation's instant
+    /// under ADAA-2 and the sample's instant between the box's ends at ADAA-1's
+    /// half samples, ADAA-1's box at a whole sample's instant holding no
+    /// instant of events; a jump within a sample, which the kernels do not
+    /// split yet, is taken as none, as [`Plan::averaged`] says. Elsewhere it
+    /// is the series weighted by the kernel's response at the stamp,
+    /// [`feedback::band_limited`] from θ, g and the frequency that the voice
+    /// recorded there, ADAA-1's at a whole sample's instant at the sample's
+    /// middle, and β there from the κ that held over the sample, blended with
+    /// `averaged`, which a frequency of 0 gives.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the form takes the operator's evaluation, its memory and its records"
+    )]
+    fn banded(
+        &self,
+        taking: &Taking<'_>,
+        kept: &Kept,
+        memory: &Memory,
+        recorded: &impl Fn(usize, u64) -> Recorded,
+        lead: u64,
+        averaged: f64,
+        kapteyn: &mut Kapteyn<'_>,
+    ) -> f64 {
+        let (k, own) = (taking.k, taking.own);
+        if taking.restart || !self.unmodulated(k) || !self.taken_as(k, true) {
+            return averaged;
+        }
+        let j = lead.div_ceil(2);
+        let kappa = memory.kappa[own];
+        let stamp = if self.kernel.order >= 2 {
+            memory.steady[own].then(|| {
+                let centre = recorded(k, j.saturating_sub(1));
+                (centre.after, centre.frequency)
+            })
+        } else if lead.is_multiple_of(2) {
+            let now = recorded(k, j);
+            Some((now.middle, now.middle_frequency))
+        } else {
+            let between = recorded(k, j.saturating_sub(1));
+            let still = same(between.before.0, between.after.0)
+                && same(between.before.1, between.after.1)
+                && same(kappa, kept.looped.kappa);
+            still.then_some((between.after, between.frequency))
+        };
+        let Some(((phase, gain), frequency)) = stamp else {
+            return averaged;
+        };
+        let looped = kept.looped;
+        feedback::band_limited(
+            averaged,
+            phase,
+            gain,
+            looped_beta(kappa, gain, looped.clamp),
+            frequency,
+            self.kernel.order,
+            &looped.band,
+            kapteyn.table,
+            kapteyn.room,
+        )
+    }
+
+    /// Whether an evaluation or the output takes operator k's average, or,
+    /// where `average` is false, its value at its instant (MATH §10.5).
+    fn taken_as(&self, k: usize, average: bool) -> bool {
+        self.takes
+            .iter()
+            .chain(&self.gives)
+            .any(|taken| taken.from == k && taken.averaged == average)
     }
 
     /// μ of operator k at an evaluation (see [`Plan::average`]), its feedback
@@ -1246,6 +1392,7 @@ impl Plan {
                 gain,
                 beta,
                 (series.frequency)(to),
+                0,
                 &settings.band,
                 series.table,
                 series.room,
@@ -1486,12 +1633,14 @@ struct Feeding {
 }
 
 /// A self-loop as its kernel takes it (MATH §10.8): its κ, β's clamp under
-/// `feedback.model = clamp`, the solver's iterations, and whether its
-/// solution at the instant is delay-free.
+/// `feedback.model = clamp`, the solver's iterations, whether its solution at
+/// the instant is delay-free, and the settings of its band-limited form.
 #[derive(Debug, Clone, Copy)]
 struct Looped {
     /// κ at the instant.
     kappa: f64,
+    /// The settings of the band-limited form (§9.5).
+    band: Band,
     /// The clamp of |β|.
     clamp: Option<f64>,
     /// `feedback.max_iterations`.
@@ -1607,6 +1756,9 @@ pub struct Memory {
     kappa: Vec<f64>,
     /// μ there without the feedback edge's term.
     outer: Vec<f64>,
+    /// Whether nothing jumped there, θ, g and κ the same on either side of the
+    /// events and the kernel not restarted, at a whole sample's instant.
+    steady: Vec<bool>,
     /// Its average and value at each of its last samples, a ring of `depth`
     /// for each slot, which the outputs taken samples before read (§10.5).
     history: Vec<(f64, f64)>,
@@ -1646,6 +1798,7 @@ impl Memory {
             beta: filled(operators.checked_mul(2)?, 0.0)?,
             kappa: filled(operators.checked_mul(2)?, 0.0)?,
             outer: filled(operators.checked_mul(2)?, 0.0)?,
+            steady: filled(operators.checked_mul(2)?, false)?,
             history: filled(operators.checked_mul(2)?.checked_mul(depth.max(1))?, (0.0, 0.0))?,
             depth: depth.max(1),
             pass: 0,
@@ -1709,8 +1862,10 @@ impl Memory {
 
     /// A sample at which the voice neither sounds nor sounded at any instant
     /// that its evaluations take: every evaluation's average and value 0 in
-    /// the history, the kernels' memory as it was.
+    /// the history, the kernels' memory as it was but that no instant is
+    /// steady, as none was evaluated.
     pub fn idle(&mut self) {
+        self.steady.fill(false);
         let depth = u64::try_from(self.depth).unwrap_or(u64::MAX);
         let at = usize::try_from(self.pass % depth).unwrap_or(0);
         for entry in self.history.iter_mut().skip(at).step_by(self.depth) {
@@ -1762,7 +1917,9 @@ impl Memory {
     /// whole sample's instant and 2k + 1 at a half sample's, at its last
     /// instant under a kernel (MATH §10.5, §10.8), as MATH §16's suites read
     /// them: μ with its feedback edge's term, so that θ + μ is its solved
-    /// phase; none beyond the operators it holds.
+    /// phase, and the value that it gives the operators that take its value, a
+    /// self-loop's §9.5 form where one takes it and the table is given; none
+    /// beyond the operators it holds.
     #[must_use]
     pub fn evaluated(&self, slot: usize) -> Option<(f64, f64)> {
         Some((*self.mu.get(slot)?, *self.points.get(slot)?))

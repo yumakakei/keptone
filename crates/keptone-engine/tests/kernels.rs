@@ -27,20 +27,28 @@
 //! FB: a self-loop's delay-free solution averaged in Θ (§10.8), its solution
 //! from `keptone_math::kepler`, and a stage that lags, loops or recurs averaged
 //! on the solved phase that its memory gives, which its value at the instant
-//! checks.
+//! checks; and with the series' table, at FB 5 for every built-in algorithm, a
+//! self-loop's band-limited form at its kernel's stamp and at its instant
+//! (§9.5, §10.8), the averaged point form where a jump lies in the kernel's
+//! support, from the frequencies that the voice records, which its probes
+//! check.
+
+use std::sync::OnceLock;
 
 use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::Configuration;
 use keptone_engine::control::Limited;
+use keptone_engine::feedback::{Band, band_limited};
 use keptone_engine::graph::alignment::{Alignment, Input, Kernel, need};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Plan, Recorded};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
-use keptone_engine::pitch::TwelveTet;
+use keptone_engine::pitch::{TwelveTet, frequency};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
 use keptone_engine::voice::{Context, Note, Voice};
+use keptone_math::kapteyn::Table;
 use keptone_math::{adaa, kepler, sin2pi, sinc};
 use keptone_model::function::Function;
 use keptone_model::graph::{Edge, Graph, Kind};
@@ -62,6 +70,19 @@ const NONE: Limited = Limited {
     value: 0.0,
     on_scale: 0.0,
 };
+
+/// The table of the band-limited form at the defaults,
+/// `feedback.series_beta_max` 0.8 and `feedback.series_epsilon` 2⁻⁵³, which the
+/// engine builds from them too (MATH §9.5), built once for the tests that
+/// share it.
+fn table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| Table::new(0.8, U).expect("the table of the defaults"))
+}
+
+/// The series at its default, which the engine refuses no more but M3's
+/// settings here leave out.
+const SERIES: (&str, Value) = ("feedback.series_beta_max", Value::Number(0.8));
 
 /// Settings that the configuration takes, changed as given.
 fn settings(changes: &[(&str, Value)]) -> Settings {
@@ -85,13 +106,15 @@ fn value<const MAX: u8>(value: f64) -> Parameter<MAX> {
     Parameter::new(value).expect("a finite value")
 }
 
-/// A part of a patch under a kernel, its LFO from sample 0 on.
+/// A part of a patch under a kernel, its LFO from sample 0 on, and the
+/// series' table where its settings take the band-limited form (MATH §9.5).
 struct Rig {
     configuration: Configuration,
     tuning: TwelveTet,
     lfo: Lfo,
     patch: CompiledPatch,
     streams: Streams,
+    series: Option<&'static Table>,
 }
 
 impl Rig {
@@ -102,12 +125,14 @@ impl Rig {
         let streams = Streams::of(configuration.lfo_seed, 0);
         let patch = CompiledPatch::new(patch, &Function::initial(), &configuration);
         let lfo = Lfo::new(Instant::at(0), patch.lfo.speed, RATE, streams.part, 0);
+        let series = (configuration.feedback.band.beta_max > 0.0).then(table);
         Self {
             tuning: TwelveTet::new(configuration.a4_hz),
             configuration,
             lfo,
             patch,
             streams,
+            series,
         }
     }
 
@@ -117,7 +142,7 @@ impl Rig {
             patch: &self.patch,
             configuration: &self.configuration,
             tuning: &self.tuning,
-            series: None,
+            series: self.series,
             lfo: &self.lfo,
             note_shift: 0.0,
             pitch_controllers: NONE,
@@ -130,12 +155,12 @@ impl Rig {
     }
 
     /// A voice of six operators from sample 0 on, with the records of so many
-    /// samples.
+    /// samples and room for the series' coefficients, as the engine gives it.
     fn voice(&self, depth: u64) -> Voice {
         Voice::new(
             6,
             self.configuration.max_pieces,
-            0,
+            self.series.map_or(0, Table::len),
             self.configuration.feedback.steps(),
             usize::try_from(depth).expect("a depth"),
             Instant::at(0),
@@ -351,38 +376,95 @@ fn a_voice_records_its_values_at_each_instant() {
     // events its probe's, before them its probe's before them, at the
     // sample's middle what `Voice::within` gives there, and the increments
     // within 2⁻⁵² of the differences of the phases on the circle, which the
-    // phase's two-sums keep within 2⁻⁵³ of the sum of the increments.
+    // phase's two-sums keep within 2⁻⁵³ of the sum of the increments; and, at
+    // the instant and at the middle, the frequency of each operator that a
+    // self-loop enters by a graph in flight, its ratio over the rate times 2 to
+    // its probe's pitch there, and 0 for the others: OP6's under algorithm 5,
+    // and OP2's under algorithm 2, to which the patch changes at sample 300,
+    // where the voice's evaluation, two samples behind, takes the new graph
+    // after its record of sample 302 and before its advance to 303.
     let kernel = Kernel {
         order: 1,
         modulators: true,
     };
-    let rig = Rig::new(&[], kernel, &mirrored_patch(5, true, 0.0));
-    let context = rig.context();
-    let mut voice = rig.voice(4);
+    let changes = [("graph.algorithm_scope", Value::Choice(0)), SERIES];
+    let rigs = [
+        Rig::new(&changes, kernel, &mirrored_patch(5, true, 5.0)),
+        Rig::new(&changes, kernel, &mirrored_patch(2, true, 5.0)),
+    ];
+    let looped: Vec<usize> = rigs
+        .iter()
+        .map(|rig| {
+            rig.patch
+                .feedback
+                .iter()
+                .find(|edge| edge.from == edge.to)
+                .expect("a self-loop")
+                .to
+        })
+        .collect();
+    assert_eq!(looped, [5, 1], "OP6's and OP2's self-loops");
+    // The operators whose frequencies a record holds at sample n, at its
+    // instant or at its middle.
+    let held = |k: usize, n: u64, middle: bool| (k == 5 && n < 303) || (k == 1 && n >= if middle { 301 } else { 300 });
+    let mut voice = rigs[0].voice(4);
     let mut previous = [0.0; 6];
+    let mut recorded_frequencies = 0;
+    let mut part = 0;
     for n in 0..400_u64 {
         let at = Instant::at(n);
+        let context = rigs[part].context();
         let mut before = [(0.0, 0.0); 6];
         let mut middle = [(0.0, 0.0); 6];
+        let mut pitches = [0.0; 6];
         if n > 0 {
             voice.advance(Instant::at(n - 1), &context);
             voice.within(0.5, &mut middle, &context);
+            let half = Instant::at(n - 1).after(0.5).expect("an instant");
             for (k, slot) in before.iter_mut().enumerate() {
                 let probe = voice.probe(k, at, &context).expect("a probe");
                 *slot = (probe.phase, probe.gain);
+                pitches[k] = voice.probe(k, half, &context).expect("a probe").pitch;
             }
         }
         if n == 0 || n == 200 {
             voice.key_on(at, note(64.0), Portamento::Still, n, &context);
         }
+        if n == 300 {
+            voice.change(at, &rigs[0].context(), &rigs[1].context());
+            part = 1;
+        }
+        let context = rigs[part].context();
+        let frequency_of = |k: usize, pitch: f64| frequency(rigs[part].patch.operators[k].ratio / RATE, pitch).abs();
         voice.record(at, &context);
         for k in 0..6 {
             let recorded = voice.recorded(k, at).expect("a record");
             let probe = voice.probe(k, at, &context).expect("a probe");
             assert_eq!(recorded.after, (probe.phase, probe.gain), "sample {n}, operator {k}");
+            let wanted = if held(k, n, false) {
+                frequency_of(k, probe.pitch)
+            } else {
+                0.0
+            };
+            assert_eq!(
+                recorded.frequency.to_bits(),
+                wanted.to_bits(),
+                "sample {n}, operator {k}"
+            );
+            recorded_frequencies += usize::from(wanted > 0.0);
             if n > 0 {
                 assert_eq!(recorded.before, before[k], "sample {n}, operator {k}");
                 assert_eq!(recorded.middle, middle[k], "sample {n}, operator {k}");
+                let wanted = if held(k, n, true) {
+                    frequency_of(k, pitches[k])
+                } else {
+                    0.0
+                };
+                assert_eq!(
+                    recorded.middle_frequency.to_bits(),
+                    wanted.to_bits(),
+                    "sample {n}, operator {k}, the middle"
+                );
                 let around = |turns: f64| turns - turns.round_ties_even();
                 let whole = around(before[k].0 - previous[k] - recorded.step);
                 let half = around(middle[k].0 - previous[k] - recorded.first);
@@ -392,6 +474,7 @@ fn a_voice_records_its_values_at_each_instant() {
         }
         voice.evaluate(Instant::at(n.saturating_sub(2)), &context);
     }
+    assert_eq!(recorded_frequencies, 303 + 100, "frequencies recorded");
 }
 
 /// A patch of six operators under an algorithm, in the ratio mode at
@@ -474,6 +557,18 @@ struct Reference {
     history: Vec<[(f64, f64); 12]>,
     /// Each operator's average at its last evaluation.
     outputs: [f64; 6],
+    /// The settings of the band-limited form where the voice takes its table
+    /// (MATH §9.5, §10.8).
+    band: Option<Band>,
+    /// Whether nothing jumped at each slot's last instant, a whole sample's,
+    /// for a self-loop's operator.
+    steady: [bool; 12],
+    /// Room for the series' coefficients.
+    room: Vec<f64>,
+    /// The averages that the band-limited form changed.
+    banded: usize,
+    /// The values at an instant that it changed.
+    pointed: usize,
 }
 
 /// x reduced to [−½, ½].
@@ -510,7 +605,28 @@ impl Reference {
             points: [0.0; 12],
             history: Vec::new(),
             outputs: [0.0; 6],
+            band: None,
+            steady: [false; 12],
+            room: vec![0.0; table().len()],
+            banded: 0,
+            pointed: 0,
         }
+    }
+
+    /// With the band-limited form's settings, the voice taking its table.
+    const fn with_series(mut self, band: Band) -> Self {
+        self.band = Some(band);
+        self
+    }
+
+    /// Whether an evaluation or the output takes operator k's average, or, where
+    /// `average` is false, its value at its instant.
+    fn taken_as(alignment: &Alignment, k: usize, average: bool) -> bool {
+        alignment
+            .inputs()
+            .iter()
+            .chain(alignment.outputs())
+            .any(|input| input.from == k && input.averaged == average)
     }
 
     /// An operator's modulators: each edge's source, whether it closes its
@@ -677,7 +793,7 @@ impl Reference {
                 let fed = if kappa == 0.0 {
                     Fed::Plain
                 } else if single && self.model != 1 && !voice.memory().lagging(k) {
-                    Fed::Kepler
+                    Fed::Kepler(voice.memory().evaluated(slot(k, lead)).expect("an evaluation"))
                 } else {
                     Fed::Read(voice.memory().evaluated(slot(k, lead)).expect("an evaluation"))
                 };
@@ -774,7 +890,7 @@ impl Reference {
         };
         let (mu, point) = match fed {
             Fed::Plain => (outer, values.1 * sin2pi(values.0 + outer)),
-            Fed::Kepler => {
+            Fed::Kepler(_) => {
                 let (offset, sine) = solve(values.0 + outer, beta);
                 (
                     self.mu_of(graph, alignment, inputs, (k, class, pass), offset),
@@ -792,7 +908,35 @@ impl Reference {
                 (mu, point)
             }
         };
-        let kepler = matches!(fed, Fed::Kepler);
+        let kepler = matches!(fed, Fed::Kepler(_));
+        // A self-loop that nothing else modulates takes §9.5's form at its
+        // instant where an operator takes its value, at the frequency that the
+        // voice recorded there, and at its kernel's stamp where one takes its
+        // average (§10.8).
+        let banded = kepler && graph.edges_to(k).iter().all(|edge| edge.from == k);
+        let point = match self.band {
+            Some(band) if banded && Self::taken_as(alignment, k, false) => {
+                let nu = if lead.is_multiple_of(2) {
+                    recorded(k, index).frequency
+                } else {
+                    recorded(k, index).middle_frequency
+                };
+                let form = band_limited(
+                    point,
+                    values.0 + outer,
+                    values.1,
+                    beta,
+                    nu,
+                    0,
+                    &band,
+                    table(),
+                    &mut self.room,
+                );
+                self.pointed += usize::from(form.to_bits() != point.to_bits());
+                form
+            }
+            _ => point,
+        };
         let restart = core::mem::replace(&mut self.restart[own], false);
         let last = self.mu[own];
         let (beta_last, kappa_last) = (self.beta[own], self.kappa[own]);
@@ -899,10 +1043,53 @@ impl Reference {
             };
             (averaged, x)
         };
+        // The stamp: under ADAA-2 the centre, the last evaluation's instant,
+        // where nothing jumped there; under ADAA-1 at a whole sample's instant
+        // the sample's middle; and at a half sample's the instant between the
+        // box's ends, where nothing jumps there; nowhere where the kernel
+        // restarts.
+        let stamp = if self.kernel.order == 2 {
+            self.steady[own].then(|| {
+                let centre = recorded(k, lead / 2 - 1);
+                (centre.after, centre.frequency)
+            })
+        } else if lead.is_multiple_of(2) {
+            let now = recorded(k, lead / 2);
+            Some((now.middle, now.middle_frequency))
+        } else {
+            let between = recorded(k, index - 1);
+            let still = between.before.0.to_bits() == between.after.0.to_bits()
+                && between.before.1.to_bits() == between.after.1.to_bits()
+                && kappa_last.to_bits() == kappa.to_bits();
+            still.then_some((between.after, between.frequency))
+        };
+        let averaged = match (self.band, stamp) {
+            (Some(band), Some(((phase, gain), nu))) if banded && !restart && Self::taken_as(alignment, k, true) => {
+                let beta = self.beta(kappa_last, gain);
+                let order = self.kernel.order;
+                let form = band_limited(averaged, phase, gain, beta, nu, order, &band, table(), &mut self.room);
+                self.banded += usize::from(form.to_bits() != averaged.to_bits());
+                form
+            }
+            _ => averaged,
+        };
+        if let Fed::Kepler((given, value)) = fed {
+            // The memory gives μ with the edge's term and the value that the
+            // operators that take it take, §9.5's form only where one does.
+            assert_eq!(given.to_bits(), mu.to_bits(), "operator {k}: μ");
+            assert!(same(value, point), "operator {k}: {value} against {point}");
+        }
         self.outputs[k] = averaged;
         self.points[own] = point;
-        // A self-loop's operator keeps its β, κ and μ without its edge's term.
+        // A self-loop's operator keeps its β, κ and μ without its edge's term,
+        // and whether nothing jumped at its instant, a whole sample's.
         if kappa != 0.0 && graph.edges_to(k).iter().any(|edge| edge.from == k) {
+            let now = recorded(k, index);
+            self.steady[own] = !restart
+                && lead.is_multiple_of(2)
+                && now.before.0.to_bits() == now.after.0.to_bits()
+                && now.before.1.to_bits() == now.after.1.to_bits()
+                && self.kappa[own].to_bits() == kappa.to_bits();
             self.beta[own] = beta;
             self.kappa[own] = kappa;
             self.outer[own] = outer;
@@ -926,8 +1113,9 @@ impl Reference {
 enum Fed {
     /// κ = 0.
     Plain,
-    /// A self-loop's delay-free solution.
-    Kepler,
+    /// A self-loop's delay-free solution, with the μ and the value at its
+    /// instant that the voice's memory gives, which the reference checks.
+    Kepler((f64, f64)),
     /// μ and the value that the voice's memory gives.
     Read((f64, f64)),
 }
@@ -964,11 +1152,30 @@ fn scenario(scope: u8) -> [(&'static str, Value); 3] {
 /// feedback model by its index in `feedback.model`, the rigs' own; the number of
 /// evaluations at which an output was above 10⁻³.
 fn mirrored(kernel: Kernel, rigs: &[Rig; 2], (scope, model): (u8, u8), label: &str) -> usize {
+    mirror(kernel, rigs, (scope, model), label).heard
+}
+
+/// What a mirrored scenario saw.
+struct Seen {
+    /// The evaluations at which an output was above 10⁻³.
+    heard: usize,
+    /// The averages that the band-limited form changed.
+    banded: usize,
+    /// The values at an instant that it changed.
+    pointed: usize,
+}
+
+/// [`mirrored`]'s scenario, and what it saw: the reference takes the
+/// band-limited form where the rigs take the series' table.
+fn mirror(kernel: Kernel, rigs: &[Rig; 2], (scope, model): (u8, u8), label: &str) -> Seen {
     // The scope's index: 0 is the patch's (MATH §17).
     let patch_scope = scope == 0;
     let lag = lag(kernel);
     let mut voice = rigs[0].voice(lag + 1);
     let mut reference = Reference::new(kernel, model);
+    if rigs[0].series.is_some() {
+        reference = reference.with_series(rigs[0].configuration.feedback.band);
+    }
     let (mut part, mut held, mut end, mut heard) = (0, 0, None, 0);
     // The instants at which a record gives the voice a graph, and which.
     let mut given: Vec<(u64, usize)> = Vec::new();
@@ -1027,7 +1234,11 @@ fn mirrored(kernel: Kernel, rigs: &[Rig; 2], (scope, model): (u8, u8), label: &s
         heard += usize::from(output.abs() > 1e-3);
     }
     assert!(end.is_some_and(|end| end + 40 < 900), "{label}: an end");
-    heard
+    Seen {
+        heard,
+        banded: reference.banded,
+        pointed: reference.pointed,
+    }
 }
 
 /// Each order and `adaa.modulators`.
@@ -1079,6 +1290,62 @@ fn every_feedback_operator_s_output_is_its_kernel_s_from_what_the_voice_recorded
                 }
             }
         }
+    }
+}
+
+/// A patch with its operators at ratios from 4 to 7.
+fn brighter(mut patch: Patch) -> Patch {
+    for (operator, coarse) in patch.voice.operators.iter_mut().zip([4.0, 5.0, 6.0, 4.0, 7.0, 6.0]) {
+        operator.coarse = value(coarse);
+    }
+    patch
+}
+
+#[test]
+fn every_self_loop_takes_its_band_limited_form_at_its_kernel_s_stamp() {
+    // The series at its defaults and FB 5, where β = 2πκg stays below
+    // `feedback.series_beta_max` at every gain of a level on its scale, under
+    // the relaxation, whose solution is then delay-free, and clamp: through a
+    // change of algorithm with OP2 to OP6 switched off, so that gains jump at
+    // the stamps, and of FB 5 to FB 4 within an algorithm, so that κ jumps
+    // there, the key pressed again with OSC KEY SYNC, so that the phase jumps
+    // while the gain goes on, and an end and a new voice; the operators at
+    // ratios from 4 to 7, so that the series' tail beyond the taper's start
+    // lies above the alias amplitude at the self-loop's loop gains, near 0.4
+    // where the key is pressed again. A self-loop takes its value at its
+    // instant where `adaa.modulators = false` has an operator take it, and its
+    // average where one takes that or the output does (MATH §10.8).
+    for (order, modulators) in KERNELS {
+        let kernel = Kernel { order, modulators };
+        let (mut banded, mut pointed) = (0, 0);
+        for algorithm in 1..=32 {
+            for (model, next, on, later) in [
+                (0, algorithm % 32 + 1, false, 5.0),
+                (2, algorithm % 32 + 1, false, 5.0),
+                (0, algorithm, true, 4.0),
+            ] {
+                let mut changes = scenario(0).to_vec();
+                changes.extend([("feedback.model", Value::Choice(model)), SERIES]);
+                let rigs = [
+                    Rig::new(&changes, kernel, &brighter(mirrored_patch(algorithm, true, 5.0))),
+                    Rig::new(&changes, kernel, &brighter(mirrored_patch(next, on, later))),
+                ];
+                let label = format!("algorithm {algorithm} then {next} at FB {later}, model {model}, the series");
+                let seen = mirror(kernel, &rigs, (0, model), &label);
+                assert!(seen.heard > 100, "{label}: heard");
+                banded += seen.banded;
+                pointed += seen.pointed;
+            }
+        }
+        // The form changes averages wherever the self-loop's average is taken,
+        // under `adaa.modulators = false` the carriers' alone, and values at an
+        // instant only where an operator takes the value.
+        println!("order {order}, modulators {modulators}: {banded} averages and {pointed} values banded");
+        assert!(
+            banded > 500,
+            "order {order}, modulators {modulators}: {banded} averages banded"
+        );
+        assert_eq!(pointed > 1000, !modulators, "order {order}: {pointed} values banded");
     }
 }
 

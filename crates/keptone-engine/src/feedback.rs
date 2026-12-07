@@ -26,7 +26,7 @@ use std::f64::consts::TAU;
 
 use keptone_math::kapteyn::{self, Table, tail_bound};
 use keptone_math::kepler;
-use keptone_math::{MinMax, cos2pi, sin2pi};
+use keptone_math::{MinMax, cos2pi, sin2pi, sinc};
 
 use crate::binary64::{finite, floor_count, scaled};
 use crate::steps::between;
@@ -180,33 +180,43 @@ pub fn blend(magnitude: f64, beta_max: f64, blend: f64) -> f64 {
 }
 
 /// A self-loop's output by MATH §9.5's band-limited form, at an instant at
-/// which nothing but its own output modulates it, from its point form's output
-/// there (§9.4, at β clamped where the model clamps it), its phase θ in turns,
-/// its gain g, its loop gain β and its frequency ν in cycles an engine sample,
-/// whose sign it ignores: the point form where |β| is at or above βₘₐₓ, where
-/// ν is 0 or not a number, and where the tail bound beyond the taper's start,
-/// Σ over n > Nₜ = max(⌊(1 − τ)/(2ν)⌋, 1) of |aₙ(|β|)| ([`tail_bound`]), lies
-/// below the alias amplitude, the two forms then differing by less than that
-/// times |g|; and otherwise the series g Σ aₙ(β) wₙ sin 2πnθ to
+/// which nothing but its own output modulates it, or under a kernel of order r
+/// at its stamp (§10.8), from the form that stands for it where the series
+/// does not, its point form's output at an instant (§9.4, at β clamped where
+/// the model clamps it) and under a kernel the average of that point form,
+/// and from its phase θ in turns, its gain g, its loop gain β and its
+/// frequency ν in cycles an engine sample, whose sign it ignores, at the
+/// instant or the stamp: that form where |β| is at or above βₘₐₓ, where ν is 0
+/// or not a number, and where the tail bound beyond the taper's start, Σ over
+/// n > Nₜ = max(⌊(1 − τ)/(2ν)⌋, 1) of |aₙ(|β|)| ([`tail_bound`]), lies below
+/// the alias amplitude, the two forms then differing by less than that times
+/// |g|; and otherwise the series g Σ aₙ(β) wₙ sₙʳ sin 2πnθ to
 /// n = min(max(⌊1/(2ν)⌋, 1), N), N the table's terms, aₙ from the table, w₁ = 1
-/// and wₙ = w(nν) from n = 2 on, w the [`taper`], and for a negative β
-/// −g Σ aₙ(|β|) wₙ sin 2πn(θ − 1/2), blended with the point form by the
-/// [`blend`]'s weight: point + weight·(series − point). The fundamental keeps
-/// its weight of 1 at every frequency, past the Nyquist frequency too, where
-/// it aliases as the plain operator's sine does, so that the form tends to
-/// that operator, g sin 2πθ, as β falls to 0. `room` holds the coefficients,
-/// as many as it has room for.
+/// and wₙ = w(nν) from n = 2 on, w the [`taper`], sₙ = sinc(nν) the response
+/// of ADAA-1's box at the harmonic, its r-th power the kernel's (1 at an
+/// instant, r = 0), and for a negative β −g Σ aₙ(|β|) wₙ sₙʳ sin 2πn(θ − 1/2),
+/// blended with the form that stands for it by the [`blend`]'s weight:
+/// point + weight·(series − point). The fundamental keeps its taper's weight
+/// of 1 at every frequency, past the Nyquist frequency too, where it aliases
+/// as the plain operator's sine does, so that the form tends to that operator,
+/// g s₁ʳ sin 2πθ, as β falls to 0, which under a kernel is the plain
+/// operator's average of a steady tone. `room` holds the coefficients, as many
+/// as it has room for.
 ///
-/// Each coefficient gaₙwₙ is within 2u of itself and the weight's 8u of the
-/// product, the table's aₙ as `keptone_math::kapteyn::Table` gives it; their
-/// sum within u(8.8A + 3.5B), A = Σ n|gaₙw| ≤ |g|/(1 − |β|) and B ≤ A, so
-/// within 12.3u|g|/(1 − |β|) (`keptone_math::kapteyn::series`); the blend's
+/// Each coefficient gaₙwₙsₙʳ is within 2u of itself, the taper's weight's 8u
+/// and, under a kernel, (4.46r − 1)u of sₙʳ and u of the weights' product
+/// times the product, the table's aₙ as `keptone_math::kapteyn::Table` gives
+/// it: nν within u of itself, which moves sₙ by u at most relatively as
+/// |t sinc′(t)/sinc(t)| ≤ 1 for |t| ≤ 1/2 (the fundamental's ν being exact),
+/// and sinc within 2.46u (`keptone_math::sinc`); their sum within
+/// u(8.8A + 3.5B), A = Σ n|gaₙwₙsₙʳ| ≤ |g|/(1 − |β|) as |wₙsₙʳ| ≤ 1, and B ≤ A,
+/// so within 12.3u|g|/(1 − |β|) (`keptone_math::kapteyn::series`); the blend's
 /// difference and fused step within u of themselves and its weight's 8u of the
 /// difference. Each operation that can overflow takes binary64's largest
 /// finite number (MATH §0.5); it allocates nothing.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the form takes the point form, the operator's state and the table"
+    reason = "the form takes the point form, the operator's state, the kernel and the table"
 )]
 #[must_use]
 pub fn band_limited(
@@ -215,6 +225,7 @@ pub fn band_limited(
     gain: f64,
     beta: f64,
     frequency: f64,
+    order: u8,
     band: &Band,
     table: &Table,
     room: &mut [f64],
@@ -236,10 +247,16 @@ pub fn band_limited(
     };
     let scale = if beta < 0.0 { -gain } else { gain };
     for (n, coefficient) in (1_u32..).zip(room.iter_mut()) {
-        let weight = if n == 1 {
-            1.0
-        } else {
-            taper(f64::from(n) * nu, band.taper)
+        let harmonic = f64::from(n) * nu;
+        let weight = if n == 1 { 1.0 } else { taper(harmonic, band.taper) };
+        // The kernel's response at the harmonic, sincʳ (MATH §10.8).
+        let weight = match order {
+            0 => weight,
+            1 => weight * sinc(harmonic),
+            _ => {
+                let response = sinc(harmonic);
+                weight * (response * response)
+            }
         };
         *coefficient = finite(scale * *coefficient) * weight;
     }

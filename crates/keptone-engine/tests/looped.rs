@@ -13,13 +13,21 @@
 //! coefficients (§9.5) weighted by the kernel's response at each harmonic,
 //! which `scripts/looped_references.py` computes with mpmath at the tones'
 //! instants (`tests/data/looped.txt`), within a bound from rounding analysis,
-//! under the relaxation and under clamp, β of either sign.
+//! under the relaxation and under clamp, β of either sign; and the same tones'
+//! band-limited form at the kernel's stamp (§10.8), whose series drops or
+//! tapers the average's harmonics above the taper's start alone, within the
+//! tail of the series beyond it of the average; and a self-loop that another
+//! operator modulates, which keeps the average of its point form.
+
+use std::sync::OnceLock;
 
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::graph::components;
-use keptone_engine::graph::evaluation::{Memory, Plan, Recorded};
+use keptone_engine::graph::evaluation::{Kapteyn, Memory, Plan, Recorded};
+use keptone_math::MinMax;
+use keptone_math::kapteyn::{Table, tail_bound};
 use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::settings::{self, Settings, Value};
 
@@ -43,13 +51,17 @@ fn rows() -> Vec<Vec<f64>> {
 }
 
 /// The configuration's feedback settings under a model, by its index in
-/// `feedback.model`, the engine as it takes M3's settings.
-fn configuration(model: u8) -> Configuration {
+/// `feedback.model`, the engine as it takes M3's settings, the band-limited
+/// form's `feedback.series_beta_max` at its default 0.8 or at 0.
+fn configuration(model: u8, series: bool) -> Configuration {
     let mut settings = Settings::new();
     for (name, value) in [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
+        (
+            "feedback.series_beta_max",
+            Value::Number(if series { 0.8 } else { 0.0 }),
+        ),
         ("feedback.model", Value::Choice(model)),
     ] {
         assert!(
@@ -107,7 +119,7 @@ fn a_steady_self_loop_is_averaged_as_its_weighted_series() {
         let lines: Vec<&Vec<f64>> = rows[index..].iter().take_while(|row| row[..6] == tone[..]).collect();
         index += lines.len();
         let model = if model == 0.0 { 0 } else { 2 };
-        let configuration = configuration(model);
+        let configuration = configuration(model, false);
         let feedback = configuration.feedback;
         let kernel = Kernel {
             order: if order >= 2.0 { 2 } else { 1 },
@@ -153,9 +165,10 @@ fn a_steady_self_loop_is_averaged_as_its_weighted_series() {
                     step,
                     middle: (middle - middle.round_ties_even(), gain),
                     first: 0.5 * step,
+                    ..Recorded::default()
                 }
             };
-            let sum = plan.averaged(&mut memory, recorded, &feedback, &mut outputs);
+            let sum = plan.averaged(&mut memory, recorded, &feedback, None, &mut outputs);
             if let Some(row) = lines.iter().find(|row| row[6].to_bits() == m.to_bits()) {
                 let expected = row[7] + row[8];
                 let error = ((sum - row[7]) - row[8]).abs();
@@ -177,4 +190,205 @@ fn a_steady_self_loop_is_averaged_as_its_weighted_series() {
         worst.0, worst.1
     );
     assert_eq!(checked, rows.len());
+}
+
+/// The table of the band-limited form at the defaults,
+/// `feedback.series_beta_max` 0.8 and `feedback.series_epsilon` 2⁻⁵³, which the
+/// engine builds from them too (MATH §9.5).
+fn table() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| Table::new(0.8, U).expect("the table of the defaults"))
+}
+
+/// A bound of the rounding of the band-limited form under a kernel of order r
+/// (`feedback::band_limited`): its coefficients within (2 + 8 + 4.46r + 1)u
+/// of themselves, the table's each within 1.2·10⁻¹⁶ of aₙ (MATH §9.5's measure
+/// of the defaults' table), their sum within 12.3u|g|/(1 − |β|) and the
+/// blend's arithmetic within 3u|g|/(1 − |β|), Σ|gaₙ| ≤ |g|/(1 − |β|).
+fn band_bound(order: f64, beta: f64, gain: f64, terms: f64) -> f64 {
+    let scale = gain.abs() / (1.0 - beta.abs());
+    scale * U * 4.46f64.mul_add(order, 26.3) + gain.abs() * terms * 1.2e-16
+}
+
+#[test]
+fn a_steady_self_loop_s_band_limited_form_lies_within_its_tail_of_its_average() {
+    // With the series at its defaults (MATH §9.5, §10.8), a steady tone's
+    // band-limited form, at the kernel's stamp and the frequency D cycles a
+    // sample that its phase's increment gives, keeps each harmonic of the
+    // average up to Nₜ = max(⌊(1 − τ)/(2|D|)⌋, 1) whole and tapers or drops the
+    // others, blended with the average below βₘₐₓ: so it lies within
+    // |g| tail_bound(|β|, Nₜ) of the exact average, Σ over n > Nₜ of |aₙ|, and
+    // within that, the average's bound and its own roundings' of the average
+    // that the kernel takes, where it stands. A stamp half a sample or a sample
+    // off would move the fundamental by 2π|D||g| sincʳ D at least where D is
+    // not small. The form stands from the second evaluation on, the first one
+    // finding κ unlike its memory's, so that it takes the average.
+    let rows = rows();
+    let (mut changed, mut worst) = (0, 0.0_f64);
+    let mut index = 0;
+    while index < rows.len() {
+        let tone = rows[index][..6].to_vec();
+        let (order, model, kappa, gain, start, step) = (tone[0], tone[1], tone[2], tone[3], tone[4], tone[5]);
+        let lines: Vec<&Vec<f64>> = rows[index..].iter().take_while(|row| row[..6] == tone[..]).collect();
+        index += lines.len();
+        let model = if model == 0.0 { 0 } else { 2 };
+        let configuration = configuration(model, true);
+        let feedback = configuration.feedback;
+        let kernel = Kernel {
+            order: if order >= 2.0 { 2 } else { 1 },
+            modulators: true,
+        };
+        let graph = Graph::new(
+            1,
+            [Edge {
+                from: 0,
+                to: 0,
+                kind: Kind::Feedback,
+            }],
+            [0],
+        )
+        .expect("a self-loop");
+        let found = components(&graph);
+        let edges = [FeedbackEdge { from: 0, to: 0, kappa }];
+        let plan = Plan::aligned(&graph, &found, &edges, kernel, 1);
+        let (mut point_memory, mut series_memory) =
+            (Memory::new(1, 1).expect("memory"), Memory::new(1, 1).expect("memory"));
+        let mut room = vec![0.0; table().len()];
+        let mut outputs = [0.0; 1];
+        let beta = TAU * (kappa * gain);
+        let beta = if model == 2 {
+            beta.clamp(-feedback.beta_clamp, feedback.beta_clamp)
+        } else {
+            beta
+        };
+        let nu = step.abs();
+        let kept = u64::try_from(lines.len()).expect("a few");
+        let edge = (0.5 * (1.0 - feedback.band.taper) / nu).floor().at_least(1.0);
+        let tail = gain.abs() * tail_bound(beta.abs(), format!("{edge}").parse().unwrap_or(u64::MAX));
+        let terms = (0.5 / nu)
+            .floor()
+            .at_least(1.0)
+            .at_most(f64::from(u32::try_from(table().len()).expect("a few")));
+        for m in 0..kept {
+            let m = f64::from(u32::try_from(m).expect("a few"));
+            let phase = |j: u64| {
+                let instant = m + f64::from(u32::try_from(j).expect("a few samples"));
+                let x = step.mul_add(instant, start);
+                x - x.round_ties_even()
+            };
+            let recorded = |_: usize, j: u64| {
+                let theta = phase(j);
+                let middle = theta - 0.5 * step;
+                Recorded {
+                    after: (theta, gain),
+                    before: (theta, gain),
+                    step,
+                    middle: (middle - middle.round_ties_even(), gain),
+                    first: 0.5 * step,
+                    frequency: nu,
+                    middle_frequency: nu,
+                }
+            };
+            let average = plan.averaged(&mut point_memory, recorded, &feedback, None, &mut outputs);
+            let series = Some(Kapteyn {
+                table: table(),
+                room: &mut room,
+            });
+            let form = plan.averaged(&mut series_memory, recorded, &feedback, series, &mut outputs);
+            if m == 0.0 {
+                assert_eq!(form.to_bits(), average.to_bits(), "{tone:?}: the first evaluation");
+                continue;
+            }
+            let exact = lines
+                .iter()
+                .find(|row| row[6].to_bits() == m.to_bits())
+                .map_or(average, |row| row[7] + row[8]);
+            let bound = tail + bound(order, beta, gain, exact) + band_bound(order, beta, gain, terms);
+            let distance = (form - average).abs();
+            assert!(
+                distance <= bound,
+                "{tone:?}, instant {m}: {form:e} against {average:e}, beyond {bound:e}"
+            );
+            if form.to_bits() != average.to_bits() {
+                changed += 1;
+                worst = worst.at_least(distance / bound);
+            }
+        }
+    }
+    println!("{changed} forms other than their averages, the worst {worst:.3} of its bound");
+    assert!(changed > 400, "{changed} forms other than their averages");
+}
+
+#[test]
+fn a_self_loop_that_another_operator_modulates_keeps_its_averaged_point_form() {
+    // Operator 0 feeds back to itself and operator 1 modulates it, as a graph
+    // of M8b's may: the band-limited form is for a self-loop that nothing else
+    // modulates (MATH §9.5, §10.8), so that under every kernel, the series'
+    // table given or not, every output is the same, bit for bit, where the
+    // series would differ from the average: at 0.07 cycles a sample and β 0.47
+    // its tail beyond Nₜ = 6 is near 0.05 of g.
+    let edges = [
+        Edge {
+            from: 0,
+            to: 0,
+            kind: Kind::Feedback,
+        },
+        Edge {
+            from: 1,
+            to: 0,
+            kind: Kind::Modulation,
+        },
+    ];
+    let graph = Graph::new(2, edges, [0]).expect("a graph");
+    let found = components(&graph);
+    let feedback = [FeedbackEdge {
+        from: 0,
+        to: 0,
+        kappa: 0.05,
+    }];
+    let settings = configuration(2, true).feedback;
+    let (gains, starts, steps): ([f64; 2], [f64; 2], [f64; 2]) = ([1.5, 0.4], [0.3, 0.1], [0.07, 0.21]);
+    for (order, modulators) in [(1, true), (1, false), (2, true), (2, false)] {
+        let kernel = Kernel { order, modulators };
+        let plan = Plan::aligned(&graph, &found, &feedback, kernel, 2);
+        let (mut point_memory, mut series_memory) =
+            (Memory::new(2, 1).expect("memory"), Memory::new(2, 1).expect("memory"));
+        let mut room = vec![0.0; table().len()];
+        let (mut points, mut forms) = ([0.0; 2], [0.0; 2]);
+        for m in 0..64_u32 {
+            let recorded = |k: usize, j: u64| {
+                let instant = f64::from(m) + f64::from(u32::try_from(j).expect("a few samples"));
+                let theta = steps[k].mul_add(instant, starts[k]);
+                let theta = theta - theta.round_ties_even();
+                let middle = theta - 0.5 * steps[k];
+                Recorded {
+                    after: (theta, gains[k]),
+                    before: (theta, gains[k]),
+                    step: steps[k],
+                    middle: (middle - middle.round_ties_even(), gains[k]),
+                    first: 0.5 * steps[k],
+                    frequency: steps[k],
+                    middle_frequency: steps[k],
+                }
+            };
+            let point = plan.averaged(&mut point_memory, recorded, &settings, None, &mut points);
+            let series = Some(Kapteyn {
+                table: table(),
+                room: &mut room,
+            });
+            let form = plan.averaged(&mut series_memory, recorded, &settings, series, &mut forms);
+            assert_eq!(
+                point.to_bits(),
+                form.to_bits(),
+                "order {order}, modulators {modulators}, sample {m}"
+            );
+            for (k, (point, form)) in points.iter().zip(&forms).enumerate() {
+                assert_eq!(
+                    point.to_bits(),
+                    form.to_bits(),
+                    "order {order}, sample {m}, operator {k}"
+                );
+            }
+        }
+    }
 }

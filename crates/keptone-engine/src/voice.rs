@@ -51,8 +51,7 @@ use crate::configuration::{
 use crate::control::{Limited, kept, lowering, modulation};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, Envelope, Stage};
-use crate::feedback::beta;
-use crate::graph::evaluation::{Lag, Memory, Plan, Recorded, Sampled, Series};
+use crate::graph::evaluation::{Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
@@ -568,10 +567,16 @@ impl State {
     /// envelope's level and the portamento's offset there, and the LFO's pitch
     /// there, each sum within u of itself.
     fn pitch(&self, k: usize, at: Instant, context: &Context<'_>) -> f64 {
+        self.pitch_from(k, at, self.motion, context)
+    }
+
+    /// An operator's pitch at an instant (see [`State::pitch`]) from a state
+    /// of what moves the pitch at or before it.
+    fn pitch_from(&self, k: usize, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
         let lfo = self.lfo_pitch(at, context);
         match context.patch.operators[k].mode {
             Mode::Ratio => {
-                let motion = self.motion.at(at, context);
+                let motion = motion.at(at, context);
                 let moved = finite(motion.envelope.level(at) + motion.portamento.octaves(at));
                 finite(self.constant(k, context) + finite(moved + lfo))
             }
@@ -580,17 +585,18 @@ impl State {
     }
 
     /// An operator's frequency at an instant in cycles an engine sample, its
-    /// sign dropped (MATH §9.5): its ratio over the engine's rate, or 1 over
-    /// it in the fixed mode, times 2 to its [`State::pitch`] there
-    /// (`crate::pitch::frequency`).
-    fn frequency(&self, k: usize, at: Instant, context: &Context<'_>) -> f64 {
+    /// sign dropped (MATH §9.5), from a state of what moves the pitch at or
+    /// before it: its ratio over the engine's rate, or 1 over it in the fixed
+    /// mode, times 2 to its pitch there ([`State::pitch_from`],
+    /// `crate::pitch::frequency`).
+    fn frequency_from(&self, k: usize, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
         let operator = &context.patch.operators[k];
         let rate = context.configuration.sample_rate;
         let ratio = match operator.mode {
             Mode::Ratio => finite(operator.ratio / rate),
             Mode::Fixed => finite(1.0 / rate),
         };
-        frequency(ratio, self.pitch(k, at, context)).abs()
+        frequency(ratio, self.pitch_from(k, at, motion, context)).abs()
     }
 
     /// The highest of the operators' constants c over a sample, which the walk
@@ -784,6 +790,79 @@ impl State {
     }
 }
 
+/// What the kernels take of the sample that a voice's state has just run from
+/// an instant (MATH §10.1, §10.4), into its record: each phase's increment over
+/// it, and under ADAA-1 θ and g at its middle with the increment over its
+/// first half and, where the series' table is given, the frequencies there of
+/// the self-loops that the band-limited form may take (§10.8), from the state
+/// of what moved the pitch at the sample's start.
+fn kernels_take<'a>(
+    state: &mut State,
+    record: &mut Record,
+    flight: impl Iterator<Item = &'a Plan>,
+    from: Instant,
+    context: &Context<'_>,
+) {
+    let count = context.patch.operators.len();
+    for (step, operator) in record.step.iter_mut().zip(&state.operators[..count]) {
+        *step = operator.step;
+    }
+    if context.configuration.kernel.order == 1 {
+        state.within_of(
+            0.5,
+            0..count,
+            &mut record.middle[..count],
+            &mut record.first[..count],
+            context,
+        );
+        if context.series.is_some() {
+            frequencies(
+                state,
+                flight,
+                from.after(0.5).unwrap_or(from),
+                state.saved_motion,
+                context,
+                &mut record.middle_frequencies,
+            );
+        }
+    }
+    record.sounded = true;
+}
+
+/// A voice's graphs in flight, from the one that its evaluation takes to the
+/// latest that its records gave it, in the ring's order: those that evaluate
+/// what it records from then on (MATH §8.3, §10.5).
+fn in_flight(plans: &[Plan], evaluating: usize, latest: usize) -> impl Iterator<Item = &Plan> {
+    let count = plans.len().max(1);
+    let span = (latest + count - evaluating) % count;
+    (0..=span).filter_map(move |step| plans.get((evaluating + step) % count))
+}
+
+/// The frequencies at an instant of the operators whose self-loops the
+/// band-limited form of a graph in flight may take (MATH §9.5, §10.8), in
+/// cycles an engine sample, into `out` by their indices, 0 for the others,
+/// from a state of what moves the pitch at or before the instant: every graph
+/// that evaluates the record that holds them, the evaluation asking for a
+/// frequency only where its own graph's loop gain lies below
+/// `feedback.series_beta_max`.
+fn frequencies<'a>(
+    state: &State,
+    flight: impl Iterator<Item = &'a Plan>,
+    at: Instant,
+    motion: Motion,
+    context: &Context<'_>,
+    out: &mut [f64],
+) {
+    out.fill(0.0);
+    for plan in flight {
+        for (k, _) in plan.series_operators() {
+            if let Some(frequency) = out.get_mut(k) {
+                *frequency = state.frequency_from(k, at, motion, context);
+            }
+        }
+    }
+}
+
 /// The fade of a voice that another part took, at an instant (MATH §13.2):
 /// from 1 at the instant at which it was taken down to 0 over
 /// `param.level_glide_s`, linearly, as a switch moves its operator's factor
@@ -797,11 +876,16 @@ pub(crate) fn faded(start: Instant, at: Instant, glide: f64) -> f64 {
 
 /// A voice's operators' outputs under a kernel, into `outputs`, and the
 /// carriers' sum, each component at its own instant from the records of a
-/// ring that follow the output's instant `at`, `last` the latest recorded
+/// ring that follow the output's instant `at`, `last` the latest recorded, a
+/// self-loop by the band-limited form where `series` gives its table
 /// ([`Plan::averaged`]): 0, `outputs` set to 0 and nothing that the kernels
 /// keep moved, where none of the records that its components take sounds there
 /// or sounded over its sample; a record beyond `last` is taken as one where
 /// the voice did not sound.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the evaluation takes the voice's records, its memory and the series' table"
+)]
 fn averaged(
     plan: &Plan,
     records: &[Record],
@@ -809,6 +893,7 @@ fn averaged(
     at: Instant,
     memory: &mut Memory,
     feedback: &Feedback,
+    series: Option<Kapteyn<'_>>,
     outputs: &mut [f64],
 ) -> f64 {
     let depth = u64::try_from(records.len()).unwrap_or(u64::MAX).max(1);
@@ -827,16 +912,16 @@ fn averaged(
         return 0.0;
     }
     let recorded = |k: usize, j: u64| record_at(j).map_or_default(|record| record.of(k));
-    plan.averaged(memory, recorded, feedback, outputs)
+    plan.averaged(memory, recorded, feedback, series, outputs)
 }
 
 /// What a voice records of an engine sample for its evaluation (MATH §9.6,
 /// §10.5), which takes the sample at an instant after its own: the
 /// relaxation's record of the sample, its operators' θ and g at its instant
 /// after its events and the frequencies there of the self-loops whose
-/// band-limited form the series gives, whether it sounds there, and what the
-/// events did to its evaluation, the stages whose feedback starts anew and the
-/// graph that it takes.
+/// band-limited form the series gives, and under ADAA-1 at its middle,
+/// whether it sounds there, and what the events did to its evaluation, the
+/// stages whose feedback starts anew and the graph that it takes.
 #[derive(Debug, Clone)]
 struct Record {
     /// Whether the voice sounded over the sample and recorded what its
@@ -881,6 +966,8 @@ struct Record {
     middle: Vec<(f64, f64)>,
     /// Its phase's increment over the sample's first half.
     first: Vec<f64>,
+    /// Its frequency at the middle, as `frequencies` holds them.
+    middle_frequencies: Vec<f64>,
 }
 
 impl Record {
@@ -907,6 +994,7 @@ impl Record {
             step: filled(operators, 0.0)?,
             middle: filled(operators, (0.0, 0.0))?,
             first: filled(operators, 0.0)?,
+            middle_frequencies: filled(operators, 0.0)?,
         })
     }
 
@@ -914,14 +1002,18 @@ impl Record {
     /// values after the events where the voice sounds there, and the rest where
     /// it sounded over the sample, each 0 otherwise.
     fn of(&self, k: usize) -> Recorded {
-        let after = if self.sounds {
-            self.values.get(k).copied().unwrap_or_default()
+        let (after, frequency) = if self.sounds {
+            (
+                self.values.get(k).copied().unwrap_or_default(),
+                self.frequencies.get(k).copied().unwrap_or(0.0),
+            )
         } else {
-            (0.0, 0.0)
+            ((0.0, 0.0), 0.0)
         };
         if !self.sounded {
             return Recorded {
                 after,
+                frequency,
                 ..Recorded::default()
             };
         }
@@ -931,6 +1023,8 @@ impl Record {
             step: self.step.get(k).copied().unwrap_or(0.0),
             middle: self.middle.get(k).copied().unwrap_or_default(),
             first: self.first.get(k).copied().unwrap_or(0.0),
+            frequency,
+            middle_frequency: self.middle_frequencies.get(k).copied().unwrap_or(0.0),
         }
     }
 
@@ -1596,22 +1690,8 @@ impl Voice {
         let record = &mut self.records[index];
         state.within(1.0, &mut record.end[..count], context);
         if order > 0 {
-            // What the kernels take of the sample (MATH §10.1, §10.4): each
-            // phase's increment over it, and under ADAA-1 θ and g at its middle
-            // with the increment over its first half.
-            for (step, operator) in record.step.iter_mut().zip(&state.operators[..count]) {
-                *step = operator.step;
-            }
-            if order == 1 {
-                state.within_of(
-                    0.5,
-                    0..count,
-                    &mut record.middle[..count],
-                    &mut record.first[..count],
-                    context,
-                );
-            }
-            record.sounded = true;
+            let flight = in_flight(&self.plans, self.evaluating, self.latest);
+            kernels_take(state, record, flight, from, context);
         }
         if !relaxation {
             return;
@@ -1677,28 +1757,13 @@ impl Voice {
         if !record.sounds {
             return;
         }
-        let (patch, configuration) = (context.patch, context.configuration);
+        let patch = context.patch;
         for k in 0..patch.operators.len() {
             record.values[k] = state.value(k, &state.operators[k], at, state.motion, context);
         }
         if context.series.is_some() {
-            let plan = match configuration.algorithm_scope {
-                AlgorithmScope::Voice => &self.plans[self.latest],
-                AlgorithmScope::Patch => &patch.plan,
-            };
-            let feedback = &configuration.feedback;
-            let clamp = (feedback.model == FeedbackModel::Clamp).then_some(feedback.beta_clamp);
-            for (k, kappa) in plan.series_operators() {
-                // The frequency where the form takes it, the loop gain as the
-                // evaluation forms it.
-                let beta = beta(kappa, record.values[k].1);
-                let beta = clamp.map_or(beta, |clamp| beta.clamp(-clamp, clamp));
-                if beta.abs() < feedback.band.beta_max
-                    && let Some(frequency) = record.frequencies.get_mut(k)
-                {
-                    *frequency = state.frequency(k, at, context);
-                }
-            }
+            let flight = in_flight(&self.plans, self.evaluating, self.latest);
+            frequencies(state, flight, at, state.motion, context, &mut record.frequencies);
         }
     }
 
@@ -1741,6 +1806,10 @@ impl Voice {
         self.sounding = record.sounds;
         let plan = &self.plans[self.evaluating];
         let sum = if plan.kernel().order > 0 {
+            let series = context.series.map(|table| Kapteyn {
+                table,
+                room: &mut self.room,
+            });
             let sum = averaged(
                 plan,
                 &self.records,
@@ -1748,6 +1817,7 @@ impl Voice {
                 at,
                 &mut self.memory,
                 feedback,
+                series,
                 &mut self.outputs,
             );
             if !record.sounds {

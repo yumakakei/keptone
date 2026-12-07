@@ -7,8 +7,8 @@
 // (LICENSES/GPL-3.0-or-later.txt).
 
 //! The band-limited form of a self-loop (docs/MATH.md §9.5, §16): the taper's
-//! and the blend's weights, exact at their ends and raised cosines between;
-//! the form against its law, the point form where |β| is at or above
+//! and the blend's weights, exact at their ends and raised cosines between; the
+//! form against its law, the point form where |β| is at or above
 //! `feedback.series_beta_max`, where the frequency is 0 and where the tail
 //! beyond the taper's start lies below the alias amplitude, and elsewhere the
 //! table's series, its harmonics from the second tapered and its fundamental
@@ -17,12 +17,14 @@
 //! its roundings as the frequency takes a harmonic into the taper and out at
 //! the Nyquist frequency and as |β| passes the blend's ends, stepping by no
 //! more than the tail's bound where the frequency passes the choice of the
-//! form, and tending to the plain operator as β falls to 0, at every
-//! frequency; a self-loop that another operator modulates kept to its point
+//! form, and tending to the plain operator as β falls to 0, at every frequency,
+//! and under the kernels of orders 1 and 2 (§10.8) each harmonic weighted by
+//! sincʳ of its frequency, the form tending to the plain operator's average as
+//! β falls to 0; a self-loop that another operator modulates kept to its point
 //! form, and one at κ 0 a plain operator; the engine's table, refused where it
-//! cannot be made; and a voice's self-loop, under `relaxation` and `clamp`,
-//! its ratio 2 and its pitch moved by the LFO, the form at each sample, its θ,
-//! g, β and frequency the voice's there, and its state the point form's.
+//! cannot be made; and a voice's self-loop, under `relaxation` and `clamp`, its
+//! ratio 2 and its pitch moved by the LFO, the form at each sample, its θ, g, β
+//! and frequency the voice's there, and its state the point form's.
 
 use std::sync::OnceLock;
 
@@ -162,17 +164,30 @@ fn sum_of_sines(coefficients: &[f64], turns: f64) -> (f64, f64) {
     (sum, bound * (1.0 + 1e-6))
 }
 
+/// sinc t = sin πt/(πt) for t > 0 as the test computes it, independently of
+/// `keptone_math::sinc`: sin 2π(t/2), within 1.46u relatively, over the
+/// product of π, within 0.35u of π, and t, which rounds within u, the quotient
+/// rounding within u: within 3.81u of sinc t relatively.
+fn sinc_of(t: f64) -> f64 {
+    sin2pi(0.5 * t) / (std::f64::consts::PI * t)
+}
+
 /// What MATH §9.5 gives at a phase, a gain, a β and a frequency in cycles an
-/// engine sample, from the point form there, as the test computes it, and the
-/// bound of the form's difference from it: the point form itself, exactly,
-/// where |β| is at or above βₘₐₓ, where the frequency is 0 and where the tail
-/// beyond Nₜ = max(⌊(1 − τ)/(2ν)⌋, 1) lies below the alias amplitude;
-/// elsewhere the table's coefficients to max(⌊1/(2ν)⌋, 1) times g, the
-/// fundamental's whole and the others' times the taper's weights, summed by
-/// [`sum_of_sines`] half a turn away for a negative β, and blended with the
-/// point form, the blend's arithmetic within 2u of its result and u of the
-/// difference that it weights.
-fn expected(point: f64, phase: f64, gain: f64, beta: f64, nu: f64, band: &Band) -> (f64, f64) {
+/// engine sample, from the point form there, under a kernel of an order, 0
+/// at an instant (§10.8), as the test computes it, and the bound of the form's
+/// difference from it: the point form itself, exactly, where |β| is at or above
+/// βₘₐₓ, where the frequency is 0 and where the tail beyond
+/// Nₜ = max(⌊(1 − τ)/(2ν)⌋, 1) lies below the alias amplitude; elsewhere the
+/// table's coefficients to max(⌊1/(2ν)⌋, 1) times g, the fundamental's whole
+/// and the others' times the taper's weights, and under a kernel of order r
+/// each times sincʳ(nν), summed by [`sum_of_sines`] half a turn away for a
+/// negative β, and blended with the point form, the blend's arithmetic within
+/// 2u of its result and u of the difference that it weights. The form's sinc
+/// and the test's, at the same rounded nν, lie within 2.46u and 3.81u of
+/// sinc(nν), a square within twice that and u, and each side's products with
+/// the taper's weight and with gaₙ round within u, so that a coefficient
+/// differs from the test's by (8.3r + 2)u of itself at most.
+fn expected(point: f64, phase: f64, gain: f64, beta: f64, nu: f64, band: &Band, order: u8) -> (f64, f64) {
     let magnitude = beta.abs();
     if !(magnitude < band.beta_max && nu.abs() > 0.0) {
         return (point, 0.0);
@@ -191,15 +206,19 @@ fn expected(point: f64, phase: f64, gain: f64, beta: f64, nu: f64, band: &Band) 
         .expect("in the domain");
     let scale = if beta < 0.0 { -gain } else { gain };
     for (n, c) in coefficients.iter_mut().enumerate() {
-        let weight = if n == 0 {
-            1.0
-        } else {
-            taper(real(n + 1) * nu, band.taper)
+        let harmonic = real(n + 1) * nu;
+        let weight = if n == 0 { 1.0 } else { taper(harmonic, band.taper) };
+        let weight = match order {
+            0 => weight,
+            1 => weight * sinc_of(harmonic),
+            _ => weight * (sinc_of(harmonic) * sinc_of(harmonic)),
         };
         *c = (scale * *c) * weight;
     }
     let turns = if beta < 0.0 { phase - 0.5 } else { phase };
     let (sum, bound) = sum_of_sines(&coefficients, turns);
+    let weights = (8.3 * f64::from(order) + 2.0) * U * coefficients.iter().map(|c| c.abs()).sum::<f64>();
+    let bound = if order == 0 { bound } else { bound + weights };
     let weight = blend(magnitude, band.beta_max, band.blend);
     let value = weight.mul_add(sum - point, point);
     let rounding = 2.0 * U * value.abs() + U * weight * (sum - point).abs();
@@ -209,15 +228,25 @@ fn expected(point: f64, phase: f64, gain: f64, beta: f64, nu: f64, band: &Band) 
 /// The form at a phase, a gain, a β and a frequency, from the point form there.
 fn form(phase: f64, gain: f64, beta: f64, nu: f64, band: &Band) -> (f64, f64) {
     let solution = point(phase, gain, beta, ITERATIONS);
+    (kernel_form(solution, phase, gain, beta, nu, band, 0), solution)
+}
+
+/// The form under a kernel of an order, 0 at an instant, from the form that
+/// stands for it, `standing`.
+fn kernel_form(standing: f64, phase: f64, gain: f64, beta: f64, nu: f64, band: &Band, order: u8) -> f64 {
     let mut room = vec![0.0; table().len()];
-    let given = band_limited(solution, phase, gain, beta, nu, band, table(), &mut room);
-    (given, solution)
+    band_limited(standing, phase, gain, beta, nu, order, band, table(), &mut room)
 }
 
 #[test]
 fn the_form_is_its_law() {
+    // At an instant and under the kernels of orders 1 and 2 (MATH §10.8).
     let (mut worst, mut series, mut points) = (0.0_f64, 0_u32, 0_u32);
-    for &(taper, b, alias) in &[(0.1, 0.05, 1e-9), (0.1, 0.05, 0.0), (0.0, 0.0, 0.0), (0.4, 0.3, 1e-6)] {
+    for (order, &(taper, b, alias)) in [0, 1, 2].into_iter().flat_map(|order| {
+        [(0.1, 0.05, 1e-9), (0.1, 0.05, 0.0), (0.0, 0.0, 0.0), (0.4, 0.3, 1e-6)]
+            .iter()
+            .map(move |band| (order, band))
+    }) {
         let band = band(taper, b, alias);
         for beta in [
             0.0,
@@ -235,8 +264,9 @@ fn the_form_is_its_law() {
             for nu in [0.0, 1e-6, 0.003, 0.02, 0.1, 0.3, 0.46, 0.49, 0.5, 0.6, 3.7, -0.02] {
                 for gain in [1.0, 0.3, -9.536_743_164_062_5e-7, 3.7e5] {
                     for phase in [0.0, 0.03, 0.25, -0.31, 0.5, 0.77, 12.6] {
-                        let (given, solution) = form(phase, gain, beta, nu, &band);
-                        let (value, bound) = expected(solution, phase, gain, beta, nu, &band);
+                        let solution = point(phase, gain, beta, ITERATIONS);
+                        let given = kernel_form(solution, phase, gain, beta, nu, &band, order);
+                        let (value, bound) = expected(solution, phase, gain, beta, nu, &band, order);
                         if bound == 0.0 {
                             assert_eq!(given.to_bits(), value.to_bits(), "β {beta}, ν {nu}: the point form");
                             points += 1;
@@ -244,8 +274,8 @@ fn the_form_is_its_law() {
                             let error = (given - value).abs();
                             assert!(
                                 error <= bound,
-                                "β {beta}, ν {nu}, g {gain}, θ {phase}, τ {taper}, b {b}: {given} against \
-                                 {value} ± {bound:e}"
+                                "order {order}, β {beta}, ν {nu}, g {gain}, θ {phase}, τ {taper}, b {b}: {given} \
+                                 against {value} ± {bound:e}"
                             );
                             worst = worst.at_least(error / bound);
                             series += 1;
@@ -366,27 +396,44 @@ fn the_form_tends_to_the_plain_operator_as_beta_falls_to_0() {
     // 12.3u and the blend's 3u times |g|/(1 − |β|), or the point form's
     // 5πu|g|/(1 − |β|) + 2.5u|g| (`feedback::point`), and the plain
     // operator's sine and product, 2.5u|g|: within 32u|g|/(1 − |β|) in all.
+    // Under a kernel of order r (§10.8) the plain operator's average of a
+    // steady tone is g sincʳ(ν) sin 2πθ, which the test gives the form as the
+    // averaged point form that stands for it, and the fundamental's weight,
+    // sincʳ(ν), adds (8.3r)u|g| beside the test's own (see [`expected`]).
     let mut worst = 0.0_f64;
-    for &(taper, b, alias) in &[(0.1, 0.05, 1e-9), (0.1, 0.05, 0.0), (0.0, 0.0, 0.0), (0.4, 0.3, 1e-6)] {
-        let band = band(taper, b, alias);
-        for beta in [1e-3, -1e-3, 1e-6, -2e-8, 1e-12] {
-            for nu in [0.01, 0.3, 0.46, 0.47, 0.49, 0.5, 0.500_000_1, 0.6, 3.7] {
-                let terms = usize::try_from(count(0.5 / nu))
-                    .expect("a count")
-                    .max(1)
-                    .min(table().len());
-                for (phase, gain) in [(0.3, 1.5), (0.71, 0.2), (0.125, -1.0)] {
-                    let (given, _) = form(phase, gain, beta, nu, &band);
-                    let plain = gain * sin2pi(phase);
-                    let distance = beta.abs() + tail_bound(beta.abs(), 1);
-                    let roundings = real(terms) * 1.2e-16 + 32.0 * U / (1.0 - beta.abs());
-                    let bound = gain.abs() * (distance + roundings);
-                    let error = (given - plain).abs();
-                    assert!(
-                        error <= bound,
-                        "β {beta}, ν {nu}, θ {phase}, τ {taper}: {given} against {plain} ± {bound:e}"
-                    );
-                    worst = worst.at_least(error / (gain.abs() * distance));
+    for order in [0_u8, 1, 2] {
+        for &(taper, b, alias) in &[(0.1, 0.05, 1e-9), (0.1, 0.05, 0.0), (0.0, 0.0, 0.0), (0.4, 0.3, 1e-6)] {
+            let band = band(taper, b, alias);
+            for beta in [1e-3, -1e-3, 1e-6, -2e-8, 1e-12] {
+                for nu in [0.01, 0.3, 0.46, 0.47, 0.49, 0.5, 0.500_000_1, 0.6, 3.7] {
+                    let terms = usize::try_from(count(0.5 / nu))
+                        .expect("a count")
+                        .max(1)
+                        .min(table().len());
+                    let shrink = match order {
+                        0 => 1.0,
+                        1 => sinc_of(nu),
+                        _ => sinc_of(nu) * sinc_of(nu),
+                    };
+                    for (phase, gain) in [(0.3, 1.5), (0.71, 0.2), (0.125, -1.0)] {
+                        let plain = gain * (shrink * sin2pi(phase));
+                        let given = if order == 0 {
+                            form(phase, gain, beta, nu, &band).0
+                        } else {
+                            kernel_form(plain, phase, gain, beta, nu, &band, order)
+                        };
+                        let distance = beta.abs() + tail_bound(beta.abs(), 1);
+                        let roundings =
+                            real(terms) * 1.2e-16 + 8.3f64.mul_add(f64::from(order), 32.0) * U / (1.0 - beta.abs());
+                        let bound = gain.abs() * (distance + roundings);
+                        let error = (given - plain).abs();
+                        assert!(
+                            error <= bound,
+                            "order {order}, β {beta}, ν {nu}, θ {phase}, τ {taper}: {given} against {plain} ± \
+                             {bound:e}"
+                        );
+                        worst = worst.at_least(error / (gain.abs() * distance));
+                    }
                 }
             }
         }
@@ -698,6 +745,7 @@ fn a_self_loop_takes_the_form_at_each_sample() {
                 probe.gain,
                 loop_gain,
                 nu,
+                0,
                 &band,
                 table(),
                 &mut room,
