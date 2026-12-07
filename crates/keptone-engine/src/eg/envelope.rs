@@ -51,7 +51,23 @@ use super::{FLOOR, RateLaw, attack, attack_progress, jump, rate, speed, wait};
 
 /// The most segments that end within one sample: segments 0, 1 and 2 to the
 /// hold, or segment 3 to the rest, and one more for a key-on's.
-const ENDS: usize = 4;
+pub const ENDS: usize = 4;
+
+/// A segment's end within a sample that an envelope ran over (MATH §4.5,
+/// §10.9): its instant, and T just before and just after it at the offset
+/// there, none where it is silent. After segment 0 or 1 the next segment
+/// starts there, a rise jumping as §4.3 says, so that the two differ where it
+/// does; after segment 2 and 3 the level goes on by the segment's law into
+/// the hold or the rest, and they are the same.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct End {
+    /// Its instant.
+    pub at: Instant,
+    /// T just before it.
+    pub before: Option<f64>,
+    /// T just after it.
+    pub after: Option<f64>,
+}
 
 /// The instant τ samples after the start of a sample, exactly for τ from 0 to 1.
 fn instant_after(from: Instant, samples: f64) -> Instant {
@@ -291,41 +307,55 @@ impl Envelope {
     /// the offset O there (MATH §4.5): after segment 0 or 1 the next, from the
     /// level that the segment's law gives at its end's progress; after segment
     /// 2 the hold at L3, and after segment 3 the rest at L4, in each of which
-    /// the level goes on by the segment's law. Nothing where it holds.
-    pub fn next(&mut self, parameters: &Parameters, settings: &Settings, key: f64, offset: f64) {
-        if let Some(at) = self.end() {
-            self.finish(at, parameters, settings, key, offset);
-        }
+    /// the level goes on by the segment's law. Nothing where it holds; else the
+    /// end, T on either side of it.
+    pub fn next(&mut self, parameters: &Parameters, settings: &Settings, key: f64, offset: f64) -> Option<End> {
+        let at = self.end()?;
+        self.finish(at, parameters, settings, key, offset)
     }
 
     /// Ends its segment at an instant at which its progress reaches the
     /// segment's end, and starts what follows there, as [`Envelope::next`]
-    /// does at [`Envelope::end`].
-    fn finish(&mut self, at: Instant, parameters: &Parameters, settings: &Settings, key: f64, offset: f64) {
-        let Some(progress) = self.piece.end else {
-            return;
-        };
-        match self.stage {
+    /// does at [`Envelope::end`]: the end, T on either side of it, none where
+    /// it holds.
+    fn finish(
+        &mut self,
+        at: Instant,
+        parameters: &Parameters,
+        settings: &Settings,
+        key: f64,
+        offset: f64,
+    ) -> Option<End> {
+        let progress = self.piece.end?;
+        let level = self
+            .piece
+            .law
+            .level(progress)
+            .map(|level| finite(level + (offset - self.offset)));
+        let after = match self.stage {
             Stage::Segment(segment @ 0..=1) => {
-                let level = self
-                    .piece
-                    .law
-                    .level(progress)
-                    .map(|level| finite(level + (offset - self.offset)));
                 self.begin(segment + 1, at, level, parameters, settings, key, offset);
+                self.level(at, offset)
             }
             Stage::Segment(2) => {
                 self.stage = Stage::Held;
                 self.piece.end = None;
                 self.anchored = at;
+                level
             }
             Stage::Segment(_) => {
                 self.stage = Stage::Resting;
                 self.piece.end = None;
                 self.anchored = at;
+                level
             }
-            Stage::Held | Stage::Resting => {}
-        }
+            Stage::Held | Stage::Resting => return None,
+        };
+        Some(End {
+            at,
+            before: level,
+            after,
+        })
     }
 
     /// A key-on at an instant, at the key of the rates and the offset O there
@@ -418,7 +448,7 @@ impl Envelope {
     /// (MATH §4.7), at the rates' key over that sample, `keys`, and the offset
     /// O that a segment starting at an instant within it takes, calling `ends`
     /// with the instant of each segment that ends within the sample, in their
-    /// order, once the sample is done. Over keys walked for a span of a sample,
+    /// order, once the sample is done, with T on either side of it ([`End`]). Over keys walked for a span of a sample,
     /// shorter than 1 ([`Keys::span`]), it runs over that span alone, as the
     /// relaxation takes g within a sample (MATH §9.6).
     ///
@@ -440,7 +470,7 @@ impl Envelope {
         parameters: &Parameters,
         settings: &Settings,
         offset: impl Fn(Instant) -> f64,
-        mut ends: impl FnMut(Instant),
+        mut ends: impl FnMut(End),
     ) {
         let to = instant_after(from, keys.length());
         if let Some(key) = keys.still()
@@ -450,8 +480,9 @@ impl Envelope {
                 let Some(end) = self.end().filter(|end| *end <= to) else {
                     break;
                 };
-                self.next(parameters, settings, key, offset(end));
-                ends(end);
+                if let Some(ended) = self.next(parameters, settings, key, offset(end)) {
+                    ends(ended);
+                }
             }
             return;
         }
@@ -491,7 +522,7 @@ impl Envelope {
         parameters: &Parameters,
         settings: &Settings,
         offset: &impl Fn(Instant) -> f64,
-        found: &mut [Option<Instant>; ENDS],
+        found: &mut [Option<End>; ENDS],
     ) -> bool {
         self.freeze(from);
         let mut budget = f64::from(limit);
@@ -518,9 +549,8 @@ impl Envelope {
                         // The progress to the end, which a hold or the rest
                         // after it goes on from by the same law.
                         self.add(left.unwrap_or(0.0));
-                        self.finish(at, parameters, settings, reached, offset(at));
+                        found[count] = self.finish(at, parameters, settings, reached, offset(at));
                         self.freeze(at);
-                        found[count] = Some(at);
                         count += 1;
                         key = key.later(samples);
                         start += samples;
@@ -543,7 +573,7 @@ impl Envelope {
         parameters: &Parameters,
         settings: &Settings,
         offset: &impl Fn(Instant) -> f64,
-        found: &mut [Option<Instant>; ENDS],
+        found: &mut [Option<End>; ENDS],
     ) {
         self.freeze(from);
         let (count, span) = (keys.limit(), keys.length());
@@ -584,9 +614,8 @@ impl Envelope {
                         taken = (taken + left / whole).at_most(1.0);
                         let at = instant_after(from, start + taken * length);
                         self.add(left);
-                        self.finish(at, parameters, settings, at_nodes[1], offset(at));
+                        found[ended] = self.finish(at, parameters, settings, at_nodes[1], offset(at));
                         self.freeze(at);
-                        found[ended] = Some(at);
                         ended += 1;
                     }
                     _ => {

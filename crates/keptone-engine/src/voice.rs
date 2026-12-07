@@ -50,8 +50,8 @@ use crate::configuration::{
 };
 use crate::control::{Limited, kept, lowering, modulation};
 use crate::eg::end_level;
-use crate::eg::envelope::{self, Envelope, Stage};
-use crate::graph::evaluation::{Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
+use crate::eg::envelope::{self, ENDS, End, Envelope, Stage};
+use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
@@ -694,7 +694,25 @@ impl State {
     /// the gain of its level lowered by the amplitude modulation and the EG
     /// bias, times its switch's factor.
     fn gain(&self, k: usize, operator: &Operator, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
-        let Some(level) = self.level(k, operator, at, motion, context) else {
+        let level = self.level(k, operator, at, motion, context);
+        let wave = self.lfo(context).wave(at, context.patch.lfo.wave);
+        self.gain_of(k, operator, level, wave, at, context)
+    }
+
+    /// An operator's gain at an instant (see [`State::gain`]) from its level
+    /// T there, none where it is silent, and the LFO's wave ℓ there, which the
+    /// amplitude modulation takes: on either side of an edge of the wave or of
+    /// a jump of the level, the value on that side (MATH §10.9).
+    fn gain_of(
+        &self,
+        k: usize,
+        operator: &Operator,
+        level: Option<f64>,
+        wave: f64,
+        at: Instant,
+        context: &Context<'_>,
+    ) -> f64 {
+        let Some(level) = level else {
             return 0.0;
         };
         let (patch, configuration) = (context.patch, context.configuration);
@@ -703,13 +721,60 @@ impl State {
         }
         let lfo = self.lfo(context);
         let depth = modulation(patch.lfo.amplitude_depth, lfo.fade(at), context.amplitude_controllers);
-        let kept = kept(context.bias, depth, lfo.wave(at, patch.lfo.wave));
+        let kept = kept(context.bias, depth, wave);
         let lowered = lowering(
             configuration.am_max_steps,
             patch.operators[k].amplitude_sensitivity,
             kept,
         );
         finite(gain(finite(level - lowered)) * operator.switch.factor(at, glide(context)))
+    }
+
+    /// Runs the operators `operators` over the part of the last sample that it
+    /// integrated up to τ samples into it, 0 < τ < 1, from their states at the
+    /// sample's start, as the sample itself is walked and run (MATH §2.5,
+    /// §4.7), as [`State::within_of`] does: `visit` takes the state, each
+    /// operator's index and its state there, the instant, and the phase's
+    /// increment over that part.
+    fn spanned(
+        &mut self,
+        samples: f64,
+        operators: impl IntoIterator<Item = usize>,
+        context: &Context<'_>,
+        mut visit: impl FnMut(&Self, usize, &Operator, Instant, f64),
+    ) {
+        let (patch, configuration) = (context.patch, context.configuration);
+        let known = patch.operators.len().min(self.operators.len());
+        let rate = configuration.sample_rate;
+        let from = self.from;
+        let at = from.after(samples).unwrap_or(from);
+        let start = self.saved_motion;
+        let lfo = self.lfo.as_ref().unwrap_or(context.lfo);
+        let moving = signals(start, lfo, context, self.highest(context));
+        pieces::span(&mut self.span_parts, from, samples, &moving);
+        rates_keys(
+            &mut self.span_keys,
+            (self.transposed, self.scaling),
+            from,
+            samples,
+            &moving,
+            context,
+        );
+        for k in operators.into_iter().filter(|&k| k < known) {
+            let compiled = &patch.operators[k];
+            let mut operator = self.saved[k];
+            let step = increment(&self.span_parts, compiled, self.constant(k, context), rate);
+            operator.phase.advance(step);
+            operator.envelope.run(
+                from,
+                &self.span_keys,
+                &compiled.envelope,
+                &configuration.envelope,
+                |instant| self.offset_at(k, instant, start, context).unwrap_or(SILENT),
+                |_| {},
+            );
+            visit(self, k, &operator, at, step);
+        }
     }
 
     /// An operator's θ in turns and its gain g at an instant from a state of it.
@@ -827,6 +892,121 @@ fn kernels_take<'a>(
         }
     }
     record.sounded = true;
+}
+
+/// The jumps of each operator's gain inside the sample that a voice's state
+/// has just run from an instant (MATH §10.9), into its record in their order,
+/// each with θ there from the increment of a span of the sample's start: where
+/// the LFO's wave has an edge (`pieces::edges`), the amplitude modulation
+/// moving some operator's gain, and the gain differs on its two sides, the
+/// wave's values there taken into the amplitude modulation and the level from
+/// the span's run; and where a segment of an operator's envelope ends and its
+/// level differs on its two sides (`ends`), the wave there. Where the edges and
+/// an operator's ends would make more parts of the sample than
+/// `osc.max_pieces`, the boundaries of that many equal parts instead, as the
+/// walk's fallback takes them, the gain at each the same on its two sides.
+fn jumps_take(
+    state: &mut State,
+    record: &mut Record,
+    ends: &[[Option<End>; ENDS]],
+    from: Instant,
+    context: &Context<'_>,
+) {
+    let count = context.patch.operators.len().min(record.counts.len()).min(ends.len());
+    let limit = state.span_parts.limit();
+    let pieces = usize::try_from(limit).unwrap_or(usize::MAX);
+    let lfo = *state.lfo(context);
+    let wave = context.patch.lfo.wave;
+    let edges = if moves_gain(context) {
+        pieces::edges(&lfo, wave, from, 1.0).take(pieces).count()
+    } else {
+        0
+    };
+    let rises = |ended: &[Option<End>; ENDS]| ended.iter().flatten().filter(|end| !same_level(end)).count();
+    let most = ends[..count].iter().map(rises).max().unwrap_or(0);
+    if edges.saturating_add(most) >= pieces {
+        // Past the budget, the walk's equal parts (MATH §10.9).
+        for index in 1..limit {
+            let samples = f64::from(index) / f64::from(limit);
+            state.spanned(samples, 0..count, context, |state, k, operator, at, _| {
+                let level = state.level(k, operator, at, state.saved_motion, context);
+                let gain = state.gain_of(k, operator, level, lfo.wave(at, wave), at, context);
+                record.push(
+                    k,
+                    Jump {
+                        at: samples,
+                        turns: operator.phase.turns(),
+                        before: gain,
+                        after: gain,
+                    },
+                );
+            });
+        }
+        return;
+    }
+    if edges > 0 {
+        for edge in pieces::edges(&lfo, wave, from, 1.0) {
+            state.spanned(edge.samples, 0..count, context, |state, k, operator, at, _| {
+                let level = state.level(k, operator, at, state.saved_motion, context);
+                let before = state.gain_of(k, operator, level, edge.before, at, context);
+                let after = state.gain_of(k, operator, level, edge.after, at, context);
+                if before.to_bits() != after.to_bits() {
+                    record.push(
+                        k,
+                        Jump {
+                            at: edge.samples,
+                            turns: operator.phase.turns(),
+                            before,
+                            after,
+                        },
+                    );
+                }
+            });
+        }
+    }
+    for (k, ended) in ends[..count].iter().enumerate() {
+        for end in ended.iter().flatten().filter(|end| !same_level(end)) {
+            let samples = end.at.samples_since(from);
+            state.spanned(samples, [k], context, |state, k, operator, _, _| {
+                let wave = lfo.wave(end.at, wave);
+                let before = state.gain_of(k, operator, end.before, wave, end.at, context);
+                let after = state.gain_of(k, operator, end.after, wave, end.at, context);
+                if before.to_bits() != after.to_bits() {
+                    record.insert(
+                        k,
+                        Jump {
+                            at: samples,
+                            turns: operator.phase.turns(),
+                            before,
+                            after,
+                        },
+                    );
+                }
+            });
+        }
+    }
+}
+
+/// Whether an envelope's end leaves its level as it was, the same binary64 on
+/// its two sides or silent on both.
+fn same_level(end: &End) -> bool {
+    match (end.before, end.after) {
+        (Some(before), Some(after)) => same(before, after),
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+/// Whether the amplitude modulation may move a gain (MATH §7.2): some operator
+/// whose sensitivity is not 0, and a depth that the patch or the controllers
+/// give.
+fn moves_gain(context: &Context<'_>) -> bool {
+    let patch = context.patch;
+    patch
+        .operators
+        .iter()
+        .any(|operator| operator.amplitude_sensitivity != 0.0)
+        && (patch.lfo.amplitude_depth != 0.0 || context.amplitude_controllers.value != 0.0)
 }
 
 /// A voice's graphs in flight, from the one that its evaluation takes to the
@@ -968,12 +1148,22 @@ struct Record {
     first: Vec<f64>,
     /// Its frequency at the middle, as `frequencies` holds them.
     middle_frequencies: Vec<f64>,
+    /// Under a kernel, the jumps of each operator's gain inside the sample
+    /// (MATH §10.9), `room` for each, in their order.
+    jumps: Vec<Jump>,
+    /// How many of its room each operator's jumps take.
+    counts: Vec<usize>,
+    /// The room for each operator's jumps: `osc.max_pieces` boundaries and an
+    /// envelope's ends.
+    room: usize,
 }
 
 impl Record {
     /// A record of a voice of so many operators with room for so many
-    /// substeps a sample, none where its memory cannot be had.
-    fn new(operators: usize, steps: u32) -> Option<Self> {
+    /// substeps a sample and for the jumps of a sample of so many pieces at
+    /// most, none where its memory cannot be had.
+    fn new(operators: usize, steps: u32, pieces: u32) -> Option<Self> {
+        let room = usize::try_from(pieces).ok()?.checked_add(ENDS)?;
         Some(Self {
             sounded: false,
             start: filled(operators, (0.0, 0.0))?,
@@ -995,6 +1185,9 @@ impl Record {
             middle: filled(operators, (0.0, 0.0))?,
             first: filled(operators, 0.0)?,
             middle_frequencies: filled(operators, 0.0)?,
+            jumps: filled(operators.checked_mul(room)?, Jump::default())?,
+            counts: filled(operators, 0)?,
+            room,
         })
     }
 
@@ -1032,10 +1225,55 @@ impl Record {
     fn open(&mut self) {
         self.sounded = false;
         self.used = 0;
+        self.counts.fill(0);
         self.sounds = false;
         self.renewed.fill(false);
         self.fresh = false;
         self.plan = None;
+    }
+
+    /// The jumps of operator k's gain inside its sample, in their order, none
+    /// where the voice did not sound over it.
+    fn jumps_of(&self, k: usize) -> &[Jump] {
+        let count = if self.sounded {
+            self.counts.get(k).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        let start = k.saturating_mul(self.room);
+        self.jumps.get(start..start.saturating_add(count)).unwrap_or(&[])
+    }
+
+    /// Adds a jump of operator k's gain after those that it holds, nothing
+    /// where its room is full.
+    fn push(&mut self, k: usize, jump: Jump) {
+        let Some(&count) = self.counts.get(k) else {
+            return;
+        };
+        if count < self.room {
+            self.jumps[k * self.room + count] = jump;
+            self.counts[k] = count + 1;
+        }
+    }
+
+    /// Adds a jump of operator k's gain among those that it holds, in their
+    /// order, nothing where its room is full.
+    fn insert(&mut self, k: usize, jump: Jump) {
+        let Some(&count) = self.counts.get(k) else {
+            return;
+        };
+        if count >= self.room {
+            return;
+        }
+        let start = k * self.room;
+        let held = &mut self.jumps[start..=start + count];
+        let place = held[..count]
+            .iter()
+            .position(|other| other.at > jump.at)
+            .unwrap_or(count);
+        held.copy_within(place..count, place + 1);
+        held[place] = jump;
+        self.counts[k] = count + 1;
     }
 }
 
@@ -1072,6 +1310,9 @@ pub struct Voice {
     parts: Parts,
     /// The rates' key over it (MATH §4.7).
     keys: Keys,
+    /// The ends of its operators' envelopes' segments inside it, with T on
+    /// either side, by the operators' indices.
+    ends: Vec<[Option<End>; ENDS]>,
     /// The samples, up to its last evaluated, at which every operator's gain
     /// has been 0 since the last at which one was not (MATH §13.4).
     silent: f64,
@@ -1129,12 +1370,13 @@ impl Voice {
             plans: filled(depth.max(1).checked_add(1)?, Plan::room(operators)?)?,
             latest: 0,
             evaluating: 0,
-            records: filled(depth.max(1), Record::new(operators, steps)?)?,
+            records: filled(depth.max(1), Record::new(operators, steps, max_pieces)?)?,
             outputs: filled(operators, 0.0)?,
             sounding: false,
             room: filled(terms, 0.0)?,
             parts: Parts::new(max_pieces)?,
             keys: Keys::new(max_pieces)?,
+            ends: filled(operators, [None; ENDS])?,
             silent: 0.0,
             fading: None,
             recorded: None,
@@ -1191,6 +1433,17 @@ impl Voice {
         let (last, sample) = (self.recorded?, at.sample());
         let depth = u64::try_from(self.records.len()).ok()?;
         (sample <= last && last - sample < depth).then(|| self.records[self.slot(at)].of(k))
+    }
+
+    /// The jumps of operator k's gain inside the sample that ends at an
+    /// instant that its ring holds (MATH §10.9, [`Jump`]), in their order, as
+    /// it recorded them under a kernel, as MATH §16's suites read them: none
+    /// after its last record or before the first that its ring still holds.
+    #[must_use]
+    pub fn jumps(&self, k: usize, at: Instant) -> Option<&[Jump]> {
+        let (last, sample) = (self.recorded?, at.sample());
+        let depth = u64::try_from(self.records.len()).ok()?;
+        (sample <= last && last - sample < depth).then(|| self.records[self.slot(at)].jumps_of(k))
     }
 
     /// Its operators' outputs at the instant of its last evaluation, OP1
@@ -1663,14 +1916,24 @@ impl Voice {
         for (k, compiled) in patch.operators.iter().enumerate() {
             let increment = increment(&self.parts, compiled, state.constant(k, context), rate);
             let mut envelope = state.operators[k].envelope;
+            // The ends inside the sample, which a kernel's jumps take.
+            let (mut ended, mut count) = ([None; ENDS], 0);
             envelope.run(
                 from,
                 &self.keys,
                 &compiled.envelope,
                 &configuration.envelope,
                 |at| state.offset_at(k, at, start, context).unwrap_or(SILENT),
-                |_| {},
+                |end| {
+                    if let Some(slot) = ended.get_mut(count) {
+                        *slot = Some(end);
+                        count += 1;
+                    }
+                },
             );
+            if let Some(slot) = self.ends.get_mut(k) {
+                *slot = ended;
+            }
             let operator = &mut state.operators[k];
             operator.phase.advance(increment);
             operator.step = increment;
@@ -1692,6 +1955,7 @@ impl Voice {
         if order > 0 {
             let flight = in_flight(&self.plans, self.evaluating, self.latest);
             kernels_take(state, record, flight, from, context);
+            jumps_take(state, record, &self.ends, from, context);
         }
         if !relaxation {
             return;

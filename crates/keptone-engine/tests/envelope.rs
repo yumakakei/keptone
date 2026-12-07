@@ -11,8 +11,9 @@
 //! (`tests/data/envelope.txt`): at every event, end of a segment and level of
 //! a scenario, in the order of its time, the envelope's ends at their instants
 //! and its levels within the bounds of their errors that the script followed
-//! from those that the engine's functions document; and the values that the
-//! envelope gives exactly.
+//! from those that the engine's functions document; the values that the
+//! envelope gives exactly; and the levels that an end gives on either side of
+//! it, which a kernel's jumps take (§10.9).
 
 use keptone_engine::eg::RateLaw;
 use keptone_engine::eg::envelope::{Envelope, Parameters, Settings, Stage};
@@ -276,4 +277,55 @@ fn the_envelope_gives_these_exactly() {
     assert!((level - FLOOR).abs() <= 1e-9, "{level}");
     let later = envelope.level(Instant::at(1_000_000), 4064.0).expect("a level");
     assert!(later < -100_000.0, "{later}");
+}
+
+#[test]
+fn an_end_gives_the_level_on_either_side_of_it() {
+    // A segment's end gives T just before it and just after (MATH §4.5,
+    // §10.9): where the next segment rises from below 1716, the jump of §4.3
+    // between them; where it falls, and where segment 2 ends into the hold,
+    // the same level; and nothing while it holds.
+    use keptone_engine::eg::{JUMP, jump};
+    use keptone_engine::level::{envelope as envelope_level, total};
+    let settings = Settings {
+        sample_rate: 48_000.0,
+        clock_hz: 49_096.0,
+        rate_law: RateLaw::Dx7,
+        attack_jump: true,
+        waits: true,
+    };
+    let parameters = Parameters {
+        rates: [99.0, 70.0, 60.0, 50.0],
+        levels: [99.0, 20.0, 99.0, 0.0],
+        rate_scaling: 0.0,
+    };
+    let offset = 4064.0;
+    let target = |level: f64| envelope_level(level).map(|envelope| total(envelope, offset));
+    let mut envelope = Envelope::new(&parameters, offset, Instant::at(0));
+    envelope.key_on(Instant::at(0), &parameters, &settings, 60.0, offset);
+    // Segment 0 reaches full scale, and segment 1 falls from there.
+    let first = envelope
+        .next(&parameters, &settings, 60.0, offset)
+        .expect("segment 0 ends");
+    assert_eq!(first.before, target(99.0));
+    assert_eq!(first.after, first.before);
+    // Segment 1 falls to L2's level, below 1716, and segment 2 rises from
+    // there, jumping to 1716.
+    let second = envelope
+        .next(&parameters, &settings, 60.0, offset)
+        .expect("segment 1 ends");
+    let low = target(20.0).expect("a level");
+    assert!(low < JUMP, "{low}");
+    assert_eq!(second.before, Some(low));
+    assert_eq!(second.after, Some(jump(low, target(99.0).expect("a level"))));
+    assert_eq!(second.after, Some(JUMP));
+    assert_eq!(envelope.level(second.at, offset), Some(JUMP));
+    // Segment 2 ends into the hold, where the level goes on as it was.
+    let third = envelope
+        .next(&parameters, &settings, 60.0, offset)
+        .expect("segment 2 ends");
+    assert_eq!(third.before, target(99.0));
+    assert_eq!(third.after, third.before);
+    assert_eq!(envelope.stage(), Stage::Held);
+    assert_eq!(envelope.next(&parameters, &settings, 60.0, offset), None);
 }

@@ -1314,6 +1314,51 @@ impl Grid {
     }
 }
 
+/// An edge of the LFO's wave inside a span of a sample (MATH §6.2, §10.9): the
+/// samples from the span's start to it, and the wave's value ℓ just before it
+/// and from it on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Edge {
+    /// The samples from the span's start to it, above 0 and below the span's
+    /// length.
+    pub samples: f64,
+    /// ℓ just before it.
+    pub before: f64,
+    /// ℓ from it on.
+    pub after: f64,
+}
+
+/// The edges of the LFO's wave inside a span of a sample from an instant, in
+/// their order (MATH §6.2, §10.9): the square's at each half turn, a saw's and
+/// the sample and hold's at each wrap, where the walk's grid puts the start of
+/// its cell, as the walk splits a sample there; none for the triangle and the
+/// sine, whose waves have no edge, nor for a phase that stands still. ℓ on
+/// either side is the wave on the cell before the edge and on the cell after
+/// it, taken at the edge and held within its cell, as the walk takes the wave
+/// on a cell: the square's two values, a saw's ends, and the values that the
+/// sample and hold drew before the edge and at it.
+pub fn edges(lfo: &Lfo, wave: Wave, from: Instant, length: f64) -> impl Iterator<Item = Edge> + '_ {
+    let grid = Grid::new(lfo, wave, from);
+    let edged = matches!(wave, Wave::Square | Wave::SawDown | Wave::SawUp | Wave::SampleAndHold) && grid.width > 0.0;
+    let first = edged.then(|| grid.cell(0.0) + 1.0);
+    core::iter::successors(first, |cell| Some(cell + 1.0))
+        .map(move |cell| (cell, grid.start_of(cell)))
+        .take_while(move |&(_, samples)| samples < length)
+        .map(move |(cell, samples)| Edge {
+            samples,
+            before: value_of(grid.shape(lfo, wave, cell - 1.0, samples)),
+            after: value_of(grid.shape(lfo, wave, cell, samples)),
+        })
+}
+
+/// ℓ at a piece's start: its constant, its line's value, or its sine's.
+fn value_of(shape: Shape) -> f64 {
+    match shape {
+        Shape::Constant(value) | Shape::Linear { value, .. } => value,
+        Shape::Sine { turns, .. } => -sin2pi(turns),
+    }
+}
+
 /// A whole count of cells below 2⁶⁴ as a u64, modulo 2⁶⁴ beyond, as the random
 /// source takes its indices (MATH §6.3).
 #[expect(

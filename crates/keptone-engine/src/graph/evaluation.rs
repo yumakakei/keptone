@@ -116,6 +116,23 @@ pub struct Recorded {
     pub middle_frequency: f64,
 }
 
+/// A jump of an operator's gain inside an engine sample (MATH §10.9), as a
+/// voice records it, or a boundary of the equal parts into which a sample
+/// whose jumps would make more parts than `osc.max_pieces` is split, at which
+/// the gain is the same on either side: the samples from the sample's start
+/// to it, θ there in turns, and g just before it and from it on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Jump {
+    /// The samples from the sample's start to it, in (0, 1).
+    pub at: f64,
+    /// θ there, in turns.
+    pub turns: f64,
+    /// g just before it.
+    pub before: f64,
+    /// g from it on.
+    pub after: f64,
+}
+
 /// What a self-loop's band-limited form takes at an instant (MATH §9.5): the
 /// table of the Kapteyn coefficients, room for an instant's coefficients, and
 /// an operator's frequency there in cycles an engine sample, by its index,

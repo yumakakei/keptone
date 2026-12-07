@@ -142,7 +142,7 @@ fn driven_envelopes_within_their_bound() {
                 &scenario.envelope,
                 &settings,
                 |_| scenario.offset,
-                |at| found.push(at),
+                |at| found.push(at.at),
             );
             for at in found {
                 let (kind, x) = &lines[index];
@@ -240,7 +240,7 @@ fn a_still_key_keeps_the_closed_form() {
             let from = Instant::at(n - 1);
             let to = Instant::at(n);
             let mut found = Vec::new();
-            run.run(from, &keys, &parameters, &settings, |_| offset, |at| found.push(at));
+            run.run(from, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
             let mut expected = Vec::new();
             while let Some(end) = closed.end().filter(|end| *end <= to) {
                 closed.next(&parameters, &settings, key, offset);
@@ -287,9 +287,16 @@ fn a_still_key_over_spans_keeps_the_closed_form() {
             let at = from.after(length).expect("within the sample");
             let mut found = Vec::new();
             keys.hold_over(key, length);
-            run.run(from, &keys, &parameters, &settings, |_| offset, |end| found.push(end));
+            run.run(
+                from,
+                &keys,
+                &parameters,
+                &settings,
+                |_| offset,
+                |end| found.push(end.at),
+            );
             keys.hold_over(key, 1.0 - length);
-            run.run(at, &keys, &parameters, &settings, |_| offset, |end| found.push(end));
+            run.run(at, &keys, &parameters, &settings, |_| offset, |end| found.push(end.at));
             let mut expected = Vec::new();
             while let Some(end) = closed.end().filter(|end| *end <= to) {
                 closed.next(&parameters, &settings, key, offset);
@@ -330,8 +337,8 @@ fn a_still_key_elsewhere_drives_at_its_speed() {
     for n in 1..=4000_u64 {
         let from = Instant::at(n - 1);
         let (mut a, mut b) = (Vec::new(), Vec::new());
-        elsewhere.run(from, &keys, &parameters, &settings, |_| offset, |at| a.push(at));
-        there.run(from, &keys, &parameters, &settings, |_| offset, |at| b.push(at));
+        elsewhere.run(from, &keys, &parameters, &settings, |_| offset, |at| a.push(at.at));
+        there.run(from, &keys, &parameters, &settings, |_| offset, |at| b.push(at.at));
         assert_eq!(a.len(), b.len(), "ends at sample {n}: {a:?} against {b:?}");
         for (x, y) in a.iter().zip(&b) {
             // Each closed form's end lies within u·D of its quotient and u(D +
@@ -396,8 +403,15 @@ fn a_moving_key_at_a_still_speed_drives_as_the_closed_form() {
             moving += 1;
         }
         let (mut found, mut expected) = (Vec::new(), Vec::new());
-        driven.run(from, &keys, &parameters, &settings, |_| offset, |at| found.push(at));
-        closed.run(from, &held, &parameters, &settings, |_| offset, |at| expected.push(at));
+        driven.run(from, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
+        closed.run(
+            from,
+            &held,
+            &parameters,
+            &settings,
+            |_| offset,
+            |at| expected.push(at.at),
+        );
         advance(&mut pitch, &pitch_parameters, &mut still, to, settings.sample_rate);
         assert_eq!(found.len(), expected.len(), "ends at sample {n}");
         for (found, expected) in found.into_iter().zip(expected) {
@@ -668,7 +682,7 @@ fn in_two_spans(
         &scenario.envelope,
         &settings,
         |_| scenario.offset,
-        |at| ends.push(at),
+        |at| ends.push(at.at),
     );
     let at = from.after(length).expect("within the sample");
     let (mut pitch, mut portamento) = (pitch, portamento);
@@ -680,7 +694,7 @@ fn in_two_spans(
         &scenario.envelope,
         &settings,
         |_| scenario.offset,
-        |end| ends.push(end),
+        |end| ends.push(end.at),
     );
     ends
 }
@@ -737,7 +751,7 @@ fn an_envelope_runs_over_two_spans_as_over_one() {
                 &scenario.envelope,
                 &settings,
                 |_| scenario.offset,
-                |at| a.push(at),
+                |at| a.push(at.at),
             );
             let b = in_two_spans(
                 &mut split,
@@ -841,7 +855,14 @@ fn a_span_whose_progress_outruns_the_budget_takes_the_rule_on_its_parts() {
     let mut envelope = Envelope::new(&parameters, offset, start);
     envelope.key_on(start, &parameters, &settings, 100.0, offset);
     let mut found = Vec::new();
-    envelope.run(start, &spans, &parameters, &settings, |_| offset, |at| found.push(at));
+    envelope.run(
+        start,
+        &spans,
+        &parameters,
+        &settings,
+        |_| offset,
+        |at| found.push(at.at),
+    );
     assert_eq!(found.len(), 2, "{found:?}");
     for (at, share) in found.iter().zip(taken) {
         // As in the whole sample, the part's length 3/32 exact.
@@ -911,7 +932,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     assert!(keys.pieces().is_none());
     let nodes = keys.nodes()[0];
     let mut found = Vec::new();
-    envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at));
+    envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
     let first = keptone_engine::eg::attack_progress(keptone_engine::eg::jump(16.0, target(99.0)), target(99.0));
     let fall = |from: f64, to: f64| {
         let moved = from - to;
@@ -948,7 +969,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     assert!(keys.pieces().is_none());
     let parts: Vec<f64> = keys.nodes().iter().map(|nodes| whole(nodes, 150.0)).collect();
     let mut found = Vec::new();
-    envelope.run(one, &keys, &parameters, &settings, |_| offset, |at| found.push(at));
+    envelope.run(one, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
     let fall = target(97.0) - 16.0;
     let (mut done, mut expected_end) = (0.0, None);
     for (index, part) in (0_u32..).zip(&parts) {
@@ -1048,7 +1069,7 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
     let mut envelope = Envelope::new(&parameters, offset, start);
     envelope.key_on(start, &parameters, &settings, 100.0, offset);
     let mut found = Vec::new();
-    envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at));
+    envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
     assert_eq!(found.len(), 2, "{found:?}");
     for (at, share) in found.iter().zip(taken) {
         // The engine's and this test's parts are the same sums here; the
