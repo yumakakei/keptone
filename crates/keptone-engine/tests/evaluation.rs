@@ -224,7 +224,7 @@ fn outputs_within_their_bound() {
             FeedbackModel::Dx7Discrete => 1,
             FeedbackModel::Clamp => 2,
         }] += 1;
-        let mut memory = Memory::new(6).expect("memory");
+        let mut memory = Memory::new(6, 1).expect("memory");
         let (mut outputs, mut before) = ([0.0; 6], [0.0; 6]);
         while index < lines.len() && lines[index].0 == "sample" {
             let row = &lines[index].1;
@@ -320,7 +320,7 @@ fn a_loop_that_no_model_solves_gives_nothing() {
         series_epsilon: f64::EPSILON / 2.0,
         band: NO_SERIES,
     };
-    let mut memory = Memory::new(3).expect("memory");
+    let mut memory = Memory::new(3, 1).expect("memory");
     let mut outputs = [1.0; 3];
     let sum = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut outputs);
     let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
@@ -331,7 +331,7 @@ fn a_loop_that_no_model_solves_gives_nothing() {
     let mut short = [7.0; 2];
     let given = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut short);
     assert_eq!((given.to_bits(), bits(&short)), (0, bits(&[7.0; 2])));
-    let mut small = Memory::new(2).expect("memory");
+    let mut small = Memory::new(2, 1).expect("memory");
     let given = plan.output(&mut small, |_| (0.125, 1.5), &settings, None, &mut outputs);
     assert_eq!(given.to_bits(), 0);
 }
@@ -427,7 +427,7 @@ fn an_integration_takes_nothing_from_a_short_record() {
         .map(|j| (0.1 + 0.05 * f64::from(j) / f64::from(steps), 5.0))
         .collect();
     let primed = || {
-        let mut memory = Memory::new(6).expect("memory");
+        let mut memory = Memory::new(6, 1).expect("memory");
         let mut outputs = [0.0; 6];
         plan.output(&mut memory, |k| start[k], &settings, None, &mut outputs);
         memory
@@ -484,7 +484,7 @@ fn two_feedback_stages_integrate_from_one_record_as_each_alone() {
     // OP2's stage first, as the plan evaluates the highest operator first.
     assert!(lags[1].steps > lags[0].steps && lags[0].steps > 1, "{lags:?}");
     let run = |plan: &Plan| -> Vec<f64> {
-        let mut memory = Memory::new(2).expect("memory");
+        let mut memory = Memory::new(2, 1).expect("memory");
         let (mut outputs, mut before) = ([0.0; 2], [0.0; 2]);
         for n in 0..32_u32 {
             let n = f64::from(n);
@@ -527,19 +527,19 @@ fn a_memory_is_renewed_where_its_component_changes() {
         plan.output(memory, at, &settings, None, &mut outputs);
         outputs.map(f64::to_bits)
     };
-    let mut fresh = Memory::new(6).expect("memory");
+    let mut fresh = Memory::new(6, 1).expect("memory");
     let first = run(&one, &mut fresh);
     let second = run(&one, &mut fresh);
     assert_ne!(first[5], second[5], "the recurrence moves");
-    let first_two = run(&two, &mut Memory::new(6).expect("memory"));
+    let first_two = run(&two, &mut Memory::new(6, 1).expect("memory"));
     // Algorithm 1 kept: OP6's self-loop stays, and so does its memory.
-    let mut kept = Memory::new(6).expect("memory");
+    let mut kept = Memory::new(6, 1).expect("memory");
     run(&one, &mut kept);
     kept.renew_changed(&one, &one);
     assert_eq!(run(&one, &mut kept)[5], second[5]);
     // Algorithm 2 twice, then 1, whose OP6 memory is renewed, then 2 again,
     // whose OP2 memory, which algorithm 1 has no stage for, is renewed too.
-    let mut moved = Memory::new(6).expect("memory");
+    let mut moved = Memory::new(6, 1).expect("memory");
     run(&two, &mut moved);
     run(&two, &mut moved);
     moved.renew_changed(&two, &one);
@@ -553,7 +553,7 @@ fn a_memory_is_renewed_where_its_component_changes() {
         "without the renewal the sequence goes on"
     );
     // renew renews every stage.
-    let mut renewed = Memory::new(6).expect("memory");
+    let mut renewed = Memory::new(6, 1).expect("memory");
     run(&one, &mut renewed);
     renewed.renew();
     assert_eq!(run(&one, &mut renewed)[5], first[5]);
@@ -580,15 +580,15 @@ fn a_memory_is_renewed_where_its_component_changes() {
         plan.output(memory, at, &relaxation, None, &mut outputs);
         outputs.map(f64::to_bits)
     };
-    let started = lagging(&one, &mut Memory::new(6).expect("memory"), false);
-    let mut going = Memory::new(6).expect("memory");
+    let started = lagging(&one, &mut Memory::new(6, 1).expect("memory"), false);
+    let mut going = Memory::new(6, 1).expect("memory");
     lagging(&one, &mut going, false);
     let goes_on = lagging(&one, &mut going, true);
     assert_ne!(goes_on[5], started[5], "the lag moves");
     going.renew();
     assert_eq!(lagging(&one, &mut going, true)[5], started[5]);
     // flush sets states below 2⁻⁵⁰⁰ to 0 and keeps the others.
-    let mut tiny = Memory::new(6).expect("memory");
+    let mut tiny = Memory::new(6, 1).expect("memory");
     let quiet = |_: usize| (0.25, 1e-200);
     let mut outputs = [0.0; 6];
     one.output(&mut tiny, quiet, &settings, None, &mut outputs);
@@ -596,7 +596,7 @@ fn a_memory_is_renewed_where_its_component_changes() {
     let mut flushed = tiny.clone();
     flushed.flush();
     assert_ne!(flushed, tiny);
-    let mut loud = Memory::new(6).expect("memory");
+    let mut loud = Memory::new(6, 1).expect("memory");
     one.output(&mut loud, at, &settings, None, &mut outputs);
     let mut unchanged = loud.clone();
     unchanged.flush();
@@ -627,7 +627,7 @@ fn the_relaxation_of_a_loop_converges_at_order_two() {
                 };
                 (theta, gain)
             };
-            let mut memory = Memory::new(6).expect("memory");
+            let mut memory = Memory::new(6, 1).expect("memory");
             let (mut outputs, mut before) = ([0.0; 6], [0.0; 6]);
             let samples = (0..100_000_u32)
                 .find(|n| f64::from(*n) >= 0.002 * rate)
@@ -692,7 +692,7 @@ fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
             FeedbackModel::Clamp,
         ] {
             let settings = settings(model);
-            let (mut memory, mut plain) = (Memory::new(6).expect("memory"), Memory::new(6).expect("memory"));
+            let (mut memory, mut plain) = (Memory::new(6, 1).expect("memory"), Memory::new(6, 1).expect("memory"));
             let (mut outputs, mut expected, mut before) = ([0.0; 6], [0.0; 6], [0.0; 6]);
             for n in 0..64_u32 {
                 let n = f64::from(n);

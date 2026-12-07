@@ -822,6 +822,7 @@ fn averaged(
         .filter_map(record_at)
         .any(|recorded| recorded.sounds || recorded.sounded)
     {
+        memory.idle();
         outputs.fill(0.0);
         return 0.0;
     }
@@ -1030,7 +1031,7 @@ impl Voice {
                 span_parts: Parts::new(max_pieces)?,
                 span_keys: Keys::new(max_pieces)?,
             },
-            memory: Memory::new(operators)?,
+            memory: Memory::new(operators, depth.max(1))?,
             plans: filled(depth.max(1).checked_add(1)?, Plan::room(operators)?)?,
             latest: 0,
             evaluating: 0,

@@ -19,17 +19,19 @@
 //! analysis; what the voice records is its values at each instant; and for
 //! every built-in algorithm, both orders and both `adaa.modulators`, through a
 //! key-on, a key pressed again, two changes of algorithm, a key-off, an end and
-//! a new voice, under both scopes of the graph, each operator's output is the
-//! one that §10.1–§10.5, §10.8 at κ = 0 and §10.9 at the samples' instants give
-//! from what the voice recorded, each operator's instant found here from the
-//! graph, bit for bit.
+//! a new voice, under both scopes of the graph, and for drawn graphs of six
+//! operators, some of whose operators are needed at two instants or take
+//! outputs given samples before, each operator's output is the one that
+//! §10.1–§10.5, §10.8 at κ = 0 and §10.9 at the samples' instants give from
+//! what the voice recorded at the instants of the graph's alignment, bit for
+//! bit.
 
-use keptone_engine::compile::CompiledPatch;
+use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::Configuration;
 use keptone_engine::control::Limited;
-use keptone_engine::graph::alignment::Kernel;
+use keptone_engine::graph::alignment::{Alignment, Input, Kernel, need};
 use keptone_engine::graph::components;
-use keptone_engine::graph::evaluation::Recorded;
+use keptone_engine::graph::evaluation::{Plan, Recorded};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
 use keptone_engine::pitch::TwelveTet;
@@ -38,7 +40,7 @@ use keptone_engine::time::Instant;
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::{adaa, sin2pi, sinc};
 use keptone_model::function::Function;
-use keptone_model::graph::{Graph, Kind};
+use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Mode, Value as Parameter, Wave};
@@ -414,31 +416,47 @@ fn mirrored_patch(algorithm: u8, on: bool) -> Patch {
 }
 
 /// What MATH §10 gives each operator of a voice from what the voice recorded,
-/// its instants found here from its graph, mirrored from §10.1–§10.5, §10.8
-/// at κ = 0 and §10.9 at the samples' instants, in the arithmetic that MATH's
-/// forms name, which the voice's evaluation also takes.
+/// mirrored from §10.1–§10.5, §10.8 at κ = 0 and §10.9 at the samples'
+/// instants, in the arithmetic that MATH's forms name, which the voice's
+/// evaluation also takes: each component evaluated at the instants of the
+/// graph's alignment, which tests/alignment.rs checks against a walk of its
+/// own, and each evaluation's kernel and outputs by its slot, 2k at a whole
+/// sample's instant and 2k + 1 at a half sample's, the outputs of each sample
+/// kept for those taken samples later.
 struct Reference {
     /// The kernel.
     kernel: Kernel,
+    /// The output's offset in half samples, the need of graphs of six
+    /// operators.
+    output: u64,
+    /// The samples that the voice's history keeps, sₒᵤₜ and one.
+    depth: usize,
     /// The graph at the output's instant, none before the first.
     graph: Option<Graph>,
+    /// Its alignment.
+    alignment: Option<Alignment>,
     /// Each operator's component.
     component_of: Vec<usize>,
-    /// Each component's operators in their order of evaluation.
-    orders: Vec<Vec<usize>>,
-    /// Each operator's lead in half samples after the output's instant.
-    leads: Vec<u64>,
-    /// Each operator's μ at its last evaluation.
-    mu: [f64; 6],
+    /// The edges that close their components, a self-loop's and a loop's one
+    /// feedback edge, whose terms are κ's, 0 here (MATH §9.1).
+    closing: Vec<(usize, usize)>,
+    /// Each component's operators in their order of evaluation, none for a
+    /// loop that no model solves, closed by other than one feedback edge or
+    /// whose other edges leave a loop, which gives nothing (MATH §9.7).
+    orders: Vec<Option<Vec<usize>>>,
+    /// Each slot's μ at its last evaluation.
+    mu: [f64; 12],
     /// Its x there, reduced.
-    start: [f64; 6],
+    start: [f64; 12],
     /// The side of the triangular kernel that it took last.
-    side: [(f64, f64); 6],
+    side: [(f64, f64); 12],
     /// Whether its kernel restarts at its next evaluation.
-    restart: [bool; 6],
-    /// Its values at its instant.
-    points: [f64; 6],
-    /// Its averages.
+    restart: [bool; 12],
+    /// Its value at its instant.
+    points: [f64; 12],
+    /// Each sample's averages and values by slot.
+    history: Vec<[(f64, f64); 12]>,
+    /// Each operator's average at its last evaluation.
     outputs: [f64; 6],
 }
 
@@ -447,47 +465,71 @@ fn reduced(x: f64) -> f64 {
     x - x.round_ties_even()
 }
 
+/// The slot of an operator's evaluation at a lead.
+fn slot(k: usize, lead: u64) -> usize {
+    2 * k + usize::from(!lead.is_multiple_of(2))
+}
+
 impl Reference {
     /// Before a voice's first graph.
-    const fn new(kernel: Kernel) -> Self {
+    fn new(kernel: Kernel) -> Self {
         Self {
             kernel,
+            output: need(6, kernel).expect("a need"),
+            depth: usize::try_from(lag(kernel) + 1).expect("a depth"),
             graph: None,
+            alignment: None,
             component_of: Vec::new(),
+            closing: Vec::new(),
             orders: Vec::new(),
-            leads: Vec::new(),
-            mu: [0.0; 6],
-            start: [0.0; 6],
-            side: [(0.0, 0.0); 6],
-            restart: [false; 6],
-            points: [0.0; 6],
+            mu: [0.0; 12],
+            start: [0.0; 12],
+            side: [(0.0, 0.0); 12],
+            restart: [false; 12],
+            points: [0.0; 12],
+            history: Vec::new(),
             outputs: [0.0; 6],
         }
     }
 
-    /// An operator's modulators: each edge's source, whether it is a
-    /// feedback edge and whether it lies within the operator's component.
-    fn modulators(graph: &Graph, component_of: &[usize], k: usize) -> Vec<(usize, bool, bool)> {
+    /// An operator's modulators: each edge's source, whether it closes its
+    /// component and whether it lies within the operator's component.
+    fn modulators(
+        graph: &Graph,
+        component_of: &[usize],
+        closing: &[(usize, usize)],
+        k: usize,
+    ) -> Vec<(usize, bool, bool)> {
         graph
             .edges_to(k)
             .iter()
             .map(|edge| {
                 (
                     edge.from,
-                    edge.kind == Kind::Feedback,
+                    closing.contains(&(edge.from, edge.to)),
                     component_of[edge.from] == component_of[k],
                 )
             })
             .collect()
     }
 
+    /// The lead of operator k's evaluation in a class, 0 for whole samples'
+    /// instants and 1 for half samples', in an alignment of components.
+    fn lead_of(&self, alignment: &Alignment, component_of: &[usize], k: usize, class: usize) -> Option<u64> {
+        alignment
+            .evaluations()
+            .iter()
+            .map(|evaluation| (evaluation.component, self.output - evaluation.offset))
+            .find(|&(component, lead)| component == component_of[k] && slot(k, lead) == 2 * k + class)
+            .map(|(_, lead)| lead)
+    }
+
     /// The graph that the record at the output's instant gives: each
-    /// operator's component, its order within it, each after its modulators
-    /// there but the feedback edge's, and its lead from the output back, a
-    /// carrier's r and a modulator's its taker's, r more where the kernel
-    /// averages the outputs that modulate (MATH §10.5); the kernels of the
-    /// operators whose modulators or leads change restart, but at the
-    /// voice's first graph (§10.9).
+    /// operator's component and its order within it, each after its
+    /// modulators there but the feedback edge's, and the graph's alignment;
+    /// the kernel of each evaluation whose operator takes other modulators or
+    /// an instant that the old graph did not evaluate it at restarts, but at
+    /// the voice's first graph (MATH §10.9).
     fn take(&mut self, graph: &Graph) {
         let found = components(graph);
         let count = graph.operators();
@@ -497,9 +539,34 @@ impl Reference {
                 component_of[k] = index;
             }
         }
-        let orders: Vec<Vec<usize>> = found
+        // A self-loop's edge closes it, and so does a loop's one feedback edge.
+        let mut closing = Vec::new();
+        for (index, component) in found.iter().enumerate() {
+            let inner: Vec<(usize, usize)> = graph
+                .edges()
+                .iter()
+                .filter(|edge| {
+                    edge.kind == Kind::Feedback && component_of[edge.from] == index && component_of[edge.to] == index
+                })
+                .map(|edge| (edge.from, edge.to))
+                .collect();
+            match component.operators() {
+                &[k] => closing.extend(graph.edges_to(k).iter().filter(|edge| edge.from == k).map(|_| (k, k))),
+                _ if inner.len() == 1 => closing.extend(inner),
+                _ => {}
+            }
+        }
+        let orders: Vec<Option<Vec<usize>>> = found
             .iter()
-            .map(|component| {
+            .enumerate()
+            .map(|(index, component)| {
+                let closed = closing
+                    .iter()
+                    .filter(|&&(from, to)| component_of[from] == index && component_of[to] == index)
+                    .count();
+                if component.operators().len() > 1 && closed != 1 {
+                    return None;
+                }
                 let mut left = component.operators().to_vec();
                 let mut order = Vec::new();
                 while !left.is_empty() {
@@ -508,85 +575,111 @@ impl Reference {
                         .copied()
                         .filter(|&k| {
                             graph.edges_to(k).iter().all(|edge| {
-                                edge.kind == Kind::Feedback
+                                closing.contains(&(edge.from, edge.to))
                                     || component_of[edge.from] != component_of[k]
                                     || order.contains(&edge.from)
                             })
                         })
-                        .max()
-                        .expect("an order");
+                        .max()?;
                     order.push(ready);
                     left.retain(|&k| k != ready);
                 }
-                order
+                Some(order)
             })
             .collect();
-        let r = u64::from(self.kernel.order);
-        let hop = if self.kernel.modulators { r } else { 0 };
-        let mut leads: Vec<Option<u64>> = vec![None; count];
-        for (index, component) in found.iter().enumerate().rev() {
-            let mut lead = None;
-            for &k in component.operators() {
-                if graph.carriers().contains(&k) {
-                    lead = lead.max(Some(r));
-                }
-                for edge in graph.edges() {
-                    if edge.from == k && component_of[edge.to] != index {
-                        lead = lead.max(leads[edge.to].map(|taker| taker + hop));
-                    }
+        let alignment = Alignment::new(graph, &found, self.kernel, self.output).expect("aligned");
+        if let (Some(old), Some(was)) = (&self.graph, &self.alignment) {
+            for index in 0..2 * count {
+                let (k, class) = (index / 2, index % 2);
+                if let Some(lead) = self.lead_of(&alignment, &component_of, k, class) {
+                    self.restart[index] |= self.lead_of(was, &self.component_of, k, class) != Some(lead)
+                        || Self::modulators(old, &self.component_of, &self.closing, k)
+                            != Self::modulators(graph, &component_of, &closing, k);
                 }
             }
-            for &k in component.operators() {
-                leads[k] = lead;
-            }
-        }
-        let leads: Vec<u64> = leads.into_iter().map(|lead| lead.unwrap_or(0)).collect();
-        for k in 0..count {
-            let moved = self.graph.as_ref().is_some_and(|old| {
-                self.leads.get(k) != leads.get(k)
-                    || Self::modulators(old, &self.component_of, k) != Self::modulators(graph, &component_of, k)
-            });
-            self.restart[k] |= moved;
         }
         self.graph = Some(graph.clone());
+        self.alignment = Some(alignment);
         self.component_of = component_of;
+        self.closing = closing;
         self.orders = orders;
-        self.leads = leads;
     }
 
-    /// The carriers' sum at the output's instant `at`, each operator's
-    /// average and value taken from what the voice recorded.
+    /// An output that an evaluation takes, from the history.
+    fn taken(&self, alignment: &Alignment, input: &Input, pass: usize) -> f64 {
+        let giver = &alignment.evaluations()[input.evaluation];
+        let index = slot(input.from, self.output - giver.offset);
+        let back = usize::try_from(input.back).expect("a few samples");
+        let (averaged, point) = pass
+            .checked_sub(back)
+            .map_or((0.0, 0.0), |sample| self.history[sample][index]);
+        if input.averaged { averaged } else { point }
+    }
+
+    /// The carriers' sum at the output's instant `at`, each evaluation's
+    /// averages and values taken from what the voice recorded.
     fn evaluate(&mut self, voice: &Voice, at: u64) -> f64 {
         let graph = self.graph.clone().expect("a graph");
+        let alignment = self.alignment.clone().expect("an alignment");
         let recorded = |k: usize, j: u64| voice.recorded(k, Instant::at(at + j)).unwrap_or_default();
-        for order in self.orders.clone() {
+        let pass = self.history.len();
+        self.history.push([(0.0, 0.0); 12]);
+        self.outputs = [0.0; 6];
+        for evaluation in alignment.evaluations() {
+            let lead = self.output - evaluation.offset;
+            let Some(order) = self.orders[evaluation.component].clone() else {
+                // A loop that no model solves gives nothing.
+                for k in found_operators(&graph, &self.component_of, evaluation.component) {
+                    let own = slot(k, lead);
+                    self.points[own] = 0.0;
+                    self.history[pass][own] = (0.0, 0.0);
+                }
+                continue;
+            };
             for k in order {
-                self.average(&graph, k, &recorded);
+                let inputs = &alignment.inputs()[evaluation.inputs.clone()];
+                self.average(&graph, &alignment, inputs, k, lead, pass, &recorded);
             }
         }
-        graph
-            .carriers()
+        alignment
+            .outputs()
             .iter()
-            .fold(0.0, |sum, &carrier| sum + self.outputs[carrier])
+            .fold(0.0, |sum, input| sum + self.taken(&alignment, input, pass))
     }
 
-    /// Operator k's average and value (MATH §10.1–§10.4, §10.8 at κ = 0,
-    /// §10.9 at the samples' instants).
-    fn average(&mut self, graph: &Graph, k: usize, recorded: &impl Fn(usize, u64) -> Recorded) {
-        let averaging = self.kernel.order > 0 && self.kernel.modulators;
+    /// Operator k's average and value at an evaluation of a lead (MATH
+    /// §10.1–§10.4, §10.8 at κ = 0, §10.9 at the samples' instants).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an evaluation's operator takes all that it depends on"
+    )]
+    fn average(
+        &mut self,
+        graph: &Graph,
+        alignment: &Alignment,
+        inputs: &[Input],
+        k: usize,
+        lead: u64,
+        pass: usize,
+        recorded: &impl Fn(usize, u64) -> Recorded,
+    ) {
+        let own = slot(k, lead);
+        let class = own - 2 * k;
         let mu = graph.edges_to(k).iter().fold(0.0, |sum, edge| {
-            let term = if edge.kind == Kind::Feedback {
+            let term = if self.closing.contains(&(edge.from, edge.to)) {
                 0.0
-            } else if self.component_of[edge.from] == self.component_of[k] || !averaging {
-                self.points[edge.from]
+            } else if self.component_of[edge.from] == self.component_of[k] {
+                self.points[2 * edge.from + class]
             } else {
-                self.outputs[edge.from]
+                inputs
+                    .iter()
+                    .find(|input| input.to == k && input.from == edge.from)
+                    .map_or(0.0, |input| self.taken(alignment, input, pass))
             };
             sum + term
         });
-        let lead = self.leads[k];
-        let restart = core::mem::replace(&mut self.restart[k], false);
-        let last = self.mu[k];
+        let restart = core::mem::replace(&mut self.restart[own], false);
+        let last = self.mu[own];
         let increment = |step: f64| step + (mu - last);
         let (averaged, point, x) = if lead.is_multiple_of(2) {
             let now = recorded(k, lead / 2);
@@ -596,15 +689,15 @@ impl Reference {
             let (start, delta) = if restart {
                 (x, 0.0)
             } else {
-                (self.start[k], increment(now.step))
+                (self.start[own], increment(now.step))
             };
             let averaged = if self.kernel.order == 2 {
                 // The tent's two sides, each times the gain at the centre
                 // from its own side.
                 let centre = recorded(k, lead / 2 - 1);
                 let side = adaa::side(0.5_f64.mul_add(delta, start), delta);
-                let earlier = if restart { side } else { self.side[k] };
-                self.side[k] = side;
+                let earlier = if restart { side } else { self.side[own] };
+                self.side[own] = side;
                 let (before, after) = (centre.before.1, centre.after.1);
                 if before.to_bits() == after.to_bits() {
                     after * adaa::tent(side, earlier)
@@ -632,7 +725,7 @@ impl Reference {
                     0.5 * before.1 * value + 0.5 * after.1 * value
                 }
             } else {
-                let start = self.start[k];
+                let start = self.start[own];
                 let second = previous.step - previous.first;
                 let jumps = before.0.to_bits() != after.0.to_bits() || before.1.to_bits() != after.1.to_bits();
                 if jumps {
@@ -652,10 +745,23 @@ impl Reference {
             (averaged, point, x)
         };
         self.outputs[k] = averaged;
-        self.points[k] = point;
-        self.start[k] = x;
-        self.mu[k] = mu;
+        self.points[own] = point;
+        // A restart holds x still before it: the outputs taken of it from
+        // samples before are its first.
+        let held = if restart { self.depth } else { 1 };
+        for sample in (0..held).filter_map(|j| pass.checked_sub(j)) {
+            self.history[sample][own] = (averaged, point);
+        }
+        self.start[own] = x;
+        self.mu[own] = mu;
     }
+}
+
+/// The operators of a component, ascending.
+fn found_operators(graph: &Graph, component_of: &[usize], component: usize) -> Vec<usize> {
+    (0..graph.operators())
+        .filter(|&k| component_of[k] == component)
+        .collect()
 }
 
 /// Whether two outputs are the same, 0 of either sign alike.
@@ -663,24 +769,25 @@ fn same(a: f64, b: f64) -> bool {
     a.to_bits() == b.to_bits() || (a == 0.0 && b == 0.0)
 }
 
-/// One voice under a kernel, an algorithm and a scope of the graph against
-/// the reference: a key-on at 0, a change at 100 to the next algorithm with
-/// OP2 to OP6 switched off, at `param.level_glide_s` 0, so that their gains
-/// jump there while the voice sounds, the key pressed again at 200 with OSC
-/// KEY SYNC, a change back at 300, the key-off at 350, the end and a new voice
-/// five samples after it; the number of evaluations at which an output was
-/// above 10⁻³.
-fn mirrored(kernel: Kernel, algorithm: u8, scope: u8) -> usize {
-    let changes = [
+/// The settings of the scenario under a scope of the graph: the end level at
+/// −40 dB, so that voices end soon, and `param.level_glide_s` 0, so that a
+/// switch moves its gain at once.
+fn scenario(scope: u8) -> [(&'static str, Value); 3] {
+    [
         ("graph.algorithm_scope", Value::Choice(scope)),
         ("eg.end_db", Value::Number(-40.0)),
         ("param.level_glide_s", Value::Number(0.0)),
-    ];
-    let next = algorithm % 32 + 1;
-    let rigs = [
-        Rig::new(&changes, kernel, &mirrored_patch(algorithm, true)),
-        Rig::new(&changes, kernel, &mirrored_patch(next, false)),
-    ];
+    ]
+}
+
+/// One voice under a kernel and a scope of the graph against the reference,
+/// its part changing between the patches of two rigs, the second's OP2 to OP6
+/// switched off: a key-on at 0, a change to the second at 100, so that gains
+/// jump there while the voice sounds, the key pressed again at 200 with OSC
+/// KEY SYNC, a change back at 300, the key-off at 350, the end and a new voice
+/// 40 samples after it, the voice idle between them; the number of evaluations
+/// at which an output was above 10⁻³.
+fn mirrored(kernel: Kernel, rigs: &[Rig; 2], scope: u8, label: &str) -> usize {
     // The scope's index: 0 is the patch's (MATH §17).
     let patch_scope = scope == 0;
     let lag = lag(kernel);
@@ -699,7 +806,7 @@ fn mirrored(kernel: Kernel, algorithm: u8, scope: u8) -> usize {
             end = Some(n);
             voice.end(at);
         }
-        let fresh = n == 0 || end.is_some_and(|end| n == end + 5);
+        let fresh = n == 0 || end.is_some_and(|end| n == end + 40);
         match n {
             100 | 300 => {
                 let to = 1 - part;
@@ -734,7 +841,7 @@ fn mirrored(kernel: Kernel, algorithm: u8, scope: u8) -> usize {
         let output = voice.evaluate(Instant::at(out), &context);
         let expected = reference.evaluate(&voice, out);
         let label = format!(
-            "order {}, modulators {}, algorithm {algorithm}, scope {scope}, sample {out}",
+            "{label}, order {}, modulators {}, scope {scope}, sample {out}",
             kernel.order, kernel.modulators
         );
         assert!(same(output, expected), "{label}: {output} against {expected}");
@@ -743,18 +850,185 @@ fn mirrored(kernel: Kernel, algorithm: u8, scope: u8) -> usize {
         }
         heard += usize::from(output.abs() > 1e-3);
     }
-    assert!(end.is_some_and(|end| end + 5 < 900), "algorithm {algorithm}: an end");
+    assert!(end.is_some_and(|end| end + 40 < 900), "{label}: an end");
     heard
 }
 
+/// Each order and `adaa.modulators`.
+const KERNELS: [(u8, bool); 4] = [(1, true), (1, false), (2, true), (2, false)];
+
 #[test]
 fn every_operator_s_output_is_its_kernel_s_from_what_the_voice_recorded() {
-    for (order, modulators) in [(1, true), (1, false), (2, true), (2, false)] {
+    for (order, modulators) in KERNELS {
         let kernel = Kernel { order, modulators };
         for algorithm in 1..=32 {
             for scope in [0, 1] {
-                assert!(mirrored(kernel, algorithm, scope) > 100, "algorithm {algorithm}: heard");
+                let changes = scenario(scope);
+                let rigs = [
+                    Rig::new(&changes, kernel, &mirrored_patch(algorithm, true)),
+                    Rig::new(&changes, kernel, &mirrored_patch(algorithm % 32 + 1, false)),
+                ];
+                let label = format!("algorithm {algorithm}");
+                assert!(mirrored(kernel, &rigs, scope, &label) > 100, "{label}: heard");
             }
+        }
+    }
+}
+
+/// The source of the drawn graphs, `SplitMix64`.
+struct Random(u64);
+
+impl Random {
+    /// The next of its numbers.
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A whole number of [0, n).
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// A graph of six operators, each edge from a higher operator to a lower one
+/// there in one case in three and a feedback edge from a lower one to a higher
+/// one in one in ten, which closes a loop where a path leads back, a
+/// self-loop in one in four, and each operator a carrier in one case in three,
+/// one at least.
+fn drawn(random: &mut Random) -> Graph {
+    let mut edges = Vec::new();
+    for from in 0..6 {
+        for to in 0..from {
+            if random.below(3) == 0 {
+                edges.push(Edge {
+                    from,
+                    to,
+                    kind: Kind::Modulation,
+                });
+            }
+        }
+        for to in from + 1..6 {
+            if random.below(10) == 0 {
+                edges.push(Edge {
+                    from,
+                    to,
+                    kind: Kind::Feedback,
+                });
+            }
+        }
+        if random.below(4) == 0 {
+            edges.push(Edge {
+                from,
+                to: from,
+                kind: Kind::Feedback,
+            });
+        }
+    }
+    let mut carriers: Vec<usize> = (0..6).filter(|_| random.below(3) == 0).collect();
+    if carriers.is_empty() {
+        carriers.push(usize::try_from(random.below(6)).expect("few"));
+    }
+    Graph::new(6, edges, carriers).expect("a graph")
+}
+
+/// A rig whose patch plays a drawn graph, its self-loops at FB 0.
+fn drawn_rig(changes: &[(&str, Value)], kernel: Kernel, graph: &Graph, on: bool) -> Rig {
+    graph_rig(changes, kernel, graph, &mirrored_patch(1, on))
+}
+
+/// A rig whose patch plays a graph in place of its algorithm's, every
+/// feedback edge at FB 0.
+fn graph_rig(changes: &[(&str, Value)], kernel: Kernel, graph: &Graph, patch: &Patch) -> Rig {
+    let mut rig = Rig::new(changes, kernel, patch);
+    let found = components(graph);
+    let feedback: Vec<FeedbackEdge> = graph
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == Kind::Feedback)
+        .map(|edge| FeedbackEdge {
+            from: edge.from,
+            to: edge.to,
+            kappa: 0.0,
+        })
+        .collect();
+    rig.patch.plan = Plan::aligned(graph, &found, &feedback, kernel, 6);
+    rig.patch.graph = graph.clone();
+    rig.patch.components = found;
+    rig.patch.feedback = feedback;
+    rig
+}
+
+#[test]
+fn drawn_graphs_evaluate_their_operators_at_their_instants() {
+    // Drawn graphs of six operators have operators that modulate two of
+    // different stamps, carriers that modulate and outputs taken samples
+    // after they were given (MATH §10.5): each component evaluated at the
+    // instants of its alignment, at two under ADAA-1, against the reference.
+    let mut random = Random(0x6b65_726e_656c_7321);
+    let (mut twice, mut back, mut heard, mut runs) = (0, 0, 0, 0);
+    for _ in 0..16 {
+        let graphs = [drawn(&mut random), drawn(&mut random)];
+        for (order, modulators) in KERNELS {
+            let kernel = Kernel { order, modulators };
+            for graph in &graphs {
+                let alignment = Alignment::new(graph, &components(graph), kernel, need(6, kernel).expect("a need"))
+                    .expect("aligned");
+                let evaluated: Vec<usize> = alignment.evaluations().iter().map(|e| e.component).collect();
+                twice += usize::from(evaluated.windows(2).any(|pair| pair[0] == pair[1]));
+                back += usize::from(alignment.back() > 0);
+            }
+            for scope in [0, 1] {
+                let changes = scenario(scope);
+                let rigs = [
+                    drawn_rig(&changes, kernel, &graphs[0], true),
+                    drawn_rig(&changes, kernel, &graphs[1], false),
+                ];
+                heard += usize::from(mirrored(kernel, &rigs, scope, &format!("{graphs:?}")) > 0);
+                runs += 1;
+            }
+        }
+    }
+    println!("{twice} graphs evaluating a component twice, {back} taking outputs back, {heard} of {runs} runs heard");
+    // A drawn pair whose carriers lie on loops that no model solves gives
+    // nothing.
+    assert!(2 * heard > runs, "{heard} of {runs} runs heard");
+    assert!(
+        twice > 4 && back > 4,
+        "{twice} graphs evaluated twice, {back} taking outputs back"
+    );
+}
+
+#[test]
+fn a_modulator_that_outlives_its_carrier_is_taken_back_as_its_graph_says() {
+    // OP3 modulates OP1 and OP2, and OP2 modulates OP1, the carrier: under
+    // ADAA-2 with the modulators averaged OP3 is evaluated at OP2's instant,
+    // and its output to OP1 is taken a sample after it was given (MATH §10.5).
+    // OP3 releases slowly, so that it still sounds where OP1 ends and the
+    // voice with it, which is then idle until its new note: every output is
+    // the reference's. An output taken back is stamped at its taker's instant
+    // and was given at a later one, so that none given while the voice is
+    // idle is taken with a gain above 0.
+    let edges = [(1, 0), (2, 0), (2, 1)].map(|(from, to)| Edge {
+        from,
+        to,
+        kind: Kind::Modulation,
+    });
+    let graph = Graph::new(6, edges, [0]).expect("a graph");
+    for (order, modulators) in KERNELS {
+        let kernel = Kernel { order, modulators };
+        for scope in [0, 1] {
+            let changes = scenario(scope);
+            let patches = [true, false].map(|on| {
+                let mut patch = mirrored_patch(1, on);
+                patch.voice.operators[2].envelope.rates[3] = value(30.0);
+                patch
+            });
+            let rigs = patches.map(|patch| graph_rig(&changes, kernel, &graph, &patch));
+            assert!(mirrored(kernel, &rigs, scope, "OP3 slow") > 100);
         }
     }
 }

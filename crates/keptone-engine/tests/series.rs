@@ -443,7 +443,7 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_point_form() {
         band: band(0.1, 0.05, 0.0),
     };
     let (gains, phases, nu) = ([1.5, 2.0], [0.3, 0.1], 0.07);
-    let mut memory = Memory::new(2).expect("memory");
+    let mut memory = Memory::new(2, 1).expect("memory");
     let mut room = vec![0.0; table().len()];
     let frequency = |_: usize| nu;
     let series = Series {
@@ -515,7 +515,7 @@ fn a_self_loop_at_kappa_0_is_a_plain_operator() {
         };
         for nu in [0.01, 0.47, 0.6] {
             for &(phase, gain) in &cases {
-                let mut memory = Memory::new(1).expect("memory");
+                let mut memory = Memory::new(1, 1).expect("memory");
                 let mut room = vec![0.0; table().len()];
                 let frequency = |_: usize| nu;
                 let series = Series {
@@ -556,7 +556,7 @@ fn a_self_loop_at_kappa_0_is_a_plain_operator() {
         series_epsilon: U,
         band: band(0.1, 0.05, 0.0),
     };
-    let mut memory = Memory::new(2).expect("memory");
+    let mut memory = Memory::new(2, 1).expect("memory");
     let mut outputs = [0.0; 2];
     let (phases, gains) = ([0.3, 0.2], [1.5, 0.8]);
     plan.output(&mut memory, |k| (phases[k], gains[k]), &settings, None, &mut outputs);
