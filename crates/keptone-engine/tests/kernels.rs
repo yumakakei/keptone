@@ -579,8 +579,9 @@ struct Reference {
     ending: [f64; 12],
     /// The samples split at jumps.
     parted: usize,
-    /// Under ADAA-2, the tents whose two sides were split and whose centre's
-    /// gain jumps.
+    /// The kernels split about a centre where the gain jumps: under ADAA-2
+    /// the tents whose two sides were split, and under ADAA-1 the boxes at a
+    /// half sample's instant.
     centred: usize,
     /// The kernels restarted after a sample that was split.
     restarted: usize,
@@ -589,22 +590,24 @@ struct Reference {
     unsplit: usize,
 }
 
-/// The parts of a sample between its jumps, x linear on each (MATH §10.9):
-/// each part's start and end in samples from the sample's start, x at its
-/// midpoint and x's increment over it, from x at the sample's start, the
-/// phase's increments to the jumps and to the sample's end, and μ's
-/// difference over the sample, μ linear in time.
-fn parts_of(start: f64, step: f64, rise: f64, jumps: &[Jump]) -> Vec<(f64, f64, f64, f64)> {
+/// The parts of a window of a sample between the jumps inside it, x linear
+/// on each (MATH §10.9): each part's start and end in samples from the
+/// sample's start, x at its midpoint and x's increment over it, from x at the
+/// window's start, the window's ends as the samples from the sample's start
+/// and the phase's increments from there, the phase's increments to the
+/// jumps, and μ's rate over the window, μ linear in time.
+fn parts_of(start: f64, window: [(f64, f64); 2], rate: f64, jumps: &[Jump]) -> Vec<(f64, f64, f64, f64)> {
+    let [(origin, first), end] = window;
     (0..=jumps.len())
         .map(|index| {
             let (from, before) = if index == 0 {
-                (0.0, 0.0)
+                (origin, first)
             } else {
                 (jumps[index - 1].at, jumps[index - 1].step)
             };
-            let (to, after) = jumps.get(index).map_or((1.0, step), |jump| (jump.at, jump.step));
-            let increment = (after - before) + (to - from) * rise;
-            let at_start = (start + before) + from * rise;
+            let (to, after) = jumps.get(index).map_or(end, |jump| (jump.at, jump.step));
+            let increment = (after - before) + (to - from) * rate;
+            let at_start = (start + (before - first)) + (from - origin) * rate;
             (from, to, 0.5_f64.mul_add(increment, at_start), increment)
         })
         .collect()
@@ -1038,7 +1041,7 @@ impl Reference {
             };
             self.parted += usize::from(!parted.is_empty());
             self.unsplit += usize::from(mean.is_some() && !jumps(k, lead / 2).is_empty());
-            let parts = parts_of(start, now.step, mu - last, &parted);
+            let parts = parts_of(start, [(0.0, 0.0), (1.0, now.step)], mu - last, &parted);
             let averaged = if self.kernel.order == 2 {
                 // The tent's two sides, each times the gain at the centre
                 // from its own side.
@@ -1121,8 +1124,19 @@ impl Reference {
             } else {
                 let start = self.start[own];
                 let second = previous.step - previous.first;
-                let jumps = before.0.to_bits() != after.0.to_bits() || before.1.to_bits() != after.1.to_bits();
-                if kepler && !jumps && kappa_last.to_bits() == kappa.to_bits() {
+                let jumped = before.0.to_bits() != after.0.to_bits() || before.1.to_bits() != after.1.to_bits();
+                // A plain operator's jumps inside the box, after the middle of
+                // the sample before and before the middle of its own; not a
+                // delay-free self-loop's.
+                let (early, late): (Vec<Jump>, Vec<Jump>) = (
+                    jumps(k, index - 1).into_iter().filter(|jump| jump.at > 0.5).collect(),
+                    jumps(k, index).into_iter().filter(|jump| jump.at < 0.5).collect(),
+                );
+                let parted = !kepler && (!early.is_empty() || !late.is_empty());
+                self.parted += usize::from(parted);
+                self.centred += usize::from(parted && before.1.to_bits() != after.1.to_bits());
+                self.unsplit += usize::from(kepler && (!early.is_empty() || !late.is_empty()));
+                if kepler && !jumped && kappa_last.to_bits() == kappa.to_bits() {
                     // One box in Θ, β the mean at its ends.
                     let delta = increment(second + now.first);
                     let mean = f64::midpoint(beta_last, beta);
@@ -1145,7 +1159,29 @@ impl Reference {
                     );
                     let b = adaa::kepler_side(0.5_f64.mul_add(late, joined), late, f64::midpoint(late_beta, beta));
                     before.1 * (0.5 * a.0) + after.1 * (0.5 * b.0)
-                } else if jumps {
+                } else if parted {
+                    // The halves' parts, each times the gain at its instant
+                    // nearest the sample's instant between the halves from its
+                    // own side.
+                    let middle = f64::midpoint(last, mu);
+                    let joined = reduced(after.0 + middle);
+                    let window = [(0.5, previous.first), (1.0, previous.step)];
+                    let a = parts_of(start, window, 2.0 * (middle - last), &early)
+                        .iter()
+                        .enumerate()
+                        .fold(0.0, |sum, (index, &part)| {
+                            let gain = early.get(index).map_or(before.1, |jump| jump.before);
+                            sum + gain * integral(part, 0)
+                        });
+                    let b = parts_of(joined, [(0.0, 0.0), (0.5, now.first)], 2.0 * (mu - middle), &late)
+                        .iter()
+                        .enumerate()
+                        .fold(0.0, |sum, (index, &part)| {
+                            let gain = if index == 0 { after.1 } else { late[index - 1].after };
+                            sum + gain * integral(part, 0)
+                        });
+                    a + b
+                } else if jumped {
                     // The box's two halves, on either side of the sample's
                     // instant, μ linear between the instants.
                     let middle = f64::midpoint(last, mu);
@@ -1283,7 +1319,7 @@ struct Seen {
     pointed: usize,
     /// The samples that the reference split at jumps of a gain.
     parted: usize,
-    /// The tents split on both sides about a jump at their centre.
+    /// The kernels split about a jump at their centre.
     centred: usize,
     /// The kernels restarted after a split sample.
     restarted: usize,
@@ -1502,10 +1538,11 @@ fn jumping_patch(algorithm: u8, on: bool, speed: f64, feedback: f64) -> Patch {
 fn every_operator_s_jumps_split_its_kernel_as_the_voice_recorded() {
     // The scenario of every built-in algorithm, both orders and both
     // `adaa.modulators` and both scopes, every gain jumping at the LFO's
-    // edges: each operator's sample at a whole sample's instant split at its
-    // jumps, each part's gain the one at its instant nearest the kernel's
-    // centre from its own side, the tent's earlier side as its sample left it
-    // (MATH §10.9), every output bit-identical to the reference's. At SPEED
+    // edges: each operator's kernel split at the jumps inside its samples, at
+    // a whole sample's instant and at a half sample's, each part's gain the
+    // one at its instant nearest the kernel's centre from its own side, the
+    // tent's earlier side as its sample left it (MATH §10.9), every output
+    // bit-identical to the reference's. At SPEED
     // 200 an edge comes every 80 samples, at FB 0; at SPEED 1500 most samples
     // hold one, so that OP1's jumps at the changes, its level changing with
     // the patch, and the kernels' restarts meet split samples, at FB 3, so
@@ -1538,25 +1575,17 @@ fn every_operator_s_jumps_split_its_kernel_as_the_voice_recorded() {
             }
             let [parted, centred, restarted, unsplit] = seen;
             println!(
-                "order {order}, modulators {modulators}, SPEED {speed}: {parted} samples split, {centred} tents \
+                "order {order}, modulators {modulators}, SPEED {speed}: {parted} samples split, {centred} kernels \
                  split about a jump, {restarted} restarts after a split, {unsplit} self-loops' samples whole"
             );
-            // Under ADAA-1 without averaged modulators every evaluation is at a
-            // half sample's instant, whose box is not split yet.
-            if order == 2 || modulators {
-                assert!(
-                    parted > 1000,
-                    "order {order}, modulators {modulators}: {parted} samples split"
-                );
-                assert_eq!(unsplit > 0, feedback > 0.0, "{unsplit} self-loops' samples whole");
-            } else {
-                assert_eq!(parted, 0, "order {order}: a half sample's box split");
-            }
-            if order == 2 && feedback > 0.0 {
-                assert!(
-                    centred > 0 && restarted > 0,
-                    "{centred} tents about a jump, {restarted} restarts"
-                );
+            assert!(
+                parted > 500,
+                "order {order}, modulators {modulators}: {parted} samples split"
+            );
+            assert_eq!(unsplit > 0, feedback > 0.0, "{unsplit} self-loops' samples whole");
+            if feedback > 0.0 {
+                assert!(centred > 0, "{centred} kernels split about a jump");
+                assert!(order == 1 || restarted > 0, "{restarted} restarts after a split");
             }
         }
     }

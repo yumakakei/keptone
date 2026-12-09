@@ -159,18 +159,22 @@ impl Part {
     }
 }
 
-/// The parts of a sample that its jumps split (MATH §10.9), x linear on
-/// each: from x at the sample's start, `start`, the phase's increment to each
-/// jump and to the sample's end, `step`, and μ's difference over the sample,
-/// `rise`, μ taken linearly in time.
-fn parts(start: f64, step: f64, rise: f64, jumps: &[Jump]) -> impl Iterator<Item = Part> + '_ {
+/// The parts of a window of a sample that the jumps inside it split (MATH
+/// §10.9), x linear on each: the window's start and end each as the samples
+/// from the sample's start and the phase's increment from the sample's start
+/// to it, a whole sample [(0, 0), (1, its increment)]; from x at the window's
+/// start, `start`, the phase's increments to each jump and to the window's
+/// end, and μ's rate over the window, `rate`, in turns a sample, μ taken
+/// linearly in time.
+fn parts(start: f64, window: [(f64, f64); 2], rate: f64, jumps: &[Jump]) -> impl Iterator<Item = Part> + '_ {
+    let [(origin, first), end] = window;
     (0..=jumps.len()).map(move |index| {
         let (from, before) = index
             .checked_sub(1)
-            .map_or((0.0, 0.0), |jump| (jumps[jump].at, jumps[jump].step));
-        let (to, after) = jumps.get(index).map_or((1.0, step), |jump| (jump.at, jump.step));
-        let increment = finite(finite(after - before) + finite((to - from) * rise));
-        let at_start = finite(finite(start + before) + finite(from * rise));
+            .map_or((origin, first), |jump| (jumps[jump].at, jumps[jump].step));
+        let (to, after) = jumps.get(index).map_or(end, |jump| (jump.at, jump.step));
+        let increment = finite(finite(after - before) + finite((to - from) * rate));
+        let at_start = finite(finite(start + finite(before - first)) + finite((from - origin) * rate));
         Part {
             index,
             start: from,
@@ -920,40 +924,40 @@ impl Plan {
     /// ADAA-2 takes the tent of §10.3 from two samples' sides: the side of the
     /// sample that ends at the operator's instant, from x at its start, the
     /// value after the events there, with its increment, the phase's over the
-    /// sample and μ's difference (§10.1), and the side that the operator's
-    /// last evaluation took; each times the gain at the centre, the instant
-    /// between them, from its own side (§10.9), before the events there for the
-    /// earlier and after them for the later, so that a phase that a key-on
-    /// resets, a gain that it starts and a voice's first note, before which the
-    /// gain is 0, are averaged as they jump. ADAA-1 at a whole sample's instant
-    /// takes its sample's box (§10.2) times the gain at the sample's middle;
-    /// at a half sample's, the box from x at the last evaluation's instant to
-    /// x at its own: one part where nothing jumps at the sample's instant
-    /// between them, its gain the one there, and two halves where something
-    /// does, §10.9's parts, the phases on their own sides and μ linear, each
-    /// times the gain there from its own side. A plain operator's sample whose
-    /// gain jumps inside it, as `jumps(k, j)` gives the voice's record of the
-    /// jumps ([`Jump`]), is split there into parts at a whole sample's instant,
-    /// x linear on each and each part times the gain at its instant nearest
-    /// the kernel's centre from its own side (§10.9), the tent's earlier side
-    /// as its sample was split when it was the later; a jump inside a sample
-    /// at a half sample's instant, or of a self-loop's delay-free solution, is
-    /// averaged yet as though there were none. A component at κ = 0 gives its
-    /// operators' plain outputs averaged (§10.8); one at another κ is solved
-    /// at its instant by its model, as [`Plan::output`] solves it, and each of
-    /// its operators averaged on its solved phase, the solution's term in μ, a
+    /// sample and μ's difference (§10.1), and the side that the operator's last
+    /// evaluation took; each times the gain at the centre, the instant between
+    /// them, from its own side (§10.9), before the events there for the earlier
+    /// and after them for the later, so that a phase that a key-on resets, a
+    /// gain that it starts and a voice's first note, before which the gain is
+    /// 0, are averaged as they jump. ADAA-1 at a whole sample's instant takes
+    /// its sample's box (§10.2) times the gain at the sample's middle; at a
+    /// half sample's, the box from x at the last evaluation's instant to x at
+    /// its own: one part where nothing jumps at the sample's instant between
+    /// them, its gain the one there, and two halves where something does,
+    /// §10.9's parts, the phases on their own sides and μ linear, each times
+    /// the gain there from its own side. A plain operator's sample whose gain
+    /// jumps inside it, as `jumps(k, j)` gives the voice's record of the jumps
+    /// ([`Jump`]), is split there into parts, at a whole sample's instant and
+    /// at a half sample's alike, x linear on each and each part times the gain
+    /// at its instant nearest the kernel's centre from its own side (§10.9),
+    /// the tent's earlier side as its sample was split when it was the later; a
+    /// jump inside a sample of a self-loop's delay-free solution is averaged
+    /// yet as though there were none. A component at κ = 0 gives its operators'
+    /// plain outputs averaged (§10.8); one at another κ is solved at its
+    /// instant by its model, as [`Plan::output`] solves it, and each of its
+    /// operators averaged on its solved phase, the solution's term in μ, a
     /// self-loop's delay-free solution in Θ by §10.8's sides, Θ at a sample's
     /// end before its events solved anew where θ, g or κ jump there, and β the
     /// mean of β at the sample's ends. Where `series` gives the table, such a
     /// self-loop that nothing else modulates takes §9.5's band-limited form:
     /// its value at its instant, where an operator takes that value, and its
-    /// average, where an operator or the output takes that, the series
-    /// weighted by the kernel's response at the stamp (MATH §10.8), the
-    /// frequencies those that the voice recorded ([`Recorded`]). An operator
-    /// whose kernel restarts ([`Memory::restart`]) takes its x held still
-    /// before its instant, so that its first average is its value there times
-    /// the gain at the centre, and an output that an evaluation takes of it
-    /// from samples before the restart is that first one (§10.9).
+    /// average, where an operator or the output takes that, the series weighted
+    /// by the kernel's response at the stamp (MATH §10.8), the frequencies
+    /// those that the voice recorded ([`Recorded`]). An operator whose kernel
+    /// restarts ([`Memory::restart`]) takes its x held still before its
+    /// instant, so that its first average is its value there times the gain at
+    /// the centre, and an output that an evaluation takes of it from samples
+    /// before the restart is that first one (§10.9).
     pub fn averaged<'j>(
         &self,
         memory: &mut Memory,
@@ -1109,7 +1113,7 @@ impl Plan {
         let averaged = if lead.is_multiple_of(2) {
             self.whole(&taking, memory, (recorded, jumps), lead / 2)
         } else {
-            Self::half(&taking, memory, recorded, lead.div_ceil(2))
+            Self::half(&taking, memory, (recorded, jumps), lead.div_ceil(2))
         };
         let averaged = match (series, taking.looped) {
             (Some(kapteyn), Some(kept)) => self.banded(&taking, &kept, memory, recorded, lead, averaged, kapteyn),
@@ -1311,7 +1315,7 @@ impl Plan {
                 let late = if parted.is_empty() {
                     finite(after * 0.5_f64.mul_add(side.0, side.1 / TAU))
                 } else {
-                    parts(start, now.step, rise, parted).fold(0.0, |sum, part| {
+                    parts(start, [(0.0, 0.0), (1.0, now.step)], rise, parted).fold(0.0, |sum, part| {
                         let gain = part.index.checked_sub(1).map_or(after, |jump| parted[jump].after);
                         finite(sum + finite(gain * part.integral(Weight::Falling)))
                     })
@@ -1323,7 +1327,7 @@ impl Plan {
             memory.split[own] = !parted.is_empty();
             if !parted.is_empty() {
                 let (mut partial, mut last) = (0.0, 0.0);
-                for part in parts(start, now.step, rise, parted) {
+                for part in parts(start, [(0.0, 0.0), (1.0, now.step)], rise, parted) {
                     let integral = part.integral(Weight::Rising);
                     match parted.get(part.index) {
                         Some(jump) => partial = finite(partial + finite(jump.before * integral)),
@@ -1342,7 +1346,7 @@ impl Plan {
             // ADAA-1's box: each part times the gain at its instant nearest the
             // sample's middle, its end's jump before it, its start's after it,
             // or the middle's in the part that holds it.
-            parts(start, now.step, rise, parted).fold(0.0, |sum, part| {
+            parts(start, [(0.0, 0.0), (1.0, now.step)], rise, parted).fold(0.0, |sum, part| {
                 let gain = if part.end <= 0.5 {
                     parted[part.index].before
                 } else if part.start >= 0.5 {
@@ -1361,10 +1365,20 @@ impl Plan {
     /// where nothing jumps at the sample's instant between them, its gain the
     /// one there, and two halves where something does, §10.9's parts, the
     /// phases on their own sides and μ linear, each times the gain there from
-    /// its own side. A self-loop's delay-free solution takes §10.8's box in Θ,
-    /// Θ at the instant solved anew on each side of a jump there, β of each
-    /// part the mean of β at its ends. A restarted kernel takes x held still.
-    fn half(taking: &Taking<'_>, memory: &Memory, recorded: &impl Fn(usize, u64) -> Recorded, j: u64) -> f64 {
+    /// its own side. A plain operator's halves are split at the jumps of its
+    /// gain inside them, the second half of the sample before and the first
+    /// of its own, as `jumps(k, j)` gives the voice's record of them, x linear
+    /// on each part and each part times the gain at its instant nearest the
+    /// sample's instant between the halves from its own side (§10.9). A
+    /// self-loop's delay-free solution takes §10.8's box in Θ, Θ at the
+    /// instant solved anew on each side of a jump there, β of each part the
+    /// mean of β at its ends. A restarted kernel takes x held still.
+    fn half<'j>(
+        taking: &Taking<'_>,
+        memory: &Memory,
+        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> &'j [Jump]),
+        j: u64,
+    ) -> f64 {
         let (own, x, mu) = (taking.own, taking.x, taking.mu);
         let (now, previous) = (recorded(taking.k, j), recorded(taking.k, j.saturating_sub(1)));
         let (before, after) = (previous.before, previous.after);
@@ -1382,6 +1396,18 @@ impl Plan {
         let second = finite(previous.step - previous.first);
         let increment = |step: f64| finite(step + finite(mu - memory.mu[own]));
         let still = same(before.0, after.0) && same(before.1, after.1);
+        // A plain operator's jumps inside the box: after the middle of the
+        // sample before, and before the middle of its own sample.
+        let (early, late) = if taking.looped.is_none() {
+            let (earlier, later) = (jumps(taking.k, j.saturating_sub(1)), jumps(taking.k, j));
+            (
+                &earlier[earlier.partition_point(|jump| jump.at <= 0.5)..],
+                &later[..later.partition_point(|jump| jump.at < 0.5)],
+            )
+        } else {
+            (&[][..], &[][..])
+        };
+        let parted = !early.is_empty() || !late.is_empty();
         match taking.looped {
             Some(kept) if still && same(memory.kappa[own], kept.looped.kappa) => {
                 let delta = increment(finite(second + now.first));
@@ -1407,7 +1433,30 @@ impl Plan {
                 let b = adaa::kepler_side(0.5_f64.mul_add(late, joined), late, f64::midpoint(late_beta, kept.beta));
                 finite(finite(before.1 * (0.5 * a.0)) + finite(after.1 * (0.5 * b.0)))
             }
-            None if still => finite(after.1 * adaa::first_order(start, increment(finite(second + now.first)))),
+            None if still && !parted => {
+                finite(after.1 * adaa::first_order(start, increment(finite(second + now.first))))
+            }
+            None if parted => {
+                // Each half's parts, each times the gain at its instant nearest
+                // the sample's instant between the halves from its own side:
+                // before it, the gain just before the jump that ends the part,
+                // or before the instant's events; after it, the gain from the
+                // jump that starts the part, or after the events.
+                let middle = f64::midpoint(memory.mu[own], mu);
+                let joined = reduced(after.0 + middle);
+                let window = [(0.5, previous.first), (1.0, previous.step)];
+                let rate = finite(2.0 * finite(middle - memory.mu[own]));
+                let a = parts(start, window, rate, early).fold(0.0, |sum, part| {
+                    let gain = early.get(part.index).map_or(before.1, |jump| jump.before);
+                    finite(sum + finite(gain * part.integral(Weight::Box)))
+                });
+                let rate = finite(2.0 * finite(mu - middle));
+                let b = parts(joined, [(0.0, 0.0), (0.5, now.first)], rate, late).fold(0.0, |sum, part| {
+                    let gain = part.index.checked_sub(1).map_or(after.1, |jump| late[jump].after);
+                    finite(sum + finite(gain * part.integral(Weight::Box)))
+                });
+                finite(a + b)
+            }
             None => {
                 let middle = f64::midpoint(memory.mu[own], mu);
                 let early = finite(second + finite(middle - memory.mu[own]));
