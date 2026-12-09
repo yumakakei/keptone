@@ -877,19 +877,32 @@ fn events_act_at_their_samples_within_the_block() {
 fn the_engine_refuses_what_it_cannot_prepare() {
     let refused = Engine::new(&settings(&[("adaa.order", Value::Choice(1))]), RATE, &[]);
     assert!(matches!(refused, Err(Refusal::Setting { name: "adaa.order", .. })));
+    // Memory past every system's address space, 2⁵⁰ voices.
     let huge = Engine::new(&settings(&[("voice.count", Value::Integer(1 << 50))]), RATE, &[]);
     assert!(matches!(huge, Err(Refusal::Memory)));
-    // Room for every operator's values at the most substeps of a sample that
-    // the relaxation can take, 2³² − 1 of them.
-    let substeps = Engine::new(
-        &settings(&[
-            ("feedback.max_substeps", Value::Integer(u64::from(u32::MAX))),
-            ("feedback.substep_factor", Value::Integer(2)),
-        ]),
-        RATE,
-        &[],
-    );
-    assert!(matches!(substeps, Err(Refusal::Memory)));
+    // A record's room for every operator's values at the most substeps of a
+    // sample that the relaxation can take, 2³² − 1 of them, some 412 GB: a
+    // request within the address space, which a system refuses or grants as
+    // its memory policy has it. Where the system refuses it at once, as
+    // Linux's heuristic overcommit and Windows' commit limit do, so does the
+    // engine; where it grants it, as macOS does, the engine would write the
+    // room as it prepares a voice and the system would stop the process, so
+    // the engine is not asked there.
+    let room = usize::try_from(u32::MAX - 1)
+        .ok()
+        .and_then(|steps| steps.checked_mul(6))
+        .expect("a count");
+    if Vec::<(f64, f64)>::new().try_reserve_exact(room).is_err() {
+        let substeps = Engine::new(
+            &settings(&[
+                ("feedback.max_substeps", Value::Integer(u64::from(u32::MAX))),
+                ("feedback.substep_factor", Value::Integer(2)),
+            ]),
+            RATE,
+            &[],
+        );
+        assert!(matches!(substeps, Err(Refusal::Memory)));
+    }
     // A windowed stage whose transition asks for more than the 2²⁰ taps a
     // half that its bound reaches: a passband 10⁻⁴ Hz below half the rate.
     let narrow = Engine::new(
