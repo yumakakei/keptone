@@ -41,7 +41,7 @@ use keptone_engine::control::Limited;
 use keptone_engine::feedback::{Band, band_limited};
 use keptone_engine::graph::alignment::{Alignment, Input, Kernel, need};
 use keptone_engine::graph::components;
-use keptone_engine::graph::evaluation::{Plan, Recorded};
+use keptone_engine::graph::evaluation::{Jump, Plan, Recorded};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
 use keptone_engine::pitch::{TwelveTet, frequency};
@@ -569,6 +569,58 @@ struct Reference {
     banded: usize,
     /// The values at an instant that it changed.
     pointed: usize,
+    /// Under ADAA-2, whether the sample that ended at each slot's last
+    /// instant was split at jumps of its gain (MATH §10.9).
+    split: [bool; 12],
+    /// Then its parts but the last as the tent's earlier side, each times the
+    /// gain at its end from its own side.
+    partial: [f64; 12],
+    /// And its last part as the earlier side.
+    ending: [f64; 12],
+    /// The samples split at jumps.
+    parted: usize,
+    /// Under ADAA-2, the tents whose two sides were split and whose centre's
+    /// gain jumps.
+    centred: usize,
+    /// The kernels restarted after a sample that was split.
+    restarted: usize,
+    /// The samples of a delay-free self-loop that its gain's jumps did not
+    /// split.
+    unsplit: usize,
+}
+
+/// The parts of a sample between its jumps, x linear on each (MATH §10.9):
+/// each part's start and end in samples from the sample's start, x at its
+/// midpoint and x's increment over it, from x at the sample's start, the
+/// phase's increments to the jumps and to the sample's end, and μ's
+/// difference over the sample, μ linear in time.
+fn parts_of(start: f64, step: f64, rise: f64, jumps: &[Jump]) -> Vec<(f64, f64, f64, f64)> {
+    (0..=jumps.len())
+        .map(|index| {
+            let (from, before) = if index == 0 {
+                (0.0, 0.0)
+            } else {
+                (jumps[index - 1].at, jumps[index - 1].step)
+            };
+            let (to, after) = jumps.get(index).map_or((1.0, step), |jump| (jump.at, jump.step));
+            let increment = (after - before) + (to - from) * rise;
+            let at_start = (start + before) + from * rise;
+            (from, to, 0.5_f64.mul_add(increment, at_start), increment)
+        })
+        .collect()
+}
+
+/// A part's integral under a kernel's weight: 0 ADAA-1's box, 1 the tent's
+/// later side, 1 − t, and 2 its earlier side, t.
+fn integral((from, to, midpoint, increment): (f64, f64, f64, f64), weight: u8) -> f64 {
+    let length = to - from;
+    let middle = 0.5_f64.mul_add(length, from);
+    let (at, slope) = match weight {
+        0 => (1.0, 0.0),
+        1 => (1.0 - middle, -1.0),
+        _ => (middle, 1.0),
+    };
+    adaa::part(midpoint, increment, length, at, slope)
 }
 
 /// x reduced to [−½, ½].
@@ -610,6 +662,13 @@ impl Reference {
             room: vec![0.0; table().len()],
             banded: 0,
             pointed: 0,
+            split: [false; 12],
+            partial: [0.0; 12],
+            ending: [0.0; 12],
+            parted: 0,
+            centred: 0,
+            restarted: 0,
+            unsplit: 0,
         }
     }
 
@@ -766,6 +825,7 @@ impl Reference {
         let graph = self.graph.clone().expect("a graph");
         let alignment = self.alignment.clone().expect("an alignment");
         let recorded = |k: usize, j: u64| voice.recorded(k, Instant::at(at + j)).unwrap_or_default();
+        let jumps = |k: usize, j: u64| voice.jumps(k, Instant::at(at + j)).map_or_default(<[Jump]>::to_vec);
         let pass = self.history.len();
         self.history.push([(0.0, 0.0); 12]);
         self.outputs = [0.0; 6];
@@ -797,7 +857,7 @@ impl Reference {
                 } else {
                     Fed::Read(voice.memory().evaluated(slot(k, lead)).expect("an evaluation"))
                 };
-                self.average(&graph, &alignment, inputs, k, lead, pass, &recorded, fed);
+                self.average(&graph, &alignment, inputs, k, lead, pass, (&recorded, &jumps), fed);
             }
         }
         alignment
@@ -860,7 +920,7 @@ impl Reference {
         k: usize,
         lead: u64,
         pass: usize,
-        recorded: &impl Fn(usize, u64) -> Recorded,
+        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> Vec<Jump>),
         fed: Fed,
     ) {
         let own = slot(k, lead);
@@ -968,25 +1028,83 @@ impl Reference {
                 || adaa::side(0.5_f64.mul_add(delta, start), delta),
                 |mean| adaa::kepler_side(0.5_f64.mul_add(delta, start), delta, mean),
             );
+            // A plain operator's sample whose gain jumps inside it, in parts,
+            // each part's gain at its instant nearest the kernel's centre from
+            // its own side (MATH §10.9); not a restarted kernel's.
+            let parted = if mean.is_some() || restart {
+                Vec::new()
+            } else {
+                jumps(k, lead / 2)
+            };
+            self.parted += usize::from(!parted.is_empty());
+            self.unsplit += usize::from(mean.is_some() && !jumps(k, lead / 2).is_empty());
+            let parts = parts_of(start, now.step, mu - last, &parted);
             let averaged = if self.kernel.order == 2 {
                 // The tent's two sides, each times the gain at the centre
                 // from its own side.
                 let centre = recorded(k, lead / 2 - 1);
                 let earlier = if restart { side } else { self.side[own] };
+                let split = self.split[own] && !restart;
                 self.side[own] = side;
                 let (before, after) = (centre.before.1, centre.after.1);
-                if before.to_bits() == after.to_bits() {
-                    after * adaa::tent(side, earlier)
+                self.restarted += usize::from(restart && self.split[own]);
+                self.centred += usize::from(split && !parted.is_empty() && before.to_bits() != after.to_bits());
+                let averaged = if parted.is_empty() && !split {
+                    if before.to_bits() == after.to_bits() {
+                        after * adaa::tent(side, earlier)
+                    } else {
+                        before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU)
+                            + after * 0.5_f64.mul_add(side.0, side.1 / TAU)
+                    }
                 } else {
-                    before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU)
-                        + after * 0.5_f64.mul_add(side.0, side.1 / TAU)
+                    // The earlier sample's parts as it left them, its last
+                    // times the gain before the centre's events; the later's,
+                    // its first times the gain after them and each other times
+                    // the gain after the jump that starts it.
+                    let early = if split {
+                        self.partial[own] + before * self.ending[own]
+                    } else {
+                        before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU)
+                    };
+                    let late = if parted.is_empty() {
+                        after * 0.5_f64.mul_add(side.0, side.1 / TAU)
+                    } else {
+                        parts.iter().enumerate().fold(0.0, |sum, (index, &part)| {
+                            let gain = if index == 0 { after } else { parted[index - 1].after };
+                            sum + gain * integral(part, 1)
+                        })
+                    };
+                    early + late
+                };
+                self.split[own] = !parted.is_empty();
+                if !parted.is_empty() {
+                    self.partial[own] = parts
+                        .iter()
+                        .zip(&parted)
+                        .fold(0.0, |sum, (&part, jump)| sum + jump.before * integral(part, 2));
+                    self.ending[own] = integral(parts[parted.len()], 2);
                 }
+                averaged
             } else if let Some(mean) = mean {
                 // The sample's box in Θ times the gain at its middle.
                 now.middle.1 * adaa::kepler_side(0.5_f64.mul_add(delta, start), delta, mean).0
-            } else {
+            } else if parted.is_empty() {
                 // The sample's box times the gain at its middle.
                 now.middle.1 * adaa::first_order(start, delta)
+            } else {
+                // The box's parts, each times the gain at its instant nearest
+                // the sample's middle.
+                parts.iter().enumerate().fold(0.0, |sum, (index, &part)| {
+                    let (from, to, _, _) = part;
+                    let gain = if to <= 0.5 {
+                        parted[index].before
+                    } else if from >= 0.5 {
+                        parted[index - 1].after
+                    } else {
+                        now.middle.1
+                    };
+                    sum + gain * integral(part, 0)
+                })
             };
             (averaged, x)
         } else {
@@ -1163,6 +1281,14 @@ struct Seen {
     banded: usize,
     /// The values at an instant that it changed.
     pointed: usize,
+    /// The samples that the reference split at jumps of a gain.
+    parted: usize,
+    /// The tents split on both sides about a jump at their centre.
+    centred: usize,
+    /// The kernels restarted after a split sample.
+    restarted: usize,
+    /// A delay-free self-loop's samples left whole.
+    unsplit: usize,
 }
 
 /// [`mirrored`]'s scenario, and what it saw: the reference takes the
@@ -1238,6 +1364,10 @@ fn mirror(kernel: Kernel, rigs: &[Rig; 2], (scope, model): (u8, u8), label: &str
         heard,
         banded: reference.banded,
         pointed: reference.pointed,
+        parted: reference.parted,
+        centred: reference.centred,
+        restarted: reference.restarted,
+        unsplit: reference.unsplit,
     }
 }
 
@@ -1346,6 +1476,89 @@ fn every_self_loop_takes_its_band_limited_form_at_its_kernel_s_stamp() {
             "order {order}, modulators {modulators}: {banded} averages banded"
         );
         assert_eq!(pointed > 1000, !modulators, "order {order}: {pointed} values banded");
+    }
+}
+
+/// [`mirrored_patch`] at a feedback with every operator's amplitude moved by
+/// the LFO's square at AMD 99 and sensitivity 3, the LFO past its scale at a
+/// speed, so that their gains jump inside samples (MATH §10.9); with OP2 to
+/// OP6 switched off, OP1 at OL 90, so that its gain also jumps at a change
+/// while the voice sounds.
+fn jumping_patch(algorithm: u8, on: bool, speed: f64, feedback: f64) -> Patch {
+    let mut patch = mirrored_patch(algorithm, on, feedback);
+    if !on {
+        patch.voice.operators[0].output_level = value(90.0);
+    }
+    patch.voice.lfo.amplitude_depth = value(99.0);
+    patch.voice.lfo.speed = value(speed);
+    patch.voice.lfo.wave = Wave::Square;
+    for operator in &mut patch.voice.operators {
+        operator.amplitude_sensitivity = value(3.0);
+    }
+    patch
+}
+
+#[test]
+fn every_operator_s_jumps_split_its_kernel_as_the_voice_recorded() {
+    // The scenario of every built-in algorithm, both orders and both
+    // `adaa.modulators` and both scopes, every gain jumping at the LFO's
+    // edges: each operator's sample at a whole sample's instant split at its
+    // jumps, each part's gain the one at its instant nearest the kernel's
+    // centre from its own side, the tent's earlier side as its sample left it
+    // (MATH §10.9), every output bit-identical to the reference's. At SPEED
+    // 200 an edge comes every 80 samples, at FB 0; at SPEED 1500 most samples
+    // hold one, so that OP1's jumps at the changes, its level changing with
+    // the patch, and the kernels' restarts meet split samples, at FB 3, so
+    // that a self-loop's samples, which are not split yet, have jumps too.
+    for (order, modulators) in KERNELS {
+        let kernel = Kernel { order, modulators };
+        for (speed, feedback) in [(200.0, 0.0), (1500.0, 3.0)] {
+            let mut seen = [0; 4];
+            for algorithm in 1..=32 {
+                for scope in [0, 1] {
+                    let changes = scenario(scope);
+                    let rigs = [
+                        Rig::new(&changes, kernel, &jumping_patch(algorithm, true, speed, feedback)),
+                        Rig::new(
+                            &changes,
+                            kernel,
+                            &jumping_patch(algorithm % 32 + 1, false, speed, feedback),
+                        ),
+                    ];
+                    let label = format!("algorithm {algorithm}, its gains jumping at SPEED {speed}, FB {feedback}");
+                    let mirrored = mirror(kernel, &rigs, (scope, 0), &label);
+                    assert!(mirrored.heard > 100, "{label}: heard");
+                    for (sum, count) in
+                        seen.iter_mut()
+                            .zip([mirrored.parted, mirrored.centred, mirrored.restarted, mirrored.unsplit])
+                    {
+                        *sum += count;
+                    }
+                }
+            }
+            let [parted, centred, restarted, unsplit] = seen;
+            println!(
+                "order {order}, modulators {modulators}, SPEED {speed}: {parted} samples split, {centred} tents \
+                 split about a jump, {restarted} restarts after a split, {unsplit} self-loops' samples whole"
+            );
+            // Under ADAA-1 without averaged modulators every evaluation is at a
+            // half sample's instant, whose box is not split yet.
+            if order == 2 || modulators {
+                assert!(
+                    parted > 1000,
+                    "order {order}, modulators {modulators}: {parted} samples split"
+                );
+                assert_eq!(unsplit > 0, feedback > 0.0, "{unsplit} self-loops' samples whole");
+            } else {
+                assert_eq!(parted, 0, "order {order}: a half sample's box split");
+            }
+            if order == 2 && feedback > 0.0 {
+                assert!(
+                    centred > 0 && restarted > 0,
+                    "{centred} tents about a jump, {restarted} restarts"
+                );
+            }
+        }
     }
 }
 

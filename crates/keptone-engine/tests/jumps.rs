@@ -11,13 +11,15 @@
 //! amplitude modulation and envelopes do not jump inside a sample, the
 //! budget's equal parts among them; each edge of the LFO's square, saws and
 //! sample and hold where the amplitude modulation moves an operator's gain, at
-//! the instant where the LFO's phase reaches it, its θ the voice's there and
-//! its gain on either side the gain law's at the wave's value on that side,
-//! and none for an operator whose sensitivity is 0; the level that an edge
+//! the instant where the LFO's phase reaches it, its θ the voice's there, the
+//! phase's increment to it taking θ there from the sample's start, and its
+//! gain on either side the gain law's at the wave's value on that side, and
+//! none for an operator whose sensitivity is 0; the level that an edge
 //! takes where the envelope falls, its rates' key holding or moving; a rise
 //! of an envelope that jumps to 1716 inside a sample; the jumps of a sample in
 //! their order where both come together; and past `osc.max_pieces` the
-//! boundaries of that many equal parts, the gain the same on their two sides.
+//! boundaries of that many equal parts, the gain the same on their two sides,
+//! the increment to each not reduced where the phase moves more than a turn.
 
 use keptone_engine::compile::CompiledPatch;
 use keptone_engine::configuration::Configuration;
@@ -25,6 +27,7 @@ use keptone_engine::control::{Limited, kept, lowering, modulation};
 use keptone_engine::eg::JUMP;
 use keptone_engine::eg::envelope::Stage;
 use keptone_engine::graph::alignment::Kernel;
+use keptone_engine::graph::evaluation::Jump;
 use keptone_engine::level::gain;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
@@ -39,6 +42,9 @@ use keptone_model::voice::{Value as Parameter, Wave};
 
 /// The engine's rate.
 const RATE: f64 = 48_000.0;
+
+/// u = 2⁻⁵³.
+const U: f64 = f64::EPSILON / 2.0;
 
 /// No controller.
 const NONE: Limited = Limited {
@@ -163,6 +169,34 @@ fn holding() -> Patch {
     patch
 }
 
+/// Asserts that a jump's increment Δ of operator k's phase from the start of
+/// the sample from `from` to `at` takes θ from there to the jump: the phase's
+/// two parts there and at the jump each within u/2 of what they hold (MATH
+/// §2.5), the test's sum and difference within u(1 + |Δ|) each, so that θ at
+/// the start plus Δ less θ at the jump lies within u(3 + 2|Δ|) of a whole
+/// number of turns; and, where the operator's pitch holds still over the
+/// sample, that Δ is not reduced, the jump's share of the sample's increment
+/// to a whole turn: the two differ by the walk's roundings alone, a few u of
+/// them, and their difference rounds to 0.
+fn assert_step(voice: &Voice, k: usize, (from, at): (Instant, Instant), jump: &Jump, still: bool) {
+    let start = voice.recorded(k, from).expect("a record").after.0;
+    let reached = start + jump.step - jump.turns;
+    let slack = (reached - reached.round_ties_even()).abs();
+    assert!(
+        slack <= U * 2.0_f64.mul_add(jump.step.abs(), 3.0),
+        "operator {k}, {at:?}: {jump:?} from {start}, {} u off",
+        slack / U
+    );
+    if still {
+        let whole = voice.recorded(k, at).expect("a record").step;
+        assert_eq!(
+            jump.at.mul_add(-whole, jump.step).round_ties_even(),
+            0.0,
+            "operator {k}, {at:?}: {jump:?} of {whole}"
+        );
+    }
+}
+
 #[test]
 fn a_patch_that_does_not_jump_inside_a_sample_records_no_jump() {
     // VOICE INIT, a patch whose LFO moves the amplitude of no operator, AMD 99
@@ -242,6 +276,7 @@ fn the_amplitude_modulation_s_edges_are_jumps() {
                 let mut within = [(0.0, 0.0); 6];
                 voice.within(samples, &mut within, &context);
                 assert_eq!(jump.turns.to_bits(), within[0].0.to_bits(), "{wave:?}, {at:?}");
+                assert_step(voice, 0, (from, at), jump, true);
                 let (before, after) = match wave {
                     Wave::SawDown => (-1.0, 1.0),
                     Wave::SawUp => (1.0, -1.0),
@@ -291,7 +326,7 @@ fn rises(rates: [f64; 4], held: bool) {
     let context = rig.context();
     let mut found = 0;
     let mut stage = None;
-    rig.run(20_000, |voice, _, at| {
+    rig.run(20_000, |voice, from, at| {
         let now = voice.stage(0);
         let jumps = voice.jumps(0, at).expect("a record").to_vec();
         if stage == Some(Stage::Segment(1)) && now != stage {
@@ -303,6 +338,7 @@ fn rises(rates: [f64; 4], held: bool) {
             let mut within = [(0.0, 0.0); 6];
             voice.within(jump.at, &mut within, &context);
             assert_eq!(jump.turns.to_bits(), within[0].0.to_bits());
+            assert_step(voice, 0, (from, at), &jump, true);
             assert_eq!(jump.after.to_bits(), gain(JUMP).to_bits());
             assert!(jump.before < jump.after, "{jump:?}");
             found += 1;
@@ -379,6 +415,7 @@ fn falls(patch: &Patch, moving: bool) {
                 "{at:?}: {} against {jump:?}",
                 within[0].1
             );
+            assert_step(voice, 0, (from, at), jump, !moving);
             if !moving {
                 let there = (end - start).mul_add(jump.at, start);
                 let waves = [rig.lfo.wave(from, Wave::Square), rig.lfo.wave(at, Wave::Square)];
@@ -401,16 +438,19 @@ fn past_the_budget_a_sample_takes_equal_parts() {
     // osc.max_pieces 4 and a square LFO far beyond its scale, many edges a
     // sample: every operator's sample takes the boundaries of four equal
     // parts, θ and the gain there the voice's, the gain the same on the two
-    // sides (MATH §10.9).
+    // sides (MATH §10.9), and the phase's increment to each the share of the
+    // sample's, OP3's not reduced, which moves 1.37 turns a sample.
     let mut patch = holding();
     patch.voice.lfo.amplitude_depth = value(99.0);
     patch.voice.lfo.speed = value(5000.0);
     patch.voice.lfo.wave = Wave::Square;
     patch.voice.operators[0].amplitude_sensitivity = value(3.0);
+    // OP3 beyond its scale, more than a turn a sample.
+    patch.voice.operators[2].coarse = value(200.0);
     let rig = Rig::new(&[("osc.max_pieces", Value::Integer(4))], &patch);
     assert!(rig.lfo.step() / 0.5 >= 4.0, "edges a sample: {}", rig.lfo.step() / 0.5);
     let context = rig.context();
-    rig.run(200, |voice, _, at| {
+    rig.run(200, |voice, from, at| {
         for k in 0..6 {
             let jumps = voice.jumps(k, at).expect("a record").to_vec();
             assert_eq!(jumps.len(), 3, "operator {k}, {at:?}");
@@ -420,6 +460,7 @@ fn past_the_budget_a_sample_takes_equal_parts() {
                 let mut within = [(0.0, 0.0); 6];
                 voice.within(samples, &mut within, &context);
                 assert_eq!(jump.turns.to_bits(), within[k].0.to_bits(), "operator {k}");
+                assert_step(voice, k, (from, at), jump, true);
                 assert_eq!(jump.before.to_bits(), within[k].1.to_bits(), "operator {k}");
                 assert_eq!(jump.after.to_bits(), jump.before.to_bits());
             }

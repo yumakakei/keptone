@@ -928,7 +928,7 @@ fn jumps_take(
         // Past the budget, the walk's equal parts (MATH §10.9).
         for index in 1..limit {
             let samples = f64::from(index) / f64::from(limit);
-            state.spanned(samples, 0..count, context, |state, k, operator, at, _| {
+            state.spanned(samples, 0..count, context, |state, k, operator, at, step| {
                 let level = state.level(k, operator, at, state.saved_motion, context);
                 let gain = state.gain_of(k, operator, level, lfo.wave(at, wave), at, context);
                 record.push(
@@ -936,6 +936,7 @@ fn jumps_take(
                     Jump {
                         at: samples,
                         turns: operator.phase.turns(),
+                        step,
                         before: gain,
                         after: gain,
                     },
@@ -946,7 +947,7 @@ fn jumps_take(
     }
     if edges > 0 {
         for edge in pieces::edges(&lfo, wave, from, 1.0) {
-            state.spanned(edge.samples, 0..count, context, |state, k, operator, at, _| {
+            state.spanned(edge.samples, 0..count, context, |state, k, operator, at, step| {
                 let level = state.level(k, operator, at, state.saved_motion, context);
                 let before = state.gain_of(k, operator, level, edge.before, at, context);
                 let after = state.gain_of(k, operator, level, edge.after, at, context);
@@ -956,6 +957,7 @@ fn jumps_take(
                         Jump {
                             at: edge.samples,
                             turns: operator.phase.turns(),
+                            step,
                             before,
                             after,
                         },
@@ -967,7 +969,7 @@ fn jumps_take(
     for (k, ended) in ends[..count].iter().enumerate() {
         for end in ended.iter().flatten().filter(|end| !same_level(end)) {
             let samples = end.at.samples_since(from);
-            state.spanned(samples, [k], context, |state, k, operator, _, _| {
+            state.spanned(samples, [k], context, |state, k, operator, _, step| {
                 let wave = lfo.wave(end.at, wave);
                 let before = state.gain_of(k, operator, end.before, wave, end.at, context);
                 let after = state.gain_of(k, operator, end.after, wave, end.at, context);
@@ -977,6 +979,7 @@ fn jumps_take(
                         Jump {
                             at: samples,
                             turns: operator.phase.turns(),
+                            step,
                             before,
                             after,
                         },
@@ -1092,7 +1095,8 @@ fn averaged(
         return 0.0;
     }
     let recorded = |k: usize, j: u64| record_at(j).map_or_default(|record| record.of(k));
-    plan.averaged(memory, recorded, feedback, series, outputs)
+    let jumps = |k: usize, j: u64| record_at(j).map_or(&[][..], |record| record.jumps_of(k));
+    plan.averaged(memory, recorded, jumps, feedback, series, outputs)
 }
 
 /// What a voice records of an engine sample for its evaluation (MATH §9.6,

@@ -25,7 +25,7 @@ use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::graph::components;
-use keptone_engine::graph::evaluation::{Kapteyn, Memory, Plan, Recorded};
+use keptone_engine::graph::evaluation::{Jump, Kapteyn, Memory, Plan, Recorded};
 use keptone_math::MinMax;
 use keptone_math::kapteyn::{Table, tail_bound};
 use keptone_model::graph::{Edge, Graph, Kind};
@@ -168,7 +168,7 @@ fn a_steady_self_loop_is_averaged_as_its_weighted_series() {
                     ..Recorded::default()
                 }
             };
-            let sum = plan.averaged(&mut memory, recorded, &feedback, None, &mut outputs);
+            let sum = plan.averaged(&mut memory, recorded, no_jumps, &feedback, None, &mut outputs);
             if let Some(row) = lines.iter().find(|row| row[6].to_bits() == m.to_bits()) {
                 let expected = row[7] + row[8];
                 let error = ((sum - row[7]) - row[8]).abs();
@@ -289,12 +289,12 @@ fn a_steady_self_loop_s_band_limited_form_lies_within_its_tail_of_its_average() 
                     middle_frequency: nu,
                 }
             };
-            let average = plan.averaged(&mut point_memory, recorded, &feedback, None, &mut outputs);
+            let average = plan.averaged(&mut point_memory, recorded, no_jumps, &feedback, None, &mut outputs);
             let series = Some(Kapteyn {
                 table: table(),
                 room: &mut room,
             });
-            let form = plan.averaged(&mut series_memory, recorded, &feedback, series, &mut outputs);
+            let form = plan.averaged(&mut series_memory, recorded, no_jumps, &feedback, series, &mut outputs);
             if m == 0.0 {
                 assert_eq!(form.to_bits(), average.to_bits(), "{tone:?}: the first evaluation");
                 continue;
@@ -371,12 +371,12 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_averaged_point_form() {
                     middle_frequency: steps[k],
                 }
             };
-            let point = plan.averaged(&mut point_memory, recorded, &settings, None, &mut points);
+            let point = plan.averaged(&mut point_memory, recorded, no_jumps, &settings, None, &mut points);
             let series = Some(Kapteyn {
                 table: table(),
                 room: &mut room,
             });
-            let form = plan.averaged(&mut series_memory, recorded, &settings, series, &mut forms);
+            let form = plan.averaged(&mut series_memory, recorded, no_jumps, &settings, series, &mut forms);
             assert_eq!(
                 point.to_bits(),
                 form.to_bits(),
@@ -391,4 +391,9 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_averaged_point_form() {
             }
         }
     }
+}
+
+/// No jump inside any sample.
+const fn no_jumps(_: usize, _: u64) -> &'static [Jump] {
+    &[]
 }

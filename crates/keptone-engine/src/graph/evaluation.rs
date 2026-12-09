@@ -116,17 +116,87 @@ pub struct Recorded {
     pub middle_frequency: f64,
 }
 
+/// The weight that a kernel gives a part of a sample, t the samples from
+/// the sample's start (MATH §10.3, §10.9).
+#[derive(Debug, Clone, Copy)]
+enum Weight {
+    /// ADAA-1's box, 1.
+    Box,
+    /// The tent's later side, 1 − t.
+    Falling,
+    /// Its earlier side, t.
+    Rising,
+}
+
+/// A part of a sample between the jumps inside it (MATH §10.9), on which x
+/// is linear.
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    /// Its place among the sample's parts: the jump before it is one less.
+    index: usize,
+    /// The samples from the sample's start to its start.
+    start: f64,
+    /// To its end.
+    end: f64,
+    /// x at its midpoint, in turns.
+    midpoint: f64,
+    /// x's increment over it.
+    increment: f64,
+}
+
+impl Part {
+    /// Its integral under a weight, ∫(α + γt) sin 2πx dt over it, from the
+    /// weight at its midpoint and its slope ([`adaa::part`]).
+    fn integral(self, weight: Weight) -> f64 {
+        let length = self.end - self.start;
+        let middle = 0.5_f64.mul_add(length, self.start);
+        let (at, slope) = match weight {
+            Weight::Box => (1.0, 0.0),
+            Weight::Falling => (1.0 - middle, -1.0),
+            Weight::Rising => (middle, 1.0),
+        };
+        adaa::part(self.midpoint, self.increment, length, at, slope)
+    }
+}
+
+/// The parts of a sample that its jumps split (MATH §10.9), x linear on
+/// each: from x at the sample's start, `start`, the phase's increment to each
+/// jump and to the sample's end, `step`, and μ's difference over the sample,
+/// `rise`, μ taken linearly in time.
+fn parts(start: f64, step: f64, rise: f64, jumps: &[Jump]) -> impl Iterator<Item = Part> + '_ {
+    (0..=jumps.len()).map(move |index| {
+        let (from, before) = index
+            .checked_sub(1)
+            .map_or((0.0, 0.0), |jump| (jumps[jump].at, jumps[jump].step));
+        let (to, after) = jumps.get(index).map_or((1.0, step), |jump| (jump.at, jump.step));
+        let increment = finite(finite(after - before) + finite((to - from) * rise));
+        let at_start = finite(finite(start + before) + finite(from * rise));
+        Part {
+            index,
+            start: from,
+            end: to,
+            midpoint: finite(0.5_f64.mul_add(increment, at_start)),
+            increment,
+        }
+    })
+}
+
 /// A jump of an operator's gain inside an engine sample (MATH §10.9), as a
 /// voice records it, or a boundary of the equal parts into which a sample
 /// whose jumps would make more parts than `osc.max_pieces` is split, at which
 /// the gain is the same on either side: the samples from the sample's start
-/// to it, θ there in turns, and g just before it and from it on.
+/// to it, θ there in turns and the phase's increment from the sample's start
+/// to it, and g just before it and from it on.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Jump {
     /// The samples from the sample's start to it, in (0, 1).
     pub at: f64,
     /// θ there, in turns.
     pub turns: f64,
+    /// The phase's increment from the sample's start to it, in turns, as the
+    /// walk of a span gives it (MATH §2.5), not reduced: a part's increment
+    /// may pass half a turn.
+    pub step: f64,
     /// g just before it.
     pub before: f64,
     /// g from it on.
@@ -861,8 +931,14 @@ impl Plan {
     /// x at its own: one part where nothing jumps at the sample's instant
     /// between them, its gain the one there, and two halves where something
     /// does, §10.9's parts, the phases on their own sides and μ linear, each
-    /// times the gain there from its own side. A jump within a sample is
-    /// averaged as though there were none. A component at κ = 0 gives its
+    /// times the gain there from its own side. A plain operator's sample whose
+    /// gain jumps inside it, as `jumps(k, j)` gives the voice's record of the
+    /// jumps ([`Jump`]), is split there into parts at a whole sample's instant,
+    /// x linear on each and each part times the gain at its instant nearest
+    /// the kernel's centre from its own side (§10.9), the tent's earlier side
+    /// as its sample was split when it was the later; a jump inside a sample
+    /// at a half sample's instant, or of a self-loop's delay-free solution, is
+    /// averaged yet as though there were none. A component at κ = 0 gives its
     /// operators' plain outputs averaged (§10.8); one at another κ is solved
     /// at its instant by its model, as [`Plan::output`] solves it, and each of
     /// its operators averaged on its solved phase, the solution's term in μ, a
@@ -878,10 +954,11 @@ impl Plan {
     /// before its instant, so that its first average is its value there times
     /// the gain at the centre, and an output that an evaluation takes of it
     /// from samples before the restart is that first one (§10.9).
-    pub fn averaged(
+    pub fn averaged<'j>(
         &self,
         memory: &mut Memory,
         recorded: impl Fn(usize, u64) -> Recorded,
+        jumps: impl Fn(usize, u64) -> &'j [Jump],
         settings: &Feedback,
         mut series: Option<Kapteyn<'_>>,
         outputs: &mut [f64],
@@ -899,10 +976,10 @@ impl Plan {
             };
             let lead = evaluation.lead;
             match stage {
-                Stage::Operator(k) => self.average(*k, evaluation, memory, &recorded, outputs, None, None),
+                Stage::Operator(k) => self.average(*k, evaluation, memory, (&recorded, &jumps), outputs, None, None),
                 Stage::Feedback(stage) if stage.kappa == 0.0 => {
                     for &k in self.order(stage) {
-                        self.average(k, evaluation, memory, &recorded, outputs, None, None);
+                        self.average(k, evaluation, memory, (&recorded, &jumps), outputs, None, None);
                     }
                 }
                 Stage::Feedback(stage) => {
@@ -948,7 +1025,15 @@ impl Plan {
                                 delayless: solution.delayless,
                             }),
                         };
-                        self.average(k, evaluation, memory, &recorded, outputs, Some(fed), series.as_mut());
+                        self.average(
+                            k,
+                            evaluation,
+                            memory,
+                            (&recorded, &jumps),
+                            outputs,
+                            Some(fed),
+                            series.as_mut(),
+                        );
                     }
                 }
                 Stage::Silent(operators) => {
@@ -983,12 +1068,12 @@ impl Plan {
         clippy::too_many_arguments,
         reason = "an operator's average takes all that it depends on"
     )]
-    fn average(
+    fn average<'j>(
         &self,
         k: usize,
         evaluation: &Evaluated,
         memory: &mut Memory,
-        recorded: &impl Fn(usize, u64) -> Recorded,
+        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> &'j [Jump]),
         outputs: &mut [f64],
         fed: Option<Feeding>,
         series: Option<&mut Kapteyn<'_>>,
@@ -1022,7 +1107,7 @@ impl Plan {
             looped: looped.filter(|kept| kept.looped.delayless),
         };
         let averaged = if lead.is_multiple_of(2) {
-            self.whole(&taking, memory, recorded, lead / 2)
+            self.whole(&taking, memory, (recorded, jumps), lead / 2)
         } else {
             Self::half(&taking, memory, recorded, lead.div_ceil(2))
         };
@@ -1060,13 +1145,13 @@ impl Plan {
     /// the stamp, Dᵣ before the instant, which is the last evaluation's instant
     /// under ADAA-2 and the sample's instant between the box's ends at ADAA-1's
     /// half samples, ADAA-1's box at a whole sample's instant holding no
-    /// instant of events; a jump within a sample, which the kernels do not
-    /// split yet, is taken as none, as [`Plan::averaged`] says. Elsewhere it
-    /// is the series weighted by the kernel's response at the stamp,
-    /// [`feedback::band_limited`] from θ, g and the frequency that the voice
-    /// recorded there, ADAA-1's at a whole sample's instant at the sample's
-    /// middle, and β there from the κ that held over the sample, blended with
-    /// `averaged`, which a frequency of 0 gives.
+    /// instant of events; a jump within a sample, at which a self-loop's
+    /// kernel is not split yet, is taken as none, as [`Plan::averaged`] says.
+    /// Elsewhere it is the series weighted by the kernel's response at the
+    /// stamp, [`feedback::band_limited`] from θ, g and the frequency that the
+    /// voice recorded there, ADAA-1's at a whole sample's instant at the
+    /// sample's middle, and β there from the κ that held over the sample,
+    /// blended with `averaged`, which a frequency of 0 gives.
     #[expect(
         clippy::too_many_arguments,
         reason = "the form takes the operator's evaluation, its memory and its records"
@@ -1160,11 +1245,11 @@ impl Plan {
     /// its end before the events there, the solution at the instant's or,
     /// where θ, g or κ jump at the instant, solved anew there, and β the mean
     /// of β at its start and that end.
-    fn whole(
+    fn whole<'j>(
         &self,
         taking: &Taking<'_>,
         memory: &mut Memory,
-        recorded: &impl Fn(usize, u64) -> Recorded,
+        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> &'j [Jump]),
         j: u64,
     ) -> f64 {
         let (own, x) = (taking.own, taking.x);
@@ -1192,21 +1277,81 @@ impl Plan {
             Some((delta, beta)) => adaa::kepler_side(0.5_f64.mul_add(delta, start), delta, beta),
             None => adaa::side(0.5_f64.mul_add(delta, start), delta),
         };
+        // A plain operator's sample whose gain jumps inside it, split there
+        // (MATH §10.9); a restarted kernel's x held still is not.
+        let parted = if looped.is_none() && !taking.restart {
+            jumps(taking.k, j)
+        } else {
+            &[]
+        };
+        let rise = finite(taking.mu - memory.mu[own]);
         if self.kernel.order >= 2 {
             let centre = recorded(taking.k, j.saturating_sub(1));
             let earlier = if taking.restart { side } else { memory.side[own] };
+            let split = memory.split[own] && !taking.restart;
             memory.side[own] = side;
             let (before, after) = (centre.before.1, centre.after.1);
-            if same(before, after) {
-                finite(after * adaa::tent(side, earlier))
+            let average = if parted.is_empty() && !split {
+                if same(before, after) {
+                    finite(after * adaa::tent(side, earlier))
+                } else {
+                    let early = finite(before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU));
+                    finite(early + finite(after * 0.5_f64.mul_add(side.0, side.1 / TAU)))
+                }
             } else {
-                let early = finite(before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU));
-                finite(early + finite(after * 0.5_f64.mul_add(side.0, side.1 / TAU)))
+                // The earlier side as its sample left it, its last part times
+                // the gain at the centre before its events, and the later's
+                // parts, its first times the gain at the centre after them and
+                // each other times the gain at its jump from its own side.
+                let early = if split {
+                    finite(memory.partial[own] + finite(before * memory.last[own]))
+                } else {
+                    finite(before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU))
+                };
+                let late = if parted.is_empty() {
+                    finite(after * 0.5_f64.mul_add(side.0, side.1 / TAU))
+                } else {
+                    parts(start, now.step, rise, parted).fold(0.0, |sum, part| {
+                        let gain = part.index.checked_sub(1).map_or(after, |jump| parted[jump].after);
+                        finite(sum + finite(gain * part.integral(Weight::Falling)))
+                    })
+                };
+                finite(early + late)
+            };
+            // The sample's parts as the next evaluation's earlier side, each
+            // but the last times the gain at the jump that ends it.
+            memory.split[own] = !parted.is_empty();
+            if !parted.is_empty() {
+                let (mut partial, mut last) = (0.0, 0.0);
+                for part in parts(start, now.step, rise, parted) {
+                    let integral = part.integral(Weight::Rising);
+                    match parted.get(part.index) {
+                        Some(jump) => partial = finite(partial + finite(jump.before * integral)),
+                        None => last = integral,
+                    }
+                }
+                memory.partial[own] = partial;
+                memory.last[own] = last;
             }
+            average
         } else if looped.is_some() {
             finite(now.middle.1 * side.0)
-        } else {
+        } else if parted.is_empty() {
             finite(now.middle.1 * adaa::first_order(start, delta))
+        } else {
+            // ADAA-1's box: each part times the gain at its instant nearest the
+            // sample's middle, its end's jump before it, its start's after it,
+            // or the middle's in the part that holds it.
+            parts(start, now.step, rise, parted).fold(0.0, |sum, part| {
+                let gain = if part.end <= 0.5 {
+                    parted[part.index].before
+                } else if part.start >= 0.5 {
+                    parted[part.index - 1].after
+                } else {
+                    now.middle.1
+                };
+                finite(sum + finite(gain * part.integral(Weight::Box)))
+            })
         }
     }
 
@@ -1776,6 +1921,15 @@ pub struct Memory {
     /// Whether nothing jumped there, θ, g and κ the same on either side of the
     /// events and the kernel not restarted, at a whole sample's instant.
     steady: Vec<bool>,
+    /// Under ADAA-2, whether the gain jumped inside the sample that ends
+    /// there, which the next evaluation's tent then takes as parts (§10.9).
+    split: Vec<bool>,
+    /// Then that sample's parts but the last as the tent's earlier side, each
+    /// times the gain at its end from its own side.
+    partial: Vec<f64>,
+    /// And its last part as the earlier side, which the gain at the next
+    /// centre, before its events, multiplies.
+    last: Vec<f64>,
     /// Its average and value at each of its last samples, a ring of `depth`
     /// for each slot, which the outputs taken samples before read (§10.5).
     history: Vec<(f64, f64)>,
@@ -1816,6 +1970,9 @@ impl Memory {
             kappa: filled(operators.checked_mul(2)?, 0.0)?,
             outer: filled(operators.checked_mul(2)?, 0.0)?,
             steady: filled(operators.checked_mul(2)?, false)?,
+            split: filled(operators.checked_mul(2)?, false)?,
+            partial: filled(operators.checked_mul(2)?, 0.0)?,
+            last: filled(operators.checked_mul(2)?, 0.0)?,
             history: filled(operators.checked_mul(2)?.checked_mul(depth.max(1))?, (0.0, 0.0))?,
             depth: depth.max(1),
             pass: 0,
@@ -1880,9 +2037,10 @@ impl Memory {
     /// A sample at which the voice neither sounds nor sounded at any instant
     /// that its evaluations take: every evaluation's average and value 0 in
     /// the history, the kernels' memory as it was but that no instant is
-    /// steady, as none was evaluated.
+    /// steady and no sample split, as none was evaluated.
     pub fn idle(&mut self) {
         self.steady.fill(false);
+        self.split.fill(false);
         let depth = u64::try_from(self.depth).unwrap_or(u64::MAX);
         let at = usize::try_from(self.pass % depth).unwrap_or(0);
         for entry in self.history.iter_mut().skip(at).step_by(self.depth) {
