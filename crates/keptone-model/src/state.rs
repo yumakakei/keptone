@@ -606,8 +606,8 @@ fn read_part(
     part.patch.voice.name = name
         .value
         .as_str()
-        .and_then(name_of)
-        .ok_or_else(|| reader.refuse(&name, "a name that is not ten characters, each below U+0080"))?;
+        .map(|text| Name::new(text.to_owned()))
+        .ok_or_else(|| reader.refuse(&name, "a name that is not a string"))?;
     // A supplement or a fractional scaling is there where any of its members
     // is, and then each of them must be.
     if names.of(Area::Supplement).any(|(_, name)| object.get(name).is_some()) {
@@ -710,15 +710,7 @@ fn part_object(part: &Part, kept: &Object, names: &Names) -> Object {
             }
         }
         if area == Area::Voice {
-            let name = part
-                .patch
-                .voice
-                .name
-                .bytes()
-                .iter()
-                .map(|&byte| char::from(byte))
-                .collect();
-            object.push(NAME, Value::String(name));
+            object.push(NAME, Value::String(part.patch.voice.name.as_str().to_owned()));
         }
     }
     if let Some(scaling) = &part.patch.fractional_scaling {
@@ -829,16 +821,6 @@ fn part_count(settings: &Settings) -> usize {
         Some(settings::Value::Integer(count)) => usize::try_from(count).unwrap_or(usize::MAX),
         _ => 1,
     }
-}
-
-/// The voice's name that a string is, if it is ten characters, each below
-/// U+0080: the name's bytes, as [`part_object`] writes them.
-fn name_of(text: &str) -> Option<Name> {
-    let bytes: Vec<u8> = text
-        .chars()
-        .map(|character| u8::try_from(character).ok())
-        .collect::<Option<_>>()?;
-    Name::new(bytes.try_into().ok()?)
 }
 
 /// The JSON Pointer of a member of the value at a pointer \[RFC6901\]. No

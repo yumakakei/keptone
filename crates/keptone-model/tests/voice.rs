@@ -15,7 +15,7 @@
 
 mod common;
 
-use keptone_model::voice::{Algorithm, Curve, Mode, Name, Parameter, Rounding, Value, Wave};
+use keptone_model::voice::{Algorithm, Curve, Mode, Name, Parameter, Rounding, Value, Voice, Wave};
 
 #[test]
 fn every_parameter_has_its_range() {
@@ -169,12 +169,50 @@ fn enumerations_take_the_dumps_steps() {
 }
 
 #[test]
-fn names_are_bytes_below_128() {
-    let name = *b"E.PIANO 1 ";
-    assert_eq!(Name::new(name).map(Name::bytes), Some(name));
-    assert!(Name::new([0; 10]).is_some());
-    assert!(Name::new([0x7f; 10]).is_some());
-    let mut high = name;
+fn names_are_any_text_and_a_dump_holds_ten_codes_of_seven_bits() {
+    // A dump's ten codes, each below 128, are the characters of a name, which
+    // comes back as it was.
+    let codes = *b"E.PIANO 1 ";
+    let name = Name::of_codes(codes).expect("ten codes below 128");
+    assert_eq!((name.as_str(), name.codes(), name.fits()), ("E.PIANO 1 ", codes, true));
+    assert_eq!(Name::of_codes([0; 10]).map(|name| name.codes()), Some([0; 10]));
+    assert_eq!(Name::of_codes([0x7f; 10]).map(|name| name.codes()), Some([0x7f; 10]));
+    let mut high = codes;
     high[9] = 0x80;
-    assert!(Name::new(high).is_none());
+    assert!(Name::of_codes(high).is_none());
+    // Any text is a name. A dump holds its first ten characters, each below
+    // U+0080 as its code and any other as `?`, and spaces after a shorter one:
+    // a name of other than ten characters, or of one beyond U+007F, does not
+    // come back as it was.
+    let fitted = |text: &str| {
+        let name = Name::new(text.to_owned());
+        (name.codes(), name.fits())
+    };
+    assert_eq!(fitted("Électrique piano, the first"), (*b"?lectrique", false));
+    assert_eq!(fitted("Bass"), (*b"Bass      ", false));
+    assert_eq!(fitted("音色の名前"), (*b"?????     ", false));
+    assert_eq!(fitted("Électriqu"), (*b"?lectriqu ", false));
+    assert_eq!(fitted("TEN \u{7f}CHARS"), (*b"TEN \x7fCHARS", true));
+    assert_eq!(fitted("Ten letter"), (*b"Ten letter", true));
+    assert_eq!(fitted(""), ([b' '; 10], false));
+    assert_eq!(Name::default().as_str(), "");
+    // A byte of the name, as a parameter change carries it, is its code at
+    // that place; setting it sets that character alone, spaces filling the
+    // places between the name's end and it, and a code above 127 is taken as
+    // 127 and reported.
+    let byte = |place: u8| Parameter::new(145 + place).expect("a byte of the name");
+    let mut voice = Voice::init();
+    voice.name = Name::new("Ünïcode, more than ten".to_owned());
+    let codes: Vec<u8> = (0..10)
+        .map(|place| voice.step(byte(place), Rounding::Nearest))
+        .collect();
+    assert_eq!(codes, *b"?n?code, m");
+    assert!((0..10).all(|place| voice.is_step(byte(place))));
+    assert!(voice.set_step(byte(0), b'U'));
+    assert_eq!(voice.name.as_str(), "Unïcode, more than ten");
+    voice.name = Name::new("Bass".to_owned());
+    assert!(!voice.set_step(byte(6), 0x80));
+    assert_eq!(voice.name.as_str(), "Bass  \u{7f}");
+    assert!(!voice.set_value(byte(0), 66.0));
+    assert_eq!(voice.name.as_str(), "Bass  \u{7f}");
 }

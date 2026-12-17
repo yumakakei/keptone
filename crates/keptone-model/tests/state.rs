@@ -23,7 +23,7 @@ use std::path::Path;
 use common::SplitMix64;
 use keptone_model::dx7ii::Offset;
 use keptone_model::id::{Area, Kind, PartParameter};
-use keptone_model::json::DEFAULT_MAX_DEPTH;
+use keptone_model::json::{self, DEFAULT_MAX_DEPTH};
 use keptone_model::settings::{self, Bounds, SPECS};
 use keptone_model::state::{self, Finding, ScalaFile, State, Tuning};
 use keptone_model::voice::{Name, Value};
@@ -193,9 +193,18 @@ fn random_setting(random: &mut SplitMix64, kind: settings::Kind) -> settings::Va
     }
 }
 
+/// A character of a name: of seven bits, controls among them, of ISO 8859-1,
+/// of the kana, or of the emoji beyond the Basic Multilingual Plane, which
+/// UTF-16 writes as two code units.
+fn random_character(random: &mut SplitMix64) -> char {
+    let (start, count) = [(0, 0x80), (0xa0, 0x60), (0x3040, 0xc0), (0x1_f300, 0x300)][random.below(4)];
+    let code = start + u32::try_from(random.below(count)).expect("a few characters");
+    char::from_u32(code).expect("no surrogate")
+}
+
 /// A state of random values: every setting, one to four parts, patches with
 /// and without the supplements and the fractional scalings of `template`'s,
-/// names of any seven bits, and Scala files or none.
+/// names of any characters and of up to 29, and Scala files or none.
 fn random_state(random: &mut SplitMix64, template: &State) -> State {
     let mut state = State::new();
     for (number, spec) in (0_u16..).zip(SPECS.iter()) {
@@ -213,8 +222,8 @@ fn random_state(random: &mut SplitMix64, template: &State) -> State {
             let has = parameter.area() != Area::Supplement || part.patch.supplement.is_some();
             assert_eq!(part.set_value(parameter, value), has, "{parameter} {value}");
         }
-        let name: [u8; 10] = std::array::from_fn(|_| random.byte() & 0x7f);
-        part.patch.voice.name = Name::new(name).expect("a name");
+        let length = random.below(30);
+        part.patch.voice.name = Name::new((0..length).map(|_| random_character(random)).collect());
         if let Some(scaling) = &mut part.patch.fractional_scaling {
             for operator in &mut scaling.operators {
                 let offset = random_value(random, Kind::Number(255.0)) - 128.0;
@@ -248,7 +257,7 @@ fn random_states_come_back_as_they_were() {
 
 /// Changes of the initial state's text that a reader refuses: the text
 /// changed, what it becomes, and the place and the message of the refusal.
-const REFUSED: [(&str, &str, &str, &str); 29] = [
+const REFUSED: [(&str, &str, &str, &str); 28] = [
     (
         "\"keptone-state\"",
         "\"keptone\"",
@@ -407,15 +416,9 @@ const REFUSED: [(&str, &str, &str, &str); 29] = [
     ),
     (
         "\"voice.name\": \"INIT VOICE\"",
-        "\"voice.name\": \"INIT\"",
+        "\"voice.name\": [\"INIT VOICE\"]",
         "/parts/0/voice.name",
-        "a name that is not ten characters, each below U+0080",
-    ),
-    (
-        "\"voice.name\": \"INIT VOICE\"",
-        "\"voice.name\": \"INIT VOICé\"",
-        "/parts/0/voice.name",
-        "a name that is not ten characters, each below U+0080",
+        "a name that is not a string",
     ),
     (
         "\"patch.sha256\": \"",
@@ -424,6 +427,27 @@ const REFUSED: [(&str, &str, &str, &str); 29] = [
         "a digest that is not a string",
     ),
 ];
+
+#[test]
+fn a_name_is_any_text() {
+    for name in [
+        "INIT",
+        "",
+        "INIT VOICé",
+        "Électrique piano \\u00e0 cordes, \\ud83c\\udfb9 et \\u0007",
+        "音色",
+    ] {
+        let text = initial_with("\"voice.name\": \"INIT VOICE\"", &format!("\"voice.name\": \"{name}\""));
+        let (state, findings) = state::read(text.as_bytes(), DEFAULT_MAX_DEPTH).expect("a state");
+        let taken = state.parts()[0].patch.voice.name.as_str();
+        let expected = json::parse(format!("\"{name}\"").as_bytes(), DEFAULT_MAX_DEPTH).expect("a string");
+        assert_eq!(Some(taken), expected.as_str());
+        // The digest of the patch was the initial one's, and is no more.
+        assert!(matches!(findings[..], [Finding::Digest { .. }]), "{findings:?}");
+        let written = state::write(&state);
+        assert_eq!(read(written.as_bytes()).parts()[0].patch.voice.name.as_str(), taken);
+    }
+}
 
 #[test]
 fn what_a_reader_refuses_and_what_it_says() {
@@ -745,12 +769,7 @@ fn tables() -> Vec<(String, Vec<String>)> {
 
 /// What a table's Values say of a parameter's kind.
 fn values_of(kind: Kind) -> String {
-    let number = |value: f64| {
-        keptone_model::json::Number::from_f64(value)
-            .expect("a number")
-            .as_text()
-            .to_owned()
-    };
+    let number = |value: f64| json::Number::from_f64(value).expect("a number").as_text().to_owned();
     match kind {
         Kind::Number(most) => format!("0 to {}", number(most)),
         Kind::Signed(most) => format!("\u{2212}{} to {}", number(most), number(most)),

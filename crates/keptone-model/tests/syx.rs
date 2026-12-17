@@ -20,7 +20,7 @@ mod common;
 
 use common::{SplitMix64, dump, pack, random_bank, random_steps, random_voice};
 use keptone_model::syx::{self, Change, Channel, Content, Dump, Error, Finding, Loss, Options, OutOfRange, Sysex};
-use keptone_model::voice::{Curve, Parameter, Rounding, Value, Voice, Wave};
+use keptone_model::voice::{Curve, Name, Parameter, Rounding, Value, Voice, Wave};
 
 /// The options that refuse whatever a valid dump does not hold.
 const STRICT: Options = Options {
@@ -114,7 +114,8 @@ fn each_byte_lands_in_its_field() {
     assert_eq!(voice.lfo.wave.step(), steps[142]);
     assert_eq!(voice.pitch_sensitivity, value(steps[143]));
     assert_eq!(voice.transpose, value(steps[144]));
-    assert_eq!(voice.name.bytes()[..], steps[145..]);
+    assert_eq!(voice.name.codes()[..], steps[145..]);
+    assert_eq!(voice.name.as_str().as_bytes(), &steps[145..]);
     assert_eq!(steps_of(&voice), steps);
 }
 
@@ -223,6 +224,40 @@ fn switches_are_reported_lost() {
     assert_eq!(on, [false, false, false, false, false, true]);
     assert!(!voice.set_step(switches, 0x40));
     assert!(voice.operators.iter().all(|operator| operator.on));
+}
+
+#[test]
+fn names_that_a_dump_does_not_hold_are_reported() {
+    let mut random = SplitMix64(9);
+    let (_, message) = random_bank(&mut random, 0);
+    let mut voices = bank_of(dump_in(syx::decode(&message, STRICT).expect("a valid dump")));
+    assert!(voices.iter().all(|voice| voice.name.fits()));
+    // A name longer than ten characters, with one beyond U+007F, in voice 7,
+    // and a shorter one in voice 30: each written as the ten codes that a dump
+    // holds of it and reported, and read back so.
+    voices[7].name = Name::new("Glöckchen im Schnee".to_owned());
+    voices[30].name = Name::new("Bell".to_owned());
+    let (written, loss) = syx::write_bank(&voices, Channel::default(), Rounding::Nearest);
+    assert_eq!(
+        (loss.renamed, loss.rounded, loss.switched_off),
+        (vec![7, 30], vec![], vec![])
+    );
+    let read = bank_of(dump_in(syx::decode(&written, STRICT).expect("a valid dump")));
+    assert_eq!(
+        (read[7].name.as_str(), read[30].name.as_str()),
+        ("Gl?ckchen ", "Bell      ")
+    );
+    for (place, (voice, back)) in voices.iter().zip(read.iter()).enumerate() {
+        if place != 7 && place != 30 {
+            assert_eq!(voice, back);
+        }
+    }
+    // A single-voice dump says so as well, and of a name of ten characters
+    // below U+0080 nothing.
+    let (_, loss) = syx::write_voice(&voices[7], Channel::default(), Rounding::Nearest);
+    assert_eq!((loss.is_empty(), loss.renamed), (false, vec![0]));
+    let (_, loss) = syx::write_voice(&read[7], Channel::default(), Rounding::Nearest);
+    assert!(loss.is_empty());
 }
 
 #[test]

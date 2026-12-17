@@ -3424,13 +3424,18 @@ pub struct Loss {
     /// The places of the voices with an operator switched off: a dump holds no
     /// switches, and every operator of a voice read from one is on.
     pub switched_off: Vec<u8>,
+    /// The places of the voices whose names do not come back as they were: a
+    /// dump holds ten codes of seven bits, of which a name of other than ten
+    /// characters or of one beyond U+007F is written fitted
+    /// ([`Name::codes`](crate::voice::Name::codes)).
+    pub renamed: Vec<u8>,
 }
 
 impl Loss {
     /// Whether the dump holds its voices exactly.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rounded.is_empty() && self.switched_off.is_empty()
+        self.rounded.is_empty() && self.switched_off.is_empty() && self.renamed.is_empty()
     }
 }
 
@@ -3857,6 +3862,9 @@ fn steps_of(voice: &Voice, place: u8, rounding: Rounding, loss: &mut Loss) -> [u
     }
     if voice.operators.iter().any(|operator| !operator.on) {
         loss.switched_off.push(place);
+    }
+    if !voice.name.fits() {
+        loss.renamed.push(place);
     }
     steps
 }

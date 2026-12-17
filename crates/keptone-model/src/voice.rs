@@ -314,25 +314,74 @@ impl Algorithm {
     }
 }
 
-/// A voice's name: ten bytes, each below 128, as the dumps hold them.
+/// A voice's name: any text, of any characters and any length, as the native
+/// state holds it.
 ///
-/// Every byte is kept as it is, a code below 32 too, so that a name comes back
-/// from a dump as it went in; what character each code shows as is the
-/// editor's to say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Name([u8; 10]);
+/// A dump holds ten codes of seven bits, the characters of a name read from it
+/// (each code below 32 too, so that a name comes back from a dump as it went
+/// in; what character each shows as is the editor's to say). Written to one, a
+/// name is fitted to them ([`Name::codes`]), and [`Name::fits`] says whether
+/// it comes back as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Name(String);
 
 impl Name {
-    /// The name of ten bytes, if each is below 128.
+    /// The name of a text.
     #[must_use]
-    pub fn new(bytes: [u8; 10]) -> Option<Self> {
-        bytes.iter().all(|&byte| byte < 0x80).then_some(Self(bytes))
+    pub const fn new(text: String) -> Self {
+        Self(text)
     }
 
-    /// Its bytes.
+    /// The name of a dump's ten codes, if each is below 128: the characters
+    /// U+0000 to U+007F of the codes.
     #[must_use]
-    pub const fn bytes(self) -> [u8; 10] {
-        self.0
+    pub fn of_codes(codes: [u8; 10]) -> Option<Self> {
+        codes
+            .iter()
+            .all(|&code| code < 0x80)
+            .then(|| Self(codes.iter().map(|&code| char::from(code)).collect()))
+    }
+
+    /// The text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The code that a dump holds at a place of its ten, from 0: the code of
+    /// the name's character there, where it is below U+0080; `?` where it is
+    /// not; and a space past the name's end.
+    #[must_use]
+    pub fn code(&self, place: usize) -> u8 {
+        self.0.chars().nth(place).map_or(b' ', |character| {
+            u8::try_from(character).ok().filter(u8::is_ascii).unwrap_or(b'?')
+        })
+    }
+
+    /// The ten codes that a dump holds of the name, its first ten characters
+    /// fitted as [`Name::code`] fits each.
+    #[must_use]
+    pub fn codes(&self) -> [u8; 10] {
+        std::array::from_fn(|place| self.code(place))
+    }
+
+    /// Whether the name comes back as it was from the ten codes of a dump: ten
+    /// characters, each below U+0080.
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        self.0.is_ascii() && self.0.len() == 10
+    }
+
+    /// Sets the character at a place to the character of a code below 128, a
+    /// code above it taken as 127, spaces filling the places between the
+    /// name's end and it.
+    pub fn set_code(&mut self, place: usize, code: u8) {
+        let mut characters: Vec<char> = self.0.chars().collect();
+        if characters.len() <= place {
+            characters.resize(place + 1, ' ');
+        }
+        characters[place] = char::from(code.min(0x7f));
+        self.0 = characters.into_iter().collect();
     }
 }
 
@@ -544,7 +593,7 @@ impl Voice {
             },
             pitch_sensitivity: Value::ZERO,
             transpose: Value::ZERO,
-            name: Name([0; 10]),
+            name: Name(String::new()),
         }
     }
 
@@ -587,7 +636,7 @@ impl Voice {
             },
             pitch_sensitivity: Value::saturating(3),
             transpose: Value::saturating(24),
-            name: Name(*b"INIT VOICE"),
+            name: Name(String::from("INIT VOICE")),
         }
     }
 
@@ -611,7 +660,7 @@ impl Voice {
             Field::LfoWave => f64::from(self.lfo.wave.step()),
             Field::PitchSensitivity => self.pitch_sensitivity.get(),
             Field::Transpose => self.transpose.get(),
-            Field::Name(i) => f64::from(self.name.0[i]),
+            Field::Name(i) => f64::from(self.name.code(i)),
             Field::Switches => f64::from(
                 self.operators
                     .iter()
@@ -655,7 +704,7 @@ impl Voice {
             Field::LfoWave => self.lfo.wave = Wave::saturating(step),
             Field::PitchSensitivity => self.pitch_sensitivity = Value::saturating(step),
             Field::Transpose => self.transpose = Value::saturating(step),
-            Field::Name(i) => self.name.0[i] = step.min(0x7f),
+            Field::Name(i) => self.name.set_code(i, step),
             Field::Switches => {
                 let bits = step.min(0x3f);
                 for (operator, bit) in self.operators.iter_mut().zip((0..6_u8).rev()) {

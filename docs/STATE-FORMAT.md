@@ -160,7 +160,7 @@ The voice's own follow, the algorithm by its number rather than the DX7's step, 
 | 159 | `voice.op5.on` | `true`, `false` | `true` |
 | 160 | `voice.op6.on` | `true`, `false` | `true` |
 
-`voice.name` is the voice's name, which has no number (DESIGN §7.4): a string of ten characters, each below U+0080, the ten bytes of the name as the dumps hold them, each the character of its code. As a part starts it is `"INIT VOICE"`.
+`voice.name` is the voice's name, which has no number (DESIGN §7.4): a string of any characters and any length. A name read from a dump is its ten codes of seven bits, each the character of its code, and a dump holds a name fitted to them (DESIGN §11.2). As a part starts it is `"INIT VOICE"`.
 
 ### 5.2 The function data
 
