@@ -39,6 +39,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that take a step beyond its range as the range's end.
+const CLAMP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Clamp,
+};
+
 /// The options that keep a number's step beyond its scale.
 const KEEP: Options = Options {
     accept_bad_checksum: true,
@@ -222,7 +228,7 @@ fn steps_out_of_range_and_unused_bits() {
         step,
     };
     let message = edit_message(0, &steps);
-    let (performance, findings) = edit_of(&message, Options::default());
+    let (performance, findings) = edit_of(&message, CLAMP);
     assert_eq!(
         findings,
         [
@@ -254,7 +260,7 @@ fn steps_out_of_range_and_unused_bits() {
     packed[63] = 0x80 | 0x18;
     let zero = hex_digits(&pack_tx802(&[0; 116]));
     let message = tx802_universal(0, MEMORY, &[zero, hex_digits(&packed)]);
-    let (performances, findings) = memory_of(&message, Options::default());
+    let (performances, findings) = memory_of(&message, CLAMP);
     let unused = |byte| Finding::Tx802UnusedBits {
         performance: 1,
         byte,
@@ -276,7 +282,7 @@ fn numbers_beyond_their_scales_are_kept() {
     steps[91] = 255;
     let message = edit_message(0, &steps);
     let (kept, findings) = edit_of(&message, KEEP);
-    let (clamped, clamped_findings) = edit_of(&message, Options::default());
+    let (clamped, clamped_findings) = edit_of(&message, CLAMP);
     assert_eq!(findings, clamped_findings);
     let tones = &kept.tone_generators;
     assert_eq!(
@@ -320,7 +326,7 @@ fn bytes_that_are_no_digits() {
         byte,
     };
     let message = tx802_universal(0, EDIT, &[digits]);
-    let (performance, findings) = edit_of(&message, Options::default());
+    let (performance, findings) = edit_of(&message, CLAMP);
     // So read, the bytes are 0xAA and 0x0F, each beyond the channel offset's
     // 7, and reported again as such.
     let beyond = |number, step| Finding::Tx802PerformanceOutOfRange {
@@ -362,18 +368,18 @@ fn counts_names_and_lengths() {
         universal(0, SYSTEM, &[&random_tx802_system(&mut random)[..], &[0]].concat()),
     ];
     for message in lengths {
-        assert_eq!(syx::decode(&message, Options::default()), Err(Error::Length));
+        assert_eq!(syx::decode(&message, CLAMP), Err(Error::Length));
     }
     // Two edit buffers in one message are of no kind read.
     let packed = hex_digits(&pack_tx802(&steps));
     let message = tx802_universal(0, EDIT, &[digits.clone(), digits.clone()]);
-    assert_eq!(syx::decode(&message, Options::default()), Err(Error::Unsupported));
+    assert_eq!(syx::decode(&message, CLAMP), Err(Error::Unsupported));
     // A wrong checksum in the memory's third group.
     let mut message = tx802_universal(0, MEMORY, &vec![packed; 4]);
     let at = 4 + 3 * 181 - 1;
     let right = message[at];
     message[at] = (right + 1) & 0x7f;
-    let (_, findings) = memory_of(&message, Options::default());
+    let (_, findings) = memory_of(&message, CLAMP);
     let finding = Finding::UniversalChecksum {
         group: 2,
         expected: right,
@@ -405,7 +411,7 @@ fn a_memory_of_any_number_is_read_whole_and_written_64_to_a_message() {
     let names = 4 + 300 * 181 + 2;
     message[names + 10 + 3] = b'G';
     let at = message.len() - 2;
-    let (performances, findings) = memory_of(&message, Options::default());
+    let (performances, findings) = memory_of(&message, CLAMP);
     let sum = Finding::UniversalChecksum {
         group: 300,
         expected: checksum(&message[names..at]),
@@ -493,7 +499,7 @@ fn each_byte_of_the_system_setup() {
     steps[0] = 18;
     steps[6] = 3;
     steps[13 + 7] = 3;
-    let (setup, findings) = setup_of(&universal(0, SYSTEM, &steps), Options::default());
+    let (setup, findings) = setup_of(&universal(0, SYSTEM, &steps), CLAMP);
     let outside = |byte, step| Finding::Tx802SystemOutOfRange {
         parameter: SystemParameter::new(byte).expect("a parameter"),
         step,
@@ -568,7 +574,7 @@ fn changes_of_every_parameter_and_switch() {
             change,
             finding: Some(finding),
         };
-        assert_eq!(syx::decode(&message, Options::default()), Ok(Sysex::Change(decoded)));
+        assert_eq!(syx::decode(&message, CLAMP), Ok(Sysex::Change(decoded)));
         assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(finding)));
     }
     // The voice with one byte of data and the volume with two are of no
@@ -577,7 +583,7 @@ fn changes_of_every_parameter_and_switch() {
         &[0xf0, 0x43, 0x10, 0x1a, 16, 0x05, 0xf7][..],
         &[0xf0, 0x43, 0x10, 0x1a, 32, 0x00, 0x05, 0xf7],
     ] {
-        assert_eq!(syx::decode(message, Options::default()), Err(Error::Length));
+        assert_eq!(syx::decode(message, CLAMP), Err(Error::Length));
     }
     // The panel's switches, 64 to 96, with any data, which is kept.
     for number in 64..=96 {

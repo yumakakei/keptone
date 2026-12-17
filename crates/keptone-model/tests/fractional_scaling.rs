@@ -34,6 +34,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that take a step beyond its range as the range's end.
+const CLAMP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Clamp,
+};
+
 /// The names of the edit buffer.
 const EDIT: &[u8; 10] = b"LM  FKSYE ";
 
@@ -226,13 +232,13 @@ fn bytes_that_send_no_four_bits() {
         byte,
     };
     let message = universal(0, EDIT, &data);
-    let (scaling, findings) = scaling_of(&message, Options::default());
+    let (scaling, findings) = scaling_of(&message, CLAMP);
     assert_eq!(findings, [sent(0, 0, 0x2f), sent(0, 1, 0x40), sent(0, 2, 0x7f)]);
     assert_eq!(bytes_of(&scaling)[..4], [0x05, 0x5f, 0x5f, 0x55]);
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
     // In a cartridge, by the place of its fractional scaling.
     let valid = scaling_bytes(&[0x55; 246]);
-    let (_, findings) = scalings_of(&universal_groups(0, CARTRIDGE, &[valid, data]), Options::default());
+    let (_, findings) = scalings_of(&universal_groups(0, CARTRIDGE, &[valid, data]), CLAMP);
     assert_eq!(findings, [sent(1, 0, 0x2f), sent(1, 1, 0x40), sent(1, 2, 0x7f)]);
 }
 
@@ -248,14 +254,14 @@ fn names_groups_and_lengths() {
         [&one[..one.len() - 1], &universal(0, EDIT, &data)[4..]].concat(),
     ];
     for message in unsupported {
-        assert_eq!(syx::decode(&message, Options::default()), Err(Error::Unsupported));
+        assert_eq!(syx::decode(&message, CLAMP), Err(Error::Unsupported));
     }
     // A wrong checksum in a cartridge's second group.
     let mut message = universal_groups(0, CARTRIDGE, &vec![data.clone(); 3]);
     let at = 4 + 2 * 505 - 1;
     let right = message[at];
     message[at] = (right + 1) & 0x7f;
-    let (_, findings) = scalings_of(&message, Options::default());
+    let (_, findings) = scalings_of(&message, CLAMP);
     let finding = Finding::UniversalChecksum {
         group: 1,
         expected: right,
@@ -267,7 +273,7 @@ fn names_groups_and_lengths() {
         universal(0, EDIT, &data[..491]),
         universal(0, EDIT, &[&data[..], &[0x30]].concat()),
     ] {
-        assert_eq!(syx::decode(&message, Options::default()), Err(Error::Length));
+        assert_eq!(syx::decode(&message, CLAMP), Err(Error::Length));
     }
     let (written, _) = syx::write_fractional_scalings(&[], channel(0), Rounding::Nearest);
     assert_eq!(written, [0xf0, 0x43, 0x00, 0x7e, 0xf7]);
@@ -286,7 +292,7 @@ fn a_cartridge_of_any_number_is_read_whole_and_written_64_to_a_message() {
     let names = 4 + 300 * 505 + 2;
     message[names + 10] = 0x2f;
     let at = message.len() - 2;
-    let (scalings, findings) = scalings_of(&message, Options::default());
+    let (scalings, findings) = scalings_of(&message, CLAMP);
     let sum = Finding::UniversalChecksum {
         group: 300,
         expected: checksum(&message[names..at]),
@@ -367,7 +373,7 @@ fn changes_of_every_parameter() {
         change: Change::FractionalScaling(ScalingStep::new(parameter(5), 255)),
         finding: Some(finding),
     };
-    assert_eq!(syx::decode(&message, Options::default()), Ok(Sysex::Change(expected)));
+    assert_eq!(syx::decode(&message, CLAMP), Ok(Sysex::Change(expected)));
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(finding)));
 }
 

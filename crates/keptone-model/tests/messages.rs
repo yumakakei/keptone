@@ -40,6 +40,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that take a step beyond its range as the range's end.
+const CLAMP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Clamp,
+};
+
 /// A channel.
 fn channel(number: u8) -> Channel {
     Channel::new(number).expect("a channel")
@@ -236,7 +242,7 @@ fn steps_and_data_out_of_range() {
         ),
     ];
     for (message, change, finding) in cases {
-        let decoded = syx::decode(message, Options::default());
+        let decoded = syx::decode(message, CLAMP);
         let expected = ParameterChange {
             channel: Channel::default(),
             change,
@@ -266,7 +272,7 @@ fn step_of(change: Change) -> Option<u16> {
 fn numbers_beyond_their_scales_are_carried_as_they_came() {
     let keep = Options {
         out_of_range: OutOfRange::Keep,
-        ..Options::default()
+        ..CLAMP
     };
     let read = |message: &[u8], options| match syx::decode(message, options) {
         Ok(Sysex::Change(change)) => change,
@@ -289,7 +295,7 @@ fn numbers_beyond_their_scales_are_carried_as_they_came() {
         (&[0xf0, 0x43, 0x10, 0x18, 0x7f, 2, 1, 2, 44, 0xf7], 300),
     ];
     for (message, step) in numbers {
-        let (kept, clamped) = (read(message, keep), read(message, Options::default()));
+        let (kept, clamped) = (read(message, keep), read(message, CLAMP));
         assert!(
             kept.finding.is_some() && kept.finding == clamped.finding,
             "{message:x?}"
@@ -309,7 +315,7 @@ fn numbers_beyond_their_scales_are_carried_as_they_came() {
     for message in others {
         let kept = read(message, keep);
         assert!(kept.finding.is_some(), "{message:x?}");
-        assert_eq!(kept, read(message, Options::default()));
+        assert_eq!(kept, read(message, CLAMP));
     }
 }
 
@@ -365,11 +371,7 @@ fn what_is_of_no_kind_read_is_refused() {
         &[0xf0, 0x43, 0x30, 0x00, 0xf7],
     ];
     for message in unsupported {
-        assert_eq!(
-            syx::decode(message, Options::default()),
-            Err(Error::Unsupported),
-            "{message:02x?}"
-        );
+        assert_eq!(syx::decode(message, CLAMP), Err(Error::Unsupported), "{message:02x?}");
     }
     let lengths: [&[u8]; 13] = [
         // A change without its data, with two bytes of it, and with no number;
@@ -392,11 +394,7 @@ fn what_is_of_no_kind_read_is_refused() {
         b"\xf0\x43\x20\x7eLM  8973PE!\xf7",
     ];
     for message in lengths {
-        assert_eq!(
-            syx::decode(message, Options::default()),
-            Err(Error::Length),
-            "{message:02x?}"
-        );
+        assert_eq!(syx::decode(message, CLAMP), Err(Error::Length), "{message:02x?}");
     }
 }
 
@@ -503,7 +501,7 @@ fn supplement_changes_at_every_step() {
         change: Change::Supplement(SupplementStep::new(range, 12).expect("a step")),
         finding: Some(finding),
     };
-    assert_eq!(syx::decode(&message, Options::default()), Ok(Sysex::Change(expected)));
+    assert_eq!(syx::decode(&message, CLAMP), Ok(Sysex::Change(expected)));
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(finding)));
 }
 

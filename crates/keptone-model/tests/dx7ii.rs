@@ -40,6 +40,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that take a step beyond its range as the range's end.
+const CLAMP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Clamp,
+};
+
 /// The options that keep a number's step beyond its scale.
 const KEEP: Options = Options {
     accept_bad_checksum: true,
@@ -278,7 +284,7 @@ fn steps_out_of_range() {
     steps[18] = 110;
     steps[19] = 16;
     let message = universal(0, EDIT, &steps);
-    let (performance, findings) = performance_of(&message, Options::default());
+    let (performance, findings) = performance_of(&message, CLAMP);
     let beyond = |number, step| Finding::Dx7iiPerformanceOutOfRange {
         performance: 0,
         parameter: PerformanceParameter::new(number).expect("a parameter"),
@@ -297,7 +303,7 @@ fn steps_out_of_range() {
     steps[7] = 4;
     steps[19] = 4;
     let message = universal(0, SYSTEM, &steps);
-    let (setup, findings) = setup_of(&message, Options::default());
+    let (setup, findings) = setup_of(&message, CLAMP);
     let outside = |byte, step| Finding::SystemOutOfRange {
         parameter: SystemParameter::new(byte).expect("a parameter"),
         step,
@@ -323,7 +329,7 @@ fn numbers_beyond_their_scales_are_kept() {
     steps[27] = 110;
     let message = universal(0, EDIT, &steps);
     let (kept, findings) = performance_of(&message, KEEP);
-    let (clamped, clamped_findings) = performance_of(&message, Options::default());
+    let (clamped, clamped_findings) = performance_of(&message, CLAMP);
     assert_eq!(findings, clamped_findings);
     let numbers = [
         kept.dual_detune.get(),
@@ -352,7 +358,7 @@ fn checksums_and_messages_of_no_kind() {
     let at = message.len() - 2;
     let right = message[at];
     message[at] = (right + 1) & 0x7f;
-    let (_, findings) = performance_of(&message, Options::default());
+    let (_, findings) = performance_of(&message, CLAMP);
     let finding = Finding::UniversalChecksum {
         group: 0,
         expected: right,
@@ -361,7 +367,7 @@ fn checksums_and_messages_of_no_kind() {
     assert_eq!(findings, [finding]);
     let refusing = Options {
         accept_bad_checksum: false,
-        ..Options::default()
+        ..CLAMP
     };
     assert_eq!(syx::decode(&message, refusing), Err(Error::Refused(finding)));
     // Another classification, another data format, and two groups in one
@@ -369,13 +375,13 @@ fn checksums_and_messages_of_no_kind() {
     let steps = random_dx7ii_performance(&mut random);
     for names in [b"LM  8976AE", b"LN  8973PE", b"LM  8073PE"] {
         assert_eq!(
-            syx::decode(&universal(0, names, &steps), Options::default()),
+            syx::decode(&universal(0, names, &steps), CLAMP),
             Err(Error::Unsupported)
         );
     }
     let one = universal(0, EDIT, &steps);
     let two = [&one[..one.len() - 1], &one[4..]].concat();
-    assert_eq!(syx::decode(&two, Options::default()), Err(Error::Unsupported));
+    assert_eq!(syx::decode(&two, CLAMP), Err(Error::Unsupported));
     // No group, a count below the names', a count beyond the bytes, a byte of
     // data too few or too many for the names, and for both system set-ups.
     let lengths: [Vec<u8>; 7] = [
@@ -388,11 +394,7 @@ fn checksums_and_messages_of_no_kind() {
         universal(0, SYSTEM, &[0; 103]),
     ];
     for message in lengths {
-        assert_eq!(
-            syx::decode(&message, Options::default()),
-            Err(Error::Length),
-            "{message:02x?}"
-        );
+        assert_eq!(syx::decode(&message, CLAMP), Err(Error::Length), "{message:02x?}");
     }
 }
 
@@ -435,10 +437,10 @@ fn performance_and_system_changes_at_every_step() {
             change: Change::System(SystemStep::new(parameter, step).expect("a step")),
             finding: None,
         };
-        assert_eq!(syx::decode(&message, Options::default()), Ok(Sysex::Change(expected)));
+        assert_eq!(syx::decode(&message, CLAMP), Ok(Sysex::Change(expected)));
     }
     let message = [0xf0, 0x43, 0x10, 0x19, 64, 20, 0xf7];
-    let decoded = syx::decode(&message, Options::default());
+    let decoded = syx::decode(&message, CLAMP);
     let parameter = SystemParameter::new(0).expect("a parameter");
     let expected = ParameterChange {
         channel: Channel::default(),

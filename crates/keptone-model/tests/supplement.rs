@@ -34,6 +34,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that take a step beyond its range as the range's end.
+const CLAMP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Clamp,
+};
+
 /// The options that keep a number's step beyond its scale.
 const KEEP: Options = Options {
     accept_bad_checksum: true,
@@ -224,7 +230,7 @@ fn unused_bits_of_a_packed_supplement() {
         for bit in 0..7 {
             let mut data = vec![0; 1120];
             data[usize::from(byte)] = 1 << bit;
-            let (_, findings) = supplements_of(&dump(0, 6, &data), Options::default());
+            let (_, findings) = supplements_of(&dump(0, 6, &data), CLAMP);
             let expected = if used & 1 << bit == 0 {
                 vec![Finding::SupplementUnusedBits {
                     supplement: 0,
@@ -253,7 +259,7 @@ fn steps_out_of_range() {
     steps[18] = 4;
     steps[33] = 101;
     let message = dump(0, 5, &steps);
-    let (supplement, findings) = supplement_of(&message, Options::default());
+    let (supplement, findings) = supplement_of(&message, CLAMP);
     assert_eq!(findings, [beyond(0, 16, 13), beyond(0, 18, 4), beyond(0, 33, 101)]);
     assert_eq!(supplement.pitch_bend_range, value(12));
     assert_eq!(supplement.pitch_bend_mode, BendMode::KeyOn);
@@ -266,7 +272,7 @@ fn steps_out_of_range() {
     data[31 * 35 + 6] = 0x0d;
     data[31 * 35 + 7] = 0x1a;
     let message = dump(0, 6, &data);
-    let (supplements, findings) = supplements_of(&message, Options::default());
+    let (supplements, findings) = supplements_of(&message, CLAMP);
     assert_eq!(findings, [beyond(31, 16, 15), beyond(31, 17, 13), beyond(31, 21, 13)]);
     assert_eq!(supplements[31].portamento_step, value(12));
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
@@ -282,7 +288,7 @@ fn numbers_beyond_their_scales_are_kept() {
     steps[33] = 101;
     let message = dump(0, 5, &steps);
     let (kept, findings) = supplement_of(&message, KEEP);
-    let (clamped, clamped_findings) = supplement_of(&message, Options::default());
+    let (clamped, clamped_findings) = supplement_of(&message, CLAMP);
     assert_eq!(findings, clamped_findings);
     let numbers = [kept.pitch_bend_range.get(), kept.breath_controller_pitch_bias.get()];
     assert_eq!(numbers.map(f64::to_bits), [13.0_f64, 101.0].map(f64::to_bits));
@@ -304,7 +310,7 @@ fn numbers_beyond_their_scales_are_kept() {
     data[31 * 35 + 7] = 0x1a;
     let message = dump(0, 6, &data);
     let (kept, findings) = supplements_of(&message, KEEP);
-    assert_eq!(findings, supplements_of(&message, Options::default()).1);
+    assert_eq!(findings, supplements_of(&message, CLAMP).1);
     let last = &kept[31];
     let numbers = [
         last.pitch_bend_range.get(),
@@ -354,15 +360,12 @@ fn byte_counts_of_no_dump() {
     // byte of data too few.
     for (format, count) in [(5, 155), (6, 4096)] {
         let data = vec![0; count];
-        assert_eq!(
-            syx::decode(&dump(0, format, &data), Options::default()),
-            Err(Error::Length)
-        );
+        assert_eq!(syx::decode(&dump(0, format, &data), CLAMP), Err(Error::Length));
     }
     for (format, count) in [(5, 49), (6, 1120)] {
         let mut message = dump(0, format, &vec![0; count]);
         message.remove(6);
-        assert_eq!(syx::decode(&message, Options::default()), Err(Error::Length));
+        assert_eq!(syx::decode(&message, CLAMP), Err(Error::Length));
     }
 }
 

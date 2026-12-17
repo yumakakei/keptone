@@ -28,6 +28,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that take a step beyond its range as the range's end.
+const CLAMP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Clamp,
+};
+
 /// The options that keep a number's step beyond its scale.
 const KEEP: Options = Options {
     accept_bad_checksum: true,
@@ -283,11 +289,11 @@ fn wrong_checksums_are_reported() {
             expected: right,
             found: wrong,
         };
-        let dump = dump_in(syx::decode(&message, Options::default()).expect("a dump"));
+        let dump = dump_in(syx::decode(&message, CLAMP).expect("a dump"));
         assert_eq!(dump.findings, [finding]);
         let refusing = Options {
             accept_bad_checksum: false,
-            ..Options::default()
+            ..CLAMP
         };
         assert_eq!(syx::decode(&message, refusing), Err(Error::Refused(finding)));
         // Written again, the dump has its right checksum.
@@ -313,7 +319,7 @@ fn steps_out_of_range_are_clamped_or_refused() {
         steps[number] = step;
     }
     let message = dump(0, 0, &steps);
-    let dump = dump_in(syx::decode(&message, Options::default()).expect("a dump"));
+    let dump = dump_in(syx::decode(&message, CLAMP).expect("a dump"));
     let findings: Vec<Finding> = beyond
         .iter()
         .map(|&(number, step)| Finding::OutOfRange {
@@ -332,13 +338,25 @@ fn steps_out_of_range_are_clamped_or_refused() {
     assert_eq!(voice.transpose, value(48));
     let rejecting = Options {
         out_of_range: OutOfRange::Reject,
-        ..Options::default()
+        ..CLAMP
     };
     assert_eq!(syx::decode(&message, rejecting), Err(Error::Refused(findings[0])));
     // Written again, the dump is valid.
     let (written, _) = syx::write_voice(&voice, Channel::default(), Rounding::Nearest);
     let again = dump_in(syx::decode(&written, STRICT).expect("a valid dump"));
     assert_eq!(voice_of(again), voice);
+}
+
+#[test]
+fn numbers_beyond_their_scales_are_kept_by_default() {
+    assert_eq!(OutOfRange::default(), OutOfRange::Keep);
+    assert_eq!(Options::default(), KEEP);
+    let mut steps = random_steps(&mut SplitMix64(70));
+    steps[0] = 100;
+    let read = voice_of(dump_in(
+        syx::decode(&dump(0, 0, &steps), Options::default()).expect("a dump"),
+    ));
+    assert_eq!(read.operators[5].envelope.rates[0].get().to_bits(), 100.0_f64.to_bits());
 }
 
 #[test]
@@ -351,7 +369,7 @@ fn numbers_beyond_their_scales_are_kept() {
     }
     let message = dump(0, 0, &steps);
     let kept = dump_in(syx::decode(&message, KEEP).expect("a dump"));
-    let clamped = dump_in(syx::decode(&message, Options::default()).expect("a dump"));
+    let clamped = dump_in(syx::decode(&message, CLAMP).expect("a dump"));
     assert_eq!(kept.findings, clamped.findings);
     let (kept, clamped) = (voice_of(kept), voice_of(clamped));
     // R1, the detune and the transposition, numbers, take their steps beyond
@@ -399,7 +417,7 @@ fn packed_bytes_out_of_range_are_clamped_or_refused() {
     message[byte(31, 85 + 14)] = 0x7f;
     let at = message.len() - 2;
     message[at] = common::checksum(&message[6..at]);
-    let dump = dump_in(syx::decode(&message, Options::default()).expect("a dump"));
+    let dump = dump_in(syx::decode(&message, CLAMP).expect("a dump"));
     let expected = [
         Finding::UnusedBits {
             voice: 0,
@@ -434,7 +452,7 @@ fn packed_bytes_out_of_range_are_clamped_or_refused() {
     assert_eq!(voices[31].operators[0].output_level, value(99));
     let rejecting = Options {
         out_of_range: OutOfRange::Reject,
-        ..Options::default()
+        ..CLAMP
     };
     assert_eq!(syx::decode(&message, rejecting), Err(Error::Refused(expected[0])));
     // Written again, the bank is valid, and holds the same voices.
@@ -447,7 +465,7 @@ fn packed_bytes_out_of_range_are_clamped_or_refused() {
 
 #[test]
 fn messages_that_are_not_dumps() {
-    let options = Options::default();
+    let options = CLAMP;
     let mut random = SplitMix64(9);
     let voice = random_voice(&mut random, 0);
     assert_eq!(syx::decode(&[], options), Err(Error::NotSysEx));
@@ -514,7 +532,7 @@ fn files_are_scanned_for_every_message() {
     add(&mut file, &voice, 163);
     // And one cut short by the end of the file.
     add(&mut file, &[0xf0, 0x43, 0x00], 3);
-    let messages: Vec<syx::Message> = syx::read(&file, Options::default()).collect();
+    let messages: Vec<syx::Message> = syx::read(&file, CLAMP).collect();
     let found: Vec<(usize, usize)> = messages
         .iter()
         .map(|message| (message.offset, message.length))
@@ -550,8 +568,8 @@ fn files_are_scanned_for_every_message() {
     assert_eq!(dump.channel.get(), 2);
     assert!(matches!(dump.content, Content::Bank(_)));
     // A file of nothing, and of no message.
-    assert_eq!(syx::read(&[], Options::default()).count(), 0);
-    assert_eq!(syx::read(b"no message here", Options::default()).count(), 0);
+    assert_eq!(syx::read(&[], CLAMP).count(), 0);
+    assert_eq!(syx::read(b"no message here", CLAMP).count(), 0);
 }
 
 #[test]

@@ -222,7 +222,11 @@ pub const SPECS: [Spec; COUNT] = [
     choice("output.carrier_normalization", &["none", "count", "sqrt-count"]),
     choice("output.channels", &["stereo", "mono"]),
     switch("syx.accept_bad_checksum", true),
-    choice("syx.out_of_range", &["clamp", "reject", "keep"]),
+    Spec {
+        name: "syx.out_of_range",
+        kind: Kind::Choice(&["clamp", "reject", "keep"]),
+        default: Value::Choice(2),
+    },
     choice("syx.export_rounding", &["nearest", "floor"]),
     choice("syx.performance_sensitivity", &["linear", "firmware"]),
     count("json.max_depth", 0, 64),

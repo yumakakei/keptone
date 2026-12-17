@@ -57,7 +57,7 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `output.carrier_normalization` | none | none / count / sqrt-count | 14 |
 | `output.channels` | stereo | stereo / mono | 14 |
 | `syx.accept_bad_checksum` | true | bool | DESIGN §11.2 |
-| `syx.out_of_range` | clamp | clamp / reject / keep | DESIGN §11.2 |
+| `syx.out_of_range` | keep | clamp / reject / keep | DESIGN §11.2 |
 | `syx.export_rounding` | nearest | nearest / floor | DESIGN §7.4 |
 | `syx.performance_sensitivity` | linear | linear / firmware | 7.4 |
 | `json.max_depth` | 64 | ≥ 0 | DESIGN §11.1 |

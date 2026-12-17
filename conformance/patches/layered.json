@@ -43,7 +43,7 @@
     "output.carrier_normalization": "count",
     "output.channels": "stereo",
     "syx.accept_bad_checksum": true,
-    "syx.out_of_range": "clamp",
+    "syx.out_of_range": "keep",
     "syx.export_rounding": "nearest",
     "syx.performance_sensitivity": "linear",
     "json.max_depth": 64,

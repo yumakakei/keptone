@@ -453,7 +453,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             accept_bad_checksum: true,
-            out_of_range: OutOfRange::Clamp,
+            out_of_range: OutOfRange::Keep,
         }
     }
 }
@@ -465,15 +465,16 @@ pub enum OutOfRange {
     /// A step beyond its parameter's range is taken as the range's end, the
     /// largest step, bits that a packed byte leaves unused are ignored, and a
     /// switch's data other than 0 is taken as pressed, as the DX7's firmware
-    /// takes it \[AJXS-ROM\]: the default.
-    #[default]
+    /// takes it \[AJXS-ROM\].
     Clamp,
     /// The message is refused.
     Reject,
     /// A step of a number beyond its scale is taken as the number's value,
     /// beyond the scale too, as the native state holds such a number
     /// (docs/MATH.md §0.5): a dump's number takes it, and a parameter change
-    /// carries it as it came. Anything else is taken as `Clamp` takes it.
+    /// carries it as it came. Anything else is taken as `Clamp` takes it: the
+    /// default.
+    #[default]
     Keep,
 }
 

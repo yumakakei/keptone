@@ -37,6 +37,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that take a step beyond its range as the range's end.
+const CLAMP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Clamp,
+};
+
 /// The options that keep a number's step beyond its scale.
 const KEEP: Options = Options {
     accept_bad_checksum: true,
@@ -243,7 +249,7 @@ fn one_performance_under_format_two() {
     let steps = random_performance_steps(&mut random);
     let (under_one, _) = performance_of(&dump(5, 1, &steps), STRICT);
     // Read under every option, and reported; written under 1.
-    for options in [Options::default(), STRICT] {
+    for options in [CLAMP, STRICT] {
         let (under_two, findings) = performance_of(&dump(5, 2, &steps), options);
         assert_eq!(under_two, under_one);
         assert_eq!(findings, [Finding::PerformanceFormat]);
@@ -261,7 +267,7 @@ fn steps_and_bits_out_of_range() {
     steps[39] = 16;
     steps[61] = 2;
     let message = dump(0, 1, &steps);
-    let (performance, findings) = performance_of(&message, Options::default());
+    let (performance, findings) = performance_of(&message, CLAMP);
     let beyond = |performance, number, step| Finding::PerformanceOutOfRange {
         performance,
         parameter: parameter(number),
@@ -284,7 +290,7 @@ fn steps_and_bits_out_of_range() {
     data[63 * 64 + 8] = 0x7f;
     data[63 * 64 + 33] = 0x10;
     let message = dump(0, 2, &data);
-    let (performances, findings) = performances_of(&message, Options::default());
+    let (performances, findings) = performances_of(&message, CLAMP);
     let unused = |byte, bits| Finding::PerformanceUnusedBits {
         performance: 63,
         byte,
@@ -325,7 +331,7 @@ fn unused_bits_of_a_packed_performance() {
         for bit in 0..7 {
             let mut data = vec![0; 4096];
             data[usize::from(byte)] = 1 << bit;
-            let (_, findings) = performances_of(&dump(0, 2, &data), Options::default());
+            let (_, findings) = performances_of(&dump(0, 2, &data), CLAMP);
             let expected = if used & 1 << bit == 0 {
                 vec![Finding::PerformanceUnusedBits {
                     performance: 0,
@@ -394,7 +400,7 @@ fn numbers_beyond_their_scales_are_kept() {
     steps[61] = 2;
     let message = dump(0, 1, &steps);
     let (kept, findings) = performance_of(&message, KEEP);
-    let (clamped, clamped_findings) = performance_of(&message, Options::default());
+    let (clamped, clamped_findings) = performance_of(&message, CLAMP);
     assert_eq!(findings, clamped_findings);
     let numbers = [
         kept.sides[0].pitch_bend_range.get(),
@@ -554,7 +560,7 @@ fn the_condition_acknowledge() {
     let mut beyond = data;
     beyond[13] = 16;
     let message = dump(0, 0x7d, &beyond);
-    let (Content::Condition(condition), findings) = content_of(&message, Options::default()) else {
+    let (Content::Condition(condition), findings) = content_of(&message, CLAMP) else {
         panic!("not a condition acknowledge");
     };
     assert_eq!(findings, [Finding::ConditionChannel { channel: 16 }]);
@@ -571,15 +577,12 @@ fn byte_counts_of_no_dump() {
     // count of another kind's, or one byte of data too few.
     for (format, count) in [(1, 4096), (2, 155), (0x7d, 94)] {
         let data = vec![0; count];
-        assert_eq!(
-            syx::decode(&dump(0, format, &data), Options::default()),
-            Err(Error::Length)
-        );
+        assert_eq!(syx::decode(&dump(0, format, &data), CLAMP), Err(Error::Length));
     }
     for (format, count) in [(1, 94), (2, 4096), (0x7d, 16)] {
         let mut message = dump(0, format, &vec![0; count]);
         message.remove(6);
-        assert_eq!(syx::decode(&message, Options::default()), Err(Error::Length));
+        assert_eq!(syx::decode(&message, CLAMP), Err(Error::Length));
     }
 }
 

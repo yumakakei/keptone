@@ -34,6 +34,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that take a step beyond its range as the range's end.
+const CLAMP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Clamp,
+};
+
 /// The options that keep a number's step beyond its scale.
 const KEEP: Options = Options {
     accept_bad_checksum: true,
@@ -159,7 +165,7 @@ fn steps_beyond_the_largest() {
         step,
     };
     let message = universal(0, EDIT, &data);
-    let (tuning, findings) = tuning_of(&message, Options::default());
+    let (tuning, findings) = tuning_of(&message, CLAMP);
     assert_eq!(
         findings,
         [beyond(0, 5, 10880), beyond(0, 6, 10795), beyond(0, 8, 16383)]
@@ -169,7 +175,7 @@ fn steps_beyond_the_largest() {
     // In a cartridge, by the place of its micro tuning.
     let zero = micro_tuning_bytes(&[0; 128]);
     let message = universal_groups(0, CARTRIDGE, &[zero.clone(), zero, data]);
-    let (_, findings) = tunings_of(&message, Options::default());
+    let (_, findings) = tunings_of(&message, CLAMP);
     assert_eq!(
         findings,
         [beyond(2, 5, 10880), beyond(2, 6, 10795), beyond(2, 8, 16383)]
@@ -184,7 +190,7 @@ fn steps_beyond_the_largest_are_kept() {
     data[10..18].copy_from_slice(&[85, 0, 84, 43, 84, 42, 127, 127]);
     let message = universal(0, EDIT, &data);
     let (kept, findings) = tuning_of(&message, KEEP);
-    let (clamped, clamped_findings) = tuning_of(&message, Options::default());
+    let (clamped, clamped_findings) = tuning_of(&message, CLAMP);
     assert_eq!(findings, clamped_findings);
     let pitches = kept.keys[5..9].iter().map(|pitch| pitch.get().to_bits());
     assert!(pitches.eq([10880.0_f64, 10795.0, 10794.0, 16383.0].map(f64::to_bits)));
@@ -210,14 +216,14 @@ fn names_groups_and_lengths() {
         [&one[..one.len() - 1], &universal(0, EDIT, &data)[4..]].concat(),
     ];
     for message in unsupported {
-        assert_eq!(syx::decode(&message, Options::default()), Err(Error::Unsupported));
+        assert_eq!(syx::decode(&message, CLAMP), Err(Error::Unsupported));
     }
     // A wrong checksum in a cartridge's third group.
     let mut message = universal_groups(0, CARTRIDGE, &vec![data.clone(); 4]);
     let at = 4 + 3 * 269 - 1;
     let right = message[at];
     message[at] = (right + 1) & 0x7f;
-    let (_, findings) = tunings_of(&message, Options::default());
+    let (_, findings) = tunings_of(&message, CLAMP);
     let finding = Finding::UniversalChecksum {
         group: 2,
         expected: right,
@@ -226,7 +232,7 @@ fn names_groups_and_lengths() {
     assert_eq!(findings, [finding]);
     let refusing = Options {
         accept_bad_checksum: false,
-        ..Options::default()
+        ..CLAMP
     };
     assert_eq!(syx::decode(&message, refusing), Err(Error::Refused(finding)));
     // A byte of data too few and too many, in the edit buffer and in a
@@ -237,13 +243,13 @@ fn names_groups_and_lengths() {
         universal_groups(0, CARTRIDGE, &[data.clone(), data[..255].to_vec()]),
     ];
     for message in lengths {
-        assert_eq!(syx::decode(&message, Options::default()), Err(Error::Length));
+        assert_eq!(syx::decode(&message, CLAMP), Err(Error::Length));
     }
     // Of no micro tuning, a cartridge's dump has no group, which is no dump;
     // of more than 64, it is written 64 to a message.
     let (written, _) = syx::write_micro_tunings(&[], channel(0), Rounding::Nearest);
     assert_eq!(written, [0xf0, 0x43, 0x00, 0x7e, 0xf7]);
-    assert_eq!(syx::decode(&written, Options::default()), Err(Error::Length));
+    assert_eq!(syx::decode(&written, CLAMP), Err(Error::Length));
     let (tuning, _) = tuning_of(&universal(0, EDIT, &data), STRICT);
     let (written, _) = syx::write_micro_tunings(&vec![tuning.clone(); 65], channel(0), Rounding::Nearest);
     let first = universal_groups(0, CARTRIDGE, &vec![data.clone(); 64]);
@@ -265,7 +271,7 @@ fn a_cartridge_of_any_number_is_read_whole_and_written_64_to_a_message() {
     let right = message[at];
     let wrong = (right + 1) & 0x7f;
     message[at] = wrong;
-    let (mut tunings, findings) = tunings_of(&message, Options::default());
+    let (mut tunings, findings) = tunings_of(&message, CLAMP);
     let sum = Finding::UniversalChecksum {
         group: 300,
         expected: right,
@@ -332,7 +338,7 @@ fn changes_of_every_key() {
         change: Change::MicroTuning(largest),
         finding: Some(finding),
     };
-    assert_eq!(syx::decode(&message, Options::default()), Ok(Sysex::Change(expected)));
+    assert_eq!(syx::decode(&message, CLAMP), Ok(Sysex::Change(expected)));
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(finding)));
 }
 
