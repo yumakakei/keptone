@@ -171,6 +171,44 @@ fn the_engine_at_m_runs_as_at_its_rate_through_its_decimators() {
 /// and 192 kHz; under `fir` the whole number above their delay, 51, 31, 10
 /// and 8; at M = 4 as their designs give it; and 0 at M = 1.
 #[test]
+fn the_decimators_flush_below_engine_flush_below() {
+    // At `engine.flush_below` binary64's largest every state of the decimators
+    // is set to 0 after each of their samples, so that the render is another
+    // than the default's; at the default the same render as at 2⁻⁵⁰⁰ given
+    // (MATH §13.4).
+    for filter in [0_u8, 1] {
+        let render_at = |below: Option<f64>| {
+            let mut changes = vec![
+                ("engine.oversampling", Value::Integer(2)),
+                ("resample.filter", Value::Choice(filter)),
+            ];
+            if let Some(below) = below {
+                changes.push(("engine.flush_below", Value::Number(below)));
+            }
+            let mut engine = Engine::new(&settings(&changes), 48_000.0, &[played()]).expect("an engine");
+            render(
+                &mut engine,
+                &[(0, note(60, true)), (2000, note(60, false))],
+                4000,
+                &[4000],
+            )
+        };
+        let default = render_at(None);
+        let given = render_at(Some(f64::from_bits((1023 - 500) << 52)));
+        let largest = render_at(Some(f64::MAX));
+        assert!(
+            default.iter().zip(&given).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "filter {filter}"
+        );
+        assert!(largest.iter().all(|value| value.is_finite()), "filter {filter}");
+        assert!(
+            default.iter().zip(&largest).any(|(a, b)| a.to_bits() != b.to_bits()),
+            "filter {filter}"
+        );
+    }
+}
+
+#[test]
 fn the_latency_is_the_decimators_delay() {
     let rates = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
     for (host, (elliptic, windowed)) in rates.into_iter().zip([(3, 51), (3, 31), (2, 10), (1, 8)]) {

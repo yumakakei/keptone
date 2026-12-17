@@ -33,6 +33,9 @@ const SUBNORMAL: f64 = f64::from_bits(2);
 /// `feedback.max_iterations`'s default (MATH §17).
 const ITERATIONS: u64 = 16;
 
+/// 2⁻⁵⁰⁰, `engine.flush_below`'s default (MATH §17).
+const TINY: f64 = f64::from_bits(0x20b0_0000_0000_0000);
+
 /// The default of `feedback.tau_s`, 1.5/49096 s (MATH §17).
 const TAU_S: f64 = 1.5 / 49_096.0;
 
@@ -288,21 +291,30 @@ fn the_feedback_gives_these_exactly() {
     let a = 1.0 / (2.0 * TAU_S * rate);
     let expected = a * (sin2pi(0.1) + sin2pi(0.2)) / (1.0 + a);
     assert!((plain.lagged() - expected).abs() <= 8.0 * U);
-    // Tiny states are flushed to 0.
+    // States below the threshold, `engine.flush_below`, are flushed to 0; at a
+    // threshold of 0, or one no larger than they are, they stay.
     let mut tiny = Relaxation::new();
     tiny.output(|_| (0.25, 1e-200), 1, 0.0, TAU_S, rate, ITERATIONS);
     assert!(tiny.lagged() > 0.0);
     tiny.output(|_| (0.25, 0.0), 1, 0.0, TAU_S, rate, ITERATIONS);
-    tiny.flush();
+    let mut kept = tiny;
+    kept.flush(0.0);
+    kept.flush(kept.lagged());
+    assert_eq!(kept.lagged().to_bits(), tiny.lagged().to_bits());
+    tiny.flush(TINY);
     assert_eq!(tiny.lagged(), 0.0);
     let mut faint = Discrete::new();
     faint.output(0.25, 1e-160, 0.0);
     faint.output(0.25, 1e-160, 0.0);
-    faint.flush();
-    // κ large enough that the outputs before would turn the phase by a quarter
-    // had they stayed.
+    let mut stays = faint;
+    faint.flush(TINY);
+    stays.flush(0.0);
+    // κ large enough that the outputs before turn the phase by a quarter where
+    // they stay.
     let after = faint.output(0.25, 1.0, 2.5e159);
     assert_eq!(after, sin2pi(0.25));
+    let turned = stays.output(0.25, 1.0, 2.5e159);
+    assert_eq!(turned, sin2pi(0.5));
 }
 
 #[test]

@@ -58,7 +58,8 @@
     "feedback.series_taper": 0.1,
     "feedback.series_blend": 0.05,
     "adaa.droop_eq_max_db": 6,
-    "adaa.droop_eq_tolerance_db": 0.01
+    "adaa.droop_eq_tolerance_db": 0.01,
+    "engine.flush_below": 3.054936363499605e-151
   },
   "tuning": {
     "scale": null,

@@ -51,9 +51,6 @@ use crate::configuration::{Feedback, FeedbackModel};
 use crate::feedback::{self, Band, Fed};
 use crate::pieces::copied;
 
-/// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
-const TINY: f64 = f64::from_bits((1023 - 500) << 52);
-
 /// A feedback stage's lag of the relaxation over an engine sample (MATH §9.6):
 /// τ, at the larger of the stage's loop gains' magnitudes at the sample's two
 /// ends, and the substeps' count, `feedback.max_substeps` at most times
@@ -2196,11 +2193,11 @@ impl Memory {
         self.before.fill(0.0);
     }
 
-    /// Sets each state whose magnitude lies below 2⁻⁵⁰⁰ to 0, as MATH §13.4
-    /// does at every engine sample.
-    pub fn flush(&mut self) {
+    /// Sets each state whose magnitude lies below a threshold to 0, as MATH
+    /// §13.4 does at every engine sample below `engine.flush_below`.
+    pub fn flush(&mut self, below: f64) {
         for state in self.lagged.iter_mut().chain(self.before.iter_mut()) {
-            if state.abs() < TINY {
+            if state.abs() < below {
                 *state = 0.0;
             }
         }

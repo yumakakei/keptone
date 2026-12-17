@@ -40,9 +40,6 @@ const U: f64 = f64::EPSILON / 2.0;
 /// 1/(2π): where |Θ| = 1 in turns, below which the stopping rule is absolute.
 const ONE_RADIAN: f64 = 1.0 / TAU;
 
-/// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
-const TINY: f64 = f64::from_bits((1023 - 500) << 52);
-
 /// κ of MATH §9.1 in turns per unit of output at a FB: 2^(FB − 8) at FB 1 to 7,
 /// and at the whole FBs above as that formula gives them; linear between
 /// whole FBs (§0.6), from 0 at FB 0; and along its first step below 0, where κ
@@ -314,11 +311,11 @@ impl Discrete {
         output
     }
 
-    /// Sets each output before whose magnitude lies below 2⁻⁵⁰⁰ to 0, as MATH
-    /// §13.4 does at every engine sample.
-    pub fn flush(&mut self) {
+    /// Sets each output before whose magnitude lies below a threshold to 0, as
+    /// MATH §13.4 does at every engine sample below `engine.flush_below`.
+    pub fn flush(&mut self, below: f64) {
         for state in [&mut self.previous, &mut self.before] {
-            if state.abs() < TINY {
+            if state.abs() < below {
                 *state = 0.0;
             }
         }
@@ -446,10 +443,10 @@ impl Relaxation {
         finite(gain * sin2pi(finite(kappa.mul_add(self.lagged, phase))))
     }
 
-    /// Sets Y to 0 where its magnitude lies below 2⁻⁵⁰⁰, as MATH §13.4 does at
-    /// every engine sample.
-    pub fn flush(&mut self) {
-        if self.lagged.abs() < TINY {
+    /// Sets Y to 0 where its magnitude lies below a threshold, as MATH §13.4
+    /// does at every engine sample below `engine.flush_below`.
+    pub fn flush(&mut self, below: f64) {
+        if self.lagged.abs() < below {
             self.lagged = 0.0;
         }
     }

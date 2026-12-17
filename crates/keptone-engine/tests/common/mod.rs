@@ -164,7 +164,8 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             "feedback.series_taper"
             | "feedback.series_blend"
             | "adaa.droop_eq_max_db"
-            | "adaa.droop_eq_tolerance_db" => continue,
+            | "adaa.droop_eq_tolerance_db"
+            | "engine.flush_below" => continue,
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),

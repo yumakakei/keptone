@@ -595,20 +595,26 @@ fn a_memory_is_renewed_where_its_component_changes() {
     assert_ne!(goes_on[5], started[5], "the lag moves");
     going.renew();
     assert_eq!(lagging(&one, &mut going, true)[5], started[5]);
-    // flush sets states below 2⁻⁵⁰⁰ to 0 and keeps the others.
+    // flush sets states below its threshold, 2⁻⁵⁰⁰ by default, to 0 and keeps
+    // the others; at 0 it sets none.
     let mut tiny = Memory::new(6, 1).expect("memory");
     let quiet = |_: usize| (0.25, 1e-200);
     let mut outputs = [0.0; 6];
     one.output(&mut tiny, quiet, &settings, None, &mut outputs);
     one.output(&mut tiny, quiet, &settings, None, &mut outputs);
     let mut flushed = tiny.clone();
-    flushed.flush();
+    flushed.flush(f64::from_bits(0x20b0_0000_0000_0000));
     assert_ne!(flushed, tiny);
+    let mut none = tiny.clone();
+    none.flush(0.0);
+    assert_eq!(none, tiny);
     let mut loud = Memory::new(6, 1).expect("memory");
     one.output(&mut loud, at, &settings, None, &mut outputs);
     let mut unchanged = loud.clone();
-    unchanged.flush();
+    unchanged.flush(f64::from_bits(0x20b0_0000_0000_0000));
     assert_eq!(unchanged, loud);
+    unchanged.flush(f64::MAX);
+    assert_ne!(unchanged, loud);
 }
 
 #[test]

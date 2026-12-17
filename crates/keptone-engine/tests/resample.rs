@@ -242,6 +242,42 @@ fn tiny_states_are_flushed_to_zero() {
             assert!(decimators.push(0.0).is_none_or(|y| y == 0.0));
         }
     }
+    // At a threshold of 0 the elliptic stages' states decay on through the
+    // subnormals, which the default's flush spares them, and a windowed stage
+    // keeps an input of any size; at binary64's largest every state is 0 once
+    // its sample's output is given.
+    let mut elliptic_kept = Decimators::elliptic(&elliptic.stages)
+        .expect("memory")
+        .flushing_below(0.0);
+    elliptic_kept.push(1.0);
+    let mut subnormal = false;
+    for _ in 0..(1 << 16) {
+        if let Some(y) = elliptic_kept.push(0.0) {
+            subnormal |= y != 0.0 && y.abs() < f64::MIN_POSITIVE;
+        }
+    }
+    assert!(subnormal, "no output reached the subnormals");
+    let faint = f64::MIN_POSITIVE / 4.0;
+    let mut windowed_kept = Decimators::windowed(&windowed.stages)
+        .expect("memory")
+        .flushing_below(0.0);
+    windowed_kept.push(faint);
+    assert!(!windowed_kept.holds_zero());
+    let mut windowed_flushed = Decimators::windowed(&windowed.stages).expect("memory");
+    windowed_flushed.push(faint);
+    assert!(windowed_flushed.holds_zero());
+    for mut decimators in [
+        Decimators::elliptic(&elliptic.stages)
+            .expect("memory")
+            .flushing_below(f64::MAX),
+        Decimators::windowed(&windowed.stages)
+            .expect("memory")
+            .flushing_below(f64::MAX),
+    ] {
+        decimators.push(1.0);
+        decimators.push(0.0);
+        assert!(decimators.holds_zero());
+    }
 }
 
 /// An input below 2⁻⁵⁰⁰ leaves no state: the elliptic stages' sections and

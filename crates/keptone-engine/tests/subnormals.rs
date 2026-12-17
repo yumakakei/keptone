@@ -388,6 +388,45 @@ fn the_feedback_s_states_fall_to_0_with_the_phases_standing_and_never_reach_a_su
 }
 
 #[test]
+fn the_flush_takes_its_threshold_from_engine_flush_below() {
+    // The DX7's recurrence at FB 1 and gains of 10⁻⁹, its outputs falling by
+    // some 2⁻¹⁷ a sample once its phases stand at 0, as the first decay plays
+    // it: at `engine.flush_below` 0 its states fall through the subnormals to
+    // 0, which the default's flush spares them, and at 2⁻¹⁰⁰ no state lies
+    // between 0 and that after any sample (MATH §13.4).
+    let low = f64::from_bits((1023 - 100) << 52);
+    for (below, through) in [(0.0, true), (low, false)] {
+        let changes = [
+            ("feedback.model", choice("feedback.model", "dx7-discrete")),
+            ("voice.count", Value::Integer(1)),
+            ("engine.flush_below", Value::Number(below)),
+        ];
+        let moving = feedback_part(1, 1.0, 1.0, 1.0, false);
+        let standing = feedback_part(1, 1.0, 1.0, 1.0, true);
+        let mut engine = Engine::new(&settings(&changes), 48_000.0, &[moving]).expect("an engine");
+        let mut patches = [CompiledPart::new(&standing, engine.configuration())];
+        let events = [
+            (0, note(true)),
+            (1000, Kind::Patch { part: 0, index: 0 }),
+            (1100, note(false)),
+            (1200, note(true)),
+        ];
+        let mut subnormal = false;
+        each_sample(&mut engine, (&events, &mut patches), 3000, |engine, n| {
+            for state in states(engine) {
+                assert!(
+                    state == 0.0 || state.abs() >= below,
+                    "{below:e}, sample {n}: a state of {state:e}"
+                );
+                subnormal |= state != 0.0 && state.abs() < f64::MIN_POSITIVE;
+            }
+        });
+        assert_eq!(subnormal, through, "{below:e}");
+        assert!(states(&engine).iter().all(|&state| state == 0.0), "{below:e}");
+    }
+}
+
+#[test]
 fn a_decay_to_level_0_under_the_deepest_amplitude_modulation_reaches_no_subnormal() {
     // The voice ends some 0.96 s after its key-on.
     for (rate, samples) in [(8000.0, 9000), (48_000.0, 50_000)] {

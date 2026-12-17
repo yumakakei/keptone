@@ -256,7 +256,7 @@ def default(written: str, cell: str) -> object:
         return "auto"
     if written.startswith(("an integer", "a power")):
         return int(cell)
-    powers = {"2⁻⁵³": 2.0**-53, "2⁻¹⁰": 2.0**-10}
+    powers = {"2⁻⁵³": 2.0**-53, "2⁻¹⁰": 2.0**-10, "2⁻⁵⁰⁰": 2.0**-500}
     if cell in powers:
         return powers[cell]
     numerator, _, denominator = cell.partition("/")

@@ -54,6 +54,7 @@ fn number_of(text: &str) -> f64 {
     match text.as_str() {
         "2⁻⁵³" => 2.0_f64.powi(-53),
         "2⁻¹⁰" => 2.0_f64.powi(-10),
+        "2⁻⁵⁰⁰" => 2.0_f64.powi(-500),
         _ => match text.split_once('/') {
             Some((numerator, denominator)) => {
                 numerator.parse::<f64>().expect("a numerator") / denominator.parse::<f64>().expect("a denominator")
@@ -147,6 +148,7 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("feedback.series_blend"), Some(54));
     assert_eq!(settings::number_of("adaa.droop_eq_max_db"), Some(55));
     assert_eq!(settings::number_of("adaa.droop_eq_tolerance_db"), Some(56));
+    assert_eq!(settings::number_of("engine.flush_below"), Some(57));
     // A renamed setting keeps its place in the table.
     assert_eq!(settings::number_of("output.passband_hz"), Some(26));
 }
@@ -238,6 +240,9 @@ fn each_setting_takes_its_values() {
         ("adaa.droop_eq_max_db", Value::Number(0.0), false),
         ("adaa.droop_eq_tolerance_db", Value::Number(1e-6), true),
         ("adaa.droop_eq_tolerance_db", Value::Number(-0.01), false),
+        ("engine.flush_below", Value::Number(0.0), true),
+        ("engine.flush_below", Value::Number(f64::MAX), true),
+        ("engine.flush_below", Value::Number(-f64::MIN_POSITIVE), false),
     ];
     for (name, value, takes) in cases {
         let before = settings.clone();

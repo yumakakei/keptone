@@ -2190,10 +2190,10 @@ impl Voice {
         })
     }
 
-    /// Sets its feedback's states below 2⁻⁵⁰⁰ in magnitude to 0, as MATH §13.4
-    /// does at every engine sample.
-    pub fn flush(&mut self) {
-        self.memory.flush();
+    /// Sets its feedback's states below a threshold in magnitude to 0, as MATH
+    /// §13.4 does at every engine sample below `engine.flush_below`.
+    pub fn flush(&mut self, below: f64) {
+        self.memory.flush(below);
     }
 
     /// What its feedback keeps from one sample to the next (MATH §9.6, §9.7),

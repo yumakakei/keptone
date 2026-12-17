@@ -1506,12 +1506,14 @@ impl Engine {
     }
 
     /// At every sample, after its output, the voices' feedback states below
-    /// 2⁻⁵⁰⁰ are set to 0 (MATH §13.4), so that none keeps a subnormal from
-    /// one sample to the next, however fast it decays.
+    /// `engine.flush_below`, 2⁻⁵⁰⁰ by default, are set to 0 (MATH §13.4), so
+    /// that none keeps a subnormal from one sample to the next, however fast it
+    /// decays.
     fn flush(&mut self) {
+        let below = self.configuration.flush_below;
         for part in &mut self.parts {
             for slot in &mut part.slots {
-                slot.voice.flush();
+                slot.voice.flush(below);
             }
         }
     }

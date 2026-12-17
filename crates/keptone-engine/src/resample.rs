@@ -27,12 +27,13 @@ use crate::binary64::finite;
 use crate::configuration::{Configuration, Filter};
 use crate::graph::alignment::need;
 
-/// 2⁻⁵⁰⁰, below which a state is flushed to 0 (MATH §13.4).
+/// 2⁻⁵⁰⁰, `engine.flush_below`'s default, below which a state is flushed to 0
+/// (MATH §13.4) where the decimators are given no other threshold.
 const TINY: f64 = f64::from_bits((1023 - 500) << 52);
 
-/// A state of magnitude below 2⁻⁵⁰⁰ taken as 0, others as they are.
-fn flushed(state: f64) -> f64 {
-    if state.abs() < TINY { 0.0 } else { state }
+/// A state of magnitude below a threshold taken as 0, others as they are.
+fn flushed(state: f64, below: f64) -> f64 {
+    if state.abs() < below { 0.0 } else { state }
 }
 
 /// One first-order allpass section (a + z⁻¹)/(1 + az⁻¹) of a path, at the
@@ -109,8 +110,8 @@ impl Elliptic {
 
     /// Takes one input sample, and gives its output where the sample is an
     /// even one: half the paths' sum, rounded once, no further than binary64's
-    /// largest finite number. Its states below 2⁻⁵⁰⁰ are then set to 0.
-    fn push(&mut self, x: f64) -> Option<f64> {
+    /// largest finite number. Its states below the threshold are then set to 0.
+    fn push(&mut self, x: f64, below: f64) -> Option<f64> {
         let out = if self.odd_next {
             self.pending = run(&mut self.odd, x);
             None
@@ -120,10 +121,10 @@ impl Elliptic {
         };
         self.odd_next = !self.odd_next;
         for section in self.even.iter_mut().chain(self.odd.iter_mut()) {
-            section.input = flushed(section.input);
-            section.output = flushed(section.output);
+            section.input = flushed(section.input, below);
+            section.output = flushed(section.output, below);
         }
-        self.pending = flushed(self.pending);
+        self.pending = flushed(self.pending, below);
         out
     }
 
@@ -188,9 +189,9 @@ impl Windowed {
     }
 
     /// Takes one input sample and gives its output where the sample is an even
-    /// one; the sample is then kept, as 0 where its magnitude lies below
-    /// 2⁻⁵⁰⁰.
-    fn push(&mut self, x: f64) -> Option<f64> {
+    /// one; the sample is then kept, as 0 where its magnitude lies below the
+    /// threshold.
+    fn push(&mut self, x: f64, below: f64) -> Option<f64> {
         let length = self.ring.len();
         let latest = self.next;
         self.ring[latest] = x;
@@ -209,7 +210,7 @@ impl Windowed {
             }
             finite(self.taps[0].mul_add(at(half), sum))
         });
-        self.ring[latest] = flushed(x);
+        self.ring[latest] = flushed(x, below);
         out
     }
 
@@ -230,6 +231,9 @@ impl Windowed {
 pub struct Decimators {
     /// Its stages.
     stages: Stages,
+    /// The magnitude below which a stage's state is set to 0 at each of its
+    /// inputs, `engine.flush_below`, 2⁻⁵⁰⁰ unless it is given another.
+    below: f64,
 }
 
 /// The stages of a cascade.
@@ -247,7 +251,10 @@ impl Decimators {
     /// No stage, as at M = 1: each sample at the engine's rate is the host's.
     #[must_use]
     pub const fn none() -> Self {
-        Self { stages: Stages::None }
+        Self {
+            stages: Stages::None,
+            below: TINY,
+        }
     }
 
     /// Elliptic stages of these coefficients, from the engine's rate down, as
@@ -265,6 +272,7 @@ impl Decimators {
         }
         Some(Self {
             stages: Stages::Elliptic(built),
+            below: TINY,
         })
     }
 
@@ -290,17 +298,27 @@ impl Decimators {
         }
         Some(Self {
             stages: Stages::Windowed(built),
+            below: TINY,
         })
+    }
+
+    /// The same stages, their states set to 0 below a threshold at each of
+    /// their inputs, `engine.flush_below` (MATH §13.4): 0 sets none.
+    #[must_use]
+    pub fn flushing_below(mut self, below: f64) -> Self {
+        self.below = below;
+        self
     }
 
     /// Takes one sample at the engine's rate, and gives the sample at the
     /// host's rate that the cascade gives after it, if any: at M = 1 the
     /// sample itself.
     pub fn push(&mut self, x: f64) -> Option<f64> {
+        let below = self.below;
         match &mut self.stages {
             Stages::None => Some(x),
-            Stages::Elliptic(stages) => stages.iter_mut().try_fold(x, |x, stage| stage.push(x)),
-            Stages::Windowed(stages) => stages.iter_mut().try_fold(x, |x, stage| stage.push(x)),
+            Stages::Elliptic(stages) => stages.iter_mut().try_fold(x, |x, stage| stage.push(x, below)),
+            Stages::Windowed(stages) => stages.iter_mut().try_fold(x, |x, stage| stage.push(x, below)),
         }
     }
 
@@ -336,6 +354,8 @@ impl Decimators {
 pub struct Design {
     /// The stages' coefficients or taps.
     cascade: Cascade,
+    /// `engine.flush_below`, which its decimators take.
+    below: f64,
     /// Nₗₐₜ.
     latency: u64,
     /// sₒᵤₜ.
@@ -372,6 +392,7 @@ impl Design {
         if stages == 0 {
             return Some(Self {
                 cascade: Cascade::None,
+                below: configuration.flush_below,
                 latency: least,
                 delay: least,
             });
@@ -384,13 +405,15 @@ impl Design {
                 Some(Self {
                     latency: whole(cascade.whole_delay())?.checked_add(after)?,
                     cascade: Cascade::Elliptic(cascade),
+                    below: configuration.flush_below,
                     delay: after.checked_mul(factor)?,
                 })
             }
             Filter::Windowed => {
                 let cascade = kaiser::cascade(host, stages, passband, attenuation)?;
-                // Σⱼ dⱼ2^(j−1), the delay in engine samples, each dⱼ below 2²¹
-                // and j at most 63, so that it holds in u128 with the need.
+                // Σⱼ dⱼ2^(j−1), the delay in engine samples, each dⱼ below 2⁵⁰,
+                // as far as a design's bound reaches (MATH §11.2), and j at
+                // most 63, so that it holds in u128 with the need.
                 let mut samples: u128 = 0;
                 for (j, stage) in (0_u32..).zip(&cascade.stages) {
                     let half = u128::try_from(stage.taps.len().checked_sub(1)?).ok()?;
@@ -400,6 +423,7 @@ impl Design {
                 let latency = samples.checked_add(u128::from(least))?.div_ceil(factor);
                 Some(Self {
                     cascade: Cascade::Windowed(cascade),
+                    below: configuration.flush_below,
                     latency: u64::try_from(latency).ok()?,
                     delay: u64::try_from(latency.checked_mul(factor)? - samples).ok()?,
                 })
@@ -441,15 +465,16 @@ impl Design {
         (h.0.mul_add(c, -(h.1 * s)), h.0.mul_add(s, h.1 * c))
     }
 
-    /// A part's decimators of this design, at rest; none where their memory
-    /// cannot be had.
+    /// A part's decimators of this design, at rest, flushing their states
+    /// below `engine.flush_below`; none where their memory cannot be had.
     #[must_use]
     pub fn decimators(&self) -> Option<Decimators> {
-        match &self.cascade {
+        let built = match &self.cascade {
             Cascade::None => Some(Decimators::none()),
             Cascade::Elliptic(cascade) => Decimators::elliptic(&cascade.stages),
             Cascade::Windowed(cascade) => Decimators::windowed(&cascade.stages),
-        }
+        };
+        built.map(|decimators| decimators.flushing_below(self.below))
     }
 }
 

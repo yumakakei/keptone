@@ -434,6 +434,9 @@ pub struct Configuration {
     pub retrigger: Retrigger,
     /// `engine.idle_s`.
     pub idle_s: f64,
+    /// `engine.flush_below`: the magnitude below which the feedback's and the
+    /// decimators' states are set to 0 at every sample (MATH §13.4).
+    pub flush_below: f64,
     /// `part.count`.
     pub part_count: usize,
     /// `part.function_source`.
@@ -536,6 +539,7 @@ impl Configuration {
                 _ => Retrigger::NewVoice,
             },
             idle_s: number(settings, "engine.idle_s", 0.5),
+            flush_below: number(settings, "engine.flush_below", f64::from_bits(0x20b0_0000_0000_0000)),
             part_count: count(settings, "part.count", 2),
             function_source: match choice(settings, "part.function_source") {
                 0 => FunctionSource::Patch,
