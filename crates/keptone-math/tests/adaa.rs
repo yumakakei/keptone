@@ -16,7 +16,7 @@
 //! bit for bit.
 
 use keptone_math::adaa::{first_order, kepler_side, part, side, triangular};
-use keptone_math::{cos2pi, sin2pi, sinc};
+use keptone_math::{MinMax, cos2pi, sin2pi, sinc};
 
 /// u = 2⁻⁵³.
 const U: f64 = 1.0 / 9_007_199_254_740_992.0;
@@ -147,21 +147,81 @@ fn the_kernel_agrees_with_its_parts_and_its_response() {
     }
 }
 
-/// The bounds of `kepler_side`'s documentation for the box and the slope,
-/// with D a little below its value at the inputs, so that D's own rounding is
-/// on the bounds' side.
-fn kepler_bounds(midpoint: f64, increment: f64, beta: f64) -> (f64, f64) {
-    let d = (-beta * cos2pi(midpoint)).mul_add(sinc(increment), 1.0) - 8.0 * U;
+/// Where `kepler_side` takes a side: as written, near the cusp by its closed
+/// form, near the cusp by its rule, or at the cusp's still phase or vanishing
+/// D.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Path {
+    Written,
+    Closed,
+    Ruled,
+    Still,
+}
+
+/// The bounds of `kepler_side`'s documentation for the box and the slope, and
+/// the path that it takes. Where β cos σ < 0, those of the closed forms as
+/// written, with D a little below its value so that D's own rounding is on
+/// the bounds' side; elsewhere, half a turn away for a negative β, 23.1u for
+/// the box and, for the slope, that of the closed form over the stable D,
+/// u(12.2 + 13.9|β| + 13.0β²)/D² + 30.8u, where D is at least 1/2, and 195u
+/// below, the larger within 2⁻⁴⁰ of 1/2, where the engine's D and the exact
+/// one may lie on either side of it. D is taken as `kepler_side` takes it near
+/// the cusp, its sums that do not cancel, 1 − sinc u by its series below half
+/// a turn, as the bounds need it only to choose the path and where it is
+/// near 1/2.
+fn kepler_bounds(midpoint: f64, increment: f64, beta: f64) -> ((f64, f64), Path) {
+    let r = midpoint - midpoint.round_ties_even();
+    let cosine = cos2pi(r);
     let size = beta.abs();
-    let box_bound = U * 9.10_f64.mul_add(size, 5.92) / d + 2.0 * U;
-    let slope_bound = U * 13.0_f64.mul_add(beta * beta, 44.8_f64.mul_add(size, 12.2)) / (d * d) + 6.3 * U;
-    (box_bound, slope_bound)
+    if beta * cosine < 0.0 || beta == 0.0 {
+        let d = (-beta * cosine).mul_add(sinc(increment), 1.0) - 8.0 * U;
+        let box_bound = U * 9.10_f64.mul_add(size, 5.92) / d + 2.0 * U;
+        let slope_bound = U * 13.0_f64.mul_add(beta * beta, 44.8_f64.mul_add(size, 12.2)) / (d * d) + 6.3 * U;
+        return ((box_bound, slope_bound), Path::Written);
+    }
+    let near = if beta < 0.0 { r - 0.5_f64.copysign(r) } else { r };
+    let half = sin2pi(0.5 * near);
+    let u = increment;
+    let lag = if u.abs() < 0.5 {
+        // 1 − sinc u = (πu)²/6 − (πu)⁴/120 + ⋯, its terms summed until they
+        // fall below 2⁻⁶⁰ of the first.
+        let square = (core::f64::consts::PI * u) * (core::f64::consts::PI * u);
+        let (mut term, mut sum, mut k) = (square / 6.0, 0.0, 1.0);
+        while term.abs() > square * 1e-19 {
+            sum += term;
+            term *= -square / ((2.0 * k + 2.0) * (2.0 * k + 3.0));
+            k += 1.0;
+        }
+        sum
+    } else {
+        1.0 - sinc(u)
+    };
+    let d = size.mul_add(cos2pi(near).mul_add(lag, 2.0 * half * half), 1.0 - size);
+    let path = if d < f64::from_bits((1023 - 500) << 52) || u == 0.0 {
+        Path::Still
+    } else if d >= 0.5 {
+        Path::Closed
+    } else {
+        Path::Ruled
+    };
+    let low = d * (1.0 - 1.0 / 1_099_511_627_776.0);
+    let closed = U * 13.0_f64.mul_add(beta * beta, 13.9_f64.mul_add(size, 12.2)) / (low * low) + 30.8 * U;
+    let ruled = 195.0 * U;
+    let slope_bound = if d > 0.5 + 1.0 / 2_199_023_255_552.0 {
+        closed
+    } else if d < 0.5 - 1.0 / 2_199_023_255_552.0 {
+        ruled
+    } else {
+        closed.at_least(ruled)
+    };
+    ((23.1 * U, slope_bound), path)
 }
 
 #[test]
 fn feedback_sides_within_their_bounds() {
     let rows = rows(include_str!("data/kepler_sides.txt"));
     let (mut worst_box, mut worst_slope) = ((0.0_f64, [0.0; 3]), (0.0_f64, [0.0; 3]));
+    let mut paths = std::collections::BTreeMap::<String, (usize, f64, f64)>::new();
     for row in &rows {
         let (midpoint, increment, beta) = (row[0], row[1], row[2]);
         let (average, slope) = kepler_side(midpoint, increment, beta);
@@ -169,11 +229,13 @@ fn feedback_sides_within_their_bounds() {
             average.is_finite() && slope.is_finite(),
             "a feedback side at {row:?}: {average}, {slope}"
         );
-        let (box_bound, slope_bound) = kepler_bounds(midpoint, increment, beta);
+        let ((box_bound, slope_bound), path) = kepler_bounds(midpoint, increment, beta);
         let shares = (
             absolute_error(average, row[3], row[4]) / box_bound,
             absolute_error(slope, row[5], row[6]) / slope_bound,
         );
+        let taken = paths.entry(format!("{path:?}")).or_insert((0, 0.0, 0.0));
+        *taken = (taken.0 + 1, taken.1.at_least(shares.0), taken.2.at_least(shares.1));
         if shares.0 > worst_box.0 {
             worst_box = (shares.0, [midpoint, increment, beta]);
         }
@@ -190,7 +252,8 @@ fn feedback_sides_within_their_bounds() {
         }
     }
     println!(
-        "feedback sides: the box worst {:.3} of its bound at {:?}, the slope {:.3} at {:?}, over {} references",
+        "feedback sides: the box worst {:.3} of its bound at {:?}, the slope {:.3} at {:?}, over {} references; \
+         by path, the references and the worst of the box and of the slope: {paths:?}",
         worst_box.0,
         worst_box.1,
         worst_slope.0,

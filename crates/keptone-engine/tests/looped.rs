@@ -82,9 +82,11 @@ fn configuration(model: u8, series: bool) -> Configuration {
 ///   ends by eΘ moves Φ = Θ − β sin Θ along the sample by at most
 ///   2π(1 + |β|)eΘ and sin Θ by at most 1/(1 − |β|) times that, and the
 ///   kernel's weights sum to 1;
-/// - the sides' rounding at their inputs, `adaa::kepler_side`'s: the box
-///   within u(5.92 + 9.10|β|)/D + 2u and the slope within
-///   u(12.2 + 44.8|β| + 13.0β²)/D² + 6.3u, D ≥ 1 − |β|; ADAA-2's tent takes
+/// - the sides' rounding at their inputs, `adaa::kepler_side`'s: where
+///   β cos σ < 0 the box within u(5.92 + 9.10|β|)/D + 2u and the slope within
+///   u(12.2 + 44.8|β| + 13.0β²)/D² + 6.3u, D ≥ 1 − |β|, and elsewhere, near
+///   the cusp, the box within 23.1u and the slope within 195u, so within the
+///   larger of the two everywhere; ADAA-2's tent takes
 ///   half of each box and each slope over 2π, and its sum, difference,
 ///   division by 2π and fused step round by at most 3u and 2u of the slopes'
 ///   size over 2π, which C's terms bound by (π/(2D²))(0.88 + 1.14|β| +
@@ -95,9 +97,10 @@ fn bound(order: f64, beta: f64, gain: f64, expected: f64) -> f64 {
     let floor = 1.0 - magnitude;
     let at = 2.0 * U / floor + U;
     let inputs = TAU * (1.0 + magnitude) * at / floor;
-    let box_error = U * 9.10_f64.mul_add(magnitude, 5.92) / floor + 2.0 * U;
+    let box_error = (U * 9.10_f64.mul_add(magnitude, 5.92) / floor + 2.0 * U).at_least(23.1 * U);
     let kernel = if order >= 2.0 {
-        let slope_error = U * (13.0 * beta * beta + 44.8_f64.mul_add(magnitude, 12.2)) / (floor * floor) + 6.3 * U;
+        let slope_error = (U * (13.0 * beta * beta + 44.8_f64.mul_add(magnitude, 12.2)) / (floor * floor) + 6.3 * U)
+            .at_least(195.0 * U);
         let slopes =
             std::f64::consts::PI / (2.0 * floor * floor) * (0.67 * beta * beta + 1.14_f64.mul_add(magnitude, 0.88));
         box_error + slope_error / std::f64::consts::PI + 3.0 * U + 2.0 * U * slopes / std::f64::consts::PI

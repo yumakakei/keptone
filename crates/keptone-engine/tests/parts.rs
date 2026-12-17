@@ -261,8 +261,10 @@ fn a_kernel_averages_a_gain_that_jumps_as_its_integral() {
 ///   2u/(1 − |β|) + 2u turns, which move the part's integral of sin Θ by at
 ///   most L·2π(1 + |β|)eΘ/(1 − |β|), L its length;
 /// - each part's L(wB − γLC/(2π)), w ≤ 1 and |γL| ≤ 1, within L times
-///   `adaa::kepler_side`'s box error, u(5.92 + 9.10|β|)/D + 2u, its slope's
-///   over 2π, (u(12.2 + 44.8|β| + 13.0β²)/D² + 6.3u)/(2π), and the
+///   `adaa::kepler_side`'s box error, u(5.92 + 9.10|β|)/D + 2u where
+///   β cos σ < 0 and 23.1u near the cusp, the larger of the two, its slope's
+///   over 2π, the larger of u(12.2 + 44.8|β| + 13.0β²)/D² + 6.3u and 195u
+///   over 2π, and the
 ///   arithmetic's 3u of |B| + |C|/(2π), |B| ≤ 1 and |C| ≤
 ///   (π/(2D²))(0.88 + 1.14|β| + 0.67β²), D ≥ 1 − |β|;
 /// - and each product with g and the sum of the parts, (P + 1)u of their
@@ -271,8 +273,9 @@ fn looped_bound(weight: f64, parts: usize, beta: f64) -> f64 {
     let floor = 1.0 - beta;
     let at = 2.0 * U / floor + 2.0 * U;
     let inputs = TAU * (1.0 + beta) * at / floor;
-    let box_error = U * 9.10_f64.mul_add(beta, 5.92) / floor + 2.0 * U;
-    let slope_error = (U * (13.0 * beta * beta + 44.8_f64.mul_add(beta, 12.2)) / (floor * floor) + 6.3 * U) / TAU;
+    let box_error = (U * 9.10_f64.mul_add(beta, 5.92) / floor + 2.0 * U).at_least(23.1 * U);
+    let slope_error =
+        (U * (13.0 * beta * beta + 44.8_f64.mul_add(beta, 12.2)) / (floor * floor) + 6.3 * U).at_least(195.0 * U) / TAU;
     let slopes = std::f64::consts::PI / (2.0 * floor * floor) * (0.67 * beta * beta + 1.14_f64.mul_add(beta, 0.88));
     let arithmetic = 3.0 * U * (1.0 + slopes / TAU);
     let sums = U * (f64::from(u32::try_from(parts).expect("a few")) + 1.0);

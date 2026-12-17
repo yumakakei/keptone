@@ -21,7 +21,8 @@ cospi, which reduce their arguments exactly:
   a sample (§10.9), L (w sinc d sin 2 pi m - gamma L cos 2 pi m sinc'(d)/(2 pi)), both checked against mpmath's
   quadrature of the integrals they stand for, at their special points and random ones;
 - a feedback stage's box and slope over a sample (§10.8), checked against mpmath's quadrature of sin Theta as
-  Phi runs linearly, at its special points and random ones.
+  Phi runs linearly, at its special points and random ones, and then near the cusp, beta cos sigma >= 0 with beta
+  up to 1, at a precision raised by the bits that the closed form cancels there.
 
 On each line are the inputs and the reference as a double-double, every number the 16 hexadecimal digits of its
 binary64, in crates/keptone-math/tests/data/: adaa1.txt (x, D), triangular.txt (x, D, P), parts.txt
@@ -134,20 +135,35 @@ def check_against_quadrature() -> None:
     # the quadrature takes 50 digits to reach the tolerance.
     with mpmath.workdps(50):
         tolerance = mpmath.mpf(10) ** -25
-        for row in ((0.05, 0.1, 0.5), (-0.16, 0.19, 0.8), (0.48, 0.064, 0.95), (0.33, 0.87, -0.8), (0.1, 1e-6, 0.3)):
-            box, slope = kepler_side(*row)
+        rows = [(0.05, 0.1, 0.5), (-0.16, 0.19, 0.8), (0.48, 0.064, 0.95), (0.33, 0.87, -0.8), (0.1, 1e-6, 0.3)]
+        rows += [(0.0, 0.01, 1.0), (0.002, 0.003, 1.0), (-0.01, 1e-4, 0.999), (0.49, 0.02, -1.0)]
+        for row in rows:
+            box, slope = kepler_side(*row, cusp_bits(*row))
             later, average = feedback_sides(*row)
             error = max(abs(box - average), abs(box / 2 + slope / (2 * mpmath.pi) - later))
             if error > tolerance:
                 raise ValueError(f"a feedback stage's side at {row} errs {error} from its integrals")
 
 
-def kepler_side(midpoint: float, increment: float, beta: float) -> tuple[mpmath.mpf, mpmath.mpf]:
+def cusp_bits(midpoint: float, increment: float, beta: float) -> int:
+    """The bits that the closed form of a feedback stage's side cancels near the cusp, where beta cos sigma >= 0, half
+    a turn away for a negative beta: D falls as the square of the larger of sigma and delta, and C's bracket, of
+    terms of their size, to their fifth power, so that it cancels some four times the binade below 1 of the larger,
+    which twice what lost counts of the smaller bounds, and a guard."""
+    reduced = midpoint - round(midpoint)
+    if beta * math.cos(2 * math.pi * reduced) < 0:
+        return 0
+    near = reduced - math.copysign(0.5, reduced) if beta < 0 else reduced
+    return 2 * max(lost(near), lost(increment)) + 64
+
+
+def kepler_side(midpoint: float, increment: float, beta: float, extra: int = 0) -> tuple[mpmath.mpf, mpmath.mpf]:
     """A feedback stage's box and slope over a sample (MATH 10.8), sigma = 2 pi midpoint and delta = pi increment
     the half-sum and half-difference of its two Thetas: B = S(d)(sin s - (beta/2) sin 2s cos d)/D and
     C = (pi/(2 D^2))(2 cos s S'(d) - beta cos 2s S'(2d) + beta (1 - S(2d))/d - (beta^2/2) S(d)^2 sin d (cos s +
-    cos 3s/3)), D = 1 - beta cos s S(d), at a precision raised by the bits that (1 - S(2d))/d cancels."""
-    with mpmath.workprec(span(midpoint, increment, beta) + 2 * lost(increment)):
+    cos 3s/3)), D = 1 - beta cos s S(d), at a precision raised by the bits that (1 - S(2d))/d cancels and by extra
+    bits more."""
+    with mpmath.workprec(span(midpoint, increment, beta) + 2 * lost(increment) + extra):
         s, d, b = 2 * mpmath.pi * mpmath.mpf(midpoint), mpmath.pi * mpmath.mpf(increment), mpmath.mpf(beta)
         small = mpmath.sin(d) / d if d != 0 else mpmath.mpf(1)
         double = mpmath.sin(2 * d) / (2 * d) if d != 0 else mpmath.mpf(1)
@@ -155,6 +171,9 @@ def kepler_side(midpoint: float, increment: float, beta: float) -> tuple[mpmath.
         prime_double = (mpmath.cos(2 * d) - double) / (2 * d) if d != 0 else mpmath.mpf(0)
         lean = (1 - double) / d if d != 0 else mpmath.mpf(0)
         denominator = 1 - b * mpmath.cos(s) * small
+        if denominator == 0:
+            # The cusp itself, sigma = delta = 0 at |beta| = 1, where both tend to 0.
+            return mpmath.mpf(0), mpmath.mpf(0)
         box = small * (mpmath.sin(s) - b / 2 * mpmath.sin(2 * s) * mpmath.cos(d)) / denominator
         bracket = 2 * mpmath.cos(s) * prime - b * mpmath.cos(2 * s) * prime_double + b * lean
         bracket -= b**2 / 2 * small**2 * mpmath.sin(d) * (mpmath.cos(s) + mpmath.cos(3 * s) / 3)
@@ -253,6 +272,29 @@ def kepler_side_inputs() -> list[tuple[float, float, float]]:
     return special + out + extreme
 
 
+def kepler_cusp_inputs() -> list[tuple[float, float, float]]:
+    """A feedback stage's side near the cusp, beta cos sigma >= 0 and beta up to 1: designed phases from 0 to 1/6
+    of a turn and increments from the least subnormal to 0.55, at beta 1, 0.999, 0.99, 0.75 and 0.51, and at
+    beta -1 and -0.999 the same half a turn away; then random ones, their phases and increments of uniform binades,
+    beta 1 one time in four."""
+    midpoints = [0.0, *(s * m for m in (1e-300, 2.0**-40, 1e-6, 0.01, 0.1, 1.0 / 6.0) for s in (1.0, -1.0))]
+    sizes = (2.0**-1074, 1e-300, 2.0**-40, 1e-6, 0.01, 0.1, 0.3, 0.55)
+    increments = [0.0, *(s * u for u in sizes for s in (1.0, -1.0))]
+    out = [(m, u, b) for b in (1.0, 0.999, 0.99, 0.75, 0.51) for m in midpoints for u in increments]
+    across = [0.5, -0.5, 0.5 - 2.0**-40, -0.5 + 2.0**-40, 0.49, -0.49, 0.4, -0.4]
+    out += [(m, u, b) for b in (-1.0, -0.999) for m in across for u in increments]
+    randoms = splitmix64(0x6B65_706C_6572_6375)
+    for _ in range(1000):
+        beta = 1.0 if next(randoms) % 4 == 0 else uniform(randoms, 0.5, 1.0)
+        midpoint = binades(randoms, -60, -3)
+        increment = binades(randoms, -60, -1)
+        if next(randoms) & 1:
+            out.append((midpoint - math.copysign(0.5, midpoint), increment, -beta))
+        else:
+            out.append((midpoint, increment, beta))
+    return out
+
+
 def write(name: str, header: str, lines: list[str]) -> None:
     """One reference file, its header naming the copyright holder and license as every file does."""
     (DATA / name).write_text(HEADER + f"# {header}\n" + "\n".join(lines) + "\n", encoding="utf-8")
@@ -272,6 +314,9 @@ def main() -> int:
     lines = []
     for row in kepler_side_inputs():
         box, slope = kepler_side(*row)
+        lines.append(line([*row, *double_double(box), *double_double(slope)]))
+    for row in kepler_cusp_inputs():
+        box, slope = kepler_side(*row, cusp_bits(*row))
         lines.append(line([*row, *double_double(box), *double_double(slope)]))
     write(
         "kepler_sides.txt",

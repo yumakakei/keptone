@@ -306,8 +306,144 @@ def kepler_sides(
     show("|lean| = |(1 - sinc 2u)/(2u)|, at most", lean_most)
     show("the slope: the coefficient of 1/D^2", worst[0])
     show("the slope: the coefficient of |beta|/D^2", worst[1] + 2 * pi * d_error)
+    show("the slope: the coefficient of |beta|/D^2 without D's error", worst[1])
     show("the slope: the coefficient of beta^2/D^2", worst[2])
     show("the slope: and a constant", 2 * pi)
+
+
+def legendre_rule(n: int) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
+    """The n-point Gauss-Legendre rule on [0, 1], its nodes and weights at the working precision, by Newton's
+    method on P_n from Chebyshev's guesses."""
+    pairs = []
+    for i in range(1, n + 1):
+        x = mpmath.cos(mpmath.pi * (i - mpmath.mpf(1) / 4) / (n + mpmath.mpf(1) / 2))
+        for _ in range(100):
+            p0, p1 = mpmath.mpf(1), x
+            for k in range(2, n + 1):
+                p0, p1 = p1, ((2 * k - 1) * x * p1 - (k - 1) * p0) / k
+            derivative = n * (x * p1 - p0) / (x * x - 1)
+            step = p1 / derivative
+            x -= step
+            if abs(step) < mpmath.mpf(10) ** (-mpmath.mp.dps + 2):
+                break
+        pairs.append(((1 - x) / 2, 1 / ((1 - x * x) * derivative * derivative)))
+    return sorted(pairs)
+
+
+def cusp_factors(beta: mpmath.mpf, r: mpmath.mpf, u: mpmath.mpf, rules: dict) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """The largest over the rules of 3 to 16 points of Lambda = sum w F |g|/(|u| D^2) and Lambda' = sum w delta
+    (P^2 |s| + F (P + s^2))/(|u| D^2) at a phase r, an increment u, both in turns, and beta, 0 where D >= 1/2."""
+    sigma, delta = 2 * mpmath.pi * r, mpmath.pi * abs(u)
+    d = 1 - beta * mpmath.cos(sigma) * mpmath.sinc(delta)
+    if d >= mpmath.mpf(1) / 2:
+        return mpmath.mpf(0), mpmath.mpf(0)
+    scale = abs(u) * d * d
+    most = [mpmath.mpf(0), mpmath.mpf(0)]
+    for pairs in rules.values():
+        lam, prime = mpmath.mpf(0), mpmath.mpf(0)
+        for t, w in pairs:
+            x = delta * (2 * t - 1)
+            terms = [
+                (1 - beta) * abs(x),
+                beta * abs(x - mpmath.sin(x)),
+                beta * 2 * mpmath.sin(sigma / 2) ** 2 * abs(mpmath.sin(x)),
+                2 * beta * abs(mpmath.sin(sigma) * mpmath.sin((delta + x) / 2) * mpmath.sin((delta - x) / 2)),
+            ]
+            f = sum(terms)
+            s = abs(mpmath.sin(sigma + x))
+            p = (1 - beta) + 2 * beta * mpmath.sin((sigma + x) / 2) ** 2
+            lam += w * f * s * p
+            prime += w * delta * (p * p * s + f * (p + s * s))
+        most = [max(most[0], lam / scale), max(most[1], prime / scale)]
+    return most[0], most[1]
+
+
+def kepler_cusp(sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf) -> None:
+    """A feedback stage's side near the cusp, beta cos sigma >= 0 (keptone-math's kepler_side, MATH 10.8): the box
+    B = s0 sin (N/D) with D and N as sums that do not cancel, relatively; C's closed form over that D where D >= 1/2;
+    and C by the Gauss-Legendre rule where D < 1/2: each node's f and g, the rule's sum, the quotient, and the factors
+    Lambda and Lambda' by a search over beta in [1/2, 1], |r| <= 1/6 and 0 < |u| < 0.61."""
+    tau_error = abs(mpmath.mpf(2 * math.pi) - 2 * mpmath.pi) / (2 * mpmath.pi) / U
+    print("A feedback stage's side near the cusp (u):")
+    swing = 2 * sine_relative + 1
+    # 1 - sinc u: (u/2)^2 Q/(2 pi) below |u| = 1/2, the square, Q's 2u, the product, 2 pi's and the quotient; above,
+    # sinc's error times |sinc| <= 2/pi over 1 - 2/pi, and the subtraction.
+    lag = max(1 + 2 + 1 + tau_error + 1, sinc_relative * (2 / mpmath.pi) / (1 - 2 / mpmath.pi) + 1)
+    inner_d = max(sine_relative + lag, swing) + 1
+    d_error = inner_d + 1
+    inner_n = max(3 * sine_relative + 1, swing) + 1
+    n_error = inner_n + 1
+    box = (sinc_relative + sine_relative + 1) + (n_error + d_error + 1) + 1
+    show("D, relatively", d_error)
+    show("1 - beta cos sigma cos delta, relatively", n_error)
+    show("the box, relatively and so absolutely", box)
+    # C's closed form over this D, D >= 1/2: kepler_sides' numerator's coefficients, and D's error twice, the product
+    # and the quotient times |C| <= pi/2.
+    show("the slope over this D: and a constant", mpmath.pi / 2 * (2 * d_error + 2))
+    # The rule: f = rest (2 pi tau) + beta ((x - sin x) + swing sin x - sweep), each term's relative error, the
+    # fused steps' and the subtraction's roundings; g = sin(2 pi at) (rest + 2 beta lift^2).
+    first = tau_error + 1
+    gap = max(5, (tau_error * 2 * mpmath.pi * mpmath.mpf("0.31") + sine_relative) / (mpmath.pi / 2 - 1) + 1)
+    third = swing + sine_relative
+    fourth = sine_relative + (sine_relative + mpmath.mpf(1) / 2) + (sine_relative + mpmath.mpf(3) / 2) + 2
+    bend = max(max(third, gap) + 1 + 1, fourth + 1) + 1
+    f_error = max(first, bend) + 1
+    g_error = (sine_relative + 1) + (2 * (sine_relative + 1) + 1 + 1) + 1
+    product = f_error + g_error + 1
+    summed = product + 10
+    quotient = 1 + (2 * d_error + 1) + 1
+    # The nodes' places: each node within u/2 of its value, and tau = u (node - 1/2) within |u| 2^-55 and u/2 of
+    # itself, so that x = 2 pi tau lies within 2 delta u of its place; and where |at| = |r + tau| exceeds 1/4, so
+    # that |u| > 1/6 and delta > pi/6, at's rounding moves g's sine by at most pi u |at| <= pi u (1/6 + 0.305) in
+    # angle, which the term F (P + s^2) of Lambda' bounds once divided by delta.
+    place = 2 + mpmath.pi * (mpmath.mpf(1) / 6 + mpmath.mpf("0.305")) / (mpmath.pi / 6)
+    show("f, of F", f_error)
+    show("g, relatively", g_error)
+    show("the coefficient of Lambda", summed)
+    show("the coefficient of Lambda'", place)
+    show("the coefficient of |C|", quotient)
+    with mpmath.workdps(20):
+        lam, prime = cusp_search()
+    show(
+        "the slope by the rule, with |C| <= pi/2 and the truncation's u/4",
+        summed * lam + place * prime + quotient * mpmath.pi / 2 + mpmath.mpf(1) / 4,
+    )
+
+
+def cusp_search() -> tuple[mpmath.mpf, mpmath.mpf]:
+    """kepler_cusp's search of Lambda and Lambda' over the rule's region, on a grid and then by steps from its
+    largest, at 20 digits."""
+    rules = {n: legendre_rule(n) for n in range(3, 17)}
+    best = [(mpmath.mpf(0), None), (mpmath.mpf(0), None)]
+    for beta in [0.5, 0.6, 0.75, 0.9, 0.97, 0.99, 0.999, 1.0]:
+        for r in [-0.16, -0.12, -0.08, -0.05, -0.02, -0.005, 0.0, 0.005, 0.02, 0.05, 0.08, 0.12, 0.16]:
+            for e in range(-14, 1):
+                u = 0.6 * mpmath.mpf(2) ** (mpmath.mpf(e) / 2)
+                values = cusp_factors(mpmath.mpf(beta), mpmath.mpf(r), u, rules)
+                for k in (0, 1):
+                    if values[k] > best[k][0]:
+                        best[k] = (values[k], (mpmath.mpf(beta), mpmath.mpf(r), u))
+    for k, name in ((0, "Lambda"), (1, "Lambda'")):
+        value, (beta, r, u) = best[k]
+        steps = [mpmath.mpf("0.02"), mpmath.mpf("0.01"), u / 10]
+        for _ in range(40):
+            improved = False
+            for i in range(3):
+                for sign in (1, -1):
+                    trial = [beta, r, u]
+                    trial[i] += sign * steps[i]
+                    trial[0] = min(mpmath.mpf(1), max(mpmath.mpf(1) / 2, trial[0]))
+                    trial[1] = min(mpmath.mpf(1) / 6, max(-mpmath.mpf(1) / 6, trial[1]))
+                    trial[2] = min(mpmath.mpf("0.61"), max(mpmath.mpf(10) ** -12, trial[2]))
+                    candidate = cusp_factors(*trial, rules)[k]
+                    if candidate > value:
+                        value, (beta, r, u), improved = candidate, trial, True
+            if not improved:
+                steps = [s / 2 for s in steps]
+        show(f"{name}, the largest the search finds", value)
+        print(f"  at beta {float(beta):.6f}, r {float(r):.6f}, u {float(u):.6f}")
+        best[k] = (value, (beta, r, u))
+    return best[0][0], best[1][0]
 
 
 def kapteyn_series(sine_relative: mpmath.mpf) -> None:
@@ -752,6 +888,7 @@ def main() -> int:
     adaa(sine_relative, sinc_relative)
     triangular(sine_relative, sinc_relative, prime_ulp, prime_absolute)
     kepler_sides(sine_relative, sinc_relative, prime_ulp, prime_absolute)
+    kepler_cusp(sine_relative, sinc_relative)
     kapteyn_series(sine_relative)
     fourier(sine_relative)
     halfband_nome(sine_relative)
