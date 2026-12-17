@@ -114,6 +114,17 @@ fn the_taper_and_the_blend_are_raised_cosines() {
         let given = taper(x, tau);
         assert!((given - expected).abs() <= 8.0 * U, "τ {tau}, x {x}: {given}");
     }
+    // A taper of 1 or more falls from x = 0 or below it (MATH §9.5).
+    for (x, tau, expected) in [
+        (0.0, 1.0, 1.0),
+        (0.25, 1.0, 0.5),
+        (0.0, 2.0, 0.5),
+        (0.125, 2.0, 0.308_658_283_817_455_1),
+        (0.25, f64::MAX, 0.0),
+    ] {
+        let given = taper(x, tau);
+        assert!((given - expected).abs() <= 8.0 * U, "τ {tau}, x {x}: {given}");
+    }
     // Symmetric about the middle of the taper, and falling across it.
     let mut before = 1.0;
     for j in 1..64 {
@@ -126,7 +137,14 @@ fn the_taper_and_the_blend_are_raised_cosines() {
         assert!(given <= before, "s {s}");
         before = given;
     }
-    for (beta_max, b) in [(0.8, 0.05), (0.8, 0.0), (0.03, 0.05), (0.5, 0.5)] {
+    for (beta_max, b) in [
+        (0.8, 0.05),
+        (0.8, 0.0),
+        (0.03, 0.05),
+        (0.5, 0.5),
+        (0.8, 1.6),
+        (0.8, f64::MAX),
+    ] {
         let start = beta_max - b;
         for magnitude in [0.0, start.at_least(0.0), 0.5 * start.at_least(0.0)] {
             if magnitude <= start && magnitude < beta_max {
@@ -141,6 +159,11 @@ fn the_taper_and_the_blend_are_raised_cosines() {
     for (magnitude, expected) in [(0.7625, 0.853_553_390_593_273_8), (0.775, 0.5)] {
         let given = blend(magnitude, 0.8, 0.05);
         assert!((given - expected).abs() <= 16.0 * U, "|β| {magnitude}: {given}");
+    }
+    // A blend at or beyond βₘₐₓ falls from |β| = 0 or below it.
+    for (magnitude, b, expected) in [(0.0, 0.8, 1.0), (0.4, 0.8, 0.5), (0.0, 1.6, 0.5), (0.4, f64::MAX, 0.0)] {
+        let given = blend(magnitude, 0.8, b);
+        assert!((given - expected).abs() <= 16.0 * U, "|β| {magnitude}, b {b}: {given}");
     }
 }
 
@@ -243,9 +266,18 @@ fn the_form_is_its_law() {
     // At an instant and under the kernels of orders 1 and 2 (MATH §10.8).
     let (mut worst, mut series, mut points) = (0.0_f64, 0_u32, 0_u32);
     for (order, &(taper, b, alias)) in [0, 1, 2].into_iter().flat_map(|order| {
-        [(0.1, 0.05, 1e-9), (0.1, 0.05, 0.0), (0.0, 0.0, 0.0), (0.4, 0.3, 1e-6)]
-            .iter()
-            .map(move |band| (order, band))
+        [
+            (0.1, 0.05, 1e-9),
+            (0.1, 0.05, 0.0),
+            (0.0, 0.0, 0.0),
+            (0.4, 0.3, 1e-6),
+            (1.0, 0.8, 0.0),
+            (3.0, 2.0, 1e-9),
+            (0.1, 0.05, 1.0),
+            (f64::MAX, f64::MAX, f64::MAX),
+        ]
+        .iter()
+        .map(move |band| (order, band))
     }) {
         let band = band(taper, b, alias);
         for beta in [

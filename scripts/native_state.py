@@ -344,10 +344,11 @@ def random_setting(numbers: Iterator[int], written: str) -> object:
     open_unit = uniform(numbers) or 0.5
     unit = uniform(numbers)
     bounded = {
+        "any number": -magnitude if zero else magnitude,
         "a number above 0": magnitude,
         "a number of at least 0": 0.0 if zero else magnitude,
-        "a number below 0": -magnitude,
-        "a number above 0 and below 1": open_unit,
+        "a number below 1": 1.0 - magnitude,
         "a number of at least 0 and below 1": unit,
+        "a number of at least 0 and at most 1": 1.0 if zero else open_unit,
     }
     return bounded[written.removesuffix(', or `"auto"`')]

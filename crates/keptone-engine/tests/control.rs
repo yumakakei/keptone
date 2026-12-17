@@ -237,6 +237,11 @@ fn the_laws_give_these_exactly() {
     assert_eq!(attenuation(2048.0, -1.0, 0.0), -f64::MAX);
     assert_eq!(attenuation(2048.0, 0.0, 0.0), 0.0);
     assert_eq!(attenuation(0.0, 3.0, 0.0), 0.0);
+    // Aₘₐₓ below 0 raises the level where it would lower it (MATH §7.2).
+    assert_eq!(attenuation(-2048.0, 3.0, 1.0 / 256.0), -2048.0);
+    assert_eq!(attenuation(-2048.0, 3.0, 0.0), -f64::MAX);
+    assert_eq!(attenuation(-2048.0, -1.0, 0.0), f64::MAX);
+    assert_eq!(attenuation(f64::MIN, 3.0, 1.0 / 65536.0), -f64::MAX);
     // The bend's position: both ends reach the range.
     assert_eq!(bend_position(0, 14), Some(-1.0));
     assert_eq!(bend_position(8192, 14), Some(0.0));

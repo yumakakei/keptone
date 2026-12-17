@@ -152,19 +152,12 @@ fn random_value(random: &mut SplitMix64, kind: Kind) -> f64 {
 fn random_setting(random: &mut SplitMix64, kind: settings::Kind) -> settings::Value {
     let magnitude = 10.0_f64.powf(unit(random) * 12.0 - 6.0);
     let number = |random: &mut SplitMix64, bounds: Bounds| match bounds {
+        Bounds::Finite if random.below(2) == 0 => -magnitude,
         Bounds::NonNegative if random.below(2) == 0 => 0.0,
-        Bounds::Positive | Bounds::NonNegative => magnitude,
-        Bounds::Negative => -magnitude,
-        Bounds::Open => {
-            // The greater by comparison: clippy refuses f64::max (clippy.toml).
-            let drawn = unit(random);
-            if drawn > f64::MIN_POSITIVE {
-                drawn
-            } else {
-                f64::MIN_POSITIVE
-            }
-        }
-        Bounds::HalfOpen => unit(random),
+        Bounds::Finite | Bounds::Positive | Bounds::NonNegative => magnitude,
+        Bounds::BelowOne => 1.0 - magnitude,
+        Bounds::Closed if random.below(2) == 0 => 1.0,
+        Bounds::HalfOpen | Bounds::Closed => unit(random),
     };
     match kind {
         settings::Kind::Switch => settings::Value::Switch(random.below(2) == 1),
@@ -819,11 +812,12 @@ fn the_document_lists_every_member_by_its_name_and_number() {
         })
         .collect();
     let bounds = |bounds: Bounds| match bounds {
+        Bounds::Finite => "any number",
         Bounds::Positive => "a number above 0",
         Bounds::NonNegative => "a number of at least 0",
-        Bounds::Negative => "a number below 0",
-        Bounds::Open => "a number above 0 and below 1",
+        Bounds::BelowOne => "a number below 1",
         Bounds::HalfOpen => "a number of at least 0 and below 1",
+        Bounds::Closed => "a number of at least 0 and at most 1",
     };
     let specs: Vec<(String, String)> = SPECS
         .iter()

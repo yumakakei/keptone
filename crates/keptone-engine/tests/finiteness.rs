@@ -13,7 +13,8 @@
 //! input whose numbers are drawn so too and that brings in new compiled
 //! patches drawn so, rendered in blocks of random lengths: every sample of
 //! the output is finite; and so with the band-limited form of the self-loops
-//! (MATH §9.5), its taper and blend drawn, wherever it applies.
+//! (MATH §9.5), its taper and blend drawn, wherever it applies, and with the
+//! settings at values that only their wider bounds take (§17).
 
 mod common;
 
@@ -170,6 +171,61 @@ fn series(seed: u64) -> impl Fn(&mut Settings) {
                 "{name}"
             );
         }
+    }
+}
+
+/// The settings whose bounds take values that they did not once (MATH §17),
+/// drawn from a stream of the seed's own after [`series`] has drawn the
+/// band-limited form's: each, one time in two, at one of the values that only
+/// the wider bounds take, binary64's extremes among them, so that every
+/// operator can be silent or raised to the largest gain by the amplitude
+/// modulation, the clamp can leave no feedback or take the cusp, the solvers
+/// can take no iteration, the output can be inverted to its largest
+/// magnitude, the relaxation can lag every β, and the taper, the blend and the
+/// alias amplitude can leave the series nothing or take it everywhere.
+fn widened(seed: u64) -> impl Fn(&mut Settings) {
+    let banded = series(seed);
+    move |settings: &mut Settings| {
+        banded(settings);
+        let mut random = Random(seed ^ 0x3c6e_f372_fe94_f82b);
+        let values: [(&str, &[f64]); 8] = [
+            ("eg.end_db", &[0.0, 6.0, 1e300, f64::MAX]),
+            ("am.max_steps", &[-2048.0, -1.0, -1e300, f64::MIN]),
+            ("feedback.beta_clamp", &[0.0, 1.0]),
+            ("alias.epsilon", &[0.0, 100.0, 1e300, f64::MAX]),
+            ("output.gain", &[-0.5, -1e300, f64::MIN]),
+            ("feedback.relaxation_onset", &[-0.5, -1e300, f64::MIN]),
+            ("feedback.series_taper", &[1.0, 2.0, 1e300, f64::MAX]),
+            ("feedback.series_blend", &[0.8, 1.0, 1e300, f64::MAX]),
+        ];
+        for (name, choices) in values {
+            if random.one_in(2) {
+                let value = Value::Number(choices[random.index(choices.len())]);
+                assert!(
+                    settings.set(settings::number_of(name).expect("a setting"), value),
+                    "{name}"
+                );
+            }
+        }
+        if random.one_in(2) {
+            let iterations = settings::number_of("feedback.max_iterations").expect("a setting");
+            assert!(settings.set(iterations, Value::Integer(0)));
+        }
+    }
+}
+
+#[test]
+fn drawn_renders_with_the_widened_settings_are_finite() {
+    for seed in 73..=88 {
+        let Drawn {
+            mut engine,
+            mut patches,
+            events,
+            label,
+            mut random,
+            ..
+        } = drawn_with(seed, 3000, widened(seed));
+        render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
     }
 }
 

@@ -851,6 +851,48 @@ fn the_output_adds_the_parts_in_the_channels_it_has() {
 }
 
 #[test]
+fn a_gain_below_0_inverts_the_output_and_an_end_level_far_above_unity_silences_it() {
+    // `output.gain` below 0 gives the negatives of the samples that its
+    // magnitude gives, bit for bit, zeros of either sign alike (MATH §14);
+    // `eg.end_db` far above 0 dB silences every operator on its scales, and at
+    // binary64's largest number, where the end level takes that number, too
+    // (§4.6, §0.5).
+    let notes = [(0, on(0, 60, 100.0)), (30, on(1, 67, 90.0))];
+    let samples = 3000;
+    for gain in [0.7, 1e300, f64::MAX] {
+        let [left, right] = render(
+            &mut prepared(&[("output.gain", Value::Number(gain))], &two_parts()),
+            &notes,
+            samples,
+        );
+        let [down_left, down_right] = render(
+            &mut prepared(&[("output.gain", Value::Number(-gain))], &two_parts()),
+            &notes,
+            samples,
+        );
+        assert!(left.iter().any(|value| value.abs().to_bits() != 0), "{gain}");
+        for (a, b) in left.iter().zip(&down_left).chain(right.iter().zip(&down_right)) {
+            assert_eq!(a.abs().to_bits(), b.abs().to_bits(), "{gain}");
+            assert!(
+                a.abs().to_bits() == 0 || a.is_sign_negative() != b.is_sign_negative(),
+                "{gain}: {a}, {b}"
+            );
+        }
+    }
+    for end in [1e300, f64::MAX] {
+        let [left, right] = render(
+            &mut prepared(&[("eg.end_db", Value::Number(end))], &two_parts()),
+            &notes,
+            samples,
+        );
+        assert!(
+            left.iter().chain(&right).all(|value| value.abs().to_bits() == 0),
+            "{end}"
+        );
+    }
+}
+
+#[test]
 fn events_act_at_their_samples_within_the_block() {
     // An event beyond its block acts at the block's last sample, and one that
     // comes after an event of a later sample at that later sample.

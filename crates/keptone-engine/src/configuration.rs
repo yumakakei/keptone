@@ -18,7 +18,7 @@ use core::f64::consts::LOG2_10;
 use keptone_math::{MinMax, exp2};
 use keptone_model::settings::{self, Settings, Value};
 
-use crate::binary64::scaled;
+use crate::binary64::{finite, scaled};
 
 use crate::eg::RateLaw;
 use crate::eg::envelope;
@@ -234,8 +234,9 @@ impl Feedback {
                 // 10^(ε/20) = 2^x, x = ε·log₂10/20, within (1.39|x| + 2)u of
                 // itself where it is normal: the constant's and the product's
                 // roundings move x by 2u|x|, which moves 2^x by ln 2 times
-                // that, and exp2 errs by 0.93 ulp.
-                alias: exp2(number(settings, "alias.epsilon", -180.0) * (LOG2_10 / 20.0)),
+                // that, and exp2 errs by 0.93 ulp. From ε about 6165 dB on,
+                // binary64's largest finite number (MATH §0.5).
+                alias: finite(exp2(number(settings, "alias.epsilon", -180.0) * (LOG2_10 / 20.0))),
             },
         }
     }

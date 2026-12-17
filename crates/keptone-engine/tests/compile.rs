@@ -158,6 +158,40 @@ fn the_configuration_reads_every_setting_it_takes() {
 }
 
 #[test]
+fn values_that_only_the_wider_bounds_hold_are_taken_as_they_are() {
+    // The settings whose bounds MATH §17 widened take what only the wider
+    // bounds hold; the alias amplitude is 1 at 0 dB and, where 10^(ε/20) lies
+    // beyond binary64, its largest finite number (MATH §0.5).
+    let mut wide = settings();
+    for (name, value) in [
+        ("eg.end_db", Value::Number(6.0)),
+        ("am.max_steps", Value::Number(-2048.0)),
+        ("feedback.beta_clamp", Value::Number(1.0)),
+        ("feedback.max_iterations", Value::Integer(0)),
+        ("alias.epsilon", Value::Number(1e300)),
+        ("output.gain", Value::Number(-0.5)),
+        ("feedback.relaxation_onset", Value::Number(-0.5)),
+        ("feedback.series_taper", Value::Number(2.0)),
+        ("feedback.series_blend", Value::Number(1.0)),
+    ] {
+        assert!(set(&mut wide, name, value), "{name}");
+    }
+    let configuration = configured(&wide);
+    assert_eq!(configuration.end_db, 6.0);
+    assert_eq!(configuration.am_max_steps, -2048.0);
+    assert_eq!(configuration.feedback.beta_clamp, 1.0);
+    assert_eq!(configuration.feedback.max_iterations, 0);
+    assert_eq!(configuration.feedback.band.alias, f64::MAX);
+    assert_eq!(configuration.output_gain, -0.5);
+    assert_eq!(configuration.feedback.relaxation_onset, -0.5);
+    assert_eq!(configuration.feedback.band.taper, 2.0);
+    assert_eq!(configuration.feedback.band.blend, 1.0);
+    let mut unity = settings();
+    assert!(set(&mut unity, "alias.epsilon", Value::Number(0.0)));
+    assert_eq!(configured(&unity).feedback.band.alias, 1.0);
+}
+
+#[test]
 fn counts_beyond_2_32_are_taken_as_they_are() {
     // The substeps' most is their product, at most the largest u64.
     let mut wide = settings();

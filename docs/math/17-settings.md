@@ -24,20 +24,20 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `eg.rate_law` | dx7 | dx7 / exponential | 4.1 |
 | `eg.attack_jump` | true | bool | 4.3 |
 | `eg.static_segments` | dx7 | dx7 / none | 4.4 |
-| `eg.end_db` | −200 | < 0 | 4.6 |
+| `eg.end_db` | −200 | any | 4.6 |
 | `param.level_glide_s` | 0.002 | ≥ 0 | 4.7 |
 | `lfo.scope` | part | part / voice | 6.5 |
 | `lfo.seed` | 0 | u64 | 6.3 |
-| `am.max_steps` | 2048 (provisional) | ≥ 0 | 7.2 |
+| `am.max_steps` | 2048 (provisional) | any | 7.2 |
 | `graph.algorithm_scope` | patch | patch / voice | 8.3 |
 | `graph.operators` | 6 | ≥ 1 | 8.4 |
 | `feedback.model` | relaxation (provisional) | relaxation / dx7-discrete / clamp | 9.6 |
 | `feedback.tau_s` | 1.5/49096 | > 0 | 9.6 |
-| `feedback.beta_clamp` | 0.999 | (0, 1) | 9.6 |
-| `feedback.max_iterations` | 16 | ≥ 1 | 9.4 |
+| `feedback.beta_clamp` | 0.999 | [0, 1] | 9.6 |
+| `feedback.max_iterations` | 16 | ≥ 0 | 9.4 |
 | `feedback.series_beta_max` | 0.8 | [0, 1) | 9.5 |
 | `feedback.series_epsilon` | 2⁻⁵³ | > 0 | 9.5 |
-| `alias.epsilon` | −180 dB | < 0 | 9.5 |
+| `alias.epsilon` | −180 dB | any | 9.5 |
 | `adaa.order` | 2 | 0 / 1 / 2 | 10 |
 | `adaa.modulators` | true | bool | 10.6 |
 | `adaa.interp` | linear | linear / cubic | 10.6 |
@@ -53,7 +53,7 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `engine.idle_s` | 0.5 | ≥ 0 | 13.4 |
 | `part.count` | 2 | ≥ 1 | 13.5 |
 | `part.function_source` | patch | patch / part | 13.5 |
-| `output.gain` | 0.5 | ≥ 0 | 14 |
+| `output.gain` | 0.5 | any | 14 |
 | `output.carrier_normalization` | none | none / count / sqrt-count | 14 |
 | `output.channels` | stereo | stereo / mono | 14 |
 | `syx.accept_bad_checksum` | true | bool | DESIGN §11.2 |
@@ -65,12 +65,12 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `scaling.key` | key | key / onset-pitch / pitch | 2.6 |
 | `tuning.modulation` | pitch | pitch / keys | 2.1 |
 | `feedback.max_substeps` | 64 | ≥ 1 | 9.6 |
-| `feedback.relaxation_onset` | 0.9 | [0, 1) | 9.6 |
+| `feedback.relaxation_onset` | 0.9 | < 1 | 9.6 |
 | `scaling.rate_key` | frequency | frequency / level | 2.6 |
 | `osc.max_pieces` | 256 | ≥ 1 | 2.5 |
 | `feedback.substep_factor` | 2 | ≥ 1 | 9.6 |
-| `feedback.series_taper` | 0.1 | [0, 1) | 9.5 |
-| `feedback.series_blend` | 0.05 | [0, 1) | 9.5 |
+| `feedback.series_taper` | 0.1 | ≥ 0 | 9.5 |
+| `feedback.series_blend` | 0.05 | ≥ 0 | 9.5 |
 | `adaa.droop_eq_max_db` | 6 | > 0 | 10.7 |
 | `adaa.droop_eq_tolerance_db` | 0.01 | > 0 | 10.7 |
 

@@ -306,6 +306,53 @@ fn the_feedback_gives_these_exactly() {
 }
 
 #[test]
+fn a_clamp_of_0_leaves_the_plain_operator_and_one_of_1_the_cusp() {
+    // MATH §9.6: `feedback.beta_clamp` 0 leaves no feedback, the plain
+    // operator, bit for bit, and 1 takes the cusp's solution, §9.4's at β = ±1,
+    // wherever |β| reaches 1; with no iteration the solution is Markley's
+    // starter, within his relative 2.8·10⁻⁴ of Θ, so that y lies within
+    // 2.8·10⁻⁴·π|g| of its solution.
+    for phase in [0.0, 1e-300, 0.03, 0.25, -0.31, 0.5, 12.6] {
+        for gain in [1.0, -0.3, 3.7e5] {
+            let plain = gain * sin2pi(phase);
+            for beta in [0.0, 0.5, -0.9, 1.0, -3.0, 1e300, f64::MIN] {
+                let given = clamped(phase, gain, beta, 0.0, ITERATIONS);
+                assert_eq!(given.to_bits(), plain.to_bits(), "θ {phase}, g {gain}, β {beta}");
+            }
+            for (beta, cusp) in [(1.0, 1.0), (3.0, 1.0), (f64::MAX, 1.0), (-1.0, -1.0), (f64::MIN, -1.0)] {
+                let given = clamped(phase, gain, beta, 1.0, ITERATIONS);
+                let expected = point(phase, gain, cusp, ITERATIONS);
+                assert!(given.is_finite(), "θ {phase}, g {gain}, β {beta}");
+                assert_eq!(given.to_bits(), expected.to_bits(), "θ {phase}, g {gain}, β {beta}");
+            }
+            for beta in [0.5, -0.9, 0.999, 1.0] {
+                let started = point(phase, gain, beta, 0);
+                let solved = point(phase, gain, beta, ITERATIONS);
+                assert!(
+                    (started - solved).abs() <= 2.8e-4 * std::f64::consts::PI * gain.abs(),
+                    "θ {phase}, g {gain}, β {beta}: {started} against {solved}"
+                );
+            }
+        }
+    }
+    // An onset below 0 lags every β, 0 included, by τ's share
+    // (|β| − onset)/(1 − onset), within 4u.
+    for (beta, onset, expected) in [
+        (0.0, -0.5, 1.0 / 3.0),
+        (0.5, -1.0, 0.75),
+        (0.0, f64::MIN, 1.0),
+        (0.9, -1e300, 1.0),
+    ] {
+        let given = lag(beta, onset, 3.0);
+        assert!(
+            (given / 3.0 - expected).abs() <= 4.0 * U,
+            "β {beta}, onset {onset}: {given}"
+        );
+    }
+    assert_eq!(lag(1.5, -0.5, 3.0).to_bits(), 3.0_f64.to_bits());
+}
+
+#[test]
 fn the_loop_gain_keeps_what_binary64_holds() {
     // β = 2πκg forms κg first: at κ = 2¹⁰²², within a factor 2π of binary64's
     // largest number, and g = 2⁻⁴⁰, κg = 2⁹⁸² is exact and β the rounded 2π

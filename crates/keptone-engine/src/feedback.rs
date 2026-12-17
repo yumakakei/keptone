@@ -73,8 +73,8 @@ pub fn beta(kappa: f64, gain: f64) -> f64 {
 }
 
 /// The operator's output y = g sin Θ of MATH §9.4, Θ − β sin Θ = Φ, at its
-/// phase θ = Φ/(2π) in turns, its gain g and a loop gain β of magnitude below
-/// 1, by Kepler's equation's solver (`keptone_math::kepler`), stopped after
+/// phase θ = Φ/(2π) in turns, its gain g and a loop gain β of magnitude 1 or
+/// less, by Kepler's equation's solver (`keptone_math::kepler`), stopped after
 /// `feedback.max_iterations`: a negative β is solved half a turn away,
 /// Θ = Ψ + π with Ψ − |β| sin Ψ = Φ − π, so that y = −g sin Ψ.
 ///
@@ -101,7 +101,7 @@ pub struct Solved {
 }
 
 /// [`point`]'s solution of Θ − β sin Θ = Φ at the phase φ = Φ/(2π) in turns
-/// and a β of magnitude below 1, a negative β solved half a turn away: its
+/// and a β of magnitude 1 or less, a negative β solved half a turn away: its
 /// offset, the solver's turns less the reduced phase that it solved at, which
 /// lie on one side of 0 (`keptone_math::kepler::solve`), exact where they lie
 /// within a factor 2 of each other and within half an ulp of the larger
@@ -123,7 +123,8 @@ pub fn solved(phase: f64, beta: f64, max_iterations: u64) -> Solved {
 }
 
 /// `feedback.model = clamp` (MATH §9.6): [`point`] with β's magnitude at most
-/// `feedback.beta_clamp`, at every β.
+/// `feedback.beta_clamp`, at every β: at 0 the plain operator, g sin 2πθ, and
+/// at 1 the cusp's solution wherever |β| reaches 1 (MATH §9.4).
 #[must_use]
 pub fn clamped(phase: f64, gain: f64, beta: f64, beta_clamp: f64, max_iterations: u64) -> f64 {
     point(phase, gain, beta.clamp(-beta_clamp, beta_clamp), max_iterations)
@@ -148,7 +149,8 @@ pub struct Band {
 /// (MATH §9.5): 1 up to (1 − τ)/2, then a raised cosine,
 /// (1 + cos 2π(x − (1 − τ)/2)/τ)/2, from 1 there to 0 at 1/2, and 0 from 1/2
 /// on; with τ = 0, 1 up to 1/2 and at it, the harmonic at the Nyquist
-/// frequency kept whole. Exactly 1 and 0 at the ends; between them within 8u
+/// frequency kept whole; with τ of 1 or more, a fall that starts at x = 0 or
+/// below it. Exactly 1 and 0 at the ends; between them within 8u
 /// of its value at the binary64 x and τ, the cosine's argument rounding thrice
 /// within half a turn and the cosine within 1.46u.
 #[must_use]
@@ -165,8 +167,9 @@ pub fn taper(x: f64, taper: f64) -> f64 {
 
 /// The blend's weight at |β| (MATH §9.5): 1 up to βₘₐₓ − b, then a raised
 /// cosine, (1 + cos π(|β| − βₘₐₓ + b)/b)/2, from 1 there to 0 at βₘₐₓ, and 0
-/// from βₘₐₓ on; with b = 0, 1 below βₘₐₓ. Exactly 1 and 0 at the ends; between
-/// them within 8u of its value at the binary64 |β|, βₘₐₓ and b.
+/// from βₘₐₓ on; with b = 0, 1 below βₘₐₓ, and with b at or beyond βₘₐₓ, a
+/// fall that starts at |β| = 0 or below it. Exactly 1 and 0 at the ends;
+/// between them within 8u of its value at the binary64 |β|, βₘₐₓ and b.
 #[must_use]
 pub fn blend(magnitude: f64, beta_max: f64, blend: f64) -> f64 {
     let start = beta_max - blend;
@@ -324,7 +327,8 @@ impl Discrete {
 
 /// τ of MATH §9.6's relaxation at a loop gain β, in seconds: 0 up to
 /// |β| = `feedback.relaxation_onset`, where the operator is [`point`]'s,
-/// rising linearly to `feedback.tau_s` at |β| = 1, and staying there beyond.
+/// rising linearly to `feedback.tau_s` at |β| = 1, and staying there beyond:
+/// an onset below 0 lags every β, 0 included.
 /// Within 2u of τ relatively where the onset lies from 1/2 on, its two
 /// differences being exact there, and within 4u elsewhere.
 #[must_use]
@@ -582,7 +586,10 @@ fn substep(
 /// root is unique, and the last step's y lies within the residual's error, the
 /// error of G at its binary64 inputs and u(|y| + |G|), over |F′|, of it, but
 /// for a term of the second order in the step, which the stopping rule makes
-/// negligible.
+/// negligible. Where B is 1, as `clamp` holds it where `feedback.beta_clamp`
+/// is 1, F′ ≥ 0 vanishes at isolated points alone, so that the root is still
+/// unique, its error growing as F′ falls at it, as a self-loop's does at its
+/// cusp.
 ///
 /// Where y's start or the bound lies beyond 2¹⁰²⁰, at which the bracket's width
 /// and y − G could leave binary64 though the root does not, it solves for y/8

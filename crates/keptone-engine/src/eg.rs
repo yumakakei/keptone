@@ -262,7 +262,9 @@ const OCTAVES_PER_DECIBEL: f64 = f64::from_bits(0x3fc5_42a5_a12e_1c5b);
 ///
 /// The constant within u of itself, the fused step within u of its result and
 /// the scaling by 256 exact: within u(256|D·log₂ 10/20| + |T|) of the level T.
+/// From |D| about 4.2·10³⁰⁶ dB on, where the level lies beyond binary64's
+/// largest finite number, it takes that number with D's sign (MATH §0.5).
 #[must_use]
 pub fn end_level(end_db: f64) -> f64 {
-    256.0 * end_db.mul_add(OCTAVES_PER_DECIBEL, 14.0)
+    finite(256.0 * end_db.mul_add(OCTAVES_PER_DECIBEL, 14.0))
 }

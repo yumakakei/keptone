@@ -43,20 +43,20 @@ Keptone writes the members of each object in the order this document gives them,
 | 5 | `eg.rate_law` | `"dx7"`, `"exponential"` |
 | 6 | `eg.attack_jump` | `true`, `false` |
 | 7 | `eg.static_segments` | `"dx7"`, `"none"` |
-| 8 | `eg.end_db` | a number below 0 |
+| 8 | `eg.end_db` | any number |
 | 9 | `param.level_glide_s` | a number of at least 0 |
 | 10 | `lfo.scope` | `"part"`, `"voice"` |
 | 11 | `lfo.seed` | an integer from 0 to 18446744073709551615 |
-| 12 | `am.max_steps` | a number of at least 0 |
+| 12 | `am.max_steps` | any number |
 | 13 | `graph.algorithm_scope` | `"patch"`, `"voice"` |
 | 14 | `graph.operators` | an integer of at least 1 |
 | 15 | `feedback.model` | `"relaxation"`, `"dx7-discrete"`, `"clamp"` |
 | 16 | `feedback.tau_s` | a number above 0 |
-| 17 | `feedback.beta_clamp` | a number above 0 and below 1 |
-| 18 | `feedback.max_iterations` | an integer of at least 1 |
+| 17 | `feedback.beta_clamp` | a number of at least 0 and at most 1 |
+| 18 | `feedback.max_iterations` | an integer of at least 0 |
 | 19 | `feedback.series_beta_max` | a number of at least 0 and below 1 |
 | 20 | `feedback.series_epsilon` | a number above 0 |
-| 21 | `alias.epsilon` | a number below 0 |
+| 21 | `alias.epsilon` | any number |
 | 22 | `adaa.order` | `"0"`, `"1"`, `"2"` |
 | 23 | `adaa.modulators` | `true`, `false` |
 | 24 | `adaa.interp` | `"linear"`, `"cubic"` |
@@ -72,7 +72,7 @@ Keptone writes the members of each object in the order this document gives them,
 | 34 | `engine.idle_s` | a number of at least 0 |
 | 35 | `part.count` | an integer of at least 1 |
 | 36 | `part.function_source` | `"patch"`, `"part"` |
-| 37 | `output.gain` | a number of at least 0 |
+| 37 | `output.gain` | any number |
 | 38 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
 | 39 | `output.channels` | `"stereo"`, `"mono"` |
 | 40 | `syx.accept_bad_checksum` | `true`, `false` |
@@ -84,12 +84,12 @@ Keptone writes the members of each object in the order this document gives them,
 | 46 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
 | 47 | `tuning.modulation` | `"pitch"`, `"keys"` |
 | 48 | `feedback.max_substeps` | an integer of at least 1 |
-| 49 | `feedback.relaxation_onset` | a number of at least 0 and below 1 |
+| 49 | `feedback.relaxation_onset` | a number below 1 |
 | 50 | `scaling.rate_key` | `"frequency"`, `"level"` |
 | 51 | `osc.max_pieces` | an integer of at least 1 |
 | 52 | `feedback.substep_factor` | an integer of at least 1 |
-| 53 | `feedback.series_taper` | a number of at least 0 and below 1 |
-| 54 | `feedback.series_blend` | a number of at least 0 and below 1 |
+| 53 | `feedback.series_taper` | a number of at least 0 |
+| 54 | `feedback.series_blend` | a number of at least 0 |
 | 55 | `adaa.droop_eq_max_db` | a number above 0 |
 | 56 | `adaa.droop_eq_tolerance_db` | a number above 0 |
 

@@ -292,9 +292,9 @@ pub fn kept(bias: Limited, depth: Limited, wave: f64) -> f64 {
 /// `am.max_steps` Aₘₐₓ, the AMS ([`amplitude_sensitivity`]) and the part r of
 /// its amplitude that the operator keeps ([`kept`]); where r is 0 or less, the
 /// value that it tends to as r falls to 0: none at AMS 0 or Aₘₐₓ 0, binary64's
-/// largest finite number, at which the operator is silent, where α(AMS) lies
-/// above 0, and its negative, at which it takes the largest gain (MATH §3.4),
-/// below 0.
+/// largest finite number, at which the operator is silent, where Aₘₐₓ·α(AMS)
+/// lies above 0, and its negative, at which it takes the largest gain (MATH
+/// §3.4), below 0.
 ///
 /// Aₘₐₓ/8 exact, its product with α within u, log₂ r within 0.81 ulp, 1.62u
 /// relatively, and the last product within u: within 3.62u|ΔT| more than α's

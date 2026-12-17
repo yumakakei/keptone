@@ -82,25 +82,55 @@ impl Random {
         Parameter::new(self.wild(f64::from(MAX))).expect("a finite value")
     }
 
-    /// A number within a setting's bounds, of any magnitude that they allow.
-    pub fn within(&mut self, bounds: Bounds) -> f64 {
+    /// A number as a drawing takes it, of any magnitude that it allows.
+    pub fn within(&mut self, drawing: Drawing) -> f64 {
         let small = 1e-6 * self.unit();
-        let value = match bounds {
-            Bounds::Positive => self.magnitude().at_least(5e-324),
-            Bounds::NonNegative => self.magnitude(),
-            Bounds::Negative => -self.magnitude().at_least(5e-324),
-            Bounds::Open => self.unit().clamp(small.at_least(5e-324), 1.0 - 1e-9),
-            Bounds::HalfOpen => self.unit().at_most(1.0 - 1e-9),
+        let value = match drawing {
+            Drawing::Positive => self.magnitude().at_least(5e-324),
+            Drawing::NonNegative => self.magnitude(),
+            Drawing::Negative => -self.magnitude().at_least(5e-324),
+            Drawing::Open => self.unit().clamp(small.at_least(5e-324), 1.0 - 1e-9),
+            Drawing::HalfOpen => self.unit().at_most(1.0 - 1e-9),
         };
         if self.one_in(2) {
             value
         } else {
-            match bounds {
-                Bounds::Positive | Bounds::NonNegative => 1e-3 + 10.0 * self.unit(),
-                Bounds::Negative => -1e-3 - 300.0 * self.unit(),
-                Bounds::Open | Bounds::HalfOpen => value,
+            match drawing {
+                Drawing::Positive | Drawing::NonNegative => 1e-3 + 10.0 * self.unit(),
+                Drawing::Negative => -1e-3 - 300.0 * self.unit(),
+                Drawing::Open | Drawing::HalfOpen => value,
             }
         }
+    }
+}
+
+/// How [`Random::within`] draws a setting's number: above 0, at 0 or above,
+/// below 0, between 0 and 1, or from 0 to below 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawing {
+    /// Above 0.
+    Positive,
+    /// 0 or above.
+    NonNegative,
+    /// Below 0.
+    Negative,
+    /// Above 0 and below 1.
+    Open,
+    /// 0 or above and below 1.
+    HalfOpen,
+}
+
+/// How a setting's number is drawn: within the bounds that each setting had
+/// when the seeds of tests/finiteness.rs's edges were found, so that every draw
+/// stays the one that they were found with; the wider bounds that some have
+/// now, tests/finiteness.rs draws apart.
+pub fn drawing(name: &str, bounds: Bounds) -> Drawing {
+    match (name, bounds) {
+        ("eg.end_db" | "alias.epsilon", _) => Drawing::Negative,
+        ("feedback.beta_clamp", _) => Drawing::Open,
+        (_, Bounds::Positive) => Drawing::Positive,
+        (_, Bounds::NonNegative | Bounds::Finite) => Drawing::NonNegative,
+        (_, Bounds::HalfOpen | Bounds::BelowOne | Bounds::Closed) => Drawing::HalfOpen,
     }
 }
 
@@ -140,7 +170,7 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),
                 SettingKind::Choice(names) => Value::Choice(u8::try_from(random.index(names.len())).expect("a choice")),
                 SettingKind::Number(bounds) | SettingKind::NumberOrAutomatic(bounds) => {
-                    Value::Number(random.within(bounds))
+                    Value::Number(random.within(drawing(spec.name, bounds)))
                 }
                 SettingKind::Count(least) => Value::Integer(least + random.below(3)),
                 SettingKind::PowerOfTwo => Value::Integer(1),

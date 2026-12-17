@@ -16,19 +16,22 @@
 //! [`Settings`] holds a value of each, each one its [`Spec`] takes, so that no
 //! settings out of range can be made.
 
-/// The bounds of a setting that is a number.
+/// The bounds of a setting that is a number: those of the values at which its
+/// law means something, beyond which its method cannot go (MATH §0.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bounds {
+    /// Any finite number.
+    Finite,
     /// Above 0.
     Positive,
     /// 0 or above.
     NonNegative,
-    /// Below 0.
-    Negative,
-    /// Above 0 and below 1.
-    Open,
+    /// Below 1.
+    BelowOne,
     /// 0 or above, and below 1.
     HalfOpen,
+    /// 0 or above, and 1 or below.
+    Closed,
 }
 
 impl Bounds {
@@ -37,11 +40,12 @@ impl Bounds {
     pub fn contain(self, value: f64) -> bool {
         value.is_finite()
             && match self {
+                Self::Finite => true,
                 Self::Positive => value > 0.0,
                 Self::NonNegative => value >= 0.0,
-                Self::Negative => value < 0.0,
-                Self::Open => value > 0.0 && value < 1.0,
+                Self::BelowOne => value < 1.0,
                 Self::HalfOpen => (0.0..1.0).contains(&value),
+                Self::Closed => (0.0..=1.0).contains(&value),
             }
     }
 }
@@ -159,7 +163,7 @@ pub const SPECS: [Spec; COUNT] = [
     choice("eg.rate_law", &["dx7", "exponential"]),
     switch("eg.attack_jump", true),
     choice("eg.static_segments", &["dx7", "none"]),
-    number("eg.end_db", Bounds::Negative, -200.0),
+    number("eg.end_db", Bounds::Finite, -200.0),
     number("param.level_glide_s", Bounds::NonNegative, 0.002),
     choice("lfo.scope", &["part", "voice"]),
     Spec {
@@ -167,17 +171,17 @@ pub const SPECS: [Spec; COUNT] = [
         kind: Kind::Seed,
         default: Value::Integer(0),
     },
-    number("am.max_steps", Bounds::NonNegative, 2048.0),
+    number("am.max_steps", Bounds::Finite, 2048.0),
     choice("graph.algorithm_scope", &["patch", "voice"]),
     count("graph.operators", 1, 6),
     choice("feedback.model", &["relaxation", "dx7-discrete", "clamp"]),
     number("feedback.tau_s", Bounds::Positive, 1.5 / 49096.0),
-    number("feedback.beta_clamp", Bounds::Open, 0.999),
-    count("feedback.max_iterations", 1, 16),
+    number("feedback.beta_clamp", Bounds::Closed, 0.999),
+    count("feedback.max_iterations", 0, 16),
     number("feedback.series_beta_max", Bounds::HalfOpen, 0.8),
     // 2⁻⁵³, half of binary64's epsilon of 2⁻⁵².
     number("feedback.series_epsilon", Bounds::Positive, f64::EPSILON / 2.0),
-    number("alias.epsilon", Bounds::Negative, -180.0),
+    number("alias.epsilon", Bounds::Finite, -180.0),
     Spec {
         name: "adaa.order",
         kind: Kind::Choice(&["0", "1", "2"]),
@@ -211,7 +215,7 @@ pub const SPECS: [Spec; COUNT] = [
     number("engine.idle_s", Bounds::NonNegative, 0.5),
     count("part.count", 1, 2),
     choice("part.function_source", &["patch", "part"]),
-    number("output.gain", Bounds::NonNegative, 0.5),
+    number("output.gain", Bounds::Finite, 0.5),
     choice("output.carrier_normalization", &["none", "count", "sqrt-count"]),
     choice("output.channels", &["stereo", "mono"]),
     switch("syx.accept_bad_checksum", true),
@@ -223,12 +227,12 @@ pub const SPECS: [Spec; COUNT] = [
     choice("scaling.key", &["key", "onset-pitch", "pitch"]),
     choice("tuning.modulation", &["pitch", "keys"]),
     count("feedback.max_substeps", 1, 64),
-    number("feedback.relaxation_onset", Bounds::HalfOpen, 0.9),
+    number("feedback.relaxation_onset", Bounds::BelowOne, 0.9),
     choice("scaling.rate_key", &["frequency", "level"]),
     count("osc.max_pieces", 1, 256),
     count("feedback.substep_factor", 1, 2),
-    number("feedback.series_taper", Bounds::HalfOpen, 0.1),
-    number("feedback.series_blend", Bounds::HalfOpen, 0.05),
+    number("feedback.series_taper", Bounds::NonNegative, 0.1),
+    number("feedback.series_blend", Bounds::NonNegative, 0.05),
     number("adaa.droop_eq_max_db", Bounds::Positive, 6.0),
     number("adaa.droop_eq_tolerance_db", Bounds::Positive, 0.01),
 ];

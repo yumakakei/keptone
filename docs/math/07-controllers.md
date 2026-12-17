@@ -30,13 +30,13 @@ never less than 1/256 on the scales. The firmware gives the EGS $`r`$ as its log
 \Delta T_{\text{AM}}(t) = \frac{A_{\mathrm{max}}}{8}\cdot \alpha_{\text{AMS}}\cdot \log_2\frac{1}{r(t)}
 ```
 
-so that, with $`A_{\mathrm{max}}`$ at its default and $`\alpha_{\text{AMS}}`$ at 1, the operator keeps the amplitude $`r`$, the tremolo and the bias linear in amplitude; the deepest on the scales, $`r = 1/256`$, lowers the level by $`A_{\mathrm{max}}\alpha_{\text{AMS}}`$ steps. On the scales, for AMS above 0 they only attenuate, and an operator whose AMS is 0 takes neither. They lower the operator's level and not its envelope: they move neither the envelope's timing (§4.6) nor a voice's end (§13.3).
+so that, with $`A_{\mathrm{max}}`$ at its default and $`\alpha_{\text{AMS}}`$ at 1, the operator keeps the amplitude $`r`$, the tremolo and the bias linear in amplitude; the deepest on the scales, $`r = 1/256`$, lowers the level by $`A_{\mathrm{max}}\alpha_{\text{AMS}}`$ steps. On the scales, with $`A_{\mathrm{max}}`$ above 0, for AMS above 0 they only attenuate, and an operator whose AMS is 0 takes neither. They lower the operator's level and not its envelope: they move neither the envelope's timing (§4.6) nor a voice's end (§13.3).
 
-The saturation of $`a`$ and its room are limits of the instrument (§0.7), the room's bound being the second evaluation's $`255/256 - b`$. A depth or a range beyond its scale passes them, and can take $`r`$ to 0 and below, where the operator keeps none of its amplitude: there $`\Delta T_{\text{AM}}`$ takes the value it tends to as $`r`$ falls to 0, so that the operator is silent for AMS above 0, and at the largest gain (§3.4) for AMS below 0.
+The saturation of $`a`$ and its room are limits of the instrument (§0.7), the room's bound being the second evaluation's $`255/256 - b`$. A depth or a range beyond its scale passes them, and can take $`r`$ to 0 and below, where the operator keeps none of its amplitude: there $`\Delta T_{\text{AM}}`$ takes the value it tends to as $`r`$ falls to 0, so that the operator is silent where $`A_{\mathrm{max}}\alpha_{\text{AMS}}`$ lies above 0, at the largest gain (§3.4) where it lies below 0, and keeps its level where it is 0.
 
 - $`d_{\text{AMD}} = \lfloor 165\,\text{AMD}/64\rfloor/256`$ [AJXS-ROM `PATCH_ACTIVATE_SCALE_VALUE`].
 - $`\alpha_{\text{AMS}} = (0, 66, 109, 255)/255`$ [MSFA `ampmodsenstab`; verify]: the firmware writes the AMS to the EGS beside the rate scaling's sensitivity [AJXS-ROM `PATCH_ACTIVATE_OPERATOR_KBD_SCALING_RATE`], and the EGS scales the value by it. Between the steps $`\alpha`$ is interpolated (§0.6), and beyond them it goes on along its end steps (§0.5), so that below 0 the modulation and the bias raise the level instead.
-- $`A_{\mathrm{max}}`$ = `am.max_steps`, provisional default 2048, the firmware's 8 octaves taken whole at AMS 3 [verify] (VERIFICATION V14), with a test that fails once a verified value replaces it.
+- $`A_{\mathrm{max}}`$ = `am.max_steps`, provisional default 2048, the firmware's 8 octaves taken whole at AMS 3 [verify] (VERIFICATION V14), with a test that fails once a verified value replaces it; below 0 it raises the level where it would lower it, as an AMS below 0 does.
 
 ### 7.3 Portamento and voice modes
 

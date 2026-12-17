@@ -228,6 +228,10 @@ fn the_envelope_gives_these_exactly() {
     use keptone_engine::eg::{FLOOR, JUMP, WAIT, end_level, rate, speed};
     assert_eq!(FLOOR, 16.0);
     assert!((end_level(-200.0) + 4_920.135_922_911_648).abs() <= 1e-11);
+    // At 0 dB the level of unity gain; beyond binary64, its largest number.
+    assert_eq!(end_level(0.0), 3584.0);
+    assert_eq!(end_level(f64::MAX), f64::MAX);
+    assert_eq!(end_level(f64::MIN), -f64::MAX);
     let settings = Settings {
         sample_rate: 48_000.0,
         clock_hz: 49_096.0,
