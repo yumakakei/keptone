@@ -11,7 +11,7 @@
 //! \[AJXS-ROM\], Keptone's own function data, and what a part takes.
 
 use keptone_model::function::{Assign, Controller, Function, Polyphony, PortamentoMode};
-use keptone_model::part::{KeyFilter, NoteShift, Part};
+use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::patch::Patch;
 use keptone_model::voice::{Parameter, Value, Voice};
 
@@ -132,4 +132,39 @@ fn note_shifts() {
     }
     let zero = NoteShift::new(-0.0).expect("a shift");
     assert!(zero.get().is_sign_positive());
+}
+
+#[test]
+fn note_limits_are_the_whole_numbers_that_binary64_holds() {
+    // Every whole number from 1 that binary64 holds below 2⁶⁴: the integers to
+    // 2⁵³, and beyond them the multiples of binary64's step, 2 from 2⁵³ and
+    // 2048 below 2⁶⁴, whose largest is 2⁶⁴ − 2048; a count between them, or 0,
+    // 2⁶⁴ and what is not a whole number, none.
+    let two_to_53 = 9_007_199_254_740_992_u64;
+    for count in [1, 2, u64::from(u32::MAX) + 1, two_to_53, two_to_53 + 2, u64::MAX - 2047] {
+        let limit = NoteLimit::new(count).expect("a limit");
+        assert_eq!(limit.get(), count);
+        assert_eq!(NoteLimit::of(limit.value()), Some(limit), "{count}");
+    }
+    for count in [0, two_to_53 + 1, u64::MAX - 2046, u64::MAX - 1024, u64::MAX] {
+        assert_eq!(NoteLimit::new(count), None, "{count}");
+    }
+    for value in [
+        0.0,
+        -0.0,
+        0.5,
+        -1.0,
+        1.5,
+        18_446_744_073_709_551_616.0,
+        1e300,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+    ] {
+        assert_eq!(NoteLimit::of(value), None, "{value}");
+    }
+    assert_eq!(
+        NoteLimit::of(18_446_744_073_709_549_568.0).map(NoteLimit::get),
+        Some(u64::MAX - 2047)
+    );
 }

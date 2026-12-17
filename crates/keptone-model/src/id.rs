@@ -31,11 +31,10 @@
 //! [`Part::set_value`] read and set it as a binary64 of its [`Kind`].
 
 use std::fmt;
-use std::num::NonZeroU32;
 
 use crate::dx7ii::Index;
 use crate::function::{Function, Polyphony, PortamentoMode};
-use crate::part::{KeyFilter, NoteShift, Part};
+use crate::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use crate::supplement::{BendMode, LfoTrigger, PitchEgRange, ScalingMode, Supplement};
 use crate::voice::{self, Algorithm, Parameter, Value, Voice};
 
@@ -170,7 +169,8 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// 0, off, or 1, on.
     Switch,
-    /// A count of 32 bits, 0 for none.
+    /// A count, 0 for none: a whole number that binary64 holds below 2⁶⁴
+    /// ([`crate::part::NoteLimit`]).
     Count,
 }
 
@@ -639,11 +639,16 @@ const PART: [Accessor<Part>; 10] = [
     Accessor {
         name: "note_limit",
         kind: Kind::Count,
-        get: |part| part.note_limit.map_or(0.0, |limit| f64::from(limit.get())),
+        get: |part| part.note_limit.map_or(0.0, NoteLimit::value),
         set: |part, value| {
-            integer_of(value, 0, u32::MAX)
-                .map(|limit| part.note_limit = NonZeroU32::new(limit))
-                .is_some()
+            if value == 0.0 {
+                part.note_limit = None;
+                true
+            } else {
+                NoteLimit::of(value)
+                    .map(|limit| part.note_limit = Some(limit))
+                    .is_some()
+            }
         },
     },
     switch!("alternate", alternate),

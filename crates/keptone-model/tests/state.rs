@@ -103,6 +103,25 @@ fn integer(random: &mut SplitMix64, least: u32, most: u32) -> f64 {
     f64::from(least + u32::try_from(random.below(span)).expect("below 2³²"))
 }
 
+/// A random count: 0, a small one, one below 2⁵³, or a binary64 from 2⁵³ to
+/// below 2⁶⁴, every one of which is whole.
+fn count(random: &mut SplitMix64) -> f64 {
+    match random.below(4) {
+        0 => 0.0,
+        1 => integer(random, 1, 1000),
+        2 => (unit(random) * 9_007_199_254_740_992.0).floor(),
+        _ => {
+            // 2^(53 + 11x) for x in [0, 1), below 2⁶⁴ but where it rounds there.
+            let drawn = 2.0_f64.powf(53.0 + 11.0 * unit(random));
+            if drawn < 18_446_744_073_709_551_616.0 {
+                drawn
+            } else {
+                18_446_744_073_709_549_568.0
+            }
+        }
+    }
+}
+
 /// A random value of a parameter's kind: an end, an integer or any binary64 of
 /// its scale, or a number beyond the scale.
 fn random_value(random: &mut SplitMix64, kind: Kind) -> f64 {
@@ -123,7 +142,7 @@ fn random_value(random: &mut SplitMix64, kind: Kind) -> f64 {
         Kind::Number(most) => number(random, 0.0, most),
         Kind::Signed(most) => number(random, -most, most),
         Kind::Integer(least, most) => integer(random, least, most),
-        Kind::Count => integer(random, 0, u32::MAX),
+        Kind::Count => count(random),
         Kind::Choice(names) => integer(random, 0, u32::try_from(names.len()).expect("a few names") - 1),
         Kind::Switch => integer(random, 0, 1),
     }
@@ -370,7 +389,7 @@ const REFUSED: [(&str, &str, &str, &str); 29] = [
     ),
     (
         "\"part.note_limit\": 0",
-        "\"part.note_limit\": 4294967296",
+        "\"part.note_limit\": 18446744073709551616",
         "/parts/0/part.note_limit",
         "a number that the parameter does not take",
     ),
@@ -724,7 +743,7 @@ fn values_of(kind: Kind) -> String {
         Kind::Number(most) => format!("0 to {}", number(most)),
         Kind::Signed(most) => format!("\u{2212}{} to {}", number(most), number(most)),
         Kind::Integer(least, most) => format!("integers {least} to {most}"),
-        Kind::Count => "integers 0 to 4294967295".to_owned(),
+        Kind::Count => "integers 0 to 18446744073709549568 that binary64 holds".to_owned(),
         Kind::Choice(names) => names
             .iter()
             .map(|name| format!("`\"{name}\"`"))

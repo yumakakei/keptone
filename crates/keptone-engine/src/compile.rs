@@ -17,11 +17,9 @@
 //! at its key-on. A supplement and a fractional scaling are held by the patch
 //! and not heard until their laws are written (MATH §13.5, DESIGN §16).
 
-use core::num::NonZeroU32;
-
 use keptone_model::function::{Controller, Function, Polyphony, PortamentoMode};
 use keptone_model::graph::{Graph, Kind};
-use keptone_model::part::{KeyFilter, Part};
+use keptone_model::part::{KeyFilter, NoteLimit, Part};
 use keptone_model::patch::Patch;
 use keptone_model::voice::{Mode, Operator, Voice, Wave};
 
@@ -308,7 +306,7 @@ pub struct CompiledPart {
     /// The note shift s in keys (MATH §2.1).
     pub note_shift: f64,
     /// At most how many voices it holds, if it has a limit (MATH §13.5).
-    pub note_limit: Option<NonZeroU32>,
+    pub note_limit: Option<NoteLimit>,
     /// Its compiled patch, with its function data.
     pub patch: CompiledPatch,
 }

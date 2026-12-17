@@ -19,8 +19,6 @@
 //! refusals; and renders of random input that are the same, bit for bit,
 //! however their samples are split into blocks (§0.3).
 
-use core::num::NonZeroU32;
-
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Refusal;
 use keptone_engine::control::{self, Source};
@@ -37,7 +35,7 @@ use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Polyphony, PortamentoMode};
-use keptone_model::part::{KeyFilter, NoteShift, Part};
+use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
 
@@ -477,7 +475,7 @@ fn a_note_limit_caps_a_part_s_voices() {
     // A limit of 2 among 16 voices: the third note takes the part's own voice
     // that dx7 picks, the first key up after the one given last.
     let mut part = sensitive();
-    part.note_limit = NonZeroU32::new(2);
+    part.note_limit = NoteLimit::new(2);
     let mut engine = prepared(&[], &[part]);
     let events = [
         (0, on(0, 60, 100.0)),
@@ -1035,7 +1033,7 @@ fn random_parts() -> [Part; 2] {
     second.channel = Index::new(1).expect("a channel");
     second.lowest_key = Index::new(48).expect("a key");
     second.note_shift = NoteShift::new(-5.0).expect("a shift");
-    second.note_limit = NonZeroU32::new(2);
+    second.note_limit = NoteLimit::new(2);
     second.function.polyphony = Polyphony::Mono;
     second.function.portamento_time = value(40.0);
     second.function.glissando = true;

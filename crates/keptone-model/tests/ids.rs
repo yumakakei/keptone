@@ -280,8 +280,18 @@ fn values_of(kind: Kind) -> (Vec<f64>, Vec<f64>) {
         }
         Kind::Switch => (vec![0.0, 1.0], vec![-1.0, 2.0, 0.5]),
         Kind::Count => (
-            vec![0.0, 1.0, f64::from(u32::MAX)],
-            vec![-1.0, 0.5, f64::from(u32::MAX) + 1.0],
+            // Every whole binary64 below 2⁶⁴: the integers to 2⁵³ and the
+            // multiples of binary64's step beyond, up to 2⁶⁴ − 2048.
+            vec![
+                0.0,
+                1.0,
+                f64::from(u32::MAX),
+                4_294_967_296.0,
+                9_007_199_254_740_992.0,
+                9_007_199_254_740_994.0,
+                18_446_744_073_709_549_568.0,
+            ],
+            vec![-1.0, 0.5, 18_446_744_073_709_551_616.0, 1e300, f64::MAX],
         ),
     };
     (takes, [&refuses[..], &common].concat())

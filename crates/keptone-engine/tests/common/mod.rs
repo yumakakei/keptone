@@ -19,7 +19,7 @@ use keptone_engine::engine::{Controller, Engine, Key, Kind};
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Assign, Polyphony, PortamentoMode};
-use keptone_model::part::{KeyFilter, NoteShift, Part};
+use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::settings::{Bounds, Kind as SettingKind, SPECS, Settings, Value};
 use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
 
@@ -258,7 +258,7 @@ pub fn drawn_part(random: &mut Random) -> Part {
     part.highest_key = Index::new(u8::try_from(low.max(high)).expect("a key")).expect("a key");
     part.key_filter = [KeyFilter::All, KeyFilter::Odd, KeyFilter::Even][random.index(3)];
     part.note_shift = NoteShift::new(random.wild(24.0)).expect("a finite shift");
-    part.note_limit = core::num::NonZeroU32::new(u32::try_from(random.below(4)).expect("a limit"));
+    part.note_limit = NoteLimit::new(random.below(4));
     part
 }
 

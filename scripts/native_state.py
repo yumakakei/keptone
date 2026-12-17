@@ -305,7 +305,9 @@ def random_value(numbers: Iterator[int], member_kind: tuple) -> object:
         return member_kind[1][next(numbers) % len(member_kind[1])]
     least, most = member_kind[1], member_kind[2]
     if member_kind[0] == "integer":
-        return float(least + next(numbers) % (most - least + 1))
+        # The nearest binary64 of an integer of the range, which may round past
+        # its end where the range passes 2^53: the end, which binary64 holds.
+        return min(float(least + next(numbers) % (most - least + 1)), float(most))
     return random_number(numbers, least, most)
 
 

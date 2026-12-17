@@ -253,7 +253,7 @@ A fractional scaling's members are there where the patch has one, the DX7II's [D
 
 ### 5.5 What a part has of its own
 
-The area of what a part has of its own is 4. `part.note_limit` is a count of voices, 0 for no limit.
+The area of what a part has of its own is 4. `part.note_limit` is a count of voices, 0 for no limit: any whole number that binary64 holds below 2⁶⁴, as a host gives a parameter's value as a binary64 and the state writes it as one, every integer to 2⁵³ and beyond them the multiples of binary64's step there, the largest 18446744073709549568, 2⁶⁴ − 2048.
 
 | Number | Name | Values | As a part starts |
 | --- | --- | --- | --- |
@@ -265,7 +265,7 @@ The area of what a part has of its own is 4. `part.note_limit` is a count of voi
 | 5 | `part.highest_key` | integers 0 to 127 | 127 |
 | 6 | `part.key_filter` | `"all"`, `"odd"`, `"even"` | `"all"` |
 | 7 | `part.note_shift` | −24 to 24 | 0 |
-| 8 | `part.note_limit` | integers 0 to 4294967295 | 0 |
+| 8 | `part.note_limit` | integers 0 to 18446744073709549568 that binary64 holds | 0 |
 | 9 | `part.alternate` | `true`, `false` | `false` |
 
 ## 6. IDs

@@ -17,7 +17,7 @@
 //! among it, comes with the milestones that write its laws (docs/DESIGN.md
 //! §16).
 
-use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 
 use crate::dx7ii::Index;
 use crate::function::Function;
@@ -87,6 +87,73 @@ impl NoteShift {
     }
 }
 
+/// A part's note limit, at most how many voices it holds (MATH §13.5): a whole
+/// number from 1 that binary64 holds below 2⁶⁴, as a host gives a parameter's
+/// value as a binary64 and the native state writes it as one, every integer to
+/// 2⁵³ and beyond them the multiples of binary64's step there, the largest
+/// 2⁶⁴ − 2048. So it is the same count wherever it goes, set, written or read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NoteLimit(NonZeroU64);
+
+impl NoteLimit {
+    /// The limit of a count, if it is at least 1 and binary64 holds it.
+    #[must_use]
+    pub fn new(count: u64) -> Option<Self> {
+        let value = binary64(count);
+        if value < TWO_TO_64 && whole(value) == count {
+            NonZeroU64::new(count).map(Self)
+        } else {
+            None
+        }
+    }
+
+    /// The limit of a binary64, if it is a whole number from 1 below 2⁶⁴.
+    #[must_use]
+    pub fn of(value: f64) -> Option<Self> {
+        if value.fract() == 0.0 && (1.0..TWO_TO_64).contains(&value) {
+            NonZeroU64::new(whole(value)).map(Self)
+        } else {
+            None
+        }
+    }
+
+    /// The count.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// The count as a binary64, exactly.
+    #[must_use]
+    pub fn value(self) -> f64 {
+        binary64(self.get())
+    }
+}
+
+/// 2⁶⁴.
+const TWO_TO_64: f64 = 18_446_744_073_709_551_616.0;
+
+/// A count as the binary64 nearest it, ties to even.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "the nearest binary64 of a count, which `NoteLimit::new` asks to be exact"
+)]
+fn binary64(count: u64) -> f64 {
+    count as f64
+}
+
+/// A whole binary64 of [0, 2⁶⁴) as 64 bits, exactly.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole binary64 of [0, 2⁶⁴) converts exactly"
+)]
+fn whole(value: f64) -> u64 {
+    value as u64
+}
+
 /// A part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
@@ -110,7 +177,7 @@ pub struct Part {
     /// How far it shifts the keys it takes.
     pub note_shift: NoteShift,
     /// At most how many voices it holds, if it has a limit.
-    pub note_limit: Option<NonZeroU32>,
+    pub note_limit: Option<NoteLimit>,
     /// Whether it takes its channel's notes in turn with the parts beside it
     /// that alternate as well (MATH §13.5) \[TX802-MANUAL\].
     pub alternate: bool,
