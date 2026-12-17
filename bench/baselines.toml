@@ -19,6 +19,17 @@
 # the decimators of MATH §11.2; those with `feedback.series_beta_max=0` take
 # every self-loop's point form, and the others the band-limited form of MATH
 # §9.5 where it applies.
+#
+# Each [alias.NAME] is the alias metric of MATH §16.1 that `keptone-tools
+# alias` gives a patch of conformance/patches/ with its arguments beside
+# `--state`, its note held 0.1 s with the settings of its state, at 44.1, 48, 96
+# and 192 kHz: `decibels` is its baseline, the shortest decimal that reads back
+# as the metric's binary64. A later render may lower a metric, and only a
+# change of a law of MATH may raise it; crates/keptone-tools/tests/conformance.rs
+# measures every metric in the conformance job (docs/DESIGN.md §13.2), one above
+# its baseline failing it, and prints those below theirs, to lower the baselines
+# to. `envelope.json` is not measured: its note does not end within the four
+# seconds that the others take.
 
 [render.init]
 state = "init.json"
@@ -204,3 +215,283 @@ sha256 = "b773a73aab2a729b3c9b00468412bd23e175b622d3273dd8b6970bdf5e907772"
 state = "feedback.json"
 arguments = ["--hold", "0.2", "--max-seconds", "0.5"]
 sha256 = "b8c5b79a956bb272312fb93212935450c723767655ebc96e21007f58de09d6af"
+
+[alias.beyond-44100]
+state = "beyond.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -93.75319558403439
+
+[alias.beyond-48000]
+state = "beyond.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -92.00272534383167
+
+[alias.beyond-96000]
+state = "beyond.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -112.6921409473873
+
+[alias.beyond-192000]
+state = "beyond.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -116.50489305085806
+
+[alias.feedback-44100]
+state = "feedback.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -32.22488548574141
+
+[alias.feedback-48000]
+state = "feedback.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -39.3709260428258
+
+[alias.feedback-96000]
+state = "feedback.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -40.99820255438686
+
+[alias.feedback-192000]
+state = "feedback.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -56.05679921992774
+
+[alias.fixed-44100]
+state = "fixed.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -110.04548594981796
+
+[alias.fixed-48000]
+state = "fixed.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -108.32876925208937
+
+[alias.fixed-96000]
+state = "fixed.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -117.70503318070521
+
+[alias.fixed-192000]
+state = "fixed.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -133.2296962339723
+
+[alias.held-pitch-44100]
+state = "held_pitch.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -86.880291932726
+
+[alias.held-pitch-48000]
+state = "held_pitch.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -90.73595067236596
+
+[alias.held-pitch-96000]
+state = "held_pitch.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -102.32642336519173
+
+[alias.held-pitch-192000]
+state = "held_pitch.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -120.9946646048652
+
+[alias.init-44100]
+state = "init.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -95.2783048256074
+
+[alias.init-48000]
+state = "init.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -94.93013232479625
+
+[alias.init-96000]
+state = "init.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -109.55690332165561
+
+[alias.init-192000]
+state = "init.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -119.84333765261064
+
+[alias.layered-44100]
+state = "layered.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -113.990462817088
+
+[alias.layered-48000]
+state = "layered.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -116.98522776271048
+
+[alias.layered-96000]
+state = "layered.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -128.50662087938463
+
+[alias.layered-192000]
+state = "layered.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -141.9153990582362
+
+[alias.lfo-sample-hold-44100]
+state = "lfo_sample_hold.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -89.64799054672055
+
+[alias.lfo-sample-hold-48000]
+state = "lfo_sample_hold.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -90.40489594726323
+
+[alias.lfo-sample-hold-96000]
+state = "lfo_sample_hold.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -92.26942481855771
+
+[alias.lfo-sample-hold-192000]
+state = "lfo_sample_hold.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -113.70815875475587
+
+[alias.lfo-sine-44100]
+state = "lfo_sine.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -116.3646430250763
+
+[alias.lfo-sine-48000]
+state = "lfo_sine.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -121.97221007392395
+
+[alias.lfo-sine-96000]
+state = "lfo_sine.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -128.50943975304043
+
+[alias.lfo-sine-192000]
+state = "lfo_sine.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -139.29393349635615
+
+[alias.lfo-triangle-44100]
+state = "lfo_triangle.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -112.44790350997647
+
+[alias.lfo-triangle-48000]
+state = "lfo_triangle.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -118.37787797076294
+
+[alias.lfo-triangle-96000]
+state = "lfo_triangle.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -124.51513135494018
+
+[alias.lfo-triangle-192000]
+state = "lfo_triangle.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -135.03942608553953
+
+[alias.loop2-44100]
+state = "loop2.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -72.1940107042123
+
+[alias.loop2-48000]
+state = "loop2.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -74.20014011112484
+
+[alias.loop2-96000]
+state = "loop2.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -85.31470249856093
+
+[alias.loop2-192000]
+state = "loop2.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -97.2619199794874
+
+[alias.loop3-44100]
+state = "loop3.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -46.829212796614534
+
+[alias.loop3-48000]
+state = "loop3.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -52.897109350788455
+
+[alias.loop3-96000]
+state = "loop3.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -67.7369055655435
+
+[alias.loop3-192000]
+state = "loop3.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -82.91904513742324
+
+[alias.pair-44100]
+state = "pair.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -112.45051849936091
+
+[alias.pair-48000]
+state = "pair.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -118.38049238249198
+
+[alias.pair-96000]
+state = "pair.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -124.51774531811728
+
+[alias.pair-192000]
+state = "pair.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -135.04204004305387
+
+[alias.pitch-envelope-44100]
+state = "pitch_envelope.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -112.89137489459094
+
+[alias.pitch-envelope-48000]
+state = "pitch_envelope.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -118.60539739767151
+
+[alias.pitch-envelope-96000]
+state = "pitch_envelope.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -125.06879767900806
+
+[alias.pitch-envelope-192000]
+state = "pitch_envelope.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -135.57283357334748
+
+[alias.swing-44100]
+state = "swing.json"
+arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -91.16585439274435
+
+[alias.swing-48000]
+state = "swing.json"
+arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -85.56160863622543
+
+[alias.swing-96000]
+state = "swing.json"
+arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -100.1038162064762
+
+[alias.swing-192000]
+state = "swing.json"
+arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
+decibels = -117.95918183539692

@@ -12,15 +12,22 @@
 //! SHA-256 the baseline gives, bit for bit, on every system, processor and
 //! build that runs the tests; every patch plays in a render; and the binary
 //! renders one of them in two processes, in blocks of two kinds, to those
-//! bytes.
+//! bytes. And the alias metrics of the baselines (MATH §16.1): each patch that
+//! they measure, at the four rates of MATH §16; and, in the conformance job
+//! (docs/DESIGN.md §13.2), for its minutes, each metric at or below its
+//! baseline.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use keptone_model::sha256;
-use keptone_tools::render::{self, Source};
+use keptone_tools::alias;
+use keptone_tools::render::{self, Options, Source};
 
 /// A render that bench/baselines.toml names.
 #[derive(Debug, Default)]
@@ -34,6 +41,24 @@ struct Case {
     /// The SHA-256 of its WAV file, in lowercase hexadecimal.
     sha256: String,
 }
+
+/// An alias metric that bench/baselines.toml records.
+#[derive(Debug)]
+struct Baseline {
+    /// Its name, after `alias.`.
+    name: String,
+    /// The state that it plays, in conformance/patches/.
+    state: String,
+    /// The arguments that it takes beside `--state`.
+    arguments: Vec<String>,
+    /// Its baseline in decibels, the metric above which no render may lie
+    /// unless MATH changes a law that sets it (MATH §16.1).
+    decibels: f64,
+}
+
+/// The rates at which bench/baselines.toml measures each patch's metric
+/// (MATH §16).
+const RATES: [f64; 4] = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
 
 /// The repository's root.
 fn root() -> PathBuf {
@@ -53,13 +78,29 @@ fn string(text: &str, line: usize) -> String {
     inner.to_owned()
 }
 
-/// The renders of bench/baselines.toml, read in the subset of TOML that it is
-/// written in: comments, `[render.NAME]` tables, and in each `state` and
-/// `sha256` strings and an `arguments` array of strings on one line, each
-/// string without escapes; anything else is refused.
-fn cases() -> Vec<Case> {
+/// An array of strings of the baselines' TOML, on one line.
+fn strings(value: &str, line: usize) -> Vec<String> {
+    let inner = value
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or_else(|| panic!("line {line}: an array wanted"));
+    if inner.is_empty() {
+        Vec::new()
+    } else {
+        inner.split(", ").map(|each| string(each, line)).collect()
+    }
+}
+
+/// The renders and the metrics of bench/baselines.toml, read in the subset of
+/// TOML that it is written in: comments, `[render.NAME]` tables, each with
+/// `state` and `sha256` strings and an `arguments` array of strings on one
+/// line, and `[alias.NAME]` tables, each with a `state` string, an `arguments`
+/// array and a `decibels` number, each string without escapes; anything else
+/// is refused.
+fn tables() -> (Vec<Case>, Vec<Baseline>) {
     let text = std::fs::read_to_string(root().join("bench/baselines.toml")).expect("the baselines");
-    let mut cases: Vec<Case> = Vec::new();
+    let (mut cases, mut baselines): (Vec<Case>, Vec<Baseline>) = (Vec::new(), Vec::new());
+    let mut metric = false;
     for (index, line) in text.lines().enumerate() {
         let (number, line) = (index + 1, line.trim());
         if line.is_empty() || line.starts_with('#') {
@@ -74,29 +115,48 @@ fn cases() -> Vec<Case> {
                 name: name.to_owned(),
                 ..Case::default()
             });
+            metric = false;
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("[alias.").and_then(|rest| rest.strip_suffix(']')) {
+            assert!(
+                baselines.iter().all(|baseline| baseline.name != name),
+                "line {number}: alias.{name} again"
+            );
+            baselines.push(Baseline {
+                name: name.to_owned(),
+                state: String::new(),
+                arguments: Vec::new(),
+                decibels: f64::NAN,
+            });
+            metric = true;
             continue;
         }
         let (key, value) = line
             .split_once(" = ")
             .unwrap_or_else(|| panic!("line {number}: a key and a value wanted"));
-        let case = cases
-            .last_mut()
-            .unwrap_or_else(|| panic!("line {number}: a value before any table"));
-        match key {
-            "state" => case.state = string(value, number),
-            "sha256" => case.sha256 = string(value, number),
-            "arguments" => {
-                let inner = value
-                    .strip_prefix('[')
-                    .and_then(|rest| rest.strip_suffix(']'))
-                    .unwrap_or_else(|| panic!("line {number}: an array wanted"));
-                case.arguments = if inner.is_empty() {
-                    Vec::new()
-                } else {
-                    inner.split(", ").map(|each| string(each, number)).collect()
-                };
+        if metric {
+            let baseline = baselines.last_mut().expect("a table");
+            match key {
+                "state" => baseline.state = string(value, number),
+                "arguments" => baseline.arguments = strings(value, number),
+                "decibels" => {
+                    baseline.decibels = value
+                        .parse()
+                        .unwrap_or_else(|_| panic!("line {number}: a number wanted, {value}"));
+                }
+                _ => panic!("line {number}: no key {key}"),
             }
-            _ => panic!("line {number}: no key {key}"),
+        } else {
+            let case = cases
+                .last_mut()
+                .unwrap_or_else(|| panic!("line {number}: a value before any table"));
+            match key {
+                "state" => case.state = string(value, number),
+                "sha256" => case.sha256 = string(value, number),
+                "arguments" => case.arguments = strings(value, number),
+                _ => panic!("line {number}: no key {key}"),
+            }
         }
     }
     for case in &cases {
@@ -111,7 +171,33 @@ fn cases() -> Vec<Case> {
             case.name
         );
     }
-    cases
+    for baseline in &baselines {
+        assert!(!baseline.state.is_empty(), "alias.{} plays no state", baseline.name);
+        assert!(
+            baseline.decibels.is_finite(),
+            "alias.{}: a finite baseline wanted",
+            baseline.name
+        );
+    }
+    (cases, baselines)
+}
+
+/// The renders of bench/baselines.toml.
+fn cases() -> Vec<Case> {
+    tables().0
+}
+
+/// The alias metrics of bench/baselines.toml.
+fn baselines() -> Vec<Baseline> {
+    tables().1
+}
+
+/// A baseline's options, as `keptone-tools alias` reads them from its state
+/// and its arguments.
+fn options(baseline: &Baseline) -> Options {
+    let mut words = vec![OsString::from("--state"), patch(&baseline.state).into_os_string()];
+    words.extend(baseline.arguments.iter().map(OsString::from));
+    render::parse_options(&words).unwrap_or_else(|message| panic!("alias.{}: {message}", baseline.name))
 }
 
 /// A digest in lowercase hexadecimal.
@@ -215,4 +301,133 @@ fn a_render_in_two_processes_writes_the_same_bytes() {
         let digest = hex(&sha256::digest(&std::fs::read(&output).expect("the file")));
         assert_eq!(digest, case.sha256, "blocks {blocks}");
     }
+}
+
+#[test]
+fn every_metric_measures_a_patch_at_the_four_rates() {
+    // Each metric plays a patch that is there, its arguments read as the
+    // alias command reads them, and each patch that the baselines measure is
+    // measured at the four rates of MATH §16 and no other, once each.
+    let baselines = baselines();
+    assert!(!baselines.is_empty());
+    let mut measured: Vec<(&str, f64)> = Vec::new();
+    for baseline in &baselines {
+        assert!(
+            patch(&baseline.state).is_file(),
+            "alias.{} plays {}, which is not there",
+            baseline.name,
+            baseline.state
+        );
+        let rate = options(baseline).rate;
+        assert!(
+            RATES.iter().any(|each| each.to_bits() == rate.to_bits()),
+            "alias.{} at {rate} Hz",
+            baseline.name
+        );
+        assert!(
+            !measured
+                .iter()
+                .any(|&(state, at)| state == baseline.state && at.to_bits() == rate.to_bits()),
+            "alias.{}: {} at {rate} Hz again",
+            baseline.name,
+            baseline.state
+        );
+        measured.push((&baseline.state, rate));
+    }
+    for &(state, _) in &measured {
+        let rates = measured.iter().filter(|&&(other, _)| other == state).count();
+        assert_eq!(rates, RATES.len(), "{state} at {rates} rates");
+    }
+}
+
+/// The metrics above their baselines, or that could not be had, and those
+/// below theirs, a line of the report each; a metric at its baseline, the
+/// same binary64, is in neither (MATH §16.1).
+fn judged(baselines: &[Baseline], measured: &[(usize, Result<f64, String>)]) -> (String, String) {
+    let (mut above, mut below) = (String::new(), String::new());
+    for (index, metric) in measured {
+        let baseline = &baselines[*index];
+        match metric {
+            Ok(decibels) if *decibels > baseline.decibels => {
+                writeln!(
+                    above,
+                    "[alias.{}] {decibels} dB above {} dB",
+                    baseline.name, baseline.decibels
+                )
+                .expect("a string");
+            }
+            Ok(decibels) if *decibels < baseline.decibels => {
+                writeln!(below, "[alias.{}] decibels = {decibels}", baseline.name).expect("a string");
+            }
+            Ok(_) => {}
+            Err(error) => writeln!(above, "[alias.{}] no metric: {error}", baseline.name).expect("a string"),
+        }
+    }
+    (above, below)
+}
+
+#[test]
+fn metrics_are_judged_against_their_baselines() {
+    // A metric a binary64's step above its baseline is above it, one at it
+    // the same binary64 is in neither list, one a step below is below it,
+    // and one that cannot be had counts as above.
+    let baseline = |name: &str| Baseline {
+        name: name.to_owned(),
+        state: "init.json".to_owned(),
+        arguments: Vec::new(),
+        decibels: -100.0,
+    };
+    let baselines = [baseline("above"), baseline("at"), baseline("below"), baseline("none")];
+    let at = -100.0_f64;
+    let measured = [
+        (0, Ok(f64::from_bits(at.to_bits() - 1))),
+        (1, Ok(at)),
+        (2, Ok(f64::from_bits(at.to_bits() + 1))),
+        (3, Err("a render does not end within --max-seconds".to_owned())),
+    ];
+    let (above, below) = judged(&baselines, &measured);
+    assert_eq!(
+        above,
+        "[alias.above] -99.99999999999999 dB above -100 dB\n\
+         [alias.none] no metric: a render does not end within --max-seconds\n"
+    );
+    assert_eq!(below, "[alias.below] decibels = -100.00000000000001\n");
+}
+
+#[test]
+#[ignore = "minutes in release: the conformance job's (docs/DESIGN.md §13.2)"]
+fn every_metric_lies_at_or_below_its_baseline() {
+    // A patch's metric may fall below its baseline, and only a change of a law
+    // of MATH may raise it (MATH §16.1): a metric above its baseline fails, one
+    // below it is printed, to lower the baseline to. Each metric is measured on
+    // a thread of its own, eight at a time at most, as each of its references
+    // takes some 200 MB.
+    let baselines = baselines();
+    let workers = std::thread::available_parallelism().map_or(1, NonZero::get).min(8);
+    let next = AtomicUsize::new(0);
+    let measured: Mutex<Vec<(usize, Result<f64, String>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(baseline) = baselines.get(index) else {
+                        break;
+                    };
+                    let bytes = std::fs::read(patch(&baseline.state)).expect("a patch");
+                    let metric = alias::metric(Source::State(&bytes), &options(baseline))
+                        .map(|metric| metric.decibels)
+                        .map_err(|error| error.to_string());
+                    measured.lock().expect("the metrics").push((index, metric));
+                }
+            });
+        }
+    });
+    let mut measured = measured.into_inner().expect("the metrics");
+    measured.sort_by_key(|&(index, _)| index);
+    let (above, below) = judged(&baselines, &measured);
+    if !below.is_empty() {
+        println!("metrics below their baselines, which may be lowered to them:\n{below}");
+    }
+    assert!(above.is_empty(), "metrics above their baselines:\n{above}");
 }
