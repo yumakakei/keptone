@@ -59,7 +59,7 @@ use keptone_math::quadrature::{HIGHEST, Rule};
 use keptone_math::{MinMax, exp2, exp2m1, log2, sin2pi};
 use keptone_model::voice::Wave;
 
-use crate::binary64::finite;
+use crate::binary64::{count_f64, finite, floor_count};
 use crate::control::{Limited, modulation, saturating_fade};
 use crate::eg::progress::{Key, Swing};
 use crate::lfo::{Fading, Lfo, shape};
@@ -342,6 +342,73 @@ impl Sizing {
     #[must_use]
     pub fn cost(&self) -> f64 {
         self.evaluations() / 3.0
+    }
+
+    /// Its parts as a count, none where they lie beyond every u64.
+    #[must_use]
+    pub fn count(&self) -> Option<u64> {
+        (self.parts < 18_446_744_073_709_551_616.0).then(|| floor_count(self.parts))
+    }
+}
+
+/// The budget of a sample's walk (MATH §2.5): `osc.max_pieces` parts of the
+/// 3-point rule's work, counted in its evaluations of the pitch, three a part,
+/// so that it is spent exactly whatever its size: a part of the n-point rule
+/// takes n, and a part in closed form, a halving or a stretch's progress in
+/// closed form three. The parts that it pays for keep within the room that
+/// [`Parts`] and [`Keys`] hold for as many: each takes three evaluations at
+/// least, and as many of the room's pitches as it takes evaluations at most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    /// The evaluations left.
+    evaluations: u128,
+}
+
+impl Budget {
+    /// The work of so many parts of the 3-point rule.
+    #[must_use]
+    pub fn of(parts: u64) -> Self {
+        Self {
+            evaluations: u128::from(parts) * 3,
+        }
+    }
+
+    /// A budget of so many evaluations.
+    #[must_use]
+    pub const fn of_evaluations(evaluations: u128) -> Self {
+        Self { evaluations }
+    }
+
+    /// The evaluations left.
+    #[must_use]
+    pub const fn evaluations(&self) -> u128 {
+        self.evaluations
+    }
+
+    /// Takes so many evaluations where they are left, and says whether they
+    /// were; where they are not, it takes none.
+    pub fn take(&mut self, evaluations: u128) -> bool {
+        match self.evaluations.checked_sub(evaluations) {
+            Some(left) => {
+                self.evaluations = left;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Takes a part of the 3-point rule's work.
+    pub fn take_part(&mut self) -> bool {
+        self.take(3)
+    }
+
+    /// Takes the work of a sizing's parts, n evaluations each, and gives
+    /// their count; none, taking nothing, where it is not left.
+    pub fn take_sizing(&mut self, sizing: Sizing) -> Option<u64> {
+        let count = sizing.count()?;
+        let order = u128::try_from(sizing.rule.order()).ok()?;
+        let evaluations = u128::from(count).checked_mul(order)?;
+        self.take(evaluations).then_some(count)
     }
 }
 
@@ -819,7 +886,7 @@ impl Piece {
     /// lies within u·L + u·h of its place, h the part's length, which moves λ
     /// there by its slope times that.
     #[must_use]
-    pub fn part(&self, rule: Rule, count: u32, index: u32) -> Part {
+    pub fn part(&self, rule: Rule, count: u64, index: u64) -> Part {
         let periods = self.periods.map_or(1.0, |periods| periods.count);
         if let Some([pitch, slope, fixed_pitch, fixed_slope]) = self.linear() {
             return Part::Linear {
@@ -832,11 +899,11 @@ impl Piece {
             };
         }
         let count = count.max(1);
-        let boundary = |index: u32| {
+        let boundary = |index: u64| {
             if index >= count {
                 self.length
             } else {
-                self.length * f64::from(index) / f64::from(count)
+                self.length * count_f64(index) / count_f64(count)
             }
         };
         let start = boundary(index);
@@ -894,7 +961,7 @@ pub struct Parts {
     /// Their pitches in the fixed mode.
     fixed: Vec<f64>,
     /// The most that it holds, `osc.max_pieces`.
-    limit: u32,
+    limit: u64,
 }
 
 /// A copy of a vector's values with room for as many as the vector has room
@@ -922,7 +989,7 @@ impl Parts {
     /// Room for so many parts, at least 1, and three times as many pitches,
     /// or none where the memory cannot be had.
     #[must_use]
-    pub fn new(limit: u32) -> Option<Self> {
+    pub fn new(limit: u64) -> Option<Self> {
         let limit = limit.max(1);
         let count = usize::try_from(limit).ok()?;
         let pitches = count.checked_mul(3)?;
@@ -994,7 +1061,7 @@ impl Parts {
 
     /// The most parts that it holds.
     #[must_use]
-    pub const fn limit(&self) -> u32 {
+    pub const fn limit(&self) -> u64 {
         self.limit
     }
 
@@ -1514,15 +1581,12 @@ fn earliest(samples: f64, end: f64, changes: [Option<f64>; 6]) -> f64 {
 /// it at least, and three of its pitches at most for each one.
 fn walk(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) -> bool {
     parts.clear();
-    let mut budget = f64::from(parts.limit);
-    pieces_of(from, length, signals, (budget, true), |_, piece| {
+    let mut budget = Budget::of(parts.limit);
+    pieces_of(from, length, signals, (count_f64(parts.limit), true), |_, piece| {
         let sizing = piece.sizing();
-        let cost = sizing.cost();
-        if cost > budget {
+        let Some(count) = budget.take_sizing(sizing) else {
             return false;
-        }
-        budget -= cost;
-        let count = parts_of(sizing.parts);
+        };
         for index in 0..count {
             parts.push(&piece.part(sizing.rule, count, index));
         }
@@ -1663,17 +1727,6 @@ fn whole_periods(samples: f64, window: f64, step: f64, highest: f64) -> Option<(
     Some((samples + 1.0 / step, samples + count / step, Periods { count, step }))
 }
 
-/// A count of parts within the budget as a u32: at most `osc.max_pieces`.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a whole binary64 of 1 to u32::MAX converts exactly"
-)]
-fn parts_of(count: f64) -> u32 {
-    count as u32
-}
-
 /// The fallback past the budget (MATH §2.5): the 3-point rule on
 /// `osc.max_pieces` equal parts of the span, each signal taken at the rule's
 /// instants by its own law, whatever its corners and jumps, across which a
@@ -1681,11 +1734,11 @@ fn parts_of(count: f64) -> u32 {
 fn fallback(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) {
     parts.clear();
     let count = parts.limit;
-    let boundary = |index: u32| {
+    let boundary = |index: u64| {
         if index >= count {
             length
         } else {
-            length * f64::from(index) / f64::from(count)
+            length * count_f64(index) / count_f64(count)
         }
     };
     let mut envelope = signals.pitch_envelope;
@@ -1743,7 +1796,7 @@ pub struct Keys {
     /// The key at the rule's instants of each equal part, past the budget.
     nodes: Vec<[f64; 3]>,
     /// `osc.max_pieces`.
-    limit: u32,
+    limit: u64,
     /// Whether the walk took the pieces.
     walked: bool,
     /// The length of the span that they cover, 1 for a sample.
@@ -1766,7 +1819,7 @@ impl Keys {
     /// Room for so many pieces and parts, at least 1, or none where the memory
     /// cannot be had.
     #[must_use]
-    pub fn new(limit: u32) -> Option<Self> {
+    pub fn new(limit: u64) -> Option<Self> {
         let limit = limit.max(1);
         let count = usize::try_from(limit).ok()?;
         let (mut pieces, mut nodes) = (Vec::new(), Vec::new());
@@ -1783,7 +1836,7 @@ impl Keys {
 
     /// The most pieces or parts that it holds, `osc.max_pieces`.
     #[must_use]
-    pub const fn limit(&self) -> u32 {
+    pub const fn limit(&self) -> u64 {
         self.limit
     }
 
@@ -1972,11 +2025,11 @@ impl Keys {
         self.pieces.clear();
         self.nodes.clear();
         let count = self.limit;
-        let boundary = |index: u32| {
+        let boundary = |index: u64| {
             if index >= count {
                 length
             } else {
-                length * f64::from(index) / f64::from(count)
+                length * count_f64(index) / count_f64(count)
             }
         };
         let (mut envelope, mut portamento) = (pitch_envelope, portamento);
@@ -2015,7 +2068,7 @@ impl Keys {
             .unwrap_or(usize::MAX)
             .min(self.pieces.capacity());
         let pieces = &mut self.pieces;
-        self.walked = pieces_of(from, length, signals, (f64::from(self.limit), false), |start, piece| {
+        self.walked = pieces_of(from, length, signals, (count_f64(self.limit), false), |start, piece| {
             if pieces.len() >= most {
                 return false;
             }
@@ -2046,11 +2099,11 @@ impl Keys {
         self.pieces.clear();
         self.nodes.clear();
         let count = self.limit;
-        let boundary = |index: u32| {
+        let boundary = |index: u64| {
             if index >= count {
                 length
             } else {
-                length * f64::from(index) / f64::from(count)
+                length * count_f64(index) / count_f64(count)
             }
         };
         let mut envelope = signals.pitch_envelope;
@@ -2083,7 +2136,7 @@ impl Keys {
 mod tests {
     use keptone_math::quadrature::Rule;
 
-    use super::{Sizing, fewest};
+    use super::{Budget, Sizing, fewest};
 
     /// A sizing of so many parts of the n-point rule.
     fn of(order: usize, parts: f64) -> Sizing {
@@ -2091,6 +2144,31 @@ mod tests {
             rule: Rule::new(order).expect("a rule"),
             parts,
         }
+    }
+
+    #[test]
+    fn a_budget_is_spent_exactly_at_any_size() {
+        let all = 3 * u128::from(u64::MAX);
+        let mut budget = Budget::of(u64::MAX);
+        assert_eq!(budget.evaluations(), all);
+        assert!(budget.take(all - 2));
+        assert!(!budget.take(3) && !budget.take_part(), "two left");
+        assert_eq!(budget.evaluations(), 2);
+        assert!(budget.take(2));
+        assert_eq!(budget, Budget::of(0));
+        // A sizing's parts at n evaluations each, and nothing taken where they
+        // are not left or are beyond every count.
+        let mut budget = Budget::of(10);
+        assert_eq!(budget.take_sizing(of(4, 7.0)), Some(7));
+        assert_eq!(budget.evaluations(), 2);
+        assert_eq!(budget.take_sizing(of(3, 1.0)), None);
+        assert_eq!(budget.evaluations(), 2);
+        let mut budget = Budget::of(u64::MAX);
+        assert_eq!(budget.take_sizing(of(3, f64::INFINITY)), None);
+        assert_eq!(budget.take_sizing(of(3, 18_446_744_073_709_551_616.0)), None);
+        let most = 18_446_744_073_709_549_568_u64;
+        assert_eq!(budget.take_sizing(of(3, 18_446_744_073_709_549_568.0)), Some(most));
+        assert_eq!(budget.evaluations(), all - 3 * u128::from(most));
     }
 
     #[test]

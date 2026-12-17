@@ -47,7 +47,7 @@ use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
 const U: f64 = f64::EPSILON / 2.0;
 
 /// `feedback.max_iterations` at its default.
-const ITERATIONS: u32 = 16;
+const ITERATIONS: u64 = 16;
 
 /// The table of the defaults, `feedback.series_beta_max` 0.8 and
 /// `feedback.series_epsilon` 2⁻⁵³, which the engine builds from them too,

@@ -40,9 +40,9 @@ use keptone_math::MinMax;
 use keptone_math::eft::two_sum;
 use keptone_math::quadrature::Rule;
 
-use crate::binary64::finite;
+use crate::binary64::{count_f64, finite};
 use crate::level::{envelope as envelope_level, total};
-use crate::pieces::Keys;
+use crate::pieces::{Budget, Keys};
 use crate::pitch::phase::gauss_instants;
 use crate::time::Instant;
 
@@ -518,14 +518,14 @@ impl Envelope {
         from: Instant,
         span: f64,
         pieces: &[crate::pieces::KeyPiece],
-        limit: u32,
+        limit: u64,
         parameters: &Parameters,
         settings: &Settings,
         offset: &impl Fn(Instant) -> f64,
         found: &mut [Option<End>; ENDS],
     ) -> bool {
         self.freeze(from);
-        let mut budget = f64::from(limit);
+        let mut budget = Budget::of(limit);
         let mut count = 0;
         let mut last = self.piece.key;
         for piece in pieces {
@@ -577,15 +577,15 @@ impl Envelope {
     ) {
         self.freeze(from);
         let (count, span) = (keys.limit(), keys.length());
-        let boundary = |index: u32| {
+        let boundary = |index: u64| {
             if index >= count {
                 span
             } else {
-                span * f64::from(index) / f64::from(count)
+                span * count_f64(index) / count_f64(count)
             }
         };
         let held = self.piece.key;
-        let key_at = |index: u32, node: usize, samples: f64| match keys.pieces() {
+        let key_at = |index: u64, node: usize, samples: f64| match keys.pieces() {
             Some(pieces) => pieces
                 .iter()
                 .find(|piece| samples < piece.start + piece.length)

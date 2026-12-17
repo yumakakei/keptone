@@ -157,6 +157,28 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.output_gain, 1.5);
 }
 
+#[test]
+fn counts_beyond_2_32_are_taken_as_they_are() {
+    // The substeps' most is their product, at most the largest u64.
+    let mut wide = settings();
+    for (name, value) in [
+        ("feedback.max_iterations", Value::Integer(1 << 40)),
+        ("feedback.max_substeps", Value::Integer((1 << 33) + 1)),
+        ("feedback.substep_factor", Value::Integer((1 << 33) + 3)),
+        ("osc.max_pieces", Value::Integer(u64::MAX)),
+    ] {
+        assert!(set(&mut wide, name, value), "{name}");
+    }
+    let configuration = configured(&wide);
+    assert_eq!(configuration.feedback.max_iterations, 1 << 40);
+    assert_eq!(configuration.feedback.max_substeps, (1 << 33) + 1);
+    assert_eq!(configuration.feedback.substep_factor, (1 << 33) + 3);
+    assert_eq!(configuration.feedback.steps(), u64::MAX);
+    assert!(set(&mut wide, "feedback.max_substeps", Value::Integer(1 << 20)));
+    assert_eq!(configured(&wide).feedback.steps(), ((1 << 33) + 3) << 20);
+    assert_eq!(configuration.max_pieces, u64::MAX);
+}
+
 /// Asserts that each choice of a setting, by its index in MATH §17's order of
 /// its values, is read into a field as its own value.
 fn choices<T: PartialEq + core::fmt::Debug>(name: &str, field: impl Fn(&Configuration) -> T, expected: &[T]) {

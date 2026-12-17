@@ -490,7 +490,7 @@ fn moved(
 /// note and its room for so many Kapteyn coefficients and substeps and the
 /// records of so many samples (MATH §10.5, §13.1): [`Refusal::Memory`] where
 /// the memory cannot be had.
-fn slots(configuration: &Configuration, terms: usize, steps: u32, depth: usize) -> Result<Vec<Slot>, Refusal> {
+fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) -> Result<Vec<Slot>, Refusal> {
     let mut slots = Vec::new();
     slots
         .try_reserve_exact(configuration.voice_count)

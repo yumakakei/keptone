@@ -35,8 +35,8 @@ use keptone_math::quadrature;
 use keptone_math::{MinMax, cos2pi, exp2, exp2m1, log2, log2p1, sin2pi, sinc, sinc_prime};
 
 use super::{RateLaw, rate, speed};
-use crate::binary64::finite;
-use crate::pieces::{ORDERS, Shape, Sizing, sizing, turns_after};
+use crate::binary64::{count_f64, finite};
+use crate::pieces::{Budget, ORDERS, Shape, Sizing, sizing, turns_after};
 use crate::pitch::phase::{gauss_increment, gauss_instants, linear_increment};
 
 /// The whole keys between which q's group of keys moves (MATH §4.1): q holds
@@ -661,7 +661,7 @@ struct Walk<'a> {
     key: &'a Key,
     high: f64,
     low: f64,
-    budget: &'a mut f64,
+    budget: &'a mut Budget,
 }
 
 impl Walk<'_> {
@@ -697,8 +697,8 @@ impl Walk<'_> {
     }
 
     /// The progress over the stretch [a, b] of the piece, on which ρ has no
-    /// corner, from kᴿ's values at its ends, and the rule's parts that it
-    /// takes, 1 where it is in closed form.
+    /// corner, from kᴿ's values at its ends, `sized` the rule's sizing and q′
+    /// there as [`Walk::sized`] gives them.
     ///
     /// Under the dx7 law ρ is linear in kᴿ there, and the progress is
     /// (b − a)·(ρ₀ + m·(ρ₁ − ρ₀)), m kᴿ's mean place ([`mean_place`]),
@@ -708,34 +708,44 @@ impl Walk<'_> {
     /// ρ₀∫2^((q₁ − q₀)τ/(4(b − a))) dτ where kᴿ is a line, in closed form
     /// (`linear_increment`), and with a glide or the LFO the rule on its parts
     /// at q′(kᴿ − kᴿ(a))/4 octaves of ρ.
-    fn integral(&self, a: f64, b: f64, key_a: f64, key_b: f64) -> (f64, f64) {
+    fn integral(&self, a: f64, b: f64, key_a: f64, key_b: f64, sized: Option<(Sizing, f64)>) -> f64 {
         let length = b - a;
         let (rho_a, q_a) = {
             let q = self.rates.q(key_a);
             (self.rates.step_of(q), q)
         };
         match self.rates.law {
-            RateLaw::Dx7 if self.key.swing.is_some() => (finite(self.rates.step(self.key.mean(a, b)) * length), 1.0),
+            RateLaw::Dx7 if self.key.swing.is_some() => finite(self.rates.step(self.key.mean(a, b)) * length),
             RateLaw::Dx7 => {
                 let rho_b = self.rates.step(key_b);
                 let mean = mean_place(self.key, a, b);
-                (finite(mean.mul_add(finite(rho_b - rho_a), rho_a) * length), 1.0)
+                finite(mean.mul_add(finite(rho_b - rho_a), rho_a) * length)
             }
             RateLaw::Exponential if !self.key.glides() && self.key.swing.is_none() => {
                 let q_b = self.rates.q(key_b);
                 let slope = finite(q_b - q_a) / 4.0 / length;
-                (linear_increment(rho_a, 0.0, slope, length), 1.0)
+                linear_increment(rho_a, 0.0, slope, length)
             }
             RateLaw::Exponential => {
-                let q_slope = self.q_slope(key_a, key_b);
-                let sizing = sizing(|orders| self.bounds(a, b, q_slope, orders), length);
-                let cost = sizing.cost();
-                if cost > *self.budget {
-                    return (0.0, cost);
-                }
-                (self.rule(a, b, key_a, q_slope, sizing), cost)
+                let (sizing, q_slope) = sized.unwrap_or_else(|| self.sizing(a, b, key_a, key_b));
+                self.rule(a, b, key_a, q_slope, sizing)
             }
         }
+    }
+
+    /// The rule's sizing on the stretch [a, b] and q′ there, where its
+    /// progress takes the rule: under the exponential law with a glide or the
+    /// LFO; none where it is in closed form.
+    fn sized(&self, a: f64, b: f64, key_a: f64, key_b: f64) -> Option<(Sizing, f64)> {
+        let ruled = matches!(self.rates.law, RateLaw::Exponential) && (self.key.glides() || self.key.swing.is_some());
+        ruled.then(|| self.sizing(a, b, key_a, key_b))
+    }
+
+    /// The rule's sizing on the stretch [a, b] from the bounds of ln ρ's
+    /// derivatives there, and q′.
+    fn sizing(&self, a: f64, b: f64, key_a: f64, key_b: f64) -> (Sizing, f64) {
+        let q_slope = self.q_slope(key_a, key_b);
+        (sizing(|orders| self.bounds(a, b, q_slope, orders), b - a), q_slope)
     }
 
     /// The sizing's rule on its equal parts of [a, b], ρ₀·2^(q′(kᴿ − kᴿ(a))/4)
@@ -745,12 +755,14 @@ impl Walk<'_> {
     fn rule(&self, a: f64, b: f64, key_a: f64, q_slope: f64, sizing: Sizing) -> f64 {
         let length = b - a;
         let rho_a = self.rates.step(key_a);
-        let count = whole(sizing.parts);
-        let boundary = |index: u32| {
+        // A stretch whose parts the budget took has a count, and so has one
+        // that starts where it does and ends before, whose bounds are its.
+        let count = sizing.count().unwrap_or(1).max(1);
+        let boundary = |index: u64| {
             if index >= count {
                 length
             } else {
-                length * f64::from(index) / f64::from(count)
+                length * count_f64(index) / count_f64(count)
             }
         };
         let (mut high, mut low) = (0.0, 0.0);
@@ -811,7 +823,8 @@ impl Walk<'_> {
         let mut samples = (target / rho_a).clamp(0.0, length);
         for _ in 0..SEARCH {
             let at = a + samples;
-            let (progress, _) = self.integral(a, at, key_a, self.key.at(at));
+            let key_at = self.key.at(at);
+            let progress = self.integral(a, at, key_a, key_at, self.sized(a, at, key_a, key_at));
             let error = progress - target;
             if error == 0.0 {
                 return samples;
@@ -843,14 +856,15 @@ impl Walk<'_> {
         length: f64,
         target: Option<f64>,
     ) -> Taken {
-        if *self.budget < 1.0 {
+        let sized = self.sized(start, end, key_start, key_stop);
+        let paid = match sized {
+            Some((sizing, _)) => self.budget.take_sizing(sizing).is_some(),
+            None => self.budget.take_part(),
+        };
+        if !paid {
             return Taken::Spent;
         }
-        let (progress, parts) = self.integral(start, end, key_start, key_stop);
-        if parts > *self.budget {
-            return Taken::Spent;
-        }
-        *self.budget -= parts;
+        let progress = self.integral(start, end, key_start, key_stop, sized);
         let done = finite(self.high + self.low);
         if let Some(target) = target
             && finite(done + progress) >= target
@@ -922,10 +936,9 @@ impl Walk<'_> {
             } else if depth >= HALVINGS || self.key.derivative(f64::midpoint(a, b)).abs() > finite(curvature * span) {
                 self.through(a, b, length, target)
             } else {
-                if *self.budget < 1.0 {
+                if !self.budget.take_part() {
                     return None;
                 }
-                *self.budget -= 1.0;
                 ends[depth] = b;
                 depth += 1;
                 b = f64::midpoint(a, b);
@@ -944,17 +957,6 @@ impl Walk<'_> {
             b = ends[depth];
         }
     }
-}
-
-/// A whole count of parts of at least 1 as a u32, at most `osc.max_pieces`.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a whole binary64 of 1 to u32::MAX converts exactly"
-)]
-fn whole(parts: f64) -> u32 {
-    parts as u32
 }
 
 /// The progress of a segment over a piece of `length` samples on which its
@@ -992,7 +994,7 @@ fn whole(parts: f64) -> u32 {
 /// times twice kᴿ's rounding at the rule's instants and twice that by which a
 /// stretch may pass a corner: a relative bound that holds whatever stretches
 /// the halving takes.
-pub fn advance(rates: &Rates, key: &Key, length: f64, target: Option<f64>, budget: &mut f64) -> Option<Reach> {
+pub fn advance(rates: &Rates, key: &Key, length: f64, target: Option<f64>, budget: &mut Budget) -> Option<Reach> {
     let mut walk = Walk {
         rates,
         key,

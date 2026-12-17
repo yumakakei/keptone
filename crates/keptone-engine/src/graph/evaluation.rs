@@ -45,7 +45,7 @@ use keptone_model::graph::{Graph, Kind};
 
 use super::Component;
 use super::alignment::{Alignment, Input, Kernel, need};
-use crate::binary64::{finite, same};
+use crate::binary64::{count_f64, finite, same};
 use crate::compile::FeedbackEdge;
 use crate::configuration::{Feedback, FeedbackModel};
 use crate::feedback::{self, Band, Fed};
@@ -63,7 +63,7 @@ pub struct Lag {
     /// τ in seconds.
     pub tau: f64,
     /// The substeps' count.
-    pub steps: u32,
+    pub steps: u64,
 }
 
 /// What a voice records of an engine sample for the relaxation (MATH §9.6),
@@ -813,7 +813,7 @@ impl Plan {
             if tau <= 0.0 {
                 continue;
             }
-            let a = finite(1.0 / (2.0 * tau * sample_rate * f64::from(steps)));
+            let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
             scratch[..count].copy_from_slice(&before[..count]);
             from[..count].copy_from_slice(&sampled.start[..count]);
             let mut value = lagged[entered];
@@ -1869,7 +1869,7 @@ struct Looped {
     /// The clamp of |β|.
     clamp: Option<f64>,
     /// `feedback.max_iterations`.
-    iterations: u32,
+    iterations: u64,
     /// Whether the solution is delay-free.
     delayless: bool,
 }

@@ -58,6 +58,16 @@ pub(crate) fn same(a: f64, b: f64) -> bool {
     a.to_bits() == b.to_bits()
 }
 
+/// A count as binary64: exact below 2⁵³, rounded to the nearest beyond.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a count's binary64, exact below 2⁵³ and rounded once beyond"
+)]
+pub(crate) fn count_f64(count: u64) -> f64 {
+    count as f64
+}
+
 /// ⌊x⌋ as a count: 0 below 1 and for NaN, and the largest u64 from 2⁶⁴ on.
 #[expect(
     clippy::as_conversions,

@@ -39,7 +39,7 @@ fn residual_ratio(phase: f64, beta: f64, solution: Solution) -> f64 {
 struct Record {
     ratio: f64,
     at: (f64, f64),
-    iterations: u32,
+    iterations: u64,
     counts: [u64; 17],
 }
 

@@ -28,7 +28,7 @@ use keptone_math::kapteyn::{self, Table, tail_bound};
 use keptone_math::kepler;
 use keptone_math::{MinMax, cos2pi, sin2pi, sinc};
 
-use crate::binary64::{finite, floor_count, scaled};
+use crate::binary64::{count_f64, finite, floor_count, scaled};
 use crate::steps::between;
 
 /// 2⁻⁷, κ at FB 1, the slope of its first step.
@@ -84,7 +84,7 @@ pub fn beta(kappa: f64, gain: f64) -> f64 {
 /// 1.46u relatively and the product with g within u: y within
 /// g·(|cos Θ|·δΘ + 1.46u|sin Θ|) + u|y|.
 #[must_use]
-pub fn point(phase: f64, gain: f64, beta: f64, max_iterations: u32) -> f64 {
+pub fn point(phase: f64, gain: f64, beta: f64, max_iterations: u64) -> f64 {
     finite(gain * solved(phase, beta, max_iterations).sine)
 }
 
@@ -108,7 +108,7 @@ pub struct Solved {
 /// otherwise, and sin2pi of the solver's turns, negated for a negative β, as
 /// Θ = Ψ + π gives sin Θ = −sin Ψ.
 #[must_use]
-pub fn solved(phase: f64, beta: f64, max_iterations: u32) -> Solved {
+pub fn solved(phase: f64, beta: f64, max_iterations: u64) -> Solved {
     let (solved_at, magnitude) = if beta < 0.0 {
         (phase - 0.5, -beta)
     } else {
@@ -125,7 +125,7 @@ pub fn solved(phase: f64, beta: f64, max_iterations: u32) -> Solved {
 /// `feedback.model = clamp` (MATH §9.6): [`point`] with β's magnitude at most
 /// `feedback.beta_clamp`, at every β.
 #[must_use]
-pub fn clamped(phase: f64, gain: f64, beta: f64, beta_clamp: f64, max_iterations: u32) -> f64 {
+pub fn clamped(phase: f64, gain: f64, beta: f64, beta_clamp: f64, max_iterations: u64) -> f64 {
     point(phase, gain, beta.clamp(-beta_clamp, beta_clamp), max_iterations)
 }
 
@@ -246,8 +246,8 @@ pub fn band_limited(
         return point;
     };
     let scale = if beta < 0.0 { -gain } else { gain };
-    for (n, coefficient) in (1_u32..).zip(room.iter_mut()) {
-        let harmonic = f64::from(n) * nu;
+    for (n, coefficient) in (1_u64..).zip(room.iter_mut()) {
+        let harmonic = count_f64(n) * nu;
         let weight = if n == 1 { 1.0 } else { taper(harmonic, band.taper) };
         // The kernel's response at the harmonic, sincʳ (MATH §10.8).
         let weight = match order {
@@ -334,31 +334,20 @@ pub fn lag(beta: f64, onset: f64, tau: f64) -> f64 {
 /// where it is at most 1, where every step's root is unique, and at most
 /// `feedback.max_substeps`, beyond which Newton from the previous value picks
 /// the root. (β − 1)/(2τfₑ) rounds, which can take the count one off where it
-/// lies within its rounding of a whole number.
+/// lies within its rounding of a whole number. A count below the most is a
+/// whole binary64 below its binary64, and so below it as a count too.
 #[must_use]
-pub fn substeps(beta_max: f64, tau: f64, sample_rate: f64, max_substeps: u32) -> u32 {
+pub fn substeps(beta_max: f64, tau: f64, sample_rate: f64, max_substeps: u64) -> u64 {
     let excess = beta_max.abs() - 1.0;
     if excess <= 0.0 || tau <= 0.0 {
         return 1;
     }
     let needed = (excess / (2.0 * tau * sample_rate)).floor() + 1.0;
-    if needed >= f64::from(max_substeps) {
+    if needed >= count_f64(max_substeps) {
         max_substeps
     } else {
-        // needed lies below max_substeps, a u32.
-        whole_count(needed)
+        floor_count(needed)
     }
-}
-
-/// A whole binary64 of [1, 2³²) as a count.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a whole binary64 of [1, 2³²) converts exactly"
-)]
-fn whole_count(value: f64) -> u32 {
-    value as u32
 }
 
 /// x − round(x), exactly: a phase in turns reduced to a half turn.
@@ -411,12 +400,12 @@ impl Relaxation {
     /// [`point`]'s output at the sample, to which Y is set.
     pub fn output(
         &mut self,
-        at: impl Fn(u32) -> (f64, f64),
-        substeps: u32,
+        at: impl Fn(u64) -> (f64, f64),
+        substeps: u64,
         kappa: f64,
         tau: f64,
         sample_rate: f64,
-        max_iterations: u32,
+        max_iterations: u64,
     ) -> f64 {
         let steps = substeps.max(1);
         if tau <= 0.0 {
@@ -425,7 +414,7 @@ impl Relaxation {
             self.lagged = output;
             return output;
         }
-        let a = finite(1.0 / (2.0 * tau * sample_rate * f64::from(steps)));
+        let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
         let (mut phase, mut gain) = at(0);
         for j in 1..=steps {
             let start = self.lagged;
@@ -447,7 +436,7 @@ impl Relaxation {
 
 /// The root of one trapezoidal substep's equation (see [`Relaxation`]), from
 /// the lagged value and the output at its start, θ and g at its end, κ and a.
-fn solve(start: f64, before: f64, phase: f64, gain: f64, kappa: f64, a: f64, max_iterations: u32) -> f64 {
+fn solve(start: f64, before: f64, phase: f64, gain: f64, kappa: f64, a: f64, max_iterations: u64) -> f64 {
     trapezoid(start, before, a, gain, kappa, max_iterations, |lagged| {
         let turns = kappa.mul_add(lagged, phase);
         Fed {
@@ -491,7 +480,7 @@ pub(crate) fn trapezoid(
     a: f64,
     bound: f64,
     kappa: f64,
-    max_iterations: u32,
+    max_iterations: u64,
     mut fed: impl FnMut(f64) -> Fed,
 ) -> f64 {
     let c = a / (1.0 + a);
@@ -541,7 +530,7 @@ pub(crate) fn fixed_point(
     start: f64,
     bound: f64,
     kappa: f64,
-    max_iterations: u32,
+    max_iterations: u64,
     mut fed: impl FnMut(f64) -> Fed,
 ) -> f64 {
     let reach = bound.abs();

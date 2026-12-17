@@ -36,6 +36,11 @@ const NO_SERIES: Band = Band {
     alias: 1e-9,
 };
 
+/// A few substeps' count as binary64.
+fn small(count: u64) -> f64 {
+    f64::from(u32::try_from(count).expect("a few"))
+}
+
 /// The references: each line's kind and its numbers.
 fn references() -> Vec<(String, Vec<f64>)> {
     let number = |word: &str| f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal bits"));
@@ -119,6 +124,7 @@ impl Case {
         let count = |value: f64| {
             (1..=1024_u32)
                 .find(|n| f64::from(*n).to_bits() == value.to_bits())
+                .map(u64::from)
                 .expect("a count")
         };
         let laws = x[11..]
@@ -176,7 +182,7 @@ fn integrate_sample(
     let mut substeps = Vec::new();
     for (order, lag) in plan.feedback_stages().zip(&lags) {
         for j in 1..lag.steps {
-            values(f64::from(j) / f64::from(lag.steps), &mut all);
+            values(small(j) / small(lag.steps), &mut all);
             substeps.extend(order.iter().map(|&k| all[k]));
         }
     }
@@ -424,7 +430,7 @@ fn an_integration_takes_nothing_from_a_short_record() {
     let steps = lags[0].steps;
     assert!(steps > 2, "{steps} substeps");
     let values: Vec<(f64, f64)> = (1..steps)
-        .map(|j| (0.1 + 0.05 * f64::from(j) / f64::from(steps), 5.0))
+        .map(|j| (0.1 + 0.05 * small(j) / small(steps), 5.0))
         .collect();
     let primed = || {
         let mut memory = Memory::new(6, 1).expect("memory");

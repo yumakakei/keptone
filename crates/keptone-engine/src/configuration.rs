@@ -94,11 +94,6 @@ fn count(settings: &Settings, name: &'static str, default: u64) -> usize {
     usize::try_from(integer(settings, name, default)).unwrap_or(usize::MAX)
 }
 
-/// A count that a solver or a sample's integral takes, at most `u32::MAX`.
-fn iterations(settings: &Settings, name: &'static str, default: u64) -> u32 {
-    u32::try_from(integer(settings, name, default)).unwrap_or(u32::MAX)
-}
-
 /// Why the engine refuses a configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Refusal {
@@ -183,13 +178,13 @@ pub struct Feedback {
     /// `feedback.beta_clamp`.
     pub beta_clamp: f64,
     /// `feedback.max_iterations`.
-    pub max_iterations: u32,
+    pub max_iterations: u64,
     /// `feedback.relaxation_onset`.
     pub relaxation_onset: f64,
     /// `feedback.max_substeps`.
-    pub max_substeps: u32,
+    pub max_substeps: u64,
     /// `feedback.substep_factor`.
-    pub substep_factor: u32,
+    pub substep_factor: u64,
     /// `feedback.series_epsilon`, the tail of the Kapteyn coefficients that
     /// the table leaves out (MATH §9.5).
     pub series_epsilon: f64,
@@ -202,10 +197,12 @@ pub struct Feedback {
 impl Feedback {
     /// The most substeps that the relaxation takes over an engine sample
     /// (MATH §9.6): `feedback.max_substeps`, 1 at least, times
-    /// `feedback.substep_factor`, 1 at least, at most the largest u32, as
-    /// [`crate::graph::evaluation::Plan::lags`] counts them.
+    /// `feedback.substep_factor`, 1 at least, as
+    /// [`crate::graph::evaluation::Plan::lags`] counts them, at most the
+    /// largest u64, beyond the room that a voice's record of them could have
+    /// in any address space.
     #[must_use]
-    pub const fn steps(&self) -> u32 {
+    pub const fn steps(&self) -> u64 {
         let most = if self.max_substeps > 1 { self.max_substeps } else { 1 };
         let factor = if self.substep_factor > 1 {
             self.substep_factor
@@ -225,10 +222,10 @@ impl Feedback {
             },
             tau_s: number(settings, "feedback.tau_s", 1.5 / 49096.0),
             beta_clamp: number(settings, "feedback.beta_clamp", 0.999),
-            max_iterations: iterations(settings, "feedback.max_iterations", 16),
+            max_iterations: integer(settings, "feedback.max_iterations", 16),
             relaxation_onset: number(settings, "feedback.relaxation_onset", 0.9),
-            max_substeps: iterations(settings, "feedback.max_substeps", 64),
-            substep_factor: iterations(settings, "feedback.substep_factor", 2),
+            max_substeps: integer(settings, "feedback.max_substeps", 64),
+            substep_factor: integer(settings, "feedback.substep_factor", 2),
             series_epsilon: number(settings, "feedback.series_epsilon", f64::EPSILON / 2.0),
             band: Band {
                 beta_max: number(settings, "feedback.series_beta_max", 0.8),
@@ -401,7 +398,7 @@ pub struct Configuration {
     /// `osc.free_phase_start`.
     pub free_phase_start: FreePhaseStart,
     /// `osc.max_pieces`.
-    pub max_pieces: u32,
+    pub max_pieces: u64,
     /// The settings that an envelope takes, `eg.clock_hz`, `eg.rate_law`,
     /// `eg.attack_jump` and `eg.static_segments`, with the engine's rate.
     pub envelope: envelope::Settings,
@@ -500,7 +497,7 @@ impl Configuration {
                 1 => FreePhaseStart::Zero,
                 _ => FreePhaseStart::Random,
             },
-            max_pieces: iterations(settings, "osc.max_pieces", 256),
+            max_pieces: integer(settings, "osc.max_pieces", 256),
             envelope: envelope(settings, sample_rate),
             end_db: number(settings, "eg.end_db", -200.0),
             level_glide_s: number(settings, "param.level_glide_s", 0.002),

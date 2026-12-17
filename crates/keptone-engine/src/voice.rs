@@ -42,7 +42,7 @@ use keptone_math::eft::two_product;
 use keptone_math::kapteyn::Table;
 use keptone_model::voice::Mode;
 
-use crate::binary64::{finite, same};
+use crate::binary64::{count_f64, finite, same};
 use crate::compile::{CompiledFunction, CompiledOperator, CompiledPatch};
 use crate::configuration::{
     AlgorithmScope, Configuration, Feedback, FeedbackModel, FreePhaseStart, LfoScope, Modulation, Normalization,
@@ -927,7 +927,7 @@ fn jumps_take(
     if edges.saturating_add(most) >= pieces {
         // Past the budget, the walk's equal parts (MATH §10.9).
         for index in 1..limit {
-            let samples = f64::from(index) / f64::from(limit);
+            let samples = count_f64(index) / count_f64(limit);
             state.spanned(samples, 0..count, context, |state, k, operator, at, step| {
                 let level = state.level(k, operator, at, state.saved_motion, context);
                 let gain = state.gain_of(k, operator, level, lfo.wave(at, wave), at, context);
@@ -1166,7 +1166,7 @@ impl Record {
     /// A record of a voice of so many operators with room for so many
     /// substeps a sample and for the jumps of a sample of so many pieces at
     /// most, none where its memory cannot be had.
-    fn new(operators: usize, steps: u32, pieces: u32) -> Option<Self> {
+    fn new(operators: usize, steps: u64, pieces: u64) -> Option<Self> {
         let room = usize::try_from(pieces).ok()?.checked_add(ENDS)?;
         Some(Self {
             sounded: false,
@@ -1341,7 +1341,7 @@ impl Voice {
     /// memory taken now, as the engine is prepared and never on the audio
     /// thread (MATH §13.1), or none where it cannot be had.
     #[must_use]
-    pub fn new(operators: usize, max_pieces: u32, terms: usize, steps: u32, depth: usize, at: Instant) -> Option<Self> {
+    pub fn new(operators: usize, max_pieces: u64, terms: usize, steps: u64, depth: usize, at: Instant) -> Option<Self> {
         let operator = Operator {
             phase: Phase::ZERO,
             envelope: Envelope::new(&RESTING, SILENT, at),
@@ -1980,7 +1980,7 @@ impl Voice {
                 };
                 first += order.len();
                 state.within_of(
-                    f64::from(j) / f64::from(lag.steps),
+                    count_f64(j) / count_f64(lag.steps),
                     order.iter().copied(),
                     slots,
                     &mut [],
@@ -2119,7 +2119,7 @@ impl Voice {
         } else {
             self.silent = 0.0;
         }
-        let carriers = u32::try_from(plan.carriers().len()).map_or(f64::MAX, f64::from);
+        let carriers = count_f64(u64::try_from(plan.carriers().len()).unwrap_or(u64::MAX));
         let normalized = match configuration.normalization {
             Normalization::Count if carriers > 0.0 => sum / carriers,
             Normalization::SqrtCount if carriers > 0.0 => sum / carriers.sqrt(),

@@ -56,12 +56,12 @@ fn real(count: usize) -> f64 {
 }
 
 /// A count of parts as a u32.
-fn whole(count: f64) -> u32 {
+fn whole(count: f64) -> u64 {
     let mut whole = 0_u32;
     while f64::from(whole) < count {
         whole += 1;
     }
-    whole
+    u64::from(whole)
 }
 
 /// The increment of an operator over a piece, its parts' increments summed

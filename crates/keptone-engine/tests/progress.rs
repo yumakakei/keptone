@@ -18,7 +18,7 @@
 
 use keptone_engine::eg::RateLaw;
 use keptone_engine::eg::progress::{Key, Rates, Reach, Swing, advance};
-use keptone_engine::pieces::Shape;
+use keptone_engine::pieces::{Budget, Shape};
 use keptone_math::MinMax;
 
 /// The references: each line's kind and its numbers.
@@ -82,7 +82,7 @@ fn progresses_within_their_bound() {
         let [hi, lo, bound] = x[10..] else {
             panic!("{kind}: thirteen numbers")
         };
-        let mut budget = 1e9;
+        let mut budget = Budget::of(1_000_000_000);
         let Some(Reach::Beyond(progress)) = advance(&rates, &key, length, None, &mut budget) else {
             panic!("{x:?}: no progress within the budget")
         };
@@ -93,7 +93,7 @@ fn progresses_within_their_bound() {
         );
         worst = worst.at_least(e / bound);
         checked += 1;
-        if budget < 1e9 - 1.0 {
+        if budget.evaluations() < 3_000_000_000 - 3 {
             split += 1;
         }
     }
@@ -109,7 +109,7 @@ fn reaches_within_their_bound() {
         let [target, hi, lo, bound] = x[10..] else {
             panic!("fourteen numbers")
         };
-        let mut budget = 1e9;
+        let mut budget = Budget::of(1_000_000_000);
         let Some(Reach::Within(at)) = advance(&rates, &key, length, Some(target), &mut budget) else {
             panic!("{x:?}: the target not reached")
         };
@@ -141,17 +141,17 @@ fn a_piece_spends_its_budget() {
         rate: 0.0,
         swing: None,
     };
-    let mut budget = 1e9;
+    let mut budget = Budget::of(1_000_000_000);
     let Some(Reach::Beyond(whole)) = advance(&rates, &key, 1.0, None, &mut budget) else {
         panic!("within the budget")
     };
-    let spent = 1e9 - budget;
-    assert!(spent > 40.0, "{spent} stretches");
-    let mut short = spent - 1.0;
+    let spent = 3_000_000_000 - budget.evaluations();
+    assert!(spent > 120 && spent.is_multiple_of(3), "{spent} evaluations");
+    let mut short = Budget::of_evaluations(spent - 1);
     assert_eq!(advance(&rates, &key, 1.0, None, &mut short), None);
-    let mut exact = spent;
+    let mut exact = Budget::of_evaluations(spent);
     assert_eq!(advance(&rates, &key, 1.0, None, &mut exact), Some(Reach::Beyond(whole)));
-    assert_eq!(exact, 0.0);
+    assert_eq!(exact, Budget::of(0));
     // Under the exponential law a glide's stretch takes the rule's parts, each
     // n/3 of the budget for the n-point rule.
     let exponential = Rates {
@@ -165,26 +165,45 @@ fn a_piece_spends_its_budget() {
         rate: 2.0,
         swing: None,
     };
-    let mut budget = 1e9;
+    let mut budget = Budget::of(1_000_000_000);
     assert!(advance(&exponential, &glide, 0.5, None, &mut budget).is_some());
-    let spent = 1e9 - budget;
-    assert!(spent > 10.0 && spent.fract() != 0.0, "{spent} parts");
-    let mut short = spent - 1.0;
+    let spent = 3_000_000_000 - budget.evaluations();
+    assert!(spent > 30 && !spent.is_multiple_of(3), "{spent} evaluations");
+    let mut short = Budget::of_evaluations(spent - 1);
     assert_eq!(advance(&exponential, &glide, 0.5, None, &mut short), None);
+    // The instant at which the glide's progress reaches a target is solved by
+    // the rule over parts of the stretch that holds it, which the budget paid
+    // for with the stretch: the same however little of the budget is left.
+    let mut budget = Budget::of(1_000_000_000);
+    let Some(Reach::Beyond(over)) = advance(&exponential, &glide, 0.5, None, &mut budget) else {
+        panic!("within the budget")
+    };
+    let mut ample = Budget::of(1_000_000_000);
+    let reached = advance(&exponential, &glide, 0.5, Some(0.6 * over), &mut ample);
+    let Some(Reach::Within(at)) = reached else {
+        panic!("{reached:?}")
+    };
+    assert!(at > 0.0 && at < 0.5, "{at}");
+    let mut exact = Budget::of_evaluations(3_000_000_000 - ample.evaluations());
+    assert_eq!(
+        advance(&exponential, &glide, 0.5, Some(0.6 * over), &mut exact),
+        reached
+    );
+    assert_eq!(exact, Budget::of(0));
     // A key that holds still takes one stretch, and the target at 0 at once.
-    let mut budget = 2.0;
+    let mut budget = Budget::of(2);
     let still = Key::still(60.0);
     let Some(Reach::Beyond(steady)) = advance(&rates, &still, 1.0, None, &mut budget) else {
         panic!("one stretch")
     };
-    assert_eq!((steady, budget), (rates.step(60.0), 1.0));
-    let mut budget = 2.0;
+    assert_eq!((steady, budget), (rates.step(60.0), Budget::of(1)));
+    let mut budget = Budget::of(2);
     assert_eq!(
         advance(&rates, &still, 1.0, Some(0.0), &mut budget),
         Some(Reach::Within(0.0))
     );
     // A piece of no length makes no progress.
-    let mut budget = 0.0;
+    let mut budget = Budget::of(0);
     assert_eq!(advance(&rates, &key, 0.0, None, &mut budget), Some(Reach::Beyond(0.0)));
 }
 
@@ -331,7 +350,7 @@ fn swinging_keys_progress_and_reach_within_their_bounds() {
     let (mut worst_progress, mut worst_reach) = (0.0_f64, 0.0_f64);
     for (kind, x) in swung_references() {
         let (rates, key, length) = swung_inputs(&x);
-        let mut budget = 1e9;
+        let mut budget = Budget::of(1_000_000_000);
         if kind == "progress" {
             let [hi, lo, bound] = x[15..] else {
                 panic!("eighteen numbers")
@@ -346,7 +365,7 @@ fn swinging_keys_progress_and_reach_within_their_bounds() {
             );
             worst_progress = worst_progress.at_least(e / bound);
             progresses += 1;
-            if budget < 1e9 - 2.0 {
+            if budget.evaluations() < 3_000_000_000 - 6 {
                 halved += 1;
             }
         } else {
@@ -472,11 +491,11 @@ fn a_halving_takes_a_part_of_the_budget() {
             shape: Shape::Sine { turns: 0.0, step: 1.0 },
         }),
     };
-    for (start, parts) in [(59.9, 3.0), (59.5, 1.0)] {
-        let mut budget = 10.0;
+    for (start, parts) in [(59.9, 3), (59.5, 1)] {
+        let mut budget = Budget::of(10);
         assert!(advance(&rates, &key(start), 1.0, None, &mut budget).is_some());
-        assert_eq!(10.0 - budget, parts, "at {start}");
-        let mut short = parts - 0.5;
+        assert_eq!(Budget::of(10 - parts), budget, "at {start}");
+        let mut short = Budget::of_evaluations(3 * u128::from(parts) - 1);
         assert_eq!(advance(&rates, &key(start), 1.0, None, &mut short), None, "at {start}");
     }
 }
@@ -504,12 +523,12 @@ fn a_swing_s_sweep_spends_its_budget() {
             shape: Shape::Sine { turns: 0.1, step: 3.0 },
         }),
     };
-    let mut budget = 1e9;
+    let mut budget = Budget::of(1_000_000_000);
     let Some(Reach::Beyond(whole)) = advance(&rates, &key, 1.0, None, &mut budget) else {
         panic!("progress within the budget")
     };
-    let spent = 1e9 - budget;
-    assert!(spent > 50.0 && whole > 0.0, "{spent} parts, {whole}");
-    let mut short = spent - 1.0;
+    let spent = 3_000_000_000 - budget.evaluations();
+    assert!(spent > 150 && whole > 0.0, "{spent} evaluations, {whole}");
+    let mut short = Budget::of_evaluations(spent - 1);
     assert_eq!(advance(&rates, &key, 1.0, None, &mut short), None);
 }

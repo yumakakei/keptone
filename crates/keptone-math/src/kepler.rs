@@ -47,7 +47,7 @@ use crate::eft::{two_product, two_sum};
 use crate::trig::{cos2pi, sin2pi};
 
 /// The default of `feedback.max_iterations` (MATH §17).
-pub const DEFAULT_MAX_ITERATIONS: u32 = 16;
+pub const DEFAULT_MAX_ITERATIONS: u64 = 16;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -66,7 +66,7 @@ pub struct Solution {
     pub turns: f64,
     /// The iterations taken, each one evaluation of the residual: 0 where the
     /// solution is exact without one.
-    pub iterations: u32,
+    pub iterations: u64,
 }
 
 /// Solves Θ − β sin Θ = Φ for Θ = 2πτ and Φ = 2πφ, φ = `phase` in turns, with
@@ -79,7 +79,7 @@ pub struct Solution {
 /// one of them, which §9.6 does not take. A non-finite input, or β < 0, gives
 /// NaN.
 #[must_use]
-pub fn solve(phase: f64, beta: f64, max_iterations: u32) -> Solution {
+pub fn solve(phase: f64, beta: f64, max_iterations: u64) -> Solution {
     let r = phase - phase.round_ties_even();
     if !r.is_finite() || !beta.is_finite() || beta < 0.0 {
         return Solution {
@@ -98,7 +98,7 @@ pub fn solve(phase: f64, beta: f64, max_iterations: u32) -> Solution {
 }
 
 /// [`solve`] for r in [0, 1/2].
-fn solve_reduced(r: f64, beta: f64, max_iterations: u32) -> Solution {
+fn solve_reduced(r: f64, beta: f64, max_iterations: u64) -> Solution {
     #[expect(
         clippy::float_cmp,
         reason = "Φ = π is an exact root, Θ = π, which an iteration would only perturb"

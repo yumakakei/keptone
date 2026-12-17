@@ -31,7 +31,7 @@ const SECOND_ORDER: f64 = 1.0 + 1e-6;
 const SUBNORMAL: f64 = f64::from_bits(2);
 
 /// `feedback.max_iterations`'s default (MATH §17).
-const ITERATIONS: u32 = 16;
+const ITERATIONS: u64 = 16;
 
 /// The default of `feedback.tau_s`, 1.5/49096 s (MATH §17).
 const TAU_S: f64 = 1.5 / 49_096.0;
@@ -63,12 +63,12 @@ fn error(y: f64, hi: f64, lo: f64) -> f64 {
     clippy::cast_sign_loss,
     reason = "a whole binary64 of [1, 64] converts exactly"
 )]
-fn count(value: f64) -> u32 {
+fn count(value: f64) -> u64 {
     assert!(
         (1.0..=64.0).contains(&value) && value.fract() == 0.0,
         "a count: {value}"
     );
-    value as u32
+    value as u64
 }
 
 /// Asserts that a value lies within its bound, and gives its share of it.
@@ -135,7 +135,7 @@ fn the_recurrence_and_the_relaxation_run_as_the_references_do() {
                 let m = count(x[0]);
                 let end = 1 + 2 * (usize::try_from(m).expect("a count") + 1);
                 let pairs = &x[1..end];
-                let at = |j: u32| {
+                let at = |j: u64| {
                     let j = usize::try_from(j).expect("an index");
                     (pairs[2 * j], pairs[2 * j + 1])
                 };
@@ -157,12 +157,13 @@ fn the_recurrence_and_the_relaxation_run_as_the_references_do() {
 /// The relaxation's Y after a count of samples at a phase rising at a
 /// frequency and a gain falling at a slope, with each sample in a count of
 /// substeps.
-fn relaxed(samples: u32, substeps: u32, frequency: f64, gain: f64, slope: f64, kappa: f64) -> f64 {
+fn relaxed(samples: u32, substeps: u64, frequency: f64, gain: f64, slope: f64, kappa: f64) -> f64 {
     let rate = 48_000.0;
     let mut state = Relaxation::new();
     for n in 1..=samples {
-        let at = |j: u32| {
-            let t = (f64::from(n - 1) + f64::from(j) / f64::from(substeps)) / rate;
+        let at = |j: u64| {
+            let small = |count: u64| f64::from(u32::try_from(count).expect("a few"));
+            let t = (f64::from(n - 1) + small(j) / small(substeps)) / rate;
             ((0.125 + frequency * t).fract(), gain + slope * t)
         };
         state.output(at, substeps, kappa, TAU_S, rate, ITERATIONS);
@@ -261,6 +262,11 @@ fn the_feedback_gives_these_exactly() {
     assert_eq!(substeps(-20.0, TAU_S, rate, 64), 7);
     assert_eq!(substeps(1e6, TAU_S, rate, 64), 64);
     assert_eq!(substeps(1e6, 0.0, rate, 64), 1);
+    // Beyond 2³² as they are needed, and at most as many as asked: at τ = 1/2
+    // and 1 Hz the count is ⌊|β| − 1⌋ + 1 exactly.
+    assert_eq!(substeps(1_099_511_627_776.5, 0.5, 1.0, u64::MAX), 1 << 40);
+    assert_eq!(substeps(1_099_511_627_776.5, 0.5, 1.0, (1 << 40) + 1), 1 << 40);
+    assert_eq!(substeps(1_099_511_627_776.5, 0.5, 1.0, 1 << 33), 1 << 33);
     // With no lag the relaxation is the point solution, and Y follows it.
     let mut relaxation = Relaxation::new();
     assert_eq!(relaxation.lagged(), 0.0);

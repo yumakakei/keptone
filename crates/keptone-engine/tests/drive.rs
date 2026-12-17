@@ -1045,7 +1045,7 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
     let rates = |rate: f64| rates(rate, 7.0, &settings);
     // Segment 2's speed has more corners along the piece than the budget
     // takes, and segment 0's has none.
-    let mut budget = 8.0;
+    let mut budget = keptone_engine::pieces::Budget::of(8);
     assert_eq!(
         keptone_engine::eg::progress::advance(&rates(60.0), &piece.key, 1.0, None, &mut budget),
         None
