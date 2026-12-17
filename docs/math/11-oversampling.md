@@ -16,7 +16,7 @@ Optional; `engine.oversampling` defaults to 2.
 
 ### 11.1 Rate
 
-$`f_{\mathrm{e}} = M f_{\mathrm{s}}`$, $`M = 2^m`$. Every law above is in seconds, so behaviour does not change with $`M`$ (§0.3). Oversampling refines *how well* the ideal signal is sampled; it does not change *what* the signal is.
+$`f_{\mathrm{e}} = M f_{\mathrm{s}}`$, $`M = 2^m`$: each stage of the decimators halves the rate (§11.2), so that another factor would need stages of another design, each with a bound of its own stopband, and would give only costs between those of the powers of two beside it. Every law above is in seconds, so behaviour does not change with $`M`$ (§0.3). Oversampling refines *how well* the ideal signal is sampled; it does not change *what* the signal is.
 
 Host sample $`i`$ is engine sample $`M i`$: an event that the host gives at its sample $`i`$ acts at engine sample $`M i`$ (§0.3), and the decimators give host sample $`i`$ from the engine samples up to $`M i`$ (§11.2).
 

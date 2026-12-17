@@ -522,6 +522,9 @@ These are recorded here and settled by the author (and GRØVeN where it is their
 12. ~~How many parts by default~~ — **decided: 2** (2026-11-17; §6.4).
 13. ~~The function data or the supplement~~ — **decided: the supplement, as the DX7II** (2026-11-17; MATH §13.5).
 14. ~~How each law continues beyond its scale~~ — **decided: its formula as written, its table along its end steps, a limit of the instrument acting on the parameters on their scales** (2026-11-19; MATH §0.5, §0.7).
+15. **Parameter IDs for more parts and operators** (§7.4): an ID gives a part's index 16 bits and a number 12, so that a part past the 65 536th has no IDs, and the voice's numbers, the DX7's for six operators, leave no room for an operator past some 185 once `graph.operators` exceeds 6. To be designed again with M8b, where the count of operators grows.
+16. **ADAA of any order** (MATH §10): the time family of kernels is defined at every order, while `adaa.order` takes 0, 1 and 2. After M4.
+17. ~~Oversampling by factors other than powers of two~~ — **decided: powers of two** (2026-12-10; MATH §11.1).
 
 ## 16. Milestones
 
