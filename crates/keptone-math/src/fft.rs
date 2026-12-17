@@ -15,7 +15,7 @@ use crate::trig::{cos2pi, sin2pi};
 
 /// The transform of `data`, N complex numbers as (real, imaginary) pairs, N a
 /// power of two: yₖ = Σⱼ xⱼ e^(−2πijk/N) for k from 0 to N − 1, or `None` for
-/// any other length. The numbers are taken in bit-reversed order, then t
+/// any other length or where its memory cannot be had. The numbers are taken in bit-reversed order, then t
 /// stages, t = log₂ N, join pairs of transforms of N/2ˢ numbers by butterflies
 /// (a, b) → (a + wb, a − wb), w = e^(−2πik/N) from [`cos2pi`] and [`sin2pi`] at
 /// the exact k/N, each product's two parts fused; every operation is in one
@@ -31,6 +31,8 @@ use crate::trig::{cos2pi, sin2pi};
 /// cos2pi and sin2pi, and its two sums round each part once, so that
 /// η = μ + 3u + O(u²), below 4.46u, as `scripts/rounding_bounds.py` computes: a
 /// stage's error as \[BRISEBARRE-FFT\] Theorem 7 has it for fused products.
+/// The bound takes each k/N exactly, as binary64 holds it for N up to 2⁵³;
+/// beyond, k/N rounds, and the transform is binary64's without it.
 /// The transform is finite wherever Σⱼ|xⱼ| is below half of binary64's largest
 /// number.
 #[must_use]
@@ -40,17 +42,19 @@ pub fn transform(data: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
         return None;
     }
     let bits = n.trailing_zeros();
-    let mut out = vec![(0.0, 0.0); n];
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).ok()?;
+    out.resize(n, (0.0, 0.0));
     for (i, &x) in data.iter().enumerate() {
         out[reversed(i, bits)] = x;
     }
     let size = exact(n);
-    let twiddles: Vec<(f64, f64)> = (0..n / 2)
-        .map(|k| {
-            let turns = exact(k) / size;
-            (cos2pi(turns), -sin2pi(turns))
-        })
-        .collect();
+    let mut twiddles = Vec::new();
+    twiddles.try_reserve_exact(n / 2).ok()?;
+    twiddles.extend((0..n / 2).map(|k| {
+        let turns = exact(k) / size;
+        (cos2pi(turns), -sin2pi(turns))
+    }));
     let mut half = 1;
     while half < n {
         let stride = n / (2 * half);
@@ -72,10 +76,13 @@ pub fn transform(data: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
 /// The first N/2 + 1 bins of the transform of N real numbers, N a power of
 /// two: yₖ for k from 0 to N/2, the others being their conjugates,
 /// y_(N−k) = ȳₖ. They are [`transform`]'s of the numbers with no imaginary
-/// part, bit for bit, within its bound; `None` for any other length.
+/// part, bit for bit, within its bound; `None` for any other length or where
+/// its memory cannot be had.
 #[must_use]
 pub fn real(data: &[f64]) -> Option<Vec<(f64, f64)>> {
-    let complex: Vec<(f64, f64)> = data.iter().map(|&x| (x, 0.0)).collect();
+    let mut complex = Vec::new();
+    complex.try_reserve_exact(data.len()).ok()?;
+    complex.extend(data.iter().map(|&x| (x, 0.0)));
     let mut out = transform(&complex)?;
     out.truncate(data.len() / 2 + 1);
     Some(out)
@@ -90,8 +97,7 @@ fn reversed(i: usize, bits: u32) -> usize {
     }
 }
 
-/// k as binary64, exact below 2⁵³, which every index of a transform that fits
-/// in memory is.
+/// k as binary64, exact below 2⁵³ and rounded once beyond.
 fn exact(k: usize) -> f64 {
     let k = u64::try_from(k).unwrap_or(u64::MAX);
     let high = u32::try_from(k >> 32).unwrap_or(u32::MAX);

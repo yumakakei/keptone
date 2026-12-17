@@ -592,8 +592,8 @@ fn radii(coefficients: &[f64]) -> Vec<(f64, f64)> {
         for factor in [1.0, 1.5] {
             let s = factor * exp2(f64::from(e));
             let mut sum = 0.0_f64;
-            for (k, &c) in (1_u32..).zip(rest) {
-                sum = c.abs().mul_add(exp2(f64::from(k) * s), sum);
+            for (k, &c) in rest.iter().enumerate() {
+                sum = c.abs().mul_add(exp2(whole_f64(k + 1) * s), sum);
             }
             let size = 2.0_f64.mul_add(sum, first.abs());
             let log = 2.0_f64.mul_add(sum, first) * LOG2_E + (terms + 12.0) * U * 2.0 * size;
