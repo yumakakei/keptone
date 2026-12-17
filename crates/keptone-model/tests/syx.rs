@@ -28,6 +28,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that keep a number's step beyond its scale.
+const KEEP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Keep,
+};
+
 /// The value of a step within its range.
 fn value<const MAX: u8>(step: u8) -> Value<MAX> {
     Value::from_step(step).expect("a step within its range")
@@ -333,6 +339,46 @@ fn steps_out_of_range_are_clamped_or_refused() {
     let (written, _) = syx::write_voice(&voice, Channel::default(), Rounding::Nearest);
     let again = dump_in(syx::decode(&written, STRICT).expect("a valid dump"));
     assert_eq!(voice_of(again), voice);
+}
+
+#[test]
+fn numbers_beyond_their_scales_are_kept() {
+    // OP6's R1, left curve and detune; the algorithm; the LFO's wave; the
+    // transposition.
+    let mut steps = random_steps(&mut SplitMix64(7));
+    for (number, step) in [(0, 100), (11, 4), (20, 15), (134, 32), (142, 6), (144, 127)] {
+        steps[number] = step;
+    }
+    let message = dump(0, 0, &steps);
+    let kept = dump_in(syx::decode(&message, KEEP).expect("a dump"));
+    let clamped = dump_in(syx::decode(&message, Options::default()).expect("a dump"));
+    assert_eq!(kept.findings, clamped.findings);
+    let (kept, clamped) = (voice_of(kept), voice_of(clamped));
+    // R1, the detune and the transposition, numbers, take their steps beyond
+    // their scales; the rest is as clamp takes it, the curve, the algorithm
+    // and the wave at their largest.
+    let numbers = [
+        kept.operators[5].envelope.rates[0].get(),
+        kept.operators[5].detune.get(),
+        kept.transpose.get(),
+    ];
+    assert_eq!(numbers.map(f64::to_bits), [100.0_f64, 15.0, 127.0].map(f64::to_bits));
+    let mut as_clamped = kept.clone();
+    as_clamped.operators[5].envelope.rates[0] = clamped.operators[5].envelope.rates[0];
+    as_clamped.operators[5].detune = clamped.operators[5].detune;
+    as_clamped.transpose = clamped.transpose;
+    assert_eq!(as_clamped, clamped);
+    // Written, each number lies at its scale's end, reported: the bytes of the
+    // voice as clamp read it.
+    let (written, loss) = syx::write_voice(&kept, Channel::default(), Rounding::Nearest);
+    assert_eq!(
+        written,
+        syx::write_voice(&clamped, Channel::default(), Rounding::Nearest).0
+    );
+    assert_eq!(
+        loss.rounded,
+        [(0, parameter(0)), (0, parameter(20)), (0, parameter(144))]
+    );
 }
 
 #[test]

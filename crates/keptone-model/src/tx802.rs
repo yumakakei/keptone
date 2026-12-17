@@ -187,6 +187,20 @@ impl Performance {
     /// the result is true; if it is more, the parameter takes its largest and
     /// the result is false.
     pub fn set_step(&mut self, parameter: PerformanceParameter, step: u8) -> bool {
+        self.put_step(parameter, step, false)
+    }
+
+    /// Sets a parameter to a step as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2): a number takes the step as its value, beyond its
+    /// scale too, and anything else takes it as [`Performance::set_step`] sets
+    /// it, its largest where the step is more. The result says whether the step
+    /// lies within the parameter's range.
+    pub fn keep_step(&mut self, parameter: PerformanceParameter, step: u8) -> bool {
+        self.put_step(parameter, step, true)
+    }
+
+    /// Sets a parameter to a step, a number's beyond its scale too where `keep`.
+    fn put_step(&mut self, parameter: PerformanceParameter, step: u8, keep: bool) -> bool {
         let largest = parameter.largest();
         let clamped = step.min(largest);
         let Some(generator) = parameter.tone_generator() else {
@@ -198,8 +212,8 @@ impl Performance {
             0 => tone.channel_offset = Index::saturating(clamped),
             1 => tone.receive_channel = Index::saturating(clamped),
             2 => tone.voice = Index::saturating(clamped),
-            3 => tone.detune = Value::saturating(clamped),
-            4 => tone.volume = Value::saturating(clamped),
+            3 => tone.detune = Value::of_step(step, keep),
+            4 => tone.volume = Value::of_step(step, keep),
             5 => {
                 tone.output = match clamped {
                     0 => Output::Off,
@@ -210,7 +224,7 @@ impl Performance {
             }
             6 => tone.note_low = Index::saturating(clamped),
             7 => tone.note_high = Index::saturating(clamped),
-            8 => tone.note_shift = Value::saturating(clamped),
+            8 => tone.note_shift = Value::of_step(step, keep),
             9 => tone.forced_damp = clamped != 0,
             10 => tone.key_assign_group = clamped != 0,
             _ => tone.micro_tuning = Index::saturating(clamped),
@@ -464,6 +478,20 @@ impl SystemSetup {
     /// the parameter takes its largest step, or, for an entry of the table of
     /// control changes, none.
     pub fn set_step(&mut self, parameter: SystemParameter, step: u8) -> bool {
+        self.put_step(parameter, step, false)
+    }
+
+    /// Sets a parameter to a step as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2): a number takes the step as its value, beyond its
+    /// scale too, and anything else takes it as [`SystemSetup::set_step`] sets
+    /// it, its largest where the step is more. The result says whether the step
+    /// lies within the parameter's range.
+    pub fn keep_step(&mut self, parameter: SystemParameter, step: u8) -> bool {
+        self.put_step(parameter, step, true)
+    }
+
+    /// Sets a parameter to a step, a number's beyond its scale too where `keep`.
+    fn put_step(&mut self, parameter: SystemParameter, step: u8, keep: bool) -> bool {
         if let 13..=134 = parameter.0 {
             let entry = ControlAssign::of(step);
             self.control_table[usize::from(parameter.0 - 13)] = entry.unwrap_or(ControlAssign::Off);
@@ -481,7 +509,7 @@ impl SystemSetup {
             6 => self.notes = Index::saturating(clamped),
             7 => self.program_table_switch = clamped != 0,
             8..=10 => self.banks[usize::from(parameter.0 - 8)] = Index::saturating(clamped),
-            11 => self.master_tune = Value::saturating(clamped),
+            11 => self.master_tune = Value::of_step(step, keep),
             12 => self.control_changes = Index::saturating(clamped),
             byte => self.program_table[usize::from(byte - 135)] = Index::saturating(clamped),
         }

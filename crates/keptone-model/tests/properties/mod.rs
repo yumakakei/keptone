@@ -30,13 +30,15 @@ use keptone_model::voice::Rounding;
 /// with the same channel and request. A message read with nothing to report is
 /// written back byte for byte as it was, a dump of more than 64 groups as
 /// messages of 64 each, the last of those left, which are read back as one
-/// dump (docs/MATH.md §16).
+/// dump (docs/MATH.md §16). And under `keep` every message reads as under
+/// `clamp` but for the numbers beyond their scales, which a dump writes alike.
 pub fn read_syx(input: &[u8]) {
     let strict = Options {
         accept_bad_checksum: false,
         out_of_range: OutOfRange::Reject,
     };
     for accept_bad_checksum in [true, false] {
+        kept_as_clamped(input, accept_bad_checksum);
         for out_of_range in [OutOfRange::Clamp, OutOfRange::Reject] {
             let options = Options {
                 accept_bad_checksum,
@@ -85,6 +87,33 @@ pub fn read_syx(input: &[u8]) {
     }
 }
 
+/// A file read under `keep`, message by message against the same file read
+/// under `clamp`: each message refused alike, or read alike, with the same
+/// findings, and each dump, whose numbers beyond their scales `keep` holds
+/// where `clamp` holds their scales' ends, written as the same bytes, which
+/// hold numbers on their scales alone.
+fn kept_as_clamped(input: &[u8], accept_bad_checksum: bool) {
+    let read = |out_of_range| {
+        let options = Options {
+            accept_bad_checksum,
+            out_of_range,
+        };
+        syx::read(input, options).collect::<Vec<_>>()
+    };
+    let (kept, clamped) = (read(OutOfRange::Keep), read(OutOfRange::Clamp));
+    assert_eq!(kept.len(), clamped.len());
+    for (kept, clamped) in kept.into_iter().zip(clamped) {
+        assert_eq!((kept.offset, kept.length), (clamped.offset, clamped.length));
+        match (kept.result, clamped.result) {
+            (Ok(Sysex::Dump(kept)), Ok(Sysex::Dump(clamped))) => {
+                assert_eq!((kept.channel, &kept.findings), (clamped.channel, &clamped.findings));
+                assert_eq!(written(&kept).0, written(&clamped).0);
+            }
+            (kept, clamped) => assert_eq!(kept, clamped),
+        }
+    }
+}
+
 /// The groups of a dump's universal bulk dump: one for each micro tuning,
 /// fractional scaling or performance of the TX802's memory, and one for any
 /// other dump.
@@ -124,102 +153,92 @@ fn read_back(written: &[u8], options: Options) -> Dump {
     whole
 }
 
-/// A dump written again from what was read of it, which it holds exactly.
-fn written_again(dump: &Dump) -> Vec<u8> {
+/// A dump written again from what was read of it, and whether it holds what
+/// was read exactly.
+fn written(dump: &Dump) -> (Vec<u8>, bool) {
     let (channel, rounding) = (dump.channel, Rounding::Nearest);
     match &dump.content {
         Content::Voice(voice) => {
             let (written, loss) = syx::write_voice(voice, channel, rounding);
-            assert_eq!(loss, Loss::default());
-            written
+            (written, loss == Loss::default())
         }
         Content::Bank(voices) => {
             let (written, loss) = syx::write_bank(voices, channel, rounding);
-            assert_eq!(loss, Loss::default());
-            written
+            (written, loss == Loss::default())
         }
         Content::Performance(performance) => {
             let (written, loss) = syx::write_performance(performance, channel, rounding);
-            assert_eq!(loss, PerformanceLoss::default());
-            written
+            (written, loss == PerformanceLoss::default())
         }
         Content::Performances(performances) => {
             let (written, loss) = syx::write_performances(performances, channel, rounding);
-            assert_eq!(loss, PerformanceLoss::default());
-            written
+            (written, loss == PerformanceLoss::default())
         }
-        Content::Condition(condition) => syx::write_condition(condition, channel),
+        Content::Condition(condition) => (syx::write_condition(condition, channel), true),
         Content::Supplement(supplement) => {
             let (written, rounded) = syx::write_supplement(supplement, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::Supplements(supplements) => {
             let (written, rounded) = syx::write_supplements(supplements, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::Dx7iiPerformance(performance) => {
             let (written, rounded) = syx::write_dx7ii_performance(performance, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::Dx7iiPerformances(performances) => {
             let (written, rounded) = syx::write_dx7ii_performances(performances, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::SystemSetup(setup) => {
             let (written, rounded) = syx::write_system_setup(setup, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::Dx7sSystemSetup(setup) => {
             let (written, lost) = syx::write_dx7s_system_setup(setup, channel, rounding);
-            assert_eq!(lost, []);
-            written
+            (written, lost.is_empty())
         }
         Content::MicroTuning(tuning) => {
             let (written, rounded) = syx::write_micro_tuning(tuning, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::MicroTuningMemory { memory, tuning } => {
             let (written, rounded) = syx::write_micro_tuning_memory(*memory, tuning, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::MicroTunings(tunings) => {
             let (written, rounded) = syx::write_micro_tunings(tunings, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::FractionalScaling(scaling) => {
             let (written, rounded) = syx::write_fractional_scaling(scaling, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::FractionalScalings(scalings) => {
             let (written, rounded) = syx::write_fractional_scalings(scalings, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::Tx802Performance(performance) => {
             let (written, rounded) = syx::write_tx802_performance(performance, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::Tx802Performances(performances) => {
             let (written, rounded) = syx::write_tx802_performances(performances, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
         Content::Tx802SystemSetup(setup) => {
             let (written, rounded) = syx::write_tx802_system_setup(setup, channel, rounding);
-            assert_eq!(rounded, []);
-            written
+            (written, rounded.is_empty())
         }
     }
+}
+
+/// A dump written again from what was read of it, which it holds exactly.
+fn written_again(dump: &Dump) -> Vec<u8> {
+    let (written, exact) = written(dump);
+    assert!(exact, "a dump read is not written again as it was read");
+    written
 }
 
 /// A text read with no limit to its nesting, with the default limit and with

@@ -611,7 +611,8 @@ fn the_binary_writes_the_file_and_exits_as_it_says() {
 fn the_syx_settings_and_the_release_s_sample_hold() {
     // A dump whose checksum is wrong renders, the finding reported, unless
     // syx.accept_bad_checksum is false; one whose first byte lies beyond its
-    // range renders, clamped, unless syx.out_of_range is reject.
+    // range renders, clamped, unless syx.out_of_range is reject, and with the
+    // step kept beyond the scale where it is keep.
     let good = single(&voice());
     let mut bad = good.clone();
     let checksum = bad.len() - 2;
@@ -643,6 +644,10 @@ fn the_syx_settings_and_the_release_s_sample_hold() {
         render::render(Source::Syx(&wide), &reject).err(),
         Some(Error::NoVoice(1))
     );
+    let keep = options(&["--hold", "0.1", "--set", "syx.out_of_range=keep"]);
+    let kept = render::render(Source::Syx(&wide), &keep).expect("a render");
+    assert_eq!(kept.findings, render.findings);
+    assert!(rendered(Source::Syx(&wide), &keep) != rendered(Source::Syx(&wide), &options(&["--hold", "0.1"])));
     // The release falls at the first sample at or after --hold: 0.48 and
     // 0.99 of a sample at 48 kHz both give sample 1, and 0 gives sample 0.
     let at = |hold: &str| rendered(Source::Syx(&good), &options(&["--hold", hold]));

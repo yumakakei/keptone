@@ -399,6 +399,20 @@ impl Supplement {
     /// the result is true; if it is more, the parameter takes its largest and
     /// the result is false.
     pub fn set_step(&mut self, parameter: SupplementParameter, step: u8) -> bool {
+        self.put_step(parameter, step, false)
+    }
+
+    /// Sets a parameter to a step as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2): a number takes the step as its value, beyond its
+    /// scale too, and anything else takes it as [`Supplement::set_step`] sets
+    /// it, its largest where the step is more. The result says whether the step
+    /// lies within the parameter's range.
+    pub fn keep_step(&mut self, parameter: SupplementParameter, step: u8) -> bool {
+        self.put_step(parameter, step, true)
+    }
+
+    /// Sets a parameter to a step, a number's beyond its scale too where `keep`.
+    fn put_step(&mut self, parameter: SupplementParameter, step: u8, keep: bool) -> bool {
         match parameter.field() {
             Field::ScalingMode(k) => {
                 self.operators[k].scaling_mode = if step == 0 {
@@ -407,7 +421,7 @@ impl Supplement {
                     ScalingMode::Fractional
                 };
             }
-            Field::AmplitudeSensitivity(k) => self.operators[k].amplitude_sensitivity = Value::saturating(step),
+            Field::AmplitudeSensitivity(k) => self.operators[k].amplitude_sensitivity = Value::of_step(step, keep),
             Field::PitchEgRange => self.pitch_eg_range = PitchEgRange::saturating(step),
             Field::LfoTrigger => {
                 self.lfo_trigger = if step == 0 {
@@ -422,8 +436,8 @@ impl Supplement {
                 self.polyphony = Polyphony::saturating(bits & 1);
                 self.unison = bits & 2 != 0;
             }
-            Field::PitchBendRange => self.pitch_bend_range = Value::saturating(step),
-            Field::PitchBendStep => self.pitch_bend_step = Value::saturating(step),
+            Field::PitchBendRange => self.pitch_bend_range = Value::of_step(step, keep),
+            Field::PitchBendStep => self.pitch_bend_step = Value::of_step(step, keep),
             Field::PitchBendMode => {
                 self.pitch_bend_mode = match step {
                     0 => BendMode::Normal,
@@ -432,17 +446,17 @@ impl Supplement {
                     _ => BendMode::KeyOn,
                 };
             }
-            Field::RandomPitch => self.random_pitch = Value::saturating(step),
+            Field::RandomPitch => self.random_pitch = Value::of_step(step, keep),
             Field::PortamentoMode => self.portamento_mode = PortamentoMode::saturating(step),
-            Field::PortamentoStep => self.portamento_step = Value::saturating(step),
-            Field::PortamentoTime => self.portamento_time = Value::saturating(step),
+            Field::PortamentoStep => self.portamento_step = Value::of_step(step, keep),
+            Field::PortamentoTime => self.portamento_time = Value::of_step(step, keep),
             Field::Modulation(controller, destination) => {
-                *self.modulation_mut(controller, destination) = Value::saturating(step);
+                *self.modulation_mut(controller, destination) = Value::of_step(step, keep);
             }
-            Field::Volume(controller) => *self.volume_mut(controller) = Value::saturating(step),
-            Field::PitchBias(controller) => *self.pitch_bias_mut(controller) = Value::saturating(step),
-            Field::PitchEgRateScaling => self.pitch_eg_rate_scaling = Value::saturating(step),
-            Field::UnisonDetune => self.unison_detune = Value::saturating(step),
+            Field::Volume(controller) => *self.volume_mut(controller) = Value::of_step(step, keep),
+            Field::PitchBias(controller) => *self.pitch_bias_mut(controller) = Value::of_step(step, keep),
+            Field::PitchEgRateScaling => self.pitch_eg_rate_scaling = Value::of_step(step, keep),
+            Field::UnisonDetune => self.unison_detune = Value::of_step(step, keep),
             Field::FootControllerAsSlider => self.foot_controller_1_as_slider = step != 0,
         }
         step <= parameter.largest()

@@ -64,6 +64,17 @@ impl<const MAX: u8> Value<MAX> {
         Self(f64::from(step.min(MAX)))
     }
 
+    /// The value of a step as a dump reads it: where `keep`, the step itself,
+    /// beyond the scale too, as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2), and `MAX` where it is not and the step is more.
+    pub(crate) fn of_step(step: u8, keep: bool) -> Self {
+        if keep {
+            Self(f64::from(step))
+        } else {
+            Self::saturating(step)
+        }
+    }
+
     /// A number taken as a value: NaN as 0, an infinity as the largest finite
     /// binary64 of its sign, and −0 as 0. The conversions between scales give
     /// finite numbers but where they overflow binary64, and take it as a guard.
@@ -509,23 +520,23 @@ impl Operator {
 
     /// Sets one of its parameters to a step, or to the parameter's largest if
     /// the step is more.
-    fn set_step(&mut self, field: OperatorField, step: u8) {
+    fn set_step(&mut self, field: OperatorField, step: u8, keep: bool) {
         match field {
-            OperatorField::Rate(i) => self.envelope.rates[i] = Value::saturating(step),
-            OperatorField::Level(i) => self.envelope.levels[i] = Value::saturating(step),
-            OperatorField::BreakPoint => self.break_point = Value::saturating(step),
-            OperatorField::LeftDepth => self.left_depth = Value::saturating(step),
-            OperatorField::RightDepth => self.right_depth = Value::saturating(step),
+            OperatorField::Rate(i) => self.envelope.rates[i] = Value::of_step(step, keep),
+            OperatorField::Level(i) => self.envelope.levels[i] = Value::of_step(step, keep),
+            OperatorField::BreakPoint => self.break_point = Value::of_step(step, keep),
+            OperatorField::LeftDepth => self.left_depth = Value::of_step(step, keep),
+            OperatorField::RightDepth => self.right_depth = Value::of_step(step, keep),
             OperatorField::LeftCurve => self.left_curve = Curve::saturating(step),
             OperatorField::RightCurve => self.right_curve = Curve::saturating(step),
-            OperatorField::RateScaling => self.rate_scaling = Value::saturating(step),
-            OperatorField::AmplitudeSensitivity => self.amplitude_sensitivity = Value::saturating(step),
-            OperatorField::VelocitySensitivity => self.velocity_sensitivity = Value::saturating(step),
-            OperatorField::OutputLevel => self.output_level = Value::saturating(step),
+            OperatorField::RateScaling => self.rate_scaling = Value::of_step(step, keep),
+            OperatorField::AmplitudeSensitivity => self.amplitude_sensitivity = Value::of_step(step, keep),
+            OperatorField::VelocitySensitivity => self.velocity_sensitivity = Value::of_step(step, keep),
+            OperatorField::OutputLevel => self.output_level = Value::of_step(step, keep),
             OperatorField::Mode => self.mode = Mode::saturating(step),
-            OperatorField::Coarse => self.coarse = Value::saturating(step),
-            OperatorField::Fine => self.fine = Value::saturating(step),
-            OperatorField::Detune => self.detune = Value::saturating(step),
+            OperatorField::Coarse => self.coarse = Value::of_step(step, keep),
+            OperatorField::Fine => self.fine = Value::of_step(step, keep),
+            OperatorField::Detune => self.detune = Value::of_step(step, keep),
         }
     }
 }
@@ -689,21 +700,35 @@ impl Voice {
     /// is true; if it is more, the parameter takes its largest and the result
     /// is false.
     pub fn set_step(&mut self, parameter: Parameter, step: u8) -> bool {
+        self.put_step(parameter, step, false)
+    }
+
+    /// Sets a parameter to a step as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2): a number takes the step as its value, beyond its
+    /// scale too, and anything else takes it as [`Voice::set_step`] sets it,
+    /// its largest where the step is more. The result says whether the step
+    /// lies within the parameter's range.
+    pub fn keep_step(&mut self, parameter: Parameter, step: u8) -> bool {
+        self.put_step(parameter, step, true)
+    }
+
+    /// Sets a parameter to a step, a number's beyond its scale too where `keep`.
+    fn put_step(&mut self, parameter: Parameter, step: u8, keep: bool) -> bool {
         match parameter.field() {
-            Field::Operator(k, field) => self.operators[k].set_step(field, step),
-            Field::PitchRate(i) => self.pitch_envelope.rates[i] = Value::saturating(step),
-            Field::PitchLevel(i) => self.pitch_envelope.levels[i] = Value::saturating(step),
+            Field::Operator(k, field) => self.operators[k].set_step(field, step, keep),
+            Field::PitchRate(i) => self.pitch_envelope.rates[i] = Value::of_step(step, keep),
+            Field::PitchLevel(i) => self.pitch_envelope.levels[i] = Value::of_step(step, keep),
             Field::Algorithm => self.algorithm = Algorithm::saturating(step),
-            Field::Feedback => self.feedback = Value::saturating(step),
+            Field::Feedback => self.feedback = Value::of_step(step, keep),
             Field::OscillatorSync => self.oscillator_sync = step != 0,
-            Field::LfoSpeed => self.lfo.speed = Value::saturating(step),
-            Field::LfoDelay => self.lfo.delay = Value::saturating(step),
-            Field::LfoPitchDepth => self.lfo.pitch_depth = Value::saturating(step),
-            Field::LfoAmplitudeDepth => self.lfo.amplitude_depth = Value::saturating(step),
+            Field::LfoSpeed => self.lfo.speed = Value::of_step(step, keep),
+            Field::LfoDelay => self.lfo.delay = Value::of_step(step, keep),
+            Field::LfoPitchDepth => self.lfo.pitch_depth = Value::of_step(step, keep),
+            Field::LfoAmplitudeDepth => self.lfo.amplitude_depth = Value::of_step(step, keep),
             Field::LfoSync => self.lfo.sync = step != 0,
             Field::LfoWave => self.lfo.wave = Wave::saturating(step),
-            Field::PitchSensitivity => self.pitch_sensitivity = Value::saturating(step),
-            Field::Transpose => self.transpose = Value::saturating(step),
+            Field::PitchSensitivity => self.pitch_sensitivity = Value::of_step(step, keep),
+            Field::Transpose => self.transpose = Value::of_step(step, keep),
             Field::Name(i) => self.name.set_code(i, step),
             Field::Switches => {
                 let bits = step.min(0x3f);

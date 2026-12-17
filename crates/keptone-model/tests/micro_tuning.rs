@@ -34,6 +34,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that keep a number's step beyond its scale.
+const KEEP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Keep,
+};
+
 /// The names of the edit buffer.
 const EDIT: &[u8; 10] = b"LM  MCRYE ";
 
@@ -168,6 +174,26 @@ fn steps_beyond_the_largest() {
         findings,
         [beyond(2, 5, 10880), beyond(2, 6, 10795), beyond(2, 8, 16383)]
     );
+}
+
+#[test]
+fn steps_beyond_the_largest_are_kept() {
+    // Key 5 at 85 · 128, key 6 at 10795 and key 8 at 0x3FFF, kept as their
+    // pitches, and reported as clamp reports them.
+    let mut data = micro_tuning_bytes(&[0; 128]);
+    data[10..18].copy_from_slice(&[85, 0, 84, 43, 84, 42, 127, 127]);
+    let message = universal(0, EDIT, &data);
+    let (kept, findings) = tuning_of(&message, KEEP);
+    let (clamped, clamped_findings) = tuning_of(&message, Options::default());
+    assert_eq!(findings, clamped_findings);
+    let pitches = kept.keys[5..9].iter().map(|pitch| pitch.get().to_bits());
+    assert!(pitches.eq([10880.0_f64, 10795.0, 10794.0, 16383.0].map(f64::to_bits)));
+    let (written, rounded) = syx::write_micro_tuning(&kept, channel(0), Rounding::Nearest);
+    assert_eq!(
+        written,
+        syx::write_micro_tuning(&clamped, channel(0), Rounding::Nearest).0
+    );
+    assert_eq!(rounded, [key(5), key(6), key(8)]);
 }
 
 #[test]

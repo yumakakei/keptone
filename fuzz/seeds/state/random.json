@@ -43,7 +43,7 @@
     "output.carrier_normalization": "count",
     "output.channels": "mono",
     "syx.accept_bad_checksum": false,
-    "syx.out_of_range": "clamp",
+    "syx.out_of_range": "keep",
     "syx.export_rounding": "nearest",
     "syx.performance_sensitivity": "firmware",
     "json.max_depth": 4,

@@ -40,6 +40,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that keep a number's step beyond its scale.
+const KEEP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Keep,
+};
+
 /// The names of the performance edit buffer.
 const EDIT: &[u8; 10] = b"LM  8973PE";
 
@@ -302,6 +308,41 @@ fn steps_out_of_range() {
         (index(16), index(8), index(4))
     );
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
+}
+
+#[test]
+fn numbers_beyond_their_scales_are_kept() {
+    // A performance's dual detune at 9, its first note shift at 60, its total
+    // volume at 120 and its pan envelope's first level at 110, numbers, and its
+    // play mode at 3, an enumeration.
+    let mut steps = vec![0; 51];
+    steps[0] = 3;
+    steps[6] = 9;
+    steps[13] = 60;
+    steps[16] = 120;
+    steps[27] = 110;
+    let message = universal(0, EDIT, &steps);
+    let (kept, findings) = performance_of(&message, KEEP);
+    let (clamped, clamped_findings) = performance_of(&message, Options::default());
+    assert_eq!(findings, clamped_findings);
+    let numbers = [
+        kept.dual_detune.get(),
+        kept.note_shift_a.get(),
+        kept.total_volume.get(),
+        kept.pan_envelope.levels[0].get(),
+    ];
+    assert_eq!(
+        numbers.map(f64::to_bits),
+        [9.0_f64, 60.0, 120.0, 110.0].map(f64::to_bits)
+    );
+    assert_eq!(kept.play_mode, clamped.play_mode);
+    let (written, rounded) = syx::write_dx7ii_performance(&kept, Channel::default(), Rounding::Nearest);
+    assert_eq!(
+        written,
+        syx::write_dx7ii_performance(&clamped, Channel::default(), Rounding::Nearest).0
+    );
+    let parameters = [6, 13, 16, 27].map(|number| (0, PerformanceParameter::new(number).expect("a parameter")));
+    assert_eq!(rounded, parameters);
 }
 
 #[test]

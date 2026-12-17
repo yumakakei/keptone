@@ -360,6 +360,20 @@ impl Performance {
     /// the result is true; if it is more, the parameter takes its largest and
     /// the result is false.
     pub fn set_step(&mut self, parameter: PerformanceParameter, step: u8) -> bool {
+        self.put_step(parameter, step, false)
+    }
+
+    /// Sets a parameter to a step as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2): a number takes the step as its value, beyond its
+    /// scale too, and anything else takes it as [`Performance::set_step`] sets
+    /// it, its largest where the step is more. The result says whether the step
+    /// lies within the parameter's range.
+    pub fn keep_step(&mut self, parameter: PerformanceParameter, step: u8) -> bool {
+        self.put_step(parameter, step, true)
+    }
+
+    /// Sets a parameter to a step, a number's beyond its scale too where `keep`.
+    fn put_step(&mut self, parameter: PerformanceParameter, step: u8, keep: bool) -> bool {
         let largest = parameter.largest();
         let clamped = step.min(largest);
         match parameter.0 {
@@ -375,7 +389,7 @@ impl Performance {
             3 => self.micro_tuning_table = Index::saturating(clamped),
             4 => self.micro_tuning_key = Index::saturating(clamped),
             5 => self.micro_tuning = Channels::of(clamped),
-            6 => self.dual_detune = Value::saturating(clamped),
+            6 => self.dual_detune = Value::of_step(step, keep),
             7 => self.split_point = Index::saturating(clamped),
             8 => self.eg_forced_damp = clamped != 0,
             9 => self.sustain = Channels::of(clamped),
@@ -388,11 +402,11 @@ impl Performance {
                 };
             }
             11 => self.foot_switch = Channels::of(clamped),
-            12 => self.soft_pedal_range = Value::saturating(clamped),
-            13 => self.note_shift_a = Value::saturating(clamped),
-            14 => self.note_shift_b = Value::saturating(clamped),
-            15 => self.balance = Value::saturating(clamped),
-            16 => self.total_volume = Value::saturating(clamped),
+            12 => self.soft_pedal_range = Value::of_step(step, keep),
+            13 => self.note_shift_a = Value::of_step(step, keep),
+            14 => self.note_shift_b = Value::of_step(step, keep),
+            15 => self.balance = Value::of_step(step, keep),
+            16 => self.total_volume = Value::of_step(step, keep),
             17 => self.slider_1 = Index::saturating(clamped),
             18 => self.slider_2 = Index::saturating(clamped),
             19 => self.slider_switches = SliderSwitches::of(clamped),
@@ -404,7 +418,7 @@ impl Performance {
                     _ => PanMode::OffOn,
                 };
             }
-            21 => self.pan_range = Value::saturating(clamped),
+            21 => self.pan_range = Value::of_step(step, keep),
             22 => {
                 self.pan_assign = match clamped {
                     0 => PanAssign::Lfo,
@@ -412,8 +426,8 @@ impl Performance {
                     _ => PanAssign::Key,
                 };
             }
-            23..=26 => self.pan_envelope.rates[usize::from(parameter.0 - 23)] = Value::saturating(clamped),
-            27..=30 => self.pan_envelope.levels[usize::from(parameter.0 - 27)] = Value::saturating(clamped),
+            23..=26 => self.pan_envelope.rates[usize::from(parameter.0 - 23)] = Value::of_step(step, keep),
+            27..=30 => self.pan_envelope.levels[usize::from(parameter.0 - 27)] = Value::of_step(step, keep),
             number => self.name.0[usize::from(number - 31)] = clamped,
         }
         step <= largest
@@ -715,6 +729,20 @@ impl SystemSetup {
     /// result is true; if it is not, the parameter takes its largest step and
     /// the result is false.
     pub fn set_step(&mut self, parameter: SystemParameter, step: u8) -> bool {
+        self.put_step(parameter, step, false)
+    }
+
+    /// Sets a parameter to a step as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2): a number takes the step as its value, beyond its
+    /// scale too, and anything else takes it as [`SystemSetup::set_step`] sets
+    /// it, its largest where the step is more. The result says whether the step
+    /// lies within the parameter's range.
+    pub fn keep_step(&mut self, parameter: SystemParameter, step: u8) -> bool {
+        self.put_step(parameter, step, true)
+    }
+
+    /// Sets a parameter to a step, a number's beyond its scale too where `keep`.
+    fn put_step(&mut self, parameter: SystemParameter, step: u8, keep: bool) -> bool {
         let largest = parameter.largest();
         let clamped = step.min(largest);
         match parameter.0 {
@@ -754,7 +782,7 @@ impl SystemSetup {
                 };
             }
             20..=36 => self.unnamed.0[usize::from(parameter.0 - 20)] = clamped,
-            37 => self.master_tune = Value::saturating(clamped),
+            37 => self.master_tune = Value::of_step(step, keep),
             number => self.program_changes[usize::from(number - 38)] = Index::saturating(clamped),
         }
         step <= largest
@@ -941,6 +969,14 @@ impl MicroTuning {
     /// result is false.
     pub fn set_step(&mut self, key: Index<127>, step: u16) -> bool {
         self.keys[usize::from(key.0)] = KeyPitch::saturating(step);
+        step <= KeyPitch::LARGEST
+    }
+
+    /// Sets a key to a step as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2): the key takes the step as its pitch, beyond
+    /// 10794 too, and the result says whether the step is no more than 10794.
+    pub fn keep_step(&mut self, key: Index<127>, step: u16) -> bool {
+        self.keys[usize::from(key.0)] = KeyPitch(f64::from(step));
         step <= KeyPitch::LARGEST
     }
 }

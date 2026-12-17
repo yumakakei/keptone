@@ -54,7 +54,9 @@
 //! should be is reported, and either taken as the nearer end of the range, the
 //! bits ignored, the digit read as it most likely stands and the switch
 //! pressed, or the message refused, as `syx.out_of_range` says (docs/MATH.md
-//! §17). A message is decoded whole or refused whole.
+//! §17); under `keep`, a dump's step of a number beyond its scale is the
+//! number's value, beyond the scale too, and the rest is taken as under
+//! `clamp`. A message is decoded whole or refused whole.
 //!
 //! [`write_voice`], [`write_bank`], [`write_supplement`], [`write_supplements`],
 //! [`write_performance`], [`write_performances`], [`write_condition`],
@@ -467,6 +469,10 @@ pub enum OutOfRange {
     Clamp,
     /// The message is refused.
     Reject,
+    /// A step of a number beyond its scale is taken as the number's value,
+    /// beyond the scale too, as the native state holds such a number
+    /// (docs/MATH.md §0.5); anything else is taken as `Clamp` takes it.
+    Keep,
 }
 
 /// Something a message held that was not as its format has it.
@@ -2258,7 +2264,12 @@ fn tx802_performance_of(
 ) -> Result<tx802::Performance, Error> {
     let mut performance = tx802::Performance::zero();
     for (parameter, &step) in tx802::PerformanceParameter::all().zip(steps) {
-        if !performance.set_step(parameter, step) {
+        let within = if keeps(options) {
+            performance.keep_step(parameter, step)
+        } else {
+            performance.set_step(parameter, step)
+        };
+        if !within {
             let finding = Finding::Tx802PerformanceOutOfRange {
                 performance: place,
                 parameter,
@@ -2278,7 +2289,12 @@ fn tx802_system_of(data: &[u8], options: Options, findings: &mut Vec<Finding>) -
     }
     let mut setup = tx802::SystemSetup::zero();
     for (parameter, &step) in tx802::SystemParameter::all().zip(data) {
-        if !setup.set_step(parameter, step) {
+        let within = if keeps(options) {
+            setup.keep_step(parameter, step)
+        } else {
+            setup.set_step(parameter, step)
+        };
+        if !within {
             note(Finding::Tx802SystemOutOfRange { parameter, step }, options, findings)?;
         }
     }
@@ -2407,7 +2423,12 @@ fn micro_tuning_of(
     let mut tuning = MicroTuning::zero();
     for (key, &[high, low]) in Index::all().zip(pairs) {
         let step = u16::from(high) << 7 | u16::from(low);
-        if !tuning.set_step(key, step) {
+        let within = if keeps(options) {
+            tuning.keep_step(key, step)
+        } else {
+            tuning.set_step(key, step)
+        };
+        if !within {
             let finding = Finding::MicroTuningOutOfRange {
                 tuning: place,
                 key,
@@ -2472,7 +2493,12 @@ fn dx7ii_performance_of(
 ) -> Result<dx7ii::Performance, Error> {
     let mut performance = dx7ii::Performance::zero();
     for (parameter, &step) in dx7ii::PerformanceParameter::all().zip(steps) {
-        if !performance.set_step(parameter, step) {
+        let within = if keeps(options) {
+            performance.keep_step(parameter, step)
+        } else {
+            performance.set_step(parameter, step)
+        };
+        if !within {
             let finding = Finding::Dx7iiPerformanceOutOfRange {
                 performance: place,
                 parameter,
@@ -2495,7 +2521,12 @@ fn system_setup_of(
 ) -> Result<SystemSetup, Error> {
     let mut setup = SystemSetup::zero();
     for (parameter, &step) in parameters.zip(steps) {
-        if !setup.set_step(parameter, step) {
+        let within = if keeps(options) {
+            setup.keep_step(parameter, step)
+        } else {
+            setup.set_step(parameter, step)
+        };
+        if !within {
             note(Finding::SystemOutOfRange { parameter, step }, options, findings)?;
         }
     }
@@ -3485,6 +3516,12 @@ fn message(channel: Channel, format: u8, count: [u8; 2], data: &[u8]) -> Vec<u8>
     message
 }
 
+/// Whether the options keep a number's step beyond its scale:
+/// `syx.out_of_range` is `keep`.
+fn keeps(options: Options) -> bool {
+    options.out_of_range == OutOfRange::Keep
+}
+
 /// A finding taken as the options say: reported, or the message refused if
 /// `syx.out_of_range` is `reject`.
 fn note(finding: Finding, options: Options, findings: &mut Vec<Finding>) -> Result<(), Error> {
@@ -3506,7 +3543,12 @@ fn supplement_of(
 ) -> Result<Supplement, Error> {
     let mut supplement = Supplement::zero();
     for (parameter, &step) in SupplementParameter::all().zip(steps) {
-        if !supplement.set_step(parameter, step) {
+        let within = if keeps(options) {
+            supplement.keep_step(parameter, step)
+        } else {
+            supplement.set_step(parameter, step)
+        };
+        if !within {
             let finding = Finding::SupplementOutOfRange {
                 supplement: place,
                 parameter,
@@ -3621,7 +3663,12 @@ fn put(
     options: Options,
     findings: &mut Vec<Finding>,
 ) -> Result<(), Error> {
-    if performance.set_step(parameter, step) {
+    let within = if keeps(options) {
+        performance.keep_step(parameter, step)
+    } else {
+        performance.set_step(parameter, step)
+    };
+    if within {
         return Ok(());
     }
     note(
@@ -3835,7 +3882,12 @@ fn voice_of(
 ) -> Result<Voice, Error> {
     let mut voice = Voice::zero();
     for (parameter, &step) in Parameter::in_dump().zip(steps) {
-        if !voice.set_step(parameter, step) {
+        let within = if keeps(options) {
+            voice.keep_step(parameter, step)
+        } else {
+            voice.set_step(parameter, step)
+        };
+        if !within {
             let finding = Finding::OutOfRange {
                 voice: place,
                 parameter,

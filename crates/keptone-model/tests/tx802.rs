@@ -39,6 +39,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that keep a number's step beyond its scale.
+const KEEP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Keep,
+};
+
 /// The names of the performance edit buffer.
 const EDIT: &[u8; 10] = b"LM  8952PE";
 
@@ -257,6 +263,49 @@ fn steps_out_of_range_and_unused_bits() {
     assert_eq!(findings, [unused(24), unused(63), beyond(1, 8, 31), beyond(1, 64, 63)]);
     assert_eq!(performances[1].tone_generators[7].note_shift, value(24));
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
+}
+
+#[test]
+fn numbers_beyond_their_scales_are_kept() {
+    // TG1's receive channel at 17 and TG4's micro tuning table at 255,
+    // indices, and TG2's detune at 15 and TG3's volume at 100, numbers.
+    let mut steps = [0; 116];
+    steps[8] = 17;
+    steps[25] = 15;
+    steps[34] = 100;
+    steps[91] = 255;
+    let message = edit_message(0, &steps);
+    let (kept, findings) = edit_of(&message, KEEP);
+    let (clamped, clamped_findings) = edit_of(&message, Options::default());
+    assert_eq!(findings, clamped_findings);
+    let tones = &kept.tone_generators;
+    assert_eq!(
+        [tones[1].detune.get(), tones[2].volume.get()].map(f64::to_bits),
+        [15.0_f64, 100.0].map(f64::to_bits)
+    );
+    let indices = (tones[0].receive_channel, tones[3].micro_tuning);
+    assert_eq!(
+        indices,
+        (
+            clamped.tone_generators[0].receive_channel,
+            clamped.tone_generators[3].micro_tuning
+        )
+    );
+    let (written, rounded) = syx::write_tx802_performance(&kept, channel(0), Rounding::Nearest);
+    assert_eq!(
+        written,
+        syx::write_tx802_performance(&clamped, channel(0), Rounding::Nearest).0
+    );
+    assert_eq!(rounded, [parameter(25), parameter(34)]);
+    // In the memory, the note shift at 63.
+    let mut packed = pack_tx802(&[0; 116]);
+    packed[56] = 63;
+    let message = tx802_universal(0, MEMORY, &[hex_digits(&packed)]);
+    let (kept, _) = memory_of(&message, KEEP);
+    assert_eq!(
+        kept[0].tone_generators[0].note_shift.get().to_bits(),
+        63.0_f64.to_bits()
+    );
 }
 
 #[test]

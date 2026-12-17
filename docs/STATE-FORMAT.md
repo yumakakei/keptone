@@ -76,7 +76,7 @@ Keptone writes the members of each object in the order this document gives them,
 | 38 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
 | 39 | `output.channels` | `"stereo"`, `"mono"` |
 | 40 | `syx.accept_bad_checksum` | `true`, `false` |
-| 41 | `syx.out_of_range` | `"clamp"`, `"reject"` |
+| 41 | `syx.out_of_range` | `"clamp"`, `"reject"`, `"keep"` |
 | 42 | `syx.export_rounding` | `"nearest"`, `"floor"` |
 | 43 | `syx.performance_sensitivity` | `"linear"`, `"firmware"` |
 | 44 | `json.max_depth` | an integer of at least 0 |

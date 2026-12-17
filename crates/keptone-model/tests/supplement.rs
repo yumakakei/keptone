@@ -34,6 +34,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that keep a number's step beyond its scale.
+const KEEP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Keep,
+};
+
 /// The value of a step within its range.
 fn value<const MAX: u8>(step: u8) -> Value<MAX> {
     Value::from_step(step).expect("a step within its range")
@@ -264,6 +270,48 @@ fn steps_out_of_range() {
     assert_eq!(findings, [beyond(31, 16, 15), beyond(31, 17, 13), beyond(31, 21, 13)]);
     assert_eq!(supplements[31].portamento_step, value(12));
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
+}
+
+#[test]
+fn numbers_beyond_their_scales_are_kept() {
+    // The pitch bend's range at 13 and the breath controller's pitch bias at
+    // 101, numbers, and the pitch bend's mode at 4, an enumeration.
+    let mut steps = vec![0; 49];
+    steps[16] = 13;
+    steps[18] = 4;
+    steps[33] = 101;
+    let message = dump(0, 5, &steps);
+    let (kept, findings) = supplement_of(&message, KEEP);
+    let (clamped, clamped_findings) = supplement_of(&message, Options::default());
+    assert_eq!(findings, clamped_findings);
+    let numbers = [kept.pitch_bend_range.get(), kept.breath_controller_pitch_bias.get()];
+    assert_eq!(numbers.map(f64::to_bits), [13.0_f64, 101.0].map(f64::to_bits));
+    let mut as_clamped = kept.clone();
+    as_clamped.pitch_bend_range = clamped.pitch_bend_range;
+    as_clamped.breath_controller_pitch_bias = clamped.breath_controller_pitch_bias;
+    assert_eq!(as_clamped, clamped);
+    let (written, rounded) = syx::write_supplement(&kept, Channel::default(), Rounding::Nearest);
+    assert_eq!(
+        written,
+        syx::write_supplement(&clamped, Channel::default(), Rounding::Nearest).0
+    );
+    assert_eq!(rounded, [(0, parameter(16)), (0, parameter(33))]);
+    // In the dump of 32, the last supplement's pitch bend's range at 15, its
+    // step at 13 and the portamento's step at 13.
+    let mut data = vec![0; 1120];
+    data[31 * 35 + 5] = 0x3c;
+    data[31 * 35 + 6] = 0x0d;
+    data[31 * 35 + 7] = 0x1a;
+    let message = dump(0, 6, &data);
+    let (kept, findings) = supplements_of(&message, KEEP);
+    assert_eq!(findings, supplements_of(&message, Options::default()).1);
+    let last = &kept[31];
+    let numbers = [
+        last.pitch_bend_range.get(),
+        last.pitch_bend_step.get(),
+        last.portamento_step.get(),
+    ];
+    assert_eq!(numbers.map(f64::to_bits), [15.0_f64, 13.0, 13.0].map(f64::to_bits));
 }
 
 #[test]

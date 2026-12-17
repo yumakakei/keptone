@@ -165,17 +165,17 @@ impl Side {
     }
 
     /// Sets a field to a step, or to its largest if the step is more.
-    fn set_step(&mut self, field: SideField, step: u8) {
+    fn set_step(&mut self, field: SideField, step: u8, keep: bool) {
         match field {
             SideField::Polyphony => self.polyphony = Polyphony::saturating(step),
-            SideField::PitchBendRange => self.pitch_bend_range = Value::saturating(step),
-            SideField::PitchBendStep => self.pitch_bend_step = Value::saturating(step),
-            SideField::PortamentoTime => self.portamento_time = Value::saturating(step),
+            SideField::PitchBendRange => self.pitch_bend_range = Value::of_step(step, keep),
+            SideField::PitchBendStep => self.pitch_bend_step = Value::of_step(step, keep),
+            SideField::PortamentoTime => self.portamento_time = Value::of_step(step, keep),
             SideField::Glissando => self.glissando = step != 0,
             SideField::PortamentoMode => self.portamento_mode = PortamentoMode::saturating(step),
-            SideField::Sensitivity(controller) => self.effect_mut(controller).sensitivity = Value::saturating(step),
+            SideField::Sensitivity(controller) => self.effect_mut(controller).sensitivity = Value::of_step(step, keep),
             SideField::Assign(controller) => self.effect_mut(controller).assign = Assign::saturating(step),
-            SideField::Attenuation => self.attenuation = Value::saturating(step),
+            SideField::Attenuation => self.attenuation = Value::of_step(step, keep),
         }
     }
 
@@ -417,8 +417,22 @@ impl Performance {
     /// the result is true; if it is more, the parameter takes its largest and
     /// the result is false.
     pub fn set_step(&mut self, parameter: PerformanceParameter, step: u8) -> bool {
+        self.put_step(parameter, step, false)
+    }
+
+    /// Sets a parameter to a step as `syx.out_of_range = keep` reads it
+    /// (docs/DESIGN.md §11.2): a number takes the step as its value, beyond its
+    /// scale too, and anything else takes it as [`Performance::set_step`] sets
+    /// it, its largest where the step is more. The result says whether the step
+    /// lies within the parameter's range.
+    pub fn keep_step(&mut self, parameter: PerformanceParameter, step: u8) -> bool {
+        self.put_step(parameter, step, true)
+    }
+
+    /// Sets a parameter to a step, a number's beyond its scale too where `keep`.
+    fn put_step(&mut self, parameter: PerformanceParameter, step: u8, keep: bool) -> bool {
         match parameter.field() {
-            Field::Side(side, field) => self.sides[side].set_step(field, step),
+            Field::Side(side, field) => self.sides[side].set_step(field, step, keep),
             Field::VoiceSelect => self.voice_select = VoiceSelect::saturating(step),
             Field::Name(i) => self.name.0[i] = step.min(0x7f),
             Field::Unnamed(i) => self.unnamed.0[i] = step.min(0x7f),

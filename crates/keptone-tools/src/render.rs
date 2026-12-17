@@ -452,6 +452,7 @@ fn syx_options(settings: &Settings) -> syx::Options {
         accept_bad_checksum: value_of(settings, "syx.accept_bad_checksum") != Some(Value::Switch(false)),
         out_of_range: match value_of(settings, "syx.out_of_range") {
             Some(Value::Choice(1)) => OutOfRange::Reject,
+            Some(Value::Choice(2)) => OutOfRange::Keep,
             _ => OutOfRange::Clamp,
         },
     }

@@ -37,6 +37,12 @@ const STRICT: Options = Options {
     out_of_range: OutOfRange::Reject,
 };
 
+/// The options that keep a number's step beyond its scale.
+const KEEP: Options = Options {
+    accept_bad_checksum: true,
+    out_of_range: OutOfRange::Keep,
+};
+
 /// The value of a step within its range.
 fn value<const MAX: u8>(step: u8) -> Value<MAX> {
     Value::from_step(step).expect("a step within its range")
@@ -375,6 +381,33 @@ fn what_a_dump_cannot_hold() {
         assert_eq!(loss.rounded, [(0, parameter(9)), (0, parameter(35))]);
         assert_eq!((written[6 + 9], written[6 + 35]), (sensitivity, time));
     }
+}
+
+#[test]
+fn numbers_beyond_their_scales_are_kept() {
+    // Side A's pitch bend range at 13 and side B's modulation wheel's
+    // sensitivity at 16, numbers, and the voice memory select at 2, an
+    // enumeration.
+    let mut steps = vec![0; 94];
+    steps[3] = 13;
+    steps[39] = 16;
+    steps[61] = 2;
+    let message = dump(0, 1, &steps);
+    let (kept, findings) = performance_of(&message, KEEP);
+    let (clamped, clamped_findings) = performance_of(&message, Options::default());
+    assert_eq!(findings, clamped_findings);
+    let numbers = [
+        kept.sides[0].pitch_bend_range.get(),
+        kept.sides[1].modulation_wheel.sensitivity.get(),
+    ];
+    assert_eq!(numbers.map(f64::to_bits), [13.0_f64, 16.0].map(f64::to_bits));
+    assert_eq!(kept.voice_select, clamped.voice_select);
+    let (written, loss) = syx::write_performance(&kept, channel(0), Rounding::Nearest);
+    assert_eq!(
+        written,
+        syx::write_performance(&clamped, channel(0), Rounding::Nearest).0
+    );
+    assert_eq!(loss.rounded, [(0, parameter(3)), (0, parameter(39))]);
 }
 
 #[test]
