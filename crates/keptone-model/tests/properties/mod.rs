@@ -28,7 +28,9 @@ use keptone_model::voice::Rounding;
 /// nothing to report and the same in every way: a dump with the same channel
 /// and voices, a parameter change with the same channel and change, a request
 /// with the same channel and request. A message read with nothing to report is
-/// written back byte for byte as it was (docs/MATH.md §16).
+/// written back byte for byte as it was, a dump of more than 64 groups as
+/// messages of 64 each, the last of those left, which are read back as one
+/// dump (docs/MATH.md §16).
 pub fn read_syx(input: &[u8]) {
     let strict = Options {
         accept_bad_checksum: false,
@@ -53,13 +55,10 @@ pub fn read_syx(input: &[u8]) {
                 match sysex {
                     Sysex::Dump(dump) => {
                         let written = written_again(&dump);
-                        if dump.findings.is_empty() {
+                        if dump.findings.is_empty() && groups(&dump.content) <= 64 {
                             assert_eq!(written, read);
                         }
-                        let Ok(Sysex::Dump(again)) = syx::decode(&written, strict) else {
-                            panic!("a dump written is not read back as one");
-                        };
-                        assert_eq!(again.findings, []);
+                        let again = read_back(&written, strict);
                         assert_eq!(again.channel, dump.channel);
                         assert_eq!(again.content, dump.content);
                     }
@@ -84,6 +83,45 @@ pub fn read_syx(input: &[u8]) {
             }
         }
     }
+}
+
+/// The groups of a dump's universal bulk dump: one for each micro tuning,
+/// fractional scaling or performance of the TX802's memory, and one for any
+/// other dump.
+fn groups(content: &Content) -> usize {
+    match content {
+        Content::MicroTunings(tunings) => tunings.len(),
+        Content::FractionalScalings(scalings) => scalings.len(),
+        Content::Tx802Performances(performances) => performances.len(),
+        _ => 1,
+    }
+}
+
+/// The dump that a dump's messages written again hold: each read with nothing
+/// to report and on the same channel, every message but the last of a dump of
+/// several groups holding 64, and the groups of them all one dump's.
+fn read_back(written: &[u8], options: Options) -> Dump {
+    let mut messages = syx::read(written, options).map(|message| match message.result {
+        Ok(Sysex::Dump(dump)) => (message.offset, message.length, dump),
+        _ => panic!("a dump written is not read back as one"),
+    });
+    let Some((0, mut end, mut whole)) = messages.next() else {
+        panic!("a dump written is not read back as one");
+    };
+    assert_eq!(whole.findings, []);
+    for (offset, length, dump) in messages {
+        assert_eq!((offset, dump.findings, dump.channel), (end, Vec::new(), whole.channel));
+        assert_eq!(groups(&whole.content) % 64, 0);
+        end = offset + length;
+        match (&mut whole.content, dump.content) {
+            (Content::MicroTunings(all), Content::MicroTunings(more)) => all.extend(more),
+            (Content::FractionalScalings(all), Content::FractionalScalings(more)) => all.extend(more),
+            (Content::Tx802Performances(all), Content::Tx802Performances(more)) => all.extend(more),
+            _ => panic!("a dump of one group written as several messages"),
+        }
+    }
+    assert_eq!(end, written.len());
+    whole
 }
 
 /// A dump written again from what was read of it, which it holds exactly.

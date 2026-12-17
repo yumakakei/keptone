@@ -315,16 +315,10 @@ fn counts_names_and_lengths() {
     for message in lengths {
         assert_eq!(syx::decode(&message, Options::default()), Err(Error::Length));
     }
-    // Two edit buffers in one message, and 65 performances, are of no kind
-    // read.
+    // Two edit buffers in one message are of no kind read.
     let packed = hex_digits(&pack_tx802(&steps));
-    let unsupported = [
-        tx802_universal(0, EDIT, &[digits.clone(), digits.clone()]),
-        tx802_universal(0, MEMORY, &vec![packed.clone(); 65]),
-    ];
-    for message in unsupported {
-        assert_eq!(syx::decode(&message, Options::default()), Err(Error::Unsupported));
-    }
+    let message = tx802_universal(0, EDIT, &[digits.clone(), digits.clone()]);
+    assert_eq!(syx::decode(&message, Options::default()), Err(Error::Unsupported));
     // A wrong checksum in the memory's third group.
     let mut message = tx802_universal(0, MEMORY, &vec![packed; 4]);
     let at = 4 + 3 * 181 - 1;
@@ -341,6 +335,71 @@ fn counts_names_and_lengths() {
     let message = edit_message(0, &steps);
     let counted = [&EDIT[..], &digits].concat();
     assert_eq!(message[message.len() - 2], checksum(&counted));
+}
+
+#[test]
+fn a_memory_of_any_number_is_read_whole_and_written_64_to_a_message() {
+    // 301 performances in one message, the last with a byte sent with a digit
+    // beyond 'F', which leaves its checksum wrong, its receive channel at 31
+    // and a volume's unused bit set, each reported by a place that a byte does
+    // not hold.
+    let mut random = SplitMix64(83);
+    let mut groups: Vec<Vec<u8>> = (0..301)
+        .map(|_| hex_digits(&pack_tx802(&random_tx802_performance(&mut random))))
+        .collect();
+    let mut packed = pack_tx802(&random_tx802_performance(&mut random));
+    packed[0] = 31;
+    packed[1] = 0x0f;
+    packed[24] |= 0x80;
+    groups[300] = hex_digits(&packed);
+    let mut message = tx802_universal(1, MEMORY, &groups);
+    let names = 4 + 300 * 181 + 2;
+    message[names + 10 + 3] = b'G';
+    let at = message.len() - 2;
+    let (performances, findings) = memory_of(&message, Options::default());
+    let sum = Finding::UniversalChecksum {
+        group: 300,
+        expected: checksum(&message[names..at]),
+        found: message[at],
+    };
+    let digit = Finding::Tx802Digit {
+        performance: 300,
+        value: 1,
+        byte: b'G',
+    };
+    let unused = Finding::Tx802UnusedBits {
+        performance: 300,
+        byte: 24,
+        bits: 0x80,
+    };
+    let beyond = Finding::Tx802PerformanceOutOfRange {
+        performance: 300,
+        parameter: parameter(8),
+        step: 31,
+    };
+    assert_eq!((performances.len(), findings), (301, vec![sum, digit, unused, beyond]));
+    assert_eq!(
+        [digit, unused, beyond].map(|finding| finding.to_string()),
+        [
+            "performance 301: byte 1 is sent with 0x47, not a hexadecimal digit".to_owned(),
+            "performance 301: byte 24 sets unused bits 0x80".to_owned(),
+            format!("performance 301: {} is 31, beyond its largest, 16", parameter(8)),
+        ]
+    );
+    // Written again from the performances as the groups send them, 64 to a
+    // message, the last of the 45 left, with a volume between two steps,
+    // rounded and given by the place of its performance.
+    groups[300] = hex_digits(&pack_tx802(&random_tx802_performance(&mut random)));
+    let (mut performances, _) = memory_of(&tx802_universal(1, MEMORY, &groups), STRICT);
+    let volume = &mut performances[300].tone_generators[0].volume;
+    *volume = Value::new(volume.get() + 0.25).expect("a volume");
+    let (written, rounded) = syx::write_tx802_performances(&performances, channel(1), Rounding::Nearest);
+    assert_eq!(rounded, [(300, parameter(32))]);
+    let messages: Vec<u8> = groups
+        .chunks(64)
+        .flat_map(|chunk| tx802_universal(1, MEMORY, chunk))
+        .collect();
+    assert_eq!(written, messages);
 }
 
 #[test]

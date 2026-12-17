@@ -219,11 +219,13 @@ const SCALING_BYTES: usize = 492;
 /// fifteen after it send 1 to 15.
 const NIBBLE_ZERO: u8 = 0x30;
 
-/// The most groups that `decode` takes of a dump of several: 64, as many micro
-/// tunings as the DX7II's cartridge holds, the DX7s's holding 63, as many
-/// fractional scalings as the DX7s's, whose dump sends 32, and as many
+/// The most groups that a writer puts in one message of a dump of several: 64,
+/// as many micro tunings as the DX7II's cartridge holds, the DX7s's holding 63,
+/// as many fractional scalings as the DX7s's, whose dump sends 32, and as many
 /// performances as the TX802's memory \[DX7II-MANUAL\] \[DX7S-MANUAL\]
-/// \[TX802-SYSEX\].
+/// \[TX802-SYSEX\], so that a message of a dump of more is written as several,
+/// each of which an instrument takes. [`decode`] takes a message of any number
+/// of groups.
 const MOST_GROUPS: usize = 64;
 
 /// The group byte and the number of the parameter change of a key of the micro
@@ -585,7 +587,7 @@ pub enum Finding {
     /// and data have.
     UniversalChecksum {
         /// The place of the group in the message, from 0.
-        group: u8,
+        group: usize,
         /// The checksum its names and data have.
         expected: u8,
         /// The checksum it ends with.
@@ -623,8 +625,8 @@ pub enum Finding {
     /// A step of a key of a micro tuning beyond 10794 ([`KeyPitch::LARGEST`]).
     MicroTuningOutOfRange {
         /// The place of the micro tuning: 0 in the dump of the edit buffer or
-        /// of a memory or in a parameter change, 0 to 63 in a cartridge's.
-        tuning: u8,
+        /// of a memory or in a parameter change, from 0 in a cartridge's.
+        tuning: usize,
         /// The key.
         key: Index<127>,
         /// The step it held.
@@ -634,8 +636,8 @@ pub enum Finding {
     /// sixteen that send four bits, 0x30 to 0x3F \[DX7S-MANUAL\] p. Add-4.
     ScalingByte {
         /// The place of the fractional scaling: 0 in the dump of the edit
-        /// buffer, 0 to 63 in a cartridge's.
-        scaling: u8,
+        /// buffer, from 0 in a cartridge's.
+        scaling: usize,
         /// The parameter that the byte sends half of.
         parameter: ScalingParameter,
         /// The byte.
@@ -653,8 +655,8 @@ pub enum Finding {
     /// ([`tx802::PerformanceParameter::largest`]).
     Tx802PerformanceOutOfRange {
         /// The place of the performance: 0 in the edit buffer or a parameter
-        /// change, 0 to 63 in the dump of the memory.
-        performance: u8,
+        /// change, from 0 in the dump of the memory.
+        performance: usize,
         /// The parameter.
         parameter: tx802::PerformanceParameter,
         /// The step it held, of two bytes in a parameter change of the voice or
@@ -665,7 +667,7 @@ pub enum Finding {
     /// hexadecimal digits, '0' to '9' and 'A' to 'F' \[TX802-SYSEX\].
     Tx802Digit {
         /// The place of the performance.
-        performance: u8,
+        performance: usize,
         /// The place of the byte whose half it sends, among the edit buffer's
         /// 116 or a packed performance's 84.
         value: u8,
@@ -675,8 +677,8 @@ pub enum Finding {
     /// A byte of a packed performance of the TX802's memory that sets its high
     /// bit, which the format leaves unused.
     Tx802UnusedBits {
-        /// The place of the performance, 0 to 63.
-        performance: u8,
+        /// The place of the performance, from 0.
+        performance: usize,
         /// The place of the byte among the performance's 84.
         byte: u8,
         /// The bits it set that are unused.
@@ -748,15 +750,19 @@ impl Finding {
                 performance,
                 byte,
                 bits,
-            }
-            | Self::Tx802UnusedBits {
+            } => write!(
+                formatter,
+                "performance {}: byte {byte} sets unused bits {bits:#04x}",
+                u16::from(performance) + 1
+            ),
+            Self::Tx802UnusedBits {
                 performance,
                 byte,
                 bits,
             } => write!(
                 formatter,
                 "performance {}: byte {byte} sets unused bits {bits:#04x}",
-                u16::from(performance) + 1
+                performance.saturating_add(1)
             ),
             Self::PerformanceFormat => formatter.write_str(
                 "a performance of 94 bytes under format number 2, as the DX7's manual prints it, where the TX7 has 1",
@@ -785,7 +791,7 @@ impl Finding {
             } => write!(
                 formatter,
                 "performance {}: {parameter} is {step}, beyond its largest, {}",
-                u16::from(performance) + 1,
+                performance.saturating_add(1),
                 parameter.largest()
             ),
             Self::Tx802Digit {
@@ -795,7 +801,7 @@ impl Finding {
             } => write!(
                 formatter,
                 "performance {}: byte {value} is sent with {byte:#04x}, not a hexadecimal digit",
-                u16::from(performance) + 1
+                performance.saturating_add(1)
             ),
             Self::Tx802SystemOutOfRange { parameter, step } => {
                 write!(formatter, "{parameter} is {step}, which it does not take")
@@ -825,7 +831,7 @@ impl Finding {
             Self::UniversalChecksum { group, expected, found } => write!(
                 formatter,
                 "group {}: the checksum is {found:#04x}, where the names and the data have {expected:#04x}",
-                u16::from(group) + 1
+                group.saturating_add(1)
             ),
             Self::Dx7iiPerformanceOutOfRange {
                 performance,
@@ -850,7 +856,7 @@ impl Finding {
             Self::MicroTuningOutOfRange { tuning, key, step } => write!(
                 formatter,
                 "micro tuning {}: key {} is {step}, beyond its largest, {}",
-                u16::from(tuning) + 1,
+                tuning.saturating_add(1),
                 key.get(),
                 KeyPitch::LARGEST
             ),
@@ -861,7 +867,7 @@ impl Finding {
             } => write!(
                 formatter,
                 "fractional scaling {}: {parameter} is sent as the byte {byte:#04x}, not one of 0x30 to 0x3f",
-                u16::from(scaling) + 1
+                scaling.saturating_add(1)
             ),
             Self::ScalingOutOfRange { parameter, step } => {
                 write!(formatter, "{parameter} is {step}, beyond its largest, 255")
@@ -2062,7 +2068,8 @@ fn counts_data_alone(names: [u8; 10]) -> bool {
 /// the edit buffer's or one of the memory's, or a fractional scaling of the
 /// DX7II, of a system set-up of the DX7s, or of the TX802's performance edit
 /// buffer or system set-up; or a cartridge's micro tunings or fractional
-/// scalings, or the TX802's performances, a group each, as many as 64.
+/// scalings, or the TX802's performances, a group each, as many as the message
+/// holds.
 fn universal_of(channel: Channel, rest: &[u8], options: Options) -> Result<Dump, Error> {
     let groups = groups_of(rest)?;
     let Some(first) = groups.first() else {
@@ -2070,7 +2077,7 @@ fn universal_of(channel: Channel, rest: &[u8], options: Options) -> Result<Dump,
     };
     let kind = universal_kind(first.names)?;
     let most = match kind {
-        UniversalKind::MicroTunings | UniversalKind::Scalings | UniversalKind::Tx802Performances => MOST_GROUPS,
+        UniversalKind::MicroTunings | UniversalKind::Scalings | UniversalKind::Tx802Performances => usize::MAX,
         _ => 1,
     };
     if groups.len() > most || groups.iter().any(|group| group.names != first.names) {
@@ -2229,7 +2236,7 @@ fn tx802_edit_of(data: &[u8], options: Options, findings: &mut Vec<Finding>) -> 
 /// digits for each of its 84 packed bytes, each checked.
 fn tx802_packed_of(
     data: &[u8],
-    place: u8,
+    place: usize,
     options: Options,
     findings: &mut Vec<Finding>,
 ) -> Result<tx802::Performance, Error> {
@@ -2245,7 +2252,7 @@ fn tx802_packed_of(
 /// each checked against its parameter's range.
 fn tx802_performance_of(
     steps: &[u8; 116],
-    place: u8,
+    place: usize,
     options: Options,
     findings: &mut Vec<Finding>,
 ) -> Result<tx802::Performance, Error> {
@@ -2282,7 +2289,7 @@ fn tx802_system_of(data: &[u8], options: Options, findings: &mut Vec<Finding>) -
 /// each digit checked.
 fn bytes_of_digits<const N: usize>(
     digits: &[u8],
-    place: u8,
+    place: usize,
     options: Options,
     findings: &mut Vec<Finding>,
 ) -> Result<[u8; N], Error> {
@@ -2301,7 +2308,7 @@ fn bytes_of_digits<const N: usize>(
 /// stands for, ':' to '?' and 'a' to 'f' as 10 to 15, as the fractional
 /// scaling's dump and small letters would write them, a byte below '0' as 0
 /// and any other as 15.
-fn digit_of(byte: u8, place: u8, value: u8, options: Options, findings: &mut Vec<Finding>) -> Result<u8, Error> {
+fn digit_of(byte: u8, place: usize, value: u8, options: Options, findings: &mut Vec<Finding>) -> Result<u8, Error> {
     let digit = match byte {
         b'0'..=b'9' => return Ok(byte - b'0'),
         b'A'..=b'F' => return Ok(byte - b'A' + 10),
@@ -2330,7 +2337,7 @@ fn digit_of(byte: u8, place: u8, value: u8, options: Options, findings: &mut Vec
 /// where the table leaves it unused is reported.
 fn unpack_tx802(
     packed: &[u8; 84],
-    place: u8,
+    place: usize,
     options: Options,
     findings: &mut Vec<Finding>,
 ) -> Result<[u8; 116], Error> {
@@ -2389,7 +2396,7 @@ fn pack_tx802(steps: &[u8; 116]) -> [u8; 84] {
 /// seven bits and its low seven, each step checked against its range.
 fn micro_tuning_of(
     data: &[u8],
-    place: u8,
+    place: usize,
     options: Options,
     findings: &mut Vec<Finding>,
 ) -> Result<MicroTuning, Error> {
@@ -2417,7 +2424,7 @@ fn micro_tuning_of(
 /// above them, which is checked.
 fn scaling_of(
     data: &[u8],
-    place: u8,
+    place: usize,
     options: Options,
     findings: &mut Vec<Finding>,
 ) -> Result<FractionalScaling, Error> {
@@ -2439,7 +2446,7 @@ fn scaling_of(
 /// end, 0 or 15.
 fn nibble_of(
     byte: u8,
-    place: u8,
+    place: usize,
     parameter: ScalingParameter,
     options: Options,
     findings: &mut Vec<Finding>,
@@ -2520,6 +2527,19 @@ fn universal_message<'a>(channel: Channel, format: [u8; 6], groups: impl IntoIte
     }
     message.push(END);
     message
+}
+
+/// The universal bulk dumps of a format's groups on a channel, [`MOST_GROUPS`]
+/// to a message, the messages one after another; of no group, one message
+/// without any.
+fn universal_messages(channel: Channel, format: [u8; 6], groups: &[Vec<u8>]) -> Vec<u8> {
+    if groups.is_empty() {
+        return universal_message(channel, format, core::iter::empty());
+    }
+    groups
+        .chunks(MOST_GROUPS)
+        .flat_map(|chunk| universal_message(channel, format, chunk.iter().map(Vec::as_slice)))
+        .collect()
 }
 
 /// A number below 2^14 as two bytes, its high seven bits and its low seven.
@@ -3038,26 +3058,25 @@ pub fn write_micro_tuning_memory(
 }
 
 /// The universal bulk dump of a cartridge's micro tunings, on a channel: a
-/// group of 269 bytes for each of the first 64, as many as a cartridge holds,
-/// in a message of 5 more. Each pitch is rounded to a step by `rounding`, and
-/// the keys whose pitches lay between steps are given beside it, by the place
-/// of their micro tuning. Of no micro tuning, the message has no group, and
-/// [`decode`] does not take it.
+/// group of 269 bytes for each, 64 to a message, as many as a cartridge holds,
+/// the messages one after another, each of 5 bytes more than its groups. Each
+/// pitch is rounded to a step by `rounding`, and the keys whose pitches lay
+/// between steps are given beside it, by the place of their micro tuning. Of no
+/// micro tuning, the one message has no group, and [`decode`] does not take it.
 #[must_use]
 pub fn write_micro_tunings(
     tunings: &[MicroTuning],
     channel: Channel,
     rounding: Rounding,
-) -> (Vec<u8>, Vec<(u8, Index<127>)>) {
+) -> (Vec<u8>, Vec<(usize, Index<127>)>) {
     let mut rounded = Vec::new();
-    let mut groups = Vec::with_capacity(tunings.len().min(MOST_GROUPS));
-    for (place, tuning) in (0..).zip(tunings.iter().take(MOST_GROUPS)) {
+    let mut groups = Vec::with_capacity(tunings.len());
+    for (place, tuning) in tunings.iter().enumerate() {
         let (data, keys) = data_of_micro_tuning(tuning, rounding);
         rounded.extend(keys.into_iter().map(|key| (place, key)));
         groups.push(data);
     }
-    let message = universal_message(channel, MICRO_TUNING_CARTRIDGE, groups.iter().map(Vec::as_slice));
-    (message, rounded)
+    (universal_messages(channel, MICRO_TUNING_CARTRIDGE, &groups), rounded)
 }
 
 /// The 256 bytes of a micro tuning, each pitch rounded to a step by
@@ -3089,26 +3108,25 @@ pub fn write_fractional_scaling(
 }
 
 /// The universal bulk dump of a cartridge's fractional scalings, on a channel:
-/// a group of 505 bytes for each of the first 64, as many as a cartridge holds,
-/// in a message of 5 more. Each level is rounded to a step by `rounding`, and
-/// the parameters whose values lay between steps are given beside it, by the
-/// place of their fractional scaling. Of no fractional scaling, the message has
-/// no group, and [`decode`] does not take it.
+/// a group of 505 bytes for each, 64 to a message, the messages one after
+/// another, each of 5 bytes more than its groups. Each level is rounded to a
+/// step by `rounding`, and the parameters whose values lay between steps are
+/// given beside it, by the place of their fractional scaling. Of no fractional
+/// scaling, the one message has no group, and [`decode`] does not take it.
 #[must_use]
 pub fn write_fractional_scalings(
     scalings: &[FractionalScaling],
     channel: Channel,
     rounding: Rounding,
-) -> (Vec<u8>, Vec<(u8, ScalingParameter)>) {
+) -> (Vec<u8>, Vec<(usize, ScalingParameter)>) {
     let mut rounded = Vec::new();
-    let mut groups = Vec::with_capacity(scalings.len().min(MOST_GROUPS));
-    for (place, scaling) in (0..).zip(scalings.iter().take(MOST_GROUPS)) {
+    let mut groups = Vec::with_capacity(scalings.len());
+    for (place, scaling) in scalings.iter().enumerate() {
         let (data, parameters) = data_of_scaling(scaling, rounding);
         rounded.extend(parameters.into_iter().map(|parameter| (place, parameter)));
         groups.push(data);
     }
-    let message = universal_message(channel, SCALING_CARTRIDGE, groups.iter().map(Vec::as_slice));
-    (message, rounded)
+    (universal_messages(channel, SCALING_CARTRIDGE, &groups), rounded)
 }
 
 /// The TX802's universal bulk dump of its performance edit buffer, on a
@@ -3130,27 +3148,26 @@ pub fn write_tx802_performance(
 }
 
 /// The TX802's universal bulk dump of the performances of its memory, on a
-/// channel: a group of 181 bytes for each of the first 64, as many as its
-/// memory holds, in a message of 5 more, each packed into 84 bytes
-/// \[TX802-SYSEX\] Table 5 and each of those as two hexadecimal digits. Each
-/// value is rounded to a step by `rounding`, and the parameters whose values
-/// lay between steps are given beside it, by the place of their performance.
-/// Of no performance, the message has no group, and [`decode`] does not take
-/// it.
+/// channel: a group of 181 bytes for each, 64 to a message, as many as its
+/// memory holds, the messages one after another, each of 5 bytes more than its
+/// groups, each performance packed into 84 bytes \[TX802-SYSEX\] Table 5 and
+/// each of those as two hexadecimal digits. Each value is rounded to a step by
+/// `rounding`, and the parameters whose values lay between steps are given
+/// beside it, by the place of their performance. Of no performance, the one
+/// message has no group, and [`decode`] does not take it.
 #[must_use]
 pub fn write_tx802_performances(
     performances: &[tx802::Performance],
     channel: Channel,
     rounding: Rounding,
-) -> (Vec<u8>, Vec<(u8, tx802::PerformanceParameter)>) {
+) -> (Vec<u8>, Vec<(usize, tx802::PerformanceParameter)>) {
     let mut rounded = Vec::new();
-    let mut groups = Vec::with_capacity(performances.len().min(MOST_GROUPS));
-    for (place, performance) in (0..).zip(performances.iter().take(MOST_GROUPS)) {
+    let mut groups = Vec::with_capacity(performances.len());
+    for (place, performance) in performances.iter().enumerate() {
         let steps = steps_of_tx802(performance, rounding, |parameter| rounded.push((place, parameter)));
         groups.push(digits_of(&pack_tx802(&steps)));
     }
-    let message = universal_message(channel, TX802_PERFORMANCE_MEMORY, groups.iter().map(Vec::as_slice));
-    (message, rounded)
+    (universal_messages(channel, TX802_PERFORMANCE_MEMORY, &groups), rounded)
 }
 
 /// The TX802's universal bulk dump of its system set-up, on a channel: a

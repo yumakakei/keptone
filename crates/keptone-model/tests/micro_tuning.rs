@@ -175,13 +175,12 @@ fn names_groups_and_lengths() {
     let mut random = SplitMix64(62);
     let data = micro_tuning_bytes(&random_micro_tuning_steps(&mut random));
     // A memory of the number 2, or of the letter 0; two groups of the edit
-    // buffer; a cartridge of 65 groups, and one whose groups' names differ.
+    // buffer; and a cartridge whose groups' names differ.
     let one = universal_groups(0, CARTRIDGE, std::slice::from_ref(&data));
     let unsupported = [
         universal(0, b"LM  MCRYM\x02", &data),
         universal(0, b"LM  MCRYM0", &data),
         universal_groups(0, EDIT, &[data.clone(), data.clone()]),
-        universal_groups(0, CARTRIDGE, &vec![data.clone(); 65]),
         [&one[..one.len() - 1], &universal(0, EDIT, &data)[4..]].concat(),
     ];
     for message in unsupported {
@@ -215,13 +214,64 @@ fn names_groups_and_lengths() {
         assert_eq!(syx::decode(&message, Options::default()), Err(Error::Length));
     }
     // Of no micro tuning, a cartridge's dump has no group, which is no dump;
-    // of more than 64, it holds the first 64.
+    // of more than 64, it is written 64 to a message.
     let (written, _) = syx::write_micro_tunings(&[], channel(0), Rounding::Nearest);
     assert_eq!(written, [0xf0, 0x43, 0x00, 0x7e, 0xf7]);
     assert_eq!(syx::decode(&written, Options::default()), Err(Error::Length));
     let (tuning, _) = tuning_of(&universal(0, EDIT, &data), STRICT);
     let (written, _) = syx::write_micro_tunings(&vec![tuning.clone(); 65], channel(0), Rounding::Nearest);
-    assert_eq!(written, universal_groups(0, CARTRIDGE, &vec![data; 64]));
+    let first = universal_groups(0, CARTRIDGE, &vec![data.clone(); 64]);
+    assert_eq!(written, [first, universal_groups(0, CARTRIDGE, &[data])].concat());
+}
+
+#[test]
+fn a_cartridge_of_any_number_is_read_whole_and_written_64_to_a_message() {
+    // 301 micro tunings in one message, the last with key 0 beyond the
+    // largest step and a wrong checksum, each reported by a place that a byte
+    // does not hold.
+    let mut random = SplitMix64(63);
+    let mut groups: Vec<Vec<u8>> = (0..301)
+        .map(|_| micro_tuning_bytes(&random_micro_tuning_steps(&mut random)))
+        .collect();
+    groups[300][..2].copy_from_slice(&[85, 0]);
+    let mut message = universal_groups(1, CARTRIDGE, &groups);
+    let at = message.len() - 2;
+    let right = message[at];
+    let wrong = (right + 1) & 0x7f;
+    message[at] = wrong;
+    let (mut tunings, findings) = tunings_of(&message, Options::default());
+    let sum = Finding::UniversalChecksum {
+        group: 300,
+        expected: right,
+        found: wrong,
+    };
+    let beyond = Finding::MicroTuningOutOfRange {
+        tuning: 300,
+        key: key(0),
+        step: 10880,
+    };
+    assert_eq!((tunings.len(), findings), (301, vec![sum, beyond]));
+    assert_eq!(
+        sum.to_string(),
+        format!("group 301: the checksum is {wrong:#04x}, where the names and the data have {right:#04x}")
+    );
+    assert_eq!(
+        beyond.to_string(),
+        "micro tuning 301: key 0 is 10880, beyond its largest, 10794"
+    );
+    // Written again, 64 to a message, the last of the 45 left: key 0 at the
+    // largest step, as it was taken, and key 1 between two steps, rounded and
+    // given by the place of its micro tuning.
+    groups[300][..2].copy_from_slice(&[84, 42]);
+    let between = tunings[300].keys[1].get() + 0.25;
+    tunings[300].keys[1] = KeyPitch::new(between).expect("a pitch");
+    let (written, rounded) = syx::write_micro_tunings(&tunings, channel(1), Rounding::Nearest);
+    assert_eq!(rounded, [(300, key(1))]);
+    let messages: Vec<u8> = groups
+        .chunks(64)
+        .flat_map(|chunk| universal_groups(1, CARTRIDGE, chunk))
+        .collect();
+    assert_eq!(written, messages);
 }
 
 #[test]

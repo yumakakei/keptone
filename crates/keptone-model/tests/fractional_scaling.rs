@@ -21,7 +21,7 @@
 
 mod common;
 
-use common::{SplitMix64, random_scaling_bytes, scaling_bytes, universal, universal_groups};
+use common::{SplitMix64, checksum, random_scaling_bytes, scaling_bytes, universal, universal_groups};
 use keptone_model::dx7ii::{FractionalScaling, Offset, ScalingParameter};
 use keptone_model::syx::{
     self, Change, Channel, Content, Error, Finding, Options, OutOfRange, ParameterChange, ScalingStep, Sysex,
@@ -240,12 +240,11 @@ fn bytes_that_send_no_four_bits() {
 fn names_groups_and_lengths() {
     let mut random = SplitMix64(72);
     let data = scaling_bytes(&random_scaling_bytes(&mut random));
-    // Two groups of the edit buffer; a cartridge of 65 groups, and one whose
-    // groups' names differ.
+    // Two groups of the edit buffer, and a cartridge whose groups' names
+    // differ.
     let one = universal_groups(0, CARTRIDGE, std::slice::from_ref(&data));
     let unsupported = [
         universal_groups(0, EDIT, &[data.clone(), data.clone()]),
-        universal_groups(0, CARTRIDGE, &vec![data.clone(); 65]),
         [&one[..one.len() - 1], &universal(0, EDIT, &data)[4..]].concat(),
     ];
     for message in unsupported {
@@ -272,6 +271,56 @@ fn names_groups_and_lengths() {
     }
     let (written, _) = syx::write_fractional_scalings(&[], channel(0), Rounding::Nearest);
     assert_eq!(written, [0xf0, 0x43, 0x00, 0x7e, 0xf7]);
+}
+
+#[test]
+fn a_cartridge_of_any_number_is_read_whole_and_written_64_to_a_message() {
+    // 301 fractional scalings in one message, the last with a byte that sends
+    // no four bits, which leaves its checksum wrong, each reported by a place
+    // that a byte does not hold.
+    let mut random = SplitMix64(73);
+    let groups: Vec<Vec<u8>> = (0..301)
+        .map(|_| scaling_bytes(&random_scaling_bytes(&mut random)))
+        .collect();
+    let mut message = universal_groups(1, CARTRIDGE, &groups);
+    let names = 4 + 300 * 505 + 2;
+    message[names + 10] = 0x2f;
+    let at = message.len() - 2;
+    let (scalings, findings) = scalings_of(&message, Options::default());
+    let sum = Finding::UniversalChecksum {
+        group: 300,
+        expected: checksum(&message[names..at]),
+        found: message[at],
+    };
+    let sent = Finding::ScalingByte {
+        scaling: 300,
+        parameter: parameter(0),
+        byte: 0x2f,
+    };
+    assert_eq!((scalings.len(), findings), (301, vec![sum, sent]));
+    assert_eq!(
+        sent.to_string(),
+        format!(
+            "fractional scaling 301: {} is sent as the byte 0x2f, not one of 0x30 to 0x3f",
+            parameter(0)
+        )
+    );
+    // Written again from the scalings as the groups send them, 64 to a
+    // message, the last of the 45 left, with a level between two steps,
+    // rounded and given by the place of its fractional scaling.
+    let (mut scalings, _) = scalings_of(&universal_groups(1, CARTRIDGE, &groups), STRICT);
+    let between = scalings[300].operators[2].levels[7].get() + 0.25;
+    scalings[300].operators[2].levels[7] = Value::new(between).expect("a level");
+    let (written, rounded) = syx::write_fractional_scalings(&scalings, channel(1), Rounding::Nearest);
+    let [(300, parameter)] = rounded[..] else {
+        panic!("rounded: {rounded:?}");
+    };
+    assert_eq!(scalings[300].value(parameter).to_bits(), between.to_bits());
+    let messages: Vec<u8> = groups
+        .chunks(64)
+        .flat_map(|chunk| universal_groups(1, CARTRIDGE, chunk))
+        .collect();
+    assert_eq!(written, messages);
 }
 
 #[test]
