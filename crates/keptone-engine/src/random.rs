@@ -12,7 +12,8 @@
 //! value of index i `SplitMix64`'s i-th output from the state x, its finaliser
 //! applied to x + iγ modulo 2⁶⁴; a part has three streams, of its LFO's
 //! sample-and-hold values, of its voices' LFOs' and of its operators' random
-//! phases, seeded from `lfo.seed`.
+//! phases, seeded from `lfo.seed`, and each of its notes draws from two streams
+//! of its own, seeded from the second and the third.
 
 /// `SplitMix64`'s increment γ, 2⁶⁴ over the golden ratio, made odd.
 pub const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -63,19 +64,16 @@ impl Streams {
         draws.wrapping_add(1)
     }
 
-    /// The index of the c-th sample-and-hold value of the LFO of the part's m-th
-    /// note, both from 0: 2³²m + c + 1.
+    /// The seed of the part's m-th note's own stream from one of the part's, m
+    /// from 0: that stream's value of index m + 1. The c-th sample-and-hold
+    /// value of the note's LFO, from 0, is the value of index c + 1 of its
+    /// stream from the voices', and the random phase of its operator k, from 1,
+    /// that of index k of its stream from the phases': every note draws from
+    /// streams of its own, however many values it draws and however many
+    /// operators it has.
     #[must_use]
-    pub const fn voice_index(note: u64, draws: u64) -> u64 {
-        (note << 32).wrapping_add(draws).wrapping_add(1)
-    }
-
-    /// The index of the random phase of operator k of the part's m-th note,
-    /// from 0: 8m + k, distinct for every note and operator while k lies from 1
-    /// to 8.
-    #[must_use]
-    pub const fn phase_index(note: u64, operator: u64) -> u64 {
-        note.wrapping_mul(8).wrapping_add(operator)
+    pub const fn note(stream: u64, note: u64) -> u64 {
+        value(stream, note.wrapping_add(1))
     }
 }
 

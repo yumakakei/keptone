@@ -346,8 +346,8 @@ fn a_key_on_starts_the_phases_as_key_sync_and_the_free_start_say() {
                 let expected = if choice == 1 {
                     0.0
                 } else {
-                    let index = Streams::phase_index(nth, u64::try_from(k + 1).expect("an operator"));
-                    random::phase(random::value(rig.streams.phases, index))
+                    let stream = Streams::note(rig.streams.phases, nth);
+                    random::phase(random::value(stream, u64::try_from(k + 1).expect("an operator")))
                 };
                 assert_eq!(phase, expected, "{start}, note {nth}, operator {k}");
             }
@@ -753,8 +753,8 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
         (rig.lfo.fade(at), rig.lfo.wave(at, Wave::Triangle))
     });
     // The voice's own, with LFO SYNC: from phase 0 and the delay's start at each
-    // key-on, its values from the voices' stream; DELAY 5 waits 2200 samples
-    // and rises over 2200 more, which the windows pass.
+    // key-on, its values from the note's own stream from the voices'; DELAY 5
+    // waits 2200 samples and rises over 2200 more, which the windows pass.
     let scope = [("lfo.scope", Value::Choice(1))];
     for wave in [Wave::Triangle, Wave::SampleAndHold] {
         let rig = Rig::new(&scope, &modulated(5.0, wave, true));
@@ -762,7 +762,8 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
         for (nth, from) in [(0_u64, 0_u64), (5, 8000)] {
             let at = Instant::at(from);
             voice.key_on(at, note, Portamento::Still, nth, &rig.context());
-            let mut own = Lfo::new(at, rig.patch.lfo.speed, RATE, rig.streams.voices, nth << 32);
+            let stream = Streams::note(rig.streams.voices, nth);
+            let mut own = Lfo::new(at, rig.patch.lfo.speed, RATE, stream, 0);
             own.key_on(at, false, 5.0, RATE);
             modulation_follows(&rig, &mut voice, from + 1, from + 7999, |at| {
                 (own.fade(at), own.wave(at, wave))
@@ -770,7 +771,7 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
         }
     }
     // Without it: the part's phase, its values counted from the key-on in the
-    // voices' stream, the delay from the key-on.
+    // note's own stream, the delay from the key-on.
     for wave in [Wave::Triangle, Wave::SampleAndHold] {
         let rig = Rig::new(&scope, &modulated(5.0, wave, false));
         let mut voice = rig.voice();
@@ -787,7 +788,7 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
         let lfo = |instant: Instant| {
             let shape = if wave == Wave::SampleAndHold {
                 let draws = rig.lfo.draws(instant).wrapping_sub(first);
-                random::sample_hold(random::value(rig.streams.voices, Streams::voice_index(nth, draws)))
+                random::sample_hold(random::value(Streams::note(rig.streams.voices, nth), draws + 1))
             } else {
                 rig.lfo.wave(instant, wave)
             };

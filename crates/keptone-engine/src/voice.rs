@@ -1585,8 +1585,8 @@ impl Voice {
                     FreePhaseStart::Zero => Phase::ZERO,
                     FreePhaseStart::Random => {
                         let number = u64::try_from(k + 1).unwrap_or(u64::MAX);
-                        let index = Streams::phase_index(nth, number);
-                        Phase::new(random::phase(random::value(context.streams.phases, index)))
+                        let stream = Streams::note(context.streams.phases, nth);
+                        Phase::new(random::phase(random::value(stream, number)))
                     }
                 }
             };

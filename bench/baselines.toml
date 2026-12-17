@@ -123,7 +123,7 @@ sha256 = "40e615ad0e028c3d3322c7418d96c3a1911da3429a61c4402014da82129c5102"
 [render.lfo-sample-hold]
 state = "lfo_sample_hold.json"
 arguments = ["--set", "feedback.series_beta_max=0", "--set", "engine.oversampling=1", "--hold", "0.2", "--max-seconds", "0.5"]
-sha256 = "0bd359d3bd3cc79e11aa12c458cff2eb4fd12024d618fd4f4446fd8ece65b08e"
+sha256 = "531b6e96c3a9fb79f283e68b0f45ebcbfe309405691a367d8fb77978e32207f7"
 
 [render.fixed]
 state = "fixed.json"

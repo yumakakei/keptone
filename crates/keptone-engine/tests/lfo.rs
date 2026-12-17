@@ -126,22 +126,21 @@ fn the_random_source_is_splitmix64_read_at_counters() {
         values > 200 && streams > 40 && units > 100,
         "{values} {streams} {units}"
     );
-    // The indices of MATH §6.3: c + 1 for the part's LFO, 2³²m + c + 1 for the
-    // LFO of its m-th note, and 8m + k for the random phases, distinct for
-    // every note and every operator from 1 to 8.
+    // The indices and seeds of MATH §6.3: c + 1 for the part's LFO, and for
+    // its m-th note the value of index m + 1 of a part's stream as the seed of
+    // the note's own, whose values of index c + 1 and k its LFO and its
+    // operators take, so that no two notes and no two operators of a note take
+    // the same value, at more operators than eight and more draws than 2³².
     assert_eq!(Streams::part_index(0), 1);
     assert_eq!(Streams::part_index(41), 42);
-    assert_eq!(Streams::voice_index(0, 0), 1);
-    assert_eq!(Streams::voice_index(3, 41), (3 << 32) + 42);
-    assert_eq!(Streams::phase_index(0, 1), 1);
-    assert_eq!(Streams::phase_index(5, 6), 46);
-    let mut indices = HashSet::new();
+    for (stream, note) in [(0, 0), (0x0123_4567_89ab_cdef, 41), (u64::MAX, u64::MAX)] {
+        assert_eq!(Streams::note(stream, note), random::value(stream, note.wrapping_add(1)));
+    }
+    let mut drawn = HashSet::new();
     for note in 0..1000 {
-        for operator in 1..=8 {
-            assert!(
-                indices.insert(Streams::phase_index(note, operator)),
-                "{note} {operator}"
-            );
+        let own = Streams::note(0x0123_4567_89ab_cdef, note);
+        for index in (1..=64).chain([1 << 32, (1 << 32) + 1, u64::MAX]) {
+            assert!(drawn.insert(random::value(own, index)), "{note} {index}");
         }
     }
     // The extremes of the outputs: −1 and 1 − 2⁻⁵², 0 and 1 − 2⁻⁵³.

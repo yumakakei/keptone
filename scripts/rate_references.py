@@ -60,7 +60,7 @@ from control_references import (
 from drive_references import Driven, key_pieces
 from envelope_references import Envelope as OperatorEnvelope
 from level_references import offset as level_offset
-from lfo_references import MASK, Lfo, streams
+from lfo_references import MASK, Lfo, streams, value
 from peg_references import Envelope
 from pitch_references import FIXED_DETUNE_STEP, phi
 from portamento_references import Glide, kappa, kappa_error
@@ -342,12 +342,11 @@ class Part:
         phase, its values counted from the part's there; its delay from the start."""
         scenario = self.scenario
         own = copy.copy(self.lfo)
-        own.seed = self.voices_seed
-        base = nth << 32
+        own.seed = value(self.voices_seed, nth + 1)
         if scenario.sync:
-            own.start, own.turns, own.draws, own.base = sample, (mpmath.mpf(0), mpmath.mpf(0)), 0, base
+            own.start, own.turns, own.draws, own.base = sample, (mpmath.mpf(0), mpmath.mpf(0)), 0, 0
         else:
-            own.base = (base - self.lfo.count(sample)) & MASK
+            own.base = -self.lfo.count(sample) & MASK
         own.set_fade(sample, scenario.delay, "waiting", (Fraction(0), mpmath.mpf(0)))
         return own
 

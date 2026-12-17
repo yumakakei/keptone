@@ -420,8 +420,9 @@ pub struct Lfo {
     fade: Fade,
     /// The seed of its stream of sample-and-hold values (MATH §6.3).
     seed: u64,
-    /// The index before its first value: 0 for a part's LFO, 2³²m for the
-    /// LFO of the part's m-th note.
+    /// The index before its first value in its stream: 0, but for the LFO of a
+    /// note that takes the part's phase, whose first value since its key-on is
+    /// the one of index 1.
     base: u64,
 }
 
@@ -465,9 +466,9 @@ impl Lfo {
     /// part's m-th note (MATH §6.5): its delay starting there; with LFO SYNC
     /// its phase starting at 0 there, and without it the part's phase, which no
     /// key-on resets, the same closed form from the same start, at the part's
-    /// speed either way; and its sample-and-hold values from the stream of the
-    /// part's voices, its c-th value since the key-on, from 0, of index
-    /// 2³²m + c + 1 (MATH §6.3).
+    /// speed either way; and its sample-and-hold values from the note's own
+    /// stream from the part's voices', its c-th value since the key-on, from 0,
+    /// of index c + 1 (MATH §6.3).
     #[must_use]
     pub fn of_voice(
         part: &Self,
@@ -478,7 +479,6 @@ impl Lfo {
         stream: u64,
         note: u64,
     ) -> Self {
-        let base = note << 32;
         let (phase, base) = if sync {
             let phase = Phase {
                 start: at,
@@ -486,14 +486,14 @@ impl Lfo {
                 step: part.phase.step,
                 draws: 0,
             };
-            (phase, base)
+            (phase, 0)
         } else {
-            (part.phase, base.wrapping_sub(part.draws(at)))
+            (part.phase, 0_u64.wrapping_sub(part.draws(at)))
         };
         Self {
             phase,
             fade: Fade::of(at, delay, sample_rate, Stage::Waiting, 0.0),
-            seed: stream,
+            seed: random::Streams::note(stream, note),
             base,
         }
     }

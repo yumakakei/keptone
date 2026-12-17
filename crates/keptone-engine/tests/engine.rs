@@ -712,8 +712,9 @@ fn parts_take_the_notes_of_their_channels_and_keys() {
 #[test]
 fn each_note_of_a_part_takes_its_own_random_phases() {
     // Without OSC KEY SYNC, under osc.free_phase_start = random, the m-th note
-    // of a part takes operator k's phase at index 8m + k of the part's stream
-    // of phases (MATH §6.3), at its key-on.
+    // of a part takes operator k's phase at index k of its own stream, whose
+    // seed is the value of index m + 1 of the part's stream of phases (MATH
+    // §6.3), at its key-on.
     let mut part = Part::initial(true);
     part.patch.voice.oscillator_sync = false;
     let mut engine = prepared(&[("osc.free_phase_start", Value::Choice(2))], &[part]);
@@ -726,7 +727,7 @@ fn each_note_of_a_part_takes_its_own_random_phases() {
             let probe = voice
                 .probe(index(operator), Instant::at(nth), &context)
                 .expect("a probe");
-            let drawn = random::value(context.streams.phases, Streams::phase_index(nth, operator + 1));
+            let drawn = random::value(Streams::note(context.streams.phases, nth), operator + 1);
             assert_eq!(
                 probe.phase.to_bits(),
                 random::phase(drawn).to_bits(),
