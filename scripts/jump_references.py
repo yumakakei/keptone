@@ -29,8 +29,21 @@ file holds the gains and the jumps: g_0, then each jump's instant and the gain
 from it on. It writes crates/keptone-engine/tests/data/jumps.txt, every number
 as the 16 hexadecimal digits of its binary64, so that the file is the same every
 time.
+
+The same kernels average a self-loop's delay-free solution, y = g sin Theta with
+Theta - beta sin Theta = 2 pi theta(t) (§9.4), beta = 2 pi kappa g the engine's
+binary64 product, which jumps with g: on each piece between the jumps g and beta
+hold still, so that sin Theta is the Kapteyn series sum over n of a_n(beta)
+sin 2 pi n theta(t), a_n(beta) = 2 J_n(n beta)/(n beta) (§9.5), and the kernel's
+weight is linear, alpha + gamma t, whose integral against each harmonic has a
+closed form. This script sums those, the Bessel functions by mpmath's besselj
+and the series to a term below 10^-40, checks one piece of each tone against
+mpmath's quadrature of sin Theta, Kepler's equation solved by bisection, and
+writes crates/keptone-engine/tests/data/looped_jumps.txt alike, each line
+holding kappa after the kernel.
 """
 
+import math
 from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path
@@ -41,6 +54,7 @@ from binary64 import double_double, line
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "jumps.txt"
+LOOPED = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "looped_jumps.txt"
 
 HEADER = """\
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
@@ -53,6 +67,21 @@ HEADER = """\
 # m, and the kernel's average across the jumps as a double-double, every
 # number the binary64 bits in hexadecimal.
 """
+
+LOOPED_HEADER = """\
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Written by scripts/jump_references.py with mpmath; do not edit.
+# The first line: g_0, then each jump's instant and the gain from it on. Each
+# line after it: the kernel, as in jumps.txt, kappa, D, theta_0, the output m,
+# and the kernel's average of a self-loop's g sin Theta across the jumps as a
+# double-double, every number the binary64 bits in hexadecimal.
+"""
+
+# The self-loops' kappa: beta up to 0.393 and down to -0.196 at the gains
+# below, under the relaxation's onset, where the solution is delay-free.
+KAPPAS = (2.0**-5, -(2.0**-6))
 
 # The gain before the first jump, and the jumps: their instants, two inside one
 # sample, one at a sample's middle, three at samples' instants, one of them
@@ -105,6 +134,90 @@ def average(kernel: int, step: float, theta: float, m: int) -> mpmath.mpf:
     return total
 
 
+def beta_of(kappa: float, gain: float) -> float:
+    """The engine's binary64 beta, fl(fl(2 pi) fl(kappa g))."""
+    return (2.0 * math.pi) * (kappa * gain)
+
+
+def coefficients(beta: float) -> list[mpmath.mpf]:
+    """a_n(beta) = 2 J_n(n beta)/(n beta) from n = 1 until a term lies below 10^-40."""
+    b = mpmath.mpf(beta)
+    out = []
+    n = 1
+    while True:
+        value = 2 * mpmath.besselj(n, n * b) / (n * b)
+        out.append(value)
+        if abs(value) < mpmath.mpf(10) ** -40 and n > 8:
+            return out
+        n += 1
+
+
+def harmonic(n: int, tone: tuple[float, float], weight: tuple, piece: tuple) -> mpmath.mpf:
+    """The integral over a piece [start, end] of (alpha + gamma t) sin 2 pi n (theta + step t), in closed form, for
+    the tone (theta, step) and the weight (alpha, gamma)."""
+    theta, step = tone
+    alpha, gamma = weight
+    start, end = piece
+    omega = 2 * mpmath.pi * n * mpmath.mpf(step)
+    phi = 2 * mpmath.pi * n * mpmath.mpf(theta)
+
+    def antiderivative(t: mpmath.mpf) -> mpmath.mpf:
+        angle = omega * t + phi
+        return -(alpha + gamma * t) * mpmath.cos(angle) / omega + gamma * mpmath.sin(angle) / omega**2
+
+    return antiderivative(end) - antiderivative(start)
+
+
+def kepler(phase: mpmath.mpf, beta: float) -> mpmath.mpf:
+    """Theta of Theta - beta sin Theta = 2 pi phase, by bisection in [Phi - |beta|, Phi + |beta|]."""
+    target = 2 * mpmath.pi * phase
+    low, high = target - abs(beta) - 1, target + abs(beta) + 1
+    for _ in range(200):
+        middle = (low + high) / 2
+        if middle - beta * mpmath.sin(middle) < target:
+            low = middle
+        else:
+            high = middle
+    return (low + high) / 2
+
+
+def looped_average(kernel: int, kappa: float, step: float, theta: float, m: int) -> mpmath.mpf:
+    """The kernel's average of a self-loop's g sin Theta for the output m."""
+    low, high, centre = {1: (m, m + 1, m + 1), 2: (m, m + 2, m + 1), 3: (m - 0.5, m + 0.5, m)}[kernel]
+    inside = {instant for instant, _ in JUMPS if low < instant < high}
+    points = [mpmath.mpf(point) for point in sorted({low, high, centre, *inside})]
+    total = mpmath.mpf(0)
+    for start, end in pairwise(points):
+        # The gain and beta hold still inside each piece, and the weight is
+        # linear there: 1 for a box, 1 - |t - c| for the tent.
+        held = gain((start + end) / 2)
+        if held == 0:
+            continue
+        if kernel == 2:
+            weight = (1 - centre, mpmath.mpf(1)) if end <= centre else (1 + centre, mpmath.mpf(-1))
+        else:
+            weight = (mpmath.mpf(1), mpmath.mpf(0))
+        series = coefficients(beta_of(kappa, float(held)))
+        piece = mpmath.fsum(c * harmonic(n, (theta, step), weight, (start, end)) for n, c in enumerate(series, 1))
+        total += held * piece
+    return total
+
+
+def check_piece(kappa: float, step: float, theta: float) -> None:
+    """The series' integral of a piece against mpmath's quadrature of sin Theta."""
+    start, end = mpmath.mpf("3.25"), mpmath.mpf("3.75")
+    beta = beta_of(kappa, float(gain((start + end) / 2)))
+    series = coefficients(beta)
+    box = (mpmath.mpf(1), mpmath.mpf(0))
+    by_series = mpmath.fsum(c * harmonic(n, (theta, step), box, (start, end)) for n, c in enumerate(series, 1))
+    by_quadrature = mpmath.quad(
+        lambda t: mpmath.sin(kepler(mpmath.mpf(theta) + mpmath.mpf(step) * t, beta)), [start, end]
+    )
+    if abs(by_series - by_quadrature) > mpmath.mpf(10) ** -30:
+        message = f"the series and the quadrature differ by {by_series - by_quadrature}"
+        raise ValueError(message)
+
+
 def exact(value: Fraction) -> float:
     """A rational that binary64 holds exactly."""
     out = float(value)
@@ -131,6 +244,17 @@ def main() -> None:
                 lines.append(line([float(kernel), step, theta, float(m), *double_double(value)]))
     OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {len(lines) - 2} references to {OUTPUT.relative_to(ROOT)}")
+    lines = [LOOPED_HEADER.rstrip("\n"), line(schedule)]
+    for kernel in KERNELS:
+        for kappa in KAPPAS:
+            for theta, step in TONES:
+                if kernel == 1:
+                    check_piece(kappa, step, theta)
+                for m in OUTPUTS:
+                    value = looped_average(kernel, kappa, step, theta, m)
+                    lines.append(line([float(kernel), kappa, step, theta, float(m), *double_double(value)]))
+    LOOPED.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"wrote {len(lines) - 2} references to {LOOPED.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

@@ -585,21 +585,26 @@ struct Reference {
     centred: usize,
     /// The kernels restarted after a sample that was split.
     restarted: usize,
-    /// The samples of a delay-free self-loop that its gain's jumps did not
-    /// split.
-    unsplit: usize,
+    /// The samples of a delay-free self-loop split in Θ at its gain's jumps.
+    looped: usize,
+    /// Those of a self-loop that another operator modulates.
+    modulated: usize,
     /// The averages for which the averaged point form stood for the
     /// band-limited one because a jump lay inside a sample of the support.
     gave: usize,
 }
 
+/// A part of a sample between the jumps inside it (MATH §10.9): its start and
+/// end in samples from the sample's start, x at its midpoint and x's increment
+/// over it, or Θ's of a self-loop's delay-free solution, with β over it.
+type Part = (f64, f64, f64, f64, Option<f64>);
+
 /// The parts of a window of a sample between the jumps inside it, x linear
-/// on each (MATH §10.9): each part's start and end in samples from the
-/// sample's start, x at its midpoint and x's increment over it, from x at the
-/// window's start, the window's ends as the samples from the sample's start
-/// and the phase's increments from there, the phase's increments to the
-/// jumps, and μ's rate over the window, μ linear in time.
-fn parts_of(start: f64, window: [(f64, f64); 2], rate: f64, jumps: &[Jump]) -> Vec<(f64, f64, f64, f64)> {
+/// on each (MATH §10.9), from x at the window's start, the window's ends as
+/// the samples from the sample's start and the phase's increments from there,
+/// the phase's increments to the jumps, and μ's rate over the window, μ linear
+/// in time.
+fn parts_of(start: f64, window: [(f64, f64); 2], rate: f64, jumps: &[Jump]) -> Vec<Part> {
     let [(origin, first), end] = window;
     (0..=jumps.len())
         .map(|index| {
@@ -611,14 +616,45 @@ fn parts_of(start: f64, window: [(f64, f64); 2], rate: f64, jumps: &[Jump]) -> V
             let (to, after) = jumps.get(index).map_or(end, |jump| (jump.at, jump.step));
             let increment = (after - before) + (to - from) * rate;
             let at_start = (start + (before - first)) + (from - origin) * rate;
-            (from, to, 0.5_f64.mul_add(increment, at_start), increment)
+            (from, to, 0.5_f64.mul_add(increment, at_start), increment, None)
         })
         .collect()
 }
 
+/// Kepler's equation's solution at a phase in turns and a β, a negative β's
+/// half a turn away: Θ − Φ in turns, and sin Θ.
+fn solve(phase: f64, beta: f64) -> (f64, f64) {
+    let (at, magnitude) = if beta < 0.0 {
+        (phase - 0.5, -beta)
+    } else {
+        (phase, beta)
+    };
+    let solution = kepler::solve(at, magnitude, 16);
+    let sine = sin2pi(solution.turns);
+    (
+        solution.turns - (at - at.round_ties_even()),
+        if beta < 0.0 { -sine } else { sine },
+    )
+}
+
+/// A window of a sample of a self-loop's delay-free solution (MATH §10.9): Θ
+/// at its start, its ends as [`parts_of`] takes them, Θ's increment to its end
+/// and β at its two ends, μ at its start with the feedback edge's term, μ's
+/// other terms at its start and their rate a sample, and κ over it.
+struct Window {
+    start: f64,
+    bounds: [(f64, f64); 2],
+    increment: f64,
+    betas: (f64, f64),
+    mu: f64,
+    outer: (f64, f64),
+    kappa: f64,
+}
+
 /// A part's integral under a kernel's weight: 0 ADAA-1's box, 1 the tent's
-/// later side, 1 − t, and 2 its earlier side, t.
-fn integral((from, to, midpoint, increment): (f64, f64, f64, f64), weight: u8) -> f64 {
+/// later side, 1 − t, and 2 its earlier side, t; a self-loop's by §10.8's B
+/// and C of its two Θs, L(wB − γLC/(2π)).
+fn integral((from, to, midpoint, increment, beta): Part, weight: u8) -> f64 {
     let length = to - from;
     let middle = 0.5_f64.mul_add(length, from);
     let (at, slope) = match weight {
@@ -626,7 +662,13 @@ fn integral((from, to, midpoint, increment): (f64, f64, f64, f64), weight: u8) -
         1 => (1.0 - middle, -1.0),
         _ => (middle, 1.0),
     };
-    adaa::part(midpoint, increment, length, at, slope)
+    match beta {
+        None => adaa::part(midpoint, increment, length, at, slope),
+        Some(beta) => {
+            let (average, slopes) = adaa::kepler_side(midpoint, increment, beta);
+            length * (at * average - slope * length * slopes / TAU)
+        }
+    }
 }
 
 /// x reduced to [−½, ½].
@@ -674,7 +716,8 @@ impl Reference {
             parted: 0,
             centred: 0,
             restarted: 0,
-            unsplit: 0,
+            looped: 0,
+            modulated: 0,
             gave: 0,
         }
     }
@@ -898,6 +941,43 @@ impl Reference {
         })
     }
 
+    /// The parts of a window of a self-loop's sample between the jumps of its
+    /// gain inside it, in Θ (MATH §10.9): Θ solved anew on either side of
+    /// each jump, at θ plus μ's other terms there, taken linearly, and β of
+    /// the gain on that side; each part's β the mean of β at its ends.
+    fn kepler_parts_of(&self, window: &Window, jumps: &[Jump]) -> Vec<Part> {
+        let [(origin, first), (end, _)] = window.bounds;
+        let side = |jump: &Jump, gain: f64| {
+            let outer = window.outer.0 + (jump.at - origin) * window.outer.1;
+            let beta = self.beta(window.kappa, gain);
+            let (offset, _) = solve(jump.turns + outer, beta);
+            ((jump.step - first) + ((outer + offset) - window.mu), beta)
+        };
+        (0..=jumps.len())
+            .map(|index| {
+                let (from, (low, low_beta)) = if index == 0 {
+                    (origin, (0.0, window.betas.0))
+                } else {
+                    let jump = &jumps[index - 1];
+                    (jump.at, side(jump, jump.after))
+                };
+                let (to, (high, high_beta)) = jumps
+                    .get(index)
+                    .map_or((end, (window.increment, window.betas.1)), |jump| {
+                        (jump.at, side(jump, jump.before))
+                    });
+                let increment = high - low;
+                (
+                    from,
+                    to,
+                    0.5_f64.mul_add(increment, window.start + low),
+                    increment,
+                    Some(f64::midpoint(low_beta, high_beta)),
+                )
+            })
+            .collect()
+    }
+
     /// β = 2πκg of a self-loop, held at `feedback.beta_clamp`'s default under
     /// clamp (MATH §9.1, §9.6).
     fn beta(&self, kappa: f64, gain: f64) -> f64 {
@@ -941,20 +1021,6 @@ impl Reference {
         let kappa = self.kappas[k];
         let outer = self.mu_of(graph, alignment, inputs, (k, class, pass), 0.0);
         let beta = self.beta(kappa, values.1);
-        // The solution's Θ − Φ, a negative β's half a turn away, and sin Θ.
-        let solve = |phase: f64, beta: f64| {
-            let (at, magnitude) = if beta < 0.0 {
-                (phase - 0.5, -beta)
-            } else {
-                (phase, beta)
-            };
-            let solution = kepler::solve(at, magnitude, 16);
-            let sine = sin2pi(solution.turns);
-            (
-                solution.turns - (at - at.round_ties_even()),
-                if beta < 0.0 { -sine } else { sine },
-            )
-        };
         let (mu, point) = match fed {
             Fed::Plain => (outer, values.1 * sin2pi(values.0 + outer)),
             Fed::Kepler(_) => {
@@ -1017,35 +1083,48 @@ impl Reference {
                 (self.start[own], increment(now.step))
             };
             // A delay-free self-loop's side: Θ at the sample's end before its
-            // events, solved anew where θ, g or κ jump there, and β's mean.
-            let (delta, mean) = if !kepler || restart {
+            // events, solved anew where θ, g or κ jump there, and β at its end.
+            let (delta, end) = if !kepler || restart {
                 (delta, None)
             } else if now.before.0.to_bits() == now.after.0.to_bits()
                 && now.before.1.to_bits() == now.after.1.to_bits()
                 && kappa_last.to_bits() == kappa.to_bits()
             {
-                (delta, Some(f64::midpoint(beta_last, beta)))
+                (delta, Some(beta))
             } else {
                 let end = self.beta(kappa_last, now.before.1);
                 let (offset, _) = solve(now.before.0 + outer, end);
                 let mu = self.mu_of(graph, alignment, inputs, (k, class, pass), offset);
-                (now.step + (mu - last), Some(f64::midpoint(beta_last, end)))
+                (now.step + (mu - last), Some(end))
             };
+            let mean = end.map(|end| f64::midpoint(beta_last, end));
             let side = mean.map_or_else(
                 || adaa::side(0.5_f64.mul_add(delta, start), delta),
                 |mean| adaa::kepler_side(0.5_f64.mul_add(delta, start), delta, mean),
             );
-            // A plain operator's sample whose gain jumps inside it, in parts,
-            // each part's gain at its instant nearest the kernel's centre from
-            // its own side (MATH §10.9); not a restarted kernel's.
-            let parted = if mean.is_some() || restart {
-                Vec::new()
-            } else {
-                jumps(k, lead / 2)
+            // A sample whose gain jumps inside it, in parts, each part's gain
+            // at its instant nearest the kernel's centre from its own side
+            // (MATH §10.9), a self-loop's in Θ; not a restarted kernel's.
+            let parted = if restart { Vec::new() } else { jumps(k, lead / 2) };
+            self.parted += usize::from(!parted.is_empty() && end.is_none());
+            self.looped += usize::from(!parted.is_empty() && end.is_some());
+            self.modulated +=
+                usize::from(!parted.is_empty() && end.is_some() && graph.edges_to(k).iter().any(|edge| edge.from != k));
+            let parts = match end {
+                Some(end) => self.kepler_parts_of(
+                    &Window {
+                        start,
+                        bounds: [(0.0, 0.0), (1.0, now.step)],
+                        increment: delta,
+                        betas: (beta_last, end),
+                        mu: last,
+                        outer: (self.outer[own], outer - self.outer[own]),
+                        kappa: kappa_last,
+                    },
+                    &parted,
+                ),
+                None => parts_of(start, [(0.0, 0.0), (1.0, now.step)], mu - last, &parted),
             };
-            self.parted += usize::from(!parted.is_empty());
-            self.unsplit += usize::from(mean.is_some() && !jumps(k, lead / 2).is_empty());
-            let parts = parts_of(start, [(0.0, 0.0), (1.0, now.step)], mu - last, &parted);
             let averaged = if self.kernel.order == 2 {
                 // The tent's two sides, each times the gain at the centre
                 // from its own side.
@@ -1092,17 +1171,18 @@ impl Reference {
                     self.ending[own] = integral(parts[parted.len()], 2);
                 }
                 averaged
-            } else if let Some(mean) = mean {
-                // The sample's box in Θ times the gain at its middle.
-                now.middle.1 * adaa::kepler_side(0.5_f64.mul_add(delta, start), delta, mean).0
             } else if parted.is_empty() {
-                // The sample's box times the gain at its middle.
-                now.middle.1 * adaa::first_order(start, delta)
+                // The sample's box times the gain at its middle, a self-loop's
+                // in Θ.
+                match mean {
+                    Some(mean) => now.middle.1 * adaa::kepler_side(0.5_f64.mul_add(delta, start), delta, mean).0,
+                    None => now.middle.1 * adaa::first_order(start, delta),
+                }
             } else {
                 // The box's parts, each times the gain at its instant nearest
                 // the sample's middle.
                 parts.iter().enumerate().fold(0.0, |sum, (index, &part)| {
-                    let (from, to, _, _) = part;
+                    let (from, to, _, _, _) = part;
                     let gain = if to <= 0.5 {
                         parted[index].before
                     } else if from >= 0.5 {
@@ -1129,18 +1209,23 @@ impl Reference {
                 let start = self.start[own];
                 let second = previous.step - previous.first;
                 let jumped = before.0.to_bits() != after.0.to_bits() || before.1.to_bits() != after.1.to_bits();
-                // A plain operator's jumps inside the box, after the middle of
-                // the sample before and before the middle of its own; not a
-                // delay-free self-loop's.
+                // The jumps inside the box, after the middle of the sample
+                // before and before the middle of its own.
                 let (early, late): (Vec<Jump>, Vec<Jump>) = (
                     jumps(k, index - 1).into_iter().filter(|jump| jump.at > 0.5).collect(),
                     jumps(k, index).into_iter().filter(|jump| jump.at < 0.5).collect(),
                 );
-                let parted = !kepler && (!early.is_empty() || !late.is_empty());
+                let jumping = !early.is_empty() || !late.is_empty();
+                // A jump at the box's end, the middle of its own sample.
+                let ending = jumps(k, index)
+                    .into_iter()
+                    .find(|jump| jump.at.to_bits() == 0.5_f64.to_bits());
+                let parted = !kepler && jumping;
                 self.parted += usize::from(parted);
                 self.centred += usize::from(parted && before.1.to_bits() != after.1.to_bits());
-                self.unsplit += usize::from(kepler && (!early.is_empty() || !late.is_empty()));
-                if kepler && !jumped && kappa_last.to_bits() == kappa.to_bits() {
+                self.looped += usize::from(kepler && jumping);
+                self.modulated += usize::from(kepler && jumping && graph.edges_to(k).iter().any(|edge| edge.from != k));
+                if kepler && !jumped && kappa_last.to_bits() == kappa.to_bits() && !jumping && ending.is_none() {
                     // One box in Θ, β the mean at its ends.
                     let delta = increment(second + now.first);
                     let mean = f64::midpoint(beta_last, beta);
@@ -1153,16 +1238,67 @@ impl Reference {
                     let late_beta = self.beta(kappa, after.1);
                     let early_mu = middle + solve(before.0 + middle, early_beta).0;
                     let late_mu = middle + solve(after.0 + middle, late_beta).0;
-                    let early = second + (early_mu - last);
-                    let late = now.first + (mu - late_mu);
+                    // Θ at the box's end on its own side: where the gain jumps
+                    // there, solved anew with β before the jump.
+                    let (end_mu, end_beta) = ending.map_or((mu, beta), |jump| {
+                        let end = self.beta(kappa, jump.before);
+                        (outer + solve(now.middle.0 + outer, end).0, end)
+                    });
+                    let early_increment = second + (early_mu - last);
+                    let late_increment = now.first + (end_mu - late_mu);
                     let joined = reduced(after.0 + late_mu);
-                    let a = adaa::kepler_side(
-                        0.5_f64.mul_add(early, start),
-                        early,
-                        f64::midpoint(beta_last, early_beta),
-                    );
-                    let b = adaa::kepler_side(0.5_f64.mul_add(late, joined), late, f64::midpoint(late_beta, beta));
-                    before.1 * (0.5 * a.0) + after.1 * (0.5 * b.0)
+                    if jumping {
+                        // Each half's parts in Θ, each times the gain at its
+                        // instant nearest the sample's instant between the
+                        // halves from its own side.
+                        let a = Window {
+                            start,
+                            bounds: [(0.5, previous.first), (1.0, previous.step)],
+                            increment: early_increment,
+                            betas: (beta_last, early_beta),
+                            mu: last,
+                            outer: (self.outer[own], 2.0 * (middle - self.outer[own])),
+                            kappa: kappa_last,
+                        };
+                        let a = self
+                            .kepler_parts_of(&a, &early)
+                            .iter()
+                            .enumerate()
+                            .fold(0.0, |sum, (index, &part)| {
+                                let gain = early.get(index).map_or(before.1, |jump| jump.before);
+                                sum + gain * integral(part, 0)
+                            });
+                        let b = Window {
+                            start: joined,
+                            bounds: [(0.0, 0.0), (0.5, now.first)],
+                            increment: late_increment,
+                            betas: (late_beta, end_beta),
+                            mu: late_mu,
+                            outer: (middle, 2.0 * (outer - middle)),
+                            kappa,
+                        };
+                        let b = self
+                            .kepler_parts_of(&b, &late)
+                            .iter()
+                            .enumerate()
+                            .fold(0.0, |sum, (index, &part)| {
+                                let gain = if index == 0 { after.1 } else { late[index - 1].after };
+                                sum + gain * integral(part, 0)
+                            });
+                        a + b
+                    } else {
+                        let a = adaa::kepler_side(
+                            0.5_f64.mul_add(early_increment, start),
+                            early_increment,
+                            f64::midpoint(beta_last, early_beta),
+                        );
+                        let b = adaa::kepler_side(
+                            0.5_f64.mul_add(late_increment, joined),
+                            late_increment,
+                            f64::midpoint(late_beta, end_beta),
+                        );
+                        before.1 * (0.5 * a.0) + after.1 * (0.5 * b.0)
+                    }
                 } else if parted {
                     // The halves' parts, each times the gain at its instant
                     // nearest the sample's instant between the halves from its
@@ -1340,8 +1476,10 @@ struct Seen {
     centred: usize,
     /// The kernels restarted after a split sample.
     restarted: usize,
-    /// A delay-free self-loop's samples left whole.
-    unsplit: usize,
+    /// A delay-free self-loop's samples split in Θ.
+    looped: usize,
+    /// Those of a self-loop that another operator modulates.
+    modulated: usize,
     /// The averages that the band-limited form left to the averaged point
     /// form at a jump inside a sample.
     gave: usize,
@@ -1404,7 +1542,17 @@ fn mirror(kernel: Kernel, rigs: &[Rig; 2], (scope, model): (u8, u8), label: &str
             reference.take(&rigs[index].patch);
         }
         let output = voice.evaluate(Instant::at(out), &context);
-        let expected = reference.evaluate(&voice, out);
+        let averaged = reference.evaluate(&voice, out);
+        // From its end until its next note the voice gives 0, whatever its
+        // kernels still hold of the samples before its end, as a voice taken
+        // by another part gives 0 from its fade's end (MATH §13.3): those
+        // samples hold jumps of its gains only where an end comes soon after
+        // an edge of the LFO's wave.
+        let expected = if end.is_some_and(|end| (end..end + 40).contains(&out)) {
+            0.0
+        } else {
+            averaged
+        };
         let label = format!(
             "{label}, order {}, modulators {}, scope {scope}, sample {out}",
             kernel.order, kernel.modulators
@@ -1423,7 +1571,8 @@ fn mirror(kernel: Kernel, rigs: &[Rig; 2], (scope, model): (u8, u8), label: &str
         parted: reference.parted,
         centred: reference.centred,
         restarted: reference.restarted,
-        unsplit: reference.unsplit,
+        looped: reference.looped,
+        modulated: reference.modulated,
         gave: reference.gave,
     }
 }
@@ -1588,7 +1737,7 @@ fn every_operator_s_jumps_split_its_kernel_as_the_voice_recorded() {
     // 200 an edge comes every 80 samples, at FB 0; at SPEED 1500 most samples
     // hold one, so that OP1's jumps at the changes, its level changing with
     // the patch, and the kernels' restarts meet split samples, at FB 3, so
-    // that a self-loop's samples, which are not split yet, have jumps too.
+    // that a self-loop's samples have jumps too, which split them in Θ.
     for (order, modulators) in KERNELS {
         let kernel = Kernel { order, modulators };
         for (speed, feedback) in [(200.0, 0.0), (1500.0, 3.0)] {
@@ -1609,22 +1758,22 @@ fn every_operator_s_jumps_split_its_kernel_as_the_voice_recorded() {
                     assert!(mirrored.heard > 100, "{label}: heard");
                     for (sum, count) in
                         seen.iter_mut()
-                            .zip([mirrored.parted, mirrored.centred, mirrored.restarted, mirrored.unsplit])
+                            .zip([mirrored.parted, mirrored.centred, mirrored.restarted, mirrored.looped])
                     {
                         *sum += count;
                     }
                 }
             }
-            let [parted, centred, restarted, unsplit] = seen;
+            let [parted, centred, restarted, looped] = seen;
             println!(
                 "order {order}, modulators {modulators}, SPEED {speed}: {parted} samples split, {centred} kernels \
-                 split about a jump, {restarted} restarts after a split, {unsplit} self-loops' samples whole"
+                 split about a jump, {restarted} restarts after a split, {looped} self-loops' samples split in Θ"
             );
             assert!(
                 parted > 500,
                 "order {order}, modulators {modulators}: {parted} samples split"
             );
-            assert_eq!(unsplit > 0, feedback > 0.0, "{unsplit} self-loops' samples whole");
+            assert_eq!(looped > 0, feedback > 0.0, "{looped} self-loops' samples split in Θ");
             if feedback > 0.0 {
                 assert!(centred > 0, "{centred} kernels split about a jump");
                 assert!(order == 1 || restarted > 0, "{restarted} restarts after a split");
@@ -1769,6 +1918,46 @@ fn drawn_graphs_evaluate_their_operators_at_their_instants() {
         twice > 4 && back > 4,
         "{twice} graphs evaluated twice, {back} taking outputs back"
     );
+}
+
+#[test]
+fn drawn_graphs_split_their_self_loops_at_the_jumps_of_their_gains() {
+    // Drawn graphs at κ 2⁻⁵ under the relaxation, every operator's gain
+    // moved by the LFO's square at SPEED 1500, so that most samples hold a
+    // jump: their self-loops' samples split in Θ against the reference, those
+    // that other operators modulate among them, μ's other terms taken
+    // linearly over each window (MATH §10.9).
+    let mut random = Random(0x6c6f_6f70_6564_2121);
+    let (mut looped, mut modulated) = (0, 0);
+    for _ in 0..8 {
+        let graphs = [drawn(&mut random), drawn(&mut random)];
+        for (order, modulators) in KERNELS {
+            let kernel = Kernel { order, modulators };
+            let changes = scenario(0);
+            let rigs = [
+                graph_rig(
+                    &changes,
+                    kernel,
+                    &graphs[0],
+                    &jumping_patch(1, true, 1500.0, 0.0),
+                    0.031_25,
+                ),
+                graph_rig(
+                    &changes,
+                    kernel,
+                    &graphs[1],
+                    &jumping_patch(1, false, 1500.0, 0.0),
+                    0.031_25,
+                ),
+            ];
+            let label = format!("jumping, {graphs:?}");
+            let seen = mirror(kernel, &rigs, (0, 0), &label);
+            looped += seen.looped;
+            modulated += seen.modulated;
+        }
+    }
+    println!("{looped} self-loops' samples split in Θ, {modulated} of a self-loop that another operator modulates");
+    assert!(modulated > 100, "{modulated} modulated self-loops' samples split");
 }
 
 #[test]
