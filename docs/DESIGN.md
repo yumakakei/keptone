@@ -64,7 +64,7 @@ The project's analysis of Dexed 1.1.0 and AV Dexed found these classes of defect
 Cargo.toml  Cargo.lock  rust-toolchain.toml  rustfmt.toml  clippy.toml  ruff.toml  .cargo/config.toml
 CMakeLists.txt  CMakePresets.json        # only the C++ wrappers and the C layout tests
 REUSE.toml  LICENSE  LICENSES/  README.md  README.ja.md  .gitignore  .gitattributes  .gitmodules
-.github/workflows/ci.yml  fuzz.yml       # the CI jobs of §13.2 (fuzz.yml the daily fuzzing), each running a script of ci/
+.github/workflows/ci.yml  fuzz.yml  conformance.yml  # the CI jobs of §13.2 (fuzz.yml the daily fuzzing, conformance.yml the daily alias metric), each running a script of ci/
 crates/
   keptone-cpu/        processor features and the level in effect (as kiral-cpu)
   keptone-math/       reference elementary functions, ADAA, Kepler, Kapteyn tables, the FFT
@@ -89,7 +89,7 @@ fuzz/
   dict/  seeds/  regressions/<target>/
 bench/baselines.toml
 scripts/            Python (ruff-checked): mpmath references, Sollya drivers, filter design checks, fuzz seeds, conformance patches
-ci/                 setup.sh  core-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  wrappers.sh  fuzz.sh  sanitizers.sh
+ci/                 setup.sh  core-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  wrappers.sh  fuzz.sh  sanitizers.sh  conformance.sh
 thirdparty/         git submodules, pinned commits (§12)
 docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  DEPENDENCIES.md
   math/             MATH.md's sections, a file each
@@ -468,7 +468,7 @@ GitHub Actions, plain git checkout, no third-party actions:
    - RTSan on a host simulator that drives `process` with random events;
    - Miri on `keptone-rt`, `keptone-model` and `keptone-math`.
 5. **fuzz**: on push, every libFuzzer target for a minute; daily, for thirty minutes each (`.github/workflows/fuzz.yml`), carrying on from the corpus the last daily run kept as an artifact. Earlier crashes are replayed first (ADLplug-Next's `ci/fuzz.sh` behaviour). A pinned nightly toolchain and cargo-fuzz build the targets with the address sanitizer, overflow checks and debug assertions; each target holds its parser to the same property as the parser's mutation tests.
-6. **conformance**: the alias metric and the independences of MATH §16, against `bench/baselines.toml`.
+6. **conformance**: daily, and whenever started by hand (`.github/workflows/conformance.yml`), the alias metric of each conformance patch that `bench/baselines.toml` measures, at each of its rates, against its baseline there (MATH §16), on Ubuntu (`ci/conformance.sh`): a test of `keptone-tools` that the rust job leaves out for its minutes. The metric is the same number wherever its renders are the same (MATH §16.1), as the portable form makes them on every system, which the rust job's digests check: one system measures it. The independences of MATH §16, of rate, blocks and parts, are tests that the rust job runs.
 7. **reuse**: `reuse lint`. **python**: `ruff`.
 
 ## 14. Legal hygiene

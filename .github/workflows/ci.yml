@@ -36,6 +36,10 @@
 # input that fails is kept as an artifact of the run. The long fuzzing, once a
 # day, is a workflow of its own (fuzz.yml).
 #
+# The conformance job is a workflow of its own as well (conformance.yml): once
+# a day it measures the alias metric of the conformance patches against their
+# baselines, the test that the rust job leaves out for its minutes.
+#
 # The checkout is plain git, CORE-MATH's files included (ci/core-math.sh), and
 # ci/setup.sh installs a pinned LLVM toolchain, as in kiral, JPEG-Unround and
 # ADLplug-Next. The one action used is GitHub's own actions/upload-artifact, in
