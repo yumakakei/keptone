@@ -466,6 +466,16 @@ impl PerformanceParameter {
         (0..Self::COUNT).map(Self)
     }
 
+    /// Whether it is a number, the dual detune, the soft pedal's range, the
+    /// note shifts, the balance, the total volume, the pan's range and its
+    /// envelope's rates and levels, which take any finite value (docs/MATH.md
+    /// §0.5), and which a parameter change read under `syx.out_of_range = keep`
+    /// carries beyond its scale as it came (docs/DESIGN.md §11.2).
+    #[must_use]
+    pub const fn is_number(self) -> bool {
+        matches!(self.0, 6 | 12..=16 | 21 | 23..=30)
+    }
+
     /// The largest step it takes \[DX7II-MANUAL\] \[DX7S-MANUAL\].
     #[must_use]
     pub const fn largest(self) -> u8 {
@@ -841,6 +851,14 @@ impl SystemParameter {
     /// to 36.
     pub fn in_dx7s_dump() -> impl Iterator<Item = Self> {
         (0..20).chain(37..Self::COUNT).map(Self)
+    }
+
+    /// Whether it is a number, the master tune, which takes any finite value
+    /// (docs/MATH.md §0.5), and which a parameter change read under
+    /// `syx.out_of_range = keep` carries as it came (docs/DESIGN.md §11.2).
+    #[must_use]
+    pub const fn is_number(self) -> bool {
+        self.0 == 37
     }
 
     /// The largest step it takes, every parameter taking the steps from 0: the

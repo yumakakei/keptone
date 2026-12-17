@@ -54,9 +54,10 @@
 //! should be is reported, and either taken as the nearer end of the range, the
 //! bits ignored, the digit read as it most likely stands and the switch
 //! pressed, or the message refused, as `syx.out_of_range` says (docs/MATH.md
-//! §17); under `keep`, a dump's step of a number beyond its scale is the
-//! number's value, beyond the scale too, and the rest is taken as under
-//! `clamp`. A message is decoded whole or refused whole.
+//! §17); under `keep`, a step of a number beyond its scale is the number's
+//! value in a dump, beyond the scale too, and is carried as it came by a
+//! parameter change, and the rest is taken as under `clamp`. A message is
+//! decoded whole or refused whole.
 //!
 //! [`write_voice`], [`write_bank`], [`write_supplement`], [`write_supplements`],
 //! [`write_performance`], [`write_performances`], [`write_condition`],
@@ -471,7 +472,8 @@ pub enum OutOfRange {
     Reject,
     /// A step of a number beyond its scale is taken as the number's value,
     /// beyond the scale too, as the native state holds such a number
-    /// (docs/MATH.md §0.5); anything else is taken as `Clamp` takes it.
+    /// (docs/MATH.md §0.5): a dump's number takes it, and a parameter change
+    /// carries it as it came. Anything else is taken as `Clamp` takes it.
     Keep,
 }
 
@@ -1219,13 +1221,14 @@ impl TxStep {
     }
 }
 
-/// A parameter of the DX performance parameter change and a step within its
-/// range: what that change sets.
+/// A parameter of the DX performance parameter change and a step: what that
+/// change sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PerformanceStep {
     /// The parameter.
     parameter: DxPerformanceParameter,
-    /// The step, from the parameter's smallest to its largest.
+    /// The step, from the parameter's smallest to its largest, or, of a number, beyond it, as a change read under
+    /// `syx.out_of_range = keep` carries it.
     step: u8,
 }
 
@@ -1370,13 +1373,14 @@ pub struct Condition {
     pub data: Byte,
 }
 
-/// A voice parameter and a step within its range: what a parameter change of
-/// the voice group sets.
+/// A voice parameter and a step: what a parameter change of the voice group
+/// sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VoiceStep {
     /// The parameter.
     parameter: Parameter,
-    /// The step, no more than the parameter's largest.
+    /// The step, no more than the parameter's largest, or, of a number, beyond it, as a change read under
+    /// `syx.out_of_range = keep` carries it.
     step: u8,
 }
 
@@ -1409,13 +1413,14 @@ impl VoiceStep {
     }
 }
 
-/// A parameter of the DX7II's performance and a step within its range: what a
-/// parameter change of the performance sets.
+/// A parameter of the DX7II's performance and a step: what a parameter change of
+/// the performance sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Dx7iiPerformanceStep {
     /// The parameter.
     parameter: dx7ii::PerformanceParameter,
-    /// The step, no more than the parameter's largest.
+    /// The step, no more than the parameter's largest, or, of a number, beyond it, as a change read under
+    /// `syx.out_of_range = keep` carries it.
     step: u8,
 }
 
@@ -1440,12 +1445,13 @@ impl Dx7iiPerformanceStep {
 }
 
 /// A parameter of the DX7II's system set-up that a parameter change sets, its
-/// bytes 0 to 19, and a step within its range.
+/// bytes 0 to 19, and a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SystemStep {
     /// The parameter, of a byte below 20.
     parameter: SystemParameter,
-    /// The step, from the parameter's smallest to its largest.
+    /// The step, from the parameter's smallest to its largest, or, of a number, beyond it, as a change read under
+    /// `syx.out_of_range = keep` carries it.
     step: u8,
 }
 
@@ -1476,7 +1482,8 @@ impl SystemStep {
 pub struct MicroTuningStep {
     /// The key.
     key: Index<127>,
-    /// The step, no more than 10794.
+    /// The step, no more than 10794, or beyond it, as a change read under
+    /// `syx.out_of_range = keep` carries it, below 2^14.
     step: u16,
 }
 
@@ -1517,15 +1524,19 @@ impl MicroTuningStep {
 pub struct ScalingStep {
     /// The parameter.
     parameter: ScalingParameter,
-    /// The step.
-    step: u8,
+    /// The step, a byte's, or, of a level, beyond it, as a change read under
+    /// `syx.out_of_range = keep` carries it, below 2^14.
+    step: u16,
 }
 
 impl ScalingStep {
     /// The parameter and step.
     #[must_use]
-    pub const fn new(parameter: ScalingParameter, step: u8) -> Self {
-        Self { parameter, step }
+    pub fn new(parameter: ScalingParameter, step: u8) -> Self {
+        Self {
+            parameter,
+            step: u16::from(step),
+        }
     }
 
     /// A parameter of a fractional scaling and its step, its value rounded by
@@ -1534,7 +1545,7 @@ impl ScalingStep {
     pub fn of(scaling: &FractionalScaling, parameter: ScalingParameter, rounding: Rounding) -> Self {
         Self {
             parameter,
-            step: scaling.step(parameter, rounding),
+            step: u16::from(scaling.step(parameter, rounding)),
         }
     }
 
@@ -1546,19 +1557,20 @@ impl ScalingStep {
 
     /// The step.
     #[must_use]
-    pub const fn step(self) -> u8 {
+    pub const fn step(self) -> u16 {
         self.step
     }
 }
 
-/// A parameter of the TX802's performance and a step within its range: what a
-/// parameter change of the performance sets.
+/// A parameter of the TX802's performance and a step: what a parameter change of
+/// the performance sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tx802PerformanceStep {
     /// The parameter.
     parameter: tx802::PerformanceParameter,
-    /// The step, no more than the parameter's largest, and below 128 but for
-    /// the voice and the micro tuning table.
+    /// The step, no more than the parameter's largest, or, of a number, beyond
+    /// it, as a change read under `syx.out_of_range = keep` carries it; and
+    /// below 128 but for the voice and the micro tuning table.
     step: u8,
 }
 
@@ -1615,13 +1627,14 @@ impl Tx802Switch {
     }
 }
 
-/// A parameter of the DX7II's supplement and a step within its range: what a
-/// parameter change of the supplement sets.
+/// A parameter of the DX7II's supplement and a step: what a parameter change of
+/// the supplement sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SupplementStep {
     /// The parameter.
     parameter: SupplementParameter,
-    /// The step, no more than the parameter's largest.
+    /// The step, no more than the parameter's largest, or, of a number, beyond it, as a change read under
+    /// `syx.out_of_range = keep` carries it.
     step: u8,
 }
 
@@ -1655,13 +1668,14 @@ impl SupplementStep {
     }
 }
 
-/// A function parameter and a step within its range: what a parameter change
-/// of the function group sets.
+/// A function parameter and a step: what a parameter change of the function
+/// group sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionStep {
     /// The parameter.
     parameter: FunctionParameter,
-    /// The step, no more than the parameter's largest.
+    /// The step, no more than the parameter's largest, or, of a number, beyond it, as a change read under
+    /// `syx.out_of_range = keep` carries it.
     step: u8,
 }
 
@@ -2666,16 +2680,20 @@ fn change_of(channel: Channel, rest: &[u8], options: Options) -> Result<Paramete
     let wide = tx802::PerformanceParameter::new(number)
         .filter(|parameter| group == TX802_PERFORMANCE_GROUP && parameter.is_wide());
     let (change, finding) = match ([group, number], data, wide) {
-        (MICRO_TUNING_CHANGE, &[key, high, low], _) => micro_tuning_change(key, high, low),
-        (SCALING_CHANGE, &[operator, key_group, high, low], _) => scaling_change(operator, key_group, high, low)?,
-        (_, &[high, low], Some(parameter)) => tx802_wide_change(parameter, high, low),
+        (MICRO_TUNING_CHANGE, &[key, high, low], _) => micro_tuning_change(key, high, low, keeps(options)),
+        (SCALING_CHANGE, &[operator, key_group, high, low], _) => {
+            scaling_change(operator, key_group, high, low, keeps(options))?
+        }
+        (_, &[high, low], Some(parameter)) => {
+            tx802_change(parameter, u16::from(high) << 7 | u16::from(low), keeps(options))
+        }
         (MICRO_TUNING_CHANGE | SCALING_CHANGE, _, _) | (_, _, Some(_)) => return Err(Error::Length),
         _ => {
             let target = target_of(group, number).ok_or(Error::Unsupported)?;
             let &[data] = data else {
                 return Err(Error::Length);
             };
-            target.change(data)
+            target.change(data, keeps(options))
         }
     };
     if let Some(finding) = finding
@@ -2741,7 +2759,7 @@ impl Target {
     /// format has it: a step outside its parameter's range, taken as the
     /// range's nearer end, or a switch's data neither 0 nor 127, taken as
     /// pressed unless it is 0, as the DX7's firmware takes it \[AJXS-ROM\].
-    fn change(self, data: u8) -> (Change, Option<Finding>) {
+    fn change(self, data: u8, keep: bool) -> (Change, Option<Finding>) {
         match self {
             Self::Voice(parameter) => {
                 let largest = parameter.largest();
@@ -2752,7 +2770,7 @@ impl Target {
                 });
                 let step = VoiceStep {
                     parameter,
-                    step: data.min(largest),
+                    step: carried(data, largest, keep && parameter.is_number()),
                 };
                 (Change::Voice(step), finding)
             }
@@ -2761,7 +2779,7 @@ impl Target {
                 let finding = (data > largest).then_some(Finding::FunctionOutOfRange { parameter, step: data });
                 let step = FunctionStep {
                     parameter,
-                    step: data.min(largest),
+                    step: carried(data, largest, keep && parameter.is_number()),
                 };
                 (Change::Function(step), finding)
             }
@@ -2773,7 +2791,11 @@ impl Target {
                     .then_some(Finding::DxPerformanceOutOfRange { parameter, step: data });
                 let step = PerformanceStep {
                     parameter,
-                    step: data.max(smallest).min(largest),
+                    step: if keep && parameter.is_number() {
+                        data
+                    } else {
+                        data.max(smallest).min(largest)
+                    },
                 };
                 (Change::Performance(step), finding)
             }
@@ -2806,7 +2828,7 @@ impl Target {
                 });
                 let step = SupplementStep {
                     parameter,
-                    step: data.min(largest),
+                    step: carried(data, largest, keep && parameter.is_number()),
                 };
                 (Change::Supplement(step), finding)
             }
@@ -2819,7 +2841,7 @@ impl Target {
                 });
                 let step = Dx7iiPerformanceStep {
                     parameter,
-                    step: data.min(largest),
+                    step: carried(data, largest, keep && parameter.is_number()),
                 };
                 (Change::Dx7iiPerformance(step), finding)
             }
@@ -2828,20 +2850,21 @@ impl Target {
                 let finding = (data > largest).then_some(Finding::SystemOutOfRange { parameter, step: data });
                 let step = SystemStep {
                     parameter,
-                    step: data.min(largest),
+                    step: carried(data, largest, keep && parameter.is_number()),
                 };
                 (Change::System(step), finding)
             }
             Self::SystemReset => (Change::SystemReset(Byte(data)), None),
-            Self::Tx802Performance(parameter) => tx802_change(parameter, u16::from(data)),
+            Self::Tx802Performance(parameter) => tx802_change(parameter, u16::from(data), keep),
             Self::Tx802Switch(switch) => (Change::Tx802Switch(switch, Byte(data)), None),
         }
     }
 }
 
 /// The change of a parameter of the TX802's performance to a step: a step
-/// beyond the parameter's largest is reported, and taken as its largest.
-fn tx802_change(parameter: tx802::PerformanceParameter, step: u16) -> (Change, Option<Finding>) {
+/// beyond the parameter's largest is reported, and taken as its largest, or,
+/// of a number, as it came where `keep`.
+fn tx802_change(parameter: tx802::PerformanceParameter, step: u16, keep: bool) -> (Change, Option<Finding>) {
     let largest = parameter.largest();
     let finding = (step > u16::from(largest)).then_some(Finding::Tx802PerformanceOutOfRange {
         performance: 0,
@@ -2850,43 +2873,47 @@ fn tx802_change(parameter: tx802::PerformanceParameter, step: u16) -> (Change, O
     });
     let step = Tx802PerformanceStep {
         parameter,
-        step: u8::try_from(step).unwrap_or(largest).min(largest),
+        step: if keep && parameter.is_number() {
+            u8::try_from(step).unwrap_or(u8::MAX)
+        } else {
+            u8::try_from(step).unwrap_or(largest).min(largest)
+        },
     };
     (Change::Tx802Performance(step), finding)
 }
 
-/// The change of the TX802's voice or micro tuning table, of its two bytes of
-/// data, the step's high seven bits and its low seven.
-fn tx802_wide_change(parameter: tx802::PerformanceParameter, high: u8, low: u8) -> (Change, Option<Finding>) {
-    tx802_change(parameter, u16::from(high) << 7 | u16::from(low))
-}
-
 /// The change of a key of the micro tuning, of its three bytes of data: the
 /// key, and the step's high seven bits and its low seven. A step beyond 10794
-/// is reported, and taken as 10794.
-fn micro_tuning_change(key: u8, high: u8, low: u8) -> (Change, Option<Finding>) {
+/// is reported, and taken as 10794, or as it came where `keep`.
+fn micro_tuning_change(key: u8, high: u8, low: u8, keep: bool) -> (Change, Option<Finding>) {
     // The key is a byte of a message, below 128.
     let key = Index::saturating(key);
     let step = u16::from(high) << 7 | u16::from(low);
     let finding = (step > KeyPitch::LARGEST).then_some(Finding::MicroTuningOutOfRange { tuning: 0, key, step });
     let step = MicroTuningStep {
         key,
-        step: step.min(KeyPitch::LARGEST),
+        step: if keep { step } else { step.min(KeyPitch::LARGEST) },
     };
     (Change::MicroTuning(step), finding)
 }
 
 /// The change of a parameter of the fractional scaling, of its four bytes of
 /// data: the operator's number, the group's, and the step's high bit and its
-/// low seven. A step beyond 255 is reported, and taken as 255; numbers that
-/// name no parameter make a message this reader does not take.
-fn scaling_change(operator: u8, group: u8, high: u8, low: u8) -> Result<(Change, Option<Finding>), Error> {
+/// low seven. A step beyond 255 is reported, and taken as 255, or, of a level,
+/// as it came where `keep`: the offset is a byte's two's complement, which a
+/// step beyond a byte is not. Numbers that name no parameter make a message
+/// this reader does not take.
+fn scaling_change(operator: u8, group: u8, high: u8, low: u8, keep: bool) -> Result<(Change, Option<Finding>), Error> {
     let parameter = ScalingParameter::of(operator, group).ok_or(Error::Unsupported)?;
     let step = u16::from(high) << 7 | u16::from(low);
     let finding = (step > 0xff).then_some(Finding::ScalingOutOfRange { parameter, step });
     let step = ScalingStep {
         parameter,
-        step: u8::try_from(step).unwrap_or(u8::MAX),
+        step: if keep && parameter.group() != 0 {
+            step
+        } else {
+            step.min(0xff)
+        },
     };
     Ok((Change::FractionalScaling(step), finding))
 }
@@ -3398,7 +3425,7 @@ pub fn write_change(channel: Channel, change: Change) -> Vec<u8> {
         Change::FractionalScaling(step) => {
             let [group, number] = SCALING_CHANGE;
             let (operator, key_group) = (step.parameter.operator(), step.parameter.group());
-            let (high, low) = (step.step >> 7, step.step & 0x7f);
+            let (high, low) = (seven_bits_of(step.step >> 7), seven_bits_of(step.step & 0x7f));
             return vec![
                 START,
                 YAMAHA,
@@ -3514,6 +3541,17 @@ fn message(channel: Channel, format: u8, count: [u8; 2], data: &[u8]) -> Vec<u8>
     message.push(checksum_of(data));
     message.push(END);
     message
+}
+
+/// The step that a change carries of a step of its data: the step, no more
+/// than `largest`, or, where it keeps a number's step, as it came.
+const fn carried(step: u8, largest: u8, keep: bool) -> u8 {
+    if keep || step <= largest { step } else { largest }
+}
+
+/// The low seven bits of a number of a message's data, which holds no more.
+fn seven_bits_of(number: u16) -> u8 {
+    u8::try_from(number & 0x7f).unwrap_or(0x7f)
 }
 
 /// Whether the options keep a number's step beyond its scale:

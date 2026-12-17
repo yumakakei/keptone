@@ -279,6 +279,15 @@ impl PerformanceParameter {
         matches!(self.0, 16..=23 | 88..=95)
     }
 
+    /// Whether it is a number, a tone generator's detune, volume or note shift,
+    /// which take any finite value (docs/MATH.md §0.5), and which a parameter
+    /// change read under `syx.out_of_range = keep` carries beyond its scale as
+    /// it came (docs/DESIGN.md §11.2).
+    #[must_use]
+    pub const fn is_number(self) -> bool {
+        matches!(self.0, 24..=39 | 64..=71)
+    }
+
     /// The largest step it takes \[TX802-SYSEX\] Table 3.
     #[must_use]
     pub const fn largest(self) -> u8 {

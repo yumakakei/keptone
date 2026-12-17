@@ -572,6 +572,19 @@ impl SideField {
         }
     }
 
+    /// Whether it is a number: the pitch bend's range and step, the
+    /// portamento's time, a sensitivity and the attenuation.
+    const fn is_number(self) -> bool {
+        matches!(
+            self,
+            Self::PitchBendRange
+                | Self::PitchBendStep
+                | Self::PortamentoTime
+                | Self::Sensitivity(_)
+                | Self::Attenuation
+        )
+    }
+
     /// The largest step it takes \[TX7-MANUAL\].
     const fn largest(self) -> u8 {
         match self {
@@ -650,6 +663,16 @@ impl DxPerformanceParameter {
             None if self.0 == Self::SOURCE_SELECT => 16,
             None => 0x7f,
         }
+    }
+
+    /// Whether it is a number, a side's pitch bend range and step, portamento
+    /// time, sensitivity or attenuation, or the master tuning, which take any
+    /// finite value (docs/MATH.md §0.5), and which a parameter change read
+    /// under `syx.out_of_range = keep` carries beyond its scale as it came
+    /// (docs/DESIGN.md §11.2).
+    #[must_use]
+    pub fn is_number(self) -> bool {
+        SideField::at(self.0).map_or(self.0 == Self::MASTER_TUNING, SideField::is_number)
     }
 
     /// The parameter of side A that it sets, for 2 to 26.

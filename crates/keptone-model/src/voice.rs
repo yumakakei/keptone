@@ -843,6 +843,34 @@ impl Parameter {
         (0..Self::IN_DUMP).map(Self)
     }
 
+    /// Whether it is a number, which takes any finite value (docs/MATH.md
+    /// §0.5), and which a parameter change read under `syx.out_of_range = keep`
+    /// carries beyond its scale as it came (docs/DESIGN.md §11.2).
+    #[must_use]
+    pub fn is_number(self) -> bool {
+        match self.field() {
+            Field::Operator(_, field) => !matches!(
+                field,
+                OperatorField::LeftCurve | OperatorField::RightCurve | OperatorField::Mode
+            ),
+            Field::PitchRate(_)
+            | Field::PitchLevel(_)
+            | Field::Feedback
+            | Field::LfoSpeed
+            | Field::LfoDelay
+            | Field::LfoPitchDepth
+            | Field::LfoAmplitudeDepth
+            | Field::PitchSensitivity
+            | Field::Transpose => true,
+            Field::Algorithm
+            | Field::OscillatorSync
+            | Field::LfoSync
+            | Field::LfoWave
+            | Field::Name(_)
+            | Field::Switches => false,
+        }
+    }
+
     /// The largest step it takes: 99 for most, 127 for a byte of the name, and
     /// 63 for the switches, all six on.
     #[must_use]

@@ -593,6 +593,27 @@ impl SupplementParameter {
         (0..=73).filter_map(Self::new)
     }
 
+    /// Whether it is a number, which takes any finite value (docs/MATH.md
+    /// §0.5), and which a parameter change read under `syx.out_of_range = keep`
+    /// carries beyond its scale as it came (docs/DESIGN.md §11.2).
+    #[must_use]
+    pub fn is_number(self) -> bool {
+        matches!(
+            self.field(),
+            Field::AmplitudeSensitivity(_)
+                | Field::RandomPitch
+                | Field::PitchEgRateScaling
+                | Field::UnisonDetune
+                | Field::PitchBendRange
+                | Field::PitchBendStep
+                | Field::PortamentoStep
+                | Field::PortamentoTime
+                | Field::Modulation(..)
+                | Field::Volume(_)
+                | Field::PitchBias(_)
+        )
+    }
+
     /// The largest step it takes \[DX7II-MANUAL\].
     #[must_use]
     pub fn largest(self) -> u8 {

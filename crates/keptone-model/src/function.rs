@@ -312,6 +312,17 @@ impl FunctionParameter {
         (Self::FIRST..=Self::LAST).map(Self)
     }
 
+    /// Whether it is a number, which takes any finite value (docs/MATH.md
+    /// §0.5), and which a parameter change read under `syx.out_of_range = keep`
+    /// carries beyond its scale as it came (docs/DESIGN.md §11.2).
+    #[must_use]
+    pub fn is_number(self) -> bool {
+        matches!(
+            self.field(),
+            Field::PitchBendRange | Field::PitchBendStep | Field::PortamentoTime | Field::Range(_)
+        )
+    }
+
     /// The largest step it takes: 1 for mono or poly, the portamento's mode and
     /// glissando, 12 for the pitch bend's range and step, 99 for the portamento's
     /// time and the controllers' ranges, and 7 for their assignments.

@@ -247,6 +247,72 @@ fn steps_and_data_out_of_range() {
     }
 }
 
+/// The step that a change of a parameter carries, if it carries one.
+fn step_of(change: Change) -> Option<u16> {
+    match change {
+        Change::Voice(step) => Some(u16::from(step.step())),
+        Change::Function(step) => Some(u16::from(step.step())),
+        Change::Performance(step) => Some(u16::from(step.step())),
+        Change::Supplement(step) => Some(u16::from(step.step())),
+        Change::Dx7iiPerformance(step) => Some(u16::from(step.step())),
+        Change::Tx802Performance(step) => Some(u16::from(step.step())),
+        Change::MicroTuning(step) => Some(step.step()),
+        Change::FractionalScaling(step) => Some(step.step()),
+        _ => None,
+    }
+}
+
+#[test]
+fn numbers_beyond_their_scales_are_carried_as_they_came() {
+    let keep = Options {
+        out_of_range: OutOfRange::Keep,
+        ..Options::default()
+    };
+    let read = |message: &[u8], options| match syx::decode(message, options) {
+        Ok(Sysex::Change(change)) => change,
+        other => panic!("not a parameter change: {other:?}"),
+    };
+    // OP6's R1 at 100; the pitch bend's range at 13 of the function data, of
+    // the TX7's performance and of the supplement; the total volume at 120 of
+    // the DX7II's performance and TG1's of the TX802's; a key of the micro
+    // tuning at 12000; and a level of the fractional scaling at 300. Each is
+    // reported as clamp reports it, carried as it came, and written back as it
+    // was read.
+    let numbers: [(&[u8], u16); 8] = [
+        (&[0xf0, 0x43, 0x10, 0x00, 0x00, 100, 0xf7], 100),
+        (&[0xf0, 0x43, 0x10, 0x08, 65, 13, 0xf7], 13),
+        (&[0xf0, 0x43, 0x10, 0x04, 0x03, 13, 0xf7], 13),
+        (&[0xf0, 0x43, 0x10, 0x18, 16, 13, 0xf7], 13),
+        (&[0xf0, 0x43, 0x10, 0x19, 16, 120, 0xf7], 120),
+        (&[0xf0, 0x43, 0x10, 0x1a, 32, 120, 0xf7], 120),
+        (&[0xf0, 0x43, 0x10, 0x18, 0x7e, 60, 93, 96, 0xf7], 12000),
+        (&[0xf0, 0x43, 0x10, 0x18, 0x7f, 2, 1, 2, 44, 0xf7], 300),
+    ];
+    for (message, step) in numbers {
+        let (kept, clamped) = (read(message, keep), read(message, Options::default()));
+        assert!(
+            kept.finding.is_some() && kept.finding == clamped.finding,
+            "{message:x?}"
+        );
+        assert_eq!(step_of(kept.change), Some(step));
+        assert_ne!(step_of(clamped.change), Some(step));
+        assert_eq!(syx::write_change(kept.channel, kept.change), message);
+    }
+    // The algorithm at 40, an enumeration, TG1's micro tuning table's index at
+    // 255, and the scaling's offset at 300, the two's complement of no byte,
+    // are carried as clamp carries them.
+    let others: [&[u8]; 3] = [
+        &[0xf0, 0x43, 0x10, 0x01, 0x06, 40, 0xf7],
+        &[0xf0, 0x43, 0x10, 0x1a, 88, 1, 127, 0xf7],
+        &[0xf0, 0x43, 0x10, 0x18, 0x7f, 2, 0, 2, 44, 0xf7],
+    ];
+    for message in others {
+        let kept = read(message, keep);
+        assert!(kept.finding.is_some(), "{message:x?}");
+        assert_eq!(kept, read(message, Options::default()));
+    }
+}
+
 #[test]
 fn what_is_of_no_kind_read_is_refused() {
     let unsupported: [&[u8]; 33] = [

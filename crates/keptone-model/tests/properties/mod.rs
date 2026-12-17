@@ -89,9 +89,11 @@ pub fn read_syx(input: &[u8]) {
 
 /// A file read under `keep`, message by message against the same file read
 /// under `clamp`: each message refused alike, or read alike, with the same
-/// findings, and each dump, whose numbers beyond their scales `keep` holds
-/// where `clamp` holds their scales' ends, written as the same bytes, which
-/// hold numbers on their scales alone.
+/// findings; each dump, whose numbers beyond their scales `keep` holds where
+/// `clamp` holds their scales' ends, written as the same bytes, which hold
+/// numbers on their scales alone; and each parameter change the same but for
+/// a number's step beyond its scale, which `keep` carries as it came, so that
+/// it is written back as it was read.
 fn kept_as_clamped(input: &[u8], accept_bad_checksum: bool) {
     let read = |out_of_range| {
         let options = Options {
@@ -104,10 +106,18 @@ fn kept_as_clamped(input: &[u8], accept_bad_checksum: bool) {
     assert_eq!(kept.len(), clamped.len());
     for (kept, clamped) in kept.into_iter().zip(clamped) {
         assert_eq!((kept.offset, kept.length), (clamped.offset, clamped.length));
+        let read = &input[kept.offset..kept.offset + kept.length];
         match (kept.result, clamped.result) {
             (Ok(Sysex::Dump(kept)), Ok(Sysex::Dump(clamped))) => {
                 assert_eq!((kept.channel, &kept.findings), (clamped.channel, &clamped.findings));
                 assert_eq!(written(&kept).0, written(&clamped).0);
+            }
+            (Ok(Sysex::Change(kept)), Ok(Sysex::Change(clamped))) => {
+                assert_eq!((kept.channel, kept.finding), (clamped.channel, clamped.finding));
+                if kept.change != clamped.change {
+                    assert!(kept.finding.is_some());
+                    assert_eq!(syx::write_change(kept.channel, kept.change), read);
+                }
             }
             (kept, clamped) => assert_eq!(kept, clamped),
         }
