@@ -41,10 +41,6 @@ SEED = 0x7069746368
 RANDOM = 400
 LARGEST = sys.float_info.max
 
-# keptone-engine's constants of the detune law: the pitches of 12-TET's keys 0
-# and 127 at A4 = 440 Hz, correctly rounded.
-MEASURED_LOWEST = from_bits(0x40084039858000B3)
-MEASURED_HIGHEST = from_bits(0x402B3AB90C0AAAD7)
 FIXED_DETUNE_STEP = Fraction(13457, 1 << 24)
 
 # The head of the file written, which names its copyright holder and license as
@@ -184,14 +180,96 @@ def ratios(randoms: Iterator[int]) -> Iterator[Line]:
         yield ["ratio", coarse, fine, *double_double(saturated(ratio_of(Fraction(coarse), Fraction(fine))))]
 
 
+def detune_of(detune: float, pitch: float) -> mpmath.mpf:
+    """The detune law of the ratio mode at a pitch, taken at binary64's largest
+    finite number beyond it."""
+    p = mpmath.mpf(pitch)
+    return saturated(mpmath.mpf("0.0209") * mpmath.exp(-mpmath.mpf("0.396") * p) * p * (mpmath.mpf(detune) - 7) / 7)
+
+
+ABOVE_7 = 7.0 + 2.0**-50
+BELOW_7 = 7.0 - 2.0**-50
+LEAST = from_bits(1)
+DESIGNED_DETUNES = [
+    # Around the magnitudes of the pitch from which keptone-engine forms the
+    # product as it stands, 2^-1000 and 14, and down to 1 Hz and below.
+    (14.0, 14.0),
+    (14.0, math.nextafter(14.0, 15.0)),
+    (14.0, -14.0),
+    (0.0, math.nextafter(-14.0, -15.0)),
+    (14.0, 2.0**-1000),
+    (14.0, math.nextafter(2.0**-1000, 0.0)),
+    (14.0, -(2.0**-1000)),
+    (14.0, 0.0),
+    (0.0, -0.0),
+    (14.0, 1.0),
+    (14.0, -1.0),
+    (14.0, 1 / 0.396),
+    (3.5, -5.0),
+    (14.0, -13.0),
+    # Tiny pitches with a detune far beyond its scale, and products that leave
+    # the normal numbers within the pitches formed as they stand.
+    (sys.float_info.max, LEAST),
+    (sys.float_info.max, 2.0**-1001),
+    (sys.float_info.max, 1.5 * 2.0**-1000),
+    (-sys.float_info.max, 1e-310),
+    (ABOVE_7, 2.0**-999),
+    (BELOW_7, -(2.0**-999)),
+    (sys.float_info.max, -14.0),
+    (-sys.float_info.max, -14.0),
+    (sys.float_info.max, -13.0),
+    (sys.float_info.max, 13.0),
+    (sys.float_info.max, 1e-5),
+    # Low pitches, where the exponential leaves binary64 and a detune near 7
+    # brings the product back.
+    (ABOVE_7, -20.0),
+    (ABOVE_7, -100.0),
+    (BELOW_7, -1000.0),
+    (ABOVE_7, -1790.0),
+    (ABOVE_7, -1850.0),
+    (BELOW_7, -1870.0),
+    (ABOVE_7, -1880.0),
+    (14.0, -1790.0),
+    (14.0, -1792.4),
+    (0.0, -1793.0),
+    (-1e300, -1800.0),
+    (ABOVE_7, -3700.0),
+    (ABOVE_7, -7169.0),
+    (ABOVE_7, -7170.0),
+    (14.0, -1e300),
+    (0.0, -sys.float_info.max),
+    # High pitches, where the exponential falls below binary64's subnormals and
+    # a detune far beyond its scale brings the product back, and subnormal
+    # detunes.
+    (14.0, 20.0),
+    (14.0, 100.0),
+    (14.0, 1000.0),
+    (14.0, 1860.0),
+    (14.0, 1870.0),
+    (14.0, 1880.0),
+    (0.0, 1885.0),
+    (14.0, 1890.0),
+    (1e300, 2000.0),
+    (sys.float_info.max, 3000.0),
+    (sys.float_info.max, 3600.0),
+    (-sys.float_info.max, 3650.0),
+    (sys.float_info.max, 3700.0),
+    (sys.float_info.max, 7169.0),
+    (sys.float_info.max, 7170.0),
+    (14.0, sys.float_info.max),
+    (0.0, 1e300),
+    (sys.float_info.max, sys.float_info.max),
+]
+
+
 def detunes(randoms: Iterator[int]) -> Iterator[Line]:
-    """The detune of the ratio mode, its pitch taken within the measured ones."""
+    """The detune of the ratio mode at random, and where its product leaves
+    binary64's normal numbers or comes back to them."""
     for _ in range(RANDOM):
         detune, pitch = draw(randoms, 0.0, 14.0, (-60, 1023)), draw(randoms, -5.0, 20.0, (-60, 1023))
-        clamped = mpmath.mpf(min(max(pitch, MEASURED_LOWEST), MEASURED_HIGHEST))
-        exponential = mpmath.exp(-mpmath.mpf("0.396") * clamped)
-        value = mpmath.mpf("0.0209") * exponential * clamped * (mpmath.mpf(detune) - 7) / 7
-        yield ["detune", detune, pitch, *double_double(value)]
+        yield ["detune", detune, pitch, *double_double(detune_of(detune, pitch))]
+    for detune, pitch in DESIGNED_DETUNES:
+        yield ["detune", detune, pitch, *double_double(detune_of(detune, pitch))]
 
 
 def fixed(randoms: Iterator[int]) -> Iterator[Line]:

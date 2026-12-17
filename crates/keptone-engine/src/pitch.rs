@@ -21,9 +21,10 @@
 
 use core::f64::consts::LOG2_10;
 
+use keptone_math::eft::two_product;
 use keptone_math::{MinMax, exp2, log2};
 
-use crate::binary64::{finite, scaled, split};
+use crate::binary64::{finite, normalized, scaled, split};
 
 pub mod phase;
 
@@ -163,35 +164,71 @@ pub fn ratio(coarse: f64, fine: f64) -> f64 {
     finite(rho * ((100.0 + fine) / 100.0))
 }
 
-/// The lowest pitch at which MSFA's detune law was measured, 12-TET's key 0 at
-/// A4 = 440 Hz: log₂ 440 − 69/12, correctly rounded (MATH §2.2).
-const MEASURED_LOWEST: f64 = f64::from_bits(0x4008_4039_8580_00b3); // 3.0313597135246595
-
-/// The highest, key 127: log₂ 440 + 58/12, correctly rounded.
-const MEASURED_HIGHEST: f64 = f64::from_bits(0x402b_3ab9_0c0a_aad7); // 13.614693046857992
-
 /// 0.396/ln 2, correctly rounded: e^(−0.396p) = 2^(−p·0.396/ln 2).
 const DETUNE_SLOPE: f64 = f64::from_bits(0x3fe2_4826_1ced_3698); // 0.5713072361920295
+
+/// 0.396/ln 2 − [`DETUNE_SLOPE`], correctly rounded: the two within 9·10⁻³⁵ of
+/// 0.396/ln 2 relatively.
+const DETUNE_SLOPE_LOW: f64 = f64::from_bits(0x3c66_aec4_3f5e_df66); // 9.837045240808939e-18
 
 /// 0.0209/7, correctly rounded.
 const DETUNE_SCALE: f64 = f64::from_bits(0x3f68_757f_26cb_833f); // 0.0029857142857142856
 
+/// The least and the greatest magnitude of a pitch at which [`detune`] forms
+/// its product as it stands, 2⁻¹⁰⁰⁰ and 14: there the exponent −0.396p/ln 2 is
+/// at most 8 in magnitude, and 0.0209/7·2^(−0.396p/ln 2)·p lies from 2⁻¹⁰⁰⁹ to
+/// 11 in magnitude, normal.
+const DIRECT_LEAST: f64 = f64::from_bits((1023 - 1000) << 52);
+const DIRECT_MOST: f64 = 14.0;
+
+/// Where the exponent −0.396p/ln 2 exceeds this in magnitude, δ lies beyond
+/// binary64's largest finite number or below half its least subnormal, whatever
+/// DETUNE − 7 is but 0: beyond 2103 already, where |p| ≥ 3681 and
+/// 2^(−0.396p/ln 2)·|p|·0.0209/7 is above 2²⁰⁵⁶ or below 2⁻²⁰⁹⁹, against
+/// 2⁻⁵⁰ ≤ |DETUNE − 7| < 2¹⁰²⁴.
+const DETUNE_EXPONENT_HELD: f64 = 4096.0;
+
 /// δ of MATH §2.2, in octaves: MSFA's detune law \[MSFA `osc_freq`\],
 /// 0.0209·e^(−0.396p)·p·(DETUNE − 7)/7, at the pitch p = tuning(k′) of the key
-/// without its modulation, taken within the pitches at which the law was
-/// measured, 12-TET's keys 0 to 127 at A4 = 440 Hz, so that it stays finite
-/// beyond them. The law is provisional (VERIFICATION V2).
+/// without its modulation. The law was measured at the pitches of 12-TET's
+/// keys 0 to 127 at A4 = 440 Hz and holds as written at every other: above
+/// them it falls on toward 0, and below them it is 0 at 1 Hz and turns the
+/// other way below, without bound; a δ beyond binary64's largest finite number
+/// is taken at it, with its sign (MATH §0.5). The law is provisional
+/// (VERIFICATION V2).
 ///
-/// Within 18u of δ relatively, but for terms of the order of u²: the
-/// exponent −0.396p/ln 2, at most 7.78 in magnitude within the clamp, carries
-/// the roundings of its constant and of its product, 15.56u of it at most,
-/// which 2^x turns into 10.79u of the exponential, beside exp2's 0.93 ulp of
-/// it, 1.86u; then the constant 0.0209/7, the three products and
-/// DETUNE − 7, which is exact from 3.5 to 14, u each.
+/// Within 18u of δ relatively and 2⁻¹⁰⁷⁵ absolutely, the second only where δ
+/// lies among the subnormals, but for terms of the order of u². Where
+/// 2⁻¹⁰⁰⁰ ≤ |p| ≤ 14 the product is formed as it stands, its one rounding
+/// beyond the normal numbers the last: the exponent −0.396p/ln 2, at most 8 in
+/// magnitude there, carries the roundings of its constant and of its product,
+/// 16u of it at most, which 2^x turns into 11.09u of the exponential, beside
+/// exp2's 0.93 ulp of it, 1.86u; then the constant 0.0209/7, the three
+/// products and DETUNE − 7, u each. Elsewhere no factor leaves binary64 where δ
+/// lies within it: the exponent is formed by a two-product of p and the
+/// constant as a double-double, its integer part and the exponents of p and
+/// of DETUNE − 7 are summed apart and taken last by an exact scaling, and the
+/// rest is within 7.3u: the exponent's part, within 1/2 + 2⁻⁴⁰ in magnitude and
+/// rounded once at u/2 of it, 0.35u of the exponential, exp2's 1.86u, the
+/// constant, the three products and DETUNE − 7.
 #[must_use]
 pub fn detune(detune: f64, pitch: f64) -> f64 {
-    let p = pitch.clamp(MEASURED_LOWEST, MEASURED_HIGHEST);
-    DETUNE_SCALE * exp2(-DETUNE_SLOPE * p) * p * (detune - 7.0)
+    let steps = detune - 7.0;
+    if (DIRECT_LEAST..=DIRECT_MOST).contains(&pitch.abs()) {
+        return finite(DETUNE_SCALE * exp2(-DETUNE_SLOPE * pitch) * pitch * steps);
+    }
+    let ((pitch_part, pitch_octaves), (steps_part, steps_octaves)) = (normalized(pitch), normalized(steps));
+    let (high, low) = two_product(-DETUNE_SLOPE, pitch);
+    let (whole, part) = if high.abs() <= DETUNE_EXPONENT_HELD {
+        let whole = high.round_ties_even();
+        (whole, (high - whole) + DETUNE_SLOPE_LOW.mul_add(-pitch, low))
+    } else {
+        (DETUNE_EXPONENT_HELD.copysign(high), 0.0)
+    };
+    scaled(
+        DETUNE_SCALE * exp2(part) * pitch_part * steps_part,
+        whole + pitch_octaves + steps_octaves,
+    )
 }
 
 /// How the detune moves an operator in the fixed mode (MATH §2.3,

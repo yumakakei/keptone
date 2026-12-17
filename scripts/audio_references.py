@@ -74,7 +74,7 @@ from evaluation_references import Graph, bracketed, read_algorithms
 from level_references import offset as level_offset
 from lfo_references import Lfo
 from peg_references import Envelope
-from pitch_references import MEASURED_HIGHEST, MEASURED_LOWEST, ratio_of
+from pitch_references import ratio_of
 from rate_references import (
     GRID,
     LevelPart,
@@ -1058,8 +1058,6 @@ def main() -> None:
     """Writes the file."""
     mpmath.mp.prec = 400
     rate_references.LOG2_A4 = mpmath.log(440, 2)
-    rate_references.LOWEST = mpmath.mpf(MEASURED_LOWEST)
-    rate_references.HIGHEST = mpmath.mpf(MEASURED_HIGHEST)
     out = [HEADER.rstrip("\n")]
     for name, *numbers in lines():
         out.append(" ".join([str(name), *(f"{to_bits(float(x)):016x}" for x in numbers)]))

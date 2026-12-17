@@ -62,7 +62,7 @@ from envelope_references import Envelope as OperatorEnvelope
 from level_references import offset as level_offset
 from lfo_references import MASK, Lfo, streams
 from peg_references import Envelope
-from pitch_references import FIXED_DETUNE_STEP, MEASURED_HIGHEST, MEASURED_LOWEST, phi
+from pitch_references import FIXED_DETUNE_STEP, phi
 from portamento_references import Glide, kappa, kappa_error
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,8 +109,6 @@ type Line = list[str | float]
 type Value = tuple[mpmath.mpf, mpmath.mpf]
 
 LOG2_A4 = mpmath.mpf(0)
-LOWEST = mpmath.mpf(0)
-HIGHEST = mpmath.mpf(0)
 
 
 def ulps() -> mpmath.mpf:
@@ -184,10 +182,9 @@ def detuned(detune: float, pitch: Value) -> Value:
     pitch's, the detune's 18u of itself and its change with the pitch's error, and the sum's."""
     u = ulps()
     p, p_error = pitch
-    clamped = min(max(p, LOWEST), HIGHEST)
     scale = mpmath.mpf("0.0209") * (exact(detune) - 7) / 7
-    delta = scale * mpmath.exp(-mpmath.mpf("0.396") * clamped) * clamped
-    slope = 0 if clamped != p else abs(scale * mpmath.exp(-mpmath.mpf("0.396") * p) * (1 - mpmath.mpf("0.396") * p))
+    delta = scale * mpmath.exp(-mpmath.mpf("0.396") * p) * p
+    slope = abs(scale * mpmath.exp(-mpmath.mpf("0.396") * p) * (1 - mpmath.mpf("0.396") * p))
     total = p + delta
     return total, p_error + 18 * u * abs(delta) + slope * p_error + u * abs(total)
 
@@ -920,10 +917,9 @@ def scenarios(randoms: Iterator[int]) -> Iterator[Line]:
 
 def main() -> None:
     """Writes the file."""
-    global LOG2_A4, LOWEST, HIGHEST  # noqa: PLW0603
+    global LOG2_A4  # noqa: PLW0603
     mpmath.mp.prec = 400
     LOG2_A4 = mpmath.log(440, 2)
-    LOWEST, HIGHEST = mpmath.mpf(MEASURED_LOWEST), mpmath.mpf(MEASURED_HIGHEST)
     randoms = splitmix64(SEED)
     out = [HEADER.rstrip("\n")]
     for name, *numbers in itertools.chain(scenarios(randoms), level_scenarios(randoms)):

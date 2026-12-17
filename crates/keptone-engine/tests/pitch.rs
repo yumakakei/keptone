@@ -30,6 +30,12 @@ const WHOLE_TWELFTHS: f64 = 54_043_195_528_445_952.0;
 /// far below this share of them.
 const SECOND_ORDER: f64 = 1.0 + 1e-9;
 
+/// 2⁻¹⁰⁷³, beside a detune's relative bound: the detune's own 2⁻¹⁰⁷⁵ where it
+/// is subnormal, and its reference's high part, rounded there to 53 bits and
+/// then to the subnormals', within 2⁻¹⁰⁷⁵(1 + 2⁻⁵¹) of it, its low part then
+/// within 2⁻¹⁰⁷⁴ of the rest.
+const SUBNORMAL_DETUNE: f64 = f64::from_bits(2);
+
 /// 2^k for k in the normal range, from its bits.
 fn power_of_two(k: i32) -> f64 {
     f64::from_bits(u64::try_from(1023 + k).expect("a normal power of two") << 52)
@@ -181,7 +187,7 @@ fn ratios_and_detunes_within_their_bounds() {
     check(
         "detune",
         |x| detune(x[0], x[1]),
-        |_, delta| 18.0 * U * delta.abs() * SECOND_ORDER,
+        |_, delta| 18.0 * U * delta.abs() * SECOND_ORDER + SUBNORMAL_DETUNE,
     );
 }
 
@@ -258,10 +264,21 @@ fn the_laws_give_these_exactly() {
     // Just below 0, where C − ⌊C⌋ would round to 1 and φ to 0, it is exact.
     let phi = 3.0 * 1e-20;
     assert_eq!(fixed_pitch(-1e-20, 0.0, 7.0, FixedDetune::None), LOG2_10 * phi);
-    // The detunes at and around 7.
-    for pitch in [-100.0, 3.0, 8.78, 20.0] {
+    // The detunes at and around 7, and at 1 Hz, where the law is 0 at every
+    // pitch and every DETUNE, however far beyond binary64 its exponential lies.
+    for pitch in [-f64::MAX, -1e300, -100.0, -1e-310, 3.0, 8.78, 20.0, 1e300, f64::MAX] {
         assert_eq!(detune(7.0, pitch), 0.0);
     }
+    for value in [-f64::MAX, 0.0, 14.0, f64::MAX] {
+        assert_eq!(detune(value, 0.0), 0.0);
+    }
+    // Below 1 Hz the law turns the detune the other way, and far below it the
+    // detune is taken at binary64's largest finite number, with its sign; far
+    // above 1 Hz it is 0.
+    assert!(detune(14.0, -1.0) < 0.0 && detune(0.0, -1.0) > 0.0);
+    assert_eq!(detune(14.0, -1e300), -f64::MAX);
+    assert_eq!(detune(0.0, -f64::MAX), f64::MAX);
+    assert_eq!(detune(f64::MAX, f64::MAX), 0.0);
     assert_eq!(fixed_detune(3.0, FixedDetune::Msfa), 0.0);
     assert_eq!(fixed_detune(14.0, FixedDetune::Msfa), 7.0 * 13457.0 / 16_777_216.0);
     assert_eq!(fixed_detune(0.0, FixedDetune::Symmetric), -7.0 * 13457.0 / 16_777_216.0);
