@@ -226,8 +226,9 @@ impl Function {
         }
     }
 
-    /// The step of a parameter, as a parameter change carries it: its value
-    /// rounded by `rounding`.
+    /// The step of a parameter on its scale, as a parameter change carries it
+    /// under `syx.export_out_of_range = clamp`: its value rounded by
+    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
     pub fn step(&self, parameter: FunctionParameter, rounding: Rounding) -> u8 {
         rounding.apply(self.value(parameter)).min(parameter.largest())

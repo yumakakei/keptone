@@ -159,11 +159,9 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             // settings, the rate, the parts and the input, is the one that the
             // seeds of tests/finiteness.rs's edges were found with.
             "feedback.substep_factor" => Value::Integer(1 + Random(random.0 ^ 0x6a09_e667_f3bc_c908).below(3)),
-            // The series' and the equaliser's at their defaults, drawing
-            // nothing.
             // The default or `reject`, a choice of two, as when the seeds of
-            // tests/finiteness.rs's edges were found: `keep`, the third, which
-            // the engine never reads, would change what they draw.
+            // tests/finiteness.rs's edges were found: a choice of the three,
+            // none of which the engine reads, would change what they draw.
             "syx.out_of_range" => {
                 if random.one_in(3) {
                     continue;
@@ -174,11 +172,14 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
                     Value::Choice(1)
                 }
             }
+            // The series', the equaliser's, the flush's and the export's at
+            // their defaults, drawing nothing.
             "feedback.series_taper"
             | "feedback.series_blend"
             | "adaa.droop_eq_max_db"
             | "adaa.droop_eq_tolerance_db"
-            | "engine.flush_below" => continue,
+            | "engine.flush_below"
+            | "syx.export_out_of_range" => continue,
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),

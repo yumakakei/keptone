@@ -21,7 +21,7 @@ use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::state::{self, State};
 use keptone_model::syx::{self, Channel};
-use keptone_model::voice::{Rounding, Value as Parameter, Voice};
+use keptone_model::voice::{Value as Parameter, Voice};
 use keptone_tools::render::{self, Blocks, Error, Options, Source, UNCOMPUTED};
 use keptone_tools::wav::{self, Format};
 
@@ -37,7 +37,7 @@ fn options(more: &[&str]) -> Options {
 
 /// A single voice's dump.
 fn single(voice: &Voice) -> Vec<u8> {
-    syx::write_voice(voice, Channel::new(0).expect("a channel"), Rounding::Nearest).0
+    syx::write_voice(voice, Channel::new(0).expect("a channel"), syx::Export::default()).0
 }
 
 /// VOICE INIT, every operator audible at OL 70, so that the note is heard
@@ -357,7 +357,7 @@ fn a_bank_s_voice_and_a_state_s_parts_play() {
             Parameter::new(60.0 + f64::from(u8::try_from(place).expect("a place"))).expect("a value");
         voice
     });
-    let bank = syx::write_bank(&voices, Channel::new(0).expect("a channel"), Rounding::Nearest).0;
+    let bank = syx::write_bank(&voices, Channel::new(0).expect("a channel"), syx::Export::default()).0;
     let fifth = rendered(Source::Syx(&bank), &options(&["--hold", "0.2", "--voice", "5"]));
     assert!(fifth == rendered(Source::Syx(&single(&voices[4])), &options(&["--hold", "0.2"])));
     assert!(fifth != rendered(Source::Syx(&bank), &options(&["--hold", "0.2"])));
@@ -669,7 +669,7 @@ fn a_file_plays_the_dump_that_dump_names() {
             Parameter::new(50.0 + f64::from(u8::try_from(place).expect("a place"))).expect("a value");
         voice
     });
-    let bank = syx::write_bank(&voices, Channel::new(0).expect("a channel"), Rounding::Nearest).0;
+    let bank = syx::write_bank(&voices, Channel::new(0).expect("a channel"), syx::Export::default()).0;
     let change = [0xF0, 0x43, 0x10, 0x00, 0x05, 0x10, 0xF7];
     let supplement = [&[0xF0, 0x43, 0x00, 0x05, 0x00, 0x31][..], &[0; 49], &[0x00, 0xF7]].concat();
     let file = [&change[..], &supplement, &single(&first), &bank, &single(&second)].concat();

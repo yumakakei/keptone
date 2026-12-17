@@ -340,9 +340,9 @@ impl Performance {
         }
     }
 
-    /// The step of a parameter, as a dump or a parameter change carries it: its
-    /// value rounded by `rounding`, a value beyond the parameter's scale taken
-    /// as its nearer end.
+    /// The step of a parameter on its scale, as a dump or a parameter change
+    /// carries it under `syx.export_out_of_range = clamp`: its value rounded by
+    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
     pub fn step(&self, parameter: PerformanceParameter, rounding: Rounding) -> u8 {
         rounding.apply(self.value(parameter)).min(parameter.largest())
@@ -1105,9 +1105,10 @@ impl FractionalScaling {
         }
     }
 
-    /// The step of a parameter, as a dump or a parameter change carries it: its
-    /// value rounded by `rounding`, the offset's in two's complement, and a
-    /// value beyond its scale taken as the scale's nearer end.
+    /// The step of a parameter, as a dump carries it, and a parameter change
+    /// under `syx.export_out_of_range = clamp`: its value rounded by
+    /// `rounding`, the offset's in two's complement, and a value beyond its
+    /// scale taken as the scale's nearer end.
     #[must_use]
     pub fn step(&self, parameter: ScalingParameter, rounding: Rounding) -> u8 {
         let scaling = &self.operators[parameter.place()];

@@ -101,8 +101,10 @@ impl<const MAX: u8> Value<MAX> {
 }
 
 /// How a value between steps becomes a step where only steps can be written,
-/// as in a dump: the setting `syx.export_rounding` (docs/MATH.md §17). A value
-/// beyond the scale becomes its nearer end, whichever the rounding.
+/// as in a dump: the setting `syx.export_rounding` (docs/MATH.md §17). How far
+/// beyond its scale a number is written is the setting
+/// `syx.export_out_of_range`'s ([`crate::syx::Export`]); a value beyond the
+/// steps written becomes the nearer of them, whichever the rounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Rounding {
     /// To the nearest step, and a value halfway between two steps to the even
@@ -680,9 +682,9 @@ impl Voice {
         }
     }
 
-    /// The step of a parameter, as a dump or a parameter change carries it: its
-    /// value rounded by `rounding`, a value beyond the parameter's scale taken
-    /// as its nearer end.
+    /// The step of a parameter on its scale, as a dump or a parameter change
+    /// carries it under `syx.export_out_of_range = clamp`: its value rounded by
+    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
     pub fn step(&self, parameter: Parameter, rounding: Rounding) -> u8 {
         rounding.apply(self.value(parameter)).min(parameter.largest())

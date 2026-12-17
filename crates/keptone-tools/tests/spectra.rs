@@ -25,7 +25,7 @@ use std::ffi::OsString;
 
 use keptone_math::{MinMax, cos2pi, sin2pi};
 use keptone_model::syx::{self, Channel};
-use keptone_model::voice::{Algorithm, Rounding, Value as Parameter, Voice};
+use keptone_model::voice::{Algorithm, Value as Parameter, Voice};
 use keptone_tools::render::{self, Frames, Source};
 
 /// u = 2⁻⁵³.
@@ -72,7 +72,7 @@ fn bright() -> Vec<u8> {
     let modulator = &mut voice.operators[1];
     modulator.output_level = Parameter::new(90.0).expect("a value");
     modulator.coarse = Parameter::new(3.0).expect("a value");
-    syx::write_voice(&voice, Channel::new(0).expect("a channel"), Rounding::Nearest).0
+    syx::write_voice(&voice, Channel::new(0).expect("a channel"), syx::Export::default()).0
 }
 
 /// The note's frames at a rate, mono, its key held 50 ms, 15/300 s, the

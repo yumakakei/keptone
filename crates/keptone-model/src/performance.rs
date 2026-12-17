@@ -398,8 +398,9 @@ impl Performance {
         }
     }
 
-    /// The step of a parameter, as a dump carries it: its value rounded by
-    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
+    /// The step of a parameter on its scale, as a dump carries it under
+    /// `syx.export_out_of_range = clamp`: its value rounded by `rounding`, a
+    /// value beyond the parameter's scale taken as its nearer end.
     #[must_use]
     pub fn step(&self, parameter: PerformanceParameter, rounding: Rounding) -> u8 {
         rounding.apply(self.value(parameter)).min(parameter.largest())
@@ -471,6 +472,19 @@ impl PerformanceParameter {
     /// Every parameter, in the order of their numbers.
     pub fn all() -> impl Iterator<Item = Self> {
         (0..Self::COUNT).map(Self)
+    }
+
+    /// Whether it is a number, a side's pitch bend range and step, portamento
+    /// time, sensitivity or attenuation, which take any finite value
+    /// (docs/MATH.md §0.5), and which a dump read under
+    /// `syx.out_of_range = keep` holds beyond its scale as it came
+    /// (docs/DESIGN.md §11.2).
+    #[must_use]
+    pub fn is_number(self) -> bool {
+        match self.field() {
+            Field::Side(_, field) => field.is_number(),
+            Field::VoiceSelect | Field::Name(_) | Field::Unnamed(_) => false,
+        }
     }
 
     /// The largest step it takes: as \[TX7-MANUAL\] gives it for a named

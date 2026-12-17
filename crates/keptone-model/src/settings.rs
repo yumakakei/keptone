@@ -153,7 +153,7 @@ const fn count(name: &'static str, least: u64, default: u64) -> Spec {
 const FLUSH_BELOW: f64 = f64::from_bits(0x20b0_0000_0000_0000);
 
 /// How many settings there are.
-pub const COUNT: usize = 58;
+pub const COUNT: usize = 59;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -243,6 +243,7 @@ pub const SPECS: [Spec; COUNT] = [
     number("adaa.droop_eq_max_db", Bounds::Positive, 6.0),
     number("adaa.droop_eq_tolerance_db", Bounds::Positive, 0.01),
     number("engine.flush_below", Bounds::NonNegative, FLUSH_BELOW),
+    choice("syx.export_out_of_range", &["keep", "clamp"]),
 ];
 
 /// The number of a setting of a name, if one has it.

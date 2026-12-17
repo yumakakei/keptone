@@ -23,7 +23,9 @@
 
 mod common;
 
-use common::{SplitMix64, random_dx7ii_performance, random_dx7s_system_setup, random_system_setup, universal};
+use common::{
+    SplitMix64, clamping, keeping, random_dx7ii_performance, random_dx7s_system_setup, random_system_setup, universal,
+};
 use keptone_model::dx7ii::{
     Channels, FootSwitchAssign, Index, KeyFilter, PanAssign, PanMode, Performance, PerformanceParameter, PlayMode,
     ProgramChangeMode, Protect, SliderSwitches, SystemParameter, SystemSetup,
@@ -221,7 +223,7 @@ fn the_dx7s_system_setup() {
             panic!("not the DX7s's system set-up");
         };
         assert_eq!(findings, []);
-        let written = syx::write_dx7s_system_setup(&setup, channel(on), Rounding::Nearest);
+        let written = syx::write_dx7s_system_setup(&setup, channel(on), keeping(Rounding::Nearest));
         assert_eq!(written, (message, Vec::new()));
     }
     // Written from the DX7II's, it reports the bytes without a name that are
@@ -232,7 +234,7 @@ fn the_dx7s_system_setup() {
     steps[36] = 1;
     let (mut setup, _) = setup_of(&universal(0, SYSTEM, &steps), STRICT);
     setup.master_tune = Value::new(63.5).expect("a tune");
-    let (written, lost) = syx::write_dx7s_system_setup(&setup, channel(0), Rounding::Nearest);
+    let (written, lost) = syx::write_dx7s_system_setup(&setup, channel(0), keeping(Rounding::Nearest));
     let parameter = |byte| SystemParameter::new(byte).expect("a parameter");
     assert_eq!(lost, [parameter(20), parameter(36), parameter(37)]);
     assert_eq!(written.len(), 103);
@@ -249,12 +251,12 @@ fn dumps_come_back_byte_for_byte() {
         let message = universal(on, EDIT, &random_dx7ii_performance(&mut random));
         let (performance, findings) = performance_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_dx7ii_performance(&performance, channel(on), Rounding::Nearest);
+        let written = syx::write_dx7ii_performance(&performance, channel(on), keeping(Rounding::Nearest));
         assert_eq!(written, (message, Vec::new()));
         let message = universal(on, SYSTEM, &random_system_setup(&mut random));
         let (setup, findings) = setup_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_system_setup(&setup, channel(on), Rounding::Nearest);
+        let written = syx::write_system_setup(&setup, channel(on), keeping(Rounding::Nearest));
         assert_eq!(written, (message, Vec::new()));
     }
     for round in 0..20_u8 {
@@ -269,7 +271,7 @@ fn dumps_come_back_byte_for_byte() {
         for (steps, performance) in steps.iter().zip(performances.iter()) {
             assert_eq!(performance_of(&universal(on, EDIT, steps), STRICT).0, *performance);
         }
-        let written = syx::write_dx7ii_performances(&performances, channel(on), Rounding::Nearest);
+        let written = syx::write_dx7ii_performances(&performances, channel(on), keeping(Rounding::Nearest));
         assert_eq!(written, (message, Vec::new()));
     }
 }
@@ -342,10 +344,16 @@ fn numbers_beyond_their_scales_are_kept() {
         [9.0_f64, 60.0, 120.0, 110.0].map(f64::to_bits)
     );
     assert_eq!(kept.play_mode, clamped.play_mode);
-    let (written, rounded) = syx::write_dx7ii_performance(&kept, Channel::default(), Rounding::Nearest);
+    // Written as the writers write by default, each number as it was read,
+    // and the play mode at its largest, as clamp took it.
+    let (written, rounded) = syx::write_dx7ii_performance(&kept, Channel::default(), keeping(Rounding::Nearest));
+    steps[0] = 2;
+    assert_eq!((written, rounded), (universal(0, EDIT, &steps), Vec::new()));
+    // Written under clamp, the bytes of the performance as clamp read it.
+    let (written, rounded) = syx::write_dx7ii_performance(&kept, Channel::default(), clamping(Rounding::Nearest));
     assert_eq!(
         written,
-        syx::write_dx7ii_performance(&clamped, Channel::default(), Rounding::Nearest).0
+        syx::write_dx7ii_performance(&clamped, Channel::default(), keeping(Rounding::Nearest)).0
     );
     let parameters = [6, 13, 16, 27].map(|number| (0, PerformanceParameter::new(number).expect("a parameter")));
     assert_eq!(rounded, parameters);
@@ -496,13 +504,13 @@ fn names_and_values_between_steps() {
     let mut random = SplitMix64(54);
     let (mut performance, _) = performance_of(&universal(0, EDIT, &random_dx7ii_performance(&mut random)), STRICT);
     performance.total_volume = Value::new(80.5).expect("a volume");
-    let (written, rounded) = syx::write_dx7ii_performance(&performance, channel(0), Rounding::Floor);
+    let (written, rounded) = syx::write_dx7ii_performance(&performance, channel(0), keeping(Rounding::Floor));
     let volume = PerformanceParameter::new(16).expect("a parameter");
     assert_eq!(rounded, [(0, volume)]);
     assert_eq!(written[16 + 16], 80);
     let (mut setup, _) = setup_of(&universal(0, SYSTEM, &random_system_setup(&mut random)), STRICT);
     setup.master_tune = Value::new(63.5).expect("a tune");
-    let (written, rounded) = syx::write_system_setup(&setup, channel(0), Rounding::Nearest);
+    let (written, rounded) = syx::write_system_setup(&setup, channel(0), keeping(Rounding::Nearest));
     assert_eq!(rounded, [SystemParameter::new(37).expect("a parameter")]);
     assert_eq!(written[16 + 37], 64);
 }
@@ -518,18 +526,28 @@ fn far<const MAX: u8>(above: bool) -> Value<MAX> {
     Value::new(if above { 1e300 } else { -f64::MAX }).expect("a finite number")
 }
 
-/// The end of a scale that a number beyond it is written as.
+/// The end of a scale that a number beyond it is written as under
+/// `syx.export_out_of_range = clamp`.
 fn end<const MAX: u8>(above: bool) -> Value<MAX> {
     Value::from_step(if above { MAX } else { 0 }).expect("a step")
 }
 
+/// What a number beyond its scale is written as in a byte under
+/// `syx.export_out_of_range = keep`: 0 below the scale, and 127 above it.
+fn byte_end<const MAX: u8>(above: bool) -> Value<MAX> {
+    Value::new(if above { 127.0 } else { 0.0 }).expect("a step")
+}
+
 #[test]
-fn values_beyond_their_scales_are_written_as_their_ends() {
+fn values_beyond_their_scales_are_written_as_far_as_their_bytes_hold_them() {
     // Every number of a performance and of the system set-up far beyond its
-    // scale, above it or below it (docs/MATH.md §0.5).
+    // scale, above it or below it (docs/MATH.md §0.5), written as 0 below it
+    // and, above it, as a byte's 127 where the writers keep it and as the
+    // scale's end where they clamp it.
     let mut random = SplitMix64(91);
     let (mut performance, _) = performance_of(&universal(0, EDIT, &random_dx7ii_performance(&mut random)), STRICT);
-    let mut expected = performance.clone();
+    let mut kept = performance.clone();
+    let mut clamped = performance.clone();
     performance.dual_detune = far(true);
     performance.soft_pedal_range = far(false);
     performance.note_shift_a = far(true);
@@ -537,33 +555,41 @@ fn values_beyond_their_scales_are_written_as_their_ends() {
     performance.balance = far(true);
     performance.total_volume = far(false);
     performance.pan_range = far(true);
-    expected.dual_detune = end(true);
-    expected.soft_pedal_range = end(false);
-    expected.note_shift_a = end(true);
-    expected.note_shift_b = end(false);
-    expected.balance = end(true);
-    expected.total_volume = end(false);
-    expected.pan_range = end(true);
+    for (expected, keep) in [(&mut kept, true), (&mut clamped, false)] {
+        expected.dual_detune = if keep { byte_end(true) } else { end(true) };
+        expected.soft_pedal_range = end(false);
+        expected.note_shift_a = if keep { byte_end(true) } else { end(true) };
+        expected.note_shift_b = end(false);
+        expected.balance = if keep { byte_end(true) } else { end(true) };
+        expected.total_volume = end(false);
+        expected.pan_range = if keep { byte_end(true) } else { end(true) };
+        for place in 0..4 {
+            expected.pan_envelope.rates[place] = if keep { byte_end(true) } else { end(true) };
+            expected.pan_envelope.levels[place] = end(false);
+        }
+    }
     for place in 0..4 {
         performance.pan_envelope.rates[place] = far(true);
         performance.pan_envelope.levels[place] = far(false);
-        expected.pan_envelope.rates[place] = end(true);
-        expected.pan_envelope.levels[place] = end(false);
     }
     let (mut setup, _) = setup_of(&universal(0, SYSTEM, &random_system_setup(&mut random)), STRICT);
     for rounding in [Rounding::Nearest, Rounding::Floor] {
-        let (message, rounded) = syx::write_dx7ii_performance(&performance, channel(0), rounding);
-        assert!(is_sysex(&message));
-        assert_eq!(rounded.len(), 15);
-        let (back, findings) = performance_of(&message, STRICT);
-        assert_eq!((back, findings), (expected.clone(), Vec::new()));
-        for above in [true, false] {
-            setup.master_tune = far(above);
-            let (message, rounded) = syx::write_system_setup(&setup, channel(0), rounding);
+        for (export, expected) in [(keeping(rounding), &kept), (clamping(rounding), &clamped)] {
+            let (message, rounded) = syx::write_dx7ii_performance(&performance, channel(0), export);
             assert!(is_sysex(&message));
-            assert_eq!(rounded, [SystemParameter::new(37).expect("the master tune")]);
-            let (back, findings) = setup_of(&message, STRICT);
-            assert_eq!((back.master_tune, findings), (end(above), Vec::new()));
+            assert_eq!(rounded.len(), 15);
+            let (back, _) = performance_of(&message, KEEP);
+            assert_eq!(&back, expected);
+            // The master tune's scale, 0 to 127, fills its byte, which holds
+            // no more.
+            for above in [true, false] {
+                setup.master_tune = far(above);
+                let (message, rounded) = syx::write_system_setup(&setup, channel(0), export);
+                assert!(is_sysex(&message));
+                assert_eq!(rounded, [SystemParameter::new(37).expect("the master tune")]);
+                let (back, findings) = setup_of(&message, STRICT);
+                assert_eq!((back.master_tune, findings), (end(above), Vec::new()));
+            }
         }
     }
 }

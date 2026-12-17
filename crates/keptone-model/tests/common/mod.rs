@@ -71,6 +71,37 @@ pub fn largest(number: usize) -> u8 {
     }
 }
 
+/// The largest step that each of an operator's 21 parameters' fields holds in a
+/// packed voice \[DEXED-SYSEX\]: a byte of seven bits for R1 to R4, L1 to L4,
+/// the break point, the depths, the output level and the fine frequency; two
+/// bits for each curve; three for the rate scaling; two for the amplitude
+/// sensitivity and three for the velocity sensitivity; one for the mode; five
+/// for the coarse frequency; and four for the detune, 0–15, of its 0–14.
+const OPERATOR_PACKED_LARGEST: [u8; 21] = [
+    127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 3, 3, 7, 3, 7, 127, 1, 31, 127, 15,
+];
+
+/// The largest step that each of the voice's own 19 parameters' fields holds
+/// in a packed voice: a byte for the pitch envelope's rates and levels; five
+/// bits for the algorithm; three for the feedback and one for the oscillators'
+/// key sync; a byte for the LFO's speed, delay and depths; one bit for its key
+/// sync, three for its wave and three for the pitch sensitivity; and a byte for
+/// the transposition.
+const VOICE_PACKED_LARGEST: [u8; 19] = [
+    127, 127, 127, 127, 127, 127, 127, 127, 31, 7, 1, 127, 127, 127, 127, 1, 7, 7, 127,
+];
+
+/// The largest step that the field of the single-voice dump's byte of this
+/// number, below 155, holds in a packed voice: a step beyond its parameter's
+/// largest that it holds is a number's beyond its scale.
+pub fn packed_largest(number: usize) -> u8 {
+    match number {
+        0..126 => OPERATOR_PACKED_LARGEST[number % 21],
+        126..145 => VOICE_PACKED_LARGEST[number - 126],
+        _ => 0x7f,
+    }
+}
+
 /// The largest step of the voice parameter of this number, below 156, in a
 /// parameter change: a single-voice dump's, and for 155, which only a parameter
 /// change carries, the operators' switches, a bit each in the low six bits
@@ -710,4 +741,24 @@ pub fn random_tx802_system(random: &mut SplitMix64) -> Vec<u8> {
             _ => random.up_to(0x7f),
         })
         .collect()
+}
+
+/// How the writers write under `syx.export_out_of_range = keep`, the default:
+/// values rounded by `rounding`, and numbers beyond their scales as far as
+/// their fields hold them.
+pub const fn keeping(rounding: keptone_model::voice::Rounding) -> keptone_model::syx::Export {
+    keptone_model::syx::Export {
+        rounding,
+        out_of_range: keptone_model::syx::ExportOutOfRange::Keep,
+    }
+}
+
+/// How the writers write under `syx.export_out_of_range = clamp`: values
+/// rounded by `rounding`, and numbers beyond their scales as their scales'
+/// ends.
+pub const fn clamping(rounding: keptone_model::voice::Rounding) -> keptone_model::syx::Export {
+    keptone_model::syx::Export {
+        rounding,
+        out_of_range: keptone_model::syx::ExportOutOfRange::Clamp,
+    }
 }

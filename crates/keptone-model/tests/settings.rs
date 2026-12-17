@@ -149,6 +149,7 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("adaa.droop_eq_max_db"), Some(55));
     assert_eq!(settings::number_of("adaa.droop_eq_tolerance_db"), Some(56));
     assert_eq!(settings::number_of("engine.flush_below"), Some(57));
+    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(58));
     // A renamed setting keeps its place in the table.
     assert_eq!(settings::number_of("output.passband_hz"), Some(26));
 }

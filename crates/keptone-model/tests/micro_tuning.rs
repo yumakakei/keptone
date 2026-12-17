@@ -20,7 +20,8 @@
 mod common;
 
 use common::{
-    MICRO_TUNING_LARGEST, SplitMix64, micro_tuning_bytes, random_micro_tuning_steps, universal, universal_groups,
+    MICRO_TUNING_LARGEST, SplitMix64, clamping, keeping, micro_tuning_bytes, random_micro_tuning_steps, universal,
+    universal_groups,
 };
 use keptone_model::dx7ii::{Index, KeyPitch, MicroTuning};
 use keptone_model::syx::{
@@ -117,7 +118,7 @@ fn dumps_come_back_byte_for_byte() {
         let (tuning, findings) = tuning_of(&message, STRICT);
         assert_eq!(findings, []);
         assert_eq!(tuning.keys, steps.map(pitch));
-        let written = syx::write_micro_tuning(&tuning, channel(on), Rounding::Nearest);
+        let written = syx::write_micro_tuning(&tuning, channel(on), keeping(Rounding::Nearest));
         assert_eq!(written, (message, Vec::new()));
         // The same in a memory, 0 or 1, its number a byte after `MCRYM`.
         let memory = round % 2;
@@ -134,7 +135,7 @@ fn dumps_come_back_byte_for_byte() {
             panic!("not a memory's micro tuning");
         };
         assert_eq!((read.get(), *other == tuning, findings), (memory, true, Vec::new()));
-        let written = syx::write_micro_tuning_memory(read, &other, channel(on), Rounding::Nearest);
+        let written = syx::write_micro_tuning_memory(read, &other, channel(on), keeping(Rounding::Nearest));
         assert_eq!(written, (message, Vec::new()));
     }
     // A cartridge's of 64, the DX7II's, of 63, the DX7s's, and of one.
@@ -148,7 +149,7 @@ fn dumps_come_back_byte_for_byte() {
         for (tuning, steps) in tunings.iter().zip(&steps) {
             assert_eq!(tuning.keys, steps.map(pitch));
         }
-        let written = syx::write_micro_tunings(&tunings, channel(count % 16), Rounding::Nearest);
+        let written = syx::write_micro_tunings(&tunings, channel(count % 16), keeping(Rounding::Nearest));
         assert_eq!(written, (message, Vec::new()));
     }
 }
@@ -194,10 +195,14 @@ fn steps_beyond_the_largest_are_kept() {
     assert_eq!(findings, clamped_findings);
     let pitches = kept.keys[5..9].iter().map(|pitch| pitch.get().to_bits());
     assert!(pitches.eq([10880.0_f64, 10795.0, 10794.0, 16383.0].map(f64::to_bits)));
-    let (written, rounded) = syx::write_micro_tuning(&kept, channel(0), Rounding::Nearest);
+    // Written as the writers write by default, the message as it was read.
+    let (written, rounded) = syx::write_micro_tuning(&kept, channel(0), keeping(Rounding::Nearest));
+    assert_eq!((written, rounded), (message, Vec::new()));
+    // Written under clamp, the bytes of the micro tuning as clamp read it.
+    let (written, rounded) = syx::write_micro_tuning(&kept, channel(0), clamping(Rounding::Nearest));
     assert_eq!(
         written,
-        syx::write_micro_tuning(&clamped, channel(0), Rounding::Nearest).0
+        syx::write_micro_tuning(&clamped, channel(0), keeping(Rounding::Nearest)).0
     );
     assert_eq!(rounded, [key(5), key(6), key(8)]);
 }
@@ -247,11 +252,11 @@ fn names_groups_and_lengths() {
     }
     // Of no micro tuning, a cartridge's dump has no group, which is no dump;
     // of more than 64, it is written 64 to a message.
-    let (written, _) = syx::write_micro_tunings(&[], channel(0), Rounding::Nearest);
+    let (written, _) = syx::write_micro_tunings(&[], channel(0), keeping(Rounding::Nearest));
     assert_eq!(written, [0xf0, 0x43, 0x00, 0x7e, 0xf7]);
     assert_eq!(syx::decode(&written, CLAMP), Err(Error::Length));
     let (tuning, _) = tuning_of(&universal(0, EDIT, &data), STRICT);
-    let (written, _) = syx::write_micro_tunings(&vec![tuning.clone(); 65], channel(0), Rounding::Nearest);
+    let (written, _) = syx::write_micro_tunings(&vec![tuning.clone(); 65], channel(0), keeping(Rounding::Nearest));
     let first = universal_groups(0, CARTRIDGE, &vec![data.clone(); 64]);
     assert_eq!(written, [first, universal_groups(0, CARTRIDGE, &[data])].concat());
 }
@@ -297,7 +302,7 @@ fn a_cartridge_of_any_number_is_read_whole_and_written_64_to_a_message() {
     groups[300][..2].copy_from_slice(&[84, 42]);
     let between = tunings[300].keys[1].get() + 0.25;
     tunings[300].keys[1] = KeyPitch::new(between).expect("a pitch");
-    let (written, rounded) = syx::write_micro_tunings(&tunings, channel(1), Rounding::Nearest);
+    let (written, rounded) = syx::write_micro_tunings(&tunings, channel(1), keeping(Rounding::Nearest));
     assert_eq!(rounded, [(300, key(1))]);
     let messages: Vec<u8> = groups
         .chunks(64)
@@ -349,19 +354,24 @@ fn pitches_between_steps() {
     let (mut tuning, _) = tuning_of(&universal(0, EDIT, &data), STRICT);
     tuning.keys[3] = KeyPitch::new(100.5).expect("a pitch");
     tuning.keys[90] = KeyPitch::new(10793.75).expect("a pitch");
-    // Beyond the scale, its nearer end (docs/MATH.md §0.5).
+    // Below the scale, 0; above it, kept, the largest step that two bytes of
+    // seven bits hold, 16383, and clamped, the scale's end, 10794 (docs/MATH.md
+    // §0.5).
     tuning.keys[5] = KeyPitch::new(-3.0).expect("a pitch");
     tuning.keys[6] = KeyPitch::new(1e300).expect("a pitch");
     for (rounding, steps) in [(Rounding::Nearest, [100, 10794]), (Rounding::Floor, [100, 10793])] {
-        let (written, rounded) = syx::write_micro_tuning(&tuning, channel(0), rounding);
-        assert_eq!(rounded, [key(3), key(5), key(6), key(90)]);
-        assert!(written[1..written.len() - 1].iter().all(|&byte| byte < 0x80));
-        let (read, _) = tuning_of(&written, STRICT);
-        assert_eq!([read.keys[3], read.keys[90]], steps.map(pitch));
-        assert_eq!([read.keys[5], read.keys[6]], [0, 10794].map(pitch));
-        let step = MicroTuningStep::of(&tuning, key(90), rounding);
-        assert_eq!((step.key(), step.step()), (key(90), steps[1]));
-        assert_eq!(MicroTuningStep::of(&tuning, key(6), rounding).step(), 10794);
+        for (export, most) in [(keeping(rounding), 16383), (clamping(rounding), 10794)] {
+            let (written, rounded) = syx::write_micro_tuning(&tuning, channel(0), export);
+            assert_eq!(rounded, [key(3), key(5), key(6), key(90)]);
+            assert!(written[1..written.len() - 1].iter().all(|&byte| byte < 0x80));
+            let (read, _) = tuning_of(&written, KEEP);
+            assert_eq!([read.keys[3], read.keys[90]], steps.map(pitch));
+            let ends = [read.keys[5].get(), read.keys[6].get()].map(f64::to_bits);
+            assert_eq!(ends, [0.0, f64::from(most)].map(f64::to_bits));
+            let step = MicroTuningStep::of(&tuning, key(90), export);
+            assert_eq!((step.key(), step.step()), (key(90), steps[1]));
+            assert_eq!(MicroTuningStep::of(&tuning, key(6), export).step(), most);
+        }
     }
     // A pitch is any finite number, never −0.
     assert!(KeyPitch::new(-0.5).is_some() && KeyPitch::new(10794.5).is_some() && KeyPitch::new(f64::NAN).is_none());

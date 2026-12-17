@@ -167,9 +167,9 @@ impl Performance {
         }
     }
 
-    /// The step of a parameter, as a dump or a parameter change carries it: its
-    /// value rounded by `rounding`, a value beyond the parameter's scale taken
-    /// as its nearer end.
+    /// The step of a parameter on its scale, as a dump or a parameter change
+    /// carries it under `syx.export_out_of_range = clamp`: its value rounded by
+    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
     pub fn step(&self, parameter: PerformanceParameter, rounding: Rounding) -> u8 {
         rounding.apply(self.value(parameter)).min(parameter.largest())

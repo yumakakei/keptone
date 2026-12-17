@@ -19,7 +19,7 @@ use std::ffi::OsString;
 
 use keptone_math::{MinMax, cos2pi, log2, sin2pi};
 use keptone_model::syx::{self, Channel};
-use keptone_model::voice::{Algorithm, Rounding, Value as Parameter, Voice};
+use keptone_model::voice::{Algorithm, Value as Parameter, Voice};
 use keptone_tools::alias::{self, Error, Metric};
 use keptone_tools::render::{self, Frames, Options, Source};
 
@@ -54,7 +54,7 @@ fn plain(more: &[&str]) -> Options {
 
 /// A voice's single dump.
 fn single(voice: &Voice) -> Vec<u8> {
-    syx::write_voice(voice, Channel::new(0).expect("a channel"), Rounding::Nearest).0
+    syx::write_voice(voice, Channel::new(0).expect("a channel"), syx::Export::default()).0
 }
 
 /// VOICE INIT with every envelope's release at once, so that its render ends

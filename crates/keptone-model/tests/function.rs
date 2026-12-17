@@ -17,7 +17,7 @@
 
 mod common;
 
-use common::FUNCTION_LARGEST;
+use common::{FUNCTION_LARGEST, clamping, keeping};
 use keptone_model::function::{Assign, Controller, Function, FunctionParameter, Polyphony, PortamentoMode};
 use keptone_model::syx::FunctionStep;
 use keptone_model::voice::{Rounding, Value};
@@ -165,8 +165,8 @@ fn values_between_steps() {
     assert_eq!(steps(range), (2, 2));
     assert_eq!(steps(time), (4, 3));
     assert_eq!(steps(foot), (99, 98));
-    assert_eq!(FunctionStep::of(&function, time, Rounding::Nearest).step(), 4);
-    assert_eq!(FunctionStep::of(&function, time, Rounding::Floor).step(), 3);
+    assert_eq!(FunctionStep::of(&function, time, keeping(Rounding::Nearest)).step(), 4);
+    assert_eq!(FunctionStep::of(&function, time, keeping(Rounding::Floor)).step(), 3);
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn the_steps_a_parameter_change_carries() {
     let steps = [1, 12, 0, 1, 0, 50, 99, 7, 0, 1, 20, 2, 99, 4];
     let function = function_of(steps);
     for (parameter, step) in FunctionParameter::all().zip(steps) {
-        let of = FunctionStep::of(&function, parameter, Rounding::Nearest);
+        let of = FunctionStep::of(&function, parameter, keeping(Rounding::Nearest));
         assert_eq!((of.parameter(), of.step()), (parameter, step));
         assert_eq!(FunctionStep::new(parameter, step), Some(of));
     }
@@ -225,8 +225,29 @@ fn values_beyond_their_scales() {
         );
     }
     assert!(!function.is_step(parameter(65)) && !function.is_step(parameter(69)));
-    // An integer beyond the scale is no step either.
+    // A parameter change carries a number beyond its scale as far as its byte
+    // holds it, to 127, where the writers keep it, and as the scale's end where
+    // they clamp it; below the scale, as 0.
+    for rounding in [Rounding::Nearest, Rounding::Floor] {
+        for (export, above) in [(keeping(rounding), 127), (clamping(rounding), 12)] {
+            assert_eq!(FunctionStep::of(&function, parameter(65), export).step(), above);
+            assert_eq!(FunctionStep::of(&function, parameter(69), export).step(), 0);
+        }
+    }
+    // An integer beyond the scale is no step either, and kept, the step it is.
     function.pitch_bend_range = Value::new(13.0).expect("a range");
     assert!(!function.is_step(parameter(65)));
     assert_eq!(function.step(parameter(65), Rounding::Floor), 12);
+    let step = FunctionStep::of(&function, parameter(65), keeping(Rounding::Floor));
+    assert_eq!(step.step(), 13);
+    assert_eq!(
+        FunctionStep::of(&function, parameter(65), clamping(Rounding::Floor)).step(),
+        12
+    );
+    // Neither glissando, a switch, nor an assignment goes beyond its range.
+    function.foot_controller.assign = Assign::from_step(7).expect("an assignment");
+    assert_eq!(
+        FunctionStep::of(&function, parameter(73), keeping(Rounding::Nearest)).step(),
+        7
+    );
 }

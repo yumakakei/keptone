@@ -74,5 +74,6 @@ Every setting is stored in the plugin state and has a host parameter where conti
 | `adaa.droop_eq_max_db` | 6 | > 0 | 10.7 |
 | `adaa.droop_eq_tolerance_db` | 0.01 | > 0 | 10.7 |
 | `engine.flush_below` | 2⁻⁵⁰⁰ | ≥ 0 | 13.4 |
+| `syx.export_out_of_range` | keep | keep / clamp | DESIGN §7.4 |
 
 Previous: [16. Tests and tolerances](16-tests.md)

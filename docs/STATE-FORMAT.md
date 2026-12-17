@@ -93,6 +93,7 @@ Keptone writes the members of each object in the order this document gives them,
 | 55 | `adaa.droop_eq_max_db` | a number above 0 |
 | 56 | `adaa.droop_eq_tolerance_db` | a number above 0 |
 | 57 | `engine.flush_below` | a number of at least 0 |
+| 58 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
 
 ## 4. Tuning
 

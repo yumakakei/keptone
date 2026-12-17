@@ -67,12 +67,16 @@
 //! [`write_micro_tunings`], [`write_fractional_scaling`],
 //! [`write_fractional_scalings`], [`write_tx802_performance`],
 //! [`write_tx802_performances`], [`write_tx802_system_setup`], [`write_change`]
-//! and [`write_request`] write the messages, each value rounded to a step as
-//! `syx.export_rounding` says; the dumps say what they could not hold of what
-//! they were written from. A message that is valid -- its checksum right, every
-//! byte in range, no unused bit set, every digit a hexadecimal one and a
-//! switch's data 0 or 127 -- comes back from them byte for byte as it was read
-//! (MATH §16), but for a performance under format 2, which they write under 1.
+//! and [`write_request`] write the messages as [`Export`] says, each value
+//! rounded to a step as `syx.export_rounding` says, and a number beyond its
+//! scale, as `syx.export_out_of_range` says, as far as the message's field
+//! holds it or as the scale's nearer end; the dumps say what they could not
+//! hold of what they were written from. A message that is valid -- its
+//! checksum right, every byte in range, no unused bit set, every digit a
+//! hexadecimal one and a switch's data 0 or 127 -- comes back from them byte
+//! for byte as it was read (MATH §16), but for a performance under format 2,
+//! which they write under 1; and so does one read under `keep` whose findings
+//! are all numbers beyond their scales, which they write as they were read.
 //!
 //! Every function here takes any bytes and gives a value or an error, never a
 //! panic, and allocates in proportion to the bytes it is given: [`read`] goes
@@ -91,7 +95,7 @@ use crate::function::{Function, FunctionParameter};
 use crate::performance::{DxPerformanceParameter, KeyAssign, Performance, PerformanceParameter, Unnamed};
 use crate::supplement::{Supplement, SupplementParameter};
 use crate::tx802;
-use crate::voice::{Parameter, Rounding, Voice};
+use crate::voice::{self, Parameter, Rounding, Voice};
 
 /// The byte that starts a system-exclusive message.
 const START: u8 = 0xf0;
@@ -417,6 +421,154 @@ const fn supplement_used() -> [u8; PACKED_SUPPLEMENT_BYTES] {
     used
 }
 
+/// The largest step that a byte of a message's data holds: seven bits.
+const DATA_FIELD: u8 = 0x7f;
+
+/// The largest step that two hexadecimal digits hold, as the TX802's
+/// performance edit buffer sends each of its steps \[TX802-SYSEX\].
+const DIGITS_FIELD: u8 = 0xff;
+
+/// The largest step of a key of a micro tuning that its two bytes of seven
+/// bits hold, in a dump and in a parameter change, and of a level of a
+/// fractional scaling in a parameter change.
+const WIDE_FIELD: u16 = 0x3fff;
+
+/// The largest step that each of the 155 steps of a single-voice dump holds,
+/// a byte each: [`DATA_FIELD`].
+const VOICE_FIELDS: [u8; VOICE_BYTES] = [DATA_FIELD; VOICE_BYTES];
+
+/// The largest step that each of the 155 steps of a single-voice dump holds
+/// once [`pack`] lays it out in a voice of a 32-voice dump: of each operator's
+/// 21, a byte each for R1 to R4, L1 to L4, the break point, the depths, the
+/// output level and the fine frequency, two bits for each curve, three for the
+/// rate scaling, two for the amplitude sensitivity and three for the velocity
+/// sensitivity, a bit for the mode, five for the coarse frequency and four for
+/// the detune, whose scale ends at 14; of the voice's own, a byte each for the
+/// pitch envelope, the LFO's speed, delay and depths, the transposition and the
+/// name, five bits for the algorithm, three for the feedback, a bit for each
+/// key sync, three for the LFO's wave and three for the pitch sensitivity.
+const PACKED_VOICE_FIELDS: [u8; VOICE_BYTES] = packed_voice_fields();
+
+/// The largest step each step of a packed voice holds: [`PACKED_VOICE_FIELDS`].
+const fn packed_voice_fields() -> [u8; VOICE_BYTES] {
+    const BYTE: u8 = DATA_FIELD;
+    const OPERATOR: [u8; 21] = [
+        BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, 3, 3, 7, 3, 7, BYTE, 1, 31, BYTE, 15,
+    ];
+    const VOICE: [u8; VOICE_BYTES - OPERATOR_STEPS] = [
+        BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, 31, 7, 1, BYTE, BYTE, BYTE, BYTE, 1, 7, 7, BYTE, BYTE, BYTE,
+        BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE, BYTE,
+    ];
+    let mut fields = [0; VOICE_BYTES];
+    let mut step = 0;
+    while step < VOICE_BYTES {
+        fields[step] = if step < OPERATOR_STEPS {
+            OPERATOR[step % 21]
+        } else {
+            VOICE[step - OPERATOR_STEPS]
+        };
+        step += 1;
+    }
+    fields
+}
+
+/// The largest step that each of the 49 steps of the dump of one supplement
+/// holds, a byte each: [`DATA_FIELD`].
+const SUPPLEMENT_FIELDS: [u8; SUPPLEMENT_BYTES] = [DATA_FIELD; SUPPLEMENT_BYTES];
+
+/// The largest step that each of the 49 steps of the dump of one supplement
+/// holds once [`pack_supplement`] lays it out, as [`SUPPLEMENT_USED`] says: a
+/// bit for each scaling mode, three for each amplitude modulation sensitivity,
+/// two for the pitch envelope's range, a bit each for the LFO's key trigger and
+/// velocity's switch, two for mono/poly with unison, four for the pitch bend's
+/// range and four for its step, whose scales end at 12, two for its mode, three
+/// for the random pitch fluctuation, a bit for the portamento's mode and four
+/// for its step, a byte each for its time and the controllers' ranges, three
+/// for the pitch envelope's rate scaling and the unison's detune, and a bit for
+/// the first foot controller's switch to the slider.
+const PACKED_SUPPLEMENT_FIELDS: [u8; SUPPLEMENT_BYTES] = [
+    1, 1, 1, 1, 1, 1, 7, 7, 7, 7, 7, 7, 3, 1, 1, 3, 15, 15, 3, 7, 1, 15, DATA_FIELD, DATA_FIELD, DATA_FIELD,
+    DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD,
+    DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD, 7, DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD, DATA_FIELD,
+    DATA_FIELD, DATA_FIELD, DATA_FIELD, 7, 1,
+];
+
+/// The largest step that each of the 94 steps of the dump of one performance
+/// holds, a byte each: [`DATA_FIELD`].
+const PERFORMANCE_FIELDS: [u8; PERFORMANCE_BYTES] = [DATA_FIELD; PERFORMANCE_BYTES];
+
+/// The largest step that each of the 94 steps of the dump of one performance
+/// holds once [`pack_performance`] lays it out, as [`PERFORMANCE_USED`] says,
+/// 0 for a byte that it does not hold: of each side's thirty, a bit for
+/// mono/poly, four bits for the pitch bend's range and four for its step,
+/// whose scales end at 12, a byte for the portamento's time, a bit each for
+/// glissando and the portamento's mode, four bits for each sensitivity, three
+/// for each assignment and three for the attenuation; a bit for the voice
+/// memory select, and a byte for each of the name's.
+const PACKED_PERFORMANCE_FIELDS: [u8; PERFORMANCE_BYTES] = packed_performance_fields();
+
+/// The largest step each step of a packed performance holds:
+/// [`PACKED_PERFORMANCE_FIELDS`].
+const fn packed_performance_fields() -> [u8; PERFORMANCE_BYTES] {
+    const SIDE: [u8; 30] = [
+        0, 0, 1, 15, 15, DATA_FIELD, 1, 1, 0, 15, 7, 15, 7, 15, 7, 15, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0,
+    ];
+    let mut fields = [0; PERFORMANCE_BYTES];
+    let mut step = 0;
+    while step < 60 {
+        fields[step] = SIDE[step % 30];
+        step += 1;
+    }
+    fields[61] = 1;
+    step = 64;
+    while step < PERFORMANCE_BYTES {
+        fields[step] = DATA_FIELD;
+        step += 1;
+    }
+    fields
+}
+
+/// The largest step that each of the 116 steps of the TX802's performance edit
+/// buffer holds, two hexadecimal digits each: [`DIGITS_FIELD`].
+const TX802_FIELDS: [u8; 116] = [DIGITS_FIELD; 116];
+
+/// The largest step that each of the 116 steps of a TX802 performance holds
+/// once [`pack_tx802`] lays it out in a performance of its memory
+/// \[TX802-SYSEX\] Table 5: for each tone generator, three bits for the voice
+/// channel offset and five for the receive channel, a byte each for the voice
+/// and the micro tuning table, seven bits each for the volume and the note
+/// limits, four for the detune, whose scale ends at 14, a bit for the key
+/// assign group, two bits for the output, a bit for the forced damp and six
+/// bits for the note shift, whose scale ends at 48; and a byte for each of
+/// the name's.
+const PACKED_TX802_FIELDS: [u8; 116] = packed_tx802_fields();
+
+/// The largest step each step of a packed TX802 performance holds:
+/// [`PACKED_TX802_FIELDS`].
+const fn packed_tx802_fields() -> [u8; 116] {
+    const KINDS: [u8; 12] = [
+        7,
+        31,
+        DIGITS_FIELD,
+        15,
+        DATA_FIELD,
+        3,
+        DATA_FIELD,
+        DATA_FIELD,
+        63,
+        1,
+        1,
+        DIGITS_FIELD,
+    ];
+    let mut fields = [DIGITS_FIELD; 116];
+    let mut step = 0;
+    while step < 96 {
+        fields[step] = KINDS[step / 8];
+        step += 1;
+    }
+    fields
+}
+
 /// A MIDI channel, 0 to 15, which a message's header holds in its low four
 /// bits. The DX7 shows it as 1 to 16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -476,6 +628,44 @@ pub enum OutOfRange {
     /// default.
     #[default]
     Keep,
+}
+
+/// How messages are written: two of the settings of docs/MATH.md §17.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Export {
+    /// `syx.export_rounding`: how a value between steps becomes a step.
+    pub rounding: Rounding,
+    /// `syx.export_out_of_range`: how a number beyond its scale is written.
+    pub out_of_range: ExportOutOfRange,
+}
+
+impl Export {
+    /// The largest step written of a number whose scale ends at `largest`, in
+    /// a field that holds steps up to `field`, which is no less: `field` under
+    /// `keep`, and `largest` under `clamp`.
+    const fn most(self, largest: u8, field: u8) -> u8 {
+        match self.out_of_range {
+            ExportOutOfRange::Keep => field,
+            ExportOutOfRange::Clamp => largest,
+        }
+    }
+}
+
+/// How a number beyond its scale is written: the setting
+/// `syx.export_out_of_range`. Either way, a value below 0 is written as 0,
+/// and what does not come back as it was is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ExportOutOfRange {
+    /// As the step it rounds to, beyond the scale too, as far as the message's
+    /// field holds it, and beyond that as the largest step the field holds, so
+    /// that a number read under `syx.out_of_range = keep` is written back as it
+    /// was read: the default. A field holds the scale and may hold more, as a
+    /// byte of seven bits holds 0 to 127 of a rate's 0 to 99.
+    #[default]
+    Keep,
+    /// As the scale's nearer end, so that a message holds only the steps of the
+    /// instrument's scales.
+    Clamp,
 }
 
 /// Something a message held that was not as its format has it.
@@ -1228,8 +1418,9 @@ impl TxStep {
 pub struct PerformanceStep {
     /// The parameter.
     parameter: DxPerformanceParameter,
-    /// The step, from the parameter's smallest to its largest, or, of a number, beyond it, as a change read under
-    /// `syx.out_of_range = keep` carries it.
+    /// The step, from the parameter's smallest to its largest, or, of a
+    /// number, beyond it, as a change read under `syx.out_of_range = keep`
+    /// carries it.
     step: u8,
 }
 
@@ -1380,8 +1571,10 @@ pub struct Condition {
 pub struct VoiceStep {
     /// The parameter.
     parameter: Parameter,
-    /// The step, no more than the parameter's largest, or, of a number, beyond it, as a change read under
-    /// `syx.out_of_range = keep` carries it.
+    /// The step, no more than the parameter's largest, or, of a number, beyond
+    /// it, up to 127: as a change read under `syx.out_of_range = keep` carries
+    /// it, or as [`VoiceStep::of`] writes a value beyond the scale under
+    /// `syx.export_out_of_range = keep`.
     step: u8,
 }
 
@@ -1392,13 +1585,17 @@ impl VoiceStep {
         (step <= parameter.largest()).then_some(Self { parameter, step })
     }
 
-    /// The parameter of a voice and its step, its value rounded by `rounding`.
+    /// The parameter of a voice and its step, its value written as `export`
+    /// says: a number's beyond its scale up to 127, a byte of data holding it,
+    /// under `syx.export_out_of_range = keep`.
     #[must_use]
-    pub fn of(voice: &Voice, parameter: Parameter, rounding: Rounding) -> Self {
-        Self {
-            parameter,
-            step: voice.step(parameter, rounding).min(parameter.largest()),
-        }
+    pub fn of(voice: &Voice, parameter: Parameter, export: Export) -> Self {
+        let step = if parameter.is_number() {
+            number_step(voice.value(parameter), parameter.largest(), DATA_FIELD, export).0
+        } else {
+            voice.step(parameter, export.rounding)
+        };
+        Self { parameter, step }
     }
 
     /// The parameter.
@@ -1420,8 +1617,8 @@ impl VoiceStep {
 pub struct Dx7iiPerformanceStep {
     /// The parameter.
     parameter: dx7ii::PerformanceParameter,
-    /// The step, no more than the parameter's largest, or, of a number, beyond it, as a change read under
-    /// `syx.out_of_range = keep` carries it.
+    /// The step, no more than the parameter's largest, or, of a number, beyond
+    /// it, as a change read under `syx.out_of_range = keep` carries it.
     step: u8,
 }
 
@@ -1451,8 +1648,9 @@ impl Dx7iiPerformanceStep {
 pub struct SystemStep {
     /// The parameter, of a byte below 20.
     parameter: SystemParameter,
-    /// The step, from the parameter's smallest to its largest, or, of a number, beyond it, as a change read under
-    /// `syx.out_of_range = keep` carries it.
+    /// The step, from the parameter's smallest to its largest, or, of a
+    /// number, beyond it, as a change read under `syx.out_of_range = keep`
+    /// carries it.
     step: u8,
 }
 
@@ -1483,8 +1681,10 @@ impl SystemStep {
 pub struct MicroTuningStep {
     /// The key.
     key: Index<127>,
-    /// The step, no more than 10794, or beyond it, as a change read under
-    /// `syx.out_of_range = keep` carries it, below 2^14.
+    /// The step, no more than 10794, or beyond it, below 2^14: as a change
+    /// read under `syx.out_of_range = keep` carries it, or as
+    /// [`MicroTuningStep::of`] writes a pitch beyond 10794 under
+    /// `syx.export_out_of_range = keep`.
     step: u16,
 }
 
@@ -1495,14 +1695,15 @@ impl MicroTuningStep {
         (step <= KeyPitch::LARGEST).then_some(Self { key, step })
     }
 
-    /// A key of a micro tuning and its step, its pitch rounded by `rounding`.
+    /// A key of a micro tuning and its step, its pitch written as `export`
+    /// says: beyond 10794 up to 16383, two bytes of seven bits holding it,
+    /// under `syx.export_out_of_range = keep`.
     #[must_use]
-    pub fn of(tuning: &MicroTuning, key: Index<127>, rounding: Rounding) -> Self {
+    pub fn of(tuning: &MicroTuning, key: Index<127>, export: Export) -> Self {
+        let pitch = tuning.keys[usize::from(key.get())];
         Self {
             key,
-            step: tuning.keys[usize::from(key.get())]
-                .step(rounding)
-                .min(KeyPitch::LARGEST),
+            step: wide_number_step(pitch.get(), KeyPitch::LARGEST, WIDE_FIELD, export).0,
         }
     }
 
@@ -1525,8 +1726,10 @@ impl MicroTuningStep {
 pub struct ScalingStep {
     /// The parameter.
     parameter: ScalingParameter,
-    /// The step, a byte's, or, of a level, beyond it, as a change read under
-    /// `syx.out_of_range = keep` carries it, below 2^14.
+    /// The step, a byte's, or, of a level, beyond it, below 2^14: as a change
+    /// read under `syx.out_of_range = keep` carries it, or as
+    /// [`ScalingStep::of`] writes a level beyond 255 under
+    /// `syx.export_out_of_range = keep`.
     step: u16,
 }
 
@@ -1540,14 +1743,18 @@ impl ScalingStep {
         }
     }
 
-    /// A parameter of a fractional scaling and its step, its value rounded by
-    /// `rounding`.
+    /// A parameter of a fractional scaling and its step, its value written as
+    /// `export` says: a level's beyond 255 up to 16383, two bytes of seven bits
+    /// holding it, under `syx.export_out_of_range = keep`, and the offset's as
+    /// its byte.
     #[must_use]
-    pub fn of(scaling: &FractionalScaling, parameter: ScalingParameter, rounding: Rounding) -> Self {
-        Self {
-            parameter,
-            step: u16::from(scaling.step(parameter, rounding)),
-        }
+    pub fn of(scaling: &FractionalScaling, parameter: ScalingParameter, export: Export) -> Self {
+        let step = if parameter.group() == 0 {
+            u16::from(scaling.step(parameter, export.rounding))
+        } else {
+            wide_number_step(scaling.value(parameter), 0xff, WIDE_FIELD, export).0
+        };
+        Self { parameter, step }
     }
 
     /// The parameter.
@@ -1570,8 +1777,10 @@ pub struct Tx802PerformanceStep {
     /// The parameter.
     parameter: tx802::PerformanceParameter,
     /// The step, no more than the parameter's largest, or, of a number, beyond
-    /// it, as a change read under `syx.out_of_range = keep` carries it; and
-    /// below 128 but for the voice and the micro tuning table.
+    /// it: as a change read under `syx.out_of_range = keep` carries it, or as
+    /// [`Tx802PerformanceStep::of`] writes a value beyond the scale under
+    /// `syx.export_out_of_range = keep`; and below 128 but for the voice and
+    /// the micro tuning table.
     step: u8,
 }
 
@@ -1584,15 +1793,23 @@ impl Tx802PerformanceStep {
         (step <= parameter.largest() && (step < 0x80 || parameter.is_wide())).then_some(Self { parameter, step })
     }
 
-    /// A parameter of a performance and its step, its value rounded by
-    /// `rounding`, and no more than a parameter change carries.
+    /// A parameter of a performance and its step, its value written as `export`
+    /// says, and no more than a parameter change carries: a number's beyond its
+    /// scale up to 127, a byte of data holding it, under
+    /// `syx.export_out_of_range = keep`.
     #[must_use]
-    pub fn of(performance: &tx802::Performance, parameter: tx802::PerformanceParameter, rounding: Rounding) -> Self {
-        let most = if parameter.is_wide() { parameter.largest() } else { 0x7f };
-        Self {
-            parameter,
-            step: performance.step(parameter, rounding).min(most),
-        }
+    pub fn of(performance: &tx802::Performance, parameter: tx802::PerformanceParameter, export: Export) -> Self {
+        let step = if parameter.is_number() {
+            number_step(performance.value(parameter), parameter.largest(), DATA_FIELD, export).0
+        } else {
+            let most = if parameter.is_wide() {
+                parameter.largest()
+            } else {
+                DATA_FIELD
+            };
+            performance.step(parameter, export.rounding).min(most)
+        };
+        Self { parameter, step }
     }
 
     /// The parameter.
@@ -1634,8 +1851,10 @@ impl Tx802Switch {
 pub struct SupplementStep {
     /// The parameter.
     parameter: SupplementParameter,
-    /// The step, no more than the parameter's largest, or, of a number, beyond it, as a change read under
-    /// `syx.out_of_range = keep` carries it.
+    /// The step, no more than the parameter's largest, or, of a number, beyond
+    /// it, up to 127: as a change read under `syx.out_of_range = keep` carries
+    /// it, or as [`SupplementStep::of`] writes a value beyond the scale under
+    /// `syx.export_out_of_range = keep`.
     step: u8,
 }
 
@@ -1646,14 +1865,17 @@ impl SupplementStep {
         (step <= parameter.largest()).then_some(Self { parameter, step })
     }
 
-    /// The parameter of a supplement and its step, its value rounded by
-    /// `rounding`.
+    /// The parameter of a supplement and its step, its value written as
+    /// `export` says: a number's beyond its scale up to 127, a byte of data
+    /// holding it, under `syx.export_out_of_range = keep`.
     #[must_use]
-    pub fn of(supplement: &Supplement, parameter: SupplementParameter, rounding: Rounding) -> Self {
-        Self {
-            parameter,
-            step: supplement.step(parameter, rounding).min(parameter.largest()),
-        }
+    pub fn of(supplement: &Supplement, parameter: SupplementParameter, export: Export) -> Self {
+        let step = if parameter.is_number() {
+            number_step(supplement.value(parameter), parameter.largest(), DATA_FIELD, export).0
+        } else {
+            supplement.step(parameter, export.rounding)
+        };
+        Self { parameter, step }
     }
 
     /// The parameter.
@@ -1675,8 +1897,10 @@ impl SupplementStep {
 pub struct FunctionStep {
     /// The parameter.
     parameter: FunctionParameter,
-    /// The step, no more than the parameter's largest, or, of a number, beyond it, as a change read under
-    /// `syx.out_of_range = keep` carries it.
+    /// The step, no more than the parameter's largest, or, of a number, beyond
+    /// it, up to 127: as a change read under `syx.out_of_range = keep` carries
+    /// it, or as [`FunctionStep::of`] writes a value beyond the scale under
+    /// `syx.export_out_of_range = keep`.
     step: u8,
 }
 
@@ -1687,14 +1911,17 @@ impl FunctionStep {
         (step <= parameter.largest()).then_some(Self { parameter, step })
     }
 
-    /// The parameter of function data and its step, its value rounded by
-    /// `rounding`.
+    /// The parameter of function data and its step, its value written as
+    /// `export` says: a number's beyond its scale up to 127, a byte of data
+    /// holding it, under `syx.export_out_of_range = keep`.
     #[must_use]
-    pub fn of(function: &Function, parameter: FunctionParameter, rounding: Rounding) -> Self {
-        Self {
-            parameter,
-            step: function.step(parameter, rounding).min(parameter.largest()),
-        }
+    pub fn of(function: &Function, parameter: FunctionParameter, export: Export) -> Self {
+        let step = if parameter.is_number() {
+            number_step(function.value(parameter), parameter.largest(), DATA_FIELD, export).0
+        } else {
+            function.step(parameter, export.rounding)
+        };
+        Self { parameter, step }
     }
 
     /// The parameter.
@@ -2405,7 +2632,8 @@ fn unpack_tx802(
 }
 
 /// The 84 packed bytes of a performance of the TX802's memory, of its 116
-/// steps, each within its parameter's range ([`unpack_tx802`]).
+/// steps, each within its field ([`PACKED_TX802_FIELDS`]), as [`unpack_tx802`]
+/// reads them.
 fn pack_tx802(steps: &[u8; 116]) -> [u8; 84] {
     let mut packed = [0; 84];
     for generator in 0..8 {
@@ -2960,105 +3188,111 @@ fn request_of(channel: Channel, rest: &[u8]) -> Result<Request, Error> {
 }
 
 /// A single-voice dump of a voice, on a channel: a message of 163 bytes. Each
-/// value is rounded to a step by `rounding`, and what the dump could not hold
-/// of the voice is given beside it.
+/// value is written as `export` says, a number beyond its scale up to 127 under
+/// `syx.export_out_of_range = keep`, a byte holding each; and what the dump
+/// could not hold of the voice is given beside it.
 #[must_use]
-pub fn write_voice(voice: &Voice, channel: Channel, rounding: Rounding) -> (Vec<u8>, Loss) {
+pub fn write_voice(voice: &Voice, channel: Channel, export: Export) -> (Vec<u8>, Loss) {
     let mut loss = Loss::default();
-    let steps = steps_of(voice, 0, rounding, &mut loss);
+    let steps = steps_of(voice, 0, export, &VOICE_FIELDS, &mut loss);
     (message(channel, VOICE_FORMAT, VOICE_COUNT, &steps), loss)
 }
 
 /// A 32-voice dump of a bank, on a channel: a message of 4104 bytes. Each value
-/// is rounded to a step by `rounding`, and what the dump could not hold of the
-/// voices is given beside it.
+/// is written as `export` says, a number beyond its scale under
+/// `syx.export_out_of_range = keep` as far as its field of the packed voice
+/// holds it, to 15 for the detune and to 127 for a number of a byte of its
+/// own; and what the dump could not hold of the voices is given beside it.
 #[must_use]
-pub fn write_bank(voices: &[Voice; 32], channel: Channel, rounding: Rounding) -> (Vec<u8>, Loss) {
+pub fn write_bank(voices: &[Voice; 32], channel: Channel, export: Export) -> (Vec<u8>, Loss) {
     let mut loss = Loss::default();
     let mut data = Vec::with_capacity(BANK_BYTES);
     for (place, voice) in (0..).zip(voices) {
-        data.extend_from_slice(&pack(&steps_of(voice, place, rounding, &mut loss)));
+        data.extend_from_slice(&pack(&steps_of(voice, place, export, &PACKED_VOICE_FIELDS, &mut loss)));
     }
     (message(channel, BANK_FORMAT, BANK_COUNT, &data), loss)
 }
 
 /// The DX7II's dump of one supplement, on a channel: a message of 57 bytes.
-/// Each value is rounded to a step by `rounding`, and the parameters whose
-/// values lay between steps are given beside it.
+/// Each value is written as `export` says, a number beyond its scale up to 127
+/// under `syx.export_out_of_range = keep`, a byte holding each; and the
+/// parameters whose values the dump does not hold exactly are given beside it.
 #[must_use]
 pub fn write_supplement(
     supplement: &Supplement,
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<(u8, SupplementParameter)>) {
     let mut rounded = Vec::new();
-    let steps = steps_of_supplement(supplement, 0, rounding, &mut rounded);
+    let steps = steps_of_supplement(supplement, 0, export, &SUPPLEMENT_FIELDS, &mut rounded);
     (message(channel, SUPPLEMENT_FORMAT, SUPPLEMENT_COUNT, &steps), rounded)
 }
 
 /// The DX7II's dump of 32 supplements, on a channel: a message of 1128 bytes.
-/// Each value is rounded to a step by `rounding`, and the parameters whose
-/// values lay between steps are given beside it, by the place of their
-/// supplement.
+/// Each value is written as `export` says, a number beyond its scale under
+/// `syx.export_out_of_range = keep` as far as its field of the packed
+/// supplement holds it, to 15 for the pitch bend's range and step and the
+/// portamento's step and to 127 for a number of a byte of its own; and the
+/// parameters whose values the dump does not hold exactly are given beside it,
+/// by the place of their supplement.
 #[must_use]
 pub fn write_supplements(
     supplements: &[Supplement; 32],
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<(u8, SupplementParameter)>) {
     let mut rounded = Vec::new();
     let mut data = Vec::with_capacity(SUPPLEMENTS_BYTES);
     for (place, supplement) in (0..).zip(supplements) {
-        let steps = steps_of_supplement(supplement, place, rounding, &mut rounded);
+        let steps = steps_of_supplement(supplement, place, export, &PACKED_SUPPLEMENT_FIELDS, &mut rounded);
         data.extend_from_slice(&pack_supplement(&steps));
     }
     (message(channel, SUPPLEMENTS_FORMAT, SUPPLEMENTS_COUNT, &data), rounded)
 }
 
 /// The DX7II's universal bulk dump of its performance edit buffer, on a
-/// channel: a message of 69 bytes. Each value is rounded to a step by
-/// `rounding`, and the parameters whose values lay between steps are given
-/// beside it.
+/// channel: a message of 69 bytes. Each value is written as `export` says, a
+/// number beyond its scale up to 127 under `syx.export_out_of_range = keep`, a
+/// byte holding each; and the parameters whose values the dump does not hold
+/// exactly are given beside it.
 #[must_use]
 pub fn write_dx7ii_performance(
     performance: &dx7ii::Performance,
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<(u8, dx7ii::PerformanceParameter)>) {
     let mut rounded = Vec::new();
-    let steps = steps_of_dx7ii_performance(performance, 0, rounding, &mut rounded);
+    let steps = steps_of_dx7ii_performance(performance, 0, export, &mut rounded);
     (universal_message(channel, PERFORMANCE_EDIT, [&steps[..]]), rounded)
 }
 
 /// The DX7II's universal bulk dump of 32 performances, on a channel: a
-/// message of 1650 bytes. Each value is rounded to a step by `rounding`, and
-/// the parameters whose values lay between steps are given beside it, by the
-/// place of their performance.
+/// message of 1650 bytes. Each value is written as `export` says, a number
+/// beyond its scale up to 127 under `syx.export_out_of_range = keep`, a byte
+/// holding each; and the parameters whose values the dump does not hold
+/// exactly are given beside it, by the place of their performance.
 #[must_use]
 pub fn write_dx7ii_performances(
     performances: &[dx7ii::Performance; 32],
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<(u8, dx7ii::PerformanceParameter)>) {
     let mut rounded = Vec::new();
     let mut data = Vec::with_capacity(DX7II_PERFORMANCES_BYTES);
     for (place, performance) in (0..).zip(performances) {
-        data.extend_from_slice(&steps_of_dx7ii_performance(performance, place, rounding, &mut rounded));
+        data.extend_from_slice(&steps_of_dx7ii_performance(performance, place, export, &mut rounded));
     }
     (universal_message(channel, PERFORMANCE_MEMORY, [&data[..]]), rounded)
 }
 
 /// The DX7II's universal bulk dump of its system set-up, on a channel: a
-/// message of 120 bytes. Each value is rounded to a step by `rounding`, and the
-/// parameters whose values lay between steps are given beside it.
+/// message of 120 bytes. Each value is rounded to a step as `export` says, the
+/// master tune's scale filling its byte, and the parameters whose values lay
+/// between steps or beyond them are given beside it.
 #[must_use]
-pub fn write_system_setup(
-    setup: &SystemSetup,
-    channel: Channel,
-    rounding: Rounding,
-) -> (Vec<u8>, Vec<SystemParameter>) {
+pub fn write_system_setup(setup: &SystemSetup, channel: Channel, export: Export) -> (Vec<u8>, Vec<SystemParameter>) {
     let steps: Vec<u8> = SystemParameter::all()
-        .map(|parameter| setup.step(parameter, rounding))
+        .map(|parameter| setup.step(parameter, export.rounding))
         .collect();
     let rounded = SystemParameter::all()
         .filter(|&parameter| !setup.is_step(parameter))
@@ -3068,17 +3302,18 @@ pub fn write_system_setup(
 
 /// The DX7s's universal bulk dump of its system set-up, on a channel: a
 /// message of 103 bytes, which has no place for the bytes that have no name.
-/// Each value is rounded to a step by `rounding`, and the parameters whose
-/// values lay between steps, and those of the bytes that have no name that
-/// are not 0, are given beside it.
+/// Each value is rounded to a step as `export` says, the master tune's scale
+/// filling its byte, and the parameters whose values lay between steps or
+/// beyond them, and those of the bytes that have no name that are not 0, are
+/// given beside it.
 #[must_use]
 pub fn write_dx7s_system_setup(
     setup: &SystemSetup,
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<SystemParameter>) {
     let steps: Vec<u8> = SystemParameter::in_dx7s_dump()
-        .map(|parameter| setup.step(parameter, rounding))
+        .map(|parameter| setup.step(parameter, export.rounding))
         .collect();
     let lost = SystemParameter::all()
         .filter(|&parameter| match parameter.byte() {
@@ -3090,28 +3325,30 @@ pub fn write_dx7s_system_setup(
 }
 
 /// The DX7II's universal bulk dump of its micro tuning edit buffer, on a
-/// channel: a message of 274 bytes. Each pitch is rounded to a step by
-/// `rounding`, and the keys whose pitches lay between steps are given beside
-/// it.
+/// channel: a message of 274 bytes. Each pitch is written as `export` says, a
+/// pitch beyond 10794 up to 16383 under `syx.export_out_of_range = keep`, two
+/// bytes of seven bits holding each; and the keys whose pitches the dump does
+/// not hold exactly are given beside it.
 #[must_use]
-pub fn write_micro_tuning(tuning: &MicroTuning, channel: Channel, rounding: Rounding) -> (Vec<u8>, Vec<Index<127>>) {
-    let (data, rounded) = data_of_micro_tuning(tuning, rounding);
+pub fn write_micro_tuning(tuning: &MicroTuning, channel: Channel, export: Export) -> (Vec<u8>, Vec<Index<127>>) {
+    let (data, rounded) = data_of_micro_tuning(tuning, export);
     (universal_message(channel, MICRO_TUNING_EDIT, [&data[..]]), rounded)
 }
 
 /// The DX7II's universal bulk dump of one of the two micro tunings in its
-/// memory, on a channel: a message of 274 bytes. Each pitch is rounded to a
-/// step by `rounding`, and the keys whose pitches lay between steps are given
-/// beside it.
+/// memory, on a channel: a message of 274 bytes. Each pitch is written as
+/// `export` says, a pitch beyond 10794 up to 16383 under
+/// `syx.export_out_of_range = keep`; and the keys whose pitches the dump does
+/// not hold exactly are given beside it.
 #[must_use]
 pub fn write_micro_tuning_memory(
     memory: Index<1>,
     tuning: &MicroTuning,
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<Index<127>>) {
     let [m0, m1, m2, m3, m4] = MICRO_TUNING_MEMORY;
-    let (data, rounded) = data_of_micro_tuning(tuning, rounding);
+    let (data, rounded) = data_of_micro_tuning(tuning, export);
     let format = [m0, m1, m2, m3, m4, memory.get()];
     (universal_message(channel, format, [&data[..]]), rounded)
 }
@@ -3119,33 +3356,36 @@ pub fn write_micro_tuning_memory(
 /// The universal bulk dump of a cartridge's micro tunings, on a channel: a
 /// group of 269 bytes for each, 64 to a message, as many as a cartridge holds,
 /// the messages one after another, each of 5 bytes more than its groups. Each
-/// pitch is rounded to a step by `rounding`, and the keys whose pitches lay
-/// between steps are given beside it, by the place of their micro tuning. Of no
-/// micro tuning, the one message has no group, and [`decode`] does not take it.
+/// pitch is written as `export` says, a pitch beyond 10794 up to 16383 under
+/// `syx.export_out_of_range = keep`; and the keys whose pitches the dump does
+/// not hold exactly are given beside it, by the place of their micro tuning. Of
+/// no micro tuning, the one message has no group, and [`decode`] does not take
+/// it.
 #[must_use]
 pub fn write_micro_tunings(
     tunings: &[MicroTuning],
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<(usize, Index<127>)>) {
     let mut rounded = Vec::new();
     let mut groups = Vec::with_capacity(tunings.len());
     for (place, tuning) in tunings.iter().enumerate() {
-        let (data, keys) = data_of_micro_tuning(tuning, rounding);
+        let (data, keys) = data_of_micro_tuning(tuning, export);
         rounded.extend(keys.into_iter().map(|key| (place, key)));
         groups.push(data);
     }
     (universal_messages(channel, MICRO_TUNING_CARTRIDGE, &groups), rounded)
 }
 
-/// The 256 bytes of a micro tuning, each pitch rounded to a step by
-/// `rounding`, and the keys whose pitches lay between steps.
-fn data_of_micro_tuning(tuning: &MicroTuning, rounding: Rounding) -> (Vec<u8>, Vec<Index<127>>) {
+/// The 256 bytes of a micro tuning, each pitch written as `export` says, and
+/// the keys whose pitches they do not hold exactly.
+fn data_of_micro_tuning(tuning: &MicroTuning, export: Export) -> (Vec<u8>, Vec<Index<127>>) {
     let mut data = Vec::with_capacity(MICRO_TUNING_BYTES);
     let mut rounded = Vec::new();
     for (key, pitch) in Index::all().zip(&tuning.keys) {
-        data.extend_from_slice(&seven_bits(pitch.step(rounding)));
-        if !pitch.is_step() {
+        let (step, exact) = wide_number_step(pitch.get(), KeyPitch::LARGEST, WIDE_FIELD, export);
+        data.extend_from_slice(&seven_bits(step));
+        if !exact {
             rounded.push(key);
         }
     }
@@ -3153,35 +3393,37 @@ fn data_of_micro_tuning(tuning: &MicroTuning, rounding: Rounding) -> (Vec<u8>, V
 }
 
 /// The DX7II's universal bulk dump of its fractional scaling edit buffer, on a
-/// channel: a message of 510 bytes. Each level is rounded to a step by
-/// `rounding`, and the parameters whose values lay between steps are given
-/// beside it.
+/// channel: a message of 510 bytes. Each value is rounded to a step as `export`
+/// says, the scales of the levels and the offset filling their bytes, and the
+/// parameters whose values lay between steps or beyond them are given beside
+/// it.
 #[must_use]
 pub fn write_fractional_scaling(
     scaling: &FractionalScaling,
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<ScalingParameter>) {
-    let (data, rounded) = data_of_scaling(scaling, rounding);
+    let (data, rounded) = data_of_scaling(scaling, export.rounding);
     (universal_message(channel, SCALING_EDIT, [&data[..]]), rounded)
 }
 
 /// The universal bulk dump of a cartridge's fractional scalings, on a channel:
 /// a group of 505 bytes for each, 64 to a message, the messages one after
-/// another, each of 5 bytes more than its groups. Each level is rounded to a
-/// step by `rounding`, and the parameters whose values lay between steps are
+/// another, each of 5 bytes more than its groups. Each value is rounded to a
+/// step as `export` says, the scales of the levels and the offset filling their
+/// bytes, and the parameters whose values lay between steps or beyond them are
 /// given beside it, by the place of their fractional scaling. Of no fractional
 /// scaling, the one message has no group, and [`decode`] does not take it.
 #[must_use]
 pub fn write_fractional_scalings(
     scalings: &[FractionalScaling],
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<(usize, ScalingParameter)>) {
     let mut rounded = Vec::new();
     let mut groups = Vec::with_capacity(scalings.len());
     for (place, scaling) in scalings.iter().enumerate() {
-        let (data, parameters) = data_of_scaling(scaling, rounding);
+        let (data, parameters) = data_of_scaling(scaling, export.rounding);
         rounded.extend(parameters.into_iter().map(|parameter| (place, parameter)));
         groups.push(data);
     }
@@ -3190,16 +3432,19 @@ pub fn write_fractional_scalings(
 
 /// The TX802's universal bulk dump of its performance edit buffer, on a
 /// channel: a message of 250 bytes, each step as two hexadecimal digits. Each
-/// value is rounded to a step by `rounding`, and the parameters whose values
-/// lay between steps are given beside it.
+/// value is written as `export` says, a number beyond its scale up to 255 under
+/// `syx.export_out_of_range = keep`, two digits holding each; and the
+/// parameters whose values the dump does not hold exactly are given beside it.
 #[must_use]
 pub fn write_tx802_performance(
     performance: &tx802::Performance,
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<tx802::PerformanceParameter>) {
     let mut rounded = Vec::new();
-    let steps = steps_of_tx802(performance, rounding, |parameter| rounded.push(parameter));
+    let steps = steps_of_tx802(performance, export, &TX802_FIELDS, |parameter| {
+        rounded.push(parameter);
+    });
     (
         universal_message(channel, TX802_PERFORMANCE_EDIT, [&digits_of(&steps)[..]]),
         rounded,
@@ -3210,36 +3455,42 @@ pub fn write_tx802_performance(
 /// channel: a group of 181 bytes for each, 64 to a message, as many as its
 /// memory holds, the messages one after another, each of 5 bytes more than its
 /// groups, each performance packed into 84 bytes \[TX802-SYSEX\] Table 5 and
-/// each of those as two hexadecimal digits. Each value is rounded to a step by
-/// `rounding`, and the parameters whose values lay between steps are given
-/// beside it, by the place of their performance. Of no performance, the one
-/// message has no group, and [`decode`] does not take it.
+/// each of those as two hexadecimal digits. Each value is written as `export`
+/// says, a number beyond its scale under `syx.export_out_of_range = keep` as
+/// far as its field of the packed performance holds it, to 15 for the detune,
+/// 127 for the volume and 63 for the note shift; and the parameters whose
+/// values the dump does not hold exactly are given beside it, by the place of
+/// their performance. Of no performance, the one message has no group, and
+/// [`decode`] does not take it.
 #[must_use]
 pub fn write_tx802_performances(
     performances: &[tx802::Performance],
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<(usize, tx802::PerformanceParameter)>) {
     let mut rounded = Vec::new();
     let mut groups = Vec::with_capacity(performances.len());
     for (place, performance) in performances.iter().enumerate() {
-        let steps = steps_of_tx802(performance, rounding, |parameter| rounded.push((place, parameter)));
+        let steps = steps_of_tx802(performance, export, &PACKED_TX802_FIELDS, |parameter| {
+            rounded.push((place, parameter));
+        });
         groups.push(digits_of(&pack_tx802(&steps)));
     }
     (universal_messages(channel, TX802_PERFORMANCE_MEMORY, &groups), rounded)
 }
 
 /// The TX802's universal bulk dump of its system set-up, on a channel: a
-/// message of 281 bytes. The master tune is rounded to a step by `rounding`,
-/// and given beside it if it lay between steps.
+/// message of 281 bytes. The master tune is rounded to a step as `export`
+/// says, its scale filling its byte, and given beside it if it lay between
+/// steps or beyond them.
 #[must_use]
 pub fn write_tx802_system_setup(
     setup: &tx802::SystemSetup,
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, Vec<tx802::SystemParameter>) {
     let steps: Vec<u8> = tx802::SystemParameter::all()
-        .map(|parameter| setup.step(parameter, rounding))
+        .map(|parameter| setup.step(parameter, export.rounding))
         .collect();
     let rounded = tx802::SystemParameter::all()
         .filter(|&parameter| !setup.is_step(parameter))
@@ -3247,17 +3498,27 @@ pub fn write_tx802_system_setup(
     (universal_message(channel, TX802_SYSTEM_SETUP, [&steps[..]]), rounded)
 }
 
-/// The 116 steps of a TX802 performance, each rounded by `rounding`, the
-/// parameters whose values lay between steps given to `rounded`.
+/// The 116 steps of a TX802 performance, each written as `export` says in a
+/// field that holds steps up to `fields` gives, the parameters whose values
+/// they do not hold exactly given to `rounded`.
 fn steps_of_tx802(
     performance: &tx802::Performance,
-    rounding: Rounding,
+    export: Export,
+    fields: &[u8; 116],
     mut rounded: impl FnMut(tx802::PerformanceParameter),
 ) -> [u8; 116] {
     let mut steps = [0; 116];
-    for (parameter, step) in tx802::PerformanceParameter::all().zip(&mut steps) {
-        *step = performance.step(parameter, rounding);
-        if !performance.is_step(parameter) {
+    for ((parameter, step), &field) in tx802::PerformanceParameter::all().zip(&mut steps).zip(fields) {
+        let exact;
+        (*step, exact) = if parameter.is_number() {
+            number_step(performance.value(parameter), parameter.largest(), field, export)
+        } else {
+            (
+                performance.step(parameter, export.rounding),
+                performance.is_step(parameter),
+            )
+        };
+        if !exact {
             rounded(parameter);
         }
     }
@@ -3290,18 +3551,26 @@ fn data_of_scaling(scaling: &FractionalScaling, rounding: Rounding) -> (Vec<u8>,
     (data, rounded)
 }
 
-/// The steps of a DX7II performance's parameters, and the parameters whose
-/// values they round.
+/// The steps of a DX7II performance's parameters, each written as `export` says
+/// in a byte, and the parameters whose values they do not hold exactly.
 fn steps_of_dx7ii_performance(
     performance: &dx7ii::Performance,
     place: u8,
-    rounding: Rounding,
+    export: Export,
     rounded: &mut Vec<(u8, dx7ii::PerformanceParameter)>,
 ) -> [u8; DX7II_PERFORMANCE_BYTES] {
     let mut steps = [0; DX7II_PERFORMANCE_BYTES];
     for (parameter, step) in dx7ii::PerformanceParameter::all().zip(&mut steps) {
-        *step = performance.step(parameter, rounding);
-        if !performance.is_step(parameter) {
+        let exact;
+        (*step, exact) = if parameter.is_number() {
+            number_step(performance.value(parameter), parameter.largest(), DATA_FIELD, export)
+        } else {
+            (
+                performance.step(parameter, export.rounding),
+                performance.is_step(parameter),
+            )
+        };
+        if !exact {
             rounded.push((place, parameter));
         }
     }
@@ -3309,16 +3578,13 @@ fn steps_of_dx7ii_performance(
 }
 
 /// The dump of one performance, on a channel: a message of 102 bytes, under
-/// format 1. Each value is rounded to a step by `rounding`, and what the dump
-/// could not hold of the performance is given beside it.
+/// format 1. Each value is written as `export` says, a number beyond its scale
+/// up to 127 under `syx.export_out_of_range = keep`, a byte holding each; and
+/// what the dump could not hold of the performance is given beside it.
 #[must_use]
-pub fn write_performance(
-    performance: &Performance,
-    channel: Channel,
-    rounding: Rounding,
-) -> (Vec<u8>, PerformanceLoss) {
+pub fn write_performance(performance: &Performance, channel: Channel, export: Export) -> (Vec<u8>, PerformanceLoss) {
     let mut loss = PerformanceLoss::default();
-    let steps = steps_of_performance(performance, 0, rounding, &mut loss);
+    let steps = steps_of_performance(performance, 0, export, &PERFORMANCE_FIELDS, &mut loss);
     if performance.key_assign != KeyAssign::Single {
         loss.key_assign.push(0);
     }
@@ -3326,18 +3592,21 @@ pub fn write_performance(
 }
 
 /// The dump of 64 performances, on a channel: a message of 4104 bytes. Each
-/// value is rounded to a step by `rounding`, and what the dump could not hold
-/// of the performances is given beside it.
+/// value is written as `export` says, a number beyond its scale under
+/// `syx.export_out_of_range = keep` as far as its field of the packed
+/// performance holds it, to 15 for the pitch bend's range and step and to 127
+/// for the portamento's time; and what the dump could not hold of the
+/// performances is given beside it.
 #[must_use]
 pub fn write_performances(
     performances: &[Performance; 64],
     channel: Channel,
-    rounding: Rounding,
+    export: Export,
 ) -> (Vec<u8>, PerformanceLoss) {
     let mut loss = PerformanceLoss::default();
     let mut data = Vec::with_capacity(PERFORMANCES_BYTES);
     for (place, performance) in (0..).zip(performances) {
-        let steps = steps_of_performance(performance, place, rounding, &mut loss);
+        let steps = steps_of_performance(performance, place, export, &PACKED_PERFORMANCE_FIELDS, &mut loss);
         if performance.unnamed != Unnamed::ZERO {
             loss.unnamed.push(place);
         }
@@ -3476,9 +3745,10 @@ pub fn write_request(channel: Channel, requested: Requested) -> Vec<u8> {
 /// back changed when it is read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Loss {
-    /// The parameters whose values lay between steps, and were rounded: by the
-    /// place of the voice, 0 in a single-voice dump and 0 to 31 in a bank, and
-    /// the parameter.
+    /// The parameters whose values the dump does not hold exactly: a value
+    /// between steps, rounded, or beyond the steps that the dump writes of it
+    /// ([`Export`]), taken as the nearer of them; by the place of the voice, 0
+    /// in a single-voice dump and 0 to 31 in a bank, and the parameter.
     pub rounded: Vec<(u8, Parameter)>,
     /// The places of the voices with an operator switched off: a dump holds no
     /// switches, and every operator of a voice read from one is on.
@@ -3502,9 +3772,11 @@ impl Loss {
 /// what comes back changed when it is read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct PerformanceLoss {
-    /// The parameters whose values lay between steps, and were rounded: by the
-    /// place of the performance, 0 in the dump of one and 0 to 63 in the dump
-    /// of 64, and the parameter.
+    /// The parameters whose values the dump does not hold exactly: a value
+    /// between steps, rounded, or beyond the steps that the dump writes of it
+    /// ([`Export`]), taken as the nearer of them; by the place of the
+    /// performance, 0 in the dump of one and 0 to 63 in the dump of 64, and the
+    /// parameter.
     pub rounded: Vec<(u8, PerformanceParameter)>,
     /// The places of the performances whose key assign mode is not single,
     /// which the dump of one does not hold.
@@ -3548,6 +3820,27 @@ fn message(channel: Channel, format: u8, count: [u8; 2], data: &[u8]) -> Vec<u8>
 /// than `largest`, or, where it keeps a number's step, as it came.
 const fn carried(step: u8, largest: u8, keep: bool) -> u8 {
     if keep || step <= largest { step } else { largest }
+}
+
+/// The step that a message writes of a number whose scale ends at `largest`, in
+/// a field that holds steps up to `field`, and whether the message holds the
+/// number exactly: its value rounded as `export` says, below 0 as 0, and beyond
+/// the largest step that `export` writes, `field` under
+/// `syx.export_out_of_range = keep` and `largest` under `clamp`, as that step.
+fn number_step(value: f64, largest: u8, field: u8, export: Export) -> (u8, bool) {
+    let most = export.most(largest, field);
+    (export.rounding.apply(value).min(most), voice::is_step_of(value, most))
+}
+
+/// [`number_step`] for a field of two bytes, of a micro tuning's key or of a
+/// fractional scaling's level in a parameter change.
+fn wide_number_step(value: f64, largest: u16, field: u16, export: Export) -> (u16, bool) {
+    let most = match export.out_of_range {
+        ExportOutOfRange::Keep => field,
+        ExportOutOfRange::Clamp => largest,
+    };
+    let exact = value.fract() == 0.0 && (0.0..=f64::from(most)).contains(&value);
+    (export.rounding.apply_wide(value).min(most), exact)
 }
 
 /// The low seven bits of a number of a message's data, which holds no more.
@@ -3599,18 +3892,28 @@ fn supplement_of(
     Ok(supplement)
 }
 
-/// The steps of a supplement's parameters, as the dump of one holds them, and
-/// the parameters whose values they round.
+/// The steps of a supplement's parameters, as the dump of one holds them, each
+/// written as `export` says in a field that holds steps up to what `fields`
+/// gives, and the parameters whose values they do not hold exactly.
 fn steps_of_supplement(
     supplement: &Supplement,
     place: u8,
-    rounding: Rounding,
+    export: Export,
+    fields: &[u8; SUPPLEMENT_BYTES],
     rounded: &mut Vec<(u8, SupplementParameter)>,
 ) -> [u8; SUPPLEMENT_BYTES] {
     let mut steps = [0; SUPPLEMENT_BYTES];
-    for (parameter, step) in SupplementParameter::all().zip(&mut steps) {
-        *step = supplement.step(parameter, rounding);
-        if !supplement.is_step(parameter) {
+    for ((parameter, step), &field) in SupplementParameter::all().zip(&mut steps).zip(fields) {
+        let exact;
+        (*step, exact) = if parameter.is_number() {
+            number_step(supplement.value(parameter), parameter.largest(), field, export)
+        } else {
+            (
+                supplement.step(parameter, export.rounding),
+                supplement.is_step(parameter),
+            )
+        };
+        if !exact {
             rounded.push((place, parameter));
         }
     }
@@ -3618,7 +3921,8 @@ fn steps_of_supplement(
 }
 
 /// The 35 bytes of a packed supplement of the 49 steps of the dump of one,
-/// every step within its range, laid out as [`SUPPLEMENT_USED`] says. The
+/// every step within its field ([`PACKED_SUPPLEMENT_FIELDS`]), laid out as
+/// [`SUPPLEMENT_USED`] says. The
 /// steps lie in the order of the parameters' numbers: 0 to 38 at their
 /// numbers, 64 to 73 at 39 to 48.
 fn pack_supplement(steps: &[u8; SUPPLEMENT_BYTES]) -> [u8; PACKED_SUPPLEMENT_BYTES] {
@@ -3735,18 +4039,28 @@ fn performance_of(
     Ok(performance)
 }
 
-/// The steps of a performance's parameters, as the dump of one holds them, and
-/// what they lose of it.
+/// The steps of a performance's parameters, as the dump of one holds them, each
+/// written as `export` says in a field that holds steps up to what `fields`
+/// gives, and what they lose of it.
 fn steps_of_performance(
     performance: &Performance,
     place: u8,
-    rounding: Rounding,
+    export: Export,
+    fields: &[u8; PERFORMANCE_BYTES],
     loss: &mut PerformanceLoss,
 ) -> [u8; PERFORMANCE_BYTES] {
     let mut steps = [0; PERFORMANCE_BYTES];
-    for (parameter, step) in PerformanceParameter::all().zip(&mut steps) {
-        *step = performance.step(parameter, rounding);
-        if !performance.is_step(parameter) {
+    for ((parameter, step), &field) in PerformanceParameter::all().zip(&mut steps).zip(fields) {
+        let exact;
+        (*step, exact) = if parameter.is_number() {
+            number_step(performance.value(parameter), parameter.largest(), field, export)
+        } else {
+            (
+                performance.step(parameter, export.rounding),
+                performance.is_step(parameter),
+            )
+        };
+        if !exact {
             loss.rounded.push((place, parameter));
         }
     }
@@ -3754,8 +4068,8 @@ fn steps_of_performance(
 }
 
 /// The 64 bytes of a packed performance of the 94 steps of the dump of one,
-/// every step within its range, and a key assign mode, laid out as
-/// [`PERFORMANCE_USED`] says. The steps' unnamed bytes are not held.
+/// every step within its field ([`PACKED_PERFORMANCE_FIELDS`]), and a key
+/// assign mode, laid out as [`PERFORMANCE_USED`] says. The steps' unnamed bytes are not held.
 fn pack_performance(steps: &[u8; PERFORMANCE_BYTES], key_assign: KeyAssign) -> [u8; PACKED_PERFORMANCE_BYTES] {
     let mut packed = [0; PACKED_PERFORMANCE_BYTES];
     let (sides, common) = packed.split_at_mut(32);
@@ -3941,13 +4255,25 @@ fn voice_of(
     Ok(voice)
 }
 
-/// The steps of a voice's parameters, as a single-voice dump holds them, and
-/// what they lose of it.
-fn steps_of(voice: &Voice, place: u8, rounding: Rounding, loss: &mut Loss) -> [u8; VOICE_BYTES] {
+/// The steps of a voice's parameters, as a single-voice dump holds them, each
+/// written as `export` says in a field that holds steps up to what `fields`
+/// gives, and what they lose of it.
+fn steps_of(
+    voice: &Voice,
+    place: u8,
+    export: Export,
+    fields: &[u8; VOICE_BYTES],
+    loss: &mut Loss,
+) -> [u8; VOICE_BYTES] {
     let mut steps = [0; VOICE_BYTES];
-    for (parameter, step) in Parameter::in_dump().zip(&mut steps) {
-        *step = voice.step(parameter, rounding);
-        if !voice.is_step(parameter) {
+    for ((parameter, step), &field) in Parameter::in_dump().zip(&mut steps).zip(fields) {
+        let exact;
+        (*step, exact) = if parameter.is_number() {
+            number_step(voice.value(parameter), parameter.largest(), field, export)
+        } else {
+            (voice.step(parameter, export.rounding), voice.is_step(parameter))
+        };
+        if !exact {
             loss.rounded.push((place, parameter));
         }
     }
@@ -3961,7 +4287,8 @@ fn steps_of(voice: &Voice, place: u8, rounding: Rounding, loss: &mut Loss) -> [u
 }
 
 /// The 128 bytes of a packed voice of the 155 of a single-voice dump, every
-/// step within its range \[DEXED-SYSEX\]: of each operator's 21, R1 to R4, L1
+/// step within its field ([`PACKED_VOICE_FIELDS`]) \[DEXED-SYSEX\]: of each
+/// operator's 21, R1 to R4, L1
 /// to L4, the break point and the depths stay a byte each; the left and right
 /// curves share byte 11, in bits 1–0 and 3–2; the rate scaling and the detune
 /// byte 12, in bits 2–0 and 6–3; the amplitude and velocity sensitivities byte
@@ -4052,8 +4379,128 @@ fn unpack(
 
 #[cfg(test)]
 mod tests {
-    use super::{BANK_BYTES, OPERATOR_STEPS, PACKED_BYTES, USED, VOICE_BYTES, checksum_of};
+    use super::{
+        BANK_BYTES, DATA_FIELD, DIGITS_FIELD, KeyAssign, OPERATOR_STEPS, Options, PACKED_BYTES,
+        PACKED_PERFORMANCE_FIELDS, PACKED_SUPPLEMENT_FIELDS, PACKED_TX802_FIELDS, PACKED_VOICE_FIELDS,
+        PERFORMANCE_BYTES, PERFORMANCE_USED, PerformanceParameter, SUPPLEMENT_BYTES, SUPPLEMENT_USED,
+        SupplementParameter, USED, VOICE_BYTES, checksum_of, pack, pack_performance, pack_supplement, pack_tx802,
+        tx802, unpack, unpack_performance, unpack_supplement, unpack_tx802,
+    };
     use crate::voice::Parameter;
+
+    /// Whether packed bytes set a bit that a message's data cannot hold, or
+    /// one that their format leaves unused.
+    fn spills(packed: &[u8], used: &[u8]) -> bool {
+        packed.iter().zip(used).any(|(&byte, &used)| byte & !used != 0)
+    }
+
+    #[test]
+    fn packed_voice_fields() {
+        // Each step at the largest that its field holds, every other at 0,
+        // comes back from the packing, in the bits its format uses; one more
+        // does not, where the field holds less than a byte's.
+        for place in 0..VOICE_BYTES {
+            let field = PACKED_VOICE_FIELDS[place];
+            let parameter = Parameter::new(u8::try_from(place).expect("below 155")).expect("a parameter");
+            assert!(field >= parameter.largest(), "{place}");
+            let mut steps = [0; VOICE_BYTES];
+            steps[place] = field;
+            let packed = pack(&steps);
+            assert!(!spills(&packed, &USED), "{place}");
+            let mut findings = Vec::new();
+            assert_eq!(
+                unpack(&packed, 0, Options::default(), &mut findings),
+                Ok(steps),
+                "{place}"
+            );
+            assert_eq!(findings, []);
+            if field < DATA_FIELD {
+                steps[place] = field + 1;
+                let packed = pack(&steps);
+                let back = unpack(&packed, 0, Options::default(), &mut findings);
+                assert!(spills(&packed, &USED) || back != Ok(steps), "{place}");
+            }
+        }
+    }
+
+    #[test]
+    fn packed_supplement_fields() {
+        for (place, parameter) in SupplementParameter::all().enumerate() {
+            let field = PACKED_SUPPLEMENT_FIELDS[place];
+            assert!(field >= parameter.largest(), "{place}");
+            let mut steps = [0; SUPPLEMENT_BYTES];
+            steps[place] = field;
+            let packed = pack_supplement(&steps);
+            assert!(!spills(&packed, &SUPPLEMENT_USED), "{place}");
+            let mut findings = Vec::new();
+            let back = unpack_supplement(&packed, 0, Options::default(), &mut findings);
+            assert_eq!(back, Ok(steps), "{place}");
+            assert_eq!(findings, []);
+            if field < DATA_FIELD {
+                steps[place] = field + 1;
+                let packed = pack_supplement(&steps);
+                let back = unpack_supplement(&packed, 0, Options::default(), &mut findings);
+                assert!(spills(&packed, &SUPPLEMENT_USED) || back != Ok(steps), "{place}");
+            }
+        }
+    }
+
+    #[test]
+    fn packed_performance_fields() {
+        // A step that the packed performance does not hold, of a byte that has
+        // no name, has no field.
+        for place in 0..PERFORMANCE_BYTES {
+            let field = PACKED_PERFORMANCE_FIELDS[place];
+            let parameter = PerformanceParameter(u8::try_from(place).expect("below 94"));
+            if field == 0 {
+                assert!(!parameter.is_number(), "{place}");
+                continue;
+            }
+            assert!(field >= parameter.largest(), "{place}");
+            let mut steps = [0; PERFORMANCE_BYTES];
+            steps[place] = field;
+            let packed = pack_performance(&steps, KeyAssign::Single);
+            assert!(!spills(&packed, &PERFORMANCE_USED), "{place}");
+            let mut findings = Vec::new();
+            let back = unpack_performance(&packed, 0, Options::default(), &mut findings).expect("a performance");
+            assert_eq!(back.value(parameter).to_bits(), f64::from(field).to_bits(), "{place}");
+            if field < DATA_FIELD {
+                steps[place] = field + 1;
+                let packed = pack_performance(&steps, KeyAssign::Single);
+                let back = unpack_performance(&packed, 0, Options::default(), &mut findings);
+                let kept = back.is_ok_and(|back| back.value(parameter).to_bits() == f64::from(field + 1).to_bits());
+                assert!(spills(&packed, &PERFORMANCE_USED) || !kept, "{place}");
+            }
+        }
+    }
+
+    #[test]
+    fn packed_tx802_fields() {
+        // The packed bytes are sent as hexadecimal digits, eight bits each, of
+        // which bytes 24 to 63 leave the highest unused.
+        let used: [u8; 84] = std::array::from_fn(|byte| if (24..64).contains(&byte) { 0x7f } else { 0xff });
+        for (place, parameter) in tx802::PerformanceParameter::all().enumerate() {
+            let field = PACKED_TX802_FIELDS[place];
+            assert!(field >= parameter.largest(), "{place}");
+            let mut steps = [0; 116];
+            steps[place] = field;
+            let packed = pack_tx802(&steps);
+            assert!(!spills(&packed, &used), "{place}");
+            let mut findings = Vec::new();
+            assert_eq!(
+                unpack_tx802(&packed, 0, Options::default(), &mut findings),
+                Ok(steps),
+                "{place}"
+            );
+            assert_eq!(findings, []);
+            if field < DIGITS_FIELD {
+                steps[place] = field + 1;
+                let packed = pack_tx802(&steps);
+                let back = unpack_tx802(&packed, 0, Options::default(), &mut findings);
+                assert!(spills(&packed, &used) || back != Ok(steps), "{place}");
+            }
+        }
+    }
 
     #[test]
     fn sizes() {

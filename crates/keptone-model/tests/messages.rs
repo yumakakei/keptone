@@ -23,7 +23,7 @@
 
 mod common;
 
-use common::FUNCTION_LARGEST;
+use common::{FUNCTION_LARGEST, clamping, keeping};
 use keptone_model::function::FunctionParameter;
 use keptone_model::performance::DxPerformanceParameter;
 use keptone_model::supplement::SupplementParameter;
@@ -533,10 +533,26 @@ fn the_step_of_a_voice_parameter() {
     voice.operators[0].output_level = Value::new(41.5).expect("a level");
     voice.operators[2].on = false;
     let level = Parameter::new(121).expect("a parameter");
-    assert_eq!(VoiceStep::of(&voice, level, Rounding::Nearest).step(), 42);
-    assert_eq!(VoiceStep::of(&voice, level, Rounding::Floor).step(), 41);
-    assert_eq!(VoiceStep::of(&voice, level, Rounding::Floor).parameter(), level);
+    assert_eq!(VoiceStep::of(&voice, level, keeping(Rounding::Nearest)).step(), 42);
+    assert_eq!(VoiceStep::of(&voice, level, keeping(Rounding::Floor)).step(), 41);
+    assert_eq!(
+        VoiceStep::of(&voice, level, keeping(Rounding::Floor)).parameter(),
+        level
+    );
     // The switches, D5 for OP1 to D0 for OP6 \[DX7-MANUAL\] p. 31.
     let switches = Parameter::new(155).expect("a parameter");
-    assert_eq!(VoiceStep::of(&voice, switches, Rounding::Nearest).step(), 0b11_0111);
+    assert_eq!(
+        VoiceStep::of(&voice, switches, keeping(Rounding::Nearest)).step(),
+        0b11_0111
+    );
+    // The level far above its scale, carried as far as the byte holds it where
+    // the writers keep it and as the scale's end where they clamp it, and far
+    // below it as 0.
+    voice.operators[0].output_level = Value::new(1e300).expect("a level");
+    assert_eq!(VoiceStep::of(&voice, level, keeping(Rounding::Nearest)).step(), 127);
+    assert_eq!(VoiceStep::of(&voice, level, clamping(Rounding::Nearest)).step(), 99);
+    voice.operators[0].output_level = Value::new(110.0).expect("a level");
+    assert_eq!(VoiceStep::of(&voice, level, keeping(Rounding::Nearest)).step(), 110);
+    voice.operators[0].output_level = Value::new(-f64::MAX).expect("a level");
+    assert_eq!(VoiceStep::of(&voice, level, keeping(Rounding::Nearest)).step(), 0);
 }
