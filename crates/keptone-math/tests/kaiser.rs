@@ -18,12 +18,14 @@
 //! where the attenuation asked for lies beyond the floor; the responses of the
 //! script's halfbands at fourteen frequencies within the bound that
 //! `kaiser::response` documents; and the cascades, their delays, the
-//! defaults' as MATH §11.2 gives them, and their responses.
+//! defaults' as MATH §11.2 gives them, and their responses; and the points of
+//! the bound against the script's λ, each placed within 6.92u of its place,
+//! for counts up to the largest that the bound takes.
 
 use std::collections::BTreeMap;
 
 use keptone_math::kaiser::{
-    ATTESTED, Bound, Cascade, Design, beta, bound, cascade, design, half_length, response, taps,
+    ATTESTED, Bound, Cascade, Design, beta, bound, cascade, design, half_length, point, response, taps,
 };
 use keptone_math::{MinMax, cos2pi, exp2, log2, sin2pi};
 
@@ -292,11 +294,61 @@ fn bounds_refuse_what_they_cannot_attest() {
     let mut wrong = h.clone();
     wrong[3] = f64::NAN;
     assert_eq!(bound(&wrong, 0.1), None, "a tap not finite");
-    let mut long = vec![0.0; (1 << 20) + 2];
-    long[0] = 0.5;
-    assert_eq!(bound(&long, 0.1), None, "d beyond 2²⁰");
-    long.pop();
-    assert!(bound(&long[..3], 0.1).is_some());
+    assert!(bound(&[0.5, 0.0, 0.0], 0.1).is_some());
+}
+
+/// Each point of the bound against the script's λ: the error of the term that
+/// places it, |λ| up to the middle point and the term beyond it, within 6.92u
+/// of that term, and 2⁻¹⁰⁷¹ where an operation underflows (MATH §11.2), so
+/// that, where nothing underflows, the error divided by |dλ/dψ| places the
+/// point within 6.92u of iπ/J; the first point and the last exact.
+#[test]
+fn points_lie_within_their_bound() {
+    let (mut worst, mut placed, mut count) = (0.0_f64, 0.0_f64, 0);
+    for words in include_str!("data/kaiser.txt")
+        .lines()
+        .map(|line| line.split(' ').collect::<Vec<_>>())
+        .filter(|words| words[0] == "point")
+    {
+        let points: u64 = words[1].parse().expect("J");
+        let i: u64 = words[2].parse().expect("i");
+        let (stop, high, low, term, slope) = (
+            bits(words[3]),
+            bits(words[4]),
+            bits(words[5]),
+            bits(words[6]),
+            bits(words[7]),
+        );
+        let (lambda, rest) = point(i, points, stop);
+        assert!(
+            rest.abs() <= U * lambda.abs(),
+            "J = {points}, i = {i}: ({lambda:e}, {rest:e}) is no two-sum's"
+        );
+        let error = ((lambda - high) + (rest - low)).abs();
+        if i == 0 || i == points {
+            assert_eq!(
+                error, 0.0,
+                "J = {points}, i = {i}, S = {stop:e}: the end errs by {error:e}"
+            );
+        }
+        let limit = 6.92 * U * term + f64::from_bits(1 << 3);
+        assert!(
+            error <= limit,
+            "J = {points}, i = {i}, S = {stop:e}: λ errs by {error:e}, beyond {limit:e}"
+        );
+        worst = worst.at_least(error / limit);
+        if term >= f64::MIN_POSITIVE && slope > 0.0 {
+            let place = error / slope / U;
+            assert!(
+                place <= 6.92,
+                "J = {points}, i = {i}, S = {stop:e}: placed within {place}u"
+            );
+            placed = placed.at_least(place);
+        }
+        count += 1;
+    }
+    assert!(count >= 130, "{count} points");
+    eprintln!("{count} points, worst {worst:.3} of the bound, placed within {placed:.3}u");
 }
 
 #[test]

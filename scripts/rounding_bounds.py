@@ -459,38 +459,55 @@ def kaiser_taps() -> None:
 
 
 def kaiser_bound(sine_relative: mpmath.mpf) -> None:
-    """The bound of a Kaiser-windowed halfband's stopband (keptone-math's kaiser::bound, MATH 11.2). Each point's
-    sum of c_k cos k theta, theta at most pi/2 and t = tan(theta/2) at most 1, from its binary64 lambda, absolute, in
-    units of u A and u B, A = sum k |c_k| and B = sum |c_k|: the computed delta_k and b_k are the exact values of the
-    recurrence with each step's roundings added, rho_k in delta_k, at most u (|lambda b_{k+1} + c_k| + |delta_k|), and
-    sigma_k in b_k, at most u |b_k|; rho_k reaches the sum times cos k theta, at most 1, and sigma_k times
-    cos k theta - cos (k - 1) theta, at most 2 sin(theta/2). As |U_m| <= 1/sin theta and |U_m - U_{m-1}| <=
-    sec(theta/2), |lambda b_{k+1}| sums to at most 2 t A, |delta_k| to sec(theta/2) A, |c_k| to B, and
-    2 sin(theta/2) |b_k| to sec(theta/2) A; the last step rounds c_0 + delta_1, at most c_0 + sec(theta/2) B, and the
-    fused step, at most |H| <= B. Each term grows with t, so that the largest is at t = 1. The terms of second order
-    are below (2.67N + 7.8)u of the first, as kapteyn_series finds for the same recurrence, and the computed A and B
-    within N u of themselves: the constants' rounding up covers both for N below 2^40.
+    """The bound of a Kaiser-windowed halfband's stopband (keptone-math's kaiser::bound, MATH 11.2).
 
-    The points: sin2pi of the rounded i/(4J) is within (1 + s)u of sin(psi_i/2), the argument's rounding moving the
-    sine by at most its own share as |x cot x| <= 1; its square adds a rounding, and the product by S another, so
-    that sin^2(theta/2) is within rho = 2(1 + s) + 2 of the point's at psi_i relatively. A relative change rho of
-    sin^2(psi/2) moves psi by at most rho tan(psi/2)/sqrt((1 - rho u)(1 - rho u tan^2(psi/2))), with
-    tan(psi_i/2) <= cot(pi/(2J)) <= 16d/pi below psi_J = pi, which stays exact: at most the coefficient below times
-    u d for d up to 2^20. S = sin2pi(p/2)^2 is within 2s + 1 of sin^2 pi p, which 8u covers; the divisor's cos2pi
-    errs by s, and its turns' rounding by less than 0.1u."""
+    A point's sum of c_k cos k theta, theta at most pi/2, t = tan(theta/2) at most 1 and s = sec(theta/2) at most
+    sqrt 2, at the point's lambda, which may be two binary64, absolute, in units of u A and u B, A = sum k |c_k| and
+    B = sum |c_k|. A rounding r_j in delta_j, at most u (|lambda b_{j+1}| + 2 |c_j| + |delta_j|), the second binary64's
+    fused product rounding c_j once more, reaches the sum times cos j theta, at most 1, and a rounding s_j in b_j, at
+    most u |b_j|, times cos j theta - cos (j - 1) theta, at most 2 sin(theta/2). With b_k = sum over j >= k of
+    c_j U_{j-k}(cos theta), |U_m| <= 1/sin theta and |U_m - U_{m-1}| <= s, |lambda b_{k+1}| sums to at most 2 t A,
+    |delta_k| to s A and 2 sin(theta/2) |b_k| to s A; the last step rounds lambda's second binary64 halved times b_1
+    plus c_0, at most |c_0|, then c_0 + delta_1, at most |c_0| + s B, and the fused step, at most |H| <= B. So at the
+    exact b_k and delta_k the roundings reach the sum by at most u ((2 t + 2 s) A + (3 + s) B), largest at t = 1.
+
+    The computed b_k and delta_k carry the roundings before them: r_j moves b_m by r_j U_{j-m} and delta_m by
+    r_j (U_{j-m} - U_{j-m-1}), and s_j moves b_m by s_j (U_{j-m} - U_{j-m-1}) and delta_m by s_j times U's second
+    difference, at most 2 t, at each of at most N = d + 1 levels m. With X = sum |r_j| and Y = 2 sin(theta/2)
+    sum |s_j|, the excess of the roundings over their first-order bounds, u (|lambda| |e^b_{m+1}| + |e^delta_m|) in
+    each r_m and u |e^b_m| in each s_m, sums to at most u N (2 t + s)(X + Y) in X and u N s (X + Y) in Y, so that
+    X + Y is at most u_1 Z_0/(1 - (2 t + 2 s) N u_1), Z_0 the first order's sum and u_1 = u (1 + 2u); the last step's
+    roundings of the computed values add terms of the second order without N. A and B as binary64 sums them, each
+    term a product and at most d additions, lie within gamma_{d+2} of themselves. With w = (6d + 8) u at most 1/2,
+    (2 + 2 sqrt 2) N u_1 + gamma_{d+2} is at most w and 1/(1 - w) at most 1 + 2w; 4.9 and 4.5, the first order's
+    coefficients rounded up, cover the terms without N and E's own roundings; and the steps' underflows, at most
+    2^-1075 at each fused product (an addition never underflows inexactly), (d + 1) 2^-1074 in all, lie within
+    (d + 1) 2^-1073 with that factor too. So E = (u (4.9 A + 4.5 B) + (d + 1) 2^-1073)(1 + 2w).
+
+    The points: sin2pi of the rounded i/(4J), or of (J - i)/(4J) beyond psi_i = pi/2, is within (1 + s)u of
+    sin(psi_i/2), or of sin(psi'/2), psi' = pi - psi_i, the argument's rounding moving the sine by at most its own
+    share as |x cot x| <= 1; its square adds a rounding, and the product by S another, so that sin^2(psi_i/2) S, or
+    sin^2(psi'/2) S, is within rho = 2(1 + s) + 2 of its value relatively: up to pi/2, lambda/(-4); beyond,
+    lambda = -4 S + 4 sin^2(psi'/2) S, its sum exact as two binary64. A relative change rho of sin^2(x/2) moves x by at
+    most rho tan(x/2)/sqrt((1 - rho u)(1 - rho u tan^2(x/2))), x at most pi/2: at most the coefficient below times
+    u, whatever d. S = sin2pi(p/2)^2 is within 2s + 1 of sin^2 pi p, which 8u covers; the divisor's cos2pi errs by s,
+    and its turns' rounding by less than 0.1u. w reaches 1/2 at d = (2^52 - 8)/6, cos(pi/16 + 6.92 u d) 0 beyond."""
     root2 = mpmath.sqrt(2)
     first_a = 2 + 2 * root2
-    first_b = 2 + root2
+    first_b = 3 + root2
+    growth = (2 + 2 * root2) * (1 + 2 * U)
+    gamma = 1 / (1 - mpmath.mpf(1) / 12 - 2 * U)
     rho = 2 * (1 + sine_relative) + 2
-    largest = 2**20
-    tangent = 16 * mpmath.mpf(largest) / mpmath.pi
-    root = 1 / mpmath.sqrt((1 - rho * U) * (1 - rho * U * tangent**2))
+    place = rho / (1 - rho * U)
     print("The bound of a Kaiser-windowed halfband's stopband:")
     show("a point's sum: the coefficient of u A", first_a)
     show("a point's sum: the coefficient of u B", first_b)
-    show("a point's sin^2(theta/2), relatively (u)", rho)
-    show("the root at d = 2^20", root)
-    show("a point's place: the coefficient of u d", rho * 16 / mpmath.pi * root)
+    show("the factor's coefficient of d u, at most", growth + gamma)
+    show("the factor's constant term, in u, at most", growth + 2 * gamma)
+    show("a point's sin^2, relatively (u)", rho)
+    show("a point's place: the coefficient of u", place)
+    show("d where w reaches 1/2", (2**52 - 8) / mpmath.mpf(6))
+    show("d where the divisor reaches 0", 7 * mpmath.pi / 16 / (mpmath.mpf("6.92") * U))
     show("sin^2 pi p, relatively (u)", 2 * sine_relative + 1)
 
 

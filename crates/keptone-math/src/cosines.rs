@@ -29,6 +29,25 @@ pub(crate) fn sum(coefficients: &[f64], lambda: f64, alternate: bool, weight: f6
     (0.5 * lambda).mul_add(b, coefficients[0] + delta)
 }
 
+/// [`sum`] at λ = λ₀ + λ₁, `lambda` = (λ₀, λ₁), two binary64 with |λ₁| at
+/// most u|λ₀|, as a two-sum gives them (MATH §11.2): each step takes
+/// λ₁bₖ₊₁ + cₖ fused and λ₀bₖ₊₁ fused onto that, and the last step
+/// (λ₁/2)b₁ + c₀ fused before δ₁ and (λ₀/2)b₁ are added as [`sum`] adds
+/// them, so that the sum is taken at λ itself, each cₖ rounded once more than
+/// [`sum`] rounds it, at most u|cₖ| more, and λ₁'s products by u|λ₁bₖ₊₁|,
+/// of the second order.
+pub(crate) fn sum_split(coefficients: &[f64], lambda: (f64, f64), alternate: bool, weight: f64) -> f64 {
+    let (high, low) = lambda;
+    let (mut b, mut delta) = (0.0_f64, 0.0_f64);
+    for (k, &h) in coefficients.iter().enumerate().skip(1).rev() {
+        let c = weight * h;
+        let c = if alternate && k % 2 == 1 { -c } else { c };
+        delta += high.mul_add(b, low.mul_add(b, c));
+        b += delta;
+    }
+    (0.5 * high).mul_add(b, (0.5 * low).mul_add(b, coefficients[0]) + delta)
+}
+
 /// The sum Σ cₖ cos 2πkt, c₀ = h₀ and cₖ = whₖ, w = `weight` as [`sum`]
 /// takes it, at t = `turns` (MATH §10.7, §11.2): t is reduced exactly to r in
 /// [−1/2, 1/2]; where |r| ≤ 1/4 the sum is [`sum`]'s from λ = −4 sin² πr, and

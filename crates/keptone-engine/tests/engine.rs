@@ -903,13 +903,14 @@ fn the_engine_refuses_what_it_cannot_prepare() {
         );
         assert!(matches!(substeps, Err(Refusal::Memory)));
     }
-    // A windowed stage whose transition asks for more than the 2²⁰ taps a
-    // half that its bound reaches: a passband 10⁻⁴ Hz below half the rate.
+    // A windowed stage whose transition asks for more taps than any address
+    // space holds: a passband a step of binary64 below half the rate leaves
+    // the last stage a transition of 2⁻⁵⁴, some 10¹⁷ taps a half, 10¹⁸ bytes.
     let narrow = Engine::new(
         &settings(&[
             ("engine.oversampling", Value::Integer(2)),
             ("resample.filter", Value::Choice(1)),
-            ("output.passband_hz", Value::Number(0.5 * RATE - 1e-4)),
+            ("output.passband_hz", Value::Number((0.5 * RATE).next_down())),
         ]),
         RATE,
         &[],

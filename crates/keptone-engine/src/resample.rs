@@ -355,9 +355,9 @@ enum Cascade {
 
 impl Design {
     /// The design of a configuration's decimators; none where it cannot be
-    /// made: where its memory cannot be had, where a windowed stage would pass
-    /// the 2²⁰ taps a half that its stopband's bound reaches, or where the
-    /// kernels' need passes 2⁶⁴ − 1. With s the need in engine samples, half
+    /// made: where its memory cannot be had, where a windowed stage's length
+    /// would pass 2⁶⁴ − 1 or the 7.5·10¹⁴ taps a half beyond which binary64
+    /// bounds no stopband, or where the kernels' need passes 2⁶⁴ − 1. With s the need in engine samples, half
     /// of [`need`]'s half samples rounded up: under `iir` the decimators'
     /// delay is their group delay at 0 Hz rounded to a whole host sample, so
     /// that sₒᵤₜ = M⌈s/M⌉ and Nₗₐₜ that sample and ⌈s/M⌉; under `fir` it is

@@ -22,7 +22,11 @@ with d and n in decimal and beta and h_n as a double-double, and lines "peak" wi
 cycles per sample, beta, the largest magnitude as a double-double and the taps' sum in order, by which the tests know
 that their taps are these; and the response of the first ten of those halfbands at fourteen frequencies, e^(-2 pi i t d)
 sum c_k cos 2 pi k t with c_0 = h_0 and c_k = 2 h_k, at 30 digits, lines "response" with d in decimal, t, beta and the
-real and imaginary parts as double-doubles, every binary64 in hexadecimal.
+real and imaginary parts as double-doubles; and the points of the stopband's bound, the lambda = -4 S sin^2(i pi/(2J))
+of point i of J = 8d, for counts up to the largest that the bound takes, at the first points, the middle ones, the last
+ones and random ones, and S from 2^-1074 to sin^2(pi/4) taken up by 8u, at 60 digits, lines "point" with J and i in
+decimal, S, lambda as a double-double, the term whose rounding places the point (|lambda| up to i = J/2, 4 S
+sin^2((J - i) pi/(2J)) beyond) and |d lambda/d psi| = 2 S sin(i pi/J); every binary64 in hexadecimal.
 """
 
 import math
@@ -46,8 +50,9 @@ HEADER = """\
 #
 # Written by scripts/kaiser_references.py with mpmath; do not edit.
 # tap, d and n in decimal, beta and h_n (high, low); peak, d in decimal, p, beta, the stopband's largest magnitude
-# (high, low) and the taps' sum; response, d in decimal, t, beta and H (real high, low, imaginary high, low): binary64
-# bits in hexadecimal.
+# (high, low) and the taps' sum; response, d in decimal, t, beta and H (real high, low, imaginary high, low); point,
+# J and i in decimal, S, lambda (high, low), the term that places the point and |d lambda/d psi|: binary64 bits in
+# hexadecimal.
 """
 
 # Rust's FRAC_1_PI, the binary64 nearest 1/pi, and 2^-56, where the binary64 taps' series ends.
@@ -207,6 +212,34 @@ def peak_cases(randoms: object) -> list[tuple[int, float, float]]:
     return cases
 
 
+# The counts of the bound's points, J = 8d: small ones, those of 4999 and 2^20 + 1 taps a half, and on to the largest
+# that the bound takes, d = floor((2^52 - 8)/6); and the S of the points beside random ones: sin^2(pi/4) taken up by 8u,
+# the bound's largest, and small ones down to the least subnormal, where the points' lambda underflow.
+COUNTS = (8, 16, 24, 248, 8 * 4999, 8 * (2**20 + 1), 8 * 2**30, 8 * (2**49 + 3), 8 * ((2**52 - 8) // 6))
+STOPS = (0.5 * (1 + 2.0**-50), 2.0**-900, 1e-300, 2.0**-1060, 2.0**-1074)
+
+
+def points(randoms: object) -> list[str]:
+    """The points' lines: for each count, its first four points, the three about its middle, its last four and six at
+    random, each with an S of STOPS in turn or at random."""
+    out = []
+    stops = iter(STOPS * 200)
+    for count in COUNTS:
+        picks = {0, 1, 2, 3, count // 2 - 1, count // 2, count // 2 + 1, count - 3, count - 2, count - 1, count}
+        picks |= {min(count, int(uniform(randoms, 0.0, count + 1.0))) for _ in range(6)}
+        for i in sorted(picks):
+            stop = next(stops) if i % 3 == 0 else uniform(randoms, 0.0, 0.5)
+            with mpmath.workdps(60):
+                big = mpmath.mpf(stop)
+                lam = -4 * big * mpmath.sin(mpmath.pi * i / (2 * count)) ** 2
+                beyond = 4 * big * mpmath.sin(mpmath.pi * (count - i) / (2 * count)) ** 2
+                term = abs(lam) if 2 * i <= count else beyond
+                slope = 2 * big * mpmath.sin(mpmath.pi * i / count)
+                high, low = double_double(lam)
+                out.append(f"point {count} {i} " + line([stop, high, low, float(term), float(abs(slope))]) + "\n")
+    return out
+
+
 def main() -> int:
     """Write the references."""
     randoms = splitmix64(0x6B6169736572)
@@ -229,6 +262,7 @@ def main() -> int:
             real, imaginary = stage_response(taps, turns)
             numbers = [turns, beta, *double_double(real), *double_double(imaginary)]
             out.append(f"response {half} " + line(numbers) + "\n")
+    out += points(splitmix64(0x706F696E7473))
     OUTPUT.write_text("".join(out), encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(ROOT)}, {len(out) - 1} lines")
     return 0

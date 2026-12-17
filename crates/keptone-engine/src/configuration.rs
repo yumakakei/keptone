@@ -119,8 +119,9 @@ pub enum Refusal {
     /// audio thread, and which cannot be had.
     Memory,
     /// The decimators that the settings ask for (MATH §11.2), which cannot be
-    /// made: their memory cannot be had, or a windowed stage would pass the
-    /// 2²⁰ taps a half that its stopband's bound reaches.
+    /// made: their memory cannot be had, or a windowed stage's length would
+    /// pass 2⁶⁴ − 1 or the 7.5·10¹⁴ taps a half beyond which binary64 bounds
+    /// no stopband.
     Decimators,
     /// The table of the Kapteyn coefficients that the settings ask for (MATH
     /// §9.5), which cannot be made: its terms, its DFT's phases or its points

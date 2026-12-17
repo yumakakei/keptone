@@ -27,10 +27,6 @@ const U: f64 = f64::EPSILON / 2.0;
 /// this starts here, and is the same as one asked for this (MATH §11.2).
 pub const ATTESTED: f64 = 319.091_795_403_820_1;
 
-/// 2²⁰, the largest d whose points [`bound`] places within 37ud of iπ/J, J =
-/// 8d; beyond it their sines no longer tell their places apart that well.
-const LARGEST_HALF: u64 = 1 << 20;
-
 /// 2⁻⁵⁶: once the terms of I₀'s series fall by half at least from one to the
 /// next, the series ends at its first term below this share of its sum.
 const TINY: f64 = 1.387_778_780_781_445_7e-17;
@@ -125,9 +121,34 @@ pub struct Bound {
     pub value: f64,
     /// E, which bounds the rounding of each point's sum.
     pub rounding: f64,
-    /// c, cos(π/16 + 37ud²) taken down by 8u, the share of the stopband's
+    /// c, cos(π/16 + 6.92ud) taken down by 8u, the share of the stopband's
     /// largest magnitude that Szegő's inequality guarantees at the points.
     pub divisor: f64,
+}
+
+/// The λ = −4 sin²(θ/2) of the point ψᵢ = iπ/J, i = `index` from 0 to J =
+/// `count`, of a stopband whose sin² πp, taken up as [`bound`] takes it, is
+/// `stop` (MATH §11.2), as two binary64 whose sum it is, the second 0 where
+/// the first holds it. Up to ψᵢ = π/2 it is −4 times sin²(ψᵢ/2), from
+/// [`sin2pi`] of the rounded i/(4J), times `stop`, within 6.92u of its value
+/// relatively; beyond, −4·`stop` plus 4·`stop` times sin²(ψ′/2), ψ′ = π − ψᵢ =
+/// (J − i)π/J, likewise, this second term within 6.92u of its value
+/// relatively and the sum carried exactly by a two-sum. Either places the
+/// point within 6.92u tan(ψᵢ/2) or 6.92u tan(ψ′/2), at most 6.92u, of iπ/J
+/// at every J, the first point and the last exactly; λ in one binary64 would
+/// place the points next to ψ = π within 2u/ψ′ only, which grows with J.
+/// Where J is below 2⁵³, as [`bound`] takes it, i, J − i and 4J are exact
+/// and i/(4J) is rounded once.
+#[must_use]
+pub fn point(index: u64, count: u64, stop: f64) -> (f64, f64) {
+    let quarter = whole_f64(u128::from(count) * 4);
+    if u128::from(index) * 2 <= u128::from(count) {
+        let s = sin2pi(whole_f64(u128::from(index)) / quarter);
+        (-4.0 * (s * s * stop), 0.0)
+    } else {
+        let s = sin2pi(whole_f64(u128::from(count.saturating_sub(index))) / quarter);
+        two_sum(-4.0 * stop, 4.0 * (s * s * stop))
+    }
 }
 
 /// The bound of the stopband of the halfband of these taps hₙ, n from 0 to
@@ -140,30 +161,39 @@ pub struct Bound {
 ///
 /// The points are ψᵢ = iπ/J, i from 0 to J = 8d. sin² πp, from [`sin2pi`]
 /// of p/2 within 3.92u, is taken up by 8u, so that the points' interval of θ
-/// holds the stopband. A point's λ = −4 sin²(θ/2) is −4 times sin²(ψᵢ/2), from
-/// [`sin2pi`] of the rounded i/(4J) and 1 at i = J, times that: within
-/// 6.92u of its value relatively, which places the point within
-/// 6.92u tan(ψᵢ/2), at most 37ud, of iπ/J, the first and the last exactly,
-/// for d up to 2²⁰. Each H̃(ψᵢ) is summed by Reinsch's modification of Clenshaw's
-/// recurrence from λ, as `kapteyn::series` sums its sines: δₖ = λbₖ₊₁ + cₖ +
-/// δₖ₊₁ and bₖ = δₖ + bₖ₊₁ from k = d down to 1, b and δ 0 above d, and
-/// H̃ = (λ/2)b₁ + (c₀ + δ₁). The steps' roundings reach the sum through the
-/// recurrence's solutions, cos kθ and its differences, of sizes at most 1 and
-/// 2 sin(θ/2), with θ at most π/2, so that, with A = Σ k|cₖ| and B = Σ|cₖ|,
-/// the sum is within u((2 + 2√2)A + (2 + √2)B) to first order, which E =
-/// u(4.9A + 3.5B) + (d + 1)2⁻¹⁰⁷⁴ bounds with the terms of second order and
-/// the steps that underflow, as `scripts/rounding_bounds.py` computes. So the
-/// bound (M + E)/c, M the largest magnitude at the points and c = cos(π/16 +
-/// 37ud²) taken down by 8u below [`cos2pi`]'s error, is at least the stopband's
-/// largest magnitude for the taps as they are, and at most 2 % (0.17 dB) above
-/// it but for E; it is rounded up by its own operations' errors.
+/// holds the stopband. Each point's λ is [`point`]'s, which places it within
+/// 6.92u of iπ/J at every d. Each H̃(ψᵢ) is summed by Reinsch's modification
+/// of Clenshaw's recurrence from λ, as `kapteyn::series` sums its sines: δₖ =
+/// λbₖ₊₁ + cₖ + δₖ₊₁ and bₖ = δₖ + bₖ₊₁ from k = d down to 1, b and δ 0
+/// above d, and H̃ = (λ/2)b₁ + (c₀ + δ₁), λ's second binary64, where it has
+/// one, entering each step by a fused product of its own, which rounds each
+/// cₖ once more. With A = Σ k|cₖ| and B = Σ|cₖ|, the steps' roundings reach
+/// the sum through the recurrence's solutions, cos kθ and its differences, of
+/// sizes at most 1 and 2 sin(θ/2), with θ at most π/2, at most u((2 + 2√2)A +
+/// (3 + √2)B) as the exact bₖ and δₖ bound them; the errors that the computed
+/// ones carry into the later steps' roundings grow that by the factor
+/// 1/(1 − (2 + 2√2)(d + 1)u) at most, and A and B as binary64 sums them lie
+/// within a factor 1/(1 − (d + 2)u) of themselves, so that E = (u(4.9A +
+/// 4.5B) + (d + 1)2⁻¹⁰⁷³)(1 + 2w), w = (6d + 8)u, bounds the sum's error, the
+/// steps that underflow among it, while w is at most 1/2, as
+/// `scripts/rounding_bounds.py` derives. So the bound (M + E)/c, M the
+/// largest magnitude at the points and c = cos(π/16 + 6.92ud) taken down by
+/// 8u below [`cos2pi`]'s error, is at least the stopband's largest magnitude
+/// for the taps as they are, and at most 2 % (0.17 dB) above it but for E
+/// where d is below 2·10¹²; it is rounded up by its own operations' errors.
+/// Where a rounding of sin² πp, of a point's λ or of its second term
+/// underflows, it moves sin²(θ/2) by at most 2⁻¹⁰⁷³, θ by at most 2⁻⁵³⁵ and
+/// the sum by at most 2⁻⁵³⁵A, which E's coefficients rounded up cover. Its
+/// work grows as 8d², the points' count times the taps'.
 ///
-/// `None` where there is no tap but h₀, where d exceeds 2²⁰, where a tap is not
-/// finite, or where p is not in (0, 1/4). It allocates nothing.
+/// `None` where there is no tap but h₀, where a tap is not finite, where p is
+/// not in (0, 1/4), or where w passes 1/2, d above 7.5·10¹⁴, beyond which
+/// binary64 bounds no such sum by this analysis: the taps alone would take
+/// 6·10¹⁵ bytes there, and the bound 4.5·10³⁰ steps. It allocates nothing.
 #[must_use]
 pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
     let half = u64::try_from(taps.len().checked_sub(1)?).ok()?;
-    if half == 0 || half > LARGEST_HALF || !(passband > 0.0 && passband < 0.25) {
+    if half == 0 || !(passband > 0.0 && passband < 0.25) {
         return None;
     }
     if !taps.iter().all(|h| h.is_finite()) {
@@ -172,25 +202,29 @@ pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
     let d = whole_f64(u128::from(half));
     let sine = sin2pi(0.5 * passband);
     let stop = (sine * sine) * 8.0_f64.mul_add(U, 1.0);
-    let divisor = cos2pi((37.0 * U * d) * d / TAU + 1.0 / 32.0) * 8.0_f64.mul_add(-U, 1.0);
+    let divisor = cos2pi((6.92 * U * d) / TAU + 1.0 / 32.0) * 8.0_f64.mul_add(-U, 1.0);
+    let growth = 6.0_f64.mul_add(d, 8.0) * U;
+    if !(divisor > 0.0 && growth <= 0.5) {
+        return None;
+    }
     let (mut weighted, mut sum) = (0.0_f64, 0.0_f64);
-    for (k, &h) in (0_u32..).zip(taps) {
+    for (k, &h) in (0_u64..).zip(taps) {
         let magnitude = if k == 0 { h.abs() } else { 2.0 * h.abs() };
-        weighted += f64::from(k) * magnitude;
+        weighted += whole_f64(u128::from(k)) * magnitude;
         sum += magnitude;
     }
-    let rounding = U * 4.9_f64.mul_add(weighted, 3.5 * sum) + (d + 1.0) * f64::from_bits(1);
-    let points = 8 * half;
-    let quarter = whole_f64(u128::from(4 * points));
+    let rounding =
+        U.mul_add(4.9_f64.mul_add(weighted, 4.5 * sum), (d + 1.0) * f64::from_bits(2)) * 2.0_f64.mul_add(growth, 1.0);
+    let points = half.checked_mul(8)?;
     let mut largest = 0.0_f64;
     for i in 0..=points {
-        let s = if i == points {
-            1.0
+        let (high, low) = point(i, points, stop);
+        let value = if low == 0.0 {
+            cosines::sum(taps, high, true, 2.0)
         } else {
-            sin2pi(whole_f64(u128::from(i)) / quarter)
+            cosines::sum_split(taps, (high, low), true, 2.0)
         };
-        let lambda = -4.0 * (s * s * stop);
-        largest = largest.at_least(cosines::sum(taps, lambda, true, 2.0).abs());
+        largest = largest.at_least(value.abs());
     }
     let value = (largest + rounding) / divisor * 4.0_f64.mul_add(U, 1.0);
     value.is_finite().then_some(Bound {
