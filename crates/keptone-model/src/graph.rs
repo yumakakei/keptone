@@ -84,8 +84,9 @@ impl Graph {
 
     /// The graph of six operators of one of the DX7's algorithms, as the chart
     /// printed on the instruments' panels draws it \[DX7-PANEL\], with its
-    /// feedback edge where `feedback` is true: a feedback edge whose FB is 0 is
-    /// not in the graph (MATH §8.1). The feedback edge is a self-loop, but in
+    /// feedback edge where `feedback` is true, as the engine takes it at every
+    /// FB, κ being 0 at FB 0 (MATH §8.1), and without it where false. The
+    /// feedback edge is a self-loop, but in
     /// algorithms 4 and 6, whose edges from OP4 and from OP5 to OP6 close loops
     /// of three operators and of two.
     #[must_use]

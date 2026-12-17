@@ -48,8 +48,12 @@ const HIGHEST: f64 = 114.0;
 /// Below this the mean of e⁻ˣ over [0, x] is 1 − x/2 within x²/6, below u/700.
 const SMALL: f64 = 1.0 / 1_073_741_824.0;
 
-/// The most iterations of a bracketed search: each halves its bracket at
-/// least, and 1100 halvings take any bracket of binary64 to one of its steps.
+/// The most iterations of a bracketed search: each takes Newton's step where
+/// the step falls strictly inside the bracket, and the bracket's middle
+/// otherwise, as where the step stalls at one of its ends; the bracket's ends
+/// move to each point taken, Newton's steps converging quadratically near the
+/// root, and 1100 halvings alone take any bracket of binary64 to one of its
+/// steps.
 const SEARCH: u32 = 1100;
 
 /// The most halvings of a piece on which the LFO moves kᴿ: a stretch 2⁻⁶⁰ of

@@ -1426,17 +1426,23 @@ fn value_of(shape: Shape) -> f64 {
     }
 }
 
-/// A whole count of cells below 2⁶⁴ as a u64, modulo 2⁶⁴ beyond, as the random
-/// source takes its indices (MATH §6.3).
+/// A whole count of cells as a u64 modulo 2⁶⁴, as the random source takes its
+/// indices (MATH §6.3): a binary64 at or beyond 2⁶⁴ is a multiple of 2¹², and
+/// its remainder by 2⁶⁴, cell − 2⁶⁴⌊cell/2⁶⁴⌋, is exact, the quotient, the
+/// floor and the product being exact and the difference a multiple of the
+/// cell's own step below 2⁶⁴.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "a whole binary64 of 0 or more converts exactly below 2⁶⁴ and saturates beyond"
+    reason = "a whole binary64 of [0, 2⁶⁴) converts exactly"
 )]
 fn whole(cell: f64) -> u64 {
-    cell as u64
+    (cell - TWO_TO_64 * (cell / TWO_TO_64).floor()) as u64
 }
+
+/// 2⁶⁴.
+const TWO_TO_64: f64 = 18_446_744_073_709_551_616.0;
 
 /// Where the fade of the LFO's delay is within a sample (MATH §6.4): w as a
 /// line from an anchor, 0 before its rise and 1 after it.
@@ -2136,7 +2142,21 @@ impl Keys {
 mod tests {
     use keptone_math::quadrature::Rule;
 
-    use super::{Budget, Sizing, fewest};
+    use super::{Budget, Sizing, TWO_TO_64, fewest, whole};
+
+    #[test]
+    fn a_count_of_cells_is_taken_modulo_2_64() {
+        // Below 2⁶⁴ the count itself; at and beyond, its remainder by 2⁶⁴,
+        // which every binary64 there, a multiple of 2¹², has exactly.
+        let largest_below = TWO_TO_64 - 2048.0;
+        assert_eq!(whole(0.0), 0);
+        assert_eq!(whole(12_345.0), 12_345);
+        assert_eq!(whole(largest_below), u64::MAX - 2047);
+        assert_eq!(whole(TWO_TO_64), 0);
+        assert_eq!(whole(TWO_TO_64 + 4096.0), 4096);
+        assert_eq!(whole(3.0 * TWO_TO_64 + 8192.0), 8192);
+        assert_eq!(whole(TWO_TO_64 * TWO_TO_64), 0);
+    }
 
     /// A sizing of so many parts of the n-point rule.
     fn of(order: usize, parts: f64) -> Sizing {
