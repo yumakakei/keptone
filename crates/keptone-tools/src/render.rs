@@ -88,8 +88,9 @@ pub struct Options {
     pub velocity: f64,
     /// The seconds from its start to its release, 0 or more (`--hold`).
     pub hold: f64,
-    /// The host's rate in samples a second (`--rate`).
-    pub rate: u32,
+    /// The host's rate in samples a second, above 0 (`--rate`); a WAV file
+    /// takes a whole number of them from 1 to 2³² − 1.
+    pub rate: f64,
     /// The longest render in seconds, above 0 (`--max-seconds`).
     pub max_seconds: f64,
     /// The settings that `--set` gives, by their numbers, in their order.
@@ -143,7 +144,7 @@ usage: keptone-tools render (<voice.syx> | --state <state.json>) -o <out.wav> [o
   --note K             the key, 0 to 127 (60)
   --velocity V         the velocity, on the scale of 0 to 127 (100)
   --hold S             the seconds before the key's release (1)
-  --rate HZ            the rate, a whole number of samples a second (48000)
+  --rate HZ            the rate in samples a second, whole for a WAV (48000)
   --max-seconds S      the longest render, in seconds (60)
   --set NAME=VALUE     a setting of docs/MATH.md §17, again for each
   --blocks N | random:SEED
@@ -182,7 +183,7 @@ pub fn parse_options(arguments: &[OsString]) -> Result<Options, String> {
         note: Key::new(60).ok_or("no key 60")?,
         velocity: 100.0,
         hold: 1.0,
-        rate: 48_000,
+        rate: 48_000.0,
         max_seconds: 60.0,
         settings: Vec::new(),
         blocks: Blocks::Fixed(512),
@@ -211,14 +212,7 @@ pub fn parse_options(arguments: &[OsString]) -> Result<Options, String> {
             }
             Some(name @ "--velocity") => options.velocity = real(name, text(value(name)?)?, |_| true)?,
             Some(name @ "--hold") => options.hold = real(name, text(value(name)?)?, |hold| hold >= 0.0)?,
-            Some(name @ "--rate") => {
-                let rate = number(
-                    name,
-                    text(value(name)?)?,
-                    1..=usize::try_from(u32::MAX).unwrap_or(usize::MAX),
-                )?;
-                options.rate = u32::try_from(rate).map_err(|_| "--rate is out of range")?;
-            }
+            Some(name @ "--rate") => options.rate = real(name, text(value(name)?)?, |rate| rate > 0.0)?,
             Some(name @ "--max-seconds") => {
                 options.max_seconds = real(name, text(value(name)?)?, |seconds| seconds > 0.0)?;
             }
@@ -382,6 +376,10 @@ impl fmt::Display for Error {
             }
             Self::Wav(wav::Error::Channels) => write!(formatter, "the samples make no whole frames"),
             Self::Wav(wav::Error::Size) => write!(formatter, "the render does not fit a WAV file's 32-bit sizes"),
+            Self::Wav(wav::Error::Rate) => write!(
+                formatter,
+                "a WAV file's rate is a whole number of samples a second from 1 to 2³² − 1"
+            ),
             Self::Memory => write!(formatter, "the memory for the render cannot be had"),
         }
     }
@@ -455,8 +453,8 @@ fn whole(count: f64) -> u64 {
 }
 
 /// The first sample at or after so many seconds at a rate.
-fn sample_at(seconds: f64, rate: u32) -> u64 {
-    whole((seconds * f64::from(rate)).ceil())
+fn sample_at(seconds: f64, rate: f64) -> u64 {
+    whole((seconds * rate).ceil())
 }
 
 /// One note of a patch rendered as options say into a WAV file's bytes
@@ -466,14 +464,17 @@ fn sample_at(seconds: f64, rate: u32) -> u64 {
 ///
 /// Where the `.syx` file holds no voice that `--voice` names or the state does
 /// not read, where a setting does not take its value, where the engine refuses
-/// the settings or the rate, and where the render does not fit a WAV file.
+/// the settings or the rate, and where the render does not fit a WAV file, its
+/// rate not a whole number from 1 to 2³² − 1 or its chunks beyond RIFF's
+/// 32-bit sizes.
 pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
-    let frames = frames(source, options)?;
+    let rate = wav::rate(options.rate).map_err(Error::Wav)?;
+    let frames = rendered(source, options, true)?;
     // The frames from the output's host sample Nₗₐₜ on, the first that the
     // input's first sample reaches.
     let from = frames.latency.saturating_mul(usize::from(frames.channels));
     let samples = frames.samples.get(from..).unwrap_or_default();
-    let wav = wav::write(samples, frames.channels, options.rate, options.format).map_err(Error::Wav)?;
+    let wav = wav::write(samples, frames.channels, rate, options.format).map_err(Error::Wav)?;
     Ok(Render {
         wav,
         findings: frames.findings,
@@ -485,8 +486,14 @@ pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
 ///
 /// # Errors
 ///
-/// As [`render`]'s, but for the WAV file, which it does not write.
+/// As [`render`]'s, but for the WAV file, which it does not write: its frames
+/// are as many as their memory holds.
 pub fn frames(source: Source<'_>, options: &Options) -> Result<Frames, Error> {
+    rendered(source, options, false)
+}
+
+/// The frames of [`frames`], as many as a WAV file holds where `wav`.
+fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, Error> {
     let defaults = configured(Settings::new(), &options.settings)?;
     let (settings, parts, findings) = match source {
         Source::Syx(bytes) => {
@@ -504,7 +511,7 @@ pub fn frames(source: Source<'_>, options: &Options) -> Result<Frames, Error> {
             (settings, state.parts().to_vec(), findings)
         }
     };
-    let mut engine = Engine::new(&settings, f64::from(options.rate), &parts).map_err(Error::Refused)?;
+    let mut engine = Engine::new(&settings, options.rate, &parts).map_err(Error::Refused)?;
     let stereo = engine.configuration().channels == Channels::Stereo;
     let channels: u16 = if stereo { 2 } else { 1 };
     // The output's frames from its host sample Nₗₐₜ, the first that the
@@ -515,9 +522,14 @@ pub fn frames(source: Source<'_>, options: &Options) -> Result<Frames, Error> {
     let end = latency.saturating_add(total);
     let release = sample_at(options.hold, options.rate);
     // The most frames that the chunks of a WAV file hold within RIFF's
-    // 32-bit sizes: its headers' 50 bytes, then the frames.
+    // 32-bit sizes: its headers' 50 bytes, then the frames; without a WAV
+    // file, every frame that memory holds.
     let width = u64::from(channels) * if options.format == Format::F64 { 8 } else { 4 };
-    let room = (u64::from(u32::MAX) - 50) / width;
+    let room = if wav {
+        (u64::from(u32::MAX) - 50) / width
+    } else {
+        u64::MAX
+    };
     let longest = usize::try_from(options.blocks.longest().min(end).min(room.saturating_add(latency)))
         .map_err(|_| Error::Memory)?;
     let (mut left, mut right) = (Vec::new(), Vec::new());

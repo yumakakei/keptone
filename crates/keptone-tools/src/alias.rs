@@ -38,7 +38,7 @@
 use core::f64::consts::LOG10_2;
 
 use keptone_engine::configuration::FeedbackModel;
-use keptone_math::{fft, log2};
+use keptone_math::{exp2, fft, log2};
 use keptone_model::settings::{self, Value};
 
 use crate::render::{self, Frames, Options, Source};
@@ -165,11 +165,12 @@ fn measure(
         spectra(a, length).ok_or(Error::Memory)?,
         spectra(b, length).ok_or(Error::Memory)?,
     );
-    let size = f64::from(u32::try_from(length).map_err(|_| Error::Memory)?);
+    // N, a power of two, exactly.
+    let size = exp2(f64::from(length.trailing_zeros()));
     let (host, passband) = (a.configuration.host_rate, a.configuration.passband_hz);
     let (mut residual, mut total) = (0.0_f64, 0.0_f64);
-    for (bin, index) in (0_u32..).zip(0..=length / 2) {
-        let turns = f64::from(bin) / size;
+    for index in 0..=length / 2 {
+        let turns = bin(index) / size;
         if turns * host > passband {
             break;
         }
@@ -185,6 +186,17 @@ fn measure(
     } else {
         Err(Error::Silent)
     }
+}
+
+/// A bin's index as binary64: exact below 2⁵³, rounded to the nearest beyond,
+/// where binary64 holds no finer frequency.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "an index's binary64, exact below 2⁵³ and rounded once beyond"
+)]
+fn bin(index: usize) -> f64 {
+    index as f64
 }
 
 /// 10 log₁₀ x.

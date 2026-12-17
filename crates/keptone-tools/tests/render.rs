@@ -133,7 +133,7 @@ fn everything(parts: &[Part], options: &Options, samples: u64) -> (Vec<f64>, usi
     for &(number, value) in &options.settings {
         assert!(settings.set(number, value));
     }
-    let mut engine = Engine::new(&settings, f64::from(options.rate), parts).expect("an engine");
+    let mut engine = Engine::new(&settings, options.rate, parts).expect("an engine");
     let length = usize::try_from(samples).expect("a length");
     let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
     let key = options.note;
@@ -168,7 +168,7 @@ fn everything(parts: &[Part], options: &Options, samples: u64) -> (Vec<f64>, usi
 /// The sample of the options' release: the first at or after `--hold`, whole
 /// here.
 fn hold_samples(options: &Options) -> u32 {
-    let samples = options.hold * f64::from(options.rate);
+    let samples = options.hold * options.rate;
     assert_eq!(samples.fract(), 0.0, "a hold of whole samples");
     let mut whole = 0_u32;
     while f64::from(whole) < samples {
@@ -230,6 +230,33 @@ fn the_frames_begin_before_the_latency() {
         let wav = read(&rendered(Source::Syx(&source), &options));
         assert_eq!(bits(&wav.samples), bits(&frames.samples[2 * latency..]), "{filter}");
     }
+}
+
+#[test]
+fn a_wav_file_takes_a_whole_rate_below_2_32() {
+    // Any rate above 0 renders frames; a WAV file's field takes a whole
+    // number of samples a second from 1 to 2³² − 1, and the render to one
+    // refuses any other before it renders.
+    let source = single(&voice());
+    let at = |rate: &str| options(&["--rate", rate, "--hold", "0.01", "--max-seconds", "0.05"]);
+    let frames = render::frames(Source::Syx(&source), &at("44100.5")).expect("frames");
+    assert!(frames.samples.len() > 1000, "{} samples", frames.samples.len());
+    assert_eq!(wav::rate(4_294_967_295.0), Ok(u32::MAX));
+    assert_eq!(wav::rate(1.0), Ok(1));
+    for rate in [4_294_967_296.0, 0.0, 44_100.5, -1.0, f64::INFINITY, f64::NAN] {
+        assert_eq!(wav::rate(rate), Err(wav::Error::Rate), "{rate}");
+    }
+    for rate in ["44100.5", "4294967296", "0.5"] {
+        assert!(
+            matches!(
+                render::render(Source::Syx(&source), &at(rate)),
+                Err(Error::Wav(wav::Error::Rate))
+            ),
+            "{rate}"
+        );
+    }
+    let wav = read(&rendered(Source::Syx(&source), &at("44100")));
+    assert_eq!(wav.rate, 44_100);
 }
 
 #[test]
@@ -395,8 +422,8 @@ fn the_arguments_that_do_not_read_are_refused() {
         &["in.syx", "-o", "out.wav", "--hold", "-1"],
         &["in.syx", "-o", "out.wav", "--max-seconds", "0"],
         &["in.syx", "-o", "out.wav", "--rate", "0"],
-        &["in.syx", "-o", "out.wav", "--rate", "44100.5"],
-        &["in.syx", "-o", "out.wav", "--rate", "4294967296"],
+        &["in.syx", "-o", "out.wav", "--rate", "-48000"],
+        &["in.syx", "-o", "out.wav", "--rate", "inf"],
         &["in.syx", "-o", "out.wav", "--set", "output.gain"],
         &["in.syx", "-o", "out.wav", "--set", "no.such=1"],
         &["in.syx", "-o", "out.wav", "--set", "output.channels=quad"],
@@ -437,7 +464,7 @@ fn the_arguments_that_do_not_read_are_refused() {
     assert_eq!(all.note, Key::new(0).expect("a key"));
     assert_eq!(
         (all.velocity, all.hold, all.rate, all.max_seconds),
-        (-5.0, 0.0, 96_000, 2.0)
+        (-5.0, 0.0, 96_000.0, 2.0)
     );
     let number = |name| settings::number_of(name).expect("a setting");
     assert_eq!(

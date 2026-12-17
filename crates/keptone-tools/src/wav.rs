@@ -41,6 +41,29 @@ pub enum Error {
     /// Chunks that would not fit RIFF's 32-bit sizes, or a byte rate beyond
     /// them.
     Size,
+    /// A rate that is not a whole number from 1 to 2³² − 1, which the format's
+    /// field of the rate holds.
+    Rate,
+}
+
+/// A rate in samples a second as the format's 32-bit field holds it: a whole
+/// number from 1 to 2³² − 1.
+///
+/// # Errors
+///
+/// [`Error::Rate`] for any other rate.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole binary64 of [1, 2³² − 1] converts exactly"
+)]
+pub fn rate(hz: f64) -> Result<u32, Error> {
+    if hz.fract() == 0.0 && (1.0..=4_294_967_295.0).contains(&hz) {
+        Ok(hz as u32)
+    } else {
+        Err(Error::Rate)
+    }
 }
 
 /// The WAV format tag of IEEE floating-point samples.
