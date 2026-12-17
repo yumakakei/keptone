@@ -104,6 +104,30 @@ fn linear_increments_within_their_bound() {
     println!("linear: {checked} references, the worst error {worst:.3} of its bound");
 }
 
+#[test]
+fn increments_whose_intermediates_leave_binary64_keep_their_values() {
+    // r·h beyond binary64 with the increment within it, and falls bh beyond
+    // binary64, against their exact values, which mpmath computed at 400 bits,
+    // rounded to binary64: within linear_increment's 12u and 6u, and u/2 more
+    // for the references' rounding. The first two were taken at binary64's
+    // largest number before r·h was formed last, the last two at 0 before a
+    // fall beyond binary64 was taken in closed form.
+    for (ratio, pitch, slope, length, exact, bound) in [
+        (1e300, 0.0, -1e5, 1e10, 0x7d36_96ce_b8db_3557, 12.5),
+        (1e300, 0.0, -2e-7, 1e10, 0x7fa4_8b6e_cb54_67f0, 12.5),
+        (1.0, 0.0, -1e300, 1e10, 0x01ae_eacd_d224_25a7, 6.5),
+        (2.0, 3.25, -1e300, 1e10, 0x01f2_622b_acf7_f9e1, 6.5),
+    ] {
+        let exact = f64::from_bits(exact);
+        let increment = linear_increment(ratio, pitch, slope, length);
+        let error = ((increment - exact) / exact).abs() / U;
+        assert!(
+            error <= bound,
+            "{ratio:e}, {pitch}, {slope:e}, {length:e}: {increment:e}, {error} u"
+        );
+    }
+}
+
 /// A rule's order as the references write it, a binary64.
 fn rule_of(order: f64) -> Rule {
     let mut n = 0;

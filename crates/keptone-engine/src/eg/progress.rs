@@ -440,7 +440,7 @@ impl Rates {
 
     /// The progress a sample at a q.
     fn step_of(&self, q: f64) -> f64 {
-        speed(q, self.clock_hz, self.law) / self.sample_rate
+        finite(speed(q, self.clock_hz, self.law) / self.sample_rate)
     }
 
     /// Whether q's slope in the key changes at a whole key: its differences on
@@ -723,8 +723,17 @@ impl Walk<'_> {
             }
             RateLaw::Exponential if !self.key.glides() && self.key.swing.is_none() => {
                 let q_b = self.rates.q(key_b);
-                let slope = finite(q_b - q_a) / 4.0 / length;
-                linear_increment(rho_a, 0.0, slope, length)
+                let rise = finite(q_b - q_a) / 4.0;
+                let slope = rise / length;
+                if slope.is_finite() {
+                    linear_increment(rho_a, 0.0, slope, length)
+                } else {
+                    // A stretch so short that ρ's slope over it leaves
+                    // binary64, or of no length: the same integral with the
+                    // stretch as the unit of time, ρ₀(b − a)·∫₀¹ 2^(Δτ) dτ,
+                    // Δ = (q₁ − q₀)/4 the octaves that ρ moves (MATH §0.5).
+                    linear_increment(finite(rho_a * length), 0.0, rise, 1.0)
+                }
             }
             RateLaw::Exponential => {
                 let (sizing, q_slope) = sized.unwrap_or_else(|| self.sizing(a, b, key_a, key_b));
@@ -776,8 +785,13 @@ impl Walk<'_> {
             }
             let increment = gauss_increment(rho_a, part, sizing.rule, &exponents[..sizing.rule.order()]);
             let (sum, error) = two_sum(high, increment);
-            high = sum;
-            low += error;
+            if sum.is_finite() {
+                high = sum;
+                low += error;
+            } else {
+                high = finite(sum);
+                low = 0.0;
+            }
         }
         finite(high + low)
     }
@@ -799,8 +813,15 @@ impl Walk<'_> {
             let root = match self.rates.law {
                 RateLaw::Dx7 => {
                     let slope = finite(self.rates.step(key_b) - rho_a) / length;
-                    let discriminant = finite(rho_a * rho_a + 2.0 * finite(slope * target)).at_least(0.0);
-                    2.0 * target / (rho_a + discriminant.sqrt())
+                    let square = rho_a * rho_a + 2.0 * finite(slope * target);
+                    if square.is_finite() {
+                        2.0 * target / (rho_a + square.at_least(0.0).sqrt())
+                    } else {
+                        // ρ₀² or 2ρ′t beyond binary64: the same root with ρ₀
+                        // taken out of the square root (MATH §0.5).
+                        let ratio = finite(finite(slope / rho_a) * finite(target / rho_a));
+                        2.0 * (target / rho_a) / (1.0 + 2.0_f64.mul_add(ratio, 1.0).at_least(0.0).sqrt())
+                    }
                 }
                 RateLaw::Exponential => {
                     let c = finite(self.rates.q(key_b) - self.rates.q(key_a)) / 4.0 / length;
@@ -874,8 +895,13 @@ impl Walk<'_> {
             return Taken::At(Reach::Within(finite(start + samples).at_most(length)));
         }
         let (sum, error) = two_sum(self.high, progress);
-        self.high = sum;
-        self.low += error;
+        if sum.is_finite() {
+            self.high = sum;
+            self.low += error;
+        } else {
+            self.high = finite(sum);
+            self.low = 0.0;
+        }
         Taken::On
     }
 

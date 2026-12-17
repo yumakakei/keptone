@@ -16,6 +16,8 @@
 //! bounds that the functions document; a later key's law; and the budget of
 //! parts that a piece spends.
 
+use core::f64::consts::LN_2;
+
 use keptone_engine::eg::RateLaw;
 use keptone_engine::eg::progress::{Key, Rates, Reach, Swing, advance};
 use keptone_engine::pieces::{Budget, Shape};
@@ -205,6 +207,131 @@ fn a_piece_spends_its_budget() {
     // A piece of no length makes no progress.
     let mut budget = Budget::of(0);
     assert_eq!(advance(&rates, &key, 0.0, None, &mut budget), Some(Reach::Beyond(0.0)));
+}
+
+#[test]
+fn a_walk_whose_intermediates_leave_binary64_keeps_its_values() {
+    let u = f64::EPSILON / 2.0;
+    // A key across ρ's corners at 10³⁰⁸ keys a sample under KRS 1000 and the
+    // exponential law: stretches of some 10⁻³⁰⁸ samples, over which ρ's slope
+    // in time leaves binary64 though the octaves that ρ moves do not, then
+    // the key past the last group, where ρ holds still. The piece's progress
+    // is ρ there over the piece but for the 10⁻³⁰⁶ samples before it, which
+    // binary64 cannot tell: within 4u of it, the last stretch's product and
+    // the sums.
+    let rates = Rates {
+        rate: 50.0,
+        sensitivity: 1000.0,
+        clock_hz: 49_096.0,
+        law: RateLaw::Exponential,
+        sample_rate: 48_000.0,
+    };
+    let key = Key {
+        key: 30.5,
+        slope: 1e308,
+        glide: 0.0,
+        rate: 0.0,
+        swing: None,
+    };
+    let last = rates.step(200.0);
+    assert_eq!(rates.step(150.0), last);
+    let mut budget = Budget::of(1_000_000);
+    let Some(Reach::Beyond(whole)) = advance(&rates, &key, 1.0, None, &mut budget) else {
+        panic!("within the budget")
+    };
+    assert!(((whole - last) / last).abs() <= 4.0 * u, "{whole:e} against {last:e}");
+    // Under the dx7 law at R and KRS 1000, whose progress a sample, beyond
+    // 2⁵¹², leaves binary64 when squared: a still key reaches a target at
+    // target/ρ, which the root takes exactly, and a key falling down the ramp
+    // of keys 62 to 63, where 2ρ′t leaves binary64 too, at an instant over
+    // which its progress is the target within the roundings of the root
+    // (seven) and of the progress (a few), 16u, and twice ρ's error, as the
+    // progress over the instant takes ρ at its end where the root took the
+    // stretch's line: 2.75u and a quarter of q's error in octaves, q within
+    // 41uM of itself, M = 41·1000/64 + 1000·31/8 the largest of its terms.
+    let huge = Rates {
+        rate: 1000.0,
+        law: RateLaw::Dx7,
+        ..rates
+    };
+    let still = Key::still(60.0);
+    let rho = huge.step(60.0);
+    assert!(rho > 1e160, "{rho:e}");
+    let mut budget = Budget::of(10);
+    assert_eq!(
+        advance(&huge, &still, 1.0, Some(0.3 * rho), &mut budget),
+        Some(Reach::Within(0.3 * rho / rho))
+    );
+    let falling = Key {
+        key: 62.9,
+        slope: -0.8,
+        ..still
+    };
+    assert!(huge.step(62.1) < 1e-6 * huge.step(62.9));
+    let mut budget = Budget::of(1_000_000);
+    let Some(Reach::Beyond(over)) = advance(&huge, &falling, 1.0, None, &mut budget) else {
+        panic!("within the budget")
+    };
+    let target = 0.5 * over;
+    let mut budget = Budget::of(1_000_000);
+    let reached = advance(&huge, &falling, 1.0, Some(target), &mut budget);
+    let Some(Reach::Within(at)) = reached else {
+        panic!("{reached:?}")
+    };
+    let mut budget = Budget::of(1_000_000);
+    let Some(Reach::Beyond(made)) = advance(&huge, &falling, at, None, &mut budget) else {
+        panic!("within the budget")
+    };
+    let rho_error = 2.75 * u + 41.0 * (41.0 * 1000.0 / 64.0 + 1000.0 * 31.0 / 8.0) * u * LN_2 / 4.0;
+    let bound = 16.0 * u + 2.0 * rho_error;
+    assert!(((made - target) / target).abs() <= bound, "{made:e} against {target:e}");
+    // Progress beyond binary64: a sample's at its largest number where the
+    // speed over the engine's rate leaves it, and a key across corners or a
+    // glide of many parts over four samples at a sample's largest progress,
+    // whose sums leave binary64 and are taken at its largest number: the
+    // glide rising up the ramp of keys 62 to 63, whose ρ the rule takes from
+    // the stretch's start, a sample's largest progress, up by the octaves of
+    // q′(kᴿ − kᴿ₀)/4.
+    let fastest = Rates {
+        rate: 10_000.0,
+        sample_rate: 1.0,
+        ..huge
+    };
+    assert_eq!(
+        Rates {
+            sample_rate: 0.05,
+            ..fastest
+        }
+        .step(60.0),
+        f64::MAX
+    );
+    assert_eq!((fastest.step(30.0), fastest.step(100.0)), (f64::MAX, f64::MAX));
+    let across = Key {
+        key: 30.0,
+        slope: 17.5,
+        ..still
+    };
+    let mut budget = Budget::of(1_000_000);
+    assert_eq!(
+        advance(&fastest, &across, 4.0, None, &mut budget),
+        Some(Reach::Beyond(f64::MAX))
+    );
+    let gliding = Key {
+        key: 62.9,
+        slope: 0.0,
+        glide: -0.8,
+        rate: 0.5,
+        swing: None,
+    };
+    let exponential = Rates {
+        law: RateLaw::Exponential,
+        ..fastest
+    };
+    let mut budget = Budget::of(1_000_000);
+    assert_eq!(
+        advance(&exponential, &gliding, 4.0, None, &mut budget),
+        Some(Reach::Beyond(f64::MAX))
+    );
 }
 
 #[test]

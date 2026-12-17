@@ -416,8 +416,8 @@ impl Envelope {
     fn freeze(&mut self, at: Instant) {
         let moved = finite(self.piece.step * at.samples_since(self.piece.start).at_least(0.0));
         let (base, error) = two_sum(self.piece.base, finite(self.piece.low + moved));
-        self.piece.base = base;
-        self.piece.low = error;
+        self.piece.base = finite(base);
+        self.piece.low = if base.is_finite() { error } else { 0.0 };
         self.piece.start = at;
         self.piece.step = 0.0;
     }
@@ -425,8 +425,15 @@ impl Envelope {
     /// Adds a progress to its base, keeping what the sum rounds away beside it.
     fn add(&mut self, progress: f64) {
         let (base, error) = two_sum(self.piece.base, progress);
-        self.piece.base = base;
-        self.piece.low = finite(self.piece.low + error);
+        if base.is_finite() {
+            self.piece.base = base;
+            self.piece.low = finite(self.piece.low + error);
+        } else {
+            // A sum beyond binary64, held at its largest number, which keeps
+            // nothing beside it (MATH §0.5).
+            self.piece.base = finite(base);
+            self.piece.low = 0.0;
+        }
     }
 
     /// Its closed form from an instant on at the speed of a key, which a sample

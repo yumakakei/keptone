@@ -64,8 +64,11 @@ fn mean_of_falling(w: f64) -> f64 {
 /// r·h·F·2^(parts)·(1 + z′ ln 2), four roundings, is scaled by 2 to the sum
 /// of the integers exactly in the normal range. With F's 4.24u and exp2's
 /// 1.86u, the increment is within 12u of the exact relatively, where it and
-/// r·h·F lie in the normal range, |p| and |bh| below 2⁵², and r·h below
-/// binary64's largest by a factor of 4. Where the pitch crosses 1023 octaves
+/// r·h·F lie in the normal range, |p| below 2⁵² and |bh| below 2⁵² or beyond
+/// binary64. Where r·h leaves binary64, h·F·2^(parts)·(1 + z′ ln 2) is formed
+/// first and r times it, the same roundings in another order; where bh falls
+/// beyond binary64, F is 1/(|bh| ln 2) and the increment r·2^p/(|b| ln 2),
+/// within 6u: −b ln 2, the quotient, exp2 of p's part and the product. Where the pitch crosses 1023 octaves
 /// within the piece, the instant τ of the crossing rounds within 2u of
 /// itself, the integrand being continuous there, and the two parts' sum
 /// once: within 13u + 8u²(w² + w) then, w = |b|τ ln 2.
@@ -91,11 +94,25 @@ pub fn linear_increment(ratio: f64, pitch: f64, slope: f64, length: f64) -> f64 
 /// 1023 octaves.
 fn closed(ratio: f64, pitch: f64, slope: f64, length: f64) -> f64 {
     let (rise, rise_lo) = two_product(slope, length);
+    if rise == f64::NEG_INFINITY {
+        // A fall of more octaves than binary64 holds: F(|bh|) is 1/(|bh| ln 2)
+        // there, 2^(bh) being 0, so that h·F is 1/(|b| ln 2) and the increment
+        // r·2^p/(|b| ln 2), which no product beyond binary64 then reaches.
+        let (whole, part) = split(pitch);
+        return scaled(finite(ratio / finite(-slope * LN_2)) * exp2(part), whole);
+    }
     let mean = mean_of_falling(rise.abs());
     let correction = if rise > 0.0 { LN_2.mul_add(rise_lo, 1.0) } else { 1.0 };
     let (whole, part) = split(pitch);
     let (rise_whole, rise_part) = split(rise.at_least(0.0));
-    let product = ratio * length * mean * exp2(part + rise_part) * correction;
+    let scale = ratio * length;
+    let product = if scale.is_finite() {
+        scale * mean * exp2(part + rise_part) * correction
+    } else {
+        // Where r·h leaves binary64, h·F·2^(parts)·(1 + z′ ln 2) first and r
+        // times it, the same roundings in another order (MATH §0.5).
+        finite(ratio * finite(length * (mean * exp2(part + rise_part) * correction)))
+    };
     scaled(product, whole + rise_whole)
 }
 
