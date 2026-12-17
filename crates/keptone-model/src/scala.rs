@@ -24,9 +24,11 @@
 //! - A value is the first run of characters on its line that are not spaces or
 //!   tabs; what follows it on the line is passed over, as the format says of a
 //!   pitch. A pitch holding a period is in cents, `-?[0-9]+\.[0-9]*`; any other
-//!   is a ratio, `[0-9]+(/[0-9]+)?`, neither part 0, each up to 2⁶⁴ − 1, and a
-//!   ratio alone is over 1. Integers are `-?[0-9]+`, and a frequency
-//!   `[0-9]+(\.[0-9]*)?`, above 0.
+//!   is a ratio, `[0-9]+(/[0-9]+)?`, neither part 0 and each of any length, a
+//!   ratio alone over 1, rounded once to binary64, to nearest and to even at a
+//!   tie \[IEEE-754\], and within binary64's range: neither 0 so rounded nor
+//!   beyond its largest finite number, as cents beyond binary64 are refused.
+//!   Integers are `-?[0-9]+`, and a frequency `[0-9]+(\.[0-9]*)?`, above 0.
 //! - A mapping's four keys are MIDI's, 0 to 127. Its entries are degrees of the
 //!   scale, any integer, or `x` for a key left unmapped; keys of the pattern
 //!   after its last entry are unmapped, and the reference key may not be, as
@@ -38,8 +40,8 @@
 //! line, never a panic. They allocate as they read, never because a count in
 //! the file says so, so that what they allocate is in proportion to the file.
 
+use std::cmp::Ordering;
 use std::fmt;
-use std::num::NonZeroU64;
 
 /// A pitch of a scale above its 1/1, which the files leave out, as a `.scl`
 /// file writes it.
@@ -69,33 +71,22 @@ impl Cents {
     }
 }
 
-/// A pitch as a ratio of two integers above 0, as written: 10/20 is kept as
-/// it is, not reduced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Ratio {
-    /// The numerator.
-    numerator: NonZeroU64,
-    /// The denominator.
-    denominator: NonZeroU64,
-}
+/// A pitch as a ratio of two integers above 0, rounded once to binary64: a
+/// finite number above 0.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Ratio(f64);
 
 impl Ratio {
-    /// The ratio of two integers above 0.
+    /// The ratio, if it is finite and above 0.
     #[must_use]
-    pub const fn new(numerator: NonZeroU64, denominator: NonZeroU64) -> Self {
-        Self { numerator, denominator }
+    pub fn new(ratio: f64) -> Option<Self> {
+        (ratio.is_finite() && ratio > 0.0).then_some(Self(ratio))
     }
 
-    /// The numerator.
+    /// The ratio.
     #[must_use]
-    pub const fn numerator(self) -> NonZeroU64 {
-        self.numerator
-    }
-
-    /// The denominator.
-    #[must_use]
-    pub const fn denominator(self) -> NonZeroU64 {
-        self.denominator
+    pub const fn get(self) -> f64 {
+        self.0
     }
 }
 
@@ -249,7 +240,7 @@ impl std::error::Error for Error {}
 ///
 /// Where the file has no description or no count of notes, its count is not
 /// a number, a pitch is neither cents nor a ratio of integers above 0 within
-/// 64 bits, or fewer pitches follow than the count says.
+/// binary64's range, or fewer pitches follow than the count says.
 pub fn parse_scl(bytes: &[u8]) -> Result<Scale, Error> {
     let mut lines = Lines::new(bytes);
     let description = lines
@@ -522,19 +513,171 @@ fn pitch(token: &[u8]) -> Result<Pitch, &'static str> {
     if !digits(numerator) || !digits(denominator) {
         return Err("a pitch that is neither cents nor a ratio of integers");
     }
-    let part = |digits: &[u8]| -> Result<NonZeroU64, &'static str> {
-        let value: u64 = std::str::from_utf8(digits)
-            .ok()
-            .and_then(|text| text.parse().ok())
-            .ok_or("a ratio with a part beyond 64 bits")?;
-        NonZeroU64::new(value).ok_or("a ratio with a part of 0")
+    let (numerator, denominator) = (natural(numerator), natural(denominator));
+    if numerator.is_empty() || denominator.is_empty() {
+        return Err("a ratio with a part of 0");
+    }
+    quotient(&numerator, &denominator)
+        .and_then(Ratio::new)
+        .map(Pitch::Ratio)
+        .ok_or("a ratio outside binary64's range")
+}
+
+/// The natural number that decimal digits write, as limbs of 32 bits, the
+/// least significant first, without high limbs of 0: none for 0. It
+/// allocates as the digits ask, a limb for every 9.6 of them.
+fn natural(digits: &[u8]) -> Vec<u32> {
+    let mut limbs = Vec::new();
+    for chunk in digits.chunks(9) {
+        // Nine digits at most: below 10⁹, as is their scale, so that no sum
+        // below passes 2⁶³.
+        let (mut scale, mut carry) = (1_u64, 0_u64);
+        for &digit in chunk {
+            scale *= 10;
+            carry = carry * 10 + u64::from(digit.saturating_sub(b'0'));
+        }
+        for limb in &mut limbs {
+            let product = u64::from(*limb) * scale + carry;
+            *limb = low(product);
+            carry = product >> 32;
+        }
+        if carry != 0 {
+            limbs.push(low(carry));
+        }
+    }
+    limbs
+}
+
+/// The low 32 bits of a number.
+fn low(number: u64) -> u32 {
+    u32::try_from(number & u64::from(u32::MAX)).unwrap_or(u32::MAX)
+}
+
+/// The number of bits of a natural number without high limbs of 0.
+fn bits(limbs: &[u32]) -> u128 {
+    let Some(&high) = limbs.last() else {
+        return 0;
     };
-    Ok(Pitch::Ratio(Ratio::new(part(numerator)?, part(denominator)?)))
+    let length = u128::try_from(limbs.len()).unwrap_or(u128::MAX);
+    length * 32 - u128::from(high.leading_zeros())
+}
+
+/// The quotient of two natural numbers above 0, each without high limbs of
+/// 0, rounded once to binary64, to nearest and to even at a tie
+/// \[IEEE-754\]: 0 where it lies at or below half binary64's least positive
+/// number, none beyond its largest finite number.
+fn quotient(numerator: &[u32], denominator: &[u32]) -> Option<f64> {
+    // The two shifted to one length, so that their quotient lies in (1/2, 2)
+    // and the ratio is it times 2^shift. The shift is no longer than the
+    // longer of the two, which memory holds, so that a usize counts its limbs.
+    let shift = bits(numerator).cast_signed() - bits(denominator).cast_signed();
+    let (mut remainder, divisor) = if shift >= 0 {
+        (numerator.to_vec(), shifted(denominator, shift.unsigned_abs())?)
+    } else {
+        (shifted(numerator, shift.unsigned_abs())?, denominator.to_vec())
+    };
+    // The quotient's first 55 bits by long division, the first worth 1: so 54
+    // at least from its leading 1, a rounding bit past the 53 kept, with what
+    // remains as the sticky bit below it.
+    let mut first = 0_u64;
+    for _ in 0..55 {
+        first <<= 1;
+        if less(&remainder, &divisor) == Ordering::Less {
+            double(&mut remainder);
+            continue;
+        }
+        subtract(&mut remainder, &divisor);
+        first |= 1;
+        double(&mut remainder);
+    }
+    rounded(first, !remainder.is_empty(), shift - 54)
+}
+
+/// The binary64 nearest to (m + δ)·2^scale, ties to even \[IEEE-754\], where m
+/// has 54 or 55 bits and δ lies in (0, 1) if `sticky` and is 0 if not: none
+/// beyond binary64's largest finite number.
+fn rounded(m: u64, sticky: bool, scale: i128) -> Option<f64> {
+    let length = i128::from(64 - m.leading_zeros());
+    // The number lies in [2^exponent, 2^(exponent + 1)).
+    let exponent = scale + length - 1;
+    if exponent > 1023 {
+        return None;
+    }
+    // The bits kept: 53 for a normal number, and below binary64's least normal
+    // number those down to the least subnormal's place, 2^−1074.
+    let kept_bits = if exponent >= -1022 { 53 } else { exponent + 1075 };
+    if kept_bits < 0 {
+        return Some(0.0);
+    }
+    let dropped = u32::try_from(length - kept_bits).ok()?;
+    let half = 1_u64 << (dropped - 1);
+    let kept = m >> dropped;
+    let up = m & half != 0 && (sticky || m & (half - 1) != 0 || kept & 1 == 1);
+    // A normal number's leading 1 adds one to its field of the exponent, so
+    // that the field is one less, and a carry of the rounding moves into it.
+    let field = u64::try_from(exponent + 1022).unwrap_or(0);
+    let number = (field << 52) + kept + u64::from(up);
+    (number < f64::INFINITY.to_bits()).then(|| f64::from_bits(number))
+}
+
+/// A natural number times 2^shift, or none where its limbs pass a usize.
+fn shifted(number: &[u32], shift: u128) -> Option<Vec<u32>> {
+    let whole = usize::try_from(shift / 32).ok()?;
+    let part = u32::try_from(shift % 32).ok()?;
+    let mut result = vec![0; whole];
+    let mut carry = 0_u32;
+    for &limb in number {
+        if part == 0 {
+            result.push(limb);
+        } else {
+            result.push(limb << part | carry);
+            carry = limb >> (32 - part);
+        }
+    }
+    if carry != 0 {
+        result.push(carry);
+    }
+    Some(result)
+}
+
+/// How two natural numbers without high limbs of 0 compare.
+fn less(left: &[u32], right: &[u32]) -> Ordering {
+    left.len()
+        .cmp(&right.len())
+        .then_with(|| left.iter().rev().cmp(right.iter().rev()))
+}
+
+/// A natural number less another, no greater, with its high limbs of 0
+/// removed.
+fn subtract(minuend: &mut Vec<u32>, subtrahend: &[u32]) {
+    let mut borrow = false;
+    for (place, limb) in minuend.iter_mut().enumerate() {
+        let (difference, first) = limb.overflowing_sub(subtrahend.get(place).copied().unwrap_or(0));
+        let (difference, second) = difference.overflowing_sub(u32::from(borrow));
+        *limb = difference;
+        borrow = first || second;
+    }
+    while minuend.last() == Some(&0) {
+        minuend.pop();
+    }
+}
+
+/// A natural number doubled.
+fn double(number: &mut Vec<u32>) {
+    let mut carry = 0;
+    for limb in number.iter_mut() {
+        let high = *limb >> 31;
+        *limb = *limb << 1 | carry;
+        carry = high;
+    }
+    if carry != 0 {
+        number.push(carry);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Lines, Pitch, parse_kbm, parse_scl, token};
+    use super::{Error, Lines, Pitch, Ratio, parse_kbm, parse_scl, token};
 
     #[test]
     fn lines_end_every_way() {
@@ -576,10 +719,10 @@ mod tests {
         assert_eq!(
             pitches,
             [
-                "Ratio(Ratio { numerator: 81, denominator: 64 })",
+                "Ratio(Ratio(1.265625))",
                 "Cents(Cents(408.0))",
                 "Cents(Cents(408.0))",
-                "Ratio(Ratio { numerator: 5, denominator: 1 })",
+                "Ratio(Ratio(5.0))",
                 "Cents(Cents(-5.0))",
             ]
         );
@@ -590,15 +733,20 @@ mod tests {
         assert_eq!(latin.description, "Café");
         let utf8 = parse_scl("Café\n1\n2/1\n".as_bytes()).expect("a scale");
         assert_eq!(utf8.description, "Café");
-        // 10/20 is kept as written, and a ratio of the largest parts.
-        let large = parse_scl(b"\n2\n10/20\n18446744073709551615/1\n").expect("a scale");
-        assert!(matches!(large.pitches[0], Pitch::Ratio(ratio) if ratio.numerator().get() == 10));
-        assert!(matches!(large.pitches[1], Pitch::Ratio(ratio) if ratio.numerator().get() == u64::MAX));
+        // Ratios of parts of any length, each rounded once, 10/20 as 1/2.
+        let long = format!(
+            "\n3\n10/20\n18446744073709551617/1\n{}/{}\n",
+            "3".repeat(500),
+            "1".repeat(500)
+        );
+        let ratios = parse_scl(long.as_bytes()).expect("a scale").pitches;
+        let expected = [0.5, 18_446_744_073_709_551_616.0, 3.0].map(|ratio| Pitch::Ratio(Ratio(ratio)));
+        assert_eq!(ratios, expected);
     }
 
     #[test]
     fn what_is_not_a_scale_is_refused() {
-        let cases: [(&[u8], usize, &str); 12] = [
+        let cases: [(&[u8], usize, &str); 13] = [
             (b"", 1, "a file without a description"),
             (b"! only a comment\n", 2, "a file without a description"),
             (b"description\n", 2, "a file without its count of notes"),
@@ -613,11 +761,8 @@ mod tests {
             (b"description\n1\n-5/4\n", 3, "a negative ratio"),
             (b"description\n1\n0/1\n", 3, "a ratio with a part of 0"),
             (b"description\n1\n3/0\n", 3, "a ratio with a part of 0"),
-            (
-                b"description\n1\n18446744073709551616\n",
-                3,
-                "a ratio with a part beyond 64 bits",
-            ),
+            (b"description\n1\n0000/1\n", 3, "a ratio with a part of 0"),
+            (b"description\n1\n1/0000\n", 3, "a ratio with a part of 0"),
             (
                 b"description\n1\n1/2/3\n",
                 3,
@@ -640,6 +785,17 @@ mod tests {
                 message: "a pitch in cents beyond binary64"
             })
         );
+        // A ratio beyond binary64's largest finite number, and one that it
+        // holds as 0.
+        for ratio in [format!("1{}", "0".repeat(309)), format!("1/1{}", "0".repeat(400))] {
+            assert_eq!(
+                parse_scl(format!("description\n1\n{ratio}\n").as_bytes()),
+                Err(Error {
+                    line: 3,
+                    message: "a ratio outside binary64's range"
+                })
+            );
+        }
         // A count beyond what the file holds asks for no allocation.
         assert_eq!(
             parse_scl(b"description\n18446744073709551615\n1/1\n").map_err(|error| error.line),

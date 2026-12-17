@@ -382,13 +382,25 @@ fn write_scl(scale: &Scale) -> Vec<u8> {
                 }
                 text += &value;
             }
-            Pitch::Ratio(ratio) => {
-                write!(text, "{}/{}", ratio.numerator(), ratio.denominator()).expect("a string takes any text");
-            }
+            Pitch::Ratio(ratio) => text += &ratio_text(ratio.get()),
         }
         text.push('\n');
     }
     text.into_bytes()
+}
+
+/// A ratio as a `.scl` file writes one, of integers: the shortest decimal that
+/// reads back as the binary64, as Rust writes it, its digits over the power of
+/// ten that places its point, which the parser rounds back to the binary64.
+fn ratio_text(ratio: f64) -> String {
+    let decimal = ratio.to_string();
+    match decimal.split_once('.') {
+        Some((whole, fraction)) => {
+            let digits = format!("{whole}{fraction}");
+            format!("{}/1{}", digits.trim_start_matches('0'), "0".repeat(fraction.len()))
+        }
+        None => decimal,
+    }
 }
 
 /// A mapping as a `.kbm` file.

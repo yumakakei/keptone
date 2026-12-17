@@ -30,7 +30,8 @@ range and some of no kind read. fuzz/seeds/json/ holds JSON texts of the subset 
 an object of settings and values nested a few levels, with an integer of 64 bits; strings with every escape, a
 surrogate pair and characters of several scripts; arrays and objects nested a few levels; and numbers at the ends of
 binary64's range. fuzz/seeds/scl/ and fuzz/seeds/kbm/ hold scales and keyboard mappings of Scala's: equal steps in
-cents, just intonation in ratios, the three ends of a line, ISO 8859-1, a linear mapping and keys left unmapped.
+cents, just intonation in ratios, ratios whose parts pass 64 bits, the three ends of a line, ISO 8859-1, a linear
+mapping and keys left unmapped.
 fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and docs/MATH.md §17 alone:
 the state that Keptone starts in, a state of random values in three parts, and a state of one part (state_seeds). The
 script writes the same bytes every time.
@@ -558,7 +559,9 @@ def messages(numbers: Iterator[int]) -> bytes:
 
 def scl_seeds() -> dict[str, bytes]:
     """The seeds of the scl target: twelve equal steps in cents, five-limit just intonation in ratios with CR and
-    LF, a scale of ISO 8859-1 ending its lines with CR alone, and a scale of no notes."""
+    LF, a scale of ISO 8859-1 ending its lines with CR alone, a scale of no notes, and a scale of ratios whose parts
+    pass 64 bits: 3^52/2^82, the Pythagorean comma's 52nd fifth, and the ratios of 10^60 + 1 and of 3^200 to the
+    powers of 2 beside them."""
     equal = "! equal.scl\n!\nTwelve equal steps of the octave\n 12\n!\n"
     equal += "".join(f"{100 * step}.0\n" for step in range(1, 12)) + "2/1\n"
     ratios = ("16/15", "9/8", "6/5", "5/4 E", "4/3", "45/32", "3/2", "8/5", "5/3", "9/5", "15/8", "2/1")
@@ -568,6 +571,7 @@ def scl_seeds() -> dict[str, bytes]:
         "just.scl": just.encode(),
         "latin.scl": b"Caf\xe9\r3\r-5.0\r10/20\r 3 cents\r",
         "empty.scl": b"\n0\n",
+        "long.scl": f"Ratios of long parts\n3\n{3**52}/{2**82}\n{10**60 + 1}/{2**199}\n{3**200}/{2**317}\n".encode(),
     }
 
 
