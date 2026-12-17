@@ -28,11 +28,16 @@
 //!   ratio alone over 1, rounded once to binary64, to nearest and to even at a
 //!   tie \[IEEE-754\], and within binary64's range: neither 0 so rounded nor
 //!   beyond its largest finite number, as cents beyond binary64 are refused.
-//!   Integers are `-?[0-9]+`, and a frequency `[0-9]+(\.[0-9]*)?`, above 0.
-//! - A mapping's four keys are MIDI's, 0 to 127. Its entries are degrees of the
-//!   scale, any integer, or `x` for a key left unmapped; keys of the pattern
-//!   after its last entry are unmapped, and the reference key may not be, as
-//!   the format says.
+//!   Integers are `-?[0-9]+`, of any length, and a frequency
+//!   `[0-9]+(\.[0-9]*)?`, above 0.
+//! - A scale's count of notes is a count of any length, which its pitches must
+//!   reach: one beyond any that a file can list is refused as one that its
+//!   pitches fall short of.
+//! - A mapping's four keys are MIDI's, 0 to 127. Its size, a count, the degree
+//!   of its formal octave and its entries, degrees of the scale or `x` for a
+//!   key left unmapped, are integers of any length, held exactly
+//!   ([`Integer`]); keys of the pattern after its last entry are unmapped, and
+//!   the reference key may not be, as the format says.
 //! - What follows a scale's last pitch, or the last entry that a mapping's
 //!   size allows, is passed over.
 //!
@@ -136,13 +141,136 @@ impl Frequency {
     }
 }
 
+/// An integer of any length, held exactly, as a `.kbm` file writes its size,
+/// the degree of its formal octave and its entries: a degree's quotient and
+/// remainder by the scale's count of notes give the pitch it plays
+/// (docs/MATH.md §2.1), whatever its length.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Integer {
+    /// Whether it lies below 0, never for 0.
+    negative: bool,
+    /// Its magnitude, as limbs of 32 bits, the least significant first,
+    /// without high limbs of 0: none for 0.
+    limbs: Vec<u32>,
+}
+
+impl Integer {
+    /// The integer that a token writes, `-?[0-9]+`, if it writes one. It
+    /// allocates as the digits ask, a limb for every 9.6 of them.
+    fn of(token: &[u8]) -> Option<Self> {
+        let (negative, unsigned) = match token.strip_prefix(b"-") {
+            Some(unsigned) => (true, unsigned),
+            None => (false, token),
+        };
+        if !digits(unsigned) {
+            return None;
+        }
+        let limbs = natural(unsigned);
+        Some(Self {
+            negative: negative && !limbs.is_empty(),
+            limbs,
+        })
+    }
+
+    /// Whether it lies below 0.
+    #[must_use]
+    pub const fn is_negative(&self) -> bool {
+        self.negative
+    }
+
+    /// Whether it is 0.
+    #[must_use]
+    pub const fn is_zero(&self) -> bool {
+        self.limbs.is_empty()
+    }
+
+    /// Its magnitude, if 64 bits hold it.
+    fn magnitude(&self) -> Option<u64> {
+        match *self.limbs {
+            [] => Some(0),
+            [low] => Some(u64::from(low)),
+            [low, high] => Some(u64::from(high) << 32 | u64::from(low)),
+            _ => None,
+        }
+    }
+
+    /// It as an `i64`, if one holds it.
+    #[must_use]
+    pub fn to_i64(&self) -> Option<i64> {
+        let magnitude = self.magnitude()?;
+        if self.negative {
+            0_i64.checked_sub_unsigned(magnitude)
+        } else {
+            i64::try_from(magnitude).ok()
+        }
+    }
+
+    /// It as a `usize`, if it lies from 0 to the largest `usize`.
+    #[must_use]
+    pub fn to_usize(&self) -> Option<usize> {
+        if self.negative {
+            return None;
+        }
+        self.magnitude().and_then(|magnitude| usize::try_from(magnitude).ok())
+    }
+}
+
+impl From<i64> for Integer {
+    fn from(integer: i64) -> Self {
+        let magnitude = integer.unsigned_abs();
+        let limbs = [low(magnitude), low(magnitude >> 32)];
+        let length = limbs.iter().rposition(|&limb| limb != 0).map_or(0, |top| top + 1);
+        let (limbs, _) = limbs.split_at(length);
+        Self {
+            negative: integer < 0,
+            limbs: limbs.to_vec(),
+        }
+    }
+}
+
+impl fmt::Display for Integer {
+    /// Its decimal digits, `-?[0-9]+`, without leading zeros: as the file
+    /// wrote it but for those.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Groups of nine digits, the least significant first, by division of
+        // the magnitude by 10⁹: each remainder below 10⁹, so that a limb with
+        // the remainder above it lies below 10⁹ · 2³², and its quotient below
+        // 2³².
+        const GROUP: u64 = 1_000_000_000;
+        let mut magnitude = self.limbs.clone();
+        let mut groups = Vec::new();
+        while !magnitude.is_empty() {
+            let mut remainder = 0;
+            for limb in magnitude.iter_mut().rev() {
+                let value = remainder << 32 | u64::from(*limb);
+                *limb = low(value / GROUP);
+                remainder = value % GROUP;
+            }
+            while magnitude.last() == Some(&0) {
+                magnitude.pop();
+            }
+            groups.push(remainder);
+        }
+        if self.negative {
+            formatter.write_str("-")?;
+        }
+        let mut groups = groups.iter().rev();
+        write!(formatter, "{}", groups.next().copied().unwrap_or(0))?;
+        for group in groups {
+            write!(formatter, "{group:09}")?;
+        }
+        Ok(())
+    }
+}
+
 /// A keyboard mapping, as a `.kbm` file gives it: which degree of the scale
 /// each key plays, and the frequency of one key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mapping {
     /// How many keys the pattern takes before it repeats a formal octave
-    /// higher; 0 for a linear mapping, each key the next degree of the scale.
-    size: usize,
+    /// higher, a count; 0 for a linear mapping, each key the next degree of
+    /// the scale.
+    size: Integer,
     /// The first key retuned.
     first: Key,
     /// The last key retuned.
@@ -154,18 +282,22 @@ pub struct Mapping {
     /// That key's frequency.
     frequency: Frequency,
     /// The degree of the scale that is the formal octave; 0 for the last.
-    octave: i64,
+    octave: Integer,
     /// The degree each key of the pattern plays, from the middle key up, or
     /// none for a key left unmapped; no more than the size.
-    degrees: Vec<Option<i64>>,
+    degrees: Vec<Option<Integer>>,
 }
 
 impl Mapping {
     /// How many keys the pattern takes before it repeats a formal octave
-    /// higher; 0 for a linear mapping, each key the next degree of the scale.
+    /// higher, a count of any length; 0 for a linear mapping, each key the
+    /// next degree of the scale. Of a size beyond any number of entries that
+    /// a file can list, each key from the middle key up plays the entry of its
+    /// distance from it, and each key below plays an entry after the last,
+    /// and is unmapped.
     #[must_use]
-    pub const fn size(&self) -> usize {
-        self.size
+    pub const fn size(&self) -> &Integer {
+        &self.size
     }
 
     /// The first key retuned.
@@ -203,15 +335,15 @@ impl Mapping {
     /// pitch between one repetition of the pattern and the next. 0 stands for
     /// the scale's last pitch.
     #[must_use]
-    pub const fn octave(&self) -> i64 {
-        self.octave
+    pub const fn octave(&self) -> &Integer {
+        &self.octave
     }
 
     /// The degree that each key of the pattern plays, from the middle key up,
     /// or none for a key left unmapped: no more than [`Mapping::size`] of them,
     /// the keys of the pattern after the last unmapped.
     #[must_use]
-    pub fn degrees(&self) -> &[Option<i64>] {
+    pub fn degrees(&self) -> &[Option<Integer>] {
         &self.degrees
     }
 }
@@ -239,7 +371,7 @@ impl std::error::Error for Error {}
 /// # Errors
 ///
 /// Where the file has no description or no count of notes, its count is not
-/// a number, a pitch is neither cents nor a ratio of integers above 0 within
+/// a count, a pitch is neither cents nor a ratio of integers above 0 within
 /// binary64's range, or fewer pitches follow than the count says.
 pub fn parse_scl(bytes: &[u8]) -> Result<Scale, Error> {
     let mut lines = Lines::new(bytes);
@@ -249,9 +381,12 @@ pub fn parse_scl(bytes: &[u8]) -> Result<Scale, Error> {
     let count = lines
         .next_value(true)
         .ok_or_else(|| lines.end("a file without its count of notes"))?;
-    let count: usize = integer(token(count))
-        .and_then(|count| count.parse().ok())
+    let count = Integer::of(token(count))
+        .filter(|count| !count.is_negative())
         .ok_or_else(|| lines.error("a count of notes that is not a number"))?;
+    // A count beyond the largest usize is beyond any number of pitches that a
+    // file can list: its pitches fall short of it, as they fall short of that.
+    let count = count.to_usize().unwrap_or(usize::MAX);
     let mut pitches = Vec::new();
     while pitches.len() < count {
         let line = lines
@@ -286,8 +421,8 @@ pub fn parse_kbm(bytes: &[u8]) -> Result<Mapping, Error> {
     // The header's values, checked in its order: the line of each is the
     // header's first and the six after it, comments and blank lines aside.
     let numbers = lines.numbers.clone();
-    let size: usize = check(
-        integer(size).and_then(|size| size.parse().ok()),
+    let size = check(
+        Integer::of(size).filter(|size| !size.is_negative()),
         numbers[0],
         "a size of map that is not a count",
     )?;
@@ -305,12 +440,15 @@ pub fn parse_kbm(bytes: &[u8]) -> Result<Mapping, Error> {
         "a reference frequency that is not a number above 0",
     )?;
     let octave = check(
-        integer(octave).and_then(|octave| octave.parse().ok()),
+        Integer::of(octave),
         numbers[6],
         "a degree of the formal octave that is not an integer",
     )?;
+    // The entries that the size allows: of a size beyond the largest usize,
+    // every one that the file lists.
+    let room = size.to_usize().unwrap_or(usize::MAX);
     let mut degrees = Vec::new();
-    while degrees.len() < size {
+    while degrees.len() < room {
         let Some(line) = lines.next_value(true) else {
             break;
         };
@@ -318,19 +456,19 @@ pub fn parse_kbm(bytes: &[u8]) -> Result<Mapping, Error> {
         let degree = if entry == b"x" {
             None
         } else {
-            Some(
-                integer(entry)
-                    .and_then(|degree| degree.parse().ok())
-                    .ok_or_else(|| lines.error("an entry that is neither a degree nor x"))?,
-            )
+            Some(Integer::of(entry).ok_or_else(|| lines.error("an entry that is neither a degree nor x"))?)
         };
         degrees.push(degree);
     }
     // The entry that the reference key plays: none for a linear mapping, which
-    // maps every key.
-    if size > 0 {
+    // maps every key. Of a size beyond the largest usize, a key below the
+    // middle key plays an entry after any that a file can list.
+    if !size.is_zero() {
         let offset = i64::from(reference.get()) - i64::from(middle.get());
-        let entry = usize::try_from(offset.rem_euclid(i64::try_from(size).unwrap_or(i64::MAX))).ok();
+        let entry = match size.to_usize() {
+            Some(size) => usize::try_from(offset.rem_euclid(i64::try_from(size).unwrap_or(i64::MAX))).ok(),
+            None => usize::try_from(offset).ok(),
+        };
         if entry.and_then(|entry| degrees.get(entry)).is_none_or(Option::is_none) {
             return Err(Error {
                 line: numbers[4],
@@ -677,7 +815,7 @@ fn double(number: &mut Vec<u32>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Lines, Pitch, Ratio, parse_kbm, parse_scl, token};
+    use super::{Error, Integer, Lines, Pitch, Ratio, parse_kbm, parse_scl, token};
 
     #[test]
     fn lines_end_every_way() {
@@ -796,10 +934,25 @@ mod tests {
                 })
             );
         }
-        // A count beyond what the file holds asks for no allocation.
+        // A count beyond what the file holds asks for no allocation; one of
+        // any length is a count, which the pitches fall short of, and one below
+        // 0 none.
+        for count in ["18446744073709551615", "18446744073709551616", &"9".repeat(40)] {
+            assert_eq!(
+                parse_scl(format!("description\n{count}\n1/1\n").as_bytes()),
+                Err(Error {
+                    line: 4,
+                    message: "fewer pitches than the count of notes"
+                })
+            );
+        }
+        assert_eq!(parse_scl(b"description\n-0\n").map(|scale| scale.pitches.len()), Ok(0));
         assert_eq!(
-            parse_scl(b"description\n18446744073709551615\n1/1\n").map_err(|error| error.line),
-            Err(4)
+            parse_scl(b"description\n-1\n"),
+            Err(Error {
+                line: 2,
+                message: "a count of notes that is not a number"
+            })
         );
     }
 
@@ -813,24 +966,122 @@ mod tests {
               more lines are passed over\n",
         )
         .expect("a mapping");
-        assert_eq!(mapping.size(), 12);
+        assert_eq!(mapping.size().to_usize(), Some(12));
         assert_eq!(
             (mapping.first().get(), mapping.last().get(), mapping.middle().get()),
             (0, 127, 60)
         );
         assert_eq!(mapping.reference().get(), 69);
         assert_eq!(mapping.frequency().get().to_bits(), 440.0_f64.to_bits());
-        assert_eq!(mapping.octave(), 12);
+        assert_eq!(mapping.octave(), &Integer::from(12));
         assert_eq!(mapping.degrees().len(), 12);
         assert_eq!(mapping.degrees()[4], None);
-        assert_eq!(mapping.degrees()[9], Some(9));
+        assert_eq!(mapping.degrees()[9], Some(Integer::from(9)));
         // A linear mapping, and one whose entries stop short of its size, with
         // negative degrees.
         let linear = parse_kbm(b"0\n0\n127\n60\n60\n261.6255653\n0\n").expect("a mapping");
-        assert_eq!((linear.size(), linear.degrees().len()), (0, 0));
+        assert!(linear.size().is_zero() && linear.degrees().is_empty());
         let short = parse_kbm(b"7\n0\n127\n60\n61\n440\n-7\n-1\n-2\n").expect("a mapping");
-        assert_eq!(short.degrees(), [Some(-1), Some(-2)]);
-        assert_eq!(short.octave(), -7);
+        assert_eq!(short.degrees(), [Some(Integer::from(-1)), Some(Integer::from(-2))]);
+        assert_eq!(short.octave(), &Integer::from(-7));
+    }
+
+    #[test]
+    fn integers_of_any_length() {
+        // A size of 2⁶⁴ + 3, a formal octave of -(10³⁰ + 7), and entries of
+        // -2⁷⁰ and 3⁶⁰, held exactly; leading zeros and a 0 below 0 written as
+        // the integers they are.
+        let mapping = parse_kbm(
+            b"18446744073709551619\n0\n127\n60\n61\n440\n-1000000000000000000000000000007\n\
+              -0\n-1180591620717411303424\n00042391158275216203514294433201\nx\n",
+        )
+        .expect("a mapping");
+        let written = |integer: Option<&Integer>| integer.map(Integer::to_string);
+        assert_eq!(mapping.size().to_string(), "18446744073709551619");
+        assert_eq!(mapping.octave().to_string(), "-1000000000000000000000000000007");
+        let degrees: Vec<_> = mapping
+            .degrees()
+            .iter()
+            .map(|degree| written(degree.as_ref()))
+            .collect();
+        assert_eq!(
+            degrees,
+            [
+                Some("0".to_owned()),
+                Some("-1180591620717411303424".to_owned()),
+                Some("42391158275216203514294433201".to_owned()),
+                None
+            ]
+        );
+        let zero = mapping.degrees()[0].as_ref().expect("a degree");
+        assert!(zero.is_zero() && !zero.is_negative());
+        assert_eq!(zero, &Integer::default());
+        assert!(mapping.octave().is_negative());
+        assert_eq!((mapping.size().to_usize(), mapping.octave().to_i64()), (None, None));
+        // Every group of nine digits, zeros within and the highest's leading
+        // ones left out.
+        for digits in [
+            "1",
+            "999999999",
+            "1000000000",
+            "100000000000000000001",
+            "4294967295",
+            "4294967296",
+            "340282366920938463463374607431768211456",
+            "1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        ] {
+            for sign in ["", "-"] {
+                let text = format!("{sign}{digits}");
+                let integer = Integer::of(text.as_bytes()).expect("an integer");
+                assert_eq!(integer.to_string(), text);
+                assert_eq!(integer.is_negative(), sign == "-");
+            }
+        }
+        // An i64 and a usize where one holds it, and none beyond.
+        for integer in [
+            0,
+            1,
+            -1,
+            4_294_967_295,
+            4_294_967_296,
+            -4_294_967_296,
+            i64::MAX,
+            i64::MIN,
+        ] {
+            let held = Integer::from(integer);
+            assert_eq!(held.to_string(), integer.to_string());
+            assert_eq!(Integer::of(integer.to_string().as_bytes()), Some(held.clone()));
+            assert_eq!(held.to_i64(), Some(integer));
+            assert_eq!(held.to_usize(), usize::try_from(integer).ok());
+        }
+        for (text, i64, usize) in [
+            ("9223372036854775808", None, usize::try_from(1_u64 << 63).ok()),
+            ("-9223372036854775809", None, None),
+            ("18446744073709551615", None, usize::try_from(u64::MAX).ok()),
+            ("18446744073709551616", None, None),
+        ] {
+            let integer = Integer::of(text.as_bytes()).expect("an integer");
+            assert_eq!((integer.to_i64(), integer.to_usize()), (i64, usize), "{text}");
+        }
+        for token in [&b""[..], b"-", b"--1", b"+1", b"1.0", b"1e3", b"x", b" 1"] {
+            assert_eq!(Integer::of(token), None, "{:?}", String::from_utf8_lossy(token));
+        }
+        // Of a size beyond every usize, a reference key below the middle key
+        // plays an entry after any that a file can list, and is unmapped.
+        assert_eq!(
+            parse_kbm(b"18446744073709551619\n0\n127\n60\n59\n440\n12\n0\n1\n"),
+            Err(Error {
+                line: 5,
+                message: "a reference key that the mapping leaves unmapped"
+            })
+        );
+        let mut wide = format!("{}\n0\n127\n0\n127\n440\n12\n", "9".repeat(30));
+        for degree in 0..300 {
+            wide += &degree.to_string();
+            wide.push('\n');
+        }
+        let wide = parse_kbm(wide.as_bytes()).expect("a mapping");
+        assert_eq!(wide.degrees().len(), 300);
     }
 
     #[test]

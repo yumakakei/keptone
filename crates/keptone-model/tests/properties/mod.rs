@@ -425,7 +425,8 @@ pub fn read_scl(input: &[u8]) {
 pub fn read_kbm(input: &[u8]) {
     match scala::parse_kbm(input) {
         Ok(mapping) => {
-            assert!(mapping.degrees().len() <= mapping.size());
+            let size = mapping.size();
+            assert!(!size.is_negative() && size.to_usize().is_none_or(|size| mapping.degrees().len() <= size));
             let again = scala::parse_kbm(&write_kbm(&mapping)).expect("a mapping written reads");
             assert_eq!(again, mapping);
         }

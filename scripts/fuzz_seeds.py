@@ -31,7 +31,7 @@ an object of settings and values nested a few levels, with an integer of 64 bits
 surrogate pair and characters of several scripts; arrays and objects nested a few levels; and numbers at the ends of
 binary64's range. fuzz/seeds/scl/ and fuzz/seeds/kbm/ hold scales and keyboard mappings of Scala's: equal steps in
 cents, just intonation in ratios, ratios whose parts pass 64 bits, the three ends of a line, ISO 8859-1, a linear
-mapping and keys left unmapped.
+mapping, keys left unmapped and a mapping's integers past 64 bits.
 fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and docs/MATH.md §17 alone:
 the state that Keptone starts in, a state of random values in three parts, and a state of one part (state_seeds). The
 script writes the same bytes every time.
@@ -577,13 +577,17 @@ def scl_seeds() -> dict[str, bytes]:
 
 def kbm_seeds() -> dict[str, bytes]:
     """The seeds of the kbm target: twelve keys from middle C with A at 440 Hz, a linear mapping with CR and LF,
-    and a mapping of seven keys with one left unmapped and degrees below 0."""
+    a mapping of seven keys with one left unmapped and degrees below 0, and a mapping whose size, 2^64 + 3, formal
+    octave, -(10^30 + 7), and entries, -2^70 and 3^60 among them, pass 64 bits, its reference key above its middle
+    key, where the entries reach."""
     twelve = "! a mapping of twelve keys\n12\n0\n127\n60\n69\n440.0\n12\n! the entries\n"
     twelve += "".join(f"{degree}\n" for degree in range(12))
+    long = f"{2**64 + 3}\n0\n127\n60\n61\n440\n{-(10**30 + 7)}\n0\n{-(2**70)}\n{3**60}\nx\n"
     return {
         "twelve.kbm": twelve.encode(),
         "linear.kbm": b"0\r\n0\r\n127\r\n60\r\n60\r\n261.6255653\r\n0\r\n",
         "seven.kbm": b"7\n21\n108\n60\n62\n293.66\n-7\n0\nx\n2\n-1\n",
+        "long.kbm": long.encode(),
     }
 
 
