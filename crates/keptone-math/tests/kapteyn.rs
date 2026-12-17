@@ -67,12 +67,26 @@ fn worst(computed: &[f64], reference: &[f64]) -> (f64, usize) {
 }
 
 #[test]
+fn tables_refuse_only_what_no_memory_holds() {
+    // β ≥ 1, where the tail does not shrink, and ε ≤ 0, which asks for every term.
+    assert!(Table::new(1.0, EPSILON).is_none());
+    assert!(Table::new(0.5, 0.0).is_none());
+    // Just below 1 the terms pass the largest u64, and a DFT of 2⁶³ phases
+    // asks for more memory than any address space holds.
+    assert!(Table::new(1.0 - EPSILON, EPSILON).is_none());
+    assert!(coefficients(0.5, u64::MAX, 8).is_none());
+    assert!(coefficients(0.5, 1, 1 << 63).is_none());
+    // The DFT takes four phases a term at least, however few points are asked.
+    assert_eq!(coefficients(0.5, 100, 8), coefficients(0.5, 100, 400));
+}
+
+#[test]
 fn dft_within_1e_15() {
-    let count = u32::try_from(LARGEST).expect("small");
+    let count = u64::try_from(LARGEST).expect("small");
     for (bits, reference) in references() {
         let beta = f64::from_bits(bits);
         let needed = terms(beta, EPSILON).expect("β < 1");
-        let points = u32::try_from(needed.max(2000) * 4).expect("small");
+        let points = needed.max(2000) * 4;
         let computed = coefficients(beta, count, points).expect("the DFT");
         let (error, n) = worst(&computed, &reference);
         println!("DFT at beta = {beta}: N_K {needed}, worst error {error:.3e} at n = {n}");

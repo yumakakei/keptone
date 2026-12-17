@@ -25,7 +25,7 @@ use core::f64::consts::LOG2_E;
 use crate::MinMax;
 use crate::eft::{two_product, two_sum};
 use crate::exponential::exp2;
-use crate::kepler::{DEFAULT_MAX_ITERATIONS, solve};
+use crate::kepler::solve;
 use crate::trig::{cos2pi, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -99,44 +99,51 @@ pub fn terms(beta: f64, epsilon: f64) -> Option<u64> {
 ///
 /// aₙ = (4/K) Σ sin 2πτₘ · sin 2πnm/K, over m from 1 to K/2 − 1,
 ///
-/// sin Θ being odd in Φ. The phases m/K and nm/K mod 1 are exact, and each sum
-/// is kept in double-double, so that what remains is the error of each
-/// sin 2πτₘ, a few u, which the sum averages, and the rounding of aₙ. The
-/// aliased terms the DFT adds, of index K − n and beyond, are no larger than
-/// the coefficient of index 3 · count, below ε³ when count is N of [`terms`]. It
-/// allocates: an activation's work. `None` if β is not in [0, 1) or K would
-/// exceed 2³¹.
+/// sin Θ being odd in Φ, τₘ from [`solve`] to its stopping rule, which it
+/// meets within 8 iterations (MATH §16), whatever cap `feedback.max_iterations`
+/// sets on the engine's own solutions, so that the coefficients are the
+/// operator's own. The phases m/K and nm/K mod 1 are exact while
+/// K is at most 2⁵³ and rounded once beyond, where binary64 holds no finer
+/// phase, and each sum is kept in double-double, so that what remains is the
+/// error of each sin 2πτₘ, a few u, which the sum averages, and the rounding
+/// of aₙ. The aliased terms the DFT adds, of index K − n and beyond, are no
+/// larger than the coefficient of index 3 · count, below ε³ when count is N
+/// of [`terms`]. It allocates: an activation's work. `None` if β is not in
+/// [0, 1), or where K would pass the largest u64 or its memory cannot be had.
 #[must_use]
-pub fn coefficients(beta: f64, count: u32, points: u32) -> Option<Vec<f64>> {
+pub fn coefficients(beta: f64, count: u64, points: u64) -> Option<Vec<f64>> {
     if !(0.0..1.0).contains(&beta) {
         return None;
     }
     let k = points.max(count.checked_mul(4)?).max(8).checked_next_power_of_two()?;
-    if k > 1 << 31 {
-        return None;
-    }
-    let size = f64::from(k);
+    let size = to_f64(k);
     let mask = k - 1;
-    let sines: Vec<f64> = (0..k).map(|j| sin2pi(f64::from(j) / size)).collect();
-    let half = k / 2;
-    let samples: Vec<f64> = (0..half)
-        .map(|m| sin2pi(solve(f64::from(m) / size, beta, DEFAULT_MAX_ITERATIONS).turns))
-        .collect();
+    let sines = gathered(k, |j| Some(sin2pi(to_f64(j) / size)))?;
+    let samples = gathered(k / 2, |m| Some(sin2pi(solve(to_f64(m) / size, beta, u64::MAX).turns)))?;
     let scale = 4.0 / size;
-    let out = (1..=count)
-        .map(|n| {
-            let (mut hi, mut lo) = (0.0, 0.0);
-            let mut index = 0_u32;
-            for &sample in &samples[1..] {
-                index = index.wrapping_add(n) & mask;
-                let (p, p_lo) = two_product(sample, sines[usize_from(index)]);
-                let (s, s_lo) = two_sum(hi, p);
-                hi = s;
-                lo += s_lo + p_lo;
-            }
-            (hi + lo) * scale
-        })
-        .collect();
+    gathered(count, |i| {
+        let n = i + 1;
+        let (mut hi, mut lo) = (0.0, 0.0);
+        let mut index = 0_u64;
+        for &sample in &samples[1..] {
+            index = index.wrapping_add(n) & mask;
+            let (p, p_lo) = two_product(sample, sines[usize_from(index)]);
+            let (s, s_lo) = two_sum(hi, p);
+            hi = s;
+            lo += s_lo + p_lo;
+        }
+        Some((hi + lo) * scale)
+    })
+}
+
+/// f of 0, 1, … for so many values, in memory taken first: none where it
+/// cannot be had or where f gives none.
+fn gathered<T>(count: u64, mut f: impl FnMut(u64) -> Option<T>) -> Option<Vec<T>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(usize::try_from(count).ok()?).ok()?;
+    for i in 0..count {
+        out.push(f(i)?);
+    }
     Some(out)
 }
 
@@ -165,35 +172,34 @@ pub struct Table {
 }
 
 impl Table {
-    /// The table for β in [0, βₘₐₓ] and ε, or `None` if βₘₐₓ is not in
-    /// [0, 1), ε is not positive, or the sizes the table needs exceed what the
-    /// DFT and the doubling allow (2³¹ phases, 2¹⁶ points). It allocates, and
-    /// takes about M · (K/2) solves of Kepler's equation and M · N · K/2
-    /// products: an activation's work, for the worker thread.
+    /// The table for β in [0, βₘₐₓ] and ε, or `None` if βₘₐₓ is not in [0, 1)
+    /// or ε is not positive, or where its sizes pass the largest u64 or its
+    /// memory cannot be had. It allocates, and takes about M · (K/2)
+    /// solves of Kepler's equation and M · N · K/2 products: an activation's
+    /// work, for the worker thread.
     #[must_use]
     pub fn new(beta_max: f64, epsilon: f64) -> Option<Self> {
-        let count = u32::try_from(terms(beta_max, epsilon)?).ok()?.max(1);
+        let count = terms(beta_max, epsilon)?.max(1);
         let points = count.checked_mul(4)?.max(8).checked_next_power_of_two()?;
         // The DFT's noise in each value, if the samples' errors are independent.
-        let dft_noise = 4.0 * U / (2.0 * f64::from(points)).sqrt();
-        let node = |j: u32, nodes: u32| {
-            let x = cos2pi(f64::from(j) / (2.0 * f64::from(nodes)));
+        let dft_noise = 4.0 * U / (2.0 * to_f64(points)).sqrt();
+        let node = |j: u64, nodes: u64| {
+            let x = cos2pi(to_f64(j) / (2.0 * to_f64(nodes)));
             coefficients(0.5 * beta_max * (1.0 + x), count, points)
         };
-        let mut nodes = 16_u32;
-        let mut values: Vec<Vec<f64>> = (0..=nodes).map(|j| node(j, nodes)).collect::<Option<_>>()?;
+        let mut nodes = 16_u64;
+        let mut values = gathered(nodes + 1, |j| node(j, nodes))?;
         loop {
-            if let Some(series) = chebyshev(&values, nodes, epsilon, dft_noise) {
-                return Some(Self { beta_max, series });
+            match chebyshev(&values, nodes, epsilon, dft_noise) {
+                Fit::Series(series) => return Some(Self { beta_max, series }),
+                Fit::Unheld => return None,
+                Fit::Unsettled => {}
             }
-            if nodes >= 1 << 16 {
-                return None;
-            }
-            let doubled = nodes * 2;
+            let doubled = nodes.checked_mul(2)?;
             let mut old = values.into_iter();
-            values = (0..=doubled)
-                .map(|j| if j % 2 == 0 { old.next() } else { node(j, doubled) })
-                .collect::<Option<_>>()?;
+            values = gathered(doubled.checked_add(1)?, |j| {
+                if j % 2 == 0 { old.next() } else { node(j, doubled) }
+            })?;
             nodes = doubled;
         }
     }
@@ -292,41 +298,58 @@ pub fn series(coefficients: &[f64], turns: f64) -> f64 {
     b * sin2pi(r)
 }
 
+/// What the Chebyshev fit of the table's values at M + 1 points gave.
+enum Fit {
+    /// Every aₙ's series.
+    Series(Vec<Vec<f64>>),
+    /// Some upper half not below its floor yet.
+    Unsettled,
+    /// Its memory not had.
+    Unheld,
+}
+
 /// The Chebyshev series of every aₙ from its values at the M + 1
 /// Chebyshev–Lobatto points, by the DCT-I in double-double, each cut after its
-/// last coefficient above its floor ([`Table`]); `None` while some upper half
-/// is not below its floor yet.
-fn chebyshev(values: &[Vec<f64>], nodes: u32, epsilon: f64, dft_noise: f64) -> Option<Vec<Vec<f64>>> {
-    let size = f64::from(nodes);
-    let period = 2 * nodes;
-    let cosines: Vec<f64> = (0..period).map(|i| cos2pi(f64::from(i) / f64::from(period))).collect();
-    let weight = |j: u32| if j == 0 || j == nodes { 0.5 } else { 1.0 };
-    let mut series = Vec::with_capacity(values[0].len());
+/// last coefficient above its floor ([`Table`]), while every upper half lies
+/// below its floor.
+fn chebyshev(values: &[Vec<f64>], nodes: u64, epsilon: f64, dft_noise: f64) -> Fit {
+    let size = to_f64(nodes);
+    let Some(period) = nodes.checked_mul(2) else {
+        return Fit::Unheld;
+    };
+    let Some(cosines) = gathered(period, |i| Some(cos2pi(to_f64(i) / to_f64(period)))) else {
+        return Fit::Unheld;
+    };
+    let weight = |j: u64| if j == 0 || j == nodes { 0.5 } else { 1.0 };
+    let mut series = Vec::new();
+    if series.try_reserve_exact(values[0].len()).is_err() {
+        return Fit::Unheld;
+    }
     for n in 0..values[0].len() {
         let scale = values.iter().map(|v| v[n].abs()).fold(0.0, f64::at_least);
         let noise = 2.0 * (0.6 * U).mul_add(scale, dft_noise) / size.sqrt();
         let floor = (epsilon / size).at_least(4.0 * noise);
-        let mut c: Vec<f64> = (0..=nodes)
-            .map(|k| {
-                let (mut hi, mut lo) = (0.0, 0.0);
-                for (j, v) in (0..=nodes).zip(values) {
-                    let angle = (j * k) % period;
-                    let (p, p_lo) = two_product(weight(j) * v[n], cosines[usize_from(angle)]);
-                    let (s, s_lo) = two_sum(hi, p);
-                    hi = s;
-                    lo += s_lo + p_lo;
-                }
-                (hi + lo) * 2.0 / size * weight(k)
-            })
-            .collect();
+        let Some(mut c) = gathered(nodes + 1, |k| {
+            let (mut hi, mut lo) = (0.0, 0.0);
+            for (j, v) in (0..=nodes).zip(values) {
+                let angle = u128::from(j) * u128::from(k) % u128::from(period);
+                let (p, p_lo) = two_product(weight(j) * v[n], cosines[usize::try_from(angle).ok()?]);
+                let (s, s_lo) = two_sum(hi, p);
+                hi = s;
+                lo += s_lo + p_lo;
+            }
+            Some((hi + lo) * 2.0 / size * weight(k))
+        }) else {
+            return Fit::Unheld;
+        };
         if c[usize_from(nodes / 2)..].iter().any(|x| x.abs() > floor) {
-            return None;
+            return Fit::Unsettled;
         }
         let last = c.iter().rposition(|x| x.abs() > floor).map_or(1, |i| i + 1);
         c.truncate(last);
         series.push(c);
     }
-    Some(series)
+    Fit::Series(series)
 }
 
 /// Σ cₖ Tₖ(x), c₀ already halved, by Clenshaw's recurrence.
@@ -360,8 +383,9 @@ fn to_f64(k: u64) -> f64 {
     f64::from(high).mul_add(4_294_967_296.0, f64::from(low))
 }
 
-/// An index of u32 as usize, which holds it on every system Keptone runs on.
-fn usize_from(i: u32) -> usize {
+/// An index of u64 as usize, which holds it wherever the index's memory was
+/// had.
+fn usize_from(i: u64) -> usize {
     usize::try_from(i).unwrap_or(usize::MAX)
 }
 

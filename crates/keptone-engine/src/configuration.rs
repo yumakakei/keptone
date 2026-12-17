@@ -119,9 +119,9 @@ pub enum Refusal {
     /// no stopband.
     Decimators,
     /// The table of the Kapteyn coefficients that the settings ask for (MATH
-    /// §9.5), which cannot be made: its terms, its DFT's phases or its points
-    /// pass what `keptone-math::kapteyn` allows, `feedback.series_beta_max`
-    /// near 1 and `feedback.series_epsilon` small.
+    /// §9.5), which cannot be made: its memory cannot be had, or its sizes
+    /// pass the largest u64, as `feedback.series_beta_max` near 1 with a small
+    /// `feedback.series_epsilon` asks.
     Series,
 }
 
