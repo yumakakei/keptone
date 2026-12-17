@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 
 use keptone_math::halfband::{Cascade, cascade, coefficients, delay, nome, order, response};
-use keptone_math::{MinMax, log2};
+use keptone_math::{MinMax, log2, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -137,8 +137,8 @@ fn domains() {
     ] {
         assert_eq!(order(q, attenuation), None, "q = {q}, A = {attenuation}");
     }
-    assert_eq!(order(0.0, 150.0), Some(3), "a nome of 0");
-    assert_eq!(order(0.5, 1e-300), Some(3), "an attenuation near 0");
+    assert_eq!(order(0.0, 150.0), Some(1), "a nome of 0");
+    assert_eq!(order(0.5, 1e-300), Some(1), "an attenuation near 0");
     assert_eq!(order(0.5, 1e308), None, "an order beyond 2⁶⁴");
     assert_eq!(order(0.5, f64::MAX), None, "an order beyond 2⁶⁴");
 }
@@ -237,7 +237,6 @@ fn coefficient_domains() {
         (0.2, 2),
         (0.2, 4),
         (0.2, 24),
-        (0.2, 1),
         (0.2, 0),
         (0.25, 25),
         (0.0, 25),
@@ -247,6 +246,24 @@ fn coefficient_domains() {
         assert_eq!(coefficients(p, n), None, "p = {p}, N = {n}");
     }
     assert_eq!(coefficients(0.2, 3).map(|c| c.len()), Some(1));
+    // N = 1: no section, (1 + z⁻¹)/2, whose stopband's peak, at its edge, is
+    // sin² πp, below the condition's 4√q/(1 + 4√q) by some 4q relatively. The
+    // search takes the edge 1/2 − p within u/2 of itself relatively, 0.2u at
+    // p = 0.1, which moves the power by π sin 2πp times that, 0.4u; the
+    // response's 2.73u moves it by 2|H| times that, 1.7u, twice with the bound
+    // added to the root; the sums of squares and the root add 0.3u, and
+    // sin2pi's 1.46u and the square 0.4u: within 6u of sin² πp.
+    assert_eq!(coefficients(0.2, 1), Some(Vec::new()));
+    let q = nome(0.1).expect("a passband");
+    assert_eq!(order(q, 1.0), Some(1));
+    let edge = sin2pi(0.05) * sin2pi(0.05);
+    let root = peak(&[], 0.1).sqrt() + response_bound(0);
+    assert!(
+        (root * root - edge).abs() <= 6.0 * U,
+        "{:e} against {edge:e}",
+        root * root
+    );
+    assert!(edge <= 4.0 * q.sqrt() / (1.0 + 4.0 * q.sqrt()));
     assert_eq!(coefficients(0.2, u64::MAX), None, "a design whose memory cannot be had");
     // Δ = 2⁻⁵³: the last coefficient lies within u/2 of 1 and is taken below it.
     let narrowest = coefficients(0.249_999_999_999_999_94, 301).expect("a design");

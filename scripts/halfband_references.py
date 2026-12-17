@@ -11,8 +11,8 @@
     python3 scripts/halfband_references.py
 
 A stage that passes [0, p] cycles per input sample and stops [1/2 - p, 1/2] has the selectivity k = tan^2 pi p,
-the nome q = e^(-pi K(k')/K(k)), and for an attenuation of A decibels the order N, the least odd number, at least
-3, for which 4 q^(N/2)/(1 + 4 q^(N/2)) <= 10^(-A/10) (docs/MATH.md §11.2). This script computes q as
+the nome q = e^(-pi K(k')/K(k)), and for an attenuation of A decibels the order N, the least odd number for
+which 4 q^(N/2)/(1 + 4 q^(N/2)) <= 10^(-A/10) (docs/MATH.md §11.2). This script computes q as
 exp(-pi AGM(1, k')/AGM(1, k)) at 100 digits from the exact k of each binary64 p -- special points down to 2^-1074
 and up to just below 1/4, the passbands of the defaults' last stages, the 600 transitions of MATH §11.2's sweep,
 and random ones -- checked against mpmath's qfrom at 300 digits, whose own form cancels as k falls, so that at 60
@@ -91,10 +91,10 @@ def check(ps: list[float]) -> None:
 
 
 def order(q: mpmath.mpf, attenuation: float) -> tuple[int, mpmath.mpf]:
-    """The least odd N >= 3 of the condition, and the bound's relative distance from the nearest odd number."""
+    """The least odd N of the condition, and the bound's relative distance from the nearest odd number."""
     epsilon = mpmath.power(10, -mpmath.mpf(attenuation) / 10)
     bound = 2 * (mpmath.log(epsilon, 2) - 2 - mpmath.log(1 - epsilon, 2)) / mpmath.log(q, 2)
-    n = max(3, int(mpmath.ceil(bound)))
+    n = max(1, int(mpmath.ceil(bound)))
     if n % 2 == 0:
         n += 1
     nearest = 2 * mpmath.floor((bound - 1) / 2 + mpmath.mpf(1) / 2) + 1

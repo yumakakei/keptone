@@ -122,8 +122,9 @@ fn jacobi(lambda: f64) -> f64 {
 /// The coefficients a₁, …, a_((N−1)/2) of the elliptic halfband stage that
 /// passes [0, p] cycles per input sample, p = `passband`, of order N =
 /// `order` (MATH §11.2): the odd-numbered of path 0 and the even-numbered of
-/// path 1, each in [0, 1 − u], u = 2⁻⁵³. `None` unless p is in (0, 1/4) and N
-/// is odd and at least 3, or where their memory cannot be had.
+/// path 1, each in [0, 1 − u], u = 2⁻⁵³: none for N = 1, the halfband
+/// (1 + z⁻¹)/2. `None` unless p is in (0, 1/4) and N is odd, or where their
+/// memory cannot be had.
 ///
 /// MATH's w = √k sn(2cK/N, k) gives x = √((1 − kw²)(1 − w²/k))/(1 + w²) =
 /// dn·cn/(1 + w²), which the theta functions of the nome give \[DLMF-22.2\]
@@ -183,7 +184,7 @@ fn jacobi(lambda: f64) -> f64 {
 #[must_use]
 pub fn coefficients(passband: f64, order: u64) -> Option<Vec<f64>> {
     let stage = stage(passband)?;
-    if order < 3 || order.is_multiple_of(2) {
+    if order.is_multiple_of(2) {
         return None;
     }
     let count = usize::try_from((order - 1) / 2).ok()?;
@@ -468,17 +469,18 @@ fn whole_f64(value: u128) -> f64 {
 
 /// The order N of the elliptic halfband stage of nome q = `nome` whose
 /// stopband's peak power is at most 10^(−A/10), A = `attenuation` in decibels:
-/// the least odd number, at least 3, for which 4q^(N/2)/(1 + 4q^(N/2)) is
+/// the least odd number for which 4q^(N/2)/(1 + 4q^(N/2)) is
 /// (MATH §11.2), so that N ≥ 2(log₂ ε − 2 − log₂(1 − ε))/log₂ q with ε =
 /// 10^(−A/10), log₂ ε = −A log₂ 10/10, taken through logarithms so that it is
-/// finite for every A. It is the least odd number at least 3 and at least
-/// that bound as binary64 computes it, within a few u of its value: where the
+/// finite for every A. It is the least odd number at least that bound as
+/// binary64 computes it, within a few u of its value: where the
 /// bound lies that close above an odd number, N may be that odd number, and
 /// the stopband's peak then lies above 10^(−A/10) by a relative few u times
 /// ln 10^(A/10).
 ///
 /// `None` unless q is in [0, 1) and A above 0, or where N exceeds 2⁶⁴; a nome
-/// of 0 takes N = 3.
+/// of 0 takes N = 1, the halfband (1 + z⁻¹)/2, whose stopband's peak power
+/// k/(1 + k) = sin² πp is the condition's at N = 1.
 #[must_use]
 pub fn order(nome: f64, attenuation: f64) -> Option<u64> {
     if !((0.0..1.0).contains(&nome) && attenuation > 0.0) {
@@ -490,7 +492,7 @@ pub fn order(nome: f64, attenuation: f64) -> Option<u64> {
     if bound.is_nan() || bound >= 18_446_744_073_709_551_616.0 {
         return None;
     }
-    let whole = whole(bound.at_least(3.0).ceil());
+    let whole = whole(bound.at_least(1.0).ceil());
     Some(if whole.is_multiple_of(2) { whole + 1 } else { whole })
 }
 
