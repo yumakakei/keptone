@@ -436,7 +436,7 @@ impl Lfo {
             phase: Phase {
                 start: at,
                 turns: 0.0,
-                step: frequency(speed) / sample_rate,
+                step: finite(frequency(speed) / sample_rate),
                 draws: 0,
             },
             fade: Fade::full(at),
@@ -505,7 +505,7 @@ impl Lfo {
         self.phase = Phase {
             start: at,
             turns,
-            step: frequency(speed) / sample_rate,
+            step: finite(frequency(speed) / sample_rate),
             draws: self.phase.draws.wrapping_add(wraps),
         };
     }

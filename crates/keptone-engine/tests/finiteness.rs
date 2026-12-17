@@ -13,18 +13,25 @@
 //! input whose numbers are drawn so too and that brings in new compiled
 //! patches drawn so, rendered in blocks of random lengths: every sample of
 //! the output is finite; and so with the band-limited form of the self-loops
-//! (MATH §9.5), its taper and blend drawn, wherever it applies, and with the
-//! settings at values that only their wider bounds take (§17).
+//! (MATH §9.5), its taper and blend drawn, wherever it applies, with the
+//! settings at values that only their wider bounds take (§17), and at any
+//! positive host rate, from binary64's least to its largest, with and without
+//! the decimators of §11.2.
 
 mod common;
 
 use core::fmt::Write as _;
 
-use common::{Drawn, Random, drawn, drawn_with};
+use common::{Drawn, Random, drawn, drawn_at, drawn_with};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Kind};
+use keptone_engine::lfo::Lfo;
+use keptone_engine::peg::{Parameters, PitchEnvelope, level};
+use keptone_engine::portamento::Glissando;
+use keptone_engine::time::Instant;
 use keptone_model::settings::{self, SPECS, Settings, Value};
 use keptone_model::sha256;
+use keptone_model::voice::Wave;
 
 /// Renders the events over so many samples from the engine's next, in blocks
 /// of random lengths, the compiled parts given, and asserts that every sample
@@ -225,6 +232,125 @@ fn drawn_renders_with_the_widened_settings_are_finite() {
             mut random,
             ..
         } = drawn_with(seed, 3000, widened(seed));
+        render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
+    }
+}
+
+/// A host rate of any positive finite binary64, its bits drawn evenly, so that
+/// every binade from the subnormals to binary64's largest is as likely; one
+/// time in four one of its extremes, or of the rates near 1 Hz.
+fn any_rate(random: &mut Random) -> f64 {
+    if random.one_in(4) {
+        [
+            5e-324,
+            1e-300,
+            1e-100,
+            1e-10,
+            0.001,
+            0.5,
+            1.0,
+            3.0,
+            1e6,
+            1e10,
+            1e100,
+            1e300,
+            f64::MAX,
+        ][random.index(13)]
+    } else {
+        f64::from_bits(1 + random.below(0x7fef_ffff_ffff_ffff))
+    }
+}
+
+/// The decimators drawn from a stream of the seed's own: `engine.oversampling`
+/// 1, 2, 4 or 8, `resample.filter` either, the passband automatic, which every
+/// host rate takes (MATH §11.2), with `resample.stopband_db` at its default,
+/// so that every design stays as short as the defaults' at any host rate, a
+/// transition of a twentieth of the host rate at the least; and one time in
+/// two the band-limited form as [`series`] draws it.
+fn decimated(seed: u64) -> impl Fn(&mut Settings) {
+    let banded = series(seed);
+    move |settings: &mut Settings| {
+        let mut random = Random(seed ^ 0xa54f_f53a_5f1d_36f1);
+        for (name, value) in [
+            ("engine.oversampling", Value::Integer([1, 2, 4, 8][random.index(4)])),
+            (
+                "resample.filter",
+                Value::Choice(u8::try_from(random.index(2)).expect("a choice")),
+            ),
+            ("output.passband_hz", Value::Automatic),
+            ("resample.stopband_db", Value::Number(150.0)),
+        ] {
+            assert!(
+                settings.set(settings::number_of(name).expect("a setting"), value),
+                "{name}"
+            );
+        }
+        if random.one_in(2) {
+            banded(settings);
+        }
+    }
+}
+
+#[test]
+fn steps_beyond_binary64_take_its_largest_number() {
+    // At an engine rate far below 1 Hz, here binary64's least, a step a sample,
+    // a speed over the rate, passes binary64's largest number and takes it
+    // (MATH §0.5): at a piece's start, where no time has passed, the piece has
+    // moved by 0, not by ∞ times 0, a NaN that the lesser and the greater of
+    // MinMax would take for the far end; a sample later it has gone as far as
+    // it goes. The LFO's phase stands still from 2⁵³ turns a sample on
+    // (MATH §6.1), as it does here.
+    let (rate, start, later) = (f64::from_bits(1), Instant::at(7), Instant::at(8));
+    let parameters = Parameters {
+        rates: [99.0; 4],
+        levels: [99.0, 0.0, 50.0, 50.0],
+    };
+    let mut envelope = PitchEnvelope::new(&parameters, start);
+    envelope.key_on(start, &parameters, rate);
+    assert_eq!(envelope.level(start).to_bits(), level(50.0).to_bits());
+    assert_eq!(envelope.level(later).to_bits(), level(99.0).to_bits());
+    for wave in [Wave::Triangle, Wave::Sine, Wave::SampleAndHold] {
+        let mut lfo = Lfo::new(start, 99.0, rate, 3, 0);
+        assert_eq!((lfo.turns(start).to_bits(), lfo.turns(later).to_bits()), (0, 0));
+        assert!(lfo.wave(start, wave).is_finite() && lfo.wave(later, wave).is_finite());
+        lfo.set_speed(later, 50.0, rate);
+        assert_eq!(lfo.turns(later).to_bits(), 0);
+        assert!(lfo.wave(later, wave).is_finite());
+    }
+    let mut glissando = Glissando::new(start, -3.0, 1.0, rate);
+    assert_eq!(glissando.glide(start).to_bits(), (-3.0_f64).to_bits());
+    assert_eq!(glissando.offset().to_bits(), (-3.0_f64).to_bits());
+    glissando.set_speed(start, 2.0, rate);
+    assert_eq!(glissando.glide(start).to_bits(), (-3.0_f64).to_bits());
+    assert_eq!(glissando.glide(later).to_bits(), 0);
+}
+
+#[test]
+fn drawn_renders_at_any_host_rate_are_finite() {
+    for seed in 89..=104 {
+        let Drawn {
+            mut engine,
+            mut patches,
+            events,
+            label,
+            mut random,
+            ..
+        } = drawn_at(seed, 3000, |_| {}, any_rate);
+        render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
+    }
+}
+
+#[test]
+fn drawn_renders_with_decimators_at_any_host_rate_are_finite() {
+    for seed in 105..=112 {
+        let Drawn {
+            mut engine,
+            mut patches,
+            events,
+            label,
+            mut random,
+            ..
+        } = drawn_at(seed, 3000, decimated(seed), any_rate);
         render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
     }
 }

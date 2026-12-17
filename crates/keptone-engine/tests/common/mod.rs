@@ -393,11 +393,19 @@ pub fn drawn(seed: u64, samples: u64) -> Drawn {
 /// A render drawn as [`drawn`] draws it, its settings changed as given once
 /// they are drawn.
 pub fn drawn_with(seed: u64, samples: u64, change: impl Fn(&mut Settings)) -> Drawn {
+    drawn_at(seed, samples, change, |random| {
+        [8000.0, 22_050.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0, 384_000.0][random.index(7)]
+    })
+}
+
+/// A render drawn as [`drawn_with`] draws it, its host rate drawn as given in
+/// place of one of the rates from 8 kHz to 384 kHz.
+pub fn drawn_at(seed: u64, samples: u64, change: impl Fn(&mut Settings), rate: impl Fn(&mut Random) -> f64) -> Drawn {
     let mut random = Random(seed);
     loop {
         let mut settings = drawn_settings(&mut random);
         change(&mut settings);
-        let rate = [8000.0, 22_050.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0, 384_000.0][random.index(7)];
+        let rate = rate(&mut random);
         let parts: Vec<Part> = (0..2).map(|_| drawn_part(&mut random)).collect();
         let Ok(engine) = Engine::new(&settings, rate, &parts) else {
             continue;

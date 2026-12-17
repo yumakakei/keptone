@@ -702,7 +702,7 @@ impl Envelope {
             start: at,
             base: 0.0,
             low: 0.0,
-            step: rho / settings.sample_rate,
+            step: finite(rho / settings.sample_rate),
             key,
             law,
             end,

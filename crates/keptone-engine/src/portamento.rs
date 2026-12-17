@@ -223,7 +223,7 @@ impl Glissando {
     /// at the engine's rate.
     #[must_use]
     pub fn new(at: Instant, offset: f64, speed: f64, sample_rate: f64) -> Self {
-        Self::anchored(at, offset, offset, finite(36.0 * speed) / sample_rate)
+        Self::anchored(at, offset, offset, finite(finite(36.0 * speed) / sample_rate))
     }
 
     /// A glissando anchored at an instant with its glide and its key heard.
@@ -397,6 +397,6 @@ impl Glissando {
     /// glide and its key heard kept.
     pub fn set_speed(&mut self, at: Instant, speed: f64, sample_rate: f64) {
         let (glide, heard) = (self.glide(at), self.offset());
-        *self = Self::anchored(at, glide, heard, finite(36.0 * speed) / sample_rate);
+        *self = Self::anchored(at, glide, heard, finite(finite(36.0 * speed) / sample_rate));
     }
 }

@@ -335,7 +335,7 @@ impl PitchEnvelope {
         let end = matches!(self.stage, Stage::Segment(_)).then(|| finite(to - from).abs());
         self.piece = Piece {
             start: at,
-            step: speed(parameters.rates[index]) / sample_rate,
+            step: finite(speed(parameters.rates[index]) / sample_rate),
             from,
             to,
             end,
