@@ -282,8 +282,9 @@ fn steps_out_of_range() {
     assert_eq!(performance.play_mode, PlayMode::Split);
     assert_eq!(performance.slider_2, index(109));
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
-    // A system set-up's first controller at 8, below its range, its first
-    // slider's at 4, its receive channel A at 17 and its protect at 4.
+    // A system set-up's receive channel A at 17 and its protect at 4, beyond
+    // their ranges; its first controller at 8 and its first slider's at 4,
+    // MIDI controller numbers, as they are.
     let mut steps = random_system_setup(&mut SplitMix64(52));
     steps[2] = 17;
     steps[5] = 8;
@@ -295,10 +296,10 @@ fn steps_out_of_range() {
         parameter: SystemParameter::new(byte).expect("a parameter"),
         step,
     };
-    assert_eq!(findings, [outside(2, 17), outside(5, 8), outside(7, 4), outside(19, 4)]);
+    assert_eq!(findings, [outside(2, 17), outside(19, 4)]);
     assert_eq!(
         (setup.receive_channel_a, setup.controller_a, setup.slider_1_controller),
-        (index(16), index(9), index(5))
+        (index(16), index(8), index(4))
     );
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
 }
@@ -370,11 +371,7 @@ fn performance_and_system_changes_at_every_step() {
     for byte in 0..20 {
         let parameter = SystemParameter::new(byte).expect("a parameter");
         let (smallest, largest) = common::system_range(usize::from(byte));
-        assert_eq!(
-            (parameter.smallest(), parameter.largest()),
-            (smallest, largest),
-            "{parameter}"
-        );
+        assert_eq!((0, parameter.largest()), (smallest, largest), "{parameter}");
         assert_eq!(parameter.change_number(), Some(64 + byte));
         for step in smallest..=largest {
             let change = Change::System(SystemStep::new(parameter, step).expect("a step"));
@@ -387,16 +384,28 @@ fn performance_and_system_changes_at_every_step() {
     let master = SystemParameter::new(37).expect("a parameter");
     assert_eq!(master.change_number(), None);
     assert!(SystemStep::new(master, 64).is_none());
-    // A controller's number below its range: reported, and taken as 9.
-    let message = [0xf0, 0x43, 0x10, 0x19, 69, 3, 0xf7];
+    // A controller's number, any of MIDI's, as it is; a channel beyond its
+    // range: reported, and taken as 15.
+    for (number, step) in [(5, 0), (6, 3), (7, 0x7f), (8, 100)] {
+        let message = [0xf0, 0x43, 0x10, 0x19, 64 + number, step, 0xf7];
+        let parameter = SystemParameter::new(number).expect("a parameter");
+        let expected = ParameterChange {
+            channel: Channel::default(),
+            change: Change::System(SystemStep::new(parameter, step).expect("a step")),
+            finding: None,
+        };
+        assert_eq!(syx::decode(&message, Options::default()), Ok(Sysex::Change(expected)));
+    }
+    let message = [0xf0, 0x43, 0x10, 0x19, 64, 20, 0xf7];
     let decoded = syx::decode(&message, Options::default());
-    let parameter = SystemParameter::new(5).expect("a parameter");
+    let parameter = SystemParameter::new(0).expect("a parameter");
     let expected = ParameterChange {
         channel: Channel::default(),
-        change: Change::System(SystemStep::new(parameter, 9).expect("a step")),
-        finding: Some(Finding::SystemOutOfRange { parameter, step: 3 }),
+        change: Change::System(SystemStep::new(parameter, 15).expect("a step")),
+        finding: Some(Finding::SystemOutOfRange { parameter, step: 20 }),
     };
     assert_eq!(decoded, Ok(Sysex::Change(expected)));
+    assert!(SystemStep::new(parameter, 16).is_none());
 }
 
 #[test]

@@ -603,7 +603,7 @@ pub enum Finding {
         step: u8,
     },
     /// A step of a parameter of the DX7II's system set-up outside its range
-    /// ([`SystemParameter::smallest`] to its largest).
+    /// (0 to [`SystemParameter::largest`]).
     SystemOutOfRange {
         /// The parameter.
         parameter: SystemParameter,
@@ -839,8 +839,7 @@ impl Finding {
             ),
             Self::SystemOutOfRange { parameter, step } => write!(
                 formatter,
-                "{parameter} is {step}, outside its range, {} to {}",
-                parameter.smallest(),
+                "{parameter} is {step}, outside its range, 0 to {}",
                 parameter.largest()
             ),
             Self::SupplementUnusedBits { supplement, byte, bits } => write!(
@@ -1443,8 +1442,7 @@ impl SystemStep {
     /// step is within its range.
     #[must_use]
     pub fn new(parameter: SystemParameter, step: u8) -> Option<Self> {
-        (parameter.change_number().is_some() && (parameter.smallest()..=parameter.largest()).contains(&step))
-            .then_some(Self { parameter, step })
+        (parameter.change_number().is_some() && step <= parameter.largest()).then_some(Self { parameter, step })
     }
 
     /// The parameter.
@@ -2775,12 +2773,11 @@ impl Target {
                 (Change::Dx7iiPerformance(step), finding)
             }
             Self::System(parameter) => {
-                let (smallest, largest) = (parameter.smallest(), parameter.largest());
-                let finding = (!(smallest..=largest).contains(&data))
-                    .then_some(Finding::SystemOutOfRange { parameter, step: data });
+                let largest = parameter.largest();
+                let finding = (data > largest).then_some(Finding::SystemOutOfRange { parameter, step: data });
                 let step = SystemStep {
                     parameter,
-                    step: data.max(smallest).min(largest),
+                    step: data.min(largest),
                 };
                 (Change::System(step), finding)
             }

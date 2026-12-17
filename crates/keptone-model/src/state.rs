@@ -69,6 +69,10 @@ const GROUPS: usize = 40;
 /// The members of a state that this build knows, in the order it writes them.
 const STATE_MEMBERS: [&str; 5] = ["format", "version", "settings", "tuning", "parts"];
 
+/// U+FEFF in UTF-8, the byte order mark, which [`write`](fn@write) never writes
+/// and [`read`] passes over at a text's start.
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
 /// The members of the tuning that this build knows, in the order it writes
 /// them.
 const TUNING_MEMBERS: [&str; 2] = ["scale", "keyboard_mapping"];
@@ -291,7 +295,12 @@ impl std::error::Error for Error {}
 /// member's or one that its member does not take, as a number that is not
 /// finite, or a Scala file that does not read; or holds
 /// another count of parts than `part.count` says.
+///
+/// A byte order mark at the text's start, U+FEFF, is passed over, as
+/// \[RFC8259\] §8.1 lets a reader do, and the text's offsets, lines and
+/// columns are counted from after it, as an editor that hides it shows them.
 pub fn read(bytes: &[u8], max_depth: usize) -> Result<(State, Vec<Finding>), Error> {
+    let bytes = bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(bytes);
     let value = json::parse(bytes, max_depth).map_err(|error| Error {
         offset: error.offset,
         line: error.line,

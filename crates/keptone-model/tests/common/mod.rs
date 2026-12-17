@@ -473,8 +473,9 @@ pub fn dx7ii_performance_largest(number: usize) -> u8 {
 /// The range of each of the DX7II system set-up's first 20 bytes, its
 /// parameters 64 to 83 \[DX7II-MANUAL\] p. Add-13 \[DX7S-MANUAL\] p. Add-14,
 /// the wider where they differ: the transmit channel 0–15; its switch 0–1; the
-/// receive channels 0–16; the omni 0–1; the MIDI controllers' numbers 9–31 and
-/// the sliders' 5–31 (11–31 on the DX7II); the key filter and the program
+/// receive channels 0–16; the omni 0–1; the MIDI controllers' and the
+/// sliders' numbers 0–127, every one that MIDI's seven bits name (9–31 and
+/// 5–31 on the DX7s, 11–31 on the DX7II); the key filter and the program
 /// change mode 0–2; the local switch and the blocks 0–1; the system channel
 /// 0–15 and its switch 0–1; the cartridge banks 0–15; the memory protect 0–3.
 /// The bytes after them, 20 to 101, take any seven bits.
@@ -484,10 +485,10 @@ const SYSTEM_RANGES: [(u8, u8); 20] = [
     (0, 16),
     (0, 16),
     (0, 1),
-    (9, 31),
-    (9, 31),
-    (5, 31),
-    (5, 31),
+    (0, 0x7f),
+    (0, 0x7f),
+    (0, 0x7f),
+    (0, 0x7f),
     (0, 2),
     (0, 2),
     (0, 1),

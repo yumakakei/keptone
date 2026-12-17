@@ -582,16 +582,18 @@ pub struct SystemSetup {
     pub receive_channel_b: Index<16>,
     /// The omni mode (4).
     pub omni: bool,
-    /// The number of the first MIDI controller it takes: 11 to 31 on the
-    /// DX7II, 9 to 31 on the DX7s (5).
-    pub controller_a: Index<31>,
+    /// The number of the first MIDI controller it takes (5): any that MIDI's
+    /// seven bits name, 0 to 127, of which the DX7II takes 11 to 31 and the
+    /// DX7s 9 to 31 \[DX7S-MANUAL\].
+    pub controller_a: Index<127>,
     /// The number of the second (6).
-    pub controller_b: Index<31>,
-    /// The controller number of the first continuous slider: 11 to 31 on the
-    /// DX7II, 5 to 31 on the DX7s (7).
-    pub slider_1_controller: Index<31>,
+    pub controller_b: Index<127>,
+    /// The controller number of the first continuous slider (7): any that
+    /// MIDI's seven bits name, 0 to 127, of which the DX7II takes 11 to 31 and
+    /// the DX7s 5 to 31 \[DX7S-MANUAL\].
+    pub slider_1_controller: Index<127>,
     /// The controller number of the second (8).
-    pub slider_2_controller: Index<31>,
+    pub slider_2_controller: Index<127>,
     /// Which keys it plays of the notes it receives (9).
     pub key_filter: KeyFilter,
     /// How it sends program changes (10).
@@ -709,12 +711,12 @@ impl SystemSetup {
     }
 
     /// Sets a parameter to a step. If the step is within the parameter's range
-    /// ([`SystemParameter::smallest`] to its largest), the parameter takes it
-    /// and the result is true; if it is not, the parameter takes the range's
-    /// nearer end and the result is false.
+    /// (0 to [`SystemParameter::largest`]), the parameter takes it and the
+    /// result is true; if it is not, the parameter takes its largest step and
+    /// the result is false.
     pub fn set_step(&mut self, parameter: SystemParameter, step: u8) -> bool {
-        let (smallest, largest) = (parameter.smallest(), parameter.largest());
-        let clamped = step.max(smallest).min(largest);
+        let largest = parameter.largest();
+        let clamped = step.min(largest);
         match parameter.0 {
             0 => self.transmit_channel = Index::saturating(clamped),
             1 => self.channel_messages = clamped != 0,
@@ -755,7 +757,7 @@ impl SystemSetup {
             37 => self.master_tune = Value::saturating(clamped),
             number => self.program_changes[usize::from(number - 38)] = Index::saturating(clamped),
         }
-        (smallest..=largest).contains(&step)
+        step <= largest
     }
 }
 
@@ -813,26 +815,14 @@ impl SystemParameter {
         (0..20).chain(37..Self::COUNT).map(Self)
     }
 
-    /// The smallest step it takes: 9 for the MIDI controllers' numbers and 5
-    /// for the sliders', as the DX7s takes them, the DX7II taking 11
-    /// \[DX7S-MANUAL\]; 0 for the others.
-    #[must_use]
-    pub const fn smallest(self) -> u8 {
-        match self.0 {
-            5 | 6 => 9,
-            7 | 8 => 5,
-            _ => 0,
-        }
-    }
-
-    /// The largest step it takes.
+    /// The largest step it takes, every parameter taking the steps from 0: the
+    /// MIDI controllers' and the sliders' numbers every one of MIDI's, to 127.
     #[must_use]
     pub const fn largest(self) -> u8 {
         match self.0 {
             0 | 14 | 16..=18 => 15,
             1 | 4 | 11..=13 | 15 => 1,
             2 | 3 => 16,
-            5..=8 => 31,
             9 | 10 => 2,
             19 => 3,
             _ => 0x7f,

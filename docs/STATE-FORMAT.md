@@ -9,7 +9,7 @@ This document specifies the native state: what Keptone saves of itself, in a hos
 
 ## 1. The text
 
-A state is a JSON text [RFC8259] in UTF-8 without a byte order mark, of the subset that `keptone_model::json` reads: no name given twice in an object, and arrays and objects nested no deeper than `json.max_depth` (MATH §17), 64 by default; a state nests four deep. It is an object of five members:
+A state is a JSON text [RFC8259] in UTF-8, which a writer writes without a byte order mark and in which a reader passes over one at the text's start, as RFC 8259 §8.1 lets it, counting lines and columns from after it; it is of the subset that `keptone_model::json` reads: no name given twice in an object, and arrays and objects nested no deeper than `json.max_depth` (MATH §17), 64 by default; a state nests four deep. It is an object of five members:
 
 | Member | Value |
 | --- | --- |

@@ -62,6 +62,25 @@ fn refusal(text: &str) -> state::Error {
 }
 
 #[test]
+fn a_byte_order_mark_at_the_start_is_passed_over() {
+    // RFC 8259 §8.1 lets a reader pass over U+FEFF at a text's start, its
+    // offsets, lines and columns counted from after it; anywhere else, a
+    // second one among them, it is a character that begins no value.
+    let mark = "\u{feff}";
+    let text = state::write(&State::new());
+    assert_eq!(
+        state::read(format!("{mark}{text}").as_bytes(), DEFAULT_MAX_DEPTH),
+        state::read(text.as_bytes(), DEFAULT_MAX_DEPTH)
+    );
+    let error = refusal(&format!("{mark}{{\"format\": }}"));
+    assert_eq!((error.line, error.column, error.offset), (1, 12, 11));
+    let error = refusal(&format!("{mark}{mark}{text}"));
+    assert_eq!((error.line, error.column, error.offset), (1, 1, 0));
+    let error = refusal(&format!(" {mark}{text}"));
+    assert_eq!((error.line, error.column, error.offset), (1, 2, 1));
+}
+
+#[test]
 fn keptone_starts_in_the_state_of_the_document() {
     let initial = State::new();
     assert_eq!(state::write(&initial).as_bytes(), seed("initial.json"));

@@ -264,8 +264,9 @@ fn names_once(value: &Value) -> bool {
 
 /// A native state read, and, where it reads, written back and read again: the
 /// same state, with nothing found, and then the same text written again
-/// (docs/STATE-FORMAT.md). An error lies within the text, and names a place in
-/// the state, as a JSON Pointer, unless the text is not JSON or not an object.
+/// (docs/STATE-FORMAT.md). An error lies within the text after a byte order
+/// mark at its start, and names a place in the state, as a JSON Pointer, unless
+/// that text is not JSON or not an object.
 pub fn read_state(input: &[u8]) {
     match state::read(input, DEFAULT_MAX_DEPTH) {
         Ok((read, _)) => {
@@ -277,8 +278,11 @@ pub fn read_state(input: &[u8]) {
             assert_eq!(state::write(&again), written);
         }
         Err(error) => {
-            assert!(error.offset <= input.len() && error.line >= 1 && error.column >= 1);
-            let object = json::parse(input, DEFAULT_MAX_DEPTH).is_ok_and(|value| value.as_object().is_some());
+            // The text after a byte order mark at the start, which the reader
+            // passes over (docs/STATE-FORMAT.md §1).
+            let text = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+            assert!(error.offset <= text.len() && error.line >= 1 && error.column >= 1);
+            let object = json::parse(text, DEFAULT_MAX_DEPTH).is_ok_and(|value| value.as_object().is_some());
             assert_eq!(error.pointer.is_empty(), !object);
             assert!(error.pointer.is_empty() || error.pointer.starts_with('/'));
         }
