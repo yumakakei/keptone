@@ -24,7 +24,7 @@
     "feedback.series_beta_max": 0.8,
     "feedback.series_epsilon": 1.1102230246251565e-16,
     "alias.epsilon": -180,
-    "adaa.order": "2",
+    "adaa.order": "0",
     "adaa.modulators": true,
     "adaa.interp": "linear",
     "adaa.droop_eq": "auto",

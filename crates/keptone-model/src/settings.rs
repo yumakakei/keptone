@@ -185,11 +185,7 @@ pub const SPECS: [Spec; COUNT] = [
     // 2⁻⁵³, half of binary64's epsilon of 2⁻⁵².
     number("feedback.series_epsilon", Bounds::Positive, f64::EPSILON / 2.0),
     number("alias.epsilon", Bounds::Finite, -180.0),
-    Spec {
-        name: "adaa.order",
-        kind: Kind::Choice(&["0", "1", "2"]),
-        default: Value::Choice(2),
-    },
+    choice("adaa.order", &["0", "1", "2"]),
     switch("adaa.modulators", true),
     choice("adaa.interp", &["linear", "cubic"]),
     choice("adaa.droop_eq", &["auto", "on", "off"]),

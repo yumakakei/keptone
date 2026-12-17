@@ -105,12 +105,12 @@ fn the_renders_at_binary64_s_edges_are_finite() {
 #[test]
 fn the_edges_draw_what_they_were_found_with() {
     let digests = [
-        0x62cd_52c4_80fa_3404,
-        0xf196_51c2_4153_a2ab,
-        0x719a_c686_e8a0_e667,
-        0x2f93_4a6a_5155_8e78,
-        0x9a7e_7309_2618_286c,
-        0xcef4_98ef_6e71_1ea8,
+        0xf2ea_9637_6ee6_980a,
+        0x0b1f_8d81_c677_9fff,
+        0x0d01_292e_6550_3e8f,
+        0x65e4_0390_70f4_6497,
+        0xa8ef_da2b_365f_81c1,
+        0x7c83_e96c_b168_5bd2,
     ];
     for (seed, digest) in EDGES.into_iter().zip(digests) {
         assert_eq!(draws(seed), digest, "seed {seed}");
@@ -119,8 +119,9 @@ fn the_edges_draw_what_they_were_found_with() {
 
 /// The first eight bytes, read big-endian, of the SHA-256 of a seed's draws in
 /// [`drawn`] over 3000 samples: of each setting that it draws away from its
-/// default, its name and its value, which a setting added at its default
-/// leaves out; of its host rate; and of the random source's state after every
+/// default, its name and its value, which a setting added at its default, or
+/// whose default becomes the value drawn, leaves out; of its host rate; and of
+/// the random source's state after every
 /// draw, which, `SplitMix64` moving it by one step a draw, counts them.
 fn draws(seed: u64) -> u64 {
     let drawn = drawn(seed, 3000);

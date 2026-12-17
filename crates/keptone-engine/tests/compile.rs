@@ -307,14 +307,11 @@ fn the_configuration_reads_every_choice() {
 
 #[test]
 fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
-    // The defaults themselves: `adaa.order` is the one that the engine does not
-    // compute yet at its default.
+    // The defaults themselves are taken: point samples, `adaa.order` at 0
+    // (DESIGN §15 item 18).
     assert_eq!(
-        Configuration::new(&Settings::new(), 48_000.0),
-        Err(Refusal::Setting {
-            name: "adaa.order",
-            value: Value::Choice(2),
-        })
+        Configuration::new(&Settings::new(), 48_000.0).map(|configuration| configuration.kernel.order),
+        Ok(0)
     );
     for (name, value) in [
         ("tuning.source", Value::Choice(1)),

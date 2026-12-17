@@ -307,8 +307,8 @@ const REFUSED: [(&str, &str, &str, &str); 28] = [
         "a value that the setting does not take",
     ),
     (
-        "\"adaa.order\": \"2\"",
-        "\"adaa.order\": 2",
+        "\"adaa.order\": \"0\"",
+        "\"adaa.order\": 0",
         "/settings/adaa.order",
         "a value that the setting does not take",
     ),

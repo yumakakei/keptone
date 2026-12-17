@@ -373,6 +373,14 @@ fn a_bank_s_voice_and_a_state_s_parts_play() {
         read(&rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"]))).channels,
         1
     );
+    // A state's `adaa.order` above 0, which the engine refuses, is taken at 0,
+    // the one value of it that the engine computes (DESIGN §11.5).
+    let mut kernel = State::new();
+    kernel.parts_mut()[0].patch.voice = voice();
+    let order = settings::number_of("adaa.order").expect("a setting");
+    assert!(kernel.set_setting(order, Value::Choice(2)));
+    let text = state::write(&kernel);
+    assert!(rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"])) == of_state);
 }
 
 #[test]
