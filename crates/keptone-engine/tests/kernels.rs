@@ -588,6 +588,9 @@ struct Reference {
     /// The samples of a delay-free self-loop that its gain's jumps did not
     /// split.
     unsplit: usize,
+    /// The averages for which the averaged point form stood for the
+    /// band-limited one because a jump lay inside a sample of the support.
+    gave: usize,
 }
 
 /// The parts of a window of a sample between the jumps inside it, x linear
@@ -672,6 +675,7 @@ impl Reference {
             centred: 0,
             restarted: 0,
             unsplit: 0,
+            gave: 0,
         }
     }
 
@@ -1217,8 +1221,21 @@ impl Reference {
                 && kappa_last.to_bits() == kappa.to_bits();
             still.then_some((between.after, between.frequency))
         };
+        // A jump of the gain inside a sample of the support, where the
+        // averaged point form stands for the band-limited one: under ADAA-2 in
+        // either of the tent's samples, under ADAA-1 in the box's sample or in
+        // either of its halves.
+        let inside = if self.kernel.order == 2 {
+            !jumps(k, lead / 2 - 1).is_empty() || !jumps(k, lead / 2).is_empty()
+        } else if lead.is_multiple_of(2) {
+            !jumps(k, lead / 2).is_empty()
+        } else {
+            jumps(k, index - 1).iter().any(|jump| jump.at > 0.5) || jumps(k, index).iter().any(|jump| jump.at < 0.5)
+        };
+        let applies = banded && !restart && Self::taken_as(alignment, k, true);
+        self.gave += usize::from(applies && inside && self.band.is_some() && stamp.is_some());
         let averaged = match (self.band, stamp) {
-            (Some(band), Some(((phase, gain), nu))) if banded && !restart && Self::taken_as(alignment, k, true) => {
+            (Some(band), Some(((phase, gain), nu))) if applies && !inside => {
                 let beta = self.beta(kappa_last, gain);
                 let order = self.kernel.order;
                 let form = band_limited(averaged, phase, gain, beta, nu, order, &band, table(), &mut self.room);
@@ -1325,6 +1342,9 @@ struct Seen {
     restarted: usize,
     /// A delay-free self-loop's samples left whole.
     unsplit: usize,
+    /// The averages that the band-limited form left to the averaged point
+    /// form at a jump inside a sample.
+    gave: usize,
 }
 
 /// [`mirrored`]'s scenario, and what it saw: the reference takes the
@@ -1404,6 +1424,7 @@ fn mirror(kernel: Kernel, rigs: &[Rig; 2], (scope, model): (u8, u8), label: &str
         centred: reference.centred,
         restarted: reference.restarted,
         unsplit: reference.unsplit,
+        gave: reference.gave,
     }
 }
 
@@ -1478,35 +1499,56 @@ fn every_self_loop_takes_its_band_limited_form_at_its_kernel_s_stamp() {
     // while the gain goes on, and an end and a new voice; the operators at
     // ratios from 4 to 7, so that the series' tail beyond the taper's start
     // lies above the alias amplitude at the self-loop's loop gains, near 0.4
-    // where the key is pressed again. A self-loop takes its value at its
-    // instant where `adaa.modulators = false` has an operator take it, and its
-    // average where one takes that or the output does (MATH §10.8).
+    // where the key is pressed again; and, every operator's gain moved by the
+    // LFO's square at SPEED 600, an edge some 9 samples apart, past jumps
+    // inside samples, where the averaged point form stands for the series. A self-loop takes its
+    // value at its instant where `adaa.modulators = false` has an operator
+    // take it, and its average where one takes that or the output does (MATH
+    // §10.8).
     for (order, modulators) in KERNELS {
         let kernel = Kernel { order, modulators };
-        let (mut banded, mut pointed) = (0, 0);
+        let (mut banded, mut pointed, mut gave) = (0, 0, 0);
         for algorithm in 1..=32 {
-            for (model, next, on, later) in [
-                (0, algorithm % 32 + 1, false, 5.0),
-                (2, algorithm % 32 + 1, false, 5.0),
-                (0, algorithm, true, 4.0),
+            for (model, next, on, later, jumping) in [
+                (0, algorithm % 32 + 1, false, 5.0, false),
+                (2, algorithm % 32 + 1, false, 5.0, false),
+                (0, algorithm, true, 4.0, false),
+                (0, algorithm, true, 4.0, true),
             ] {
                 let mut changes = scenario(0).to_vec();
                 changes.extend([("feedback.model", Value::Choice(model)), SERIES]);
+                let patch = |algorithm, on, feedback| {
+                    brighter(if jumping {
+                        jumping_patch(algorithm, on, 600.0, feedback)
+                    } else {
+                        mirrored_patch(algorithm, on, feedback)
+                    })
+                };
                 let rigs = [
-                    Rig::new(&changes, kernel, &brighter(mirrored_patch(algorithm, true, 5.0))),
-                    Rig::new(&changes, kernel, &brighter(mirrored_patch(next, on, later))),
+                    Rig::new(&changes, kernel, &patch(algorithm, true, 5.0)),
+                    Rig::new(&changes, kernel, &patch(next, on, later)),
                 ];
-                let label = format!("algorithm {algorithm} then {next} at FB {later}, model {model}, the series");
+                let label = format!(
+                    "algorithm {algorithm} then {next} at FB {later}, model {model}, the series, jumping {jumping}"
+                );
                 let seen = mirror(kernel, &rigs, (0, model), &label);
                 assert!(seen.heard > 100, "{label}: heard");
                 banded += seen.banded;
                 pointed += seen.pointed;
+                gave += seen.gave;
             }
         }
         // The form changes averages wherever the self-loop's average is taken,
         // under `adaa.modulators = false` the carriers' alone, and values at an
         // instant only where an operator takes the value.
-        println!("order {order}, modulators {modulators}: {banded} averages and {pointed} values banded");
+        println!(
+            "order {order}, modulators {modulators}: {banded} averages and {pointed} values banded, {gave} left to \
+             the averaged point form at a jump inside a sample"
+        );
+        assert!(
+            gave > 50,
+            "order {order}, modulators {modulators}: {gave} averages left at a jump"
+        );
         assert!(
             banded > 500,
             "order {order}, modulators {modulators}: {banded} averages banded"

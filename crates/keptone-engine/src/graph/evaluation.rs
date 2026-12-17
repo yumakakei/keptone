@@ -1116,7 +1116,9 @@ impl Plan {
             Self::half(&taking, memory, (recorded, jumps), lead.div_ceil(2))
         };
         let averaged = match (series, taking.looped) {
-            (Some(kapteyn), Some(kept)) => self.banded(&taking, &kept, memory, recorded, lead, averaged, kapteyn),
+            (Some(kapteyn), Some(kept)) => {
+                self.banded(&taking, &kept, memory, (recorded, jumps), lead, averaged, kapteyn)
+            }
             _ => averaged,
         };
         outputs[k] = averaged;
@@ -1145,27 +1147,28 @@ impl Plan {
     /// from the average of its point form, `averaged`, which stands for it
     /// where another operator modulates it, where no operator nor the output
     /// takes its average, and where the kernel's support holds a jump (MATH
-    /// §10.8): where the kernel restarts (§10.9), and where θ, g or κ jump at
-    /// the stamp, Dᵣ before the instant, which is the last evaluation's instant
+    /// §10.8): where the kernel restarts (§10.9); where θ, g or κ jump at the
+    /// stamp, Dᵣ before the instant, which is the last evaluation's instant
     /// under ADAA-2 and the sample's instant between the box's ends at ADAA-1's
     /// half samples, ADAA-1's box at a whole sample's instant holding no
-    /// instant of events; a jump within a sample, at which a self-loop's
-    /// kernel is not split yet, is taken as none, as [`Plan::averaged`] says.
-    /// Elsewhere it is the series weighted by the kernel's response at the
-    /// stamp, [`feedback::band_limited`] from θ, g and the frequency that the
-    /// voice recorded there, ADAA-1's at a whole sample's instant at the
+    /// instant of events; and where the voice recorded a jump of its gain
+    /// inside a sample of the support, `jumps(k, j)`, under ADAA-2 in either of
+    /// the tent's samples, under ADAA-1 in the box's sample or in either of its
+    /// halves. Elsewhere it is the series weighted by the kernel's response at
+    /// the stamp, [`feedback::band_limited`] from θ, g and the frequency that
+    /// the voice recorded there, ADAA-1's at a whole sample's instant at the
     /// sample's middle, and β there from the κ that held over the sample,
     /// blended with `averaged`, which a frequency of 0 gives.
     #[expect(
         clippy::too_many_arguments,
         reason = "the form takes the operator's evaluation, its memory and its records"
     )]
-    fn banded(
+    fn banded<'j>(
         &self,
         taking: &Taking<'_>,
         kept: &Kept,
         memory: &Memory,
-        recorded: &impl Fn(usize, u64) -> Recorded,
+        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> &'j [Jump]),
         lead: u64,
         averaged: f64,
         kapteyn: &mut Kapteyn<'_>,
@@ -1175,6 +1178,17 @@ impl Plan {
             return averaged;
         }
         let j = lead.div_ceil(2);
+        let inside = if self.kernel.order >= 2 {
+            !jumps(k, j.saturating_sub(1)).is_empty() || !jumps(k, j).is_empty()
+        } else if lead.is_multiple_of(2) {
+            !jumps(k, j).is_empty()
+        } else {
+            jumps(k, j.saturating_sub(1)).iter().any(|jump| jump.at > 0.5)
+                || jumps(k, j).iter().any(|jump| jump.at < 0.5)
+        };
+        if inside {
+            return averaged;
+        }
         let kappa = memory.kappa[own];
         let stamp = if self.kernel.order >= 2 {
             memory.steady[own].then(|| {
