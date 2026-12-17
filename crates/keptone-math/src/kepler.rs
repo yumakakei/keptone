@@ -6,7 +6,7 @@
 // General Public License, version 3 or any later version
 // (LICENSES/GPL-3.0-or-later.txt).
 
-//! Kepler's equation Θ − β sin Θ = Φ for β < 1 (docs/MATH.md §9.4), whose
+//! Kepler's equation Θ − β sin Θ = Φ for β ≤ 1 (docs/MATH.md §9.4), whose
 //! solution is the delay-free feedback operator, y = g sin Θ (§9.2).
 //!
 //! The solver works in turns, as the phases of the engine are: Θ = 2πτ and
@@ -21,7 +21,10 @@
 //! bit. For r in [0, 1/2] the solution lies in [r, min(r + ε, 1/2)], where
 //! 0 ≤ sin 2πτ ≤ 1, and there τ − ε sin 2πτ is increasing and convex: a Newton
 //! step from a point where the residual is positive goes down to the root and
-//! no further. Every solve starts from \[MARKLEY\]'s starter. A Newton step
+//! no further. Every solve starts from \[MARKLEY\]'s starter, but at β = 1
+//! for |Φ| below 10⁻¹⁵⁴, where the terms of his cubic fall below binary64's
+//! normal numbers, from ∛(6|Φ|), within a relative (6|Φ|)^(2/3)/60 of the
+//! solution there, far below u. A Newton step
 //! that leaves the bracket \[ODELL-GOODING\] goes to its upper end instead, from
 //! where Newton converges so, while that end is the bound r + ε (or 1/2) that
 //! nothing has replaced; otherwise it bisects.
@@ -34,7 +37,9 @@
 //! (1 − β) + 2β sin² πτ. From 1/4 on, (τ − r) − ε sin 2πτ is exact but for the
 //! sine's error, and 1 − β cos 2πτ ≥ 1. Either way the residual errs by less
 //! than u|r| near the root, which both lets the stopping rule be met and keeps
-//! |Θ − β sin Θ − Φ| within 4u max(1, |Φ|) (MATH §16).
+//! |Θ − β sin Θ − Φ| within 4u max(1, |Φ|) (MATH §16); where ετ³ lies among
+//! the subnormal numbers, at β near 1 and r below 10⁻³⁰⁷, by a few of the
+//! least of them, which that bound, at least 4u, holds far within.
 
 use core::f64::consts::{PI, TAU};
 
@@ -55,6 +60,10 @@ const U: f64 = f64::EPSILON / 2.0;
 /// 1/(2π): where |Θ| = 1 in turns, below which the stopping rule is absolute.
 const ONE_RADIAN: f64 = 1.0 / TAU;
 
+/// 2⁶⁰⁰ and 2⁻²⁰⁰, which scale the starter's cube root at the cusp.
+const TWO_TO_600: f64 = f64::from_bits(0x6570_0000_0000_0000);
+const TWO_TO_MINUS_200: f64 = f64::from_bits(0x3370_0000_0000_0000);
+
 /// 1/4, below which the residual takes the polynomial of 2πτ − sin 2πτ.
 pub(crate) const CUSP_BELOW: f64 = 0.25;
 
@@ -70,12 +79,13 @@ pub struct Solution {
 }
 
 /// Solves Θ − β sin Θ = Φ for Θ = 2πτ and Φ = 2πφ, φ = `phase` in turns, with
-/// 0 ≤ β < 1 (MATH §9.4), from \[MARKLEY\]'s starter.
+/// 0 ≤ β ≤ 1 (MATH §9.4), from \[MARKLEY\]'s starter: at β = 1 the solution is
+/// unique too, with a cusp at Θ = 0 (MATH §9.3), which Φ = 0 gives exactly.
 ///
 /// The iteration stops when a step is at most 2u max(1/(2π), |τ|), or after
 /// `max_iterations` (`feedback.max_iterations`, [`DEFAULT_MAX_ITERATIONS`]).
 /// β = 0, r = 0 and r = ±1/2 are solved exactly, without an iteration. For
-/// β ≥ 1 the equation has more than one solution (MATH §9.3); the result is
+/// β > 1 the equation has more than one solution (MATH §9.3); the result is
 /// one of them, which §9.6 does not take. A non-finite input, or β < 0, gives
 /// NaN.
 #[must_use]
@@ -198,16 +208,28 @@ pub(crate) fn excess_over_cube(tau: f64) -> f64 {
     KEPLER_0_HI + cusp_tail(tau * tau)
 }
 
-/// \[MARKLEY\]'s starter for E − e sin E = M, 0 < M ≤ π and 0 < e < 1, in
+/// \[MARKLEY\]'s starter for E − e sin E = M, 0 < M ≤ π and 0 < e ≤ 1, in
 /// radians: the root of the cubic that a Padé approximant of sin E gives, with
 /// α of his equation (20) and d, q, r, w and E₁ of (5), (9), (10), (14) and
 /// (15), within a relative 2.8 · 10⁻⁴ of the solution (his Figure 4).
+///
+/// At e = 1 q is −M², and for M below 10⁻¹⁵⁴, where |q| falls below binary64's
+/// normal numbers, so do the cubic's terms q³ + r², w² + wq + q² among them,
+/// which then lose their bits or vanish, and the starter with them. There the
+/// solution of E − sin E = M, E³/6 − E⁵/120 + ⋯ = M, is ∛(6M) within a relative
+/// (6M)^(2/3)/60, below 10⁻¹⁰⁴: that is the starter, the cube root taken of 6M
+/// scaled by 2⁶⁰⁰, a normal number, and scaled back by 2⁻²⁰⁰, both exact. q
+/// lies that small at e = 1 alone: below 1, 1 − e is 2⁻⁵³ at least, and q at
+/// least 2αd(1 − e) − M², above 10⁻¹⁴.
 fn markley(mean: f64, eccentricity: f64) -> f64 {
     let e = eccentricity;
     let pi_squared = PI * PI;
     let alpha = (3.0 * pi_squared + 1.6 * PI * (PI - mean) / (1.0 + e)) / (pi_squared - 6.0);
     let d = 3.0 * (1.0 - e) + alpha * e;
     let q = 2.0 * alpha * d * (1.0 - e) - mean * mean;
+    if q.abs() < f64::MIN_POSITIVE {
+        return cube_root(6.0 * (mean * TWO_TO_600)) * TWO_TO_MINUS_200;
+    }
     let cubic = 3.0 * alpha * d * (d - 1.0 + e) * mean + mean * mean * mean;
     let root = cube_root(cubic.abs() + (q * q * q + cubic * cubic).sqrt());
     let w = root * root;
@@ -228,7 +250,9 @@ fn cube_root(x: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_MAX_ITERATIONS, cube_root, solve};
+    use core::f64::consts::TAU;
+
+    use super::{DEFAULT_MAX_ITERATIONS, TWO_TO_600, cube_root, markley, solve};
 
     #[test]
     fn exact_cases() {
@@ -253,6 +277,47 @@ mod tests {
             let far = solve(phase + 1.0e6, beta, DEFAULT_MAX_ITERATIONS);
             let near = solve((phase + 1.0e6) - 1.0e6, beta, DEFAULT_MAX_ITERATIONS);
             assert_eq!(far, near, "{phase}, {beta}");
+        }
+    }
+
+    #[test]
+    fn the_starter_at_the_cusp() {
+        // At e = 1 and M below 10⁻¹⁵⁴, ∛(6M), within a few u: its cube, taken
+        // at the starter scaled by 2²⁰⁰ and against 6M scaled by 2⁶⁰⁰ so that
+        // both are normal, within 16 ε of 6M.
+        let scale = 2.0_f64.powi(200);
+        for mean in [
+            5.0e-324, 3.0e-323, 1.0e-320, 1.0e-310, 1.0e-300, 1.0e-200, 1.0e-160, 1.4e-154,
+        ] {
+            let start = markley(mean, 1.0);
+            let cube = (start * scale) * (start * scale) * (start * scale);
+            let six = 6.0 * (mean * TWO_TO_600);
+            assert!((cube / six - 1.0).abs() <= 16.0 * f64::EPSILON, "{mean}: {start}");
+        }
+        // Above it, and below e = 1 at any M, his cubic itself, finite, and
+        // within his relative 2.8 · 10⁻⁴ of the solution.
+        for (mean, e) in [
+            (1.5e-154, 1.0),
+            (1.0e-100, 1.0),
+            (1.0e-300, 1.0 - f64::EPSILON / 2.0),
+            (5.0e-324, 0.5),
+        ] {
+            let start = markley(mean, e);
+            assert!(start.is_finite() && start > 0.0, "{mean}, {e}: {start}");
+        }
+        for (mean, e) in [
+            (1.0, 0.5),
+            (2.0, 0.9),
+            (0.5, 1.0),
+            (3.0, 1.0),
+            (1.0e-10, 1.0 - f64::EPSILON / 2.0),
+        ] {
+            let solution = TAU * solve(mean / TAU, e, DEFAULT_MAX_ITERATIONS).turns;
+            let start = markley(mean, e);
+            assert!(
+                (start / solution - 1.0).abs() <= 2.8e-4,
+                "{mean}, {e}: {start} for {solution}"
+            );
         }
     }
 

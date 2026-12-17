@@ -12,7 +12,8 @@
 //! takes more than 8 iterations, from \[MARKLEY\]'s starter. The residual is
 //! computed in double-double, with a sine of its own (`common::sin2pi_dd`),
 //! so that its own error, about 10⁻³⁰, does not count. The same holds beyond
-//! the grid, nearer the cusp, up to β = 1 − 2⁻⁵², and at its smallest phases.
+//! the grid, nearer the cusp, up to β = 1 − 2⁻⁵² and at β = 1, and at its
+//! smallest phases, binary64's least number among them.
 
 mod common;
 
@@ -105,6 +106,7 @@ fn near_the_cusp_within_the_bound_and_8_iterations() {
     let mut phases = vec![
         1e-300, 1e-100, 1e-30, 1e-20, 1e-15, 1e-10, 1e-8, 1e-6, 1e-4, 0.001, 0.01, 0.1,
     ];
+    phases.extend([5e-324, 1e-320, 1e-310, 1e-200, 1e-160, 1e-155, 1e-150]);
     phases.extend([0.2499, 0.25, 0.2501, 0.3, 0.49]);
     phases.extend((0..2000).map(|_| 0.01 * rng.unit() * rng.unit()));
     for beta in [
@@ -113,6 +115,7 @@ fn near_the_cusp_within_the_bound_and_8_iterations() {
         1.0 - 2.0_f64.powi(-20),
         1.0 - 2.0_f64.powi(-40),
         1.0 - 2.0_f64.powi(-52),
+        1.0,
     ] {
         for &phase in &phases {
             record.take(phase, beta, solve(phase, beta, DEFAULT_MAX_ITERATIONS));
