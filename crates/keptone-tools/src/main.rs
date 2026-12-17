@@ -132,8 +132,12 @@ fn run_alias(arguments: &[OsString]) -> ExitCode {
     match alias::metric(source, &options) {
         Ok(metric) => {
             println!(
-                "{} dB (the render against the reference at 64 times {} dB, that reference against the one at 128 {} dB)",
-                metric.decibels, metric.measured, metric.reference
+                "{} dB (the render against the reference at {} times {} dB, that reference against the one at {} {} dB)",
+                metric.decibels,
+                metric.factor,
+                metric.measured,
+                metric.factor.saturating_mul(2),
+                metric.reference
             );
             ExitCode::SUCCESS
         }

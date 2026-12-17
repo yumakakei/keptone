@@ -12,10 +12,11 @@
 //! sum is taken into account.
 //!
 //! A patch and its options are rendered as `keptone-tools render` renders them
-//! ([`render::frames`]), and twice more as the reference: with
-//! `engine.oversampling` at 64 and at 128, `adaa.order` at 0,
-//! `resample.filter = fir` and `resample.stopband_db` 20 dB above the render's,
-//! every other setting as the render's. Each runs from its first output sample,
+//! ([`render::frames`]), and more times as the reference: with
+//! `engine.oversampling` at 64 and at twice that, and at twice the last as
+//! long as the check below asks, `adaa.order` at 0, `resample.filter = fir`
+//! and `resample.stopband_db` 20 dB above the render's, every other setting as
+//! the render's. Each runs from its first output sample,
 //! its frames before the latency at the negative times that they stand for, to
 //! its own end, which it must reach within `--max-seconds`: a render cut there,
 //! or at its latency, would not take the output stage's response as the whole
@@ -28,11 +29,13 @@
 //! decimators' response with the delay that the latency takes removed and H′
 //! the reference's likewise, and ρ = Σ|Y − Ŷ|²/Σ|Ŷ|² over every channel. The
 //! kernels' droop sinc^r is 1 and no equaliser runs, as `adaa.order` is 0, the
-//! only order that the engine computes yet. The reference at 64 times is
-//! checked against the one at 128 by ρ′, each divided by its own response:
-//! where 10 log₁₀ ρ′ lies at least 20 dB below 10 log₁₀ ρ the metric is 10
-//! log₁₀ ρ, and elsewhere 10 log₁₀(100ρ′), the least that the reference
-//! resolves. Every quantity is a binary64, the transforms keptone-math's, so
+//! only order that the engine computes yet. The reference at a factor is
+//! checked against the one at twice it by ρ′, each divided by its own
+//! response: where 10 log₁₀ ρ′ lies at least 20 dB below 10 log₁₀ ρ the
+//! metric is 10 log₁₀ ρ; elsewhere the reference is taken at twice its factor,
+//! and so on, until the check holds, or until a doubling no longer lowers ρ′,
+//! where the references resolve no more and the metric is 10 log₁₀(100ρ′) of
+//! the factor before, the least that they resolve. Every quantity is a binary64, the transforms keptone-math's, so
 //! that the metric is the same number wherever its renders are the same.
 
 use core::f64::consts::LOG10_2;
@@ -47,13 +50,20 @@ use crate::render::{self, Frames, Options, Source};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metric {
     /// The metric in decibels: `measured` where the reference resolves it,
-    /// and otherwise `reference` + 20, the least that the reference resolves.
+    /// and otherwise `reference` + 20, the least that the references resolve.
     pub decibels: f64,
-    /// 10 log₁₀ ρ: the render against the reference at 64 times.
+    /// 10 log₁₀ ρ: the render against the reference at `factor` times.
     pub measured: f64,
-    /// 10 log₁₀ ρ′: the reference at 64 times against the one at 128.
+    /// 10 log₁₀ ρ′: the reference at `factor` times against the one at twice
+    /// that.
     pub reference: f64,
+    /// The reference's factor of oversampling that the metric took: 64, or a
+    /// power of two above it where the check asked for one.
+    pub factor: u64,
 }
+
+/// The first factor of the reference's oversampling (MATH §16.1).
+pub const FIRST_FACTOR: u64 = 64;
 
 /// Why a metric was not made.
 #[derive(Debug, Clone, PartialEq)]
@@ -211,51 +221,103 @@ fn decibels(x: f64) -> f64 {
 /// Where a render is not made ([`render::frames`]), where the render's
 /// feedback is `dx7-discrete`, where a render does not reach its own end within
 /// `--max-seconds`, where the reference holds nothing in the passband, and
-/// where the transforms' memory cannot be had.
+/// where the transforms' memory cannot be had. A reference whose factor would
+/// pass 2⁶³ is not rendered: the metric is then the last pair's.
 pub fn metric(source: Source<'_>, options: &Options) -> Result<Metric, Error> {
     let render = render::frames(source, options).map_err(Error::Render)?;
     if render.configuration.feedback.model == FeedbackModel::Dx7Discrete {
         return Err(Error::Discrete);
     }
-    let stopband = render.configuration.stopband_db + 20.0;
-    let reference = render::frames(source, &referenced(options, 64, stopband)).map_err(Error::Render)?;
-    let fine = render::frames(source, &referenced(options, 128, stopband)).map_err(Error::Render)?;
-    if !(render.ended && reference.ended && fine.ended) {
+    if !render.ended {
         return Err(Error::Unended);
     }
-    let one = |_: f64| (1.0, 0.0);
-    let rho = measure(&render, &reference, one, |turns| {
-        quotient(render.design.response(turns), reference.design.response(turns))
-    })?;
-    let check = measure(
-        &reference,
-        &fine,
-        |turns| quotient((1.0, 0.0), reference.design.response(turns)),
-        |turns| quotient((1.0, 0.0), fine.design.response(turns)),
-    )?;
-    let (measured, reference) = (decibels(rho), decibels(check));
-    Ok(Metric {
-        decibels: resolved(measured, reference),
-        measured,
-        reference,
-    })
+    let stopband = render.configuration.stopband_db + 20.0;
+    let reference_at = |factor: u64| -> Result<Frames, Error> {
+        let frames = render::frames(source, &referenced(options, factor, stopband)).map_err(Error::Render)?;
+        if frames.ended { Ok(frames) } else { Err(Error::Unended) }
+    };
+    let measured = |factor: u64, reference: &Frames, fine: &Frames| -> Result<Metric, Error> {
+        let rho = measure(
+            &render,
+            reference,
+            |_| (1.0, 0.0),
+            |turns| quotient(render.design.response(turns), reference.design.response(turns)),
+        )?;
+        let check = measure(
+            reference,
+            fine,
+            |turns| quotient((1.0, 0.0), reference.design.response(turns)),
+            |turns| quotient((1.0, 0.0), fine.design.response(turns)),
+        )?;
+        Ok(floor(decibels(rho), decibels(check), factor))
+    };
+    // The pairs at factors 64, 128, …, each reference rendered once: the
+    // finer of a pair is the coarser of the next.
+    let fine = reference_at(2 * FIRST_FACTOR)?;
+    let first = measured(FIRST_FACTOR, &reference_at(FIRST_FACTOR)?, &fine)?;
+    let mut coarse = Some((2 * FIRST_FACTOR, fine));
+    let later = core::iter::from_fn(|| {
+        let (factor, reference) = coarse.take()?;
+        let twice = factor.checked_mul(2)?;
+        Some(reference_at(twice).and_then(|fine| {
+            let pair = measured(factor, &reference, &fine)?;
+            coarse = Some((twice, fine));
+            Ok(pair)
+        }))
+    });
+    settled(first, later)
 }
 
-/// The metric of a render's measure and its reference's, in decibels: the
-/// measure where the reference's lies at least 20 dB below it, the two
-/// references then differing by a tenth of the residual's amplitude at most,
-/// and otherwise the reference's 10 log₁₀(100ρ′), the least that it resolves.
-fn resolved(measured: f64, reference: f64) -> f64 {
-    if reference <= measured - 20.0 {
-        measured
-    } else {
-        reference + 20.0
+/// The metric that the pairs of references at doubling factors give, the
+/// first and those that follow it (MATH §16.1): the first pair that resolves
+/// the render; or, where a pair's reference lies no lower than the one before
+/// it, or no pair follows, the pair before's floor, the least that the
+/// references resolve.
+fn settled(first: Metric, later: impl Iterator<Item = Result<Metric, Error>>) -> Result<Metric, Error> {
+    let mut pair = first;
+    let mut later = later;
+    loop {
+        if let Some(metric) = resolved(pair) {
+            return Ok(metric);
+        }
+        let next = match later.next() {
+            Some(next) => next?,
+            None => return Ok(pair),
+        };
+        if next.reference >= pair.reference {
+            return Ok(pair);
+        }
+        pair = next;
     }
+}
+
+/// A pair's metric where its references do not resolve the render: the
+/// render's measure against the reference at `factor` and that reference's
+/// against the one at twice it, in decibels, and the metric 20 dB above the
+/// reference's, the least that the references resolve.
+const fn floor(measured: f64, reference: f64, factor: u64) -> Metric {
+    Metric {
+        decibels: reference + 20.0,
+        measured,
+        reference,
+        factor,
+    }
+}
+
+/// A pair's metric where its references resolve the render: the reference's
+/// measure lies at least 20 dB below the render's, so that the two references
+/// differ by a tenth of the residual's amplitude at most (MATH §16.1), and the
+/// metric is the render's measure.
+fn resolved(pair: Metric) -> Option<Metric> {
+    (pair.reference <= pair.measured - 20.0).then_some(Metric {
+        decibels: pair.measured,
+        ..pair
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decibels, product, quotient, resolved};
+    use super::{Error, decibels, floor, product, quotient, resolved, settled};
 
     #[test]
     fn decibels_of_powers_of_ten() {
@@ -266,10 +328,46 @@ mod tests {
     }
 
     #[test]
-    fn the_reference_bounds_the_metric() {
-        assert_eq!(resolved(-100.0, -120.0).to_bits(), (-100.0_f64).to_bits());
-        assert_eq!(resolved(-100.0, -119.0).to_bits(), (-99.0_f64).to_bits());
-        assert_eq!(resolved(-150.0, -140.0).to_bits(), (-120.0_f64).to_bits());
+    fn the_reference_resolves_from_20_db_below() {
+        // Resolved, the metric is the render's measure; otherwise the floor,
+        // 20 dB above the reference's.
+        let at = |measured, reference| resolved(floor(measured, reference, 64));
+        assert_eq!(at(-100.0, -120.0).map(|metric| metric.decibels), Some(-100.0));
+        assert_eq!(at(-100.0, -119.0), None);
+        assert_eq!(at(-150.0, -140.0), None);
+        assert_eq!(floor(-150.0, -140.0, 128).decibels, -120.0);
+        assert_eq!(at(f64::INFINITY, -140.0).map(|metric| metric.factor), Some(64));
+    }
+
+    #[test]
+    fn the_references_double_until_they_resolve_or_resolve_no_more() {
+        let at = |list: &[(f64, f64)]| {
+            let mut pairs = (0_u32..)
+                .zip(list)
+                .map(|(doublings, &(measured, reference))| floor(measured, reference, 64 << doublings));
+            let first = pairs.next().expect("a pair");
+            settled(first, pairs.map(Ok)).map(|metric| (metric.decibels, metric.factor))
+        };
+        // Resolved at the first pair, and at the third.
+        assert_eq!(at(&[(-100.0, -125.0)]), Ok((-100.0, 64)));
+        assert_eq!(
+            at(&[(-100.0, -110.0), (-101.0, -115.0), (-102.0, -130.0)]),
+            Ok((-102.0, 256))
+        );
+        // A pair whose reference lies no lower than the one before: the one
+        // before's floor, at a tie too; and the last pair's where none follows.
+        assert_eq!(
+            at(&[(-100.0, -110.0), (-101.0, -115.0), (-101.0, -114.0)]),
+            Ok((-95.0, 128))
+        );
+        assert_eq!(at(&[(-100.0, -110.0), (-100.0, -110.0)]), Ok((-90.0, 64)));
+        assert_eq!(at(&[(-100.0, -110.0), (-101.0, -115.0)]), Ok((-95.0, 128)));
+        // An error that a later pair meets ends it.
+        let failing = [Err(Error::Unended)];
+        assert_eq!(
+            settled(floor(-100.0, -110.0, 64), failing.into_iter()),
+            Err(Error::Unended)
+        );
     }
 
     #[test]

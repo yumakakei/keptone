@@ -230,54 +230,70 @@ fn frames(voice: &Voice, more: &[&str]) -> Frames {
     render::frames(Source::Syx(&single(voice)), &plain(more)).expect("frames")
 }
 
-/// The metric is MATH §16.1's ρ and ρ′ in decibels, which the test computes
-/// apart from it: the render, the reference at 64 times and the one at 128
-/// rendered with the settings that §16.1 gives them, after the render's own,
-/// their transforms by their definition, and ρ = Σ|Y − (H/H′)Y′|²/Σ|(H/H′)Y′|²
-/// and ρ′ = Σ|Y′/H′ − Y″/H″|²/Σ|Y″/H″|² at the passband's bins, every
-/// channel, H, H′ and H″ the renders' designs' responses; the two lie within
-/// the bound that their roundings give (`by_definition`), and the metric is
-/// the measure where the reference resolves it and the reference's 20 dB
-/// above it otherwise. A bright FM note at M = 2 from 8 kHz, at the default
-/// stopband and at 40 dB, where the reference's own stopband, 60 dB, and its
-/// passband's ripple, 10⁻³, move ρ by far more than the bound.
+/// MATH §16.1's ρ and ρ′ of a render's options against the references at
+/// `factor` and twice it, which the test computes apart from the metric: the
+/// render and the references rendered with the settings that §16.1 gives
+/// them, after the render's own, their transforms by their definition, and
+/// ρ = Σ|Y − (H/H′)Y′|²/Σ|(H/H′)Y′|² and ρ′ = Σ|Y′/H′ − Y″/H″|²/Σ|Y″/H″|² at the
+/// passband's bins, every channel, H, H′ and H″ the renders' designs'
+/// responses, each with the bound that its roundings give (`by_definition`).
+fn pair(words: &[&str], factor: u64) -> ((f64, f64), (f64, f64)) {
+    let render = frames(&bright(), words);
+    let reference_stopband = format!("resample.stopband_db={}", render.configuration.stopband_db + 20.0);
+    let referenced = |factor: u64| {
+        let oversampling = format!("engine.oversampling={factor}");
+        let mut more = words.to_vec();
+        more.extend([
+            "--set",
+            oversampling.as_str(),
+            "--set",
+            "adaa.order=0",
+            "--set",
+            "resample.filter=fir",
+        ]);
+        more.extend(["--set", reference_stopband.as_str()]);
+        frames(&bright(), &more)
+    };
+    let (reference, fine) = (referenced(factor), referenced(2 * factor));
+    let measured = by_definition(
+        &render,
+        &reference,
+        |_| (1.0, 0.0),
+        |turns| {
+            times(
+                render.design.response(turns),
+                reciprocal(reference.design.response(turns)),
+            )
+        },
+    );
+    let check = by_definition(
+        &reference,
+        &fine,
+        |turns| reciprocal(reference.design.response(turns)),
+        |turns| reciprocal(fine.design.response(turns)),
+    );
+    (measured, check)
+}
+
+/// The metric is MATH §16.1's ρ and ρ′ in decibels at the reference's factor
+/// that it took, within the bound that their roundings give, and the measure
+/// where the reference resolves it and the reference's 20 dB above it
+/// otherwise. A bright FM note at M = 2 from 8 kHz, at the default stopband
+/// and at 40 dB, where the reference's own stopband, 60 dB, and its passband's
+/// ripple, 10⁻³, move ρ by far more than the bound, which the reference at 64
+/// times resolves; and at M = 64 under `fir`, which lies within the reference
+/// at 64 times and is resolved only at a finer one, the pair before it not
+/// resolving it and its ρ′ above the one taken.
 #[test]
 fn the_metric_is_its_definition() {
-    for stopband in ["", "resample.stopband_db=40"] {
-        let mut words = vec!["--set", "engine.oversampling=2"];
-        if !stopband.is_empty() {
-            words.extend(["--set", stopband]);
-        }
-        let render = frames(&bright(), &words);
-        let reference_stopband = format!("resample.stopband_db={}", render.configuration.stopband_db + 20.0);
-        let referenced = |factor: &str| {
-            let mut more = words.clone();
-            more.extend(["--set", factor, "--set", "adaa.order=0", "--set", "resample.filter=fir"]);
-            more.extend(["--set", reference_stopband.as_str()]);
-            frames(&bright(), &more)
-        };
-        let (reference, fine) = (
-            referenced("engine.oversampling=64"),
-            referenced("engine.oversampling=128"),
-        );
-        let (rho, bound) = by_definition(
-            &render,
-            &reference,
-            |_| (1.0, 0.0),
-            |turns| {
-                times(
-                    render.design.response(turns),
-                    reciprocal(reference.design.response(turns)),
-                )
-            },
-        );
-        let (check, check_bound) = by_definition(
-            &reference,
-            &fine,
-            |turns| reciprocal(reference.design.response(turns)),
-            |turns| reciprocal(fine.design.response(turns)),
-        );
-        let metric = metric(&bright(), &words).expect("a metric");
+    let cases: [&[&str]; 3] = [
+        &["--set", "engine.oversampling=2"],
+        &["--set", "engine.oversampling=2", "--set", "resample.stopband_db=40"],
+        &["--set", "engine.oversampling=64", "--set", "resample.filter=fir"],
+    ];
+    for words in cases {
+        let metric = metric(&bright(), words).expect("a metric");
+        let ((rho, bound), (check, check_bound)) = pair(words, metric.factor);
         let label = format!("{words:?}");
         assert!(
             (metric.measured - rho).abs() <= bound,
@@ -287,17 +303,26 @@ fn the_metric_is_its_definition() {
             (metric.reference - check).abs() <= check_bound,
             "{label}: {metric:?} against ρ′ {check} ± {check_bound:e}"
         );
-        let resolved = if metric.reference <= metric.measured - 20.0 {
-            metric.measured
-        } else {
-            metric.reference + 20.0
-        };
-        assert_eq!(metric.decibels.to_bits(), resolved.to_bits(), "{label}");
+        assert!(metric.reference <= metric.measured - 20.0, "{label}: {metric:?}");
+        assert_eq!(metric.decibels.to_bits(), metric.measured.to_bits(), "{label}");
+        if metric.factor > 64 {
+            // The pair before it: its reference did not resolve the render,
+            // and lay above the one taken, so that the doubling went on.
+            let ((before, _), (before_check, _)) = pair(words, metric.factor / 2);
+            assert!(before_check > before - 20.0, "{label}: {before} {before_check}");
+            assert!(before_check > metric.reference, "{label}: {before_check}");
+        }
         println!(
-            "{label}: ρ {} dB, by definition {rho} dB ± {bound:.1e}; ρ′ {} dB, by definition {check} dB ± {check_bound:.1e}",
-            metric.measured, metric.reference
+            "{label}: at {} times, ρ {} dB, by definition {rho} dB ± {bound:.1e}; ρ′ {} dB, by definition {check} dB ± {check_bound:.1e}",
+            metric.factor, metric.measured, metric.reference
         );
     }
+    assert_eq!(metric(&bright(), cases[0]).map(|metric| metric.factor), Ok(64));
+    assert!(
+        metric(&bright(), cases[2])
+            .map(|metric| metric.factor > 64)
+            .expect("a metric")
+    );
 }
 
 #[test]
@@ -415,7 +440,17 @@ fn the_binary_prints_the_metric() {
     assert_eq!(printed.status.code(), Some(0));
     let expected = metric(&bright(), &["--set", "engine.oversampling=2"]).expect("a metric");
     let text = String::from_utf8(printed.stdout).expect("text");
-    assert!(text.starts_with(&format!("{} dB", expected.decibels)), "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "{} dB (the render against the reference at {} times {} dB, that reference against the one at {} {} dB)\n",
+            expected.decibels,
+            expected.factor,
+            expected.measured,
+            2 * expected.factor,
+            expected.reference
+        )
+    );
     assert_eq!(run(&["--bogus"]).status.code(), Some(2));
     assert_eq!(run(&["--set", "feedback.model=dx7-discrete"]).status.code(), Some(1));
     let usage = std::process::Command::new(binary)
