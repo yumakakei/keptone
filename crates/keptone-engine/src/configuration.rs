@@ -123,6 +123,9 @@ pub enum Refusal {
     /// pass the largest u64, as `feedback.series_beta_max` near 1 with a small
     /// `feedback.series_epsilon` asks.
     Series,
+    /// The equaliser that the settings ask for (MATH §10.7), which cannot be
+    /// designed: its memory cannot be had.
+    Equaliser,
 }
 
 /// Where a voice's oscillators start when OSC KEY SYNC is off (MATH §2.5):
@@ -256,6 +259,18 @@ fn refused(settings: &Settings) -> Option<Refusal> {
         let given = value(settings, name);
         (given != computed).then_some(Refusal::Setting { name, value: given })
     })
+}
+
+/// Whether each part's equaliser undoes the kernels' droop (MATH §10.7):
+/// `adaa.droop_eq`. Where `adaa.order` is 0 there is no droop, and none runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DroopEq {
+    /// Where the droop at the passband's edge exceeds the tolerance.
+    Auto,
+    /// Wherever there is a kernel.
+    On,
+    /// Never.
+    Off,
 }
 
 /// The decimators' filter (MATH §11.2): `resample.filter`.
@@ -424,6 +439,12 @@ pub struct Configuration {
     /// The kernel of MATH §10 that `adaa.order` and `adaa.modulators` give,
     /// of order 0 while the engine refuses the orders above it.
     pub kernel: Kernel,
+    /// `adaa.droop_eq`.
+    pub droop_eq: DroopEq,
+    /// `adaa.droop_eq_max_db`, the equaliser's cap C in decibels.
+    pub droop_eq_max_db: f64,
+    /// `adaa.droop_eq_tolerance_db`, the equaliser's tolerance τ in decibels.
+    pub droop_eq_tolerance_db: f64,
     /// The feedback's settings.
     pub feedback: Feedback,
     /// `voice.count`.
@@ -526,6 +547,13 @@ impl Configuration {
             },
             operators: count(settings, "graph.operators", 6),
             kernel: kernel(settings),
+            droop_eq: match choice(settings, "adaa.droop_eq") {
+                0 => DroopEq::Auto,
+                1 => DroopEq::On,
+                _ => DroopEq::Off,
+            },
+            droop_eq_max_db: number(settings, "adaa.droop_eq_max_db", 6.0),
+            droop_eq_tolerance_db: number(settings, "adaa.droop_eq_tolerance_db", 0.01),
             feedback: Feedback::new(settings),
             voice_count: count(settings, "voice.count", 16),
             steal: match choice(settings, "voice.steal") {

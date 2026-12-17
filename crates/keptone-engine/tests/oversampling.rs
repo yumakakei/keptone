@@ -22,10 +22,12 @@ mod common;
 
 use common::{Random, drawn_events, drawn_part, drawn_settings};
 use keptone_engine::compile::CompiledPart;
+use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::resample::Design;
 use keptone_engine::voice::Voice;
-use keptone_math::{MinMax, cos2pi, halfband, kaiser, sin2pi};
+use keptone_math::{MinMax, cos2pi, halfband, kaiser, sin2pi, sinc};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::Parameter;
@@ -94,6 +96,18 @@ fn render(engine: &mut Engine, events: &[(u64, Kind)], samples: u64, blocks: &[u
     out
 }
 
+/// The configuration of settings at a host rate under ADAA-2, its kernel set
+/// after `Configuration::new`, which refuses it until the engine computes it
+/// (DESIGN §16).
+fn tented(changes: &[(&str, Value)], host: f64) -> Configuration {
+    let mut configuration = Configuration::new(&settings(changes), host).expect("a configuration");
+    configuration.kernel = Kernel {
+        order: 2,
+        modulators: true,
+    };
+    configuration
+}
+
 /// A part playing VOICE INIT with every operator heard through algorithm 5,
 /// feedback on OP6 and the LFO moving the pitch, so that the voice's output
 /// holds more than one partial and moves.
@@ -159,6 +173,64 @@ fn the_engine_at_m_runs_as_at_its_rate_through_its_decimators() {
             // The same bits, zeros of either sign alike: the output adds an
             // off part's +0 after the playing part's sum, which a −0 does not
             // keep.
+            let same = a.to_bits() == b.to_bits() || (*a == 0.0 && *b == 0.0);
+            assert!(same, "{label}, host sample {k}: {a:e} against {b:e}");
+        }
+        assert!(given.iter().any(|&x| x.abs() > 0.01), "{label}: heard");
+    }
+}
+
+/// The engine under ADAA-2 with its equaliser on, against the engine at M = 1
+/// at the engine's rate under ADAA-2 with none: the latter's output, delayed
+/// by the difference of their sₒᵤₜ and taken through a part's equaliser and
+/// decimators of the former's design, is the former's, bit for bit (MATH
+/// §10.7, §14), at M = 1 too, where the equaliser alone takes the sum.
+#[test]
+fn the_engine_takes_each_part_s_sum_through_its_equaliser_before_its_decimators() {
+    for (host, factor, filter) in [
+        (48_000.0, 1_u64, 0_u8),
+        (44_100.0, 1, 0),
+        (48_000.0, 2, 0),
+        (48_000.0, 2, 1),
+        (44_100.0, 4, 0),
+        (96_000.0, 2, 1),
+    ] {
+        let label = format!("{host} Hz, M = {factor}, filter {filter}");
+        let parts = [played()];
+        let changes = [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("resample.filter", Value::Choice(filter)),
+            ("output.gain", Value::Number(1.0)),
+            ("adaa.droop_eq", Value::Choice(1)),
+        ];
+        let mut engine = Engine::prepared(tented(&changes, host), &parts).expect("an engine");
+        let rate = host * f64::from(u32::try_from(factor).expect("a factor"));
+        let plain_changes = [("output.gain", Value::Number(1.0)), ("adaa.droop_eq", Value::Choice(2))];
+        let mut plain = Engine::prepared(tented(&plain_changes, rate), &parts).expect("an engine");
+        let design = engine.design().clone();
+        assert!(design.equalisation().is_some(), "{label}");
+        assert!(plain.design().equalisation().is_none(), "{label}");
+        let events = [
+            (0, note(60, true)),
+            (37, note(67, true)),
+            (900, note(60, false)),
+            (1500, note(67, false)),
+        ];
+        let scaled: Vec<(u64, Kind)> = events.iter().map(|&(at, kind)| (at * factor, kind)).collect();
+        let samples = 4000;
+        let given = render(&mut engine, &events, samples, &[samples]);
+        let fast = render(&mut plain, &scaled, samples * factor, &[samples * factor]);
+        let mut equaliser = design.equaliser().expect("an equaliser");
+        let mut decimators = design.decimators().expect("decimators");
+        let delay = usize::try_from(design.delay() - plain.design().delay()).expect("a delay");
+        let delayed = core::iter::repeat_n(0.0, delay).chain(fast.iter().copied());
+        let expected: Vec<f64> = delayed
+            .filter_map(|x| decimators.push(equaliser.push(x)))
+            .take(given.len())
+            .collect();
+        assert_eq!(expected.len(), given.len(), "{label}");
+        for (k, (a, b)) in given.iter().zip(&expected).enumerate() {
+            // Zeros of either sign alike, as above.
             let same = a.to_bits() == b.to_bits() || (*a == 0.0 && *b == 0.0);
             assert!(same, "{label}, host sample {k}: {a:e} against {b:e}");
         }
@@ -277,45 +349,61 @@ fn real(n: u64) -> f64 {
     f64::from(u32::try_from(n).expect("below 2³²"))
 }
 
-/// A design's response is the one by which a part's decimators take a cosine
-/// to the output's frames, the output's latency left out (MATH §16.1): a
-/// cosine of t cycles a host sample at the engine's rate, delayed by sₒᵤₜ and
-/// taken through the decimators of the design, gives at host sample Nₗₐₜ + k,
-/// from k = 4096 on, where the elliptic stages' transients have fallen below
-/// 10⁻⁷⁰ of the input, Re(H e^(2πitk)), H the design's response, under `iir`
-/// and `fir`, in the passband and beyond it. The tolerance, 10⁻⁹, lies far
-/// above the rounding of the running stages, of the phases and of the
-/// responses, below 10⁻¹² here, and far below what the response would change
-/// with its delay left out, taken unrounded under `iir` or turned the other
-/// way, 10⁻³ and more at 1 kHz and at 0.8 of the passband.
+/// A design's response is the one by which a part's equaliser and decimators
+/// take a cosine to the output's frames, the output's latency left out and
+/// the kernels' droop sincʳ(t/M) divided out (MATH §16.1): a cosine of t
+/// cycles a host sample at the engine's rate, delayed by sₒᵤₜ and taken
+/// through the equaliser and the decimators of the design, gives at host
+/// sample Nₗₐₜ + k, from k = 4096 on, where the elliptic stages' transients
+/// have fallen below 10⁻⁷⁰ of the input and the equaliser's taps are long
+/// past, Re(H e^(2πitk)), H the design's response over sincʳ(t/M), under
+/// `iir` and `fir`, with no kernel and under ADAA-2, whose equaliser `auto`
+/// takes, in the passband and beyond it. The tolerance, 10⁻⁹, lies far above
+/// the rounding of the running stages, of the phases and of the responses,
+/// below 10⁻¹² here, and far below what the response would change with its
+/// delay left out, taken unrounded under `iir` or turned the other way, 10⁻³
+/// and more at 1 kHz and at 0.8 of the passband, or with the equaliser's left
+/// out, 10⁻² and more at 0.8 of the passband.
 #[test]
 fn the_response_of_a_design_is_the_one_its_frames_take() {
-    for (host, factor, filter) in [
-        (48_000.0, 2_u64, 0_u8),
-        (48_000.0, 2, 1),
-        (44_100.0, 4, 0),
-        (44_100.0, 4, 1),
-        (96_000.0, 2, 1),
-        (8_000.0, 8, 0),
+    for (host, factor, filter, order) in [
+        (48_000.0, 2_u64, 0_u8, 0_u8),
+        (48_000.0, 2, 1, 0),
+        (44_100.0, 4, 0, 0),
+        (44_100.0, 4, 1, 0),
+        (96_000.0, 2, 1, 0),
+        (8_000.0, 8, 0, 0),
+        (48_000.0, 2, 0, 2),
+        (48_000.0, 2, 1, 2),
+        (44_100.0, 4, 0, 2),
+        (96_000.0, 2, 1, 2),
+        (44_100.0, 1, 0, 2),
     ] {
         let changes = [
             ("engine.oversampling", Value::Integer(factor)),
             ("resample.filter", Value::Choice(filter)),
         ];
-        let parts = [Part::initial(true)];
-        let engine = Engine::new(&settings(&changes), host, &parts).expect("an engine");
-        let design = Design::new(engine.configuration()).expect("a design");
+        let configuration = if order == 0 {
+            Configuration::new(&settings(&changes), host).expect("a configuration")
+        } else {
+            tented(&changes, host)
+        };
+        let design = Design::new(&configuration).expect("a design");
+        assert_eq!(design.equalisation().is_some(), order > 0);
         let (latency, delay) = (design.latency(), design.delay());
-        let passband = engine.configuration().passband_hz;
+        let passband = configuration.passband_hz;
         for frequency in [1000.0, 0.8 * passband, 0.75 * host] {
             let turns = frequency / host;
-            let response = design.response(turns);
-            let mut decimators = design.decimators().expect("decimators");
             let step = turns / real(factor);
+            let droop = (0..order).fold(1.0, |product, _| product * sinc(step));
+            let response = design.response(turns);
+            let response = (response.0 / droop, response.1 / droop);
+            let mut equaliser = design.equaliser().expect("an equaliser");
+            let mut decimators = design.decimators().expect("decimators");
             let (mut worst, mut outputs) = (0.0_f64, 0);
             for n in 0..(6144 * factor + delay) {
                 let x = if n < delay { 0.0 } else { cos2pi(step * real(n - delay)) };
-                let Some(y) = decimators.push(x) else {
+                let Some(y) = decimators.push(equaliser.push(x)) else {
                     continue;
                 };
                 if outputs >= latency + 4096 {
@@ -327,7 +415,7 @@ fn the_response_of_a_design_is_the_one_its_frames_take() {
             }
             assert!(
                 worst < 1e-9,
-                "{host} Hz, M = {factor}, filter {filter}, {frequency} Hz: {worst:e}"
+                "{host} Hz, M = {factor}, filter {filter}, order {order}, {frequency} Hz: {worst:e}"
             );
         }
     }
@@ -395,6 +483,59 @@ fn silent_parts_set_their_filters_to_zero() {
         }
         let silence = render(&mut engine, &[], 300, &[300]);
         assert!(silence.iter().all(|&x| x == 0.0) && engine.quiet());
+    }
+}
+
+/// A part's equaliser is set to 0 with its decimators once the part has been
+/// silent at the output's instant long enough, and the engine is not quiet
+/// while its equaliser keeps an input that is not 0 (MATH §13.4, §14): under
+/// ADAA-2 with its equaliser on, at M = 1, where the equaliser alone takes a
+/// part's sum, and at M = 2; with `engine.idle_s` 0 the output is quiet within
+/// ⌈sₒᵤₜ/M⌉ + 2 host samples of the last voice's end, while the equaliser's
+/// taps would ring on for J samples more, and with 0.5 s it is quiet only once
+/// the equaliser has taken zeros for its J + 1 taps at M = 1; and once quiet,
+/// the output stays exactly 0.
+#[test]
+fn a_part_s_equaliser_is_set_to_zero_with_its_decimators() {
+    for (factor, idle) in [(1_u64, 0.0), (1, 0.5), (2, 0.0), (2, 0.5)] {
+        let changes = [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("engine.idle_s", Value::Number(idle)),
+            ("adaa.droop_eq", Value::Choice(1)),
+        ];
+        let label = format!("M = {factor}, engine.idle_s {idle}");
+        let mut engine = Engine::prepared(tented(&changes, 48_000.0), &[Part::initial(true)]).expect("an engine");
+        let taps = engine.design().equalisation().expect("an equaliser").taps.values.len();
+        let within = engine.design().delay().div_ceil(factor) + 2;
+        render(&mut engine, &[(0, note(60, true)), (100, note(60, false))], 200, &[200]);
+        assert!(!engine.quiet(), "{label}");
+        let (mut ended, mut host, mut heard) = (None, 200_u64, 0);
+        loop {
+            let out = render(&mut engine, &[], 1, &[1]);
+            host += 1;
+            if out[0] != 0.0 {
+                heard = host;
+            }
+            if ended.is_none() && engine.sounding() == 0 {
+                ended = Some(host);
+            }
+            if let Some(end) = ended
+                && engine.quiet()
+            {
+                if idle == 0.0 {
+                    assert!(
+                        host - end <= within,
+                        "{label}: quiet {} host samples after the end",
+                        host - end
+                    );
+                }
+                break;
+            }
+            assert!(host < 60_000, "{label}: never quiet");
+        }
+        assert!(taps > 1 && heard > 0, "{label}");
+        let silence = render(&mut engine, &[], 300, &[300]);
+        assert!(silence.iter().all(|&x| x == 0.0) && engine.quiet(), "{label}");
     }
 }
 

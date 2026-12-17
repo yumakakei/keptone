@@ -18,10 +18,11 @@
 //! instant after them; then every voice is evaluated at the output's instant,
 //! sₒᵤₜ engine samples before (§10.5), from its record there, every part sums
 //! its voices in the order of its slots, and its sum goes through its
-//! decimators to the host's rate (§11.2), where the output adds the parts in
-//! the order of their indices (§14); then the tiny states of the voices'
-//! feedback are set to 0 (§13.4), as the decimators set theirs at each of their
-//! own samples.
+//! equaliser where one runs (§10.7) and its decimators to the host's rate
+//! (§11.2), where the output adds the parts in the order of their indices
+//! (§14); then the tiny states of the voices' feedback are set to 0 (§13.4),
+//! as the equaliser and the decimators set theirs at each of their own
+//! samples.
 //! Nothing happens at a block's boundary, so that a render does not depend on
 //! how the host splits its samples into blocks.
 //!
@@ -47,6 +48,7 @@ use crate::binary64::{finite, same};
 use crate::compile::{CompiledFunction, CompiledPart};
 use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control::{self, Limited, Source};
+use crate::equaliser::Equaliser;
 use crate::lfo::Lfo;
 use crate::pieces::{Portamento, copied};
 use crate::pitch::{TwelveTet, transposed_key};
@@ -396,10 +398,13 @@ impl Mono {
     }
 }
 
-/// What a part keeps of its output (MATH §11.2, §14): its decimators, and how
-/// many engine samples it has been silent at the output's instant.
+/// What a part keeps of its output (MATH §10.7, §11.2, §14): its equaliser,
+/// its decimators, and how many engine samples it has been silent at the
+/// output's instant.
 #[derive(Debug, Clone)]
 struct Output {
+    /// Its equaliser, which gives each sample as it is where none runs.
+    equaliser: Equaliser,
     /// Its decimators.
     decimators: Decimators,
     /// How many samples it has been silent, each of its voices silent or
@@ -416,7 +421,7 @@ struct PartState {
     slots: Vec<Slot>,
     /// The keys that it holds while it plays mono.
     mono: Mono,
-    /// Its output's delay and decimators.
+    /// Its output's filters.
     output: Output,
 }
 
@@ -566,7 +571,7 @@ pub struct Engine {
     delay: u64,
     /// ⌈`engine.idle_s`·fₑ⌉ (MATH §13.4).
     idle: f64,
-    /// The decimators' design, which every part's decimators take.
+    /// The design of the output's filters, which every part's take.
     design: Design,
     /// The master tune in octaves (MATH §2.4).
     master_tune: f64,
@@ -578,23 +583,33 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// An engine prepared in settings at a host rate, its parts from those
-    /// given in their order, those not given as they start (MATH §13.5), the
-    /// first on and every other off, and those beyond `part.count` left out:
-    /// every part's `voice.count` slots and their voices, its decimators, and
-    /// the table of the Kapteyn coefficients where the band-limited form can
-    /// apply, taken now, as the engine is prepared and never on the audio
-    /// thread (MATH §9.5, §11.2, §13.1).
+    /// An engine prepared in settings at a host rate, as
+    /// [`Engine::prepared`] prepares it in their configuration.
     ///
     /// # Errors
     ///
-    /// The configuration's refusal (`Configuration::new`),
+    /// The configuration's refusal (`Configuration::new`), or
+    /// [`Engine::prepared`]'s.
+    pub fn new(settings: &Settings, host_rate: f64, parts: &[part::Part]) -> Result<Self, Refusal> {
+        Self::prepared(Configuration::new(settings, host_rate)?, parts)
+    }
+
+    /// An engine prepared in a configuration as it is, its parts from those
+    /// given in their order, those not given as they start (MATH §13.5), the
+    /// first on and every other off, and those beyond `part.count` left out:
+    /// every part's `voice.count` slots and their voices, its equaliser and
+    /// its decimators, and the table of the Kapteyn coefficients where the
+    /// band-limited form can apply, taken now, as the engine is prepared and
+    /// never on the audio thread (MATH §9.5, §10.7, §11.2, §13.1).
+    ///
+    /// # Errors
+    ///
     /// [`Refusal::Decimators`] where the decimators cannot be made,
+    /// [`Refusal::Equaliser`] where the equaliser cannot be designed,
     /// [`Refusal::Series`] where the table cannot be made, and
     /// [`Refusal::Memory`] where the memory cannot be had.
-    pub fn new(settings: &Settings, host_rate: f64, parts: &[part::Part]) -> Result<Self, Refusal> {
-        let configuration = Configuration::new(settings, host_rate)?;
-        let design = Design::new(&configuration).ok_or(Refusal::Decimators)?;
+    pub fn prepared(configuration: Configuration, parts: &[part::Part]) -> Result<Self, Refusal> {
+        let design = Design::new(&configuration)?;
         let series = series(&configuration)?;
         let (terms, steps) = (series.as_ref().map_or(0, Table::len), configuration.feedback.steps());
         // The records of sₒᵤₜ + 1 samples, the evaluation's and those after it.
@@ -649,6 +664,7 @@ impl Engine {
                 sounding: None,
             };
             let output = Output {
+                equaliser: design.equaliser().ok_or(Refusal::Memory)?,
                 decimators: design.decimators().ok_or(Refusal::Memory)?,
                 silent: 0.0,
             };
@@ -698,21 +714,23 @@ impl Engine {
         self.latency
     }
 
-    /// The design of its decimators (MATH §11.2), whose response the alias
-    /// metric takes (§16.1).
+    /// The design of its output's filters (MATH §10.7, §11.2), whose response
+    /// the alias metric takes (§16.1).
     #[must_use]
     pub const fn design(&self) -> &Design {
         &self.design
     }
 
     /// Whether its output gives 0 until a voice sounds: no voice's record that
-    /// its evaluation has yet to take sounds, and every part's decimators hold
-    /// 0 (MATH §13.4, §14).
+    /// its evaluation has yet to take sounds, and every part's equaliser and
+    /// decimators hold 0 (MATH §13.4, §14).
     #[must_use]
     pub fn quiet(&self) -> bool {
-        self.parts
-            .iter()
-            .all(|part| part.output.decimators.holds_zero() && part.slots.iter().all(|slot| slot.voice.quiet()))
+        self.parts.iter().all(|part| {
+            part.output.equaliser.holds_zero()
+                && part.output.decimators.holds_zero()
+                && part.slots.iter().all(|slot| slot.voice.quiet())
+        })
     }
 
     /// How many voices sound, as the pool of MATH §13.1 counts them: those
@@ -1423,12 +1441,13 @@ impl Engine {
     /// §11.2, §14): each voice records the instant, and is evaluated at the
     /// output's instant, sₒᵤₜ engine samples before, from its record there, a
     /// fading voice's output scaled by its fade there; each part sums its voices
-    /// in the order of its slots and takes the sum through its decimators; and
+    /// in the order of its slots and takes the sum through its equaliser and
+    /// its decimators; and
     /// where they give a host sample, the output is `output.gain` times each
     /// part's, added in the order of the parts' indices, each product and sum
     /// no further than binary64's largest finite number. Before the output's
     /// instant reaches the engine's first sample, the voices give nothing. A
-    /// part's decimators are set to 0 once it has been silent at the output's
+    /// part's equaliser and decimators are set to 0 once it has been silent at the output's
     /// instant for ⌈`engine.idle_s`·fₑ⌉ engine samples, at least one, each of
     /// its voices silent or ended (§13.4).
     fn output(&mut self, at: Instant) -> Option<f64> {
@@ -1461,8 +1480,9 @@ impl Engine {
             }
             let silent = slots.iter().all(|slot| slot.voice.silent());
             pipe.silent = if silent { pipe.silent + 1.0 } else { 0.0 };
-            let given = pipe.decimators.push(sum);
+            let given = pipe.decimators.push(pipe.equaliser.push(sum));
             if pipe.silent >= idle.at_least(1.0) {
+                pipe.equaliser.zero();
                 pipe.decimators.zero();
             }
             if let Some(host) = given {

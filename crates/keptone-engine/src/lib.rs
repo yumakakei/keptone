@@ -33,6 +33,8 @@
 //! - [`engine`]: the engine, its parts and their slots, the stream of timed
 //!   events that is its input, and its output, rendered an engine sample at a
 //!   time;
+//! - [`equaliser`]: each part's equaliser of the kernels' droop, its design
+//!   for a configuration and the filter that runs it;
 //! - [`feedback`]: an operator's feedback, the scale of FB and the loop gain,
 //!   the delay-free point solution and the models for a loop gain of 1 and
 //!   more: relaxation, the DX7's recurrence and clamp;
@@ -57,7 +59,8 @@
 //! - [`random`]: the random source, `SplitMix64` read at counters, and a part's
 //!   streams;
 //! - [`resample`]: a part's decimators, the halfband stages that take its sum
-//!   from the engine's rate down to the host's;
+//!   from the engine's rate down to the host's, and the design of a part's
+//!   output filters, with the output's latency and response;
 //! - [`time`]: the instants at which segments start and from which they count
 //!   their time;
 //! - [`voice`]: one voice, the note it plays and its operators' phases,
@@ -71,6 +74,7 @@ pub mod configuration;
 pub mod control;
 pub mod eg;
 pub mod engine;
+pub mod equaliser;
 pub mod feedback;
 pub mod graph;
 pub mod level;

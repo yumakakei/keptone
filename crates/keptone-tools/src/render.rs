@@ -409,6 +409,7 @@ impl fmt::Display for Error {
             Self::Refused(Refusal::HostRate(rate)) => write!(formatter, "the engine does not take the rate {rate}"),
             Self::Refused(Refusal::Memory) => write!(formatter, "the memory for the voices cannot be had"),
             Self::Refused(Refusal::Decimators) => write!(formatter, "the decimators cannot be made"),
+            Self::Refused(Refusal::Equaliser) => write!(formatter, "the equaliser cannot be designed"),
             Self::Refused(Refusal::Series) => {
                 write!(formatter, "the table of the feedback's Kapteyn series cannot be made")
             }
