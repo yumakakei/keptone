@@ -16,6 +16,7 @@
 use std::ffi::OsString;
 
 use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_model::dx7ii::Index;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::state::{self, State};
@@ -263,11 +264,38 @@ fn a_wav_file_takes_a_whole_rate_below_2_32() {
 fn the_blocks_do_not_change_the_bytes() {
     let source = single(&voice());
     let whole = rendered(Source::Syx(&source), &options(&["--hold", "0.2"]));
-    for blocks in ["1", "7", "4096", "random:1", "random:2"] {
+    for blocks in [
+        "1",
+        "7",
+        "4096",
+        "random:1",
+        "random:2",
+        "random:3:2",
+        "random:4:100000",
+    ] {
         let split = rendered(Source::Syx(&source), &options(&["--hold", "0.2", "--blocks", blocks]));
         assert!(split == whole, "--blocks {blocks}");
     }
-    assert_eq!(options(&["--blocks", "random:9"]).blocks, Blocks::Random(9));
+    assert_eq!(
+        options(&["--blocks", "random:9"]).blocks,
+        Blocks::Random { seed: 9, longest: 4096 }
+    );
+    assert_eq!(
+        options(&["--blocks", "random:9:17"]).blocks,
+        Blocks::Random { seed: 9, longest: 17 }
+    );
+    // A random block is 1 more than SplitMix64's output's remainder by the
+    // longest (MATH §6.3), from 1 to the longest.
+    for longest in [1, 2, 17, 4096, u64::MAX] {
+        let blocks = Blocks::Random { seed: 5, longest };
+        assert_eq!(blocks.longest(), longest);
+        for block in 0..256 {
+            let length = blocks.length(block);
+            assert_eq!(length, 1 + keptone_engine::random::value(5, block + 1) % longest);
+            assert!((1..=longest).contains(&length));
+        }
+    }
+    assert_eq!((Blocks::Fixed(7).length(3), Blocks::Fixed(7).longest()), (7, 7));
 }
 
 /// A binary64 rounded to the nearest binary32, as the renderer rounds it.
@@ -384,14 +412,16 @@ fn what_cannot_render_is_refused() {
     assert_eq!(refused(&["--voice", "2"]), Some(Error::Single(2)));
     assert_eq!(
         render::render(Source::Syx(&[0xF0, 0x43, 0x00, 0x7F, 0xF7]), &options(&[])).err(),
-        Some(Error::NoVoice)
+        Some(Error::NoVoice(1))
     );
     assert!(matches!(
         render::render(Source::State(b"{\"format\": 1}"), &options(&[])).err(),
         Some(Error::State(_))
     ));
+    assert_ne!(Error::NoVoice(1).to_string(), Error::NoVoice(2).to_string());
     for error in [
-        Error::NoVoice,
+        Error::NoVoice(1),
+        Error::NoVoice(2),
         Error::Single(3),
         Error::Memory,
         Error::Wav(wav::Error::Size),
@@ -431,12 +461,25 @@ fn the_arguments_that_do_not_read_are_refused() {
         &["in.syx", "-o", "out.wav", "--set", "voice.count=+3"],
         &["in.syx", "-o", "out.wav", "--blocks", "0"],
         &["in.syx", "-o", "out.wav", "--blocks", "random:x"],
+        &["in.syx", "-o", "out.wav", "--blocks", "random:9:0"],
+        &["in.syx", "-o", "out.wav", "--blocks", "random:9:"],
+        &["in.syx", "-o", "out.wav", "--blocks", "random:9:x"],
+        &["in.syx", "-o", "out.wav", "--blocks", "random::5"],
+        &["in.syx", "-o", "out.wav", "--blocks", "random:9:5:1"],
+        &["in.syx", "-o", "out.wav", "--channel", "256"],
+        &["in.syx", "-o", "out.wav", "--channel", "-1"],
+        &["in.syx", "-o", "out.wav", "--dump", "0"],
+        &["in.syx", "-o", "out.wav", "--dump", "x"],
         &["in.syx", "-o", "out.wav", "--format", "f16"],
     ] {
         assert!(refused(words), "{words:?}");
     }
     // What reads: every option at once.
     let all = options(&[
+        "--dump",
+        "2",
+        "--channel",
+        "18",
         "--voice",
         "3",
         "--note",
@@ -460,7 +503,8 @@ fn the_arguments_that_do_not_read_are_refused() {
         "--format",
         "f32",
     ]);
-    assert_eq!(all.voice, 3);
+    assert_eq!((all.dump, all.channel, all.voice), (2, 18, 3));
+    assert_eq!((options(&[]).dump, options(&[]).channel), (1, 0));
     assert_eq!(all.note, Key::new(0).expect("a key"));
     assert_eq!(
         (all.velocity, all.hold, all.rate, all.max_seconds),
@@ -575,7 +619,10 @@ fn the_syx_settings_and_the_release_s_sample_hold() {
     let render = render::render(Source::Syx(&bad), &options(&["--hold", "0.1"])).expect("a render");
     assert_ne!(render.findings.len(), 0);
     let strict = options(&["--hold", "0.1", "--set", "syx.accept_bad_checksum=false"]);
-    assert_eq!(render::render(Source::Syx(&bad), &strict).err(), Some(Error::NoVoice));
+    assert_eq!(
+        render::render(Source::Syx(&bad), &strict).err(),
+        Some(Error::NoVoice(1))
+    );
     // The settings of --set are taken in their order, the last of a name
     // counting.
     let again = options(&[
@@ -592,10 +639,69 @@ fn the_syx_settings_and_the_release_s_sample_hold() {
     let render = render::render(Source::Syx(&wide), &options(&["--hold", "0.1"])).expect("a render");
     assert_ne!(render.findings.len(), 0);
     let reject = options(&["--hold", "0.1", "--set", "syx.out_of_range=reject"]);
-    assert_eq!(render::render(Source::Syx(&wide), &reject).err(), Some(Error::NoVoice));
+    assert_eq!(
+        render::render(Source::Syx(&wide), &reject).err(),
+        Some(Error::NoVoice(1))
+    );
     // The release falls at the first sample at or after --hold: 0.48 and
     // 0.99 of a sample at 48 kHz both give sample 1, and 0 gives sample 0.
     let at = |hold: &str| rendered(Source::Syx(&good), &options(&["--hold", hold]));
     assert!(at("0.00001") == at("0.0000206"));
     assert!(at("0.00001") != at("0"));
+}
+
+#[test]
+fn a_file_plays_the_dump_that_dump_names() {
+    // --dump counts a .syx file's dumps of a voice or of a bank alone: a
+    // parameter change and a supplement's dump before them are passed over.
+    let mut first = voice();
+    first.operators[0].output_level = Parameter::new(80.0).expect("a value");
+    let second = voice();
+    let voices: [Voice; 32] = core::array::from_fn(|place| {
+        let mut voice = voice();
+        voice.operators[0].output_level =
+            Parameter::new(50.0 + f64::from(u8::try_from(place).expect("a place"))).expect("a value");
+        voice
+    });
+    let bank = syx::write_bank(&voices, Channel::new(0).expect("a channel"), Rounding::Nearest).0;
+    let change = [0xF0, 0x43, 0x10, 0x00, 0x05, 0x10, 0xF7];
+    let supplement = [&[0xF0, 0x43, 0x00, 0x05, 0x00, 0x31][..], &[0; 49], &[0x00, 0xF7]].concat();
+    let file = [&change[..], &supplement, &single(&first), &bank, &single(&second)].concat();
+    let hold = ["--hold", "0.2"];
+    let dump = |words: &[&str]| rendered(Source::Syx(&file), &options(&[&hold[..], words].concat()));
+    let alone = |voice: &Voice| rendered(Source::Syx(&single(voice)), &options(&hold));
+    assert!(dump(&[]) == alone(&first));
+    assert!(dump(&["--dump", "1"]) == alone(&first));
+    assert!(dump(&["--dump", "2", "--voice", "5"]) == alone(&voices[4]));
+    assert!(dump(&["--dump", "3"]) == alone(&second));
+    assert!(dump(&["--dump", "1"]) != dump(&["--dump", "3"]));
+    let refused = |words: &[&str]| render::render(Source::Syx(&file), &options(words)).err();
+    assert_eq!(refused(&["--dump", "4"]), Some(Error::NoVoice(4)));
+    assert_eq!(refused(&["--dump", "3", "--voice", "2"]), Some(Error::Single(2)));
+}
+
+#[test]
+fn a_note_sounds_on_the_channel_that_channel_names() {
+    // A part that receives group 1's channel 2 alone, the engine's channel
+    // 18, plays the note there as a part that receives every channel plays
+    // it, and takes no note on channel 2; a part of every channel takes the
+    // note on any.
+    let mut state = State::new();
+    state.parts_mut()[0].patch.voice = voice();
+    let omni = state::write(&state);
+    let part = &mut state.parts_mut()[0];
+    part.omni = false;
+    part.group = Index::new(1).expect("a group");
+    part.channel = Index::new(2).expect("a channel");
+    let one = state::write(&state);
+    let at = |text: &str, channel: &str| {
+        let words = ["--hold", "0.2", "--max-seconds", "2", "--channel", channel];
+        rendered(Source::State(text.as_bytes()), &options(&words))
+    };
+    let plain = at(&omni, "0");
+    assert_ne!(read(&plain).samples.len(), 0);
+    assert!(at(&one, "18") == plain);
+    assert_eq!(read(&at(&one, "2")).samples.len(), 0);
+    assert_eq!(read(&at(&one, "0")).samples.len(), 0);
+    assert!(at(&omni, "200") == plain);
 }

@@ -12,8 +12,9 @@
 //!
 //! [`parse`] reads the command's arguments into [`Options`], and [`render`]
 //! renders a `.syx` file's voice or a native state's parts as they say into a
-//! WAV file's bytes ([`crate::wav`]). The note sounds on channel 0 from the
-//! render's first sample, and is released at the first sample at or after
+//! WAV file's bytes ([`crate::wav`]). The note sounds on the channel that
+//! `--channel` gives, 0 by default, from the render's first sample, and is
+//! released at the first sample at or after
 //! `--hold` seconds; the render goes on in the blocks that `--blocks` gives
 //! until no voice sounds once the key has been released, or `--max-seconds` at
 //! most, and the frames at its end that are 0 in every channel are left out,
@@ -36,7 +37,8 @@ use crate::wav::{self, Format};
 /// The file that holds the patch, and what kind of file it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
-    /// A `.syx` file, whose first dump of a voice or of a bank it plays.
+    /// A `.syx` file, whose dump of a voice or of a bank that `--dump` names
+    /// it plays, the first by default.
     Syx(OsString),
     /// A native state, whose settings and parts it plays (`--state`).
     State(OsString),
@@ -47,29 +49,37 @@ pub enum Input {
 pub enum Blocks {
     /// Blocks of so many samples, 1 or more.
     Fixed(u64),
-    /// Blocks of 1 to [`LONGEST`] samples that `SplitMix64` draws from a seed,
-    /// its i-th output from 1 on giving the i-th block 1 more than its
-    /// remainder by [`LONGEST`] (docs/MATH.md §6.3).
-    Random(u64),
+    /// Blocks of 1 to `longest` samples that `SplitMix64` draws from a seed, its
+    /// i-th output from 1 on giving the i-th block 1 more than its remainder by
+    /// `longest` (docs/MATH.md §6.3).
+    Random {
+        /// The seed.
+        seed: u64,
+        /// The longest block, 1 or more: [`LONGEST`] unless `--blocks
+        /// random:SEED:LONGEST` gives another.
+        longest: u64,
+    },
 }
 
-/// The longest block of `--blocks random:SEED`.
+/// The longest block of `--blocks random:SEED`, where it gives none.
 pub const LONGEST: u64 = 4096;
 
 impl Blocks {
     /// The length of the i-th block, from 0.
-    fn length(self, block: u64) -> u64 {
+    #[must_use]
+    pub fn length(self, block: u64) -> u64 {
         match self {
             Self::Fixed(length) => length,
-            Self::Random(seed) => 1 + random::value(seed, block.saturating_add(1)) % LONGEST,
+            Self::Random { seed, longest } => 1 + random::value(seed, block.saturating_add(1)) % longest,
         }
     }
 
     /// The longest block that it gives.
-    const fn longest(self) -> u64 {
+    #[must_use]
+    pub const fn longest(self) -> u64 {
         match self {
             Self::Fixed(length) => length,
-            Self::Random(_) => LONGEST,
+            Self::Random { longest, .. } => longest,
         }
     }
 }
@@ -80,10 +90,17 @@ impl Blocks {
 pub struct Options {
     /// The file that holds the patch.
     pub input: Input,
+    /// Which of a `.syx` file's dumps of a voice or of a bank plays, from 1
+    /// (`--dump`).
+    pub dump: usize,
     /// The voice of a bank that plays, 1 to 32 (`--voice`).
     pub voice: usize,
     /// The note's key (`--note`).
     pub note: Key,
+    /// The note's channel, 0 to 255, as the engine numbers them across MIDI
+    /// 2.0's groups: sixteen for each group before its own, then its channel
+    /// within its group (`--channel`).
+    pub channel: u8,
     /// Its velocity, on the scale of 0 to 127 (`--velocity`).
     pub velocity: f64,
     /// The seconds from its start to its release, 0 or more (`--hold`).
@@ -140,15 +157,18 @@ fn decimal(text: &str) -> Option<u64> {
 pub const USAGE: &str = "\
 usage: keptone-tools render (<voice.syx> | --state <state.json>) -o <out.wav> [options]
 
+  --dump N             the dump of a voice or of a bank in a .syx file (1)
   --voice N            the voice of a bank of 32, 1 to 32 (1)
   --note K             the key, 0 to 127 (60)
+  --channel C          the note's channel, 0 to 255, 16 to a group (0)
   --velocity V         the velocity, on the scale of 0 to 127 (100)
   --hold S             the seconds before the key's release (1)
   --rate HZ            the rate in samples a second, whole for a WAV (48000)
   --max-seconds S      the longest render, in seconds (60)
   --set NAME=VALUE     a setting of docs/MATH.md §17, again for each
-  --blocks N | random:SEED
-                       blocks of N samples (512), or of random lengths
+  --blocks N | random:SEED[:LONGEST]
+                       blocks of N samples (512), or of random lengths up to
+                       LONGEST (4096)
   --format f64 | f32   the WAV file's samples (f64)";
 
 /// The options that `keptone-tools render`'s arguments give, those after the
@@ -179,8 +199,10 @@ pub fn parse_options(arguments: &[OsString]) -> Result<Options, String> {
     let mut output = None;
     let mut options = Options {
         input: Input::Syx(OsString::new()),
+        dump: 1,
         voice: 1,
         note: Key::new(60).ok_or("no key 60")?,
+        channel: 0,
         velocity: 100.0,
         hold: 1.0,
         rate: 48_000.0,
@@ -202,7 +224,12 @@ pub fn parse_options(arguments: &[OsString]) -> Result<Options, String> {
                 once(output.as_ref())?;
                 output = Some(value("-o")?.clone());
             }
+            Some(name @ "--dump") => options.dump = number(name, text(value(name)?)?, 1..=usize::MAX)?,
             Some(name @ "--voice") => options.voice = number(name, text(value(name)?)?, 1..=32)?,
+            Some(name @ "--channel") => {
+                let channel = number(name, text(value(name)?)?, 0..=255)?;
+                options.channel = u8::try_from(channel).map_err(|_| "--channel is out of range".to_owned())?;
+            }
             Some(name @ "--note") => {
                 let key = number(name, text(value(name)?)?, 0..=127)?;
                 options.note = u8::try_from(key)
@@ -279,17 +306,23 @@ fn set(text: &str) -> Result<(u16, Value), String> {
     Ok((number, value))
 }
 
-/// The blocks of `N` or `random:SEED`.
+/// The blocks of `N`, `random:SEED` or `random:SEED:LONGEST`.
 fn blocks(text: &str) -> Result<Blocks, String> {
-    if let Some(seed) = text.strip_prefix("random:") {
-        return decimal(seed)
-            .map(Blocks::Random)
-            .ok_or_else(|| format!("--blocks does not take {text}"));
+    let refused = || format!("--blocks does not take {text}");
+    if let Some(rest) = text.strip_prefix("random:") {
+        let (seed, longest) = match rest.split_once(':') {
+            Some((seed, longest)) => (seed, decimal(longest).filter(|&longest| longest >= 1)),
+            None => (rest, Some(LONGEST)),
+        };
+        return match (decimal(seed), longest) {
+            (Some(seed), Some(longest)) => Ok(Blocks::Random { seed, longest }),
+            _ => Err(refused()),
+        };
     }
     decimal(text)
         .filter(|&length| length >= 1)
         .map(Blocks::Fixed)
-        .ok_or_else(|| format!("--blocks does not take {text}"))
+        .ok_or_else(refused)
 }
 
 /// The bytes of the file that holds the patch, by its kind.
@@ -342,8 +375,9 @@ pub struct Render {
 /// Why a render was not made.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
-    /// The `.syx` file holds no dump of a voice or of a bank.
-    NoVoice,
+    /// The `.syx` file holds fewer dumps of a voice or of a bank than the one
+    /// that `--dump` names, which it gives.
+    NoVoice(usize),
     /// `--voice` asks a single voice's dump for another than its one.
     Single(usize),
     /// The state does not read.
@@ -361,7 +395,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoVoice => write!(formatter, "the .syx file holds no dump of a voice or of a bank of 32"),
+            Self::NoVoice(1) => write!(formatter, "the .syx file holds no dump of a voice or of a bank of 32"),
+            Self::NoVoice(dump) => write!(
+                formatter,
+                "--dump {dump}: the .syx file holds fewer dumps of a voice or of a bank of 32"
+            ),
             Self::Single(voice) => write!(formatter, "--voice {voice}: the dump holds one voice"),
             Self::State(error) => write!(formatter, "the state does not read: {error}"),
             Self::Setting(name) => write!(formatter, "{name} does not take its value"),
@@ -419,25 +457,30 @@ fn syx_options(settings: &Settings) -> syx::Options {
     }
 }
 
-/// The parts that play a `.syx` file's first dump of a voice or of a bank, its
-/// voice as the first part, and what reading it found.
-fn syx_parts(bytes: &[u8], voice: usize, options: syx::Options) -> Result<(Vec<Part>, Vec<String>), Error> {
-    for message in syx::read(bytes, options) {
-        let Ok(Sysex::Dump(dump)) = message.result else {
-            continue;
-        };
+/// The parts that play the `dump`-th of a `.syx` file's dumps of a voice or
+/// of a bank, from 1, the messages that are not such dumps or that do not read
+/// passed over, its voice as the first part, and what reading it found.
+fn syx_parts(
+    bytes: &[u8],
+    (dump, voice): (usize, usize),
+    options: syx::Options,
+) -> Result<(Vec<Part>, Vec<String>), Error> {
+    let dumps = syx::read(bytes, options).filter_map(|message| match message.result {
+        Ok(Sysex::Dump(dump)) if matches!(dump.content, Content::Voice(_) | Content::Bank(_)) => Some(dump),
+        _ => None,
+    });
+    if let Some(dump) = dumps.into_iter().nth(dump - 1) {
         let played = match dump.content {
             Content::Voice(single) if voice == 1 => *single,
-            Content::Voice(_) => return Err(Error::Single(voice)),
             Content::Bank(bank) => bank.get(voice - 1).cloned().ok_or(Error::Single(voice))?,
-            _ => continue,
+            _ => return Err(Error::Single(voice)),
         };
         let mut part = Part::initial(true);
         part.patch.voice = played;
         let findings = dump.findings.iter().map(ToString::to_string).collect();
         return Ok((vec![part], findings));
     }
-    Err(Error::NoVoice)
+    Err(Error::NoVoice(dump))
 }
 
 /// A whole count of samples as a u64: binary64's 2⁶⁴ and beyond taken at
@@ -462,8 +505,8 @@ fn sample_at(seconds: f64, rate: f64) -> u64 {
 ///
 /// # Errors
 ///
-/// Where the `.syx` file holds no voice that `--voice` names or the state does
-/// not read, where a setting does not take its value, where the engine refuses
+/// Where the `.syx` file holds no dump that `--dump` names or no voice that
+/// `--voice` names or the state does not read, where a setting does not take its value, where the engine refuses
 /// the settings or the rate, and where the render does not fit a WAV file, its
 /// rate not a whole number from 1 to 2³² − 1 or its chunks beyond RIFF's
 /// 32-bit sizes.
@@ -497,7 +540,7 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
     let defaults = configured(Settings::new(), &options.settings)?;
     let (settings, parts, findings) = match source {
         Source::Syx(bytes) => {
-            let (parts, findings) = syx_parts(bytes, options.voice, syx_options(&defaults))?;
+            let (parts, findings) = syx_parts(bytes, (options.dump, options.voice), syx_options(&defaults))?;
             (defaults, parts, findings)
         }
         Source::State(bytes) => {
@@ -551,7 +594,7 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
             events.push(Event {
                 offset: 0,
                 kind: Kind::NoteOn {
-                    channel: 0,
+                    channel: options.channel,
                     key: options.note,
                     velocity: options.velocity,
                     id: None,
@@ -562,7 +605,7 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
             events.push(Event {
                 offset: at(release),
                 kind: Kind::NoteOff {
-                    channel: 0,
+                    channel: options.channel,
                     key: options.note,
                     id: None,
                 },
