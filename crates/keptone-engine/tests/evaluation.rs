@@ -17,12 +17,14 @@
 //! memory's renewal; and the relaxation's order of convergence on the loops of
 //! algorithms 4 and 6.
 
+use core::f64::consts::TAU;
+
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel};
 use keptone_engine::feedback::{Band, beta, lag, substeps};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Lag, Memory, Plan, Sampled};
-use keptone_math::MinMax;
+use keptone_math::{MinMax, sin2pi};
 use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::voice::Algorithm;
 
@@ -332,7 +334,7 @@ fn a_loop_that_no_model_solves_gives_nothing() {
     let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&outputs[..2]), [0, 0]);
     assert_eq!(sum.to_bits(), outputs[2].to_bits());
-    assert_eq!(sum.to_bits(), (1.5 * keptone_math::sin2pi(0.125)).to_bits());
+    assert_eq!(sum.to_bits(), (1.5 * sin2pi(0.125)).to_bits());
     // Outputs or a memory that hold fewer operators than the plan give nothing.
     let mut short = [7.0; 2];
     let given = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut short);
@@ -726,6 +728,105 @@ fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
                     "{algorithm:?}, {model:?}, sample {n}"
                 );
                 before = outputs;
+            }
+        }
+    }
+}
+
+#[test]
+fn loops_stay_within_binary64_at_their_edge() {
+    // The loops of algorithms 4 and 6 with every gain near binary64's largest
+    // number, where a loop's fixed point brackets [−|g|, |g|], whose width
+    // leaves binary64, and its slope's g·2π does: under every model, at κ from
+    // 10⁻³⁰⁸ to 1, every operator's output stays finite and within its gain,
+    // over 64 samples whose phases move.
+    for algorithm in [4_u8, 6] {
+        let graph = Graph::of_algorithm(Algorithm::new(algorithm).expect("an algorithm"), true);
+        for model in [
+            FeedbackModel::Relaxation,
+            FeedbackModel::Dx7Discrete,
+            FeedbackModel::Clamp,
+        ] {
+            let settings = settings(model);
+            for gain in [0.9 * f64::MAX, f64::MAX] {
+                for kappa in [1e-308, 1e-300, 1.0] {
+                    let plan = plan_of(&graph, kappa);
+                    let law = |k: usize, n: f64| {
+                        let index = f64::from(u32::try_from(k).expect("small"));
+                        ((0.11 * index + 0.013 * n).fract(), gain)
+                    };
+                    let mut memory = Memory::new(6, 1).expect("memory");
+                    let (mut outputs, mut before) = ([0.0; 6], [0.0; 6]);
+                    for n in 0..64_u32 {
+                        let n = f64::from(n);
+                        if n > 0.0 {
+                            integrate_sample(
+                                &plan,
+                                &mut memory,
+                                |s, out: &mut [(f64, f64)]| {
+                                    for (k, slot) in out.iter_mut().enumerate() {
+                                        *slot = law(k, (n - 1.0) + s);
+                                    }
+                                },
+                                &before,
+                                &settings,
+                                48_000.0,
+                            );
+                        }
+                        plan.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
+                        assert!(
+                            outputs.iter().all(|y| y.is_finite() && y.abs() <= gain),
+                            "algorithm {algorithm}, {model:?}, g {gain:e}, κ {kappa:e}, sample {n}: {outputs:?}"
+                        );
+                        before = outputs;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loop_s_fixed_point_solves_its_equation_at_binary64_s_edge() {
+    // Algorithm 6's loop of OP5 and OP6, OP5's gain near binary64's largest
+    // number and OP6's 1, the loop's gain 4π²κg₅g₆ 0.85, below the
+    // relaxation's onset, so that the fixed point brackets y₅ in [−g₅, g₅],
+    // whose width leaves binary64, and bisects it where Newton's steps leave
+    // it, as F′, at least 0.15, lets them: the outputs satisfy y₆ = g₆ sin
+    // 2π(θ₆ + κy₅) within 16u·g₆ and y₅ = g₅ sin 2π(θ₅ + y₆), here computed at
+    // a quarter of its scale, within 128u·g₅, at a quarter 32u·g₅. y₅ lies
+    // within the error of G, 2π·u|θ₅ + y₆|·g₅ and the sine's and the product's
+    // 2.5u·g₅, and u(|y| + |G|), over |F′| ≥ 0.15, of the root, at most
+    // 62u·g₅; the first equation's value moves by 2πκg₆ = 0.85/(2πg₅) times
+    // that, 8.4u·g₆, and the second's by 1.85 times it, 115u·g₅, and this
+    // check's roundings add 4u·g₆ and 4u·g₅.
+    let graph = Graph::of_algorithm(Algorithm::new(6).expect("an algorithm"), true);
+    let u = f64::EPSILON / 2.0;
+    for model in [FeedbackModel::Relaxation, FeedbackModel::Clamp] {
+        let settings = settings(model);
+        for gain in [0.9 * f64::MAX, f64::MAX] {
+            let kappa = 0.85 / TAU / TAU / gain;
+            let plan = plan_of(&graph, kappa);
+            let law = |k: usize, n: f64| {
+                let index = f64::from(u32::try_from(k).expect("small"));
+                let g = match k {
+                    4 => gain,
+                    _ => 1.0,
+                };
+                ((0.11 * index + 0.037 * n).fract(), g)
+            };
+            let mut memory = Memory::new(6, 1).expect("memory");
+            let mut outputs = [0.0; 6];
+            for n in 0..32_u32 {
+                let n = f64::from(n);
+                plan.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
+                let ((theta5, _), (theta6, _)) = (law(4, n), law(5, n));
+                let sixth = outputs[5] - sin2pi(kappa.mul_add(outputs[4], theta6));
+                let fifth = 0.25 * outputs[4] - (0.25 * gain) * sin2pi(theta5 + outputs[5]);
+                assert!(
+                    sixth.abs() <= 16.0 * u && fifth.abs() <= 32.0 * u * gain,
+                    "{model:?}, g {gain:e}, sample {n}: {outputs:?}, residuals {sixth:e} and {fifth:e} at a quarter"
+                );
             }
         }
     }

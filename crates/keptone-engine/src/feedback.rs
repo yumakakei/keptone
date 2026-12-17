@@ -26,7 +26,7 @@ use std::f64::consts::TAU;
 
 use keptone_math::kapteyn::{self, Table, tail_bound};
 use keptone_math::kepler;
-use keptone_math::{MinMax, cos2pi, sin2pi, sinc};
+use keptone_math::{MinMax, cos2pi, log2, sin2pi, sinc};
 
 use crate::binary64::{count_f64, finite, floor_count, scaled};
 use crate::steps::between;
@@ -245,7 +245,17 @@ pub fn band_limited(
     let Some(held) = table.coefficients(magnitude, room) else {
         return point;
     };
-    let scale = if beta < 0.0 { -gain } else { gain };
+    // The gain taken down by a power of two where it lies beyond 2⁹⁰⁰, and the
+    // sum taken back up by it: exact, so that the sum is the same bits
+    // wherever it holds within binary64 at the gain itself, while its
+    // recurrence, whose terms reach 4|g| Σ n aₙ ≤ 4|g|/(1 − |β|), at most
+    // 2⁵⁵|g|, holds within binary64 at any gain.
+    let shift = if gain.abs() > TWO_TO_900 {
+        (log2(gain.abs()) - 900.0).ceil()
+    } else {
+        0.0
+    };
+    let scale = scaled(if beta < 0.0 { -gain } else { gain }, -shift);
     for (n, coefficient) in (1_u64..).zip(room.iter_mut()) {
         let harmonic = count_f64(n) * nu;
         let weight = if n == 1 { 1.0 } else { taper(harmonic, band.taper) };
@@ -261,7 +271,7 @@ pub fn band_limited(
         *coefficient = finite(scale * *coefficient) * weight;
     }
     let turns = if beta < 0.0 { phase - 0.5 } else { phase };
-    let series = finite(kapteyn::series(&room[..held], turns));
+    let series = scaled(kapteyn::series(&room[..held], turns), shift);
     finite(blend(magnitude, band.beta_max, band.blend).mul_add(finite(series - point), point))
 }
 
@@ -295,7 +305,7 @@ impl Discrete {
     /// which becomes the output before the next.
     pub fn output(&mut self, phase: f64, gain: f64, kappa: f64) -> f64 {
         let mean = f64::midpoint(self.previous, self.before);
-        let output = finite(gain * sin2pi(kappa.mul_add(mean, phase)));
+        let output = finite(gain * sin2pi(finite(kappa.mul_add(mean, phase))));
         self.before = self.previous;
         self.previous = output;
         output
@@ -349,6 +359,13 @@ pub fn substeps(beta_max: f64, tau: f64, sample_rate: f64, max_substeps: u64) ->
         floor_count(needed)
     }
 }
+
+/// 2⁹⁰⁰, beyond which a gain is taken down before the series is summed.
+const TWO_TO_900: f64 = f64::from_bits((1023 + 900) << 52);
+
+/// 2¹⁰²⁰, beyond which the relaxation's substeps and a loop's fixed point are
+/// solved at an eighth of their scale.
+const TWO_TO_1020: f64 = f64::from_bits((1023 + 1020) << 52);
 
 /// x − round(x), exactly: a phase in turns reduced to a half turn.
 fn reduced(turns: f64) -> f64 {
@@ -418,11 +435,11 @@ impl Relaxation {
         let (mut phase, mut gain) = at(0);
         for j in 1..=steps {
             let start = self.lagged;
-            let before = finite(gain * sin2pi(kappa.mul_add(start, phase)));
+            let before = finite(gain * sin2pi(finite(kappa.mul_add(start, phase))));
             (phase, gain) = at(j);
             self.lagged = solve(start, before, phase, gain, kappa, a, max_iterations);
         }
-        finite(gain * sin2pi(kappa.mul_add(self.lagged, phase)))
+        finite(gain * sin2pi(finite(kappa.mul_add(self.lagged, phase))))
     }
 
     /// Sets Y to 0 where its magnitude lies below 2⁻⁵⁰⁰, as MATH §13.4 does at
@@ -438,7 +455,7 @@ impl Relaxation {
 /// the lagged value and the output at its start, θ and g at its end, κ and a.
 fn solve(start: f64, before: f64, phase: f64, gain: f64, kappa: f64, a: f64, max_iterations: u64) -> f64 {
     trapezoid(start, before, a, gain, kappa, max_iterations, |lagged| {
-        let turns = kappa.mul_add(lagged, phase);
+        let turns = finite(kappa.mul_add(lagged, phase));
         Fed {
             turns,
             value: finite(gain * sin2pi(turns)),
@@ -474,7 +491,47 @@ pub(crate) struct Fed {
 /// error); a loop's, its operators composed. F′/(1 + a) = 1 − c·G′ lies above
 /// 0 where a(B − 1) < 1, B a bound of |G′|, which the substeps keep, so that
 /// the root is unique.
+///
+/// Where Yₖ, yₖ or the bound lies beyond 2¹⁰²⁰, at which d·Yₖ + c·(yₖ + G)
+/// and the bracket could leave binary64 though the root does not, it solves
+/// the equation for Y/8 instead, Yₖ, yₖ, the bound and G taken down by 8 and κ
+/// up by 8, so that the fed-back phase κY and G′ are the same: exact, so that
+/// every value on the way lies within binary64 at any gain, and the root is
+/// taken up by 8 again (MATH §0.5).
 pub(crate) fn trapezoid(
+    start: f64,
+    before: f64,
+    a: f64,
+    bound: f64,
+    kappa: f64,
+    max_iterations: u64,
+    mut fed: impl FnMut(f64) -> Fed,
+) -> f64 {
+    if start.abs().at_least(before.abs()).at_least(bound.abs()) <= TWO_TO_1020 {
+        return substep(start, before, a, bound, kappa, max_iterations, fed);
+    }
+    let down = |value: f64| value / 8.0;
+    let root = substep(
+        down(start),
+        down(before),
+        a,
+        down(bound),
+        finite(kappa * 8.0),
+        max_iterations,
+        |lagged| {
+            let at = fed(finite(lagged * 8.0));
+            Fed {
+                turns: at.turns,
+                value: down(at.value),
+                slope: at.slope,
+            }
+        },
+    );
+    finite(root * 8.0)
+}
+
+/// [`trapezoid`]'s root at values within 2¹⁰²⁰.
+fn substep(
     start: f64,
     before: f64,
     a: f64,
@@ -526,6 +583,10 @@ pub(crate) fn trapezoid(
 /// error of G at its binary64 inputs and u(|y| + |G|), over |F′|, of it, but
 /// for a term of the second order in the step, which the stopping rule makes
 /// negligible.
+///
+/// Where y's start or the bound lies beyond 2¹⁰²⁰, at which the bracket's width
+/// and y − G could leave binary64 though the root does not, it solves for y/8
+/// instead, as [`trapezoid`] does, and takes the root up by 8 again.
 pub(crate) fn fixed_point(
     start: f64,
     bound: f64,
@@ -533,6 +594,23 @@ pub(crate) fn fixed_point(
     max_iterations: u64,
     mut fed: impl FnMut(f64) -> Fed,
 ) -> f64 {
+    if start.abs().at_least(bound.abs()) <= TWO_TO_1020 {
+        return fixed(start, bound, kappa, max_iterations, fed);
+    }
+    let down = |value: f64| value / 8.0;
+    let root = fixed(down(start), down(bound), finite(kappa * 8.0), max_iterations, |value| {
+        let at = fed(finite(value * 8.0));
+        Fed {
+            turns: at.turns,
+            value: down(at.value),
+            slope: at.slope,
+        }
+    });
+    finite(root * 8.0)
+}
+
+/// [`fixed_point`]'s root at values within 2¹⁰²⁰.
+fn fixed(start: f64, bound: f64, kappa: f64, max_iterations: u64, mut fed: impl FnMut(f64) -> Fed) -> f64 {
     let reach = bound.abs();
     let (mut low, mut high) = (-reach, reach);
     let mut value = start.at_least(low).at_most(high);

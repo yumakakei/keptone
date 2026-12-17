@@ -305,6 +305,37 @@ fn the_signs_of_beta_lie_half_a_turn_apart() {
     }
 }
 
+#[test]
+fn a_gain_beyond_2_900_scales_the_form_by_its_power_of_two() {
+    // A gain beyond 2⁹⁰⁰ is taken down by a power of two before the series is
+    // summed, and the sum up by it again: the form at 1.5·2¹⁰²³ is 2¹²⁴ times
+    // the form at 1.5·2⁸⁹⁹, bit for bit, at an instant and under both
+    // kernels, where the sum's recurrence at the gain itself leaves binary64
+    // and gives 0 times ∞ at a phase of 0, whose λ is 0; and at binary64's
+    // largest gain the form stays finite.
+    let band = band(0.1, 0.05, 0.0);
+    let power = |k: u64| f64::from_bits((1023 + k) << 52);
+    let (low, high) = (1.5 * power(899), 1.5 * power(1023));
+    for beta in [0.395, 0.77, -0.77, 0.799] {
+        for nu in [0.000_1, 0.003_755_562_170_582_609_7, 0.02, 0.3] {
+            for phase in [0.0, 0.000_001, 0.1, 0.375, 0.5, 0.9] {
+                for order in 0..=2 {
+                    let (standing, higher) = (low * sin2pi(phase), high * sin2pi(phase));
+                    let at_low = kernel_form(standing, phase, low, beta, nu, &band, order);
+                    let at_high = kernel_form(higher, phase, high, beta, nu, &band, order);
+                    assert_eq!(
+                        at_high.to_bits(),
+                        (at_low * power(124)).to_bits(),
+                        "β {beta}, ν {nu}, θ {phase}, order {order}: {at_high:e} against {at_low:e}"
+                    );
+                    let largest = kernel_form(f64::MAX * sin2pi(phase), phase, f64::MAX, beta, nu, &band, order);
+                    assert!(largest.is_finite(), "β {beta}, ν {nu}, θ {phase}: {largest:e}");
+                }
+            }
+        }
+    }
+}
+
 /// The bound of a change of the form between two arguments one ulp apart: twice
 /// its own roundings' bound, 12.3u|g|/(1 − |β|) for the sum and the point
 /// form's, and |g|/(1 − |β|) times the change of the argument times the

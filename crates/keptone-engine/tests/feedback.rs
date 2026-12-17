@@ -318,3 +318,85 @@ fn the_loop_gain_keeps_what_binary64_holds() {
     assert_eq!(beta(f64::MAX, 2.0), f64::MAX);
     assert_eq!(beta(-f64::MAX, 2.0), -f64::MAX);
 }
+
+#[test]
+fn the_feedback_stays_within_binary64_at_its_edge() {
+    // At gains near binary64's largest number, where the sums of two outputs,
+    // the relaxation's bracket and its width, and a bracket's width of a
+    // loop, leave binary64 unheld, and at κg beyond binary64, where κY + θ
+    // does: every output of the relaxation and of the recurrence and every Y
+    // stay finite, each output a sine times g, under loop gains of 0.5, 2 and
+    // 9 and τ whose a is 1/20, 1 and 50, over 64 samples whose phase moves.
+    let rate = 48_000.0;
+    let small = |count: u64| f64::from(u32::try_from(count).expect("a few"));
+    for (gain, kappa_of) in [
+        (0.9 * f64::MAX, None),
+        (f64::MAX, None),
+        (1e300, Some(1e300)),
+        (f64::MAX, Some(f64::MAX)),
+    ] {
+        for loop_gain in [0.5, 2.0, 9.0] {
+            let kappa = kappa_of.unwrap_or(loop_gain / TAU / gain);
+            for a in [0.05, 1.0, 50.0] {
+                let tau = 1.0 / (2.0 * a * rate * 4.0);
+                let mut relaxation = Relaxation::new();
+                for n in 0..64 {
+                    let at = |j: u64| ((0.013 * (small(n) + small(j) / 4.0)).fract(), gain);
+                    let y = relaxation.output(at, 4, kappa, tau, rate, ITERATIONS);
+                    assert!(
+                        y.is_finite() && y.abs() <= gain && relaxation.lagged().is_finite(),
+                        "g {gain:e}, κ {kappa:e}, a {a}, sample {n}: y {y:e}, Y {:e}",
+                        relaxation.lagged()
+                    );
+                }
+            }
+            let mut discrete = Discrete::new();
+            for n in 0..64 {
+                let y = discrete.output((0.013 * small(n)).fract(), gain, kappa);
+                assert!(
+                    y.is_finite() && y.abs() <= gain,
+                    "g {gain:e}, κ {kappa:e}, sample {n}: y {y:e}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_relaxation_solves_its_substep_at_binary64_s_edge() {
+    // One substep from Y = 0 at gains near binary64's largest number and a
+    // loop gain of 1/2, where y₀ + G(Y) and the bracket's top leave binary64
+    // though the root, within 2c·g, does not: the Y returned satisfies
+    // Y = c·(y₀ + g sin 2π(θ₁ + κY)), here
+    // computed at a quarter of its scale, within 128u·g, at a quarter 32u·g:
+    // the root lies within E/|F′| and the stopping rule's step of the exact
+    // one, E = u(3|Y| + 5.5c|y₀| + 6.5c·g) + 2πc·g·u|θ| for each sine and
+    // 3u|Y|/(1 + a) (Relaxation), at most 28.5c·u·g with |Y| ≤ 2c·g and |θ|
+    // below 1/2, over |F′|/(1 + a) ≥ 1/2, and the step within u/κ = 4πu·g:
+    // 70u·g; the equation's value moves by 3/2 of that at most, and this
+    // check's roundings add 7u·g.
+    let rate = 48_000.0;
+    for (a, gain) in [
+        (1.0, 0.9 * f64::MAX),
+        (1.0, f64::MAX),
+        (50.0, 0.45 * f64::MAX),
+        (50.0, 0.5 * f64::MAX),
+    ] {
+        let kappa = 0.5 / TAU / gain;
+        let tau = 1.0 / (2.0 * a * rate);
+        let c = a / (1.0 + a);
+        for (start, end) in [(0.25, 0.2), (0.25, 0.25), (0.3, 0.25), (0.2, 0.3)] {
+            let mut relaxation = Relaxation::new();
+            let at = |j: u64| (if j == 0 { start } else { end }, gain);
+            relaxation.output(at, 1, kappa, tau, rate, ITERATIONS);
+            let lagged = relaxation.lagged();
+            let quarter = 0.25 * gain;
+            let before = quarter * sin2pi(start);
+            let residual = 0.25 * lagged - c * (before + quarter * sin2pi(kappa.mul_add(lagged, end)));
+            assert!(
+                residual.abs() <= 32.0 * U * gain,
+                "g {gain:e}, a {a}, θ {start}, {end}: Y {lagged:e}, residual at a quarter {residual:e}"
+            );
+        }
+    }
+}

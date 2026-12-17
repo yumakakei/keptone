@@ -15,8 +15,8 @@
 //! continuously (MATH §0.7).
 
 use keptone_engine::level::{
-    FULL_SCALE, HIGHEST_LEVEL, HIGHEST_OFFSET, Scaling, Side, curve, distance, envelope, gain, group, keyboard_scaling,
-    offset, scaling_curve, total, velocity_offset,
+    FULL_SCALE, HIGHEST_OFFSET, Scaling, Side, curve, distance, envelope, gain, group, keyboard_scaling, offset,
+    scaling_curve, total, velocity_offset,
 };
 use keptone_math::{MinMax, log2};
 use keptone_model::voice::Curve;
@@ -138,10 +138,18 @@ fn the_laws_give_these_exactly() {
     assert_eq!(envelope(0.5), Some(128.0 - 256.0));
     assert_eq!(envelope(0.0), None);
     assert_eq!(envelope(-3.0), None);
-    // Each 256 steps an octave of gain, up to 2⁹⁶⁰.
+    // Each 256 steps an octave of gain, up to binary64's largest number, which
+    // holds the gains beyond it.
     assert_eq!(gain(FULL_SCALE - 256.0), 1.0);
-    assert_eq!(gain(HIGHEST_LEVEL), f64::from_bits((1023 + 960) << 52));
-    assert_eq!(gain(f64::MAX), gain(HIGHEST_LEVEL));
+    assert_eq!(gain(256.0 * 974.0), f64::from_bits((1023 + 960) << 52));
+    assert_eq!(gain(256.0 * 1037.0), f64::from_bits((1023 + 1023) << 52));
+    let last = gain(256.0 * 1038.0 - 1e-9);
+    assert!(
+        last.is_finite() && last > f64::from_bits((1023 + 1023) << 52),
+        "{last:e}"
+    );
+    assert_eq!(gain(256.0 * 1038.0), f64::MAX);
+    assert_eq!(gain(f64::MAX), f64::MAX);
     assert_eq!(gain(-1e300), 0.0);
 }
 

@@ -52,6 +52,6 @@ T(L) = E(L) + O - 4256,\qquad E(L) = 64\lfloor s(L)/2\rfloor
 g = 2^{T/256 - 14}
 ```
 
-[MSFA `exp2.cc`: `Exp2::lookup(level − 14·2²⁴)`; LEVIEN-HW: "linear gain is 2^(value/256)"]. At $`T_{\text{full}}`$, $`g = 2`$. Amplitude modulation and the EG bias (§7.2) subtract from $`T`$ before the exponential. A gain is taken at most $`2^{960}`$, where $`T`$ is $`256 \cdot 974`$, so that every sum of the engine, of fewer than $`2^{62}`$ terms, stays within binary64 (§0.5).
+[MSFA `exp2.cc`: `Exp2::lookup(level − 14·2²⁴)`; LEVIEN-HW: "linear gain is 2^(value/256)"]. At $`T_{\text{full}}`$, $`g = 2`$. Amplitude modulation and the EG bias (§7.2) subtract from $`T`$ before the exponential. A gain beyond binary64's largest finite number, from $`T = 256 \cdot 1038`$ on, is taken at that number, and each sum and product of the engine is held within binary64 as §0.5 says.
 
 Previous: [2. Pitch and frequency](02-pitch.md) · Next: [4. Operator envelope](04-envelope.md)

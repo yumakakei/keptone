@@ -1736,7 +1736,17 @@ impl Plan {
                 finite(sum + term)
             });
             scratch[k] = finite(gain * sin2pi(turns));
-            slopes[k] = finite(finite(gain * TAU * cos2pi(turns)) * slope);
+            // g·2π·cos 2π(θ + μ) times μ′, in that order but where a product
+            // on the way leaves binary64, where 2π·cos 2π(θ + μ)·μ′ comes
+            // first and the gain last, so that a slope that binary64 holds
+            // passes through no value that it does not (MATH §0.5).
+            let derivative = gain * TAU * cos2pi(turns);
+            let product = derivative * slope;
+            slopes[k] = if derivative.is_finite() && product.is_finite() {
+                product
+            } else {
+                finite(gain * (TAU * cos2pi(turns) * slope))
+            };
             if k == stage.to {
                 entering = turns;
             }

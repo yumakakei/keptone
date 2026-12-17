@@ -403,9 +403,11 @@ def totals(randoms: Iterator[int]) -> Iterator[Line]:
         yield ["total", e, o, *double_double(saturated(saturated(Fraction(e) + Fraction(o)) - 4256))]
     gains = [float(t) for t in range(-300, 301)] + [3840.0, 249_344.0, 249_345.0, 1e300, -258_048.0, -262_000.0]
     gains += [draw(randoms, -270_000.0, 260_000.0) for _ in range(RANDOM)]
+    gains += [265_472.0, 265_727.999_999, 265_728.0, 265_729.0]
     for t in gains:
-        value = mpmath.power(2, min(mpmath.mpf(t), mpmath.mpf(249_344)) / 256 - 14)
-        yield ["gain", t, *double_double(value)]
+        value = mpmath.power(2, mpmath.mpf(t) / 256 - 14)
+        # A gain beyond binary64's largest finite number is taken at it.
+        yield ["gain", t, *double_double(min(value, mpmath.mpf(LARGEST)))]
 
 
 def distances(randoms: Iterator[int]) -> Iterator[Line]:

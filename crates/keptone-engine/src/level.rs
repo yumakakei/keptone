@@ -369,13 +369,8 @@ pub fn total(envelope: f64, offset: f64) -> f64 {
     finite(finite(envelope + offset) - 4256.0)
 }
 
-/// The highest level whose gain is taken, 256·974, where the gain is 2⁹⁶⁰, so
-/// that every sum of the engine, of fewer than 2⁶² terms, stays within binary64
-/// (MATH §3.4).
-pub const HIGHEST_LEVEL: f64 = 249_344.0;
-
 /// The gain g = 2^(T/256 − 14) of a total level T (MATH §3.4), 2 at full scale,
-/// T taken at most at [`HIGHEST_LEVEL`].
+/// binary64's largest finite number where it lies beyond (§0.5).
 ///
 /// T/256 is exact, and splits exactly into an integer and a part within 1/2;
 /// 2 to the part, within 0.93 ulp of it, is scaled by 2 to the integer less 14
@@ -383,6 +378,6 @@ pub const HIGHEST_LEVEL: f64 = 249_344.0;
 /// two steps of the subnormals below.
 #[must_use]
 pub fn gain(level: f64) -> f64 {
-    let (whole, part) = split(level.at_most(HIGHEST_LEVEL) / 256.0);
+    let (whole, part) = split(level / 256.0);
     scaled(exp2(part), whole - 14.0)
 }
