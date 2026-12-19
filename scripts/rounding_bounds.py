@@ -518,6 +518,154 @@ def bluestein(sine_relative: mpmath.mpf) -> None:
     show("a product's error over the product of the sizes (u)", (2 + u) * u / u)
 
 
+def relative_error(value: float, exact: mpmath.mpf) -> mpmath.mpf:
+    """The relative error of a binary64 constant, in u."""
+    return abs(mpmath.mpf(value) - exact) / abs(exact) / U
+
+
+def series_terms(z: mpmath.mpf, a: int, b: int) -> tuple[int, mpmath.mpf, mpmath.mpf]:
+    """The asymptotic series 1 - rho_1 (1 - rho_2 (...)), rho_j = (2j + a - 2)(2j + b - 2)/z^2, as keptone-math's
+    bandlimited sums it: the count of its ratios taken, each while the term it makes exceeds 2^-62 and the ratio
+    after it is below 1, the first term left out, which bounds the rest (DLMF 6.12), and the sum of the terms'
+    magnitudes after the first."""
+    r = 1 / z**2
+    term, magnitudes = mpmath.mpf(1), mpmath.mpf(0)
+    for j in range(64):
+        ratio = (2 * j + a) * (2 * j + b) * r
+        after = (2 * j + 2 + a) * (2 * j + 2 + b) * r
+        if term * ratio <= mpmath.mpf(2) ** -62 or after >= 1:
+            return j, term * ratio, magnitudes
+        term *= ratio
+        magnitudes += term
+    raise ValueError
+
+
+def residual_constants() -> dict[str, mpmath.mpf]:
+    """The relative errors, in u, of the residuals' constants in binary64: pi, 1/pi, 1/pi^2, 1/(2 pi^2), 1/(2 pi^3)."""
+    pi = mpmath.pi
+    return {
+        "pi": relative_error(math.pi, pi),
+        "1/pi": relative_error(float.fromhex("0x1.45f306dc9c883p-2"), 1 / pi),
+        "1/pi^2": relative_error(0.101_321_183_642_337_78, 1 / pi**2),
+        "1/(2 pi^2)": relative_error(0.050_660_591_821_168_89, 1 / (2 * pi**2)),
+        "1/(2 pi^3)": relative_error(0.016_125_767_216_599_744, 1 / (2 * pi**3)),
+    }
+
+
+def unit_sinc(v: mpmath.mpf) -> mpmath.mpf:
+    """sinc v, 1 at 0."""
+    return mpmath.sinpi(v) / (mpmath.pi * v) if v != 0 else mpmath.mpf(1)
+
+
+def residuals_near(sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf, errors: dict[str, mpmath.mpf]) -> None:
+    """The band-limited residuals below y = |x| = 16 (keptone-math's bandlimited, MATH 12.8), absolute, in u.
+
+    S(y), the integral of sinc from 0 to y, is the 10-point Gauss-Legendre rule's sum on [0, c], c = y - floor(y),
+    and on the unit pieces [c + k, c + k + 1] after it, summed by two-sums. The first piece's values sinc(c x_m), of
+    one sign, are within sinc's relative error and its slope, at most s, times the roundings of the node x_m and of
+    c x_m, 2u c x_m; the rule's sum is within (ceil(n/2) + 2) u = 7u of it and the product by c a rounding. A later
+    piece's values (-1)^k sin(pi a)/(pi (a + k)), a = c + x_m rounded, within u (c + 2 x_m) of c + x_m, are within
+    the sine's, pi's, the product's, the quotient's and, from k = 1, the sum a + k's relative errors of sinc at a + k,
+    which lies within u (c + 2 x_m) of its node, where sinc's slope is at most s, and from 1 on at most (1 + 1/pi)/v;
+    their sum is within 7u of their magnitudes' sum, which from k = 1 is at most 1/(pi k). The rule errs by (n!)^4
+    pi^(2n)/((2n + 1)^2 ((2n)!)^3) at most a piece, |sinc^(2n)| being at most pi^(2n)/(2n + 1). So S is within eps(y)
+    = (A + B ln(1 + y)) u, B the later pieces' coefficient of 1/k, the sum of 1/k to floor(y) - 1 being at most 1 +
+    ln(1 + y). T = (1/2 - S) - the correction, and the step that moves S from c + k to y rounded, round thrice,
+    within u/4, u/4 and u/8."""
+    pi = mpmath.pi
+
+    def prime(v: mpmath.mpf) -> mpmath.mpf:
+        return (mpmath.cospi(v) - unit_sinc(v)) / v
+
+    slope = abs(prime(mpmath.findroot(lambda v: mpmath.diff(prime, v), mpmath.mpf(0.66))))
+    n = 10
+    rule = legendre_rule(n)
+    truncation = mpmath.factorial(n) ** 4 * pi ** (2 * n) / ((2 * n + 1) ** 2 * mpmath.factorial(2 * n) ** 3) / U
+    value_first = sine_relative + errors["pi"] + 2
+    first = max(
+        (sinc_relative + 7 + 1) * mpmath.quad(unit_sinc, [0, c]) + slope * c**2
+        for c in grid(mpmath.mpf(0), mpmath.mpf(1))
+    )
+    after = max(
+        sum(w * ((value_first + 7) * abs(unit_sinc(c + x)) + slope * (c + 2 * x)) for x, w in rule)
+        for c in grid(mpmath.mpf(0), mpmath.mpf(1))[::16]
+    )
+    later = (value_first + 1 + 7) / pi + 2 * (1 + 1 / pi)
+    accumulation = mpmath.mpf(16 * 16) * mpmath.mpf(0.59) * U
+    rounding = mpmath.mpf(5) / 8
+    ys = [mpmath.mpf(i) / 8 for i in range(16 * 8)]
+
+    def residual(y: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
+        t = mpmath.mpf(1) / 2 - mpmath.quad(unit_sinc, [0, y])
+        e1 = -y * t + mpmath.cospi(y) / pi**2
+        e2 = -(y**2 / 2) * t + y * mpmath.cospi(y) / (2 * pi**2) + mpmath.sinpi(y) / (2 * pi**3)
+        return abs(e1), abs(e2)
+
+    values = [residual(y) for y in ys]
+    most_e1, most_e2 = max(v[0] for v in values), max(v[1] for v in values)
+    print("The band-limited residuals, below y = 16, absolute:")
+    show("|sinc'|, at most", slope)
+    show("the first piece, at most (u)", first)
+    show("the piece after it, at most (u)", after)
+    show("a later piece k, at most over k (u)", later)
+    show("the rule's truncation, a piece (u)", truncation)
+    show("eps(y) = A + B ln(1 + y): A (u)", first + after + later + 18 * truncation + accumulation)
+    show("eps(y): B (u)", later)
+    show("|E1|, at most", most_e1)
+    show("|E2|, at most", most_e2)
+    show("E0: eps + this (u)", rounding)
+    show("E1: y (eps + 0.625) + this (u)", (errors["1/pi^2"] + sine_relative + 1) / pi**2 + most_e1)
+    show("E2: (y^2/2)(eps + 1.125) + this y (u)", (errors["1/(2 pi^2)"] + sine_relative + 2) / (2 * pi**2))
+    show("E2: and this (u)", (errors["1/(2 pi^3)"] + sine_relative + 2) / (2 * pi**3) + most_e2)
+
+
+def residuals_far(sine_relative: mpmath.mpf, errors: dict[str, mpmath.mpf]) -> None:
+    """The band-limited residuals from y = |x| = 16 on (keptone-math's bandlimited, MATH 12.8), absolute, in u, with
+    w = 1/(pi y) at most 1/(16 pi): A = 1 - z f(z) and D = 1 - z^2 g(z), z = pi y, by their asymptotic series, each
+    to the term before its least or to its first below 2^-62, within that term of their sums; w = (1/pi)(1/y), r =
+    w^2, zA = 2 w Sigma_A, A = zA w and D = (6r) Sigma_D, each a rounding; |zA| <= 2w, A <= 2w^2 and D <= 6w^2."""
+    w = 1 / (16 * mpmath.pi)
+    count_a, left_a, magnitudes_a = series_terms(1 / w, 3, 4)
+    count_d, left_d, magnitudes_d = series_terms(1 / w, 4, 5)
+    w_error = errors["1/pi"] + 2
+    r_error = 2 * w_error + 1
+    za = w_error + 1 + (r_error + 2) * magnitudes_a + left_a / U + 1
+    d_error = 1 + r_error + 1 + (r_error + 2) * magnitudes_d + left_d / U + 1
+    one_a = 1 + (za + w_error + 1) * 2 * w**2 / (1 - 2 * w**2)
+    one_d = 1 + d_error * 6 * w**2 / (1 - 6 * w**2)
+    e0 = (one_a + sine_relative + 2) + (one_d + sine_relative + w_error + 3) * w
+    e0 += (w_error + errors["1/pi"] + 2) * (1 + w)
+    e1 = (za + sine_relative) * 2 * w + one_d + sine_relative + 1 + (2 * w + 1)
+    e1 += (w_error + errors["1/pi^2"] + 2) * (2 * w + 1)
+    e2 = (za + sine_relative) * 2 * w + (d_error + sine_relative + 1) * 6 * w**2 + (2 * w + 6 * w**2)
+    e2 += (errors["1/(2 pi^3)"] + 1) * (2 * w + 6 * w**2)
+    print("The band-limited residuals, from y = 16 on, absolute, w = 1/(pi y) at most 1/(16 pi):")
+    show("A's series: ratios taken at y = 16", mpmath.mpf(count_a))
+    show("A's series: the term left out at y = 16 (u)", left_a / U)
+    show("D's series: ratios taken at y = 16", mpmath.mpf(count_d))
+    show("D's series: the term left out at y = 16 (u)", left_d / U)
+    show("zA, relative (u)", za)
+    show("A, relative (u)", za + w_error + 1)
+    show("D, relative (u)", d_error)
+    show("E0: this u w/pi", e0)
+    show("E1: this u w/pi^2", e1)
+    show("E2: this u w/(2 pi^3)", e2 / w)
+    most = max(
+        series_terms(mpmath.pi * mpmath.mpf(y) / 64, a, a + 1)[0] for y in range(16 * 64, 64 * 64) for a in (3, 4)
+    )
+    show("ratios taken from y = 16 on, at most", mpmath.mpf(most))
+
+
+def residuals_window(sine_relative: mpmath.mpf) -> None:
+    """Hann's window cos^2(pi v/2), cos2pi of v/4 squared, and an entry of the corrections, w(x/R) E_m(x): the
+    window's relative error, its slope times the rounding of x/R, and the product's rounding."""
+    edge = max(mpmath.pi / 2 * abs(v * mpmath.sinpi(v)) for v in grid(mpmath.mpf(0), mpmath.mpf(1)))
+    print("Hann's window and the corrections:")
+    show("the window's relative error (u)", 2 * sine_relative + 1)
+    show("its slope times its argument's rounding, at most (u)", edge)
+    show("an entry: its residual's bound and this |E_m| (u)", 2 * sine_relative + 2 + edge)
+
+
 def halfband_nome(sine_relative: mpmath.mpf) -> None:
     """The nome of an elliptic halfband stage (keptone-math's halfband::nome, MATH 11.2), relative, in u, inputs
     exact. tan pi p is sin2pi over cos2pi of p/2, k its square; Delta = 1/2 - 2p rounds once, which moves sin pi Delta
@@ -906,6 +1054,10 @@ def main() -> int:
     kapteyn_series(sine_relative)
     fourier(sine_relative)
     bluestein(sine_relative)
+    errors = residual_constants()
+    residuals_near(sine_relative, sinc_relative, errors)
+    residuals_far(sine_relative, errors)
+    residuals_window(sine_relative)
     halfband_nome(sine_relative)
     halfband_response(sine_relative)
     kaiser_taps()

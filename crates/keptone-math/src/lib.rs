@@ -46,9 +46,11 @@
 //! equaliser of the kernels' droop (MATH §10.7), its target, the function it
 //! fits, its coefficients and the check that attests them, its taps with the
 //! bounds of their rounding and of those left out, its design and its response,
-//! and the rule by which `auto` takes it, in [`droop`]; and the lesser and the
-//! greater of two numbers with −0 below +0, which every crate takes in place of
-//! `f64::min` and `f64::max`, in [`MinMax`].
+//! and the rule by which `auto` takes it, in [`droop`]; the band-limited
+//! residuals of a discontinuity, alone and under Hann's window at every sample
+//! within a reach of it (MATH §10.10, §12.8), in [`bandlimited`]; and the
+//! lesser and the greater of two numbers with −0 below +0, which every crate
+//! takes in place of `f64::min` and `f64::max`, in [`MinMax`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use
@@ -65,6 +67,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaa;
+pub mod bandlimited;
 pub mod coefficients;
 mod cosines;
 pub mod droop;

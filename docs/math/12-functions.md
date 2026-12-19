@@ -12,7 +12,7 @@ specification: the GNU General Public License, version 3 or any later version
 
 ## 12. Elementary functions (`keptone-math`)
 
-All are portable Rust (the reference) with optional vector forms (DESIGN §10). The engine and the tools compute every elementary function with these, never with the system's libm, whose results differ between systems and versions (§0.2). Their tests compare against [CORE-MATH]'s correctly rounded functions, and sinc, sinc′ and the discrete Fourier transforms of §12.6 and §12.7, which CORE-MATH does not have, against references computed with mpmath (§16).
+All are portable Rust (the reference) with optional vector forms (DESIGN §10). The engine and the tools compute every elementary function with these, never with the system's libm, whose results differ between systems and versions (§0.2). Their tests compare against [CORE-MATH]'s correctly rounded functions, and sinc, sinc′, the discrete Fourier transforms of §12.6 and §12.7 and the residuals of §12.8, which CORE-MATH does not have, against references computed with mpmath (§16).
 
 ### 12.1 sin and cos of turns
 
@@ -59,5 +59,25 @@ E = \left\|x\right\|_2(\rho\hat{B}_\infty + \delta\delta'\sqrt{LJ}) + \delta'\sq
 ```
 
 $`\hat{A}_\infty`$ and $`\hat{B}_\infty`$ the largest $`\lvert\hat{A}_j\rvert`$ and $`\lvert\hat{B}_j\rvert`$ as the transform computes them, each $`\lvert z\rvert`$ taken at most $`\lvert\mathrm{Re}\,z\rvert + \lvert\mathrm{Im}\,z\rvert`$, and the bins are within $`E + \sigma(\sqrt{N\lceil K/N\rceil}\left\|x\right\|_2 + E)`$ of their exact values in the 2-norm, whose own is at most $`\sqrt{N\lceil K/N\rceil}\left\|x\right\|_2`$ by Parseval's identity. The largest $`\lvert B_j\rvert`$, a sum of a chirp's $`J`$ values, is some $`2.2\sqrt{N}`$, where $`\left\|\overline{w}\right\|_1 = J`$ would overstate it by $`\sqrt{N}`$, and the largest $`\lvert A_j\rvert`$ is a few $`\left\|x\right\|_2`$ for an input that does not follow the chirp: for $`N`$ from 1000 to 768 000 and $`K`$ a tenth of it, the bound lies between $`565u`$ and $`1079u`$ of $`\sqrt{N}\left\|x\right\|_2`$, the 2-norm of the whole transform. $`\left\|x\right\|_2`$ is taken from its computed sum of squares, raised by $`(N + 4)u`$ and by the squares that underflow; results below binary64's normal numbers add at most $`2^{-1070}\sqrt{L}(1 + \hat{A}_\infty + \hat{B}_\infty)`$; the bound is raised by $`2^{-40}`$ of itself for its own roundings; and it is $`+\infty`$ where $`(N + 4)u`$ passes $`2^{-10}`$, beyond which its analysis does not hold, and where the input is not finite. The bins are finite wherever $`\sum_n\lvert x_n\rvert`$ is below binary64's largest number over $`2LJ`$.
+
+### 12.8 Band-limited residuals
+
+The residuals of §10.10, $`E_m(x) = P_m(x) - x_+^m/m!`$ for $`m`$ from 0 to 2, and Hann's window, in `keptone-math::bandlimited`. With $`y = \lvert x\rvert`$, $`S(y) = \mathrm{Si}(\pi y)/\pi`$, the integral of sinc from 0 to $`y`$, and $`T = 1/2 - S`$, at $`x = y`$
+
+```math
+E_0 = -T,\qquad E_1 = -yT + \frac{\cos\,\pi y}{\pi^2},\qquad E_2 = -\frac{y^2}{2}\,T + \frac{y\,\cos\,\pi y}{2\pi^2} + \frac{\sin\,\pi y}{2\pi^3}
+```
+
+the sample at $`x = 0`$ taking the value after the discontinuity, and $`E_0`$ and $`E_2`$ are odd and $`E_1`$ even.
+
+- Below $`y = 16`$, S is the 10-point Gauss–Legendre rule's sum (§2.5) on $`[0, c]`$, $`c = y - \lfloor y\rfloor`$, and on each unit $`[c + k, c + k + 1]`$ after it, summed by two-sums. A unit's values are $`(-1)^k\sin(\pi\hat{a})/(\pi(\hat{a} + k))`$ at the nodes $`\hat{a} + k`$, $`\hat{a}`$ the node $`c + x_i`$ rounded, so that each node's sine is taken once. The rule leaves out less than $`2.4\cdot 10^{-22}`$ a unit, sinc's $`2n`$-th derivative being at most $`\pi^{2n}/(2n + 1)`$ in size, and the roundings of the units' values and sums fall as $`1/k`$ with sinc, so that S is within $`\varepsilon = (21.7 + 6.4\,\ln(1 + y))u`$. $`E_0`$ is within $`\varepsilon + 0.63u`$, $`E_1`$ within $`y(\varepsilon + 0.63u) + 0.39u`$ and $`E_2`$ within $`(y^2/2)(\varepsilon + 1.13u) + (0.2y + 0.08)u`$, which grow with $`y`$ as the forms cancel.
+- From $`y = 16`$ on, $`z = \pi y \ge 50.2`$, they come from the sine integral's auxiliary functions f and g, $`\mathrm{Si}(z) = \pi/2 - \mathrm{f}(z)\cos\,z - \mathrm{g}(z)\sin\,z`$ [DLMF-6.2 (6.2.19)], through $`A = 1 - z\,\mathrm{f}(z)`$ and $`D = 1 - z^2\mathrm{g}(z)`$, which cancel nothing:
+
+  $`\displaystyle E_0 = -\frac{(1 - A)\cos\,z + (1 - D)\sin\,z/z}{\pi z},\qquad E_1 = \frac{zA\cos\,z - (1 - D)\sin\,z}{\pi^2 z},\qquad E_2 = \frac{zA\cos\,z + D\sin\,z}{2\pi^3}`$
+
+  A and D are their asymptotic series [DLMF-6.12 (6.12.3), (6.12.4)], $`A = (2/z^2)(1 - 12/z^2 + 360/z^4 - \cdots)`$ and $`D = (6/z^2)(1 - 20/z^2 + 840/z^4 - \cdots)`$, each summed to the term before its least or before its first below $`2^{-62}`$: the remainder lies below the first term left out, at most $`0.03u`$ and $`0.51u`$ of the series' first, at $`y = 16`$. With $`w = 1/z`$, $`E_0`$ is within $`9.9uw/\pi`$, $`E_1`$ within $`9.9uw/\pi^2`$ and $`E_2`$ within $`18.3uw/(2\pi^3)`$, and each within $`2^{-1072}`$ more where it falls below binary64's normal numbers.
+- Hann's window is $`\cos^2(\pi v/2)`$, `cos2pi` of $`v/4`$ squared, within $`3.92u`$ of itself, which leaves no cancellation near $`\pm 1`$. A discontinuity's $`2R`$ windowed residuals, at the distances $`x = j + 1 - R - \varphi`$ of §10.10 as binary64 forms them, $`-(\varphi + k)`$ and $`(1 - \varphi) + k`$ for $`\varphi`$ in $`[0, 1)`$, each operation rounding once, take a walk on each side of $`t_0`$, which sums S a unit at a time and moves it to each rounded distance by sinc there, so that the work grows as R. Each entry lies within its residual's bound at $`\lvert x\rvert`$ and $`5.83u\lvert E_m(x)\rvert`$.
+
+`scripts/rounding_bounds.py` computes the bounds' constants.
 
 Previous: [11. Internal oversampling](11-oversampling.md) · Next: [13. Voices](13-voices.md)
