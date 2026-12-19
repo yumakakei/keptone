@@ -423,6 +423,66 @@ fn the_response_of_a_design_is_the_one_its_frames_take() {
 
 /// A render at M = 2 and 4, under both filters, is the same, bit for bit,
 /// whatever its blocks.
+/// A design's response bound (MATH §11.2): at the kernels' order 0, the
+/// cascade's bound at t through the rotation by the delay, as the test forms it
+/// from the cascade that keptone-math designs for the configuration, within 8u
+/// of itself; 0 with no stage, where the response is 1 exactly; and +∞ under a
+/// kernel, whose droop and equaliser no bound here takes.
+#[test]
+fn a_design_s_response_bound_is_its_cascade_s_through_the_delay() {
+    let u = f64::EPSILON / 2.0;
+    let (rotation, product, margin) = (4.61 * u, 2.01 * u, f64::from_bits((1023 - 40) << 52));
+    for (host, factor, filter) in [
+        (48_000.0, 2_u64, 0_u8),
+        (48_000.0, 2, 1),
+        (44_100.0, 4, 0),
+        (44_100.0, 4, 1),
+        (96_000.0, 8, 1),
+        (192_000.0, 2, 0),
+    ] {
+        let changes = [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("resample.filter", Value::Choice(filter)),
+        ];
+        let configuration = Configuration::new(&settings(&changes), host).expect("a configuration");
+        let design = Design::new(&configuration).expect("a design");
+        let (stages, passband, stopband) = (
+            configuration.stages,
+            configuration.passband_hz,
+            configuration.stopband_db,
+        );
+        for frequency in [0.0, 1000.0, 0.8 * passband, 0.75 * host] {
+            let turns = frequency / host;
+            let (h, bound) = if filter == 0 {
+                let cascade = halfband::cascade(host, stages, passband, stopband).expect("a cascade");
+                (cascade.response(turns), cascade.bound(turns))
+            } else {
+                let cascade = kaiser::cascade(host, stages, passband, stopband).expect("a cascade");
+                (cascade.response(turns), cascade.bound(turns))
+            };
+            let size = h.0.abs() + h.1.abs();
+            let total = bound * (1.0 + rotation) + (size + bound) * rotation + product * size * (1.0 + rotation);
+            let expected = total * (1.0 + margin);
+            let got = design.response_bound(turns);
+            assert!(
+                bound > 0.0 && (got - expected).abs() <= 8.0 * u * expected,
+                "{host} Hz, M = {factor}, filter {filter}, {frequency} Hz: {got:e} against {expected:e}"
+            );
+        }
+    }
+    let alone = Configuration::new(&settings(&[("engine.oversampling", Value::Integer(1))]), 48_000.0)
+        .expect("a configuration");
+    assert_eq!(
+        Design::new(&alone).expect("a design").response_bound(0.1).to_bits(),
+        0.0_f64.to_bits()
+    );
+    let kernel = tented(&[("engine.oversampling", Value::Integer(2))], 48_000.0);
+    assert_eq!(
+        Design::new(&kernel).expect("a design").response_bound(0.1),
+        f64::INFINITY
+    );
+}
+
 #[test]
 fn renders_at_m_do_not_depend_on_their_blocks() {
     let mut random = Random(0x626c_6f63_6b73);

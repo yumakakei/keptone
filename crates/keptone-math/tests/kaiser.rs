@@ -565,3 +565,107 @@ fn cascades_take_their_stages_designs() {
     assert_eq!(cascade(48_000.0, 1, 24_000.0, 150.0), None, "a passband at fₛ/2");
     assert_eq!(cascade(48_000.0, 2, 30_000.0, 150.0), None, "a passband above fₛ/2");
 }
+
+/// [`response`]'s bound at a response Ĥ as computed, as `Cascade::bound` takes
+/// it: u(8.8A + 3.5B) + 5.6u(|Ĥ| + that), |Ĥ| taken at most |re| + |im|, A and
+/// B raised by (d + 2)u for their sums' roundings.
+fn stage_bound(h: &[f64], at: (f64, f64)) -> f64 {
+    let (a, b) = h.iter().enumerate().fold((0.0_f64, 0.0_f64), |(a, b), (k, &x)| {
+        let c = if k == 0 { x.abs() } else { 2.0 * x.abs() };
+        (f64::from(u32::try_from(k).expect("k")).mul_add(c, a), b + c)
+    });
+    let raise = f64::from(u32::try_from(h.len()).expect("d")).mul_add(U, 1.0 + U);
+    let zero_phase = U * 8.8_f64.mul_add(a, 3.5 * b) * raise;
+    zero_phase + 5.6 * U * (at.0.abs() + at.1.abs() + zero_phase)
+}
+
+/// The bound of a product of stages' responses (MATH §11.2), as this test forms
+/// it: the product of the Mⱼ = |Ĥⱼ| + bⱼ, |Ĥⱼ| taken at most |re| + |im|, times
+/// the sum of bⱼ over Mⱼ and (m − 1)p, times 1 + 2mp, raised by 2(4m + 8)u.
+fn product_bound(factors: &[((f64, f64), f64)]) -> f64 {
+    let product = 2.01 * U;
+    let sizes: Vec<f64> = factors.iter().map(|&(h, b)| h.0.abs() + h.1.abs() + b).collect();
+    let most: f64 = sizes.iter().product();
+    let share: f64 = factors.iter().zip(&sizes).map(|(&(_, b), &m)| b / m).sum();
+    let count = f64::from(u32::try_from(factors.len()).expect("few stages"));
+    most * (share + (count - 1.0) * product) * (1.0 + 2.0 * count * product) * (1.0 + 2.0 * (4.0 * count + 8.0) * U)
+}
+
+#[test]
+fn a_cascade_of_one_stage_bounds_its_response() {
+    // Each response of the references as a cascade of its one stage, at twice
+    // the frequency, which the cascade halves for its last stage: the same
+    // values as the stage's, the cascade's first product turning a zero's sign
+    // to +0, and its size's error within the cascade's bound.
+    let (mut worst, mut count) = (0.0_f64, 0);
+    for words in include_str!("data/kaiser.txt")
+        .lines()
+        .map(|line| line.split(' ').collect::<Vec<_>>())
+        .filter(|words| words[0] == "response")
+    {
+        let half: u64 = words[1].parse().expect("d");
+        let (turns, beta) = (bits(words[2]), bits(words[3]));
+        let (real, imaginary) = (bits(words[4]) + bits(words[5]), bits(words[6]) + bits(words[7]));
+        let h = taps(half, beta).expect("a design");
+        let single = Cascade {
+            stages: vec![Design {
+                taps: h.clone(),
+                attenuation: 0.0,
+                beta,
+                bound: 0.0,
+                floor: 0.0,
+            }],
+            delay: 0.0,
+        };
+        let got = single.response(2.0 * turns);
+        let alone = response(&h, turns);
+        assert!(
+            got.0 - alone.0 == 0.0 && got.1 - alone.1 == 0.0,
+            "d = {half}, t = {turns}: {got:?} against {alone:?}"
+        );
+        let error = (got.0 - real).hypot(got.1 - imaginary);
+        let bound = single.bound(2.0 * turns);
+        assert!(
+            error <= bound,
+            "d = {half}, t = {turns}: {got:?} errs by {error:e}, beyond {bound:e}"
+        );
+        worst = worst.at_least(error / bound);
+        count += 1;
+    }
+    assert!(count >= 140, "{count} responses");
+    println!("one stage's cascades: the worst {worst:.3} of the bound, over {count}");
+}
+
+#[test]
+fn a_cascade_s_bound_is_the_one_math_gives() {
+    for (rate, stages, passband, attenuation) in [
+        (44_100.0, 1, 19_845.0, 150.0),
+        (48_000.0, 2, 20_000.0, 170.0),
+        (96_000.0, 3, 20_000.0, 150.0),
+        (44_100.0, 6, 19_845.0, 170.0),
+    ] {
+        let c = cascade(rate, stages, passband, attenuation).expect("a cascade");
+        for frequency in [0.0, 1000.0, 0.8 * passband, 0.3 * rate, 0.75 * rate] {
+            let turns = frequency / rate;
+            let mut scale = 0.5;
+            let factors: Vec<((f64, f64), f64)> = c
+                .stages
+                .iter()
+                .rev()
+                .map(|stage| {
+                    let h = response(&stage.taps, turns * scale);
+                    scale *= 0.5;
+                    (h, stage_bound(&stage.taps, h))
+                })
+                .collect();
+            let expected = product_bound(&factors);
+            let got = c.bound(turns);
+            assert!(
+                (got - expected).abs() <= 8.0 * U * expected,
+                "{rate} Hz, {stages} stages, {frequency} Hz: {got:e} against {expected:e}"
+            );
+        }
+    }
+    let none = cascade(48_000.0, 0, 20_000.0, 150.0).expect("no stage");
+    assert_eq!(none.bound(0.3).to_bits(), 0.0_f64.to_bits());
+}

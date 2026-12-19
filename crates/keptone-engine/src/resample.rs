@@ -24,7 +24,8 @@
 //! The design of a part's output filters, [`Design`], also holds the
 //! equaliser's taps where one runs (§10.7), which `crate::equaliser` runs
 //! before the decimators, and gives the output's response that the alias
-//! metric takes (§16.1).
+//! metric takes (§16.1), with a bound of its error where the kernels' order is
+//! 0, which the spectra across rates take (§16.2).
 
 use keptone_math::eft::two_product;
 use keptone_math::{cos2pi, droop, halfband, kaiser, sin2pi, sinc};
@@ -33,6 +34,22 @@ use crate::binary64::{finite, scaled};
 use crate::configuration::{Configuration, Filter, Refusal};
 use crate::equaliser::{self, Equaliser};
 use crate::graph::alignment::need;
+
+/// u = 2⁻⁵³.
+const U: f64 = f64::EPSILON / 2.0;
+
+/// χ, the error of the rotation by the output's delay: its phase, at most half
+/// a turn, rounded once within u/2 of a turn, which turns it by at most πu,
+/// and `cos2pi` and `sin2pi` adding μ = 1.457u: πu + μ(1 + πu) = 4.599u, as
+/// `scripts/rounding_bounds.py` computes it for a chirp, raised.
+const ROTATION: f64 = 4.61 * U;
+
+/// p = (2 + u)u, a product of two complex numbers, two fused steps a part,
+/// over the product of their sizes, raised.
+const PRODUCT: f64 = 2.01 * U;
+
+/// 2⁻⁴⁰, of which a bound is raised for its own roundings.
+const MARGIN: f64 = f64::from_bits((1023 - 40) << 52);
 
 /// 2⁻⁵⁰⁰, `engine.flush_below`'s default, below which a state is flushed to 0
 /// (MATH §13.4) where a part's filters are given no other threshold.
@@ -530,6 +547,32 @@ impl Design {
         let phase = (high - high.round_ties_even()) + low;
         let (c, s) = (cos2pi(phase), sin2pi(phase));
         (h.0.mul_add(c, -(h.1 * s)), h.0.mul_add(s, h.1 * c))
+    }
+
+    /// A bound of the error of [`Design::response`] at t = `turns` (MATH §11.2):
+    /// at the kernels' order 0, where the response is the decimators' alone,
+    /// with b the cascade's bound at t, [`halfband::Cascade::bound`] or
+    /// [`kaiser::Cascade::bound`], and Ĥ its response as computed, |Ĥ| taken at
+    /// most |re| + |im|, the rotation by the delay within χ = 4.61u and the
+    /// fused product within p = (2 + u)u: b(1 + χ) + (|Ĥ| + b)χ + p|Ĥ|(1 + χ),
+    /// raised by 2⁻⁴⁰ for the bound's own roundings; 0 with no stage, where the
+    /// response is 1 exactly. +∞ where the order is above 0: no bound of the
+    /// kernels' droop and the equaliser's response is kept here, as no render
+    /// takes them, the engine refusing `adaa.order` above 0.
+    #[must_use]
+    pub fn response_bound(&self, turns: f64) -> f64 {
+        if self.order > 0 {
+            return f64::INFINITY;
+        }
+        let (h, bound) = match &self.cascade {
+            Cascade::None => return 0.0,
+            Cascade::Elliptic(cascade) => (cascade.response(turns), cascade.bound(turns)),
+            Cascade::Windowed(cascade) => (cascade.response(turns), cascade.bound(turns)),
+        };
+        let size = h.0.abs() + h.1.abs();
+        let total = bound.mul_add(1.0 + ROTATION, (size + bound) * ROTATION) + PRODUCT * size * (1.0 + ROTATION);
+        let raised = total.mul_add(MARGIN, total);
+        if raised.is_finite() { raised } else { f64::INFINITY }
     }
 
     /// The equaliser's design, where one runs (MATH §10.7).

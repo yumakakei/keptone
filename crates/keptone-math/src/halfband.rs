@@ -12,14 +12,15 @@
 //! selectivity or of its complement, whichever gives the smaller nome. Here
 //! are a stage's nome, the order that an attenuation asks of it, its
 //! coefficients, its delay at 0 Hz and its response, and the cascade of
-//! stages from the engine's rate to the host's, with its delay and its
-//! response.
+//! stages from the engine's rate to the host's, with its delay, its
+//! response and the bound of its response's error.
 
 use core::f64::consts::{FRAC_1_SQRT_2, LOG2_10};
 
 use crate::MinMax;
 use crate::exponential::{exp2, exp2m1};
 use crate::logarithm::{log2, log2p1};
+use crate::products;
 use crate::trig::{cos2pi, sin2pi};
 
 /// (π log₂ e)², correctly rounded: log₂ q · log₂ q′ for the nomes q and q′ of
@@ -347,10 +348,9 @@ impl Cascade {
     /// decimators' response that the alias metric takes (MATH §16.1): the
     /// product of its stages' [`response`]s from its last stage, stage j at
     /// t/2^(m−j+1) cycles per its input sample, as (real, imaginary) parts, 1
-    /// where there is no stage. Each stage, of size at most 1, is within its
-    /// bound, and each fused complex product adds 2u, so that the response is
-    /// within the sum of the stages' bounds and 2u for each product. It
-    /// allocates nothing.
+    /// where there is no stage, the first stage's response taken as it is and
+    /// each later one multiplied in by a fused product; [`Cascade::bound`]
+    /// bounds its error. It allocates nothing.
     #[must_use]
     pub fn response(&self, turns: f64) -> (f64, f64) {
         let mut out = (1.0_f64, 0.0_f64);
@@ -362,6 +362,32 @@ impl Cascade {
         }
         out
     }
+
+    /// A bound of the error of [`Cascade::response`] at t = `turns` (MATH
+    /// §11.2): with each stage's response Ĥⱼ as computed, its bound bⱼ,
+    /// ((σ + 2)n + 5.46)u/2 for its n coefficients as [`response`] has it, and
+    /// Mⱼ = |Ĥⱼ| + bⱼ, at least |Ĥⱼ| and |Hⱼ|, the m stages' product is within
+    /// ΠMⱼ(Σbⱼ/Mⱼ + (m − 1)p)(1 + 2mp), p = (2 + u)u a fused product's error,
+    /// raised by 2(4m + 8)u of itself for the bound's own roundings: 0 with no
+    /// stage, +∞ where the bound is not finite or that raise passes 1/4. It
+    /// allocates nothing.
+    #[must_use]
+    pub fn bound(&self, turns: f64) -> f64 {
+        let mut scale = 0.5;
+        products::bound(self.stages.iter().rev().map(|stage| {
+            let h = response(stage, turns * scale);
+            scale *= 0.5;
+            (h, response_bound(stage.len()))
+        }))
+    }
+}
+
+/// [`response`]'s bound for n coefficients, ((σ + 2)n + 5.46)u/2, σ = 24.2,
+/// as `scripts/rounding_bounds.py` computes it: n as binary64, exact below
+/// 2⁵³.
+fn response_bound(n: usize) -> f64 {
+    let n = whole_f64(u128::try_from(n).unwrap_or(u128::MAX));
+    26.2_f64.mul_add(n, 5.46) * (f64::EPSILON / 4.0)
 }
 
 /// The cascade of m = `stages` elliptic halfbands from 2ᵐfₛ to fₛ, fₛ =

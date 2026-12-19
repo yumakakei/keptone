@@ -12,12 +12,12 @@
 //! taps, Kaiser's estimates of its window and its length, the bound of its
 //! stopband by Szegő's inequality, its design for an attenuation and its
 //! response, and the cascade of stages from the engine's rate to the host's,
-//! with its delay and its response.
+//! with its delay, its response and the bound of its response's error.
 
 use core::f64::consts::{FRAC_1_PI, LOG2_10, TAU};
 
 use crate::eft::{two_product, two_sum};
-use crate::{MinMax, cos2pi, cosines, exp2, log2, sin2pi};
+use crate::{MinMax, cos2pi, cosines, exp2, log2, products, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -325,9 +325,9 @@ impl Cascade {
     /// decimators' response that the alias metric takes (MATH §16.1): the
     /// product of its stages' [`response`]s from its last stage, stage j at
     /// t/2^(m−j+1) cycles per its input sample, as (real, imaginary) parts, 1
-    /// where there is no stage. Each stage is within its bound, and each fused
-    /// complex product adds 2u, so that the response is within the sum of the
-    /// stages' bounds and 2u for each product. It allocates nothing.
+    /// where there is no stage, the first stage's response taken as it is and
+    /// each later one multiplied in by a fused product; [`Cascade::bound`]
+    /// bounds its error. It allocates nothing.
     #[must_use]
     pub fn response(&self, turns: f64) -> (f64, f64) {
         let mut out = (1.0_f64, 0.0_f64);
@@ -339,6 +339,40 @@ impl Cascade {
         }
         out
     }
+
+    /// A bound of the error of [`Cascade::response`] at t = `turns` (MATH
+    /// §11.2): with each stage's response Ĥⱼ as computed, its bound bⱼ,
+    /// u(8.8A + 3.5B) + 5.6u|H| as [`response`] has it, |H| at most |Ĥⱼ| and the
+    /// bound's first terms, and Mⱼ = |Ĥⱼ| + bⱼ, at least |Ĥⱼ| and |Hⱼ|, which a
+    /// stage's ripple may raise above 1, the m stages' product is within
+    /// ΠMⱼ(Σbⱼ/Mⱼ + (m − 1)p)(1 + 2mp), p = (2 + u)u a fused product's error,
+    /// raised by 2(4m + 8)u of itself for the bound's own roundings: 0 with no
+    /// stage, +∞ where the bound is not finite or that raise passes 1/4. It
+    /// allocates nothing.
+    #[must_use]
+    pub fn bound(&self, turns: f64) -> f64 {
+        let mut scale = 0.5;
+        products::bound(self.stages.iter().rev().map(|stage| {
+            let h = response(&stage.taps, turns * scale);
+            scale *= 0.5;
+            (h, response_bound(&stage.taps, h))
+        }))
+    }
+}
+
+/// [`response`]'s bound for these taps at a response Ĥ as computed:
+/// u(8.8A + 3.5B) + 5.6u|H|, A = Σ k|cₖ| and B = Σ|cₖ|, c₀ = h₀ and
+/// cₖ = 2hₖ, as `scripts/rounding_bounds.py` computes it; |H| taken at most
+/// |re| + |im| of Ĥ and the first terms, A and B raised by (d + 2)u for their
+/// sums' roundings.
+fn response_bound(taps: &[f64], h: (f64, f64)) -> f64 {
+    let (moments, sizes) = taps.iter().enumerate().fold((0.0_f64, 0.0_f64), |(a, b), (k, &tap)| {
+        let c = if k == 0 { tap.abs() } else { 2.0 * tap.abs() };
+        (whole_f64(u128::try_from(k).unwrap_or(u128::MAX)).mul_add(c, a), b + c)
+    });
+    let raise = whole_f64(u128::try_from(taps.len()).unwrap_or(u128::MAX)).mul_add(U, 1.0 + U);
+    let zero_phase = U * 8.8_f64.mul_add(moments, 3.5 * sizes) * raise;
+    zero_phase + 5.6 * U * (h.0.abs() + h.1.abs() + zero_phase)
 }
 
 /// The cascade of m = `stages` Kaiser-windowed halfbands from 2ᵐfₛ to fₛ, fₛ =

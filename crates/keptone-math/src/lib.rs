@@ -38,16 +38,16 @@
 //! spectra, and the first bins of a transform of any length, with a bound of
 //! their error, for the spectra across rates (MATH §12.6, §12.7, §16), in
 //! [`fft`]; and the nome, the order, the coefficients, the delay and the
-//! response of the decimators' elliptic halfbands and their cascade (MATH
-//! §11.2), in [`halfband`], and the taps, the stopband's bound, the design and
-//! the response of their Kaiser-windowed halfbands and their cascade, in
-//! [`kaiser`]; and the equaliser of the kernels' droop (MATH §10.7), its
-//! target, the function it fits, its coefficients and the check that attests
-//! them, its taps with the bounds of their rounding and of those left out, its
-//! design and its response, and the rule by which `auto` takes it, in
-//! [`droop`]; and the lesser and the greater of two numbers with −0 below +0,
-//! which every crate takes in place of `f64::min` and `f64::max`, in
-//! [`MinMax`].
+//! response of the decimators' elliptic halfbands and their cascade, with the
+//! bound of the cascade's response (MATH §11.2), in [`halfband`], and the taps,
+//! the stopband's bound, the design and the response of their Kaiser-windowed
+//! halfbands and their cascade, with the same bound, in [`kaiser`]; and the
+//! equaliser of the kernels' droop (MATH §10.7), its target, the function it
+//! fits, its coefficients and the check that attests them, its taps with the
+//! bounds of their rounding and of those left out, its design and its response,
+//! and the rule by which `auto` takes it, in [`droop`]; and the lesser and the
+//! greater of two numbers with −0 below +0, which every crate takes in place of
+//! `f64::min` and `f64::max`, in [`MinMax`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use
@@ -77,6 +77,7 @@ pub mod kapteyn;
 pub mod kepler;
 mod logarithm;
 pub mod minmax;
+mod products;
 pub mod quadrature;
 mod sinc;
 mod trig;
