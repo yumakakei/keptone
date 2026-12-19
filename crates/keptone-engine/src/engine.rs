@@ -22,7 +22,11 @@
 //! (§11.2), where the output adds the parts in the order of their indices
 //! (§14); then the tiny states of the voices' feedback are set to 0 (§13.4),
 //! as the equaliser and the decimators set theirs at each of their own
-//! samples.
+//! samples. Under no kernel, where `output.discontinuity_reach` R is above 0,
+//! each part band-limits its voices' discontinuities (§10.10): an event that
+//! changes a voice adds the residuals of its jumps, the voice's jets just after
+//! it less those just before, to the part's ring of the samples that its output
+//! has yet to take, and the output takes each sample's with its voices' sum.
 //! Nothing happens at a block's boundary, so that a render does not depend on
 //! how the host splits its samples into blocks.
 //!
@@ -39,6 +43,7 @@
 //! in its place: the part's voices go on under it as §4.7 and §8.3 say.
 
 use keptone_math::MinMax;
+use keptone_math::bandlimited::corrections;
 use keptone_math::kapteyn::Table;
 use keptone_model::dx7ii::Index;
 use keptone_model::part;
@@ -49,6 +54,7 @@ use crate::compile::{CompiledFunction, CompiledPart};
 use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control::{self, Limited, Source};
 use crate::equaliser::Equaliser;
+use crate::jet::Jet;
 use crate::lfo::Lfo;
 use crate::pieces::{Portamento, copied};
 use crate::pitch::{TwelveTet, transposed_key};
@@ -412,6 +418,87 @@ struct Output {
     silent: f64,
 }
 
+/// The residuals of a part's discontinuities that its output has yet to take
+/// (MATH §10.10): a ring of sₒᵤₜ + R + 1 engine samples, from the instant that
+/// the output evaluates to R after the last instant walked, none where R is 0,
+/// and the last sample that a residual has reached.
+#[derive(Debug, Clone)]
+struct Residuals {
+    /// The ring, each sample at its index modulo the ring's length.
+    values: Vec<f64>,
+    /// The last sample that a residual has reached, none before the first.
+    until: Option<u64>,
+}
+
+impl Residuals {
+    /// The residuals of a discontinuity at an instant t₀ = (m + φ)h whose jumps
+    /// of value, slope and curvature, J₀, J₁ and J₂, are a jet's, added to the
+    /// samples from m + 1 − R to m + R: J₀E₀ + J₁E₁ + J₂E₂ of each sample's
+    /// windowed residuals, which `entries`, room for the 2R of them, takes from
+    /// [`corrections`], time counting engine samples; those before the engine's
+    /// first sample are left out. Nothing where R is 0.
+    fn add(&mut self, at: Instant, jumps: Jet, entries: &mut [[f64; 3]]) {
+        let reach = u64::try_from(entries.len() / 2).unwrap_or(u64::MAX);
+        let length = u64::try_from(self.values.len()).unwrap_or(u64::MAX);
+        if reach == 0 || length == 0 {
+            return;
+        }
+        corrections(at.fraction(), entries);
+        let first = at.sample().saturating_add(1);
+        for (j, entry) in (0_u64..).zip(entries.iter()) {
+            let Some(sample) = first.saturating_add(j).checked_sub(reach) else {
+                continue;
+            };
+            let index = usize::try_from(sample % length).unwrap_or(0);
+            let residual = jumps
+                .value
+                .mul_add(entry[0], jumps.slope.mul_add(entry[1], jumps.curvature * entry[2]));
+            self.values[index] = finite(self.values[index] + finite(residual));
+        }
+        let last = at.sample().saturating_add(reach);
+        self.until = Some(self.until.map_or(last, |until| until.max(last)));
+    }
+
+    /// The residuals at a sample, taken: its place in the ring is set to 0 for
+    /// the sample that it holds next. 0 where R is 0.
+    fn take(&mut self, sample: u64) -> f64 {
+        let length = u64::try_from(self.values.len()).unwrap_or(u64::MAX);
+        if length == 0 {
+            return 0.0;
+        }
+        let index = usize::try_from(sample % length).unwrap_or(0);
+        core::mem::replace(&mut self.values[index], 0.0)
+    }
+
+    /// Whether a residual reaches a sample at or after this one.
+    fn pending(&self, sample: u64) -> bool {
+        self.until.is_some_and(|until| until >= sample)
+    }
+}
+
+/// An event that acts on a voice at an instant, `act`, and the jumps that it
+/// makes there, the voice's jets just after it less those just before (MATH
+/// §10.10), added to its part's residuals: nothing more where R is 0, `entries`
+/// empty, or where the engine does not compute either jet.
+fn changed(
+    voice: &mut Voice,
+    at: Instant,
+    context: &Context<'_>,
+    residuals: &mut Residuals,
+    entries: &mut [[f64; 3]],
+    act: impl FnOnce(&mut Voice),
+) {
+    if entries.is_empty() {
+        act(voice);
+        return;
+    }
+    let before = voice.jets(at, context);
+    act(voice);
+    if let (Some(before), Some(after)) = (before, voice.jets(at, context)) {
+        residuals.add(at, after - before, entries);
+    }
+}
+
 /// A part of the engine (MATH §13.5).
 #[derive(Debug, Clone)]
 struct PartState {
@@ -423,6 +510,8 @@ struct PartState {
     mono: Mono,
     /// Its output's filters.
     output: Output,
+    /// The residuals of its discontinuities that its output has yet to take.
+    residuals: Residuals,
 }
 
 impl PartState {
@@ -495,6 +584,15 @@ fn moved(
 /// note and its room for so many Kapteyn coefficients and substeps and the
 /// records of so many samples (MATH §10.5, §13.1): [`Refusal::Memory`] where
 /// the memory cannot be had.
+/// A vector of so many copies of a value, its memory taken now, or the refusal
+/// where it cannot be had.
+fn zeros<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Refusal> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).map_err(|_| Refusal::Memory)?;
+    values.resize(count, value);
+    Ok(values)
+}
+
 fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) -> Result<Vec<Slot>, Refusal> {
     let mut slots = Vec::new();
     slots
@@ -580,6 +678,9 @@ pub struct Engine {
     /// The order of the notes that have started and the keys that have been
     /// released, which the stealing policies compare.
     order: u64,
+    /// Room for the 2R windowed residuals of a discontinuity (MATH §10.10),
+    /// none where R is 0 or a kernel takes the jumps.
+    entries: Vec<[f64; 3]>,
 }
 
 impl Engine {
@@ -617,6 +718,19 @@ impl Engine {
             .ok()
             .and_then(|delay| delay.checked_add(1))
             .ok_or(Refusal::Memory)?;
+        // The residuals' ring of sₒᵤₜ + R + 1 samples and the room for a
+        // discontinuity's 2R, under no kernel (MATH §10.10).
+        let reach = if configuration.kernel.order == 0 {
+            configuration.reach
+        } else {
+            0
+        };
+        let length = if reach == 0 {
+            0
+        } else {
+            depth.checked_add(reach).ok_or(Refusal::Memory)?
+        };
+        let entries = zeros(reach.checked_mul(2).ok_or(Refusal::Memory)?, [0.0; 3])?;
         let mut built = Vec::new();
         built
             .try_reserve_exact(configuration.part_count)
@@ -673,6 +787,10 @@ impl Engine {
                 slots,
                 mono,
                 output,
+                residuals: Residuals {
+                    values: zeros(length, 0.0)?,
+                    until: None,
+                },
             });
         }
         Ok(Self {
@@ -691,6 +809,7 @@ impl Engine {
             master_tune: 0.0,
             pool: 0,
             order: 0,
+            entries,
         })
     }
 
@@ -722,14 +841,20 @@ impl Engine {
     }
 
     /// Whether its output gives 0 until a voice sounds: no voice's record that
-    /// its evaluation has yet to take sounds, and every part's equaliser and
-    /// decimators hold 0 (MATH §13.4, §14).
+    /// its evaluation has yet to take sounds, every part's equaliser and
+    /// decimators hold 0, and no residual of a discontinuity reaches an
+    /// instant that the output has yet to take (MATH §10.10, §13.4, §14).
     #[must_use]
     pub fn quiet(&self) -> bool {
+        let next = self.sample.checked_sub(self.delay);
         self.parts.iter().all(|part| {
             part.output.equaliser.holds_zero()
                 && part.output.decimators.holds_zero()
                 && part.slots.iter().all(|slot| slot.voice.quiet())
+                && part
+                    .residuals
+                    .until
+                    .is_none_or(|until| next.is_some_and(|next| until < next))
         })
     }
 
@@ -1254,9 +1379,15 @@ impl Engine {
             master_tune,
             order,
             pool,
+            entries,
             ..
         } = self;
-        let PartState { controls, slots, .. } = &mut parts[part];
+        let PartState {
+            controls,
+            slots,
+            residuals,
+            ..
+        } = &mut parts[part];
         if configuration.lfo_scope == LfoScope::Part {
             let lfo = &controls.compiled.patch.lfo;
             let (sync, delay) = (lfo.sync, lfo.delay);
@@ -1270,7 +1401,9 @@ impl Engine {
             velocity,
             per_note: 0.0,
         };
-        held.voice.key_on(at, note, portamento, nth, &context);
+        changed(&mut held.voice, at, &context, residuals, entries, |voice| {
+            voice.key_on(at, note, portamento, nth, &context);
+        });
         held.identity = Some(identity);
         held.down = true;
         held.sustained = false;
@@ -1400,9 +1533,15 @@ impl Engine {
             parts,
             master_tune,
             order,
+            entries,
             ..
         } = self;
-        let PartState { controls, slots, .. } = &mut parts[part];
+        let PartState {
+            controls,
+            slots,
+            residuals,
+            ..
+        } = &mut parts[part];
         let held = &mut slots[slot];
         held.down = false;
         held.released = *order;
@@ -1411,7 +1550,9 @@ impl Engine {
             held.sustained = true;
         } else {
             let context = controls.context(configuration, shared, *master_tune);
-            held.voice.key_off(at, &context);
+            changed(&mut held.voice, at, &context, residuals, entries, |voice| {
+                voice.key_off(at, &context);
+            });
         }
     }
 
@@ -1423,9 +1564,15 @@ impl Engine {
             shared,
             parts,
             master_tune,
+            entries,
             ..
         } = self;
-        let PartState { controls, slots, .. } = &mut parts[part];
+        let PartState {
+            controls,
+            slots,
+            residuals,
+            ..
+        } = &mut parts[part];
         controls.sustain = on;
         if on {
             return;
@@ -1433,7 +1580,9 @@ impl Engine {
         let context = controls.context(configuration, shared, *master_tune);
         for held in slots.iter_mut().filter(|slot| slot.sustained) {
             held.sustained = false;
-            held.voice.key_off(at, &context);
+            changed(&mut held.voice, at, &context, residuals, entries, |voice| {
+                voice.key_off(at, &context);
+            });
         }
     }
 
@@ -1441,15 +1590,16 @@ impl Engine {
     /// §11.2, §14): each voice records the instant, and is evaluated at the
     /// output's instant, sₒᵤₜ engine samples before, from its record there, a
     /// fading voice's output scaled by its fade there; each part sums its voices
-    /// in the order of its slots and takes the sum through its equaliser and
-    /// its decimators; and
+    /// in the order of its slots, adds its discontinuities' residuals there
+    /// (§10.10), and takes the sum through its equaliser and its decimators; and
     /// where they give a host sample, the output is `output.gain` times each
     /// part's, added in the order of the parts' indices, each product and sum
     /// no further than binary64's largest finite number. Before the output's
     /// instant reaches the engine's first sample, the voices give nothing. A
     /// part's equaliser and decimators are set to 0 once it has been silent at the output's
     /// instant for ⌈`engine.idle_s`·fₑ⌉ engine samples, at least one, each of
-    /// its voices silent or ended (§13.4).
+    /// its voices silent or ended and no residual reaching the output's instant
+    /// or one after it (§13.4).
     fn output(&mut self, at: Instant) -> Option<f64> {
         let Self {
             configuration,
@@ -1467,6 +1617,7 @@ impl Engine {
                 controls,
                 slots,
                 output: pipe,
+                residuals,
                 ..
             } = part;
             let context = controls.context(configuration, shared, *master_tune);
@@ -1478,7 +1629,11 @@ impl Engine {
                 };
                 sum = finite(sum + slot.voice.evaluate(evaluated, &context));
             }
-            let silent = slots.iter().all(|slot| slot.voice.silent());
+            if let Some(evaluated) = evaluated {
+                sum = finite(sum + residuals.take(evaluated.sample()));
+            }
+            let silent = slots.iter().all(|slot| slot.voice.silent())
+                && evaluated.is_none_or(|evaluated| !residuals.pending(evaluated.sample()));
             pipe.silent = if silent { pipe.silent + 1.0 } else { 0.0 };
             let given = pipe.decimators.push(pipe.equaliser.push(sum));
             if pipe.silent >= idle.at_least(1.0) {

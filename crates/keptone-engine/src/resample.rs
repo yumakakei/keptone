@@ -411,7 +411,9 @@ enum Cascade {
 impl Design {
     /// The design of a configuration's output filters: its equaliser's, as
     /// [`equaliser::design`] gives it, and its decimators'. With s the need in
-    /// engine samples, half of [`need`]'s half samples rounded up: under `iir`
+    /// engine samples, half of [`need`]'s half samples rounded up, or under no
+    /// kernel the reach R of the discontinuities' ring where that is more
+    /// (MATH §10.5, §10.10): under `iir`
     /// the decimators' delay is their group delay at 0 Hz rounded to a whole
     /// host sample, so that sₒᵤₜ = M⌈s/M⌉ and Nₗₐₜ that sample and ⌈s/M⌉;
     /// under `fir` it is Σⱼ dⱼ/2^(m−j+1) host samples, which with
@@ -438,7 +440,12 @@ impl Design {
     fn decimated(configuration: &Configuration) -> Option<Self> {
         let (host, stages) = (configuration.host_rate, configuration.stages);
         let (passband, attenuation) = (configuration.passband_hz, configuration.stopband_db);
-        let least = need(configuration.operators, configuration.kernel)?.div_ceil(2);
+        let kernels = need(configuration.operators, configuration.kernel)?.div_ceil(2);
+        let least = if configuration.kernel.order == 0 {
+            kernels.max(u64::try_from(configuration.reach).ok()?)
+        } else {
+            kernels
+        };
         let order = u32::from(configuration.kernel.order);
         if stages == 0 {
             return Some(Self {

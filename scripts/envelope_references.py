@@ -70,7 +70,9 @@ HEADER = """\
 #   change sample R1 R2 R3 R4 L1 L2 L3 L4 KRS key
 #   end segment, then the instant in samples as a double-double and the bound
 #     of its error
-#   level sample, then T as a double-double and the bound of its error
+#   level sample, then T as a double-double and the bound of its error, and
+#     its slope and its curvature in time on the side after the sample, each
+#     as a double-double and the bound of its error
 #   silent sample
 """
 
@@ -182,6 +184,42 @@ class Law:
             return self.to[0], max(moved_error, self.to[1])
         return risen, moved_error
 
+    def jet(self, progress: mpmath.mpf, error: mpmath.mpf) -> tuple[Level, Level, Level]:
+        """The level after a progress, as level() gives it, with its slope and its curvature in the
+        progress on the side after it and the bounds of keptone-engine's errors (MATH §10.10): a
+        fall's -1 and 0 above its target and 0 and 0 at it; an attack's (T* - T)/256 and
+        -(T* - T)/256^2 below the knee, the difference within u and the quotients exact, 1 and 0
+        from the knee on, and 0 and 0 at its target; a still level's 0 and 0. Where the level
+        lies within its error of the target or of the knee, where the slope or the curvature
+        changes, the bound takes either side."""
+        u = ulps()
+        zero = (mpmath.mpf(0), mpmath.mpf(0))
+        level = self.level(progress, error)
+        if self.kind == "still" or level[0] is None:
+            return level, zero, zero
+        spread = level[1]
+        if self.kind == "fall":
+            fallen = self.start[0] - progress
+            at_target = self.to[0] is not None and fallen <= self.to[0]
+            slope = mpmath.mpf(0) if at_target else mpmath.mpf(-1)
+            near = self.to[0] is not None and abs(fallen - self.to[0]) <= spread
+            return level, (slope, mpmath.mpf(1) if near else mpmath.mpf(0)), zero
+        risen = attack(self.start[0], progress)
+        below = (ASYMPTOTE - risen) / 256
+        below_error = spread / 256 + u * abs(below)
+        if risen >= self.to[0]:
+            slope, curvature = zero, zero
+        elif risen >= KNEE:
+            slope, curvature = (mpmath.mpf(1), mpmath.mpf(0)), zero
+        else:
+            slope, curvature = (below, below_error), (-below / 256, below_error / 256)
+        if abs(risen - self.to[0]) <= spread:
+            slope = (slope[0], slope[1] + abs(below) + below_error + 1)
+            curvature = (curvature[0], curvature[1] + (abs(below) + below_error) / 256)
+        if abs(risen - KNEE) <= spread:
+            curvature = (curvature[0], curvature[1] + (abs(below) + below_error) / 256)
+        return level, slope, curvature
+
 
 def own_law(start: Level, to: Level, *, jumps: bool) -> Law:
     """The law of a segment that the DX7 does not see rise: its own level's, toward its own target."""
@@ -233,6 +271,26 @@ class Envelope:
             return value, error
         moved = value + (offset - self.offset)
         return moved, error + ulps() * abs(moved)
+
+    def jet(self, at: mpmath.mpf, offset: mpmath.mpf) -> tuple[Level, Level, Level]:
+        """T at an instant at an offset, as level() gives it, with its slope and its curvature in
+        time on the side after the instant and their errors (MATH §10.10): the law's in the
+        progress times the step and the step's square, the step within its relative error, its
+        square and each product within u more."""
+        u = ulps()
+        level, slope, curvature = self.law.jet(*self.progress(at))
+        zero = (mpmath.mpf(0), mpmath.mpf(0))
+        if level[0] is None:
+            return level, zero, zero
+        if offset != self.offset:
+            moved = level[0] + (offset - self.offset)
+            level = (moved, level[1] + u * abs(moved))
+        step, step_error = self.step
+        in_time = slope[0] * step
+        slope_error = slope[1] * step + abs(in_time) * (step_error + u)
+        squared = curvature[0] * step * step
+        curvature_error = curvature[1] * step * step + abs(squared) * (2 * step_error + 2 * u)
+        return level, (in_time, slope_error), (squared, curvature_error)
 
     def end(self) -> tuple[mpmath.mpf, mpmath.mpf] | None:
         """The instant at which the segment ends, with its error, or None."""
@@ -470,11 +528,20 @@ def run(scenario: tuple[list[float], dict, dict, list[Line]], evaluations: list[
                 envelope.change(at, changed, event[11])
         end_up_to(sample)
         if sample in evaluations:
-            value, error = envelope.level(mpmath.mpf(sample), offset)
+            (value, error), slope, curvature = envelope.jet(mpmath.mpf(sample), offset)
             lines.append(
                 ["silent", float(sample)]
                 if value is None
-                else ["level", float(sample), *double_double(value), float(error)]
+                else [
+                    "level",
+                    float(sample),
+                    *double_double(value),
+                    float(error),
+                    *double_double(slope[0]),
+                    float(slope[1]),
+                    *double_double(curvature[0]),
+                    float(curvature[1]),
+                ]
             )
     return lines, ends
 

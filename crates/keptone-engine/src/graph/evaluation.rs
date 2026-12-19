@@ -49,6 +49,7 @@ use crate::binary64::{count_f64, finite, same};
 use crate::compile::FeedbackEdge;
 use crate::configuration::{Feedback, FeedbackModel};
 use crate::feedback::{self, Band, Fed};
+use crate::jet::Jet;
 use crate::pieces::copied;
 
 /// A feedback stage's lag of the relaxation over an engine sample (MATH §9.6):
@@ -1017,6 +1018,55 @@ impl Plan {
         self.carriers
             .iter()
             .fold(0.0, |sum, &carrier| finite(sum + outputs[carrier]))
+    }
+
+    /// The operators' outputs and the carriers' sum at an instant as jets, on
+    /// one side of it (MATH §10.10), each operator's θ and g as jets by `at`:
+    /// y = g·sin 2π(θ + μ), μ the sum of its modulators' outputs, into
+    /// `outputs` by the operators' indices, the components in their order;
+    /// a silent component's operators 0, and a feedback component's at κ = 0
+    /// alike in its order, its feedback edge adding nothing. None where a
+    /// feedback component's κ is another, whose loop's jets the engine does
+    /// not compute yet, where `at` gives none for an operator, or where
+    /// `outputs` holds fewer operators than the plan.
+    pub fn jets(&self, at: impl Fn(usize) -> Option<(Jet, Jet)>, outputs: &mut [Jet]) -> Option<Jet> {
+        if outputs.len() < self.operators() {
+            return None;
+        }
+        for stage in &self.stages {
+            match stage {
+                Stage::Operator(k) => outputs[*k] = self.jet(*k, at(*k)?, outputs),
+                Stage::Silent(operators) => {
+                    for &k in operators.of(&self.members) {
+                        outputs[k] = Jet::ZERO;
+                    }
+                }
+                Stage::Feedback(stage) if stage.kappa == 0.0 => {
+                    for &k in self.order(stage) {
+                        outputs[k] = self.jet(k, at(k)?, outputs);
+                    }
+                }
+                Stage::Feedback(_) => return None,
+            }
+        }
+        Some(
+            self.carriers
+                .iter()
+                .fold(Jet::ZERO, |sum, &carrier| sum + outputs[carrier]),
+        )
+    }
+
+    /// Operator k's output as a jet from its θ and g, its modulators' outputs
+    /// in `outputs`, a feedback edge's term left out: μ summed first, in the
+    /// modulators' order, and θ + μ then, as [`Plan::output`] sums them, so that
+    /// the jet's value is the output's.
+    fn jet(&self, k: usize, (phase, gain): (Jet, Jet), outputs: &[Jet]) -> Jet {
+        let mu = self
+            .modulators_of(k)
+            .iter()
+            .filter(|modulator| !modulator.feedback)
+            .fold(Jet::ZERO, |sum, modulator| sum + outputs[modulator.from]);
+        gain * (phase + mu).sine_and_cosine().0
     }
 
     /// The operators' outputs, into `outputs` by their indices, and the

@@ -245,6 +245,15 @@ impl Feedback {
     }
 }
 
+/// `output.carrier_normalization`.
+fn normalization(settings: &Settings) -> Normalization {
+    match choice(settings, "output.carrier_normalization") {
+        0 => Normalization::None,
+        1 => Normalization::Count,
+        _ => Normalization::SqrtCount,
+    }
+}
+
 /// The first setting, in MATH §17's order, whose value the engine does not
 /// compute yet (DESIGN §16): each of these four must have the one value that
 /// it computes, `output.discontinuity_reach` 0 until the engine adds the
@@ -468,6 +477,10 @@ pub struct Configuration {
     pub output_gain: f64,
     /// `output.carrier_normalization`.
     pub normalization: Normalization,
+    /// `output.discontinuity_reach`, R, the engine samples on either side of a
+    /// discontinuity over which a part band-limits it (MATH §10.10), 0 while
+    /// the engine refuses the values above it.
+    pub reach: usize,
     /// `output.channels`.
     pub channels: Channels,
 }
@@ -577,11 +590,8 @@ impl Configuration {
                 _ => FunctionSource::Part,
             },
             output_gain: number(settings, "output.gain", 0.5),
-            normalization: match choice(settings, "output.carrier_normalization") {
-                0 => Normalization::None,
-                1 => Normalization::Count,
-                _ => Normalization::SqrtCount,
-            },
+            normalization: normalization(settings),
+            reach: count(settings, "output.discontinuity_reach", 0),
             channels: match choice(settings, "output.channels") {
                 0 => Channels::Stereo,
                 _ => Channels::Mono,

@@ -41,13 +41,14 @@ use keptone_math::eft::two_sum;
 use keptone_math::quadrature::Rule;
 
 use crate::binary64::{count_f64, finite};
+use crate::jet::Jet;
 use crate::level::{envelope as envelope_level, total};
 use crate::pieces::{Budget, Keys};
 use crate::pitch::phase::gauss_instants;
 use crate::time::Instant;
 
 use super::progress::{Rates, Reach, advance};
-use super::{FLOOR, RateLaw, attack, attack_progress, jump, rate, speed, wait};
+use super::{FLOOR, RateLaw, attack, attack_progress, attack_slopes, jump, rate, speed, wait};
 
 /// The most segments that end within one sample: segments 0, 1 and 2 to the
 /// hold, or segment 3 to the rest, and one more for a key-on's.
@@ -135,6 +136,33 @@ impl Law {
                 Some(to.map_or(fallen, |to| fallen.at_least(to)))
             }
             Self::Rise { from, to } => Some(attack(from, progress).at_most(to)),
+        }
+    }
+
+    /// The level after a progress of 0 or more, as [`Law::level`] gives it,
+    /// with its slope and curvature in the progress on the side after it
+    /// (MATH §10.10): a fall's −1 and 0 above its target and 0 and 0 at it and
+    /// from there on; an attack's as [`attack_slopes`] gives them below its
+    /// target and 0 and 0 at it; a still level's 0 and 0.
+    fn jet(self, progress: f64) -> Option<(f64, f64, f64)> {
+        match self {
+            Self::Still(level) => level.map(|level| (level, 0.0, 0.0)),
+            Self::Fall { from, to } => {
+                let fallen = finite(from - progress);
+                Some(match to {
+                    Some(to) if fallen <= to => (to, 0.0, 0.0),
+                    _ => (fallen, -1.0, 0.0),
+                })
+            }
+            Self::Rise { from, to } => {
+                let level = attack(from, progress);
+                Some(if level >= to {
+                    (to, 0.0, 0.0)
+                } else {
+                    let (slope, curvature) = attack_slopes(level);
+                    (level, slope, curvature)
+                })
+            }
         }
     }
 }
@@ -287,6 +315,22 @@ impl Envelope {
     pub fn level(&self, at: Instant, offset: f64) -> Option<f64> {
         let level = self.piece.law.level(self.progress(at));
         level.map(|level| finite(level + (offset - self.offset)))
+    }
+
+    /// T at an instant at or after its piece's start, at the offset O there, as
+    /// [`Envelope::level`] gives it, with its slope and curvature in time on
+    /// the side after the instant (MATH §10.10): its law's in the progress
+    /// times its step and the step's square, the step holding still over its
+    /// piece; none where it is silent.
+    #[must_use]
+    pub fn jet(&self, at: Instant, offset: f64) -> Option<Jet> {
+        let (level, slope, curvature) = self.piece.law.jet(self.progress(at))?;
+        let step = self.piece.step;
+        Some(Jet {
+            value: finite(level + (offset - self.offset)),
+            slope: finite(slope * step),
+            curvature: finite(curvature * finite(step * step)),
+        })
     }
 
     /// The instant at which its segment ends, where the DX7's level has reached

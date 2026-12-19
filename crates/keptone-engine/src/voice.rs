@@ -23,7 +23,10 @@
 //! [`Voice::key_on`], [`Voice::key_off`], [`Voice::switch`], and
 //! [`Voice::change`], a new patch of its part. Then
 //! [`Voice::output`] gives the voice's output there, its carriers' sum as
-//! `output.carrier_normalization` scales it (§14).
+//! `output.carrier_normalization` scales it (§14). [`Voice::jets`] gives that
+//! output with its first two derivatives in time, which the engine takes just
+//! before and just after an event to band-limit the jumps that the event
+//! makes (§10.10).
 //!
 //! An operator's gain at an instant is its envelope's level T with its offset
 //! O (§3.3), 0 where that lies below the end level of `eg.end_db` (§4.6,
@@ -36,6 +39,8 @@
 //! pitch (§2.3). Under 12-TET, milestone M3's only tuning, both forms of
 //! `tuning.modulation` give these intervals (§2.1). tests/voice.rs checks the
 //! voice against the laws that it composes, each of which its own tests check.
+
+use core::f64::consts::LN_2;
 
 use keptone_math::MinMax;
 use keptone_math::eft::two_product;
@@ -52,6 +57,7 @@ use crate::control::{Limited, kept, lowering, modulation};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, ENDS, End, Envelope, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
+use crate::jet::Jet;
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
@@ -174,6 +180,19 @@ impl Ramp {
         } else {
             (self.from - moved).at_least(0.0)
         }
+    }
+
+    /// The factor at an instant as a jet on the side after it (MATH §10.10):
+    /// its slope ±1/glide while it moves toward 1 or 0, and 0 once it is there
+    /// or where it acts at once.
+    fn jet(&self, at: Instant, glide: f64) -> Jet {
+        let factor = self.factor(at, glide);
+        let moving = glide > 0.0 && if self.on { factor < 1.0 } else { factor > 0.0 };
+        if !moving {
+            return Jet::constant(factor);
+        }
+        let step = finite(1.0 / glide);
+        Jet::line(factor, if self.on { step } else { -step })
     }
 }
 
@@ -782,6 +801,79 @@ impl State {
         (operator.phase.turns(), self.gain(k, operator, at, motion, context))
     }
 
+    /// An operator's θ in turns and its gain g at an instant as jets on the side
+    /// after it (MATH §10.10), from a state of it and of what moves the pitch at
+    /// or before the instant: θ as [`State::value`] gives it, its slope the
+    /// operator's frequency in cycles a sample with its sign, its curvature
+    /// that times ln 2 times the pitch's slope, the pitch envelope's while it
+    /// moves; g as [`State::gain`] gives it, of its level's jet
+    /// ([`Envelope::jet`]) at its offset, lowered by the amplitude modulation,
+    /// through the gain law and times its switch's factor. None where the
+    /// pitch takes a glide or the LFO, where the amplitude modulation moves the
+    /// level, where a change's ramp moves the offset, or where the pitch
+    /// envelope moves the rates' key or the offset, whose jets the engine does
+    /// not compute yet.
+    fn jets(
+        &self,
+        k: usize,
+        operator: &Operator,
+        at: Instant,
+        motion: Motion,
+        context: &Context<'_>,
+    ) -> Option<(Jet, Jet)> {
+        let (patch, configuration) = (context.patch, context.configuration);
+        let compiled = &patch.operators[k];
+        let lfo_moves =
+            patch.pitch_sensitivity != 0.0 && (patch.lfo.pitch_depth != 0.0 || context.pitch_controllers.value != 0.0);
+        let moved = motion.at(at, context);
+        let gliding = matches!(moved.portamento, Portamento::Glide(_)) && moved.portamento.octaves(at) != 0.0;
+        if lfo_moves || gliding {
+            return None;
+        }
+        let envelope = &moved.envelope;
+        let slope = if envelope.slope() != 0.0 && envelope.corner().is_none_or(|corner| at < corner) {
+            envelope.slope()
+        } else {
+            0.0
+        };
+        let (ratio, slope) = match compiled.mode {
+            Mode::Ratio => (finite(compiled.ratio / configuration.sample_rate), slope),
+            Mode::Fixed => (finite(1.0 / configuration.sample_rate), 0.0),
+        };
+        let speed = frequency(ratio, self.pitch_from(k, at, motion, context));
+        let phase = Jet {
+            value: operator.phase.turns(),
+            slope: speed,
+            curvature: finite(finite(speed * LN_2) * slope),
+        };
+        let moves_key = slope != 0.0
+            && (configuration.rate_key == RateKey::Frequency || configuration.scaling_key == ScalingKey::Pitch);
+        let ramping = operator
+            .ramp
+            .is_some_and(|ramp| ramp.progress(at, glide(context)) < 1.0);
+        let amplitude_moves = compiled.amplitude_sensitivity != 0.0
+            && (patch.lfo.amplitude_depth != 0.0 || context.amplitude_controllers.value != 0.0);
+        if moves_key || ramping || amplitude_moves {
+            return None;
+        }
+        let level = self
+            .offset_at(k, at, motion, context)
+            .and_then(|offset| operator.envelope.jet(at, offset));
+        let Some(level) = level.filter(|level| level.value >= end_level(configuration.end_db)) else {
+            return Some((phase, Jet::ZERO));
+        };
+        let lfo = self.lfo(context);
+        let depth = modulation(patch.lfo.amplitude_depth, lfo.fade(at), context.amplitude_controllers);
+        let wave = lfo.wave(at, patch.lfo.wave);
+        let lowered = lowering(
+            configuration.am_max_steps,
+            compiled.amplitude_sensitivity,
+            kept(context.bias, depth, wave),
+        );
+        let gain = (level - Jet::constant(lowered)).gain() * operator.switch.jet(at, glide(context));
+        Some((phase, gain))
+    }
+
     /// Its operators' θ and g at τ samples into the last sample that it
     /// integrated, into `out` (see [`Voice::within`]).
     fn within(&mut self, samples: f64, out: &mut [(f64, f64)], context: &Context<'_>) {
@@ -1057,6 +1149,17 @@ pub(crate) fn faded(start: Instant, at: Instant, glide: f64) -> f64 {
     (1.0 - at.samples_since(start).at_least(0.0) / glide).at_least(0.0)
 }
 
+/// A taken voice's fade at an instant as a jet on the side after it (MATH
+/// §10.10): its slope −1/glide while it falls, 0 once it has reached 0.
+fn faded_jet(start: Instant, at: Instant, glide: f64) -> Jet {
+    let factor = faded(start, at, glide);
+    if factor > 0.0 {
+        Jet::line(factor, finite(-1.0 / glide))
+    } else {
+        Jet::constant(factor)
+    }
+}
+
 /// A voice's operators' outputs under a kernel, into `outputs`, and the
 /// carriers' sum, each component at its own instant from the records of a
 /// ring that follow the output's instant `at`, `last` the latest recorded, a
@@ -1328,6 +1431,9 @@ pub struct Voice {
     recorded: Option<u64>,
     /// The sample of its last evaluation.
     evaluated: Option<u64>,
+    /// Its operators' outputs as jets at the instant of its last jets
+    /// ([`Voice::jets`]).
+    jets: Vec<Jet>,
 }
 
 impl Voice {
@@ -1385,6 +1491,7 @@ impl Voice {
             fading: None,
             recorded: None,
             evaluated: None,
+            jets: filled(operators, Jet::ZERO)?,
         })
     }
 
@@ -2129,6 +2236,39 @@ impl Voice {
             Some(start) => finite(normalized * faded(start, at, glide(context))),
             None => normalized,
         }
+    }
+
+    /// Its output at an instant as a jet on the side after the instant, from
+    /// its state there (MATH §10.10): its operators' θ and g as jets through
+    /// its graph ([`Plan::jets`]), the carriers' sum as
+    /// `output.carrier_normalization` scales it, times its fade's factor where
+    /// another part has taken it; 0 where it does not sound. None where the
+    /// engine does not compute the jets of one of its operators or of its graph
+    /// yet. The engine takes the jets just before and just after each event
+    /// that changes the voice at its instant, their difference the jumps there.
+    pub fn jets(&mut self, at: Instant, context: &Context<'_>) -> Option<Jet> {
+        let state = &self.state;
+        if !state.sounds(context) {
+            return Some(Jet::ZERO);
+        }
+        let plan = match context.configuration.algorithm_scope {
+            AlgorithmScope::Voice => &self.plans[self.latest],
+            AlgorithmScope::Patch => &context.patch.plan,
+        };
+        let sum = plan.jets(
+            |k| state.jets(k, state.operators.get(k)?, at, state.motion, context),
+            &mut self.jets,
+        )?;
+        let carriers = count_f64(u64::try_from(plan.carriers().len()).unwrap_or(u64::MAX));
+        let normalized = match context.configuration.normalization {
+            Normalization::Count if carriers > 0.0 => sum / carriers,
+            Normalization::SqrtCount if carriers > 0.0 => sum / carriers.sqrt(),
+            Normalization::None | Normalization::Count | Normalization::SqrtCount => sum,
+        };
+        Some(match self.fading {
+            Some(start) => normalized * faded_jet(start, at, glide(context)),
+            None => normalized,
+        })
     }
 
     /// Its output at an instant after the events there, recorded and evaluated

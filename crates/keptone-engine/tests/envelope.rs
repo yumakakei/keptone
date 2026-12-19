@@ -11,7 +11,10 @@
 //! (`tests/data/envelope.txt`): at every event, end of a segment and level of
 //! a scenario, in the order of its time, the envelope's ends at their instants
 //! and its levels within the bounds of their errors that the script followed
-//! from those that the engine's functions document; the values that the
+//! from those that the engine's functions document, and at each level its jet,
+//! its value the level itself and its slope and curvature in time on the side
+//! after the sample within the bounds that the script gives them (§10.10);
+//! the values that the
 //! envelope gives exactly; and the levels that an end gives on either side of
 //! it, which a kernel's jumps take (§10.9).
 
@@ -88,6 +91,57 @@ struct Run {
 }
 
 impl Run {
+    /// Asserts the envelope's level at a sample, none where the references have
+    /// it silent and else within their bound, and there its jet
+    /// ([`Run::jet_within`]); the worst of the level's error and of the jet's
+    /// over their bounds.
+    fn level_within(&self, at: u64, silent: bool, x: &[f64]) -> (f64, f64) {
+        self.nothing_ends(at, true);
+        let level = self.envelope.level(Instant::at(at), self.offset);
+        if silent {
+            assert_eq!(level, None, "silent at {at}");
+            return (0.0, 0.0);
+        }
+        let level = level.expect("a level that the references have");
+        let error = ((level - x[1]) - x[2]).abs();
+        let limit = x[3] * SECOND_ORDER;
+        assert!(
+            error <= limit,
+            "level at {at}: {level}, exactly {}: {error:e} > {limit:e}",
+            x[1]
+        );
+        let ratio = if limit > 0.0 { error / limit } else { 0.0 };
+        (ratio, self.jet_within(at, level, &x[4..10]))
+    }
+
+    /// Asserts that the envelope's jet at a sample has the level as its value,
+    /// bit for bit, and its slope and curvature within the bounds of the
+    /// references, each given as its high and low parts and its bound; the
+    /// worst of their errors over their bounds.
+    fn jet_within(&self, at: u64, level: f64, x: &[f64]) -> f64 {
+        let jet = self
+            .envelope
+            .jet(Instant::at(at), self.offset)
+            .expect("a jet where there is a level");
+        assert_eq!(jet.value.to_bits(), level.to_bits(), "the jet's value at {at}");
+        let mut worst = 0.0_f64;
+        for (name, got, (high, low, bound)) in [
+            ("slope", jet.slope, (x[0], x[1], x[2])),
+            ("curvature", jet.curvature, (x[3], x[4], x[5])),
+        ] {
+            let error = ((got - high) - low).abs();
+            let limit = bound * SECOND_ORDER;
+            assert!(
+                error <= limit,
+                "{name} at {at}: {got:e}, exactly {high:e}: {error:e} > {limit:e}"
+            );
+            if limit > 0.0 {
+                worst = worst.at_least(error / limit);
+            }
+        }
+        worst
+    }
+
     /// Asserts that the envelope has no end before a sample, or at it too, which
     /// the references would have ended before the events or the level there.
     fn nothing_ends(&self, at: u64, at_it_too: bool) {
@@ -104,7 +158,7 @@ impl Run {
 
 #[test]
 fn the_envelope_runs_its_scenarios_as_the_references_do() {
-    let (mut scenarios, mut ends, mut levels, mut worst) = (0, 0, 0, 0.0_f64);
+    let (mut scenarios, mut ends, mut levels, mut worst, mut jets_worst) = (0, 0, 0, 0.0_f64, 0.0_f64);
     let mut run: Option<Run> = None;
     for (word, x) in lines() {
         if word == "scenario" {
@@ -178,24 +232,9 @@ fn the_envelope_runs_its_scenarios_as_the_references_do() {
                 }
             }
             "level" | "silent" => {
-                let at = sample(x[0]);
-                state.nothing_ends(at, true);
-                let level = state.envelope.level(Instant::at(at), state.offset);
-                if word == "silent" {
-                    assert_eq!(level, None, "silent at {at}");
-                } else {
-                    let level = level.expect("a level that the references have");
-                    let error = ((level - x[1]) - x[2]).abs();
-                    let limit = x[3] * SECOND_ORDER;
-                    assert!(
-                        error <= limit,
-                        "level at {at}: {level}, exactly {}: {error:e} > {limit:e}",
-                        x[1]
-                    );
-                    if limit > 0.0 {
-                        worst = worst.at_least(error / limit);
-                    }
-                }
+                let (level, jet) = state.level_within(sample(x[0]), word == "silent", &x);
+                worst = worst.at_least(level);
+                jets_worst = jets_worst.at_least(jet);
                 levels += 1;
             }
             other => panic!("a line of {other}"),
@@ -205,7 +244,10 @@ fn the_envelope_runs_its_scenarios_as_the_references_do() {
         scenarios >= 100 && ends > 200 && levels > 1000,
         "{scenarios} scenarios, {ends} ends, {levels} levels"
     );
-    println!("{scenarios} scenarios: {ends} ends, {levels} levels, the worst error {worst:.3} of its bound");
+    println!(
+        "{scenarios} scenarios: {ends} ends, {levels} levels, the worst error {worst:.3} of its bound, the jets' \
+         {jets_worst:.3}"
+    );
 }
 
 #[test]
