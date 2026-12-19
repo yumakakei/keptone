@@ -580,3 +580,85 @@ fn a_cascade_s_bound_is_the_one_math_gives() {
     let none = cascade(48_000.0, 0, 20_000.0, 150.0).expect("no stage");
     assert_eq!(none.bound(0.3).to_bits(), 0.0_f64.to_bits());
 }
+
+/// A cascade's slope (MATH §11.2), as this test forms it: the sum over its
+/// stages, the last at half the host's frequency and each before it at half
+/// the next's, of π(1 + Σ 2(1 + |a|)/|1 − |a||), raised by 2cu, c = 8 +
+/// Σ(n + 8).
+fn slope_of(stages: &[Vec<f64>]) -> f64 {
+    let (mut total, mut scale, mut count) = (0.0, 0.5, 8.0);
+    for stage in stages.iter().rev() {
+        let delays: f64 = stage
+            .iter()
+            .map(|&a| 2.0 * (1.0 + a.abs()) / (1.0 - a.abs()).abs())
+            .sum();
+        total += scale * core::f64::consts::PI * (1.0 + delays);
+        scale *= 0.5;
+        count += f64::from(u32::try_from(stage.len()).expect("few coefficients")) + 8.0;
+    }
+    total * (1.0 + 2.0 * count * U)
+}
+
+#[test]
+fn a_cascade_s_slope_is_the_one_math_gives() {
+    for (rate, stages, passband) in [
+        (44_100.0, 1, 19_845.0),
+        (48_000.0, 2, 20_000.0),
+        (96_000.0, 3, 20_000.0),
+        (8_000.0, 5, 3_600.0),
+    ] {
+        let c = cascade(rate, stages, passband, 150.0).expect("a cascade");
+        let (got, expected) = (c.slope(), slope_of(&c.stages));
+        assert!(
+            (got - expected).abs() <= 8.0 * U * expected,
+            "{rate} Hz, {stages} stages: {got:e} against {expected:e}"
+        );
+    }
+    // Coefficients beyond the designs': a section of |a| above 1 is still
+    // allpass on the circle, and one of |a| = 1 has no bound.
+    let wide = Cascade {
+        stages: vec![vec![0.5, -1.5, 3.0], vec![]],
+        delay: 0.0,
+    };
+    let (got, expected) = (wide.slope(), slope_of(&wide.stages));
+    assert!(
+        (got - expected).abs() <= 8.0 * U * expected,
+        "{got:e} against {expected:e}"
+    );
+    for a in [1.0, -1.0, f64::NAN, f64::INFINITY] {
+        let edge = Cascade {
+            stages: vec![vec![0.5, a]],
+            delay: 0.0,
+        };
+        assert_eq!(edge.slope(), f64::INFINITY, "{a}");
+    }
+    let none = cascade(48_000.0, 0, 20_000.0, 150.0).expect("no stage");
+    assert_eq!(none.slope().to_bits(), 0.0_f64.to_bits());
+}
+
+#[test]
+fn a_cascade_s_slope_bounds_its_response_s_differences() {
+    // Over steps of h = 2⁻²⁰ of a turn from dyadic frequencies, so that t + h
+    // is exact: |Ĥ(t + h) − Ĥ(t)| at most h times the slope and both
+    // responses' bounds, at every 64th of a turn and in the transition band,
+    // where the group delay peaks.
+    let step = f64::from_bits((1023 - 20) << 52);
+    let mut closest = 0.0_f64;
+    for (rate, stages, passband) in [
+        (44_100.0, 1, 19_845.0),
+        (48_000.0, 2, 20_000.0),
+        (96_000.0, 3, 20_000.0),
+    ] {
+        let c = cascade(rate, stages, passband, 150.0).expect("a cascade");
+        let slope = c.slope();
+        for i in 0..2048_u32 {
+            let turns = f64::from(i) / 4096.0;
+            let (a, b) = (c.response(turns), c.response(turns + step));
+            let moved = (b.0 - a.0).hypot(b.1 - a.1);
+            let allowed = step.mul_add(slope, c.bound(turns) + c.bound(turns + step));
+            assert!(moved <= allowed, "{rate} Hz at {turns}: {moved:e} beyond {allowed:e}");
+            closest = closest.at_least(moved / (step * slope));
+        }
+    }
+    println!("the responses' differences reach {closest:.3} of the slopes");
+}

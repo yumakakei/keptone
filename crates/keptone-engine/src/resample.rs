@@ -24,8 +24,10 @@
 //! The design of a part's output filters, [`Design`], also holds the
 //! equaliser's taps where one runs (§10.7), which `crate::equaliser` runs
 //! before the decimators, and gives the output's response that the alias
-//! metric takes (§16.1), with a bound of its error where the kernels' order is
-//! 0, which the spectra across rates take (§16.2).
+//! metric takes (§16.1), with bounds of its error and of its slope where the
+//! kernels' order is 0, which the spectra across rates take (§16.2).
+
+use core::f64::consts::TAU;
 
 use keptone_math::eft::two_product;
 use keptone_math::{cos2pi, droop, halfband, kaiser, sin2pi, sinc};
@@ -571,6 +573,31 @@ impl Design {
         };
         let size = h.0.abs() + h.1.abs();
         let total = bound.mul_add(1.0 + ROTATION, (size + bound) * ROTATION) + PRODUCT * size * (1.0 + ROTATION);
+        let raised = total.mul_add(MARGIN, total);
+        if raised.is_finite() { raised } else { f64::INFINITY }
+    }
+
+    /// A bound of the size of [`Design::response`]'s derivative in t, |dH/dt| a
+    /// turn, at every frequency (MATH §11.2), so that the response at a
+    /// frequency rounded by δ lies within δ times it of the response at the
+    /// frequency itself: at the kernels' order 0, the decimators'
+    /// e^(2πitδ)·H(t), δ the delay that the latency takes, has a derivative at
+    /// most |H′| + 2π|δ||H|, the cascade's slope and 2π|δ| times its peak,
+    /// [`halfband::Cascade::slope`] and 1, or [`kaiser::Cascade::slope`] and
+    /// [`kaiser::Cascade::peak`], raised by 2⁻⁴⁰ of itself for the three
+    /// roundings that form it; 0 with no stage, where the response is 1; and
+    /// +∞ where the order is above 0, as [`Design::response_bound`] is.
+    #[must_use]
+    pub fn response_slope(&self) -> f64 {
+        if self.order > 0 {
+            return f64::INFINITY;
+        }
+        let (slope, peak, delay) = match &self.cascade {
+            Cascade::None => return 0.0,
+            Cascade::Elliptic(cascade) => (cascade.slope(), 1.0, cascade.whole_delay()),
+            Cascade::Windowed(cascade) => (cascade.slope(), cascade.peak(), cascade.delay),
+        };
+        let total = (TAU * delay.abs()).mul_add(peak, slope);
         let raised = total.mul_add(MARGIN, total);
         if raised.is_finite() { raised } else { f64::INFINITY }
     }

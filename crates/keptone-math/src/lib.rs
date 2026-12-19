@@ -39,9 +39,10 @@
 //! their error, for the spectra across rates (MATH §12.6, §12.7, §16), in
 //! [`fft`]; and the nome, the order, the coefficients, the delay and the
 //! response of the decimators' elliptic halfbands and their cascade, with the
-//! bound of the cascade's response (MATH §11.2), in [`halfband`], and the taps,
-//! the stopband's bound, the design and the response of their Kaiser-windowed
-//! halfbands and their cascade, with the same bound, in [`kaiser`]; and the
+//! bounds of the cascade's response and of its slope (MATH §11.2), in
+//! [`halfband`], and the taps, the stopband's bound, the design and the
+//! response of their Kaiser-windowed halfbands and their cascade, with the same
+//! bounds and one of its response's size, in [`kaiser`]; and the
 //! equaliser of the kernels' droop (MATH §10.7), its target, the function it
 //! fits, its coefficients and the check that attests them, its taps with the
 //! bounds of their rounding and of those left out, its design and its response,

@@ -483,6 +483,74 @@ fn a_design_s_response_bound_is_its_cascade_s_through_the_delay() {
     );
 }
 
+/// A design's response slope (MATH §11.2): at the kernels' order 0, the
+/// cascade's slope and 2π|δ| times its peak, δ the delay that the latency
+/// takes, raised by 2⁻⁴⁰, as the test forms it from the cascade that
+/// keptone-math designs for the configuration, within 8u of itself; at least
+/// the response's differences over 2⁻²⁰ of a turn, from dyadic frequencies so
+/// that t + h is exact, less both responses' bounds; 0 with no stage, and +∞
+/// under a kernel.
+#[test]
+fn a_design_s_response_slope_is_its_cascade_s_with_the_delay() {
+    let u = f64::EPSILON / 2.0;
+    let (margin, step) = (f64::from_bits((1023 - 40) << 52), f64::from_bits((1023 - 20) << 52));
+    let mut closest = 0.0_f64;
+    for (host, factor, filter) in [
+        (48_000.0, 2_u64, 0_u8),
+        (48_000.0, 2, 1),
+        (44_100.0, 4, 0),
+        (44_100.0, 4, 1),
+        (96_000.0, 8, 1),
+        (192_000.0, 2, 0),
+    ] {
+        let changes = [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("resample.filter", Value::Choice(filter)),
+        ];
+        let configuration = Configuration::new(&settings(&changes), host).expect("a configuration");
+        let design = Design::new(&configuration).expect("a design");
+        let (stages, passband, stopband) = (
+            configuration.stages,
+            configuration.passband_hz,
+            configuration.stopband_db,
+        );
+        let (slope, peak, delay) = if filter == 0 {
+            let cascade = halfband::cascade(host, stages, passband, stopband).expect("a cascade");
+            (cascade.slope(), 1.0, cascade.whole_delay())
+        } else {
+            let cascade = kaiser::cascade(host, stages, passband, stopband).expect("a cascade");
+            (cascade.slope(), cascade.peak(), cascade.delay)
+        };
+        let expected = (slope + core::f64::consts::TAU * delay.abs() * peak) * (1.0 + margin);
+        let got = design.response_slope();
+        assert!(
+            (got - expected).abs() <= 8.0 * u * expected,
+            "{host} Hz, M = {factor}, filter {filter}: {got:e} against {expected:e}"
+        );
+        for i in 0..512_u32 {
+            let turns = f64::from(i) / 1024.0;
+            let (a, b) = (design.response(turns), design.response(turns + step));
+            let (re, im) = (b.0 - a.0, b.1 - a.1);
+            let moved = re.mul_add(re, im * im).sqrt();
+            let allowed = step.mul_add(got, design.response_bound(turns) + design.response_bound(turns + step));
+            assert!(
+                moved <= allowed,
+                "{host} Hz, M = {factor}, filter {filter}, at {turns}: {moved:e} beyond {allowed:e}"
+            );
+            closest = closest.at_least(moved / (step * got));
+        }
+    }
+    println!("the responses' differences reach {closest:.3} of the slopes");
+    let alone = Configuration::new(&settings(&[("engine.oversampling", Value::Integer(1))]), 48_000.0)
+        .expect("a configuration");
+    assert_eq!(
+        Design::new(&alone).expect("a design").response_slope().to_bits(),
+        0.0_f64.to_bits()
+    );
+    let kernel = tented(&[("engine.oversampling", Value::Integer(2))], 48_000.0);
+    assert_eq!(Design::new(&kernel).expect("a design").response_slope(), f64::INFINITY);
+}
+
 #[test]
 fn renders_at_m_do_not_depend_on_their_blocks() {
     let mut random = Random(0x626c_6f63_6b73);

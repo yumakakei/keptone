@@ -669,3 +669,99 @@ fn a_cascade_s_bound_is_the_one_math_gives() {
     let none = cascade(48_000.0, 0, 20_000.0, 150.0).expect("no stage");
     assert_eq!(none.bound(0.3).to_bits(), 0.0_f64.to_bits());
 }
+
+/// A = Σk|cₖ| and B = Σ|cₖ| of these taps, c₀ = h₀ and cₖ = 2hₖ.
+fn moments(taps: &[f64]) -> (f64, f64) {
+    taps.iter().enumerate().fold((0.0, 0.0), |(a, b), (k, &tap)| {
+        let c = if k == 0 { tap.abs() } else { 2.0 * tap.abs() };
+        (a + f64::from(u32::try_from(k).expect("few taps")) * c, b + c)
+    })
+}
+
+/// The count of roundings for which a cascade's peak and slope are raised,
+/// 8 + Σ(2L + 8), L the count of a stage's taps.
+fn count_of(c: &Cascade) -> f64 {
+    c.stages
+        .iter()
+        .map(|stage| 2.0 * f64::from(u32::try_from(stage.taps.len()).expect("few taps")) + 8.0)
+        .sum::<f64>()
+        + 8.0
+}
+
+/// A cascade's peak and slope (MATH §11.2), as this test forms them: the
+/// product of the Bⱼ, and Σ 2^(−(m−j+1))·2π(Aⱼ + dⱼBⱼ) times the product of
+/// the other stages' B, each raised by 2cu.
+fn peak_and_slope(c: &Cascade) -> (f64, f64) {
+    let sums: Vec<(f64, f64)> = c.stages.iter().map(|stage| moments(&stage.taps)).collect();
+    let peak: f64 = sums.iter().map(|&(_, b)| b).product();
+    let mut slope = 0.0;
+    let mut scale = 0.5;
+    for (j, stage) in c.stages.iter().enumerate().rev() {
+        let half = f64::from(u32::try_from(stage.taps.len() - 1).expect("few taps"));
+        let others: f64 = sums
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != j)
+            .map(|(_, &(_, b))| b)
+            .product();
+        slope += scale * core::f64::consts::TAU * (sums[j].0 + half * sums[j].1) * others;
+        scale *= 0.5;
+    }
+    let raise = 1.0 + 2.0 * count_of(c) * U;
+    (peak * raise, slope * raise)
+}
+
+#[test]
+fn a_cascade_s_peak_and_slope_are_the_ones_math_gives() {
+    for (rate, stages, passband, attenuation) in [
+        (44_100.0, 1, 19_845.0, 150.0),
+        (48_000.0, 2, 20_000.0, 170.0),
+        (96_000.0, 3, 20_000.0, 150.0),
+        (44_100.0, 6, 19_845.0, 170.0),
+    ] {
+        let c = cascade(rate, stages, passband, attenuation).expect("a cascade");
+        let (peak, slope) = peak_and_slope(&c);
+        assert!(
+            (c.peak() - peak).abs() <= 8.0 * U * peak && (c.slope() - slope).abs() <= 8.0 * U * slope,
+            "{rate} Hz, {stages} stages: {} and {} against {peak:e} and {slope:e}",
+            c.peak(),
+            c.slope()
+        );
+    }
+    let none = cascade(48_000.0, 0, 20_000.0, 150.0).expect("no stage");
+    assert_eq!(
+        (none.peak().to_bits(), none.slope().to_bits()),
+        (1.0_f64.to_bits(), 0.0_f64.to_bits())
+    );
+}
+
+#[test]
+fn a_cascade_s_peak_and_slope_bound_its_response() {
+    // At every 4096th of half a turn and over steps of h = 2⁻²⁰ of a turn
+    // from there, so that t + h is exact: |Ĥ(t)| at most the peak and the
+    // response's bound, and |Ĥ(t + h) − Ĥ(t)| at most h times the slope and
+    // both responses' bounds.
+    let step = f64::from_bits((1023 - 20) << 52);
+    let (mut highest, mut closest) = (0.0_f64, 0.0_f64);
+    for (rate, stages, passband, attenuation) in [
+        (44_100.0, 1, 19_845.0, 150.0),
+        (48_000.0, 2, 20_000.0, 170.0),
+        (96_000.0, 3, 20_000.0, 150.0),
+    ] {
+        let c = cascade(rate, stages, passband, attenuation).expect("a cascade");
+        let (peak, slope) = (c.peak(), c.slope());
+        for i in 0..2048_u32 {
+            let turns = f64::from(i) / 4096.0;
+            let (a, b) = (c.response(turns), c.response(turns + step));
+            let (bound_a, bound_b) = (c.bound(turns), c.bound(turns + step));
+            let size = a.0.hypot(a.1);
+            assert!(size <= peak + bound_a, "{rate} Hz at {turns}: |H| {size} beyond {peak}");
+            let moved = (b.0 - a.0).hypot(b.1 - a.1);
+            let allowed = step.mul_add(slope, bound_a + bound_b);
+            assert!(moved <= allowed, "{rate} Hz at {turns}: {moved:e} beyond {allowed:e}");
+            highest = highest.at_least(size / peak);
+            closest = closest.at_least(moved / (step * slope));
+        }
+    }
+    println!("the responses reach {highest:.3} of the peaks, their differences {closest:.3} of the slopes");
+}

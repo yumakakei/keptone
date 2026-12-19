@@ -13,9 +13,9 @@
 //! are a stage's nome, the order that an attenuation asks of it, its
 //! coefficients, its delay at 0 Hz and its response, and the cascade of
 //! stages from the engine's rate to the host's, with its delay, its
-//! response and the bound of its response's error.
+//! response, and the bounds of its response's error and slope.
 
-use core::f64::consts::{FRAC_1_SQRT_2, LOG2_10};
+use core::f64::consts::{FRAC_1_SQRT_2, LOG2_10, PI};
 
 use crate::MinMax;
 use crate::exponential::{exp2, exp2m1};
@@ -379,6 +379,36 @@ impl Cascade {
             scale *= 0.5;
             (h, response_bound(stage.len()))
         }))
+    }
+
+    /// A bound of the size of the response's derivative in t, |dH/dt| a turn,
+    /// at every frequency (MATH §11.2), so that the response at a frequency
+    /// rounded by δ lies within δ times it of the response at the frequency
+    /// itself. A stage is the mean of two allpass paths, one a sample later
+    /// than the other, each section (a + z⁻²)/(1 + az⁻²) delaying by at most
+    /// 2(1 + |a|)/|1 − |a|| samples at any frequency, so that the stage's
+    /// response is at most 1 in size and its derivative at most
+    /// π(1 + Σ 2(1 + |a|)/|1 − |a||) a turn at its input; the cascade's is the
+    /// sum of its stages', each halved once for each stage from the last, as
+    /// their frequencies are. Computed in binary64, of nonnegative quantities,
+    /// its terms rounded at most n + m + 7 times along their ways, n a stage's
+    /// coefficients and m the stages, it is raised by 2cu of itself, c = 8 +
+    /// Σ(n + 8), for its own roundings; where a stage's frequency underflows,
+    /// its term moves by at most 2⁻¹⁰⁷⁴, far below that raise. 0 with no
+    /// stage; +∞ where a coefficient is ±1 or not finite, or where the bound is
+    /// not finite or 2cu passes 1/4. It allocates nothing.
+    #[must_use]
+    pub fn slope(&self) -> f64 {
+        let (mut total, mut scale, mut count) = (0.0_f64, 0.5_f64, 8.0_f64);
+        for stage in self.stages.iter().rev() {
+            let delays = stage
+                .iter()
+                .fold(0.0_f64, |sum, &a| sum + 2.0 * (1.0 + a.abs()) / (1.0 - a.abs()).abs());
+            total = (scale * PI).mul_add(1.0 + delays, total);
+            scale *= 0.5;
+            count += whole_f64(u128::try_from(stage.len()).unwrap_or(u128::MAX)) + 8.0;
+        }
+        products::raised(total, count)
     }
 }
 

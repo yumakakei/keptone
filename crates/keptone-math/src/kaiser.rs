@@ -12,7 +12,8 @@
 //! taps, Kaiser's estimates of its window and its length, the bound of its
 //! stopband by Szegő's inequality, its design for an attenuation and its
 //! response, and the cascade of stages from the engine's rate to the host's,
-//! with its delay, its response and the bound of its response's error.
+//! with its delay, its response, and the bounds of its response's error,
+//! size and slope.
 
 use core::f64::consts::{FRAC_1_PI, LOG2_10, TAU};
 
@@ -358,6 +359,72 @@ impl Cascade {
             (h, response_bound(&stage.taps, h))
         }))
     }
+
+    /// A bound of the response's size at every frequency (MATH §11.2): the
+    /// product of the stages' B = Σ|cₖ|, each stage e^(−2πitd)Σcₖ cos 2πkt
+    /// at most B in size, c₀ = h₀ and cₖ = 2hₖ. Computed in binary64, of
+    /// nonnegative quantities, it is raised by 2cu of itself, c = 8 + Σ(2L +
+    /// 8), L the count of a stage's taps, for its own roundings. 1 with no
+    /// stage; +∞ where the bound is not finite or 2cu passes 1/4. It allocates
+    /// nothing.
+    #[must_use]
+    pub fn peak(&self) -> f64 {
+        if self.stages.is_empty() {
+            return 1.0;
+        }
+        let product = self
+            .stages
+            .iter()
+            .fold(1.0_f64, |product, stage| product * sums(&stage.taps).1);
+        products::raised(product, self.count())
+    }
+
+    /// A bound of the size of the response's derivative in t, |dH/dt| a turn,
+    /// at every frequency (MATH §11.2), so that the response at a frequency
+    /// rounded by δ lies within δ times it of the response at the frequency
+    /// itself: each stage e^(−2πitd)Σcₖ cos 2πkt at most B = Σ|cₖ| in size and
+    /// its derivative at most 2π(A + dB) a turn at its input, A = Σk|cₖ|, so
+    /// that the cascade's is Σ 2^(−(m−j+1))·2π(Aⱼ + dⱼBⱼ)·Π_(i≠j) Bᵢ, stage j's
+    /// frequency the host's over 2^(m−j+1). Computed in binary64, of
+    /// nonnegative quantities, it is raised by 2cu of itself, c = 8 + Σ(2L +
+    /// 8), L the count of a stage's taps, for its own roundings; where a
+    /// stage's frequency underflows, its term moves by at most 2⁻¹⁰⁷⁴, far
+    /// below that raise. 0 with no stage; +∞ where the bound is not finite or
+    /// 2cu passes 1/4. It allocates nothing.
+    #[must_use]
+    pub fn slope(&self) -> f64 {
+        let (mut total, mut scale) = (0.0_f64, 0.5_f64);
+        for (j, stage) in self.stages.iter().enumerate().rev() {
+            let (moments, sizes) = sums(&stage.taps);
+            let half = whole_f64(u128::try_from(stage.taps.len().saturating_sub(1)).unwrap_or(u128::MAX));
+            let others = self
+                .stages
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != j)
+                .fold(1.0_f64, |product, (_, other)| product * sums(&other.taps).1);
+            total = (scale * TAU * half.mul_add(sizes, moments)).mul_add(others, total);
+            scale *= 0.5;
+        }
+        products::raised(total, self.count())
+    }
+
+    /// The count of roundings for which [`Cascade::peak`] and
+    /// [`Cascade::slope`] are raised, 8 + Σ(2L + 8), L a stage's taps.
+    fn count(&self) -> f64 {
+        self.stages.iter().fold(8.0, |count, stage| {
+            count + 2.0_f64.mul_add(whole_f64(u128::try_from(stage.taps.len()).unwrap_or(u128::MAX)), 8.0)
+        })
+    }
+}
+
+/// A = Σk|cₖ| and B = Σ|cₖ| of these taps, c₀ = h₀ and cₖ = 2hₖ, each summed
+/// from k = 0, A by fused steps.
+fn sums(taps: &[f64]) -> (f64, f64) {
+    taps.iter().enumerate().fold((0.0_f64, 0.0_f64), |(a, b), (k, &tap)| {
+        let c = if k == 0 { tap.abs() } else { 2.0 * tap.abs() };
+        (whole_f64(u128::try_from(k).unwrap_or(u128::MAX)).mul_add(c, a), b + c)
+    })
 }
 
 /// [`response`]'s bound for these taps at a response Ĥ as computed:
@@ -366,10 +433,7 @@ impl Cascade {
 /// |re| + |im| of Ĥ and the first terms, A and B raised by (d + 2)u for their
 /// sums' roundings.
 fn response_bound(taps: &[f64], h: (f64, f64)) -> f64 {
-    let (moments, sizes) = taps.iter().enumerate().fold((0.0_f64, 0.0_f64), |(a, b), (k, &tap)| {
-        let c = if k == 0 { tap.abs() } else { 2.0 * tap.abs() };
-        (whole_f64(u128::try_from(k).unwrap_or(u128::MAX)).mul_add(c, a), b + c)
-    });
+    let (moments, sizes) = sums(taps);
     let raise = whole_f64(u128::try_from(taps.len()).unwrap_or(u128::MAX)).mul_add(U, 1.0 + U);
     let zero_phase = U * 8.8_f64.mul_add(moments, 3.5 * sizes) * raise;
     zero_phase + 5.6 * U * (h.0.abs() + h.1.abs() + zero_phase)
