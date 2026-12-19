@@ -21,10 +21,11 @@
 //! and under the kernels of orders 1 and 2 (§10.8) each harmonic weighted by
 //! sincʳ of its frequency, the form tending to the plain operator's average as
 //! β falls to 0; a self-loop that another operator modulates kept to its point
-//! form, and one at κ 0 a plain operator; the engine's table, refused where it
-//! cannot be made; and a voice's self-loop, under `relaxation` and `clamp`, its
-//! ratio 2 and its pitch moved by the LFO, the form at each sample, its θ, g, β
-//! and frequency the voice's there, and its state the point form's.
+//! form, and one at κ 0 a plain operator; the engine's table, refused where its
+//! sizes pass the largest u64; and a voice's self-loop, under `relaxation` and
+//! `clamp`, its ratio 2 and its pitch moved by the LFO, the form at each
+//! sample, its θ, g, β and frequency the voice's there, and its state the point
+//! form's.
 
 use std::sync::OnceLock;
 
@@ -36,7 +37,7 @@ use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Memory, Plan, Series};
 use keptone_engine::pitch::frequency;
 use keptone_engine::time::Instant;
-use keptone_math::kapteyn::{Table, tail_bound};
+use keptone_math::kapteyn::{Table, tail_bound, terms};
 use keptone_math::{MinMax, sin2pi};
 use keptone_model::graph::{Edge, Graph, Kind as EdgeKind};
 use keptone_model::part::Part;
@@ -700,10 +701,25 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
 
 #[test]
 fn the_engine_takes_its_table_where_it_can_be_made() {
+    // A table that no system can hold: at βₘₐₓ a step of binary64 below 1 and
+    // ε = 1e-300 the table's sizes pass the largest u64 (its terms, or the
+    // DFT's phases, four a term and a power of two, kapteyn::coefficients), so
+    // that it is refused before it asks for any memory. A table that memory
+    // alone refuses would depend on the system's policy: Linux's heuristic
+    // overcommit and Windows' commit limit refuse such a request at once,
+    // while macOS grants it, and the table's work then runs until the system
+    // stops the process.
+    let (beta_max, epsilon) = (1.0_f64.next_down(), 1e-300);
+    assert!(
+        terms(beta_max, epsilon)
+            .and_then(|count| count.checked_mul(4))
+            .and_then(u64::checked_next_power_of_two)
+            .is_none()
+    );
     let parts = [Part::initial(true)];
     let huge = [
-        ("feedback.series_beta_max", Value::Number(0.9999)),
-        ("feedback.series_epsilon", Value::Number(1e-300)),
+        ("feedback.series_beta_max", Value::Number(beta_max)),
+        ("feedback.series_epsilon", Value::Number(epsilon)),
     ];
     assert_eq!(
         Engine::new(&settings(&huge), 48_000.0, &parts).err(),
