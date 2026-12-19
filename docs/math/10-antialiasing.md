@@ -70,7 +70,7 @@ s_j = s_k - D_j,\qquad s_c = s_{\mathrm{out}} - D_c\ \text{for every carrier}\ c
 
 The operators of a feedback SCC, solved together at one instant (§9), share one $`s`$; the outputs that leave the SCC are averaged as any operator's are (§10.8), with $`D = D_r`$.
 
-$`s_{\mathrm{out}}`$ is fixed at activation, the same for every graph of `graph.operators` $`= N`$ operators, so that no patch, algorithm or part moves the output in time: the least whole number of engine samples, at least $`N D_r`$, or $`D_r`$ where `adaa.modulators` is false, for which $`s_{\mathrm{out}} f_{\mathrm{s}}`$ plus the decimators' delay (§11.2) is a whole number $`N_{\mathrm{lat}}`$ of host samples. No path to the output passes more than $`N`$ operators, so no $`s`$ is below 0. $`N_{\mathrm{lat}}`$ is the output's latency, which the host is told (DESIGN §7.1) and the offline renderer leaves out (DESIGN §11.5). At the defaults, point samples at $`M = 2`$ under `iir`, $`s_{\mathrm{out}}`$ is 0 and $`N_{\mathrm{lat}}`$ the decimators' delay alone, 3 host samples from 44.1 and 48 kHz (§11.2); under ADAA-2 at $`M = 2`$, $`s_{\mathrm{out}}`$ is 6 engine samples, 3 host samples, to which the decimators' delay adds.
+$`s_{\mathrm{out}}`$ is fixed at activation, the same for every graph of `graph.operators` $`= N`$ operators, so that no patch, algorithm or part moves the output in time: the least whole number of engine samples, at least $`N D_r`$, or $`D_r`$ where `adaa.modulators` is false, and at least $`R`$ engine samples, the ring of §10.10, where `adaa.order` is 0, for which $`s_{\mathrm{out}} f_{\mathrm{s}}`$ plus the decimators' delay (§11.2) is a whole number $`N_{\mathrm{lat}}`$ of host samples. No path to the output passes more than $`N`$ operators, so no $`s`$ is below 0. $`N_{\mathrm{lat}}`$ is the output's latency, which the host is told (DESIGN §7.1) and the offline renderer leaves out (DESIGN §11.5). At the defaults, point samples at $`M = 2`$ under `iir`, $`s_{\mathrm{out}}`$ is 0 and $`N_{\mathrm{lat}}`$ the decimators' delay alone, 3 host samples from 44.1 and 48 kHz (§11.2); under ADAA-2 at $`M = 2`$, $`s_{\mathrm{out}}`$ is 6 engine samples, 3 host samples, to which the decimators' delay adds.
 
 An operator takes every law and every event as they were at its own instant (§0.3): its phase, its gain and every other law of its patch, which are functions of time (§2.5, §4–§7), and its modulators' outputs, which are stamped there; the graph that joins them is the one at the output's instant (§8.3). It integrates its sample, the phase's increment and the relaxation's lag (§2.5, §9.6), between its own instants. The alignment so delays no signal and approximates nothing.
 
@@ -168,5 +168,45 @@ with $`L = b - a`$, $`\delta = L\Delta`$, and $`m`$ and $`w`$ the phase and the 
 A sample is split at each jump inside it while its parts stay within `osc.max_pieces`, the budget of the walk of §2.5, which splits the phase's integral at the same edges of the wave, so that a sample's work stays bounded however fast the LFO runs. A sample whose jumps would make more parts is split as the walk's fallback splits it, into `osc.max_pieces` equal parts, the phase at their ends as the walk's fallback advances it and each part's gain taken at its instant nearest the kernel's centre, as above: the jumps inside a part are then averaged as though there were none, and the average tends to the one split at every jump as the budget rises.
 
 A change of graph that gives an operator other modulators or other instants (§8.3, §10.5) restarts its kernel at the output's instant of the change: the samples before it take the operator's $`x`$ there, held still, so that its first average after the change is its point value, and an output of it that an evaluation takes from samples before the change (§10.5) is its first after it.
+
+### 10.10 Discontinuities under point sampling
+
+Under point sampling, `adaa.order` 0, a voice's output is sampled at the engine's instants, and the laws of §2–§9 give it discontinuities: its value jumps where its gain or its phase jumps, its slope where its gain's slope or its frequency jumps, and its curvature where its gain's curvature or its frequency's slope jumps. They come at the ends of the envelopes' segments and the rises' jumps (§4, §5), at key events (§2.5, §4.5), at a glide's arrival and a glissando's steps (§7.3), at the corners and the edges of the LFO's waves and of its fade (§6), at the ends of a switch's ramp and of a taken voice's fade (§8.5, §13.2), at the events that set a controller, the bend or a patch (§0.3, §2.4, §7), and where a voice ends (§13.3). A jump $`J_m`$ of the output's $`m`$-th derivative at $`t_0 = (n + \varphi)h`$, $`h = 1/f_{\mathrm{e}}`$, $`0 \le \varphi \lt 1`$, the sample at $`t_0`$ taking the value after it (§0.3), adds to the samples' transform, divided by $`f_{\mathrm{e}}`$, at each frequency $`\nu`$ well below $`f_{\mathrm{e}}`$, the images of its truncated power $`J_m (t - t_0)_+^m/m!`$, which Poisson's summation and the Fourier series of Bernoulli's polynomials [DLMF-24.8 (24.8.3)] sum to
+
+```math
+(-1)^m\,J_m\,h^{m+1}\,\frac{B_{m+1}(\varphi)}{(m+1)!}\,\mathrm{e}^{-2\pi\mathrm{i}\nu t_0}
+```
+
+It falls as $`h^{m+1}`$, but where the discontinuity falls within its sample sets its size and its sign, so that it does not fall steadily as the rate rises: renders at $`f`$ and $`2f`$ may lie nearer each other than either lies to the signal (§16.2).
+
+So each part band-limits its voices' discontinuities [BRANDT-BLEP; ESQUEDA-BLAMP]. At each, it adds to its output's samples at $`t_n`$ with $`\lvert t_n - t_0\rvert \lt Rh`$, R = `output.discontinuity_reach`, the band-limited residuals of the jumps
+
+```math
+\sum_{m=0}^{2} J_m\,h^m\,w\left(\frac{x}{R}\right)\left(P_m(x) - \frac{x_+^m}{m!}\right),\qquad x = \frac{t_n - t_0}{h}
+```
+
+$`x_+^0`$ being 1 from $`x = 0`$ on. $`P_m`$ is the truncated power band-limited to $`f_{\mathrm{e}}/2`$, the $`m`$-th integral of the band-limited step, with Si the sine integral [DLMF-6.2 (6.2.9)]:
+
+```math
+P_0(x) = \frac{1}{2} + \frac{\mathrm{Si}(\pi x)}{\pi},\qquad P_1(x) = \frac{x}{2} + \frac{x\,\mathrm{Si}(\pi x)}{\pi} + \frac{\cos\,\pi x}{\pi^2},\qquad P_2(x) = \frac{x^2}{4} + \frac{x^2\,\mathrm{Si}(\pi x)}{2\pi} + \frac{x\,\cos\,\pi x}{2\pi^2} + \frac{\sin\,\pi x}{2\pi^3}
+```
+
+so that $`P_m' = P_{m-1}`$ and $`P_m(x) - x_+^m/m!`$ tends to 0 away from 0 [DLMF-6.2 (6.2.14)]; and $`w(u) = (1 + \cos\,\pi u)/2`$ on $`\lvert u\rvert \lt 1`$, Hann's window, and 0 beyond. A sample so takes the band-limited signal's leading terms near each discontinuity, the alias above falling to what the window's truncation of the residuals leaves. The residuals are the band-limited ones under a window, not a polynomial's: a ramp's two-sample polynomial residual, the ramp under a triangle of $`\pm h`$, trades the alias for a low-pass of the same order in the passband, $`J_1 h^2/12`$, the trapezoid rule's error. The corrections are linear, so that discontinuities within R samples of one another add theirs, and R = 0 corrects none.
+
+The jumps follow from the laws on either side of $`t_0`$, each in closed form. An operator's output $`y = g\,\sin\,2\pi\Theta`$, $`\Theta = \theta + \mu`$, with $`s = \sin\,2\pi\Theta`$, $`c = \cos\,2\pi\Theta`$ and $`\Theta' = f + \mu'`$, f its frequency in turns a second (§2.2), has
+
+```math
+y' = g's + 2\pi gc\,\Theta',\qquad y'' = g''s + 4\pi g'c\,\Theta' - 4\pi^2 gs\,\Theta'^2 + 2\pi gc\,\Theta''
+```
+
+on each side, from its own gain $`g`$, $`g'`$ and $`g''`$ (§3.4, with the envelope, the AM, the switch's ramp and the fade: §4, §7.2, §8.5, §13.2), its frequency $`f`$ and $`f'`$ (§2, with its envelope, glide, LFO and bend) and its phase (§2.5, reset at a key-on): $`J_0`$, $`J_1`$ and $`J_2`$ are the jumps of $`y`$, $`y'`$ and $`y''`$, the side after less the side before. A modulator's discontinuities reach the operators that it modulates through $`\mu`$, whose jumps are the sums of its modulators' (§8.2), so that the operators' jumps are found in the graph's order. A self-loop's delay-free output (§9.2), $`y = g\,\sin\,2\pi(\theta + \mu + \kappa y)`$, has
+
+```math
+y' = \frac{g's + 2\pi gc\,(f + \mu')}{1 - \beta c},\qquad \beta = 2\pi\kappa g
+```
+
+and $`y''`$ from differentiating that again; the derivatives of a loop of several operators solve the linear system that differentiating its delay-free equations gives (§9.7). Under `relaxation`'s lag (§9.6) the lagged state is continuous and enters with its derivative from its lag's law, and under `dx7-discrete` the fed-back mean of earlier samples (§9.1) is held within a sample. A voice's output's jumps are its carriers' under the count normalisation, and a part's its voices' (§14).
+
+Each part keeps its output in a ring of $`2R + 1`$ engine samples. A discontinuity found within sample $`n + 1`$ adds its residuals to the ring's samples from $`n + 1 - R`$ to $`n + R`$, and the ring gives its oldest to the part's equaliser and decimators (§10.7, §11.2): a sample leaves it once no later discontinuity can reach it, the part's output $`R`$ engine samples late, which §10.5's $`s_{\mathrm{out}}`$ takes. The discontinuities inside a sample are the instants at which the walk of §2.5 and §4.7 splits it and the events' instants (§0.3); where a sample gives way to the walk's fallback, its equal parts (§2.5), the discontinuities inside it are not found, and none is corrected there. Under a kernel, `adaa.order` above 0, the kernels take the jumps as §10.9 says, and this section adds nothing.
 
 Previous: [9. Feedback](09-feedback.md) · Next: [11. Internal oversampling](11-oversampling.md)

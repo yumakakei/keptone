@@ -33,7 +33,7 @@ fn table() -> Vec<(String, String, String)> {
 
 /// The settings that are counts, which the table writes as "≥ 1" or "≥ 0"
 /// as it writes a number.
-const COUNTS: [&str; 8] = [
+const COUNTS: [&str; 9] = [
     "graph.operators",
     "feedback.max_iterations",
     "voice.count",
@@ -42,6 +42,7 @@ const COUNTS: [&str; 8] = [
     "feedback.max_substeps",
     "osc.max_pieces",
     "feedback.substep_factor",
+    "output.discontinuity_reach",
 ];
 
 /// A number as the table writes a default: with a minus sign, a power of two,
@@ -150,6 +151,7 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("adaa.droop_eq_tolerance_db"), Some(56));
     assert_eq!(settings::number_of("engine.flush_below"), Some(57));
     assert_eq!(settings::number_of("syx.export_out_of_range"), Some(58));
+    assert_eq!(settings::number_of("output.discontinuity_reach"), Some(59));
     // A renamed setting keeps its place in the table.
     assert_eq!(settings::number_of("output.passband_hz"), Some(26));
 }

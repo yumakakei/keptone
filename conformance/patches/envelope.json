@@ -60,7 +60,8 @@
     "adaa.droop_eq_max_db": 6,
     "adaa.droop_eq_tolerance_db": 0.01,
     "engine.flush_below": 3.054936363499605e-151,
-    "syx.export_out_of_range": "keep"
+    "syx.export_out_of_range": "keep",
+    "output.discontinuity_reach": 0
   },
   "tuning": {
     "scale": null,

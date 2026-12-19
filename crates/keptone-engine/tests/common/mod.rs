@@ -172,14 +172,15 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
                     Value::Choice(1)
                 }
             }
-            // The series', the equaliser's, the flush's and the export's at
-            // their defaults, drawing nothing.
+            // The series', the equaliser's, the flush's, the export's and the
+            // discontinuities' at their defaults, drawing nothing.
             "feedback.series_taper"
             | "feedback.series_blend"
             | "adaa.droop_eq_max_db"
             | "adaa.droop_eq_tolerance_db"
             | "engine.flush_below"
-            | "syx.export_out_of_range" => continue,
+            | "syx.export_out_of_range"
+            | "output.discontinuity_reach" => continue,
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),

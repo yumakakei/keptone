@@ -246,13 +246,15 @@ impl Feedback {
 }
 
 /// The first setting, in MATH §17's order, whose value the engine does not
-/// compute yet (DESIGN §16): each of these three must have the one value that
-/// it computes.
+/// compute yet (DESIGN §16): each of these four must have the one value that
+/// it computes, `output.discontinuity_reach` 0 until the engine adds the
+/// discontinuities' residuals (MATH §10.10).
 fn refused(settings: &Settings) -> Option<Refusal> {
     [
         ("tuning.source", Value::Choice(0)),
         ("graph.operators", Value::Integer(6)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
     ]
     .into_iter()
     .find_map(|(name, computed)| {
@@ -474,10 +476,11 @@ impl Configuration {
     /// The configuration of a host rate and a set of settings, or the reason it
     /// is refused: a host rate that is not finite and above 0; the first in
     /// MATH §17's order of `adaa.order` above 0, `tuning.source` other than
-    /// `12-tet` and `graph.operators` other than 6, whose values the engine
-    /// does not compute yet (DESIGN §16); and, where `engine.oversampling` is above 1, `output.passband_hz`
-    /// at or above half the host's rate, which leaves the last decimator no
-    /// transition (MATH §11.2).
+    /// `12-tet`, `graph.operators` other than 6 and
+    /// `output.discontinuity_reach` above 0, whose values the engine does not
+    /// compute yet (DESIGN §16); and, where `engine.oversampling` is above 1,
+    /// `output.passband_hz` at or above half the host's rate, which leaves the
+    /// last decimator no transition (MATH §11.2).
     ///
     /// # Errors
     ///

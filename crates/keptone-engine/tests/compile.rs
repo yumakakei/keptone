@@ -308,7 +308,7 @@ fn the_configuration_reads_every_choice() {
 #[test]
 fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
     // The defaults themselves are taken: point samples, `adaa.order` at 0
-    // (DESIGN §15 item 18).
+    // (DESIGN §15 item 18), and no discontinuity's residuals (MATH §10.10).
     assert_eq!(
         Configuration::new(&Settings::new(), 48_000.0).map(|configuration| configuration.kernel.order),
         Ok(0)
@@ -320,6 +320,8 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         ("graph.operators", Value::Integer(7)),
         ("adaa.order", Value::Choice(1)),
         ("adaa.order", Value::Choice(2)),
+        ("output.discontinuity_reach", Value::Integer(1)),
+        ("output.discontinuity_reach", Value::Integer(16)),
     ] {
         let mut refused = settings();
         assert!(set(&mut refused, name, value), "{name}");
