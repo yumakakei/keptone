@@ -504,6 +504,20 @@ def fourier(sine_relative: mpmath.mpf) -> None:
     show("((1 + eta)^t - 1)/t at t = 64 (u)", ((1 + eta) ** 64 - 1) / 64 / u)
 
 
+def bluestein(sine_relative: mpmath.mpf) -> None:
+    """The chirp and the products of keptone-math's transform of any length (MATH 12.7), in u. A chirp's phase
+    m^2/(2N) mod 1, taken in [-1/2, 1/2] from the exact integer m^2 mod 2N over 2N, rounds once, within u of
+    itself, so that the rotation turns by at most 2 pi u/2 = pi u; cos2pi and sin2pi add mu = sine u of the
+    rotated value, of size 1 + pi u at most: pi u + mu (1 + pi u). A product of two complex numbers, each part one
+    product and one fused step, is within (2 + u) u of the product of their sizes, as a butterfly's."""
+    u = mpmath.mpf(2) ** -53
+    mu = sine_relative * u
+    chirp = mpmath.pi * u + mu * (1 + mpmath.pi * u)
+    print("The transform of any length, a chirp and a product:")
+    show("a chirp's error (u)", chirp / u)
+    show("a product's error over the product of the sizes (u)", (2 + u) * u / u)
+
+
 def halfband_nome(sine_relative: mpmath.mpf) -> None:
     """The nome of an elliptic halfband stage (keptone-math's halfband::nome, MATH 11.2), relative, in u, inputs
     exact. tan pi p is sin2pi over cos2pi of p/2, k its square; Delta = 1/2 - 2p rounds once, which moves sin pi Delta
@@ -891,6 +905,7 @@ def main() -> int:
     kepler_cusp(sine_relative, sinc_relative)
     kapteyn_series(sine_relative)
     fourier(sine_relative)
+    bluestein(sine_relative)
     halfband_nome(sine_relative)
     halfband_response(sine_relative)
     kaiser_taps()
