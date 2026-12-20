@@ -21,9 +21,14 @@ and the offset during a segment, the waits keeping what they have counted
 (§4.7). Each scenario draws an operator's parameters, the settings, a key, an
 offset and an engine rate, and events at whole samples, from SplitMix64 with a
 fixed seed, on the scales, between their steps and beyond them. It records
-the instants at which segments end, and the levels at whole samples between
-them, none nearer an end than 10^-6 of a sample or ten times the bound of the
-end's error, and draws a scenario again where an end lies that near an event.
+the instants at which segments end and the corners of the level within its
+pieces of law, where a fall or an attack reaches its target and where an
+attack passes its knee, with T on either side of each (§10.10), and the levels
+at whole samples between them, none nearer an end or a corner than 10^-6 of a
+sample or ten times the bound of its error; it draws a scenario again where an
+end or a corner lies that near an event, or where a corner lies within the
+errors of where keptone-engine decides otherwise, so that it may find it or
+not.
 
 Beside each value it gives a bound on keptone-engine's error, first order in
 u = 2^-53: it follows the errors that keptone-engine's functions document, of
@@ -69,11 +74,17 @@ HEADER = """\
 #   key_on sample | key_off sample | offset sample offset
 #   change sample R1 R2 R3 R4 L1 L2 L3 L4 KRS key
 #   end segment, then the instant in samples as a double-double and the bound
-#     of its error
+#     of its error, and T just before and just after it
+#   corner, then the instant of a corner of the level within its piece of law
+#     in samples as a double-double and the bound of its error, and T just
+#     before and just after it
 #   level sample, then T as a double-double and the bound of its error, and
 #     its slope and its curvature in time on the side after the sample, each
 #     as a double-double and the bound of its error
 #   silent sample
+# T on a side of an end or a corner is ten numbers: 1, then T, its slope and
+#   its curvature in time, each as a double-double and the bound of its error;
+#   or 0 and nine zeros where it is silent.
 """
 
 type Line = list[str | float]
@@ -220,6 +231,71 @@ class Law:
             curvature = (curvature[0], curvature[1] + (abs(below) + below_error) / 256)
         return level, slope, curvature
 
+    def arrival(self) -> tuple[mpmath.mpf, mpmath.mpf] | None:
+        """The progress at which the law reaches its target, with the bound of keptone-engine's
+        error, None where it holds still or falls on toward -inf: a fall's T0 - Tt within u of
+        itself beside its levels' errors, an attack's within 6.62u of itself, the knee's 4.62u
+        beyond the knee, and its levels' errors, its slopes in them at most 1."""
+        u = ulps()
+        if self.kind == "still" or self.to[0] is None:
+            return None
+        value, error = self.start
+        if self.kind == "fall":
+            arrival = value - self.to[0]
+            return arrival, error + self.to[1] + u * abs(arrival)
+        arrival = attack_progress(value, self.to[0])
+        beyond = u * abs(self.to[0] - KNEE) + 4.62 * u * to_knee(value) if self.to[0] > KNEE else 0
+        return arrival, 6.62 * u * arrival + beyond + error + self.to[1]
+
+    def knee(self) -> tuple[mpmath.mpf, mpmath.mpf] | None:
+        """The progress at which an attack from below its knee passes it, with the bound of
+        keptone-engine's error, 4.62u of itself and its start's error, its slope in it at most 1;
+        None for a fall, a still level and an attack from the knee or above."""
+        if self.kind != "rise" or self.start[0] >= KNEE:
+            return None
+        knee = to_knee(self.start[0])
+        return knee, 4.62 * ulps() * knee + self.start[1]
+
+    def side(self, progress: mpmath.mpf, error: mpmath.mpf, *, before: bool) -> tuple[Level, Level, Level]:
+        """The level at a progress, as level() gives it, with its slope and its curvature in the
+        progress on a side of it and the bounds of keptone-engine's errors (MATH §10.10), the
+        progress that of one of the law's corners or of a segment's end: just before its arrival the
+        law that leads there and just after it 0 and 0, and an attack's law below its knee up to
+        it and 1 and 0 from it, each decided as keptone-engine decides it, by the progress against
+        the law's own; where the two lie within their errors of each other and are not the same,
+        the bound takes either side."""
+        u = ulps()
+        zero = (mpmath.mpf(0), mpmath.mpf(0))
+        level = self.level(progress, error)
+        if self.kind == "still" or level[0] is None:
+            return level, zero, zero
+
+        def reached(corner: tuple[mpmath.mpf, mpmath.mpf] | None) -> tuple[bool, bool]:
+            if corner is None:
+                return False, False
+            hit = progress > corner[0] if before else progress >= corner[0]
+            return hit, progress != corner[0] and abs(progress - corner[0]) <= error + corner[1]
+
+        arrived, near_arrival = reached(self.arrival())
+        if self.kind == "fall":
+            slope = (mpmath.mpf(0) if arrived else mpmath.mpf(-1), mpmath.mpf(1) if near_arrival else mpmath.mpf(0))
+            return level, slope, zero
+        below = (ASYMPTOTE - level[0]) / 256
+        below_error = level[1] / 256 + u * abs(below)
+        past_knee, near_knee = reached(self.knee())
+        if arrived:
+            slope, curvature = zero, zero
+        elif self.start[0] < KNEE and not past_knee:
+            slope, curvature = (below, below_error), (-below / 256, below_error / 256)
+        else:
+            slope, curvature = (mpmath.mpf(1), mpmath.mpf(0)), zero
+        if near_arrival:
+            slope = (slope[0], slope[1] + abs(below) + below_error + 1)
+            curvature = (curvature[0], curvature[1] + (abs(below) + below_error) / 256)
+        if near_knee:
+            curvature = (curvature[0], curvature[1] + (abs(below) + below_error) / 256)
+        return level, slope, curvature
+
 
 def own_law(start: Level, to: Level, *, jumps: bool) -> Law:
     """The law of a segment that the DX7 does not see rise: its own level's, toward its own target."""
@@ -274,11 +350,34 @@ class Envelope:
 
     def jet(self, at: mpmath.mpf, offset: mpmath.mpf) -> tuple[Level, Level, Level]:
         """T at an instant at an offset, as level() gives it, with its slope and its curvature in
-        time on the side after the instant and their errors (MATH §10.10): the law's in the
-        progress times the step and the step's square, the step within its relative error, its
-        square and each product within u more."""
+        time on the side after the instant and their errors (MATH §10.10)."""
+        return self.in_time(self.law.jet(*self.progress(at)), offset)
+
+    def timed(self, side: tuple[Level, Level, Level], offset: mpmath.mpf) -> list[float]:
+        """A side of a corner, the law's level, slope and curvature in the progress there, as a
+        line's ten numbers: 1, then T at an offset and its slope and curvature in time, each as a
+        double-double and the bound of its error, as in_time() gives them; 0 and nine zeros where
+        it is silent."""
+        level, slope, curvature = self.in_time(side, offset)
+        if level[0] is None:
+            return [0.0] * 10
+        return [
+            1.0,
+            *double_double(level[0]),
+            float(level[1]),
+            *double_double(slope[0]),
+            float(slope[1]),
+            *double_double(curvature[0]),
+            float(curvature[1]),
+        ]
+
+    def in_time(self, jet: tuple[Level, Level, Level], offset: mpmath.mpf) -> tuple[Level, Level, Level]:
+        """A level of the law with its slope and its curvature in the progress, as T at an offset
+        with its slope and its curvature in time and their errors: the law's times the step and
+        the step's square, the step within its relative error, its square and each product within
+        u more."""
         u = ulps()
-        level, slope, curvature = self.law.jet(*self.progress(at))
+        level, slope, curvature = jet
         zero = (mpmath.mpf(0), mpmath.mpf(0))
         if level[0] is None:
             return level, zero, zero
@@ -296,7 +395,41 @@ class Envelope:
         """The instant at which the segment ends, with its error, or None."""
         if self.end_progress is None:
             return None
-        progress, progress_error = self.end_progress
+        return self.instant_of(self.end_progress)
+
+    def inside(self, after: mpmath.mpf, until: mpmath.mpf, offset: mpmath.mpf) -> tuple[list[tuple], bool]:
+        """The corners of the piece's law at instants after one and up to another, as
+        keptone-engine finds them (MATH §10.10): where an attack from below its knee passes it
+        before it reaches its target, and where a fall or an attack reaches its target, each at a
+        progress above 0 and below the segment's end's; each with its instant and its error and T
+        on either side, and whether one of them lies within the errors of where keptone-engine
+        decides otherwise, the segment's end's progress, the other corner or the instant after
+        which they are taken, so that it may find it or not."""
+        law = self.law
+        arrival = law.arrival()
+        knee = law.knee() if law.kind == "rise" and law.to[0] > KNEE else None
+        doubtful = knee is not None and arrival is not None and arrival[0] - knee[0] <= arrival[1] + knee[1]
+        found = []
+        for corner in (knee, arrival):
+            if corner is None or corner[0] <= 0:
+                continue
+            if self.end_progress is not None:
+                end = self.end_progress
+                doubtful |= corner[0] != end[0] and abs(corner[0] - end[0]) <= corner[1] + end[1]
+                if corner[0] >= end[0]:
+                    continue
+            instant = self.instant_of(corner)
+            if instant is None or not after < instant[0] <= until:
+                continue
+            doubtful |= instant[0] - after <= instant[1]
+            sides = [self.timed(law.side(*corner, before=before), offset) for before in (True, False)]
+            found.append((instant, sides))
+        return found, doubtful
+
+    def instant_of(self, progress: tuple[mpmath.mpf, mpmath.mpf]) -> tuple[mpmath.mpf, mpmath.mpf] | None:
+        """The instant at which the piece's progress reaches a progress, with its error, as
+        keptone-engine finds it: the progress over the step from the piece's start, or None."""
+        progress, progress_error = progress
         if progress <= 0:
             return self.start
         step, step_error = self.step
@@ -496,21 +629,43 @@ def drawn(randoms: Iterator[int]) -> tuple[list[float], dict, dict, list[Line]]:
     return head, parameters, settings, events
 
 
-def run(scenario: tuple[list[float], dict, dict, list[Line]], evaluations: list[int]) -> tuple[list[Line], list[tuple]]:
-    """A scenario's lines, and its ends as (instant, error, instantaneous), its levels taken at
-    the evaluations' samples after the ends and the events there."""
+def run(
+    scenario: tuple[list[float], dict, dict, list[Line]], evaluations: list[int]
+) -> tuple[list[Line], list[tuple], list[tuple], bool]:
+    """A scenario's lines, its ends as (instant, error, instantaneous) and its corners inside the
+    pieces of law as (instant, error), and whether one of these lies where keptone-engine may
+    find it or not; its levels taken at the evaluations' samples after the ends and the events
+    there, the corners found at each end, event and level, those up to it."""
     head, parameters, settings, events = scenario
     key, offset = head[-2], exact(head[-1])
     envelope = Envelope(parameters, settings, key, head[-1])
     lines: list[Line] = [["scenario", *head]]
     ends: list[tuple] = []
+    corners: list[tuple] = []
+    doubtful = False
+    checked = mpmath.mpf(0)
     points = sorted({int(event[1]) for event in events} | set(evaluations))
+
+    def corners_up_to(until: mpmath.mpf) -> None:
+        nonlocal checked, doubtful
+        found, doubt = envelope.inside(checked, until, offset)
+        doubtful |= doubt
+        for (instant, error), (before, after) in found:
+            lines.append(["corner", *double_double(instant), float(error), *before, *after])
+            corners.append((instant, error))
+        checked = until
 
     def end_up_to(sample: int) -> None:
         while (end := envelope.end()) is not None and end[0] <= sample:
-            lines.append(["end", float(envelope.stage), *double_double(end[0]), float(end[1])])
-            ends.append((end[0], end[1], envelope.end_progress[0] <= 0))
+            corners_up_to(end[0])
+            progress, stage = envelope.end_progress, envelope.stage
+            before = envelope.timed(envelope.law.side(*progress, before=True), offset)
+            ends.append((end[0], end[1], progress[0] <= 0))
             envelope.next(offset)
+            after_progress = (mpmath.mpf(0), mpmath.mpf(0)) if stage < 2 else progress
+            after = envelope.timed(envelope.law.side(*after_progress, before=False), offset)
+            lines.append(["end", float(stage), *double_double(end[0]), float(end[1]), *before, *after])
+        corners_up_to(mpmath.mpf(sample))
 
     for sample in points:
         end_up_to(sample)
@@ -543,14 +698,15 @@ def run(scenario: tuple[list[float], dict, dict, list[Line]], evaluations: list[
                     float(curvature[1]),
                 ]
             )
-    return lines, ends
+    return lines, ends, corners, doubtful
 
 
 def designed() -> list[tuple[list[float], dict, dict, list[Line]]]:
     """Scenarios that each pass through a part of the laws that random ones seldom reach: silence,
     segments that do not move and their waits, moves of less than a step, a change during a wait,
     a key-off during one, a retrigger in the release, a change of the offset, levels between 0 and
-    1, a rise below the floor, and each setting's other choice."""
+    1, a rise below the floor, attacks that pass their knee, falls below the floor that reach
+    their targets in the hold and the rest, and each setting's other choice."""
     made = []
 
     def add(settings: tuple, rates: list, levels: list, rest: tuple, events: list[Line]) -> None:
@@ -611,6 +767,20 @@ def designed() -> list[tuple[list[float], dict, dict, list[Line]]]:
         ],
     )
     add(
+        dx7,
+        [30.0, 40.0, 30.0, 40.0],
+        [99.0, 60.0, 99.0, 0.0],
+        (0.0, 60.0, 4500.0),
+        [["key_on", 0.0], ["key_off", 200000.0]],
+    )
+    add(
+        dx7,
+        [80.0, 50.0, 45.0, 35.0],
+        [99.0, 90.0, 1.5, 0.75],
+        full,
+        [["key_on", 0.0], ["key_off", 400000.0]],
+    )
+    add(
         (96000.0, 44100.0, 1, 0, 0),
         [60.0, 40.0, 30.0, 50.0],
         [99.0, 70.0, 60.0, 0.0],
@@ -636,11 +806,12 @@ def scenarios(randoms: Iterator[int]) -> Iterator[Line]:
         scenario = queue.pop(0) if queue else drawn(randoms)
         samples = sorted({int(event[1]) for event in scenario[3]})
         horizon = samples[-1] + 2**20
-        _, ends = run(scenario, [horizon])
+        _, ends, corners, doubtful = run(scenario, [horizon])
         margins = [
             (instant, max(mpmath.mpf(10) ** -6, 10 * error)) for instant, error, instant_end in ends if not instant_end
         ]
-        if any(abs(instant - sample) < margin for instant, margin in margins for sample in samples):
+        margins += [(instant, max(mpmath.mpf(10) ** -6, 10 * error)) for instant, error in corners]
+        if doubtful or any(abs(instant - sample) < margin for instant, margin in margins for sample in samples):
             if made < len(designed()):
                 raise ValueError(f"a designed scenario's end lies near an event: {scenario[0]}")
             continue
@@ -652,7 +823,7 @@ def scenarios(randoms: Iterator[int]) -> Iterator[Line]:
             inside = [int(mpmath.floor(low)) + 1, int(mpmath.floor((low + high) / 2)), int(mpmath.ceil(high)) - 1]
             evaluations |= {n for n in inside if low < n < high}
         evaluations = {n for n in evaluations if all(abs(instant - n) >= margin for instant, margin in margins)}
-        lines, _ = run(scenario, sorted(evaluations))
+        lines, *_ = run(scenario, sorted(evaluations))
         yield from lines
         made += 1
 

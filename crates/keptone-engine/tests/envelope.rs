@@ -14,12 +14,16 @@
 //! from those that the engine's functions document, and at each level its jet,
 //! its value the level itself and its slope and curvature in time on the side
 //! after the sample within the bounds that the script gives them (§10.10);
-//! the values that the
-//! envelope gives exactly; and the levels that an end gives on either side of
-//! it, which a kernel's jumps take (§10.9).
+//! the corners of its level, each end's and those within its pieces of law up
+//! to each of these, where a fall or an attack reaches its target and where
+//! an attack passes its knee, at their instants and with T on either side
+//! within the bounds of the script (§10.10); the values that the envelope
+//! gives exactly; and the levels that an end gives on either side of it, which
+//! a kernel's jumps take (§10.9).
 
 use keptone_engine::eg::RateLaw;
-use keptone_engine::eg::envelope::{Envelope, Parameters, Settings, Stage};
+use keptone_engine::eg::envelope::{Corner, Envelope, Parameters, Settings, Stage};
+use keptone_engine::jet::Jet;
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
 
@@ -88,9 +92,136 @@ struct Run {
     parameters: Parameters,
     key: f64,
     offset: f64,
+    /// The instant up to which its corners have been compared.
+    checked: Instant,
+    /// The corners that the references give after it, each line's numbers.
+    pending: Vec<Vec<f64>>,
+}
+
+/// Asserts that an instant lies within the bound of the references' exact one,
+/// given as its high and low parts and its bound; its error over its bound.
+fn instant_within(at: Instant, x: &[f64], what: &str) -> f64 {
+    // n − hi is exact where the two are close (Sterbenz), so that the fraction
+    // meets the difference unrounded by n's magnitude.
+    let error = (((count(at.sample()) - x[0]) + at.fraction()) - x[1]).abs();
+    let limit = x[2] * SECOND_ORDER;
+    assert!(
+        error <= limit,
+        "{what} at {}, exactly {}: {error:e} > {limit:e}",
+        time(at),
+        x[0]
+    );
+    if limit > 0.0 { error / limit } else { 0.0 }
+}
+
+/// Asserts that a side of a corner is the references', ten numbers: 1 and T, its
+/// slope and its curvature, each as its high and low parts and its bound; or 0
+/// where it is silent. Its worst error over its bound.
+fn side_within(got: Option<Jet>, x: &[f64], what: &str) -> f64 {
+    if x[0] == 0.0 {
+        assert_eq!(got, None, "{what}: silent");
+        return 0.0;
+    }
+    let jet = got.unwrap_or_else(|| panic!("{what}: a level"));
+    let mut worst = 0.0_f64;
+    for (name, value, at) in [
+        ("T", jet.value, 1),
+        ("slope", jet.slope, 4),
+        ("curvature", jet.curvature, 7),
+    ] {
+        let (high, low, bound) = (x[at], x[at + 1], x[at + 2]);
+        let error = ((value - high) - low).abs();
+        let limit = bound * SECOND_ORDER;
+        assert!(
+            error <= limit,
+            "{what}, {name}: {value:e}, exactly {high:e}: {error:e} > {limit:e}"
+        );
+        if limit > 0.0 {
+            worst = worst.at_least(error / limit);
+        }
+    }
+    worst
+}
+
+/// Asserts that a corner is the references', a line's numbers after its word:
+/// its instant, then T before and after it; its worst error over its bound.
+fn corner_within(corner: &Corner, x: &[f64], what: &str) -> f64 {
+    instant_within(corner.at, &x[0..3], what)
+        .at_least(side_within(corner.before, &x[3..13], &format!("{what}, before")))
+        .at_least(side_within(corner.after, &x[13..23], &format!("{what}, after")))
+}
+
+/// What the corners compared add up to: how many are arrivals and knees, and
+/// the worst error of theirs and the ends' sides over its bound.
+#[derive(Default)]
+struct Tally {
+    corners: [usize; 2],
+    worst: f64,
+}
+
+impl Tally {
+    /// Adds a comparison's worst error and its counts.
+    fn add(&mut self, (worst, found): (f64, [usize; 2])) {
+        self.worst = self.worst.at_least(worst);
+        self.corners = [self.corners[0] + found[0], self.corners[1] + found[1]];
+    }
 }
 
 impl Run {
+    /// Asserts an end that the references give, numbers after its word: the
+    /// corners before it, its instant, and its two sides; the error of its
+    /// instant over its bound.
+    fn end_within(&mut self, x: &[f64], tally: &mut Tally) -> f64 {
+        let end = self.envelope.end().expect("an end that the references have");
+        tally.add(self.corners_up_to(end));
+        let segment = u8::try_from(sample(x[0])).expect("a segment");
+        assert_eq!(self.envelope.stage(), Stage::Segment(segment));
+        let what = format!("end of segment {segment}");
+        let error = instant_within(end, &x[1..4], &what);
+        let corner = self
+            .envelope
+            .next_corner(&self.parameters, &self.settings, self.key, self.offset)
+            .expect("the end's corner");
+        assert_eq!(corner.at, end);
+        tally.add((corner_within(&corner, &x[1..24], &what), [0, 0]));
+        self.checked = end;
+        error
+    }
+
+    /// Asserts that the corners of the envelope's piece of law after the
+    /// instant compared last and up to another are those that the references
+    /// give there; their worst error over its bound, and how many are
+    /// arrivals, the slope 0 after them, and knees, the slope the same on
+    /// either side.
+    fn corners_up_to(&mut self, until: Instant) -> (f64, [usize; 2]) {
+        let mut found = Vec::new();
+        let offset = self.offset;
+        self.envelope
+            .inside(self.checked, until, |_| offset, |corner| found.push(corner));
+        assert_eq!(
+            found.len(),
+            self.pending.len(),
+            "corners up to {}: {found:?}",
+            time(until)
+        );
+        let mut kinds = [0, 0];
+        let mut worst = 0.0_f64;
+        for (corner, x) in found.iter().zip(&self.pending) {
+            worst = worst.at_least(corner_within(corner, x, &format!("a corner at {}", time(corner.at))));
+            let (Some(before), Some(after)) = (corner.before, corner.after) else {
+                continue;
+            };
+            if after.slope == 0.0 {
+                kinds[0] += 1;
+            } else if before.slope.to_bits() == after.slope.to_bits() {
+                kinds[1] += 1;
+            }
+        }
+        self.pending.clear();
+        self.checked = until;
+        (worst, kinds)
+    }
+
     /// Asserts the envelope's level at a sample, none where the references have
     /// it silent and else within their bound, and there its jet
     /// ([`Run::jet_within`]); the worst of the level's error and of the jet's
@@ -159,9 +290,16 @@ impl Run {
 #[test]
 fn the_envelope_runs_its_scenarios_as_the_references_do() {
     let (mut scenarios, mut ends, mut levels, mut worst, mut jets_worst) = (0, 0, 0, 0.0_f64, 0.0_f64);
+    let mut tally = Tally::default();
     let mut run: Option<Run> = None;
     for (word, x) in lines() {
         if word == "scenario" {
+            if let Some(last) = &run {
+                assert!(
+                    last.pending.is_empty(),
+                    "corners that the scenario's end has not compared"
+                );
+            }
             let settings = Settings {
                 sample_rate: x[0],
                 clock_hz: x[1],
@@ -178,37 +316,23 @@ fn the_envelope_runs_its_scenarios_as_the_references_do() {
                 parameters,
                 key,
                 offset,
+                checked: Instant::at(0),
+                pending: Vec::new(),
             });
             scenarios += 1;
             continue;
         }
         let state = run.as_mut().expect("a scenario first");
         match word.as_str() {
+            "corner" => state.pending.push(x),
             "end" => {
-                let end = state.envelope.end().expect("an end that the references have");
-                let segment = u8::try_from(sample(x[0])).expect("a segment");
-                assert_eq!(state.envelope.stage(), Stage::Segment(segment));
-                // n − hi is exact where the two are close (Sterbenz), so that the
-                // fraction meets the difference unrounded by n's magnitude.
-                let error = (((count(end.sample()) - x[1]) + end.fraction()) - x[2]).abs();
-                let limit = x[3] * SECOND_ORDER;
-                assert!(
-                    error <= limit,
-                    "end of segment {segment} at {}, exactly {}: {error:e} > {limit:e}",
-                    time(end),
-                    x[1]
-                );
-                if limit > 0.0 {
-                    worst = worst.at_least(error / limit);
-                }
-                state
-                    .envelope
-                    .next(&state.parameters, &state.settings, state.key, state.offset);
+                worst = worst.at_least(state.end_within(&x, &mut tally));
                 ends += 1;
             }
             "key_on" | "key_off" | "offset" | "change" => {
                 let at = sample(x[0]);
                 state.nothing_ends(at, false);
+                tally.add(state.corners_up_to(Instant::at(at)));
                 let instant = Instant::at(at);
                 match word.as_str() {
                     "key_on" => {
@@ -232,6 +356,7 @@ fn the_envelope_runs_its_scenarios_as_the_references_do() {
                 }
             }
             "level" | "silent" => {
+                tally.add(state.corners_up_to(Instant::at(sample(x[0]))));
                 let (level, jet) = state.level_within(sample(x[0]), word == "silent", &x);
                 worst = worst.at_least(level);
                 jets_worst = jets_worst.at_least(jet);
@@ -240,13 +365,17 @@ fn the_envelope_runs_its_scenarios_as_the_references_do() {
             other => panic!("a line of {other}"),
         }
     }
+    assert!(run.is_some_and(|last| last.pending.is_empty()), "corners left");
     assert!(
-        scenarios >= 100 && ends > 200 && levels > 1000,
-        "{scenarios} scenarios, {ends} ends, {levels} levels"
+        scenarios >= 100 && ends > 200 && levels > 1000 && tally.corners[0] > 50 && tally.corners[1] > 0,
+        "{scenarios} scenarios, {ends} ends, {levels} levels, corners {:?}",
+        tally.corners
     );
     println!(
-        "{scenarios} scenarios: {ends} ends, {levels} levels, the worst error {worst:.3} of its bound, the jets' \
-         {jets_worst:.3}"
+        "{scenarios} scenarios: {ends} ends, {} arrivals and {} knees within pieces, {levels} levels, the worst \
+         error {worst:.3} of its bound, the jets' {jets_worst:.3}, the corners' and the ends' sides' \
+         {:.3}",
+        tally.corners[0], tally.corners[1], tally.worst
     );
 }
 
@@ -374,4 +503,52 @@ fn an_end_gives_the_level_on_either_side_of_it() {
     assert_eq!(third.after, third.before);
     assert_eq!(envelope.stage(), Stage::Held);
     assert_eq!(envelope.next(&parameters, &settings, 60.0, offset), None);
+}
+
+#[test]
+fn corners_are_found_where_the_key_holds_still_at_the_piece_s() {
+    // The corners of an envelope inside a sample are those of its closed form,
+    // found where the rates' key holds still over the sample at the key at
+    // which its piece's speed was taken; elsewhere the run drives it, and
+    // none are found (MATH §10.10).
+    use keptone_engine::pieces::Keys;
+    let settings = Settings {
+        sample_rate: 48_000.0,
+        clock_hz: 49_096.0,
+        rate_law: RateLaw::Dx7,
+        attack_jump: true,
+        waits: true,
+    };
+    let parameters = Parameters {
+        rates: [60.0, 50.0, 40.0, 50.0],
+        levels: [99.0, 80.0, 70.0, 0.0],
+        rate_scaling: 3.0,
+    };
+    let offset = 4064.0;
+    let mut envelope = Envelope::new(&parameters, offset, Instant::at(0));
+    envelope.key_on(Instant::at(0), &parameters, &settings, 60.0, offset);
+    let end = envelope.end().expect("segment 0 ends");
+    let from = Instant::at(end.sample());
+    let mut keys = Keys::new(16).expect("memory");
+    let found = |keys: &Keys| {
+        let mut found = Vec::new();
+        let taken = envelope.corners(
+            from,
+            keys,
+            &parameters,
+            &settings,
+            |_| offset,
+            |corner| found.push(corner),
+        );
+        (taken, found)
+    };
+    keys.hold(60.0);
+    let (taken, corners) = found(&keys);
+    assert!(taken);
+    assert_eq!(corners.len(), 1, "{corners:?}");
+    assert_eq!(corners[0].at, end);
+    for key in [61.0, 60.000_000_000_001] {
+        keys.hold(key);
+        assert_eq!(found(&keys), (false, Vec::new()), "at the key {key}");
+    }
 }

@@ -13,26 +13,29 @@
 //! nothing, and no jets for a loop or for what is missing; a voice's jets,
 //! whose value is its output bit for bit, and whose slope and curvature follow
 //! the laws that it composes, its envelope's attack and fall, its frequency and
-//! its gain; and an engine whose reach R is above 0, under no kernel, whose
-//! output is the output at R = 0 with the residuals of its key events added,
-//! R samples late, the jumps those of its voices' jets on either side of each
-//! event, bit for bit.
+//! its gain; its jumps at its envelopes' corners inside samples, which follow
+//! the laws that it composes on either side of each, for one carrier, two
+//! carriers, and a modulator and its carrier; and an engine whose reach R is
+//! above 0, under no kernel, whose output is the output at R = 0 with the
+//! residuals of its discontinuities added, R samples late, the jumps those of
+//! its voices' jets on either side of each event and those that its voices
+//! find inside its samples, bit for bit.
 
 use core::f64::consts::{LN_2, TAU};
 
-use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
+use keptone_engine::compile::{CompiledOperator, CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::{Configuration, Normalization};
 use keptone_engine::control::Limited;
-use keptone_engine::eg::envelope::Stage;
-use keptone_engine::eg::{KNEE, attack_slopes, rate, speed};
+use keptone_engine::eg::envelope::{Corner, Envelope, Stage};
+use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
 use keptone_engine::engine::{Engine, Event, Key, Kind};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::jet::Jet;
-use keptone_engine::level::gain;
+use keptone_engine::level::{distance, gain, keyboard_scaling, offset};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::peg;
-use keptone_engine::pieces::Portamento;
+use keptone_engine::pieces::{Keys, Portamento};
 use keptone_engine::pitch::{TwelveTet, frequency};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
@@ -45,6 +48,11 @@ use keptone_model::part::Part;
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Value as Parameter};
+
+/// A count of the carriers as a binary64, exact below 2⁵³.
+fn count(carriers: usize) -> f64 {
+    f64::from(u32::try_from(carriers).expect("a few carriers"))
+}
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -539,6 +547,360 @@ fn the_attack_s_slopes_change_at_the_knee() {
     assert_eq!(attack_slopes(KNEE - 512.0), (3.0, -3.0 / 256.0));
 }
 
+/// The reach R of the tests that correct discontinuities.
+const REACH: usize = 16;
+
+/// A mirror of an audible operator's envelope, which the test drives as a
+/// voice drives it where the rates' key holds still: made at the voice's first
+/// key-on at the operator's offset there, then its key events and its runs
+/// over each sample, at the rates' key 60.
+struct Mirror {
+    envelope: Envelope,
+    offset: f64,
+}
+
+/// An operator's offset O at a key and a velocity (MATH §3.2), none where it
+/// is silent, as a voice takes it at its key-on.
+fn offset_of(operator: &CompiledOperator, key: f64, velocity: f64) -> Option<f64> {
+    let scaling = keyboard_scaling(distance(key, operator.break_point), operator.left, operator.right);
+    offset(operator.output_level, scaling, operator.velocity_sensitivity, velocity)
+}
+
+/// An operator's output y = g sin 2πΘ as a jet from Θ's jet and g's (MATH
+/// §10.10), y′ = g′s + 2πgcΘ′ and y″ = g″s + 4πg′cΘ′ − 4π²gsΘ′² + 2πgcΘ″, with
+/// the magnitudes of their terms, Θ's and g's own magnitudes given beside them.
+fn output_of(theta: [f64; 3], gain: [f64; 3], magnitudes: [[f64; 3]; 2]) -> ([f64; 3], [f64; 3]) {
+    let (s, c) = (sin2pi(theta[0]), cos2pi(theta[0]));
+    let [g, g1, g2] = gain;
+    let [_, t1, t2] = theta;
+    let [[_, m1, m2], [n0, n1, n2]] = magnitudes;
+    let terms1 = [g1 * s, TAU * g * c * t1];
+    let terms2 = [
+        g2 * s,
+        2.0 * TAU * g1 * c * t1,
+        -(TAU * t1) * (TAU * t1) * g * s,
+        TAU * g * c * t2,
+    ];
+    let value = [g * s, terms1.iter().sum(), terms2.iter().sum()];
+    let magnitude = [
+        n0,
+        n1 + TAU * n0 * m1,
+        n2 + 2.0 * TAU * n1 * m1 + TAU * TAU * m1 * m1 * n0 + TAU * n0 * m2,
+    ];
+    (value, magnitude)
+}
+
+/// An operator's gain g as a jet from its level T's (MATH §3.4, §10.10): 0
+/// below the end level, else g₀ = 2^(T/256 − 14), g′ = g·(ln 2/256)·T′ and
+/// g″ = g·((ln 2/256·T′)² + ln 2/256·T″), with their magnitudes.
+fn gain_of(level: Option<Jet>, end: f64) -> ([f64; 3], [f64; 3]) {
+    let Some(level) = level.filter(|level| level.value >= end) else {
+        return ([0.0; 3], [0.0; 3]);
+    };
+    let per = LN_2 / 256.0;
+    let g = gain(level.value);
+    let (t1, t2) = (per * level.slope, per * level.curvature);
+    let value = [g, g * t1, g * (t1 * t1 + t2)];
+    (value, [g, (g * t1).abs(), g * (t1 * t1 + t2.abs())])
+}
+
+/// The jets of a voice's output on either side of an instant inside a sample,
+/// as the laws compose them (MATH §10.10), for VOICE INIT's graphs of the
+/// tests: algorithm 32, the carriers' sum, and algorithm 1, OP2 modulating OP1,
+/// the others silent; each operator's θ given, its frequency and its level's
+/// jets on the two sides. Each side with the magnitudes of its terms.
+fn composed(algorithm: u8, inputs: &[([f64; 3], [Option<Jet>; 2])], end: f64) -> [([f64; 3], [f64; 3]); 2] {
+    core::array::from_fn(|side| {
+        let operator = |k: usize, modulation: ([f64; 3], [f64; 3])| {
+            let (theta, levels) = inputs[k];
+            let (gain, gains) = gain_of(levels[side], end);
+            let summed = core::array::from_fn(|part| theta[part] + modulation.0[part]);
+            let magnitude = core::array::from_fn(|part| theta[part].abs() + modulation.1[part]);
+            output_of(summed, gain, [magnitude, gains])
+        };
+        if algorithm == 1 {
+            operator(0, operator(1, ([0.0; 3], [0.0; 3])))
+        } else {
+            inputs
+                .iter()
+                .enumerate()
+                .fold(([0.0; 3], [0.0; 3]), |(sum, magnitude), (k, _)| {
+                    let (value, more) = operator(k, ([0.0; 3], [0.0; 3]));
+                    (
+                        core::array::from_fn(|part| sum[part] + value[part]),
+                        core::array::from_fn(|part| magnitude[part] + more[part]),
+                    )
+                })
+        }
+    })
+}
+
+/// The samples of the tests of corners inside samples.
+const CORNER_SAMPLES: u64 = 24_000;
+
+/// A patch whose operators' envelopes are fast, so that their segments end
+/// within notes of a few thousand samples, each operator's a little apart.
+fn fast(mut patch: Patch) -> Patch {
+    for (operator, k) in patch.voice.operators.iter_mut().zip(0_u8..) {
+        let k = f64::from(k);
+        operator.envelope.rates = [value(80.0 - 2.0 * k), value(72.0 + k), value(66.0), value(78.0)];
+    }
+    patch
+}
+
+/// The scenarios of the corners inside samples, whose segments all end within
+/// their notes: one carrier whose attack passes its knee, one whose segments
+/// move by less than a step and wait, one whose segment 2 rises from below the
+/// jump's level, two carriers whose envelopes differ, and divided by the count
+/// of the carriers, and OP2 modulating OP1.
+fn corner_scenarios() -> Vec<Scenario> {
+    let knee = fast(patch(32, [110.0, 0.0, 0.0, 0.0, 0.0, 0.0], true));
+    let mut waits = fast(patch(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], true));
+    waits.voice.operators[0].envelope.levels = [value(97.5), value(97.49), value(97.485), value(0.0)];
+    let mut jumps = fast(patch(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], true));
+    jumps.voice.operators[0].envelope.levels = [value(99.0), value(20.0), value(99.0), value(0.0)];
+    let two = fast(patch(32, [99.0, 90.0, 0.0, 0.0, 0.0, 0.0], true));
+    let stack = fast(patch(1, [99.0, 85.0, 0.0, 0.0, 0.0, 0.0], true));
+    let scenario = |name, patch: Patch| Scenario {
+        name,
+        patch,
+        changes: vec![],
+        acts: vec![
+            (10, Act::On(60.0)),
+            (9000, Act::Off),
+            (12_000, Act::On(60.0)),
+            (21_000, Act::Off),
+        ],
+    };
+    vec![
+        scenario("a knee", knee),
+        scenario("waits", waits),
+        scenario("a rise that jumps", jumps),
+        scenario("two carriers", two.clone()),
+        Scenario {
+            changes: vec![("output.carrier_normalization", Value::Choice(1))],
+            ..scenario("two carriers by their count", two)
+        },
+        scenario("a stack", stack),
+    ]
+}
+
+/// The corners of the audible operators' mirrors inside the sample from an
+/// instant, each with its operator's index, from their states at its start.
+fn mirrored(rig: &Rig, mirrors: &[Option<Mirror>], from: Instant, keys: &Keys) -> Vec<(usize, Corner)> {
+    let mut corners = Vec::new();
+    for (k, mirror) in mirrors.iter().enumerate() {
+        if let Some(mirror) = mirror {
+            let parameters = &rig.patch.operators[k].envelope;
+            let settings = &rig.configuration.envelope;
+            let offset = mirror.offset;
+            mirror.envelope.corners(
+                from,
+                keys,
+                parameters,
+                settings,
+                |_| offset,
+                |corner| corners.push((k, corner)),
+            );
+        }
+    }
+    corners
+}
+
+/// The jets that the laws compose on either side of an instant inside the
+/// sample from an instant, at which some of the mirrors' corners lie, `group`,
+/// with the magnitudes of their terms: each audible operator's θ there from the
+/// voice ([`Voice::within`]), its frequency from its pitch, which holds still,
+/// and its level on either side, its first corner's before and its last's
+/// after, or its mirror's run up to there.
+fn sides_of(
+    rig: &Rig,
+    algorithm: u8,
+    voice: &mut Voice,
+    mirrors: &[Option<Mirror>],
+    group: &[(usize, Corner)],
+    from: Instant,
+) -> [([f64; 3], [f64; 3]); 2] {
+    let context = rig.context();
+    let at = group[0].1.at;
+    let samples = at.samples_since(from);
+    let mut values = [(0.0, 0.0); 6];
+    voice.within(samples, &mut values, &context);
+    let mut span = Keys::new(rig.configuration.max_pieces).expect("memory");
+    span.hold_over(60.0, samples);
+    let inputs: Vec<([f64; 3], [Option<Jet>; 2])> = (0..6)
+        .map(|k| {
+            let Some(mirror) = &mirrors[k] else {
+                return ([0.0; 3], [None, None]);
+            };
+            let probe = voice
+                .probe(k, Instant::at(from.sample() + 1), &context)
+                .expect("a probe");
+            let f = frequency(rig.patch.operators[k].ratio / RATE, probe.pitch);
+            let mut own = group.iter().filter(|(index, _)| *index == k).map(|(_, corner)| corner);
+            let levels = if let Some(first) = own.next() {
+                [first.before, own.next_back().unwrap_or(first).after]
+            } else {
+                let mut there = mirror.envelope;
+                let parameters = &rig.patch.operators[k].envelope;
+                let settings = &rig.configuration.envelope;
+                there.run(from, &span, parameters, settings, |_| mirror.offset, |_| {});
+                let level = there.jet(at, mirror.offset);
+                [level, level]
+            };
+            ([values[k].0, f, 0.0], levels)
+        })
+        .collect();
+    composed(algorithm, &inputs, end_level(rig.configuration.end_db))
+}
+
+/// The kind of a corner whose two sides sound: 0 where its slope changes, 1
+/// where its value jumps, 2 at a knee, its slope the same on either side.
+fn kind(corner: &Corner) -> Option<usize> {
+    let (before, after) = (corner.before?, corner.after?);
+    Some(if before.value.to_bits() != after.value.to_bits() {
+        1
+    } else if before.slope.to_bits() == after.slope.to_bits() {
+        2
+    } else {
+        0
+    })
+}
+
+/// Asserts a voice's jump against the one that the laws compose, each part
+/// within its bound; the worst difference over its bound.
+fn jump_within(jump: Jet, expected: [f64; 3], bounds: [f64; 3], what: &str) -> f64 {
+    let mut worst = 0.0_f64;
+    for (part, value) in parts(jump).into_iter().enumerate() {
+        let (error, bound) = ((value - expected[part]).abs(), bounds[part]);
+        assert!(
+            error <= bound,
+            "{what}, part {part}: {value:e} against {:e}: {error:e} > {bound:e}",
+            expected[part]
+        );
+        if bound > 0.0 {
+            worst = worst.at_least(error / bound);
+        }
+    }
+    worst
+}
+
+/// A corner test's mirrors at a key-on or a key-off at an instant: at the first
+/// key-on each audible operator's envelope made at its offset there, then its
+/// key event at the rates' key 60.
+fn mirror_act(rig: &Rig, mirrors: &mut [Option<Mirror>], act: Act, at: Instant) {
+    let settings = &rig.configuration.envelope;
+    for (k, compiled) in rig.patch.operators.iter().enumerate() {
+        let parameters = &compiled.envelope;
+        if let Act::On(key) = act
+            && mirrors[k].is_none()
+            && let Some(offset) = offset_of(compiled, key, 100.0)
+        {
+            mirrors[k] = Some(Mirror {
+                envelope: Envelope::new(parameters, offset, at),
+                offset,
+            });
+        }
+        let Some(mirror) = mirrors[k].as_mut() else {
+            continue;
+        };
+        match act {
+            Act::On(key) => mirror.envelope.key_on(at, parameters, settings, key, mirror.offset),
+            Act::Off => mirror.envelope.key_off(at, parameters, settings, 60.0, mirror.offset),
+            Act::Switch(..) => unreachable!("no switch acts in these scenarios"),
+        }
+    }
+}
+
+#[test]
+fn a_voice_s_jumps_inside_its_samples_follow_the_laws_that_it_composes() {
+    let (mut checked, mut still, mut worst) = (0, 0, 0.0_f64);
+    // Corners whose slope changes, whose value jumps, and knees.
+    let mut kinds = [0; 3];
+    for scenario in corner_scenarios() {
+        let algorithm = scenario.patch.voice.algorithm.number();
+        let mut rig = Rig::new(&scenario.changes, &scenario.patch);
+        rig.configuration.reach = REACH;
+        let context = rig.context();
+        let mut voice = rig.voice();
+        let mut mirrors: Vec<Option<Mirror>> = (0..6).map(|_| None).collect();
+        let mut keys = Keys::new(rig.configuration.max_pieces).expect("memory");
+        keys.hold(60.0);
+        for n in 1..=CORNER_SAMPLES {
+            let (from, at) = (Instant::at(n - 1), Instant::at(n));
+            let mut corners = mirrored(&rig, &mirrors, from, &keys);
+            corners.sort_by(|(a, one), (b, other)| one.at.partial_cmp(&other.at).expect("instants").then(a.cmp(b)));
+            voice.advance(from, &context);
+            let found = voice.found().to_vec();
+            let mut matched = 0;
+            for group in corners.chunk_by(|(_, one), (_, other)| one.at == other.at) {
+                let instant = group[0].1.at;
+                let [(before, low), (after, high)] = sides_of(&rig, algorithm, &mut voice, &mirrors, group, from);
+                let count = match rig.configuration.normalization {
+                    Normalization::Count => count(rig.patch.plan.carriers().len()),
+                    Normalization::None | Normalization::SqrtCount => 1.0,
+                };
+                let expected: [f64; 3] = core::array::from_fn(|part| (after[part] - before[part]) / count);
+                let got = found.iter().find(|(there, _)| *there == instant);
+                if expected.iter().all(|&part| part == 0.0) {
+                    assert!(got.is_none(), "{} at {}: a jump where none is", scenario.name, n);
+                    still += 1;
+                    continue;
+                }
+                let &(_, jump) = got.unwrap_or_else(|| panic!("{}: no jump at {instant:?}", scenario.name));
+                for index in group.iter().filter_map(|(_, corner)| kind(corner)) {
+                    kinds[index] += 1;
+                }
+                let bounds = core::array::from_fn(|part| 16.0 * U * (low[part] + high[part]) / count);
+                let what = format!("{} at {instant:?}", scenario.name);
+                worst = worst.at_least(jump_within(jump, expected, bounds, &what));
+                matched += 1;
+            }
+            assert_eq!(
+                matched,
+                found.len(),
+                "{} at {n}: jumps that no corner gives",
+                scenario.name
+            );
+            checked += matched;
+            for (k, mirror) in mirrors.iter_mut().enumerate() {
+                if let Some(mirror) = mirror {
+                    let parameters = &rig.patch.operators[k].envelope;
+                    let offset = mirror.offset;
+                    mirror
+                        .envelope
+                        .run(from, &keys, parameters, &rig.configuration.envelope, |_| offset, |_| {});
+                }
+            }
+            for &(_, act) in scenario.acts.iter().filter(|(sample, _)| *sample == n) {
+                mirror_act(&rig, &mut mirrors, act, at);
+                match act {
+                    Act::On(key) => {
+                        let note = Note {
+                            key,
+                            velocity: 100.0,
+                            per_note: 0.0,
+                        };
+                        voice.key_on(at, note, Portamento::Still, n, &context);
+                    }
+                    Act::Off => voice.key_off(at, &context),
+                    Act::Switch(..) => unreachable!("no switch acts in these scenarios"),
+                }
+            }
+            voice.output(at, &context);
+        }
+    }
+    assert!(
+        checked > 40 && still > 0 && kinds.iter().all(|&count| count > 0),
+        "{checked} jumps, {still} corners without one, kinds {kinds:?}"
+    );
+    println!(
+        "{checked} jumps inside samples, at {} kinks, {} jumps of the level and {} knees, {still} corners without \
+         one, the worst difference {worst:.3} of its bound",
+        kinds[0], kinds[1], kinds[2]
+    );
+}
+
 /// A key.
 fn key(number: u8) -> Key {
     Key::new(number).expect("a key")
@@ -554,9 +916,11 @@ fn engine(reach: usize, patch: &Patch) -> Engine {
 }
 
 /// The output of an engine over so many samples, one sample a block, and the
-/// jumps of its voices at the events, each voice's jets just after an event
-/// less those just before, at the event's sample.
-fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f64>, Vec<(u64, Jet)>) {
+/// jumps of its voices at their instants, in the order in which the engine
+/// adds their residuals: at each sample those that each voice finds inside the
+/// sample that ends there, slot by slot ([`Voice::found`]), then those of the
+/// events there, each voice's jets just after them less those just before.
+fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f64>, Vec<(Instant, Jet)>) {
     let (mut out, mut jumps) = (Vec::new(), Vec::new());
     for n in 0..samples {
         let here: Vec<Event> = events
@@ -578,6 +942,9 @@ fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f
         let mut right = [0.0];
         engine.render(&here, &mut [], &mut [&mut left, &mut right]);
         out.push(left[0]);
+        for voice in before.iter().flatten() {
+            jumps.extend_from_slice(voice.found());
+        }
         if here.is_empty() {
             continue;
         }
@@ -590,7 +957,7 @@ fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f
             let mut after = after.clone();
             let jump = after.jets(at, &context).expect("jets") - before.jets(at, &context).expect("jets");
             if jump != Jet::ZERO {
-                jumps.push((n, jump));
+                jumps.push((at, jump));
             }
         }
     }
@@ -598,9 +965,8 @@ fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f
 }
 
 #[test]
-fn an_engine_adds_the_residuals_of_its_key_events() {
-    const REACH: usize = 16;
-    let patch = patch(1, [99.0, 80.0, 99.0, 75.0, 70.0, 65.0], true);
+fn an_engine_adds_the_residuals_of_its_discontinuities() {
+    let patch = fast(patch(1, [99.0, 80.0, 99.0, 75.0, 70.0, 65.0], true));
     let events = [
         (
             5,
@@ -638,18 +1004,27 @@ fn an_engine_adds_the_residuals_of_its_key_events() {
         ),
     ];
     let samples = 2000;
-    let (plain, _) = rendered(&mut engine(0, &patch), &events, samples);
+    let (plain, unreached) = rendered(&mut engine(0, &patch), &events, samples);
+    assert!(
+        unreached.iter().all(|(at, _)| at.fraction() == 0.0),
+        "no jump found inside a sample at R = 0"
+    );
     let mut reached = engine(REACH, &patch);
     assert_eq!(reached.latency(), 16);
     let (corrected, jumps) = rendered(&mut reached, &events, samples);
-    assert_eq!(jumps.len(), 4, "{jumps:?}");
-    // The residuals as the engine adds them, in the order of the events.
+    let inside = jumps.iter().filter(|(at, _)| at.fraction() > 0.0).count();
+    assert_eq!(jumps.len() - inside, 4, "{jumps:?}");
+    assert!(inside > 10, "{inside} jumps inside samples");
+    // The residuals as the engine adds them, in its order, to the samples
+    // within R of each jump, the window being 0 at R.
     let mut residuals = vec![0.0; usize::try_from(samples).expect("short")];
     let mut entries = [[0.0; 3]; 2 * REACH];
-    corrections(0.0, &mut entries);
     for &(at, jump) in &jumps {
-        for (j, entry) in entries.iter().enumerate() {
-            let Some(sample) = (usize::try_from(at).expect("short") + 1 + j).checked_sub(REACH) else {
+        corrections(at.fraction(), &mut entries);
+        let within = if at.fraction() > 0.0 { REACH } else { REACH - 1 };
+        for (j, entry) in entries.iter().enumerate().take(REACH + within) {
+            let first = usize::try_from(at.sample()).expect("short") + 1 + j;
+            let Some(sample) = first.checked_sub(REACH) else {
                 continue;
             };
             let residual = jump
@@ -666,8 +1041,9 @@ fn an_engine_adds_the_residuals_of_its_key_events() {
     assert!(corrected[..REACH].iter().all(|&value| value == 0.0));
     assert!(
         residuals.iter().any(|&residual| residual != 0.0),
-        "the key events leave residuals"
+        "the discontinuities leave residuals"
     );
+    println!("{} jumps, {inside} of them inside samples", jumps.len());
 }
 
 /// `output.gain` at its default, 1/2, which scales exactly.

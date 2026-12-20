@@ -211,9 +211,19 @@ pub fn attack_slopes(level: f64) -> (f64, f64) {
     if level >= KNEE {
         (1.0, 0.0)
     } else {
-        let slope = (ASYMPTOTE - level) / 256.0;
-        (slope, -slope / 256.0)
+        attack_slopes_below(level)
     }
+}
+
+/// The slope dT/dΦ and the curvature d²T/dΦ² of an attack of MATH §4.3 by its
+/// law below the knee, where its level is T: (T* − T)/256 and −(T* − T)/256²,
+/// as [`attack_slopes`] gives them there; at the knee itself 1 and −1/256, the
+/// side before it (§10.10). The difference rounds within u of itself and the
+/// quotients are exact.
+#[must_use]
+pub fn attack_slopes_below(level: f64) -> (f64, f64) {
+    let slope = (ASYMPTOTE - level) / 256.0;
+    (slope, -slope / 256.0)
 }
 
 /// The progress Φ* of MATH §4.3 at which an attack from T₀ reaches a target, the

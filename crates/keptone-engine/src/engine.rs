@@ -419,8 +419,8 @@ struct Output {
 }
 
 /// The residuals of a part's discontinuities that its output has yet to take
-/// (MATH §10.10): a ring of sₒᵤₜ + R + 1 engine samples, from the instant that
-/// the output evaluates to R after the last instant walked, none where R is 0,
+/// (MATH §10.10): a ring of sₒᵤₜ + R engine samples, from the instant that the
+/// output evaluates to R − 1 after the last instant walked, none where R is 0,
 /// and the last sample that a residual has reached.
 #[derive(Debug, Clone)]
 struct Residuals {
@@ -433,7 +433,8 @@ struct Residuals {
 impl Residuals {
     /// The residuals of a discontinuity at an instant t₀ = (m + φ)h whose jumps
     /// of value, slope and curvature, J₀, J₁ and J₂, are a jet's, added to the
-    /// samples from m + 1 − R to m + R: J₀E₀ + J₁E₁ + J₂E₂ of each sample's
+    /// samples within R of it, from m + 1 − R to m + R, or to m + R − 1 where
+    /// φ = 0, Hann's window being 0 at R: J₀E₀ + J₁E₁ + J₂E₂ of each sample's
     /// windowed residuals, which `entries`, room for the 2R of them, takes from
     /// [`corrections`], time counting engine samples; those before the engine's
     /// first sample are left out. Nothing where R is 0.
@@ -444,8 +445,10 @@ impl Residuals {
             return;
         }
         corrections(at.fraction(), entries);
+        // At φ = 0 the last entry lies at R, where the window is 0.
+        let within = if at.fraction() > 0.0 { reach } else { reach - 1 };
         let first = at.sample().saturating_add(1);
-        for (j, entry) in (0_u64..).zip(entries.iter()) {
+        for (j, entry) in (0_u64..).zip(entries.iter()).take_while(|&(j, _)| j < reach + within) {
             let Some(sample) = first.saturating_add(j).checked_sub(reach) else {
                 continue;
             };
@@ -455,7 +458,7 @@ impl Residuals {
                 .mul_add(entry[0], jumps.slope.mul_add(entry[1], jumps.curvature * entry[2]));
             self.values[index] = finite(self.values[index] + finite(residual));
         }
-        let last = at.sample().saturating_add(reach);
+        let last = at.sample().saturating_add(within);
         self.until = Some(self.until.map_or(last, |until| until.max(last)));
     }
 
@@ -474,6 +477,18 @@ impl Residuals {
     fn pending(&self, sample: u64) -> bool {
         self.until.is_some_and(|until| until >= sample)
     }
+}
+
+/// The length of a part's ring of residuals (MATH §10.10): sₒᵤₜ + R engine
+/// samples, sₒᵤₜ the design's delay; none where R is 0.
+fn ring(design: &Design, reach: usize) -> Result<usize, Refusal> {
+    if reach == 0 {
+        return Ok(0);
+    }
+    usize::try_from(design.delay())
+        .ok()
+        .and_then(|delay| delay.checked_add(reach))
+        .ok_or(Refusal::Memory)
 }
 
 /// An event that acts on a voice at an instant, `act`, and the jumps that it
@@ -718,18 +733,14 @@ impl Engine {
             .ok()
             .and_then(|delay| delay.checked_add(1))
             .ok_or(Refusal::Memory)?;
-        // The residuals' ring of sₒᵤₜ + R + 1 samples and the room for a
+        // The residuals' ring of sₒᵤₜ + R samples and the room for a
         // discontinuity's 2R, under no kernel (MATH §10.10).
         let reach = if configuration.kernel.order == 0 {
             configuration.reach
         } else {
             0
         };
-        let length = if reach == 0 {
-            0
-        } else {
-            depth.checked_add(reach).ok_or(Refusal::Memory)?
-        };
+        let length = ring(&design, reach)?;
         let entries = zeros(reach.checked_mul(2).ok_or(Refusal::Memory)?, [0.0; 3])?;
         let mut built = Vec::new();
         built
@@ -952,20 +963,31 @@ impl Engine {
     }
 
     /// Every voice that sounds, its fading ones included, integrates the
-    /// sample that runs one engine sample from an instant.
+    /// sample that runs one engine sample from an instant, and its part adds
+    /// the residuals of the jumps that the voice finds inside it (MATH
+    /// §10.10), slot by slot, each voice's in their order.
     fn advance(&mut self, from: Instant) {
         let Self {
             configuration,
             shared,
             parts,
             master_tune,
+            entries,
             ..
         } = self;
         for part in parts.iter_mut() {
-            let PartState { controls, slots, .. } = part;
+            let PartState {
+                controls,
+                slots,
+                residuals,
+                ..
+            } = part;
             let context = controls.context(configuration, shared, *master_tune);
             for slot in slots.iter_mut() {
                 slot.voice.advance(from, &context);
+                for &(at, jumps) in slot.voice.found() {
+                    residuals.add(at, jumps, entries);
+                }
             }
         }
     }

@@ -40,6 +40,7 @@
 //! `tuning.modulation` give these intervals (§2.1). tests/voice.rs checks the
 //! voice against the laws that it composes, each of which its own tests check.
 
+use core::cmp::Ordering;
 use core::f64::consts::LN_2;
 
 use keptone_math::MinMax;
@@ -55,13 +56,13 @@ use crate::configuration::{
 };
 use crate::control::{Limited, kept, lowering, modulation};
 use crate::eg::end_level;
-use crate::eg::envelope::{self, ENDS, End, Envelope, Stage};
+use crate::eg::envelope::{self, CORNERS, Corner, ENDS, End, Envelope, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
 use crate::jet::Jet;
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
-use crate::pieces::{self, Keys, Parts, Portamento, Signals};
+use crate::pieces::{self, Keys, Parts, Portamento, Signals, copied};
 use crate::pitch::phase::Phase;
 use crate::pitch::{TwelveTet, detune, frequency, transposed_key};
 use crate::portamento::{Glide, Glissando, Unit};
@@ -750,7 +751,7 @@ impl State {
     }
 
     /// Runs the operators `operators` over the part of the last sample that it
-    /// integrated up to τ samples into it, 0 < τ < 1, from their states at the
+    /// integrated up to τ samples into it, 0 < τ ≤ 1, from their states at the
     /// sample's start, as the sample itself is walked and run (MATH §2.5,
     /// §4.7), as [`State::within_of`] does: `visit` takes the state, each
     /// operator's index and its state there, the instant, and the phase's
@@ -821,6 +822,24 @@ impl State {
         motion: Motion,
         context: &Context<'_>,
     ) -> Option<(Jet, Jet)> {
+        self.jets_with(k, operator, at, motion, context, |offset| {
+            operator.envelope.jet(at, offset)
+        })
+    }
+
+    /// An operator's θ and g at an instant as jets, as [`State::jets`] gives
+    /// them, its level's jet at the offset there given by `level` in place of
+    /// its envelope's: on a side of a corner of its envelope inside a sample,
+    /// the corner's T on that side (MATH §10.10).
+    fn jets_with(
+        &self,
+        k: usize,
+        operator: &Operator,
+        at: Instant,
+        motion: Motion,
+        context: &Context<'_>,
+        level: impl FnOnce(f64) -> Option<Jet>,
+    ) -> Option<(Jet, Jet)> {
         let (patch, configuration) = (context.patch, context.configuration);
         let compiled = &patch.operators[k];
         let lfo_moves =
@@ -856,9 +875,7 @@ impl State {
         if moves_key || ramping || amplitude_moves {
             return None;
         }
-        let level = self
-            .offset_at(k, at, motion, context)
-            .and_then(|offset| operator.envelope.jet(at, offset));
+        let level = self.offset_at(k, at, motion, context).and_then(level);
         let Some(level) = level.filter(|level| level.value >= end_level(configuration.end_db)) else {
             return Some((phase, Jet::ZERO));
         };
@@ -1160,6 +1177,187 @@ fn faded_jet(start: Instant, at: Instant, glide: f64) -> Jet {
     }
 }
 
+/// A voice's output as a jet at an instant from its carriers' sum's (MATH
+/// §10.10): divided by their count or its square root as
+/// `output.carrier_normalization` says, switched off or not, and times its
+/// fade's factor where another part has taken it.
+fn finished(sum: Jet, plan: &Plan, fading: Option<Instant>, at: Instant, context: &Context<'_>) -> Jet {
+    let carriers = count_f64(u64::try_from(plan.carriers().len()).unwrap_or(u64::MAX));
+    let normalized = match context.configuration.normalization {
+        Normalization::Count if carriers > 0.0 => sum / carriers,
+        Normalization::SqrtCount if carriers > 0.0 => sum / carriers.sqrt(),
+        Normalization::None | Normalization::Count | Normalization::SqrtCount => sum,
+    };
+    match fading {
+        Some(start) => normalized * faded_jet(start, at, glide(context)),
+        None => normalized,
+    }
+}
+
+/// An empty vector with room for so many values, taken now, or none where the
+/// memory cannot be had.
+fn room<T>(count: usize) -> Option<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).ok()?;
+    Some(values)
+}
+
+/// Runs a voice's operators over the sample from an instant, from their states
+/// at its start and those of what moves the pitch there (MATH §2.5, §4.7): each
+/// phase by its increment over the sample's parts, and each envelope over the
+/// sample at the rates' key over it, its ends inside the sample into `ends`,
+/// which a kernel's jumps take (§10.9); and where `corners` is given, the
+/// corners of each envelope inside the sample before its run, each with its
+/// operator's index, whose jumps its part band-limits (§10.10).
+fn run_operators(
+    state: &mut State,
+    parts: &Parts,
+    keys: &Keys,
+    ends: &mut [[Option<End>; ENDS]],
+    mut corners: Option<&mut Vec<(usize, Corner)>>,
+    from: Instant,
+    context: &Context<'_>,
+) {
+    let (patch, configuration) = (context.patch, context.configuration);
+    let (start, rate) = (state.saved_motion, configuration.sample_rate);
+    for (k, compiled) in patch.operators.iter().enumerate() {
+        let increment = increment(parts, compiled, state.constant(k, context), rate);
+        let mut envelope = state.operators[k].envelope;
+        let offset = |at| state.offset_at(k, at, start, context).unwrap_or(SILENT);
+        let (parameters, settings) = (&compiled.envelope, &configuration.envelope);
+        if let Some(corners) = corners.as_deref_mut() {
+            envelope.corners(from, keys, parameters, settings, offset, |corner| {
+                if corners.len() < corners.capacity() {
+                    corners.push((k, corner));
+                }
+            });
+        }
+        // The ends inside the sample, which a kernel's jumps take.
+        let (mut ended, mut count) = ([None; ENDS], 0);
+        envelope.run(from, keys, parameters, settings, offset, |end| {
+            if let Some(slot) = ended.get_mut(count) {
+                *slot = Some(end);
+                count += 1;
+            }
+        });
+        if let Some(slot) = ends.get_mut(k) {
+            *slot = ended;
+        }
+        let operator = &mut state.operators[k];
+        operator.phase.advance(increment);
+        operator.step = increment;
+        operator.envelope = envelope;
+    }
+}
+
+/// What a voice finds of its output's discontinuities inside the last sample
+/// that it integrated (MATH §10.10), with room for [`CORNERS`] for each of its
+/// operators, taken when it is made, which a copy keeps.
+#[derive(Debug)]
+struct Discontinuities {
+    /// The corners of its operators' envelopes inside the sample, each with its
+    /// operator's index.
+    corners: Vec<(usize, Corner)>,
+    /// Its operators' θ and g as jets on either side of an instant inside it.
+    sides: Vec<[Option<(Jet, Jet)>; 2]>,
+    /// The jumps of its output there, at their instants in their order.
+    found: Vec<(Instant, Jet)>,
+}
+
+impl Discontinuities {
+    /// Room for a voice of so many operators, or none where the memory cannot
+    /// be had.
+    fn new(operators: usize) -> Option<Self> {
+        let most = operators.checked_mul(CORNERS)?;
+        Some(Self {
+            corners: room(most)?,
+            sides: filled(operators, [None; 2])?,
+            found: room(most)?,
+        })
+    }
+}
+
+impl Clone for Discontinuities {
+    fn clone(&self) -> Self {
+        Self {
+            corners: copied(&self.corners, self.corners.capacity()),
+            sides: self.sides.clone(),
+            found: copied(&self.found, self.found.capacity()),
+        }
+    }
+}
+
+/// The jumps of a voice's output at the corners of its operators' envelopes
+/// inside the sample that its state has just run (MATH §10.10), into `found`
+/// in the order of their instants, its graph and the fade of another part's
+/// taking given: at each instant at which one or more lie, the voice's state
+/// there from a span of the sample up to it ([`State::spanned`]); its
+/// operators' θ and g as jets there on either side ([`State::jets_with`]),
+/// each operator with a corner there taking T just before its first and just
+/// after its last, and the others T from their envelopes there; and the jets
+/// of its output through its graph ([`Plan::jets`], [`finished`]), the side
+/// after less the side before. Nothing at an instant where the engine does not
+/// compute one of them yet, or where they are the same, as at the corners of a
+/// silent operator's envelope.
+fn corners_take(
+    state: &mut State,
+    plan: &Plan,
+    found: &mut Discontinuities,
+    jets: &mut [Jet],
+    fading: Option<Instant>,
+    context: &Context<'_>,
+) {
+    let Discontinuities { corners, sides, found } = found;
+    corners.sort_unstable_by(|(first, one), (second, other)| {
+        one.at
+            .partial_cmp(&other.at)
+            .unwrap_or(Ordering::Equal)
+            .then(first.cmp(second))
+    });
+    let count = context
+        .patch
+        .operators
+        .len()
+        .min(state.operators.len())
+        .min(sides.len());
+    let (from, motion) = (state.from, state.saved_motion);
+    let mut rest = &corners[..];
+    while let Some(&(_, head)) = rest.first() {
+        let at = head.at;
+        let (group, later) = rest.split_at(rest.iter().take_while(|(_, corner)| corner.at == at).count());
+        rest = later;
+        state.spanned(
+            at.samples_since(from),
+            0..count,
+            context,
+            |state, k, operator, at, _| {
+                let mut own = group.iter().filter(|&&(index, _)| index == k).map(|(_, corner)| corner);
+                let first = own.next();
+                let last = own.next_back().or(first);
+                let before = state.jets_with(k, operator, at, motion, context, |offset| match first {
+                    Some(corner) => corner.before,
+                    None => operator.envelope.jet(at, offset),
+                });
+                let after = state.jets_with(k, operator, at, motion, context, |offset| match last {
+                    Some(corner) => corner.after,
+                    None => operator.envelope.jet(at, offset),
+                });
+                if let Some(slot) = sides.get_mut(k) {
+                    *slot = [before, after];
+                }
+            },
+        );
+        let before = plan.jets(|k| sides.get(k).and_then(|side| side[0]), jets);
+        let after = plan.jets(|k| sides.get(k).and_then(|side| side[1]), jets);
+        if let (Some(before), Some(after)) = (before, after) {
+            let jump = finished(after, plan, fading, at, context) - finished(before, plan, fading, at, context);
+            if jump != Jet::ZERO && found.len() < found.capacity() {
+                found.push((at, jump));
+            }
+        }
+    }
+}
+
 /// A voice's operators' outputs under a kernel, into `outputs`, and the
 /// carriers' sum, each component at its own instant from the records of a
 /// ring that follow the output's instant `at`, `last` the latest recorded, a
@@ -1434,6 +1632,9 @@ pub struct Voice {
     /// Its operators' outputs as jets at the instant of its last jets
     /// ([`Voice::jets`]).
     jets: Vec<Jet>,
+    /// What it finds of its output's discontinuities inside the last sample
+    /// that it integrated (MATH §10.10).
+    discontinuities: Discontinuities,
 }
 
 impl Voice {
@@ -1492,6 +1693,7 @@ impl Voice {
             recorded: None,
             evaluated: None,
             jets: filled(operators, Jet::ZERO)?,
+            discontinuities: Discontinuities::new(operators)?,
         })
     }
 
@@ -1996,12 +2198,16 @@ impl Voice {
     /// (§9.6, [`Sampled`]), which its evaluation integrates: its operators' θ
     /// and g at the sample's two ends, each feedback stage's lag, and the
     /// stage's operators' θ and g at its substeps' instants, as
-    /// [`Voice::within`] gives them. Nothing more for a voice that does not
-    /// sound.
+    /// [`Voice::within`] gives them. Where the engine's reach R is above 0
+    /// under no kernel, it finds the jumps of its output at the corners of its
+    /// operators' envelopes inside the sample (MATH §10.10, [`Voice::found`]).
+    /// Nothing more for a voice that does not sound.
     pub fn advance(&mut self, from: Instant, context: &Context<'_>) {
         let to = from.after(1.0).unwrap_or(from);
         let index = self.slot(to);
         self.records[index].open();
+        self.discontinuities.found.clear();
+        self.discontinuities.corners.clear();
         let state = &mut self.state;
         if !state.sounds(context) {
             return;
@@ -2024,37 +2230,26 @@ impl Voice {
             &moving,
             context,
         );
-        for (k, compiled) in patch.operators.iter().enumerate() {
-            let increment = increment(&self.parts, compiled, state.constant(k, context), rate);
-            let mut envelope = state.operators[k].envelope;
-            // The ends inside the sample, which a kernel's jumps take.
-            let (mut ended, mut count) = ([None; ENDS], 0);
-            envelope.run(
-                from,
-                &self.keys,
-                &compiled.envelope,
-                &configuration.envelope,
-                |at| state.offset_at(k, at, start, context).unwrap_or(SILENT),
-                |end| {
-                    if let Some(slot) = ended.get_mut(count) {
-                        *slot = Some(end);
-                        count += 1;
-                    }
-                },
-            );
-            if let Some(slot) = self.ends.get_mut(k) {
-                *slot = ended;
-            }
-            let operator = &mut state.operators[k];
-            operator.phase.advance(increment);
-            operator.step = increment;
-            operator.envelope = envelope;
-        }
+        // Where R is above 0 under no kernel, the corners of the envelopes
+        // inside the sample, whose jumps the part band-limits (MATH §10.10).
+        let correcting = configuration.reach > 0 && configuration.kernel.order == 0;
+        let corners = correcting.then_some(&mut self.discontinuities.corners);
+        run_operators(state, &self.parts, &self.keys, &mut self.ends, corners, from, context);
         state.motion = start.at(to, context);
         let plan = match configuration.algorithm_scope {
             AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &patch.plan,
         };
+        if !self.discontinuities.corners.is_empty() {
+            corners_take(
+                state,
+                plan,
+                &mut self.discontinuities,
+                &mut self.jets,
+                self.fading,
+                context,
+            );
+        }
         let feedback = &configuration.feedback;
         let order = configuration.kernel.order;
         let relaxation = feedback.model == FeedbackModel::Relaxation;
@@ -2259,16 +2454,19 @@ impl Voice {
             |k| state.jets(k, state.operators.get(k)?, at, state.motion, context),
             &mut self.jets,
         )?;
-        let carriers = count_f64(u64::try_from(plan.carriers().len()).unwrap_or(u64::MAX));
-        let normalized = match context.configuration.normalization {
-            Normalization::Count if carriers > 0.0 => sum / carriers,
-            Normalization::SqrtCount if carriers > 0.0 => sum / carriers.sqrt(),
-            Normalization::None | Normalization::Count | Normalization::SqrtCount => sum,
-        };
-        Some(match self.fading {
-            Some(start) => normalized * faded_jet(start, at, glide(context)),
-            None => normalized,
-        })
+        Some(finished(sum, plan, self.fading, at, context))
+    }
+
+    /// The jumps of its output at the discontinuities inside the last sample
+    /// that it integrated, at their instants in their order (MATH §10.10): the
+    /// corners of its operators' envelopes there, where the engine's reach R is
+    /// above 0 under no kernel and the rates' key holds still over the sample
+    /// at the key of each envelope's speed. The engine adds their residuals to
+    /// its part's. None where R is 0, and none at an instant where the engine
+    /// does not compute the jets on either side yet.
+    #[must_use]
+    pub fn found(&self) -> &[(Instant, Jet)] {
+        &self.discontinuities.found
     }
 
     /// Its output at an instant after the events there, recorded and evaluated
