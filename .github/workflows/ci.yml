@@ -42,7 +42,14 @@
 #
 # The checkout is plain git, CORE-MATH's files included (ci/core-math.sh), and
 # ci/setup.sh installs a pinned LLVM toolchain, as in kiral, JPEG-Unround and
-# ADLplug-Next. The one action used is GitHub's own actions/upload-artifact, in
+# ADLplug-Next. Each repository that a job makes names its two formats, whose
+# defaults Git 3.0 is to change (Git's Documentation/BreakingChanges.adoc). Its
+# objects are in SHA-1, in which GitHub keeps Keptone's repository and names
+# its commits: a repository in SHA-256, Git 3.0's default, cannot fetch them.
+# Its refs are in the reftable format, Git 3.0's default as well, which keeps
+# no ref in a file of its own (.git/HEAD and .git/refs/ hold only stubs
+# there), so that every step is checked to ask git for a ref, not to read one
+# from a file. The one action used is GitHub's own actions/upload-artifact, in
 # the fuzz job, pinned to the commit of its release as ADLplug-Next pins it; no
 # action from elsewhere is used.
 
@@ -77,9 +84,10 @@ jobs:
     steps:
       - name: Check out
         run: |
-          # The commit alone. Git keeps the files as committed on every runner.
+          # The commit alone, in a repository of the formats named above. Git
+          # keeps the files as committed on every runner.
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"
@@ -107,7 +115,7 @@ jobs:
       - name: Check out
         run: |
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"
@@ -131,7 +139,7 @@ jobs:
       - name: Check out
         run: |
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"
@@ -155,7 +163,7 @@ jobs:
       - name: Check out
         run: |
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"
@@ -179,7 +187,7 @@ jobs:
       - name: Check out
         run: |
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"

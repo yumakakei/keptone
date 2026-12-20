@@ -46,7 +46,7 @@ jobs:
       - name: Check out
         run: |
           git config --global core.autocrlf false
-          git -c init.defaultBranch=main init --quiet
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
           git checkout --quiet --detach "$GITHUB_SHA"

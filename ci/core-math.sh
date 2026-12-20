@@ -19,6 +19,13 @@
 # checkout takes more than 500 MB. Run it from the
 # top of the repository. A checkout already there, such as
 # `git submodule update --init` leaves, is kept if it is at the recorded commit.
+#
+# The repository it makes names its two formats, whose defaults Git 3.0 is to
+# change (Git's Documentation/BreakingChanges.adoc), as the checkouts of CI do
+# (.github/workflows/ci.yml). Its objects are in the format of Keptone's
+# repository, in which the index names the commit as CORE-MATH's repository
+# does, SHA-1: a repository in SHA-256, Git 3.0's default, cannot fetch from
+# one in SHA-1. Its refs are in the reftable format, Git 3.0's default as well.
 set -euo pipefail
 
 path=thirdparty/core-math
@@ -46,7 +53,8 @@ if [[ -e $path/.git ]]; then
 fi
 
 mkdir -p "$path"
-git -C "$path" -c init.defaultBranch=main init --quiet
+format=$(git rev-parse --show-object-format)
+git -C "$path" -c init.defaultBranch=main init --quiet --object-format="$format" --ref-format=reftable
 git -C "$path" remote add origin "$url"
 printf '%s\n' "${files[@]}" | git -C "$path" sparse-checkout set --no-cone --stdin
 git -C "$path" fetch --no-tags --quiet --depth 1 --filter=blob:none origin "$commit"
