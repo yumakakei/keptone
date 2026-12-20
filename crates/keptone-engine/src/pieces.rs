@@ -64,7 +64,7 @@ use keptone_math::{MinMax, cos2pi, exp2, exp2m1, log2, sin2pi};
 use keptone_model::voice::Wave;
 
 use crate::binary64::{count_f64, finite, floor_count};
-use crate::control::{Limited, modulation, saturating_fade};
+use crate::control::{Limited, modulation, modulation_slope, saturating_fade};
 use crate::eg::progress::{Key, Swing};
 use crate::lfo::{Fading, Lfo, shape};
 use crate::peg::{self, PitchEnvelope};
@@ -178,8 +178,15 @@ pub struct Piece {
     pub rate: f64,
     /// A at its start, in octaves.
     pub depth: f64,
-    /// A's slope a sample.
+    /// A's slope a sample on it, the line through the depths at its two ends,
+    /// which its parts take.
     pub depth_slope: f64,
+    /// A's slope a sample by its law, σ·D′(w)·w′ (MATH §0.7, §6.4), which its
+    /// jets take ([`Piece::jet`]): the line through the depths at its ends lies
+    /// within 2u(|A(0)| + |A(L)|)/L of it, beside the depths' own errors, more
+    /// than its own rounding on a short piece, such as the walk's first piece
+    /// of a sample or its last.
+    pub depth_rate: f64,
     /// ℓ.
     pub shape: Shape,
     /// The LFO's whole periods that it stands for, none where it stands for
@@ -903,19 +910,17 @@ impl Piece {
     /// The voice's λ at τ samples into the piece, as [`Piece::at`] gives it, bit
     /// for bit, with its slope a sample there (MATH §10.10): in the ratio mode
     /// λ′ = b + G′ + A′ℓ + Aℓ′, and A′ℓ + Aℓ′ in the fixed mode, with the
-    /// glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its target and the wave's
-    /// slope ℓ′, a sine's being −2πs·cos 2π(φ₀ + sτ). A piece that stands for
-    /// whole periods gives its first period's λ with their shift, as its
-    /// parts take it, which is no instant's own.
+    /// glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its target, the depth's A′ by
+    /// its law ([`Piece::depth_rate`]) and the wave's slope ℓ′, a sine's being
+    /// −2πs·cos 2π(φ₀ + sτ). A piece that stands for whole periods gives its
+    /// first period's λ with their shift, as its parts take it, which is no
+    /// instant's own.
     ///
     /// e^(−ρτ) is within 2^(1.5u) of itself, its exponent within u of its own
     /// besides; each product and sum rounds within u of itself, and the
     /// sine's cosine within 1.46u, its phase within 3u turns; so that each
     /// term of the slope lies within a few u of itself, and the slope within
-    /// a few u of the terms' magnitudes. A′ is the piece's own, the depths at
-    /// its two ends' difference over its length L, which the walk takes
-    /// (`pieces_of`): within 2u(|A(0)| + |A(L)|)/L of the law's slope, beside
-    /// the depths' own errors over L.
+    /// a few u of the terms' magnitudes.
     #[must_use]
     pub fn jet(&self, samples: f64) -> Moving {
         let (pitch, fixed) = self.at(samples);
@@ -934,7 +939,7 @@ impl Piece {
                 (-sin2pi(turns), finite(-TAU * step) * cos2pi(turns))
             }
         };
-        let lfo = finite(finite(self.depth_slope * wave) + finite(depth * wave_slope));
+        let lfo = finite(finite(self.depth_rate * wave) + finite(depth * wave_slope));
         let moved = finite(self.slope + glide);
         Moving {
             pitch,
@@ -1031,6 +1036,10 @@ pub struct Parts {
     fixed: Vec<f64>,
     /// The most that it holds, `osc.max_pieces`.
     limit: u64,
+    /// Whether the walk gave the last sample's parts, not its fallback.
+    walked: bool,
+    /// Whether they take the LFO's whole periods together.
+    summed: bool,
 }
 
 /// A copy of a vector's values with room for as many as the vector has room
@@ -1050,6 +1059,8 @@ impl Clone for Parts {
             pitches: copied(&self.pitches, self.pitches.capacity()),
             fixed: copied(&self.fixed, self.fixed.capacity()),
             limit: self.limit,
+            walked: self.walked,
+            summed: self.summed,
         }
     }
 }
@@ -1071,7 +1082,23 @@ impl Parts {
             pitches: ratio,
             fixed,
             limit,
+            walked: false,
+            summed: false,
         })
+    }
+
+    /// Whether the walk gave the last sample's parts, not its fallback (MATH
+    /// §2.5).
+    #[must_use]
+    pub const fn walked(&self) -> bool {
+        self.walked
+    }
+
+    /// Whether the last sample's parts take the LFO's whole periods together
+    /// ([`Periods`]).
+    #[must_use]
+    pub const fn summed(&self) -> bool {
+        self.summed
     }
 
     /// The count of the last sample's parts.
@@ -1159,6 +1186,8 @@ impl Parts {
         self.held.clear();
         self.pitches.clear();
         self.fixed.clear();
+        self.walked = false;
+        self.summed = false;
     }
 
     /// Holds a part more, where it has room, which the walk's budget keeps.
@@ -1320,6 +1349,21 @@ impl Signals<'_> {
     /// times D as it rounds.
     fn depth_at(&self, fade: f64) -> f64 {
         finite(self.sensitivity * modulation(self.depth, fade, self.controllers).value)
+    }
+
+    /// A's slope a sample by its law on a piece whose middle lies τ samples on
+    /// (MATH §6.4, §0.7): σ·D′(w)·w′, w′ the fade's 1/L₂ where the middle lies
+    /// within its rise and 0 elsewhere, and D′ the slope of the depth in the
+    /// fade there (`crate::control::modulation_slope`), on either side of the
+    /// saturation's corner, at which the walk splits. The product and the
+    /// quotient round within u each: within 2u of itself relatively, beside
+    /// D′'s error and the rise's length's.
+    fn depth_rate(&self, fade: &Fade, middle: f64) -> f64 {
+        if middle < fade.rise || middle >= fade.full || fade.length <= 0.0 {
+            return 0.0;
+        }
+        let slope = modulation_slope(self.depth, fade.at(middle, middle), self.controllers);
+        finite(finite(self.sensitivity * slope) / fade.length)
     }
 }
 
@@ -1590,9 +1634,11 @@ pub fn sample(parts: &mut Parts, from: Instant, signals: &Signals<'_>) {
 /// part of a sample up to an instant within it at which the relaxation takes
 /// θ and g (MATH §9.6). A span of 1 is the sample.
 pub fn span(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) {
-    if !walk(parts, from, length, signals) {
+    let walked = walk(parts, from, length, signals);
+    if !walked {
         fallback(parts, from, length, signals);
     }
+    parts.walked = walked;
 }
 
 /// The first piece of the walk from an instant over a sample, the signals
@@ -1604,7 +1650,7 @@ pub fn span(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
 #[must_use]
 pub fn first(at: Instant, signals: &Signals<'_>, limit: u64) -> Option<Piece> {
     let mut first = None;
-    pieces_of(at, 1.0, signals, (count_f64(limit), false), |_, piece| {
+    pieces_of(at, 1.0, signals, (count_f64(limit), false, true), |_, piece, _| {
         first = Some(*piece);
         false
     });
@@ -1680,16 +1726,23 @@ fn earliest(samples: f64, end: f64, changes: [Option<f64>; 6]) -> f64 {
 fn walk(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) -> bool {
     parts.clear();
     let mut budget = Budget::of(parts.limit);
-    pieces_of(from, length, signals, (count_f64(parts.limit), true), |_, piece| {
-        let sizing = piece.sizing();
-        let Some(count) = budget.take_sizing(sizing) else {
-            return false;
-        };
-        for index in 0..count {
-            parts.push(&piece.part(sizing.rule, count, index));
-        }
-        true
-    })
+    pieces_of(
+        from,
+        length,
+        signals,
+        (count_f64(parts.limit), true, true),
+        |_, piece, _| {
+            let sizing = piece.sizing();
+            let Some(count) = budget.take_sizing(sizing) else {
+                return false;
+            };
+            parts.summed |= piece.periods.is_some();
+            for index in 0..count {
+                parts.push(&piece.part(sizing.rule, count, index));
+            }
+            true
+        },
+    )
 }
 
 /// The pieces of a span of a sample's pitch between the instants where a
@@ -1697,10 +1750,13 @@ fn walk(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) ->
 /// samples from the span's start to its start, while `visit` takes it: false
 /// where it does not, and at once where the LFO's wave has as many corners
 /// and edges in the span as `limit`, each of which would take a piece, and
-/// its periods are not taken together, or where the depth of the LFO's pitch
-/// changes over a piece at a slope that binary64 does not hold, which only
-/// the rule at the instants that the fallback takes, at which each signal is
-/// taken by its own law, keeps. With `periods`, the walk takes the
+/// its periods are not taken together, or, with `lines`, where the depth of
+/// the LFO's pitch changes over a piece at a slope that binary64 does not
+/// hold, which only the rule at the instants that the fallback takes, at which
+/// each signal is taken by its own law, keeps: the parts and the key's swing
+/// take the depth's line through its values at a piece's ends, and the jets
+/// its slope by its law ([`Piece::depth_rate`]), so that without `lines` such
+/// a line is held at binary64's largest (MATH §0.5). With `periods`, the walk takes the
 /// LFO's whole periods together where it turns twice or more on a stretch on
 /// which nothing else has a corner or a jump and no glide moves
 /// ([`whole_periods`]): it gives the first period's pieces, which stand for
@@ -1709,8 +1765,8 @@ fn pieces_of(
     from: Instant,
     length: f64,
     signals: &Signals<'_>,
-    (limit, periods): (f64, bool),
-    mut visit: impl FnMut(f64, &Piece) -> bool,
+    (limit, periods, lines): (f64, bool, bool),
+    mut visit: impl FnMut(f64, &Piece, Split) -> bool,
 ) -> bool {
     let grid = Grid::new(signals.lfo, signals.wave, from);
     let summable = periods && grid.step > 0.0 && signals.wave != Wave::SampleAndHold;
@@ -1725,6 +1781,12 @@ fn pieces_of(
     // The first of N whole periods, while the walk is within it: where it
     // ends, where the walk goes on after the N, and the periods.
     let mut whole: Option<(f64, f64, Periods)> = None;
+    // What λ does where the piece about to start begins.
+    let mut split = Split::default();
+    let edged = matches!(
+        signals.wave,
+        Wave::Square | Wave::SawDown | Wave::SawUp | Wave::SampleAndHold
+    );
     while samples < length {
         let at = landing(from, samples, [envelope.corner(), portamento.end()]);
         advance(
@@ -1773,10 +1835,14 @@ fn pieces_of(
         let middle = samples + length / 2.0;
         let depth = signals.depth_at(fade.at(samples, middle));
         let depth_end = signals.depth_at(fade.at(next, middle));
-        let depth_slope = (depth_end - depth) / length;
+        let mut depth_slope = (depth_end - depth) / length;
         if !depth_slope.is_finite() {
-            return false;
+            if lines {
+                return false;
+            }
+            depth_slope = finite(depth_slope);
         }
+        let depth_rate = signals.depth_rate(&fade, middle);
         let piece = Piece {
             length,
             pitch,
@@ -1785,12 +1851,21 @@ fn pieces_of(
             rate: glide.map_or(0.0, |(_, rate)| rate),
             depth,
             depth_slope,
+            depth_rate,
             shape: grid.shape(signals.lfo, signals.wave, cell, samples),
             periods: whole.map(|(_, _, periods)| periods),
         };
-        if !visit(samples, &piece) {
+        if !visit(samples, &piece, split) {
             return false;
         }
+        // The piece ends where the LFO's cell does or the glissando steps
+        // where that lies after its start and at or before its end, the end
+        // being the least of the changes after the start.
+        let ends = |change: f64| change > samples && change <= next;
+        split = Split {
+            edge: edged && grid.next(cell).is_some_and(ends),
+            step: matches!(portamento, Portamento::Glissando(_)) && since(portamento.end()).is_some_and(ends),
+        };
         samples = next;
         if let Some((end, after, _)) = whole
             && next >= end
@@ -1800,6 +1875,93 @@ fn pieces_of(
         }
     }
     true
+}
+
+/// What λ does at the start of a piece of the walk (MATH §10.10): its value
+/// jumps there where it is an edge of the LFO's square, saws or sample and
+/// hold, or a glissando's step, and is continuous at every other split; the
+/// fixed mode's, which no glissando moves, jumps at an edge alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Split {
+    /// An edge of the LFO's wave.
+    pub edge: bool,
+    /// A glissando's step.
+    pub step: bool,
+}
+
+/// A discontinuity of the voice's pitch inside a sample (MATH §10.10): the
+/// samples from the sample's start to it, above 0 and at most 1, what λ does
+/// there, and λ with its slope on either side of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Discontinuity {
+    /// The samples from the sample's start to it.
+    pub samples: f64,
+    /// What λ does there.
+    pub split: Split,
+    /// λ and its slope just before it.
+    pub before: Moving,
+    /// λ and its slope just after it.
+    pub after: Moving,
+}
+
+/// How far past a sample's end the walk that finds its discontinuities goes,
+/// so that one that lies at the sample's end is a split of it like the others.
+const BEYOND: f64 = 1.0 / 1024.0;
+
+/// The discontinuities of the voice's pitch inside the sample that runs one
+/// engine sample from an instant, in their order (MATH §10.10), calling
+/// `visit` with each: the walk's splits after the sample's start and up to its
+/// end, where a signal's law changes, at the pitch envelope's corners, a
+/// glide's arrival, a glissando's steps, the LFO's corners and edges and the
+/// corners of its fade and of its depth; λ and its slope on either side, the
+/// law of the piece before at its end and the law of the piece after at its
+/// start ([`Piece::jet`]), the value of the side after on both sides where λ
+/// does not jump there ([`Split`]). The walk goes on 1/1024 of a sample past
+/// the sample's end, so that a discontinuity at its end is found as the others
+/// are, whole periods not taken together. It takes no depth's line, which
+/// its jets do not take, so that a line beyond binary64 within the sample or
+/// past its end is held at binary64's largest and stops nothing; false,
+/// having found none, where it gives way to its fallback at once, the LFO's
+/// wave having as many corners and edges within the walk as `limit`. The
+/// caller takes none where the phase's walk of the sample fell back or took
+/// whole periods together ([`Parts::walked`], [`Parts::summed`]): where it
+/// walked, the pieces that start within the sample are its own but for the
+/// last, which goes on past the sample's end, and their lines within
+/// binary64.
+pub fn discontinuities(from: Instant, signals: &Signals<'_>, limit: u64, mut visit: impl FnMut(Discontinuity)) -> bool {
+    let mut before: Option<Piece> = None;
+    let mut covered = false;
+    let walked = pieces_of(
+        from,
+        1.0 + BEYOND,
+        signals,
+        (count_f64(limit), false, false),
+        |samples, piece, split| {
+            if samples > 1.0 {
+                covered = true;
+                return false;
+            }
+            if let Some(left) = before {
+                let after = piece.jet(0.0);
+                let mut ending = left.jet(left.length);
+                if !(split.edge || split.step) {
+                    ending.pitch = after.pitch;
+                }
+                if !split.edge {
+                    ending.fixed = after.fixed;
+                }
+                visit(Discontinuity {
+                    samples,
+                    split,
+                    before: ending,
+                    after,
+                });
+            }
+            before = Some(*piece);
+            true
+        },
+    );
+    walked || covered
 }
 
 /// The LFO's whole periods within a window of a span, from τ samples to the
@@ -2166,17 +2328,23 @@ impl Keys {
             .unwrap_or(usize::MAX)
             .min(self.pieces.capacity());
         let pieces = &mut self.pieces;
-        self.walked = pieces_of(from, length, signals, (count_f64(self.limit), false), |start, piece| {
-            if pieces.len() >= most {
-                return false;
-            }
-            pieces.push(KeyPiece {
-                start,
-                length: piece.length,
-                key: piece.key(base, bend),
-            });
-            true
-        });
+        self.walked = pieces_of(
+            from,
+            length,
+            signals,
+            (count_f64(self.limit), false, true),
+            |start, piece, _| {
+                if pieces.len() >= most {
+                    return false;
+                }
+                pieces.push(KeyPiece {
+                    start,
+                    length: piece.length,
+                    key: piece.key(base, bend),
+                });
+                true
+            },
+        );
         if !self.walked {
             self.pitch_nodes(from, length, base, bend, signals);
         }

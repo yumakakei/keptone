@@ -155,6 +155,23 @@ pub fn modulation(depth_parameter: f64, fade: f64, controllers: Limited) -> Limi
     Limited { value, on_scale }.at_most(SATURATION)
 }
 
+/// The slope in the fade w of [`modulation`]'s first evaluation, D, at a fade
+/// (MATH §0.7, §6.4): the [`depth`] of the depth parameter, d₁, while the
+/// second evaluation lies below 255/256, and d₁ − d₂ once it saturates there,
+/// d₂ the depth at the scale's nearer end, the part beyond the scale passing
+/// the limit; at the saturating fade itself the slope above it. The
+/// controllers' depth, which no fade moves, adds nothing. The difference
+/// rounds within u of itself, beside the depths' own errors.
+#[must_use]
+pub fn modulation_slope(depth_parameter: f64, fade: f64, controllers: Limited) -> f64 {
+    let full = depth(depth_parameter);
+    if modulation(depth_parameter, fade, controllers).on_scale >= SATURATION {
+        finite(full - depth(depth_parameter.clamp(0.0, 99.0)))
+    } else {
+        full
+    }
+}
+
 /// The fade w of the LFO's delay at which the second evaluation of
 /// [`modulation`] reaches 255/256 and saturates, the corner of the depth that
 /// a rising fade moves (MATH §2.5): (255/256 − c₂)/d₂, c₂ the second

@@ -16,17 +16,22 @@
 //! its gain, its pitch moved by its envelope, an LFO or a glide; none where its
 //! rates' key or its scaling key moves; its jumps at its envelopes' corners
 //! inside samples, which follow the laws that it composes on either side of
-//! each, for one carrier, two carriers, and a modulator and its carrier; and
-//! an engine whose reach R is above 0, under no kernel, whose output is the
-//! output at R = 0 with the residuals of its discontinuities added, R samples
-//! late, the jumps those of every voice's jets on either side of each event,
-//! key events and those that move the pitch of every voice or of one, and
-//! those that its voices find inside its samples, bit for bit.
+//! each, for one carrier, two carriers, and a modulator and its carrier; its
+//! jumps at the discontinuities of its pitch inside samples, the corners and
+//! the edges of its LFO's waves and fade, of its pitch envelope, of glides and
+//! of glissandos, which follow the laws that it composes from its pitch on
+//! either side, and which it takes where the walk of a sample's pitch takes
+//! the sample's pieces one by one; and an engine whose reach R is above 0,
+//! under no kernel, whose output is the output at R = 0 with the residuals of
+//! its discontinuities added, R samples late, the jumps those of every voice's
+//! jets on either side of each event, key events and those that move the
+//! pitch of every voice or of one, and those that its voices find inside its
+//! samples, at its envelopes' corners and its pitch's, bit for bit.
 
 use core::f64::consts::{LN_2, TAU};
 
 use keptone_engine::compile::{CompiledOperator, CompiledPatch, FeedbackEdge};
-use keptone_engine::configuration::{Configuration, Normalization};
+use keptone_engine::configuration::{Configuration, Normalization, RateKey, ScalingKey};
 use keptone_engine::control::Limited;
 use keptone_engine::eg::envelope::{Corner, Envelope, Stage};
 use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
@@ -36,9 +41,10 @@ use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::jet::Jet;
 use keptone_engine::level::{distance, gain, keyboard_scaling, offset};
 use keptone_engine::lfo::Lfo;
-use keptone_engine::pieces::{Keys, Portamento};
-use keptone_engine::pitch::{TwelveTet, frequency};
-use keptone_engine::portamento::{self, Glide, Unit};
+use keptone_engine::peg::PitchEnvelope;
+use keptone_engine::pieces::{self, Discontinuity, Keys, Moving, Parts, Portamento, Signals, discontinuities, sample};
+use keptone_engine::pitch::{TwelveTet, detune, frequency, transposed_key};
+use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
 use keptone_engine::voice::{Context, Note, Voice};
@@ -282,6 +288,8 @@ enum Act {
     Switch(usize, bool),
     /// A key-on of a key that glides to it from an offset in octaves.
     Glide(f64, f64),
+    /// A key-on of a key that a glissando reaches from an offset in keys.
+    Glissando(f64, f64),
 }
 
 /// A voice's scenario: its patch, its settings' changes and what acts on it.
@@ -385,28 +393,7 @@ fn drive(scenario: &Scenario, mut visit: impl FnMut(&Rig, &mut Voice, u64)) {
         let at = Instant::at(n);
         voice.advance(Instant::at(n - 1), &context);
         for &(_, act) in scenario.acts.iter().filter(|(sample, _)| *sample == n) {
-            match act {
-                Act::On(key) => {
-                    let note = Note {
-                        key,
-                        velocity: 100.0,
-                        per_note: 0.0,
-                    };
-                    voice.key_on(at, note, Portamento::Still, n, &context);
-                }
-                Act::Glide(key, offset) => {
-                    let note = Note {
-                        key,
-                        velocity: 100.0,
-                        per_note: 0.0,
-                    };
-                    let speed = portamento::speed(60.0).expect("a glide");
-                    let glide = Glide::new(at, offset, speed, Unit::Octaves, RATE);
-                    voice.key_on(at, note, Portamento::Glide(glide), n, &context);
-                }
-                Act::Off => voice.key_off(at, &context),
-                Act::Switch(operator, on) => voice.switch(at, operator, on, &context),
-            }
+            act_on(&mut voice, act, at, n, &context);
         }
         visit(&rig, &mut voice, n);
         voice.output(at, &context);
@@ -880,7 +867,9 @@ fn mirror_act(rig: &Rig, mirrors: &mut [Option<Mirror>], act: Act, at: Instant) 
         match act {
             Act::On(key) => mirror.envelope.key_on(at, parameters, settings, key, mirror.offset),
             Act::Off => mirror.envelope.key_off(at, parameters, settings, 60.0, mirror.offset),
-            Act::Switch(..) | Act::Glide(..) => unreachable!("no switch or glide in these scenarios"),
+            Act::Switch(..) | Act::Glide(..) | Act::Glissando(..) => {
+                unreachable!("no switch or glide in these scenarios")
+            }
         }
     }
 }
@@ -947,18 +936,7 @@ fn a_voice_s_jumps_inside_its_samples_follow_the_laws_that_it_composes() {
             }
             for &(_, act) in scenario.acts.iter().filter(|(sample, _)| *sample == n) {
                 mirror_act(&rig, &mut mirrors, act, at);
-                match act {
-                    Act::On(key) => {
-                        let note = Note {
-                            key,
-                            velocity: 100.0,
-                            per_note: 0.0,
-                        };
-                        voice.key_on(at, note, Portamento::Still, n, &context);
-                    }
-                    Act::Off => voice.key_off(at, &context),
-                    Act::Switch(..) | Act::Glide(..) => unreachable!("no switch or glide in these scenarios"),
-                }
+                act_on(&mut voice, act, at, n, &context);
             }
             voice.output(at, &context);
         }
@@ -972,6 +950,397 @@ fn a_voice_s_jumps_inside_its_samples_follow_the_laws_that_it_composes() {
          one, the worst difference {worst:.3} of its bound",
         kinds[0], kinds[1], kinds[2]
     );
+}
+
+/// One carrier, OP1, whose envelope rises at once to L1 = L2 = L3 = 99 and
+/// holds there, so that its gain holds still from the end of its attack, its
+/// pitch moved by an LFO of a wave at a speed and a DELAY, PMD 99 and PMS 7.
+fn held(wave: Wave, speed: f64, delay: f64) -> Patch {
+    let mut patch = patch(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], true);
+    let voice = &mut patch.voice;
+    let envelope = &mut voice.operators[0].envelope;
+    envelope.rates = [value(99.0), value(99.0), value(99.0), value(99.0)];
+    envelope.levels = [value(99.0), value(99.0), value(99.0), value(0.0)];
+    voice.lfo.wave = wave;
+    voice.lfo.speed = value(speed);
+    voice.lfo.pitch_depth = value(99.0);
+    voice.lfo.delay = value(delay);
+    voice.pitch_sensitivity = value(7.0);
+    patch
+}
+
+/// The samples of the tests of the pitch's discontinuities inside samples.
+const PITCH_SAMPLES: u64 = 8000;
+
+/// The scenarios of the pitch's discontinuities inside samples: [`held`]'s
+/// carrier, its pitch moved by a triangle LFO, whose corners bend it, by saws,
+/// a square and a sample and hold, whose edges make it jump, under the default
+/// `scaling.rate_key = frequency`, which takes no LFO; by a triangle whose
+/// delay's fade rises within the scenario, the voice's own LFO; under `level`
+/// by a pitch envelope, by glides and by glissandos, whose steps make it jump;
+/// and by glissandos under `frequency`, whose steps move the rates' key, and a
+/// square under `scaling.key = pitch`, whose edges move the scaling key.
+fn pitch_scenarios() -> Vec<Scenario> {
+    let level = ("scaling.rate_key", Value::Choice(1));
+    let lfo = |name, wave, delay: f64, changes| Scenario {
+        name,
+        patch: held(wave, 200.0, delay),
+        changes,
+        acts: vec![(10, Act::On(60.0)), (4000, Act::On(67.0))],
+    };
+    let mut moving = held(Wave::Triangle, 35.0, 0.0);
+    moving.voice.lfo.pitch_depth = value(0.0);
+    moving.voice.pitch_envelope.rates = [value(45.0), value(30.0), value(60.0), value(50.0)];
+    moving.voice.pitch_envelope.levels = [value(70.0), value(35.0), value(55.0), value(50.0)];
+    let mut still = held(Wave::Triangle, 35.0, 0.0);
+    still.voice.lfo.pitch_depth = value(0.0);
+    vec![
+        lfo("a triangle", Wave::Triangle, 0.0, vec![]),
+        lfo("a saw down", Wave::SawDown, 0.0, vec![]),
+        lfo("a saw up", Wave::SawUp, 0.0, vec![]),
+        lfo("a square", Wave::Square, 0.0, vec![]),
+        lfo("a sample and hold", Wave::SampleAndHold, 0.0, vec![]),
+        lfo(
+            "a triangle's fade",
+            Wave::Triangle,
+            1.0,
+            vec![("lfo.scope", Value::Choice(1))],
+        ),
+        Scenario {
+            name: "a pitch envelope",
+            patch: moving,
+            changes: vec![level],
+            acts: vec![(10, Act::On(60.0)), (4000, Act::On(60.0))],
+        },
+        Scenario {
+            name: "glides",
+            patch: still.clone(),
+            changes: vec![level],
+            acts: vec![(10, Act::Glide(60.0, -1.5)), (4000, Act::Glide(60.0, 0.75))],
+        },
+        Scenario {
+            name: "glissandos",
+            patch: still.clone(),
+            changes: vec![level],
+            acts: vec![(10, Act::Glissando(60.0, -7.5)), (4000, Act::Glissando(60.0, 3.25))],
+        },
+        Scenario {
+            name: "glissandos under frequency",
+            patch: still,
+            changes: vec![],
+            acts: vec![(10, Act::Glissando(60.0, -7.5)), (4000, Act::Glissando(60.0, 3.25))],
+        },
+        lfo(
+            "a square under scaling.key = pitch",
+            Wave::Square,
+            0.0,
+            vec![("scaling.key", Value::Choice(2))],
+        ),
+    ]
+}
+
+/// A voice's act at an instant.
+fn act_on(voice: &mut Voice, act: Act, at: Instant, n: u64, context: &Context<'_>) {
+    let note = |key| Note {
+        key,
+        velocity: 100.0,
+        per_note: 0.0,
+    };
+    let speed = portamento::speed(60.0).expect("a glide");
+    match act {
+        Act::On(key) => voice.key_on(at, note(key), Portamento::Still, n, context),
+        Act::Glide(key, offset) => {
+            let glide = Glide::new(at, offset, speed, Unit::Octaves, RATE);
+            voice.key_on(at, note(key), Portamento::Glide(glide), n, context);
+        }
+        Act::Glissando(key, offset) => {
+            let glissando = Glissando::new(at, offset, speed, RATE);
+            voice.key_on(at, note(key), Portamento::Glissando(glissando), n, context);
+        }
+        Act::Off => voice.key_off(at, context),
+        Act::Switch(operator, on) => voice.switch(at, operator, on, context),
+    }
+}
+
+/// The constant part c of OP1's pitch for a key under a rig, as a voice
+/// computes it (MATH §2.2): the transposed key's pitch with its detune, no
+/// bend, per-note pitch or master tune adding to it.
+fn constant(rig: &Rig, key: f64) -> f64 {
+    let transposed = transposed_key(
+        key,
+        rig.patch.transpose,
+        0.0,
+        rig.configuration.transpose_octave,
+        TwelveTet::PERIOD,
+    );
+    let pitch = rig.tuning.pitch(transposed);
+    pitch + detune(rig.patch.operators[0].detune, pitch)
+}
+
+/// The jets of a lone carrier's output, which nothing modulates, on either
+/// side of a discontinuity of its pitch where its gain holds still (MATH
+/// §10.10): from θ and g there, s = sin 2πθ and c = cos 2πθ, each side's
+/// frequency f = r·2^(c + λ)/fₑ in cycles a sample, the constant c and the
+/// side's λ given, and θ″ = f·ln 2·λ′; y′ = 2πgcf and y″ = 2πgcθ″ − 4π²gsf²,
+/// the side after less the side before, with the magnitudes of their terms.
+fn pitch_jump(theta: f64, gain: f64, ratio: f64, constant: f64, sides: [Moving; 2]) -> ([f64; 3], [f64; 3]) {
+    let (s, c) = (sin2pi(theta), cos2pi(theta));
+    let jets = sides.map(|side| {
+        let f = frequency(ratio, constant + side.pitch);
+        let second = f * LN_2 * side.slope;
+        let terms = [TAU * gain * c * second, -(TAU * f) * (TAU * f) * gain * s];
+        (
+            [gain * s, TAU * gain * c * f, terms[0] + terms[1]],
+            [0.0, (TAU * gain * c * f).abs(), terms[0].abs() + terms[1].abs()],
+        )
+    });
+    let [(before, low), (after, high)] = jets;
+    (
+        core::array::from_fn(|part| after[part] - before[part]),
+        core::array::from_fn(|part| low[part] + high[part]),
+    )
+}
+
+/// Whether OP1's envelope holds still in a stage, its levels L1 to L3 all 99.
+const fn still(stage: Option<Stage>) -> bool {
+    matches!(stage, Some(Stage::Segment(1 | 2) | Stage::Held))
+}
+
+/// Checks what a lone carrier's voice found at a discontinuity of its pitch
+/// inside the sample from an instant, where its gain holds still, against the
+/// laws, the key that it plays given: no jump where the discontinuity moves
+/// its rates' key or its scaling key, a glissando's step under
+/// `scaling.rate_key = frequency` or `scaling.key = pitch` and an edge of the
+/// LFO's wave under the latter, whose jumps the engine does not compute yet;
+/// elsewhere the jump that the laws compose from θ and g there and the pitch on
+/// either side ([`pitch_jump`]), each part within 16u of the magnitudes of its
+/// terms, and none where that is 0. Its kind, 0 where the pitch bends, 1 where
+/// it jumps, 2 where neither changes the output and 3 where the key moves, and
+/// its difference over its bound.
+fn checked_jump(
+    rig: &Rig,
+    voice: &mut Voice,
+    from: Instant,
+    (instant, discontinuity): (Instant, Discontinuity),
+    key: f64,
+    what: &str,
+) -> (usize, f64) {
+    let configuration = &rig.configuration;
+    let pitch_key = configuration.scaling_key == ScalingKey::Pitch;
+    let follows = pitch_key || configuration.rate_key == RateKey::Frequency;
+    let split = discontinuity.split;
+    let got = voice.found().iter().find(|(there, _)| *there == instant).copied();
+    if (split.step && follows) || (split.edge && pitch_key) {
+        assert!(got.is_none(), "{what} at {instant:?}: a jump where the key moves");
+        return (3, 0.0);
+    }
+    let mut values = [(0.0, 0.0); 6];
+    voice.within(instant.samples_since(from), &mut values, &rig.context());
+    let (theta, gain) = values[0];
+    let sides = [discontinuity.before, discontinuity.after];
+    let ratio = rig.patch.operators[0].ratio / RATE;
+    let (expected, magnitudes) = pitch_jump(theta, gain, ratio, constant(rig, key), sides);
+    if expected.iter().all(|&part| part == 0.0) {
+        assert!(got.is_none(), "{what} at {instant:?}: a jump where none is");
+        return (2, 0.0);
+    }
+    let (_, jump) = got.unwrap_or_else(|| panic!("{what}: no jump at {instant:?}"));
+    let bounds = magnitudes.map(|magnitude| 16.0 * U * magnitude);
+    let worst = jump_within(jump, expected, bounds, &format!("{what} at {instant:?}"));
+    (usize::from(sides[0].pitch.to_bits() != sides[1].pitch.to_bits()), worst)
+}
+
+#[test]
+fn a_voice_s_jumps_at_its_pitch_s_discontinuities_follow_the_laws_that_it_composes() {
+    let (mut checked, mut moving, mut worst) = (0, 0, 0.0_f64);
+    // Discontinuities where the pitch bends, where it jumps, where neither
+    // changes the output, as the corners of a triangle whose fade is 0, and
+    // where the key moves.
+    let mut kinds = [0; 4];
+    for scenario in pitch_scenarios() {
+        let first = checked;
+        let mut rig = Rig::new(&scenario.changes, &scenario.patch);
+        rig.configuration.reach = REACH;
+        let context = rig.context();
+        let mut voice = rig.voice();
+        let mut key = 60.0;
+        for n in 1..=PITCH_SAMPLES {
+            let (from, at) = (Instant::at(n - 1), Instant::at(n));
+            let before = voice.stage(0);
+            voice.advance(from, &context);
+            let discontinuities = voice.pitch_discontinuities().to_vec();
+            if still(before) && still(voice.stage(0)) {
+                let mut jumps = 0;
+                for discontinuity in discontinuities {
+                    let (kind, ratio) = checked_jump(&rig, &mut voice, from, discontinuity, key, scenario.name);
+                    worst = worst.at_least(ratio);
+                    jumps += usize::from(kind < 2);
+                    kinds[kind] += 1;
+                    checked += 1;
+                }
+                assert_eq!(
+                    jumps,
+                    voice.found().len(),
+                    "{} at {n}: jumps that no discontinuity gives",
+                    scenario.name
+                );
+            } else {
+                moving += discontinuities.len();
+            }
+            for &(_, act) in scenario.acts.iter().filter(|(sample, _)| *sample == n) {
+                if let Act::On(number) | Act::Glide(number, _) | Act::Glissando(number, _) = act {
+                    key = number;
+                }
+                act_on(&mut voice, act, at, n, &context);
+            }
+            voice.output(at, &context);
+        }
+        assert!(checked > first, "{}: no discontinuity checked", scenario.name);
+    }
+    assert!(
+        checked > 400 && kinds.iter().all(|&count| count > 0),
+        "{checked} discontinuities, kinds {kinds:?}"
+    );
+    println!(
+        "{checked} discontinuities of the pitch inside samples, at {} bends, {} jumps, {} that leave the output as \
+         it was and {} where the key moves, {moving} while the gain moved, the worst difference {worst:.3} of its \
+         bound",
+        kinds[0], kinds[1], kinds[2], kinds[3]
+    );
+}
+
+/// The signals of a voice's pitch over a sample as the voice takes them,
+/// for a rig whose voice has its part's LFO, no portamento and no controller:
+/// a mirror of its pitch envelope and its operators' highest constant c.
+fn mirrored_signals(rig: &Rig, envelope: PitchEnvelope, highest: f64) -> Signals<'_> {
+    Signals {
+        pitch_envelope: envelope,
+        pitch_parameters: &rig.patch.pitch_envelope,
+        portamento: Portamento::Still,
+        lfo: &rig.lfo,
+        wave: rig.patch.lfo.wave,
+        sensitivity: rig.patch.pitch_sensitivity,
+        depth: rig.patch.lfo.pitch_depth,
+        controllers: NONE,
+        sample_rate: RATE,
+        highest,
+    }
+}
+
+/// The LFO's speed at which it turns about so many times an engine sample,
+/// by bisection of its law.
+fn speed_turning(turns: f64) -> f64 {
+    let (mut low, mut high) = (0.0_f64, 1e9_f64);
+    for _ in 0..200 {
+        let middle = f64::midpoint(low, high);
+        if keptone_engine::lfo::frequency(middle) / RATE < turns {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    high
+}
+
+#[test]
+fn a_voice_takes_the_discontinuities_of_its_pitch_that_its_walk_takes() {
+    // A voice finds the discontinuities of its pitch inside a sample where
+    // its reach R is above 0 under no kernel, those that the walk of the
+    // sample's pitch finds, where it takes the sample's pieces one by one
+    // (MATH §10.10): a triangle LFO and a pitch envelope that move it; none
+    // where the walk takes the LFO's whole periods together, as it does where
+    // the LFO turns 2.5 times a sample; none where it gives way to its
+    // fallback, as it does at each corner of the triangle where its budget is
+    // one part; and none at R = 0.
+    let mut patch = held(Wave::Triangle, 200.0, 0.0);
+    patch.voice.pitch_envelope.rates = [value(45.0), value(30.0), value(60.0), value(50.0)];
+    patch.voice.pitch_envelope.levels = [value(70.0), value(35.0), value(55.0), value(50.0)];
+    let mut fast = patch.clone();
+    fast.voice.lfo.speed = value(speed_turning(2.5));
+    let budget = ("osc.max_pieces", Value::Integer(1));
+    // The samples with discontinuities that the voice takes, and those that
+    // it leaves, in each case.
+    let mut counts = [[0; 2]; 4];
+    for (case, (patch, changes, reach)) in [
+        (&patch, vec![], REACH),
+        (&fast, vec![], REACH),
+        (&patch, vec![budget], REACH),
+        (&patch, vec![], 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut rig = Rig::new(&changes, patch);
+        rig.configuration.reach = reach;
+        let context = rig.context();
+        let mut voice = rig.voice();
+        let limit = rig.configuration.max_pieces;
+        let mut parts = Parts::new(limit).expect("memory");
+        let key_on = Instant::at(10);
+        let mut envelope = PitchEnvelope::new(&rig.patch.pitch_envelope, Instant::at(0));
+        envelope.key_on(key_on, &rig.patch.pitch_envelope, RATE);
+        let tuned = rig.tuning.pitch(60.0);
+        let highest = rig.patch.operators.iter().fold(f64::MIN, |highest, operator| {
+            highest.at_least(tuned + detune(operator.detune, tuned))
+        });
+        for n in 1..=4000_u64 {
+            let from = Instant::at(n - 1);
+            let signals = mirrored_signals(&rig, envelope, highest);
+            sample(&mut parts, from, &signals);
+            let mut expected = Vec::new();
+            let finished = discontinuities(from, &signals, limit, |discontinuity| {
+                expected.push((
+                    from.after(discontinuity.samples).expect("within the sample"),
+                    discontinuity,
+                ));
+            });
+            voice.advance(from, &context);
+            let sounds = n > 10;
+            let takes = sounds && reach > 0 && parts.walked() && !parts.summed() && finished;
+            if sounds && !expected.is_empty() {
+                counts[case][usize::from(!takes)] += 1;
+            }
+            if !takes {
+                expected.clear();
+            }
+            assert_eq!(voice.pitch_discontinuities(), &expected[..], "case {case} at {n}");
+            pieces::advance(
+                &mut envelope,
+                &rig.patch.pitch_envelope,
+                &mut Portamento::Still,
+                Instant::at(n),
+                RATE,
+            );
+            if n == 10 {
+                act_on(&mut voice, Act::On(60.0), key_on, n, &context);
+            }
+            voice.output(Instant::at(n), &context);
+        }
+    }
+    println!("samples with discontinuities taken and left: {counts:?}");
+    assert!(
+        counts[0][0] > 20 && counts[0][1] == 0 && counts[1][1] > 100 && counts[2][1] > 20 && counts[3][1] > 20,
+        "samples with discontinuities taken and left: {counts:?}"
+    );
+    assert_eq!(counts[3][0], 0, "none at R = 0");
+}
+
+#[test]
+fn an_engine_adds_the_residuals_of_its_pitch_s_discontinuities_inside_its_samples() {
+    // A square LFO that moves the pitch under the default `scaling.rate_key =
+    // frequency`, which takes no LFO: its edges inside samples add their
+    // jumps' residuals as the events' do.
+    let square = held(Wave::Square, 200.0, 0.0);
+    let events = [
+        (5, on(60, 100.0)),
+        (700, on(67, 80.0)),
+        (1500, off(60)),
+        (1507, off(67)),
+    ];
+    let jumps = assert_corrected(&square, &events, 2000);
+    let inside = jumps.iter().filter(|(at, _)| at.fraction() > 0.0).count();
+    assert!(inside > 30, "{inside} jumps inside samples");
+    println!("{} jumps, {inside} of them inside samples", jumps.len());
 }
 
 /// A key.

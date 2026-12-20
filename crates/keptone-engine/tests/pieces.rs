@@ -18,20 +18,24 @@
 //! `osc.max_pieces` on the rule's equal parts; and the level's key under
 //! `scaling.key = pitch` over those samples, which the rates' key then takes,
 //! against the same laws; and λ with its slope on the side after an instant,
-//! the walk's first piece from there, against those laws too (MATH §10.10).
+//! the walk's first piece from there, against those laws too, and on either
+//! side of each discontinuity of λ inside a sample, its value jumping at an
+//! edge of the LFO's wave and at a glissando's step alone, one at a sample's
+//! end found with that sample (MATH §10.10).
 
 use keptone_engine::control::{Limited, Source, controllers, depth, modulation, pitch_sensitivity, saturating_fade};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::peg::{self, PitchEnvelope};
 use keptone_engine::pieces::{
-    Keys, Part, Parts, Periods, Piece, Portamento, Shape, Signals, Sizing, advance, first, sample, span,
+    Discontinuity, Keys, Part, Parts, Periods, Piece, Portamento, Shape, Signals, Sizing, advance, discontinuities,
+    first, sample, span,
 };
 use keptone_engine::pitch::phase::gauss_instants;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::time::Instant;
 use keptone_math::eft::two_sum;
 use keptone_math::quadrature::Rule;
-use keptone_math::{MinMax, cos2pi, exp2, log2};
+use keptone_math::{MinMax, cos2pi, exp2, log2, sin2pi};
 use keptone_model::voice::Wave;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -132,6 +136,7 @@ fn pieces_within_their_bound() {
             rate,
             depth,
             depth_slope,
+            depth_rate: depth_slope,
             shape,
             periods,
         };
@@ -218,6 +223,7 @@ fn a_sine_takes_the_parts_that_math_gives() {
             rate: 0.0,
             depth: 1.0,
             depth_slope: 0.0,
+            depth_rate: 0.0,
             shape: Shape::Sine {
                 turns: 0.0,
                 step: 49.25 / rate,
@@ -243,6 +249,7 @@ fn a_sine_takes_the_parts_that_math_gives() {
         rate: 0.0,
         depth: 0.5,
         depth_slope: 1e-3,
+        depth_rate: 1e-3,
         shape: Shape::Constant(-1.0),
         periods: None,
     };
@@ -1105,6 +1112,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     let mut parts = Parts::new(16).expect("memory");
     sample(&mut parts, start, &voice.signals());
     assert_eq!(parts.len(), 16);
+    assert!(!parts.walked() && !parts.summed(), "the fallback's parts");
     let mut covered = 0.0;
     for part in parts.iter() {
         let Part::Rule { length, rule, .. } = part else {
@@ -1139,6 +1147,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
         "{:?}",
         parts.get(0)
     );
+    assert!(!parts.walked(), "the fallback at once");
     // A triangle and a square there take their whole periods together, some
     // 7·10¹⁵ of them, on a few parts: ∫2^(Aℓ) over the sample is the mean
     // over a period, (2^A − 2^(−A))/(2A ln 2) for the triangle, whose ℓ runs
@@ -1160,6 +1169,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
         sample(&mut parts, start, &near.signals());
         assert!(parts.len() <= 6, "{} parts", parts.len());
         assert!(parts.iter().any(|part| part.periods() > 1e15));
+        assert!(parts.walked() && parts.summed(), "whole periods walked");
         let increment = parts.increment(1.0, 0.0, false);
         let bound = core::f64::consts::LN_2 * U * (2.0 * 53.0 + 9.0 + 2.0 * 52.6) * mean + 12.0 * U * mean;
         assert!(
@@ -1172,6 +1182,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     slow.lfo = Lfo::new(start, 99.0, rate, 7, 0);
     sample(&mut parts, start, &slow.signals());
     assert_eq!(parts.len(), 1);
+    assert!(parts.walked() && !parts.summed(), "a piece walked alone");
 }
 
 /// A voice of `whole_periods_integrate_as_their_spans`, and the turns that its
@@ -1431,9 +1442,7 @@ fn whole_periods_stay_below_the_highest_pitch() {
 #[test]
 fn the_side_after_an_instant_follows_the_signals() {
     // The first piece of the walk from an instant gives λ there and its slope
-    // on the side after it, as the signals' own laws give them (MATH §10.10),
-    // its depth's slope within the rounding of the depths at its ends over its
-    // length.
+    // on the side after it, as the signals' own laws give them (MATH §10.10).
     let mut random = Random(0x0061_6674_6572);
     let (mut checked, mut near, mut none, mut worst) = (0, 0, 0, 0.0_f64);
     for _ in 0..120 {
@@ -1450,10 +1459,6 @@ fn the_side_after_an_instant_follows_the_signals() {
                 let moving = piece.jet(0.0);
                 let (pitch, fixed, tolerance) = voice.at(at);
                 let (slope, fixed_slope, bound, close) = voice.slope_at(at);
-                // The piece's A′, the depths at its ends over its length,
-                // within 2u of them over it, and their own errors over it.
-                let ends = piece.depth.abs() + piece.depth_slope.mul_add(piece.length, piece.depth).abs();
-                let bound = bound + 4.0 * U * ends / piece.length;
                 if close {
                     near += 1;
                     continue;
@@ -1483,6 +1488,536 @@ fn the_side_after_an_instant_follows_the_signals() {
         checked > 50_000 && none > 0,
         "{checked} instants, {none} past the budget"
     );
+}
+
+/// λ and its slope at an instant on one side of it, by the signals' own laws
+/// (MATH §10.10), with the bounds of a piece's differences from them, and what
+/// marks the side.
+struct Sided {
+    /// λ in the ratio mode.
+    pitch: f64,
+    /// λ in the fixed mode, the LFO's pitch.
+    fixed: f64,
+    /// λ's slope a sample.
+    slope: f64,
+    /// The fixed mode's.
+    fixed_slope: f64,
+    /// The bound of the difference between a piece's λ there and these.
+    value_bound: f64,
+    /// The bound of the difference between a piece's slope there and these.
+    slope_bound: f64,
+    /// The LFO's cell on the side, counted on from its start: its half turns
+    /// for the triangle and the square, its turns for the saws and the sample
+    /// and hold, 0 for the sine or a phase that stands still.
+    cell: u64,
+    /// The glissando's key heard on the side, in keys from its target, 0
+    /// without one.
+    heard: f64,
+}
+
+impl Voice {
+    /// λ and its slope at an instant on the side of it where another instant
+    /// lies, near it with no corner or edge of a signal between the two: each
+    /// signal's state taken to that instant, as the walk takes it, and its law
+    /// there carried to the instant (MATH §10.10). The pitch envelope's level
+    /// at the instant by that state's segment, and its slope while the segment
+    /// moves there; a glide's offset G at the instant by its law, and its slope
+    /// −ρ(|G| + 1/4) with the sign of its offset on that side, where it moves
+    /// there; a glissando's key heard there; the LFO's depth A at the instant,
+    /// which is continuous, and its slope from the stages of the fade and the
+    /// saturation on that side, as [`Voice::slope_at`] takes them; and ℓ by
+    /// the law of the wave's cell on that side at the phase there carried to
+    /// the instant, φ + sΔ, Δ the samples from the one instant to the other,
+    /// with its slope, ∓4s on the triangle's two halves, ∓2s for the saws, 0
+    /// for the square and the sample and hold, and the sine's.
+    ///
+    /// The bounds are those of [`Voice::at`] and [`Voice::slope_at`] at the
+    /// instant, the side's stages in place of the instant's, and the
+    /// carrying's: φ + sΔ rounds within u(φ + s|Δ|), which moves ℓ by its
+    /// slope of 4 a turn at most, or 2π, and the sine's slope by (2π)²s times
+    /// that.
+    fn sided(&self, at: Instant, side: Instant) -> Sided {
+        let mut envelope = self.envelope;
+        let mut portamento = self.portamento;
+        advance(&mut envelope, &self.parameters, &mut portamento, side, self.sample_rate);
+        let level = envelope.level(at);
+        let pitch_slope = if envelope.corner().is_some_and(|corner| corner > side) {
+            envelope.slope()
+        } else {
+            0.0
+        };
+        let (porta, rate, glide_slope, glide_bend, heard) = match portamento {
+            Portamento::Still => (0.0, 0.0, 0.0, 0.0, 0.0),
+            Portamento::Glide(glide) => {
+                let unit = if glide.unit() == Unit::Keys { 12.0 } else { 1.0 };
+                let offset = glide.offset(at) / unit;
+                let there = glide.offset(side);
+                let rate = glide.rate();
+                let distance = offset.abs() + 0.25;
+                if there == 0.0 {
+                    (offset, rate, 0.0, 0.0, 0.0)
+                } else {
+                    (
+                        offset,
+                        rate,
+                        -(rate * distance).copysign(there),
+                        rate * rate * distance,
+                        0.0,
+                    )
+                }
+            }
+            Portamento::Glissando(glissando) => {
+                let heard = glissando.offset_at(side);
+                (heard / 12.0, 0.0, 0.0, 0.0, heard)
+            }
+        };
+        let fading = self.lfo.fading(side);
+        let rising = fading.rise.is_none() && fading.full.is_some();
+        let fade_slope = if rising { 1.0 / fading.length } else { 0.0 };
+        let limited = modulation(self.depth, self.lfo.fade(at), self.controllers);
+        let below = saturating_fade(self.depth, self.controllers).is_none_or(|fade| fading.depth < fade);
+        let saturated = !below || modulation(self.depth, fading.depth, self.controllers).on_scale >= 255.0 / 256.0;
+        let depth_slope = if saturated {
+            depth(self.depth) - depth(self.depth.clamp(0.0, 99.0))
+        } else {
+            depth(self.depth)
+        };
+        let amplitude = self.sensitivity * limited.value;
+        let amplitude_slope = self.sensitivity * depth_slope * fade_slope;
+        let step = self.lfo.step();
+        let still = step <= 0.0 || step >= 9_007_199_254_740_992.0;
+        let turns = self.lfo.turns(side);
+        let half = u64::from(turns >= 0.5);
+        let cell = match self.wave {
+            _ if still => 0,
+            Wave::Triangle | Wave::Square => self.lfo.draws(side).wrapping_mul(2).wrapping_add(half),
+            Wave::SawDown | Wave::SawUp | Wave::SampleAndHold => self.lfo.draws(side),
+            Wave::Sine => 0,
+        };
+        let between = at.samples_since(side);
+        let carried = step.mul_add(between, turns);
+        let (wave, wave_slope) = match self.wave {
+            _ if still => (self.lfo.wave(side, self.wave), 0.0),
+            Wave::Triangle if half == 0 => (1.0 - 4.0 * carried, -4.0 * step),
+            Wave::Triangle => (4.0 * carried - 3.0, 4.0 * step),
+            Wave::SawDown => (1.0 - 2.0 * carried, -2.0 * step),
+            Wave::SawUp => (2.0 * carried - 1.0, 2.0 * step),
+            Wave::Square => (if half == 0 { -1.0 } else { 1.0 }, 0.0),
+            Wave::SampleAndHold => (self.lfo.held(self.lfo.draws(side)), 0.0),
+            Wave::Sine => (-sin2pi(carried), -core::f64::consts::TAU * step * cos2pi(carried)),
+        };
+        let lfo = amplitude * wave;
+        let lfo_terms = [amplitude_slope * wave, amplitude * wave_slope];
+        let fixed_slope = lfo_terms[0] + lfo_terms[1];
+        let moving = if still { 0.0 } else { step };
+        let carrying = 8.0 * U * amplitude.abs() * (1.0 + (moving * between).abs());
+        let magnitude = level.abs() + porta.abs() + 0.25 + amplitude.abs() * 8.0;
+        let speeds =
+            pitch_slope.abs() + rate * (porta.abs() + 0.25) + core::f64::consts::TAU * amplitude.abs() * moving;
+        let value_bound = 64.0 * U * magnitude + 8.0 * U * (elapsed(at) + 1.0) * speeds + carrying;
+        let omega = core::f64::consts::TAU * moving;
+        let bending = if self.wave == Wave::Sine {
+            amplitude.abs() * omega * omega
+        } else {
+            0.0
+        };
+        let terms = pitch_slope.abs() + glide_slope.abs() + lfo_terms[0].abs() + lfo_terms[1].abs();
+        let bend = glide_bend + bending + 2.0 * (amplitude_slope * wave_slope).abs();
+        let slope_bound = 64.0 * U * terms
+            + 8.0 * U * (elapsed(at) + 1.0) * bend
+            + bending * (6.0 * U / moving.at_least(U) + 8.0 * U * (1.0 + (moving * between).abs()));
+        Sided {
+            pitch: level + porta + lfo,
+            fixed: lfo,
+            slope: pitch_slope + glide_slope + fixed_slope,
+            fixed_slope,
+            value_bound,
+            slope_bound,
+            cell,
+            heard,
+        }
+    }
+}
+
+/// What [`checked_discontinuities`] counts of a sample's discontinuities.
+#[derive(Default)]
+struct Counted {
+    /// Those checked on either side.
+    checked: usize,
+    /// Those of them at which λ jumps.
+    jumps: usize,
+    /// Those beside a piece too short to tell its side apart, 10⁻⁶ samples.
+    short: usize,
+    /// The worst difference over its bound.
+    worst: f64,
+}
+
+/// The first piece of the walk from so many samples after an instant that is
+/// no sliver, with the samples from the instant to its start: the walk from
+/// an instant at an LFO's cell's start, or at a stage of its fade, may begin
+/// with a piece of the cell or the stage before, as long as the rounding of
+/// the phase or of the stage there, which the next walk from its end passes.
+fn piece_past(from: Instant, offset: f64, signals: &Signals<'_>, sliver: f64) -> Option<(f64, Piece)> {
+    let mut start = offset;
+    for _ in 0..4 {
+        let piece = first(from.after(start)?, signals, 256)?;
+        if piece.length > sliver {
+            return Some((start, piece));
+        }
+        start += piece.length;
+    }
+    None
+}
+
+/// Asserts a discontinuity's λ and slopes on either side against the signals'
+/// laws on each side, each within its bound; the worst difference over its
+/// bound.
+fn compared(discontinuity: &Discontinuity, [left, right]: [&Sided; 2], at: Instant) -> f64 {
+    let values = left.value_bound + right.value_bound;
+    let (into, out) = (left.slope_bound, right.slope_bound);
+    let (ending, starting) = (discontinuity.before, discontinuity.after);
+    let mut worst = 0.0_f64;
+    for (name, got, expected, bound) in [
+        ("λ before", ending.pitch, left.pitch, values),
+        ("λ after", starting.pitch, right.pitch, values),
+        ("the fixed mode's λ before", ending.fixed, left.fixed, values),
+        ("the fixed mode's λ after", starting.fixed, right.fixed, values),
+        ("λ's slope before", ending.slope, left.slope, into),
+        ("λ's slope after", starting.slope, right.slope, out),
+        (
+            "the fixed mode's slope before",
+            ending.fixed_slope,
+            left.fixed_slope,
+            into,
+        ),
+        (
+            "the fixed mode's slope after",
+            starting.fixed_slope,
+            right.fixed_slope,
+            out,
+        ),
+        (
+            "the moved part's slope before",
+            ending.moved,
+            left.slope - left.fixed_slope,
+            into,
+        ),
+        (
+            "the moved part's slope after",
+            starting.moved,
+            right.slope - right.fixed_slope,
+            out,
+        ),
+    ] {
+        let error = (got - expected).abs();
+        assert!(
+            error <= bound,
+            "{name} at {at:?}: {got:e} against {expected:e}: {error:e} > {bound:e}, {discontinuity:?}"
+        );
+        if bound > 0.0 {
+            worst = worst.at_least(error / bound);
+        }
+    }
+    worst
+}
+
+/// Checks the discontinuities of λ that the walk finds inside the sample from
+/// an instant against the voice's signals, which are as they are at that
+/// instant (see `a_sample_s_discontinuities_take_the_signals_on_either_side`).
+fn checked_discontinuities(voice: &Voice, from: Instant, found: &[Discontinuity], counted: &mut Counted) {
+    let signals = voice.signals();
+    let jumping = matches!(
+        voice.wave,
+        Wave::Square | Wave::SawDown | Wave::SawUp | Wave::SampleAndHold
+    );
+    let gliding = matches!(voice.portamento, Portamento::Glissando(_));
+    let step = voice.lfo.step();
+    // Where the walk from an instant inside the sample puts a split, against
+    // the walk from its start: an LFO's cell's start from the phase at each,
+    // each within 3u turns and the count's u(Δ + 1) of its law, over the
+    // step, and the fade's stages within u of their lengths.
+    let fading = voice.lfo.fading(from);
+    let apart = |at: Instant| {
+        let cells = if step > 0.0 && step < 9_007_199_254_740_992.0 {
+            8.0 * U / step
+        } else {
+            0.0
+        };
+        cells + 4.0 * U * (elapsed(at) + 2.0) + 4.0 * U * fading.length
+    };
+    let mut previous = 0.0;
+    for discontinuity in found {
+        let samples = discontinuity.samples;
+        assert!(
+            samples > previous && samples <= 1.0,
+            "a discontinuity at {samples} of the sample from {from:?}, after one at {previous}"
+        );
+        let at = from.after(samples).expect("an instant within the sample");
+        let length = samples - previous;
+        let sliver = apart(at);
+        let pieces = (length > sliver)
+            .then(|| piece_past(from, previous, &signals, sliver).zip(piece_past(at, 0.0, &signals, sliver)))
+            .flatten();
+        previous = samples;
+        let Some(((begun, before), (offset, after))) = pieces else {
+            counted.short += 1;
+            continue;
+        };
+        let reached = begun + before.length;
+        assert!(
+            (reached - samples).abs() <= sliver,
+            "the walk from {begun} of the sample from {from:?} splits at {reached}, the discontinuity at {samples}"
+        );
+        if length < 1e-6 || after.length < 1e-6 {
+            counted.short += 1;
+            continue;
+        }
+        let left = voice.sided(at, from.after(samples - length / 2.0).expect("an instant within it"));
+        let right = voice.sided(at, at.after(offset + after.length / 2.0).expect("an instant after it"));
+        let changed = left.heard.to_bits() != right.heard.to_bits();
+        assert_eq!(
+            discontinuity.split.edge,
+            jumping && left.cell != right.cell,
+            "the LFO's cells {} and {} at {at:?}",
+            left.cell,
+            right.cell
+        );
+        assert!(
+            !changed || discontinuity.split.step,
+            "a glissando's step at {at:?} not marked"
+        );
+        assert!(
+            !discontinuity.split.step || gliding,
+            "a step without a glissando at {at:?}"
+        );
+        counted.worst = counted.worst.at_least(compared(discontinuity, [&left, &right], at));
+        counted.checked += 1;
+        counted.jumps += usize::from(discontinuity.split.edge || discontinuity.split.step);
+    }
+    // Nothing splits the rest of the sample.
+    let rest = from.after(previous).expect("an instant within the sample");
+    if previous < 1.0
+        && let Some((begun, last)) = piece_past(from, previous, &signals, apart(rest))
+    {
+        assert!(
+            begun + last.length >= 1.0 - apart(rest),
+            "the walk from {rest:?} splits at {}, which no discontinuity marks",
+            begun + last.length
+        );
+    }
+}
+
+#[test]
+fn a_sample_s_discontinuities_take_the_signals_on_either_side() {
+    // The discontinuities of λ inside the samples of the walk's voices (MATH
+    // §10.10): each after its sample's start and at most at its end, the walk
+    // from each meeting the next, and from the last the sample's end; λ and
+    // its slope on either side as the signals' own laws give them there, each
+    // signal's state taken from the middle of the piece on that side; its
+    // value the same on both sides but at an edge of the LFO's wave, where the
+    // LFO's cell changes, and at a glissando's step, where its key heard does.
+    let mut random = Random(0x0064_6973_636f);
+    let mut counted = Counted::default();
+    let (mut samples, mut fallbacks) = (0, 0);
+    for scenario in 0..150 {
+        let rate = random.pick(&[8_000.0, 44_100.0, 48_000.0, 192_000.0]);
+        let mut voice = voice(&mut random, rate);
+        if scenario % 5 == 1 {
+            voice.parameters.rates = [1e7; 4];
+            let start = Instant::at(0);
+            voice.envelope.key_on(start, &voice.parameters, rate);
+        }
+        let length = if scenario % 10 == 0 { 2000 } else { 120 };
+        for n in 1..=length {
+            let from = Instant::at(n - 1);
+            let mut found = Vec::new();
+            if discontinuities(from, &voice.signals(), 256, |discontinuity| found.push(discontinuity)) {
+                checked_discontinuities(&voice, from, &found, &mut counted);
+            } else {
+                fallbacks += 1;
+            }
+            let to = Instant::at(n);
+            advance(
+                &mut voice.envelope,
+                &voice.parameters,
+                &mut voice.portamento,
+                to,
+                voice.sample_rate,
+            );
+            if n == length / 4 {
+                // A change of the levels re-anchors the envelope where it is,
+                // a hold among the places, which moves toward its new level
+                // with no segment's end: its corner is where it gets there.
+                voice.parameters.levels = [voice.parameters.levels[3], 30.0, 70.0, 45.5];
+                voice.envelope.change(to, &voice.parameters, voice.sample_rate);
+            }
+            if n == length / 2 {
+                voice.envelope.key_off(to, &voice.parameters, voice.sample_rate);
+            }
+            samples += 1;
+        }
+    }
+    println!(
+        "{samples} samples, {} discontinuities on either side, {} of them jumps, {} beside a short piece, {fallbacks} \
+         past the budget, the worst {:.3} of the bound",
+        counted.checked, counted.jumps, counted.short, counted.worst
+    );
+    assert!(
+        counted.checked > 2000 && counted.jumps > 500 && fallbacks > 0,
+        "{} discontinuities, {} jumps, {fallbacks} past the budget",
+        counted.checked,
+        counted.jumps
+    );
+}
+
+/// A voice of a wave of an LFO alone at full depth, the PEG still: the LFO at
+/// a speed, its phase started by a key-on at an instant, at a rate at which it
+/// makes a given share of a turn a sample, exactly, the rate a power of two
+/// times its frequency.
+fn turning(wave: Wave, share: f64, key_on: Instant) -> Voice {
+    let speed = 70.0;
+    let rate = keptone_engine::lfo::frequency(speed) / share;
+    let start = Instant::at(0);
+    let parameters = peg::Parameters {
+        rates: [99.0; 4],
+        levels: [50.0; 4],
+    };
+    let mut lfo = Lfo::new(start, speed, rate, 11, 0);
+    lfo.key_on(key_on, true, 0.0, rate);
+    assert_eq!(lfo.step(), share, "an exact share of a turn a sample");
+    Voice {
+        envelope: PitchEnvelope::new(&parameters, start),
+        parameters,
+        portamento: Portamento::Still,
+        lfo,
+        wave,
+        sensitivity: pitch_sensitivity(7.0),
+        depth: 99.0,
+        controllers: controllers(&[]),
+        sample_rate: rate,
+    }
+}
+
+#[test]
+fn a_discontinuity_at_a_sample_s_end_is_its_sample_s() {
+    // An LFO an eighth of a turn a sample, its phase 0 at sample 0: the
+    // square's edges and the triangle's corners lie at every fourth sample's
+    // instant, the saws' and the sample and hold's at every eighth, each
+    // found once, with the sample that ends there, at its end (MATH §10.10).
+    for (wave, every) in [
+        (Wave::Square, 4),
+        (Wave::Triangle, 4),
+        (Wave::SawDown, 8),
+        (Wave::SampleAndHold, 8),
+    ] {
+        let voice = turning(wave, 0.125, Instant::at(0));
+        for n in 1..=40_u64 {
+            let from = Instant::at(n - 1);
+            let mut found = Vec::new();
+            assert!(discontinuities(from, &voice.signals(), 256, |discontinuity| found.push(discontinuity)));
+            let ends: Vec<f64> = found.iter().map(|discontinuity| discontinuity.samples).collect();
+            let expected: &[f64] = if n.is_multiple_of(every) { &[1.0] } else { &[] };
+            assert_eq!(ends, expected, "{wave:?}, the sample ending at {n}");
+            checked_discontinuities(&voice, from, &found, &mut Counted::default());
+        }
+    }
+    // Half a turn a sample from 1/2000 of a sample on: a corner of the
+    // triangle within each sample, 1/2000 of a sample after its start, and
+    // the next 1/2000 of a sample past its end, which the sample's walk passes
+    // without finding it, as it is the next sample's.
+    let voice = turning(Wave::Triangle, 0.5, Instant::new(0, 0.0005).expect("a fraction"));
+    for n in 2..=40_u64 {
+        let from = Instant::at(n - 1);
+        let mut found = Vec::new();
+        assert!(
+            discontinuities(from, &voice.signals(), 256, |discontinuity| found.push(discontinuity)),
+            "the sample ending at {n} walked"
+        );
+        assert_eq!(found.len(), 1, "the sample ending at {n}: {found:?}");
+        assert!((found[0].samples - 0.0005).abs() < 1e-12, "{:?}", found[0]);
+        checked_discontinuities(&voice, from, &found, &mut Counted::default());
+    }
+}
+
+#[test]
+fn a_depth_beyond_binary64_past_a_sample_s_end_leaves_its_discontinuities() {
+    // A pitch envelope whose corners lie within the first sample, and a sine
+    // LFO of DELAY 99, whose wait lasts 1 + 1/2048 samples at this rate and
+    // its rise a quarter of that, to a depth some 10³⁰⁸ octaves deep: past the
+    // sample's end, within the walk that finds the sample's discontinuities,
+    // the depth's line leaves binary64, which stops a walk from there; the
+    // sample's own walk and the walk of its discontinuities, which takes no
+    // line, go on, and the corners within it are found (MATH §10.10).
+    let (wait, _) = keptone_engine::lfo::stages(99.0).expect("a delay");
+    let rate = (1.0 + 1.0 / 2048.0) / wait;
+    let start = Instant::at(0);
+    let parameters = peg::Parameters {
+        rates: [99.0; 4],
+        levels: [70.0, 35.0, 55.0, 50.0],
+    };
+    let mut envelope = PitchEnvelope::new(&parameters, start);
+    envelope.key_on(start, &parameters, rate);
+    let mut lfo = Lfo::new(start, 0.0, rate, 3, 0);
+    lfo.key_on(start, true, 99.0, rate);
+    let voice = Voice {
+        envelope,
+        parameters,
+        portamento: Portamento::Still,
+        lfo,
+        wave: Wave::Sine,
+        sensitivity: 1e308,
+        depth: 99.0,
+        controllers: controllers(&[]),
+        sample_rate: rate,
+    };
+    let signals = voice.signals();
+    let rise = voice.lfo.fading(start).rise.expect("a wait");
+    assert!(rise > 1.0 && rise < 1.0 + 1.0 / 1024.0, "the rise from {rise}");
+    let past = start.after(rise).expect("an instant");
+    assert!(first(past, &signals, 256).is_none(), "a walk from the rise gives way");
+    let mut parts = Parts::new(256).expect("memory");
+    sample(&mut parts, start, &signals);
+    assert!(parts.walked() && !parts.summed(), "the sample walked");
+    let mut found = Vec::new();
+    assert!(discontinuities(start, &signals, 256, |discontinuity| found.push(discontinuity)));
+    assert!(
+        found.len() >= 3 && found.iter().all(|discontinuity| discontinuity.samples < 1.0),
+        "{found:?}"
+    );
+    checked_discontinuities(&voice, start, &found, &mut Counted::default());
+    // The rise within the sample, from half a sample on: the sample's walk
+    // gives way, which a voice takes none of; the walk of its discontinuities
+    // finds the fade's corners among them, the line held at binary64's
+    // largest, each side finite.
+    let mut inside = voice;
+    inside.sample_rate = 0.5 / wait;
+    inside.envelope = PitchEnvelope::new(&parameters, start);
+    inside.envelope.key_on(start, &parameters, inside.sample_rate);
+    inside.lfo = Lfo::new(start, 0.0, inside.sample_rate, 3, 0);
+    inside.lfo.key_on(start, true, 99.0, inside.sample_rate);
+    let signals = inside.signals();
+    sample(&mut parts, start, &signals);
+    assert!(!parts.walked(), "the sample's walk gives way");
+    found.clear();
+    assert!(discontinuities(start, &signals, 256, |discontinuity| found.push(discontinuity)));
+    let rise = inside.lfo.fading(start).rise.expect("a wait");
+    assert!(
+        found
+            .iter()
+            .any(|discontinuity| (discontinuity.samples - rise).abs() < 1e-12),
+        "the rise's start among {found:?}"
+    );
+    for side in found
+        .iter()
+        .flat_map(|discontinuity| [discontinuity.before, discontinuity.after])
+    {
+        assert!(
+            [side.pitch, side.slope, side.fixed, side.fixed_slope, side.moved]
+                .iter()
+                .all(|value| value.is_finite()),
+            "{side:?}"
+        );
+    }
 }
 
 #[test]

@@ -62,7 +62,7 @@ use crate::jet::Jet;
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
-use crate::pieces::{self, Keys, Moving, Parts, Portamento, Signals, copied};
+use crate::pieces::{self, Discontinuity, Keys, Moving, Parts, Portamento, Signals, copied};
 use crate::pitch::phase::Phase;
 use crate::pitch::{TwelveTet, detune, frequency, transposed_key};
 use crate::portamento::{Glide, Glissando, Unit};
@@ -816,12 +816,13 @@ impl State {
 
     /// An operator's θ in turns and its gain g at an instant as jets (MATH
     /// §10.10), from a state of it and of what moves the pitch at or before the
-    /// instant, the voice's λ's slope there given on the side after it, and
+    /// instant, the voice's λ there with its slope given on a side of it, and
     /// its level's jet at its offset there given by `level`: θ as
     /// [`State::value`] gives it, its slope the operator's frequency in cycles
     /// a sample with its sign, at its pitch there by its laws
-    /// ([`State::pitch_from`]), its curvature that times ln 2 times λ's slope,
-    /// the fixed mode's in the fixed mode; g as
+    /// ([`State::pitch_from`]), or where `own` is set at its constant c and the
+    /// given λ, the side's own where the pitch jumps there, its curvature that
+    /// times ln 2 times λ's slope, the fixed mode's in the fixed mode; g as
     /// [`State::gain`] gives it, of the level's jet, its envelope's
     /// ([`Envelope::jet`]) or a corner's side, lowered by the amplitude
     /// modulation, through the gain law and times its switch's factor. None
@@ -840,17 +841,30 @@ impl State {
         operator: &Operator,
         at: Instant,
         motion: Motion,
-        moving: Moving,
+        (moving, own): (Moving, bool),
         context: &Context<'_>,
         level: impl FnOnce(f64) -> Option<Jet>,
     ) -> Option<(Jet, Jet)> {
         let (patch, configuration) = (context.patch, context.configuration);
         let compiled = &patch.operators[k];
-        let (slope, ratio) = match compiled.mode {
-            Mode::Ratio => (moving.slope, finite(compiled.ratio / configuration.sample_rate)),
-            Mode::Fixed => (moving.fixed_slope, finite(1.0 / configuration.sample_rate)),
+        let (slope, ratio, moved) = match compiled.mode {
+            Mode::Ratio => (
+                moving.slope,
+                finite(compiled.ratio / configuration.sample_rate),
+                moving.pitch,
+            ),
+            Mode::Fixed => (
+                moving.fixed_slope,
+                finite(1.0 / configuration.sample_rate),
+                moving.fixed,
+            ),
         };
-        let speed = frequency(ratio, self.pitch_from(k, at, motion, context));
+        let octaves = if own {
+            finite(self.constant(k, context) + moved)
+        } else {
+            self.pitch_from(k, at, motion, context)
+        };
+        let speed = frequency(ratio, octaves);
         let phase = Jet {
             value: operator.phase.turns(),
             slope: speed,
@@ -1244,12 +1258,16 @@ fn run_operators(
 
 /// What a voice finds of its output's discontinuities inside the last sample
 /// that it integrated (MATH §10.10), with room for [`CORNERS`] for each of its
-/// operators, taken when it is made, which a copy keeps.
+/// operators and for one at each split of its pitch's walk, `osc.max_pieces`
+/// and one at the sample's end, taken when it is made, which a copy keeps.
 #[derive(Debug)]
 struct Discontinuities {
     /// The corners of its operators' envelopes inside the sample, each with its
     /// operator's index.
     corners: Vec<(usize, Corner)>,
+    /// The discontinuities of its pitch inside the sample, each at its instant
+    /// ([`pieces::discontinuities`]).
+    pitches: Vec<(Instant, Discontinuity)>,
     /// Its operators' θ and g as jets on either side of an instant inside it.
     sides: Vec<[Option<(Jet, Jet)>; 2]>,
     /// The jumps of its output there, at their instants in their order.
@@ -1257,14 +1275,16 @@ struct Discontinuities {
 }
 
 impl Discontinuities {
-    /// Room for a voice of so many operators, or none where the memory cannot
-    /// be had.
-    fn new(operators: usize) -> Option<Self> {
-        let most = operators.checked_mul(CORNERS)?;
+    /// Room for a voice of so many operators whose sample's walk takes
+    /// `osc.max_pieces` pieces at most, or none where the memory cannot be had.
+    fn new(operators: usize, max_pieces: u64) -> Option<Self> {
+        let corners = operators.checked_mul(CORNERS)?;
+        let pitches = usize::try_from(max_pieces).ok()?.checked_add(1)?;
         Some(Self {
-            corners: room(most)?,
+            corners: room(corners)?,
+            pitches: room(pitches)?,
             sides: filled(operators, [None; 2])?,
-            found: room(most)?,
+            found: room(corners.checked_add(pitches)?)?,
         })
     }
 }
@@ -1273,6 +1293,7 @@ impl Clone for Discontinuities {
     fn clone(&self) -> Self {
         Self {
             corners: copied(&self.corners, self.corners.capacity()),
+            pitches: copied(&self.pitches, self.pitches.capacity()),
             sides: self.sides.clone(),
             found: copied(&self.found, self.found.capacity()),
         }
@@ -1280,18 +1301,23 @@ impl Clone for Discontinuities {
 }
 
 /// The jumps of a voice's output at the corners of its operators' envelopes
-/// inside the sample that its state has just run (MATH §10.10), into `found`
-/// in the order of their instants, its graph and the fade of another part's
-/// taking given: at each instant at which one or more lie, the voice's state
-/// there from a span of the sample up to it ([`State::spanned`]); its
-/// operators' θ and g as jets there on either side ([`State::jets_with`]),
-/// each operator with a corner there taking T just before its first and just
-/// after its last, and the others T from their envelopes there; and the jets
-/// of its output through its graph ([`Plan::jets`], [`finished`]), the side
-/// after less the side before. Nothing at an instant where the engine does not
-/// compute one of them yet, or where they are the same, as at the corners of a
-/// silent operator's envelope.
-fn corners_take(
+/// and at the discontinuities of its pitch inside the sample that its state
+/// has just run (MATH §10.10), into `found` in the order of their instants,
+/// its graph and the fade of another part's taking given: at each instant at
+/// which one or more lie, the voice's state there from a span of the sample up
+/// to it ([`State::spanned`]); its operators' θ and g as jets there on either
+/// side ([`State::jets_with`]), each operator with a corner there taking T just
+/// before its first and just after its last, and the others T from their
+/// envelopes there, and where the pitch has a discontinuity there, its λ and
+/// slope on each side, each operator's frequency from them; and the jets of
+/// its output through its graph ([`Plan::jets`], [`finished`]), the side after
+/// less the side before. Nothing at an instant where the engine does not
+/// compute one of them yet, among them a glissando's step that moves the
+/// rates' key under `scaling.rate_key = frequency` or the scaling key under
+/// `scaling.key = pitch`, and an edge of the LFO's wave that moves the latter,
+/// or where they are the same, as at the corners of a silent operator's
+/// envelope.
+fn discontinuities_take(
     state: &mut State,
     plan: &Plan,
     found: &mut Discontinuities,
@@ -1299,7 +1325,12 @@ fn corners_take(
     fading: Option<Instant>,
     context: &Context<'_>,
 ) {
-    let Discontinuities { corners, sides, found } = found;
+    let Discontinuities {
+        corners,
+        pitches,
+        sides,
+        found,
+    } = found;
     corners.sort_unstable_by(|(first, one), (second, other)| {
         one.at
             .partial_cmp(&other.at)
@@ -1312,28 +1343,62 @@ fn corners_take(
         .len()
         .min(state.operators.len())
         .min(sides.len());
+    let configuration = context.configuration;
+    let pitch_key = configuration.scaling_key == ScalingKey::Pitch;
+    let follows = pitch_key || configuration.rate_key == RateKey::Frequency;
     let (from, motion) = (state.from, state.saved_motion);
-    let mut rest = &corners[..];
-    while let Some(&(_, head)) = rest.first() {
-        let at = head.at;
+    let (mut rest, mut pitched) = (&corners[..], &pitches[..]);
+    loop {
+        let at = match (rest.first(), pitched.first()) {
+            (Some(&(_, corner)), Some(&(pitch, _))) if pitch < corner.at => pitch,
+            (Some(&(_, corner)), _) => corner.at,
+            (None, Some(&(pitch, _))) => pitch,
+            (None, None) => break,
+        };
         let (group, later) = rest.split_at(rest.iter().take_while(|(_, corner)| corner.at == at).count());
         rest = later;
-        let Some(moving) = state.moving(at, motion, context) else {
-            continue;
+        let pitch = match pitched.split_first() {
+            Some((&(instant, discontinuity), tail)) if instant == at => {
+                pitched = tail;
+                Some(discontinuity)
+            }
+            _ => None,
         };
+        if group.is_empty() && pitch.is_none() {
+            break;
+        }
+        let sided = match pitch {
+            Some(Discontinuity { split, .. }) if (split.step && follows) || (split.edge && pitch_key) => continue,
+            Some(discontinuity) => [discontinuity.before, discontinuity.after],
+            None => {
+                let Some(moving) = state.moving(at, motion, context) else {
+                    continue;
+                };
+                [moving, moving]
+            }
+        };
+        let own = pitch.is_some();
         state.spanned(
             at.samples_since(from),
             0..count,
             context,
             |state, k, operator, at, _| {
-                let mut own = group.iter().filter(|&&(index, _)| index == k).map(|(_, corner)| corner);
-                let first = own.next();
-                let last = own.next_back().or(first);
-                let before = state.jets_with(k, operator, at, motion, moving, context, |offset| match first {
-                    Some(corner) => corner.before,
-                    None => operator.envelope.jet(at, offset),
-                });
-                let after = state.jets_with(k, operator, at, motion, moving, context, |offset| match last {
+                let mut corners = group.iter().filter(|&&(index, _)| index == k).map(|(_, corner)| corner);
+                let first = corners.next();
+                let last = corners.next_back().or(first);
+                let before = state.jets_with(
+                    k,
+                    operator,
+                    at,
+                    motion,
+                    (sided[0], own),
+                    context,
+                    |offset| match first {
+                        Some(corner) => corner.before,
+                        None => operator.envelope.jet(at, offset),
+                    },
+                );
+                let after = state.jets_with(k, operator, at, motion, (sided[1], own), context, |offset| match last {
                     Some(corner) => corner.after,
                     None => operator.envelope.jet(at, offset),
                 });
@@ -1688,7 +1753,7 @@ impl Voice {
             recorded: None,
             evaluated: None,
             jets: filled(operators, Jet::ZERO)?,
-            discontinuities: Discontinuities::new(operators)?,
+            discontinuities: Discontinuities::new(operators, max_pieces)?,
         })
     }
 
@@ -2207,14 +2272,16 @@ impl Voice {
     /// stage's operators' θ and g at its substeps' instants, as
     /// [`Voice::within`] gives them. Where the engine's reach R is above 0
     /// under no kernel, it finds the jumps of its output at the corners of its
-    /// operators' envelopes inside the sample (MATH §10.10, [`Voice::found`]).
-    /// Nothing more for a voice that does not sound.
+    /// operators' envelopes and at the discontinuities of its pitch inside the
+    /// sample (MATH §10.10, [`Voice::found`]). Nothing more for a voice that
+    /// does not sound.
     pub fn advance(&mut self, from: Instant, context: &Context<'_>) {
         let to = from.after(1.0).unwrap_or(from);
         let index = self.slot(to);
         self.records[index].open();
         self.discontinuities.found.clear();
         self.discontinuities.corners.clear();
+        self.discontinuities.pitches.clear();
         let state = &mut self.state;
         if !state.sounds(context) {
             return;
@@ -2229,6 +2296,21 @@ impl Voice {
         let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
         let moving = signals(start, lfo, context, state.highest(context));
         pieces::sample(&mut self.parts, from, &moving);
+        // Where R is above 0 under no kernel, the discontinuities of the pitch
+        // and the corners of the envelopes inside the sample, whose jumps the
+        // part band-limits (MATH §10.10): the pitch's where the walk took the
+        // sample's pieces one by one, not its fallback or whole periods.
+        let correcting = configuration.reach > 0 && configuration.kernel.order == 0;
+        if correcting && self.parts.walked() && !self.parts.summed() {
+            // A walk that gives way finds none (`pieces::discontinuities`).
+            let pitches = &mut self.discontinuities.pitches;
+            pieces::discontinuities(from, &moving, configuration.max_pieces, |discontinuity| {
+                if pitches.len() < pitches.capacity() {
+                    let at = from.after(discontinuity.samples).unwrap_or(from);
+                    pitches.push((at, discontinuity));
+                }
+            });
+        }
         rates_keys(
             &mut self.keys,
             (state.transposed, state.scaling),
@@ -2237,9 +2319,6 @@ impl Voice {
             &moving,
             context,
         );
-        // Where R is above 0 under no kernel, the corners of the envelopes
-        // inside the sample, whose jumps the part band-limits (MATH §10.10).
-        let correcting = configuration.reach > 0 && configuration.kernel.order == 0;
         let corners = correcting.then_some(&mut self.discontinuities.corners);
         run_operators(state, &self.parts, &self.keys, &mut self.ends, corners, from, context);
         state.motion = start.at(to, context);
@@ -2247,8 +2326,8 @@ impl Voice {
             AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &patch.plan,
         };
-        if !self.discontinuities.corners.is_empty() {
-            corners_take(
+        if !self.discontinuities.corners.is_empty() || !self.discontinuities.pitches.is_empty() {
+            discontinuities_take(
                 state,
                 plan,
                 &mut self.discontinuities,
@@ -2461,7 +2540,7 @@ impl Voice {
         let sum = plan.jets(
             |k| {
                 let operator = state.operators.get(k)?;
-                state.jets_with(k, operator, at, state.motion, moving, context, |offset| {
+                state.jets_with(k, operator, at, state.motion, (moving, false), context, |offset| {
                     operator.envelope.jet(at, offset)
                 })
             },
@@ -2474,12 +2553,25 @@ impl Voice {
     /// that it integrated, at their instants in their order (MATH §10.10): the
     /// corners of its operators' envelopes there, where the engine's reach R is
     /// above 0 under no kernel and the rates' key holds still over the sample
-    /// at the key of each envelope's speed. The engine adds their residuals to
-    /// its part's. None where R is 0, and none at an instant where the engine
-    /// does not compute the jets on either side yet.
+    /// at the key of each envelope's speed, and the discontinuities of its
+    /// pitch there ([`Voice::pitch_discontinuities`]). The engine adds their
+    /// residuals to its part's. None where R is 0, and none at an instant where
+    /// the engine does not compute the jets on either side yet.
     #[must_use]
     pub fn found(&self) -> &[(Instant, Jet)] {
         &self.discontinuities.found
+    }
+
+    /// The discontinuities of its pitch inside the last sample that it
+    /// integrated, each at its instant, in their order (MATH §10.10,
+    /// [`pieces::discontinuities`]): where the engine's reach R is above 0
+    /// under no kernel and the walk of the sample's pitch took its pieces one
+    /// by one, not its fallback's equal parts or the LFO's whole periods
+    /// together; one at the sample's end among them, where a change lies
+    /// exactly there. None elsewhere.
+    #[must_use]
+    pub fn pitch_discontinuities(&self) -> &[(Instant, Discontinuity)] {
+        &self.discontinuities.pitches
     }
 
     /// Its output at an instant after the events there, recorded and evaluated
