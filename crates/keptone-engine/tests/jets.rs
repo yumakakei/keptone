@@ -1065,7 +1065,7 @@ fn act_on(voice: &mut Voice, act: Act, at: Instant, n: u64, context: &Context<'_
 /// The constant part c of OP1's pitch for a key under a rig, as a voice
 /// computes it (MATH §2.2): the transposed key's pitch with its detune, no
 /// bend, per-note pitch or master tune adding to it.
-fn constant(rig: &Rig, key: f64) -> f64 {
+fn constant(rig: &Rig, key: f64, operator: usize) -> f64 {
     let transposed = transposed_key(
         key,
         rig.patch.transpose,
@@ -1074,7 +1074,7 @@ fn constant(rig: &Rig, key: f64) -> f64 {
         TwelveTet::PERIOD,
     );
     let pitch = rig.tuning.pitch(transposed);
-    pitch + detune(rig.patch.operators[0].detune, pitch)
+    pitch + detune(rig.patch.operators[operator].detune, pitch)
 }
 
 /// The jets of a lone carrier's output, which nothing modulates, on either
@@ -1101,18 +1101,20 @@ fn pitch_jump(theta: f64, gain: f64, ratio: f64, constant: f64, sides: [Moving; 
     )
 }
 
-/// Whether OP1's envelope holds still in a stage, its levels L1 to L3 all 99.
+/// Whether an operator's envelope holds still in a stage, its levels L1 to L3
+/// all 99.
 const fn still(stage: Option<Stage>) -> bool {
     matches!(stage, Some(Stage::Segment(1 | 2) | Stage::Held))
 }
 
-/// Checks what a lone carrier's voice found at a discontinuity of its pitch
-/// inside the sample from an instant, where its gain holds still, against the
-/// laws, the key that it plays given: no jump where the discontinuity moves
-/// its rates' key or its scaling key, a glissando's step under
-/// `scaling.rate_key = frequency` or `scaling.key = pitch` and an edge of the
-/// LFO's wave under the latter, whose jumps the engine does not compute yet;
-/// elsewhere the jump that the laws compose from θ and g there and the pitch on
+/// Checks what a voice of algorithm 32, whose six operators are carriers,
+/// found at a discontinuity of its pitch inside the sample from an instant,
+/// where the gains of those that sound hold still, against the laws, the key
+/// that it plays given: no jump where the discontinuity moves its rates' key or
+/// its scaling key, a glissando's step under `scaling.rate_key = frequency` or
+/// `scaling.key = pitch` and an edge of the LFO's wave under the latter, whose
+/// jumps the engine does not compute yet; elsewhere the sum of the jumps that
+/// the laws compose for each carrier from its θ and g there and the pitch on
 /// either side ([`pitch_jump`]), each part within 16u of the magnitudes of its
 /// terms, and none where that is 0. Its kind, 0 where the pitch bends, 1 where
 /// it jumps, 2 where neither changes the output and 3 where the key moves, and
@@ -1136,10 +1138,18 @@ fn checked_jump(
     }
     let mut values = [(0.0, 0.0); 6];
     voice.within(instant.samples_since(from), &mut values, &rig.context());
-    let (theta, gain) = values[0];
     let sides = [discontinuity.before, discontinuity.after];
-    let ratio = rig.patch.operators[0].ratio / RATE;
-    let (expected, magnitudes) = pitch_jump(theta, gain, ratio, constant(rig, key), sides);
+    // The carriers' jumps summed, each that of a lone carrier, all six being
+    // carriers of algorithm 32, nothing modulating them.
+    let (mut expected, mut magnitudes) = ([0.0; 3], [0.0; 3]);
+    for (k, &(theta, gain)) in values.iter().enumerate() {
+        let ratio = rig.patch.operators[k].ratio / RATE;
+        let (jump, size) = pitch_jump(theta, gain, ratio, constant(rig, key, k), sides);
+        for part in 0..3 {
+            expected[part] += jump[part];
+            magnitudes[part] += size[part];
+        }
+    }
     if expected.iter().all(|&part| part == 0.0) {
         assert!(got.is_none(), "{what} at {instant:?}: a jump where none is");
         return (2, 0.0);
@@ -1150,53 +1160,84 @@ fn checked_jump(
     (usize::from(sides[0].pitch.to_bits() != sides[1].pitch.to_bits()), worst)
 }
 
+/// What the tests of a voice's jumps at its pitch's discontinuities count.
+#[derive(Default)]
+struct Tally {
+    /// The discontinuities checked.
+    checked: usize,
+    /// Those passed over while the gain moved.
+    moving: usize,
+    /// The worst difference, a share of its bound.
+    worst: f64,
+    /// Those where the pitch bends, where it jumps, where neither changes the
+    /// output, as the corners of a triangle whose fade is 0, and where the key
+    /// moves.
+    kinds: [usize; 4],
+    /// The most found inside one sample.
+    most: usize,
+}
+
+/// A scenario's voice run over so many samples, each jump at a discontinuity
+/// of its pitch inside a sample in which its gain holds still checked against
+/// the laws that it composes ([`checked_jump`]), and none found elsewhere.
+fn checked_pitch(scenario: &Scenario, samples: u64, tally: &mut Tally) {
+    let first = tally.checked;
+    let mut rig = Rig::new(&scenario.changes, &scenario.patch);
+    rig.configuration.reach = REACH;
+    let context = rig.context();
+    let mut voice = rig.voice();
+    let mut key = 60.0;
+    let sounding: Vec<usize> = (0..6)
+        .filter(|&k| scenario.patch.voice.operators[k].output_level.get() > 0.0)
+        .collect();
+    for n in 1..=samples {
+        let (from, at) = (Instant::at(n - 1), Instant::at(n));
+        let before = sounding.iter().all(|&k| still(voice.stage(k)));
+        voice.advance(from, &context);
+        let discontinuities = voice.pitch_discontinuities().to_vec();
+        tally.most = tally.most.max(discontinuities.len());
+        if before && sounding.iter().all(|&k| still(voice.stage(k))) {
+            let mut jumps = 0;
+            for discontinuity in discontinuities {
+                let (kind, ratio) = checked_jump(&rig, &mut voice, from, discontinuity, key, scenario.name);
+                tally.worst = tally.worst.at_least(ratio);
+                jumps += usize::from(kind < 2);
+                tally.kinds[kind] += 1;
+                tally.checked += 1;
+            }
+            assert_eq!(
+                jumps,
+                voice.found().len(),
+                "{} at {n}: jumps that no discontinuity gives",
+                scenario.name
+            );
+        } else {
+            tally.moving += discontinuities.len();
+        }
+        for &(_, act) in scenario.acts.iter().filter(|(sample, _)| *sample == n) {
+            if let Act::On(number) | Act::Glide(number, _) | Act::Glissando(number, _) = act {
+                key = number;
+            }
+            act_on(&mut voice, act, at, n, &context);
+        }
+        voice.output(at, &context);
+    }
+    assert!(tally.checked > first, "{}: no discontinuity checked", scenario.name);
+}
+
 #[test]
 fn a_voice_s_jumps_at_its_pitch_s_discontinuities_follow_the_laws_that_it_composes() {
-    let (mut checked, mut moving, mut worst) = (0, 0, 0.0_f64);
-    // Discontinuities where the pitch bends, where it jumps, where neither
-    // changes the output, as the corners of a triangle whose fade is 0, and
-    // where the key moves.
-    let mut kinds = [0; 4];
+    let mut tally = Tally::default();
     for scenario in pitch_scenarios() {
-        let first = checked;
-        let mut rig = Rig::new(&scenario.changes, &scenario.patch);
-        rig.configuration.reach = REACH;
-        let context = rig.context();
-        let mut voice = rig.voice();
-        let mut key = 60.0;
-        for n in 1..=PITCH_SAMPLES {
-            let (from, at) = (Instant::at(n - 1), Instant::at(n));
-            let before = voice.stage(0);
-            voice.advance(from, &context);
-            let discontinuities = voice.pitch_discontinuities().to_vec();
-            if still(before) && still(voice.stage(0)) {
-                let mut jumps = 0;
-                for discontinuity in discontinuities {
-                    let (kind, ratio) = checked_jump(&rig, &mut voice, from, discontinuity, key, scenario.name);
-                    worst = worst.at_least(ratio);
-                    jumps += usize::from(kind < 2);
-                    kinds[kind] += 1;
-                    checked += 1;
-                }
-                assert_eq!(
-                    jumps,
-                    voice.found().len(),
-                    "{} at {n}: jumps that no discontinuity gives",
-                    scenario.name
-                );
-            } else {
-                moving += discontinuities.len();
-            }
-            for &(_, act) in scenario.acts.iter().filter(|(sample, _)| *sample == n) {
-                if let Act::On(number) | Act::Glide(number, _) | Act::Glissando(number, _) = act {
-                    key = number;
-                }
-                act_on(&mut voice, act, at, n, &context);
-            }
-            voice.output(at, &context);
-        }
-        assert!(checked > first, "{}: no discontinuity checked", scenario.name);
+        checked_pitch(&scenario, PITCH_SAMPLES, &mut tally);
     }
+    let Tally {
+        checked,
+        moving,
+        worst,
+        kinds,
+        ..
+    } = tally;
     assert!(
         checked > 400 && kinds.iter().all(|&count| count > 0),
         "{checked} discontinuities, kinds {kinds:?}"
@@ -1206,6 +1247,75 @@ fn a_voice_s_jumps_at_its_pitch_s_discontinuities_follow_the_laws_that_it_compos
          it was and {} where the key moves, {moving} while the gain moved, the worst difference {worst:.3} of its \
          bound",
         kinds[0], kinds[1], kinds[2], kinds[3]
+    );
+}
+
+#[test]
+fn a_voice_s_jumps_at_many_discontinuities_a_sample_follow_the_laws_that_it_composes() {
+    // LFOs far beyond their scale, with several corners or edges a sample, a
+    // triangle's not taken by whole periods while a glide moves: the voice
+    // takes its state at each discontinuity from the increments over the
+    // sample's parts before it, carried on from the one before
+    // (`Parts::prefix`), as a span of the sample up to there gives it; under
+    // `scaling.key = pitch` it passes over each edge, the key moving there.
+    let acts = |glide: bool| {
+        if glide {
+            vec![(10, Act::Glide(60.0, -1.5)), (200, Act::Glide(60.0, 0.75))]
+        } else {
+            vec![(10, Act::On(60.0)), (200, Act::On(67.0))]
+        }
+    };
+    let fast = |name, wave, turns: f64, changes, glide| Scenario {
+        name,
+        patch: held(wave, speed_turning(turns), 0.0),
+        changes,
+        acts: acts(glide),
+    };
+    let level = ("scaling.rate_key", Value::Choice(1));
+    // Six carriers, each held as OP1 is, at ratios 1 to 6 and FINE 7k.
+    let mut six = held(Wave::SampleAndHold, speed_turning(3.7), 0.0);
+    let first = six.voice.operators[0].envelope;
+    for operator in &mut six.voice.operators {
+        operator.output_level = value(99.0);
+        operator.envelope = first;
+    }
+    let scenarios = vec![
+        fast("a fast sample and hold", Wave::SampleAndHold, 5.3, vec![], false),
+        Scenario {
+            name: "six carriers under a fast sample and hold",
+            patch: six,
+            changes: vec![],
+            acts: acts(false),
+        },
+        fast("a fast square", Wave::Square, 0.95, vec![], false),
+        fast("a fast triangle under glides", Wave::Triangle, 2.6, vec![level], true),
+        fast(
+            "a fast sample and hold under scaling.key = pitch",
+            Wave::SampleAndHold,
+            4.7,
+            vec![("scaling.key", Value::Choice(2))],
+            false,
+        ),
+    ];
+    let mut tally = Tally::default();
+    for scenario in &scenarios {
+        checked_pitch(scenario, 400, &mut tally);
+    }
+    let Tally {
+        checked,
+        worst,
+        kinds,
+        most,
+        ..
+    } = tally;
+    assert!(
+        checked > 3000 && most >= 5 && kinds[0] > 0 && kinds[1] > 0 && kinds[3] > 0,
+        "{checked} discontinuities, kinds {kinds:?}, {most} in a sample at most"
+    );
+    println!(
+        "{checked} discontinuities, {most} in a sample at most, at {} bends, {} jumps and {} where the key moves, \
+         the worst difference {worst:.3} of its bound",
+        kinds[0], kinds[1], kinds[3]
     );
 }
 

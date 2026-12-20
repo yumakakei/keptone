@@ -2126,3 +2126,112 @@ fn a_part_holds_its_pitch_within_binary64() {
         }
     }
 }
+
+#[test]
+fn a_span_up_to_a_piece_s_start_takes_the_sample_s_parts_before_it() {
+    // Where a piece of a sample's walk starts, at each discontinuity of λ
+    // inside the sample, and where the sample ends, a span of the sample up
+    // to there takes the sample's parts before it, the same parts (MATH
+    // §2.5), whose count `Parts::prefix` gives: an operator's increment over
+    // them, a sum carried on from one such instant to the next
+    // (`Parts::increment_over`), is the span's, bit for bit, in the ratio and
+    // the fixed mode. Within a piece no count is given, nor where the walk
+    // fell back.
+    let mut random = Random(0x0070_7265_6669);
+    let mut whole = Parts::new(256).expect("room");
+    let mut part = Parts::new(256).expect("room");
+    let (mut instants, mut within, mut fallbacks) = (0, 0, 0);
+    for scenario in 0..150 {
+        let rate = random.pick(&[8_000.0, 44_100.0, 48_000.0, 192_000.0]);
+        let mut voice = voice(&mut random, rate);
+        if scenario % 5 == 1 {
+            voice.parameters.rates = [1e7; 4];
+            let start = Instant::at(0);
+            voice.envelope.key_on(start, &voice.parameters, rate);
+        }
+        let ratio = random.uniform(1e-3, 0.4);
+        let constant = random.uniform(-3.0, 3.0);
+        for n in 1..=120 {
+            let from = Instant::at(n - 1);
+            let signals = voice.signals();
+            sample(&mut whole, from, &signals);
+            let mut stops = Vec::new();
+            if whole.walked() && !whole.summed() && discontinuities(from, &signals, 256, |d| stops.push(d.samples)) {
+                stops.push(1.0);
+                let (mut sums, mut reached, mut last) = ([0.0; 2], 0, 0.0);
+                for samples in stops {
+                    let middle = f64::midpoint(last, samples);
+                    if middle > last && middle < samples {
+                        assert_eq!(whole.prefix(middle), None, "within a piece at {middle} of {n}");
+                        within += 1;
+                    }
+                    let end = whole.prefix(samples).expect("a piece's start or the sample's end");
+                    span(&mut part, from, samples, &signals);
+                    assert!(part.walked() && !part.summed(), "{n}: a span of the walk");
+                    assert!(
+                        part.iter().eq(whole.iter().take(end)) && part.len() == end,
+                        "{n}: the span up to {samples} takes the sample's parts before it"
+                    );
+                    for (sum, fixed) in sums.iter_mut().zip([false, true]) {
+                        *sum = whole.increment_over(reached..end, *sum, ratio, constant, fixed);
+                        let spanned = part.increment(ratio, constant, fixed);
+                        assert_eq!(sum.to_bits(), spanned.to_bits(), "{n}: the increment up to {samples}");
+                    }
+                    (reached, last) = (end, samples);
+                    instants += 1;
+                }
+            } else if !whole.walked() {
+                assert_eq!(
+                    (whole.prefix(0.5), whole.prefix(1.0)),
+                    (None, None),
+                    "{n}: a fallback's parts"
+                );
+                fallbacks += 1;
+            }
+            let to = Instant::at(n);
+            advance(
+                &mut voice.envelope,
+                &voice.parameters,
+                &mut voice.portamento,
+                to,
+                voice.sample_rate,
+            );
+            if n == 60 {
+                voice.envelope.key_off(to, &voice.parameters, voice.sample_rate);
+            }
+        }
+    }
+    println!("{instants} instants, {within} within pieces, {fallbacks} fallbacks");
+    assert!(
+        instants > 5000 && within > 2000 && fallbacks > 0,
+        "{instants}, {within}, {fallbacks}"
+    );
+}
+
+#[test]
+fn a_sum_over_parts_carried_on_is_the_sum_over_both() {
+    // A sum over the parts before an index, carried on over those from it, is
+    // the sum over both, bit for bit, as `Parts::increment` sums them all; a
+    // run beyond the parts takes none.
+    let mut random = Random(0x0063_6172_7279);
+    let mut parts = Parts::new(256).expect("room");
+    let mut runs = 0;
+    for _ in 0..200 {
+        let rate = random.pick(&[8_000.0, 48_000.0, 192_000.0]);
+        let voice = voice(&mut random, rate);
+        sample(&mut parts, Instant::at(0), &voice.signals());
+        let (ratio, constant) = (random.uniform(1e-3, 0.4), random.uniform(-3.0, 3.0));
+        for fixed in [false, true] {
+            let all = parts.increment(ratio, constant, fixed);
+            for split in 0..=parts.len() {
+                let before = parts.increment_over(0..split, 0.0, ratio, constant, fixed);
+                let both = parts.increment_over(split..parts.len(), before, ratio, constant, fixed);
+                assert_eq!(both.to_bits(), all.to_bits(), "carried on from {split}");
+                runs += 1;
+            }
+            let beyond = parts.increment_over(parts.len()..parts.len() + 3, 0.25, ratio, constant, fixed);
+            assert_eq!(beyond.to_bits(), 0.25_f64.to_bits(), "a run beyond the parts");
+        }
+    }
+    assert!(runs > 1000, "{runs} runs");
+}

@@ -57,6 +57,7 @@
 //! signals' own laws.
 
 use core::f64::consts::{LN_2, LOG2_E, PI, TAU};
+use core::ops::Range;
 
 use keptone_math::eft::two_product;
 use keptone_math::quadrature::{HIGHEST, Rule};
@@ -1040,6 +1041,11 @@ pub struct Parts {
     walked: bool,
     /// Whether they take the LFO's whole periods together.
     summed: bool,
+    /// Where the walk gave them, each of its pieces' start, the samples from
+    /// the span's start to it, with the index of the piece's first part.
+    starts: Vec<(f64, usize)>,
+    /// The samples of the span that gave them.
+    length: f64,
 }
 
 /// A copy of a vector's values with room for as many as the vector has room
@@ -1061,6 +1067,8 @@ impl Clone for Parts {
             limit: self.limit,
             walked: self.walked,
             summed: self.summed,
+            starts: copied(&self.starts, self.starts.capacity()),
+            length: self.length,
         }
     }
 }
@@ -1077,6 +1085,8 @@ impl Parts {
         parts.try_reserve_exact(count).ok()?;
         ratio.try_reserve_exact(pitches).ok()?;
         fixed.try_reserve_exact(pitches).ok()?;
+        let mut starts = Vec::new();
+        starts.try_reserve_exact(count).ok()?;
         Some(Self {
             held: parts,
             pitches: ratio,
@@ -1084,6 +1094,8 @@ impl Parts {
             limit,
             walked: false,
             summed: false,
+            starts,
+            length: 0.0,
         })
     }
 
@@ -1092,6 +1104,32 @@ impl Parts {
     #[must_use]
     pub const fn walked(&self) -> bool {
         self.walked
+    }
+
+    /// The count of the parts that lie before so many samples from the span's
+    /// start, where a piece of the walk that gave them starts there or the
+    /// span ends there: the parts that a walk of the span up to there gives,
+    /// which takes the same pieces before it (MATH §2.5), but where a stretch
+    /// of that shorter span lets its walk take whole periods together that
+    /// this walk, nearer the highest pitch on its longer stretch, did not
+    /// ([`Periods`]). None where the walk fell back or no piece starts there.
+    #[must_use]
+    #[expect(
+        clippy::float_cmp,
+        reason = "a piece that starts at these samples, or a span that ends there, exactly"
+    )]
+    pub fn prefix(&self, samples: f64) -> Option<usize> {
+        if !self.walked {
+            return None;
+        }
+        if samples == self.length {
+            return Some(self.held.len());
+        }
+        let index = self.starts.partition_point(|&(start, _)| start < samples);
+        self.starts
+            .get(index)
+            .filter(|&&(start, _)| start == samples)
+            .map(|&(_, first)| first)
     }
 
     /// Whether the last sample's parts take the LFO's whole periods together
@@ -1167,7 +1205,17 @@ impl Parts {
     /// within u of itself.
     #[must_use]
     pub fn increment(&self, ratio: f64, constant: f64, fixed: bool) -> f64 {
-        self.held.iter().fold(0.0, |sum, held| {
+        self.increment_over(0..self.held.len(), 0.0, ratio, constant, fixed)
+    }
+
+    /// An operator's increment over a run of the parts, in turns, added to a
+    /// sum, as [`Parts::increment`] sums them: the parts' increments added to
+    /// it in their order, so that a sum over the parts before an index, carried
+    /// on over those from it, is the sum over both, bit for bit. An index
+    /// beyond the parts takes none.
+    #[must_use]
+    pub fn increment_over(&self, run: Range<usize>, sum: f64, ratio: f64, constant: f64, fixed: bool) -> f64 {
+        self.held.get(run).unwrap_or_default().iter().fold(sum, |sum, held| {
             let increment = match *held {
                 Held::Linear { length, line, .. } => linear_part(ratio, constant, fixed, length, line),
                 Held::Rule {
@@ -1188,6 +1236,8 @@ impl Parts {
         self.fixed.clear();
         self.walked = false;
         self.summed = false;
+        self.starts.clear();
+        self.length = 0.0;
     }
 
     /// Holds a part more, where it has room, which the walk's budget keeps.
@@ -1639,6 +1689,7 @@ pub fn span(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
         fallback(parts, from, length, signals);
     }
     parts.walked = walked;
+    parts.length = length;
 }
 
 /// The first piece of the walk from an instant over a sample, the signals
@@ -1731,11 +1782,14 @@ fn walk(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>) ->
         length,
         signals,
         (count_f64(parts.limit), true, true),
-        |_, piece, _| {
+        |samples, piece, _| {
             let sizing = piece.sizing();
             let Some(count) = budget.take_sizing(sizing) else {
                 return false;
             };
+            if parts.starts.len() < parts.starts.capacity() {
+                parts.starts.push((samples, parts.held.len()));
+            }
             parts.summed |= piece.periods.is_some();
             for index in 0..count {
                 parts.push(&piece.part(sizing.rule, count, index));
