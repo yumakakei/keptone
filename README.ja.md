@@ -82,6 +82,6 @@ bash ci/rust.sh
 
 ## ライセンス
 
-Keptone は GNU General Public License バージョン 3 またはそれ以降のバージョン（`LICENSES/GPL-3.0-or-later.txt`）のもとで配布するフリーソフトウェアです．各ファイルには [REUSE](https://reuse.software/) 仕様の形式で著作権者とライセンスを記しており，`reuse lint` でその表記を検査しています．
+Keptone は GNU General Public License バージョン 3 またはそれ以降のバージョン（`LICENSES/GPL-3.0-or-later.txt`）のもとで配布する自由ソフトウェアです．各ファイルには [REUSE](https://reuse.software/) 仕様の形式で著作権者とライセンスを記しており，`reuse lint` でその表記を検査しています．
 
 リポジトリには Yamaha のファームウェア，ROM のテーブル，ファクトリーボイスを含めていません（docs/DESIGN.md §14）．Yamaha および DX7 はヤマハ株式会社の商標または登録商標であり，ここでは Keptone が演奏するパッチの種類を示すためにのみ用いています．Keptone はヤマハ株式会社とは関係がありません．VST は Steinberg Media Technologies GmbH の登録商標です．
