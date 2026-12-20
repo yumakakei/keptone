@@ -45,6 +45,10 @@
 //! rule's instants of `osc.max_pieces` equal parts of the sample, as the
 //! phase's fallback takes the pitch.
 //!
+//! A piece gives λ with its slope at each of its instants ([`Piece::jet`]), and
+//! the first piece of the walk from an instant the signals' laws on the side
+//! after it ([`first`], [`after`]), which a voice's jets take (MATH §10.10).
+//!
 //! The pieces' signals are those of `crate::peg`, `crate::portamento`,
 //! `crate::lfo` and `crate::control`, each within the error that its laws
 //! document; the forms here document theirs, and tests/pieces.rs measures the
@@ -56,7 +60,7 @@ use core::f64::consts::{LN_2, LOG2_E, PI, TAU};
 
 use keptone_math::eft::two_product;
 use keptone_math::quadrature::{HIGHEST, Rule};
-use keptone_math::{MinMax, exp2, exp2m1, log2, sin2pi};
+use keptone_math::{MinMax, cos2pi, exp2, exp2m1, log2, sin2pi};
 use keptone_model::voice::Wave;
 
 use crate::binary64::{count_f64, finite, floor_count};
@@ -181,6 +185,26 @@ pub struct Piece {
     /// The LFO's whole periods that it stands for, none where it stands for
     /// itself.
     pub periods: Option<Periods>,
+}
+
+/// The voice's moving part of the pitch λ at an instant, with its slope, on a
+/// side of the instant (MATH §10.10): in the ratio mode and in the fixed mode,
+/// in octaves and octaves a sample, and the slope of the pitch envelope's level
+/// and the portamento's offset apart, which the rates' key follows under
+/// `scaling.rate_key = frequency` (§2.6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Moving {
+    /// λ in the ratio mode.
+    pub pitch: f64,
+    /// Its slope.
+    pub slope: f64,
+    /// λ in the fixed mode, the LFO's pitch.
+    pub fixed: f64,
+    /// Its slope.
+    pub fixed_slope: f64,
+    /// b + G′, the slope of the pitch envelope's level and the portamento's
+    /// offset.
+    pub moved: f64,
 }
 
 /// The LFO's whole periods that a piece stands for (MATH §2.5): the piece lies
@@ -876,6 +900,51 @@ impl Piece {
         (finite(pitch + shift), finite(lfo + fixed_shift))
     }
 
+    /// The voice's λ at τ samples into the piece, as [`Piece::at`] gives it, bit
+    /// for bit, with its slope a sample there (MATH §10.10): in the ratio mode
+    /// λ′ = b + G′ + A′ℓ + Aℓ′, and A′ℓ + Aℓ′ in the fixed mode, with the
+    /// glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its target and the wave's
+    /// slope ℓ′, a sine's being −2πs·cos 2π(φ₀ + sτ). A piece that stands for
+    /// whole periods gives its first period's λ with their shift, as its
+    /// parts take it, which is no instant's own.
+    ///
+    /// e^(−ρτ) is within 2^(1.5u) of itself, its exponent within u of its own
+    /// besides; each product and sum rounds within u of itself, and the
+    /// sine's cosine within 1.46u, its phase within 3u turns; so that each
+    /// term of the slope lies within a few u of itself, and the slope within
+    /// a few u of the terms' magnitudes. A′ is the piece's own, the depths at
+    /// its two ends' difference over its length L, which the walk takes
+    /// (`pieces_of`): within 2u(|A(0)| + |A(L)|)/L of the law's slope, beside
+    /// the depths' own errors over L.
+    #[must_use]
+    pub fn jet(&self, samples: f64) -> Moving {
+        let (pitch, fixed) = self.at(samples);
+        let glide = if self.glide == 0.0 || self.rate <= 0.0 {
+            0.0
+        } else {
+            let decay = exp2(-(self.rate * samples) * LOG2_E);
+            -finite(finite((self.glide.abs() + 0.25) * self.rate) * decay).copysign(self.glide)
+        };
+        let depth = finite(self.depth_slope.mul_add(samples, self.depth));
+        let (wave, wave_slope) = match self.shape {
+            Shape::Constant(value) => (value, 0.0),
+            Shape::Linear { value, slope } => (slope.mul_add(samples, value), slope),
+            Shape::Sine { turns, step } => {
+                let turns = turns_after(turns, step, samples);
+                (-sin2pi(turns), finite(-TAU * step) * cos2pi(turns))
+            }
+        };
+        let lfo = finite(finite(self.depth_slope * wave) + finite(depth * wave_slope));
+        let moved = finite(self.slope + glide);
+        Moving {
+            pitch,
+            slope: finite(moved + lfo),
+            fixed,
+            fixed_slope: lfo,
+            moved,
+        }
+    }
+
     /// The index-th of `count` parts of the piece under a rule, from 0: the
     /// whole piece in closed form where λ is linear on it, and elsewhere the
     /// part from L·index/count to L·(index + 1)/count, the last ending at L,
@@ -1524,6 +1593,29 @@ pub fn span(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
     if !walk(parts, from, length, signals) {
         fallback(parts, from, length, signals);
     }
+}
+
+/// The first piece of the walk from an instant over a sample, the signals
+/// taken to it as the walk takes them, whole periods not taken together: the
+/// signals' laws on the side after the instant (MATH §10.10); none where the
+/// LFO's wave has as many corners and edges within a sample as `limit`, or the
+/// depth of its pitch moves at a slope beyond binary64, where the walk gives
+/// way to its fallback.
+#[must_use]
+pub fn first(at: Instant, signals: &Signals<'_>, limit: u64) -> Option<Piece> {
+    let mut first = None;
+    pieces_of(at, 1.0, signals, (count_f64(limit), false), |_, piece| {
+        first = Some(*piece);
+        false
+    });
+    first
+}
+
+/// The voice's λ and its slope on the side after an instant (MATH §10.10): its
+/// first piece's from there ([`first`]) at its start ([`Piece::jet`]).
+#[must_use]
+pub fn after(at: Instant, signals: &Signals<'_>, limit: u64) -> Option<Moving> {
+    first(at, signals, limit).map(|piece| piece.jet(0.0))
 }
 
 /// The signals' own states taken to an instant: the pitch envelope's segments

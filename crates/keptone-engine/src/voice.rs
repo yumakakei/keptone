@@ -62,7 +62,7 @@ use crate::jet::Jet;
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
-use crate::pieces::{self, Keys, Parts, Portamento, Signals, copied};
+use crate::pieces::{self, Keys, Moving, Parts, Portamento, Signals, copied};
 use crate::pitch::phase::Phase;
 use crate::pitch::{TwelveTet, detune, frequency, transposed_key};
 use crate::portamento::{Glide, Glissando, Unit};
@@ -802,62 +802,53 @@ impl State {
         (operator.phase.turns(), self.gain(k, operator, at, motion, context))
     }
 
-    /// An operator's θ in turns and its gain g at an instant as jets on the side
-    /// after it (MATH §10.10), from a state of it and of what moves the pitch at
-    /// or before the instant: θ as [`State::value`] gives it, its slope the
-    /// operator's frequency in cycles a sample with its sign, its curvature
-    /// that times ln 2 times the pitch's slope, the pitch envelope's while it
-    /// moves; g as [`State::gain`] gives it, of its level's jet
-    /// ([`Envelope::jet`]) at its offset, lowered by the amplitude modulation,
-    /// through the gain law and times its switch's factor. None where the
-    /// pitch takes a glide or the LFO, where the amplitude modulation moves the
-    /// level, where a change's ramp moves the offset, or where the pitch
-    /// envelope moves the rates' key or the offset, whose jets the engine does
-    /// not compute yet.
-    fn jets(
-        &self,
-        k: usize,
-        operator: &Operator,
-        at: Instant,
-        motion: Motion,
-        context: &Context<'_>,
-    ) -> Option<(Jet, Jet)> {
-        self.jets_with(k, operator, at, motion, context, |offset| {
-            operator.envelope.jet(at, offset)
-        })
+    /// The voice's moving part of the pitch λ at an instant with its slope, on
+    /// the side after the instant (MATH §10.10), from a state of what moves the
+    /// pitch at or before it: the first piece of a walk from there
+    /// ([`pieces::after`]); none where the LFO's corners and edges within a
+    /// sample pass `osc.max_pieces`, or its depth moves at a slope beyond
+    /// binary64.
+    fn moving(&self, at: Instant, motion: Motion, context: &Context<'_>) -> Option<Moving> {
+        let lfo = self.lfo(context);
+        let signals = signals(motion, lfo, context, self.highest(context));
+        pieces::after(at, &signals, context.configuration.max_pieces)
     }
 
-    /// An operator's θ and g at an instant as jets, as [`State::jets`] gives
-    /// them, its level's jet at the offset there given by `level` in place of
-    /// its envelope's: on a side of a corner of its envelope inside a sample,
-    /// the corner's T on that side (MATH §10.10).
+    /// An operator's θ in turns and its gain g at an instant as jets (MATH
+    /// §10.10), from a state of it and of what moves the pitch at or before the
+    /// instant, the voice's λ's slope there given on the side after it, and
+    /// its level's jet at its offset there given by `level`: θ as
+    /// [`State::value`] gives it, its slope the operator's frequency in cycles
+    /// a sample with its sign, at its pitch there by its laws
+    /// ([`State::pitch_from`]), its curvature that times ln 2 times λ's slope,
+    /// the fixed mode's in the fixed mode; g as
+    /// [`State::gain`] gives it, of the level's jet, its envelope's
+    /// ([`Envelope::jet`]) or a corner's side, lowered by the amplitude
+    /// modulation, through the gain law and times its switch's factor. None
+    /// where the rates' key or the scaling key moves, the pitch envelope or a
+    /// glide under `scaling.rate_key = frequency` or `scaling.key = pitch` and
+    /// the LFO under the latter, where the amplitude modulation moves the
+    /// level, or where a change's ramp moves the offset, whose jets the engine
+    /// does not compute yet.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an operator's jets take the voice's state and its pitch there"
+    )]
     fn jets_with(
         &self,
         k: usize,
         operator: &Operator,
         at: Instant,
         motion: Motion,
+        moving: Moving,
         context: &Context<'_>,
         level: impl FnOnce(f64) -> Option<Jet>,
     ) -> Option<(Jet, Jet)> {
         let (patch, configuration) = (context.patch, context.configuration);
         let compiled = &patch.operators[k];
-        let lfo_moves =
-            patch.pitch_sensitivity != 0.0 && (patch.lfo.pitch_depth != 0.0 || context.pitch_controllers.value != 0.0);
-        let moved = motion.at(at, context);
-        let gliding = matches!(moved.portamento, Portamento::Glide(_)) && moved.portamento.octaves(at) != 0.0;
-        if lfo_moves || gliding {
-            return None;
-        }
-        let envelope = &moved.envelope;
-        let slope = if envelope.slope() != 0.0 && envelope.corner().is_none_or(|corner| at < corner) {
-            envelope.slope()
-        } else {
-            0.0
-        };
-        let (ratio, slope) = match compiled.mode {
-            Mode::Ratio => (finite(compiled.ratio / configuration.sample_rate), slope),
-            Mode::Fixed => (finite(1.0 / configuration.sample_rate), 0.0),
+        let (slope, ratio) = match compiled.mode {
+            Mode::Ratio => (moving.slope, finite(compiled.ratio / configuration.sample_rate)),
+            Mode::Fixed => (moving.fixed_slope, finite(1.0 / configuration.sample_rate)),
         };
         let speed = frequency(ratio, self.pitch_from(k, at, motion, context));
         let phase = Jet {
@@ -865,8 +856,9 @@ impl State {
             slope: speed,
             curvature: finite(finite(speed * LN_2) * slope),
         };
-        let moves_key = slope != 0.0
-            && (configuration.rate_key == RateKey::Frequency || configuration.scaling_key == ScalingKey::Pitch);
+        let pitch_key = configuration.scaling_key == ScalingKey::Pitch;
+        let moves_key = (moving.moved != 0.0 && (configuration.rate_key == RateKey::Frequency || pitch_key))
+            || (moving.fixed_slope != 0.0 && pitch_key);
         let ramping = operator
             .ramp
             .is_some_and(|ramp| ramp.progress(at, glide(context)) < 1.0);
@@ -1326,6 +1318,9 @@ fn corners_take(
         let at = head.at;
         let (group, later) = rest.split_at(rest.iter().take_while(|(_, corner)| corner.at == at).count());
         rest = later;
+        let Some(moving) = state.moving(at, motion, context) else {
+            continue;
+        };
         state.spanned(
             at.samples_since(from),
             0..count,
@@ -1334,11 +1329,11 @@ fn corners_take(
                 let mut own = group.iter().filter(|&&(index, _)| index == k).map(|(_, corner)| corner);
                 let first = own.next();
                 let last = own.next_back().or(first);
-                let before = state.jets_with(k, operator, at, motion, context, |offset| match first {
+                let before = state.jets_with(k, operator, at, motion, moving, context, |offset| match first {
                     Some(corner) => corner.before,
                     None => operator.envelope.jet(at, offset),
                 });
-                let after = state.jets_with(k, operator, at, motion, context, |offset| match last {
+                let after = state.jets_with(k, operator, at, motion, moving, context, |offset| match last {
                     Some(corner) => corner.after,
                     None => operator.envelope.jet(at, offset),
                 });
@@ -1777,6 +1772,18 @@ impl Voice {
     #[must_use]
     pub fn pitch_envelope(&self, at: Instant, context: &Context<'_>) -> f64 {
         self.state.motion.at(at, context).envelope.level(at)
+    }
+
+    /// Its moving part of the pitch λ with its slope on the side after an
+    /// instant at or after its last sample's end, before its next sample, as
+    /// its jets take them (MATH §10.10, [`pieces::after`]); none before its
+    /// first note, and none where the walk from there gives way to its
+    /// fallback.
+    #[must_use]
+    pub fn moving(&self, at: Instant, context: &Context<'_>) -> Option<Moving> {
+        let state = &self.state;
+        state.note?;
+        state.moving(at, state.motion, context)
     }
 
     /// What moves its pitch at an instant at or after its last sample's end,
@@ -2450,8 +2457,14 @@ impl Voice {
             AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &context.patch.plan,
         };
+        let moving = state.moving(at, state.motion, context)?;
         let sum = plan.jets(
-            |k| state.jets(k, state.operators.get(k)?, at, state.motion, context),
+            |k| {
+                let operator = state.operators.get(k)?;
+                state.jets_with(k, operator, at, state.motion, moving, context, |offset| {
+                    operator.envelope.jet(at, offset)
+                })
+            },
             &mut self.jets,
         )?;
         Some(finished(sum, plan, self.fading, at, context))

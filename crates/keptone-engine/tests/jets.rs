@@ -13,13 +13,15 @@
 //! nothing, and no jets for a loop or for what is missing; a voice's jets,
 //! whose value is its output bit for bit, and whose slope and curvature follow
 //! the laws that it composes, its envelope's attack and fall, its frequency and
-//! its gain; its jumps at its envelopes' corners inside samples, which follow
-//! the laws that it composes on either side of each, for one carrier, two
-//! carriers, and a modulator and its carrier; and an engine whose reach R is
-//! above 0, under no kernel, whose output is the output at R = 0 with the
-//! residuals of its discontinuities added, R samples late, the jumps those of
-//! its voices' jets on either side of each event and those that its voices
-//! find inside its samples, bit for bit.
+//! its gain, its pitch moved by its envelope, an LFO or a glide; none where its
+//! rates' key or its scaling key moves; its jumps at its envelopes' corners
+//! inside samples, which follow the laws that it composes on either side of
+//! each, for one carrier, two carriers, and a modulator and its carrier; and
+//! an engine whose reach R is above 0, under no kernel, whose output is the
+//! output at R = 0 with the residuals of its discontinuities added, R samples
+//! late, the jumps those of every voice's jets on either side of each event,
+//! key events and those that move the pitch of every voice or of one, and
+//! those that its voices find inside its samples, bit for bit.
 
 use core::f64::consts::{LN_2, TAU};
 
@@ -28,15 +30,15 @@ use keptone_engine::configuration::{Configuration, Normalization};
 use keptone_engine::control::Limited;
 use keptone_engine::eg::envelope::{Corner, Envelope, Stage};
 use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
-use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::jet::Jet;
 use keptone_engine::level::{distance, gain, keyboard_scaling, offset};
 use keptone_engine::lfo::Lfo;
-use keptone_engine::peg;
 use keptone_engine::pieces::{Keys, Portamento};
 use keptone_engine::pitch::{TwelveTet, frequency};
+use keptone_engine::portamento::{self, Glide, Unit};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
 use keptone_engine::voice::{Context, Note, Voice};
@@ -47,7 +49,7 @@ use keptone_model::graph::{Graph, Kind as EdgeKind};
 use keptone_model::part::Part;
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::voice::{Algorithm, Value as Parameter};
+use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
 
 /// A count of the carriers as a binary64, exact below 2⁵³.
 fn count(carriers: usize) -> f64 {
@@ -278,6 +280,8 @@ enum Act {
     Off,
     /// An operator's switch.
     Switch(usize, bool),
+    /// A key-on of a key that glides to it from an offset in octaves.
+    Glide(f64, f64),
 }
 
 /// A voice's scenario: its patch, its settings' changes and what acts on it.
@@ -302,8 +306,10 @@ fn acts() -> Vec<(u64, Act)> {
 
 /// The scenarios of the voice tests: algorithms with modulators and without,
 /// with OSC KEY SYNC and without, a negative ratio, a pitch envelope that
-/// moves under `scaling.rate_key = level`, the carriers' normalisations, and
-/// an end level that operators fall below while they sound.
+/// moves under `scaling.rate_key = level`, a triangle LFO in the pitch with a
+/// delay and a sine one, glides under `scaling.rate_key = level`, the
+/// carriers' normalisations, and an end level that operators fall below while
+/// they sound.
 fn scenarios() -> Vec<Scenario> {
     let one = patch(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], true);
     let mut negative = one.clone();
@@ -318,13 +324,37 @@ fn scenarios() -> Vec<Scenario> {
         changes,
         acts: acts(),
     };
+    let lfo = |wave: Wave, speed: f64, depth: f64, sensitivity: f64, delay: f64| {
+        let mut lfo = one.clone();
+        let voice = &mut lfo.voice;
+        voice.lfo.wave = wave;
+        voice.lfo.speed = value(speed);
+        voice.lfo.pitch_depth = value(depth);
+        voice.lfo.delay = value(delay);
+        voice.pitch_sensitivity = value(sensitivity);
+        lfo
+    };
+    let triangle = lfo(Wave::Triangle, 70.0, 80.0, 7.0, 25.0);
+    let sine = lfo(Wave::Sine, 85.0, 99.0, 6.0, 0.0);
     let six = patch(32, [99.0, 90.0, 80.0, 70.0, 60.0, 50.0], true);
     let stack = patch(1, [99.0, 80.0, 99.0, 75.0, 70.0, 65.0], true);
     let free = patch(5, [99.0, 70.0, 90.0, 72.0, 85.0, 60.0], false);
+    let glides = Scenario {
+        acts: vec![
+            (10, Act::Glide(60.0, -1.5)),
+            (1500, Act::Off),
+            (2500, Act::Glide(60.0, 0.75)),
+            (3500, Act::Off),
+        ],
+        ..scenario("a glide", &one, vec![level])
+    };
     vec![
         scenario("one carrier", &one, vec![]),
         scenario("a negative ratio", &negative, vec![]),
         scenario("a moving pitch envelope", &moving, vec![level]),
+        scenario("a triangle LFO in the pitch", &triangle, vec![]),
+        scenario("a sine LFO in the pitch", &sine, vec![]),
+        glides,
         scenario("six carriers", &six, vec![]),
         scenario(
             "six carriers by their count",
@@ -363,6 +393,16 @@ fn drive(scenario: &Scenario, mut visit: impl FnMut(&Rig, &mut Voice, u64)) {
                         per_note: 0.0,
                     };
                     voice.key_on(at, note, Portamento::Still, n, &context);
+                }
+                Act::Glide(key, offset) => {
+                    let note = Note {
+                        key,
+                        velocity: 100.0,
+                        per_note: 0.0,
+                    };
+                    let speed = portamento::speed(60.0).expect("a glide");
+                    let glide = Glide::new(at, offset, speed, Unit::Octaves, RATE);
+                    voice.key_on(at, note, Portamento::Glide(glide), n, &context);
                 }
                 Act::Off => voice.key_off(at, &context),
                 Act::Switch(operator, on) => voice.switch(at, operator, on, &context),
@@ -426,8 +466,9 @@ fn switched(acts: &[(u64, Act)], n: u64, glide: f64) -> (f64, f64) {
 
 /// The jets of a voice whose only sounding operator, OP1, is a carrier that
 /// nothing modulates (MATH §10.10): from the probe's θ, T and pitch, its
-/// frequency f = r·2^p/fₑ with its sign, θ″ = f·ln 2·p′, p′ the pitch
-/// envelope's step toward its target while it moves; its envelope's step
+/// frequency f = r·2^p/fₑ with its sign, θ″ = f·ln 2·p′, p′ the slope of the
+/// pitch's moving part as the voice's walk gives it (`Voice::moving`, which
+/// tests/pieces.rs checks against the signals' laws); its envelope's step
 /// ρ/fₑ at the key and its law's slope and curvature in the progress;
 /// g₀ = 2^(T/256 − 14), g₀′ = g₀·(ln 2/256)·T′ and
 /// g₀″ = g₀·((ln 2/256·T′)² + ln 2/256·T″); its switch's factor a and slope a′,
@@ -458,21 +499,7 @@ fn expected(rig: &Rig, voice: &Voice, at: Instant, acts: &[(u64, Act)]) -> Optio
     ) / RATE)
         .at_most(f64::MAX);
     let (slope, curvature) = (law * step, bend * step * step);
-    let controls = voice.controls(at, &context)?;
-    let pitch_slope = match controls.pitch_stage {
-        Stage::Segment(segment) => {
-            let target = peg::level(rig.patch.pitch_envelope.levels[usize::from(segment)]);
-            let speed = peg::speed(rig.patch.pitch_envelope.rates[usize::from(segment)]) / RATE;
-            if target > controls.pitch_envelope {
-                speed
-            } else if target < controls.pitch_envelope {
-                -speed
-            } else {
-                0.0
-            }
-        }
-        Stage::Held | Stage::Resting => 0.0,
-    };
+    let pitch_slope = voice.moving(at, &context)?.slope;
     let per = LN_2 / 256.0;
     let base = gain(level);
     let base1 = base * per * slope;
@@ -509,7 +536,18 @@ fn expected(rig: &Rig, voice: &Voice, at: Instant, acts: &[(u64, Act)]) -> Optio
 #[test]
 fn a_voice_s_jets_follow_the_laws_that_it_composes() {
     let (mut checked, mut worst) = (0, 0.0_f64);
-    for scenario in scenarios().into_iter().take(3) {
+    let composed = [
+        "one carrier",
+        "a negative ratio",
+        "a moving pitch envelope",
+        "a triangle LFO in the pitch",
+        "a sine LFO in the pitch",
+        "a glide",
+    ];
+    for scenario in scenarios()
+        .into_iter()
+        .filter(|scenario| composed.contains(&scenario.name))
+    {
         drive(&scenario, |rig, voice, n| {
             let context = rig.context();
             let at = Instant::at(n);
@@ -533,8 +571,43 @@ fn a_voice_s_jets_follow_the_laws_that_it_composes() {
             }
         });
     }
-    assert!(checked > 6000, "{checked} samples");
+    assert!(checked > 14_000, "{checked} samples");
     println!("{checked} samples, the worst difference {worst:.3} of its bound");
+}
+
+#[test]
+fn a_voice_gives_no_jets_where_its_rates_key_or_its_scaling_key_moves() {
+    // The rates' key follows the pitch envelope under `scaling.rate_key =
+    // frequency`, and the scaling key the LFO under `scaling.key = pitch`, the
+    // jets of whose motion the engine does not compute yet: none there, and
+    // the same voices' jets where neither moves (MATH §10.10).
+    let one = patch(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], true);
+    let mut moving = one.clone();
+    moving.voice.pitch_envelope.rates = [value(45.0), value(30.0), value(60.0), value(50.0)];
+    moving.voice.pitch_envelope.levels = [value(70.0), value(35.0), value(55.0), value(50.0)];
+    let mut lfo = one;
+    lfo.voice.lfo.pitch_depth = value(80.0);
+    lfo.voice.pitch_sensitivity = value(7.0);
+    for (patch, changes, gives) in [
+        (&moving, vec![], false),
+        (&moving, vec![("scaling.rate_key", Value::Choice(1))], true),
+        (&lfo, vec![("scaling.key", Value::Choice(2))], false),
+        (&lfo, vec![], true),
+    ] {
+        let rig = Rig::new(&changes, patch);
+        let context = rig.context();
+        let mut voice = rig.voice();
+        let note = Note {
+            key: 60.0,
+            velocity: 100.0,
+            per_note: 0.0,
+        };
+        voice.key_on(Instant::at(0), note, Portamento::Still, 0, &context);
+        for n in 1..=200 {
+            voice.advance(Instant::at(n - 1), &context);
+        }
+        assert_eq!(voice.jets(Instant::at(200), &context).is_some(), gives, "{changes:?}");
+    }
 }
 
 /// The attack's slopes at the knee and below it, exact: 1 and 0 at the knee
@@ -807,7 +880,7 @@ fn mirror_act(rig: &Rig, mirrors: &mut [Option<Mirror>], act: Act, at: Instant) 
         match act {
             Act::On(key) => mirror.envelope.key_on(at, parameters, settings, key, mirror.offset),
             Act::Off => mirror.envelope.key_off(at, parameters, settings, 60.0, mirror.offset),
-            Act::Switch(..) => unreachable!("no switch acts in these scenarios"),
+            Act::Switch(..) | Act::Glide(..) => unreachable!("no switch or glide in these scenarios"),
         }
     }
 }
@@ -884,7 +957,7 @@ fn a_voice_s_jumps_inside_its_samples_follow_the_laws_that_it_composes() {
                         voice.key_on(at, note, Portamento::Still, n, &context);
                     }
                     Act::Off => voice.key_off(at, &context),
-                    Act::Switch(..) => unreachable!("no switch acts in these scenarios"),
+                    Act::Switch(..) | Act::Glide(..) => unreachable!("no switch or glide in these scenarios"),
                 }
             }
             voice.output(at, &context);
@@ -919,7 +992,8 @@ fn engine(reach: usize, patch: &Patch) -> Engine {
 /// jumps of its voices at their instants, in the order in which the engine
 /// adds their residuals: at each sample those that each voice finds inside the
 /// sample that ends there, slot by slot ([`Voice::found`]), then those of the
-/// events there, each voice's jets just after them less those just before.
+/// events there, each voice's jets just after them in its part's context then
+/// less those just before in its context before them.
 fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f64>, Vec<(Instant, Jet)>) {
     let (mut out, mut jumps) = (Vec::new(), Vec::new());
     for n in 0..samples {
@@ -928,34 +1002,37 @@ fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f
             .filter(|(at, _)| *at == n)
             .map(|&(_, kind)| Event { offset: 0, kind })
             .collect();
-        let before: Vec<Option<Voice>> = (0..16)
+        // Each voice taken over the sample, and its jets at its end before the
+        // events there, in the part's context before them.
+        let at = Instant::at(n);
+        let before: Vec<Option<(Voice, Option<Jet>)>> = (0..16)
             .map(|slot| {
                 let context = engine.context(0)?;
                 let mut voice = engine.voice(0, slot)?.clone();
                 if let Some(from) = n.checked_sub(1) {
                     voice.advance(Instant::at(from), &context);
                 }
-                Some(voice)
+                let jets = voice.jets(at, &context);
+                Some((voice, jets))
             })
             .collect();
         let mut left = [0.0];
         let mut right = [0.0];
         engine.render(&here, &mut [], &mut [&mut left, &mut right]);
         out.push(left[0]);
-        for voice in before.iter().flatten() {
+        for (voice, _) in before.iter().flatten() {
             jumps.extend_from_slice(voice.found());
         }
         if here.is_empty() {
             continue;
         }
-        let at = Instant::at(n);
         let context = engine.context(0).expect("a part");
         for (slot, voice) in before.into_iter().enumerate() {
-            let (Some(mut before), Some(after)) = (voice, engine.voice(0, slot)) else {
+            let (Some((_, before)), Some(after)) = (voice, engine.voice(0, slot)) else {
                 continue;
             };
             let mut after = after.clone();
-            let jump = after.jets(at, &context).expect("jets") - before.jets(at, &context).expect("jets");
+            let jump = after.jets(at, &context).expect("jets") - before.expect("jets");
             if jump != Jet::ZERO {
                 jumps.push((at, jump));
             }
@@ -964,59 +1041,39 @@ fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f
     (out, jumps)
 }
 
-#[test]
-fn an_engine_adds_the_residuals_of_its_discontinuities() {
-    let patch = fast(patch(1, [99.0, 80.0, 99.0, 75.0, 70.0, 65.0], true));
-    let events = [
-        (
-            5,
-            Kind::NoteOn {
-                channel: 0,
-                key: key(60),
-                velocity: 100.0,
-                id: None,
-            },
-        ),
-        (
-            700,
-            Kind::NoteOn {
-                channel: 0,
-                key: key(67),
-                velocity: 80.0,
-                id: None,
-            },
-        ),
-        (
-            1200,
-            Kind::NoteOff {
-                channel: 0,
-                key: key(60),
-                id: None,
-            },
-        ),
-        (
-            1207,
-            Kind::NoteOff {
-                channel: 0,
-                key: key(67),
-                id: None,
-            },
-        ),
-    ];
-    let samples = 2000;
-    let (plain, unreached) = rendered(&mut engine(0, &patch), &events, samples);
+/// A note's key-on on channel 0.
+fn on(number: u8, velocity: f64) -> Kind {
+    Kind::NoteOn {
+        channel: 0,
+        key: key(number),
+        velocity,
+        id: None,
+    }
+}
+
+/// A note's key-off on channel 0.
+fn off(number: u8) -> Kind {
+    Kind::NoteOff {
+        channel: 0,
+        key: key(number),
+        id: None,
+    }
+}
+
+/// Asserts that an engine at a reach R of 16 under no kernel gives the output
+/// at R = 0 with the residuals of its voices' jumps added, R samples late, bit
+/// for bit, in the order in which it adds them, to the samples within R of each
+/// jump, the window being 0 at R (MATH §10.10), and that at R = 0 its voices
+/// find no jump inside a sample; the jumps.
+fn assert_corrected(patch: &Patch, events: &[(u64, Kind)], samples: u64) -> Vec<(Instant, Jet)> {
+    let (plain, unreached) = rendered(&mut engine(0, patch), events, samples);
     assert!(
         unreached.iter().all(|(at, _)| at.fraction() == 0.0),
         "no jump found inside a sample at R = 0"
     );
-    let mut reached = engine(REACH, &patch);
+    let mut reached = engine(REACH, patch);
     assert_eq!(reached.latency(), 16);
-    let (corrected, jumps) = rendered(&mut reached, &events, samples);
-    let inside = jumps.iter().filter(|(at, _)| at.fraction() > 0.0).count();
-    assert_eq!(jumps.len() - inside, 4, "{jumps:?}");
-    assert!(inside > 10, "{inside} jumps inside samples");
-    // The residuals as the engine adds them, in its order, to the samples
-    // within R of each jump, the window being 0 at R.
+    let (corrected, jumps) = rendered(&mut reached, events, samples);
     let mut residuals = vec![0.0; usize::try_from(samples).expect("short")];
     let mut entries = [[0.0; 3]; 2 * REACH];
     for &(at, jump) in &jumps {
@@ -1043,7 +1100,77 @@ fn an_engine_adds_the_residuals_of_its_discontinuities() {
         residuals.iter().any(|&residual| residual != 0.0),
         "the discontinuities leave residuals"
     );
+    jumps
+}
+
+#[test]
+fn an_engine_adds_the_residuals_of_its_discontinuities() {
+    let patch = fast(patch(1, [99.0, 80.0, 99.0, 75.0, 70.0, 65.0], true));
+    let events = [
+        (5, on(60, 100.0)),
+        (700, on(67, 80.0)),
+        (1200, off(60)),
+        (1207, off(67)),
+    ];
+    let jumps = assert_corrected(&patch, &events, 2000);
+    let inside = jumps.iter().filter(|(at, _)| at.fraction() > 0.0).count();
+    assert_eq!(jumps.len() - inside, 4, "{jumps:?}");
+    assert!(inside > 10, "{inside} jumps inside samples");
     println!("{} jumps, {inside} of them inside samples", jumps.len());
+}
+
+#[test]
+fn an_engine_adds_the_residuals_of_the_events_that_move_the_pitch() {
+    // A triangle LFO in the pitch, whose sync restarts the part's LFO at a
+    // key-on under the voice that sounds already; the bend, the modulation
+    // wheel assigned to the pitch and the master tune, which move every
+    // voice's pitch; and a note's own pitch, which moves one.
+    let mut patch = fast(patch(1, [99.0, 80.0, 99.0, 75.0, 70.0, 65.0], true));
+    patch.voice.lfo.wave = Wave::Triangle;
+    patch.voice.lfo.speed = value(60.0);
+    patch.voice.lfo.pitch_depth = value(70.0);
+    patch.voice.lfo.sync = true;
+    patch.voice.pitch_sensitivity = value(6.0);
+    let events = [
+        (5, on(60, 100.0)),
+        (700, on(67, 80.0)),
+        (
+            900,
+            Kind::Bend {
+                channel: 0,
+                position: 0.3,
+            },
+        ),
+        (
+            1000,
+            Kind::Controller {
+                channel: 0,
+                controller: Controller::Wheel,
+                position: 0.8,
+            },
+        ),
+        (1100, Kind::MasterTune { cents: 30.0 }),
+        (
+            1150,
+            Kind::PerNote {
+                channel: 0,
+                key: key(67),
+                id: None,
+                keys: 0.5,
+            },
+        ),
+        (1200, off(60)),
+        (1207, off(67)),
+    ];
+    let jumps = assert_corrected(&patch, &events, 2000);
+    let at = |sample: u64| {
+        jumps
+            .iter()
+            .filter(|(at, _)| at.fraction() == 0.0 && at.sample() == sample)
+            .count()
+    };
+    let counts = [700, 900, 1000, 1100, 1150].map(at);
+    assert_eq!(counts, [2, 2, 2, 2, 1], "the voices that each event moves");
 }
 
 /// `output.gain` at its default, 1/2, which scales exactly.

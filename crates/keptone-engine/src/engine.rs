@@ -491,29 +491,6 @@ fn ring(design: &Design, reach: usize) -> Result<usize, Refusal> {
         .ok_or(Refusal::Memory)
 }
 
-/// An event that acts on a voice at an instant, `act`, and the jumps that it
-/// makes there, the voice's jets just after it less those just before (MATH
-/// §10.10), added to its part's residuals: nothing more where R is 0, `entries`
-/// empty, or where the engine does not compute either jet.
-fn changed(
-    voice: &mut Voice,
-    at: Instant,
-    context: &Context<'_>,
-    residuals: &mut Residuals,
-    entries: &mut [[f64; 3]],
-    act: impl FnOnce(&mut Voice),
-) {
-    if entries.is_empty() {
-        act(voice);
-        return;
-    }
-    let before = voice.jets(at, context);
-    act(voice);
-    if let (Some(before), Some(after)) = (before, voice.jets(at, context)) {
-        residuals.add(at, after - before, entries);
-    }
-}
-
 /// A part of the engine (MATH §13.5).
 #[derive(Debug, Clone)]
 struct PartState {
@@ -527,6 +504,9 @@ struct PartState {
     output: Output,
     /// The residuals of its discontinuities that its output has yet to take.
     residuals: Residuals,
+    /// Its voices' jets just before the event that acts now, by their slots,
+    /// none where the engine does not compute them (MATH §10.10).
+    jets: Vec<Option<Jet>>,
 }
 
 impl PartState {
@@ -802,6 +782,7 @@ impl Engine {
                     values: zeros(length, 0.0)?,
                     until: None,
                 },
+                jets: zeros(configuration.voice_count, None)?,
             });
         }
         Ok(Self {
@@ -938,7 +919,14 @@ impl Engine {
                     while let Some(event) = events.get(next)
                         && (last || usize::try_from(event.offset).is_ok_and(|offset| offset <= index))
                     {
+                        let correcting = !self.entries.is_empty();
+                        if correcting {
+                            self.jets_before(at);
+                        }
                         self.act(&event.kind, at, patches);
+                        if correcting {
+                            self.jumps_after(at);
+                        }
                         next += 1;
                     }
                 }
@@ -987,6 +975,61 @@ impl Engine {
                 slot.voice.advance(from, &context);
                 for &(at, jumps) in slot.voice.found() {
                     residuals.add(at, jumps, entries);
+                }
+            }
+        }
+    }
+
+    /// Every voice's jets just before an event at an instant, into its part's
+    /// (MATH §10.10).
+    fn jets_before(&mut self, at: Instant) {
+        let Self {
+            configuration,
+            shared,
+            parts,
+            master_tune,
+            ..
+        } = self;
+        for part in parts.iter_mut() {
+            let PartState {
+                controls, slots, jets, ..
+            } = part;
+            let context = controls.context(configuration, shared, *master_tune);
+            for (slot, jet) in slots.iter_mut().zip(jets.iter_mut()) {
+                *jet = slot.voice.jets(at, &context);
+            }
+        }
+    }
+
+    /// The jumps that an event at an instant made, each voice's jets just after
+    /// it less those just before it, added to its part's residuals, voice by
+    /// voice in the parts' order and their slots' (MATH §10.10): nothing for a
+    /// voice whose jets the engine does not compute on either side, or that
+    /// the event left as it was.
+    fn jumps_after(&mut self, at: Instant) {
+        let Self {
+            configuration,
+            shared,
+            parts,
+            master_tune,
+            entries,
+            ..
+        } = self;
+        for part in parts.iter_mut() {
+            let PartState {
+                controls,
+                slots,
+                residuals,
+                jets,
+                ..
+            } = part;
+            let context = controls.context(configuration, shared, *master_tune);
+            for (slot, before) in slots.iter_mut().zip(jets.iter()) {
+                if let (Some(before), Some(after)) = (*before, slot.voice.jets(at, &context)) {
+                    let jumps = after - before;
+                    if jumps != Jet::ZERO {
+                        residuals.add(at, jumps, entries);
+                    }
                 }
             }
         }
@@ -1401,15 +1444,9 @@ impl Engine {
             master_tune,
             order,
             pool,
-            entries,
             ..
         } = self;
-        let PartState {
-            controls,
-            slots,
-            residuals,
-            ..
-        } = &mut parts[part];
+        let PartState { controls, slots, .. } = &mut parts[part];
         if configuration.lfo_scope == LfoScope::Part {
             let lfo = &controls.compiled.patch.lfo;
             let (sync, delay) = (lfo.sync, lfo.delay);
@@ -1423,9 +1460,7 @@ impl Engine {
             velocity,
             per_note: 0.0,
         };
-        changed(&mut held.voice, at, &context, residuals, entries, |voice| {
-            voice.key_on(at, note, portamento, nth, &context);
-        });
+        held.voice.key_on(at, note, portamento, nth, &context);
         held.identity = Some(identity);
         held.down = true;
         held.sustained = false;
@@ -1555,15 +1590,9 @@ impl Engine {
             parts,
             master_tune,
             order,
-            entries,
             ..
         } = self;
-        let PartState {
-            controls,
-            slots,
-            residuals,
-            ..
-        } = &mut parts[part];
+        let PartState { controls, slots, .. } = &mut parts[part];
         let held = &mut slots[slot];
         held.down = false;
         held.released = *order;
@@ -1572,9 +1601,7 @@ impl Engine {
             held.sustained = true;
         } else {
             let context = controls.context(configuration, shared, *master_tune);
-            changed(&mut held.voice, at, &context, residuals, entries, |voice| {
-                voice.key_off(at, &context);
-            });
+            held.voice.key_off(at, &context);
         }
     }
 
@@ -1586,15 +1613,9 @@ impl Engine {
             shared,
             parts,
             master_tune,
-            entries,
             ..
         } = self;
-        let PartState {
-            controls,
-            slots,
-            residuals,
-            ..
-        } = &mut parts[part];
+        let PartState { controls, slots, .. } = &mut parts[part];
         controls.sustain = on;
         if on {
             return;
@@ -1602,9 +1623,7 @@ impl Engine {
         let context = controls.context(configuration, shared, *master_tune);
         for held in slots.iter_mut().filter(|slot| slot.sustained) {
             held.sustained = false;
-            changed(&mut held.voice, at, &context, residuals, entries, |voice| {
-                voice.key_off(at, &context);
-            });
+            held.voice.key_off(at, &context);
         }
     }
 
