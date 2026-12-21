@@ -20,10 +20,13 @@
 //! tests/level.rs measures each against exact values
 //! (`scripts/level_references.py`).
 
+use core::f64::consts::LOG2_E;
+
 use keptone_math::{MinMax, exp2, log2};
 use keptone_model::voice::Curve;
 
 use crate::binary64::{finite, scaled, split};
+use crate::jet::Jet;
 use crate::steps::{between, lerp, scale_value};
 
 /// s(L) at the steps 0 to 20, \[MSFA `scaleoutlevel`, LEVIEN-EG\] and the
@@ -278,6 +281,34 @@ pub fn velocity_offset(sensitivity: f64, velocity: f64) -> f64 {
 /// holds a loud note (MATH §3.2): the bound of a limit of the instrument.
 pub const HIGHEST_OFFSET: f64 = 4240.0;
 
+/// An operator's level λ of MATH §3.2 at an output level and a keyboard level
+/// scaling, as MATH §0.7 evaluates it twice.
+#[derive(Debug, Clone, Copy)]
+struct Lambda {
+    /// The second evaluation before its limits, y₂ = s(OL₂) + σ₂, the output
+    /// level and the depths beyond their scales taken at their nearer ends.
+    unlimited: f64,
+    /// The second evaluation, the instrument's, λ₂ = clamp(y₂, 0, 127).
+    on_scale: f64,
+    /// λ, in which what lies beyond the scales passes the limits: λ₂ + (y − y₂)
+    /// with y = s(OL) + σ.
+    value: f64,
+}
+
+impl Lambda {
+    /// λ at an output level and a scaling.
+    fn new(output_level: f64, scaling: Scaling) -> Self {
+        let unlimited = curve(output_level.clamp(0.0, 99.0)) + scaling.on_scale;
+        let on_scale = unlimited.clamp(0.0, 127.0);
+        let level = finite(curve(output_level) + scaling.value);
+        Self {
+            unlimited,
+            on_scale,
+            value: finite(on_scale + finite(level - unlimited)),
+        }
+    }
+}
+
 /// The offset O of MATH §3.2 in an operator's total level (§3.3), from its
 /// output level OL, its keyboard level scaling σ = ±c ([`keyboard_scaling`])
 /// and the part V ([`velocity_offset`]) that a key's velocity v gives at its
@@ -306,12 +337,11 @@ pub const HIGHEST_OFFSET: f64 = 4240.0;
 /// u|O|, log₂'s 1.62u of itself times 256.
 #[must_use]
 pub fn offset(output_level: f64, scaling: Scaling, sensitivity: f64, velocity: f64) -> Option<f64> {
-    // The second evaluation, the instrument's, which takes the limits.
-    let level_on_scale = curve(output_level.clamp(0.0, 99.0)) + scaling.on_scale;
-    let lambda_on_scale = level_on_scale.clamp(0.0, 127.0);
-    // The first, in which what lies beyond the scales passes them.
-    let level = finite(curve(output_level) + scaling.value);
-    let lambda = finite(lambda_on_scale + finite(level - level_on_scale));
+    let Lambda {
+        on_scale: lambda_on_scale,
+        value: lambda,
+        ..
+    } = Lambda::new(output_level, scaling);
     if lambda <= 0.0 {
         return None;
     }
@@ -327,6 +357,141 @@ pub fn offset(output_level: f64, scaling: Scaling, sensitivity: f64, velocity: f
     } else {
         256.0_f64.mul_add(log2(lambda), finite(32.0 + velocity) + taken)
     })
+}
+
+/// 256/ln 2, the steps of level of e, by which the logarithm of λ below 1 moves
+/// the offset (MATH §3.2), within u of itself.
+const STEPS_OF_E: f64 = 256.0 * LOG2_E;
+
+/// An operator's offset O as a function of the key of its level's scaling
+/// (MATH §2.6, §3.2): its parameters, and the key's velocity. The group of the
+/// key rises by 1 from each key 3j to the next and holds still elsewhere
+/// ([`group`]), ±c is linear between whole distances, and λ and O hold at their
+/// limits, so that O is a broken line in the key, but where λ lies between 0
+/// and 1, where it is a logarithm down to silence.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OffsetLaw {
+    /// The output level OL.
+    pub output_level: f64,
+    /// The break point BP.
+    pub break_point: f64,
+    /// The left side of its keyboard level scaling.
+    pub left: Side,
+    /// The right side.
+    pub right: Side,
+    /// The velocity sensitivity KVS.
+    pub sensitivity: f64,
+    /// The key's velocity.
+    pub velocity: f64,
+}
+
+impl OffsetLaw {
+    /// O at a key, none where the operator is silent ([`distance`],
+    /// [`keyboard_scaling`], [`offset`]).
+    #[must_use]
+    pub fn at(&self, key: f64) -> Option<f64> {
+        let scaling = keyboard_scaling(distance(key, self.break_point), self.left, self.right);
+        offset(self.output_level, scaling, self.sensitivity, self.velocity)
+    }
+
+    /// O as a jet in time where its key moves (MATH §10.10), from the key's jet
+    /// there: O′ = Oₖ·k′ and O″ = Oₖₖ·k′² + Oₖ·k″, Oₖ and Oₖₖ its slope and
+    /// its curvature in the key ([`OffsetLaw::slopes`]) on the side of the key
+    /// toward which it goes after the instant or, where `before` is set, from
+    /// which it comes before it: above where k′ and the side agree, and where k′
+    /// is 0, on the side of k″, on which the key lies both before and after a
+    /// turn. None where the operator is silent.
+    ///
+    /// Each product and the sum within u of itself, beside the errors of Oₖ, of
+    /// Oₖₖ and of the key's.
+    #[must_use]
+    pub fn jet(&self, key: Jet, before: bool) -> Option<Jet> {
+        let value = self.at(key.value)?;
+        let above = if key.slope == 0.0 {
+            key.curvature > 0.0
+        } else {
+            (key.slope > 0.0) != before
+        };
+        let (slope, curvature) = self.slopes(key.value, above)?;
+        let bend = finite(curvature * finite(key.slope * key.slope));
+        Some(Jet {
+            value,
+            slope: finite(slope * key.slope),
+            curvature: finite(bend + finite(slope * key.curvature)),
+        })
+    }
+
+    /// O's slope and its curvature in the key at a key, on the side above it or
+    /// below it, none where the operator is silent there: with Λ = λ of MATH
+    /// §3.2, whose slope Λₖ is ±c's between the whole distances about the side
+    /// where the group rises there, 0 where it does not and what lies beyond the
+    /// scales alone where the instrument's λ holds at a limit on the side
+    /// (§0.7), 32Λₖ and 0 where Λ is 1 or more, and 256Λₖ/(Λ ln 2) and
+    /// −256(Λₖ/Λ)²/ln 2 below; less 32 times the instrument's Λₖ where its O
+    /// holds at 4240 on the side.
+    ///
+    /// Λₖ is the difference of ±c at two whole distances, exact on the scales
+    /// ([`keyboard_scaling`]) and within 2uM elsewhere, M the larger in
+    /// magnitude, beside the floors' errors; 32Λₖ is then exact, and below 1 the
+    /// quotient, the constant and the products round within 4u of the slope and
+    /// 6u of the curvature, beside ε(Λ)/Λ and twice that ([`offset`]). A key
+    /// that lies at a corner of the law is told from one beside it as binary64
+    /// has it: a whole key exactly, and a key at which the distance is whole or
+    /// a limit is met within the errors of the distance and of Λ.
+    #[must_use]
+    pub fn slopes(&self, key: f64, above: bool) -> Option<(f64, f64)> {
+        // The whole number at or below a number on the side.
+        let below = |x: f64| {
+            let whole = x.floor();
+            if !above && x - whole <= 0.0 { whole - 1.0 } else { whole }
+        };
+        let distance = distance(key, self.break_point);
+        let lambda = Lambda::new(self.output_level, keyboard_scaling(distance, self.left, self.right));
+        if lambda.value <= 0.0 {
+            return None;
+        }
+        let whole = below(key);
+        let rise = if group_at(whole + 1.0) > group_at(whole) {
+            let step = below(distance);
+            let [low, high] = [step, step + 1.0].map(|step| signed_scaling(step, self.left, self.right));
+            Scaling {
+                value: finite(high.value - low.value),
+                on_scale: high.on_scale - low.on_scale,
+            }
+        } else {
+            Scaling {
+                value: 0.0,
+                on_scale: 0.0,
+            }
+        };
+        // Whether a number that rises so moves off a limit or lies off it on the
+        // side, the limit below it or above it.
+        let off = |distance: f64, rise: f64| {
+            let toward = if above { rise } else { -rise };
+            distance > 0.0 || (distance == 0.0 && toward > 0.0)
+        };
+        // Below 0 the operator is silent: only a side that lowers the level takes
+        // the instrument's there, whose level a depth beyond its scale lowers
+        // further, and at an output level beyond its scale it starts from 127, from
+        // which ±c's own bound takes it to 0 at most.
+        let moves = off(127.0 - lambda.unlimited, -rise.on_scale);
+        let on_scale = if moves { rise.on_scale } else { 0.0 };
+        let slope = finite(on_scale + finite(rise.value - rise.on_scale));
+        let velocity = velocity_offset(self.sensitivity.clamp(0.0, 7.0), self.velocity);
+        let highest = HIGHEST_OFFSET - 32.0_f64.mul_add(lambda.on_scale, velocity);
+        // The instrument's O below its limit on the side, or moving along it.
+        let taken = if highest > 0.0 || off(highest, -on_scale) || on_scale == 0.0 {
+            0.0
+        } else {
+            -32.0 * on_scale
+        };
+        if lambda.value > 1.0 || off(lambda.value - 1.0, slope) || (lambda.value - 1.0 == 0.0 && slope == 0.0) {
+            return Some((finite(finite(32.0 * slope) + taken), 0.0));
+        }
+        let share = finite(slope / lambda.value);
+        let slope = finite(STEPS_OF_E * share);
+        Some((finite(slope + taken), -finite(slope * share)))
+    }
 }
 
 /// E(L) of MATH §3.3 at a step: 64⌊s(L)/2⌋, the firmware's level for the EGS

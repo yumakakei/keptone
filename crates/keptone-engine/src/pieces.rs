@@ -203,16 +203,19 @@ pub struct Piece {
 
 /// The voice's moving part of the pitch λ at an instant, with its slope, on a
 /// side of the instant (MATH §10.10): in the ratio mode and in the fixed mode,
-/// in octaves and octaves a sample, and the pitch envelope's level with the
-/// portamento's offset apart, which the rates' key follows under
-/// `scaling.rate_key = frequency` (§2.6); and the LFO's wave ℓ and its fade w
-/// there with their slopes, which the amplitude modulation takes (§7.2).
+/// in octaves and octaves a sample, the ratio mode's with its curvature, by
+/// which the scaling key moves under `scaling.key = pitch` (§2.6); the pitch
+/// envelope's level with the portamento's offset apart, which the rates' key
+/// follows under `scaling.rate_key = frequency`; and the LFO's wave ℓ and its
+/// fade w there with their slopes, which the amplitude modulation takes (§7.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moving {
     /// λ in the ratio mode.
     pub pitch: f64,
     /// Its slope.
     pub slope: f64,
+    /// Its curvature, a sample squared.
+    pub curvature: f64,
     /// λ in the fixed mode, the LFO's pitch.
     pub fixed: f64,
     /// Its slope.
@@ -938,7 +941,8 @@ impl Piece {
     /// λ′ = b + G′ + A′ℓ + Aℓ′, and A′ℓ + Aℓ′ in the fixed mode, and P + G with
     /// its slope b + G′ apart, the glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its
     /// target, the depth's A′ by its law ([`Piece::depth_rate`]) and the wave's
-    /// slope ℓ′, a sine's being −2πs·cos 2π(φ₀ + sτ); and the wave ℓ with its
+    /// slope ℓ′, a sine's being −2πs·cos 2π(φ₀ + sτ); the ratio mode's curvature
+    /// λ″ = −ρG′ + 2A′ℓ′ + Aℓ″, A being a line; and the wave ℓ with its
     /// slope and curvature, a sine's ℓ″ being (2πs)²·sin 2π(φ₀ + sτ) and a
     /// line's 0, and the fade w with its slope, w + w′τ. A piece that stands for
     /// whole periods gives its first period's λ with their shift, as its parts
@@ -970,9 +974,12 @@ impl Piece {
         };
         let lfo = finite(finite(self.depth_rate * wave) + finite(depth * wave_slope));
         let moved = finite(self.slope + glide);
+        let turning = 2.0 * finite(self.depth_rate * wave_slope);
+        let turning = finite(turning + finite(depth * wave_curvature));
         Moving {
             pitch,
             slope: finite(moved + lfo),
+            curvature: finite(turning - finite(self.rate * glide)),
             fixed,
             fixed_slope: lfo,
             motion: self.motion(samples),
@@ -1131,6 +1138,14 @@ impl Parts {
             starts,
             length: 0.0,
         })
+    }
+
+    /// Whether the pitch holds still over the span that gave them: its walk took
+    /// one piece, on which λ is a line at a slope of 0 in either mode.
+    #[must_use]
+    pub fn still(&self) -> bool {
+        let line = |part| matches!(part, Part::Linear { slope, fixed_slope, .. } if slope == 0.0 && fixed_slope == 0.0);
+        self.walked && self.len() == 1 && self.get(0).is_some_and(line)
     }
 
     /// Whether the walk gave the last sample's parts, not its fallback (MATH

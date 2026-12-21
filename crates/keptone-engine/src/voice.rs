@@ -60,7 +60,7 @@ use crate::eg::end_level;
 use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
 use crate::jet::Jet;
-use crate::level::{distance, gain, keyboard_scaling, offset};
+use crate::level::{OffsetLaw, gain};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
 use crate::pieces::{self, Discontinuity, Keys, Moving, Parts, Portamento, Signals, copied};
@@ -505,11 +505,37 @@ fn rates_keys(
     }
 }
 
+/// An operator's offset O as a function of its scaling key at a velocity (MATH
+/// §3.2).
+const fn offset_in_key(operator: &CompiledOperator, velocity: f64) -> OffsetLaw {
+    OffsetLaw {
+        output_level: operator.output_level,
+        break_point: operator.break_point,
+        left: operator.left,
+        right: operator.right,
+        sensitivity: operator.velocity_sensitivity,
+        velocity,
+    }
+}
+
 /// An operator's offset O at a scaling key and a velocity (MATH §3.2), none
 /// where it is silent.
 fn offset_of(operator: &CompiledOperator, key: f64, velocity: f64) -> Option<f64> {
-    let scaling = keyboard_scaling(distance(key, operator.break_point), operator.left, operator.right);
-    offset(operator.output_level, scaling, operator.velocity_sensitivity, velocity)
+    offset_in_key(operator, velocity).at(key)
+}
+
+/// A side of an instant on which a voice's jets are taken (MATH §10.10): how
+/// its pitch moves on it, whether the pitch has a discontinuity at the instant,
+/// where its value there is the side's own, and whether it is the side before
+/// the instant.
+#[derive(Clone, Copy)]
+struct Aspect {
+    /// The pitch's law on the side.
+    moving: Moving,
+    /// Whether the side takes the law's own values.
+    own: bool,
+    /// Whether it is the side before.
+    before: bool,
 }
 
 /// An operator's increment in turns over a sample's parts, or a span's (MATH
@@ -542,15 +568,6 @@ fn rated(operator: &CompiledOperator, sample_rate: f64) -> (f64, bool) {
         Mode::Ratio => (finite(operator.ratio / sample_rate), false),
         Mode::Fixed => (finite(1.0 / sample_rate), true),
     }
-}
-
-/// Whether the scaling key moves on a side of an instant at which the voice's
-/// pitch moves as `moving` says (MATH §2.6, §3.2): under `scaling.key = pitch`,
-/// the pitch envelope's, a glide's or the LFO's slope, where the engine
-/// computes no jets yet ([`State::jets_with`]). Under `scaling.rate_key =
-/// level` the rates' key is the scaling key and moves with it.
-fn moves_key(moving: &Moving, configuration: &Configuration) -> bool {
-    configuration.scaling_key == ScalingKey::Pitch && (moving.moved != 0.0 || moving.fixed_slope != 0.0)
 }
 
 /// A phase in turns run on for so many samples at a step a sample, reduced to
@@ -814,59 +831,110 @@ impl State {
         })
     }
 
-    /// An operator's offset O at an instant as a jet in T steps a sample, from a
-    /// state of it (MATH §4.7, §10.10): O as [`State::offset_at`] gives it, its
-    /// slope a change's ramp's, the ramp's difference over the glide, while the
-    /// ramp moves, and 0 elsewhere, and no curvature, O being linear in time
-    /// where it moves. `ending`, where the ramp ends at the instant, gives the
-    /// side: the side before takes the ramp's slope and its value there, its
-    /// target, the side after the new parameters' offset with no slope, as the
-    /// output takes it there, none where the operator falls silent
-    /// ([`LevelRamp::over`]). None where it is silent.
+    /// The scaling key kₛ of `scaling.key = pitch` on a side of an instant as a
+    /// jet in keys a sample (MATH §2.6, §10.10): there as the output takes it
+    /// ([`State::pitch_key`]), or where the side takes its own values twelve keys
+    /// an octave of its λ from the base with the bend, and twelve keys an octave
+    /// of λ's slope and curvature on the side.
+    fn pitch_key_jet(&self, side: &Aspect, at: Instant, motion: Motion, context: &Context<'_>) -> Jet {
+        let moving = &side.moving;
+        Jet {
+            value: if side.own {
+                finite(finite(12.0_f64.mul_add(moving.pitch, self.scaling)) + context.bend)
+            } else {
+                self.pitch_key(self.scaling, at, motion, context)
+            },
+            slope: finite(12.0 * moving.slope),
+            curvature: finite(12.0 * moving.curvature),
+        }
+    }
+
+    /// The offset O that an operator's parameters give it on a side of an instant
+    /// as a jet (MATH §3.2, §10.10), none where it is silent: its offset at the
+    /// note's onset, which holds still, or under `scaling.key = pitch` its law in
+    /// its key ([`OffsetLaw::jet`]), the scaling key's jet there on the side.
+    fn law_jet(&self, k: usize, at: Instant, motion: Motion, side: &Aspect, context: &Context<'_>) -> Option<Jet> {
+        if context.configuration.scaling_key != ScalingKey::Pitch {
+            return self.operators.get(k)?.offset.map(Jet::constant);
+        }
+        let key = self.pitch_key_jet(side, at, motion, context);
+        offset_in_key(context.patch.operators.get(k)?, self.note?.velocity).jet(key, side.before)
+    }
+
+    /// An operator's offset O on a side of an instant as a jet in T steps a
+    /// sample, from a state of it (MATH §4.7, §10.10), none where it is silent:
+    /// what its parameters give it there ([`State::law_jet`]), and while a
+    /// change's ramp moves on the side, that, or the ramp's own target where the
+    /// operator falls silent, less (1 − r) times the ramp's difference, whose
+    /// slope is the difference over the glide. `ending`, where the ramp ends at
+    /// the instant, whether this is the side before its end: that side takes the
+    /// ramp's slope with r = 1, its target's value, and the side after the new
+    /// parameters' offset alone, as the output takes it there
+    /// ([`LevelRamp::over`]).
     fn offset_jet(
         &self,
         (k, operator): (usize, &Operator),
         at: Instant,
         motion: Motion,
+        side: &Aspect,
         context: &Context<'_>,
         ending: Option<bool>,
     ) -> Option<Jet> {
-        let offset = self.offset_at(k, at, motion, context);
+        let law = self.law_jet(k, at, motion, side, context);
         let Some(ramp) = operator.ramp else {
-            return offset.map(Jet::constant);
+            return law;
         };
         let glide = glide(context);
         if !ending.unwrap_or_else(|| !ramp.over(at, glide)) {
-            return offset.map(Jet::constant);
+            return law;
         }
-        let value = offset.or(ramp.silent)?;
-        Some(Jet::line(value, finite(ramp.difference / glide)))
+        let target = ramp.silent.map(Jet::constant).or(law)?;
+        let left = if ending.is_some() {
+            0.0
+        } else {
+            (1.0 - ramp.progress(at, glide)) * ramp.difference
+        };
+        Some(Jet {
+            value: finite(target.value - left),
+            slope: finite(target.slope + finite(ramp.difference / glide)),
+            curvature: target.curvature,
+        })
     }
 
-    /// An operator's T at an instant as a jet from its envelope there, at the
-    /// offset O there, on the side after the instant or, where `before` is set,
-    /// on the side before it, whose pitch moves as `moving` says (MATH §10.10):
-    /// its envelope's ([`Envelope::jet`]), or under `scaling.rate_key =
-    /// frequency` its envelope's at the speed of its rates' key on that side
-    /// (§2.6), k′ and twelve keys an octave of the pitch envelope's level and the
-    /// portamento's offset there, and of their slope ([`Envelope::jet_moving`]).
+    /// An operator's T on a side of an instant as a jet from its envelope there,
+    /// at the offset O there (MATH §10.10): its envelope's ([`Envelope::jet`]), or
+    /// where its rates' key moves (§2.6), its envelope's at the speed of that key
+    /// on the side ([`Envelope::jet_moving`]): under `scaling.rate_key =
+    /// frequency` k′ and twelve keys an octave of the pitch envelope's level and
+    /// the portamento's offset there, and of their slope, and under `level` with
+    /// `scaling.key = pitch` the scaling key's ([`State::pitch_key_jet`]).
     fn envelope_jet(
         &self,
         (k, operator): (usize, &Operator),
         (at, offset): (Instant, f64),
-        (moving, before): (&Moving, bool),
+        motion: Motion,
+        side: &Aspect,
         context: &Context<'_>,
     ) -> Option<Jet> {
         let configuration = context.configuration;
-        if configuration.rate_key != RateKey::Frequency {
-            return operator.envelope.jet(at, offset);
-        }
-        let key = finite(12.0_f64.mul_add(moving.motion, self.transposed));
-        let key = (key, finite(12.0 * moving.moved), before);
+        let (key, slope) = match configuration.rate_key {
+            RateKey::Frequency => (
+                finite(12.0_f64.mul_add(side.moving.motion, self.transposed)),
+                finite(12.0 * side.moving.moved),
+            ),
+            RateKey::Level if configuration.scaling_key == ScalingKey::Pitch => {
+                let key = self.pitch_key_jet(side, at, motion, context);
+                (key.value, key.slope)
+            }
+            RateKey::Level => return operator.envelope.jet(at, offset),
+        };
         let parameters = &context.patch.operators[k].envelope;
-        operator
-            .envelope
-            .jet_moving((at, offset), parameters, &configuration.envelope, key)
+        operator.envelope.jet_moving(
+            (at, offset),
+            parameters,
+            &configuration.envelope,
+            (key, slope, side.before),
+        )
     }
 
     /// An operator's level T at an instant from a state of it, its offset O
@@ -991,31 +1059,27 @@ impl State {
         pieces::after(at, &signals, context.configuration.max_pieces)
     }
 
-    /// An operator's θ in turns and its gain g at an instant as jets (MATH
-    /// §10.10), from a state of it and of what moves the pitch at or before the
-    /// instant, the voice's λ there with its slope given on a side of it, and
-    /// its level's jet at its offset there given by `level`: θ as
-    /// [`State::value`] gives it, its slope the operator's frequency in cycles
-    /// a sample with its sign, at its pitch there by its laws
-    /// ([`State::pitch_from`]), or where `own` is set at its constant c and the
-    /// given λ, the side's own where the pitch jumps there, its curvature that
+    /// An operator's θ in turns and its gain g on a side of an instant as jets
+    /// (MATH §10.10), from a state of it and of what moves the pitch at or before
+    /// the instant, how the pitch moves on the side ([`Aspect`]), and its level's
+    /// jet at its offset there given by `level`: θ as [`State::value`] gives it,
+    /// its slope the operator's frequency in cycles a sample with its sign, at
+    /// its pitch there by its laws ([`State::pitch_from`]), or at its constant c
+    /// and the side's own λ, where the pitch jumps there, its curvature that
     /// times ln 2 times λ's slope, the fixed mode's in the fixed mode; g as
     /// [`State::gain`] gives it, of the level's jet, its envelope's
-    /// ([`Envelope::jet`]) or a corner's side, lowered by the amplitude
+    /// ([`State::envelope_jet`]) or a corner's side, lowered by the amplitude
     /// modulation's jet ([`lowering_jet`]), through the gain law and times its
     /// switch's factor. The modulation takes the LFO's wave and fade at the
-    /// instant, as the output does, or where `own` is set the side's own, where
-    /// the wave jumps there, and their slopes on the side; `above` chooses the
-    /// side of the corner at which its depth meets its room, where that lies at
-    /// the instant; `ending`, where the operator's switch's ramp or the ramp
-    /// of its offset that a change made ends at the instant, whether this is
-    /// the side before its end ([`Ramp::jet`], [`State::offset_jet`]). T's
-    /// slope takes the offset's where a change's ramp moves it, its envelope's
-    /// law taking the offset as it was at its segment's start (MATH §4.7); the
-    /// `level` given takes the envelope's speed where the rates' key moves
-    /// ([`State::envelope_jet`]). None where the scaling key moves under
-    /// `scaling.key = pitch`, as the pitch envelope, a glide or the LFO moves
-    /// it, whose jets the engine does not compute yet ([`moves_key`]).
+    /// instant, as the output does, or the side's own, where the wave jumps
+    /// there, and their slopes on the side; `above` chooses the side of the
+    /// corner at which its depth meets its room, where that lies at the instant;
+    /// `ending`, where the operator's switch's ramp or the ramp of its offset
+    /// that a change made ends at the instant, whether this is the side before
+    /// its end ([`Ramp::jet`], [`State::offset_jet`]). T's slope and curvature
+    /// take the offset's beside the envelope's, whose law takes the offset as it
+    /// was at its segment's start (MATH §4.7), where a change's ramp moves it or
+    /// the scaling key does under `scaling.key = pitch`.
     #[expect(
         clippy::too_many_arguments,
         reason = "an operator's jets take the voice's state and its pitch there"
@@ -1026,12 +1090,13 @@ impl State {
         operator: &Operator,
         at: Instant,
         motion: Motion,
-        (moving, own, above, ending): (Moving, bool, Option<bool>, Sides),
+        (side, above, ending): (&Aspect, Option<bool>, Sides),
         context: &Context<'_>,
         level: impl FnOnce(f64) -> Option<Jet>,
-    ) -> Option<(Jet, Jet)> {
+    ) -> (Jet, Jet) {
         let (patch, configuration) = (context.patch, context.configuration);
         let compiled = &patch.operators[k];
+        let Aspect { moving, own, .. } = *side;
         let (slope, ratio, moved) = match compiled.mode {
             Mode::Ratio => (
                 moving.slope,
@@ -1055,19 +1120,14 @@ impl State {
             slope: speed,
             curvature: finite(finite(speed * LN_2) * slope),
         };
-        if moves_key(&moving, configuration) {
-            return None;
-        }
         let level = self
-            .offset_jet((k, operator), at, motion, context, ending.offset)
+            .offset_jet((k, operator), at, motion, side, context, ending.offset)
             .and_then(|offset| {
                 let level = level(offset.value)?;
-                if offset.slope == 0.0 {
-                    return Some(level);
-                }
                 Some(Jet {
+                    value: level.value,
                     slope: finite(level.slope + offset.slope),
-                    ..level
+                    curvature: finite(level.curvature + offset.curvature),
                 })
             });
         let sounds = |level: &Jet| {
@@ -1076,7 +1136,7 @@ impl State {
                 .unwrap_or(level.value >= end_level(configuration.end_db))
         };
         let Some(level) = level.filter(sounds) else {
-            return Some((phase, Jet::ZERO));
+            return (phase, Jet::ZERO);
         };
         let lfo = self.lfo(context);
         let (wave, fade) = if own {
@@ -1094,7 +1154,7 @@ impl State {
             above,
         );
         let gain = (level - lowered).gain() * operator.switch.jet(at, glide(context), ending.switch);
-        Some((phase, gain))
+        (phase, gain)
     }
 
     /// Its operators' θ and g at τ samples into the last sample that it
@@ -1434,9 +1494,9 @@ struct Finding<'a> {
 /// sample at the rates' key over it, its ends inside the sample into `ends`,
 /// which a kernel's jumps take (§10.9); and where `finding` is given, the
 /// corners of each envelope that its run finds inside the sample, whose jumps
-/// its part band-limits (§10.10), none where the rates' key moves under
-/// `scaling.key = pitch`, the scaling key moving with it, where the engine
-/// computes no jets yet ([`moves_key`]).
+/// its part band-limits (§10.10), none where the scaling key moves under
+/// `scaling.key = pitch` over the sample, which moves the operators' offsets
+/// under them, and which the runs do not follow yet.
 fn run_operators(
     state: &mut State,
     parts: &Parts,
@@ -1448,7 +1508,7 @@ fn run_operators(
 ) {
     let (patch, configuration) = (context.patch, context.configuration);
     let (start, rate) = (state.saved_motion, configuration.sample_rate);
-    let followed = configuration.scaling_key != ScalingKey::Pitch || keys.still().is_some();
+    let followed = configuration.scaling_key != ScalingKey::Pitch || parts.still();
     for (k, compiled) in patch.operators.iter().enumerate() {
         let increment = increment(parts, compiled, state.constant(k, context), rate);
         let mut envelope = state.operators[k].envelope;
@@ -1664,9 +1724,8 @@ impl Clone for Discontinuities {
 /// bends every envelope whose level moves, a corner of each at the same instant,
 /// the walks of the pitch and of the key splitting the sample alike there.
 /// Nothing at an instant where the engine does not compute one of them yet,
-/// among them every instant at which the scaling key moves on a side
-/// ([`moves_key`]), passed over before its span, and where they are
-/// the same, as at the corners of a silent operator's envelope.
+/// and where they are the same, as at the corners of a silent operator's
+/// envelope.
 ///
 /// Each operator sounds or not on a side of every instant as its envelope's
 /// last corner before that side says, or as it does at the sample's start
@@ -1711,8 +1770,6 @@ fn discontinuities_take(
         .min(state.operators.len())
         .min(sides.len())
         .min(sums.len());
-    let configuration = context.configuration;
-    let pitch_key = configuration.scaling_key == ScalingKey::Pitch;
     let (from, motion) = (state.from, state.saved_motion);
     // The sums of the increments over the sample's parts before `reached`.
     sums.fill(0.0);
@@ -1728,20 +1785,16 @@ fn discontinuities_take(
         }
         passed = here.lying.corners;
         let Here { at, pitch, .. } = here;
-        let sided = match pitch {
-            Some(Discontinuity { split, .. }) if (split.step || split.edge) && pitch_key => continue,
-            Some(discontinuity) => [discontinuity.before, discontinuity.after],
-            None => {
-                let Some(moving) = state.moving(at, motion, context) else {
-                    continue;
-                };
-                [moving, moving]
-            }
+        let sided = if let Some(discontinuity) = pitch {
+            [discontinuity.before, discontinuity.after]
+        } else {
+            let Some(moving) = state.moving(at, motion, context) else {
+                continue;
+            };
+            [moving, moving]
         };
-        if sided.iter().any(|side| moves_key(side, configuration)) {
-            continue;
-        }
         let own = pitch.is_some();
+        let aspects = [(sided[0], true), (sided[1], false)].map(|(moving, before)| Aspect { moving, own, before });
         // The corner of the amplitude modulation's depth at the instant: its
         // slope below the room on the side before and at it after.
         let above = if here.met {
@@ -1761,7 +1814,7 @@ fn discontinuities_take(
             state,
             (samples, increments),
             (count, here.lying, sounds),
-            (sided, own, above),
+            (aspects, above),
             motion,
             sides,
             context,
@@ -1918,19 +1971,18 @@ impl<'a> Pending<'a> {
 /// envelopes there, sounding or not as `sounds` says by its index; each
 /// operator whose switch's ramp or the ramp of its offset that a change made
 /// ends there, one of `lying`'s, the ramp's slope on the side before and none
-/// after; `laws` the pitch's and the LFO's laws on each side, `own` whether the
-/// frequency and the amplitude modulation take the sides' own, and `above` the
-/// sides of the modulation's corner ([`State::jets_with`]). An envelope whose
-/// corners were found takes its speed on either side of an instant within the
-/// sample from the side after, as wherever its speed or its speed's slope
-/// changes there one of its corners lies; at the sample's end, whose corners a
-/// walk past it finds for the pitch alone, and where they were not found, each
-/// side takes its own ([`State::envelope_jet`]).
+/// after; `laws` the pitch's and the LFO's laws on each side ([`Aspect`]), and
+/// `above` the sides of the modulation's corner ([`State::jets_with`]). An
+/// envelope whose corners were found takes its speed on either side of an
+/// instant within the sample from the side after, as wherever its speed or its
+/// speed's slope changes there one of its corners lies; at the sample's end,
+/// whose corners a walk past it finds for the pitch alone, and where they were
+/// not found, each side takes its own ([`State::envelope_jet`]).
 fn sides_at(
     state: &mut State,
     (samples, increments): (f64, Option<&[f64]>),
     (count, lying, sounds): (usize, Lying<'_>, &[Option<bool>]),
-    (laws, own, above): ([Moving; 2], bool, [Option<bool>; 2]),
+    (laws, above): ([Aspect; 2], [Option<bool>; 2]),
     motion: Motion,
     sides: &mut [[Option<(Jet, Jet)>; 2]],
     context: &Context<'_>,
@@ -1947,9 +1999,9 @@ fn sides_at(
         let leveling = lying.levels.iter().any(|&(index, _)| index == k);
         let until = sounds.get(k).copied().flatten();
         let earlier = if until.is_some() && samples < 1.0 {
-            (&laws[1], false)
+            &laws[1]
         } else {
-            (&laws[0], true)
+            &laws[0]
         };
         let ending = |before: bool| Sides {
             switch: switching.then_some(before),
@@ -1964,11 +2016,11 @@ fn sides_at(
             operator,
             at,
             motion,
-            (laws[0], own, above[0], ending(true)),
+            (&laws[0], above[0], ending(true)),
             context,
             |offset| match first {
                 Some(corner) => corner.before,
-                None => state.envelope_jet((k, operator), (at, offset), earlier, context),
+                None => state.envelope_jet((k, operator), (at, offset), motion, earlier, context),
             },
         );
         let after = state.jets_with(
@@ -1976,15 +2028,15 @@ fn sides_at(
             operator,
             at,
             motion,
-            (laws[1], own, above[1], ending(false)),
+            (&laws[1], above[1], ending(false)),
             context,
             |offset| match last {
                 Some(corner) => corner.after,
-                None => state.envelope_jet((k, operator), (at, offset), (&laws[1], false), context),
+                None => state.envelope_jet((k, operator), (at, offset), motion, &laws[1], context),
             },
         );
         if let Some(slot) = sides.get_mut(k) {
-            *slot = [before, after];
+            *slot = [Some(before), Some(after)];
         }
     });
 }
@@ -3183,9 +3235,11 @@ impl Voice {
     /// its graph ([`Plan::jets`]), the carriers' sum as
     /// `output.carrier_normalization` scales it, times its fade's factor where
     /// another part has taken it; 0 where it does not sound. None where the
-    /// engine does not compute the jets of one of its operators or of its graph
-    /// yet. The engine takes the jets just before and just after each event
-    /// that changes the voice at its instant, their difference the jumps there.
+    /// engine does not compute the jets of its graph yet, one whose feedback has
+    /// a κ, and where a walk of its pitch from the instant gives no first piece
+    /// ([`pieces::first`]). The engine takes the jets just before and just after
+    /// each event that changes the voice at its instant, their difference the
+    /// jumps there.
     pub fn jets(&mut self, at: Instant, context: &Context<'_>) -> Option<Jet> {
         let state = &self.state;
         if !state.sounds(context) {
@@ -3195,19 +3249,23 @@ impl Voice {
             AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &context.patch.plan,
         };
-        let moving = state.moving(at, state.motion, context)?;
+        let side = Aspect {
+            moving: state.moving(at, state.motion, context)?,
+            own: false,
+            before: false,
+        };
         let sum = plan.jets(
             |k| {
                 let operator = state.operators.get(k)?;
-                state.jets_with(
+                Some(state.jets_with(
                     k,
                     operator,
                     at,
                     state.motion,
-                    (moving, false, None, Sides::default()),
+                    (&side, None, Sides::default()),
                     context,
-                    |offset| state.envelope_jet((k, operator), (at, offset), (&moving, false), context),
-                )
+                    |offset| state.envelope_jet((k, operator), (at, offset), state.motion, &side, context),
+                ))
             },
             &mut self.jets,
         )?;

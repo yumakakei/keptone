@@ -982,6 +982,69 @@ fn a_span_walks_the_lfo_cells_within_it() {
 }
 
 #[test]
+fn a_pitch_holds_still_over_a_span_of_one_piece_without_a_slope() {
+    // A span's pitch holds still where its walk takes one piece on which it is a
+    // line without a slope: at rest, between two edges of a square, and where the
+    // LFO has no depth; not where the pitch envelope moves over the whole span,
+    // which is one piece too, where an edge splits it, where a sine moves it, nor
+    // past the budget.
+    let rate = 48_000.0;
+    let start = Instant::at(0);
+    let rest = peg::Parameters {
+        rates: [99.0; 4],
+        levels: [50.0; 4],
+    };
+    let rising = peg::Parameters {
+        rates: [40.0; 4],
+        levels: [80.0, 80.0, 80.0, 50.0],
+    };
+    let voice = |parameters: peg::Parameters, wave: Wave, depth: f64, speed: f64| {
+        let mut envelope = PitchEnvelope::new(&parameters, start);
+        envelope.key_on(start, &parameters, rate);
+        let mut lfo = Lfo::new(start, speed, rate, 7, 0);
+        lfo.key_on(start, true, 0.0, rate);
+        Voice {
+            envelope,
+            parameters,
+            portamento: Portamento::Still,
+            lfo,
+            wave,
+            sensitivity: pitch_sensitivity(7.0),
+            depth,
+            controllers: controllers(&[]),
+            sample_rate: rate,
+        }
+    };
+    // The sample in which the square's half turn lies, at SPEED 60.
+    let square = voice(rest, Wave::Square, 99.0, 60.0);
+    let edge = whole((0.5 / square.lfo.step()).floor());
+    let mut parts = Parts::new(16).expect("memory");
+    for (name, voice, from, pieces, still) in [
+        ("at rest", voice(rest, Wave::Sine, 0.0, 60.0), 100, 1, true),
+        ("a square's level", square.clone_at(start), edge - 1, 1, true),
+        ("a square's edge", square, edge, 2, false),
+        (
+            "a pitch envelope's slope",
+            voice(rising, Wave::Sine, 0.0, 60.0),
+            100,
+            1,
+            false,
+        ),
+        ("a sine", voice(rest, Wave::Sine, 99.0, 60.0), 100, 1, false),
+    ] {
+        sample(&mut parts, Instant::at(from), &voice.signals());
+        assert!(parts.walked(), "{name}: walked");
+        assert_eq!(parts.len(), pieces, "{name}: its pieces");
+        assert_eq!(parts.still(), still, "{name}");
+    }
+    // Past the budget of 16 pieces: a sample and hold of some 28 values a sample.
+    let fast = voice(rest, Wave::SampleAndHold, 0.0, 12_000.0);
+    assert!(fast.lfo.step() > 16.0, "{} turns a sample", fast.lfo.step());
+    sample(&mut parts, start, &fast.signals());
+    assert!(!parts.walked() && !parts.still(), "past the budget");
+}
+
+#[test]
 fn walks_meet_every_edge() {
     // The LFO's waves of corners and edges at audio rates and their scales'
     // full depth, from none in a sample to a few, below two turns of the LFO a
@@ -1513,6 +1576,11 @@ struct Sided {
     value_bound: f64,
     /// The bound of the difference between a piece's slope there and these.
     slope_bound: f64,
+    /// λ's curvature a sample squared: a glide's ρ²(|G| + 1/4) with the sign of
+    /// its offset, and 2A′ℓ′ + Aℓ″.
+    curvature: f64,
+    /// The bound of the difference between a piece's curvature there and this.
+    curvature_bound: f64,
     /// The LFO's cell on the side, counted on from its start: its half turns
     /// for the triangle and the square, its turns for the saws and the sample
     /// and hold, 0 for the sine or a phase that stands still.
@@ -1552,7 +1620,9 @@ impl Voice {
     /// instant, the side's stages in place of the instant's, and the
     /// carrying's: φ + sΔ rounds within u(φ + s|Δ|), which moves ℓ by its
     /// slope of 4 a turn at most, or 2π, and the sine's slope by (2π)²s times
-    /// that.
+    /// that; the curvature's 64u of its terms, what the bounds of ℓ′ and ℓ″ make
+    /// of them, and 8u(Δ + 1) of its own slope, ρ³(|G| + 1/4) + |A|(2πs)³ +
+    /// 3|A′|(2πs)² at most.
     fn sided(&self, at: Instant, side: Instant) -> Sided {
         let mut envelope = self.envelope;
         let mut portamento = self.portamento;
@@ -1623,8 +1693,22 @@ impl Voice {
             + 8.0 * U * (elapsed(at) + 1.0) * bend
             + bending * (6.0 * U / moving.at_least(U) + 8.0 * U * (1.0 + (moving * between).abs()));
         let phase = 8.0 * U * (1.0 + moving * (between.abs() + 1.0)) + 4.0 * U * elapsed(at) * moving;
-        let omega = core::f64::consts::TAU * moving;
         let tau = core::f64::consts::TAU;
+        let wave_bounds = [
+            tau * phase + 8.0 * U,
+            tau * omega * phase + 8.0 * U * wave_slope.abs(),
+            tau * omega * omega * phase + 8.0 * U * wave_curvature.abs(),
+        ];
+        let turning = [2.0 * amplitude_slope * wave_slope, amplitude * wave_curvature];
+        let third = if self.wave == Wave::Sine {
+            omega * omega * (amplitude.abs() * omega + 3.0 * amplitude_slope.abs())
+        } else {
+            0.0
+        };
+        let curvature_bound = 64.0 * U * (glide_bend + turning[0].abs() + turning[1].abs())
+            + 2.0 * amplitude_slope.abs() * wave_bounds[1]
+            + amplitude.abs() * wave_bounds[2]
+            + 8.0 * U * (elapsed(at) + 1.0) * (rate * glide_bend + third);
         Sided {
             pitch: level + porta + lfo,
             fixed: lfo,
@@ -1632,14 +1716,13 @@ impl Voice {
             fixed_slope,
             value_bound,
             slope_bound,
+            // A glide's slope falls toward 0 on the side of its target.
+            curvature: glide_bend.copysign(-glide_slope) + turning[0] + turning[1],
+            curvature_bound,
             cell,
             heard,
             wave: [wave, wave_slope, wave_curvature],
-            wave_bounds: [
-                tau * phase + 8.0 * U,
-                tau * omega * phase + 8.0 * U * wave_slope.abs(),
-                tau * omega * omega * phase + 8.0 * U * wave_curvature.abs(),
-            ],
+            wave_bounds,
             fade: [self.lfo.fade(at), fade_slope],
         }
     }
@@ -1738,6 +1821,18 @@ fn compared(discontinuity: &Discontinuity, [left, right]: [&Sided; 2], at: Insta
         ),
         ("λ's slope before", ending.slope, left.slope, into),
         ("λ's slope after", starting.slope, right.slope, out),
+        (
+            "λ's curvature before",
+            ending.curvature,
+            left.curvature,
+            left.curvature_bound,
+        ),
+        (
+            "λ's curvature after",
+            starting.curvature,
+            right.curvature,
+            right.curvature_bound,
+        ),
         (
             "the fixed mode's slope before",
             ending.fixed_slope,
@@ -2086,6 +2181,7 @@ fn a_depth_beyond_binary64_past_a_sample_s_end_leaves_its_discontinuities() {
             [
                 side.pitch,
                 side.slope,
+                side.curvature,
                 side.fixed,
                 side.fixed_slope,
                 side.motion,
