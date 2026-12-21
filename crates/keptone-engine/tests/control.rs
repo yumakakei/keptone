@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use keptone_engine::control::{
     Limited, Source, amplitude_sensitivity, attenuation, bend, bend_position, bias, controllers, depth, kept,
-    lfo_pitch, modulation, pitch_sensitivity,
+    lfo_pitch, lowering_jet, meeting_fade, modulation, pitch_sensitivity,
 };
 use keptone_math::MinMax;
 use keptone_model::settings::{self, SPECS};
@@ -292,5 +292,108 @@ fn the_provisional_values_stay_pinned() {
         SPECS[usize::from(number)].default,
         settings::Value::Number(2048.0),
         "am.max_steps"
+    );
+}
+
+#[test]
+fn the_lowering_s_jet_is_its_law() {
+    // ΔT of MATH §7.2 as a jet in time against its law at the same inputs,
+    // which scripts/lowering_references.py checks against mpmath's
+    // derivatives of ΔT along the lines of the wave and the fade: within the
+    // bounds that lowering_jet documents, on the scales and beyond them, at
+    // the corner of the depth on either side, and held where r is 0 or less.
+    let number = |word: &str| f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal digits"));
+    let (mut count, mut corners, mut held, mut worst) = (0, 0, 0, 0.0_f64);
+    for line in include_str!("data/lowering.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let x: Vec<f64> = line.split(' ').skip(1).map(number).collect();
+        let above = match x[12] {
+            0.0 => None,
+            1.0 => Some(false),
+            _ => Some(true),
+        };
+        let jet = lowering_jet(
+            (x[0], x[1]),
+            (
+                x[2],
+                Limited {
+                    value: x[3],
+                    on_scale: x[4],
+                },
+                Limited {
+                    value: x[5],
+                    on_scale: x[6],
+                },
+            ),
+            ([x[7], x[8], x[9]], [x[10], x[11]]),
+            above,
+        );
+        for (part, (got, k)) in [jet.value, jet.slope, jet.curvature]
+            .into_iter()
+            .zip([13, 15, 17])
+            .enumerate()
+        {
+            let bound = x[19 + part] * SECOND_ORDER;
+            let difference = error(got, x[k], x[k + 1]);
+            assert!(
+                difference <= bound,
+                "{line}: part {part} {got:e} against {:e}, {difference:e} beyond {bound:e}",
+                x[k]
+            );
+            if bound > 0.0 {
+                worst = worst.at_least(difference / bound);
+            }
+        }
+        corners += usize::from(above.is_some());
+        held += usize::from(x[19] == 0.0 && x[13] != 0.0);
+        count += 1;
+    }
+    assert!(
+        count > 700 && corners > 100 && held > 0,
+        "{count} jets, {corners} at a corner, {held} held"
+    );
+    println!("{count} jets, {corners} at the depth's corner, {held} held, the worst {worst:.3} of the bound");
+}
+
+#[test]
+fn the_depth_meets_its_room_where_its_second_evaluation_does() {
+    // The fade at which the depth's second evaluation meets the room that
+    // the bias leaves it: none where it lies outside (0, 1) or the depth is 0
+    // on its scale, and the second evaluation at it within a few u of the
+    // room.
+    let wheel = controllers(&[Source {
+        position: 0.5,
+        range: 60.0,
+    }]);
+    let leaning = bias(&[Source {
+        position: 0.3,
+        range: 80.0,
+    }]);
+    let none = Limited {
+        value: 0.0,
+        on_scale: 0.0,
+    };
+    for (depth_parameter, amplitude, eg_bias) in [(99.0, wheel, none), (70.0, none, leaning), (150.0, wheel, leaning)] {
+        let fade = meeting_fade(depth_parameter, amplitude, eg_bias).expect("a fade within the rise");
+        let met = modulation(depth_parameter, fade, amplitude).on_scale;
+        let room = 255.0 / 256.0 - eg_bias.on_scale;
+        assert!(
+            (met - room).abs() <= 8.0 * f64::EPSILON,
+            "{depth_parameter}: {met} against {room}"
+        );
+    }
+    assert_eq!(meeting_fade(99.0, none, none), None, "the saturation at the fade's end");
+    assert_eq!(meeting_fade(0.0, wheel, none), None, "no depth");
+    assert_eq!(meeting_fade(-5.0, wheel, none), None, "no depth on the scale");
+    let full = controllers(&[Source {
+        position: 1.0,
+        range: 99.0,
+    }]);
+    assert_eq!(
+        meeting_fade(99.0, full, none),
+        None,
+        "the controllers alone at the room"
     );
 }

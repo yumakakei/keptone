@@ -55,7 +55,7 @@ use crate::configuration::{
     AlgorithmScope, Configuration, Feedback, FeedbackModel, FreePhaseStart, LfoScope, Modulation, Normalization,
     RateKey, ScalingKey,
 };
-use crate::control::{Limited, kept, lowering, modulation};
+use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, CORNERS, Corner, ENDS, End, Envelope, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
@@ -866,12 +866,15 @@ impl State {
     /// times ln 2 times λ's slope, the fixed mode's in the fixed mode; g as
     /// [`State::gain`] gives it, of the level's jet, its envelope's
     /// ([`Envelope::jet`]) or a corner's side, lowered by the amplitude
-    /// modulation, through the gain law and times its switch's factor. None
-    /// where the rates' key or the scaling key moves, the pitch envelope or a
-    /// glide under `scaling.rate_key = frequency` or `scaling.key = pitch` and
-    /// the LFO under the latter, where the amplitude modulation moves the
-    /// level, or where a change's ramp moves the offset, whose jets the engine
-    /// does not compute yet.
+    /// modulation's jet ([`lowering_jet`]), through the gain law and times its
+    /// switch's factor. The modulation takes the LFO's wave and fade at the
+    /// instant, as the output does, or where `own` is set the side's own, where
+    /// the wave jumps there, and their slopes on the side; `above` chooses the
+    /// side of the corner at which its depth meets its room, where that lies at
+    /// the instant. None where the rates' key or the scaling key moves, the
+    /// pitch envelope or a glide under `scaling.rate_key = frequency` or
+    /// `scaling.key = pitch` and the LFO under the latter, or where a change's
+    /// ramp moves the offset, whose jets the engine does not compute yet.
     #[expect(
         clippy::too_many_arguments,
         reason = "an operator's jets take the voice's state and its pitch there"
@@ -882,7 +885,7 @@ impl State {
         operator: &Operator,
         at: Instant,
         motion: Motion,
-        (moving, own): (Moving, bool),
+        (moving, own, above): (Moving, bool, Option<bool>),
         context: &Context<'_>,
         level: impl FnOnce(f64) -> Option<Jet>,
     ) -> Option<(Jet, Jet)> {
@@ -915,9 +918,7 @@ impl State {
         let ramping = operator
             .ramp
             .is_some_and(|ramp| ramp.progress(at, glide(context)) < 1.0);
-        let amplitude_moves = compiled.amplitude_sensitivity != 0.0
-            && (patch.lfo.amplitude_depth != 0.0 || context.amplitude_controllers.value != 0.0);
-        if key_moves || ramping || amplitude_moves {
+        if key_moves || ramping {
             return None;
         }
         let level = self.offset_at(k, at, motion, context).and_then(level);
@@ -925,14 +926,21 @@ impl State {
             return Some((phase, Jet::ZERO));
         };
         let lfo = self.lfo(context);
-        let depth = modulation(patch.lfo.amplitude_depth, lfo.fade(at), context.amplitude_controllers);
-        let wave = lfo.wave(at, patch.lfo.wave);
-        let lowered = lowering(
-            configuration.am_max_steps,
-            compiled.amplitude_sensitivity,
-            kept(context.bias, depth, wave),
+        let (wave, fade) = if own {
+            (moving.wave, moving.fade)
+        } else {
+            (lfo.wave(at, patch.lfo.wave), lfo.fade(at))
+        };
+        let lowered = lowering_jet(
+            (configuration.am_max_steps, compiled.amplitude_sensitivity),
+            (patch.lfo.amplitude_depth, context.amplitude_controllers, context.bias),
+            (
+                [wave, moving.wave_slope, moving.wave_curvature],
+                [fade, moving.fade_slope],
+            ),
+            above,
         );
-        let gain = (level - Jet::constant(lowered)).gain() * operator.switch.jet(at, glide(context));
+        let gain = (level - lowered).gain() * operator.switch.jet(at, glide(context));
         Some((phase, gain))
     }
 
@@ -1298,7 +1306,8 @@ fn run_operators(
 /// What a voice finds of its output's discontinuities inside the last sample
 /// that it integrated (MATH §10.10), with room for [`CORNERS`] for each of its
 /// operators and for one at each split of its pitch's walk, `osc.max_pieces`
-/// and one at the sample's end, taken when it is made, which a copy keeps.
+/// and one at the sample's end, and for the corner of its amplitude
+/// modulation's depth, taken when it is made, which a copy keeps.
 #[derive(Debug)]
 struct Discontinuities {
     /// The corners of its operators' envelopes inside the sample, each with its
@@ -1312,6 +1321,9 @@ struct Discontinuities {
     /// Each operator's increment over the sample's parts up to the last
     /// instant at which a piece of its walk started.
     sums: Vec<f64>,
+    /// The instant inside the sample at which the amplitude modulation's
+    /// depth meets the room that the EG bias leaves it.
+    amplitude: Option<Instant>,
     /// The jumps of its output there, at their instants in their order.
     found: Vec<(Instant, Jet)>,
 }
@@ -1327,7 +1339,8 @@ impl Discontinuities {
             pitches: room(pitches)?,
             sides: filled(operators, [None; 2])?,
             sums: filled(operators, 0.0)?,
-            found: room(corners.checked_add(pitches)?)?,
+            amplitude: None,
+            found: room(corners.checked_add(pitches)?.checked_add(1)?)?,
         })
     }
 }
@@ -1339,6 +1352,7 @@ impl Clone for Discontinuities {
             pitches: copied(&self.pitches, self.pitches.capacity()),
             sides: self.sides.clone(),
             sums: self.sums.clone(),
+            amplitude: self.amplitude,
             found: copied(&self.found, self.found.capacity()),
         }
     }
@@ -1382,6 +1396,7 @@ fn discontinuities_take(
         pitches,
         sides,
         sums,
+        amplitude,
         found,
     } = found;
     corners.sort_unstable_by(|(first, one), (second, other)| {
@@ -1405,13 +1420,24 @@ fn discontinuities_take(
     // The sums of the increments over the sample's parts before `reached`.
     sums.fill(0.0);
     let mut reached = 0;
+    let mut amplitude = *amplitude;
     loop {
-        let at = match (rest.first(), pitched.first()) {
-            (Some(&(_, corner)), Some(&(pitch, _))) if pitch < corner.at => pitch,
-            (Some(&(_, corner)), _) => corner.at,
-            (None, Some(&(pitch, _))) => pitch,
-            (None, None) => break,
+        let corner = rest.first().map(|&(_, corner)| corner.at);
+        let changed = pitched.first().map(|&(pitch, _)| pitch);
+        let Some(at) = [corner, changed, amplitude]
+            .into_iter()
+            .flatten()
+            .reduce(|one, other| if other < one { other } else { one })
+        else {
+            break;
         };
+        // The corner of the amplitude modulation's depth at the instant: its
+        // slope below the room on the side before and at it after.
+        let met = amplitude == Some(at);
+        if met {
+            amplitude = None;
+        }
+        let above = if met { [Some(false), Some(true)] } else { [None, None] };
         let (group, later) = rest.split_at(rest.iter().take_while(|(_, corner)| corner.at == at).count());
         rest = later;
         let pitch = match pitched.split_first() {
@@ -1421,7 +1447,7 @@ fn discontinuities_take(
             }
             _ => None,
         };
-        if group.is_empty() && pitch.is_none() {
+        if group.is_empty() && pitch.is_none() && !met {
             break;
         }
         let sided = match pitch {
@@ -1440,30 +1466,15 @@ fn discontinuities_take(
         let own = pitch.is_some();
         let samples = at.samples_since(from);
         let increments = carried(state, parts, samples, (&mut sums[..count], &mut reached), context);
-        state.spanned(samples, 0..count, increments, context, |state, k, operator, at, _| {
-            let mut corners = group.iter().filter(|&&(index, _)| index == k).map(|(_, corner)| corner);
-            let first = corners.next();
-            let last = corners.next_back().or(first);
-            let before = state.jets_with(
-                k,
-                operator,
-                at,
-                motion,
-                (sided[0], own),
-                context,
-                |offset| match first {
-                    Some(corner) => corner.before,
-                    None => operator.envelope.jet(at, offset),
-                },
-            );
-            let after = state.jets_with(k, operator, at, motion, (sided[1], own), context, |offset| match last {
-                Some(corner) => corner.after,
-                None => operator.envelope.jet(at, offset),
-            });
-            if let Some(slot) = sides.get_mut(k) {
-                *slot = [before, after];
-            }
-        });
+        sides_at(
+            state,
+            (samples, increments),
+            (count, group),
+            (sided, own, above),
+            motion,
+            sides,
+            context,
+        );
         let before = plan.jets(|k| sides.get(k).and_then(|side| side[0]), jets);
         let after = plan.jets(|k| sides.get(k).and_then(|side| side[1]), jets);
         if let (Some(before), Some(after)) = (before, after) {
@@ -1473,6 +1484,79 @@ fn discontinuities_take(
             }
         }
     }
+}
+
+/// Each of a voice's operators' θ and g as jets on either side of an instant
+/// inside the sample that its state has just run, into `sides` by its index
+/// (MATH §10.10): its state there from a span of the sample up to it, which
+/// takes `increments` where they are given ([`State::spanned`]); each operator
+/// with a corner of `group` there taking T just before its first and just
+/// after its last, and the others T from their envelopes there; `laws` the
+/// pitch's and the LFO's laws on each side, `own` whether the frequency and the
+/// amplitude modulation take the sides' own, and `above` the sides of the
+/// modulation's corner ([`State::jets_with`]).
+fn sides_at(
+    state: &mut State,
+    (samples, increments): (f64, Option<&[f64]>),
+    (count, group): (usize, &[(usize, Corner)]),
+    (laws, own, above): ([Moving; 2], bool, [Option<bool>; 2]),
+    motion: Motion,
+    sides: &mut [[Option<(Jet, Jet)>; 2]],
+    context: &Context<'_>,
+) {
+    state.spanned(samples, 0..count, increments, context, |state, k, operator, at, _| {
+        let mut corners = group.iter().filter(|&&(index, _)| index == k).map(|(_, corner)| corner);
+        let first = corners.next();
+        let last = corners.next_back().or(first);
+        let before = state.jets_with(
+            k,
+            operator,
+            at,
+            motion,
+            (laws[0], own, above[0]),
+            context,
+            |offset| match first {
+                Some(corner) => corner.before,
+                None => operator.envelope.jet(at, offset),
+            },
+        );
+        let after = state.jets_with(
+            k,
+            operator,
+            at,
+            motion,
+            (laws[1], own, above[1]),
+            context,
+            |offset| match last {
+                Some(corner) => corner.after,
+                None => operator.envelope.jet(at, offset),
+            },
+        );
+        if let Some(slot) = sides.get_mut(k) {
+            *slot = [before, after];
+        }
+    });
+}
+
+/// The instant inside the sample from an instant at which the amplitude
+/// modulation's depth meets the room that the EG bias leaves it as the LFO's
+/// fade rises (MATH §7.2, §10.10), where an operator takes the modulation:
+/// [`meeting_fade`]'s fade, which the fade reaches at its instant
+/// ([`pieces::reaching`]); none where no fade of the sample reaches it, at its
+/// start excluded and at its end included, as a corner of the walk is found.
+fn amplitude_corner(lfo: &Lfo, from: Instant, context: &Context<'_>) -> Option<Instant> {
+    let (patch, configuration) = (context.patch, context.configuration);
+    let modulated = configuration.am_max_steps != 0.0
+        && patch
+            .operators
+            .iter()
+            .any(|operator| operator.amplitude_sensitivity != 0.0);
+    if !modulated {
+        return None;
+    }
+    let fade = meeting_fade(patch.lfo.amplitude_depth, context.amplitude_controllers, context.bias)?;
+    let samples = pieces::reaching(lfo, from, fade)?;
+    (samples > 0.0 && samples <= 1.0).then(|| from.after(samples).unwrap_or(from))
 }
 
 /// Each of a voice's operators' increments over the sample's parts before so
@@ -2362,6 +2446,7 @@ impl Voice {
         self.discontinuities.found.clear();
         self.discontinuities.corners.clear();
         self.discontinuities.pitches.clear();
+        self.discontinuities.amplitude = None;
         let state = &mut self.state;
         if !state.sounds(context) {
             return;
@@ -2391,6 +2476,9 @@ impl Voice {
                 }
             });
         }
+        if correcting {
+            self.discontinuities.amplitude = amplitude_corner(lfo, from, context);
+        }
         rates_keys(
             &mut self.keys,
             (state.transposed, state.scaling),
@@ -2406,7 +2494,8 @@ impl Voice {
             AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &patch.plan,
         };
-        if !self.discontinuities.corners.is_empty() || !self.discontinuities.pitches.is_empty() {
+        let found = &self.discontinuities;
+        if !found.corners.is_empty() || !found.pitches.is_empty() || found.amplitude.is_some() {
             discontinuities_take(
                 state,
                 &self.parts,
@@ -2621,9 +2710,15 @@ impl Voice {
         let sum = plan.jets(
             |k| {
                 let operator = state.operators.get(k)?;
-                state.jets_with(k, operator, at, state.motion, (moving, false), context, |offset| {
-                    operator.envelope.jet(at, offset)
-                })
+                state.jets_with(
+                    k,
+                    operator,
+                    at,
+                    state.motion,
+                    (moving, false, None),
+                    context,
+                    |offset| operator.envelope.jet(at, offset),
+                )
             },
             &mut self.jets,
         )?;
@@ -2653,6 +2748,15 @@ impl Voice {
     #[must_use]
     pub fn pitch_discontinuities(&self) -> &[(Instant, Discontinuity)] {
         &self.discontinuities.pitches
+    }
+
+    /// The instant inside the last sample that it integrated at which its
+    /// amplitude modulation's depth met the room that the EG bias leaves it
+    /// as the LFO's fade rose (MATH §7.2, §10.10), where the engine's reach R
+    /// is above 0 under no kernel; none elsewhere.
+    #[must_use]
+    pub const fn amplitude_corner(&self) -> Option<Instant> {
+        self.discontinuities.amplitude
     }
 
     /// Its output at an instant after the events there, recorded and evaluated

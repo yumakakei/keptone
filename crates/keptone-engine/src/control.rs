@@ -13,19 +13,24 @@
 //! and the EG bias, each in the two evaluations of MATH §0.7, so that what a
 //! parameter beyond its scale adds passes the instrument's limits; the LFO's
 //! pitch; the part of its amplitude that an operator keeps and the level by
-//! which that lowers it; and the bend from a value of its message, its range
-//! and its step. Each is a function of its inputs at an instant, which a voice
-//! evaluates wherever it needs it (MATH §0.3).
+//! which that lowers it, as a value and as a jet in time; and the bend from a
+//! value of its message, its range and its step. Each is a function of its
+//! inputs at an instant, which a voice evaluates wherever it needs it (MATH
+//! §0.3).
 //!
 //! Each function documents its error against the law's exact value at its
 //! binary64 inputs, relatively or in the magnitudes of its values; where a
 //! value is subnormal, each rounding adds up to 2⁻¹⁰⁷⁵ more. tests/control.rs
-//! measures each against exact values (`scripts/control_references.py`).
+//! measures each against exact values (`scripts/control_references.py`,
+//! `scripts/lowering_references.py`).
+
+use core::f64::consts::LOG2_E;
 
 use keptone_math::eft::two_product;
 use keptone_math::{MinMax, log2};
 
 use crate::binary64::finite;
+use crate::jet::Jet;
 use crate::steps::{between, lerp, scale_value};
 
 /// The saturation of the firmware's sums of depths, 255/256 (MATH §7.1).
@@ -193,6 +198,29 @@ pub fn saturating_fade(depth_parameter: f64, controllers: Limited) -> Option<f64
     (fade > 0.0 && fade < 1.0).then_some(fade)
 }
 
+/// The fade w of the LFO's delay at which the second evaluation of the depth
+/// of the amplitude modulation ([`modulation`]) meets the room that the EG
+/// bias leaves it, 255/256 − b₂ ([`kept`]), the corner of the depth that the
+/// operator keeps, which a rising fade moves (MATH §7.2, §10.10):
+/// (255/256 − b₂ − c₂)/d₂, c₂ the controllers' depth's second evaluation and
+/// d₂ the [`depth`] of the depth parameter at its scale's nearer end; none
+/// where that lies outside (0, 1), where no fade of a rise reaches it, or
+/// where d₂ is 0. As [`saturating_fade`] finds the saturation at 255/256,
+/// which the room never passes, b₂ being 0 at least.
+///
+/// The room, the difference and the quotient round within u each: the fade
+/// lies within 3u of the exact one relatively, beside d₂'s relative error.
+#[must_use]
+pub fn meeting_fade(depth_parameter: f64, controllers: Limited, bias: Limited) -> Option<f64> {
+    let slope = depth(depth_parameter.clamp(0.0, 99.0));
+    if slope <= 0.0 {
+        return None;
+    }
+    let room = finite(SATURATION - bias.on_scale);
+    let fade = finite(room - controllers.on_scale) / slope;
+    (fade > 0.0 && fade < 1.0).then_some(fade)
+}
+
 /// b of MATH §7.1, the EG bias of the controllers assigned to it
 /// \[AJXS-ROM `MOD_PROCESS_INPUT_SOURCES`\]: the sum of their ranges' depths,
 /// saturating at 255/256, less the sum of their depths x·r, and at least 0,
@@ -333,6 +361,70 @@ pub fn lowering(max_steps: f64, sensitivity: f64, kept: f64) -> f64 {
         f64::MAX.copysign(scale)
     } else {
         finite(scale * -log2(kept))
+    }
+}
+
+/// ΔT of MATH §7.2 as a jet in time on a side of an instant (§10.10), in steps,
+/// steps a sample and steps a sample squared: its value as [`lowering`] gives
+/// it at the LFO's wave ℓ and fade w there, and its slope and curvature from
+/// theirs, `wave` ℓ, ℓ′ and ℓ″ and `fade` w and w′, the fade moving w on a
+/// line: ΔT′ = −S·r′/(r ln 2) and ΔT″ = −S·(r″/r − (r′/r)²)/ln 2, S = Aₘₐₓα/8,
+/// r′ = −M′h + Mℓ′/2 and r″ = M′ℓ′ + Mℓ″/2, h = (1 − ℓ)/2 and M the depth as
+/// [`kept`] holds it within the room that the bias leaves. M′ is d₁w′ below
+/// the corner at which the depth's second evaluation meets that room, and
+/// (d₁ − d₂)w′ from there (MATH §0.7), d₁ the [`depth`] of the depth parameter
+/// and d₂ its depth at its scale's nearer end, so that on the scales the depth
+/// holds still beyond the corner; `above` chooses the side of that corner at
+/// the corner itself, where the second evaluation meets the room within its
+/// rounding. Where r is 0 or less, or S is 0, or neither the depth nor the
+/// wave moves r, ΔT holds its value there.
+///
+/// The value within [`lowering`]'s bound, beside the error e(r) of r, which
+/// [`kept`] documents and which moves it by S·e(r)/(r ln 2). M within the
+/// errors of the depth's two evaluations ([`modulation`]) and u of the room,
+/// their difference and itself; M′ within |w′| times the depths' errors
+/// ([`depth`]) and u of their difference, and u of itself; h within u of
+/// itself. r′ and r″ each within u of each of their terms, those terms'
+/// factors' errors and u of themselves; their quotients by r within u of
+/// themselves and the errors of r′, r″ and r over r; S/ln 2 within 2.5u of
+/// itself, S's rounding, log₂ e's and the product's; and the slope, q₁²,
+/// q₂ − q₁² and the curvature within u of themselves each.
+#[must_use]
+pub fn lowering_jet(
+    (max_steps, sensitivity): (f64, f64),
+    (depth_parameter, controllers, bias): (f64, Limited, Limited),
+    (wave, fade): ([f64; 3], [f64; 2]),
+    above: Option<bool>,
+) -> Jet {
+    let modulated = modulation(depth_parameter, fade[0], controllers);
+    let kept = kept(bias, modulated, wave[0]);
+    let value = lowering(max_steps, sensitivity, kept);
+    let scale = finite(max_steps / 8.0 * sensitivity);
+    if scale == 0.0 || kept <= 0.0 {
+        return Jet::constant(value);
+    }
+    let room = finite(SATURATION - bias.on_scale);
+    let held = modulated.on_scale.at_most(room);
+    let depth_now = finite(held + finite(modulated.value - modulated.on_scale));
+    let first = depth(depth_parameter);
+    let rate = if above.unwrap_or(modulated.on_scale >= room) {
+        finite(first - depth(depth_parameter.clamp(0.0, 99.0)))
+    } else {
+        first
+    };
+    let moving = finite(rate * fade[1]);
+    if moving == 0.0 && (depth_now == 0.0 || (wave[1] == 0.0 && wave[2] == 0.0)) {
+        return Jet::constant(value);
+    }
+    let half = (1.0 - wave[0]) / 2.0;
+    let slope = finite(finite(depth_now * wave[1]) / 2.0 - finite(moving * half));
+    let curvature = finite(finite(moving * wave[1]) + finite(depth_now * wave[2]) / 2.0);
+    let (first_ratio, second_ratio) = (finite(slope / kept), finite(curvature / kept));
+    let logarithmic = finite(scale * LOG2_E);
+    Jet {
+        value,
+        slope: finite(-logarithmic * first_ratio),
+        curvature: finite(-logarithmic * finite(second_ratio - finite(first_ratio * first_ratio))),
     }
 }
 

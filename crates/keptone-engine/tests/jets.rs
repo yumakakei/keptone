@@ -32,7 +32,7 @@ use core::f64::consts::{LN_2, TAU};
 
 use keptone_engine::compile::{CompiledOperator, CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::{Configuration, Normalization, RateKey, ScalingKey};
-use keptone_engine::control::Limited;
+use keptone_engine::control::{Limited, Source, bias, controllers, lowering_jet};
 use keptone_engine::eg::envelope::{Corner, Envelope, Stage};
 use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
@@ -208,6 +208,10 @@ struct Rig {
     lfo: Lfo,
     patch: CompiledPatch,
     streams: Streams,
+    /// The depth of the controllers assigned to the amplitude.
+    amplitude: Limited,
+    /// The EG bias.
+    bias: Limited,
 }
 
 impl Rig {
@@ -223,6 +227,8 @@ impl Rig {
             lfo,
             patch,
             streams,
+            amplitude: NONE,
+            bias: NONE,
         }
     }
 
@@ -236,8 +242,8 @@ impl Rig {
             lfo: &self.lfo,
             note_shift: 0.0,
             pitch_controllers: NONE,
-            amplitude_controllers: NONE,
-            bias: NONE,
+            amplitude_controllers: self.amplitude,
+            bias: self.bias,
             bend: 0.0,
             master_tune: 0.0,
             streams: self.streams,
@@ -375,6 +381,12 @@ fn scenarios() -> Vec<Scenario> {
             vec![("output.carrier_normalization", Value::Choice(2))],
         ),
         scenario("free phases", &free, vec![]),
+        scenario("a tremolo", &tremolo(Wave::Triangle, 70.0, 0.0, (99.0, 3.0)), vec![]),
+        scenario(
+            "a tremolo's fade",
+            &tremolo(Wave::Square, 85.0, 5.0, (99.0, 3.0)),
+            vec![("lfo.scope", Value::Choice(1))],
+        ),
         scenario(
             "an end level at -30 dB",
             &free,
@@ -1316,6 +1328,248 @@ fn a_voice_s_jumps_at_many_discontinuities_a_sample_follow_the_laws_that_it_comp
         "{checked} discontinuities, {most} in a sample at most, at {} bends, {} jumps and {} where the key moves, \
          the worst difference {worst:.3} of its bound",
         kinds[0], kinds[1], kinds[3]
+    );
+}
+
+/// One carrier, OP1, held as [`held`] holds it, its pitch still and its
+/// amplitude moved by an LFO of a wave at a speed and a DELAY, at an AMD and
+/// OP1's AMS.
+fn tremolo(wave: Wave, speed: f64, delay: f64, (depth, sensitivity): (f64, f64)) -> Patch {
+    let mut patch = held(wave, speed, delay);
+    patch.voice.lfo.pitch_depth = value(0.0);
+    patch.voice.pitch_sensitivity = value(0.0);
+    patch.voice.lfo.amplitude_depth = value(depth);
+    patch.voice.operators[0].amplitude_sensitivity = value(sensitivity);
+    patch
+}
+
+/// The jets of a lone carrier's output on either side of an instant at which
+/// its amplitude modulation has a corner or an edge, its pitch and its level
+/// T holding still (MATH §7.2, §10.10): y = g·sin 2πθ, y′ = g′s + 2πgcf and
+/// y″ = g″s + 4πg′cf − 4π²gsf², g = 2^((T − ΔT)/256 − 14), ΔT's jet on each side
+/// by its law ([`lowering_jet`]) at the wave and the fade given there, `above`
+/// the side of its depth's corner where that lies there. The jump, the side
+/// after less the side before, and the magnitudes of its terms.
+fn tremolo_jump(
+    rig: &Rig,
+    (theta, level, speed): (f64, f64, f64),
+    sides: [([f64; 3], [f64; 2]); 2],
+    above: [Option<bool>; 2],
+) -> ([f64; 3], [f64; 3]) {
+    let compiled = &rig.patch.operators[0];
+    let (s, c) = (sin2pi(theta), cos2pi(theta));
+    let jets = core::array::from_fn::<_, 2, _>(|side| {
+        let lowered = lowering_jet(
+            (rig.configuration.am_max_steps, compiled.amplitude_sensitivity),
+            (rig.patch.lfo.amplitude_depth, rig.amplitude, rig.bias),
+            sides[side],
+            above[side],
+        );
+        let gain = (Jet::constant(level) - lowered).gain();
+        let turn = TAU * speed;
+        let terms = [
+            gain.value * s,
+            gain.slope * s,
+            turn * gain.value * c,
+            gain.curvature * s,
+            2.0 * turn * gain.slope * c,
+            -(turn * turn) * gain.value * s,
+        ];
+        (
+            [terms[0], terms[1] + terms[2], terms[3] + terms[4] + terms[5]],
+            [
+                terms[0].abs(),
+                terms[1].abs() + terms[2].abs(),
+                terms[3].abs() + terms[4].abs() + terms[5].abs(),
+            ],
+        )
+    });
+    let [(before, low), (after, high)] = jets;
+    (
+        core::array::from_fn(|part| after[part] - before[part]),
+        core::array::from_fn(|part| low[part] + high[part]),
+    )
+}
+
+/// The LFO's wave ℓ, ℓ′ and ℓ″ and its fade w and w′ on a side of an instant,
+/// which the amplitude modulation takes.
+type Swaying = ([f64; 3], [f64; 2]);
+
+/// An instant inside a sample at which a voice's amplitude modulation has a
+/// corner or an edge: the LFO's laws on either side and the sides of its
+/// depth's corner where that lies there.
+struct Tremor {
+    at: Instant,
+    sides: [Swaying; 2],
+    above: [Option<bool>; 2],
+}
+
+/// The scenarios of the amplitude modulation's corners and edges: [`tremolo`]s
+/// of every wave with a corner or an edge, at AMD 99 and AMS 3 and below them,
+/// rising with the LFO's delay under the depth of a controller, under an EG
+/// bias, beyond the scales and with an AMS that raises the level; each with
+/// the amplitude's controllers' depth and the bias.
+fn tremolo_scenarios() -> Vec<(&'static str, Patch, Limited, Limited)> {
+    let wheel = controllers(&[Source {
+        position: 0.5,
+        range: 60.0,
+    }]);
+    let leaning = bias(&[Source {
+        position: 0.3,
+        range: 80.0,
+    }]);
+    vec![
+        (
+            "a triangle's tremolo",
+            tremolo(Wave::Triangle, 200.0, 0.0, (99.0, 3.0)),
+            NONE,
+            NONE,
+        ),
+        (
+            "a square's tremolo",
+            tremolo(Wave::Square, 200.0, 0.0, (99.0, 3.0)),
+            NONE,
+            NONE,
+        ),
+        (
+            "a saw's tremolo",
+            tremolo(Wave::SawUp, 200.0, 0.0, (80.0, 2.0)),
+            NONE,
+            NONE,
+        ),
+        (
+            "a sample and hold's tremolo",
+            tremolo(Wave::SampleAndHold, 200.0, 0.0, (99.0, 3.0)),
+            NONE,
+            NONE,
+        ),
+        (
+            "a rising tremolo under a wheel",
+            tremolo(Wave::Triangle, 200.0, 5.0, (99.0, 3.0)),
+            wheel,
+            NONE,
+        ),
+        (
+            "a rising tremolo under a bias",
+            tremolo(Wave::SawDown, 200.0, 10.0, (70.0, 2.0)),
+            NONE,
+            leaning,
+        ),
+        (
+            "a rising tremolo beyond the scales",
+            tremolo(Wave::Triangle, 200.0, 5.0, (150.0, 3.5)),
+            wheel,
+            NONE,
+        ),
+        (
+            "a tremolo that raises the level",
+            tremolo(Wave::Square, 200.0, 10.0, (99.0, -1.0)),
+            wheel,
+            leaning,
+        ),
+    ]
+}
+
+/// The instants inside the last sample that a voice integrated at which its
+/// amplitude modulation may bend or jump: the discontinuities of its pitch,
+/// which are the walk's splits at the LFO's corners and edges and at the
+/// fade's, and the corner of the modulation's depth, the LFO's wave and fade
+/// there taken as the voice takes them, at the instant there.
+fn tremors(voice: &Voice, context: &Context<'_>) -> Vec<Tremor> {
+    let side = |moving: Moving| {
+        (
+            [moving.wave, moving.wave_slope, moving.wave_curvature],
+            [moving.fade, moving.fade_slope],
+        )
+    };
+    let mut tremors: Vec<Tremor> = voice
+        .pitch_discontinuities()
+        .iter()
+        .map(|&(at, discontinuity)| Tremor {
+            at,
+            sides: [side(discontinuity.before), side(discontinuity.after)],
+            above: [None; 2],
+        })
+        .collect();
+    if let Some(at) = voice.amplitude_corner() {
+        let moving = voice.moving(at, context).expect("the laws after the corner");
+        let controls = voice.controls(at, context).expect("the LFO's wave and fade");
+        let laws = (
+            [controls.wave, moving.wave_slope, moving.wave_curvature],
+            [controls.fade, moving.fade_slope],
+        );
+        let above = [Some(false), Some(true)];
+        match tremors.iter_mut().find(|tremor| tremor.at == at) {
+            Some(tremor) => tremor.above = above,
+            None => tremors.push(Tremor {
+                at,
+                sides: [laws; 2],
+                above,
+            }),
+        }
+    }
+    tremors
+}
+
+#[test]
+fn a_voice_s_jumps_where_its_amplitude_modulation_bends_or_jumps_follow_the_laws_that_it_composes() {
+    // A lone carrier whose pitch holds still and whose amplitude an LFO moves
+    // (MATH §7.2): its jumps at the wave's corners and edges inside samples,
+    // which are splits of the pitch's walk, at the corners of the fade's
+    // rise, and where the depth meets the room that the bias leaves it, on
+    // the scales and beyond them, against the laws that it composes, each
+    // part within 16u of the magnitudes of its terms, and none elsewhere.
+    let (mut checked, mut kinds, mut worst) = (0, [0; 3], 0.0_f64);
+    for (name, patch, amplitude, leaning) in &tremolo_scenarios() {
+        let first = checked;
+        // The voice's own LFO, whose delay begins at its key-on.
+        let mut rig = Rig::new(&[("lfo.scope", Value::Choice(1))], patch);
+        (rig.amplitude, rig.bias) = (*amplitude, *leaning);
+        rig.configuration.reach = REACH;
+        let context = rig.context();
+        let mut voice = rig.voice();
+        let ratio = rig.patch.operators[0].ratio / RATE;
+        for n in 1..=PITCH_SAMPLES {
+            let (from, at) = (Instant::at(n - 1), Instant::at(n));
+            let before = still(voice.stage(0));
+            voice.advance(from, &context);
+            if before && still(voice.stage(0)) {
+                let mut jumps = 0;
+                for tremor in tremors(&voice, &context) {
+                    let mut values = [(0.0, 0.0); 6];
+                    voice.within(tremor.at.samples_since(from), &mut values, &context);
+                    let level = voice.probe(0, tremor.at, &context).and_then(|probe| probe.level);
+                    let pitch = voice.moving(tremor.at, &context).expect("the laws").pitch;
+                    let speed = frequency(ratio, constant(&rig, 60.0, 0) + pitch);
+                    let values = (values[0].0, level.expect("a level"), speed);
+                    let (expected, magnitudes) = tremolo_jump(&rig, values, tremor.sides, tremor.above);
+                    let got = voice.found().iter().find(|(there, _)| *there == tremor.at).copied();
+                    if expected.iter().all(|&part| part == 0.0) {
+                        assert!(got.is_none(), "{name} at {:?}: a jump where none is", tremor.at);
+                        continue;
+                    }
+                    let (_, jump) = got.unwrap_or_else(|| panic!("{name}: no jump at {:?}", tremor.at));
+                    let bounds = magnitudes.map(|magnitude| 16.0 * U * magnitude);
+                    let what = format!("{name} at {:?}", tremor.at);
+                    worst = worst.at_least(jump_within(jump, expected, bounds, &what));
+                    kinds[usize::from(expected[0] == 0.0) + usize::from(tremor.above[0].is_some())] += 1;
+                    jumps += 1;
+                    checked += 1;
+                }
+                assert_eq!(jumps, voice.found().len(), "{name} at {n}: jumps that no corner gives");
+            }
+            if n == 10 {
+                act_on(&mut voice, Act::On(60.0), at, n, &context);
+            }
+            voice.output(at, &context);
+        }
+        assert!(checked > first, "{name}: no jump checked");
+    }
+    assert!(kinds.iter().all(|&count| count > 0), "kinds {kinds:?}");
+    println!(
+        "{checked} jumps of the amplitude modulation, {} where it jumps, {} where it bends and {} at its depth's \
+         corner, the worst difference {worst:.3} of its bound",
+        kinds[0], kinds[1], kinds[2]
     );
 }
 

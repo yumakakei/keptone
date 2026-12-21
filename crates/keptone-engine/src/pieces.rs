@@ -188,6 +188,12 @@ pub struct Piece {
     /// than its own rounding on a short piece, such as the walk's first piece
     /// of a sample or its last.
     pub depth_rate: f64,
+    /// The LFO's fade w at its start, by the law of the stage that holds its
+    /// middle, which the amplitude modulation takes (MATH §6.4, §7.2).
+    pub fade: f64,
+    /// w's slope a sample on it: 1 over the rise's length within the rise, and
+    /// 0 outside it.
+    pub fade_slope: f64,
     /// ℓ.
     pub shape: Shape,
     /// The LFO's whole periods that it stands for, none where it stands for
@@ -199,7 +205,8 @@ pub struct Piece {
 /// side of the instant (MATH §10.10): in the ratio mode and in the fixed mode,
 /// in octaves and octaves a sample, and the slope of the pitch envelope's level
 /// and the portamento's offset apart, which the rates' key follows under
-/// `scaling.rate_key = frequency` (§2.6).
+/// `scaling.rate_key = frequency` (§2.6); and the LFO's wave ℓ and its fade w
+/// there with their slopes, which the amplitude modulation takes (§7.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moving {
     /// λ in the ratio mode.
@@ -213,6 +220,16 @@ pub struct Moving {
     /// b + G′, the slope of the pitch envelope's level and the portamento's
     /// offset.
     pub moved: f64,
+    /// ℓ.
+    pub wave: f64,
+    /// Its slope a sample.
+    pub wave_slope: f64,
+    /// Its curvature, a sample squared.
+    pub wave_curvature: f64,
+    /// w.
+    pub fade: f64,
+    /// Its slope a sample.
+    pub fade_slope: f64,
 }
 
 /// The LFO's whole periods that a piece stands for (MATH §2.5): the piece lies
@@ -913,7 +930,9 @@ impl Piece {
     /// λ′ = b + G′ + A′ℓ + Aℓ′, and A′ℓ + Aℓ′ in the fixed mode, with the
     /// glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its target, the depth's A′ by
     /// its law ([`Piece::depth_rate`]) and the wave's slope ℓ′, a sine's being
-    /// −2πs·cos 2π(φ₀ + sτ). A piece that stands for whole periods gives its
+    /// −2πs·cos 2π(φ₀ + sτ); and the wave ℓ with its slope and curvature, a
+    /// sine's ℓ″ being (2πs)²·sin 2π(φ₀ + sτ) and a line's 0, and the fade w
+    /// with its slope, w + w′τ. A piece that stands for whole periods gives its
     /// first period's λ with their shift, as its parts take it, which is no
     /// instant's own.
     ///
@@ -921,7 +940,7 @@ impl Piece {
     /// besides; each product and sum rounds within u of itself, and the
     /// sine's cosine within 1.46u, its phase within 3u turns; so that each
     /// term of the slope lies within a few u of itself, and the slope within
-    /// a few u of the terms' magnitudes.
+    /// a few u of the terms' magnitudes; the fade's fused step within u of it.
     #[must_use]
     pub fn jet(&self, samples: f64) -> Moving {
         let (pitch, fixed) = self.at(samples);
@@ -932,12 +951,13 @@ impl Piece {
             -finite(finite((self.glide.abs() + 0.25) * self.rate) * decay).copysign(self.glide)
         };
         let depth = finite(self.depth_slope.mul_add(samples, self.depth));
-        let (wave, wave_slope) = match self.shape {
-            Shape::Constant(value) => (value, 0.0),
-            Shape::Linear { value, slope } => (slope.mul_add(samples, value), slope),
+        let (wave, wave_slope, wave_curvature) = match self.shape {
+            Shape::Constant(value) => (value, 0.0, 0.0),
+            Shape::Linear { value, slope } => (slope.mul_add(samples, value), slope, 0.0),
             Shape::Sine { turns, step } => {
                 let turns = turns_after(turns, step, samples);
-                (-sin2pi(turns), finite(-TAU * step) * cos2pi(turns))
+                let (sine, speed) = (sin2pi(turns), finite(TAU * step));
+                (-sine, finite(-TAU * step) * cos2pi(turns), finite(speed * speed) * sine)
             }
         };
         let lfo = finite(finite(self.depth_rate * wave) + finite(depth * wave_slope));
@@ -948,6 +968,11 @@ impl Piece {
             fixed,
             fixed_slope: lfo,
             moved,
+            wave,
+            wave_slope,
+            wave_curvature,
+            fade: finite(self.fade_slope.mul_add(samples, self.fade)),
+            fade_slope: self.fade_slope,
         }
     }
 
@@ -1662,6 +1687,17 @@ impl Fade {
         }
     }
 
+    /// w's slope a sample on a piece whose middle lies so many samples on: 1
+    /// over the rise's length within the rise, and 0 outside it, the stage
+    /// taken as [`Fade::at`] takes it.
+    fn slope(&self, middle: f64) -> f64 {
+        if middle >= self.full || middle < self.rise || self.length <= 0.0 {
+            0.0
+        } else {
+            finite(1.0 / self.length)
+        }
+    }
+
     /// The samples to where w reaches a fade within its rise, none where it
     /// does not.
     fn reaching(&self, fade: f64) -> Option<f64> {
@@ -1669,6 +1705,14 @@ impl Fade {
             .then(|| (fade - self.from).mul_add(self.length, self.rise))
             .filter(|samples| *samples < self.full)
     }
+}
+
+/// The samples from an instant to where the LFO's fade w reaches a value within
+/// its rise, as the walk from that instant takes the fade, none where the fade
+/// does not rise to it there (MATH §6.4).
+#[must_use]
+pub fn reaching(lfo: &Lfo, from: Instant, fade: f64) -> Option<f64> {
+    Fade::new(lfo.fading(from)).reaching(fade)
 }
 
 /// The parts of the sample that runs one engine sample from an instant, as the
@@ -1906,6 +1950,8 @@ fn pieces_of(
             depth,
             depth_slope,
             depth_rate,
+            fade: fade.at(samples, middle),
+            fade_slope: fade.slope(middle),
             shape: grid.shape(signals.lfo, signals.wave, cell, samples),
             periods: whole.map(|(_, _, periods)| periods),
         };
@@ -1952,9 +1998,9 @@ pub struct Discontinuity {
     pub samples: f64,
     /// What λ does there.
     pub split: Split,
-    /// λ and its slope just before it.
+    /// λ and its slope just before it, with the LFO's wave and fade.
     pub before: Moving,
-    /// λ and its slope just after it.
+    /// λ and its slope just after it, with the LFO's wave and fade.
     pub after: Moving,
 }
 
@@ -1970,7 +2016,8 @@ const BEYOND: f64 = 1.0 / 1024.0;
 /// corners of its fade and of its depth; λ and its slope on either side, the
 /// law of the piece before at its end and the law of the piece after at its
 /// start ([`Piece::jet`]), the value of the side after on both sides where λ
-/// does not jump there ([`Split`]). The walk goes on 1/1024 of a sample past
+/// does not jump there ([`Split`]), and the LFO's wave and fade likewise, the
+/// wave's value the side after's but at an edge, and the fade's everywhere. The walk goes on 1/1024 of a sample past
 /// the sample's end, so that a discontinuity at its end is found as the others
 /// are, whole periods not taken together. It takes no depth's line, which
 /// its jets do not take, so that a line beyond binary64 within the sample or
@@ -2003,7 +2050,9 @@ pub fn discontinuities(from: Instant, signals: &Signals<'_>, limit: u64, mut vis
                 }
                 if !split.edge {
                     ending.fixed = after.fixed;
+                    ending.wave = after.wave;
                 }
+                ending.fade = after.fade;
                 visit(Discontinuity {
                     samples,
                     split,

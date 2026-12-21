@@ -137,6 +137,8 @@ fn pieces_within_their_bound() {
             depth,
             depth_slope,
             depth_rate: depth_slope,
+            fade: 1.0,
+            fade_slope: 0.0,
             shape,
             periods,
         };
@@ -224,6 +226,8 @@ fn a_sine_takes_the_parts_that_math_gives() {
             depth: 1.0,
             depth_slope: 0.0,
             depth_rate: 0.0,
+            fade: 1.0,
+            fade_slope: 0.0,
             shape: Shape::Sine {
                 turns: 0.0,
                 step: 49.25 / rate,
@@ -250,6 +254,8 @@ fn a_sine_takes_the_parts_that_math_gives() {
         depth: 0.5,
         depth_slope: 1e-3,
         depth_rate: 1e-3,
+        fade: 1.0,
+        fade_slope: 0.0,
         shape: Shape::Constant(-1.0),
         periods: None,
     };
@@ -1513,6 +1519,16 @@ struct Sided {
     /// The glissando's key heard on the side, in keys from its target, 0
     /// without one.
     heard: f64,
+    /// ℓ, ℓ′ and ℓ″ by the law of the LFO's cell on the side, the sine's ℓ″
+    /// (2πs)²·sin 2π(φ + sΔ) and the lines' 0.
+    wave: [f64; 3],
+    /// The bounds of the differences between a piece's ℓ, ℓ′ and ℓ″ there and
+    /// these: 2π, 2π·2πs and 2π·(2πs)² times the bound of the phase, and 8u
+    /// of each besides.
+    wave_bounds: [f64; 3],
+    /// The fade w at the instant and its slope on the side, 1 over the rise's
+    /// length while it rises there.
+    fade: [f64; 2],
 }
 
 impl Voice {
@@ -1584,6 +1600,53 @@ impl Voice {
         };
         let amplitude = self.sensitivity * limited.value;
         let amplitude_slope = self.sensitivity * depth_slope * fade_slope;
+        let (cell, [wave, wave_slope, wave_curvature], moving) = self.wave_sided(at, side);
+        let between = at.samples_since(side);
+        let lfo = amplitude * wave;
+        let lfo_terms = [amplitude_slope * wave, amplitude * wave_slope];
+        let fixed_slope = lfo_terms[0] + lfo_terms[1];
+        let carrying = 8.0 * U * amplitude.abs() * (1.0 + (moving * between).abs());
+        let magnitude = level.abs() + porta.abs() + 0.25 + amplitude.abs() * 8.0;
+        let speeds =
+            pitch_slope.abs() + rate * (porta.abs() + 0.25) + core::f64::consts::TAU * amplitude.abs() * moving;
+        let value_bound = 64.0 * U * magnitude + 8.0 * U * (elapsed(at) + 1.0) * speeds + carrying;
+        let omega = core::f64::consts::TAU * moving;
+        let bending = if self.wave == Wave::Sine {
+            amplitude.abs() * omega * omega
+        } else {
+            0.0
+        };
+        let terms = pitch_slope.abs() + glide_slope.abs() + lfo_terms[0].abs() + lfo_terms[1].abs();
+        let bend = glide_bend + bending + 2.0 * (amplitude_slope * wave_slope).abs();
+        let slope_bound = 64.0 * U * terms
+            + 8.0 * U * (elapsed(at) + 1.0) * bend
+            + bending * (6.0 * U / moving.at_least(U) + 8.0 * U * (1.0 + (moving * between).abs()));
+        let phase = 8.0 * U * (1.0 + moving * (between.abs() + 1.0)) + 4.0 * U * elapsed(at) * moving;
+        let omega = core::f64::consts::TAU * moving;
+        let tau = core::f64::consts::TAU;
+        Sided {
+            pitch: level + porta + lfo,
+            fixed: lfo,
+            slope: pitch_slope + glide_slope + fixed_slope,
+            fixed_slope,
+            value_bound,
+            slope_bound,
+            cell,
+            heard,
+            wave: [wave, wave_slope, wave_curvature],
+            wave_bounds: [
+                tau * phase + 8.0 * U,
+                tau * omega * phase + 8.0 * U * wave_slope.abs(),
+                tau * omega * omega * phase + 8.0 * U * wave_curvature.abs(),
+            ],
+            fade: [self.lfo.fade(at), fade_slope],
+        }
+    }
+    /// The LFO's cell on the side of an instant where another instant lies,
+    /// and ℓ, ℓ′ and ℓ″ by the law of that cell at the phase there carried to
+    /// the instant, with the step that moves the phase, 0 where it stands
+    /// still (see [`Voice::sided`]).
+    fn wave_sided(&self, at: Instant, side: Instant) -> (u64, [f64; 3], f64) {
         let step = self.lfo.step();
         let still = step <= 0.0 || step >= 9_007_199_254_740_992.0;
         let turns = self.lfo.turns(side);
@@ -1606,36 +1669,14 @@ impl Voice {
             Wave::SampleAndHold => (self.lfo.held(self.lfo.draws(side)), 0.0),
             Wave::Sine => (-sin2pi(carried), -core::f64::consts::TAU * step * cos2pi(carried)),
         };
-        let lfo = amplitude * wave;
-        let lfo_terms = [amplitude_slope * wave, amplitude * wave_slope];
-        let fixed_slope = lfo_terms[0] + lfo_terms[1];
-        let moving = if still { 0.0 } else { step };
-        let carrying = 8.0 * U * amplitude.abs() * (1.0 + (moving * between).abs());
-        let magnitude = level.abs() + porta.abs() + 0.25 + amplitude.abs() * 8.0;
-        let speeds =
-            pitch_slope.abs() + rate * (porta.abs() + 0.25) + core::f64::consts::TAU * amplitude.abs() * moving;
-        let value_bound = 64.0 * U * magnitude + 8.0 * U * (elapsed(at) + 1.0) * speeds + carrying;
-        let omega = core::f64::consts::TAU * moving;
-        let bending = if self.wave == Wave::Sine {
-            amplitude.abs() * omega * omega
+        let turning = core::f64::consts::TAU * step;
+        let wave_curvature = if self.wave == Wave::Sine && !still {
+            turning * turning * sin2pi(carried)
         } else {
             0.0
         };
-        let terms = pitch_slope.abs() + glide_slope.abs() + lfo_terms[0].abs() + lfo_terms[1].abs();
-        let bend = glide_bend + bending + 2.0 * (amplitude_slope * wave_slope).abs();
-        let slope_bound = 64.0 * U * terms
-            + 8.0 * U * (elapsed(at) + 1.0) * bend
-            + bending * (6.0 * U / moving.at_least(U) + 8.0 * U * (1.0 + (moving * between).abs()));
-        Sided {
-            pitch: level + porta + lfo,
-            fixed: lfo,
-            slope: pitch_slope + glide_slope + fixed_slope,
-            fixed_slope,
-            value_bound,
-            slope_bound,
-            cell,
-            heard,
-        }
+        let moving = if still { 0.0 } else { step };
+        (cell, [wave, wave_slope, wave_curvature], moving)
     }
 }
 
@@ -1708,6 +1749,16 @@ fn compared(discontinuity: &Discontinuity, [left, right]: [&Sided; 2], at: Insta
             right.slope - right.fixed_slope,
             out,
         ),
+        ("ℓ before", ending.wave, left.wave[0], left.wave_bounds[0]),
+        ("ℓ after", starting.wave, right.wave[0], right.wave_bounds[0]),
+        ("ℓ′ before", ending.wave_slope, left.wave[1], left.wave_bounds[1]),
+        ("ℓ′ after", starting.wave_slope, right.wave[1], right.wave_bounds[1]),
+        ("ℓ″ before", ending.wave_curvature, left.wave[2], left.wave_bounds[2]),
+        ("ℓ″ after", starting.wave_curvature, right.wave[2], right.wave_bounds[2]),
+        ("w before", ending.fade, left.fade[0], 16.0 * U),
+        ("w after", starting.fade, right.fade[0], 16.0 * U),
+        ("w′ before", ending.fade_slope, left.fade[1], 4.0 * U * left.fade[1]),
+        ("w′ after", starting.fade_slope, right.fade[1], 4.0 * U * right.fade[1]),
     ] {
         let error = (got - expected).abs();
         assert!(
@@ -1753,6 +1804,13 @@ fn checked_discontinuities(voice: &Voice, from: Instant, found: &[Discontinuity]
             "a discontinuity at {samples} of the sample from {from:?}, after one at {previous}"
         );
         let at = from.after(samples).expect("an instant within the sample");
+        // The LFO's wave the same on both sides but at an edge, and its fade
+        // the same always, bit for bit.
+        let (ending, starting) = (discontinuity.before, discontinuity.after);
+        if !discontinuity.split.edge {
+            assert_eq!(ending.wave.to_bits(), starting.wave.to_bits(), "ℓ at {at:?}");
+        }
+        assert_eq!(ending.fade.to_bits(), starting.fade.to_bits(), "w at {at:?}");
         let length = samples - previous;
         let sliver = apart(at);
         let pieces = (length > sliver)
