@@ -33,7 +33,7 @@ use core::f64::consts::{LN_2, TAU};
 use keptone_engine::compile::{CompiledOperator, CompiledPart, CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::{Configuration, Normalization, RateKey, ScalingKey};
 use keptone_engine::control::{Limited, Source, bias, controllers, lowering_jet};
-use keptone_engine::eg::envelope::{Corner, Envelope, Stage};
+use keptone_engine::eg::envelope::{Corner, Crossing, Envelope, Stage};
 use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
 use keptone_engine::graph::components;
@@ -733,6 +733,8 @@ fn corner_scenarios() -> Vec<Scenario> {
     jumps.voice.operators[0].envelope.levels = [value(99.0), value(20.0), value(99.0), value(0.0)];
     let two = fast(patch(32, [99.0, 90.0, 0.0, 0.0, 0.0, 0.0], true));
     let stack = fast(patch(1, [99.0, 85.0, 0.0, 0.0, 0.0, 0.0], true));
+    let mut crossed = fast(patch(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], true));
+    crossed.voice.operators[0].envelope.levels = [value(99.0), value(40.0), value(70.0), value(0.0)];
     let scenario = |name, patch: Patch| Scenario {
         name,
         patch,
@@ -754,6 +756,10 @@ fn corner_scenarios() -> Vec<Scenario> {
             ..scenario("two carriers by their count", two)
         },
         scenario("a stack", stack),
+        Scenario {
+            changes: vec![("eg.end_db", Value::Number(decibels_at(3000.0)))],
+            ..scenario("an end level crossed", crossed)
+        },
     ]
 }
 
@@ -766,14 +772,12 @@ fn mirrored(rig: &Rig, mirrors: &[Option<Mirror>], from: Instant, keys: &Keys) -
             let parameters = &rig.patch.operators[k].envelope;
             let settings = &rig.configuration.envelope;
             let offset = mirror.offset;
-            mirror.envelope.corners(
-                from,
-                keys,
-                parameters,
-                settings,
-                |_| offset,
-                |corner| corners.push((k, corner)),
-            );
+            let end = end_level(rig.configuration.end_db);
+            mirror
+                .envelope
+                .corners(from, keys, parameters, settings, (|_| offset, Some(end)), |corner| {
+                    corners.push((k, corner));
+                });
         }
     }
     corners
@@ -784,7 +788,8 @@ fn mirrored(rig: &Rig, mirrors: &[Option<Mirror>], from: Instant, keys: &Keys) -
 /// with the magnitudes of their terms: each audible operator's θ there from the
 /// voice ([`Voice::within`]), its frequency from its pitch, which holds still,
 /// and its level on either side, its first corner's before and its last's
-/// after, or its mirror's run up to there.
+/// after, or its mirror's run up to there; where its level crosses the end
+/// level there, silent on the side below it and sounding on the side above.
 fn sides_of(
     rig: &Rig,
     algorithm: u8,
@@ -810,8 +815,22 @@ fn sides_of(
                 .expect("a probe");
             let f = frequency(rig.patch.operators[k].ratio / RATE, probe.pitch);
             let mut own = group.iter().filter(|(index, _)| *index == k).map(|(_, corner)| corner);
+            let crossing = group
+                .iter()
+                .filter(|(index, _)| *index == k)
+                .find_map(|(_, corner)| corner.crossing);
             let levels = if let Some(first) = own.next() {
-                [first.before, own.next_back().unwrap_or(first).after]
+                let mut levels = [first.before, own.next_back().unwrap_or(first).after];
+                if let Some(way) = crossing {
+                    let below = usize::from(way == Crossing::Falling);
+                    let end = end_level(rig.configuration.end_db);
+                    levels[below] = None;
+                    levels[1 - below] = levels[1 - below].map(|level| Jet {
+                        value: level.value.at_least(end),
+                        ..level
+                    });
+                }
+                levels
             } else {
                 let mut there = mirror.envelope;
                 let parameters = &rig.patch.operators[k].envelope;
@@ -827,10 +846,13 @@ fn sides_of(
 }
 
 /// The kind of a corner whose two sides sound: 0 where its slope changes, 1
-/// where its value jumps, 2 at a knee, its slope the same on either side.
+/// where its value jumps, 2 at a knee, its slope the same on either side, and 3
+/// where its level crosses the end level, the gain jumping.
 fn kind(corner: &Corner) -> Option<usize> {
     let (before, after) = (corner.before?, corner.after?);
-    Some(if before.value.to_bits() != after.value.to_bits() {
+    Some(if corner.crossing.is_some() {
+        3
+    } else if before.value.to_bits() != after.value.to_bits() {
         1
     } else if before.slope.to_bits() == after.slope.to_bits() {
         2
@@ -889,8 +911,9 @@ fn mirror_act(rig: &Rig, mirrors: &mut [Option<Mirror>], act: Act, at: Instant) 
 #[test]
 fn a_voice_s_jumps_inside_its_samples_follow_the_laws_that_it_composes() {
     let (mut checked, mut still, mut worst) = (0, 0, 0.0_f64);
-    // Corners whose slope changes, whose value jumps, and knees.
-    let mut kinds = [0; 3];
+    // Corners whose slope changes, whose value jumps, knees and crossings of
+    // the end level.
+    let mut kinds = [0; 4];
     for scenario in corner_scenarios() {
         let algorithm = scenario.patch.voice.algorithm.number();
         let mut rig = Rig::new(&scenario.changes, &scenario.patch);
@@ -958,9 +981,9 @@ fn a_voice_s_jumps_inside_its_samples_follow_the_laws_that_it_composes() {
         "{checked} jumps, {still} corners without one, kinds {kinds:?}"
     );
     println!(
-        "{checked} jumps inside samples, at {} kinks, {} jumps of the level and {} knees, {still} corners without \
-         one, the worst difference {worst:.3} of its bound",
-        kinds[0], kinds[1], kinds[2]
+        "{checked} jumps inside samples, at {} kinks, {} jumps of the level, {} knees and {} crossings of the end \
+         level, {still} corners without one, the worst difference {worst:.3} of its bound",
+        kinds[0], kinds[1], kinds[2], kinds[3]
     );
 }
 
@@ -2248,6 +2271,80 @@ fn engine_in(reach: usize, patch: &Patch, changes: &[(&str, Value)], others: &[P
     let mut part = Part::initial(true);
     part.patch = patch.clone();
     (Engine::prepared(configuration, &[part]).expect("an engine"), compiled)
+}
+
+#[test]
+fn a_voice_finds_no_crossing_of_the_end_level_while_a_change_s_ramp_moves_its_offset() {
+    // One carrier falling fast through segment 1 under an end level of T
+    // 3072, its output level turned to silence early in the fall over a glide
+    // of 20 000.37 samples, slow beside the fall: T = E + O falls below the end
+    // level long before the ramp's end, where its gain falls to 0, and the voice finds no
+    // discontinuity there, where a change's ramp moves the offset (MATH
+    // §10.10), nor at the ramp's end, where it is silent already.
+    let mut falling = patch(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], true);
+    let envelope = &mut falling.voice.operators[0].envelope;
+    envelope.rates = [value(99.0), value(80.0), value(99.0), value(99.0)];
+    envelope.levels = [value(99.0), value(0.0), value(0.0), value(0.0)];
+    let glide = 20_000.37;
+    let mut rig = Rig::new(
+        &[
+            ("param.level_glide_s", Value::Number(glide / RATE)),
+            ("eg.end_db", Value::Number(decibels_at(3072.0))),
+        ],
+        &falling,
+    );
+    rig.configuration.reach = REACH;
+    let mut quiet = falling.clone();
+    quiet.voice.operators[0].output_level = value(0.0);
+    let quiet = CompiledPatch::new(&quiet, &Function::initial(), &rig.configuration);
+    let contexts = [
+        rig.context(),
+        Context {
+            patch: &quiet,
+            ..rig.context()
+        },
+    ];
+    let mut voice = rig.voice();
+    let (mut current, mut gains) = (0, Vec::new());
+    // The change, early in segment 1's fall.
+    let change = 40_u64;
+    for n in 1..=20_300_u64 {
+        let (from, at) = (Instant::at(n - 1), Instant::at(n));
+        voice.advance(from, &contexts[current]);
+        if (change + 1..=change + 20_001).contains(&n) {
+            assert!(voice.found().is_empty(), "a jump at {n}: {:?}", voice.found());
+            gains.push(voice.probe(0, at, &contexts[current]).map_or(0.0, |probe| probe.gain));
+        }
+        if n == 10 {
+            act_on(&mut voice, Act::On(60.0), at, n, &contexts[current]);
+        }
+        if n == change {
+            voice.change(at, &contexts[0], &contexts[1]);
+            current = 1;
+        }
+        voice.output(at, &contexts[current]);
+    }
+    // The gain sounds after the change and has fallen to 0 long before the
+    // ramp's end.
+    assert!(gains[0] > 0.0, "{gains:?}");
+    let silent = gains.iter().position(|&gain| gain == 0.0).expect("silent");
+    assert!(silent < 500, "silent {silent} samples after the change");
+    println!("the gain 0 from {} samples after the change", silent + 1);
+}
+
+#[test]
+fn an_engine_adds_the_residuals_where_its_operators_cross_the_end_level() {
+    // Two carriers under an end level that their attacks, their segments and
+    // their releases cross inside samples (MATH §4.6, §10.10): the engine's
+    // output the one at reach 0 with the residuals of its voices' jumps added,
+    // those at the crossings among them.
+    let mut crossed = fast(patch(32, [99.0, 90.0, 0.0, 0.0, 0.0, 0.0], true));
+    crossed.voice.operators[0].envelope.levels = [value(99.0), value(40.0), value(70.0), value(0.0)];
+    let changes = [("eg.end_db", Value::Number(decibels_at(3000.0)))];
+    let events = [(5, on(60, 100.0)), (900, off(60)), (1000, on(64, 90.0))];
+    let jumps = assert_corrected_in(&crossed, &events, (&changes, &[]), 2000);
+    let inside = jumps.iter().filter(|(at, _)| at.fraction() > 0.0).count();
+    assert!(inside > 4, "{inside} jumps inside samples");
 }
 
 #[test]

@@ -63,9 +63,10 @@ use super::{FLOOR, KNEE, RateLaw, attack, attack_progress, attack_slopes_below, 
 pub const ENDS: usize = 4;
 
 /// The most corners of an envelope's level within one sample (MATH §10.10):
-/// the [`ENDS`] ends of its segments, and the knee and the arrival of each of
-/// the pieces of law before, between and after them.
-pub const CORNERS: usize = 3 * ENDS + 2;
+/// the [`ENDS`] ends of its segments, and the knee, the crossing of the end
+/// level and the arrival of each of the pieces of law before, between and
+/// after them.
+pub const CORNERS: usize = 4 * ENDS + 3;
 
 /// A corner of an envelope's level inside a sample, which a voice's output
 /// takes as a discontinuity (MATH §10.10): its instant, and T's jet on either
@@ -74,7 +75,9 @@ pub const CORNERS: usize = 3 * ENDS + 2;
 /// starts, a rise jumping as §4.3 says, or where the level goes on by the
 /// segment's law into the hold or the rest; where a fall or an attack reaches
 /// its target within its piece of law, its slope and curvature falling to 0;
-/// or where an attack passes its knee, its curvature jumping.
+/// where an attack passes its knee, its curvature jumping; or where its level
+/// crosses the end level of `eg.end_db` within its piece of law, T the same
+/// on either side and the operator's gain 0 on the side below (MATH §4.6).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Corner {
     /// Its instant.
@@ -83,7 +86,23 @@ pub struct Corner {
     pub before: Option<Jet>,
     /// T's jet just after it.
     pub after: Option<Jet>,
+    /// Where its level crosses the end level there, which way.
+    pub crossing: Option<Crossing>,
 }
+
+/// The way in which an envelope's level crosses the end level of
+/// `eg.end_db` (MATH §4.6, §10.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Crossing {
+    /// Falling below it: the operator sounds just before and not just after.
+    Falling,
+    /// Rising above it: the operator sounds just after and not just before.
+    Rising,
+}
+
+/// Where a run takes the corners of a level: the end level, where it takes
+/// the crossings of it besides, and what visits each corner.
+type Taking<'a> = Option<(Option<f64>, &'a mut dyn FnMut(Corner))>;
 
 /// The side of a progress on which a law's slope and curvature are taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +220,25 @@ impl Law {
             Self::Rise { from, to } if from < KNEE && KNEE < to => {
                 let knee = attack_progress(from, KNEE);
                 (knee < attack_progress(from, to)).then_some(knee)
+            }
+            Self::Still(_) | Self::Fall { .. } | Self::Rise { .. } => None,
+        }
+    }
+
+    /// The progress at which its level crosses a level within it, before its
+    /// arrival, and which way (MATH §4.6, §10.10): a fall's T₀ − L where it
+    /// starts above L and falls to a target below it or on toward −∞, within u
+    /// of itself beside its levels' errors as [`Law::arrival`]'s; an attack's as
+    /// [`attack_progress`] gives it where it starts below L and its target lies
+    /// above; none for a still level, and none where it starts or ends at L, as
+    /// the operator's gain then jumps at its segment's start or nowhere.
+    fn crossing(self, level: f64) -> Option<(f64, Crossing)> {
+        match self {
+            Self::Fall { from, to } if from > level && to.is_none_or(|to| to < level) => {
+                Some((finite(from - level), Crossing::Falling))
+            }
+            Self::Rise { from, to } if from < level && level < to => {
+                Some((attack_progress(from, level), Crossing::Rising))
             }
             Self::Still(_) | Self::Fall { .. } | Self::Rise { .. } => None,
         }
@@ -416,11 +454,14 @@ impl Envelope {
     /// The corners of its piece of law at instants after one and up to
     /// another, in their order, calling `visit` with each, T on either side at
     /// the offset there (MATH §10.10): where an attack passes its knee before
-    /// it reaches its target, and where a fall or an attack reaches its
-    /// target, at their progresses, a fall's T₀ − Tₜ and an attack's as
-    /// [`attack_progress`] gives them, each only before its segment's end's
-    /// progress, whose corner is the end's ([`Envelope::next_corner`]), and
-    /// after the progress that its piece had made by its start. A corner's
+    /// it reaches its target, where a fall or an attack reaches its target,
+    /// and where it crosses the end level `end`, where that is given, as it is
+    /// where the offset holds still over the instants, at their progresses, a
+    /// fall's T₀ − Tₜ and an attack's as [`attack_progress`] gives them, Tₜ the
+    /// target or the end level less the offset's move since the segment's
+    /// start (MATH §4.6), each only before its segment's
+    /// end's progress, whose corner is the end's ([`Envelope::next_corner`]),
+    /// and after the progress that its piece had made by its start. A corner's
     /// instant is found as [`Envelope::end`] finds its segment's end's: the
     /// progress left from its piece's start over its step.
     pub fn inside(
@@ -428,11 +469,25 @@ impl Envelope {
         after: Instant,
         until: Instant,
         offset: impl Fn(Instant) -> f64,
+        end: Option<f64>,
         mut visit: impl FnMut(Corner),
     ) {
         let law = self.piece.law;
         let made = finite(self.piece.base + self.piece.low);
-        for progress in [law.knee(), law.arrival()].into_iter().flatten() {
+        let crossing = end.and_then(|end| law.crossing(finite(end - (offset(after) - self.offset))));
+        let mut corners = [
+            law.knee().map(|progress| (progress, None)),
+            crossing.map(|(progress, way)| (progress, Some(way))),
+            law.arrival().map(|progress| (progress, None)),
+        ];
+        // The knee and the crossing may come in either order, the arrival
+        // after both.
+        if let [Some((knee, _)), Some((crossed, _)), _] = corners
+            && crossed < knee
+        {
+            corners.swap(0, 1);
+        }
+        for (progress, crossing) in corners.into_iter().flatten() {
             if progress <= made || self.piece.end.is_some_and(|end| progress >= end) {
                 continue;
             }
@@ -447,6 +502,7 @@ impl Envelope {
                 at,
                 before: self.jet_of(progress, offset, Side::Before),
                 after: self.jet_of(progress, offset, Side::After),
+                crossing,
             });
         }
     }
@@ -479,7 +535,15 @@ impl Envelope {
             Stage::Segment(0 | 1) => self.jet_of(0.0, offset, Side::After),
             Stage::Segment(_) | Stage::Held | Stage::Resting => self.jet_of(progress, offset, Side::After),
         };
-        Some((end, Corner { at, before, after }))
+        Some((
+            end,
+            Corner {
+                at,
+                before,
+                after,
+                crossing: None,
+            },
+        ))
     }
 
     /// The instant at which its segment ends, where the DX7's level has reached
@@ -512,7 +576,8 @@ impl Envelope {
     /// segment that ends by then ends, [`ENDS`] at most, `ends` taking each end
     /// in their order; and where `corners` is given, it takes the corners of
     /// the level on the way, in their order (MATH §10.10): those of each piece
-    /// of law after `from` ([`Envelope::inside`]), and each end's
+    /// of law after `from` ([`Envelope::inside`]), its crossings of the end
+    /// level beside it among them where that is given, and each end's
     /// ([`Envelope::next_corner`]).
     #[expect(clippy::too_many_arguments, reason = "a sample's run takes all that it depends on")]
     fn closed(
@@ -524,7 +589,7 @@ impl Envelope {
         settings: &Settings,
         offset: &impl Fn(Instant) -> f64,
         ends: &mut impl FnMut(End),
-        mut corners: Option<&mut dyn FnMut(Corner)>,
+        mut corners: Taking<'_>,
     ) {
         let mut after = from;
         for _ in 0..ENDS {
@@ -532,8 +597,8 @@ impl Envelope {
                 break;
             };
             let there = offset(end);
-            if let Some(visit) = corners.as_mut() {
-                self.inside(after, end, offset, &mut **visit);
+            if let Some((cut, visit)) = corners.as_mut() {
+                self.inside(after, end, offset, *cut, &mut **visit);
                 if let Some((ended, corner)) = self.ended(parameters, settings, key, there) {
                     visit(corner);
                     ends(ended);
@@ -543,8 +608,8 @@ impl Envelope {
             }
             after = end;
         }
-        if let Some(visit) = corners.as_mut() {
-            self.inside(after, to, offset, &mut **visit);
+        if let Some((cut, visit)) = corners.as_mut() {
+            self.inside(after, to, offset, *cut, &mut **visit);
         }
     }
 
@@ -552,16 +617,19 @@ impl Envelope {
     /// the rates' key over it, `keys`, in their order, as [`Envelope::run`]
     /// runs it by its closed form, calling `visit` with each, T on either side
     /// at the offset that a segment starting at an instant within it takes
-    /// (MATH §10.10): true where the key holds still over the sample at the
-    /// key at which its piece's speed was taken; false, and none, elsewhere,
-    /// where the run drives it or takes its fallback. It leaves itself as it is.
+    /// (MATH §10.10), and where the end level `end` is given, as it is where
+    /// the offset holds still over the sample, its crossings of it within its
+    /// pieces of law ([`Envelope::inside`]): true where the key holds still
+    /// over the sample at the key at which its piece's speed was taken; false,
+    /// and none, elsewhere, where the run drives it or takes its fallback. It
+    /// leaves itself as it is.
     pub fn corners(
         &self,
         from: Instant,
         keys: &Keys,
         parameters: &Parameters,
         settings: &Settings,
-        offset: impl Fn(Instant) -> f64,
+        (offset, end): (impl Fn(Instant) -> f64, Option<f64>),
         mut visit: impl FnMut(Corner),
     ) -> bool {
         let Some(key) = keys.still().filter(|&key| finite(key - self.piece.key) == 0.0) else {
@@ -577,7 +645,7 @@ impl Envelope {
             settings,
             &offset,
             &mut |_| {},
-            Some(&mut visit),
+            Some((end, &mut visit)),
         );
         true
     }

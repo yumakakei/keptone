@@ -57,6 +57,7 @@ use crate::configuration::{
 };
 use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation};
 use crate::eg::end_level;
+use crate::eg::envelope::Crossing;
 use crate::eg::envelope::{self, CORNERS, Corner, ENDS, End, Envelope, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
 use crate::jet::Jet;
@@ -301,16 +302,21 @@ impl LevelRamp {
     }
 }
 
-/// Which of an operator's ramps end at an instant, and for each, whether a jet
-/// there is taken on the side before its end or on the side after (MATH §4.7,
-/// §8.5, §10.10); none for a ramp that does not end there, whose side its
-/// progress gives.
+/// Which of an operator's laws change at an instant, and for each, on which
+/// side of it a jet there is taken (MATH §4.6, §4.7, §8.5, §10.10): of its
+/// switch's ramp and of the ramp of its offset that a change made, whether it
+/// is the side before the ramp's end, none for a ramp that does not end there,
+/// whose side its progress gives; and where its T crosses the end level of
+/// `eg.end_db` there, whether it sounds on the side, the one above, none
+/// where it does not cross it there, where T itself decides.
 #[derive(Debug, Clone, Copy, Default)]
-struct Ends {
+struct Sides {
     /// Its switch's ramp's (§8.5).
     switch: Option<bool>,
     /// The ramp of its offset that a change made (§4.7).
-    level: Option<bool>,
+    offset: Option<bool>,
+    /// The end level's (§4.6).
+    sounding: Option<bool>,
 }
 
 /// What a voice keeps of each operator.
@@ -965,7 +971,7 @@ impl State {
         operator: &Operator,
         at: Instant,
         motion: Motion,
-        (moving, own, above, ending): (Moving, bool, Option<bool>, Ends),
+        (moving, own, above, ending): (Moving, bool, Option<bool>, Sides),
         context: &Context<'_>,
         level: impl FnOnce(f64) -> Option<Jet>,
     ) -> Option<(Jet, Jet)> {
@@ -998,7 +1004,7 @@ impl State {
             return None;
         }
         let level = self
-            .offset_jet((k, operator), at, motion, context, ending.level)
+            .offset_jet((k, operator), at, motion, context, ending.offset)
             .and_then(|offset| {
                 let level = level(offset.value)?;
                 if offset.slope == 0.0 {
@@ -1009,7 +1015,12 @@ impl State {
                     ..level
                 })
             });
-        let Some(level) = level.filter(|level| level.value >= end_level(configuration.end_db)) else {
+        let sounds = |level: &Jet| {
+            ending
+                .sounding
+                .unwrap_or(level.value >= end_level(configuration.end_db))
+        };
+        let Some(level) = level.filter(sounds) else {
             return Some((phase, Jet::ZERO));
         };
         let lfo = self.lfo(context);
@@ -1376,7 +1387,15 @@ fn run_operators(
         let offset = |at| state.offset_at(k, at, start, context).unwrap_or(SILENT);
         let (parameters, settings) = (&compiled.envelope, &configuration.envelope);
         if let Some(corners) = corners.as_deref_mut() {
-            envelope.corners(from, keys, parameters, settings, offset, |corner| {
+            // The crossings of the end level, where the operator sounds and its
+            // offset holds still over the sample, no change's ramp moving it.
+            let operator = &state.operators[k];
+            let still = operator
+                .ramp
+                .is_none_or(|ramp| ramp.progress(from, glide(context)) >= 1.0);
+            let sounds = state.offset_at(k, from, start, context).is_some();
+            let end = (still && sounds).then(|| end_level(configuration.end_db));
+            envelope.corners(from, keys, parameters, settings, (offset, end), |corner| {
                 if corners.len() < corners.capacity() {
                     corners.push((k, corner));
                 }
@@ -1805,9 +1824,17 @@ fn sides_at(
         let last = corners.next_back().or(first);
         let switching = lying.ramps.iter().any(|&(index, _)| index == k);
         let leveling = lying.levels.iter().any(|&(index, _)| index == k);
-        let ending = |before: bool| Ends {
+        // Where T crosses the end level there, the side above it sounds and the
+        // side below it does not.
+        let crossing = lying
+            .corners
+            .iter()
+            .filter(|&&(index, _)| index == k)
+            .find_map(|(_, corner)| corner.crossing);
+        let ending = |before: bool| Sides {
             switch: switching.then_some(before),
-            level: leveling.then_some(before),
+            offset: leveling.then_some(before),
+            sounding: crossing.map(|way| (way == Crossing::Falling) == before),
         };
         let before = state.jets_with(
             k,
@@ -3051,7 +3078,7 @@ impl Voice {
                     operator,
                     at,
                     state.motion,
-                    (moving, false, None, Ends::default()),
+                    (moving, false, None, Sides::default()),
                     context,
                     |offset| operator.envelope.jet(at, offset),
                 )

@@ -22,7 +22,7 @@
 //! a kernel's jumps take (§10.9).
 
 use keptone_engine::eg::RateLaw;
-use keptone_engine::eg::envelope::{Corner, Envelope, Parameters, Settings, Stage};
+use keptone_engine::eg::envelope::{Corner, Crossing, Envelope, Parameters, Settings, Stage};
 use keptone_engine::jet::Jet;
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
@@ -197,7 +197,7 @@ impl Run {
         let mut found = Vec::new();
         let offset = self.offset;
         self.envelope
-            .inside(self.checked, until, |_| offset, |corner| found.push(corner));
+            .inside(self.checked, until, |_| offset, None, |corner| found.push(corner));
         assert_eq!(
             found.len(),
             self.pending.len(),
@@ -532,14 +532,9 @@ fn corners_are_found_where_the_key_holds_still_at_the_piece_s() {
     let mut keys = Keys::new(16).expect("memory");
     let found = |keys: &Keys| {
         let mut found = Vec::new();
-        let taken = envelope.corners(
-            from,
-            keys,
-            &parameters,
-            &settings,
-            |_| offset,
-            |corner| found.push(corner),
-        );
+        let taken = envelope.corners(from, keys, &parameters, &settings, (|_| offset, None), |corner| {
+            found.push(corner);
+        });
         (taken, found)
     };
     keys.hold(60.0);
@@ -551,4 +546,109 @@ fn corners_are_found_where_the_key_holds_still_at_the_piece_s() {
         keys.hold(key);
         assert_eq!(found(&keys), (false, Vec::new()), "at the key {key}");
     }
+}
+
+/// What an envelope run through two notes gives at its corners with an end
+/// level (MATH §4.6, §10.10), the count of its crossings, falling and rising,
+/// and of the samples in which a crossing and another corner lie: each
+/// crossing within a piece of law, T the same on both sides and at the end
+/// level within 64u of max(|T|, 4096), its slope falling in a fall and rising
+/// in an attack; the corners of each sample in the order of their instants;
+/// and none where no end level is given. The run's offset passes the key-on's
+/// by `moved`, as a change of the offset moves T, from the key-on's segment on.
+fn crossings(parameters: &Parameters, (offset, moved): (f64, f64), end: f64) -> ([usize; 2], usize) {
+    use keptone_engine::pieces::Keys;
+    let settings = Settings {
+        sample_rate: 48_000.0,
+        clock_hz: 49_096.0,
+        rate_law: RateLaw::Dx7,
+        attack_jump: true,
+        waits: true,
+    };
+    let mut keys = Keys::new(16).expect("memory");
+    keys.hold(60.0);
+    let u = f64::EPSILON / 2.0;
+    let running = offset + moved;
+    let mut envelope = Envelope::new(parameters, offset, Instant::at(0));
+    let (mut ways, mut shared) = ([0, 0], 0);
+    for n in 1..=60_000_u64 {
+        let from = Instant::at(n - 1);
+        let mut none = 0;
+        envelope.corners(from, &keys, parameters, &settings, (|_| running, None), |corner| {
+            none += usize::from(corner.crossing.is_some());
+        });
+        assert_eq!(none, 0, "a crossing with no end level at {n}");
+        let mut found: Vec<Corner> = Vec::new();
+        envelope.corners(from, &keys, parameters, &settings, (|_| running, Some(end)), |corner| {
+            found.push(corner);
+        });
+        assert!(
+            found.windows(2).all(|pair| pair[0].at <= pair[1].at),
+            "corners out of order at {n}: {found:?}"
+        );
+        for corner in &found {
+            let Some(way) = corner.crossing else {
+                continue;
+            };
+            let (before, after) = (corner.before.expect("a level"), corner.after.expect("a level"));
+            assert_eq!(before, after, "T the same on either side at {n}");
+            let bound = 64.0 * u * before.value.abs().at_least(4096.0);
+            assert!(
+                (before.value - end).abs() <= bound,
+                "T {} at the end level {end} at {n}",
+                before.value
+            );
+            match way {
+                Crossing::Falling => assert!(before.slope < 0.0, "a fall at {n}: {before:?}"),
+                Crossing::Rising => assert!(before.slope > 0.0, "an attack at {n}: {before:?}"),
+            }
+            ways[usize::from(way == Crossing::Rising)] += 1;
+            shared += usize::from(found.len() > 1);
+        }
+        envelope.run(from, &keys, parameters, &settings, |_| running, |_| {});
+        if n == 10 || n == 30_000 {
+            envelope.key_on(Instant::at(n), parameters, &settings, 60.0, offset);
+        }
+        if n == 20_000 || n == 50_000 {
+            envelope.key_off(Instant::at(n), parameters, &settings, 60.0, offset);
+        }
+    }
+    (ways, shared)
+}
+
+#[test]
+fn an_envelope_s_level_crosses_the_end_level_where_its_laws_do() {
+    // An envelope whose attacks rise from the jump's level 1716 to about
+    // 3840, whose segment 1 falls to about 1952 and segment 2 rises to about
+    // 2912, and which falls toward −∞ after each key-off: 3000 is crossed by
+    // each attack and by segment 1; 2000 by each attack, segment 1, segment 2
+    // and each release; 1000 by each release alone; 5000 never.
+    let parameters = Parameters {
+        rates: [60.0, 55.0, 50.0, 70.0],
+        levels: [99.0, 40.0, 70.0, 0.0],
+        rate_scaling: 0.0,
+    };
+    let counts = [3000.0, 2000.0, 1000.0, 5000.0].map(|end| crossings(&parameters, (4064.0, 0.0), end).0);
+    assert_eq!(counts, [[2, 2], [4, 4], [2, 0], [0, 0]], "falling and rising crossings");
+    // Its offset moved by 64 steps since the key-on: each attack crosses 3000
+    // where its law lies 64 steps below it.
+    assert_eq!(crossings(&parameters, (4064.0, 64.0), 3000.0).0, [2, 2]);
+    // Segment 2 falling to about 3232 and holding there: 3000 is crossed by
+    // each attack and each release alone, not where the hold's law would
+    // reach it had it gone on.
+    let holding = Parameters {
+        levels: [99.0, 99.0, 80.0, 0.0],
+        ..parameters
+    };
+    assert_eq!(crossings(&holding, (4064.0, 0.0), 3000.0).0, [2, 2]);
+    // An attack at R1 99 to about 4176, above the knee, crossing an end level
+    // a hundredth of a step below the knee and passing the knee within one
+    // sample, in their order.
+    let fast = Parameters {
+        rates: [99.0, 55.0, 50.0, 70.0],
+        ..parameters
+    };
+    let (ways, shared) = crossings(&fast, (4400.0, 0.0), 4095.99);
+    assert_eq!(ways, [2, 2]);
+    assert!(shared > 0, "no sample with a crossing and another corner");
 }
