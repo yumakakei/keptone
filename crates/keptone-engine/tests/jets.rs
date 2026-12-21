@@ -30,7 +30,7 @@
 
 use core::f64::consts::{LN_2, TAU};
 
-use keptone_engine::compile::{CompiledOperator, CompiledPatch, FeedbackEdge};
+use keptone_engine::compile::{CompiledOperator, CompiledPart, CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::{Configuration, Normalization, RateKey, ScalingKey};
 use keptone_engine::control::{Limited, Source, bias, controllers, lowering_jet};
 use keptone_engine::eg::envelope::{Corner, Envelope, Stage};
@@ -1708,6 +1708,385 @@ fn a_voice_s_jumps_where_its_switches_ramps_end_follow_the_laws_that_it_composes
     );
 }
 
+/// The `eg.end_db` whose end level is a T exactly (MATH §4.6).
+fn decibels_at(level: f64) -> f64 {
+    let mut decibels = (level / 256.0 - 14.0) * 20.0 / core::f64::consts::LOG2_10;
+    for _ in 0..64 {
+        let got = end_level(decibels);
+        if got.to_bits() == level.to_bits() {
+            return decibels;
+        }
+        decibels = if got < level {
+            decibels.next_up()
+        } else {
+            decibels.next_down()
+        };
+    }
+    panic!("no end level at {level}");
+}
+
+/// What a voice of two carriers whose pitch holds still gives at an instant:
+/// each operator's sin 2πθ and cos 2πθ, its gain and its turn 2πf a sample.
+struct Carriers {
+    sines: [f64; 2],
+    cosines: [f64; 2],
+    gains: [f64; 2],
+    turns: [f64; 2],
+}
+
+impl Carriers {
+    /// Its carriers at an instant inside the sample from an instant, or at
+    /// that sample's end, the rig's key 60 given.
+    fn at(voice: &mut Voice, (at, from): (Instant, Instant), context: &Context<'_>, rig: &Rig) -> Self {
+        let mut values = [(0.0, 0.0); 6];
+        voice.within(at.samples_since(from), &mut values, context);
+        let pitch = voice.moving(at, context).expect("the laws").pitch;
+        let gains = [0, 1].map(|k| {
+            voice
+                .probe(k, at, context)
+                .and_then(|probe| probe.level)
+                .map_or(0.0, |level| Jet::constant(level).gain().value)
+        });
+        Self {
+            sines: [0, 1].map(|k| sin2pi(values[k].0)),
+            cosines: [0, 1].map(|k| cos2pi(values[k].0)),
+            gains,
+            turns: [0, 1].map(|k| TAU * frequency(rig.patch.operators[k].ratio / RATE, constant(rig, 60.0, k) + pitch)),
+        }
+    }
+
+    /// The terms of the output's value, slope and curvature of an operator
+    /// whose gain holds still: g sin, 2πf g cos and (2πf)² g sin.
+    fn still(&self, k: usize) -> [f64; 3] {
+        let (sine, cosine, gain, turn) = (self.sines[k], self.cosines[k], self.gains[k], self.turns[k]);
+        [gain * sine, turn * gain * cosine, turn * turn * gain * sine]
+    }
+
+    /// The terms of OP1's gain moving at a slope of T: g sin, g′ sin,
+    /// 2πf g cos, g″ sin, 2g′·2πf cos and (2πf)² g sin, of a gain g.
+    fn moving(&self, gain: f64, slope: f64) -> [f64; 6] {
+        let (sine, cosine, turn) = (self.sines[0], self.cosines[0], self.turns[0]);
+        let a = LN_2 / 256.0;
+        let (rising, bending) = (gain * a * slope, gain * a * a * slope * slope);
+        [
+            gain * sine,
+            rising * sine,
+            turn * gain * cosine,
+            bending * sine,
+            2.0 * rising * turn * cosine,
+            turn * turn * gain * sine,
+        ]
+    }
+}
+
+/// What acts on the voice of the test of the offsets' ramps: a key-on of key
+/// 60, one of its three patches, and another part's taking.
+#[derive(Clone, Copy)]
+enum Acting {
+    On,
+    Patch(usize),
+    Fade,
+}
+
+/// A ramp of OP1's offset under way in the test of the offsets' ramps: its
+/// start, OP1's T there and at its target, and whether OP1 falls silent.
+#[derive(Clone, Copy)]
+struct Underway {
+    start: u64,
+    origin: f64,
+    target: f64,
+    silent: bool,
+}
+
+/// Checks the jump that a voice of two carriers found where its OP1's ramp of
+/// its offset ends inside the sample from an instant, the envelopes and the
+/// pitch holding still, against the laws (MATH §4.7, §10.10): OP1's gain
+/// the same on both sides, its slope and curvature the ramp's before and 0
+/// after; or where OP1 falls silent, its gain the end level's before and 0
+/// after. Each part within 16u of the magnitudes of the terms that the jump's
+/// sums take; the worst difference over its bound.
+fn level_end_within(
+    voice: &mut Voice,
+    (end, from): (Instant, Instant),
+    (ramp, glide): (Underway, f64),
+    context: &Context<'_>,
+    rig: &Rig,
+) -> f64 {
+    let slope = (ramp.target - ramp.origin) / glide;
+    let carriers = Carriers::at(voice, (end, from), context, rig);
+    let others = carriers.still(1).map(|term| 2.0 * term.abs());
+    let gain = if ramp.silent {
+        Jet::constant(ramp.target).gain().value
+    } else {
+        carriers.gains[0]
+    };
+    let terms = carriers.moving(gain, slope);
+    let expected = if ramp.silent {
+        [-terms[0], -(terms[1] + terms[2]), -(terms[3] + terms[4] - terms[5])]
+    } else {
+        [0.0, -terms[1], -(terms[3] + terms[4])]
+    };
+    let magnitudes = [
+        2.0 * terms[0].abs() + others[0],
+        terms[1].abs() + 2.0 * terms[2].abs() + others[1],
+        terms[3].abs() + terms[4].abs() + 2.0 * terms[5].abs() + others[2],
+    ];
+    let got = voice.found().iter().find(|(there, _)| *there == end).copied();
+    let (_, jump) = got.unwrap_or_else(|| panic!("no jump at {end:?}"));
+    let bounds = magnitudes.map(|magnitude| 16.0 * U * magnitude);
+    jump_within(jump, expected, bounds, &format!("the ramp's end at {end:?}"))
+}
+
+/// Checks the jump that a voice of two carriers found where its fade ends
+/// inside the sample from an instant, its gains and pitch holding still,
+/// against the laws (MATH §13.2, §10.10): y = F·S, F 0 at the end on both
+/// sides, its slope −1/glide before and 0 after. Each part within 16u of the
+/// magnitudes of the terms that the jump's sums take; the worst difference
+/// over its bound.
+fn fade_end_within(
+    voice: &mut Voice,
+    (end, from): (Instant, Instant),
+    glide: f64,
+    context: &Context<'_>,
+    rig: &Rig,
+) -> f64 {
+    let carriers = Carriers::at(voice, (end, from), context, rig);
+    let terms = [0, 1].map(|k| carriers.still(k));
+    let sum = [0, 1].map(|part| terms[0][part] + terms[1][part]);
+    let magnitude = [0, 1].map(|part| terms[0][part].abs() + terms[1][part].abs());
+    let expected = [0.0, sum[0] / glide, 2.0 * sum[1] / glide];
+    let bounds = [0.0, 2.0 * magnitude[0] / glide, 4.0 * magnitude[1] / glide].map(|m| 16.0 * U * m);
+    let got = voice.found().iter().find(|(there, _)| *there == end).copied();
+    let (_, jump) = got.unwrap_or_else(|| panic!("no jump at {end:?}"));
+    jump_within(jump, expected, bounds, &format!("the fade's end at {end:?}"))
+}
+
+/// Checks a voice's jets at a sample's instant, its envelopes and pitch
+/// holding still and no fade, then gives its output there: their value the
+/// output's bit for bit, their slope and curvature the laws', OP1's T moving
+/// at the slope of its offset's ramp where one moves and still elsewhere (MATH
+/// §4.7, §10.10), each within 16u of the magnitudes of their terms; the worst
+/// difference over its bound.
+fn ramp_jets_within(
+    voice: &mut Voice,
+    (at, from): (Instant, Instant),
+    (ramp, glide): (Option<Underway>, f64),
+    context: &Context<'_>,
+    rig: &Rig,
+) -> f64 {
+    let slope = ramp.map_or(0.0, |ramp| (ramp.target - ramp.origin) / glide);
+    let carriers = Carriers::at(voice, (at, from), context, rig);
+    let terms = carriers.moving(carriers.gains[0], slope);
+    let other = carriers.still(1);
+    let expected = [
+        terms[0] + other[0],
+        terms[1] + terms[2] + other[1],
+        terms[3] + terms[4] - terms[5] - other[2],
+    ];
+    let magnitudes = [
+        terms[0].abs() + other[0].abs(),
+        terms[1].abs() + terms[2].abs() + other[1].abs(),
+        terms[3].abs() + terms[4].abs() + terms[5].abs() + other[2].abs(),
+    ];
+    let jets = voice.jets(at, context).expect("jets");
+    let output = voice.output(at, context);
+    assert_eq!(jets.value.to_bits(), output.to_bits(), "the jets' value at {at:?}");
+    let bounds = magnitudes.map(|magnitude| 16.0 * U * magnitude);
+    jump_within(jets, expected, bounds, &format!("the jets at {at:?}"))
+}
+
+/// A voice's patch changed at a sample's instant in the test of the offsets'
+/// ramps, and the ramp of OP1's offset that the change makes: OP1's T there
+/// and at its target, the end level's where OP1 falls silent.
+fn changed(voice: &mut Voice, n: u64, (old, new): (&Context<'_>, &Context<'_>), floor: f64) -> Underway {
+    let at = Instant::at(n);
+    voice.change(at, old, new);
+    let level = |at| voice.probe(0, at, new).and_then(|probe| probe.level);
+    let later = level(Instant::at(n + 1000));
+    Underway {
+        start: n,
+        origin: level(at).expect("a level at the change"),
+        target: later.unwrap_or(floor),
+        silent: later.is_none(),
+    }
+}
+
+/// What the test of the offsets' ramps found in a scenario: the instants of the
+/// ends of OP1's ramps and of the fade, in samples from sample 0; the worst
+/// differences over their bounds of the jumps there and of the jets checked at
+/// the samples' instants; and the count of those jets.
+struct Offsets {
+    ends: Vec<f64>,
+    faded: Vec<f64>,
+    worst: f64,
+    worst_jets: f64,
+    sampled: u32,
+}
+
+/// The test of the offsets' ramps under a glide of so many samples, its acts
+/// given in their order, a fade the last: a voice of two carriers whose pitch
+/// and envelopes hold still, OP1's output level changed by new patches to 99,
+/// 80 or silence, and OP2's left at 99, under an `eg.end_db` whose end level
+/// is T 3072, a gain of 1/4, so that a ramp to silence ends where its jump
+/// shows, every T and offset a whole step. The jumps at the ends that the
+/// voice finds inside its samples are checked against the laws that it
+/// composes, and none found elsewhere; and its jets at every sample's
+/// instant at which its envelopes hold, no act there, from the key-on to the
+/// fade, a ramp moving or not.
+fn offsets_scenario(glide: f64, acts: &[(u64, Acting)]) -> Offsets {
+    let mut lone = held(Wave::Triangle, 35.0, 0.0);
+    lone.voice.lfo.pitch_depth = value(0.0);
+    let (first, second) = lone.voice.operators.split_at_mut(1);
+    second[0].output_level = value(99.0);
+    second[0].envelope = first[0].envelope;
+    let floor = 3072.0;
+    let mut rig = Rig::new(
+        &[
+            ("param.level_glide_s", Value::Number(glide / RATE)),
+            ("eg.end_db", Value::Number(decibels_at(floor))),
+        ],
+        &lone,
+    );
+    rig.configuration.reach = REACH;
+    let patches = [99.0, 80.0, 0.0].map(|level| {
+        let mut patch = lone.clone();
+        patch.voice.operators[0].output_level = value(level);
+        CompiledPatch::new(&patch, &Function::initial(), &rig.configuration)
+    });
+    let contexts = patches.each_ref().map(|patch| Context { patch, ..rig.context() });
+    let fade = acts.last().map_or(0, |&(sample, _)| sample);
+    let mut voice = rig.voice();
+    let (mut current, mut ramp) = (0, None::<Underway>);
+    let mut found = Offsets {
+        ends: Vec::new(),
+        faded: Vec::new(),
+        worst: 0.0,
+        worst_jets: 0.0,
+        sampled: 0,
+    };
+    for n in 1..=fade + 200 {
+        let (from, at) = (Instant::at(n - 1), Instant::at(n));
+        let context = &contexts[current];
+        let before = still(voice.stage(0)) && still(voice.stage(1));
+        voice.advance(from, context);
+        let held = before && still(voice.stage(0)) && still(voice.stage(1));
+        if held {
+            for (k, end) in voice.level_ends().to_vec() {
+                assert_eq!(k, 0, "the offset of OP1 alone");
+                found.ends.push(elapsed(end));
+                let ramp = (ramp.expect("a ramp"), glide);
+                found.worst = found
+                    .worst
+                    .at_least(level_end_within(&mut voice, (end, from), ramp, context, &rig));
+            }
+            if let Some(end) = voice.fade_end() {
+                found.faded.push(elapsed(end));
+                found.worst = found
+                    .worst
+                    .at_least(fade_end_within(&mut voice, (end, from), glide, context, &rig));
+            }
+            assert_eq!(
+                voice.found().len(),
+                voice.level_ends().len() + usize::from(voice.fade_end().is_some()),
+                "at {n}: jumps that no end gives"
+            );
+        }
+        let acting = acts.iter().any(|&(sample, _)| sample == n);
+        if held && !acting && (11..fade).contains(&n) {
+            let moving = ramp.filter(|ramp| f64::from(u32::try_from(n - ramp.start).expect("short")) < glide);
+            let jets = ramp_jets_within(&mut voice, (at, from), (moving, glide), context, &rig);
+            found.worst_jets = found.worst_jets.at_least(jets);
+            found.sampled += 1;
+            continue;
+        }
+        for &(_, acting) in acts.iter().filter(|(sample, _)| *sample == n) {
+            match acting {
+                Acting::On => act_on(&mut voice, Act::On(60.0), at, n, &contexts[current]),
+                Acting::Patch(next) => {
+                    ramp = Some(changed(&mut voice, n, (&contexts[current], &contexts[next]), floor));
+                    current = next;
+                }
+                Acting::Fade => voice.fade(at),
+            }
+        }
+        voice.output(at, &contexts[current]);
+    }
+    found
+}
+
+/// Asserts that a scenario of the offsets' ramps found its ends at the
+/// instants given, within 10⁻⁹ samples, and its fade's end at one.
+fn assert_ends(found: &Offsets, ends: &[f64], fade: f64) {
+    assert_eq!(found.ends.len(), ends.len(), "{:?}", found.ends);
+    for (got, expected) in found.ends.iter().zip(ends) {
+        assert!(
+            (got - expected).abs() <= 1e-9,
+            "a ramp's end at {got} against {expected}"
+        );
+    }
+    assert_eq!(found.faded.len(), 1, "{:?}", found.faded);
+    assert!(
+        (found.faded[0] - fade).abs() <= 1e-9,
+        "the fade's end at {:?}",
+        found.faded
+    );
+}
+
+#[test]
+fn a_voice_s_jumps_where_its_offsets_ramps_and_its_fade_end_follow_the_laws_that_it_composes() {
+    // Two carriers whose pitch and envelopes hold still, OP1's output level
+    // changed by new patches and OP2's left as it is (MATH §4.7): the jumps
+    // where the ramp of OP1's offset ends inside a sample, a ramp to silence,
+    // one from silence and one turned back half-way among them, and where
+    // the voice's fade ends, another part having taken it (MATH §13.2),
+    // against the laws that the voice composes, and none elsewhere; and while
+    // a ramp moves and while none does, the voice's jets on the side after
+    // each sample's instant. Under a glide of 100.37 samples, five ends of
+    // OP1's ramps, a glide after each change but the one from 1250, which the
+    // change at 1300 turned back.
+    let glide = 100.37;
+    let found = offsets_scenario(
+        glide,
+        &[
+            (10, Acting::On),
+            (900, Acting::Patch(1)),
+            (1100, Acting::Patch(0)),
+            (1250, Acting::Patch(1)),
+            (1300, Acting::Patch(0)),
+            (1500, Acting::Patch(2)),
+            (1700, Acting::Patch(0)),
+            (1900, Acting::Fade),
+        ],
+    );
+    let ends = [900.0, 1100.0, 1300.0, 1500.0, 1700.0].map(|start| start + glide);
+    assert_ends(&found, &ends, 1900.0 + glide);
+    assert!(found.sampled > 1800, "{} jets", found.sampled);
+    // Under a glide of 100 samples, every end lies at a sample's instant,
+    // which the sample that ends there finds, before the events there: the
+    // changes at 1000, 1100 and 1350, at the ends of the ramps before them,
+    // that to silence among them.
+    let whole = offsets_scenario(
+        100.0,
+        &[
+            (10, Acting::On),
+            (900, Acting::Patch(1)),
+            (1000, Acting::Patch(0)),
+            (1100, Acting::Patch(1)),
+            (1250, Acting::Patch(2)),
+            (1350, Acting::Patch(0)),
+            (1500, Acting::Fade),
+        ],
+    );
+    assert_ends(&whole, &[1000.0, 1100.0, 1200.0, 1350.0, 1450.0], 1600.0);
+    assert!(whole.sampled > 1300, "{} jets", whole.sampled);
+    println!(
+        "12 ends, the worst difference {:.3} of its bound; {} jets, the worst {:.3}",
+        found.worst.at_least(whole.worst),
+        found.sampled + whole.sampled,
+        found.worst_jets.at_least(whole.worst_jets)
+    );
+}
+
 /// The signals of a voice's pitch over a sample as the voice takes them,
 /// for a rig whose voice has its part's LFO, no portamento and no controller:
 /// a mirror of its pitch envelope and its operators' highest constant c.
@@ -1852,13 +2231,68 @@ fn key(number: u8) -> Key {
     Key::new(number).expect("a key")
 }
 
-/// An engine at a reach R, under no kernel, with one part playing a patch.
-fn engine(reach: usize, patch: &Patch) -> Engine {
-    let mut configuration = Configuration::new(&settings(&[]), RATE).expect("a configuration");
+/// An engine at a reach R, under no kernel, in settings changed so, with one
+/// part playing a patch, and that part's other patches compiled, which a
+/// [`Kind::Patch`] gives it.
+fn engine_in(reach: usize, patch: &Patch, changes: &[(&str, Value)], others: &[Patch]) -> (Engine, Vec<CompiledPart>) {
+    let mut configuration = Configuration::new(&settings(changes), RATE).expect("a configuration");
     configuration.reach = reach;
+    let compiled = others
+        .iter()
+        .map(|other| {
+            let mut part = Part::initial(true);
+            part.patch = other.clone();
+            CompiledPart::new(&part, &configuration)
+        })
+        .collect();
     let mut part = Part::initial(true);
     part.patch = patch.clone();
-    Engine::prepared(configuration, &[part]).expect("an engine")
+    (Engine::prepared(configuration, &[part]).expect("an engine"), compiled)
+}
+
+#[test]
+fn an_engine_adds_the_residuals_of_the_changes_that_ramp_the_offsets() {
+    // A part's new patches that change a carrier's output level while its
+    // envelopes move (MATH §4.7): the jumps of the changes, where each ramp of
+    // an offset starts, a ramp to silence and one from it among them, and
+    // those where the ramps end inside samples, but the ramp to silence's,
+    // which ends at the end level of −200 dB, below which its envelope has
+    // fallen since the change.
+    let lone = fast(patch(32, [99.0, 90.0, 0.0, 0.0, 0.0, 0.0], true));
+    let others = [80.0, 0.0, 99.0].map(|level| {
+        let mut other = lone.clone();
+        other.voice.operators[0].output_level = value(level);
+        other
+    });
+    let glide = 100.37;
+    let changes = [("param.level_glide_s", Value::Number(glide / RATE))];
+    let change = |index| Kind::Patch { part: 0, index };
+    // 99, then 80, silent and 99 again: each change takes the part's patch from
+    // its slot and leaves the one that it played there.
+    let events = [
+        (5, on(60, 100.0)),
+        (300, change(0)),
+        (500, change(1)),
+        (700, change(2)),
+        (1200, off(60)),
+    ];
+    let jumps = assert_corrected_in(&lone, &events, (&changes, &others), 2000);
+    for start in [300_u64, 500, 700] {
+        assert!(
+            jumps
+                .iter()
+                .any(|&(at, jump)| at == Instant::at(start) && jump != Jet::ZERO),
+            "no jump where the change at {start} starts its ramp"
+        );
+        if start == 500 {
+            continue;
+        }
+        let end = f64::from(u32::try_from(start).expect("short")) + glide;
+        assert!(
+            jumps.iter().any(|&(at, _)| (elapsed(at) - end).abs() <= 1e-9),
+            "no jump where the ramp from {start} ends"
+        );
+    }
 }
 
 /// The output of an engine over so many samples, one sample a block, and the
@@ -1867,7 +2301,11 @@ fn engine(reach: usize, patch: &Patch) -> Engine {
 /// sample that ends there, slot by slot ([`Voice::found`]), then those of the
 /// events there, each voice's jets just after them in its part's context then
 /// less those just before in its context before them.
-fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f64>, Vec<(Instant, Jet)>) {
+fn rendered(
+    engine: &mut Engine,
+    (events, patches): (&[(u64, Kind)], &mut [CompiledPart]),
+    samples: u64,
+) -> (Vec<f64>, Vec<(Instant, Jet)>) {
     let (mut out, mut jumps) = (Vec::new(), Vec::new());
     for n in 0..samples {
         let here: Vec<Event> = events
@@ -1891,7 +2329,7 @@ fn rendered(engine: &mut Engine, events: &[(u64, Kind)], samples: u64) -> (Vec<f
             .collect();
         let mut left = [0.0];
         let mut right = [0.0];
-        engine.render(&here, &mut [], &mut [&mut left, &mut right]);
+        engine.render(&here, patches, &mut [&mut left, &mut right]);
         out.push(left[0]);
         for (voice, _) in before.iter().flatten() {
             jumps.extend_from_slice(voice.found());
@@ -1939,14 +2377,26 @@ fn off(number: u8) -> Kind {
 /// jump, the window being 0 at R (MATH §10.10), and that at R = 0 its voices
 /// find no jump inside a sample; the jumps.
 fn assert_corrected(patch: &Patch, events: &[(u64, Kind)], samples: u64) -> Vec<(Instant, Jet)> {
-    let (plain, unreached) = rendered(&mut engine(0, patch), events, samples);
+    assert_corrected_in(patch, events, (&[], &[]), samples)
+}
+
+/// [`assert_corrected`] in settings changed so, the part's other patches,
+/// which a [`Kind::Patch`] gives it, given.
+fn assert_corrected_in(
+    patch: &Patch,
+    events: &[(u64, Kind)],
+    (changes, others): (&[(&str, Value)], &[Patch]),
+    samples: u64,
+) -> Vec<(Instant, Jet)> {
+    let (mut unreaching, mut patches) = engine_in(0, patch, changes, others);
+    let (plain, unreached) = rendered(&mut unreaching, (events, &mut patches), samples);
     assert!(
         unreached.iter().all(|(at, _)| at.fraction() == 0.0),
         "no jump found inside a sample at R = 0"
     );
-    let mut reached = engine(REACH, patch);
+    let (mut reached, mut patches) = engine_in(REACH, patch, changes, others);
     assert_eq!(reached.latency(), 16);
-    let (corrected, jumps) = rendered(&mut reached, events, samples);
+    let (corrected, jumps) = rendered(&mut reached, (events, &mut patches), samples);
     let mut residuals = vec![0.0; usize::try_from(samples).expect("short")];
     let mut entries = [[0.0; 3]; 2 * REACH];
     for &(at, jump) in &jumps {
