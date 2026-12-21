@@ -1472,6 +1472,7 @@ fn the_side_after_an_instant_follows_the_signals() {
                 for (name, got, expected, limit) in [
                     ("λ", moving.pitch, pitch, tolerance),
                     ("the fixed mode's λ", moving.fixed, fixed, tolerance),
+                    ("the moved part", moving.motion, pitch - fixed, 2.0 * tolerance),
                     ("λ's slope", moving.slope, slope, bound),
                     ("the fixed mode's slope", moving.fixed_slope, fixed_slope, bound),
                     ("the moved part's slope", moving.moved, slope - fixed_slope, bound),
@@ -1723,6 +1724,18 @@ fn compared(discontinuity: &Discontinuity, [left, right]: [&Sided; 2], at: Insta
         ("λ after", starting.pitch, right.pitch, values),
         ("the fixed mode's λ before", ending.fixed, left.fixed, values),
         ("the fixed mode's λ after", starting.fixed, right.fixed, values),
+        (
+            "the moved part before",
+            ending.motion,
+            left.pitch - left.fixed,
+            2.0 * values,
+        ),
+        (
+            "the moved part after",
+            starting.motion,
+            right.pitch - right.fixed,
+            2.0 * values,
+        ),
         ("λ's slope before", ending.slope, left.slope, into),
         ("λ's slope after", starting.slope, right.slope, out),
         (
@@ -2070,9 +2083,16 @@ fn a_depth_beyond_binary64_past_a_sample_s_end_leaves_its_discontinuities() {
         .flat_map(|discontinuity| [discontinuity.before, discontinuity.after])
     {
         assert!(
-            [side.pitch, side.slope, side.fixed, side.fixed_slope, side.moved]
-                .iter()
-                .all(|value| value.is_finite()),
+            [
+                side.pitch,
+                side.slope,
+                side.fixed,
+                side.fixed_slope,
+                side.motion,
+                side.moved
+            ]
+            .iter()
+            .all(|value| value.is_finite()),
             "{side:?}"
         );
     }

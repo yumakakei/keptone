@@ -930,9 +930,21 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     // that waits; and the fall to L3.
     keys.walk(start, 60.0, pitch, &pitch_parameters, glissando, rate);
     assert!(keys.pieces().is_none());
+    // None of the level's corners there is found (MATH §10.10).
+    let mut run = envelope;
+    let corners = run.run_with_corners(
+        start,
+        &keys,
+        &parameters,
+        &settings,
+        (|_| offset, None),
+        (|_| {}, |_| unreachable!("a corner on the rule's parts")),
+    );
+    assert_eq!(corners, None);
     let nodes = keys.nodes()[0];
     let mut found = Vec::new();
     envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
+    assert_eq!(run, envelope);
     let first = keptone_engine::eg::attack_progress(keptone_engine::eg::jump(16.0, target(99.0)), target(99.0));
     let fall = |from: f64, to: f64| {
         let moved = from - to;
@@ -1068,8 +1080,15 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
     let rest = (1.0 - taken[1]).mul_add(whole(60.0, 0), (1..8).map(|index| whole(60.0, index)).sum::<f64>());
     let mut envelope = Envelope::new(&parameters, offset, start);
     envelope.key_on(start, &parameters, &settings, 100.0, offset);
+    // The corners that the search gives before the budget runs out are to be
+    // left, as it says (MATH §10.10).
+    let (mut run, mut given) = (envelope, 0);
+    let visits = (|_| {}, |_| given += 1);
+    let corners = run.run_with_corners(start, &keys, &parameters, &settings, (|_| offset, None), visits);
+    assert!(corners.is_none() && given > 2, "{corners:?}, {given} corners");
     let mut found = Vec::new();
     envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
+    assert_eq!(run, envelope);
     assert_eq!(found.len(), 2, "{found:?}");
     for (at, share) in found.iter().zip(taken) {
         // The engine's and this test's parts are the same sums here; the

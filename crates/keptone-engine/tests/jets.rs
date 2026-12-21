@@ -16,7 +16,9 @@
 //! its gain, its pitch moved by its envelope, an LFO or a glide; none where its
 //! scaling key moves; its jumps at its envelopes' corners inside samples, which
 //! follow the laws that it composes on either side of each, for one carrier,
-//! two carriers, and a modulator and its carrier; its jumps while changes ramp
+//! two carriers, and a modulator and its carrier; its jumps where its rates'
+//! key moves with its pitch envelope, a glide or a glissando, at its envelopes'
+//! corners there and at its pitch's, likewise; its jumps while changes ramp
 //! its operators' offsets, at its envelopes' corners, at the crossings of the
 //! end level and at the ramps' ends, likewise, and those at the operators that
 //! one change silences or brings back, which add up to its output's move; its
@@ -35,19 +37,19 @@ mod common;
 
 use core::f64::consts::{LN_2, TAU};
 
-use common::{Offset, Random};
+use common::{Offset, Random, pitch_rate};
 use keptone_engine::compile::{CompiledOperator, CompiledPart, CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::{Configuration, Normalization, RateKey, ScalingKey};
 use keptone_engine::control::{Limited, Source, bias, controllers, lowering_jet};
 use keptone_engine::eg::envelope::{self, Corner, Cut, Envelope, Stage};
-use keptone_engine::eg::{KNEE, attack_level_of_slope, attack_slopes, end_level, rate, speed};
+use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::jet::Jet;
 use keptone_engine::level::{distance, envelope as envelope_level, gain, keyboard_scaling, offset, total};
 use keptone_engine::lfo::Lfo;
-use keptone_engine::peg::PitchEnvelope;
+use keptone_engine::peg::{self, PitchEnvelope};
 use keptone_engine::pieces::{self, Discontinuity, Keys, Moving, Parts, Portamento, Signals, discontinuities, sample};
 use keptone_engine::pitch::{TwelveTet, detune, frequency, transposed_key};
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
@@ -256,6 +258,11 @@ impl Rig {
         }
     }
 
+    /// The algorithm of the tests' graphs: 32, six carriers, or 1.
+    fn algorithm(&self) -> u8 {
+        if self.patch.plan.carriers().len() == 6 { 32 } else { 1 }
+    }
+
     /// A voice of six operators from sample 0 on.
     fn voice(&self) -> Voice {
         Voice::new(
@@ -302,6 +309,9 @@ enum Act {
     Glide(f64, f64),
     /// A key-on of a key that a glissando reaches from an offset in keys.
     Glissando(f64, f64),
+    /// A key-on of a key that a glissando reaches from an offset in keys at a
+    /// speed of its own (MATH §7.3).
+    Stepping(f64, f64, f64),
 }
 
 /// A voice's scenario: its patch, its settings' changes and what acts on it.
@@ -666,20 +676,13 @@ fn a_voice_gives_no_jets_where_its_scaling_key_moves() {
 }
 
 /// The attack's slopes at the knee and below it, exact: 1 and 0 at the knee
-/// and above, (T* − T)/256 and its −1/256th below; and the levels at which its
-/// law below the knee rises so.
+/// and above, (T* − T)/256 and its −1/256th below.
 #[test]
 fn the_attack_s_slopes_change_at_the_knee() {
     assert_eq!(attack_slopes(KNEE), (1.0, 0.0));
     assert_eq!(attack_slopes(KNEE + 1000.0), (1.0, 0.0));
     assert_eq!(attack_slopes(KNEE - 1.0), (257.0 / 256.0, -257.0 / 65_536.0));
     assert_eq!(attack_slopes(KNEE - 512.0), (3.0, -3.0 / 256.0));
-    assert_eq!(
-        [1.0, 3.0, 10.5].map(attack_level_of_slope),
-        [KNEE, KNEE - 512.0, KNEE - 2432.0]
-    );
-    // Beyond binary64, its largest number.
-    assert_eq!(attack_level_of_slope(f64::INFINITY), -f64::MAX);
 }
 
 /// The reach R of the tests that correct discontinuities.
@@ -739,16 +742,20 @@ fn gain_of(level: Option<Jet>) -> ([f64; 3], [f64; 3]) {
     (value, [g, (g * t1).abs(), g * (t1 * t1 + t2.abs())])
 }
 
+/// An operator on either side of an instant: its θ, frequency and frequency's
+/// slope, and its level's jet, none where it does not sound.
+type Operating = ([[f64; 3]; 2], [Option<Jet>; 2]);
+
 /// The jets of a voice's output on either side of an instant inside a sample,
 /// as the laws compose them (MATH §10.10), for VOICE INIT's graphs of the
 /// tests: algorithm 32, the carriers' sum, and algorithm 1, OP2 modulating OP1,
-/// the others silent; each operator's θ given, its frequency and its level's
-/// jets on the two sides, none on a side where it does not sound. Each side with
-/// the magnitudes of its terms.
-fn composed(algorithm: u8, inputs: &[([f64; 3], [Option<Jet>; 2])]) -> [([f64; 3], [f64; 3]); 2] {
+/// the others silent, each operator given on the two sides. Each side with the
+/// magnitudes of its terms.
+fn composed(algorithm: u8, inputs: &[Operating]) -> [([f64; 3], [f64; 3]); 2] {
     core::array::from_fn(|side| {
         let operator = |k: usize, modulation: ([f64; 3], [f64; 3])| {
-            let (theta, levels) = inputs[k];
+            let (thetas, levels) = inputs[k];
+            let theta = thetas[side];
             let (gain, gains) = gain_of(levels[side]);
             let summed = core::array::from_fn(|part| theta[part] + modulation.0[part]);
             let magnitude = core::array::from_fn(|part| theta[part].abs() + modulation.1[part]);
@@ -840,11 +847,9 @@ fn mirrored(rig: &Rig, mirrors: &[Option<Mirror>], from: Instant, keys: &Keys) -
                 level: end_level(rig.configuration.end_db),
                 ramp: None,
             };
-            mirror
-                .envelope
-                .corners(from, keys, parameters, settings, (|_| offset, Some(cut)), |corner| {
-                    corners.push((k, corner));
-                });
+            let (mut run, given) = (mirror.envelope, (|_| offset, Some(cut)));
+            let visits = (|_| {}, |corner| corners.push((k, corner)));
+            run.run_with_corners(from, keys, parameters, settings, given, visits);
         }
     }
     corners
@@ -872,10 +877,10 @@ fn sides_of(
     voice.within(samples, &mut values, &context);
     let mut span = Keys::new(rig.configuration.max_pieces).expect("memory");
     span.hold_over(60.0, samples);
-    let inputs: Vec<([f64; 3], [Option<Jet>; 2])> = (0..6)
+    let inputs: Vec<Operating> = (0..6)
         .map(|k| {
             let Some(mirror) = &mirrors[k] else {
-                return ([0.0; 3], [None, None]);
+                return ([[0.0; 3]; 2], [None, None]);
             };
             let probe = voice
                 .probe(k, Instant::at(from.sample() + 1), &context)
@@ -898,7 +903,7 @@ fn sides_of(
                 let level = there.jet(at, mirror.offset).filter(|level| level.value >= end);
                 [level, level]
             };
-            ([values[k].0, f, 0.0], levels)
+            ([[values[k].0, f, 0.0]; 2], levels)
         })
         .collect();
     composed(algorithm, &inputs)
@@ -961,7 +966,7 @@ fn mirror_act(rig: &Rig, mirrors: &mut [Option<Mirror>], act: Act, at: Instant) 
         match act {
             Act::On(key) => mirror.envelope.key_on(at, parameters, settings, key, mirror.offset),
             Act::Off => mirror.envelope.key_off(at, parameters, settings, 60.0, mirror.offset),
-            Act::Switch(..) | Act::Glide(..) | Act::Glissando(..) => {
+            Act::Switch(..) | Act::Glide(..) | Act::Glissando(..) | Act::Stepping(..) => {
                 unreachable!("no switch or glide in these scenarios")
             }
         }
@@ -1047,6 +1052,360 @@ fn a_voice_s_jumps_inside_its_samples_follow_the_laws_that_it_composes() {
     );
 }
 
+/// The TIME of the portamentos of those scenarios, at which a glide of an
+/// octave takes some 170 samples and a glissando a dozen a key.
+const DRIVEN_TIME: f64 = 0.1;
+
+/// The number between two at which an instant that comes the earlier the higher
+/// the number is lies exactly at a sample's, by bisection and then among the
+/// binary64s beside it.
+fn exactly(sample: u64, (mut low, mut high): (f64, f64), at: impl Fn(f64) -> Option<Instant>) -> f64 {
+    let there = Instant::at(sample);
+    for _ in 0..200 {
+        let middle = f64::midpoint(low, high);
+        if at(middle).is_some_and(|at| at > there) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let mut number = low;
+    for _ in 0..64 {
+        number = number.next_down();
+    }
+    (0..128)
+        .find_map(|_| {
+            number = number.next_up();
+            (at(number) == Some(there)).then_some(number)
+        })
+        .expect("a number at which it lies there")
+}
+
+/// The scenarios of the corners inside samples over which the rates' key moves,
+/// under the default `scaling.rate_key = frequency`: [`fast`]'s envelopes, their
+/// rate scaling 7 or beyond, under a pitch envelope a hundred times faster than
+/// its scale, which takes the key through ρ's corners, turns it at whole keys,
+/// its level 50, and leaves it still between; under glides and glissandos at
+/// [`DRIVEN_TIME`], the envelopes moving; one carrier, two, and OP2 modulating
+/// OP1; under the exponential law with an end level that a level crosses; and
+/// under a pitch envelope that arrives at key 60 exactly at a sample's instant
+/// and a glissando whose steps lie at samples' instants, where no corner of an
+/// envelope is found but the pitch's own.
+fn driven_scenarios() -> Vec<Scenario> {
+    let moving = |algorithm, levels, scaling: f64| {
+        let mut patch = fast(patch(algorithm, levels, true));
+        for operator in &mut patch.voice.operators {
+            operator.rate_scaling = value(scaling);
+            operator.envelope.levels = [value(99.0), value(45.0), value(70.0), value(0.0)];
+        }
+        patch.voice.pitch_envelope.rates = [value(16_000.0), value(9000.0), value(30_000.0), value(12_000.0)];
+        patch.voice.pitch_envelope.levels = [value(91.0), value(12.5), value(50.0), value(50.0)];
+        patch
+    };
+    let one = moving(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], 7.0);
+    let mut still = one.clone();
+    still.voice.pitch_envelope.levels = [value(50.0); 4];
+    let two = moving(32, [99.0, 90.0, 0.0, 0.0, 0.0, 0.0], 11.5);
+    let stack = moving(1, [99.0, 84.0, 0.0, 0.0, 0.0, 0.0], 7.0);
+    // A dozen notes of 380 samples, each the act that an index and a share from
+    // −1 to 1 give.
+    let scenario = |name, patch: &Patch, changes, act: fn(u32, f64) -> Act| Scenario {
+        name,
+        patch: patch.clone(),
+        changes,
+        acts: (0..12)
+            .flat_map(|index: u32| {
+                let start = 10 + 500 * u64::from(index);
+                let share = f64::from(index * 7 % 12) / 5.5 - 1.0;
+                [(start, act(index, share)), (start + 380, Act::Off)]
+            })
+            .collect(),
+    };
+    let on = |_, _| Act::On(60.0);
+    let end = ("eg.end_db", Value::Number(decibels_at(2900.0)));
+    // From 20 up to 50, key 60, in 64 samples, and on up after it.
+    let levels = [50.0, 70.0, 50.0, 20.0];
+    let arriving = |rate: f64| {
+        let parameters = peg::Parameters {
+            rates: [rate, 9000.0, 30_000.0, 12_000.0],
+            levels,
+        };
+        let mut envelope = PitchEnvelope::new(&parameters, Instant::at(0));
+        envelope.key_on(Instant::at(0), &parameters, RATE);
+        envelope.corner()
+    };
+    let mut arrives = one.clone();
+    arrives.voice.pitch_envelope.rates[0] = value(exactly(64, (99.0, 1e6), arriving));
+    arrives.voice.pitch_envelope.levels = levels.map(value);
+    // A key every 16 samples.
+    let stepping = |speed: f64| Glissando::new(Instant::at(0), -7.5, speed, RATE).end();
+    let speed = exactly(16, (1.0, 1e6), stepping);
+    let mut steps = scenario("a glissando that steps at samples", &still, vec![], |_, share| {
+        Act::Glissando(60.0, 13.25 * share)
+    });
+    for (_, act) in &mut steps.acts {
+        if let Act::Glissando(key, offset) = *act {
+            *act = Act::Stepping(key, offset, speed);
+        }
+    }
+    vec![
+        steps,
+        scenario("a pitch envelope that arrives at a sample", &arrives, vec![], on),
+        scenario("a pitch envelope", &one, vec![], on),
+        scenario("glides", &still, vec![], |_, share| Act::Glide(60.0, 2.5 * share)),
+        scenario("glissandos", &still, vec![], |_, share| {
+            Act::Glissando(60.0, 13.25 * share)
+        }),
+        scenario("a pitch envelope and a portamento", &one, vec![], |index, share| {
+            if index % 2 == 0 {
+                Act::Glide(60.0, 1.75 * share)
+            } else {
+                Act::Glissando(60.0, 9.5 * share)
+            }
+        }),
+        scenario("two carriers", &two, vec![], on),
+        scenario("a stack", &stack, vec![], on),
+        scenario(
+            "the exponential law and an end level",
+            &one,
+            vec![("eg.rate_law", Value::Choice(1)), end],
+            on,
+        ),
+    ]
+}
+
+/// What moves a voice's rates' key and its pitch in those scenarios, mirrored:
+/// its pitch envelope and its portamento, as they are at a sample's start, and
+/// its operators' envelopes ([`Mirror`]).
+struct Driven {
+    pitch: PitchEnvelope,
+    portamento: Portamento,
+    mirrors: Vec<Option<Mirror>>,
+}
+
+impl Driven {
+    /// The signals of the pitch, as a voice takes them.
+    fn signals<'r>(&self, rig: &'r Rig) -> Signals<'r> {
+        Signals {
+            portamento: self.portamento,
+            ..mirrored_signals(rig, self.pitch, 20.0)
+        }
+    }
+
+    /// The rates' key over a span of the sample from an instant, from key 60.
+    fn keys(&self, rig: &Rig, from: Instant, samples: f64) -> Keys {
+        let mut keys = Keys::new(rig.configuration.max_pieces).expect("memory");
+        let parameters = &rig.patch.pitch_envelope;
+        keys.span(from, samples, 60.0, self.pitch, parameters, self.portamento, RATE);
+        keys
+    }
+
+    /// An act at an instant, as a voice takes it, and the voice's own: a key-on
+    /// starts the pitch envelope and its portamento, and the envelopes at the
+    /// rates' key there.
+    fn act(&mut self, rig: &Rig, voice: &mut Voice, act: Act, (at, n): (Instant, u64)) {
+        let parameters = &rig.patch.pitch_envelope;
+        let speed = portamento::speed(DRIVEN_TIME).expect("a glide");
+        self.portamento = match act {
+            Act::On(_) => Portamento::Still,
+            Act::Glide(_, offset) => Portamento::Glide(Glide::new(at, offset, speed, Unit::Octaves, RATE)),
+            Act::Glissando(_, offset) => Portamento::Glissando(Glissando::new(at, offset, speed, RATE)),
+            Act::Stepping(_, offset, speed) => Portamento::Glissando(Glissando::new(at, offset, speed, RATE)),
+            Act::Off | Act::Switch(..) => self.portamento,
+        };
+        let on = !matches!(act, Act::Off);
+        if on {
+            self.pitch.key_on(at, parameters, RATE);
+            let note = Note {
+                key: 60.0,
+                velocity: 100.0,
+                per_note: 0.0,
+            };
+            voice.key_on(at, note, self.portamento, n, &rig.context());
+        } else {
+            self.pitch.key_off(at, parameters, RATE);
+            voice.key_off(at, &rig.context());
+        }
+        let key = 12.0_f64.mul_add(self.pitch.level(at) + self.portamento.octaves(at), 60.0);
+        let settings = &rig.configuration.envelope;
+        for (mirror, compiled) in self.mirrors.iter_mut().zip(&rig.patch.operators) {
+            let parameters = &compiled.envelope;
+            if on && mirror.is_none() {
+                *mirror = offset_of(compiled, 60.0, 100.0).map(|offset| Mirror {
+                    envelope: Envelope::new(parameters, offset, at),
+                    offset,
+                });
+            }
+            let Some(Mirror { envelope, offset }) = mirror.as_mut() else {
+                continue;
+            };
+            if on {
+                envelope.key_on(at, parameters, settings, key, *offset);
+            } else {
+                envelope.key_off(at, parameters, settings, key, *offset);
+            }
+        }
+    }
+
+    /// The jets that the laws compose on either side of an instant inside the
+    /// sample from an instant, `group` the envelopes' corners there and `moving`
+    /// the pitch on either side: each audible operator's θ from the voice, its
+    /// frequency and its slope from the pitch on the side, and its level's from
+    /// its corners there or from its run up to there at its rates' key's speed,
+    /// the same on either side but at the sample's end, whose corners the
+    /// envelopes do not find: there each side takes the key's own.
+    fn sides(
+        &self,
+        rig: &Rig,
+        voice: &mut Voice,
+        (from, at): (Instant, Instant),
+        group: &[(usize, Corner)],
+        moving: [Moving; 2],
+    ) -> [([f64; 3], [f64; 3]); 2] {
+        let samples = at.samples_since(from);
+        let mut values = [(0.0, 0.0); 6];
+        voice.within(samples, &mut values, &rig.context());
+        let span = self.keys(rig, from, samples);
+        let settings = &rig.configuration.envelope;
+        let inputs: Vec<Operating> = (0..6)
+            .map(|k| {
+                let Some(mirror) = &self.mirrors[k] else {
+                    return ([[0.0; 3]; 2], [None, None]);
+                };
+                let compiled = &rig.patch.operators[k];
+                let thetas = moving.map(|side| {
+                    let f = frequency(compiled.ratio / RATE, constant(rig, 60.0, k) + side.pitch);
+                    [values[k].0, f, f * LN_2 * side.slope]
+                });
+                let mut own = group.iter().filter(|(index, _)| *index == k).map(|(_, corner)| corner);
+                let levels = if let Some(first) = own.next() {
+                    let last = own.next_back().unwrap_or(first);
+                    let sounds = [first, last].map(|corner| corner.sounds.expect("an end level"));
+                    [
+                        first.before.filter(|_| sounds[0][0]),
+                        last.after.filter(|_| sounds[1][1]),
+                    ]
+                } else {
+                    let (mut there, offset) = (mirror.envelope, mirror.offset);
+                    there.run(from, &span, &compiled.envelope, settings, |_| offset, |_| {});
+                    let end = end_level(rig.configuration.end_db);
+                    let sides = if samples < 1.0 {
+                        [(moving[1], false); 2]
+                    } else {
+                        [(moving[0], true), (moving[1], false)]
+                    };
+                    sides.map(|(moving, before)| {
+                        let key = 12.0_f64.mul_add(moving.motion, 60.0);
+                        let key = (key, 12.0 * moving.moved, before);
+                        let level = there.jet_moving((at, offset), &compiled.envelope, settings, key);
+                        level.filter(|level| level.value >= end)
+                    })
+                };
+                (thetas, levels)
+            })
+            .collect();
+        composed(rig.algorithm(), &inputs)
+    }
+}
+
+#[test]
+fn a_voice_s_jumps_where_its_rates_key_moves_follow_the_laws_that_it_composes() {
+    // Voices whose rates' key moves with their pitch envelope, a glide or a
+    // glissando under `scaling.rate_key = frequency` (MATH §2.6, §4.7, §10.10):
+    // every jump that a voice finds inside its samples, at its envelopes' corners,
+    // where the key takes their speed through a corner of ρ among them, and at the
+    // corners and the steps of its pitch, those that lie at a sample's end among
+    // them, against the laws that it composes there, each part within 16u of the
+    // magnitudes of its terms; and none elsewhere.
+    let (mut worst, mut counts, mut whole) = (0.0_f64, [0; 4], 0);
+    for scenario in driven_scenarios() {
+        let mut rig = Rig::new(&scenario.changes, &scenario.patch);
+        rig.configuration.reach = REACH;
+        let context = rig.context();
+        let mut voice = rig.voice();
+        let mut driven = Driven {
+            pitch: PitchEnvelope::new(&rig.patch.pitch_envelope, Instant::at(0)),
+            portamento: Portamento::Still,
+            mirrors: (0..6).map(|_| None).collect(),
+        };
+        let settings = &rig.configuration.envelope;
+        for n in 1..=6000_u64 {
+            let (from, at) = (Instant::at(n - 1), Instant::at(n));
+            let keys = driven.keys(&rig, from, 1.0);
+            let mut corners = mirrored(&rig, &driven.mirrors, from, &keys);
+            corners.sort_by(|(a, one), (b, other)| one.at.partial_cmp(&other.at).expect("instants").then(a.cmp(b)));
+            voice.advance(from, &context);
+            let found = voice.found().to_vec();
+            let turns = voice.pitch_discontinuities().to_vec();
+            let mut instants: Vec<Instant> = corners.iter().map(|(_, corner)| corner.at).collect();
+            instants.extend(turns.iter().map(|(at, _)| *at));
+            instants.sort_by(|one, other| one.partial_cmp(other).expect("instants"));
+            instants.dedup();
+            let mut matched = 0;
+            for instant in instants {
+                let group: Vec<_> = corners
+                    .iter()
+                    .filter(|(_, corner)| corner.at == instant)
+                    .copied()
+                    .collect();
+                let turn = turns.iter().find(|(at, _)| *at == instant).map(|(_, turn)| *turn);
+                let moving = turn.map_or_else(
+                    || {
+                        let limit = rig.configuration.max_pieces;
+                        [pieces::after(instant, &driven.signals(&rig), limit).expect("a pitch"); 2]
+                    },
+                    |turn| [turn.before, turn.after],
+                );
+                let [(before, low), (after, high)] = driven.sides(&rig, &mut voice, (from, instant), &group, moving);
+                let expected: [f64; 3] = core::array::from_fn(|part| after[part] - before[part]);
+                let bounds: [f64; 3] = core::array::from_fn(|part| 16.0 * U * (low[part] + high[part]));
+                let what = format!("{} at {instant:?}", scenario.name);
+                let Some(&(_, jump)) = found.iter().find(|(there, _)| *there == instant) else {
+                    let within = expected.iter().zip(bounds).all(|(part, bound)| part.abs() <= bound);
+                    assert!(within, "{what}: no jump, but {expected:?}");
+                    continue;
+                };
+                worst = worst.at_least(jump_within(jump, expected, bounds, &what));
+                counts[match (group.is_empty(), turn) {
+                    (false, None) => 0,
+                    (false, Some(_)) => 1,
+                    (true, Some(turn)) if !turn.split.step => 2,
+                    (true, _) => 3,
+                }] += 1;
+                whole += u32::from(instant == at);
+                matched += 1;
+            }
+            assert_eq!(
+                matched,
+                found.len(),
+                "{} at {n}: jumps that nothing gives",
+                scenario.name
+            );
+            for (mirror, compiled) in driven.mirrors.iter_mut().zip(&rig.patch.operators) {
+                if let Some(Mirror { envelope, offset }) = mirror {
+                    let offset = *offset;
+                    envelope.run(from, &keys, &compiled.envelope, settings, |_| offset, |_| {});
+                }
+            }
+            let parameters = &rig.patch.pitch_envelope;
+            pieces::advance(&mut driven.pitch, parameters, &mut driven.portamento, at, RATE);
+            for &(_, act) in scenario.acts.iter().filter(|(sample, _)| *sample == n) {
+                driven.act(&rig, &mut voice, act, (at, n));
+            }
+            voice.output(at, &context);
+        }
+    }
+    println!(
+        "{} jumps at envelopes' corners, {} at corners of the pitch where they bend too, {} at corners of the pitch \
+         alone and {} at steps alone, {whole} of them at samples' ends, the worst difference {worst:.3} of its bound",
+        counts[0], counts[1], counts[2], counts[3]
+    );
+    assert!(
+        counts[0] > 500 && counts.iter().all(|&count| count > 10) && whole > 50,
+        "{counts:?} jumps, {whole} at samples' ends"
+    );
+}
+
 /// One carrier, OP1, whose envelope rises at once to L1 = L2 = L3 = 99 and
 /// holds there, so that its gain holds still from the end of its attack, its
 /// pitch moved by an LFO of a wave at a speed and a DELAY, PMD 99 and PMS 7.
@@ -1073,8 +1432,9 @@ const PITCH_SAMPLES: u64 = 8000;
 /// `scaling.rate_key = frequency`, which takes no LFO; by a triangle whose
 /// delay's fade rises within the scenario, the voice's own LFO; under `level`
 /// by a pitch envelope, by glides and by glissandos, whose steps make it jump;
-/// and by glissandos under `frequency`, whose steps move the rates' key, and a
-/// square under `scaling.key = pitch`, whose edges move the scaling key.
+/// by glissandos under `frequency`, whose steps move the rates' key, which an
+/// envelope that holds still does not follow; and by a square under
+/// `scaling.key = pitch`, whose edges move the scaling key.
 fn pitch_scenarios() -> Vec<Scenario> {
     let level = ("scaling.rate_key", Value::Choice(1));
     let lfo = |name, wave, delay: f64, changes| Scenario {
@@ -1152,6 +1512,10 @@ fn act_on(voice: &mut Voice, act: Act, at: Instant, n: u64, context: &Context<'_
             let glissando = Glissando::new(at, offset, speed, RATE);
             voice.key_on(at, note(key), Portamento::Glissando(glissando), n, context);
         }
+        Act::Stepping(key, offset, speed) => {
+            let glissando = Glissando::new(at, offset, speed, RATE);
+            voice.key_on(at, note(key), Portamento::Glissando(glissando), n, context);
+        }
         Act::Off => voice.key_off(at, context),
         Act::Switch(operator, on) => voice.switch(at, operator, on, context),
     }
@@ -1205,15 +1569,14 @@ const fn still(stage: Option<Stage>) -> bool {
 /// Checks what a voice of algorithm 32, whose six operators are carriers,
 /// found at a discontinuity of its pitch inside the sample from an instant,
 /// where the gains of those that sound hold still, against the laws, the key
-/// that it plays given: no jump where the discontinuity moves its rates' key or
-/// its scaling key, a glissando's step under `scaling.rate_key = frequency` or
-/// `scaling.key = pitch` and an edge of the LFO's wave under the latter, whose
-/// jumps the engine does not compute yet; elsewhere the sum of the jumps that
-/// the laws compose for each carrier from its θ and g there and the pitch on
-/// either side ([`pitch_jump`]), each part within 16u of the magnitudes of its
-/// terms, and none where that is 0. Its kind, 0 where the pitch bends, 1 where
-/// it jumps, 2 where neither changes the output and 3 where the key moves, and
-/// its difference over its bound.
+/// that it plays given: no jump where the discontinuity moves its scaling key,
+/// a glissando's step or an edge of the LFO's wave under `scaling.key = pitch`,
+/// whose jumps the engine does not compute yet; elsewhere the sum of the jumps
+/// that the laws compose for each carrier from its θ and g there and the pitch
+/// on either side ([`pitch_jump`]), each part within 16u of the magnitudes of
+/// its terms, and none where that is 0. Its kind, 0 where the pitch bends, 1
+/// where it jumps, 2 where neither changes the output and 3 where the scaling
+/// key moves, and its difference over its bound.
 fn checked_jump(
     rig: &Rig,
     voice: &mut Voice,
@@ -1224,10 +1587,9 @@ fn checked_jump(
 ) -> (usize, f64) {
     let configuration = &rig.configuration;
     let pitch_key = configuration.scaling_key == ScalingKey::Pitch;
-    let follows = pitch_key || configuration.rate_key == RateKey::Frequency;
     let split = discontinuity.split;
     let got = voice.found().iter().find(|(there, _)| *there == instant).copied();
-    if (split.step && follows) || (split.edge && pitch_key) {
+    if (split.step || split.edge) && pitch_key {
         assert!(got.is_none(), "{what} at {instant:?}: a jump where the key moves");
         return (3, 0.0);
     }
@@ -1265,8 +1627,8 @@ struct Tally {
     /// The worst difference, a share of its bound.
     worst: f64,
     /// Those where the pitch bends, where it jumps, where neither changes the
-    /// output, as the corners of a triangle whose fade is 0, and where the key
-    /// moves.
+    /// output, as the corners of a triangle whose fade is 0, and where the
+    /// scaling key moves.
     kinds: [usize; 4],
     /// The most found inside one sample.
     most: usize,
@@ -1310,7 +1672,8 @@ fn checked_pitch(scenario: &Scenario, samples: u64, tally: &mut Tally) {
             tally.moving += discontinuities.len();
         }
         for &(_, act) in scenario.acts.iter().filter(|(sample, _)| *sample == n) {
-            if let Act::On(number) | Act::Glide(number, _) | Act::Glissando(number, _) = act {
+            if let Act::On(number) | Act::Glide(number, _) | Act::Glissando(number, _) | Act::Stepping(number, ..) = act
+            {
                 key = number;
             }
             act_on(&mut voice, act, at, n, &context);
@@ -2662,18 +3025,16 @@ fn checked_changes(
     let mut corners = Vec::new();
     for (k, mirror) in mirrors.iter().enumerate() {
         let (cut, operator) = (mirror.offset.cut(from, end), &context.patch.operators[k]);
-        let settings = &configuration.envelope;
-        sounds[k] = mirror
-            .envelope
-            .corners(
+        let (settings, mut run) = (&configuration.envelope, mirror.envelope);
+        let visits = (|_| {}, |corner| corners.push((k, corner)));
+        sounds[k] = run
+            .run_with_corners(
                 from,
                 &keys,
                 &operator.envelope,
                 settings,
                 (|at| mirror.at(at), cut),
-                |corner| {
-                    corners.push((k, corner));
-                },
+                visits,
             )
             .filter(|_| cut.is_some());
     }
@@ -2695,7 +3056,7 @@ fn checked_changes(
         let mut values = [(0.0, 0.0); 6];
         voice.within(at.samples_since(from), &mut values, context);
         let mut crossed = None;
-        let inputs: Vec<([f64; 3], [Option<Jet>; 2])> = (0..6)
+        let inputs: Vec<Operating> = (0..6)
             .map(|k| {
                 let own: Vec<Corner> = corners
                     .iter()
@@ -2716,7 +3077,7 @@ fn checked_changes(
                 }
                 let probe = voice.probe(k, to, context).expect("a probe");
                 let f = frequency(operator.ratio / RATE, probe.pitch);
-                ([values[k].0, f, 0.0], levels)
+                ([[values[k].0, f, 0.0]; 2], levels)
             })
             .collect();
         let algorithm = rig.patch.plan.carriers().len();
@@ -3163,13 +3524,14 @@ fn assert_corrected_in(
         let within = if at.fraction() > 0.0 { REACH } else { REACH - 1 };
         for (j, entry) in entries.iter().enumerate().take(REACH + within) {
             let first = usize::try_from(at.sample()).expect("short") + 1 + j;
-            let Some(sample) = first.checked_sub(REACH) else {
+            // Those before the render and past its end are not in it.
+            let Some(slot) = first.checked_sub(REACH).and_then(|sample| residuals.get_mut(sample)) else {
                 continue;
             };
             let residual = jump
                 .value
                 .mul_add(entry[0], jump.slope.mul_add(entry[1], jump.curvature * entry[2]));
-            residuals[sample] += residual;
+            *slot += residual;
         }
     }
     let gain = rig_gain();
@@ -3276,5 +3638,183 @@ fn the_latency_takes_the_reach() {
         configuration.reach = reach;
         let engine = Engine::prepared(configuration, &[]).expect("an engine");
         assert_eq!(engine.design().delay(), delay, "M = {oversampling}, R = {reach}");
+    }
+}
+
+#[test]
+fn an_engine_adds_the_residuals_where_its_rates_key_moves() {
+    // Two carriers whose rates' key their pitch envelope moves under the default
+    // `scaling.rate_key = frequency` (MATH §2.6, §10.10), through ρ's corners and
+    // its own, while their segments move: the engine's output the one at reach 0
+    // with the residuals of its voices' jumps added, those inside samples over
+    // which the key moves among them.
+    let mut driven = fast(patch(32, [99.0, 90.0, 0.0, 0.0, 0.0, 0.0], true));
+    for operator in &mut driven.voice.operators {
+        operator.rate_scaling = value(9.0);
+        operator.envelope.levels = [value(99.0), value(45.0), value(70.0), value(0.0)];
+    }
+    driven.voice.pitch_envelope.rates = [value(16_000.0), value(9000.0), value(30_000.0), value(12_000.0)];
+    driven.voice.pitch_envelope.levels = [value(91.0), value(12.5), value(50.0), value(50.0)];
+    let mut still = driven.clone();
+    still.voice.pitch_envelope.levels = [value(50.0); 4];
+    let events = [
+        (5, on(60, 100.0)),
+        (400, on(67, 90.0)),
+        (700, off(60)),
+        (900, off(67)),
+        (1000, on(64, 100.0)),
+    ];
+    let counts = [&driven, &still].map(|patch| {
+        let jumps = assert_corrected(patch, &events, 1500);
+        jumps.iter().filter(|(at, _)| at.fraction() > 0.0).count()
+    });
+    assert!(
+        counts[0] > 2 * counts[1] && counts[1] > 0,
+        "{counts:?} jumps inside samples, the key moving and still"
+    );
+}
+
+#[test]
+fn a_voice_finds_none_of_the_corners_of_an_envelope_past_its_budget() {
+    // A glide that takes the rates' key over some 50 keys within a sample, whose
+    // envelope's progress outruns a budget of 8 pieces and takes the rule on
+    // equal parts (MATH §4.7, §10.10): the voice finds none of the envelope's
+    // corners there, those that its search came to before the budget ran out
+    // among them, and with the default budget it finds them all.
+    let mut patch = patch(32, one(99.0), true);
+    let operator = &mut patch.voice.operators[0];
+    operator.rate_scaling = value(7.0);
+    operator.envelope.rates = [value(300.0), value(300.0), value(60.0), value(150.0)];
+    operator.envelope.levels = [value(99.0), value(98.0), value(50.0), value(0.0)];
+    let counts = [8, 256].map(|pieces| {
+        let mut rig = Rig::new(&[("osc.max_pieces", Value::Integer(pieces))], &patch);
+        rig.configuration.reach = REACH;
+        let context = rig.context();
+        let mut voice = rig.voice();
+        let note = Note {
+            key: 100.0,
+            velocity: 100.0,
+            per_note: 0.0,
+        };
+        let glide = Portamento::Glide(Glide::new(Instant::at(0), -80.0, 12_000.0, Unit::Keys, RATE));
+        voice.key_on(Instant::at(0), note, glide, 0, &context);
+        voice.advance(Instant::at(0), &context);
+        voice.found().len()
+    });
+    assert!(counts[0] == 0 && counts[1] > 10, "{counts:?} jumps");
+}
+
+#[test]
+fn a_voice_finds_the_corners_of_all_its_operators_however_many_a_sample() {
+    // Six carriers alike, whose releases fall while the pitch envelope takes
+    // their rates' key down by 96 keys within a sample, through some sixty
+    // corners of ρ, more in all than the corners of their segments that a
+    // sample may hold (MATH §4.7, §10.10): the voice finds each operator's, so
+    // that its jumps are six times those of one of the carriers alone, within
+    // the roundings of their sums.
+    let jumps = [one(99.0), [99.0; 6]].map(|levels| {
+        let mut patch = patch(32, levels, true);
+        for operator in &mut patch.voice.operators {
+            operator.coarse = value(1.0);
+            operator.fine = value(0.0);
+            operator.rate_scaling = value(7.0);
+            operator.envelope.rates = [value(99.0), value(99.0), value(99.0), value(60.0)];
+            operator.envelope.levels = [value(99.0), value(99.0), value(99.0), value(0.0)];
+        }
+        // From four octaves above to nearly four below at 100 keys a sample.
+        patch.voice.pitch_envelope.rates = [value(pitch_rate(100.0, RATE)); 4];
+        patch.voice.pitch_envelope.levels = [value(99.0), value(99.0), value(99.0), value(1.0)];
+        let mut rig = Rig::new(&[], &patch);
+        rig.configuration.reach = REACH;
+        let context = rig.context();
+        let mut voice = rig.voice();
+        act_on(&mut voice, Act::On(60.0), Instant::at(0), 0, &context);
+        for n in 1..=1000 {
+            voice.advance(Instant::at(n - 1), &context);
+        }
+        act_on(&mut voice, Act::Off, Instant::at(1000), 1000, &context);
+        voice.advance(Instant::at(1000), &context);
+        voice.found().to_vec()
+    });
+    let [alone, together] = &jumps;
+    assert!(alone.len() > 45, "{} jumps of one carrier", alone.len());
+    assert_eq!(alone.len(), together.len());
+    for (&(at, one), &(there, six)) in alone.iter().zip(together) {
+        assert_eq!(at, there);
+        for (one, six) in [(one.slope, six.slope), (one.curvature, six.curvature)] {
+            let error = (six - 6.0 * one).abs();
+            assert!(error <= 1e-12 * six.abs(), "at {at:?}: {six} for six times {one}");
+        }
+    }
+}
+
+#[test]
+fn a_voice_finds_nothing_inside_a_sample_in_which_its_scaling_key_moves() {
+    // Under `scaling.key = pitch` the scaling key moves with the pitch envelope,
+    // the jets of whose motion the engine does not compute yet (MATH §2.6,
+    // §10.10): a voice finds none of its envelopes' corners inside a sample in
+    // which it moves, not even one that lies after the pitch envelope has come
+    // to rest within the sample; and it does inside the samples after it, and
+    // there too where the scaling key is the key.
+    let mut patch = patch(32, one(99.0), true);
+    patch.voice.operators[0].envelope.rates = [value(80.0), value(60.0), value(60.0), value(60.0)];
+    let compiled = Rig::new(&[], &patch);
+    let parameters = &compiled.patch.operators[0].envelope;
+    let still = offset_of(&compiled.patch.operators[0], 60.0, 100.0).expect("an offset");
+    let mut mirror = Envelope::new(parameters, still, Instant::at(0));
+    mirror.key_on(
+        Instant::at(0),
+        parameters,
+        &compiled.configuration.envelope,
+        60.0,
+        still,
+    );
+    // The attack's end, before which in its sample the pitch envelope arrives.
+    let end = mirror.end().expect("the attack ends");
+    let (mut low, mut high) = (1.0, 1e6);
+    for _ in 0..200 {
+        let middle = f64::midpoint(low, high);
+        let parameters = peg::Parameters {
+            rates: [middle, 99.0, 99.0, 99.0],
+            levels: [60.0, 60.0, 60.0, 50.0],
+        };
+        let mut envelope = PitchEnvelope::new(&parameters, Instant::at(0));
+        envelope.key_on(Instant::at(0), &parameters, RATE);
+        let arrival = envelope
+            .corner()
+            .map_or(f64::INFINITY, |at| at.samples_since(Instant::at(0)));
+        if arrival > end.samples_since(Instant::at(0)) - 0.5 * end.fraction() {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    patch.voice.pitch_envelope.rates = [value(high), value(99.0), value(99.0), value(99.0)];
+    patch.voice.pitch_envelope.levels = [value(60.0), value(60.0), value(60.0), value(50.0)];
+    for (key, gives) in [(0, true), (2, false)] {
+        let mut rig = Rig::new(&[("scaling.key", Value::Choice(key))], &patch);
+        rig.configuration.reach = REACH;
+        let context = rig.context();
+        let mut voice = rig.voice();
+        act_on(&mut voice, Act::On(60.0), Instant::at(0), 0, &context);
+        let mut later = 0;
+        for n in 1..=end.sample() + 20_000 {
+            voice.advance(Instant::at(n - 1), &context);
+            let found = voice.found();
+            if n <= end.sample() + 1 {
+                // Its run there, along a key that moves, ends the attack a few
+                // roundings from where the closed form does.
+                let there = found.iter().any(|&(at, _)| at.samples_since(end).abs() < 1e-9);
+                assert_eq!(
+                    there,
+                    gives && n == end.sample() + 1,
+                    "scaling.key {key}, at {n}: {found:?}"
+                );
+                assert!(gives || found.is_empty(), "scaling.key {key}, at {n}: {found:?}");
+            } else {
+                later += found.len();
+            }
+        }
+        assert!(later > 0, "scaling.key {key}: none after the pitch envelope's arrival");
     }
 }

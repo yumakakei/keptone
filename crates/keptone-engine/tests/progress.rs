@@ -13,13 +13,13 @@
 //! scales and beyond them, against their exact values at binary64 inputs,
 //! which `scripts/progress_references.py` computed with fractions and mpmath
 //! (`tests/data/progress.txt`, `tests/data/progress_swung.txt`), within the
-//! bounds that the functions document; a later key's law; and the budget of
-//! parts that a piece spends.
+//! bounds that the functions document; a later key's law; the stretches that a
+//! walk shows as it takes them; and the budget of parts that a piece spends.
 
 use core::f64::consts::LN_2;
 
 use keptone_engine::eg::RateLaw;
-use keptone_engine::eg::progress::{Key, Rates, Reach, Swing, advance};
+use keptone_engine::eg::progress::{Key, Rates, Reach, Stretch, Swing, advance, advance_by};
 use keptone_engine::pieces::{Budget, Shape};
 use keptone_math::MinMax;
 
@@ -661,13 +661,15 @@ fn a_swing_s_sweep_spends_its_budget() {
 }
 
 #[test]
-fn the_step_s_slope_follows_the_rate_law_on_the_side_toward_which_the_key_moves() {
+fn the_step_s_slope_follows_the_rate_law_on_either_side_of_an_instant() {
     // The step ρ/fₑ at a key and its slope in time where the key moves (MATH
     // §4.1, §4.7, §10.10): ρ's slope in q, C·2^m/4 from 4m to 4m + 4 under the
     // dx7 law and ρ·ln 2/4 under the exponential, times q's slope between whole
     // keys, times the key's slope, over fₑ; at a whole key, and at a multiple
-    // of 4 of q, the side toward which the key moves. Whole rates and
-    // sensitivities make q whole at whole keys, so that each part of the
+    // of 4 of q, the side toward which the key moves after the instant, and the
+    // one from which it comes before it, which a key that moves back the way it
+    // came would take after it: the slope's opposite, bit for bit. Whole rates
+    // and sensitivities make q whole at whole keys, so that each part of the
     // expected value rounds as the law's does, bit for bit.
     use keptone_engine::eg::{rate, speed};
     let clock = 49_096.0;
@@ -678,7 +680,7 @@ fn the_step_s_slope_follows_the_rate_law_on_the_side_toward_which_the_key_moves(
         law,
         sample_rate: 48_000.0,
     };
-    let (mut sides, mut quarters) = (0, 0);
+    let (mut sides, mut quarters, mut turned) = (0, 0, 0);
     for law in [RateLaw::Dx7, RateLaw::Exponential] {
         for (r, sensitivity) in [(50.0, 7.0), (33.0, 3.0), (80.0, 5.0)] {
             let rates = rate_of(law, r, sensitivity);
@@ -686,7 +688,11 @@ fn the_step_s_slope_follows_the_rate_law_on_the_side_toward_which_the_key_moves(
             for tenth in 0..=1270 {
                 let key = f64::from(tenth) / 10.0;
                 for slope in [1.5, -1.5, 0.0] {
-                    let (step, got) = rates.step_jet(key, slope);
+                    let (step, got) = rates.step_jet(key, slope, false);
+                    let (before, back) = (rates.step_jet(key, slope, true), rates.step_jet(key, -slope, false));
+                    assert_eq!(before, (back.0, -back.1), "the side before {key} moving {slope}");
+                    let whole_or_quarter = before.1.to_bits() != got.to_bits();
+                    turned += u32::from(whole_or_quarter);
                     assert_eq!(step.to_bits(), rates.step(key).to_bits(), "the step at {key}");
                     let whole = key.floor();
                     let low = if key - whole <= 0.0 && slope < 0.0 {
@@ -722,7 +728,102 @@ fn the_step_s_slope_follows_the_rate_law_on_the_side_toward_which_the_key_moves(
         }
     }
     assert!(
-        sides > 0 && quarters > 0,
-        "{sides} bends of q at whole keys, {quarters} multiples of 4"
+        sides > 0 && quarters > 0 && turned > 0,
+        "{sides} bends of q at whole keys, {quarters} multiples of 4, {turned} slopes that differ on the sides"
     );
+}
+
+#[test]
+fn a_walk_shows_the_stretches_that_it_takes() {
+    // A walk that shows its stretches gives what one that does not gives, bit
+    // for bit, over the references' pieces, whole and up to their targets (MATH
+    // §4.7): its stretches follow one another from the piece's start to its end
+    // or to where the progress reaches the target, each from the end and the
+    // progress of the one before. On each, the progress rises from what was made
+    // by its start to what by its end, reaches a value where it has it, and is
+    // made at the speed of the key there, whose slope in time is the side's that
+    // a key moves toward within a cell of ρ, and which the largest of the
+    // stretch bounds.
+    let u = f64::EPSILON / 2.0;
+    let (mut shown, mut worst, mut split) = (0, 0.0_f64, 0);
+    for (kind, x) in references() {
+        let (rates, key, length) = inputs(&x);
+        let target = (kind == "reach").then(|| x[10]);
+        let plain = advance(&rates, &key, length, target, &mut Budget::of(4096));
+        let mut stretches: Vec<Stretch> = Vec::new();
+        let mut visit = |stretch: &Stretch| stretches.push(*stretch);
+        let given = advance_by(&rates, &key, length, target, &mut Budget::of(4096), &mut visit);
+        assert_eq!(given, plain, "{key:?}");
+        let (mut end, mut done) = (0.0_f64, 0.0_f64);
+        for stretch in &stretches {
+            assert_eq!(
+                (stretch.start.to_bits(), stretch.made.to_bits()),
+                (end.to_bits(), done.to_bits()),
+                "{stretch:?}"
+            );
+            (end, done) = (stretch.end, stretch.done);
+            let last = if stretch.start < stretch.end {
+                stretch.progress(stretch.start) <= stretch.progress(stretch.end)
+            } else {
+                stretch.start.to_bits() == stretch.end.to_bits()
+            };
+            assert!(last, "{stretch:?}");
+            let (mut before, span) = (stretch.made, stretch.end - stretch.start);
+            let [first, final_step] = [stretch.start, stretch.end].map(|samples| stretch.step(samples).0);
+            let (fastest, quickest) = stretch.largest(stretch.start, stretch.end);
+            for share in [0.1_f64, 0.35, 0.5, 0.85] {
+                let samples = share.mul_add(span, stretch.start);
+                let progress = stretch.progress(samples);
+                assert!(
+                    before <= progress && progress <= stretch.done,
+                    "{stretch:?} at {samples}"
+                );
+                before = progress;
+                // The progress and the instant, each within some tens of u of the
+                // progress and the instants that they come from.
+                let again = stretch.reaches(progress);
+                let slowest = first.at_most(final_step);
+                let bound = 64.0 * u * (stretch.end + stretch.done / slowest);
+                if slowest > 0.0 {
+                    let error = (again - samples).abs();
+                    assert!(
+                        error <= bound,
+                        "{stretch:?} at {samples}, again {again}: {error:e} > {bound:e}"
+                    );
+                    worst = worst.at_least(error / bound);
+                }
+                let (at, slope) = stretch.key_at(samples);
+                let step = stretch.step(samples);
+                assert_eq!(at.to_bits(), key.at(samples).to_bits());
+                assert_eq!(step.0.to_bits(), rates.step(at).to_bits());
+                if span > 1e-6 {
+                    assert_eq!(step, rates.step_jet(at, slope, false), "{stretch:?} at {samples}");
+                }
+                // Beside the roundings of q, some thousands of u of the speed
+                // beyond its scale at most, which the search's 2⁻⁴⁰ covers.
+                let margin = 1.0 + 1.0 / 1_099_511_627_776.0;
+                assert!(
+                    step.0 <= fastest * margin && step.1.abs() <= quickest * margin,
+                    "{stretch:?} at {samples}: {step:?} against {fastest:e} and {quickest:e}"
+                );
+            }
+            shown += 1;
+        }
+        split += usize::from(stretches.len() > 1);
+        match given {
+            Some(Reach::Beyond(progress)) => {
+                assert_eq!((end.to_bits(), done.to_bits()), (length.to_bits(), progress.to_bits()));
+            }
+            Some(Reach::Within(samples)) => {
+                assert_eq!(end.to_bits(), samples.to_bits());
+                assert_eq!(done.to_bits(), target.expect("a target").to_bits());
+            }
+            None => unreachable!("a budget of 4096 parts"),
+        }
+    }
+    assert!(
+        shown > 4000 && split > 300,
+        "{shown} stretches, {split} walks of several"
+    );
+    println!("{shown} stretches of {split} walks of several, the instants again {worst:.3} of their bound");
 }

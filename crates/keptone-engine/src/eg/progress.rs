@@ -24,6 +24,11 @@
 //! part of §2.5's n-point rule on a stretch takes n/3 of it, the rule's order
 //! chosen as a piece's is (`crate::pieces`).
 //!
+//! The stretches that a walk takes can be shown as it takes them
+//! ([`advance_by`], [`Stretch`]), for what depends on the progress within a
+//! piece and on the speed there: the corners of an envelope's level (MATH
+//! §10.10), at which its law bends at a progress or its speed at an instant.
+//!
 //! Each function documents its error against the law's exact value at its
 //! binary64 inputs; tests/progress.rs measures each against exact values
 //! (`scripts/progress_references.py`).
@@ -427,6 +432,17 @@ pub struct Rates {
     pub sample_rate: f64,
 }
 
+/// The keys between two of ρ's corners (MATH §4.7): from a whole key to the
+/// next, between which q is linear, and under the dx7 law those at which q lies
+/// from 4m to 4m + 4, between which ρ is linear in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cell {
+    /// The whole key.
+    ramp: f64,
+    /// m.
+    quarter: f64,
+}
+
 impl Rates {
     /// q at a key, as [`super::rate`] gives it.
     fn q(&self, key: f64) -> f64 {
@@ -443,13 +459,15 @@ impl Rates {
     }
 
     /// The progress a sample at a key, as [`Rates::step`] gives it, with its
-    /// slope in time on the side after an instant at which the key moves at a
-    /// slope of so many keys a sample (MATH §4.1, §4.7, §10.10): ρ's slope in q
-    /// times q's in the key times the key's, over fₑ. q is linear between whole
+    /// slope in time at an instant at which the key moves at a slope of so many
+    /// keys a sample (MATH §4.1, §4.7, §10.10), on the side after the instant
+    /// or, where `before` is set, on the side before it: ρ's slope in q times
+    /// q's in the key times the key's, over fₑ. q is linear between whole
     /// keys, and ρ under the dx7 law between multiples of 4 of q, C·2^m/4 its
     /// slope from 4m to 4m + 4; at a whole key or a multiple of 4 itself each
-    /// slope is the one toward which the key moves. Under the exponential law
-    /// ρ's slope is ρ·ln 2/4. A key that holds still leaves the step still.
+    /// slope is the one toward which the key goes after the instant, and the
+    /// one from which it comes before it. Under the exponential law ρ's slope
+    /// is ρ·ln 2/4. A key that holds still leaves the step still.
     ///
     /// q's slope is the difference of its values at two whole keys, within
     /// 24uM of itself where those lie within M (their 12uM each); ρ's under the
@@ -458,41 +476,61 @@ impl Rates {
     /// ρ's error and two roundings; the products and the quotient a rounding
     /// each.
     #[must_use]
-    pub fn step_jet(&self, key: f64, slope: f64) -> (f64, f64) {
+    pub fn step_jet(&self, key: f64, slope: f64, before: bool) -> (f64, f64) {
         let q = self.q(key);
         let step = self.step_of(q);
         if slope == 0.0 {
             return (step, 0.0);
         }
         let whole = key.floor();
-        // At a whole key itself, moving down, the slope below it.
-        let (low, high) = if key - whole <= 0.0 && slope < 0.0 {
-            (whole - 1.0, whole)
+        // The side on which the key lies above its value there, where it moves
+        // up on the side after and down on the side before.
+        let above = (slope > 0.0) != before;
+        let ramp = if key - whole <= 0.0 && !above {
+            whole - 1.0
         } else {
-            (whole, whole + 1.0)
+            whole
         };
-        let moving = finite(finite(self.q(high) - self.q(low)) * slope);
+        let rise = self.rise(ramp);
+        let quarter = (q / 4.0).floor();
+        let falls = if above { rise < 0.0 } else { rise > 0.0 };
+        let quarter = if q - 4.0 * quarter <= 0.0 && falls {
+            quarter - 1.0
+        } else {
+            quarter
+        };
+        (step, self.step_slope(Cell { ramp, quarter }, q, slope))
+    }
+
+    /// q's rise from a whole key to the next, its slope between them.
+    fn rise(&self, ramp: f64) -> f64 {
+        finite(self.q(ramp + 1.0) - self.q(ramp))
+    }
+
+    /// The cell that holds a key within it, between two corners of ρ.
+    fn cell(&self, inside: f64) -> Cell {
+        Cell {
+            ramp: inside.floor(),
+            quarter: (self.q(inside) / 4.0).floor(),
+        }
+    }
+
+    /// The slope in time of the progress a sample on a cell, where q is `q` and
+    /// the key moves at a slope of so many keys a sample ([`Rates::step_jet`]).
+    fn step_slope(&self, cell: Cell, q: f64, slope: f64) -> f64 {
+        let moving = finite(self.rise(cell.ramp) * slope);
         if moving == 0.0 {
-            return (step, 0.0);
+            return 0.0;
         }
         let speed_slope = match self.law {
             RateLaw::Dx7 => {
-                let quarter = (q / 4.0).floor();
-                let quarter = if q - 4.0 * quarter <= 0.0 && moving < 0.0 {
-                    quarter - 1.0
-                } else {
-                    quarter
-                };
-                let start = 4.0 * quarter;
-                let (low, high) = (
-                    speed(start, self.clock_hz, self.law),
-                    speed(start + 4.0, self.clock_hz, self.law),
-                );
+                let start = 4.0 * cell.quarter;
+                let [low, high] = [start, start + 4.0].map(|q| speed(q, self.clock_hz, self.law));
                 finite(high - low) / 4.0
             }
             RateLaw::Exponential => finite(speed(q, self.clock_hz, self.law) * (LN_2 / 4.0)),
         };
-        (step, finite(finite(speed_slope * moving) / self.sample_rate))
+        finite(finite(speed_slope * moving) / self.sample_rate)
     }
 
     /// The progress a sample at a q.
@@ -711,17 +749,14 @@ pub enum Reach {
     Beyond(f64),
 }
 
-/// A walk over a piece: its rates and key, its progress so far as a sum and
-/// what the sums have rounded away, and the budget of parts it spends.
-struct Walk<'a> {
+/// The law of a segment's progress over a piece: its rates and its key.
+#[derive(Clone, Copy)]
+struct Law<'a> {
     rates: &'a Rates,
     key: &'a Key,
-    high: f64,
-    low: f64,
-    budget: &'a mut Budget,
 }
 
-impl Walk<'_> {
+impl Law<'_> {
     /// The bounds of the derivatives of ln ρ(kᴿ(τ)) on a stretch [a, b] under
     /// the exponential law, where ln ρ is ln 2·q′·kᴿ/4 and its constant: the
     /// line's slope, the glide's ρᵏ·|g₀| and the swing's ([`Key::bounds`]),
@@ -755,7 +790,7 @@ impl Walk<'_> {
 
     /// The progress over the stretch [a, b] of the piece, on which ρ has no
     /// corner, from kᴿ's values at its ends, `sized` the rule's sizing and q′
-    /// there as [`Walk::sized`] gives them.
+    /// there as [`Law::sized`] gives them.
     ///
     /// Under the dx7 law ρ is linear in kᴿ there, and the progress is
     /// (b − a)·(ρ₀ + m·(ρ₁ − ρ₀)), m kᴿ's mean place ([`mean_place`]),
@@ -921,7 +956,131 @@ impl Walk<'_> {
         }
         f64::midpoint(low, high)
     }
+}
 
+/// A stretch of a piece of the rates' key on which ρ has no corner, as a walk
+/// of a segment's progress over the piece takes it (MATH §4.7, §10.10): from an
+/// instant to a later one, both in samples from the piece's start, with the
+/// progress that the segment has made over the piece by each. It ends where ρ
+/// has its next corner, where a glide turns the key, where the piece ends, or
+/// where the segment does, its progress reaching the walk's target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stretch {
+    /// Its start.
+    pub start: f64,
+    /// Its end.
+    pub end: f64,
+    /// The progress made over the piece by its start, as the walk's sums have
+    /// it.
+    pub made: f64,
+    /// The progress made by its end: the walk's sums' or the target.
+    pub done: f64,
+    /// The segment's rates.
+    rates: Rates,
+    /// The piece's key.
+    key: Key,
+    /// Where the law on it ends, at or after its end.
+    bound: f64,
+    /// kᴿ at its start and at its bound, a corner's own key where one lies there.
+    keys: (f64, f64),
+}
+
+impl Stretch {
+    /// The law of the progress on it.
+    const fn law(&self) -> Law<'_> {
+        Law {
+            rates: &self.rates,
+            key: &self.key,
+        }
+    }
+
+    /// The progress made over the piece by an instant from its start to its end:
+    /// what was made by its start and its own up to there, as the walk computes a
+    /// stretch's ([`advance`]), within its error there and u more.
+    #[must_use]
+    pub fn progress(&self, samples: f64) -> f64 {
+        if samples <= self.start {
+            return self.made;
+        }
+        if samples >= self.end {
+            return self.done;
+        }
+        let (law, key) = (self.law(), self.key.at(samples));
+        let sized = law.sized(self.start, samples, self.keys.0, key);
+        finite(self.made + law.integral(self.start, samples, self.keys.0, key, sized)).at_most(self.done)
+    }
+
+    /// The instant from its start to its end at which the progress over the
+    /// piece reaches a value from what was made by its start to what by its end,
+    /// as the walk finds a target's ([`advance`]).
+    #[must_use]
+    pub fn reaches(&self, progress: f64) -> f64 {
+        let left = finite(progress - self.made);
+        let samples = self.law().solve(self.start, self.bound, self.keys.0, self.keys.1, left);
+        finite(self.start + samples).at_most(self.end)
+    }
+
+    /// kᴿ at an instant from its start to its end, with its slope a sample
+    /// there.
+    #[must_use]
+    pub fn key_at(&self, samples: f64) -> (f64, f64) {
+        (self.key.at(samples), self.key.derivative(samples))
+    }
+
+    /// The progress a sample at an instant from its start to its end, as
+    /// [`Rates::step`] gives it at kᴿ there, with its slope in time by the
+    /// stretch's own law (MATH §4.1, §10.10), as [`Rates::step_jet`] gives it
+    /// between two corners: the cell of ρ is the one that holds the key midway
+    /// between those at its start and its bound, so that at either end the slope
+    /// is the stretch's, whichever side of a corner the key there rounds to.
+    #[must_use]
+    pub fn step(&self, samples: f64) -> (f64, f64) {
+        let (key, slope) = self.key_at(samples);
+        let q = self.rates.q(key);
+        let moving = if slope == 0.0 {
+            0.0
+        } else {
+            self.rates.step_slope(self.cell(), q, slope)
+        };
+        (self.rates.step_of(q), moving)
+    }
+
+    /// The cell of ρ on it.
+    fn cell(&self) -> Cell {
+        self.rates.cell(f64::midpoint(self.keys.0, self.keys.1))
+    }
+
+    /// The largest progress a sample between two instants of it and a bound of
+    /// its slope in time there, for a key without a swing: kᴿ is monotone on
+    /// it, ρ rises with q, which is linear in kᴿ on it, and the slope of a line
+    /// with a glide lies between those at the two, so that the largest lie at
+    /// one of them each.
+    #[must_use]
+    pub fn largest(&self, a: f64, b: f64) -> (f64, f64) {
+        let [(first, slope), (last, other)] = [a, b].map(|samples| self.key_at(samples));
+        let q = self.rates.q(first).at_least(self.rates.q(last));
+        let moved = slope.abs().at_least(other.abs());
+        let slope = if moved == 0.0 {
+            0.0
+        } else {
+            self.rates.step_slope(self.cell(), q, moved).abs()
+        };
+        (self.rates.step_of(q), slope)
+    }
+}
+
+/// A walk over a piece: its law, its progress so far as a sum and what the sums
+/// have rounded away, the budget of parts it spends, and what it shows each
+/// stretch that it takes, if anything.
+struct Walk<'a, 'b> {
+    law: Law<'a>,
+    high: f64,
+    low: f64,
+    budget: &'a mut Budget,
+    visit: Option<&'b mut dyn FnMut(&Stretch)>,
+}
+
+impl Walk<'_, '_> {
     /// The stretch [start, end] of the piece, on which ρ has no corner, taken
     /// into the progress, kᴿ there from `key_start` to `key_stop`: the budget
     /// spent where it does not hold its parts, and where its progress reaches
@@ -934,7 +1093,8 @@ impl Walk<'_> {
         length: f64,
         target: Option<f64>,
     ) -> Taken {
-        let sized = self.sized(start, end, key_start, key_stop);
+        let law = self.law;
+        let sized = law.sized(start, end, key_start, key_stop);
         let paid = match sized {
             Some((sizing, _)) => self.budget.take_sizing(sizing).is_some(),
             None => self.budget.take_part(),
@@ -942,14 +1102,30 @@ impl Walk<'_> {
         if !paid {
             return Taken::Spent;
         }
-        let progress = self.integral(start, end, key_start, key_stop, sized);
+        let progress = law.integral(start, end, key_start, key_stop, sized);
         let done = finite(self.high + self.low);
+        let stretch = Stretch {
+            start,
+            end,
+            made: done,
+            done,
+            rates: *law.rates,
+            key: *law.key,
+            bound: end,
+            keys: (key_start, key_stop),
+        };
         if let Some(target) = target
             && finite(done + progress) >= target
         {
             let left = finite(target - done).at_least(0.0);
-            let samples = self.solve(start, end, key_start, key_stop, left);
-            return Taken::At(Reach::Within(finite(start + samples).at_most(length)));
+            let samples = law.solve(start, end, key_start, key_stop, left);
+            let reached = finite(start + samples).at_most(length);
+            self.show(&Stretch {
+                end: reached,
+                done: target,
+                ..stretch
+            });
+            return Taken::At(Reach::Within(reached));
         }
         let (sum, error) = two_sum(self.high, progress);
         if sum.is_finite() {
@@ -959,19 +1135,31 @@ impl Walk<'_> {
             self.high = finite(sum);
             self.low = 0.0;
         }
+        self.show(&Stretch {
+            done: finite(self.high + self.low),
+            ..stretch
+        });
         Taken::On
+    }
+
+    /// Shows a stretch that it has taken, where anything takes them.
+    fn show(&mut self, stretch: &Stretch) {
+        if let Some(visit) = self.visit.as_mut() {
+            visit(stretch);
+        }
     }
 
     /// The stretch [a, b] of the piece, on which kᴿ is monotone, split at
     /// the keys where ρ has a corner (MATH §4.7) and each part taken
     /// ([`Walk::take`]).
     fn through(&mut self, a: f64, b: f64, length: f64, target: Option<f64>) -> Taken {
-        let (mut start, mut key_start) = (a, self.key.at(a));
-        let key_end = self.key.at(b);
+        let Law { rates, key } = self.law;
+        let (mut start, mut key_start) = (a, key.at(a));
+        let key_end = key.at(b);
         loop {
-            let corner = knot(self.rates, key_start, key_end);
+            let corner = knot(rates, key_start, key_end);
             let (end, key_stop) = match corner {
-                Some(corner) => (crossing(self.key, corner, start, b), corner),
+                Some(corner) => (crossing(key, corner, start, b), corner),
                 None => (b, key_end),
             };
             if end > start {
@@ -1001,22 +1189,23 @@ impl Walk<'_> {
     /// rounding in the key would. Each halving takes a part of the budget, and
     /// a stretch halved [`HALVINGS`] times is taken as monotone.
     fn sweep(&mut self, length: f64, target: Option<f64>) -> Option<Reach> {
+        let Law { rates, key } = self.law;
         let mut ends = [0.0; HALVINGS];
         let mut depth = 0;
         let (mut a, mut b) = (0.0, length);
         loop {
-            let (key_a, key_b) = (self.key.at(a), self.key.at(b));
+            let (key_a, key_b) = (key.at(a), key.at(b));
             let span = b - a;
-            let curvature = self.key.curvature(a, b);
+            let curvature = key.curvature(a, b);
             let chord = finite(finite(curvature * span) * span) / 8.0;
-            let reach = (chord - self.key.tolerance(key_a, key_b, a, b)).at_least(0.0);
+            let reach = (chord - key.tolerance(key_a, key_b, a, b)).at_least(0.0);
             let (low, high) = (
                 finite(key_a.at_most(key_b) - reach),
                 finite(key_a.at_least(key_b) + reach),
             );
-            let taken = if knot(self.rates, low, high).is_none() {
+            let taken = if knot(rates, low, high).is_none() {
                 self.take((a, b), (key_a, key_b), length, target)
-            } else if depth >= HALVINGS || self.key.derivative(f64::midpoint(a, b)).abs() > finite(curvature * span) {
+            } else if depth >= HALVINGS || key.derivative(f64::midpoint(a, b)).abs() > finite(curvature * span) {
                 self.through(a, b, length, target)
             } else {
                 if !self.budget.take_part() {
@@ -1078,12 +1267,41 @@ impl Walk<'_> {
 /// stretch may pass a corner: a relative bound that holds whatever stretches
 /// the halving takes.
 pub fn advance(rates: &Rates, key: &Key, length: f64, target: Option<f64>, budget: &mut Budget) -> Option<Reach> {
+    walked(Law { rates, key }, length, target, budget, None)
+}
+
+/// The progress of a segment over a piece, as [`advance`] gives it, bit for bit,
+/// calling `visit` with each stretch that it takes on the way, in their order,
+/// each from the end of the one before; the last ends where the piece does, or
+/// where the progress reaches the target. Where it gives none, it has shown
+/// those that it had taken before the budget ran out.
+pub fn advance_by(
+    rates: &Rates,
+    key: &Key,
+    length: f64,
+    target: Option<f64>,
+    budget: &mut Budget,
+    visit: &mut dyn FnMut(&Stretch),
+) -> Option<Reach> {
+    walked(Law { rates, key }, length, target, budget, Some(visit))
+}
+
+/// [`advance`], showing each stretch that it takes to `visit`, where it is
+/// given.
+fn walked(
+    law: Law<'_>,
+    length: f64,
+    target: Option<f64>,
+    budget: &mut Budget,
+    visit: Option<&mut dyn FnMut(&Stretch)>,
+) -> Option<Reach> {
+    let key = law.key;
     let mut walk = Walk {
-        rates,
-        key,
+        law,
         high: 0.0,
         low: 0.0,
         budget,
+        visit,
     };
     if length.is_nan() || length <= 0.0 {
         return Some(Reach::Beyond(0.0));

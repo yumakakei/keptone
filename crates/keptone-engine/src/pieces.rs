@@ -203,8 +203,8 @@ pub struct Piece {
 
 /// The voice's moving part of the pitch λ at an instant, with its slope, on a
 /// side of the instant (MATH §10.10): in the ratio mode and in the fixed mode,
-/// in octaves and octaves a sample, and the slope of the pitch envelope's level
-/// and the portamento's offset apart, which the rates' key follows under
+/// in octaves and octaves a sample, and the pitch envelope's level with the
+/// portamento's offset apart, which the rates' key follows under
 /// `scaling.rate_key = frequency` (§2.6); and the LFO's wave ℓ and its fade w
 /// there with their slopes, which the amplitude modulation takes (§7.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -217,8 +217,9 @@ pub struct Moving {
     pub fixed: f64,
     /// Its slope.
     pub fixed_slope: f64,
-    /// b + G′, the slope of the pitch envelope's level and the portamento's
-    /// offset.
+    /// P + G, the pitch envelope's level with the portamento's offset.
+    pub motion: f64,
+    /// b + G′, its slope.
     pub moved: f64,
     /// ℓ.
     pub wave: f64,
@@ -888,6 +889,20 @@ impl Piece {
         higher_parts(rule, &all, &bells(&all), self.length)
     }
 
+    /// The pitch envelope's level with the portamento's offset at τ samples into
+    /// the piece, P + bτ + G(τ) ([`Piece::at`]).
+    fn motion(&self, samples: f64) -> f64 {
+        let envelope = self.slope.mul_add(samples, self.pitch);
+        let glide = if self.glide == 0.0 {
+            0.0
+        } else {
+            let from = self.glide.abs();
+            let falling = exp2m1(-(self.rate * samples) * LOG2_E);
+            (from + 0.25).mul_add(falling, from).at_least(0.0).copysign(self.glide)
+        };
+        finite(envelope + glide)
+    }
+
     /// The voice's λ at τ samples into the piece, in the ratio mode and in the
     /// fixed mode.
     ///
@@ -902,14 +917,7 @@ impl Piece {
     /// u|A|(2 + e), |ℓ| being at most 1.
     #[must_use]
     pub fn at(&self, samples: f64) -> (f64, f64) {
-        let envelope = self.slope.mul_add(samples, self.pitch);
-        let glide = if self.glide == 0.0 {
-            0.0
-        } else {
-            let from = self.glide.abs();
-            let falling = exp2m1(-(self.rate * samples) * LOG2_E);
-            (from + 0.25).mul_add(falling, from).at_least(0.0).copysign(self.glide)
-        };
+        let motion = self.motion(samples);
         let depth = finite(self.depth_slope.mul_add(samples, self.depth));
         let wave = match self.shape {
             Shape::Constant(value) => value,
@@ -917,7 +925,7 @@ impl Piece {
             Shape::Sine { turns, step } => -sin2pi(turns_after(turns, step, samples)),
         };
         let lfo = finite(depth * wave);
-        let pitch = finite(finite(envelope + glide) + lfo);
+        let pitch = finite(motion + lfo);
         if self.periods.is_none() {
             return (pitch, lfo);
         }
@@ -927,14 +935,14 @@ impl Piece {
 
     /// The voice's λ at τ samples into the piece, as [`Piece::at`] gives it, bit
     /// for bit, with its slope a sample there (MATH §10.10): in the ratio mode
-    /// λ′ = b + G′ + A′ℓ + Aℓ′, and A′ℓ + Aℓ′ in the fixed mode, with the
-    /// glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its target, the depth's A′ by
-    /// its law ([`Piece::depth_rate`]) and the wave's slope ℓ′, a sine's being
-    /// −2πs·cos 2π(φ₀ + sτ); and the wave ℓ with its slope and curvature, a
-    /// sine's ℓ″ being (2πs)²·sin 2π(φ₀ + sτ) and a line's 0, and the fade w
-    /// with its slope, w + w′τ. A piece that stands for whole periods gives its
-    /// first period's λ with their shift, as its parts take it, which is no
-    /// instant's own.
+    /// λ′ = b + G′ + A′ℓ + Aℓ′, and A′ℓ + Aℓ′ in the fixed mode, and P + G with
+    /// its slope b + G′ apart, the glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its
+    /// target, the depth's A′ by its law ([`Piece::depth_rate`]) and the wave's
+    /// slope ℓ′, a sine's being −2πs·cos 2π(φ₀ + sτ); and the wave ℓ with its
+    /// slope and curvature, a sine's ℓ″ being (2πs)²·sin 2π(φ₀ + sτ) and a
+    /// line's 0, and the fade w with its slope, w + w′τ. A piece that stands for
+    /// whole periods gives its first period's λ with their shift, as its parts
+    /// take it, which is no instant's own.
     ///
     /// e^(−ρτ) is within 2^(1.5u) of itself, its exponent within u of its own
     /// besides; each product and sum rounds within u of itself, and the
@@ -967,6 +975,7 @@ impl Piece {
             slope: finite(moved + lfo),
             fixed,
             fixed_slope: lfo,
+            motion: self.motion(samples),
             moved,
             wave,
             wave_slope,
@@ -2016,19 +2025,19 @@ const BEYOND: f64 = 1.0 / 1024.0;
 /// corners of its fade and of its depth; λ and its slope on either side, the
 /// law of the piece before at its end and the law of the piece after at its
 /// start ([`Piece::jet`]), the value of the side after on both sides where λ
-/// does not jump there ([`Split`]), and the LFO's wave and fade likewise, the
-/// wave's value the side after's but at an edge, and the fade's everywhere. The walk goes on 1/1024 of a sample past
-/// the sample's end, so that a discontinuity at its end is found as the others
-/// are, whole periods not taken together. It takes no depth's line, which
-/// its jets do not take, so that a line beyond binary64 within the sample or
-/// past its end is held at binary64's largest and stops nothing; false,
-/// having found none, where it gives way to its fallback at once, the LFO's
-/// wave having as many corners and edges within the walk as `limit`. The
-/// caller takes none where the phase's walk of the sample fell back or took
-/// whole periods together ([`Parts::walked`], [`Parts::summed`]): where it
-/// walked, the pieces that start within the sample are its own but for the
-/// last, which goes on past the sample's end, and their lines within
-/// binary64.
+/// does not jump there ([`Split`]), P + G's where no glissando steps there, and
+/// the LFO's wave and fade likewise, the wave's value the side after's but at an
+/// edge, and the fade's everywhere. The walk goes on 1/1024 of a sample past the
+/// sample's end, so that a discontinuity at its end is found as the others are,
+/// whole periods not taken together. It takes no depth's line, which its jets
+/// do not take, so that a line beyond binary64 within the sample or past its
+/// end is held at binary64's largest and stops nothing; false, having found
+/// none, where it gives way to its fallback at once, the LFO's wave having as
+/// many corners and edges within the walk as `limit`. The caller takes none
+/// where the phase's walk of the sample fell back or took whole periods
+/// together ([`Parts::walked`], [`Parts::summed`]): where it walked, the pieces
+/// that start within the sample are its own but for the last, which goes on
+/// past the sample's end, and their lines within binary64.
 pub fn discontinuities(from: Instant, signals: &Signals<'_>, limit: u64, mut visit: impl FnMut(Discontinuity)) -> bool {
     let mut before: Option<Piece> = None;
     let mut covered = false;
@@ -2047,6 +2056,9 @@ pub fn discontinuities(from: Instant, signals: &Signals<'_>, limit: u64, mut vis
                 let mut ending = left.jet(left.length);
                 if !(split.edge || split.step) {
                     ending.pitch = after.pitch;
+                }
+                if !split.step {
+                    ending.motion = after.motion;
                 }
                 if !split.edge {
                     ending.fixed = after.fixed;

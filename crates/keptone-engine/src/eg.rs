@@ -226,16 +226,6 @@ pub fn attack_slopes_below(level: f64) -> (f64, f64) {
     (slope, -slope / 256.0)
 }
 
-/// The level at which an attack of MATH §4.3 rises by its law below the knee at
-/// a slope m = dT/dΦ in its progress, T* − 256m, [`attack_slopes_below`] turned
-/// about: 1 at the knee, and above the knee's level for an m below 1, where the
-/// law gives way to the slope 1. 256m is exact and the difference rounds within
-/// u of itself.
-#[must_use]
-pub fn attack_level_of_slope(slope: f64) -> f64 {
-    finite(ASYMPTOTE - finite(256.0 * slope))
-}
-
 /// The progress Φ* of MATH §4.3 at which an attack from T₀ reaches a target, the
 /// time t* = Φ*/ρ where the speed holds still: none where the target is not
 /// above T₀; up to the knee 256 ln((T* − T₀)/(T* − Tₜ)), computed as

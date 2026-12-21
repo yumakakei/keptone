@@ -19,6 +19,7 @@
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::eg::envelope::{Cut, OffsetRamp};
 use keptone_engine::engine::{Controller, Engine, Key, Kind};
+use keptone_engine::peg;
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
@@ -580,4 +581,19 @@ impl Offset {
         });
         self.still = next;
     }
+}
+
+/// The pitch envelope's rate at which it moves a key at so many keys a sample
+/// (MATH §5), by bisection.
+pub fn pitch_rate(keys: f64, sample_rate: f64) -> f64 {
+    let (mut low, mut high) = (0.0, 1e9);
+    for _ in 0..100 {
+        let middle = f64::midpoint(low, high);
+        if 12.0 * peg::speed(middle) / sample_rate < keys {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }
