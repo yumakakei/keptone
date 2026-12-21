@@ -1573,6 +1573,141 @@ fn a_voice_s_jumps_where_its_amplitude_modulation_bends_or_jumps_follow_the_laws
     );
 }
 
+/// The test of the switches' ramps under a glide of so many samples, its acts
+/// given in their order: two carriers whose pitch and levels hold still, OP1's
+/// switch turned off and on and OP2's left on (MATH §8.5). The jumps where
+/// OP1's switch's ramp ends inside a sample, the factor's slope ±1/glide on
+/// the side before and 0 after, are checked against the laws that OP1
+/// composes, OP2 adding none, each part within 16u of the magnitudes of the
+/// terms that the jump's sums take, and none found elsewhere; the ends'
+/// instants, in samples from sample 0, and the worst difference over its
+/// bound, given.
+fn switches_scenario(glide: f64, acts: &[(u64, Act)]) -> (Vec<f64>, f64) {
+    let mut lone = held(Wave::Triangle, 35.0, 0.0);
+    lone.voice.lfo.pitch_depth = value(0.0);
+    let (first, second) = lone.voice.operators.split_at_mut(1);
+    second[0].output_level = value(99.0);
+    second[0].envelope = first[0].envelope;
+    let mut rig = Rig::new(&[("param.level_glide_s", Value::Number(glide / RATE))], &lone);
+    rig.configuration.reach = REACH;
+    let context = rig.context();
+    let mut voice = rig.voice();
+    let ratio = rig.patch.operators[0].ratio / RATE;
+    let (mut worst, mut on, mut ends) = (0.0_f64, true, Vec::new());
+    for n in 1..=2000_u64 {
+        let (from, at) = (Instant::at(n - 1), Instant::at(n));
+        let before = still(voice.stage(0)) && still(voice.stage(1));
+        voice.advance(from, &context);
+        if before && still(voice.stage(0)) && still(voice.stage(1)) {
+            for (k, end) in voice.ramp_ends().to_vec() {
+                assert_eq!(k, 0, "the switch of OP1 alone");
+                ends.push(elapsed(end));
+                let mut values = [(0.0, 0.0); 6];
+                voice.within(end.samples_since(from), &mut values, &context);
+                let theta = values[0].0;
+                let level = voice.probe(0, end, &context).and_then(|probe| probe.level);
+                let gain = Jet::constant(level.expect("a level")).gain().value;
+                let pitch = voice.moving(end, &context).expect("the laws").pitch;
+                let speed = frequency(ratio, constant(&rig, 60.0, 0) + pitch);
+                // OP2's terms, the same on both sides, which the jump's sums
+                // take and take away again.
+                let (other_theta, other_gain) = values[1];
+                let other_speed = frequency(rig.patch.operators[1].ratio / RATE, constant(&rig, 60.0, 1) + pitch);
+                let other_turn = TAU * other_speed;
+                let others = [
+                    2.0 * (other_gain * sin2pi(other_theta)).abs(),
+                    2.0 * (other_turn * other_gain * cos2pi(other_theta)).abs(),
+                    2.0 * (other_turn * other_turn * other_gain * sin2pi(other_theta)).abs(),
+                ];
+                // g = G·F, the factor F at its target; g′ = G·F′ before, 0 after.
+                let factor = if on { 1.0 } else { 0.0 };
+                let slope = if on { 1.0 / glide } else { -1.0 / glide };
+                let (s, c) = (sin2pi(theta), cos2pi(theta));
+                let turn = TAU * speed;
+                let terms = [
+                    gain * slope * s,
+                    turn * gain * factor * c,
+                    2.0 * turn * gain * slope * c,
+                    turn * turn * gain * factor * s,
+                ];
+                let expected = [0.0, -terms[0], -terms[2]];
+                let magnitudes = [
+                    2.0 * (gain * factor * s).abs() + others[0],
+                    terms[0].abs() + 2.0 * terms[1].abs() + others[1],
+                    terms[2].abs() + 2.0 * terms[3].abs() + others[2],
+                ];
+                let got = voice.found().iter().find(|(there, _)| *there == end).copied();
+                let (_, jump) = got.unwrap_or_else(|| panic!("no jump at {end:?}"));
+                let bounds = magnitudes.map(|magnitude| 16.0 * U * magnitude);
+                let what = format!("the ramp's end at {end:?}");
+                worst = worst.at_least(jump_within(jump, expected, bounds, &what));
+            }
+            assert_eq!(
+                voice.ramp_ends().len(),
+                voice.found().len(),
+                "at {n}: jumps that no ramp gives"
+            );
+        }
+        for &(_, act) in acts.iter().filter(|(sample, _)| *sample == n) {
+            if let Act::Switch(_, switch) = act {
+                on = switch;
+            }
+            act_on(&mut voice, act, at, n, &context);
+        }
+        voice.output(at, &context);
+    }
+    (ends, worst)
+}
+
+#[test]
+fn a_voice_s_jumps_where_its_switches_ramps_end_follow_the_laws_that_it_composes() {
+    // Under a glide of 100.37 samples, four ends, a glide after each switch:
+    // the ramp from 1250 turns back at 1300, its factor 1 − 50/glide there,
+    // and ends 50 samples later, at 1350 within a rounding.
+    let glide = 100.37;
+    let (ends, worst) = switches_scenario(
+        glide,
+        &[
+            (10, Act::On(60.0)),
+            (900, Act::Switch(0, false)),
+            (1100, Act::Switch(0, true)),
+            (1250, Act::Switch(0, false)),
+            (1300, Act::Switch(0, true)),
+            (1500, Act::Switch(0, false)),
+        ],
+    );
+    let expected = [900.0 + glide, 1100.0 + glide, 1350.0, 1500.0 + glide];
+    assert_eq!(ends.len(), expected.len(), "{ends:?}");
+    for (got, expected) in ends.iter().zip(expected) {
+        assert!(
+            (got - expected).abs() <= 1e-9,
+            "a ramp's end at {got} against {expected}"
+        );
+    }
+    // Under a glide of 100 samples, every end lies at a sample's instant,
+    // which the sample that ends there finds, before the switch that acts
+    // there at 1000, 1100 and 1200: the ramp from 1150, turned back half-way,
+    // its factor 1/2 there, ends 50 samples later.
+    let (whole, also) = switches_scenario(
+        100.0,
+        &[
+            (10, Act::On(60.0)),
+            (900, Act::Switch(0, false)),
+            (1000, Act::Switch(0, true)),
+            (1100, Act::Switch(0, false)),
+            (1150, Act::Switch(0, true)),
+            (1200, Act::Switch(0, false)),
+            (1400, Act::Switch(0, true)),
+        ],
+    );
+    assert_eq!(whole, [1000.0, 1100.0, 1200.0, 1300.0, 1500.0], "the ramps' ends");
+    println!(
+        "{} ramps' ends, the worst difference {:.3} of its bound",
+        ends.len() + whole.len(),
+        worst.at_least(also)
+    );
+}
+
 /// The signals of a voice's pitch over a sample as the voice takes them,
 /// for a rig whose voice has its part's LFO, no portamento and no controller:
 /// a mirror of its pitch envelope and its operators' highest constant c.
@@ -1705,6 +1840,11 @@ fn an_engine_adds_the_residuals_of_its_pitch_s_discontinuities_inside_its_sample
     let inside = jumps.iter().filter(|(at, _)| at.fraction() > 0.0).count();
     assert!(inside > 30, "{inside} jumps inside samples");
     println!("{} jumps, {inside} of them inside samples", jumps.len());
+}
+
+/// The samples from sample 0 to an instant.
+fn elapsed(at: Instant) -> f64 {
+    f64::from(u32::try_from(at.sample()).expect("a short scenario")) + at.fraction()
 }
 
 /// A key.
