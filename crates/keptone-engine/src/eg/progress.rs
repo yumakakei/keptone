@@ -442,6 +442,59 @@ impl Rates {
         self.step_of(self.q(key))
     }
 
+    /// The progress a sample at a key, as [`Rates::step`] gives it, with its
+    /// slope in time on the side after an instant at which the key moves at a
+    /// slope of so many keys a sample (MATH §4.1, §4.7, §10.10): ρ's slope in q
+    /// times q's in the key times the key's, over fₑ. q is linear between whole
+    /// keys, and ρ under the dx7 law between multiples of 4 of q, C·2^m/4 its
+    /// slope from 4m to 4m + 4; at a whole key or a multiple of 4 itself each
+    /// slope is the one toward which the key moves. Under the exponential law
+    /// ρ's slope is ρ·ln 2/4. A key that holds still leaves the step still.
+    ///
+    /// q's slope is the difference of its values at two whole keys, within
+    /// 24uM of itself where those lie within M (their 12uM each); ρ's under the
+    /// dx7 law a difference of two speeds, 2^m C and 2^(m+1) C each within u,
+    /// exact where they are normal, so within 4.5u; under the exponential law
+    /// ρ's error and two roundings; the products and the quotient a rounding
+    /// each.
+    #[must_use]
+    pub fn step_jet(&self, key: f64, slope: f64) -> (f64, f64) {
+        let q = self.q(key);
+        let step = self.step_of(q);
+        if slope == 0.0 {
+            return (step, 0.0);
+        }
+        let whole = key.floor();
+        // At a whole key itself, moving down, the slope below it.
+        let (low, high) = if key - whole <= 0.0 && slope < 0.0 {
+            (whole - 1.0, whole)
+        } else {
+            (whole, whole + 1.0)
+        };
+        let moving = finite(finite(self.q(high) - self.q(low)) * slope);
+        if moving == 0.0 {
+            return (step, 0.0);
+        }
+        let speed_slope = match self.law {
+            RateLaw::Dx7 => {
+                let quarter = (q / 4.0).floor();
+                let quarter = if q - 4.0 * quarter <= 0.0 && moving < 0.0 {
+                    quarter - 1.0
+                } else {
+                    quarter
+                };
+                let start = 4.0 * quarter;
+                let (low, high) = (
+                    speed(start, self.clock_hz, self.law),
+                    speed(start + 4.0, self.clock_hz, self.law),
+                );
+                finite(high - low) / 4.0
+            }
+            RateLaw::Exponential => finite(speed(q, self.clock_hz, self.law) * (LN_2 / 4.0)),
+        };
+        (step, finite(finite(speed_slope * moving) / self.sample_rate))
+    }
+
     /// The progress a sample at a q.
     fn step_of(&self, q: f64) -> f64 {
         finite(speed(q, self.clock_hz, self.law) / self.sample_rate)

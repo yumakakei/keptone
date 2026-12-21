@@ -332,6 +332,17 @@ fn scenarios() -> Vec<Scenario> {
     moving.voice.pitch_envelope.rates = [value(45.0), value(30.0), value(60.0), value(50.0)];
     moving.voice.pitch_envelope.levels = [value(70.0), value(35.0), value(55.0), value(50.0)];
     let level = ("scaling.rate_key", Value::Choice(1));
+    // The rates' key moves with the pitch envelope under `frequency`, over
+    // dozens of keys, and OP1's rate scaling makes its envelope's speed follow
+    // it.
+    let mut scaled = moving.clone();
+    scaled.voice.pitch_envelope.rates = [value(99.0), value(99.0), value(99.0), value(99.0)];
+    scaled.voice.pitch_envelope.levels = [value(99.0), value(0.0), value(70.0), value(50.0)];
+    scaled.voice.operators[0].rate_scaling = value(7.0);
+    // The same under `level`, its key 62, where the rate scaling's q has a
+    // slope: the rates' key holds still there.
+    let mut raised = scaled.clone();
+    raised.voice.transpose = value(26.0);
     let scenario = |name, patch: &Patch, changes: Vec<(&'static str, Value)>| Scenario {
         name,
         patch: patch.clone(),
@@ -366,6 +377,8 @@ fn scenarios() -> Vec<Scenario> {
         scenario("one carrier", &one, vec![]),
         scenario("a negative ratio", &negative, vec![]),
         scenario("a moving pitch envelope", &moving, vec![level]),
+        scenario("a moving pitch envelope under frequency", &scaled, vec![]),
+        scenario("a moving pitch envelope under level at key 62", &raised, vec![level]),
         scenario("a triangle LFO in the pitch", &triangle, vec![]),
         scenario("a sine LFO in the pitch", &sine, vec![]),
         glides,
@@ -468,7 +481,11 @@ fn switched(acts: &[(u64, Act)], n: u64, glide: f64) -> (f64, f64) {
 /// frequency f = r·2^p/fₑ with its sign, θ″ = f·ln 2·p′, p′ the slope of the
 /// pitch's moving part as the voice's walk gives it (`Voice::moving`, which
 /// tests/pieces.rs checks against the signals' laws); its envelope's step
-/// ρ/fₑ at the key and its law's slope and curvature in the progress;
+/// ρ/fₑ at the rates' key, 60 or under `scaling.rate_key = frequency` 60 and
+/// twelve keys an octave of the pitch envelope's level, and that step's slope
+/// in time, ρ's slope in q, C·2^m/4 from 4m to 4m + 4 under the dx7 law, times
+/// q's slope between whole keys, times the key's, toward which the key moves
+/// (MATH §4.1, §4.7); and its law's slope and curvature in the progress;
 /// g₀ = 2^(T/256 − 14), g₀′ = g₀·(ln 2/256)·T′ and
 /// g₀″ = g₀·((ln 2/256·T′)² + ln 2/256·T″); its switch's factor a and slope a′,
 /// g = g₀a, g′ = g₀′a + g₀a′ and g″ = g₀″a + 2g₀′a′; and y′ = g′s + 2πgfc and
@@ -491,14 +508,43 @@ fn expected(rig: &Rig, voice: &Voice, at: Instant, acts: &[(u64, Act)]) -> Optio
         Stage::Resting => 3,
     };
     let envelope = &rig.configuration.envelope;
-    let step = (speed(
-        rate(compiled.envelope.rates[index], compiled.envelope.rate_scaling, 60.0),
-        envelope.clock_hz,
-        envelope.rate_law,
-    ) / RATE)
-        .at_most(f64::MAX);
-    let (slope, curvature) = (law * step, bend * step * step);
-    let pitch_slope = voice.moving(at, &context)?.slope;
+    let moving = voice.moving(at, &context)?;
+    let transposed = transposed_key(
+        60.0,
+        rig.patch.transpose,
+        0.0,
+        rig.configuration.transpose_octave,
+        TwelveTet::PERIOD,
+    );
+    let (key, key_slope) = if rig.configuration.rate_key == RateKey::Frequency {
+        let level = voice.controls(at, &context)?.pitch_envelope;
+        (12.0_f64.mul_add(level, transposed), 12.0 * moving.moved)
+    } else {
+        (transposed, 0.0)
+    };
+    let rated = |key: f64| rate(compiled.envelope.rates[index], compiled.envelope.rate_scaling, key);
+    let speed_at = |q: f64| speed(q, envelope.clock_hz, envelope.rate_law);
+    let step = (speed_at(rated(key)) / RATE).at_most(f64::MAX);
+    let step_slope = if key_slope == 0.0 {
+        0.0
+    } else {
+        let whole = key.floor();
+        let low = if key - whole <= 0.0 && key_slope < 0.0 {
+            whole - 1.0
+        } else {
+            whole
+        };
+        let moved = (rated(low + 1.0) - rated(low)) * key_slope;
+        let quarter = (rated(key) / 4.0).floor();
+        let quarter = if rated(key) - 4.0 * quarter <= 0.0 && moved < 0.0 {
+            quarter - 1.0
+        } else {
+            quarter
+        };
+        (speed_at(4.0 * quarter + 4.0) - speed_at(4.0 * quarter)) / 4.0 * moved / RATE
+    };
+    let (slope, curvature) = (law * step, bend * step * step + law * step_slope);
+    let pitch_slope = moving.slope;
     let per = LN_2 / 256.0;
     let base = gain(level);
     let base1 = base * per * slope;
@@ -539,6 +585,8 @@ fn a_voice_s_jets_follow_the_laws_that_it_composes() {
         "one carrier",
         "a negative ratio",
         "a moving pitch envelope",
+        "a moving pitch envelope under frequency",
+        "a moving pitch envelope under level at key 62",
         "a triangle LFO in the pitch",
         "a sine LFO in the pitch",
         "a glide",
@@ -575,11 +623,12 @@ fn a_voice_s_jets_follow_the_laws_that_it_composes() {
 }
 
 #[test]
-fn a_voice_gives_no_jets_where_its_rates_key_or_its_scaling_key_moves() {
-    // The rates' key follows the pitch envelope under `scaling.rate_key =
-    // frequency`, and the scaling key the LFO under `scaling.key = pitch`, the
-    // jets of whose motion the engine does not compute yet: none there, and
-    // the same voices' jets where neither moves (MATH §10.10).
+fn a_voice_gives_no_jets_where_its_scaling_key_moves() {
+    // The scaling key follows the pitch envelope and the LFO under
+    // `scaling.key = pitch`, the jets of whose motion the engine does not
+    // compute yet: none there, and the same voices' jets where it holds still,
+    // the rates' key that follows the pitch envelope under `scaling.rate_key =
+    // frequency` among them (MATH §10.10).
     let one = patch(32, [99.0, 0.0, 0.0, 0.0, 0.0, 0.0], true);
     let mut moving = one.clone();
     moving.voice.pitch_envelope.rates = [value(45.0), value(30.0), value(60.0), value(50.0)];
@@ -588,8 +637,9 @@ fn a_voice_gives_no_jets_where_its_rates_key_or_its_scaling_key_moves() {
     lfo.voice.lfo.pitch_depth = value(80.0);
     lfo.voice.pitch_sensitivity = value(7.0);
     for (patch, changes, gives) in [
-        (&moving, vec![], false),
+        (&moving, vec![], true),
         (&moving, vec![("scaling.rate_key", Value::Choice(1))], true),
+        (&moving, vec![("scaling.key", Value::Choice(2))], false),
         (&lfo, vec![("scaling.key", Value::Choice(2))], false),
         (&lfo, vec![], true),
     ] {

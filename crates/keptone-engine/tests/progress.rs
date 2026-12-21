@@ -659,3 +659,70 @@ fn a_swing_s_sweep_spends_its_budget() {
     let mut short = Budget::of_evaluations(spent - 1);
     assert_eq!(advance(&rates, &key, 1.0, None, &mut short), None);
 }
+
+#[test]
+fn the_step_s_slope_follows_the_rate_law_on_the_side_toward_which_the_key_moves() {
+    // The step ρ/fₑ at a key and its slope in time where the key moves (MATH
+    // §4.1, §4.7, §10.10): ρ's slope in q, C·2^m/4 from 4m to 4m + 4 under the
+    // dx7 law and ρ·ln 2/4 under the exponential, times q's slope between whole
+    // keys, times the key's slope, over fₑ; at a whole key, and at a multiple
+    // of 4 of q, the side toward which the key moves. Whole rates and
+    // sensitivities make q whole at whole keys, so that each part of the
+    // expected value rounds as the law's does, bit for bit.
+    use keptone_engine::eg::{rate, speed};
+    let clock = 49_096.0;
+    let rate_of = |law, r: f64, sensitivity: f64| Rates {
+        rate: r,
+        sensitivity,
+        clock_hz: clock,
+        law,
+        sample_rate: 48_000.0,
+    };
+    let (mut sides, mut quarters) = (0, 0);
+    for law in [RateLaw::Dx7, RateLaw::Exponential] {
+        for (r, sensitivity) in [(50.0, 7.0), (33.0, 3.0), (80.0, 5.0)] {
+            let rates = rate_of(law, r, sensitivity);
+            let q = |key: f64| rate(r, sensitivity, key);
+            for tenth in 0..=1270 {
+                let key = f64::from(tenth) / 10.0;
+                for slope in [1.5, -1.5, 0.0] {
+                    let (step, got) = rates.step_jet(key, slope);
+                    assert_eq!(step.to_bits(), rates.step(key).to_bits(), "the step at {key}");
+                    let whole = key.floor();
+                    let low = if key - whole <= 0.0 && slope < 0.0 {
+                        whole - 1.0
+                    } else {
+                        whole
+                    };
+                    let moving = (q(low + 1.0) - q(low)) * slope;
+                    let expected = if moving == 0.0 {
+                        0.0
+                    } else {
+                        let at = q(key);
+                        let speed_slope = match law {
+                            RateLaw::Dx7 => {
+                                let mut quarter = (at / 4.0).floor();
+                                if at - 4.0 * quarter <= 0.0 && moving < 0.0 {
+                                    quarter -= 1.0;
+                                    quarters += 1;
+                                }
+                                (speed(4.0 * quarter + 4.0, clock, law) - speed(4.0 * quarter, clock, law)) / 4.0
+                            }
+                            RateLaw::Exponential => speed(at, clock, law) * (LN_2 / 4.0),
+                        };
+                        speed_slope * moving / 48_000.0
+                    };
+                    assert_eq!(got.to_bits(), expected.to_bits(), "the slope at {key} moving {slope}");
+                    let bends = (q(whole + 1.0) - q(whole)).to_bits() != (q(whole) - q(whole - 1.0)).to_bits();
+                    if key - whole <= 0.0 && slope != 0.0 && bends {
+                        sides += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        sides > 0 && quarters > 0,
+        "{sides} bends of q at whole keys, {quarters} multiples of 4"
+    );
+}

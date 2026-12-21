@@ -437,6 +437,32 @@ impl Envelope {
         self.jet_of(self.progress(at), offset, Side::After)
     }
 
+    /// T at an instant at or after its piece's start, at the offset O there, as
+    /// [`Envelope::level`] gives it, with its slope and curvature in time on
+    /// the side after the instant where its rates' key moves there, the key
+    /// and its slope in keys a sample given (MATH §4.7, §10.10): its law's
+    /// slope and curvature in the progress, as [`Envelope::jet`] takes them,
+    /// times the progress a sample at the key and its square, and the law's
+    /// slope times that progress's own slope in time beside the curvature
+    /// ([`Rates::step_jet`]), its stage's rates and the settings given; none
+    /// where it is silent.
+    #[must_use]
+    pub fn jet_moving(
+        &self,
+        (at, offset): (Instant, f64),
+        parameters: &Parameters,
+        settings: &Settings,
+        (key, slope): (f64, f64),
+    ) -> Option<Jet> {
+        let (level, rising, bending) = self.piece.law.jet(self.progress(at), Side::After)?;
+        let (step, step_slope) = self.rates(parameters, settings).step_jet(key, slope);
+        Some(Jet {
+            value: finite(level + (offset - self.offset)),
+            slope: finite(rising * step),
+            curvature: finite(finite(bending * finite(step * step)) + finite(rising * step_slope)),
+        })
+    }
+
     /// T at a progress of its piece of law on a side of it, at the offset O
     /// there, as [`Envelope::jet`] gives it at an instant: its law's slope and
     /// curvature in the progress on that side ([`Law::jet`]) times its step and
