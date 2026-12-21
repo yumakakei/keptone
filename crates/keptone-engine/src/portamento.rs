@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
 // license, in the machine-readable form of the REUSE specification: the GNU
-// General Public License, version 3 or any later version
-// (LICENSES/GPL-3.0-or-later.txt).
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The portamento of docs/MATH.md §7.3: its speed from its time, and a voice's
 //! glide toward its target, by the law dd/dt = −κ(1 + 4d) in closed form from

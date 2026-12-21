@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
 # license, in the machine-readable form of the REUSE specification: the GNU
-# General Public License, version 3 or any later version
-# (LICENSES/GPL-3.0-or-later.txt).
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
 """Write the references of the laws of the operator envelope for keptone-engine's tests.
 
     python3 scripts/eg_references.py
@@ -66,7 +66,7 @@ ASYMPTOTE = FULL_SCALE + 512
 # every file of the repository does.
 HEADER = """\
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/eg_references.py with mpmath; do not edit.
 # Each line: a law's name, its inputs, and its exact value as a double-double

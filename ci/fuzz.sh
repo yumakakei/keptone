@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
 # license, in the machine-readable form of the REUSE specification: the GNU
-# General Public License, version 3 or any later version
-# (LICENSES/GPL-3.0-or-later.txt). It follows ADLplug-Next's ci/fuzz.sh, by the
-# same author, under the same license.
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt). It follows ADLplug-Next's ci/fuzz.sh, by the
+# same author.
 #
 #   ci/fuzz.sh setup
 #   ci/fuzz.sh <seconds> <corpora> <crashes> [<earlier crashes>]

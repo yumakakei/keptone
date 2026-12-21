@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/halfband_references.py with mpmath; do not edit.
 # nome or sweep, p, q (high, low); order, p, A, N (decimal), the bound's relative distance from the nearest odd number:

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
 # license, in the machine-readable form of the REUSE specification: the GNU
-# General Public License, version 3 or any later version
-# (LICENSES/GPL-3.0-or-later.txt).
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
 """Write the references of a kernel's average across jumps of a gain for keptone-engine's tests.
 
     python3 scripts/jump_references.py
@@ -58,7 +58,7 @@ LOOPED = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "looped_jumps.t
 
 HEADER = """\
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/jump_references.py with mpmath; do not edit.
 # The first line: g_0, then each jump's instant and the gain from it on. Each
@@ -70,7 +70,7 @@ HEADER = """\
 
 LOOPED_HEADER = """\
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/jump_references.py with mpmath; do not edit.
 # The first line: g_0, then each jump's instant and the gain from it on. Each

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
 // license, in the machine-readable form of the REUSE specification: the GNU
-// General Public License, version 3 or any later version
-// (LICENSES/GPL-3.0-or-later.txt).
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
 
 //! sin2pi, cos2pi, exp2, exp2m1, log2 and log2p1 against CORE-MATH's correctly
 //! rounded `cr_sinpi`, `cr_cospi`, `cr_exp2`, `cr_exp2m1`, `cr_log2` and

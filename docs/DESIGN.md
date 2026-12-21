@@ -1,11 +1,11 @@
 <!--
 SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 
 This file is part of Keptone. The SPDX lines name its copyright
 holder and its license, in the machine-readable form of the REUSE
-specification: the GNU General Public License, version 3 or any later version
-(LICENSES/GPL-3.0-or-later.txt).
+specification: the GNU Affero General Public License, version 3 or any later version
+(LICENSES/AGPL-3.0-or-later.txt).
 -->
 
 # The design of Keptone
@@ -473,7 +473,7 @@ GitHub Actions, plain git checkout, no third-party actions:
 
 ## 14. Legal hygiene
 
-- GPL-3.0-or-later; REUSE with SPDX headers on every file.
+- AGPL-3.0-or-later; REUSE with SPDX headers on every file. Keptone may also be used over a network, by a service that renders notes or a host that runs on another machine, and the AGPL asks whoever offers a modified version in that way to offer its users the source of it too (its section 13), where the GPL asks this only of those who convey copies.
 - No Yamaha firmware, ROM tables or factory voices in the repository or the packages. The project's own original bank is made later.
 - Tables taken from MSFA (Apache-2.0) are cited where they are used.
 - Firmware behaviour is learned from [AJXS-ROM] and written independently. Never translate its code: algorithms are not copyrightable, but a line-by-line translation could be a derivative of Yamaha's firmware. A law that the firmware computes from a table of its ROM is written in a form of Keptone's own that behaves as it does, never as a copy of the table (MATH §0.4).

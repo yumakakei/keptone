@@ -1,11 +1,11 @@
 <!--
 SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: AGPL-3.0-or-later
 
 This file is part of Keptone. The SPDX lines name its copyright
 holder and its license, in the machine-readable form of the REUSE
-specification: the GNU General Public License, version 3 or any later version
-(LICENSES/GPL-3.0-or-later.txt).
+specification: the GNU Affero General Public License, version 3 or any later version
+(LICENSES/AGPL-3.0-or-later.txt).
 -->
 
 # References
@@ -49,7 +49,7 @@ Status tags:
 | LEVIEN-EG | R. Levien, *Dx7Envelope* (msfa wiki). https://github.com/google/music-synthesizer-for-android/blob/master/wiki/Dx7Envelope.wiki | spec / verify | The idealised envelope: the level mapping, total level, 0.0235 dB steps, the decay law 0.2819·2^(q/4)·(1+0.25·(q mod 4)) dB/s, the attack law (rate × (2 + ⌊(full − L)/256⌋)), the jump of 1700 steps at the start of an attack, the clip at 3824 steps below full scale, and qrate = ⌊41·R/64⌋. |
 | LEVIEN-HW | R. Levien, *Dx7Hardware* (msfa wiki). https://github.com/google/music-synthesizer-for-android/blob/master/wiki/Dx7Hardware.wiki | spec / context | EG value: Q8 log2 gain. Frequency: Q10 log2 with 1/4096 linear steps within an octave (a quantisation removed here). Feedback: mean of the last two outputs, gain a power of two. |
 | LEVIEN-FM | R. Levien, *FrequencyModulation* (msfa wiki). https://github.com/google/music-synthesizer-for-android/blob/master/wiki/FrequencyModulation.wiki | context | Phase vs frequency modulation; feedback FM turns chaotic at high loop gain. |
-| MSFA | Google / R. Levien, *music-synthesizer-for-android* (Apache-2.0, archived 2023). https://github.com/google/music-synthesizer-for-android — and the derived copy in Dexed: https://github.com/asb2m10/dexed/tree/master/source/msfa | spec / verify | Measured tables and laws: `dx7note.cc` (coarse ratios, fine, the detune law, the velocity table, keyboard level and rate scaling, the pitch- and amp-modulation sensitivity tables), `env.cc` (output-level table, qrate, the attack/decay increments, the measured "static" segment timings), `lfo.cc` (the LFO frequency table, delay law, waveforms), `pitchenv.cc` (pitch-EG rate and level tables), `porta.cpp` (portamento law), `fm_core.cc` (algorithm table), `fm_op_kernel.cc` and `exp2.cc` (gain = 2^(T/256 − 14), full-scale gain 2, the feedback scaling). Apache-2.0 is compatible with GPL-3.0. The project still writes its own code and keeps only the numbers and laws, each cited. |
+| MSFA | Google / R. Levien, *music-synthesizer-for-android* (Apache-2.0, archived 2023). https://github.com/google/music-synthesizer-for-android — and the derived copy in Dexed: https://github.com/asb2m10/dexed/tree/master/source/msfa | spec / verify | Measured tables and laws: `dx7note.cc` (coarse ratios, fine, the detune law, the velocity table, keyboard level and rate scaling, the pitch- and amp-modulation sensitivity tables), `env.cc` (output-level table, qrate, the attack/decay increments, the measured "static" segment timings), `lfo.cc` (the LFO frequency table, delay law, waveforms), `pitchenv.cc` (pitch-EG rate and level tables), `porta.cpp` (portamento law), `fm_core.cc` (algorithm table), `fm_op_kernel.cc` and `exp2.cc` (gain = 2^(T/256 − 14), full-scale gain 2, the feedback scaling). Apache-2.0 is compatible with AGPL-3.0. The project still writes its own code and keeps only the numbers and laws, each cited. |
 | MRG-EG | *The Yamaha DX7 Envelope Generator*, parts 1–4. https://mrg-website.onrender.com/notes/dx7eg1 (…/dx7eg2, …/dx7eg3, …/dx7eg4) | verify | Independent measurements of a TX7, the DX7's tone module: decays are exponential, rises nearly quadratic, and the level scale is nonlinear. A cross-check for LEVIEN-EG's shapes; its decay at rate 50 does not time the envelope, its notes giving neither the voice's rate scaling nor the key played (VERIFICATION V7). |
 | KVR-DIFF | KVR thread listing audible DX7/Dexed differences. https://www.kvraudio.com/forum/viewtopic.php?p=6415112 | context | A checklist of behaviours to examine, such as the time to reach sustain and the beating of OP3/OP4. |
 | VDX7 | chiaccona, *VDX7* (GPL-3.0; runs the user's own firmware ROM). https://github.com/chiaccona/VDX7 | verify | Optional local oracle for *behavioural* timing only (EG and LFO timings, voice allocation), never for audio. Using it needs a ROM the user owns (DESIGN §14). |
@@ -128,7 +128,7 @@ Status tags:
 | --- | --- | --- | --- |
 | CLAP | free-audio, *CLAP* (MIT): headers and documentation. https://github.com/free-audio/clap | spec | The plugin ABI the Rust side implements by hand (entry, factory, plugin, params, state, note-ports, audio-ports with 64-bit support, gui, latency, tail, voice-info, note-name, thread-check). |
 | CLAP-WRAPPER | free-audio, *clap-wrapper* (MIT): CLAP → VST3, AUv2, standalone. https://github.com/free-audio/clap-wrapper (wiki: https://github.com/free-audio/clap-wrapper/wiki) | method | Builds the VST3 and AUv2 plugins and the standalone program from the same CLAP code (its "clap-first" workflow). |
-| VST3-MIT | Steinberg, VST 3 SDK 3.8 under the MIT license. https://steinbergmedia.github.io/vst3_dev_portal/pages/VST+3+Licensing/VST3+License | spec | Licensing: GPL-compatible; the trademark rules apply only if the logo or name is used. |
+| VST3-MIT | Steinberg, VST 3 SDK 3.8 under the MIT license. https://steinbergmedia.github.io/vst3_dev_portal/pages/VST+3+Licensing/VST3+License | spec | Licensing: AGPL-compatible; the trademark rules apply only if the logo or name is used. |
 | VST3-C-API | Steinberg, *VST 3 C API*. https://github.com/steinbergmedia/vst3_c_api | context | Alternative to clap-wrapper: implement VST3 directly in Rust. Not taken for now (DESIGN §7). |
 | AUSDK | Apple, *AudioUnitSDK* (Apache-2.0). https://github.com/apple/AudioUnitSDK | method | Needed by clap-wrapper's AUv2 target. |
 | CLAP-WAYLAND | Discussion: no native Wayland embedding of plugin windows. https://www.kvraudio.com/forum/viewtopic.php?p=8333576 ; https://gitlab.freedesktop.org/wayland/wayland-protocols/-/issues/103 | context | Why Linux embedding is X11 and Wayland is floating-only (DESIGN §8). |

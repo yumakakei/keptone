@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/scala_references.py: on each line a ratio's numerator and
 # denominator in decimal, and the ratio rounded once to binary64, to nearest and

@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # The numerical checks run while docs/MATH.md was written (ADAA-1/2 closed forms,
 # the ADAA-2 fallback, the feedback beta table, the Kapteyn DFT against mpmath,

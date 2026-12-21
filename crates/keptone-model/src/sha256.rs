@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
 // license, in the machine-readable form of the REUSE specification: the GNU
-// General Public License, version 3 or any later version
-// (LICENSES/GPL-3.0-or-later.txt). It follows kiral's sha256.rs, by the same
-// author, under the same license.
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt). It follows kiral's sha256.rs, by the same
+// author.
 
 //! SHA-256, as FIPS 180-4 gives it \[FIPS-180-4\]: the digest that the native
 //! state carries of each patch, of its members in the canonical form of RFC 8785

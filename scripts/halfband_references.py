@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
 # license, in the machine-readable form of the REUSE specification: the GNU
-# General Public License, version 3 or any later version
-# (LICENSES/GPL-3.0-or-later.txt).
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
 """Write the references of the decimators' elliptic halfbands for keptone-math's tests.
 
     python3 scripts/halfband_references.py
@@ -47,7 +47,7 @@ ATTENUATIONS = (1e-3, 0.5, 20.0, 60.0, 100.0, 150.0, 170.0, 200.0, 300.0, 1000.0
 # every file of the repository does.
 HEADER = """\
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/halfband_references.py with mpmath; do not edit.
 # nome or sweep, p, q (high, low); order, p, A, N (decimal), the bound's relative distance from the nearest odd number:
