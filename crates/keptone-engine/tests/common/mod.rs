@@ -6,16 +6,20 @@
 // General Public License, version 3 or any later version
 // (LICENSES/GPL-3.0-or-later.txt).
 
-//! What the tests of keptone-engine share: a random source, and parts,
+//! What the tests of keptone-engine share: a random source; parts,
 //! settings and input whose every number is drawn on its scale, between its
 //! steps, beyond its ends or of any magnitude up to binary64's largest finite
 //! number, of either sign, as the suites of finiteness and of subnormals
-//! render them (docs/MATH.md §16).
+//! render them (docs/MATH.md §16); and an operator's offset as changes ramp it
+//! (§4.7), which the suites of the envelope's corners and of a voice's jets
+//! move beside the engine's.
 
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
 
 use keptone_engine::compile::CompiledPart;
+use keptone_engine::eg::envelope::{Cut, OffsetRamp};
 use keptone_engine::engine::{Controller, Engine, Key, Kind};
+use keptone_engine::time::Instant;
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Assign, Polyphony, PortamentoMode};
@@ -440,5 +444,140 @@ pub fn drawn_at(seed: u64, samples: u64, change: impl Fn(&mut Settings), rate: i
             label,
             random,
         };
+    }
+}
+
+/// An operator's offset as changes move it (MATH §4.7): still, none where the
+/// operator is silent, and then as the last change that ramps it has it.
+#[derive(Debug, Clone, Copy)]
+pub struct Offset {
+    /// The offset before the first ramp, or after a change that acts at once.
+    pub still: Option<f64>,
+    /// The last change's ramp.
+    pub ramp: Option<Ramped>,
+}
+
+/// A change that ramps an offset: its instant, its target, the target less the
+/// offset there, its glide in samples, and whether the operator is silent from
+/// its end on.
+#[derive(Debug, Clone, Copy)]
+pub struct Ramped {
+    /// The change's instant.
+    pub start: Instant,
+    /// The target.
+    pub target: f64,
+    /// The target less the offset at the change.
+    pub difference: f64,
+    /// The glide in samples.
+    pub glide: f64,
+    /// Whether the operator is silent from the ramp's end on.
+    pub silent: bool,
+}
+
+impl Ramped {
+    /// The instant at which it ends.
+    pub fn end(&self) -> Instant {
+        self.start.after(self.glide).expect("a short glide")
+    }
+}
+
+impl Offset {
+    /// The offset at an instant, none where the operator is silent: on a ramp
+    /// the target less (1 − r) times the ramp's difference, as a voice takes
+    /// it.
+    pub fn at(&self, at: Instant) -> Option<f64> {
+        let Some(ramp) = self.ramp else {
+            return self.still;
+        };
+        if at >= ramp.end() {
+            return (!ramp.silent).then_some(ramp.target);
+        }
+        let r = at.samples_since(ramp.start) / ramp.glide;
+        Some(ramp.target - (1.0 - r) * ramp.difference)
+    }
+
+    /// The offset just before an instant: the ramp's target at its end.
+    pub fn before(&self, at: Instant) -> Option<f64> {
+        match self.ramp {
+            Some(ramp) if ramp.end() == at => Some(ramp.target),
+            _ => self.at(at),
+        }
+    }
+
+    /// Whether its ramp's r has rounded to 1 at an instant before the ramp's end.
+    pub fn rounded(&self, at: Instant) -> bool {
+        self.ramp
+            .is_some_and(|ramp| at >= ramp.start && at < ramp.end() && at.samples_since(ramp.start) / ramp.glide >= 1.0)
+    }
+
+    /// Whether a ramp moves it at an instant, its ends included.
+    pub fn moving(&self, at: Instant) -> bool {
+        self.ramp.is_some_and(|ramp| at >= ramp.start && at <= ramp.end())
+    }
+
+    /// The offset's slope in steps a sample just before an instant and just
+    /// after it: the ramp's while it moves.
+    pub fn slopes(&self, at: Instant) -> [f64; 2] {
+        let Some(ramp) = self.ramp else {
+            return [0.0; 2];
+        };
+        let slope = ramp.difference / ramp.glide;
+        [
+            if at > ramp.start && at <= ramp.end() {
+                slope
+            } else {
+                0.0
+            },
+            if at >= ramp.start && at < ramp.end() {
+                slope
+            } else {
+                0.0
+            },
+        ]
+    }
+
+    /// An end level as the corners of an envelope take it over the sample from
+    /// an instant, none where the operator is silent.
+    pub fn cut(&self, from: Instant, level: f64) -> Option<Cut> {
+        self.at(from)?;
+        let ramp = self.ramp.filter(|ramp| from < ramp.end()).map(|ramp| OffsetRamp {
+            slope: ramp.difference / ramp.glide,
+            end: Some(ramp.end()),
+            target: ramp.target,
+            silent: ramp.silent,
+        });
+        Some(Cut { level, ramp })
+    }
+
+    /// Takes a change at an instant to the offset that new parameters give,
+    /// none where they silence the operator, over a glide of so many samples,
+    /// as a voice does: its T there at an offset given by `level`, a side that
+    /// is silent takes the offset at which T lies at the end level, and the
+    /// change acts at once where T lies no higher (MATH §4.7).
+    pub fn change(
+        &mut self,
+        at: Instant,
+        next: Option<f64>,
+        level: impl Fn(f64) -> Option<f64>,
+        (end, glide): (f64, f64),
+    ) {
+        let edge = |offset: f64| {
+            let level = level(offset).filter(|&level| level > end)?;
+            Some(offset + (end - level))
+        };
+        let sides = match (self.at(at), next) {
+            (Some(now), Some(next)) => Some((now, next, false)),
+            (Some(now), None) => edge(now).map(|target| (now, target, true)),
+            (None, Some(next)) => edge(next).map(|from| (from, next, false)),
+            (None, None) => None,
+        };
+        self.ramp = sides.map(|(from, target, silent)| Ramped {
+            start: at,
+            target,
+            difference: target - from,
+            glide,
+            silent,
+        });
+        self.still = next;
     }
 }

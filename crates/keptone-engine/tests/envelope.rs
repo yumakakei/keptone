@@ -17,13 +17,23 @@
 //! the corners of its level, each end's and those within its pieces of law up
 //! to each of these, where a fall or an attack reaches its target and where
 //! an attack passes its knee, at their instants and with T on either side
-//! within the bounds of the script (§10.10); the values that the envelope
-//! gives exactly; and the levels that an end gives on either side of it, which
-//! a kernel's jumps take (§10.9).
+//! within the bounds of the script (§10.10); where its level crosses an end
+//! level (§4.6), its offset holding still or ramped as a change ramps it
+//! (§4.7), against those that `scripts/crossing_references.py` found
+//! (`tests/data/crossing.txt`), and that each is found once however near a
+//! ramp's end it lies; the values that the envelope gives exactly; and the
+//! levels that an end gives on either side of it, which a kernel's jumps take
+//! (§10.9).
 
+mod common;
+
+use std::collections::VecDeque;
+
+use common::{Offset, Ramped, Random};
 use keptone_engine::eg::RateLaw;
-use keptone_engine::eg::envelope::{Corner, Crossing, Envelope, Parameters, Settings, Stage};
+use keptone_engine::eg::envelope::{Corner, Cut, Envelope, Parameters, Settings, Stage};
 use keptone_engine::jet::Jet;
+use keptone_engine::pieces::Keys;
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
 
@@ -62,11 +72,10 @@ fn time(instant: Instant) -> f64 {
     count(instant.sample()) + instant.fraction()
 }
 
-/// A scenario's lines: each a word and its numbers.
-fn lines() -> Vec<(String, Vec<f64>)> {
+/// The lines of a script's scenarios: each a word and its numbers.
+fn lines(data: &str) -> Vec<(String, Vec<f64>)> {
     let number = |word: &str| f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal bits"));
-    include_str!("data/envelope.txt")
-        .lines()
+    data.lines()
         .filter(|line| !line.starts_with('#'))
         .map(|line| {
             let mut words = line.split(' ');
@@ -292,7 +301,7 @@ fn the_envelope_runs_its_scenarios_as_the_references_do() {
     let (mut scenarios, mut ends, mut levels, mut worst, mut jets_worst) = (0, 0, 0, 0.0_f64, 0.0_f64);
     let mut tally = Tally::default();
     let mut run: Option<Run> = None;
-    for (word, x) in lines() {
+    for (word, x) in lines(include_str!("data/envelope.txt")) {
         if word == "scenario" {
             if let Some(last) = &run {
                 assert!(
@@ -511,7 +520,6 @@ fn corners_are_found_where_the_key_holds_still_at_the_piece_s() {
     // found where the rates' key holds still over the sample at the key at
     // which its piece's speed was taken; elsewhere the run drives it, and
     // none are found (MATH §10.10).
-    use keptone_engine::pieces::Keys;
     let settings = Settings {
         sample_rate: 48_000.0,
         clock_hz: 49_096.0,
@@ -530,34 +538,471 @@ fn corners_are_found_where_the_key_holds_still_at_the_piece_s() {
     let end = envelope.end().expect("segment 0 ends");
     let from = Instant::at(end.sample());
     let mut keys = Keys::new(16).expect("memory");
-    let found = |keys: &Keys| {
+    // Below an end level that it never reaches, it sounds throughout.
+    let cut = Cut {
+        level: -5000.0,
+        ramp: None,
+    };
+    let found = |keys: &Keys, cut: Option<Cut>| {
         let mut found = Vec::new();
-        let taken = envelope.corners(from, keys, &parameters, &settings, (|_| offset, None), |corner| {
+        let sounds = envelope.corners(from, keys, &parameters, &settings, (|_| offset, cut), |corner| {
             found.push(corner);
         });
-        (taken, found)
+        (sounds, found)
     };
     keys.hold(60.0);
-    let (taken, corners) = found(&keys);
-    assert!(taken);
+    let (sounds, corners) = found(&keys, Some(cut));
+    assert_eq!(sounds, Some(true));
     assert_eq!(corners.len(), 1, "{corners:?}");
-    assert_eq!(corners[0].at, end);
+    assert_eq!((corners[0].at, corners[0].sounds), (end, Some([true, true])));
+    let (sounds, corners) = found(&keys, None);
+    assert_eq!(sounds, Some(false), "with no end level");
+    assert_eq!(corners.len(), 1, "{corners:?}");
+    assert_eq!((corners[0].at, corners[0].sounds), (end, None));
     for key in [61.0, 60.000_000_000_001] {
         keys.hold(key);
-        assert_eq!(found(&keys), (false, Vec::new()), "at the key {key}");
+        assert_eq!(found(&keys, Some(cut)), (None, Vec::new()), "at the key {key}");
     }
 }
 
+/// An envelope with what it takes over its samples, its offset moving, and an
+/// end level.
+struct Crossed {
+    envelope: Envelope,
+    keys: Keys,
+    parameters: Parameters,
+    settings: Settings,
+    offset: Offset,
+    end: f64,
+}
+
+impl Crossed {
+    /// Runs it over the sample from an instant and gives its corners there. It
+    /// asserts that they come in the order of their instants, after the first
+    /// and up to the sample's end; that whether the operator sounds goes on from
+    /// each to the next, at the sample's start and at its end as its level there
+    /// says ([`Envelope::level`]), which the output takes, and on either side of
+    /// each corner as T there says, but within 10⁻⁶ of the end level; and that a
+    /// crossing lies after the sample's start, where the output has taken T
+    /// already. No corner is found where the run drives the envelope, as before
+    /// its first key-on.
+    fn advance(&mut self, from: Instant) -> Vec<Corner> {
+        let to = from.after(1.0).expect("an instant");
+        let (offset, end) = (self.offset, self.end);
+        let sounds = |level: Option<f64>| level.is_some_and(|level| level >= end);
+        let at = |at| offset.at(at).unwrap_or(0.0);
+        let cut = offset.cut(from, end);
+        let mut found = Vec::new();
+        let start = self.envelope.corners(
+            from,
+            &self.keys,
+            &self.parameters,
+            &self.settings,
+            (at, cut),
+            |corner| {
+                found.push(corner);
+            },
+        );
+        let Some(start) = start else {
+            assert!(found.is_empty(), "{found:?}");
+            self.envelope
+                .run(from, &self.keys, &self.parameters, &self.settings, at, |_| {});
+            return found;
+        };
+        let first = offset.at(from).and_then(|offset| self.envelope.level(from, offset));
+        assert_eq!(start, sounds(first), "at the sample's start {from:?}");
+        // The instant from which a ramp leaves the operator silent.
+        let silent = offset.ramp.filter(|ramp| ramp.silent).map(|ramp| ramp.end());
+        let (mut last, mut state) = (from, start);
+        for corner in &found {
+            assert!(last <= corner.at && corner.at <= to, "{corner:?} after {last:?}");
+            let again = last == corner.at;
+            last = corner.at;
+            let Some([before, after]) = corner.sounds else {
+                // None once the operator is silent, at a second corner where it
+                // falls silent too.
+                let sounding = offset.before(corner.at).is_some() && !again;
+                assert!(!sounding, "{corner:?} of an operator that sounds");
+                continue;
+            };
+            assert_eq!(before, state, "{corner:?} goes on from the one before");
+            state = after;
+            let levels = [corner.before, corner.after].map(|jet| jet.map(|jet| jet.value));
+            if before != after && levels[0] == levels[1] {
+                assert!(corner.at > from, "a crossing at the sample's start: {corner:?}");
+            }
+            // Just after a ramp to silence T is none, whatever the envelope gives.
+            let levels = [levels[0], levels[1].filter(|_| silent != Some(corner.at))];
+            for (level, side) in levels.into_iter().zip([before, after]) {
+                if level.is_none_or(|level| (level - end).abs() > 1e-6) {
+                    assert_eq!(sounds(level), side, "{corner:?}");
+                }
+            }
+        }
+        self.envelope
+            .run(from, &self.keys, &self.parameters, &self.settings, at, |_| {});
+        // A corner at the sample's end where the operator falls silent leaves it so.
+        let falls = silent == Some(to) && last == to;
+        if silent.is_none_or(|silent| silent >= to) && !falls || offset.at(from).is_none() {
+            let level = offset.before(to).and_then(|offset| self.envelope.level(to, offset));
+            assert_eq!(state, sounds(level), "at the sample's end {to:?}, {found:?}");
+        }
+        found
+    }
+
+    /// Whether a corner of its is a crossing of the end level within a piece of
+    /// law, T the same on either side: where it is, whether it rises.
+    fn crossing(corner: &Corner) -> Option<bool> {
+        let [before, after] = corner.sounds?;
+        (before != after && corner.before.map(|jet| jet.value) == corner.after.map(|jet| jet.value)).then_some(after)
+    }
+}
+
+#[test]
+fn crossings_of_the_end_level_lie_where_the_references_have_them() {
+    // The crossings of the end level by an envelope whose offset changes ramp,
+    // up, down, turned back, to silence and from it (MATH §4.6, §4.7, §10.10),
+    // over notes of a few thousand samples: each that the references have, in
+    // their order, falling or rising as they say, at its instant and with T on
+    // either side within their bounds, and no other.
+    let mut lines: VecDeque<_> = lines(include_str!("data/crossing.txt")).into();
+    let (mut scenarios, mut ways, mut worst, mut ramped, mut shared) = (0, [0, 0], 0.0_f64, 0, 0);
+    while let Some((word, x)) = lines.pop_front() {
+        assert_eq!(word, "scenario");
+        let settings = Settings {
+            sample_rate: x[0],
+            clock_hz: x[1],
+            rate_law: if x[2] > 0.0 { RateLaw::Exponential } else { RateLaw::Dx7 },
+            attack_jump: x[3] > 0.0,
+            waits: x[4] > 0.0,
+        };
+        let parameters = parameters(&x[5..14]);
+        let (key, still) = (x[14], x[15]);
+        let mut keys = Keys::new(16).expect("memory");
+        keys.hold(key);
+        let mut run = Crossed {
+            envelope: Envelope::new(&parameters, still, Instant::at(0)),
+            keys,
+            parameters,
+            settings,
+            offset: Offset {
+                still: Some(still),
+                ramp: None,
+            },
+            end: x[16],
+        };
+        for n in 0..=sample(x[17]) {
+            let at = Instant::at(n);
+            if let Some(from) = n.checked_sub(1) {
+                let found = run.advance(Instant::at(from));
+                let crossings: Vec<_> = found
+                    .iter()
+                    .filter_map(|corner| Some((corner, Crossed::crossing(corner)?)))
+                    .collect();
+                shared += usize::from(crossings.len() > 1);
+                for (corner, rises) in crossings {
+                    let (word, x) = lines.pop_front().expect("a crossing that the references have");
+                    assert_eq!(word, "crossing", "at {n}: {corner:?}");
+                    assert_eq!(rises, x[0] > 0.0, "the way of the crossing at {n}: {corner:?}");
+                    worst = worst.at_least(corner_within(corner, &x[1..24], &format!("a crossing at {n}")));
+                    ways[usize::from(rises)] += 1;
+                    ramped += usize::from(run.offset.ramp.is_some_and(|ramp| corner.at < ramp.end()));
+                }
+            }
+            while let Some((word, x)) = lines.front()
+                && ["key_on", "key_off", "ramp"].contains(&word.as_str())
+                && sample(x[0]) == n
+            {
+                let offset = run.offset.at(at).unwrap_or(0.0);
+                match word.as_str() {
+                    "key_on" => run.envelope.key_on(at, &run.parameters, &run.settings, key, offset),
+                    "key_off" => run.envelope.key_off(at, &run.parameters, &run.settings, key, offset),
+                    _ => {
+                        run.offset.ramp = Some(Ramped {
+                            start: at,
+                            target: x[1],
+                            difference: x[2],
+                            glide: x[3],
+                            silent: x[4] > 0.0,
+                        });
+                    }
+                }
+                lines.pop_front();
+            }
+        }
+        scenarios += 1;
+    }
+    assert!(
+        scenarios >= 100 && ways.iter().all(|&count| count > 100) && ramped > 200 && shared > 0,
+        "{scenarios} scenarios, {ways:?} crossings, {ramped} under a ramp, {shared} samples with two"
+    );
+    println!(
+        "{scenarios} scenarios: {} falling crossings and {} rising ones, {ramped} of them while a ramp moves the \
+         offset, {shared} samples with two, the worst error {worst:.3} of its bound",
+        ways[0], ways[1]
+    );
+}
+
+#[test]
+fn a_ramp_that_ends_at_the_end_level_crosses_it_once() {
+    // A change that silences an operator whose level holds still ramps its T to
+    // the end level itself, and one that brings it back ramps it from there
+    // (MATH §4.7): T lies at the end level but for roundings at the ramp's end
+    // and at the change. Whichever way they fall, the operator sounds up to the
+    // ramp's end or to a crossing just before it, and from the change or from
+    // a crossing just after it, once: at instants drawn at random, a glide of
+    // whole samples in one case of two.
+    let settings = Settings {
+        sample_rate: 48_000.0,
+        clock_hz: 49_096.0,
+        rate_law: RateLaw::Dx7,
+        attack_jump: true,
+        waits: false,
+    };
+    let mut random = Random(0x656e_6473);
+    // A number from 0 up to 1 of more bits than the sums of the ramps keep.
+    let mut unit = || random.unit() + random.unit() / 16_777_216.0;
+    // At the ends of ramps to silence and at the starts of ramps from it: how
+    // many operators sound there, and how many have crossed the level before
+    // the end or cross it after the start.
+    let mut counts = [[0, 0]; 2];
+    for case in 0..1500_u32 {
+        let level = 40.0 + 59.0 * unit();
+        let parameters = Parameters {
+            rates: [99.0; 4],
+            levels: [level, level, level, 0.0],
+            rate_scaling: 0.0,
+        };
+        let still = 3000.0 + 1500.0 * unit();
+        let mut keys = Keys::new(16).expect("memory");
+        keys.hold(60.0);
+        let glide = 2.0 + 60.0 * unit();
+        let glide = if case % 2 == 0 { glide.ceil() } else { glide };
+        let mut run = Crossed {
+            envelope: Envelope::new(&parameters, still, Instant::at(0)),
+            keys,
+            parameters,
+            settings,
+            offset: Offset {
+                still: Some(still),
+                ramp: None,
+            },
+            end: 0.0,
+        };
+        let change = Instant::at(100);
+        run.envelope.key_on(Instant::at(0), &parameters, &settings, 60.0, still);
+        for n in 0..100 {
+            run.advance(Instant::at(n));
+        }
+        assert_eq!(run.envelope.stage(), Stage::Held);
+        let there = run.envelope.level(change, still).expect("a level");
+        run.end = there - 1500.0 * unit() - 1.0;
+        let rising = usize::from(case % 4 > 1);
+        let next = if rising == 1 {
+            run.offset.still = None;
+            Some(still)
+        } else {
+            None
+        };
+        let envelope = run.envelope;
+        let level = |offset| envelope.level(change, offset);
+        run.offset.change(change, next, level, (run.end, glide));
+        let end = run.offset.ramp.expect("a ramp").end();
+        let mut crossings = Vec::new();
+        for n in 100..=end.sample() + 1 {
+            let found = run.advance(Instant::at(n));
+            crossings.extend(
+                found
+                    .iter()
+                    .filter_map(|corner| Some((corner.at, Crossed::crossing(corner)?))),
+            );
+        }
+        let edge = if rising == 1 { change } else { end };
+        let at_edge = run
+            .offset
+            .before(edge)
+            .and_then(|offset| run.envelope.level(edge, offset));
+        let sounds = at_edge.is_some_and(|level| level >= run.end);
+        assert_eq!(crossings.len(), usize::from(!sounds), "case {case}: {crossings:?}");
+        for (at, rises) in crossings {
+            assert_eq!(rises, rising == 1, "case {case}");
+            let distance = at.samples_since(edge).abs();
+            assert!(distance <= 1e-9, "case {case}: {distance:e} from the ramp's edge");
+        }
+        counts[rising][usize::from(!sounds)] += 1;
+    }
+    assert!(
+        counts.iter().flatten().all(|&count| count > 20),
+        "sounding and crossed at the ends and the starts: {counts:?}"
+    );
+    println!(
+        "ramps to silence: {} sounding at their end, {} silent since a crossing just before it; ramps from it: {} \
+         sounding at once, {} from a crossing just after",
+        counts[0][0], counts[0][1], counts[1][0], counts[1][1]
+    );
+}
+
+#[test]
+fn crossings_that_coincide_with_other_corners_are_taken_in_their_order() {
+    // Segments that fall and rise by whole steps above the knee, ramps of
+    // whole steps over powers of 2 samples and an end level among them, the
+    // envelope's clock at the engine's rate and its rates' q multiples of 4, so
+    // that every sum is exact and T meets the end level at samples' instants,
+    // at segments' ends and at ramps' ends, silent or not, as often as between
+    // them: whether the operator sounds goes on from each corner to the next,
+    // and at each sample's instant as its level there says (MATH §4.6, §10.10).
+    let settings = Settings {
+        sample_rate: 48_000.0,
+        clock_hz: 48_000.0,
+        rate_law: RateLaw::Dx7,
+        attack_jump: false,
+        waits: false,
+    };
+    let mut random = Random(0x6d65_6574);
+    // Crossings at samples' instants, with another corner or a ramp's end at
+    // theirs, and elsewhere; and segments' ends at the ends of ramps to silence.
+    let (mut counts, mut silenced) = ([0; 3], 0);
+    for _ in 0..400 {
+        let mut pick = |choices: &[f64]| choices[random.index(choices.len())];
+        // q of 44, 48, 52 and 56: 1/2, 1, 2 and 4 steps a sample.
+        let parameters = Parameters {
+            rates: core::array::from_fn(|_| pick(&[69.0, 75.0, 81.5, 88.0])),
+            // T from 4256 to 4576 at the offset 4800, above the knee, 4096.
+            levels: core::array::from_fn(|_| pick(&[99.0, 97.0, 95.0, 93.0, 91.0, 89.0])),
+            rate_scaling: 0.0,
+        };
+        let still = 4800.0;
+        let mut keys = Keys::new(16).expect("memory");
+        keys.hold(0.0);
+        let mut run = Crossed {
+            envelope: Envelope::new(&parameters, still, Instant::at(0)),
+            keys,
+            parameters,
+            settings,
+            offset: Offset {
+                still: Some(still),
+                ramp: None,
+            },
+            end: pick(&[4320.0, 4336.0, 4384.0, 4416.0, 4448.0, 4512.0, 4576.0]),
+        };
+        for n in 0..800_u64 {
+            let at = Instant::at(n);
+            if n > 0 {
+                let found = run.advance(Instant::at(n - 1));
+                for (index, corner) in found.iter().enumerate() {
+                    if Crossed::crossing(corner).is_none() {
+                        let there = |ramp: Ramped| ramp.silent && ramp.end() == corner.at;
+                        silenced += usize::from(run.offset.ramp.is_some_and(there));
+                        continue;
+                    }
+                    let shared = run.offset.ramp.is_some_and(|ramp| ramp.end() == corner.at)
+                        || found
+                            .iter()
+                            .enumerate()
+                            .any(|(other, there)| other != index && there.at == corner.at);
+                    counts[if shared {
+                        1
+                    } else if corner.at == at {
+                        0
+                    } else {
+                        2
+                    }] += 1;
+                }
+            }
+            if n == 0 {
+                run.envelope.key_on(at, &parameters, &settings, 0.0, still);
+            }
+            if n == 512 {
+                let offset = run.offset.at(at).unwrap_or(0.0);
+                run.envelope.key_off(at, &parameters, &settings, 0.0, offset);
+            }
+            if n % 80 == 48 {
+                let next = pick(&[4736.0, 4768.0, 4800.0, 4832.0, 4864.0, 4928.0, -1.0, -1.0]);
+                let glide = pick(&[16.0, 32.0, 64.0, 16.5]);
+                let envelope = run.envelope;
+                let level = |offset| envelope.level(at, offset);
+                let next = (next > 0.0).then_some(next);
+                run.offset.change(at, next, level, (run.end, glide));
+            }
+        }
+    }
+    assert!(
+        counts.iter().all(|&count| count > 50) && silenced > 10,
+        "crossings at samples' instants, shared and elsewhere: {counts:?}, and {silenced} ends at silence"
+    );
+    println!(
+        "crossings on the grid: {} at a sample's instant, {} at another corner's or a ramp's end's, {} elsewhere; \
+         {silenced} segments' ends at the ends of ramps to silence",
+        counts[0], counts[1], counts[2]
+    );
+}
+
+#[test]
+fn a_corner_where_the_operator_falls_silent_sounds_before_it_alone() {
+    // A release from 3840 at 4 steps a sample from sample 512 on, whose own
+    // level goes on below the DX7's floor and reaches L4's, −64, at 1488 (MATH
+    // §4.6): the arrival there, at the end of a ramp to silence, sounds just
+    // before it, T at −164 above the end level, −200, and not just after.
+    let settings = Settings {
+        sample_rate: 48_000.0,
+        clock_hz: 48_000.0,
+        rate_law: RateLaw::Dx7,
+        attack_jump: false,
+        waits: false,
+    };
+    let parameters = Parameters {
+        rates: [99.0, 99.0, 99.0, 88.0],
+        levels: [99.0, 99.0, 99.0, 1.0],
+        rate_scaling: 0.0,
+    };
+    let still = 4064.0;
+    let mut keys = Keys::new(16).expect("memory");
+    keys.hold(0.0);
+    let mut run = Crossed {
+        envelope: Envelope::new(&parameters, still, Instant::at(0)),
+        keys,
+        parameters,
+        settings,
+        offset: Offset {
+            still: Some(still),
+            ramp: None,
+        },
+        end: -200.0,
+    };
+    run.envelope.key_on(Instant::at(0), &parameters, &settings, 0.0, still);
+    for n in 0..1487 {
+        if n == 512 {
+            run.envelope.key_off(Instant::at(n), &parameters, &settings, 0.0, still);
+        }
+        if n == 1424 {
+            run.offset.ramp = Some(Ramped {
+                start: Instant::at(n),
+                target: still - 100.0,
+                difference: -100.0,
+                glide: 64.0,
+                silent: true,
+            });
+        }
+        run.advance(Instant::at(n));
+    }
+    let found = run.advance(Instant::at(1487));
+    assert_eq!(run.envelope.stage(), Stage::Resting);
+    let [corner] = found[..] else {
+        panic!("one corner at the arrival: {found:?}");
+    };
+    assert_eq!((corner.at, corner.sounds), (Instant::at(1488), Some([true, false])));
+    let before = corner.before.expect("a level");
+    assert_eq!((before.value, before.slope), (-164.0, -4.0));
+}
+
 /// What an envelope run through two notes gives at its corners with an end
-/// level (MATH §4.6, §10.10), the count of its crossings, falling and rising,
-/// and of the samples in which a crossing and another corner lie: each
-/// crossing within a piece of law, T the same on both sides and at the end
-/// level within 64u of max(|T|, 4096), its slope falling in a fall and rising
-/// in an attack; the corners of each sample in the order of their instants;
-/// and none where no end level is given. The run's offset passes the key-on's
-/// by `moved`, as a change of the offset moves T, from the key-on's segment on.
+/// level (MATH §4.6, §10.10), its offset holding still: the count of its
+/// crossings, falling and rising, and of those that share their sample with
+/// another corner, each crossing's T at the end level within 64u of max(|T|,
+/// 4096), its slope falling in a fall and rising in an attack. The run's offset
+/// passes the key-on's by `moved`, as a change of the offset moves T, from the
+/// key-on's segment on.
 fn crossings(parameters: &Parameters, (offset, moved): (f64, f64), end: f64) -> ([usize; 2], usize) {
-    use keptone_engine::pieces::Keys;
     let settings = Settings {
         sample_rate: 48_000.0,
         clock_hz: 49_096.0,
@@ -567,50 +1012,42 @@ fn crossings(parameters: &Parameters, (offset, moved): (f64, f64), end: f64) -> 
     };
     let mut keys = Keys::new(16).expect("memory");
     keys.hold(60.0);
+    let mut run = Crossed {
+        envelope: Envelope::new(parameters, offset, Instant::at(0)),
+        keys,
+        parameters: *parameters,
+        settings,
+        offset: Offset {
+            still: Some(offset + moved),
+            ramp: None,
+        },
+        end,
+    };
     let u = f64::EPSILON / 2.0;
-    let running = offset + moved;
-    let mut envelope = Envelope::new(parameters, offset, Instant::at(0));
     let (mut ways, mut shared) = ([0, 0], 0);
     for n in 1..=60_000_u64 {
-        let from = Instant::at(n - 1);
-        let mut none = 0;
-        envelope.corners(from, &keys, parameters, &settings, (|_| running, None), |corner| {
-            none += usize::from(corner.crossing.is_some());
-        });
-        assert_eq!(none, 0, "a crossing with no end level at {n}");
-        let mut found: Vec<Corner> = Vec::new();
-        envelope.corners(from, &keys, parameters, &settings, (|_| running, Some(end)), |corner| {
-            found.push(corner);
-        });
-        assert!(
-            found.windows(2).all(|pair| pair[0].at <= pair[1].at),
-            "corners out of order at {n}: {found:?}"
-        );
+        let found = run.advance(Instant::at(n - 1));
         for corner in &found {
-            let Some(way) = corner.crossing else {
+            let Some(rises) = Crossed::crossing(corner) else {
                 continue;
             };
-            let (before, after) = (corner.before.expect("a level"), corner.after.expect("a level"));
-            assert_eq!(before, after, "T the same on either side at {n}");
-            let bound = 64.0 * u * before.value.abs().at_least(4096.0);
+            let there = corner.before.expect("a level");
+            let bound = 64.0 * u * there.value.abs().at_least(4096.0);
             assert!(
-                (before.value - end).abs() <= bound,
+                (there.value - end).abs() <= bound,
                 "T {} at the end level {end} at {n}",
-                before.value
+                there.value
             );
-            match way {
-                Crossing::Falling => assert!(before.slope < 0.0, "a fall at {n}: {before:?}"),
-                Crossing::Rising => assert!(before.slope > 0.0, "an attack at {n}: {before:?}"),
-            }
-            ways[usize::from(way == Crossing::Rising)] += 1;
+            assert_eq!(there.slope > 0.0, rises, "a crossing's way at {n}: {there:?}");
+            ways[usize::from(rises)] += 1;
             shared += usize::from(found.len() > 1);
         }
-        envelope.run(from, &keys, parameters, &settings, |_| running, |_| {});
+        let at = Instant::at(n);
         if n == 10 || n == 30_000 {
-            envelope.key_on(Instant::at(n), parameters, &settings, 60.0, offset);
+            run.envelope.key_on(at, parameters, &settings, 60.0, offset);
         }
         if n == 20_000 || n == 50_000 {
-            envelope.key_off(Instant::at(n), parameters, &settings, 60.0, offset);
+            run.envelope.key_off(at, parameters, &settings, 60.0, offset);
         }
     }
     (ways, shared)

@@ -57,8 +57,7 @@ use crate::configuration::{
 };
 use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation};
 use crate::eg::end_level;
-use crate::eg::envelope::Crossing;
-use crate::eg::envelope::{self, CORNERS, Corner, ENDS, End, Envelope, Stage};
+use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
 use crate::jet::Jet;
 use crate::level::{distance, gain, keyboard_scaling, offset};
@@ -236,8 +235,8 @@ struct LevelRamp {
 impl LevelRamp {
     /// r at an instant for a glide of so many samples, 1 where that is 0 or
     /// less: the samples since the change over the glide, within u(|Δ| + 1/2)
-    /// of the exact count and the quotient within u; from 1 on the ramp is
-    /// over.
+    /// of the exact count and the quotient within u; it may round to 1 just
+    /// before the ramp is over ([`LevelRamp::over`]).
     fn progress(&self, at: Instant, glide: f64) -> f64 {
         if glide <= 0.0 {
             return 1.0;
@@ -255,6 +254,13 @@ impl LevelRamp {
             return None;
         }
         self.start.after(glide)
+    }
+
+    /// Whether it is over at an instant: from its end on ([`LevelRamp::end`]),
+    /// and at once for a glide of 0 or less. At a sample's instant that is
+    /// where its r is 1 or more.
+    fn over(&self, at: Instant, glide: f64) -> bool {
+        glide <= 0.0 || self.end(glide).is_some_and(|end| at >= end)
     }
 
     /// The ramp that takes an operator's offset from one side of a change to
@@ -306,16 +312,16 @@ impl LevelRamp {
 /// side of it a jet there is taken (MATH §4.6, §4.7, §8.5, §10.10): of its
 /// switch's ramp and of the ramp of its offset that a change made, whether it
 /// is the side before the ramp's end, none for a ramp that does not end there,
-/// whose side its progress gives; and where its T crosses the end level of
-/// `eg.end_db` there, whether it sounds on the side, the one above, none
-/// where it does not cross it there, where T itself decides.
+/// whose side its progress gives; and whether it sounds on the side, its T at
+/// or above the end level of `eg.end_db`, as its envelope's corners up to
+/// there say, none where they are not found, where T itself decides.
 #[derive(Debug, Clone, Copy, Default)]
 struct Sides {
     /// Its switch's ramp's (§8.5).
     switch: Option<bool>,
     /// The ramp of its offset that a change made (§4.7).
     offset: Option<bool>,
-    /// The end level's (§4.6).
+    /// Whether it sounds (§4.6).
     sounding: Option<bool>,
 }
 
@@ -755,28 +761,57 @@ impl State {
         offset_of(compiled, key, note.velocity)
     }
 
-    /// An operator's offset O at an instant (MATH §3.2, §2.6, §4.7), none where
-    /// it is silent: its offset at the note's onset, or under `scaling.key =
-    /// pitch` its offset at the scaling key there, from a state of what moves
-    /// the pitch at or before it; while a change's ramp is under way, that
-    /// offset less (1 − r) times the ramp's difference, the ramp's own target
-    /// standing for it where the operator falls silent.
-    fn offset_at(&self, k: usize, at: Instant, motion: Motion, context: &Context<'_>) -> Option<f64> {
-        let operator = self.operators.get(k)?;
-        let law = if context.configuration.scaling_key == ScalingKey::Pitch {
+    /// The offset O that an operator's parameters give it at an instant (MATH
+    /// §3.2, §2.6), none where it is silent: its offset at the note's onset, or
+    /// under `scaling.key = pitch` its offset at the scaling key there, from a
+    /// state of what moves the pitch at or before it.
+    fn offset_law(&self, k: usize, at: Instant, motion: Motion, context: &Context<'_>) -> Option<f64> {
+        if context.configuration.scaling_key == ScalingKey::Pitch {
             self.law(context.patch.operators.get(k)?, self.scaling, at, motion, context)
         } else {
-            operator.offset
-        };
-        let Some(ramp) = operator.ramp else {
+            self.operators.get(k)?.offset
+        }
+    }
+
+    /// An operator's offset O at an instant (MATH §3.2, §2.6, §4.7), none where
+    /// it is silent: what its parameters give it there ([`State::offset_law`]);
+    /// while a change's ramp is under way, that offset less (1 − r) times the
+    /// ramp's difference, the ramp's own target standing for it where the
+    /// operator falls silent.
+    fn offset_at(&self, k: usize, at: Instant, motion: Motion, context: &Context<'_>) -> Option<f64> {
+        let law = self.offset_law(k, at, motion, context);
+        let Some(ramp) = self.operators.get(k)?.ramp else {
             return law;
         };
-        let r = ramp.progress(at, glide(context));
-        if r >= 1.0 {
+        let glide = glide(context);
+        if ramp.over(at, glide) {
             return law;
         }
         let target = ramp.silent.or(law)?;
-        Some(finite(target - (1.0 - r) * ramp.difference))
+        Some(finite(target - (1.0 - ramp.progress(at, glide)) * ramp.difference))
+    }
+
+    /// The end level of `eg.end_db` as the corners of an operator's envelope
+    /// take it over the sample from an instant (MATH §4.6, §4.7, §10.10), with
+    /// the ramp that moves its offset there, where a change's is under way;
+    /// none where the operator is silent.
+    fn cut(&self, k: usize, from: Instant, motion: Motion, context: &Context<'_>) -> Option<Cut> {
+        self.offset_at(k, from, motion, context)?;
+        let glide = glide(context);
+        let ramp = self.operators.get(k)?.ramp.filter(|ramp| !ramp.over(from, glide));
+        Some(Cut {
+            level: end_level(context.configuration.end_db),
+            ramp: ramp.map(|ramp| {
+                let end = ramp.end(glide);
+                let law = self.offset_law(k, end.unwrap_or(from), motion, context);
+                OffsetRamp {
+                    slope: finite(ramp.difference / glide),
+                    end,
+                    target: ramp.silent.or(law).unwrap_or(SILENT),
+                    silent: law.is_none(),
+                }
+            }),
+        })
     }
 
     /// An operator's offset O at an instant as a jet in T steps a sample, from a
@@ -786,9 +821,8 @@ impl State {
     /// where it moves. `ending`, where the ramp ends at the instant, gives the
     /// side: the side before takes the ramp's slope and its value there, its
     /// target, the side after the new parameters' offset with no slope, as the
-    /// output takes it there, none where the operator falls silent; r is 1
-    /// there exactly ([`LevelRamp::end`]), so that the output takes the new
-    /// parameters' offset there. None where it is silent.
+    /// output takes it there, none where the operator falls silent
+    /// ([`LevelRamp::over`]). None where it is silent.
     fn offset_jet(
         &self,
         (k, operator): (usize, &Operator),
@@ -802,11 +836,7 @@ impl State {
             return offset.map(Jet::constant);
         };
         let glide = glide(context);
-        let moving = match ending {
-            Some(before) => before,
-            None => ramp.progress(at, glide) < 1.0,
-        };
-        if !moving {
+        if !ending.unwrap_or_else(|| !ramp.over(at, glide)) {
             return offset.map(Jet::constant);
         }
         let value = offset.or(ramp.silent)?;
@@ -1386,19 +1416,29 @@ fn room<T>(count: usize) -> Option<Vec<T>> {
     Some(values)
 }
 
+/// Where the run of a voice's operators over a sample puts what it finds of
+/// their envelopes' corners inside it (MATH §10.10).
+struct Finding<'a> {
+    /// The corners, each with its operator's index, within the room there.
+    corners: &'a mut Vec<(usize, Corner)>,
+    /// Whether each operator sounds at the sample's start, by its index, none
+    /// where its corners are not found or it is silent.
+    sounds: &'a mut [Option<bool>],
+}
+
 /// Runs a voice's operators over the sample from an instant, from their states
 /// at its start and those of what moves the pitch there (MATH §2.5, §4.7): each
 /// phase by its increment over the sample's parts, and each envelope over the
 /// sample at the rates' key over it, its ends inside the sample into `ends`,
-/// which a kernel's jumps take (§10.9); and where `corners` is given, the
-/// corners of each envelope inside the sample before its run, each with its
-/// operator's index, whose jumps its part band-limits (§10.10).
+/// which a kernel's jumps take (§10.9); and where `finding` is given, the
+/// corners of each envelope inside the sample before its run, whose jumps its
+/// part band-limits (§10.10).
 fn run_operators(
     state: &mut State,
     parts: &Parts,
     keys: &Keys,
     ends: &mut [[Option<End>; ENDS]],
-    mut corners: Option<&mut Vec<(usize, Corner)>>,
+    mut finding: Option<Finding<'_>>,
     from: Instant,
     context: &Context<'_>,
 ) {
@@ -1409,20 +1449,16 @@ fn run_operators(
         let mut envelope = state.operators[k].envelope;
         let offset = |at| state.offset_at(k, at, start, context).unwrap_or(SILENT);
         let (parameters, settings) = (&compiled.envelope, &configuration.envelope);
-        if let Some(corners) = corners.as_deref_mut() {
-            // The crossings of the end level, where the operator sounds and its
-            // offset holds still over the sample, no change's ramp moving it.
-            let operator = &state.operators[k];
-            let still = operator
-                .ramp
-                .is_none_or(|ramp| ramp.progress(from, glide(context)) >= 1.0);
-            let sounds = state.offset_at(k, from, start, context).is_some();
-            let end = (still && sounds).then(|| end_level(configuration.end_db));
-            envelope.corners(from, keys, parameters, settings, (offset, end), |corner| {
+        if let Some(Finding { corners, sounds }) = finding.as_mut() {
+            let cut = state.cut(k, from, start, context);
+            let sounding = envelope.corners(from, keys, parameters, settings, (offset, cut), |corner| {
                 if corners.len() < corners.capacity() {
                     corners.push((k, corner));
                 }
             });
+            if let Some(slot) = sounds.get_mut(k) {
+                *slot = sounding.filter(|_| cut.is_some());
+            }
         }
         // The ends inside the sample, which a kernel's jumps take.
         let (mut ended, mut count) = ([None; ENDS], 0);
@@ -1452,8 +1488,13 @@ fn run_operators(
 #[derive(Debug)]
 struct Discontinuities {
     /// The corners of its operators' envelopes inside the sample, each with its
-    /// operator's index.
+    /// operator's index, an operator's in the order of their instants.
     corners: Vec<(usize, Corner)>,
+    /// Whether each operator sounds, its T at or above the end level of
+    /// `eg.end_db` (MATH §4.6), at the sample's start and then as its corners
+    /// up to an instant say; none where its corners are not found, where T
+    /// itself decides.
+    sounds: Vec<Option<bool>>,
     /// The discontinuities of its pitch inside the sample, each at its instant
     /// ([`pieces::discontinuities`]).
     pitches: Vec<(Instant, Discontinuity)>,
@@ -1486,6 +1527,7 @@ impl Discontinuities {
         let pitches = usize::try_from(max_pieces).ok()?.checked_add(1)?;
         Some(Self {
             corners: room(corners)?,
+            sounds: filled(operators, None)?,
             pitches: room(pitches)?,
             sides: filled(operators, [None; 2])?,
             sums: filled(operators, 0.0)?,
@@ -1575,6 +1617,7 @@ impl Clone for Discontinuities {
     fn clone(&self) -> Self {
         Self {
             corners: copied(&self.corners, self.corners.capacity()),
+            sounds: self.sounds.clone(),
             pitches: copied(&self.pitches, self.pitches.capacity()),
             sides: self.sides.clone(),
             sums: self.sums.clone(),
@@ -1606,6 +1649,13 @@ impl Clone for Discontinuities {
 /// ([`moves_key`]), passed over before its span, and where they are
 /// the same, as at the corners of a silent operator's envelope.
 ///
+/// Each operator sounds or not on a side of every instant as its envelope's
+/// last corner before that side says, or as it does at the sample's start
+/// ([`Corner::sounds`]), so that its T, which rounds, decides nowhere between
+/// two of its corners: the operators' jumps, each at its own instants, add up
+/// to the output's move over the sample however near one another those lie, as
+/// they do where one change silences several.
+///
 /// A discontinuity of the pitch lies where a piece of the sample's walk
 /// starts or at the sample's end ([`Parts::prefix`]), where the span's parts
 /// are the sample's before it: there each phase's increment over the span is
@@ -1624,6 +1674,7 @@ fn discontinuities_take(
 ) {
     let Discontinuities {
         corners,
+        sounds,
         pitches,
         sides,
         sums,
@@ -1648,7 +1699,16 @@ fn discontinuities_take(
     // The sums of the increments over the sample's parts before `reached`.
     sums.fill(0.0);
     let mut reached = 0;
+    // The corners at the instant before, which say whether their operators sound
+    // from there on.
+    let mut passed: &[(usize, Corner)] = &[];
     while let Some(here) = pending.next() {
+        for &(k, corner) in passed {
+            if let (Some(slot), Some([_, after])) = (sounds.get_mut(k), corner.sounds) {
+                *slot = Some(after);
+            }
+        }
+        passed = here.lying.corners;
         let Here { at, pitch, .. } = here;
         let sided = match pitch {
             Some(Discontinuity { split, .. }) if (split.step && follows) || (split.edge && pitch_key) => continue,
@@ -1682,7 +1742,7 @@ fn discontinuities_take(
         sides_at(
             state,
             (samples, increments),
-            (count, here.lying),
+            (count, here.lying, sounds),
             (sided, own, above),
             motion,
             sides,
@@ -1732,9 +1792,28 @@ struct Here<'a> {
     lying: Lying<'a>,
 }
 
+/// Sorts a voice's corners in place by their instants, those at one instant by
+/// their operators' indices, and leaves an operator's at one instant in their
+/// order, as its T goes from the first to the last there: by insertion, the
+/// corners of a sample being few and each operator's in order already.
+fn sort_corners(corners: &mut [(usize, Corner)]) {
+    for placed in 1..corners.len() {
+        let mut index = placed;
+        while index > 0 {
+            let ((first, one), (second, other)) = (&corners[index - 1], &corners[index]);
+            if one.at < other.at || (one.at == other.at && first <= second) {
+                break;
+            }
+            corners.swap(index - 1, index);
+            index -= 1;
+        }
+    }
+}
+
 impl<'a> Pending<'a> {
     /// A voice's found, each kind sorted by its instants, those of the
-    /// operators' at one instant by their operators' indices.
+    /// operators' at one instant by their operators' indices
+    /// ([`sort_corners`]).
     fn sorted(
         corners: &'a mut [(usize, Corner)],
         pitches: &'a [(Instant, Discontinuity)],
@@ -1749,12 +1828,7 @@ impl<'a> Pending<'a> {
                     .then(first.cmp(second))
             });
         }
-        corners.sort_unstable_by(|(first, one), (second, other)| {
-            one.at
-                .partial_cmp(&other.at)
-                .unwrap_or(Ordering::Equal)
-                .then(first.cmp(second))
-        });
+        sort_corners(corners);
         Self {
             corners,
             pitches,
@@ -1822,16 +1896,17 @@ impl<'a> Pending<'a> {
 /// (MATH §10.10): its state there from a span of the sample up to it, which
 /// takes `increments` where they are given ([`State::spanned`]); each operator
 /// with a corner of `lying` there taking T just before its first and just
-/// after its last, and the others T from their envelopes there; each operator
-/// whose switch's ramp or the ramp of its offset that a change made ends there,
-/// one of `lying`'s, the ramp's slope on the side before and none after; `laws` the pitch's and the LFO's laws on each side,
-/// `own` whether the frequency and the amplitude modulation take the sides'
-/// own, and `above` the sides of the modulation's corner
-/// ([`State::jets_with`]).
+/// after its last and sounding or not as they say, and the others T from their
+/// envelopes there, sounding or not as `sounds` says by its index; each
+/// operator whose switch's ramp or the ramp of its offset that a change made
+/// ends there, one of `lying`'s, the ramp's slope on the side before and none
+/// after; `laws` the pitch's and the LFO's laws on each side, `own` whether the
+/// frequency and the amplitude modulation take the sides' own, and `above` the
+/// sides of the modulation's corner ([`State::jets_with`]).
 fn sides_at(
     state: &mut State,
     (samples, increments): (f64, Option<&[f64]>),
-    (count, lying): (usize, Lying<'_>),
+    (count, lying, sounds): (usize, Lying<'_>, &[Option<bool>]),
     (laws, own, above): ([Moving; 2], bool, [Option<bool>; 2]),
     motion: Motion,
     sides: &mut [[Option<(Jet, Jet)>; 2]],
@@ -1847,17 +1922,14 @@ fn sides_at(
         let last = corners.next_back().or(first);
         let switching = lying.ramps.iter().any(|&(index, _)| index == k);
         let leveling = lying.levels.iter().any(|&(index, _)| index == k);
-        // Where T crosses the end level there, the side above it sounds and the
-        // side below it does not.
-        let crossing = lying
-            .corners
-            .iter()
-            .filter(|&&(index, _)| index == k)
-            .find_map(|(_, corner)| corner.crossing);
+        let until = sounds.get(k).copied().flatten();
         let ending = |before: bool| Sides {
             switch: switching.then_some(before),
             offset: leveling.then_some(before),
-            sounding: crossing.map(|way| (way == Crossing::Falling) == before),
+            sounding: match if before { first } else { last } {
+                Some(corner) => corner.sounds.map(|[first, last]| if before { first } else { last }),
+                None => until,
+            },
         };
         let before = state.jets_with(
             k,
@@ -2874,8 +2946,11 @@ impl Voice {
             &moving,
             context,
         );
-        let corners = correcting.then_some(&mut self.discontinuities.corners);
-        run_operators(state, &self.parts, &self.keys, &mut self.ends, corners, from, context);
+        let finding = correcting.then_some(Finding {
+            corners: &mut self.discontinuities.corners,
+            sounds: &mut self.discontinuities.sounds,
+        });
+        run_operators(state, &self.parts, &self.keys, &mut self.ends, finding, from, context);
         state.motion = start.at(to, context);
         let plan = match configuration.algorithm_scope {
             AlgorithmScope::Voice => &self.plans[self.latest],
@@ -3245,5 +3320,44 @@ impl Voice {
     #[must_use]
     pub const fn memory(&self) -> &Memory {
         &self.memory
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Corner, Instant, sort_corners};
+    use crate::jet::Jet;
+
+    /// Corners are taken by their instants and then by their operators, an
+    /// operator's at one instant in the order in which they were found, however
+    /// many a sample holds.
+    #[test]
+    fn corners_at_one_instant_keep_their_order() {
+        let corner = |fraction: f64, order: f64| Corner {
+            at: Instant::new(7, fraction).expect("a fraction"),
+            before: Some(Jet::constant(order)),
+            after: None,
+            sounds: None,
+        };
+        // Six operators of nine corners each, in the order of their instants,
+        // three at each of three.
+        let mut corners = Vec::new();
+        for k in 0..6 {
+            for (index, order) in (0_u8..9).enumerate() {
+                corners.push((k, corner([0.25, 0.5, 0.75][index / 3], f64::from(order))));
+            }
+        }
+        sort_corners(&mut corners);
+        let got: Vec<_> = corners
+            .iter()
+            .map(|(k, corner)| (corner.at.fraction(), *k, corner.before.expect("a jet").value))
+            .collect();
+        let expected: Vec<_> = [(0.25, 0.0), (0.5, 3.0), (0.75, 6.0)]
+            .into_iter()
+            .flat_map(|(fraction, first)| {
+                (0..6).flat_map(move |k| [0.0, 1.0, 2.0].map(move |order| (fraction, k, first + order)))
+            })
+            .collect();
+        assert_eq!(got, expected);
     }
 }
