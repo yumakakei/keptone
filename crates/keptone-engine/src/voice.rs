@@ -3623,6 +3623,12 @@ impl Voice {
         !self.sounding || self.silent > 0.0
     }
 
+    /// Whether it sounded at its last evaluation's instant, silent there or not.
+    #[must_use]
+    pub const fn sounded(&self) -> bool {
+        self.sounding
+    }
+
     /// Whether none of the records that its evaluation has yet to take sounds,
     /// so that their evaluations give 0.
     #[must_use]

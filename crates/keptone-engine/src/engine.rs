@@ -418,6 +418,27 @@ struct Output {
     silent: f64,
 }
 
+/// A part's voices at an engine sample's instant, evaluated there and held until
+/// the output's instant reaches it (MATH §10.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sum {
+    /// Their sum.
+    value: f64,
+    /// Whether each of them is silent or has ended there (MATH §13.4).
+    silent: bool,
+    /// Whether one of them sounds there, silent or not.
+    sounds: bool,
+}
+
+impl Sum {
+    /// That of voices that do not sound.
+    const NONE: Self = Self {
+        value: 0.0,
+        silent: true,
+        sounds: false,
+    };
+}
+
 /// The residuals of a part's discontinuities that its output has yet to take
 /// (MATH §10.10): a ring of sₒᵤₜ + R engine samples, from the instant that the
 /// output evaluates to R − 1 after the last instant walked, none where R is 0,
@@ -479,6 +500,12 @@ impl Residuals {
     }
 }
 
+/// The place of a sample in a ring of so many, none in one of none.
+fn place(length: usize, sample: u64) -> Option<usize> {
+    let length = u64::try_from(length).ok().filter(|&length| length > 0)?;
+    usize::try_from(sample % length).ok()
+}
+
 /// The length of a part's ring of residuals (MATH §10.10): sₒᵤₜ + R engine
 /// samples, sₒᵤₜ the design's delay; none where R is 0.
 fn ring(design: &Design, reach: usize) -> Result<usize, Refusal> {
@@ -502,6 +529,10 @@ struct PartState {
     mono: Mono,
     /// Its output's filters.
     output: Output,
+    /// Its voices' sums at the last sₒᵤₜ + 1 instants, each at its sample modulo
+    /// their count, under no kernel, whose voices are evaluated at each sample's
+    /// instant; none under one, whose voices are evaluated at the output's.
+    sums: Vec<Sum>,
     /// The residuals of its discontinuities that its output has yet to take.
     residuals: Residuals,
     /// Its voices' jets just before the event that acts now, by their slots,
@@ -510,6 +541,12 @@ struct PartState {
 }
 
 impl PartState {
+    /// Its voices' sum at one of the last instants that it holds, none where it
+    /// holds none.
+    fn sum(&self, sample: u64) -> Option<&Sum> {
+        self.sums.get(place(self.sums.len(), sample)?)
+    }
+
     /// The first of its slots after the one that it gave last, in their order
     /// from there round to it, that meets a test.
     fn after_last(&self, test: impl Fn(&Slot) -> bool) -> Option<usize> {
@@ -575,10 +612,22 @@ fn moved(
     }
 }
 
-/// A part's slots, `voice.count` of them, each with a voice that has had no
-/// note and its room for so many Kapteyn coefficients and substeps and the
-/// records of so many samples (MATH §10.5, §13.1): [`Refusal::Memory`] where
-/// the memory cannot be had.
+/// The samples whose records each voice holds, and those whose sums of its voices
+/// each part does (MATH §10.5): under a kernel sₒᵤₜ + 1 records, the
+/// evaluation's and those after it, and no sum; and under none, whose evaluations
+/// wait for no record after their own, one record and sₒᵤₜ + 1 sums.
+fn rings(design: &Design, configuration: &Configuration) -> Result<(usize, usize), Refusal> {
+    let held = usize::try_from(design.delay())
+        .ok()
+        .and_then(|delay| delay.checked_add(1))
+        .ok_or(Refusal::Memory)?;
+    Ok(if configuration.kernel.order == 0 {
+        (1, held)
+    } else {
+        (held, 0)
+    })
+}
+
 /// A vector of so many copies of a value, its memory taken now, or the refusal
 /// where it cannot be had.
 fn zeros<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Refusal> {
@@ -588,6 +637,10 @@ fn zeros<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Refusal> {
     Ok(values)
 }
 
+/// A part's slots, `voice.count` of them, each with a voice that has had no
+/// note and its room for so many Kapteyn coefficients and substeps and the
+/// records of so many samples (MATH §10.5, §13.1): [`Refusal::Memory`] where
+/// the memory cannot be had.
 fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) -> Result<Vec<Slot>, Refusal> {
     let mut slots = Vec::new();
     slots
@@ -708,11 +761,7 @@ impl Engine {
         let design = Design::new(&configuration)?;
         let series = series(&configuration)?;
         let (terms, steps) = (series.as_ref().map_or(0, Table::len), configuration.feedback.steps());
-        // The records of sₒᵤₜ + 1 samples, the evaluation's and those after it.
-        let depth = usize::try_from(design.delay())
-            .ok()
-            .and_then(|delay| delay.checked_add(1))
-            .ok_or(Refusal::Memory)?;
+        let (depth, held) = rings(&design, &configuration)?;
         // The residuals' ring of sₒᵤₜ + R samples and the room for a
         // discontinuity's 2R, under no kernel (MATH §10.10).
         let reach = if configuration.kernel.order == 0 {
@@ -778,6 +827,7 @@ impl Engine {
                 slots,
                 mono,
                 output,
+                sums: zeros(held, Sum::NONE)?,
                 residuals: Residuals {
                     values: zeros(length, 0.0)?,
                     until: None,
@@ -833,7 +883,8 @@ impl Engine {
     }
 
     /// Whether its output gives 0 until a voice sounds: no voice's record that
-    /// its evaluation has yet to take sounds, every part's equaliser and
+    /// its evaluation has yet to take sounds, nor does one of the voices whose sum
+    /// its output has yet to take, every part's equaliser and
     /// decimators hold 0, and no residual of a discontinuity reaches an
     /// instant that the output has yet to take (MATH §10.10, §13.4, §14).
     #[must_use]
@@ -843,6 +894,7 @@ impl Engine {
             part.output.equaliser.holds_zero()
                 && part.output.decimators.holds_zero()
                 && part.slots.iter().all(|slot| slot.voice.quiet())
+                && (next.unwrap_or(0)..self.sample).all(|sample| !part.sum(sample).is_some_and(|sum| sum.sounds))
                 && part
                     .residuals
                     .until
@@ -1629,7 +1681,9 @@ impl Engine {
 
     /// The output at an engine sample's instant after its events (MATH §10.5,
     /// §11.2, §14): each voice records the instant, and is evaluated at the
-    /// output's instant, sₒᵤₜ engine samples before, from its record there, a
+    /// output's instant, sₒᵤₜ engine samples before, from its record there, or
+    /// under no kernel, whose voices' operators all lie at one instant, at once,
+    /// its part holding the voices' sum until the output's instant comes to it, a
     /// fading voice's output scaled by its fade there; each part sums its voices
     /// in the order of its slots, adds its discontinuities' residuals there
     /// (§10.10), and takes the sum through its equaliser and its decimators; and
@@ -1658,23 +1712,34 @@ impl Engine {
                 controls,
                 slots,
                 output: pipe,
+                sums,
                 residuals,
                 ..
             } = part;
             let context = controls.context(configuration, shared, *master_tune);
-            let mut sum = 0.0;
+            // The voices at the instant at which they are evaluated.
+            let instant = if sums.is_empty() { evaluated } else { Some(at) };
+            let mut now = Sum::NONE;
             for slot in slots.iter_mut() {
                 slot.voice.record(at, &context);
-                let Some(evaluated) = evaluated else {
-                    continue;
-                };
-                sum = finite(sum + slot.voice.evaluate(evaluated, &context));
+                if let Some(instant) = instant {
+                    now.value = finite(now.value + slot.voice.evaluate(instant, &context));
+                }
+                now.silent &= slot.voice.silent();
+                now.sounds |= slot.voice.sounded();
             }
+            if let Some(slot) = place(sums.len(), at.sample()).and_then(|index| sums.get_mut(index)) {
+                *slot = now;
+                now = evaluated.map_or(Sum::NONE, |evaluated| {
+                    let index = place(sums.len(), evaluated.sample()).unwrap_or(0);
+                    sums.get(index).copied().unwrap_or(Sum::NONE)
+                });
+            }
+            let mut sum = now.value;
             if let Some(evaluated) = evaluated {
                 sum = finite(sum + residuals.take(evaluated.sample()));
             }
-            let silent = slots.iter().all(|slot| slot.voice.silent())
-                && evaluated.is_none_or(|evaluated| !residuals.pending(evaluated.sample()));
+            let silent = now.silent && evaluated.is_none_or(|evaluated| !residuals.pending(evaluated.sample()));
             pipe.silent = if silent { pipe.silent + 1.0 } else { 0.0 };
             let given = pipe.decimators.push(pipe.equaliser.push(sum));
             if pipe.silent >= idle.at_least(1.0) {

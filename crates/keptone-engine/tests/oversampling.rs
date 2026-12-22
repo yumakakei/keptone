@@ -700,10 +700,10 @@ fn a_part_s_filters_are_set_to_zero_after_their_count_of_idle_samples() {
 /// Under `fir` at 48 kHz and M = 2, sₒᵤₜ is one engine sample: once a note's
 /// first host sample has been rendered, which the decimators give at the
 /// engine's first sample, they have taken only 0, the output's instant lying
-/// before the engine's first sample, while the voice's record of its key-on,
-/// which sounds, is yet to be evaluated, so that the engine is not quiet.
+/// before the engine's first sample, while the voice's sum at its key-on, where it
+/// sounds, is yet to be taken, so that the engine is not quiet.
 #[test]
-fn a_record_in_flight_keeps_the_engine_from_quiet() {
+fn a_sum_in_flight_keeps_the_engine_from_quiet() {
     let changes = [
         ("engine.oversampling", Value::Integer(2)),
         ("resample.filter", Value::Choice(1)),
@@ -712,6 +712,67 @@ fn a_record_in_flight_keeps_the_engine_from_quiet() {
     assert_eq!(engine.design().delay(), 1);
     assert_eq!(render(&mut engine, &[(0, note(60, true))], 1, &[1]), [0.0]);
     assert!(!engine.quiet());
+}
+
+/// Under no kernel a voice's operators all lie at one instant (MATH §10.5), and
+/// it is evaluated at each engine sample as it comes, whatever the output's delay:
+/// at M of 2 and 4 under both filters and at a reach of 0 and of 16 engine samples,
+/// for which the output waits, its operators' outputs after a block are, bit for
+/// bit, those at the same engine sample of the engine at M = 1 at the engine's rate,
+/// whose output does not wait.
+#[test]
+fn voices_are_evaluated_as_their_samples_come() {
+    let events = [(0, note(60, true)), (40, note(67, true)), (300, note(60, false))];
+    // Those within a run of samples, from its start.
+    let block = |events: &[(u64, Kind)], start: u64, count: u64| -> Vec<(u64, Kind)> {
+        let within = events.iter().filter(|(at, _)| (start..start + count).contains(at));
+        within.map(|&(at, kind)| (at - start, kind)).collect()
+    };
+    for (factor, filter, reach) in [(2_u32, 0, 0), (2, 1, 0), (2, 0, 16), (4, 1, 16)] {
+        let changes = [
+            ("engine.oversampling", Value::Integer(u64::from(factor))),
+            ("resample.filter", Value::Choice(filter)),
+        ];
+        let part = &[played()];
+        let mut configuration = Configuration::new(&settings(&changes), 48_000.0).expect("a configuration");
+        configuration.reach = reach;
+        let mut engine = Engine::prepared(configuration, part).expect("an engine");
+        let one = settings(&[("engine.oversampling", Value::Integer(1))]);
+        let mut plain = Engine::new(&one, 48_000.0 * f64::from(factor), part).expect("the engine at its rate");
+        let waits = engine.design().delay();
+        assert_eq!(waits > 0, filter == 1 || reach > 0, "{waits} samples");
+        let factor = u64::from(factor);
+        let fast = events.map(|(at, kind)| (at * factor, kind));
+        let (mut done, mut sounded) = (0, 0);
+        for length in [1, 7, 64, 200, 128] {
+            // The engine's samples after the last block's last host sample's own up
+            // to this one's.
+            let (start, count) = if done == 0 {
+                (0, factor * (length - 1) + 1)
+            } else {
+                (factor * (done - 1) + 1, factor * length)
+            };
+            render(&mut engine, &block(&events, done, length), length, &[length]);
+            render(&mut plain, &block(&fast, start, count), count, &[count]);
+            done += length;
+            for slot in 0..2 {
+                let outputs = [&engine, &plain].map(|engine| {
+                    let voice = engine.voice(0, slot).expect("a voice");
+                    voice
+                        .outputs()
+                        .iter()
+                        .map(|output| output.to_bits())
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(
+                    outputs[0], outputs[1],
+                    "slot {slot} after {done} host samples at M {factor}"
+                );
+                sounded += usize::from(outputs[0].iter().any(|&bits| bits != 0));
+            }
+        }
+        assert!(sounded > 5, "{sounded} voices that sound");
+    }
 }
 
 /// Drawn renders as tests/finiteness.rs draws them, at M of 2, 4 and 8 under
