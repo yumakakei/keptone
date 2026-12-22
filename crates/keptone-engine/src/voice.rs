@@ -1069,6 +1069,26 @@ impl State {
         }
     }
 
+    /// Passes the ends of its operators' segments that an event at an instant, just
+    /// acted, has put there, an attack to a target below its jump's level among them
+    /// (MATH §4.3, §4.5, §4.7), so that the sample there takes what follows them
+    /// (§0.3): [`ENDS`] of each at most, as a sample's run takes them. A key-off's
+    /// segment 3 needs none passed: the rest after it goes on by its law.
+    fn pass_ends(&mut self, at: Instant, context: &Context<'_>) {
+        let (patch, configuration) = (context.patch, context.configuration);
+        let key = self.rates_key(at, self.motion, context);
+        for (k, compiled) in patch.operators.iter().enumerate() {
+            let offset = self.offset_at(k, at, self.motion, context).unwrap_or(SILENT);
+            let envelope = &mut self.operators[k].envelope;
+            for _ in 0..ENDS {
+                if envelope.end().is_none_or(|end| end > at) {
+                    break;
+                }
+                envelope.next(&compiled.envelope, &configuration.envelope, key, offset);
+            }
+        }
+    }
+
     /// An operator's θ in turns and its gain g at an instant from a state of it.
     fn value(&self, k: usize, operator: &Operator, at: Instant, motion: Motion, context: &Context<'_>) -> (f64, f64) {
         (operator.phase.turns(), self.gain(k, operator, at, motion, context))
@@ -2961,6 +2981,7 @@ impl Voice {
                 .envelope
                 .key_on(at, &compiled.envelope, &configuration.envelope, key, offset);
         }
+        state.pass_ends(at, context);
         // What the key-on does to the evaluation, which takes it at its instant.
         let (index, slot) = (self.slot(at), self.plan_at(at));
         let record = &mut self.records[index];
@@ -3178,6 +3199,7 @@ impl Voice {
                     .change(at, &compiled.envelope, &configuration.envelope, moved);
             }
         }
+        state.pass_ends(at, new);
         if let Some(lfo) = state.lfo.as_mut() {
             let (was, is) = (&old.patch.lfo, &new.patch.lfo);
             if !same(was.speed, is.speed) {

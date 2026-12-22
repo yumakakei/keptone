@@ -419,12 +419,14 @@ struct Resolved {
 
 /// What the test counts: the stretches between discontinuities and those too
 /// short to look at, the times that several discontinuities within a thousandth
-/// of a sample are looked at together, the discontinuities compared, and the worst
+/// of a sample are looked at together, the jets compared at samples' instants, the
+/// discontinuities compared, and the worst
 /// last coefficients and differences of jumps over their bounds.
 #[derive(Default)]
 struct Tally {
     stretches: usize,
     short: usize,
+    edges: usize,
     clusters: usize,
     jumps: [usize; 3],
     worst: f64,
@@ -433,9 +435,23 @@ struct Tally {
 
 /// Checks the output of a voice over the last sample that it ran between the
 /// discontinuities that it found there and its ends, and at each of them, its
-/// operators' gains and phases within so many u of themselves.
-fn checked(voice: &mut Voice, from: Instant, context: &Context<'_>, within: f64, tally: &mut Tally, what: &str) {
+/// operators' gains and phases within so many u of themselves; and the jets that it
+/// gave at the sample's start after its events, `ends`' first, and at its end before
+/// those there, its second, against the output beside them (MATH §10.10).
+fn checked(
+    voice: &mut Voice,
+    (from, ends): (Instant, [Option<Jet>; 2]),
+    context: &Context<'_>,
+    within: f64,
+    tally: &mut Tally,
+    what: &str,
+) {
     let found = voice.found().to_vec();
+    // The jets at the sample's end are those of the side after what lies there.
+    let ends = [
+        ends[0],
+        ends[1].filter(|_| found.iter().all(|(at, _)| at.samples_since(from) < 1.0)),
+    ];
     let mut edges = vec![(0.0, None)];
     for &(at, jump) in &found {
         edges.push((at.samples_since(from), Some(jump)));
@@ -488,26 +504,41 @@ fn checked(voice: &mut Voice, from: Instant, context: &Context<'_>, within: f64,
             tally.clusters += 1;
         }
         across = Some((now.last, *b, *b));
-        if let (Some(jump), Some(before)) = (jump, before) {
-            // A polynomial's edge magnifies its values' errors by N², N⁴ and
-            // 4/L² at its derivatives.
-            let shortest = now.length.at_most(before.length);
-            let largest = now.size.at_least(before.size).at_least(1e-3);
+        // A polynomial's edge magnifies its values' errors by N², N⁴ and 4/L² at its
+        // derivatives.
+        let mut compared = |expected: [f64; 3], got: Jet, (shortest, size): (f64, f64), place: &str| {
             let points = count(POINTS) * count(POINTS);
             let scales = [4.0, 2.0 * points / shortest, points * points / (shortest * shortest)];
-            let got = [jump.value, jump.slope, jump.curvature];
-            for part in 0..3 {
-                let expected = now.first[part] - before.last[part];
-                let (error, bound) = ((expected - got[part]).abs(), 2.0 * within * U * largest * scales[part]);
+            for (part, got) in [got.value, got.slope, got.curvature].into_iter().enumerate() {
+                let (error, bound) = (
+                    (expected[part] - got).abs(),
+                    2.0 * within * U * size.at_least(1e-3) * scales[part],
+                );
                 assert!(
                     error <= bound,
-                    "{what} at {a}, part {part}: a jump of {:e} against {expected:e}: {error:e} > {bound:e}",
-                    got[part],
+                    "{what} {place}, part {part}: {got:e} against {:e}: {error:e} > {bound:e}",
+                    expected[part]
                 );
                 tally.apart[part] = tally.apart[part].at_least(error / bound);
-                tally.jumps[part] += usize::from(got[part].abs() > bound);
+                tally.jumps[part] += usize::from(got.abs() > bound);
+            }
+        };
+        if let (Some(jump), Some(before)) = (jump, before) {
+            let sizes = (now.length.at_most(before.length), now.size.at_least(before.size));
+            let expected = core::array::from_fn(|part| now.first[part] - before.last[part]);
+            compared(expected, *jump, sizes, &format!("at {a}, a jump"));
+        }
+        let mut edges = 0;
+        for (jet, edge, there, place) in [
+            (ends[0], now.first, *a <= 0.0, "at its start, its jets"),
+            (ends[1], now.last, *b >= 1.0, "at its end, its jets"),
+        ] {
+            if let Some(jet) = jet.filter(|_| there) {
+                compared(edge, jet, (now.length, now.size), place);
+                edges += 1;
             }
         }
+        tally.edges += edges;
         before = Some(now);
     }
 }
@@ -541,6 +572,8 @@ fn run(seed: u64, scaled: bool, voices: usize, within: f64) -> Tally {
             first.on(voice, (Instant::at(0), 0), &rig, configuration, current);
             voice.output(Instant::at(0), &rig.context(configuration, current));
         }
+        // Its jets at the sample's start after its events.
+        let mut ahead = None;
         for n in 1..=90_u64 {
             let (from, at) = (Instant::at(n - 1), Instant::at(n));
             for (voice, configuration) in pair.iter_mut().zip(configurations) {
@@ -548,7 +581,19 @@ fn run(seed: u64, scaled: bool, voices: usize, within: f64) -> Tally {
             }
             let what = format!("voice {case} at {n}");
             let context = rig.context(&rig.configuration, current);
-            checked(&mut pair[0], from, &context, within, &mut tally, &what);
+            let behind = pair[0].jets(at, &context);
+            assert!(behind.is_some(), "{what}: no jets");
+            // What lies a rounding after the instant, as the end of a ramp of a whole
+            // number of samples may, the jets there may take already.
+            let mut next = pair[0].clone();
+            next.output(at, &context);
+            next.advance(at, &context);
+            let close = next
+                .found()
+                .first()
+                .is_some_and(|(there, _)| there.samples_since(at) < 1e-9);
+            let ends = [ahead, behind.filter(|_| !close)];
+            checked(&mut pair[0], (from, ends), &context, within, &mut tally, &what);
             let act = random.one_in(25).then(|| Act::drawn(&mut random, at));
             for (voice, configuration) in pair.iter_mut().zip(configurations) {
                 if let Some(act) = &act {
@@ -558,6 +603,7 @@ fn run(seed: u64, scaled: bool, voices: usize, within: f64) -> Tally {
             if let Some(Act::Change(next)) = act {
                 current = next;
             }
+            ahead = pair[0].jets(at, &rig.context(&rig.configuration, current));
             let outputs = [0, 1].map(|index| {
                 let output = pair[index].output(at, &rig.context(configurations[index], current));
                 let each: Vec<u64> = pair[index].outputs().iter().map(|output| output.to_bits()).collect();
@@ -567,10 +613,12 @@ fn run(seed: u64, scaled: bool, voices: usize, within: f64) -> Tally {
         }
     }
     println!(
-        "{} stretches between discontinuities, {} too short to look at, {} times several within a thousandth of a \
+        "{} stretches between discontinuities, {} jets at samples' instants, {} too short to look at, {} times \
+         several within a thousandth of a \
          sample, the worst last coefficients {:.3} of their bound; {} jumps of the output, {} of its slope and {} of its \
          curvature above their bounds, the worst apart {:.3}, {:.3} and {:.3} of them",
         tally.stretches,
+        tally.edges,
         tally.short,
         tally.clusters,
         tally.worst,
@@ -582,7 +630,9 @@ fn run(seed: u64, scaled: bool, voices: usize, within: f64) -> Tally {
         tally.apart[2]
     );
     assert!(
-        tally.stretches > 80 * voices && tally.jumps.iter().all(|&jumps| jumps > 3 * voices),
+        tally.stretches > 80 * voices
+            && tally.edges > 150 * voices
+            && tally.jumps.iter().all(|&jumps| jumps > 3 * voices),
         "{} stretches of {voices} voices, jumps {:?}",
         tally.stretches,
         tally.jumps

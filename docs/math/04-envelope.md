@@ -45,7 +45,7 @@ The DX7's decays are exponential in amplitude, so they are linear in $`T`$ [LEVI
 
 ### 4.3 Attack (target above current)
 
-**Jump.** Whenever a segment rises, at its start or where a change re-anchors it (§4.7), a level below $`T_{\text{jump}} = 1716`$, 1700 steps above the DX7's floor (§4.6), jumps to $`T_{\text{jump}}`$ [LEVIEN-EG; MSFA's `jumptarget`], as MSFA tests it at every sample of a rise; a target below $`T_{\text{jump}}`$ is then taken at once, as MSFA takes it [MSFA `Env::getsample`]. `eg.attack_jump = true` by default; with `false`, a rise follows the law below from where it starts.
+**Jump.** Whenever a segment rises, at its start or where a change re-anchors it (§4.7), a level below $`T_{\text{jump}} = 1716`$, 1700 steps above the DX7's floor (§4.6), jumps to $`T_{\text{jump}}`$ [LEVIEN-EG; MSFA's `jumptarget`], as MSFA tests it at every sample of a rise; a target below $`T_{\text{jump}}`$ is then taken at once, as MSFA takes it [MSFA `Env::getsample`]. Where a segment that an event starts or re-anchors is over at the event's instant, its target taken at once or its level there already, the sample at that instant takes what follows it (§0.3). `eg.attack_jump = true` by default; with `false`, a rise follows the law below from where it starts.
 
 **Law.**
 

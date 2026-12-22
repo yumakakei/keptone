@@ -26,7 +26,7 @@ use keptone_engine::control::{Limited, amplitude_sensitivity, kept, lowering, mo
 use keptone_engine::eg::end_level;
 use keptone_engine::eg::envelope::{Envelope, Parameters, Stage};
 use keptone_engine::feedback::kappa;
-use keptone_engine::level::{distance, gain, keyboard_scaling, offset};
+use keptone_engine::level::{distance, envelope as envelope_level, gain, keyboard_scaling, offset, total};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::peg::{self, PitchEnvelope};
 use keptone_engine::pieces::{self, Keys, Parts, Portamento, Signals, advance};
@@ -1631,6 +1631,53 @@ fn a_change_re_anchors_the_envelopes_where_their_parameters_or_keys_change() {
     let keys = [rigs[0].transposed(52.0), rigs[1].transposed(52.0)];
     assert_eq!(keys[1], keys[0] + 12.0);
     re_anchored(&rigs, keys);
+}
+
+#[test]
+fn a_sample_takes_what_follows_the_segments_that_its_events_end() {
+    // Levels below the attack's jump, T 1716, which a rise takes at once (MATH §4.3):
+    // at OL 99, T is 1344, 1664, 1984 and 768 at L 20, 30, 40 and 10. At a key-on the
+    // segments to 20 and to 30 are over at its instant, and the one to 40 starts at
+    // the jump; at a key-off from there the fall to 10 starts; at a change to L4 25,
+    // T 1472, once the level lies at 10, the segment to it is over at the change's
+    // instant. The sample at each instant takes what follows them (§0.3).
+    let patch = |levels: [f64; 4]| {
+        let mut patch = leveled(99.0);
+        for operator in &mut patch.voice.operators {
+            operator.envelope.rates = [value(99.0); 4];
+            operator.envelope.levels = levels.map(value);
+        }
+        patch
+    };
+    let rigs = [[20.0, 30.0, 40.0, 10.0], [20.0, 30.0, 40.0, 25.0]].map(|levels| Rig::new(&[], &patch(levels)));
+    let [first, second] = &rigs;
+    let level =
+        |voice: &Voice, rig: &Rig, n: u64| voice.probe(0, Instant::at(n), &rig.context()).expect("a probe").level;
+    let target = |level: f64| total(envelope_level(level).expect("a level"), 4064.0);
+    assert_eq!(
+        [20.0, 30.0, 40.0, 10.0, 25.0].map(target),
+        [1344.0, 1664.0, 1984.0, 768.0, 1472.0]
+    );
+    let mut voice = first.voice();
+    voice.key_on(
+        Instant::at(0),
+        note(60.0, 100.0, 0.0),
+        Portamento::Still,
+        0,
+        &first.context(),
+    );
+    assert_eq!(level(&voice, first, 0), Some(1716.0));
+    step(&mut voice, &first.context(), 1);
+    assert!(level(&voice, first, 1) > Some(1716.0));
+    run(&mut voice, &first.context(), 2, 2000);
+    assert_eq!(level(&voice, first, 2000), Some(1984.0));
+    voice.key_off(Instant::at(2000), &first.context());
+    assert_eq!(level(&voice, first, 2000), Some(1984.0));
+    run(&mut voice, &first.context(), 2001, 4000);
+    assert_eq!(level(&voice, first, 4000), Some(768.0));
+    voice.change(Instant::at(4000), &first.context(), &second.context());
+    assert_eq!(level(&voice, second, 4000), Some(1472.0));
+    assert_eq!(voice.stage(0), Some(Stage::Resting));
 }
 
 #[test]
