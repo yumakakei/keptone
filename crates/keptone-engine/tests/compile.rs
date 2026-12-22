@@ -8,7 +8,7 @@
 
 //! The engine's configuration and a part's compiled patch: every setting that
 //! the engine takes read into its field, each choice to its own value; the
-//! settings whose values M3 does not compute refused by name, in MATH §17's
+//! settings whose values it does not compute yet refused by name, in MATH §17's
 //! order, and a host rate that is no rate refused; and a compiled patch's
 //! every value the law's at the patch's parameters: the DX7's VOICE INIT,
 //! patches drawn at random on the scales and beyond them, every algorithm
@@ -100,6 +100,7 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.idle_s, 0.5);
     assert_eq!(configuration.part_count, 2);
     assert_eq!(configuration.output_gain, 0.5);
+    assert_eq!(configuration.reach, 16);
     assert_eq!(configuration.discontinuity_band, 0.5);
     // Numbers and counts other than their defaults.
     let mut changed = settings();
@@ -128,6 +129,7 @@ fn the_configuration_reads_every_setting_it_takes() {
         ("engine.idle_s", Value::Number(2.0)),
         ("part.count", Value::Integer(7)),
         ("output.gain", Value::Number(1.5)),
+        ("output.discontinuity_reach", Value::Integer(5)),
         ("output.discontinuity_band", Value::Number(0.25)),
     ] {
         assert!(set(&mut changed, name, value), "{name}");
@@ -157,6 +159,7 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.idle_s, 2.0);
     assert_eq!(configuration.part_count, 7);
     assert_eq!(configuration.output_gain, 1.5);
+    assert_eq!(configuration.reach, 5);
     assert_eq!(configuration.discontinuity_band, 0.25);
 }
 
@@ -203,6 +206,7 @@ fn counts_beyond_2_32_are_taken_as_they_are() {
         ("feedback.max_substeps", Value::Integer((1 << 33) + 1)),
         ("feedback.substep_factor", Value::Integer((1 << 33) + 3)),
         ("osc.max_pieces", Value::Integer(u64::MAX)),
+        ("output.discontinuity_reach", Value::Integer(1 << 40)),
     ] {
         assert!(set(&mut wide, name, value), "{name}");
     }
@@ -214,6 +218,7 @@ fn counts_beyond_2_32_are_taken_as_they_are() {
     assert!(set(&mut wide, "feedback.max_substeps", Value::Integer(1 << 20)));
     assert_eq!(configured(&wide).feedback.steps(), ((1 << 33) + 3) << 20);
     assert_eq!(configuration.max_pieces, u64::MAX);
+    assert_eq!(configuration.reach, 1 << 40);
 }
 
 /// Asserts that each choice of a setting, by its index in MATH §17's order of
@@ -311,7 +316,7 @@ fn the_configuration_reads_every_choice() {
 #[test]
 fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
     // The defaults themselves are taken: point samples, `adaa.order` at 0
-    // (DESIGN §15 item 18), and no discontinuity's residuals (MATH §10.10).
+    // (DESIGN §15 item 18).
     assert_eq!(
         Configuration::new(&Settings::new(), 48_000.0).map(|configuration| configuration.kernel.order),
         Ok(0)
@@ -323,8 +328,6 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         ("graph.operators", Value::Integer(7)),
         ("adaa.order", Value::Choice(1)),
         ("adaa.order", Value::Choice(2)),
-        ("output.discontinuity_reach", Value::Integer(1)),
-        ("output.discontinuity_reach", Value::Integer(16)),
     ] {
         let mut refused = settings();
         assert!(set(&mut refused, name, value), "{name}");

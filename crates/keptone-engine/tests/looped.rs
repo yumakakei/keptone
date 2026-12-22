@@ -51,13 +51,14 @@ fn rows() -> Vec<Vec<f64>> {
 }
 
 /// The configuration's feedback settings under a model, by its index in
-/// `feedback.model`, the engine as it takes M3's settings, the band-limited
-/// form's `feedback.series_beta_max` at its default 0.8 or at 0.
+/// `feedback.model`, the band-limited form's `feedback.series_beta_max` at its
+/// default 0.8 or at 0.
 fn configuration(model: u8, series: bool) -> Configuration {
     let mut settings = Settings::new();
     for (name, value) in [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         (
             "feedback.series_beta_max",
             Value::Number(if series { 0.8 } else { 0.0 }),

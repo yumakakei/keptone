@@ -123,12 +123,13 @@ impl Schedule {
     }
 }
 
-/// The feedback settings of M3's settings, which no plain operator takes.
+/// The feedback settings without the band-limited form's series.
 fn configuration() -> Configuration {
     let mut settings = Settings::new();
     for (name, value) in [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
     ] {
         assert!(

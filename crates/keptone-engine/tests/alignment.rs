@@ -315,6 +315,7 @@ fn settings(oversampling: u64, filter: u8) -> Settings {
     let mut settings = Settings::new();
     for (name, value) in [
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("engine.oversampling", Value::Integer(oversampling)),
         ("resample.filter", Value::Choice(filter)),
     ] {

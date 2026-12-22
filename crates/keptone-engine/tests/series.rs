@@ -824,6 +824,7 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     for &(name, value) in [
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("engine.oversampling", Value::Integer(1)),
         ("output.gain", Value::Number(1.0)),
     ]

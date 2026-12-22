@@ -80,19 +80,19 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Table::new(0.8, U).expect("the table of the defaults"))
 }
 
-/// The series at its default, which the engine refuses no more but M3's
-/// settings here leave out.
+/// The series at its default, which the settings here leave out.
 const SERIES: (&str, Value) = ("feedback.series_beta_max", Value::Number(0.8));
 
 /// Settings that the configuration takes, changed as given.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
-    let m3 = [
+    let plain = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
     ];
-    for &(name, value) in m3.iter().chain(changes) {
+    for &(name, value) in plain.iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
             "{name}"

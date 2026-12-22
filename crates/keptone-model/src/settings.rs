@@ -240,7 +240,7 @@ pub const SPECS: [Spec; COUNT] = [
     number("adaa.droop_eq_tolerance_db", Bounds::Positive, 0.01),
     number("engine.flush_below", Bounds::NonNegative, FLUSH_BELOW),
     choice("syx.export_out_of_range", &["keep", "clamp"]),
-    count("output.discontinuity_reach", 0, 0),
+    count("output.discontinuity_reach", 0, 16),
     number("output.discontinuity_band", Bounds::NonNegative, 0.5),
 ];
 

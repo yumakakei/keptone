@@ -34,6 +34,7 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     for &(name, value) in [
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
     ]
     .iter()

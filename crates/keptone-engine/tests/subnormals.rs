@@ -41,16 +41,18 @@ const TINY: f64 = f64::from_bits((1023 - 500) << 52);
 /// 10⁻¹² of margin.
 const LEAST_GAIN: f64 = 1e-10 / 256.0 * (1.0 - 1e-12);
 
-/// Settings changed so, with those that milestone M3 does not compute at its
-/// values (DESIGN §16).
+/// Settings at their defaults but for point samples at the host's rate, with
+/// neither the band-limited form's series nor the discontinuities' residuals, and
+/// for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
-    let m3 = [
+    let plain = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
     ];
-    for &(name, value) in m3.iter().chain(changes) {
+    for &(name, value) in plain.iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
             "{name}"

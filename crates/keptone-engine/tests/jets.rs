@@ -197,14 +197,15 @@ fn a_loop_that_feeds_nothing_back_and_what_is_missing_give_no_jets() {
     assert!(jets_of(&plan, |_| Some(still), 0.5, &mut outputs).is_some());
 }
 
-/// Settings at their defaults but for point samples at the host's rate, without the
-/// band-limited form's series and with a discontinuity's sides moving as they do, in a
-/// band past every one of theirs, and for some changes.
+/// Settings at their defaults but for point samples at the host's rate, with neither
+/// the band-limited form's series nor a reach, a discontinuity's sides moving as they
+/// do, in a band past every one of theirs, and for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     let plain = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         ("output.discontinuity_band", Value::Number(1e300)),
     ];

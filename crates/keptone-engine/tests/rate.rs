@@ -170,13 +170,15 @@ fn part(head: &[f64]) -> Part {
     part
 }
 
-/// An engine at a rate for a scenario: the settings at their defaults but for
-/// M3's three (DESIGN §16) and the scenario's `lfo.scope`.
+/// An engine at a rate for a scenario: point samples at the host's rate, with
+/// neither the band-limited form's series nor the discontinuities' residuals, and
+/// the scenario's `lfo.scope`.
 fn engine(head: &[f64], rate: u64) -> Engine {
     let mut settings = Settings::new();
     let changes = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         (
             "lfo.scope",
@@ -449,14 +451,14 @@ fn level_part(head: &[f64]) -> Part {
     part
 }
 
-/// An engine at a rate for a level scenario: the settings at their defaults
-/// but for M3's three (DESIGN §16), the scenario's `scaling.rate_key` and its
-/// `eg.rate_law`.
+/// An engine at a rate for a level scenario: point samples as [`engine`] takes
+/// them, the scenario's `scaling.rate_key` and its `eg.rate_law`.
 fn level_engine(head: &[f64], rate: u64) -> Engine {
     let mut settings = Settings::new();
     let changes = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         (
             "scaling.rate_key",
@@ -733,15 +735,16 @@ fn audio_part(head: &[f64]) -> Part {
     part
 }
 
-/// An engine at a rate for an audio scenario: the settings at their defaults
-/// but for M3's three (DESIGN §16), and the scenario's `lfo.scope`,
-/// `feedback.model`, `scaling.rate_key` and `eg.rate_law`.
+/// An engine at a rate for an audio scenario: point samples as [`engine`] takes
+/// them, and the scenario's `lfo.scope`, `feedback.model`, `scaling.rate_key` and
+/// `eg.rate_law`.
 fn audio_engine(head: &[f64], rate: u64) -> Engine {
     let mut settings = Settings::new();
     let choice = |x: f64| Value::Choice(u8::try_from(integer(x)).expect("a choice"));
     let changes = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         ("lfo.scope", choice(head[0])),
         ("feedback.model", choice(head[3])),

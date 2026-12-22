@@ -20,7 +20,7 @@
 //! - [`compile`]: a part's compiled patch, what its voices play, its patch and
 //!   function data as the laws take them;
 //! - [`configuration`]: the settings that the engine takes, typed, and those
-//!   whose values M3 does not compute, which it refuses;
+//!   whose values it does not compute yet, which it refuses;
 //! - [`control`]: the controllers' depths, the depths of the LFO's
 //!   modulations, the EG bias, the amplitude that an operator keeps and the
 //!   level by which that lowers it, the LFO's pitch, and the bend;

@@ -63,8 +63,9 @@ fn value<const MAX: u8>(value: f64) -> Parameter<MAX> {
     Parameter::new(value).expect("a finite value")
 }
 
-/// A part of a patch under the kernel, in M3's settings changed as given, its
-/// LFO from sample 0 on.
+/// A part of a patch under the kernel, at the host's rate without the series and
+/// the discontinuities' residuals, in settings changed as given, its LFO from
+/// sample 0 on.
 struct Rig {
     configuration: Configuration,
     tuning: TwelveTet,
@@ -76,12 +77,13 @@ struct Rig {
 impl Rig {
     fn new(changes: &[(&str, Value)], patch: &Patch) -> Self {
         let mut settings = Settings::new();
-        let m3 = [
+        let plain = [
             ("engine.oversampling", Value::Integer(1)),
             ("adaa.order", Value::Choice(0)),
+            ("output.discontinuity_reach", Value::Integer(0)),
             ("feedback.series_beta_max", Value::Number(0.0)),
         ];
-        for &(name, value) in m3.iter().chain(changes) {
+        for &(name, value) in plain.iter().chain(changes) {
             assert!(
                 settings.set(settings::number_of(name).expect("a setting"), value),
                 "{name}"

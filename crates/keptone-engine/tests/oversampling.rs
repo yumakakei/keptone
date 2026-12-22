@@ -38,6 +38,7 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     for &(name, value) in [
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         ("engine.oversampling", Value::Integer(1)),
     ]
@@ -281,8 +282,20 @@ fn the_decimators_flush_below_engine_flush_below() {
 }
 
 #[test]
-fn the_latency_is_the_decimators_delay() {
+fn the_latency_is_the_decimators_delay_and_the_reach() {
     let rates = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
+    // At the defaults, whose reach of 16 engine samples is 8 host samples: added to
+    // the elliptic stages' whole delay, and taken with the windowed stages' before
+    // both are rounded up.
+    for (host, latencies) in rates.into_iter().zip([[11, 59], [11, 39], [10, 18], [9, 16]]) {
+        for (filter, latency) in (0..).zip(latencies) {
+            let mut defaults = Settings::new();
+            let number = settings::number_of("resample.filter").expect("a setting");
+            assert!(defaults.set(number, Value::Choice(filter)));
+            let engine = Engine::new(&defaults, host, &[]).expect("an engine");
+            assert_eq!(engine.latency(), latency, "{host} Hz, filter {filter}, R = 16");
+        }
+    }
     for (host, (elliptic, windowed)) in rates.into_iter().zip([(3, 51), (3, 31), (2, 10), (1, 8)]) {
         for (filter, expected) in [(0, elliptic), (1, windowed)] {
             let changes = [
@@ -310,6 +323,9 @@ fn the_latency_is_the_decimators_delay() {
         }
         let engine = Engine::new(&settings(&[]), host, &[]).expect("an engine");
         assert_eq!(engine.latency(), 0);
+        let reaching = settings(&[("output.discontinuity_reach", Value::Integer(16))]);
+        let engine = Engine::new(&reaching, host, &[]).expect("an engine");
+        assert_eq!(engine.latency(), 16, "{host} Hz, M = 1");
     }
 }
 

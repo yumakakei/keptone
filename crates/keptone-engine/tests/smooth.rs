@@ -213,6 +213,7 @@ impl Rig {
         for (name, value) in [
             ("engine.oversampling", Value::Integer(1)),
             ("adaa.order", Value::Choice(0)),
+            ("output.discontinuity_reach", Value::Integer(0)),
             (
                 "feedback.series_beta_max",
                 Value::Number(if banded { 0.8 } else { 0.0 }),

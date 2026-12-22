@@ -42,16 +42,18 @@ use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
 /// The engine's rate of these tests.
 const RATE: f64 = 48_000.0;
 
-/// Settings at their defaults but for the three that `keptone-tools render`
-/// sets to M3's values (DESIGN §16), and for some changes.
+/// Settings at their defaults but for point samples at the host's rate, with
+/// neither the band-limited form's series nor the discontinuities' residuals, and
+/// for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
-    let m3 = [
+    let plain = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
+        ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
     ];
-    for &(name, value) in m3.iter().chain(changes) {
+    for &(name, value) in plain.iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
             "{name}"
@@ -957,6 +959,23 @@ fn the_engine_refuses_what_it_cannot_prepare() {
         &[],
     );
     assert!(matches!(narrow, Err(Refusal::Decimators)));
+    // A discontinuity's reach whose ring of sₒᵤₜ + R samples no address space
+    // holds, and one whose ring's length, or whose delay in whole host samples,
+    // passes the largest u64.
+    for (reach, oversampling) in [(1 << 60, 1), (u64::MAX, 1), (u64::MAX, 2)] {
+        let far = Engine::new(
+            &settings(&[
+                ("output.discontinuity_reach", Value::Integer(reach)),
+                ("engine.oversampling", Value::Integer(oversampling)),
+            ]),
+            RATE,
+            &[],
+        );
+        assert!(
+            matches!(far, Err(Refusal::Memory | Refusal::Decimators)),
+            "R = {reach} at M = {oversampling}"
+        );
+    }
 }
 
 /// `SplitMix64`, the tests' random source.
