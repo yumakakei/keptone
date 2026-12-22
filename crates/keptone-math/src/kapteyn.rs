@@ -248,6 +248,38 @@ impl Table {
         out[held..].fill(0.0);
         Some(held)
     }
+
+    /// aₙ at β with its first and its second derivative in β, n from 1 up to N, by
+    /// the recurrences that differentiating Clenshaw's gives, without allocating;
+    /// aₙ as [`Table::coefficients`] gives it, bit for bit. `None` for another n
+    /// and where β is not in [0, βₘₐₓ] or βₘₐₓ is 0.
+    ///
+    /// The derivatives weigh the errors of the series' coefficients, and those that
+    /// it leaves out ([`Table`]), by their index squared and by its fourth power, so
+    /// that they lie further from their values than aₙ from its own: tests/kapteyn.rs
+    /// finds the defaults' table within 1.3·10⁻¹² of Bessel's equation,
+    /// β²aₙ″ + 3βaₙ′ + aₙ + n²(β² − 1)aₙ = 0, for every n on a grid of β.
+    #[must_use]
+    pub fn derivatives(&self, n: usize, beta: f64) -> Option<[f64; 3]> {
+        if !(0.0..=self.beta_max).contains(&beta) || self.beta_max <= 0.0 {
+            return None;
+        }
+        let series = self.series.get(n.checked_sub(1)?)?;
+        let x = 2.0 * beta / self.beta_max - 1.0;
+        let per = 2.0 / self.beta_max;
+        let [mut one, mut two] = [[0.0_f64; 3]; 2];
+        for &c in series.iter().skip(1).rev() {
+            let next = [
+                (2.0 * x).mul_add(one[0], c - two[0]),
+                (2.0 * x).mul_add(one[1], 2.0 * one[0] - two[1]),
+                (2.0 * x).mul_add(one[2], 4.0 * one[1] - two[2]),
+            ];
+            (two, one) = (one, next);
+        }
+        let slope = x.mul_add(one[1], one[0] - two[1]);
+        let curvature = x.mul_add(one[2], 2.0 * one[1] - two[2]);
+        Some([clenshaw(series, x), slope * per, curvature * per * per])
+    }
 }
 
 /// Σ cₙ sin 2πnθ for n from 1 to N, cₙ = `coefficients[n − 1]` and θ =

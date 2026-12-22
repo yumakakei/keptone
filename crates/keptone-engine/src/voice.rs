@@ -58,7 +58,7 @@ use crate::configuration::{
 use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, SILENT, Stage};
-use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
+use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Returned, Room, Sampled, Series};
 use crate::jet::Jet;
 use crate::level::{Grade, OffsetLaw, gain};
 use crate::lfo::Lfo;
@@ -1988,6 +1988,10 @@ impl Clone for Discontinuities {
 /// span's walk would sum them, bit for bit, so that the work grows as the
 /// sample's parts, not as their square. A corner of an envelope that lies
 /// within a piece takes its span's walk.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a voice's jumps take all that its output does there"
+)]
 fn discontinuities_take(
     state: &mut State,
     parts: &Parts,
@@ -1995,8 +1999,10 @@ fn discontinuities_take(
     found: &mut Discontinuities,
     jets: &mut [Jet],
     fading: Option<Instant>,
+    mut returning: Returning<'_>,
     context: &Context<'_>,
 ) {
+    returning.memory.enter();
     let Discontinuities {
         corners,
         sounds,
@@ -2074,8 +2080,8 @@ fn discontinuities_take(
                 *slot = Some(bend.grade);
             }
         }
-        let before = plan.jets(|k| sides.get(k).and_then(|side| side[0]), jets);
-        let after = plan.jets(|k| sides.get(k).and_then(|side| side[1]), jets);
+        returning.come(plan, samples, sides, context);
+        let [before, after] = [0, 1].map(|side| returning.jets(plan, sides, side, jets, context));
         if let (Some(before), Some(after)) = (before, after) {
             let jump = finished(after, plan, (fading, falling[1]), at, context)
                 - finished(before, plan, (fading, falling[0]), at, context);
@@ -2083,6 +2089,110 @@ fn discontinuities_take(
                 found.push((at, jump));
             }
         }
+    }
+}
+
+/// Records what the relaxation takes of the sample that a voice's state has just
+/// run (MATH §9.6): θ and g at its start, those at its end recorded already, each
+/// feedback stage's lag, and the stages' operators' θ and g at their substeps'
+/// instants.
+fn relaxation_takes(state: &mut State, record: &mut Record, plan: &Plan, context: &Context<'_>) {
+    let count = context.patch.operators.len();
+    let configuration = context.configuration;
+    state.within(0.0, &mut record.start[..count], context);
+    plan.lags(
+        &record.start,
+        &record.end,
+        &configuration.feedback,
+        configuration.sample_rate,
+        &mut record.lags,
+    );
+    let mut first = 0_usize;
+    for (order, lag) in plan.feedback_stages().zip(&record.lags) {
+        for j in 1..lag.steps {
+            let Some(slots) = first
+                .checked_add(order.len())
+                .and_then(|last| record.substeps.get_mut(first..last))
+            else {
+                break;
+            };
+            first += order.len();
+            state.within_of(
+                count_f64(j) / count_f64(lag.steps),
+                order.iter().copied(),
+                slots,
+                &mut [],
+                context,
+            );
+        }
+    }
+    record.used = first;
+    record.sounded = true;
+}
+
+/// What a voice's loops feed back at the discontinuities inside a sample (MATH
+/// §9.6, §9.7, §10.10).
+struct Returning<'a> {
+    /// Its feedback's memory, at the sample's start.
+    memory: &'a mut Memory,
+    /// The working room of its loops' jets.
+    room: &'a mut Room,
+    /// Room for the Kapteyn coefficients of a self-loop's band-limited form.
+    terms: &'a mut [f64],
+    /// What it recorded of the sample for the relaxation, none under another model.
+    sampled: Option<Sampled<'a>>,
+    /// Its operators' outputs at the sample's start.
+    outputs: &'a [f64],
+    /// Whether the memory is the one there, its evaluation having kept up.
+    known: bool,
+}
+
+impl Returning<'_> {
+    /// Comes to an instant inside the sample, so many samples into it, its
+    /// operators' θ and g on either side there given: the relaxation's lags taken up
+    /// to there ([`Plan::relax`]).
+    fn come(&mut self, plan: &Plan, elapsed: f64, sides: &[[Option<(Jet, Jet)>; 2]], context: &Context<'_>) {
+        let Some(sampled) = &self.sampled else {
+            return;
+        };
+        let before = |k: usize| {
+            let side = sides.get(k).and_then(|side| side[0]);
+            side.map_or((0.0, 0.0), |(phase, gain)| (phase.value, gain.value))
+        };
+        let configuration = context.configuration;
+        plan.relax(
+            self.memory,
+            sampled,
+            self.outputs,
+            (elapsed, before),
+            (&configuration.feedback, configuration.sample_rate),
+        );
+    }
+
+    /// The voice's carriers' sum as a jet on a side of that instant
+    /// ([`Plan::jets`]).
+    fn jets(
+        &mut self,
+        plan: &Plan,
+        sides: &[[Option<(Jet, Jet)>; 2]],
+        side: usize,
+        jets: &mut [Jet],
+        context: &Context<'_>,
+    ) -> Option<Jet> {
+        let configuration = context.configuration;
+        let feedback = &configuration.feedback;
+        let returned = |to: usize| self.memory.inside(to, feedback.model).filter(|_| self.known);
+        plan.jets(
+            |k| sides.get(k).and_then(|sides| sides[side]),
+            returned,
+            (feedback, configuration.sample_rate),
+            context.series.map(|table| Kapteyn {
+                table,
+                room: self.terms,
+            }),
+            self.room,
+            jets,
+        )
     }
 }
 
@@ -2522,6 +2632,16 @@ struct Record {
 }
 
 impl Record {
+    /// What the relaxation takes of its sample.
+    fn sampled(&self) -> Sampled<'_> {
+        Sampled {
+            start: &self.start,
+            end: &self.end,
+            lags: &self.lags,
+            substeps: &self.substeps[..self.used],
+        }
+    }
+
     /// A record of a voice of so many operators with room for so many
     /// substeps a sample and for the jumps of a sample of so many pieces at
     /// most, none where its memory cannot be had.
@@ -2690,6 +2810,8 @@ pub struct Voice {
     /// Its operators' outputs as jets at the instant of its last jets
     /// ([`Voice::jets`]).
     jets: Vec<Jet>,
+    /// The working room of its loops' jets.
+    loops: Room,
     /// What it finds of its output's discontinuities inside the last sample
     /// that it integrated (MATH §10.10).
     discontinuities: Discontinuities,
@@ -2751,6 +2873,7 @@ impl Voice {
             recorded: None,
             evaluated: None,
             jets: filled(operators, Jet::ZERO)?,
+            loops: Room::new(operators)?,
             discontinuities: Discontinuities::new(operators, max_pieces)?,
         })
     }
@@ -3320,7 +3443,28 @@ impl Voice {
             AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &patch.plan,
         };
+        let feedback = &configuration.feedback;
+        let order = configuration.kernel.order;
+        let relaxation = feedback.model == FeedbackModel::Relaxation;
+        let record = &mut self.records[index];
+        if relaxation || order > 0 {
+            state.within(1.0, &mut record.end[..count], context);
+        }
+        if relaxation {
+            relaxation_takes(state, record, plan, context);
+        }
+        // Whether its evaluation has kept up with its records, so that its
+        // feedback's memory is the one at the sample's start.
+        let known = self.evaluated == Some(from.sample());
         if self.discontinuities.any() {
+            let returning = Returning {
+                memory: &mut self.memory,
+                room: &mut self.loops,
+                terms: &mut self.room,
+                sampled: (relaxation && known).then(|| record.sampled()),
+                outputs: &self.outputs,
+                known,
+            };
             discontinuities_take(
                 state,
                 &self.parts,
@@ -3328,51 +3472,20 @@ impl Voice {
                 &mut self.discontinuities,
                 &mut self.jets,
                 self.fading,
+                returning,
                 context,
             );
         }
-        let feedback = &configuration.feedback;
-        let order = configuration.kernel.order;
-        let relaxation = feedback.model == FeedbackModel::Relaxation;
-        if !relaxation && order == 0 {
-            return;
-        }
-        let record = &mut self.records[index];
-        state.within(1.0, &mut record.end[..count], context);
         if order > 0 {
             let flight = in_flight(&self.plans, self.evaluating, self.latest);
             kernels_take(state, record, flight, from, context);
             jumps_take(state, record, &self.ends, from, context);
+        } else if relaxation && known {
+            // Its lags over the sample at once, so that the events at its end find
+            // them taken.
+            plan.integrate(&mut self.memory, &record.sampled(), &self.outputs, feedback, rate);
+            record.sounded = false;
         }
-        if !relaxation {
-            return;
-        }
-        // What the relaxation takes of the sample, recorded: θ and g at its
-        // two ends, each feedback stage's lag, and the stages' operators' θ
-        // and g at their substeps' instants.
-        state.within(0.0, &mut record.start[..count], context);
-        plan.lags(&record.start, &record.end, feedback, rate, &mut record.lags);
-        let mut first = 0_usize;
-        for (order, lag) in plan.feedback_stages().zip(&record.lags) {
-            for j in 1..lag.steps {
-                let Some(slots) = first
-                    .checked_add(order.len())
-                    .and_then(|last| record.substeps.get_mut(first..last))
-                else {
-                    break;
-                };
-                first += order.len();
-                state.within_of(
-                    count_f64(j) / count_f64(lag.steps),
-                    order.iter().copied(),
-                    slots,
-                    &mut [],
-                    context,
-                );
-            }
-        }
-        record.used = first;
-        record.sounded = true;
     }
 
     /// Its operators' θ in turns and gains g at τ samples into the last sample
@@ -3438,13 +3551,7 @@ impl Voice {
         self.evaluated = Some(at.sample());
         let record = &self.records[self.slot(at)];
         if record.sounded {
-            let sampled = Sampled {
-                start: &record.start,
-                end: &record.end,
-                lags: &record.lags,
-                substeps: &record.substeps[..record.used],
-            };
-            self.plans[self.evaluating].integrate(&mut self.memory, &sampled, &self.outputs, feedback, rate);
+            self.plans[self.evaluating].integrate(&mut self.memory, &record.sampled(), &self.outputs, feedback, rate);
         }
         self.memory.renew_operators(&record.renewed);
         if record.fresh {
@@ -3518,13 +3625,16 @@ impl Voice {
     /// its state there (MATH §10.10): its operators' θ and g as jets through
     /// its graph ([`Plan::jets`]), the carriers' sum as
     /// `output.carrier_normalization` scales it, times its fade's factor where
-    /// another part has taken it; 0 where it does not sound. None where the
-    /// engine does not compute the jets of its graph yet, one whose feedback has
-    /// a κ, and where a walk of its pitch from the instant gives no first piece
+    /// another part has taken it; 0 where it does not sound. Its loops feed back
+    /// what they do at the instant that follows its last evaluation's, before the
+    /// evaluation there ([`Memory::returned`]), a stage that an event there renews
+    /// starting anew. None where a graph with a loop is asked for them at another
+    /// instant, and where a walk of its pitch from the instant gives no first piece
     /// ([`pieces::first`]). The engine takes the jets just before and just after
-    /// each event that changes the voice at its instant, their difference the
-    /// jumps there.
+    /// each event that changes the voice at its instant, their difference the jumps
+    /// there.
     pub fn jets(&mut self, at: Instant, context: &Context<'_>) -> Option<Jet> {
+        let index = self.slot(at);
         let state = &self.state;
         if !state.sounds(context) {
             return Some(Jet::ZERO);
@@ -3533,6 +3643,7 @@ impl Voice {
             AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &context.patch.plan,
         };
+        let feedback = &context.configuration.feedback;
         let side = Aspect {
             moving: state.moving(at, state.motion, context)?,
             own: false,
@@ -3551,6 +3662,27 @@ impl Voice {
                     |offset| state.envelope_jet((k, operator), (at, offset), state.motion, &side, context),
                 ))
             },
+            |to| {
+                let follows = self
+                    .evaluated
+                    .is_none_or(|sample| sample.checked_add(1) == Some(at.sample()));
+                let returned = self.memory.returned(to, feedback.model).filter(|_| follows)?;
+                let renewed = self.records[index].renewed.get(to).copied().unwrap_or(false);
+                Some(if renewed {
+                    Returned {
+                        value: 0.0,
+                        lagging: None,
+                    }
+                } else {
+                    returned
+                })
+            },
+            (feedback, context.configuration.sample_rate),
+            context.series.map(|table| Kapteyn {
+                table,
+                room: &mut self.room,
+            }),
+            &mut self.loops,
             &mut self.jets,
         )?;
         Some(finished(sum, plan, (self.fading, None), at, context))

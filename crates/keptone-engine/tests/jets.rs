@@ -44,8 +44,9 @@ use keptone_engine::control::{Limited, Source, bias, controllers, lowering_jet};
 use keptone_engine::eg::envelope::{self, Corner, Cut, Envelope, Stage};
 use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
+use keptone_engine::feedback::{beta, kappa, lag, substeps};
 use keptone_engine::graph::components;
-use keptone_engine::graph::evaluation::Plan;
+use keptone_engine::graph::evaluation::{Plan, Room};
 use keptone_engine::jet::Jet;
 use keptone_engine::level::{OffsetLaw, envelope as envelope_level, gain, total};
 use keptone_engine::lfo::Lfo;
@@ -99,6 +100,16 @@ fn plan_of(graph: &Graph, kappa: f64) -> Plan {
     Plan::new(graph, &components(graph), &feedback)
 }
 
+/// A graph's jets where none of its loops feeds anything back that it is told of
+/// ([`Plan::jets`]).
+fn jets_of(plan: &Plan, at: impl Fn(usize) -> Option<(Jet, Jet)>, outputs: &mut [Jet]) -> Option<Jet> {
+    let feedback = Configuration::new(&settings(&[]), RATE)
+        .expect("a configuration")
+        .feedback;
+    let mut room = Room::new(6).expect("memory");
+    plan.jets(at, |_| None, (&feedback, RATE), None, &mut room, outputs)
+}
+
 /// A jet of the references: each part as its high and low parts and its bound.
 type Expected = [(f64, f64, f64); 3];
 
@@ -144,7 +155,7 @@ fn a_graph_s_jets_lie_within_their_bounds() {
         for feedback in [false, true] {
             let plan = plan_of(&Graph::of_algorithm(algorithm, feedback), 0.0);
             let mut outputs = [Jet::ZERO; 6];
-            let sum = plan.jets(|k| Some(inputs[k]), &mut outputs).expect("jets at κ = 0");
+            let sum = jets_of(&plan, |k| Some(inputs[k]), &mut outputs).expect("jets at κ = 0");
             for (k, got) in outputs.iter().chain([&sum]).enumerate() {
                 for (part, (value, (high, low, bound))) in parts(*got).into_iter().zip(expected[k]).enumerate() {
                     let error = ((value - high) - low).abs();
@@ -169,15 +180,15 @@ fn a_graph_s_jets_lie_within_their_bounds() {
 }
 
 #[test]
-fn a_loop_and_what_is_missing_give_no_jets() {
+fn a_loop_that_feeds_nothing_back_and_what_is_missing_give_no_jets() {
     let still = (Jet::constant(0.25), Jet::constant(1.0));
     let graph = Graph::of_algorithm(Algorithm::new(1).expect("1"), true);
     let mut outputs = [Jet::ZERO; 6];
-    assert!(plan_of(&graph, 0.25).jets(|_| Some(still), &mut outputs).is_none());
+    assert!(jets_of(&plan_of(&graph, 0.25), |_| Some(still), &mut outputs).is_none());
     let plan = plan_of(&graph, 0.0);
-    assert!(plan.jets(|k| (k != 3).then_some(still), &mut outputs).is_none());
-    assert!(plan.jets(|_| Some(still), &mut [Jet::ZERO; 5]).is_none());
-    assert!(plan.jets(|_| Some(still), &mut outputs).is_some());
+    assert!(jets_of(&plan, |k| (k != 3).then_some(still), &mut outputs).is_none());
+    assert!(jets_of(&plan, |_| Some(still), &mut [Jet::ZERO; 5]).is_none());
+    assert!(jets_of(&plan, |_| Some(still), &mut outputs).is_some());
 }
 
 /// Settings at their defaults but for the three that `keptone-tools render`
@@ -2016,6 +2027,132 @@ fn tremolo(wave: Wave, speed: f64, delay: f64, (depth, sensitivity): (f64, f64))
     patch
 }
 
+#[test]
+fn a_voice_s_jets_take_its_new_loops_values_where_its_graph_changes() {
+    // A patch whose graph feeds back, exchanged every 90 samples with one of another
+    // loop, under each model of the feedback: at every sample, those of the changes
+    // among them, whose loops start anew (MATH §8.3), the value of the voice's jets is
+    // its output's, bit for bit.
+    let mut checked = [0; 3];
+    for (model, checked) in (0..3).zip(&mut checked) {
+        let rigs = [(1, 7.0), (4, 5.0), (6, 7.0)].map(|(algorithm, feedback)| {
+            let mut patch = patch(algorithm, [99.0, 90.0, 80.0, 85.0, 80.0, 75.0], true);
+            patch.voice.feedback = value(feedback);
+            Rig::new(&[("feedback.model", Value::Choice(model))], &patch)
+        });
+        let mut voice = rigs[0].voice();
+        let mut playing = 0;
+        for n in 1..=1800_u64 {
+            let at = Instant::at(n);
+            voice.advance(Instant::at(n - 1), &rigs[playing].context());
+            if n == 5 {
+                act_on(&mut voice, Act::On(60.0), at, n, &rigs[playing].context());
+            } else if n % 90 == 0 {
+                let next = (playing + 1) % rigs.len();
+                voice.change(at, &rigs[playing].context(), &rigs[next].context());
+                playing = next;
+            }
+            let context = rigs[playing].context();
+            let jet = voice.jets(at, &context).expect("jets");
+            let output = voice.output(at, &context);
+            assert_eq!(jet.value.to_bits(), output.to_bits(), "model {model} at {n}");
+            *checked += usize::from(n % 90 == 0 && output.abs() > 1e-3);
+        }
+    }
+    assert!(checked.iter().all(|&count| count > 15), "{checked:?} changes heard");
+}
+
+/// The relaxation's Y so many samples into a sample whose operator's gain holds still
+/// (MATH §9.6): from its value at the start by the trapezoidal rule's equal substeps up
+/// to the last before there and one from it to there, each solved by Newton's method.
+fn lagged(start: f64, (lag, steps): (f64, u64), samples: f64, gain: f64, turns: impl Fn(f64) -> f64) -> f64 {
+    let kappa = kappa(7.0);
+    let step = 1.0 / f64::from(u32::try_from(steps).expect("a few"));
+    let output = |at: f64, fed: f64| gain * sin2pi(kappa.mul_add(fed, turns(at)));
+    let (mut at, mut fed) = (0.0, start);
+    while at < samples {
+        let next = (at + step).at_most(samples);
+        let a = (next - at) / (2.0 * lag * RATE);
+        let known = a.mul_add(output(at, fed) - fed, fed);
+        let mut root = fed;
+        for _ in 0..60 {
+            let value = (1.0 + a).mul_add(root, -known) - a * output(next, root);
+            let slope = 1.0 + a - a * gain * TAU * kappa * cos2pi(kappa.mul_add(root, turns(next)));
+            root -= value / slope;
+        }
+        (at, fed) = (next, root);
+    }
+    fed
+}
+
+#[test]
+fn a_lagging_loop_s_jump_takes_what_it_fed_back_just_before() {
+    // OP6 feeding itself back at FB 7, held at its full level by its envelope while the
+    // LFO's square moves its gain between two, whose loop gains both lag: at each edge
+    // the output jumps by the gains' difference times the sine at Y, which the
+    // relaxation brings there with the gain before the edge (MATH §9.6, §10.10). And at
+    // another instant than the one that follows its last evaluation's a voice whose loop
+    // feeds back gives no jets.
+    let mut patch = tremolo(Wave::Square, 99.0, 0.0, (99.0, 0.0));
+    let voice = &mut patch.voice;
+    voice.algorithm = Algorithm::new(32).expect("an algorithm");
+    voice.feedback = value(7.0);
+    voice.operators[5] = voice.operators[0];
+    voice.operators[5].amplitude_sensitivity = value(1.0);
+    voice.operators[0].output_level = value(0.0);
+    let mut rig = Rig::new(&[], &patch);
+    rig.configuration.reach = REACH;
+    let context = rig.context();
+    let mut voice = rig.voice();
+    let feedback = &rig.configuration.feedback;
+    let (mut edges, mut early, mut worst) = (0, 0, 0.0_f64);
+    for n in 1..=48_000_u64 {
+        let at = Instant::at(n);
+        let start = voice.memory().states().nth(5).expect("Y");
+        voice.advance(Instant::at(n - 1), &context);
+        let mut ends = [[(0.0, 0.0); 6]; 2];
+        voice.within(0.0, &mut ends[0], &context);
+        voice.within(1.0, &mut ends[1], &context);
+        let [before, after] = ends.map(|end| end[5].1);
+        // Past the attack the gain moves at the edges alone.
+        for &(edge, jump) in voice
+            .found()
+            .iter()
+            .filter(|_| n > 500 && after.to_bits() != before.to_bits())
+        {
+            let samples = edge.samples_since(Instant::at(n - 1));
+            assert!(beta(kappa(7.0), before.at_most(after)) > 1.0);
+            let loop_gain = beta(kappa(7.0), before.at_least(after));
+            let lag = lag(loop_gain, feedback.relaxation_onset, feedback.tau_s);
+            let steps = substeps(loop_gain, lag, RATE, feedback.max_substeps) * feedback.substep_factor;
+            let mut inside = voice.clone();
+            let mut there = [(0.0, 0.0); 6];
+            let turns = |sample: f64| {
+                let mut values = [(0.0, 0.0); 6];
+                voice.clone().within(sample, &mut values, &context);
+                values[5].0
+            };
+            inside.within(samples, &mut there, &context);
+            let fed = lagged(start, (lag, steps), samples, before, turns);
+            let expected = (after - before) * sin2pi(kappa(7.0).mul_add(fed, there[5].0));
+            let error = (jump.value - expected).abs();
+            assert!(error <= 1e-12, "at {edge:?}: {:e} for {expected:e}", jump.value);
+            worst = worst.at_least(error);
+            edges += 1;
+            early += usize::from(samples * f64::from(u32::try_from(steps).expect("a few")) < 1.0);
+        }
+        if n == 1 {
+            act_on(&mut voice, Act::On(60.0), at, n, &context);
+        } else {
+            assert!(voice.jets(at, &context).is_some());
+        }
+        assert!(voice.clone().jets(Instant::at(n + 1), &context).is_none() || n == 1);
+        voice.output(at, &context);
+    }
+    println!("{edges} edges, {early} of them in a sample's first substep, within {worst:.1e} of their jumps");
+    assert!(edges > 90 && early > 20 && early < edges);
+}
+
 /// The jets of a lone carrier's output on either side of an instant at which
 /// its amplitude modulation has a corner or an edge, its pitch and its level
 /// T holding still (MATH §7.2, §10.10): y = g·sin 2πθ, y′ = g′s + 2πgcf and
@@ -3429,13 +3566,8 @@ fn output_within(voice: &mut Voice, samples: f64, context: &Context<'_>) -> f64 
     let mut values = [(0.0, 0.0); 6];
     voice.within(samples, &mut values, context);
     let mut jets = [Jet::ZERO; 6];
-    context
-        .patch
-        .plan
-        .jets(
-            |k| Some((Jet::constant(values[k].0), Jet::constant(values[k].1))),
-            &mut jets,
-        )
+    let still = |k: usize| Some((Jet::constant(values[k].0), Jet::constant(values[k].1)));
+    jets_of(&context.patch.plan, still, &mut jets)
         .expect("no feedback")
         .value
 }

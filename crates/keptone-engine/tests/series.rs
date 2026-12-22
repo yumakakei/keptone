@@ -17,7 +17,7 @@
 //! its roundings as the frequency takes a harmonic into the taper and out at
 //! the Nyquist frequency and as |β| passes the blend's ends, stepping by no
 //! more than the tail's bound where the frequency passes the choice of the
-//! form, and tending to the plain operator as β falls to 0, at every frequency,
+//! form, its slope and its curvature in time (§10.10) its differences', and tending to the plain operator as β falls to 0, at every frequency,
 //! and under the kernels of orders 1 and 2 (§10.8) each harmonic weighted by
 //! sincʳ of its frequency, the form tending to the plain operator's average as
 //! β falls to 0; a self-loop that another operator modulates kept to its point
@@ -27,18 +27,23 @@
 //! sample, its θ, g, β and frequency the voice's there, and its state the point
 //! form's.
 
+mod common;
+
 use std::sync::OnceLock;
+
+use common::Random;
 
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel, Refusal};
 use keptone_engine::engine::{Engine, Event, Key, Kind};
-use keptone_engine::feedback::{Band, band_limited, beta, blend, kappa, point, taper};
+use keptone_engine::feedback::{Band, band_limited, band_limited_jet, beta, blend, kappa, point, taper};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Memory, Plan, Series};
+use keptone_engine::jet::Jet;
 use keptone_engine::pitch::frequency;
 use keptone_engine::time::Instant;
 use keptone_math::kapteyn::{Table, tail_bound, terms};
-use keptone_math::{MinMax, sin2pi};
+use keptone_math::{MinMax, exp2, sin2pi};
 use keptone_model::graph::{Edge, Graph, Kind as EdgeKind};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
@@ -503,6 +508,140 @@ fn the_form_tends_to_the_plain_operator_as_beta_falls_to_0() {
         }
     }
     println!("the form within {worst:.3} of |g|(|β| + the tail beyond the fundamental) of the plain operator");
+}
+
+/// A self-loop whose θ, g, β and ν move along jets.
+struct Moving {
+    phase: Jet,
+    gain: Jet,
+    beta: Jet,
+    nu: Jet,
+}
+
+impl Moving {
+    /// One drawn, its harmonics below the Nyquist frequency moving by half a turn a
+    /// sample at the most.
+    fn drawn(random: &mut Random) -> Self {
+        let mut between = |low: f64, high: f64| (high - low).mul_add(random.unit(), low);
+        let nu = exp2(between(-9.0, -0.6));
+        let sign = if between(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 };
+        let beta = sign * between(0.05, 0.79);
+        let phase = Jet {
+            value: between(0.0, 1.0),
+            slope: sign * nu * between(0.5, 1.0),
+            curvature: 0.1 * nu,
+        };
+        let mut moving = |value: f64, share: f64| Jet {
+            value,
+            slope: value * between(-share, share),
+            curvature: value * between(-share, share),
+        };
+        Self {
+            phase,
+            gain: moving(1.0, 0.02),
+            beta: moving(beta, 0.05),
+            nu: moving(nu, 0.1),
+        }
+    }
+
+    /// The point form and the band-limited form so many samples after the instant.
+    fn after(&self, t: f64, band: &Band) -> [f64; 2] {
+        let at = |jet: Jet| t.mul_add(0.5 * jet.curvature * t + jet.slope, jet.value);
+        let [phase, gain, beta, nu] = [self.phase, self.gain, self.beta, self.nu].map(at);
+        let point = point(phase, gain, beta, ITERATIONS);
+        let mut room = vec![0.0; table().len()];
+        [
+            point,
+            band_limited(point, phase, gain, beta, nu, 0, band, table(), &mut room),
+        ]
+    }
+}
+
+#[test]
+fn the_form_s_jets_are_its_derivatives() {
+    // The band-limited form of self-loops whose θ, g, β and ν move: its slope and its
+    // curvature against its central differences over two steps, extrapolated to none, as
+    // the point form's that it takes are, at both signs of β, with harmonics in the
+    // taper, β in the blend and the fundamental itself in the taper's band; away from
+    // the ends of both, where the curvature jumps, and from the frequencies that take a
+    // harmonic past the Nyquist frequency; and where the tail lies below the alias
+    // amplitude the point form's own. The extrapolated differences err by some
+    // H⁴/30 of the fifth and H⁴/90 of the sixth derivative, whose terms move by π a
+    // sample at the most, a taper's by some 3 more, and by some twenty roundings over
+    // H and over H².
+    const H: f64 = 1.0 / 1024.0;
+    let mut random = Random(0x666f_726d);
+    let [mut checked, mut tapered, mut blended, mut high, mut standing] = [0; 5];
+    let mut worst = [0.0_f64; 2];
+    while checked < 1500 {
+        let moving = Moving::drawn(&mut random);
+        let band = band([0.1, 0.4][checked % 2], 0.4, [0.0, 0.0, 0.03, 0.03][checked % 4]);
+        let start = 0.5 * (1.0 - band.taper);
+        let (nu, magnitude) = (moving.nu.value, moving.beta.value.abs());
+        let harmonics = real(usize::try_from(count(0.5 / nu)).expect("a few").max(1));
+        let near = |x: f64, end: f64| (x - end).abs() < 0.004;
+        let first = (start / nu).ceil().at_least(1.0);
+        if near(harmonics * nu, 0.5)
+            || near((harmonics + 1.0) * nu, 0.5)
+            || near(first * nu, start)
+            || near((first - 1.0) * nu, start)
+            || near(magnitude, 0.4)
+            || near(magnitude, 0.8)
+        {
+            continue;
+        }
+        let taken = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|step| moving.after(step * H, &band));
+        let stands = taken.map(|[point, form]| point.to_bits() == form.to_bits());
+        if stands.contains(&true) && stands.contains(&false) {
+            continue;
+        }
+        // The slope and the curvature of the point form and of the form.
+        let derivatives = [0, 1].map(|form| {
+            let [early, before, middle, after, late] = taken.map(|values| values[form]);
+            Jet {
+                value: middle,
+                slope: (4.0 * (after - before) / (2.0 * H) - (late - early) / (4.0 * H)) / 3.0,
+                curvature: (4.0 * (after - 2.0 * middle + before) / (H * H)
+                    - (late - 2.0 * middle + early) / (4.0 * H * H))
+                    / 3.0,
+            }
+        });
+        let given = band_limited_jet(
+            (derivatives[1].value, derivatives[0]),
+            moving.phase,
+            (moving.gain, moving.beta),
+            moving.nu,
+            &band,
+            table(),
+        );
+        assert_eq!(given.value.to_bits(), derivatives[1].value.to_bits());
+        if stands[0] {
+            assert_eq!(given, derivatives[0], "the point form stands");
+            standing += 1;
+        }
+        let errors = [
+            given.slope - derivatives[1].slope,
+            given.curvature - derivatives[1].curvature,
+        ];
+        for (worst, error) in worst.iter_mut().zip(errors) {
+            *worst = worst.at_least(error.abs());
+        }
+        assert!(
+            errors[0].abs() <= 1e-8 && errors[1].abs() <= 1e-7,
+            "ν {nu}, β {}: {given:?} for {:?}",
+            moving.beta.value,
+            derivatives[1]
+        );
+        checked += 1;
+        tapered += usize::from(first <= harmonics && first > 1.0);
+        blended += usize::from(magnitude > 0.4);
+        high += usize::from(nu > start);
+    }
+    println!(
+        "{checked} forms within {worst:?} of their differences, {tapered} tapered, {blended} blended, {high} above, \
+         {standing} the point form's"
+    );
+    assert!(tapered > 100 && blended > 400 && high > 40 && standing > 100);
 }
 
 #[test]

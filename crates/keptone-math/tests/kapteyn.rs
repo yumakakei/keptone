@@ -95,6 +95,54 @@ fn dft_within_1e_15() {
 }
 
 #[test]
+fn the_table_s_derivatives_satisfy_bessel_s_equation() {
+    // u = Jₙ(nβ) = (nβ/2)aₙ(β) satisfies β²u″ + βu′ + n²(β² − 1)u = 0, so
+    // that β²aₙ″ + 3βaₙ′ + aₙ + n²(β² − 1)aₙ = 0; and aₙ′ is the slope of aₙ. The
+    // coefficients of the table's series carry errors of some 10⁻¹⁸ (docs/MATH.md
+    // §9.5), which the derivatives weigh by their index squared and by its fourth
+    // power.
+    let table = Table::new(0.8, 0.5 * f64::EPSILON).expect("the defaults");
+    let mut out = vec![0.0; table.len()];
+    let mut worst = [0.0_f64; 2];
+    for step in 1..=79_u32 {
+        let beta = f64::from(step) / 100.0;
+        table.coefficients(beta, &mut out).expect("within the table");
+        for (n, &value) in (1..=table.len()).zip(&out) {
+            let [a, slope, curvature] = table.derivatives(n, beta).expect("within the table");
+            assert_eq!(a.to_bits(), value.to_bits(), "a{n} at {beta}");
+            let square = f64::from(u32::try_from(n * n).expect("a small square"));
+            let terms = [
+                beta * beta * curvature,
+                3.0 * beta * slope,
+                a,
+                square * (beta * beta - 1.0) * a,
+            ];
+            let size: f64 = terms.iter().map(|term| term.abs()).sum();
+            let rest = terms.iter().sum::<f64>().abs();
+            worst[0] = worst[0].at_least(rest);
+            assert!(rest <= 1e-10 + 1e-10 * size, "a{n} at {beta}: {rest:e} of {size:e}");
+            if step % 10 == 5 {
+                let near = [beta - 1e-4, beta + 1e-4].map(|beta| table.derivatives(n, beta).expect("within")[0]);
+                let error = ((near[1] - near[0]) / 2e-4 - slope).abs();
+                // The difference's third derivative, h²aₙ‴/6, and its roundings.
+                let bound = 1e-8 * square.sqrt() * (1.0 + slope.abs()) + 1e-10;
+                worst[1] = worst[1].at_least(error / bound);
+                assert!(error <= bound, "a{n}'s slope at {beta}: {error:e} > {bound:e}");
+            }
+        }
+    }
+    println!(
+        "the equation within {:e}, the slopes within {:.3} of their bound",
+        worst[0], worst[1]
+    );
+    assert!(table.derivatives(0, 0.5).is_none() && table.derivatives(table.len() + 1, 0.5).is_none());
+    assert!(table.derivatives(1, 0.81).is_none() && table.derivatives(1, -0.1).is_none());
+    // a₁ is 1 at β = 0, where every other aₙ is 0, and flat.
+    let first = table.derivatives(1, 0.0).expect("a₁");
+    assert!((first[0] - 1.0).abs() < 1e-15 && first[1].abs() < 1e-12, "{first:?}");
+}
+
+#[test]
 fn table_within_1e_15() {
     let table = Table::new(0.8, EPSILON).expect("the table of the defaults");
     println!(

@@ -453,6 +453,86 @@ enum Stage {
     Silent(Run),
 }
 
+/// What a loop feeds back at an instant, as its voice knows it there (MATH §9.6,
+/// §9.7, §10.10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Returned {
+    /// The relaxation's Y or the recurrence's mean there, or the value from which a
+    /// loop's delay-free solution is looked for.
+    pub value: f64,
+    /// Whether the relaxation lags there, as over the sample that ends there or
+    /// holds it, none for a memory renewed there, which its loop gain there says.
+    pub lagging: Option<bool>,
+}
+
+/// A self-loop's output as a jet by its band-limited form (MATH §9.5, §10.10), from
+/// that by its delay-free solution, its θ, its g and its β, at the frequency that its
+/// phase moves at, whose logarithm is taken to go on along a line: the value as
+/// [`Plan::output`] takes it.
+fn band_limited(solution: Jet, (phase, gain, beta): (Jet, Jet, Jet), band: &Band, series: &mut Kapteyn<'_>) -> Jet {
+    let quickening = finite(finite(phase.curvature * phase.curvature) / phase.slope);
+    let frequency = Jet {
+        value: phase.slope,
+        slope: phase.curvature,
+        curvature: if phase.slope == 0.0 { 0.0 } else { quickening },
+    };
+    let value = feedback::band_limited(
+        solution.value,
+        phase.value,
+        gain.value,
+        beta.value,
+        phase.slope,
+        0,
+        band,
+        series.table,
+        series.room,
+    );
+    feedback::band_limited_jet((value, solution), phase, (gain, beta), frequency, band, series.table)
+}
+
+/// The working room of a loop's jets, a number for each operator.
+#[derive(Debug, Clone)]
+pub struct Room {
+    /// The operators' outputs.
+    scratch: Vec<f64>,
+    /// Their slopes in the value fed back.
+    slopes: Vec<f64>,
+}
+
+impl Room {
+    /// Room for so many operators, none where the memory cannot be had.
+    #[must_use]
+    pub fn new(operators: usize) -> Option<Self> {
+        Some(Self {
+            scratch: filled(operators, 0.0)?,
+            slopes: filled(operators, 0.0)?,
+        })
+    }
+}
+
+/// How the value that a loop feeds back moves on a side of an instant.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Law {
+    /// With the loop's output, its delay-free solution.
+    Solved,
+    /// Toward the loop's output by a lag of so many samples.
+    Lagged(f64),
+    /// Not at all.
+    Held,
+}
+
+/// Whether a feedback stage is a self-loop whose value is its delay-free
+/// solution, for which its band-limited form may stand (§9.5), and the law by
+/// which the value that it feeds back moves from there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Solving {
+    /// Such a self-loop.
+    Solution(Law),
+    /// Any other loop: one of several operators, one at κ = 0, or one whose
+    /// output keeps the value that its memory returns.
+    Other,
+}
+
 /// A feedback stage: its operators in their order of evaluation, a run of the
 /// plan's members, each after its modulators but the feedback edge's, the
 /// operator that the edge enters, which indexes the stage's memory, the one
@@ -940,20 +1020,123 @@ impl Plan {
                         to[k] = value;
                     }
                 }
-                let yielded = self.chain(stage, stage.kappa, value, |k| from[k], scratch, slopes);
-                let bound = to[stage.from].1;
-                value = feedback::trapezoid(
-                    value,
-                    yielded.value,
-                    a,
-                    bound,
-                    stage.kappa,
-                    settings.max_iterations,
-                    |fed| self.chain(stage, stage.kappa, fed, |k| to[k], scratch, slopes),
-                );
+                value = self.relaxed(stage, (value, a), [from, to], settings, scratch, slopes);
                 core::mem::swap(from, to);
             }
             lagged[entered] = value;
+        }
+    }
+
+    /// The relaxation's Y at the end of a substep (MATH §9.6) from its value at the
+    /// substep's start, a the substep over twice its lag, its stage's operators' θ
+    /// and g by their indices at the two, the operators outside the stage taken from
+    /// the scratch.
+    fn relaxed(
+        &self,
+        stage: &Loop,
+        (value, a): (f64, f64),
+        [from, to]: [&[(f64, f64)]; 2],
+        settings: &Feedback,
+        scratch: &mut [f64],
+        slopes: &mut [f64],
+    ) -> f64 {
+        let yielded = self.chain(stage, stage.kappa, value, |k| from[k], scratch, slopes);
+        let bound = to[stage.from].1;
+        feedback::trapezoid(
+            value,
+            yielded.value,
+            a,
+            bound,
+            stage.kappa,
+            settings.max_iterations,
+            |fed| self.chain(stage, stage.kappa, fed, |k| to[k], scratch, slopes),
+        )
+    }
+
+    /// Each feedback stage's Y at an instant inside the sample that `sampled`
+    /// records, so many samples into it, for the jets there (MATH §9.6, §10.10): by
+    /// the substeps that [`Plan::integrate`] takes up to the last that ends at or
+    /// before the instant, from the one up to which an earlier instant took them,
+    /// and by one from there to the instant, at the operators' θ and g just before
+    /// it, `there`; Y itself is left where it was, as the sample's own substeps go
+    /// on without the instant. `before` holds the operators' outputs at the sample's
+    /// start. Nothing where one of them holds fewer operators than the plan.
+    pub fn relax(
+        &self,
+        memory: &mut Memory,
+        sampled: &Sampled<'_>,
+        before: &[f64],
+        (elapsed, there): (f64, impl Fn(usize) -> (f64, f64)),
+        (settings, sample_rate): (&Feedback, f64),
+    ) {
+        let count = self.operators();
+        let recorded = sampled.start.len() >= count && sampled.end.len() >= count;
+        if !memory.holds(count) || before.len() < count || !recorded {
+            return;
+        }
+        let Memory {
+            fresh,
+            scratch,
+            slopes,
+            from,
+            to,
+            reached,
+            inside,
+            ..
+        } = memory;
+        let stages = self.stages.iter().filter_map(|stage| match stage {
+            Stage::Feedback(stage) => Some(stage),
+            Stage::Operator(_) | Stage::Silent(_) => None,
+        });
+        let mut first = 0_usize;
+        for (stage, &Lag { tau, steps }) in stages.zip(sampled.lags) {
+            let order = self.order(stage);
+            let span = usize::try_from(steps.saturating_sub(1))
+                .ok()
+                .and_then(|instants| instants.checked_mul(order.len()));
+            let Some(last) = span.and_then(|span| first.checked_add(span)) else {
+                return;
+            };
+            let Some(values) = sampled.substeps.get(first..last) else {
+                return;
+            };
+            first = last;
+            if fresh[stage.to] || tau <= 0.0 {
+                continue;
+            }
+            // The operators' θ and g at a substep's end, by their places in the order.
+            let at = |step: u64, place: usize, k: usize| {
+                let row = usize::try_from(step).ok().and_then(|step| step.checked_sub(1));
+                match row {
+                    None => sampled.start[k],
+                    Some(_) if step >= steps => sampled.end[k],
+                    Some(row) => values[row * order.len() + place],
+                }
+            };
+            scratch[..count].copy_from_slice(&before[..count]);
+            let (mut step, mut value) = reached[stage.to];
+            for (place, &k) in order.iter().enumerate() {
+                from[k] = at(step, place, k);
+            }
+            let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
+            while step < steps && count_f64(step + 1) <= elapsed * count_f64(steps) {
+                step += 1;
+                for (place, &k) in order.iter().enumerate() {
+                    to[k] = at(step, place, k);
+                }
+                value = self.relaxed(stage, (value, a), [from, to], settings, scratch, slopes);
+                core::mem::swap(from, to);
+            }
+            reached[stage.to] = (step, value);
+            let left = elapsed - count_f64(step) / count_f64(steps);
+            if left > 0.0 {
+                for &k in order {
+                    to[k] = there(k);
+                }
+                let a = finite(left / (2.0 * tau * sample_rate));
+                value = self.relaxed(stage, (value, a), [from, to], settings, scratch, slopes);
+            }
+            inside[stage.to] = Some(value);
         }
     }
 
@@ -1024,29 +1207,58 @@ impl Plan {
     /// one side of it (MATH §10.10), each operator's θ and g as jets by `at`:
     /// y = g·sin 2π(θ + μ), μ the sum of its modulators' outputs, into
     /// `outputs` by the operators' indices, the components in their order;
-    /// a silent component's operators 0, and a feedback component's at κ = 0
-    /// alike in its order, its feedback edge adding nothing. None where a
-    /// feedback component's κ is another, whose loop's jets the engine does
-    /// not compute yet, where `at` gives none for an operator, or where
-    /// `outputs` holds fewer operators than the plan.
-    pub fn jets(&self, at: impl Fn(usize) -> Option<(Jet, Jet)>, outputs: &mut [Jet]) -> Option<Jet> {
-        if outputs.len() < self.operators() {
+    /// a silent component's operators 0, and a feedback component's as its loop
+    /// gives them (MATH §10.10) from what it feeds back there, `returned` by the
+    /// operator that its feedback edge enters, under the feedback's settings
+    /// at an engine rate, with the band-limited form's table where it is given
+    /// (§9.5), `room` the working room of its solution. None where `returned` gives
+    /// none for a loop or `at` for an operator, or where `outputs` or the room holds
+    /// fewer operators than the plan.
+    pub fn jets(
+        &self,
+        at: impl Fn(usize) -> Option<(Jet, Jet)>,
+        returned: impl Fn(usize) -> Option<Returned>,
+        (settings, sample_rate): (&Feedback, f64),
+        mut series: Option<Kapteyn<'_>>,
+        room: &mut Room,
+        outputs: &mut [Jet],
+    ) -> Option<Jet> {
+        let count = self.operators();
+        if outputs.len() < count || room.scratch.len() < count || room.slopes.len() < count {
             return None;
         }
         for stage in &self.stages {
             match stage {
-                Stage::Operator(k) => outputs[*k] = self.jet(*k, at(*k)?, outputs),
+                Stage::Operator(k) => outputs[*k] = self.jet(*k, at(*k)?, outputs, Jet::ZERO),
                 Stage::Silent(operators) => {
                     for &k in operators.of(&self.members) {
                         outputs[k] = Jet::ZERO;
                     }
                 }
-                Stage::Feedback(stage) if stage.kappa == 0.0 => {
-                    for &k in self.order(stage) {
-                        outputs[k] = self.jet(k, at(k)?, outputs);
+                Stage::Feedback(stage) => {
+                    let taken = self.looped(stage, &at, &returned, (settings, sample_rate), room, outputs)?;
+                    let form = series.as_mut().filter(|_| self.unmodulated(stage.to));
+                    if let (Solving::Solution(law), Some(series)) = (taken, form) {
+                        let (phase, gain) = at(stage.to)?;
+                        let clamp = (settings.model == FeedbackModel::Clamp).then_some(settings.beta_clamp);
+                        let kappa = self.scaled_kappa(stage, &at, self.gain(stage, |_| gain.value), clamp)?;
+                        let beta = Jet {
+                            value: looped_beta(stage.kappa, gain.value, clamp),
+                            ..kappa * gain * TAU
+                        };
+                        let output = &mut outputs[stage.to];
+                        let form = band_limited(*output, (phase, gain, beta), &settings.band, series);
+                        *output = if law == Law::Solved {
+                            form
+                        } else {
+                            // It starts to lag from the form's value.
+                            Jet {
+                                value: form.value,
+                                ..*output
+                            }
+                        };
                     }
                 }
-                Stage::Feedback(_) => return None,
             }
         }
         Some(
@@ -1057,16 +1269,169 @@ impl Plan {
     }
 
     /// Operator k's output as a jet from its θ and g, its modulators' outputs
-    /// in `outputs`, a feedback edge's term left out: μ summed first, in the
+    /// in `outputs` and a feedback edge's term in μ, `fed`: μ summed first, in the
     /// modulators' order, and θ + μ then, as [`Plan::output`] sums them, so that
     /// the jet's value is the output's.
-    fn jet(&self, k: usize, (phase, gain): (Jet, Jet), outputs: &[Jet]) -> Jet {
-        let mu = self
-            .modulators_of(k)
-            .iter()
-            .filter(|modulator| !modulator.feedback)
-            .fold(Jet::ZERO, |sum, modulator| sum + outputs[modulator.from]);
+    fn jet(&self, k: usize, (phase, gain): (Jet, Jet), outputs: &[Jet], fed: Jet) -> Jet {
+        let mu = self.modulators_of(k).iter().fold(Jet::ZERO, |sum, modulator| {
+            sum + if modulator.feedback {
+                fed
+            } else {
+                outputs[modulator.from]
+            }
+        });
         gain * (phase + mu).sine_and_cosine().0
+    }
+
+    /// A feedback stage's operators' outputs as jets on a side of an instant
+    /// (MATH §10.10), into `outputs`, those of its modulators outside it there
+    /// already: its loop's value as [`Plan::output`] takes it, and its
+    /// derivatives by its model there.
+    ///
+    /// With κ·Y in the operator that the edge enters, the loop's output yᵇ is a
+    /// function of Y and time whose slope is A·Y′ + B and whose curvature A·Y″ +
+    /// C, A the loop's own slope and B and C what the operators' θ and g give at
+    /// Y′ = 0 and at that Y′. A delay-free solution has Y = yᵇ, so that Y′ = B/(1 −
+    /// A) and Y″ = C/(1 − A); the relaxation's Y goes toward yᵇ by its lag of ε
+    /// samples, Y′ = (yᵇ − Y)/ε and Y″ = (yᵇ′ − Y′)/ε; and the recurrence's mean
+    /// holds still. Under `clamp` above its loop gain κ falls as the gains rise.
+    ///
+    /// Under `relaxation` Y is the lagged one wherever the output takes that, so
+    /// that nothing jumps where nothing happens. Where the loop's lag lies below an
+    /// engine sample at a loop gain below 1, which the samples do not resolve, Y moves
+    /// from there as the delay-free solution does, and above that gain such a lag is
+    /// taken as a sample.
+    ///
+    /// Whether it is a self-loop whose value is its delay-free solution, and how
+    /// the value that it feeds back moves from there; none as [`Plan::jets`]
+    /// says.
+    fn looped(
+        &self,
+        stage: &Loop,
+        at: &impl Fn(usize) -> Option<(Jet, Jet)>,
+        returned: &impl Fn(usize) -> Option<Returned>,
+        (settings, sample_rate): (&Feedback, f64),
+        room: &mut Room,
+        outputs: &mut [Jet],
+    ) -> Option<Solving> {
+        let order = self.order(stage);
+        let count = self.operators();
+        for &k in order {
+            at(k)?;
+        }
+        if stage.kappa == 0.0 {
+            for &k in order {
+                outputs[k] = self.jet(k, at(k)?, outputs, Jet::ZERO);
+            }
+            return Some(Solving::Other);
+        }
+        let returned = returned(stage.to)?;
+        let Room { scratch, slopes } = room;
+        for (slot, output) in scratch.iter_mut().zip(outputs.iter()).take(count) {
+            *slot = output.value;
+        }
+        let value = |k: usize| at(k).map_or((0.0, 0.0), |(phase, gain)| (phase.value, gain.value));
+        let loop_gain = self.gain(stage, |k| value(k).1);
+        let clamp = (settings.model == FeedbackModel::Clamp).then_some(settings.beta_clamp);
+        let kappa = self.scaled_kappa(stage, at, loop_gain, clamp)?;
+        let lag = feedback::lag(loop_gain, settings.relaxation_onset, settings.tau_s);
+        let samples = finite(lag * sample_rate);
+        let law = match settings.model {
+            FeedbackModel::Dx7Discrete => Law::Held,
+            FeedbackModel::Relaxation if samples >= 1.0 || loop_gain.abs() >= 1.0 => Law::Lagged(samples.at_least(1.0)),
+            FeedbackModel::Relaxation | FeedbackModel::Clamp => Law::Solved,
+        };
+        // Whether the output takes the value returned, a mean or a lagged Y, and else
+        // the value fed back is the delay-free solution, a self-loop's its solver's.
+        let kept = match settings.model {
+            FeedbackModel::Dx7Discrete => true,
+            FeedbackModel::Relaxation => returned.lagging.unwrap_or(lag > 0.0),
+            FeedbackModel::Clamp => false,
+        };
+        let single = stage.order.len == 1;
+        let (fed, solved) = match law {
+            _ if kept => (returned.value, None),
+            _ if single => {
+                let (phase, gain) = value(stage.to);
+                let turns = phase + self.modulation(stage.to, scratch, 0.0, 0.0);
+                let beta = looped_beta(stage.kappa, gain, clamp);
+                let point = feedback::point(turns, gain, beta, settings.max_iterations);
+                (point, Some(point))
+            }
+            _ => {
+                let found = self.solve(stage, kappa.value, returned.value, &value, settings, scratch, slopes);
+                (found, None)
+            }
+        };
+        let fed_by = |outputs: &mut [Jet], fed: Jet| -> Option<Jet> {
+            let term = kappa * fed;
+            for &k in order {
+                outputs[k] = self.jet(k, at(k)?, outputs, term);
+            }
+            Some(outputs[stage.from])
+        };
+        let returns = match law {
+            Law::Held => Jet::constant(fed),
+            Law::Lagged(lag) => {
+                let still = fed_by(outputs, Jet::constant(fed))?;
+                let slope = finite(finite(still.value - fed) / lag);
+                let moving = fed_by(outputs, Jet::line(fed, slope))?;
+                Jet {
+                    value: fed,
+                    slope,
+                    curvature: finite(finite(moving.slope - slope) / lag),
+                }
+            }
+            Law::Solved => {
+                let chained = self.chain(stage, kappa.value, fed, value, scratch, slopes);
+                let rest = finite(1.0 - chained.slope).at_least(f64::EPSILON);
+                let still = fed_by(outputs, Jet::constant(fed))?;
+                let slope = finite(still.slope / rest);
+                let moving = fed_by(outputs, Jet::line(fed, slope))?;
+                Jet {
+                    value: fed,
+                    slope,
+                    curvature: finite(moving.curvature / rest),
+                }
+            }
+        };
+        fed_by(outputs, returns)?;
+        if let Some(point) = solved {
+            outputs[stage.to].value = point;
+        }
+        Some(if single && !kept {
+            Solving::Solution(law)
+        } else {
+            Solving::Other
+        })
+    }
+
+    /// A feedback stage's κ as a jet: its edge's, or where its loop gain passes a
+    /// clamp, that times the clamp over the loop gain, which moves with its
+    /// operators' gains. None where an operator's jets are none.
+    fn scaled_kappa(
+        &self,
+        stage: &Loop,
+        at: &impl Fn(usize) -> Option<(Jet, Jet)>,
+        loop_gain: f64,
+        clamp: Option<f64>,
+    ) -> Option<Jet> {
+        let magnitude = loop_gain.abs();
+        let Some(clamp) = clamp.filter(|&clamp| magnitude > clamp) else {
+            return Some(Jet::constant(stage.kappa));
+        };
+        // The loop gain over its value there.
+        let mut share = Jet::constant(1.0);
+        for &k in self.order(stage) {
+            let (_, gain) = at(k)?;
+            share = share * (gain / gain.value);
+        }
+        let falls = Jet {
+            value: 1.0,
+            slope: -share.slope,
+            curvature: finite(finite(2.0 * finite(share.slope * share.slope)) - share.curvature),
+        };
+        Some(falls * finite(stage.kappa * (clamp / magnitude)))
     }
 
     /// The operators' outputs, into `outputs` by their indices, and the
@@ -2236,6 +2601,12 @@ pub struct Memory {
     from: Vec<(f64, f64)>,
     /// At its end.
     to: Vec<(f64, f64)>,
+    /// The substeps of the last sample taken for the jets inside it, and Y there
+    /// ([`Plan::relax`]).
+    reached: Vec<(u64, f64)>,
+    /// Y at the last instant inside it that they were taken for, none where the
+    /// sample has no lag.
+    inside: Vec<Option<f64>>,
     /// Under a kernel (MATH §10), by the slot of each operator's evaluation,
     /// whole or half ([`slot`]): μ at its last instant.
     mu: Vec<f64>,
@@ -2281,12 +2652,6 @@ impl Memory {
     /// be had.
     #[must_use]
     pub fn new(operators: usize, depth: usize) -> Option<Self> {
-        fn filled<T: Clone>(operators: usize, value: T) -> Option<Vec<T>> {
-            let mut values = Vec::new();
-            values.try_reserve_exact(operators).ok()?;
-            values.resize(operators, value);
-            Some(values)
-        }
         Some(Self {
             lagged: filled(operators, 0.0)?,
             before: filled(operators, 0.0)?,
@@ -2296,6 +2661,8 @@ impl Memory {
             slopes: filled(operators, 0.0)?,
             from: filled(operators, (0.0, 0.0))?,
             to: filled(operators, (0.0, 0.0))?,
+            reached: filled(operators, (0, 0.0))?,
+            inside: filled(operators, None)?,
             mu: filled(operators.checked_mul(2)?, 0.0)?,
             start: filled(operators.checked_mul(2)?, 0.0)?,
             side: filled(operators.checked_mul(2)?, (0.0, 0.0))?,
@@ -2443,6 +2810,54 @@ impl Memory {
         self.lagging.get(operator).copied().unwrap_or(false)
     }
 
+    /// Takes the substeps of the next sample's lags for the jets inside it from its
+    /// start on ([`Plan::relax`]).
+    pub fn enter(&mut self) {
+        for (reached, &value) in self.reached.iter_mut().zip(&self.lagged) {
+            *reached = (0, value);
+        }
+        self.inside.fill(None);
+    }
+
+    /// What the stage whose edge enters an operator feeds back at the instant that
+    /// follows its last evaluation's, before the evaluation there (MATH §9.6, §9.7):
+    /// the relaxation's Y with whether it lagged over the sample between them, the
+    /// mean of the recurrence's two last outputs, or the delay-free solution's last
+    /// yᵇ; and of a memory renewed since, 0, as its first evaluation takes it. None
+    /// beyond the operators that it holds.
+    #[must_use]
+    pub fn returned(&self, operator: usize, model: FeedbackModel) -> Option<Returned> {
+        let (&lagged, &before) = (self.lagged.get(operator)?, self.before.get(operator)?);
+        let fresh = *self.fresh.get(operator)?;
+        Some(Returned {
+            value: if model == FeedbackModel::Dx7Discrete {
+                f64::midpoint(lagged, before)
+            } else {
+                lagged
+            },
+            lagging: (!fresh).then(|| self.lagging(operator)),
+        })
+    }
+
+    /// What it feeds back at an instant inside the sample after its last
+    /// evaluation: the relaxation's Y at the last instant for which [`Plan::relax`]
+    /// took it, where that lags over the sample, and else as [`Memory::returned`]
+    /// gives it, without a lag.
+    #[must_use]
+    pub fn inside(&self, operator: usize, model: FeedbackModel) -> Option<Returned> {
+        let returned = self.returned(operator, model)?;
+        Some(match *self.inside.get(operator)? {
+            Some(value) => Returned {
+                value,
+                lagging: Some(true),
+            },
+            None => Returned {
+                lagging: returned.lagging.map(|_| false),
+                ..returned
+            },
+        })
+    }
+
     /// Every state that it keeps from one sample to the next, by the operator
     /// that each stage's feedback edge enters: Y, yᵇ\[n − 1\] or the last yᵇ
     /// for each operator, then yᵇ\[n − 2\] for each, 0 where no stage enters
@@ -2467,6 +2882,15 @@ impl Memory {
             }
         }
     }
+}
+
+/// A vector of so many copies of a value, its memory taken now, none where it
+/// cannot be had.
+fn filled<T: Clone>(count: usize, value: T) -> Option<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).ok()?;
+    values.resize(count, value);
+    Some(values)
 }
 
 /// Whether an old plan has a stage of a new plan's: a feedback stage of the

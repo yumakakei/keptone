@@ -17,6 +17,8 @@
 //! its substeps, which the voice gives (MATH §0.3). Loops through several
 //! operators (§9.7) are `crate::graph::evaluation`'s, which composes them and
 //! solves them by the substeps' and the delay-free solution's iterations here.
+//! The band-limited form also gives its slope and its curvature in time, which a
+//! discontinuity's jumps take (§10.10).
 //!
 //! Each function documents its error against the law's exact value at its
 //! binary64 inputs; tests/feedback.rs measures each against exact values
@@ -29,6 +31,7 @@ use keptone_math::kepler;
 use keptone_math::{MinMax, cos2pi, log2, sin2pi, sinc};
 
 use crate::binary64::{count_f64, finite, floor_count, scaled};
+use crate::jet::Jet;
 use crate::steps::between;
 
 /// 2⁻⁷, κ at FB 1, the slope of its first step.
@@ -273,6 +276,106 @@ pub fn band_limited(
     let turns = if beta < 0.0 { phase - 0.5 } else { phase };
     let series = scaled(kapteyn::series(&room[..held], turns), shift);
     finite(blend(magnitude, band.beta_max, band.blend).mul_add(finite(series - point), point))
+}
+
+/// The [`taper`]'s weight as a jet from the harmonic's frequency x as one (MATH
+/// §10.10), 1 or 0, still, beyond its ends and at them.
+fn taper_jet(x: Jet, taper: f64) -> Jet {
+    let start = 0.5 * (1.0 - taper);
+    if x.value <= start {
+        Jet::constant(1.0)
+    } else if x.value >= 0.5 {
+        Jet::ZERO
+    } else {
+        fall(x - Jet::constant(start), taper)
+    }
+}
+
+/// The [`blend`]'s weight as a jet from |β| as one, 1 or 0, still, beyond its ends
+/// and at them.
+fn blend_jet(magnitude: Jet, beta_max: f64, blend: f64) -> Jet {
+    let start = beta_max - blend;
+    if magnitude.value >= beta_max {
+        Jet::ZERO
+    } else if magnitude.value <= start {
+        Jet::constant(1.0)
+    } else {
+        fall(magnitude - Jet::constant(start), 2.0 * blend)
+    }
+}
+
+/// (1 + cos 2πx/w)/2 as a jet.
+fn fall(x: Jet, width: f64) -> Jet {
+    (Jet::constant(1.0) + (x / width).sine_and_cosine().1) * 0.5
+}
+
+/// A self-loop's output by MATH §9.5's band-limited form as a jet on a side of an
+/// instant (§10.10), from the jets there of the point form that stands for it where
+/// the series does not, its phase θ in turns, its gain g, its loop gain β and its
+/// frequency ν in cycles an engine sample: `value` where [`band_limited`] gives it
+/// as the output takes it, with the slope and the curvature of the form that it
+/// takes, the point form's or, blended with it by the [`blend`]'s weight, the
+/// series', whose harmonics' amplitudes move with β by the table's derivatives and
+/// with ν by the [`taper`]'s. The form is the one that `band_limited` takes at β and
+/// ν, so that a tail below the alias amplitude, a taper's end and the blend's are
+/// passed by what they leave of the output's own jets.
+#[must_use]
+pub fn band_limited_jet(
+    (value, point): (f64, Jet),
+    phase: Jet,
+    (gain, beta): (Jet, Jet),
+    frequency: Jet,
+    band: &Band,
+    table: &Table,
+) -> Jet {
+    let signed = |jet: Jet, negative: bool| if negative { -jet } else { jet };
+    let magnitude = signed(beta, beta.value < 0.0);
+    let nu = signed(frequency, frequency.value < 0.0);
+    let taken = Jet { value, ..point };
+    if !(magnitude.value < band.beta_max && magnitude.value <= table.beta_max() && nu.value > 0.0) {
+        return taken;
+    }
+    let first = floor_count(0.5 * (1.0 - band.taper) / nu.value).max(1);
+    if tail_bound(magnitude.value, first) < band.alias {
+        return taken;
+    }
+    let harmonics = usize::try_from(floor_count(0.5 / nu.value))
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let turns = if beta.value < 0.0 {
+        phase.value - 0.5
+    } else {
+        phase.value
+    };
+    let turns = Jet {
+        value: turns - turns.round_ties_even(),
+        ..phase
+    };
+    let mut series = Jet::ZERO;
+    for (n, harmonic) in (1..=harmonics.min(table.len())).zip(1_u64..) {
+        let Some([value, slope, curvature]) = table.derivatives(n, magnitude.value) else {
+            return taken;
+        };
+        let harmonic = count_f64(harmonic);
+        let moving = finite(magnitude.slope * magnitude.slope);
+        let coefficient = Jet {
+            value,
+            slope: finite(slope * magnitude.slope),
+            curvature: finite(finite(curvature * moving) + finite(slope * magnitude.curvature)),
+        };
+        let weight = if n == 1 {
+            Jet::constant(1.0)
+        } else {
+            taper_jet(nu * harmonic, band.taper)
+        };
+        series = series + coefficient * weight * (turns * harmonic).sine_and_cosine().0;
+    }
+    let series = signed(gain, beta.value < 0.0) * series;
+    let weight = blend_jet(magnitude, band.beta_max, band.blend);
+    Jet {
+        value,
+        ..point + weight * (series - point)
+    }
 }
 
 /// `feedback.model = dx7-discrete` (MATH §9.6), the DX7's recurrence of §9.1 at
