@@ -111,6 +111,12 @@ class Tracked:
         error = (self.error + abs(value) * other.error) / abs(other.value) + U * abs(value)
         return Tracked(value, error)
 
+    def held(self, most: mpmath.mpf) -> Tracked:
+        """It held within a bound on either side, 1/2 or pi^2, the latter within 3u of itself in binary64."""
+        if abs(self.value) + self.error < most * (1 - 4 * U):
+            return self
+        return Tracked(max(-most, min(most, self.value)), self.error + 3 * U * most)
+
     def twice(self) -> Tracked:
         """Twice it, exactly."""
         return Tracked(2 * self.value, 2 * self.error)
@@ -147,9 +153,10 @@ class Jet:
             (self.curvature * other.value + cross) + self.value * other.curvature,
         )
 
-    def sine(self) -> Jet:
+    def sine(self, *, carried: bool = False) -> Jet:
         """sin 2 pi x as Jet::sine_and_cosine gives it: turn = 2 pi x', bend = 2 pi x'', square = turn^2,
-        slope turn cos, curvature bend cos - square sin."""
+        slope turn cos, curvature bend cos - square sin; and `carried`, as a carrier's sum takes it (Jet::sines), x'
+        held within 1/2 and the curvature within pi^2."""
         x = self.value.value
         s, c = mpmath.sin(2 * mpmath.pi * x), mpmath.cos(2 * mpmath.pi * x)
         # The argument's error moves each by 2 pi times the other's size.
@@ -160,9 +167,10 @@ class Jet:
             value = 2 * mpmath.pi * t.value
             return Tracked(value, 2 * mpmath.pi * t.error + (TAU_ERROR + U) * abs(value))
 
-        turn, bend = by_tau(self.slope), by_tau(self.curvature)
+        turn, bend = by_tau(self.slope.held(mpmath.mpf(1) / 2) if carried else self.slope), by_tau(self.curvature)
         square = turn * turn
-        return Jet(sine, turn * cosine, bend * cosine - square * sine)
+        curvature = bend * cosine - square * sine
+        return Jet(sine, turn * cosine, curvature.held(mpmath.pi**2) if carried else curvature)
 
 
 @dataclass
@@ -260,6 +268,7 @@ class Feeding:
     inputs: list[tuple[Jet, Jet]]
     kappa: Jet
     out: list[Jet]
+    carried: list[Jet]
 
     def evaluated(self, fed: Jet) -> Jet:
         """The loop's operators with a value fed back, and its output."""
@@ -270,7 +279,7 @@ class Feeding:
             for j in sorted([*self.modulators[k], *([last] if k == first else [])]):
                 mu = mu + (term if k == first and j == last else self.out[j])
             phase, gain = self.inputs[k]
-            self.out[k] = gain * (phase + mu).sine()
+            self.out[k], self.carried[k] = (gain * (phase + mu).sine(carried=held) for held in (False, True))
         return self.out[last]
 
     def through(self, term: Tracked) -> tuple[Tracked, Tracked]:
@@ -314,8 +323,9 @@ def looped(algorithm: tuple, inputs: list[tuple[Jet, Jet]], loop: Loop) -> tuple
     modulators = [sorted(j for j, k in modulations if k == operator) for operator in range(6)]
     chain = loop_order(algorithm)
     outside = {j for k in chain for j in modulators[k]} - set(chain)
-    feeding = Feeding(modulators, chain, inputs, scaled_kappa(chain, inputs, loop), [Jet.zero() for _ in range(6)])
-    out = feeding.out
+    kappa = scaled_kappa(chain, inputs, loop)
+    feeding = Feeding(modulators, chain, inputs, kappa, *([Jet.zero() for _ in range(6)] for _ in range(2)))
+    out, carried = feeding.out, feeding.carried
     done: list[int] = []
     while len(done) < 6:
         if chain[0] not in done and all(j in done for j in outside):
@@ -327,11 +337,11 @@ def looped(algorithm: tuple, inputs: list[tuple[Jet, Jet]], loop: Loop) -> tuple
         for j in modulators[k]:
             mu = mu + out[j]
         phase, gain = inputs[k]
-        out[k] = gain * (phase + mu).sine()
+        out[k], carried[k] = (gain * (phase + mu).sine(carried=held) for held in (False, True))
         done.append(k)
     total = Jet.zero()
     for carrier in sorted(carriers):
-        total = total + out[carrier]
+        total = total + carried[carrier]
     return out, total
 
 
@@ -459,16 +469,16 @@ def outputs(algorithm: tuple, inputs: list[tuple[Jet, Jet]]) -> tuple[list[Jet],
     """Each operator's output jet and the carriers' sum, the feedback edge adding nothing at kappa 0."""
     modulations, _, carriers = algorithm
     modulators = [sorted(j for j, k in modulations if k == operator) for operator in range(6)]
-    out = [Jet.zero() for _ in range(6)]
+    out, carried = ([Jet.zero() for _ in range(6)] for _ in range(2))
     for k in order(modulators):
         phase, gain = inputs[k]
         mu = Jet.zero()
         for j in modulators[k]:
             mu = mu + out[j]
-        out[k] = gain * (phase + mu).sine()
+        out[k], carried[k] = (gain * (phase + mu).sine(carried=held) for held in (False, True))
     total = Jet.zero()
     for carrier in sorted(carriers):
-        total = total + out[carrier]
+        total = total + carried[carrier]
     return out, total
 
 

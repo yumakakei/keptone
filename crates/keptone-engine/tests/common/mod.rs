@@ -185,7 +185,8 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             | "adaa.droop_eq_tolerance_db"
             | "engine.flush_below"
             | "syx.export_out_of_range"
-            | "output.discontinuity_reach" => continue,
+            | "output.discontinuity_reach"
+            | "output.discontinuity_band" => continue,
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),

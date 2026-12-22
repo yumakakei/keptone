@@ -12,13 +12,16 @@
 //! operator's gain and phase take them, the graph carries its operators'
 //! outputs to the voice's, and each jump is the jet of the side after less
 //! that of the side before. Time counts engine samples, so that a slope is per
-//! sample and a curvature per sample squared. Each operation's result beyond
-//! binary64's largest finite number is taken at it with its sign (MATH §0.5).
+//! sample and a curvature per sample squared. A gain and a carrier's sine move on a
+//! side by no more than a signal within a band does, `output.discontinuity_band`,
+//! beyond which the residuals of the jumps would grow without bound ([`most`]). Each
+//! operation's result beyond binary64's largest finite number is taken at it with
+//! its sign (MATH §0.5).
 
 use core::f64::consts::{LN_2, TAU};
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
-use keptone_math::{cos2pi, sin2pi};
+use keptone_math::{MinMax, cos2pi, sin2pi};
 
 use crate::binary64::finite;
 use crate::level::gain;
@@ -26,6 +29,20 @@ use crate::level::gain;
 /// ln 2/256, exact in binary64 beside ln 2's own rounding: the gain's slope
 /// over itself per DX7 step of level (MATH §3.4).
 const PER_STEP: f64 = LN_2 / 256.0;
+
+/// The most that a factor of a carrier's output is taken to move in a sample on a
+/// side of a discontinuity, over its size, by `output.discontinuity_band`, B cycles a
+/// sample: 2πB, by which a sine of that frequency does, and its curvature by at most
+/// the square (MATH §10.10).
+#[must_use]
+pub fn most(band: f64) -> f64 {
+    product(TAU, band)
+}
+
+/// A number held within a bound of it, 0 or more, on either side.
+fn held(x: f64, bound: f64) -> f64 {
+    x.at_least(-bound).at_most(bound)
+}
 
 /// A quantity's value, slope and curvature in time.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -89,18 +106,45 @@ impl Jet {
         )
     }
 
+    /// sin 2πx of this x as [`Jet::sine_and_cosine`] gives it, and as a carrier's
+    /// output takes it on a side of a discontinuity (MATH §10.10): x moving by at most
+    /// `band` turns a sample, and the sine bending by at most (2π·`band`)², as one of
+    /// that frequency does at its peaks; the same, bit for bit, where x and the sine
+    /// move by less.
+    #[must_use]
+    pub fn sines(self, band: f64) -> (Self, Self) {
+        let (sine, cosine) = self.sine_and_cosine();
+        let turn = product(TAU, held(self.slope, band));
+        let quickening = product(TAU, self.curvature);
+        let square = product(turn, turn);
+        let bent = finite(product(quickening, cosine.value) - product(square, sine.value));
+        (
+            sine,
+            Self {
+                value: sine.value,
+                slope: product(turn, cosine.value),
+                curvature: held(bent, product(most(band), most(band))),
+            },
+        )
+    }
+
     /// The gain of this level x in DX7 steps, 2^(x/256 − 14) (MATH §3.4), its
     /// value as `level::gain` gives it: g′ = g·(ln 2/256)·x′ and
-    /// g″ = g·((ln 2/256·x′)² + ln 2/256·x″).
+    /// g″ = g·((ln 2/256·x′)² + ln 2/256·x″), its logarithm moving by at most
+    /// [`most`] of a band a sample and g″ at most its square times g (MATH §10.10).
     #[must_use]
-    pub fn gain(self) -> Self {
+    pub fn gain(self, band: f64) -> Self {
         let value = gain(self.value);
-        let rate = product(PER_STEP, self.slope);
-        let bend = finite(product(rate, rate) + product(PER_STEP, self.curvature));
+        let most = most(band);
+        let rate = held(product(PER_STEP, self.slope), most);
+        let curve = held(
+            finite(product(rate, rate) + product(PER_STEP, self.curvature)),
+            product(most, most),
+        );
         Self {
             value,
             slope: product(value, rate),
-            curvature: product(value, bend),
+            curvature: product(value, curve),
         }
     }
 }
@@ -299,10 +343,75 @@ mod tests {
     fn the_gain_of_a_jet() {
         let ln2 = core::f64::consts::LN_2;
         let level = Jet::line(3840.0, 256.0);
-        let gained = level.gain();
+        let gained = level.gain(0.5);
         assert_eq!(gained.value, 2.0);
         assert!((gained.slope - 2.0 * ln2).abs() <= 4.0 * f64::EPSILON);
         assert!((gained.curvature - 2.0 * ln2 * ln2).abs() <= 4.0 * f64::EPSILON);
+    }
+
+    /// In a band of half a cycle a sample a carrier's sine is the sine itself while its
+    /// phase moves by at most half a turn a sample and it bends by at most π²; past
+    /// them it moves as a sine of half a turn a sample, and bends by π²; in a band of 0
+    /// it holds still, and in one past every phase it is the sine.
+    #[test]
+    fn a_carrier_s_sine_moves_as_one_in_its_band() {
+        for (value, slope, curvature) in [(0.1, 0.49, 0.0), (0.3, -0.5, 0.1), (0.9, 0.2, -1.0), (0.0, 0.0, 1.5)] {
+            let (sine, carried) = Jet {
+                value,
+                slope,
+                curvature,
+            }
+            .sines(0.5);
+            assert_eq!(sine, carried, "{value}, {slope}, {curvature}");
+        }
+        for slope in [0.51, 8.0, 1e300, f64::MAX] {
+            let (_, still) = Jet::line(0.1, 0.5).sines(0.5);
+            let (sine, carried) = Jet::line(0.1, slope).sines(0.5);
+            assert_eq!(carried, still, "{slope}");
+            assert!(sine.slope > carried.slope);
+            assert_eq!(Jet::line(0.1, -slope).sines(0.5).1.slope, -still.slope);
+            let (sine, carried) = Jet::line(0.1, slope).sines(f64::MAX);
+            assert_eq!(sine, carried);
+            let (sine, carried) = Jet::line(0.1, slope).sines(0.0);
+            assert_eq!(
+                [carried.value, carried.slope, carried.curvature],
+                [sine.value, 0.0, 0.0]
+            );
+        }
+        let bent = |curvature: f64| {
+            let (_, carried) = Jet {
+                value: 0.0,
+                slope: 0.25,
+                curvature,
+            }
+            .sines(0.5);
+            carried.curvature
+        };
+        let square = core::f64::consts::PI * core::f64::consts::PI;
+        assert_eq!([bent(1.6), bent(-1.6), bent(1e308)], [square, -square, square]);
+        assert!(bent(1.5) < square);
+    }
+
+    /// In a band of half a cycle a sample a gain's logarithm moves by at most π a
+    /// sample, 1160 steps of level, and its curvature by at most π² times the gain.
+    #[test]
+    fn a_gain_moves_as_one_in_its_band() {
+        let [pi, ln2] = [core::f64::consts::PI, core::f64::consts::LN_2];
+        let most = 256.0 * pi / ln2;
+        let below = Jet::line(3840.0, 0.999 * most).gain(0.5);
+        assert!((below.slope - 2.0 * 0.999 * pi).abs() < 1e-14);
+        for slope in [1.001 * most, 1e6, f64::MAX] {
+            let [rising, falling] = [slope, -slope].map(|slope| Jet::line(3840.0, slope).gain(0.5));
+            assert_eq!([rising.value, rising.slope], [2.0, 2.0 * pi]);
+            assert_eq!([falling.slope, falling.curvature], [-2.0 * pi, 2.0 * (pi * pi)]);
+        }
+        let bent = Jet {
+            value: 3840.0,
+            slope: 0.0,
+            curvature: -1e9,
+        };
+        assert_eq!(bent.gain(0.5).curvature, -2.0 * (pi * pi));
+        assert_eq!(bent.gain(1e300).curvature, 2.0 * (-1e9 * (ln2 / 256.0)));
     }
 
     /// Products beyond binary64's largest finite number are taken at it.

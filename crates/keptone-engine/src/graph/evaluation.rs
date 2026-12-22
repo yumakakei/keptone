@@ -490,13 +490,15 @@ fn band_limited(solution: Jet, (phase, gain, beta): (Jet, Jet, Jet), band: &Band
     feedback::band_limited_jet((value, solution), phase, (gain, beta), frequency, band, series.table)
 }
 
-/// The working room of a loop's jets, a number for each operator.
+/// The working room of a graph's jets, a number or a jet for each operator.
 #[derive(Debug, Clone)]
 pub struct Room {
     /// The operators' outputs.
     scratch: Vec<f64>,
     /// Their slopes in the value fed back.
     slopes: Vec<f64>,
+    /// Their outputs' jets as the carriers' sum takes them ([`Jet::sines`]).
+    carried: Vec<Jet>,
 }
 
 impl Room {
@@ -506,6 +508,7 @@ impl Room {
         Some(Self {
             scratch: filled(operators, 0.0)?,
             slopes: filled(operators, 0.0)?,
+            carried: filled(operators, Jet::ZERO)?,
         })
     }
 }
@@ -1211,32 +1214,36 @@ impl Plan {
     /// gives them (MATH §10.10) from what it feeds back there, `returned` by the
     /// operator that its feedback edge enters, under the feedback's settings
     /// at an engine rate, with the band-limited form's table where it is given
-    /// (§9.5), `room` the working room of its solution. None where `returned` gives
-    /// none for a loop or `at` for an operator, or where `outputs` or the room holds
-    /// fewer operators than the plan.
+    /// (§9.5), `room` the working room of its solution. The sum takes each carrier's
+    /// sine as one within a band moves, in cycles a sample ([`Jet::sines`]), and
+    /// `outputs` as it is.
+    /// None where `returned` gives none for a loop or `at` for an operator, or where
+    /// `outputs` or the room holds fewer operators than the plan.
     pub fn jets(
         &self,
         at: impl Fn(usize) -> Option<(Jet, Jet)>,
         returned: impl Fn(usize) -> Option<Returned>,
-        (settings, sample_rate): (&Feedback, f64),
+        (settings, sample_rate, band): (&Feedback, f64, f64),
         mut series: Option<Kapteyn<'_>>,
         room: &mut Room,
         outputs: &mut [Jet],
     ) -> Option<Jet> {
         let count = self.operators();
-        if outputs.len() < count || room.scratch.len() < count || room.slopes.len() < count {
+        if outputs.len() < count || room.scratch.len() < count {
             return None;
         }
         for stage in &self.stages {
             match stage {
-                Stage::Operator(k) => outputs[*k] = self.jet(*k, at(*k)?, outputs, Jet::ZERO),
+                Stage::Operator(k) => {
+                    (outputs[*k], room.carried[*k]) = self.jet(*k, at(*k)?, outputs, (Jet::ZERO, band));
+                }
                 Stage::Silent(operators) => {
                     for &k in operators.of(&self.members) {
-                        outputs[k] = Jet::ZERO;
+                        (outputs[k], room.carried[k]) = (Jet::ZERO, Jet::ZERO);
                     }
                 }
                 Stage::Feedback(stage) => {
-                    let taken = self.looped(stage, &at, &returned, (settings, sample_rate), room, outputs)?;
+                    let taken = self.looped(stage, &at, &returned, (settings, sample_rate, band), room, outputs)?;
                     let form = series.as_mut().filter(|_| self.unmodulated(stage.to));
                     if let (Solving::Solution(law), Some(series)) = (taken, form) {
                         let (phase, gain) = at(stage.to)?;
@@ -1246,17 +1253,15 @@ impl Plan {
                             value: looped_beta(stage.kappa, gain.value, clamp),
                             ..kappa * gain * TAU
                         };
-                        let output = &mut outputs[stage.to];
-                        let form = band_limited(*output, (phase, gain, beta), &settings.band, series);
-                        *output = if law == Law::Solved {
-                            form
+                        let carried = room.carried[stage.to];
+                        let form = band_limited(carried, (phase, gain, beta), &settings.band, series);
+                        if law == Law::Solved {
+                            (outputs[stage.to], room.carried[stage.to]) = (form, form);
                         } else {
                             // It starts to lag from the form's value.
-                            Jet {
-                                value: form.value,
-                                ..*output
-                            }
-                        };
+                            outputs[stage.to].value = form.value;
+                            room.carried[stage.to].value = form.value;
+                        }
                     }
                 }
             }
@@ -1264,15 +1269,16 @@ impl Plan {
         Some(
             self.carriers
                 .iter()
-                .fold(Jet::ZERO, |sum, &carrier| sum + outputs[carrier]),
+                .fold(Jet::ZERO, |sum, &carrier| sum + room.carried[carrier]),
         )
     }
 
     /// Operator k's output as a jet from its θ and g, its modulators' outputs
     /// in `outputs` and a feedback edge's term in μ, `fed`: μ summed first, in the
     /// modulators' order, and θ + μ then, as [`Plan::output`] sums them, so that
-    /// the jet's value is the output's.
-    fn jet(&self, k: usize, (phase, gain): (Jet, Jet), outputs: &[Jet], fed: Jet) -> Jet {
+    /// the jet's value is the output's; and the same as the carriers' sum takes it in
+    /// a band ([`Jet::sines`]).
+    fn jet(&self, k: usize, (phase, gain): (Jet, Jet), outputs: &[Jet], (fed, band): (Jet, f64)) -> (Jet, Jet) {
         let mu = self.modulators_of(k).iter().fold(Jet::ZERO, |sum, modulator| {
             sum + if modulator.feedback {
                 fed
@@ -1280,7 +1286,8 @@ impl Plan {
                 outputs[modulator.from]
             }
         });
-        gain * (phase + mu).sine_and_cosine().0
+        let (sine, carried) = (phase + mu).sines(band);
+        (gain * sine, gain * carried)
     }
 
     /// A feedback stage's operators' outputs as jets on a side of an instant
@@ -1310,7 +1317,7 @@ impl Plan {
         stage: &Loop,
         at: &impl Fn(usize) -> Option<(Jet, Jet)>,
         returned: &impl Fn(usize) -> Option<Returned>,
-        (settings, sample_rate): (&Feedback, f64),
+        (settings, sample_rate, band): (&Feedback, f64, f64),
         room: &mut Room,
         outputs: &mut [Jet],
     ) -> Option<Solving> {
@@ -1321,12 +1328,16 @@ impl Plan {
         }
         if stage.kappa == 0.0 {
             for &k in order {
-                outputs[k] = self.jet(k, at(k)?, outputs, Jet::ZERO);
+                (outputs[k], room.carried[k]) = self.jet(k, at(k)?, outputs, (Jet::ZERO, band));
             }
             return Some(Solving::Other);
         }
         let returned = returned(stage.to)?;
-        let Room { scratch, slopes } = room;
+        let Room {
+            scratch,
+            slopes,
+            carried,
+        } = room;
         for (slot, output) in scratch.iter_mut().zip(outputs.iter()).take(count) {
             *slot = output.value;
         }
@@ -1363,10 +1374,10 @@ impl Plan {
                 (found, None)
             }
         };
-        let fed_by = |outputs: &mut [Jet], fed: Jet| -> Option<Jet> {
+        let mut fed_by = |outputs: &mut [Jet], fed: Jet| -> Option<Jet> {
             let term = kappa * fed;
             for &k in order {
-                outputs[k] = self.jet(k, at(k)?, outputs, term);
+                (outputs[k], carried[k]) = self.jet(k, at(k)?, outputs, (term, band));
             }
             Some(outputs[stage.from])
         };
@@ -1397,7 +1408,7 @@ impl Plan {
         };
         fed_by(outputs, returns)?;
         if let Some(point) = solved {
-            outputs[stage.to].value = point;
+            (outputs[stage.to].value, carried[stage.to].value) = (point, point);
         }
         Some(if single && !kept {
             Solving::Solution(law)

@@ -1200,8 +1200,8 @@ impl State {
             ),
             above,
         );
-        let gain = (level - lowered).gain() * operator.switch.jet(at, glide(context), ending.switch);
-        (phase, gain)
+        let factor = operator.switch.jet(at, glide(context), ending.switch);
+        (phase, (level - lowered).gain(configuration.discontinuity_band) * factor)
     }
 
     /// Its operators' θ and g at τ samples into the last sample that it
@@ -2185,7 +2185,7 @@ impl Returning<'_> {
         plan.jets(
             |k| sides.get(k).and_then(|sides| sides[side]),
             returned,
-            (feedback, configuration.sample_rate),
+            (feedback, configuration.sample_rate, configuration.discontinuity_band),
             context.series.map(|table| Kapteyn {
                 table,
                 room: self.terms,
@@ -3643,7 +3643,8 @@ impl Voice {
             AlgorithmScope::Voice => &self.plans[self.latest],
             AlgorithmScope::Patch => &context.patch.plan,
         };
-        let feedback = &context.configuration.feedback;
+        let configuration = context.configuration;
+        let feedback = &configuration.feedback;
         let side = Aspect {
             moving: state.moving(at, state.motion, context)?,
             own: false,
@@ -3677,7 +3678,7 @@ impl Voice {
                     returned
                 })
             },
-            (feedback, context.configuration.sample_rate),
+            (feedback, configuration.sample_rate, configuration.discontinuity_band),
             context.series.map(|table| Kapteyn {
                 table,
                 room: &mut self.room,

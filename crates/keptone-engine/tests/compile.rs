@@ -100,6 +100,7 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.idle_s, 0.5);
     assert_eq!(configuration.part_count, 2);
     assert_eq!(configuration.output_gain, 0.5);
+    assert_eq!(configuration.discontinuity_band, 0.5);
     // Numbers and counts other than their defaults.
     let mut changed = settings();
     for (name, value) in [
@@ -127,6 +128,7 @@ fn the_configuration_reads_every_setting_it_takes() {
         ("engine.idle_s", Value::Number(2.0)),
         ("part.count", Value::Integer(7)),
         ("output.gain", Value::Number(1.5)),
+        ("output.discontinuity_band", Value::Number(0.25)),
     ] {
         assert!(set(&mut changed, name, value), "{name}");
     }
@@ -155,6 +157,7 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.idle_s, 2.0);
     assert_eq!(configuration.part_count, 7);
     assert_eq!(configuration.output_gain, 1.5);
+    assert_eq!(configuration.discontinuity_band, 0.25);
 }
 
 #[test]

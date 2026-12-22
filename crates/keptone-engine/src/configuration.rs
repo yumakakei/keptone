@@ -481,6 +481,9 @@ pub struct Configuration {
     /// discontinuity over which a part band-limits it (MATH §10.10), 0 while
     /// the engine refuses the values above it.
     pub reach: usize,
+    /// `output.discontinuity_band`, B, the cycles an engine sample by which a side of
+    /// a discontinuity is taken to move at the most (MATH §10.10).
+    pub discontinuity_band: f64,
     /// `output.channels`.
     pub channels: Channels,
 }
@@ -592,6 +595,7 @@ impl Configuration {
             output_gain: number(settings, "output.gain", 0.5),
             normalization: normalization(settings),
             reach: count(settings, "output.discontinuity_reach", 0),
+            discontinuity_band: number(settings, "output.discontinuity_band", 0.5),
             channels: match choice(settings, "output.channels") {
                 0 => Channels::Stereo,
                 _ => Channels::Mono,

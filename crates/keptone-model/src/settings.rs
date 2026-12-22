@@ -153,7 +153,7 @@ const fn count(name: &'static str, least: u64, default: u64) -> Spec {
 const FLUSH_BELOW: f64 = f64::from_bits(0x20b0_0000_0000_0000);
 
 /// How many settings there are.
-pub const COUNT: usize = 60;
+pub const COUNT: usize = 61;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -241,6 +241,7 @@ pub const SPECS: [Spec; COUNT] = [
     number("engine.flush_below", Bounds::NonNegative, FLUSH_BELOW),
     choice("syx.export_out_of_range", &["keep", "clamp"]),
     count("output.discontinuity_reach", 0, 0),
+    number("output.discontinuity_band", Bounds::NonNegative, 0.5),
 ];
 
 /// The number of a setting of a name, if one has it.

@@ -95,6 +95,7 @@ Keptone writes the members of each object in the order this document gives them,
 | 57 | `engine.flush_below` | a number of at least 0 |
 | 58 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
 | 59 | `output.discontinuity_reach` | an integer of at least 0 |
+| 60 | `output.discontinuity_band` | a number of at least 0 |
 
 ## 4. Tuning
 

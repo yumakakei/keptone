@@ -367,7 +367,7 @@ impl Looped {
             .jets(
                 |k| Some(self.at(k)),
                 returned,
-                (feedback, 1.0),
+                (feedback, 1.0, 0.5),
                 None,
                 &mut room,
                 &mut outputs,
@@ -533,7 +533,7 @@ fn a_self_loop_takes_its_band_limited_form_s_jets_where_its_output_takes_the_for
         let mut outputs = [Jet::ZERO; 2];
         let mut room = Room::new(2).expect("memory");
         plan_of(graph, KAPPA)
-            .jets(at, returned, (feedback, 1.0), series, &mut room, &mut outputs)
+            .jets(at, returned, (feedback, 1.0, 0.5), series, &mut room, &mut outputs)
             .expect("a loop's jets")
     };
     let [alone, modulated] = graphs.map(|graph| graph.expect("a graph"));
@@ -606,7 +606,7 @@ fn a_loop_that_no_model_solves_gives_no_jets_of_its_own() {
     let mut room = Room::new(3).expect("memory");
     let mut outputs = [Jet::ZERO; 3];
     let mut jets = |plan: &Plan| {
-        let sum = plan.jets(at, |_| None, (&feedback, 1.0), None, &mut room, &mut outputs);
+        let sum = plan.jets(at, |_| None, (&feedback, 1.0, 0.5), None, &mut room, &mut outputs);
         (sum.expect("jets"), outputs)
     };
     let (sum, all) = jets(&plain);

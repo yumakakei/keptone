@@ -100,14 +100,14 @@ fn plan_of(graph: &Graph, kappa: f64) -> Plan {
     Plan::new(graph, &components(graph), &feedback)
 }
 
-/// A graph's jets where none of its loops feeds anything back that it is told of
-/// ([`Plan::jets`]).
-fn jets_of(plan: &Plan, at: impl Fn(usize) -> Option<(Jet, Jet)>, outputs: &mut [Jet]) -> Option<Jet> {
+/// A graph's jets in a band where none of its loops feeds anything back that it is
+/// told of ([`Plan::jets`]).
+fn jets_of(plan: &Plan, at: impl Fn(usize) -> Option<(Jet, Jet)>, band: f64, outputs: &mut [Jet]) -> Option<Jet> {
     let feedback = Configuration::new(&settings(&[]), RATE)
         .expect("a configuration")
         .feedback;
     let mut room = Room::new(6).expect("memory");
-    plan.jets(at, |_| None, (&feedback, RATE), None, &mut room, outputs)
+    plan.jets(at, |_| None, (&feedback, RATE, band), None, &mut room, outputs)
 }
 
 /// A jet of the references: each part as its high and low parts and its bound.
@@ -148,14 +148,14 @@ const fn parts(jet: Jet) -> [f64; 3] {
 
 #[test]
 fn a_graph_s_jets_lie_within_their_bounds() {
-    let (mut cases, mut worst) = (0, 0.0_f64);
+    let (mut cases, mut held, mut worst) = (0, 0, 0.0_f64);
     for (algorithm, inputs, expected) in references() {
         let algorithm = Algorithm::new(algorithm).expect("1 to 32");
         let mut given = Vec::new();
         for feedback in [false, true] {
             let plan = plan_of(&Graph::of_algorithm(algorithm, feedback), 0.0);
             let mut outputs = [Jet::ZERO; 6];
-            let sum = jets_of(&plan, |k| Some(inputs[k]), &mut outputs).expect("jets at κ = 0");
+            let sum = jets_of(&plan, |k| Some(inputs[k]), 0.5, &mut outputs).expect("jets at κ = 0");
             for (k, got) in outputs.iter().chain([&sum]).enumerate() {
                 for (part, (value, (high, low, bound))) in parts(*got).into_iter().zip(expected[k]).enumerate() {
                     let error = ((value - high) - low).abs();
@@ -171,12 +171,18 @@ fn a_graph_s_jets_lie_within_their_bounds() {
                 }
             }
             given.push((outputs, sum));
+            // In a band past every phase the sum is that of the outputs themselves.
+            let whole = jets_of(&plan, |k| Some(inputs[k]), f64::MAX, &mut outputs).expect("jets");
+            assert_eq!(outputs, given[given.len() - 1].0);
+            let carriers = plan.carriers().iter().fold(Jet::ZERO, |sum, &k| sum + outputs[k]);
+            assert_eq!(whole, carriers);
+            held += usize::from(whole != sum);
         }
         assert_eq!(given[0], given[1], "the feedback edge at κ = 0 changes nothing");
         cases += 1;
     }
-    assert!(cases >= 256, "{cases} cases");
-    println!("{cases} cases, the worst error {worst:.3} of its bound");
+    assert!(cases >= 256 && held > 100, "{cases} cases, {held} held");
+    println!("{cases} cases, their carriers held in {held}, the worst error {worst:.3} of its bound");
 }
 
 #[test]
@@ -184,23 +190,25 @@ fn a_loop_that_feeds_nothing_back_and_what_is_missing_give_no_jets() {
     let still = (Jet::constant(0.25), Jet::constant(1.0));
     let graph = Graph::of_algorithm(Algorithm::new(1).expect("1"), true);
     let mut outputs = [Jet::ZERO; 6];
-    assert!(jets_of(&plan_of(&graph, 0.25), |_| Some(still), &mut outputs).is_none());
+    assert!(jets_of(&plan_of(&graph, 0.25), |_| Some(still), 0.5, &mut outputs).is_none());
     let plan = plan_of(&graph, 0.0);
-    assert!(jets_of(&plan, |k| (k != 3).then_some(still), &mut outputs).is_none());
-    assert!(jets_of(&plan, |_| Some(still), &mut [Jet::ZERO; 5]).is_none());
-    assert!(jets_of(&plan, |_| Some(still), &mut outputs).is_some());
+    assert!(jets_of(&plan, |k| (k != 3).then_some(still), 0.5, &mut outputs).is_none());
+    assert!(jets_of(&plan, |_| Some(still), 0.5, &mut [Jet::ZERO; 5]).is_none());
+    assert!(jets_of(&plan, |_| Some(still), 0.5, &mut outputs).is_some());
 }
 
-/// Settings at their defaults but for the three that `keptone-tools render`
-/// sets to M3's values (DESIGN §16), and for some changes.
+/// Settings at their defaults but for point samples at the host's rate, without the
+/// band-limited form's series and with a discontinuity's sides moving as they do, in a
+/// band past every one of theirs, and for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
-    let m3 = [
+    let plain = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
+        ("output.discontinuity_band", Value::Number(1e300)),
     ];
-    for &(name, value) in m3.iter().chain(changes) {
+    for &(name, value) in plain.iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
             "{name}"
@@ -2175,7 +2183,7 @@ fn tremolo_jump(
             sides[side],
             above[side],
         );
-        let gain = (Jet::constant(level) - lowered).gain();
+        let gain = (Jet::constant(level) - lowered).gain(f64::MAX);
         let turn = TAU * speed;
         let terms = [
             gain.value * s,
@@ -2416,7 +2424,7 @@ fn switches_scenario(glide: f64, acts: &[(u64, Act)]) -> (Vec<f64>, f64) {
                 voice.within(end.samples_since(from), &mut values, &context);
                 let theta = values[0].0;
                 let level = voice.probe(0, end, &context).and_then(|probe| probe.level);
-                let gain = Jet::constant(level.expect("a level")).gain().value;
+                let gain = gain(level.expect("a level"));
                 let pitch = voice.moving(end, &context).expect("the laws").pitch;
                 let speed = frequency(ratio, constant(&rig, 60.0, 0) + pitch);
                 // OP2's terms, the same on both sides, which the jump's sums
@@ -2567,7 +2575,7 @@ impl Carriers {
             voice
                 .probe(k, at, context)
                 .and_then(|probe| probe.level)
-                .map_or(0.0, |level| Jet::constant(level).gain().value)
+                .map_or(0.0, gain)
         });
         Self {
             sines: [0, 1].map(|k| sin2pi(values[k].0)),
@@ -2638,7 +2646,7 @@ fn level_end_within(
     let carriers = Carriers::at(voice, (end, from), context, rig);
     let others = carriers.still(1).map(|term| 2.0 * term.abs());
     let gain = if ramp.silent {
-        Jet::constant(ramp.target).gain().value
+        gain(ramp.target)
     } else {
         carriers.gains[0]
     };
@@ -3567,7 +3575,7 @@ fn output_within(voice: &mut Voice, samples: f64, context: &Context<'_>) -> f64 
     voice.within(samples, &mut values, context);
     let mut jets = [Jet::ZERO; 6];
     let still = |k: usize| Some((Jet::constant(values[k].0), Jet::constant(values[k].1)));
-    jets_of(&context.patch.plan, still, &mut jets)
+    jets_of(&context.patch.plan, still, f64::MAX, &mut jets)
         .expect("no feedback")
         .value
 }

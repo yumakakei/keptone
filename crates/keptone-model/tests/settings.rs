@@ -152,6 +152,7 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("engine.flush_below"), Some(57));
     assert_eq!(settings::number_of("syx.export_out_of_range"), Some(58));
     assert_eq!(settings::number_of("output.discontinuity_reach"), Some(59));
+    assert_eq!(settings::number_of("output.discontinuity_band"), Some(60));
     // A renamed setting keeps its place in the table.
     assert_eq!(settings::number_of("output.passband_hz"), Some(26));
 }
@@ -238,6 +239,9 @@ fn each_setting_takes_its_values() {
         ("feedback.series_blend", Value::Number(0.999), true),
         ("feedback.series_blend", Value::Number(1.0), true),
         ("feedback.series_blend", Value::Number(-0.5), false),
+        ("output.discontinuity_band", Value::Number(0.0), true),
+        ("output.discontinuity_band", Value::Number(f64::MAX), true),
+        ("output.discontinuity_band", Value::Number(-f64::MIN_POSITIVE), false),
         ("feedback.series_blend", Value::Integer(0), false),
         ("adaa.droop_eq_max_db", Value::Number(12.0), true),
         ("adaa.droop_eq_max_db", Value::Number(0.0), false),

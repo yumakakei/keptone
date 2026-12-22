@@ -221,6 +221,8 @@ impl Rig {
             // applies, whatever its tail.
             ("feedback.series_blend", Value::Number(0.4)),
             ("alias.epsilon", Value::Number(-600.0)),
+            // Each side of a discontinuity as it moves, whatever its band.
+            ("output.discontinuity_band", Value::Number(1e300)),
             ("eg.rate_law", choice(random, 3)),
             ("scaling.rate_key", choice(random, 4)),
             ("tuning.modulation", choice(random, 3)),
@@ -390,7 +392,7 @@ fn output_within(voice: &mut Voice, samples: f64, mean: f64, context: &Context<'
         room: &mut terms,
     });
     let mut room = Room::new(6).expect("memory");
-    let feedback = (&context.configuration.feedback, RATE);
+    let feedback = (&context.configuration.feedback, RATE, f64::MAX);
     let returned = |_| {
         Some(Returned {
             value: mean,
@@ -854,7 +856,7 @@ fn through(values: &[(f64, f64); 6], fed: f64, context: &Context<'_>) -> (f64, f
     let sum = context
         .patch
         .plan
-        .jets(still, returned, (&held, RATE), None, &mut room, &mut jets);
+        .jets(still, returned, (&held, RATE, f64::MAX), None, &mut room, &mut jets);
     let leaving = context.patch.feedback[0].from;
     (sum.expect("a graph's output").value, jets[leaving].value)
 }
