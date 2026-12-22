@@ -865,7 +865,7 @@ fn pitch_keys_follow_their_signals() {
     // instants of its equal parts.
     let mut random = Random(0x7069_7463);
     let (base, bend) = (52.75, -1.5);
-    let (mut pieces, mut swings, mut rules, mut worst) = (0, 0, 0, 0.0_f64);
+    let (mut pieces, mut swings, mut rules, mut leaps, mut worst) = (0, 0, 0, 0, 0.0_f64);
     for _ in 0..150 {
         let rate = random.pick(&[8_000.0, 44_100.0, 48_000.0, 192_000.0]);
         let mut voice = voice(&mut random, rate);
@@ -885,6 +885,18 @@ fn pitch_keys_follow_their_signals() {
                 (got - expected).abs() / bound
             };
             if let Some(walked) = keys.pieces() {
+                // It jumps where the pitch does, at an edge or a glissando's step.
+                let mut splits = Vec::new();
+                discontinuities(from, &voice.signals(), 64, |discontinuity| {
+                    splits.push((discontinuity.samples, discontinuity.split));
+                });
+                for piece in walked {
+                    let start = piece.start.to_bits();
+                    let split = splits.iter().find(|(samples, _)| samples.to_bits() == start);
+                    let expected = split.is_some_and(|(_, split)| split.edge || split.step);
+                    assert_eq!(piece.jumps, expected, "sample {n} at {}", piece.start);
+                    leaps += usize::from(piece.jumps);
+                }
                 // A key that the LFO swings never holds still.
                 if walked.iter().any(|piece| piece.key.swing.is_some()) {
                     assert_eq!(keys.still(), None, "sample {n}");
@@ -928,8 +940,8 @@ fn pitch_keys_follow_their_signals() {
         "pitch keys: {pieces} pieces, {swings} of them swung, {rules} samples of the rule, the worst {worst:.3} of its bound"
     );
     assert!(
-        swings > 500 && rules > 100,
-        "{swings} swung, {rules} samples of the rule"
+        swings > 500 && rules > 100 && leaps > 100,
+        "{swings} swung, {rules} samples of the rule, {leaps} that start at a jump"
     );
 }
 

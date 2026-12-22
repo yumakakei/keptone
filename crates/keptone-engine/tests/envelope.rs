@@ -215,7 +215,7 @@ impl Run {
         let mut found = Vec::new();
         let offset = self.offset;
         self.envelope
-            .inside(self.checked, until, |_| offset, None, |corner| found.push(corner));
+            .inside(self.checked, until, |_| Some(offset), None, |corner| found.push(corner));
         assert_eq!(
             found.len(),
             self.pending.len(),
@@ -553,13 +553,15 @@ fn corners_are_found_at_the_run_s_own_ends_whatever_the_key() {
     let cut = Cut {
         level: -5000.0,
         ramp: None,
+        slides: None,
     };
     // Each run that finds them leaves the envelope as one that does not.
-    let found = |keys: &Keys, cut: Option<Cut>| {
+    let found = |keys: &Keys, cut: Option<Cut<'_>>| {
         let (mut run, mut plain) = (envelope, envelope);
         let (mut found, mut ends, mut plain_ends) = (Vec::new(), Vec::new(), Vec::new());
         let visits = (|end| ends.push(end), |corner| found.push(corner));
-        let sounds = run.run_with_corners(from, keys, &parameters, &settings, (|_| offset, cut), visits);
+        let given = (|_| Some(offset), cut);
+        let sounds = run.run_with_corners(from, keys, &parameters, &settings, given, visits);
         plain.run(
             from,
             keys,
@@ -637,7 +639,7 @@ impl Crossed {
             &self.keys,
             &self.parameters,
             &self.settings,
-            (at, cut),
+            (|instant| Some(at(instant)), cut),
             (|_| {}, |corner| found.push(corner)),
         );
         plain.run(from, &self.keys, &self.parameters, &self.settings, at, |_| {});
@@ -1467,7 +1469,8 @@ fn between_its_corners_a_driven_envelope_s_level_is_the_integral_of_its_jets() {
             moved.over(&mut keys, from, 1.0);
             let (mut found, mut after, mut plain) = (Vec::new(), envelope, envelope);
             let visits = (|_| {}, |corner| found.push(corner));
-            let walked = after.run_with_corners(from, &keys, &parameters, &settings, (|_| offset, None), visits);
+            let given = (|_| Some(offset), None);
+            let walked = after.run_with_corners(from, &keys, &parameters, &settings, given, visits);
             plain.run(from, &keys, &parameters, &settings, |_| offset, |_| {});
             assert_eq!(
                 after, plain,
@@ -1634,7 +1637,7 @@ fn a_sample_with_more_corners_than_the_search_may_give_gives_none() {
         let mut keys = Keys::new(limit).expect("memory");
         moved.over(&mut keys, from, 1.0);
         let (mut found, mut run) = (Vec::new(), envelope);
-        let at = |at| offset.at(at).unwrap_or(0.0);
+        let at = |at| Some(offset.at(at).unwrap_or(0.0));
         let cut = offset.cut(from, end);
         let visits = (|_| {}, |corner| found.push(corner));
         let sounds = run.run_with_corners(from, &keys, &parameters, &settings, (at, cut), visits);
@@ -1698,7 +1701,8 @@ fn falling_under(rate_law: RateLaw) -> (Crossed, Moved, Vec<f64>) {
     moved.over(&mut keys, from, 1.0);
     let (mut bends, mut run) = (vec![0.0], envelope);
     let visits = (|_| {}, |corner: Corner| bends.push(corner.at.samples_since(from)));
-    let sounds = run.run_with_corners(from, &keys, &parameters, &settings, (|_| still, None), visits);
+    let given = (|_| Some(still), None);
+    let sounds = run.run_with_corners(from, &keys, &parameters, &settings, given, visits);
     assert_eq!(sounds, Some(false));
     bends.push(1.0);
     let crossed = Crossed {

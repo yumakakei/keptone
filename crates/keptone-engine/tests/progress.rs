@@ -14,12 +14,13 @@
 //! which `scripts/progress_references.py` computed with fractions and mpmath
 //! (`tests/data/progress.txt`, `tests/data/progress_swung.txt`), within the
 //! bounds that the functions document; a later key's law; the stretches that a
-//! walk shows as it takes them; and the budget of parts that a piece spends.
+//! walk shows as it takes them, and those between the corners of another law; and
+//! the budget of parts that a piece spends.
 
 use core::f64::consts::LN_2;
 
 use keptone_engine::eg::RateLaw;
-use keptone_engine::eg::progress::{Key, Rates, Reach, Stretch, Swing, advance, advance_by};
+use keptone_engine::eg::progress::{Key, Rates, Reach, Stretch, Swing, advance, advance_by, split};
 use keptone_engine::pieces::{Budget, Shape};
 use keptone_math::MinMax;
 
@@ -519,6 +520,57 @@ fn swinging_keys_progress_and_reach_within_their_bounds() {
 }
 
 #[test]
+fn a_stretch_bounds_its_speed_between_two_instants() {
+    // The largest progress a sample between two instants of a stretch, and a bound
+    // of its slope in time there, which the search for the crossings of an end
+    // level takes (MATH §4.7, §10.10): no less than the speed and the slope at any
+    // instant between them, on every stretch of the references' pieces, their keys
+    // moved along lines and glides and swung by the LFO, and the speed's no more
+    // than what the key's bend lets it pass its larger value at the two.
+    let (mut stretches, mut swung, mut tight) = (0, 0, 0);
+    let steady = references().into_iter().map(|(_, x)| inputs(&x));
+    let pieces = steady.chain(swung_references().into_iter().map(|(_, x)| swung_inputs(&x)));
+    for (rates, key, length) in pieces {
+        let mut found = Vec::new();
+        let mut budget = Budget::of(10_000);
+        let whole = advance_by(&rates, &key, length, None, &mut budget, &mut |stretch| {
+            found.push(*stretch);
+        });
+        if whole.is_none() {
+            continue;
+        }
+        for stretch in found {
+            let span = stretch.end - stretch.start;
+            for (from, to) in [(0.0, 1.0), (0.0, 0.5), (0.25, 0.75), (0.9, 1.0)] {
+                let [a, b] = [from, to].map(|share: f64| share.mul_add(span, stretch.start).at_most(stretch.end));
+                let (speed, slope) = stretch.largest(a, b);
+                let mut most = [0.0_f64; 2];
+                for part in 0..=16 {
+                    let at = (f64::from(part) / 16.0).mul_add(b - a, a).at_most(b);
+                    let (there, moving) = stretch.step(at);
+                    // Each rounds within some tens of u of itself.
+                    let slack = 1.0 + 256.0 * f64::EPSILON;
+                    assert!(there <= speed * slack, "{key:?} at {at}: {there:e} above {speed:e}");
+                    assert!(
+                        moving.abs() <= slope * slack,
+                        "{key:?} at {at}: a slope of {moving:e} above {slope:e}"
+                    );
+                    most = [most[0].at_least(there), most[1].at_least(moving.abs())];
+                }
+                tight += usize::from(speed <= most[0] * 1.5 && slope <= most[1] * 3.0);
+                swung += usize::from(key.swing.is_some());
+                stretches += 1;
+            }
+        }
+    }
+    println!("{stretches} spans of stretches, {swung} of them swung, {tight} whose bounds are near");
+    assert!(
+        swung > 2000 && stretches > 2 * swung && 10 * tight > 8 * stretches,
+        "{stretches}, {swung}, {tight}"
+    );
+}
+
+#[test]
 fn a_later_swing_follows_the_same_law() {
     // A swinging key from τ samples on: kᴿ(τ) at its start bit for bit, and
     // kᴿ(τ + σ) at σ within the bound below.
@@ -625,6 +677,73 @@ fn a_halving_takes_a_part_of_the_budget() {
         let mut short = Budget::of_evaluations(3 * u128::from(parts) - 1);
         assert_eq!(advance(&rates, &key(start), 1.0, None, &mut short), None, "at {start}");
     }
+}
+
+#[test]
+fn a_split_takes_a_part_of_the_budget_for_each_stretch_and_each_halving() {
+    // A line of a key from 60.25 to 64.75, a law's corners at the whole keys: five
+    // stretches, from one to the next, and five parts of the budget; and the swing
+    // of [`a_halving_takes_a_part_of_the_budget`] about 59.9, whose corner at 60 is
+    // the law's: a halving and two stretches, neither of which comes to it.
+    let corner = |from: f64, to: f64| {
+        let whole = if to > from {
+            from.floor() + 1.0
+        } else {
+            from.ceil() - 1.0
+        };
+        let within = if to > from { whole < to } else { whole > to };
+        within.then_some(whole)
+    };
+    let line = Key {
+        key: 60.25,
+        slope: 4.5,
+        glide: 0.0,
+        rate: 0.0,
+        swing: None,
+    };
+    let swing = Key {
+        key: 59.9,
+        slope: 0.0,
+        swing: Some(Swing {
+            depth: 0.05,
+            depth_slope: 0.0,
+            shape: Shape::Sine { turns: 0.0, step: 1.0 },
+        }),
+        ..line
+    };
+    for (key, stretches, parts) in [(line, 5, 5), (swing, 2, 3)] {
+        for short in [false, true] {
+            let mut budget = Budget::of(if short { parts - 1 } else { parts });
+            let mut taken: Vec<((f64, f64), (f64, f64))> = Vec::new();
+            let whole = split(&key, 1.0, corner, &mut budget, |span, keys| {
+                taken.push((span, keys));
+                true
+            });
+            assert_eq!(
+                (whole, budget.evaluations()),
+                (!short, 0),
+                "{parts} parts, short {short}"
+            );
+            assert_eq!(taken.len(), if short { stretches - 1 } else { stretches });
+            for (index, &((from, to), (first, last))) in taken.iter().enumerate() {
+                let before = if index == 0 { 0.0 } else { taken[index - 1].0.1 };
+                assert!(from.to_bits() == before.to_bits() && from < to, "{taken:?}");
+                for (at, there) in [(from, first), (to, last)] {
+                    assert!((key.at(at) - there).abs() <= 1e-13, "{there} at {at}");
+                }
+            }
+            if !short {
+                assert_eq!(taken[stretches - 1].0.1.to_bits(), 1.0_f64.to_bits());
+            }
+        }
+    }
+    let mut keys = Vec::new();
+    let mut budget = Budget::of(5);
+    assert!(split(&line, 1.0, corner, &mut budget, |_, (_, last)| {
+        keys.push(last);
+        true
+    }));
+    assert_eq!(keys, [61.0, 62.0, 63.0, 64.0, 64.75]);
 }
 
 #[test]

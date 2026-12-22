@@ -255,6 +255,12 @@ impl Key {
         self.glide != 0.0 && self.rate > 0.0
     }
 
+    /// Whether anything moves it: a slope, a glide or the LFO.
+    #[must_use]
+    pub fn moves(&self) -> bool {
+        self.slope != 0.0 || self.glides() || self.swing.is_some()
+    }
+
     /// The glide's amplitude d + 3·sgn d, its distance from the glide's
     /// asymptote.
     fn amplitude(&self) -> f64 {
@@ -332,7 +338,7 @@ impl Key {
 
     /// kᴿ′ at τ in keys a sample: b − ρg·e^(−ρτ) with a glide, b without, and
     /// the swing's slope beside it.
-    fn derivative(&self, samples: f64) -> f64 {
+    pub(crate) fn derivative(&self, samples: f64) -> f64 {
         let moved = if self.glides() {
             finite(self.slope - finite(self.rate * self.amplitude_at(samples)))
         } else {
@@ -347,7 +353,7 @@ impl Key {
     /// A bound of |kᴿ″| on [a, b]: the glide's |g(a)|ρ², at a, where it is
     /// largest, and the swing's second bound ([`Swing::bounds`]), taken 1 +
     /// 2⁻⁴⁰ times larger than they round.
-    fn curvature(&self, a: f64, b: f64) -> f64 {
+    pub(crate) fn curvature(&self, a: f64, b: f64) -> f64 {
         let glide = if self.glides() {
             finite(finite(self.amplitude_at(a).abs() * self.rate) * self.rate)
         } else {
@@ -1050,22 +1056,149 @@ impl Stretch {
         self.rates.cell(f64::midpoint(self.keys.0, self.keys.1))
     }
 
-    /// The largest progress a sample between two instants of it and a bound of
-    /// its slope in time there, for a key without a swing: kᴿ is monotone on
-    /// it, ρ rises with q, which is linear in kᴿ on it, and the slope of a line
-    /// with a glide lies between those at the two, so that the largest lie at
-    /// one of them each.
+    /// The largest progress a sample between two instants of it, or a bound of
+    /// it, and a bound of its slope in time there. ρ rises with q, which is
+    /// linear in kᴿ on it. Without a swing kᴿ is monotone on it, and the slope of
+    /// a line with a glide lies between those at the two, so that the largest lie
+    /// at one of them each; with one, kᴿ lies within M·L²/8 of the line between
+    /// its values at the two, M a bound of |kᴿ″| and L the samples between them,
+    /// so that q passes its larger value there by that times q′ at most, and |kᴿ′|
+    /// has a bound of its own.
     #[must_use]
     pub fn largest(&self, a: f64, b: f64) -> (f64, f64) {
         let [(first, slope), (last, other)] = [a, b].map(|samples| self.key_at(samples));
-        let q = self.rates.q(first).at_least(self.rates.q(last));
-        let moved = slope.abs().at_least(other.abs());
+        let mut q = self.rates.q(first).at_least(self.rates.q(last));
+        let mut moved = slope.abs().at_least(other.abs());
+        let cell = self.cell();
+        if self.key.swing.is_some() {
+            let span = b - a;
+            let reach = finite(finite(self.key.curvature(a, b) * span) * span) / 8.0;
+            q = finite(q + finite(self.rates.rise(cell.ramp).abs() * reach));
+            moved = finite(self.key.bounds(a, b, 1)[0] * MARGIN);
+        }
         let slope = if moved == 0.0 {
             0.0
         } else {
-            self.rates.step_slope(self.cell(), q, moved).abs()
+            self.rates.step_slope(cell, q, moved).abs()
         };
         (self.rates.step_of(q), slope)
+    }
+}
+
+/// What a walk over a piece of a key takes its stretches by (MATH §4.7, §10.10):
+/// a law in the key, at whose corners the walk splits the piece, and what is
+/// made of each stretch between two of them.
+trait Walker<'a> {
+    /// The piece's key.
+    fn key(&self) -> &'a Key;
+
+    /// The first corner of the law strictly beyond a key toward another, and
+    /// strictly before it.
+    fn corner(&self, from: f64, to: f64) -> Option<f64>;
+
+    /// Takes the stretch [start, end] of the piece, on which the law has no
+    /// corner, the key there from `key_start` to `key_stop`.
+    fn take(&mut self, span: (f64, f64), keys: (f64, f64)) -> Taken;
+
+    /// Takes a part of the budget for a halving, false where none is left.
+    fn halve(&mut self) -> bool;
+
+    /// The stretch [a, b] of the piece, on which the key is monotone, split at
+    /// the keys where the law has a corner (MATH §4.7) and each part taken
+    /// ([`Walker::take`]).
+    fn through(&mut self, a: f64, b: f64) -> Taken {
+        let key = self.key();
+        let (mut start, mut key_start) = (a, key.at(a));
+        let key_end = key.at(b);
+        loop {
+            let corner = self.corner(key_start, key_end);
+            let (end, key_stop) = match corner {
+                Some(corner) => (crossing(key, corner, start, b), corner),
+                None => (b, key_end),
+            };
+            if end > start {
+                let taken = self.take((start, end), (key_start, key_stop));
+                if taken != Taken::On {
+                    return taken;
+                }
+            }
+            if corner.is_none() {
+                return Taken::On;
+            }
+            start = end;
+            key_start = key_stop;
+        }
+    }
+
+    /// A piece on which the LFO moves the key (MATH §4.7), from its start on,
+    /// halved until each stretch [a, b] either holds no corner of the law within
+    /// the key's range there, taken whole, or has the key monotone, taken through
+    /// its corners: the key lies within M·L²/8 of the line between its values at
+    /// the ends, M ([`Key::curvature`]) bounding |k″| and L = b − a, and that
+    /// reach less the key's own rounding ([`Key::tolerance`]) widens their range;
+    /// and k′ does not vanish on [a, b] where |k′| at the middle exceeds M·L,
+    /// twice what M lets it lose there, which covers its roundings. A range that
+    /// passes a corner by no more than the key's rounding is so taken as holding
+    /// none, which moves what the law gives there as an error of twice that
+    /// rounding in the key would. Each halving takes a part of the budget, and a
+    /// stretch halved [`HALVINGS`] times is taken as monotone.
+    fn sweep(&mut self, length: f64) -> Taken {
+        let key = self.key();
+        let mut ends = [0.0; HALVINGS];
+        let mut depth = 0;
+        let (mut a, mut b) = (0.0, length);
+        loop {
+            let (key_a, key_b) = (key.at(a), key.at(b));
+            let span = b - a;
+            let curvature = key.curvature(a, b);
+            let chord = finite(finite(curvature * span) * span) / 8.0;
+            let reach = (chord - key.tolerance(key_a, key_b, a, b)).at_least(0.0);
+            let (low, high) = (
+                finite(key_a.at_most(key_b) - reach),
+                finite(key_a.at_least(key_b) + reach),
+            );
+            let taken = if self.corner(low, high).is_none() {
+                self.take((a, b), (key_a, key_b))
+            } else if depth >= HALVINGS || key.derivative(f64::midpoint(a, b)).abs() > finite(curvature * span) {
+                self.through(a, b)
+            } else {
+                if !self.halve() {
+                    return Taken::Spent;
+                }
+                ends[depth] = b;
+                depth += 1;
+                b = f64::midpoint(a, b);
+                continue;
+            };
+            if taken != Taken::On || depth == 0 {
+                return taken;
+            }
+            depth -= 1;
+            a = b;
+            b = ends[depth];
+        }
+    }
+
+    /// The piece of so many samples, its stretches taken in their order until one
+    /// is the last: as [`Walker::sweep`] takes them where the LFO moves the key,
+    /// and else on either side of the instant at which a glide turns it
+    /// ([`Key::turn`]), where the key is monotone.
+    fn over(&mut self, length: f64) -> Taken {
+        let key = self.key();
+        if key.swing.is_some() {
+            return self.sweep(length);
+        }
+        let turn = key.turn(length).unwrap_or(length);
+        for (a, b) in [(0.0, turn), (turn, length)] {
+            if b <= a {
+                continue;
+            }
+            let taken = self.through(a, b);
+            if taken != Taken::On {
+                return taken;
+            }
+        }
+        Taken::On
     }
 }
 
@@ -1074,6 +1207,10 @@ impl Stretch {
 /// stretch that it takes, if anything.
 struct Walk<'a, 'b> {
     law: Law<'a>,
+    /// The piece's length in samples.
+    length: f64,
+    /// The progress at which it ends, where it is given one.
+    target: Option<f64>,
     high: f64,
     low: f64,
     budget: &'a mut Budget,
@@ -1081,18 +1218,31 @@ struct Walk<'a, 'b> {
 }
 
 impl Walk<'_, '_> {
-    /// The stretch [start, end] of the piece, on which ρ has no corner, taken
-    /// into the progress, kᴿ there from `key_start` to `key_stop`: the budget
-    /// spent where it does not hold its parts, and where its progress reaches
-    /// the target, the instant in the piece of `length` samples at which it
-    /// does.
-    fn take(
-        &mut self,
-        (start, end): (f64, f64),
-        (key_start, key_stop): (f64, f64),
-        length: f64,
-        target: Option<f64>,
-    ) -> Taken {
+    /// Shows a stretch that it has taken, where anything takes them.
+    fn show(&mut self, stretch: &Stretch) {
+        if let Some(visit) = self.visit.as_mut() {
+            visit(stretch);
+        }
+    }
+}
+
+impl<'a> Walker<'a> for Walk<'a, '_> {
+    fn key(&self) -> &'a Key {
+        self.law.key
+    }
+
+    fn corner(&self, from: f64, to: f64) -> Option<f64> {
+        knot(self.law.rates, from, to)
+    }
+
+    fn halve(&mut self) -> bool {
+        self.budget.take_part()
+    }
+
+    /// The stretch taken into the progress: the budget spent where it does not
+    /// hold its parts, and where its progress reaches the target, the instant in
+    /// the piece at which it does.
+    fn take(&mut self, (start, end): (f64, f64), (key_start, key_stop): (f64, f64)) -> Taken {
         let law = self.law;
         let sized = law.sized(start, end, key_start, key_stop);
         let paid = match sized {
@@ -1114,12 +1264,12 @@ impl Walk<'_, '_> {
             bound: end,
             keys: (key_start, key_stop),
         };
-        if let Some(target) = target
+        if let Some(target) = self.target
             && finite(done + progress) >= target
         {
             let left = finite(target - done).at_least(0.0);
             let samples = law.solve(start, end, key_start, key_stop, left);
-            let reached = finite(start + samples).at_most(length);
+            let reached = finite(start + samples).at_most(self.length);
             self.show(&Stretch {
                 end: reached,
                 done: target,
@@ -1140,94 +1290,6 @@ impl Walk<'_, '_> {
             ..stretch
         });
         Taken::On
-    }
-
-    /// Shows a stretch that it has taken, where anything takes them.
-    fn show(&mut self, stretch: &Stretch) {
-        if let Some(visit) = self.visit.as_mut() {
-            visit(stretch);
-        }
-    }
-
-    /// The stretch [a, b] of the piece, on which kᴿ is monotone, split at
-    /// the keys where ρ has a corner (MATH §4.7) and each part taken
-    /// ([`Walk::take`]).
-    fn through(&mut self, a: f64, b: f64, length: f64, target: Option<f64>) -> Taken {
-        let Law { rates, key } = self.law;
-        let (mut start, mut key_start) = (a, key.at(a));
-        let key_end = key.at(b);
-        loop {
-            let corner = knot(rates, key_start, key_end);
-            let (end, key_stop) = match corner {
-                Some(corner) => (crossing(key, corner, start, b), corner),
-                None => (b, key_end),
-            };
-            if end > start {
-                let taken = self.take((start, end), (key_start, key_stop), length, target);
-                if taken != Taken::On {
-                    return taken;
-                }
-            }
-            if corner.is_none() {
-                return Taken::On;
-            }
-            start = end;
-            key_start = key_stop;
-        }
-    }
-
-    /// A piece on which the LFO moves kᴿ (MATH §4.7), from its start on,
-    /// halved until each stretch [a, b] either holds no corner of ρ within
-    /// kᴿ's range there, taken whole, or has kᴿ monotone, taken through its
-    /// corners: kᴿ lies within M·L²/8 of the line between its values at the
-    /// ends, M ([`Key::curvature`]) bounding |kᴿ″| and L = b − a, and that
-    /// reach less kᴿ's own rounding ([`Key::tolerance`]) widens their range;
-    /// and kᴿ′ does not vanish on [a, b] where |kᴿ′| at the middle exceeds
-    /// M·L, twice what M lets it lose there, which covers its roundings. A
-    /// range that passes a corner by no more than kᴿ's rounding is so taken as
-    /// holding none, which moves the progress as an error of twice that
-    /// rounding in the key would. Each halving takes a part of the budget, and
-    /// a stretch halved [`HALVINGS`] times is taken as monotone.
-    fn sweep(&mut self, length: f64, target: Option<f64>) -> Option<Reach> {
-        let Law { rates, key } = self.law;
-        let mut ends = [0.0; HALVINGS];
-        let mut depth = 0;
-        let (mut a, mut b) = (0.0, length);
-        loop {
-            let (key_a, key_b) = (key.at(a), key.at(b));
-            let span = b - a;
-            let curvature = key.curvature(a, b);
-            let chord = finite(finite(curvature * span) * span) / 8.0;
-            let reach = (chord - key.tolerance(key_a, key_b, a, b)).at_least(0.0);
-            let (low, high) = (
-                finite(key_a.at_most(key_b) - reach),
-                finite(key_a.at_least(key_b) + reach),
-            );
-            let taken = if knot(rates, low, high).is_none() {
-                self.take((a, b), (key_a, key_b), length, target)
-            } else if depth >= HALVINGS || key.derivative(f64::midpoint(a, b)).abs() > finite(curvature * span) {
-                self.through(a, b, length, target)
-            } else {
-                if !self.budget.take_part() {
-                    return None;
-                }
-                ends[depth] = b;
-                depth += 1;
-                b = f64::midpoint(a, b);
-                continue;
-            };
-            match taken {
-                Taken::On => {}
-                Taken::At(reach) => return Some(reach),
-                Taken::Spent => return None,
-            }
-            if depth == 0 {
-                return Some(Reach::Beyond(finite(self.high + self.low)));
-            }
-            depth -= 1;
-            a = b;
-            b = ends[depth];
-        }
     }
 }
 
@@ -1295,31 +1357,81 @@ fn walked(
     budget: &mut Budget,
     visit: Option<&mut dyn FnMut(&Stretch)>,
 ) -> Option<Reach> {
-    let key = law.key;
+    if length.is_nan() || length <= 0.0 {
+        return Some(Reach::Beyond(0.0));
+    }
     let mut walk = Walk {
         law,
+        length,
+        target,
         high: 0.0,
         low: 0.0,
         budget,
         visit,
     };
+    match walk.over(length) {
+        Taken::On => Some(Reach::Beyond(finite(walk.high + walk.low))),
+        Taken::At(reach) => Some(reach),
+        Taken::Spent => None,
+    }
+}
+
+/// A walk over a piece of a key that shows its stretches between the corners of a
+/// law in the key ([`split`]).
+struct Splitting<'a, 'b, C, V> {
+    key: &'a Key,
+    corner: C,
+    budget: &'b mut Budget,
+    visit: V,
+}
+
+impl<'a, C: Fn(f64, f64) -> Option<f64>, V: FnMut((f64, f64), (f64, f64)) -> bool> Walker<'a>
+    for Splitting<'a, '_, C, V>
+{
+    fn key(&self) -> &'a Key {
+        self.key
+    }
+
+    fn corner(&self, from: f64, to: f64) -> Option<f64> {
+        (self.corner)(from, to)
+    }
+
+    fn halve(&mut self) -> bool {
+        self.budget.take_part()
+    }
+
+    fn take(&mut self, span: (f64, f64), keys: (f64, f64)) -> Taken {
+        if self.budget.take_part() && (self.visit)(span, keys) {
+            Taken::On
+        } else {
+            Taken::Spent
+        }
+    }
+}
+
+/// Splits a piece of a key, so many samples long, at the instants at which the key
+/// crosses the corners of a law in it, `corner` the first of them strictly beyond
+/// one key toward another and strictly before it, as [`advance`] splits a
+/// segment's at the corners of ρ (MATH §4.7, §10.10): `visit` takes each stretch
+/// between two of them, in samples from the piece's start, with the key at its
+/// ends, a corner's own key where one lies there. False where the piece would
+/// take more parts than the budget leaves, each stretch one and each halving one,
+/// or where `visit` does not take a stretch.
+pub fn split(
+    key: &Key,
+    length: f64,
+    corner: impl Fn(f64, f64) -> Option<f64>,
+    budget: &mut Budget,
+    visit: impl FnMut((f64, f64), (f64, f64)) -> bool,
+) -> bool {
     if length.is_nan() || length <= 0.0 {
-        return Some(Reach::Beyond(0.0));
+        return true;
     }
-    if key.swing.is_some() {
-        return walk.sweep(length, target);
-    }
-    let turn = key.turn(length);
-    let halves = [(0.0, turn.unwrap_or(length)), (turn.unwrap_or(length), length)];
-    for (a, b) in halves {
-        if b <= a {
-            continue;
-        }
-        match walk.through(a, b, length, target) {
-            Taken::On => {}
-            Taken::At(reach) => return Some(reach),
-            Taken::Spent => return None,
-        }
-    }
-    Some(Reach::Beyond(finite(walk.high + walk.low)))
+    let mut walk = Splitting {
+        key,
+        corner,
+        budget,
+        visit,
+    };
+    walk.over(length) == Taken::On
 }

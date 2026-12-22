@@ -63,6 +63,8 @@
 //! - [`resample`]: a part's decimators, the halfband stages that take its sum
 //!   from the engine's rate down to the host's, and the design of a part's
 //!   output filters, with the output's latency and response;
+//! - [`slide`]: how an operator's offset moves over a sample with the key of its
+//!   level's scaling, where that key moves with the pitch;
 //! - [`time`]: the instants at which segments start and from which they count
 //!   their time;
 //! - [`voice`]: one voice, the note it plays and its operators' phases,
@@ -88,6 +90,7 @@ pub mod pitch;
 pub mod portamento;
 pub mod random;
 pub mod resample;
+pub mod slide;
 mod steps;
 pub mod time;
 pub mod voice;

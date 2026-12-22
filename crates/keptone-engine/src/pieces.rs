@@ -2171,6 +2171,9 @@ pub struct KeyPiece {
     pub length: f64,
     /// The key's law on it, from its start.
     pub key: Key,
+    /// Whether the key jumps at its start, at an edge of the LFO's wave or a
+    /// glissando's step, and is not merely bent there.
+    pub jumps: bool,
 }
 
 /// The rates' key kᴿ over a sample (MATH §2.6, §4.7): its pieces between the
@@ -2284,6 +2287,7 @@ impl Keys {
             start: 0.0,
             length,
             key: Key::still(key),
+            jumps: false,
         });
     }
 
@@ -2353,7 +2357,7 @@ impl Keys {
         let most = usize::try_from(self.limit)
             .unwrap_or(usize::MAX)
             .min(self.pieces.capacity());
-        let mut samples = 0.0;
+        let (mut samples, mut jumps) = (0.0, false);
         while samples < length {
             if self.pieces.len() >= most {
                 return false;
@@ -2390,7 +2394,11 @@ impl Keys {
                     rate,
                     swing: None,
                 },
+                jumps,
             });
+            // The piece ends at the glissando's step, as the pitch's walk has it.
+            jumps = matches!(portamento, Portamento::Glissando(_))
+                && since(portamento.end()).is_some_and(|change| change > samples && change <= next);
             samples = next;
         }
         true
@@ -2463,7 +2471,7 @@ impl Keys {
             length,
             signals,
             (count_f64(self.limit), false, true),
-            |start, piece, _| {
+            |start, piece, split| {
                 if pieces.len() >= most {
                     return false;
                 }
@@ -2471,6 +2479,7 @@ impl Keys {
                     start,
                     length: piece.length,
                     key: piece.key(base, bend),
+                    jumps: split.edge || split.step,
                 });
                 true
             },

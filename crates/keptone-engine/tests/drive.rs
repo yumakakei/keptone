@@ -937,7 +937,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
         &keys,
         &parameters,
         &settings,
-        (|_| offset, None),
+        (|_| Some(offset), None),
         (|_| {}, |_| unreachable!("a corner on the rule's parts")),
     );
     assert_eq!(corners, None);
@@ -1084,7 +1084,8 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
     // left, as it says (MATH §10.10).
     let (mut run, mut given) = (envelope, 0);
     let visits = (|_| {}, |_| given += 1);
-    let corners = run.run_with_corners(start, &keys, &parameters, &settings, (|_| offset, None), visits);
+    let still = (|_| Some(offset), None);
+    let corners = run.run_with_corners(start, &keys, &parameters, &settings, still, visits);
     assert!(corners.is_none() && given > 2, "{corners:?}, {given} corners");
     let mut found = Vec::new();
     envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));

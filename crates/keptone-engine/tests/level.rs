@@ -19,10 +19,10 @@ use core::f64::consts::LN_2;
 
 use keptone_engine::jet::Jet;
 use keptone_engine::level::{
-    FULL_SCALE, HIGHEST_OFFSET, OffsetLaw, Scaling, Side, curve, distance, envelope, gain, group, keyboard_scaling,
-    offset, scaling_curve, total, velocity_offset,
+    FULL_SCALE, Grade, HIGHEST_OFFSET, OffsetLaw, Scaling, Side, curve, distance, envelope, gain, group,
+    keyboard_scaling, offset, scaling_curve, total, velocity_offset,
 };
-use keptone_math::{MinMax, log2};
+use keptone_math::{MinMax, exp2, log2};
 use keptone_model::voice::Curve;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -595,6 +595,131 @@ fn the_offset_s_slopes_in_its_key_within_their_bounds() {
         count > 900 && exact > 200 && bent > 100 && silent.len() > 50,
         "{count} slopes, {exact} exact, {bent} below λ = 1, {} silent",
         silent.len()
+    );
+}
+
+/// The corners that a law finds from one key to another, one after the other, with
+/// the two keys about them.
+fn corners_of(law: &OffsetLaw, from: f64, to: f64) -> Vec<f64> {
+    let mut keys = vec![from];
+    while let Some(key) = law.corner(keys[keys.len() - 1], to) {
+        let last = keys[keys.len() - 1];
+        assert!((key - last) * (to - key) > 0.0, "{key} between {last} and {to}");
+        keys.push(key);
+    }
+    keys.push(to);
+    keys
+}
+
+/// The bound of the difference of a corner of an offset's law from its exact key,
+/// given as a double-double with the slope in the key of the level whose limit it
+/// is, 0 for a whole key and a whole distance: none for a whole key, and else the
+/// errors of the key, and of the level over its slope.
+fn corner_bound(corner: &[f64]) -> f64 {
+    let whole = corner[2] == 0.0;
+    if whole && corner[0].fract() == 0.0 && corner[1] == 0.0 {
+        return 0.0;
+    }
+    let level = if whole { 0.0 } else { 256.0 * 128.0 * U / corner[2] };
+    level + 8.0 * U * (corner[0].abs() + 128.0)
+}
+
+#[test]
+fn the_offset_s_law_has_its_corners_and_no_other() {
+    // The keys between two at which O's slope in the key changes (MATH §3.2,
+    // §10.10), whole keys at which the group starts or ends its rise, whole
+    // distances and the limits of λ and O, found upward and downward: each at its
+    // place, once more a few steps of binary64 away where its limit rounds; and
+    // where it finds another, the grades on either side give the same slopes.
+    let (mut count, mut others, mut worst) = (0, 0, 0.0_f64);
+    for x in references("corners") {
+        let (low, high, law) = (x[0], x[1], law(&x[2..10]));
+        for (from, to) in [(low, high), (high, low)] {
+            let keys = corners_of(&law, from, to);
+            let inner = &keys[1..keys.len() - 1];
+            let place = |key: f64| {
+                x[10..].chunks(3).position(|corner| {
+                    let bound = corner_bound(corner);
+                    error(key, corner[0], corner[1]) <= bound
+                })
+            };
+            for (index, corner) in x[10..].chunks(3).enumerate() {
+                let bound = corner_bound(corner);
+                let here: Vec<f64> = inner.iter().copied().filter(|&key| place(key) == Some(index)).collect();
+                assert!(!here.is_empty(), "{x:?}: no corner at {}, among {keys:?}", corner[0]);
+                for key in here.iter().filter(|_| bound > 0.0) {
+                    worst = worst.at_least(error(*key, corner[0], corner[1]) / bound);
+                }
+                count += 1;
+            }
+            for about in keys.windows(3) {
+                let [before, key, after] = about else {
+                    unreachable!("three")
+                };
+                if place(*key).is_none() {
+                    let (one, other) = (law.grade(*before, *key, true), law.grade(*key, *after, true));
+                    assert_eq!(one.slopes(*key), other.slopes(*key), "{x:?} at {key}");
+                    others += 1;
+                }
+            }
+        }
+    }
+    println!("{count} corners, the worst {worst:.3} of its bound, and {others} others");
+    assert!(count > 5000, "{count} corners");
+}
+
+#[test]
+fn between_its_corners_the_offset_s_law_goes_by_one_grade() {
+    // The slopes that the grade of the keys between two corners gives at any of
+    // them are those that the law gives there on either side ([`OffsetLaw::slopes`],
+    // which the references' slopes check): the same on a line, and on a logarithm
+    // within the errors of λ, some hundreds of u of its largest, 127, over λ. And
+    // on a logarithm its λ and its O₁ there make the law's O, O₁ + 256 log₂ λ,
+    // within what those errors move it by and some of the limit's, 4240.
+    let (mut lines, mut logarithms, mut silent, mut sums) = (0, 0, 0, 0);
+    for x in references("corners") {
+        let (low, high, law) = (x[0], x[1], law(&x[2..10]));
+        for about in corners_of(&law, low, high).windows(2) {
+            let grade = law.grade(about[0], about[1], true);
+            for share in [0.1_f64, 0.5, 0.9] {
+                let key = share.mul_add(about[1] - about[0], about[0]);
+                if key <= about[0] || key >= about[1] {
+                    continue;
+                }
+                for above in [false, true] {
+                    let (got, own) = (grade.slopes(key), law.slopes(key, above));
+                    let same = match (got, own) {
+                        (Some(got), Some(own)) if got.1 != 0.0 || own.1 != 0.0 => {
+                            logarithms += 1;
+                            let first = 32.0 + velocity_offset(law.sensitivity, law.velocity);
+                            let level = exp2((law.at(key).expect("an offset") - first) / 256.0);
+                            let share = 1024.0 * 128.0 * U / level.at_most(1.0);
+                            (got.0 - own.0).abs() <= share * own.0.abs()
+                                && (got.1 - own.1).abs() <= 2.0 * share * own.1.abs()
+                        }
+                        (got, own) => {
+                            lines += i32::from(got.is_some());
+                            silent += i32::from(got.is_none());
+                            got == own
+                        }
+                    };
+                    assert!(same, "{x:?} at {key}: {got:?} against {own:?}");
+                }
+                if let Grade::Faint(faint) = grade {
+                    let (level, rest) = faint.at(key);
+                    let own = law.at(key).expect("an offset");
+                    let bound = 512.0 * (1024.0 * 128.0 * U / level) + 64.0 * U * (HIGHEST_OFFSET + rest.abs());
+                    let gap = (256.0_f64.mul_add(log2(level), rest) - own).abs();
+                    assert!(gap <= bound, "{x:?} at {key}: {level} and {rest} for {own}, {gap}");
+                    sums += 1;
+                }
+            }
+        }
+    }
+    println!("{lines} slopes of lines, {logarithms} of logarithms, whose sums {sums}, and {silent} silent");
+    assert!(
+        lines > 5000 && logarithms > 100 && silent > 500 && sums > 50,
+        "{lines}, {logarithms}, {silent}, {sums}"
     );
 }
 

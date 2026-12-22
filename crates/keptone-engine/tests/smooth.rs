@@ -19,6 +19,8 @@
 
 mod common;
 
+use core::f64::consts::TAU;
+
 use common::Random;
 use keptone_engine::compile::CompiledPatch;
 use keptone_engine::configuration::Configuration;
@@ -33,9 +35,10 @@ use keptone_engine::time::Instant;
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::{MinMax, cos2pi, exp2};
 use keptone_model::function::Function;
+use keptone_model::graph::Kind;
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
+use keptone_model::voice::{Algorithm, Curve, Value as Parameter, Wave};
 
 /// The engine's sample rate.
 const RATE: f64 = 48_000.0;
@@ -121,6 +124,44 @@ fn drawn_patch(random: &mut Random, algorithm: u8, wave: Wave, speed: f64) -> Pa
     patch
 }
 
+/// Gives a patch's operators keyboard level scalings drawn on their scales and
+/// beyond them, at output levels at which they take λ of MATH §3.2 through its
+/// limits, and velocity sensitivities that take their offsets to theirs, their
+/// envelopes lowered so that no gain is far above 1/2.
+fn scale(random: &mut Random, patch: &mut Patch) {
+    let curves = [
+        Curve::NegativeLinear,
+        Curve::NegativeExponential,
+        Curve::PositiveExponential,
+        Curve::PositiveLinear,
+    ];
+    for operator in &mut patch.voice.operators {
+        operator.envelope.levels = core::array::from_fn(|_| value(between(random, 25.0, 70.0)));
+        if random.one_in(6) {
+            continue;
+        }
+        operator.left_curve = curves[random.index(4)];
+        operator.right_curve = curves[random.index(4)];
+        // Beyond its scale a side that raises the level raises it without bound.
+        let depth = |random: &mut Random, curve: Curve| match (random.index(4), curve) {
+            (0, _) => 0.0,
+            (1, Curve::NegativeLinear | Curve::NegativeExponential) => between(random, 90.0, 300.0),
+            (1, _) => between(random, 96.0, 103.0),
+            _ => between(random, 0.0, 99.0),
+        };
+        operator.output_level = value(match random.index(4) {
+            0 => between(random, 0.0, 12.0),
+            1 => between(random, 95.0, 125.0),
+            _ => between(random, 30.0, 99.0),
+        });
+        let place = between(random, 15.0, 70.0);
+        operator.break_point = value(if random.one_in(2) { place.floor() } else { place });
+        operator.left_depth = value(depth(random, operator.left_curve));
+        operator.right_depth = value(depth(random, operator.right_curve));
+        operator.velocity_sensitivity = value(between(random, 0.0, 8.0).floor());
+    }
+}
+
 /// A voice's part: its settings and patches, which differ in their operators'
 /// levels, envelopes and pitch envelopes, its LFO the same in each.
 struct Rig {
@@ -133,8 +174,9 @@ struct Rig {
 }
 
 impl Rig {
-    /// A part drawn from a source.
-    fn drawn(random: &mut Random) -> Self {
+    /// A part drawn from a source, its levels' scaling key moving with its pitch
+    /// where `scaled` is set (MATH §2.6).
+    fn drawn(random: &mut Random, scaled: bool) -> Self {
         let mut settings = Settings::new();
         let choice = |random: &mut Random, one_in: u64| Value::Choice(u8::from(random.one_in(one_in)));
         for (name, value) in [
@@ -147,6 +189,7 @@ impl Rig {
             ("lfo.scope", Value::Choice(1)),
             ("eg.end_db", Value::Number(between(random, -110.0, -30.0))),
             ("param.level_glide_s", Value::Number(between(random, 2.0, 40.0) / RATE)),
+            ("scaling.key", Value::Choice(if scaled { 2 } else { 0 })),
         ] {
             assert!(
                 settings.set(settings::number_of(name).expect("a setting"), value),
@@ -162,7 +205,10 @@ impl Rig {
         let speed = exp2(between(random, 4.0, 10.2));
         let patches: Vec<CompiledPatch> = (0..3)
             .map(|_| {
-                let patch = drawn_patch(random, algorithm, wave, speed);
+                let mut patch = drawn_patch(random, algorithm, wave, speed);
+                if scaled {
+                    scale(random, &mut patch);
+                }
                 CompiledPatch::new(&patch, &Function::initial(), &configuration)
             })
             .collect();
@@ -179,11 +225,12 @@ impl Rig {
         }
     }
 
-    /// What a voice takes from it while one of its patches plays.
-    fn context(&self, index: usize) -> Context<'_> {
+    /// What a voice takes from it in a configuration while one of its patches
+    /// plays.
+    fn context<'r>(&'r self, configuration: &'r Configuration, index: usize) -> Context<'r> {
         Context {
             patch: &self.patches[index],
-            configuration: &self.configuration,
+            configuration,
             tuning: &self.tuning,
             series: None,
             lfo: &self.lfo,
@@ -198,21 +245,57 @@ impl Rig {
     }
 }
 
-/// A key-on, with none, a glide or a glissando to its key.
-fn key_on(voice: &mut Voice, at: Instant, random: &mut Random, nth: u64, context: &Context<'_>) {
-    let note = Note {
-        key: between(random, 36.0, 84.0).floor(),
-        velocity: 100.0,
-        per_note: 0.0,
-    };
-    let speed = portamento::speed(between(random, 0.02, 3.0)).expect("a glide");
-    let offset = between(random, -1.5, 1.5);
-    let portamento = match random.index(3) {
-        0 => Portamento::Still,
-        1 => Portamento::Glide(Glide::new(at, offset, speed, Unit::Octaves, RATE)),
-        _ => Portamento::Glissando(Glissando::new(at, 12.0 * offset, speed, RATE)),
-    };
-    voice.key_on(at, note, portamento, nth, context);
+/// What acts on a voice at a sample's instant.
+enum Act {
+    /// A key-on, with none, a glide or a glissando to its key.
+    On(Note, Portamento),
+    /// A key-off.
+    Off,
+    /// An operator switched on or off.
+    Switch(usize, bool),
+    /// Its part's patch changed for another.
+    Change(usize),
+}
+
+impl Act {
+    /// One drawn at an instant.
+    fn drawn(random: &mut Random, at: Instant) -> Self {
+        match random.index(5) {
+            0 => Self::note(random, at),
+            1 => Self::Off,
+            2 => Self::Switch(random.index(6), random.one_in(2)),
+            _ => Self::Change(random.index(3)),
+        }
+    }
+
+    /// Acts on a voice at an instant after its first note, the n-th sample's, in a
+    /// configuration, while one of its part's patches plays.
+    fn on(&self, voice: &mut Voice, (at, n): (Instant, u64), rig: &Rig, configuration: &Configuration, current: usize) {
+        let context = rig.context(configuration, current);
+        match *self {
+            Self::On(note, portamento) => voice.key_on(at, note, portamento, n, &context),
+            Self::Off => voice.key_off(at, &context),
+            Self::Switch(operator, on) => voice.switch(at, operator, on, &context),
+            Self::Change(next) => voice.change(at, &context, &rig.context(configuration, next)),
+        }
+    }
+
+    /// A key-on drawn at an instant.
+    fn note(random: &mut Random, at: Instant) -> Self {
+        let note = Note {
+            key: between(random, 36.0, 84.0).floor(),
+            velocity: 120.0,
+            per_note: 0.0,
+        };
+        let speed = portamento::speed(between(random, 0.02, 3.0)).expect("a glide");
+        let offset = between(random, -1.5, 1.5);
+        let portamento = match random.index(3) {
+            0 => Portamento::Still,
+            1 => Portamento::Glide(Glide::new(at, offset, speed, Unit::Octaves, RATE)),
+            _ => Portamento::Glissando(Glissando::new(at, 12.0 * offset, speed, RATE)),
+        };
+        Self::On(note, portamento)
+    }
 }
 
 /// A voice's output at so many samples into the last sample that it ran, its
@@ -260,108 +343,184 @@ fn tail(series: &[f64; POINTS]) -> f64 {
     series[POINTS - 6..].iter().map(|c| c.abs()).fold(0.0, f64::at_least)
 }
 
-/// Where a voice's output bends or jumps between two instants of the last
-/// sample that it ran, for a message: the half whose last coefficients are the
-/// larger, again and again, while they stand out.
-fn located(voice: &mut Voice, (mut a, mut b): (f64, f64), context: &Context<'_>) -> (f64, f64) {
-    while b - a > 1e-6 {
-        let middle = f64::midpoint(a, b);
-        let [left, right] = [(a, middle), (middle, b)].map(|(a, b)| {
-            let (center, half) = (f64::midpoint(a, b), 0.5 * (b - a));
-            tail(&coefficients(|x| {
-                output_within(voice, half.mul_add(x, center), context)
-            }))
-        });
-        if left.at_least(right) < 1e-15 {
-            break;
-        }
-        (a, b) = if left > right { (a, middle) } else { (middle, b) };
+/// How far a voice's output may lie from its value for its operators' gains and
+/// phases rounding, in units of the roundings of a gain relatively and of a phase
+/// in radians, from its operators' θ and g: each operator's output within its g
+/// times 1 and its modulators' outputs' own times 2π, the carriers' summed. An
+/// algorithm's modulators have the higher indices.
+fn magnified(values: &[(f64, f64); 6], context: &Context<'_>) -> f64 {
+    let graph = &context.patch.graph;
+    let mut errors = [0.0; 6];
+    for k in (0..6).rev() {
+        let modulators = graph.edges_to(k).iter().filter(|edge| edge.kind == Kind::Modulation);
+        let error: f64 = modulators.map(|edge| errors[edge.from]).sum();
+        errors[k] = values[k].1 * (1.0 + TAU * error);
     }
-    (a, b)
+    graph.carriers().iter().map(|&carrier| errors[carrier]).sum()
+}
+
+/// The Chebyshev coefficients of a voice's output between two instants of the last
+/// sample that it ran, where the last of them lie within a bound that the output's
+/// size midway gives; and where they do not, those of its halves, the worst that
+/// remains after three halvings, by which a smooth function's last coefficients
+/// fall by 2⁻³¹ each and those of one that bends or jumps somewhere within do not:
+/// the first piece's and the last's, each with its length, and the worst of all
+/// over its bound.
+fn resolved(voice: &mut Voice, (a, b): (f64, f64), context: &Context<'_>, within: f64, halvings: u32) -> Resolved {
+    let (middle, length) = (f64::midpoint(a, b), b - a);
+    let series = coefficients(|x| output_within(voice, middle + 0.5 * length * x, context));
+    // The last coefficients of a smooth stretch are its values' roundings
+    // averaged.
+    let mut values = [(0.0, 0.0); 6];
+    voice.within(middle, &mut values, context);
+    let size = magnified(&values, context);
+    let worst = tail(&series) / (within * U * size.at_least(1e-6));
+    if worst <= 1.0 || halvings == 0 {
+        return Resolved {
+            first: edge(&series, length, false),
+            last: edge(&series, length, true),
+            length,
+            size,
+            worst,
+            place: (a, b),
+        };
+    }
+    let one = resolved(voice, (a, middle), context, within, halvings - 1);
+    let other = resolved(voice, (middle, b), context, within, halvings - 1);
+    Resolved {
+        first: one.first,
+        last: other.last,
+        length: one.length.at_most(other.length),
+        size: one.size.at_least(other.size),
+        worst: one.worst.at_least(other.worst),
+        place: if one.worst > other.worst {
+            one.place
+        } else {
+            other.place
+        },
+    }
+}
+
+/// A voice's output between two instants, as [`resolved`] has it.
+struct Resolved {
+    /// Its value, its slope and its curvature at the earlier.
+    first: [f64; 3],
+    /// Those at the later.
+    last: [f64; 3],
+    /// The length of the shortest piece that gives them.
+    length: f64,
+    /// The largest size of its pieces ([`magnified`]).
+    size: f64,
+    /// The worst last coefficients over their bound.
+    worst: f64,
+    /// The piece whose they are.
+    place: (f64, f64),
 }
 
 /// What the test counts: the stretches between discontinuities and those too
-/// short to look at, the discontinuities compared, and the worst last
-/// coefficients and differences of jumps over their bounds.
+/// short to look at, the times that several discontinuities within a thousandth
+/// of a sample are looked at together, the discontinuities compared, and the worst
+/// last coefficients and differences of jumps over their bounds.
 #[derive(Default)]
 struct Tally {
     stretches: usize,
     short: usize,
+    clusters: usize,
     jumps: [usize; 3],
     worst: f64,
     apart: [f64; 3],
 }
 
 /// Checks the output of a voice over the last sample that it ran between the
-/// discontinuities that it found there and its ends, and at each of them.
-fn checked(voice: &mut Voice, from: Instant, context: &Context<'_>, tally: &mut Tally, what: &str) {
+/// discontinuities that it found there and its ends, and at each of them, its
+/// operators' gains and phases within so many u of themselves.
+fn checked(voice: &mut Voice, from: Instant, context: &Context<'_>, within: f64, tally: &mut Tally, what: &str) {
     let found = voice.found().to_vec();
     let mut edges = vec![(0.0, None)];
     for &(at, jump) in &found {
         edges.push((at.samples_since(from), Some(jump)));
     }
     edges.push((1.0, None));
-    let mut before: Option<([f64; 3], f64)> = None;
+    let mut before: Option<Resolved> = None;
+    // The jumps since the last stretch looked at, and the output's jet there taken
+    // through them, where they lie close to one another.
+    let mut across: Option<([f64; 3], f64, f64)> = None;
     for pair in edges.windows(2) {
         let [(a, jump), (b, _)] = pair else { unreachable!("two") };
-        let length = b - a;
-        if length < 1e-2 {
-            tally.short += usize::from(length > 0.0);
+        if let (Some(jump), Some((jet, last, _))) = (jump, &mut across) {
+            let passed = a - *last;
+            jet[0] += passed * (jet[1] + 0.5 * passed * jet[2]) + jump.value;
+            jet[1] += passed * jet[2] + jump.slope;
+            jet[2] += jump.curvature;
+            *last = *a;
+        }
+        if b - a < 1e-2 {
+            tally.short += usize::from(b > a);
             before = None;
             continue;
         }
-        let middle = f64::midpoint(*a, *b);
-        let series = coefficients(|x| output_within(voice, middle + 0.5 * length * x, context));
-        // The operators' θ and g lie within some tens of u of themselves, and a
-        // modulator's error reaches the next by its index, 2πg below 3 here; the
-        // last coefficients of a smooth stretch are such roundings averaged.
-        let mut values = [(0.0, 0.0); 6];
-        voice.within(middle, &mut values, context);
-        let size: f64 = values.iter().map(|(_, gain)| gain).sum();
-        let (last, bound) = (tail(&series), 32.0 * U * size.at_least(1e-6));
+        let now = resolved(voice, (*a, *b), context, within, 3);
         assert!(
-            last <= bound,
-            "{what} from {a} to {b}: last coefficients {last:e} > {bound:e} of {size:e}, a discontinuity in {:?} that \
-             is not found, {found:?}",
-            located(voice, (*a, *b), context)
+            now.worst <= 1.0,
+            "{what} from {a} to {b}: last coefficients {} times their bound of {:e}, a discontinuity in {:?} that is not \
+             found, {found:?}",
+            now.worst,
+            now.size,
+            now.place
         );
-        tally.worst = tally.worst.at_least(last / bound);
+        tally.worst = tally.worst.at_least(now.worst);
         tally.stretches += 1;
-        if let (Some(jump), Some((last, shortest))) = (jump, before) {
+        // Across several jumps less than a thousandth of a sample apart in all, the
+        // output's value moves by their sum and what its slope and curvature give,
+        // but for its third derivative there.
+        if before.is_none()
+            && let Some((jet, _, first)) = across.filter(|(_, _, first)| a - first < 1e-3)
+        {
+            let passed = a - first;
+            let error = (now.first[0] - jet[0]).abs();
+            let bound = 8.0 * within * U * now.size.at_least(1e-3) + 1e3 * passed * passed * passed;
+            assert!(
+                error <= bound,
+                "{what} across {first} to {a}: a value of {:e} against {:e}: {error:e} > {bound:e}, {found:?}",
+                now.first[0],
+                jet[0]
+            );
+            tally.clusters += 1;
+        }
+        across = Some((now.last, *b, *b));
+        if let (Some(jump), Some(before)) = (jump, before) {
             // A polynomial's edge magnifies its values' errors by N², N⁴ and
             // 4/L² at its derivatives.
-            let (first, shortest) = (edge(&series, length, false), shortest.at_most(length));
+            let shortest = now.length.at_most(before.length);
+            let largest = now.size.at_least(before.size).at_least(1e-3);
             let points = count(POINTS) * count(POINTS);
             let scales = [4.0, 2.0 * points / shortest, points * points / (shortest * shortest)];
             let got = [jump.value, jump.slope, jump.curvature];
             for part in 0..3 {
-                let (error, bound) = (
-                    (first[part] - last[part] - got[part]).abs(),
-                    64.0 * U * size.at_least(1e-3) * scales[part],
-                );
+                let expected = now.first[part] - before.last[part];
+                let (error, bound) = ((expected - got[part]).abs(), 2.0 * within * U * largest * scales[part]);
                 assert!(
                     error <= bound,
-                    "{what} at {a}, part {part}: a jump of {:e} against {:e}: {error:e} > {bound:e}",
+                    "{what} at {a}, part {part}: a jump of {:e} against {expected:e}: {error:e} > {bound:e}",
                     got[part],
-                    first[part] - last[part]
                 );
                 tally.apart[part] = tally.apart[part].at_least(error / bound);
                 tally.jumps[part] += usize::from(got[part].abs() > bound);
             }
         }
-        before = Some((edge(&series, length, true), length));
+        before = Some(now);
     }
 }
 
-#[test]
-fn between_its_discontinuities_a_voice_s_output_is_smooth() {
-    let mut random = Random(0x736d_6f6f_7468);
+/// Runs voices drawn from a source, their levels' scaling keys moving with their
+/// pitches where `scaled` is set, over 90 samples each with key events, switches
+/// and changes among them, and checks each sample ([`checked`]).
+fn run(seed: u64, scaled: bool, voices: usize, within: f64) -> Tally {
+    let mut random = Random(seed);
     let mut tally = Tally::default();
-    // A debug build's voices are some twenty times slower.
-    let voices = if cfg!(debug_assertions) { 24 } else { 240 };
     for case in 0..voices {
-        let rig = Rig::drawn(&mut random);
-        let mut voice = Voice::new(
+        let rig = Rig::drawn(&mut random, scaled);
+        let voice = Voice::new(
             6,
             rig.configuration.max_pieces,
             0,
@@ -370,43 +529,50 @@ fn between_its_discontinuities_a_voice_s_output_is_smooth() {
             Instant::at(0),
         )
         .expect("memory");
+        // Beside it one that looks for no discontinuity, which sounds the same, bit
+        // for bit.
+        let mut unreached = rig.configuration;
+        unreached.reach = 0;
+        let configurations = [&rig.configuration, &unreached];
+        let mut pair = [voice.clone(), voice];
         let mut current = 0;
-        key_on(&mut voice, Instant::at(0), &mut random, 0, &rig.context(current));
-        voice.output(Instant::at(0), &rig.context(current));
+        let first = Act::note(&mut random, Instant::at(0));
+        for (voice, configuration) in pair.iter_mut().zip(configurations) {
+            first.on(voice, (Instant::at(0), 0), &rig, configuration, current);
+            voice.output(Instant::at(0), &rig.context(configuration, current));
+        }
         for n in 1..=90_u64 {
             let (from, at) = (Instant::at(n - 1), Instant::at(n));
-            voice.advance(from, &rig.context(current));
-            checked(
-                &mut voice,
-                from,
-                &rig.context(current),
-                &mut tally,
-                &format!("voice {case} at {n}"),
-            );
-            if random.one_in(25) {
-                match random.index(5) {
-                    0 => key_on(&mut voice, at, &mut random, n, &rig.context(current)),
-                    1 => voice.key_off(at, &rig.context(current)),
-                    2 => {
-                        let (operator, on) = (random.index(6), random.one_in(2));
-                        voice.switch(at, operator, on, &rig.context(current));
-                    }
-                    _ => {
-                        let next = random.index(3);
-                        voice.change(at, &rig.context(current), &rig.context(next));
-                        current = next;
-                    }
+            for (voice, configuration) in pair.iter_mut().zip(configurations) {
+                voice.advance(from, &rig.context(configuration, current));
+            }
+            let what = format!("voice {case} at {n}");
+            let context = rig.context(&rig.configuration, current);
+            checked(&mut pair[0], from, &context, within, &mut tally, &what);
+            let act = random.one_in(25).then(|| Act::drawn(&mut random, at));
+            for (voice, configuration) in pair.iter_mut().zip(configurations) {
+                if let Some(act) = &act {
+                    act.on(voice, (at, n), &rig, configuration, current);
                 }
             }
-            voice.output(at, &rig.context(current));
+            if let Some(Act::Change(next)) = act {
+                current = next;
+            }
+            let outputs = [0, 1].map(|index| {
+                let output = pair[index].output(at, &rig.context(configurations[index], current));
+                let each: Vec<u64> = pair[index].outputs().iter().map(|output| output.to_bits()).collect();
+                (output.to_bits(), each)
+            });
+            assert_eq!(outputs[0], outputs[1], "{what}");
         }
     }
     println!(
-        "{} stretches between discontinuities, {} too short to look at, the worst last coefficients {:.3} of their \
-         bound; {} jumps of the output, {} of its slope and {} of its curvature above their bounds, the worst apart \
-         {:.3}, {:.3} and {:.3} of them",
+        "{} stretches between discontinuities, {} too short to look at, {} times several within a thousandth of a \
+         sample, the worst last coefficients {:.3} of their bound; {} jumps of the output, {} of its slope and {} of its \
+         curvature above their bounds, the worst apart {:.3}, {:.3} and {:.3} of them",
         tally.stretches,
         tally.short,
+        tally.clusters,
         tally.worst,
         tally.jumps[0],
         tally.jumps[1],
@@ -420,5 +586,30 @@ fn between_its_discontinuities_a_voice_s_output_is_smooth() {
         "{} stretches of {voices} voices, jumps {:?}",
         tally.stretches,
         tally.jumps
+    );
+    tally
+}
+
+/// So many voices in a release build, whose voices are some twenty times faster
+/// than a debug build's, which takes a tenth.
+fn voices(count: usize) -> usize {
+    if cfg!(debug_assertions) { count / 10 } else { count }
+}
+
+#[test]
+fn between_its_discontinuities_a_voice_s_output_is_smooth() {
+    run(0x736d_6f6f_7468, false, voices(240), 32.0);
+}
+
+#[test]
+fn between_its_discontinuities_a_voice_whose_scaling_key_moves_is_smooth() {
+    // Under `scaling.key = pitch` (MATH §2.6) every operator's offset moves with
+    // the pitch through the corners of its keyboard level scaling, its limits and
+    // the logarithm to silence below λ = 1 (§3.2), jumping where the pitch does.
+    let tally = run(0x7363_616c_6564, true, voices(240), 512.0);
+    assert!(
+        tally.clusters >= voices(240) / 48,
+        "{} times several discontinuities close by",
+        tally.clusters
     );
 }

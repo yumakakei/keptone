@@ -59,6 +59,14 @@ use super::{FLOOR, KNEE, RateLaw, attack, attack_progress, attack_slopes_below, 
 pub use corners::{CORNERS, Corner, Cut, OffsetRamp};
 use corners::{Course, Finder, Reached};
 
+/// The offset O at which the envelope of an operator that is silent runs, its
+/// level λ at or below 0 (MATH §3.2): every level of an envelope lies there
+/// below the floor of MATH §4.6, as it does at any O below 400, so that its segments
+/// take the floor's timing, as the DX7's do for an operator so far down
+/// (§4.6), and an offset that a moving scaling key raises later (§2.6) moves
+/// its levels as a live change of O does (§4.7).
+pub const SILENT: f64 = 0.0;
+
 /// The most segments that end within one sample: segments 0, 1 and 2 to the
 /// hold, or segment 3 to the rest, and one more for a key-on's.
 pub const ENDS: usize = 4;
@@ -462,7 +470,7 @@ impl Envelope {
         (from, to): (Instant, Instant),
         key: f64,
         (parameters, settings): (&Parameters, &Settings),
-        offset: &impl Fn(Instant) -> f64,
+        offset: &impl Fn(Instant) -> Option<f64>,
         ends: &mut impl FnMut(End),
         mut finder: Option<&mut Finder<'_>>,
     ) {
@@ -476,7 +484,7 @@ impl Envelope {
                 break;
             };
             let Some(finder) = finder.as_deref_mut() else {
-                if let Some(end) = self.next(parameters, settings, key, offset(at)) {
+                if let Some(end) = self.next(parameters, settings, key, offset(at).unwrap_or(SILENT)) {
                     ends(end);
                 }
                 continue;
@@ -660,6 +668,7 @@ impl Envelope {
         offset: impl Fn(Instant) -> f64,
         mut ends: impl FnMut(End),
     ) {
+        let offset = |at| Some(offset(at));
         self.over((from, keys), (parameters, settings), &offset, &mut ends, None);
     }
 
@@ -672,7 +681,7 @@ impl Envelope {
         &mut self,
         (from, keys): (Instant, &Keys),
         (parameters, settings): (&Parameters, &Settings),
-        offset: &impl Fn(Instant) -> f64,
+        offset: &impl Fn(Instant) -> Option<f64>,
         ends: &mut impl FnMut(End),
         finder: Option<&mut Finder<'_>>,
     ) -> bool {
@@ -709,7 +718,7 @@ impl Envelope {
         from: Instant,
         keys: &Keys,
         (parameters, settings): (&Parameters, &Settings),
-        offset: &impl Fn(Instant) -> f64,
+        offset: &impl Fn(Instant) -> Option<f64>,
         found: &mut [Option<End>; ENDS],
         mut finder: Option<&mut Finder<'_>>,
     ) -> bool {
@@ -774,7 +783,7 @@ impl Envelope {
                                 .end(self, at, (parameters, settings, reached), (speed, after), offset)
                                 .map(|(end, _)| end)
                         } else {
-                            self.finish(at, parameters, settings, reached, offset(at))
+                            self.finish(at, parameters, settings, reached, offset(at).unwrap_or(SILENT))
                         };
                         self.freeze(at);
                         count += 1;
@@ -798,7 +807,7 @@ impl Envelope {
         keys: &Keys,
         parameters: &Parameters,
         settings: &Settings,
-        offset: &impl Fn(Instant) -> f64,
+        offset: &impl Fn(Instant) -> Option<f64>,
         found: &mut [Option<End>; ENDS],
     ) {
         self.freeze(from);
@@ -840,7 +849,8 @@ impl Envelope {
                         taken = (taken + left / whole).at_most(1.0);
                         let at = instant_after(from, start + taken * length);
                         self.add(left);
-                        found[ended] = self.finish(at, parameters, settings, at_nodes[1], offset(at));
+                        let offset = offset(at).unwrap_or(SILENT);
+                        found[ended] = self.finish(at, parameters, settings, at_nodes[1], offset);
                         self.freeze(at);
                         ended += 1;
                     }

@@ -13,7 +13,9 @@
 //! attack reaches its target and where an attack passes its knee; where its
 //! speed ρ/fₑ or that speed's slope in time changes, its rates' key turning,
 //! jumping or crossing a corner of ρ (§4.7); and where its operator's T crosses
-//! the end level of `eg.end_db`, below which its gain is 0 (§4.6).
+//! the end level of `eg.end_db`, below which its gain is 0 (§4.6), its offset
+//! holding still or moved by a change's ramp and by its scaling key ([`Cut`]). The
+//! corners of the offset itself lie where its slides meet ([`crate::slide`]).
 //!
 //! The envelope finds them as it runs the sample, which leaves the run as it is,
 //! bit for bit ([`Envelope::run_with_corners`]): in closed form where its rates'
@@ -27,15 +29,19 @@
 //! which T is monotone, so that each is found once whatever the roundings
 //! ([`Cut`]).
 
-use keptone_math::MinMax;
+use core::f64::consts::LN_2;
+
+use keptone_math::{MinMax, exp2};
 
 use crate::binary64::finite;
 use crate::jet::Jet;
+use crate::level::{Faint, Grade};
 use crate::pieces::{Budget, Keys};
+use crate::slide::{Slide, Slides};
 use crate::time::Instant;
 
 use super::super::progress::Stretch;
-use super::{ENDS, End, Envelope, Parameters, Settings, Side, Stage, instant_after};
+use super::{ENDS, End, Envelope, Parameters, SILENT, Settings, Side, Stage, instant_after};
 
 /// The corners of an envelope's level that its search gives within one sample
 /// (MATH §10.10), at most, beside one for each piece that its rates' key may
@@ -90,55 +96,151 @@ pub struct Corner {
 
 /// The end level of `eg.end_db` as the corners of an operator's envelope take
 /// it over a sample (MATH §4.6, §10.10): the level below which the operator's
-/// gain is 0, and the ramp that moves its offset there, where a change made one.
+/// gain is 0, and what moves its offset there, the ramp that a change made and
+/// its scaling key, where that moves with the pitch.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Cut {
+pub struct Cut<'a> {
     /// The end level.
     pub level: f64,
-    /// The ramp of the operator's offset, none where the offset holds still.
+    /// The ramp of the operator's offset, none where no change's is under way.
     pub ramp: Option<OffsetRamp>,
+    /// The slides of its offset over the sample, none where its scaling key holds
+    /// still or moves none of it.
+    pub slides: Option<Slides<'a>>,
 }
 
-/// A ramp of an operator's offset O that a change made (MATH §4.7): O moves
-/// linearly up to its end and holds still from there on, or the operator falls
-/// silent there.
+/// A ramp of an operator's offset O that a change made (MATH §4.7): O is what the
+/// new parameters give less what is left of the ramp's difference, which falls
+/// linearly to 0 at its end; or O goes along the ramp alone, up to its target
+/// there, where the operator falls silent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OffsetRamp {
-    /// O's slope up to its end, in steps a sample.
+    /// O's slope up to its end, in steps a sample, beside what the slides give.
     pub slope: f64,
+    /// What is left of its difference at the sample's start.
+    pub left: f64,
     /// Its end, none where that lies beyond the samples that an instant counts.
     pub end: Option<Instant>,
     /// O just before its end, the ramp's target.
     pub target: f64,
-    /// Whether the operator falls silent at its end.
+    /// Whether O goes along it alone, whatever the new parameters give, the
+    /// operator falling silent at its end, or where slides are given, its offset
+    /// taking there what they give.
     pub silent: bool,
 }
 
-impl Cut {
-    /// It as it holds from an instant on: with no ramp from the ramp's end on,
-    /// and none where the operator falls silent there.
-    fn since(&self, at: Instant) -> Option<Self> {
-        match self.ramp {
-            Some(ramp) if ramp.end.is_some_and(|end| end <= at) => (!ramp.silent).then_some(Self {
-                ramp: None,
-                level: self.level,
-            }),
-            _ => Some(*self),
+impl<'a> Cut<'a> {
+    /// Whether a ramp or its scaling key moves the offset at some instant of the
+    /// sample.
+    const fn goes(&self) -> bool {
+        self.ramp.is_some() || self.slides.is_some()
+    }
+
+    /// It as it holds from an instant on: with no ramp from the ramp's end on and
+    /// without the slides that have ended by then, and none where the operator
+    /// falls silent there for good; and whether the offset may have jumped since,
+    /// its scaling key jumping or a ramp that it goes along alone ending, where
+    /// slides are given.
+    fn since(&self, at: Instant) -> (Option<Self>, bool) {
+        let ended = self.ramp.filter(|ramp| ramp.end.is_some_and(|end| end <= at));
+        let ramp = if ended.is_some() { None } else { self.ramp };
+        let silent = ended.is_some_and(|ramp| ramp.silent);
+        let Some(slides) = self.slides else {
+            let lasts = (!silent).then_some(Self { ramp, ..*self });
+            return (lasts, false);
+        };
+        let left = slides.since(at);
+        let gone = slides.slides.len() - left.slides.len();
+        let jumps = slides.slides.iter().skip(1).take(gone).any(|slide| slide.jumps);
+        let since = Self {
+            level: self.level,
+            ramp,
+            slides: Some(left),
+        };
+        (Some(since), silent || jumps)
+    }
+
+    /// O at an instant that its first slide holds, none where the operator is
+    /// silent: what its law gives there by the slide's key, less what is left of
+    /// its ramp ([`Slides::offset`]), or where it is not given so, or goes along a
+    /// ramp alone, what `offset` gives.
+    fn offset(&self, at: Instant, offset: &impl Fn(Instant) -> Option<f64>) -> Option<f64> {
+        let alone = self.ramp.is_some_and(|ramp| ramp.silent);
+        match self.slides.filter(|_| !alone).and_then(|slides| slides.offset(at)) {
+            Some(law) => law.map(|law| finite(law - self.left(at))),
+            None => offset(at),
         }
     }
 
-    /// O just before an instant, given O there: the ramp's target at its end.
-    fn before(&self, at: Instant, there: f64) -> f64 {
-        match self.ramp {
-            Some(ramp) if ramp.end == Some(at) => ramp.target,
-            _ => there,
+    /// What is left of its ramp's difference at an instant, 0 without one, where
+    /// slides are given.
+    fn left(&self, at: Instant) -> f64 {
+        match (self.ramp, self.slides) {
+            (Some(ramp), Some(slides)) => finite((-ramp.slope).mul_add(at.samples_since(slides.from), ramp.left)),
+            _ => 0.0,
         }
     }
 
-    /// O's slope while its ramp moves it, 0 without one.
-    fn slope(&self) -> f64 {
-        self.ramp.map_or(0.0, |ramp| ramp.slope)
+    /// The first instant strictly between two at which its ramp ends or one of
+    /// its slides does.
+    fn stop(&self, from: Instant, to: Instant) -> Option<Instant> {
+        let ending = self.ramp.and_then(|ramp| ramp.end);
+        let turning = self.slides.and_then(|slides| slides.turn());
+        let stops = [ending, turning].into_iter().flatten();
+        stops
+            .filter(|&at| at > from && at < to)
+            .reduce(|one, other| if other < one { other } else { one })
     }
+
+    /// The slide by which O goes from the instant that it is taken from, none
+    /// where it goes along a ramp alone, with the instant's samples from the
+    /// sample's start.
+    fn slide(&self, at: Instant) -> Option<(&'a Slide, f64)> {
+        let slides = self.slides?;
+        if self.ramp.is_some_and(|ramp| ramp.silent) {
+            return None;
+        }
+        Some((slides.first()?, at.samples_since(slides.from)))
+    }
+
+    /// O's slope at an instant: its ramp's and its slide's.
+    fn slope(&self, at: Instant) -> f64 {
+        let ramp = self.ramp.map_or(0.0, |ramp| ramp.slope);
+        match self.slide(at) {
+            Some((slide, samples)) => finite(ramp + slide.slope_at(samples)),
+            None => ramp,
+        }
+    }
+
+    /// Whether its ramp or its slide moves O.
+    fn moves(&self, at: Instant) -> bool {
+        self.ramp.is_some_and(|ramp| ramp.slope != 0.0) || self.slide(at).is_some_and(|(slide, _)| slide.moves())
+    }
+
+    /// The magnitudes, in steps, by whose roundings O moves at an instant beside
+    /// its own: the scaling key's, 8 of its parts', times O's slope in the key.
+    fn grain(&self, at: Instant) -> f64 {
+        self.slide(at).map_or(0.0, |(slide, samples)| {
+            let (key, _) = slide.key_at(samples);
+            let rise = slide.grade.slopes(key).map_or(0.0, |(rise, _)| rise.abs());
+            finite(rise * finite(8.0 * (key.abs() + 64.0)))
+        })
+    }
+}
+
+/// What the search of the crossings asks of T between two instants, its values
+/// at them given apart: a bound of its second derivative there, and its slope
+/// midway. Where λ lies between 0 and 1 they are those of another number, which
+/// lies at or above 0 where T lies at or above the end level
+/// ([`Finder::faint`]).
+#[derive(Debug, Clone, Copy)]
+struct Bending {
+    /// The values at the two instants.
+    ends: [f64; 2],
+    /// The bound.
+    bend: f64,
+    /// The slope midway.
+    moving: f64,
 }
 
 /// An instant, and the progress that a piece of law has made by it.
@@ -262,10 +364,13 @@ impl Course<'_> {
 /// sounds from there on.
 pub(super) struct Finder<'a> {
     /// The end level, none where it is not given or the operator has fallen
-    /// silent.
-    cut: Option<Cut>,
+    /// silent for good.
+    cut: Option<Cut<'a>>,
     /// Whether the operator sounds, T lying at or above the end level.
     sounds: bool,
+    /// T less the end level at the last instant at which it was taken for the
+    /// crossings, where nothing has jumped there since.
+    left: Option<(Instant, f64)>,
     /// The last stretch, at whose end the next one starts, none where no
     /// stretch of the sample came before or a segment has ended since.
     last: Option<Stretch>,
@@ -290,36 +395,72 @@ impl Finder<'_> {
         (self.visit)(corner);
     }
 
-    /// Comes to an instant, at or after the end of the offset's ramp from there
-    /// on where it lies there ([`Cut::since`]).
-    fn since(&mut self, at: Instant) {
-        if let Some(cut) = self.cut {
-            self.cut = cut.since(at);
-            self.sounds = self.sounds && self.cut.is_some();
-        }
+    /// Comes to an instant, at which an envelope's piece of law has made a
+    /// progress: from there on its offset's ramp is over where it ends there and
+    /// its slides that end there are gone ([`Cut::since`]), and the operator
+    /// sounds as T there says where its offset may have jumped, T going on by
+    /// itself elsewhere, and no more where it falls silent.
+    fn come(&mut self, envelope: &Envelope, there: Reached, offset: &impl Fn(Instant) -> Option<f64>) {
+        let Some(cut) = self.cut.as_ref().filter(|cut| cut.goes()) else {
+            return;
+        };
+        let (since, jumps) = cut.since(there.at);
+        self.cut = since;
+        self.sounds = if jumps {
+            self.left = None;
+            self.heard(envelope, there.progress, self.offset(there.at, offset))
+        } else {
+            self.sounds && since.is_some()
+        };
+    }
+
+    /// Whether the offset may jump at an instant that it comes to ([`Cut::since`]).
+    fn leaps(&self, at: Instant) -> bool {
+        self.cut.as_ref().is_some_and(|cut| cut.goes() && cut.since(at).1)
+    }
+
+    /// O at an instant from the last that it has come to, up to where its offset
+    /// next jumps ([`Cut::offset`]).
+    fn offset(&self, at: Instant, offset: &impl Fn(Instant) -> Option<f64>) -> Option<f64> {
+        self.cut
+            .as_ref()
+            .map_or_else(|| offset(at), |cut| cut.offset(at, offset))
     }
 
     /// O on either side of an instant, the two the same but at the end of its
-    /// ramp.
-    fn sides(&self, at: Instant, offset: &impl Fn(Instant) -> f64) -> [f64; 2] {
-        let there = offset(at);
-        [self.cut.map_or(there, |cut| cut.before(at, there)), there]
+    /// ramp, whose target it comes to there, and where its scaling key jumps, none
+    /// where the operator is silent.
+    fn sides(&self, at: Instant, offset: &impl Fn(Instant) -> Option<f64>) -> [Option<f64>; 2] {
+        let Some(cut) = self.cut.as_ref().filter(|cut| cut.goes()) else {
+            return [offset(at); 2];
+        };
+        let (since, jumps) = cut.since(at);
+        let after = since.map_or_else(|| offset(at), |cut| cut.offset(at, offset));
+        let before = match cut.ramp.filter(|ramp| ramp.end == Some(at)) {
+            Some(ramp) if ramp.silent || !jumps => Some(ramp.target),
+            _ if jumps => cut.offset(at, offset),
+            _ => after,
+        };
+        [before, after]
     }
 
     /// Whether the operator sounds just before an instant and just after it,
     /// where T crosses no level there: it falls silent at the end of a ramp to
     /// silence. None where no end level is given.
     fn sounding(&self, at: Instant) -> Option<[bool; 2]> {
-        let cut = self.cut?;
-        Some([self.sounds, self.sounds && cut.since(at).is_some()])
+        let cut = self.cut.as_ref()?;
+        let lasts = !cut.goes() || cut.since(at).0.is_some();
+        Some([self.sounds, self.sounds && lasts])
     }
 
     /// Whether the operator sounds where an envelope's piece of law has made a
     /// progress, at an offset O: T at or above the end level, false where that
-    /// is not given.
-    fn heard(&self, envelope: &Envelope, progress: f64, offset: f64) -> bool {
+    /// is not given and where the operator is silent.
+    fn heard(&self, envelope: &Envelope, progress: f64, offset: Option<f64>) -> bool {
+        let level = offset.and_then(|offset| envelope.value(progress, offset));
         self.cut
-            .is_some_and(|cut| envelope.value(progress, offset).is_some_and(|level| level >= cut.level))
+            .as_ref()
+            .is_some_and(|cut| level.is_some_and(|level| level >= cut.level))
     }
 
     /// A corner of an envelope's piece of law where it has made a progress along
@@ -329,55 +470,56 @@ impl Finder<'_> {
         envelope: &Envelope,
         course: &Course<'_>,
         there: Reached,
-        [before, after]: [f64; 2],
+        [before, after]: [Option<f64>; 2],
         sounds: Option<[bool; 2]>,
     ) -> Corner {
         let speed = course.speed(envelope, there.at);
         Corner {
             at: there.at,
-            before: envelope.jet_by(there.progress, before, Side::Before, speed),
-            after: envelope.jet_by(there.progress, after, Side::After, speed),
+            before: before.and_then(|offset| envelope.jet_by(there.progress, offset, Side::Before, speed)),
+            after: after.and_then(|offset| envelope.jet_by(there.progress, offset, Side::After, speed)),
             sounds,
         }
     }
 
     /// Takes an envelope's piece of law from one instant to a later one along a
     /// course, giving its corners between them ([`Envelope::inside`]): up to
-    /// the end of its offset's ramp, where that lies between them, and from
-    /// there on with the offset holding still or, where the operator falls
-    /// silent, with no end level to cross.
+    /// each instant between them at which its offset's ramp or one of its slides
+    /// ends, and from there on as its offset goes from there, a corner there too
+    /// where the operator's sounding changes as its offset jumps.
     pub(super) fn pass(
         &mut self,
         envelope: &Envelope,
         course: &Course<'_>,
         (from, to): (Reached, Reached),
-        offset: &impl Fn(Instant) -> f64,
+        offset: &impl Fn(Instant) -> Option<f64>,
     ) {
-        let ending = self
-            .cut
-            .and_then(|cut| cut.ramp)
-            .and_then(|ramp| ramp.end)
-            .filter(|&end| end > from.at && end < to.at);
-        let Some(ending) = ending else {
-            self.along(envelope, course, (from, to), offset);
-            return;
-        };
-        let there = course.reached(envelope, ending);
-        self.along(envelope, course, (from, there), offset);
-        self.since(ending);
-        self.along(envelope, course, (there, to), offset);
+        let mut left = from;
+        while let Some(stop) = self.cut.as_ref().and_then(|cut| cut.stop(left.at, to.at)) {
+            let there = course.reached(envelope, stop);
+            self.along(envelope, course, (left, there), offset);
+            let sides = self.leaps(stop).then(|| self.sides(stop, offset));
+            let sounded = self.sounds;
+            self.come(envelope, there, offset);
+            if let Some(sides) = sides.filter(|_| self.sounds != sounded) {
+                let sounds = Some([sounded, self.sounds]);
+                self.give(Self::corner(envelope, course, there, sides, sounds));
+            }
+            left = there;
+        }
+        self.along(envelope, course, (left, to), offset);
     }
 
     /// [`Finder::pass`] between two instants between which no ramp of the offset
-    /// ends: where an attack passes its knee and where a fall or an attack
-    /// reaches its target, in their order, and the crossings of the end level
-    /// up to each and to the later instant.
+    /// ends and none of its slides: where an attack passes its knee and where a
+    /// fall or an attack reaches its target, in their order, and the crossings of
+    /// the end level up to each and to the later instant.
     fn along(
         &mut self,
         envelope: &Envelope,
         course: &Course<'_>,
         (from, to): (Reached, Reached),
-        offset: &impl Fn(Instant) -> f64,
+        offset: &impl Fn(Instant) -> Option<f64>,
     ) {
         let law = envelope.piece.law;
         let reached = |progress: f64| course.when(envelope, progress, (from, to));
@@ -398,44 +540,50 @@ impl Finder<'_> {
     }
 
     /// Takes whether the operator sounds from one instant to a later one, between
-    /// which T goes by one branch of its law and its offset along a line,
-    /// giving each crossing of the end level between them, `last` the offset
-    /// just before the later one.
+    /// which T goes by one branch of its law and its offset by one ramp and one
+    /// slide, giving each crossing of the end level between them, `last` the
+    /// offset just before the later one.
     ///
     /// Where the offset holds still, T is monotone between them, and it has
     /// crossed the level where the operator sounds at the later and not at the
-    /// earlier, or the other way round. While a ramp moves it T may turn, and
-    /// the time between them is halved, each part in turn, until T either lies
-    /// on one side of the level throughout or is monotone ([`Finder::halved`]).
+    /// earlier, or the other way round. While a ramp or its scaling key moves it T
+    /// may turn, and the time between them is halved, each part in turn, until T
+    /// either lies on one side of the level throughout or is monotone
+    /// ([`Finder::halved`]).
     fn cross(
         &mut self,
         envelope: &Envelope,
         course: &Course<'_>,
         (from, to): (Reached, Reached),
-        last: f64,
-        offset: &impl Fn(Instant) -> f64,
+        last: Option<f64>,
+        offset: &impl Fn(Instant) -> Option<f64>,
     ) {
         let Some(cut) = self.cut else {
             return;
         };
-        let lying = |there: Reached, offset: f64| {
-            let level = envelope.value(there.progress, offset);
+        let offset = &|at| if cut.goes() { cut.offset(at, offset) } else { offset(at) };
+        let lying = |there: Reached, offset: Option<f64>| {
+            let level = offset.and_then(|offset| envelope.value(there.progress, offset));
             (there, level.map_or(f64::MIN, |level| finite(level - cut.level)))
         };
         let right = lying(to, last);
-        if cut.slope() == 0.0 {
+        let known = self.left.replace((to.at, right.1)).filter(|(at, _)| *at == from.at);
+        let first = || match known {
+            Some((_, gap)) => (from, gap),
+            None => lying(from, offset(from.at)),
+        };
+        if !(cut.goes() && cut.moves(from.at)) {
             if (right.1 >= 0.0) != self.sounds {
-                let left = lying(from, offset(from.at));
-                self.crossed(envelope, course, (left, right), offset, &lying);
+                self.crossed(envelope, course, (first(), right), offset, &lying);
             }
             return;
         }
-        let (mut left, mut right) = (lying(from, offset(from.at)), right);
+        let (mut left, mut right) = (first(), right);
         let mut ends = [right; HALVINGS];
         let mut depth = 0;
         loop {
             if depth < HALVINGS
-                && let Some(middle) = self.halved(envelope, course, (left, right), cut.slope())
+                && let Some(middle) = self.halved(envelope, course, (left, right))
             {
                 ends[depth] = right;
                 depth += 1;
@@ -455,40 +603,115 @@ impl Finder<'_> {
     }
 
     /// The instant midway between two, where T may cross the end level more than
-    /// once between them while a ramp moves the offset at a slope: none where
-    /// it lies on one side of the level at both, farther from it than M·L²/8,
-    /// which it leaves the line between its values there by at most, M a bound of
-    /// |T″| between them and L the samples from one to the other; none where it
-    /// is monotone, |T′| midway at least M·L/2, by which it changes at most up to
-    /// either; and none where no halving is left, T then taken as monotone. T″ is
-    /// the law's curvature in its progress times the speed's square and its slope
-    /// times the speed's, each largest in magnitude at the earlier instant, as an
-    /// attack's below its knee fall toward it, a fall's and an attack's from there
-    /// on holding still.
-    fn halved(
-        &mut self,
-        envelope: &Envelope,
-        course: &Course<'_>,
-        (left, right): (Lying, Lying),
-        slope: f64,
-    ) -> Option<Reached> {
+    /// once between them while a ramp or its scaling key moves the offset: none
+    /// where it lies on one side of the level at both, farther from it than
+    /// M·L²/8, which it leaves the line between its values there by at most, M a
+    /// bound of |T″| between them and L the samples from one to the other; none
+    /// where it is monotone, |T′| midway at least M·L/2, by which it changes at
+    /// most up to either; and none where no halving is left, T then taken as
+    /// monotone.
+    ///
+    /// T″ is the law's curvature in its progress times the speed's square and its
+    /// slope times the speed's, each largest in magnitude at the earlier instant,
+    /// as an attack's below its knee fall toward it, a fall's and an attack's from
+    /// there on holding still, and the offset's slope in its key times the key's
+    /// second derivative, which has a bound of its own ([`Slide::curvature`]).
+    /// Where λ lies between 0 and 1 the same is asked of another number
+    /// ([`Finder::faint`]).
+    fn halved(&mut self, envelope: &Envelope, course: &Course<'_>, (left, right): (Lying, Lying)) -> Option<Reached> {
+        let cut = self.cut?;
         let law = envelope.piece.law;
         let (_, rising, bending) = law.jet(left.0.progress, Side::After)?;
         let span = right.0.at.samples_since(left.0.at);
         let (speed, quickening) = course.fastest(envelope, left.0.at, right.0.at);
         let bend = finite(bending.abs() * finite(speed * speed));
-        let bend = finite(finite(bend + finite(rising.abs() * quickening)) * MARGIN);
-        let nearest = left.1.abs().at_most(right.1.abs());
-        if (left.1 >= 0.0) == (right.1 >= 0.0) && nearest >= finite(finite(bend * span) * span) / 8.0 {
+        let bend = finite(bend + finite(rising.abs() * quickening));
+        let sided = (left.1 >= 0.0) == (right.1 >= 0.0);
+        // Whether it leaves the line between its values at the two by less than
+        // they lie from 0, on one side of it.
+        let apart = |[one, other]: [f64; 2], bend: f64| {
+            sided && one.abs().at_most(other.abs()) >= finite(finite(bend * span) * span) / 8.0
+        };
+        let slide = cut.slide(left.0.at);
+        let turning = slide.map_or(0.0, |(slide, samples)| slide.curvature(samples, samples + span));
+        let (bend, faint) = match slide.map(|(slide, _)| (slide, slide.grade)) {
+            Some((_, Grade::Line(slope))) => (finite(bend + finite(slope.abs() * turning)), None),
+            Some((slide, Grade::Faint(faint))) => (bend, Some((slide, faint))),
+            Some((_, Grade::Silent)) | None => (bend, None),
+        };
+        let bend = finite(bend * MARGIN);
+        if faint.is_none() && apart([left.1, right.1], bend) {
             return None;
         }
         let middle = course.reached(envelope, left.0.at.after(0.5 * span)?);
         let (_, rising, _) = law.jet(middle.progress, Side::After)?;
-        let moving = finite(finite(rising * course.speed(envelope, middle.at).0) + slope);
-        if moving.abs() >= finite(bend * span) / 2.0 || !self.halvings.take_part() {
+        let moving = finite(rising * course.speed(envelope, middle.at).0);
+        let bending = match faint {
+            None => Bending {
+                ends: [left.1, right.1],
+                bend,
+                moving: finite(moving + cut.slope(middle.at)),
+            },
+            Some((slide, faint)) => {
+                let there = [left.0, middle, right.0];
+                Self::faint(envelope, &cut, (slide, &faint), there, (moving, bend, turning))?
+            }
+        };
+        let monotone = bending.moving.abs() >= finite(bending.bend * span) / 2.0;
+        if apart(bending.ends, bending.bend) || monotone || !self.halvings.take_part() {
             return None;
         }
         Some(middle)
+    }
+
+    /// What [`Finder::halved`] asks of T where λ lies between 0 and 1, whose
+    /// logarithm has no bound as λ nears 0 (MATH §3.2): of D = λ − 2^((Tₑ −
+    /// W)/256) instead, Tₑ the end level and W = T − 256 log₂ λ, T without the
+    /// logarithm, which lies at or above 0 where T lies at or above Tₑ and goes on
+    /// smoothly where λ passes 0. Given are the slide and its logarithm; the first
+    /// instant, the middle one and the last; and the envelope's own part of T,
+    /// its slope midway and a bound of its second derivative, with a bound of the
+    /// key's.
+    ///
+    /// D″ = Λₖk″ − E″, E the power, whose E″ = E·((c·W′)² − c·W″), c = ln 2/256: at
+    /// most |Λₖ|·|k″| + E·((c·|W′|)² + c·|W″|) at bounds of each, W′ within
+    /// |W″|·L/2 of itself midway and W no lower than |W″|·L²/8 below its values at
+    /// the two instants. None where the envelope itself is silent.
+    fn faint(
+        envelope: &Envelope,
+        cut: &Cut<'_>,
+        (slide, faint): (&Slide, &Faint),
+        there: [Reached; 3],
+        (moving, bend, turning): (f64, f64, f64),
+    ) -> Option<Bending> {
+        const SHARE: f64 = LN_2 / 256.0;
+        let from = cut.slides?.from;
+        let power = |level: f64| finite(exp2(finite(cut.level - level) / 256.0));
+        // λ and W at each.
+        let mut values = [(0.0, 0.0); 3];
+        for (value, there) in values.iter_mut().zip(there) {
+            let (key, _) = slide.key_at(there.at.samples_since(from));
+            let (lambda, offset) = faint.at(key);
+            *value = (
+                lambda,
+                envelope.value(there.progress, finite(offset - cut.left(there.at)))?,
+            );
+        }
+        let [first, middle, last] = values;
+        let span = there[2].at.samples_since(there[0].at);
+        let (rise, slope) = faint.slopes();
+        let (_, going) = slide.key_at(there[1].at.samples_since(from));
+        let ramp = cut.ramp.map_or(0.0, |ramp| ramp.slope);
+        let moving = finite(finite(moving + ramp) + finite(slope * going));
+        let bend = finite(bend + finite(slope.abs() * turning));
+        let fastest = finite(SHARE * finite(moving.abs() + finite(bend * span) / 2.0));
+        let lowest = finite(first.1.at_most(last.1) - finite(finite(bend * span) * span) / 8.0);
+        let curve = finite(finite(fastest * fastest) + finite(SHARE * bend));
+        Some(Bending {
+            ends: [first, last].map(|(lambda, level)| finite(lambda - power(level))),
+            bend: finite(finite(finite(rise.abs() * turning) + finite(power(lowest) * curve)) * MARGIN),
+            moving: finite(finite(rise * going) + finite(finite(power(middle.1) * SHARE) * moving)),
+        })
     }
 
     /// Gives the crossing of the end level between two instants, T on either side
@@ -500,12 +723,12 @@ impl Finder<'_> {
         envelope: &Envelope,
         course: &Course<'_>,
         (left, right): (Lying, Lying),
-        offset: &impl Fn(Instant) -> f64,
-        lying: &impl Fn(Reached, f64) -> Lying,
+        offset: &impl Fn(Instant) -> Option<f64>,
+        lying: &impl Fn(Reached, Option<f64>) -> Lying,
     ) {
         let sounds = !self.sounds;
         let there = self.meeting(envelope, course, (left, right), offset, lying);
-        let lasts = self.cut.is_some_and(|cut| cut.since(there.at).is_some());
+        let lasts = self.cut.is_some_and(|cut| cut.since(there.at).0.is_some());
         let sides = self.sides(there.at, offset);
         let corner = Self::corner(envelope, course, there, sides, Some([self.sounds, sounds && lasts]));
         self.give(corner);
@@ -519,7 +742,8 @@ impl Finder<'_> {
     /// taken becoming one of its ends, and from the bracket's middle where a step
     /// leaves it or has not halved T's distance from the level, until that
     /// distance is no more than T's rounding, u times the magnitudes of T, of the
-    /// level and of the offsets that T is made of, a last step taken from there,
+    /// level, of the offsets that T is made of and of what the scaling key's
+    /// rounding moves them by, a last step taken from there,
     /// or the bracket is no longer than u or one of binary64's steps, its later
     /// end then. It lies within e/|T′| samples of the crossing and a few u, e the
     /// errors of T there and T′ its slope.
@@ -528,13 +752,12 @@ impl Finder<'_> {
         envelope: &Envelope,
         course: &Course<'_>,
         (left, right): (Lying, Lying),
-        offset: &impl Fn(Instant) -> f64,
-        lying: &impl Fn(Reached, f64) -> Lying,
+        offset: &impl Fn(Instant) -> Option<f64>,
+        lying: &impl Fn(Reached, Option<f64>) -> Lying,
     ) -> Reached {
-        if right.1 == 0.0 {
+        let Some(cut) = self.cut.filter(|_| right.1 != 0.0) else {
             return right.0;
-        }
-        let (level, slope) = self.cut.map_or((0.0, 0.0), |cut| (cut.level, cut.slope()));
+        };
         let span = right.0.at.samples_since(left.0.at);
         // A bracket of no length where T leaves the level from the earlier on.
         let (mut low, mut high) = (0.0, if left.1 == 0.0 { 0.0 } else { span });
@@ -556,9 +779,16 @@ impl Finder<'_> {
             let (reached, gap) = lying(course.reached(envelope, at), there);
             let law = envelope.piece.law.jet(reached.progress, Side::After);
             let rising = law.map_or(0.0, |(_, rising, _)| rising);
-            let moving = finite(finite(rising * course.speed(envelope, at).0) + slope);
+            let moving = finite(finite(rising * course.speed(envelope, at).0) + cut.slope(at));
             next = samples - gap / moving;
-            let made_of = [gap, level, level, there, envelope.offset];
+            let made_of = [
+                gap,
+                cut.level,
+                cut.level,
+                there.unwrap_or(SILENT),
+                envelope.offset,
+                cut.grain(at),
+            ];
             let rounding = LEAST * made_of.iter().fold(0.0, |sum, part| finite(sum + part.abs()));
             if gap.abs() <= rounding {
                 break if next > low && next < high { next } else { samples };
@@ -590,15 +820,16 @@ impl Finder<'_> {
     /// piece of the key that starts so many samples after the sample does, with
     /// the progress that the envelope's piece of law had made by there: the corner at
     /// its start, where the speed or its slope in time is not the one at the end
-    /// of the stretch before while the level moves, and those within it up to
-    /// `to`, its end.
+    /// of the stretch before while the level moves, or where the operator's
+    /// sounding changes as its offset jumps, and those within it up to `to`, its
+    /// end.
     pub(super) fn stretch(
         &mut self,
         envelope: &Envelope,
         (sample, start, made): (Instant, f64, f64),
         stretch: &Stretch,
         to: Option<Reached>,
-        offset: &impl Fn(Instant) -> f64,
+        offset: &impl Fn(Instant) -> Option<f64>,
     ) {
         let reached = |samples: f64, progress: f64| Reached {
             at: instant_after(sample, finite(start + samples)),
@@ -607,21 +838,31 @@ impl Finder<'_> {
         let from = reached(stretch.start, stretch.made);
         let to = to.unwrap_or_else(|| reached(stretch.end, stretch.done));
         let moves = |(_, rising, bending)| rising != 0.0 || bending != 0.0;
-        if let Some(last) = self.last
-            && envelope.piece.law.jet(from.progress, Side::After).is_some_and(moves)
-        {
-            let (speed, now) = (last.step(last.end), stretch.step(stretch.start));
-            if !(same(speed.0, now.0) && same(speed.1, now.1)) {
-                let sides = self.sides(from.at, offset);
-                self.give(Corner {
-                    at: from.at,
-                    before: envelope.jet_by(from.progress, sides[0], Side::After, speed),
-                    after: envelope.jet_by(from.progress, sides[1], Side::After, now),
-                    sounds: self.sounding(from.at),
-                });
-            }
+        let speeds = |last: Option<Stretch>| {
+            let now = stretch.step(stretch.start);
+            [last.map_or(now, |last| last.step(last.end)), now]
+        };
+        let moving = |_: &Stretch| envelope.piece.law.jet(from.progress, Side::After).is_some_and(moves);
+        let turned = self
+            .last
+            .filter(moving)
+            .map(|last| speeds(Some(last)))
+            .filter(|[before, now]| !(same(before.0, now.0) && same(before.1, now.1)));
+        let (given, sounded) = (self.cut.is_some(), self.sounds);
+        let sides = (turned.is_some() || self.leaps(from.at)).then(|| self.sides(from.at, offset));
+        self.come(envelope, from, offset);
+        if let Some(sides) = sides.filter(|_| turned.is_some() || self.sounds != sounded) {
+            let speeds = turned.unwrap_or_else(|| speeds(None));
+            let [before, after] = [(sides[0], speeds[0]), (sides[1], speeds[1])].map(|(offset, speed)| {
+                offset.and_then(|offset| envelope.jet_by(from.progress, offset, Side::After, speed))
+            });
+            self.give(Corner {
+                at: from.at,
+                before,
+                after,
+                sounds: given.then_some([sounded, self.sounds]),
+            });
         }
-        self.since(from.at);
         let course = Course::Moving {
             sample,
             start,
@@ -646,24 +887,25 @@ impl Finder<'_> {
         at: Instant,
         (parameters, settings, key): (&Parameters, &Settings, f64),
         (before, after): ((f64, f64), impl FnOnce(&Envelope) -> (f64, f64)),
-        offset: &impl Fn(Instant) -> f64,
+        offset: &impl Fn(Instant) -> Option<f64>,
     ) -> Option<(End, f64)> {
         let progress = envelope.piece.end?;
         let sides = self.sides(at, offset);
-        let first = envelope.jet_by(progress, sides[0], Side::Before, before);
+        let first = sides[0].and_then(|offset| envelope.jet_by(progress, offset, Side::Before, before));
         let stage = envelope.stage;
-        let end = envelope.finish(at, parameters, settings, key, sides[1])?;
+        let end = envelope.finish(at, parameters, settings, key, offset(at).unwrap_or(SILENT))?;
         let made = match stage {
             Stage::Segment(0 | 1) => 0.0,
             Stage::Segment(_) | Stage::Held | Stage::Resting => progress,
         };
         let (given, sounded) = (self.cut.is_some(), self.sounds);
-        self.since(at);
+        self.cut = self.cut.and_then(|cut| cut.since(at).0);
+        self.left = None;
         self.sounds = self.heard(envelope, made, sides[1]);
         self.give(Corner {
             at,
             before: first,
-            after: envelope.jet_by(made, sides[1], Side::After, after(envelope)),
+            after: sides[1].and_then(|offset| envelope.jet_by(made, offset, Side::After, after(envelope))),
             sounds: given.then_some([sounded, self.sounds]),
         });
         self.last = None;
@@ -688,14 +930,14 @@ impl Envelope {
     /// ([`Envelope::next_corner`]), and after the progress that its piece had
     /// made by its start, its instant found as [`Envelope::end`] finds its
     /// segment's end's: the progress left from its piece's start over its step;
-    /// and where `cut` is given, where T crosses the end level, while a ramp
-    /// moves the offset and while it holds still ([`Cut`]). A run finds them on
-    /// its way ([`Envelope::run_with_corners`]); this gives a piece's alone, by
-    /// its closed form, as the suites compare them.
+    /// and where `cut` is given, where T crosses the end level, while a ramp or its
+    /// scaling key moves the offset and while it holds still ([`Cut`]). A run finds
+    /// them on its way ([`Envelope::run_with_corners`]); this gives a piece's alone,
+    /// by its closed form, as the suites compare them.
     ///
     /// Within a piece of law T is monotone while the offset holds still, and
-    /// while a ramp moves it, adding a line, between the instants to which the
-    /// time between the piece's corners is halved. At each of these T is taken as
+    /// while something moves it between the instants to which the time between the
+    /// piece's corners, and those of the offset, is halved. At each of these T is taken as
     /// [`Envelope::level`] gives it, and where the operator sounds at one and not
     /// at the next, T lying at or above the end level at one alone, the crossing
     /// between them is where T meets the level there: within e/|T′| samples and a
@@ -706,8 +948,8 @@ impl Envelope {
         &self,
         after: Instant,
         until: Instant,
-        offset: impl Fn(Instant) -> f64,
-        cut: Option<&Cut>,
+        offset: impl Fn(Instant) -> Option<f64>,
+        cut: Option<&Cut<'_>>,
         mut visit: impl FnMut(Corner),
     ) {
         let mut finder = self.finder(after, &offset, cut.copied(), u64::MAX, &mut visit);
@@ -733,13 +975,14 @@ impl Envelope {
         let at = self.end()?;
         let (mut found, speed) = (None, (self.piece.step, 0.0));
         let mut visit = |corner| found = Some(corner);
-        let mut finder = self.finder(at, &|_| offset, None, 0, &mut visit);
+        let offset = |_| Some(offset);
+        let mut finder = self.finder(at, &offset, None, 0, &mut visit);
         finder.end(
             self,
             at,
             (parameters, settings, key),
             (speed, |envelope: &Self| (envelope.piece.step, 0.0)),
-            &|_| offset,
+            &offset,
         );
         found
     }
@@ -750,21 +993,27 @@ impl Envelope {
     fn finder<'a>(
         &self,
         from: Instant,
-        offset: &impl Fn(Instant) -> f64,
-        cut: Option<Cut>,
+        offset: &impl Fn(Instant) -> Option<f64>,
+        cut: Option<Cut<'a>>,
         more: u64,
         visit: &'a mut dyn FnMut(Corner),
     ) -> Finder<'a> {
         let mut finder = Finder {
-            cut: cut.and_then(|cut| cut.since(from)),
+            cut: cut.and_then(|cut| cut.since(from).0),
             sounds: false,
+            left: None,
             last: None,
             halvings: Budget::of(more),
             room: CORNERS.saturating_add(usize::try_from(more).unwrap_or(usize::MAX)),
             full: false,
             visit,
         };
-        finder.sounds = finder.heard(self, self.progress(from), offset(from));
+        if let Some(cut) = &finder.cut {
+            let level = offset(from).and_then(|offset| self.value(self.progress(from), offset));
+            let gap = level.map_or(f64::MIN, |level| finite(level - cut.level));
+            finder.sounds = level.is_some_and(|level| level >= cut.level);
+            finder.left = Some((from, gap));
+        }
         finder
     }
 
@@ -772,28 +1021,30 @@ impl Envelope {
     /// it, `keys`, as [`Envelope::run`] does, bit for bit, calling `ends` as it
     /// does, and calls `visit` with each corner of its level inside the sample,
     /// in their order, T on either side at the offset that a segment starting at
-    /// an instant within it takes (MATH §10.10): those of each piece of law
+    /// an instant within it takes, [`SILENT`] where that is none, the operator
+    /// silent there (MATH §10.10): those of each piece of law
     /// ([`Envelope::inside`]) and each segment's end's
     /// ([`Envelope::next_corner`]), and where the key moves, those at which its
     /// speed or the speed's slope in time changes while T moves; and where the
     /// end level `cut` is given, its crossings of it and whether the operator
     /// sounds on either side of each corner, each going on from the one before,
-    /// T jumping across the end level at a segment's end alone.
+    /// T jumping across the end level at a segment's end alone and where its
+    /// offset jumps. The corners of the offset itself are not among them.
     ///
     /// It gives whether the operator sounds at the sample's start, from which the
     /// first corner goes on, T there at or above the end level: false where that
     /// is not given. None where the run takes its fallback, or where the corners
     /// are more than [`CORNERS`] and one for each of the pieces that the key may
     /// take, `osc.max_pieces` ([`Keys::limit`]): those that it has given then are
-    /// to be left. The halvings of the time over which a ramp of the offset may
-    /// turn T are as many at most.
+    /// to be left. The halvings of the time over which the offset's motion may turn
+    /// T are as many at most.
     pub fn run_with_corners(
         &mut self,
         from: Instant,
         keys: &Keys,
         parameters: &Parameters,
         settings: &Settings,
-        (offset, cut): (impl Fn(Instant) -> f64, Option<Cut>),
+        (offset, cut): (impl Fn(Instant) -> Option<f64>, Option<Cut<'_>>),
         (mut ends, mut visit): (impl FnMut(End), impl FnMut(Corner)),
     ) -> Option<bool> {
         let mut finder = self.finder(from, &offset, cut, keys.limit(), &mut visit);

@@ -57,26 +57,19 @@ use crate::configuration::{
 };
 use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation};
 use crate::eg::end_level;
-use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, Stage};
+use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, SILENT, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Sampled, Series};
 use crate::jet::Jet;
-use crate::level::{OffsetLaw, gain};
+use crate::level::{Grade, OffsetLaw, gain};
 use crate::lfo::Lfo;
 use crate::peg::{self, PitchEnvelope};
-use crate::pieces::{self, Discontinuity, Keys, Moving, Parts, Portamento, Signals, copied};
+use crate::pieces::{self, Discontinuity, KeyPiece, Keys, Moving, Parts, Portamento, Signals, copied};
 use crate::pitch::phase::Phase;
 use crate::pitch::{TwelveTet, detune, frequency, transposed_key};
 use crate::portamento::{Glide, Glissando, Unit};
 use crate::random::{self, Streams};
+use crate::slide::{self, Slide, Slides};
 use crate::time::Instant;
-
-/// The offset O at which the envelope of an operator that is silent runs, its
-/// level λ at or below 0 (MATH §3.2): every level of an envelope lies there
-/// below the floor of MATH §4.6, as it does at any O below 400, so that its segments
-/// take the floor's timing, as the DX7's do for an operator so far down
-/// (§4.6), and an offset that a moving scaling key raises later (§2.6) moves
-/// its levels as a live change of O does (§4.7).
-const SILENT: f64 = 0.0;
 
 /// A phase's increment a sample from which it is a whole number of turns at
 /// binary64's precision, 2⁵², at which a phase stands still (MATH §2.2).
@@ -323,6 +316,9 @@ struct Sides {
     offset: Option<bool>,
     /// Whether it sounds (§4.6).
     sounding: Option<bool>,
+    /// How its offset goes in its scaling key (§3.2), none where that is not
+    /// known, where the key there and the way that it goes say.
+    grade: Option<Grade>,
 }
 
 /// What a voice keeps of each operator.
@@ -810,10 +806,20 @@ impl State {
 
     /// The end level of `eg.end_db` as the corners of an operator's envelope
     /// take it over the sample from an instant (MATH §4.6, §4.7, §10.10), with
-    /// the ramp that moves its offset there, where a change's is under way;
-    /// none where the operator is silent.
-    fn cut(&self, k: usize, from: Instant, motion: Motion, context: &Context<'_>) -> Option<Cut> {
-        self.offset_at(k, from, motion, context)?;
+    /// the ramp that moves its offset there, where a change's is under way, and
+    /// its slides over the sample, where its scaling key moves it; none without
+    /// slides where the operator is silent.
+    fn cut<'s>(
+        &self,
+        k: usize,
+        from: Instant,
+        motion: Motion,
+        slides: Option<Slides<'s>>,
+        context: &Context<'_>,
+    ) -> Option<Cut<'s>> {
+        if slides.is_none() {
+            self.offset_at(k, from, motion, context)?;
+        }
         let glide = glide(context);
         let ramp = self.operators.get(k)?.ramp.filter(|ramp| !ramp.over(from, glide));
         Some(Cut {
@@ -823,11 +829,17 @@ impl State {
                 let law = self.offset_law(k, end.unwrap_or(from), motion, context);
                 OffsetRamp {
                     slope: finite(ramp.difference / glide),
+                    left: finite((1.0 - ramp.progress(from, glide)) * ramp.difference),
                     end,
                     target: ramp.silent.or(law).unwrap_or(SILENT),
-                    silent: law.is_none(),
+                    silent: if slides.is_some() {
+                        ramp.silent.is_some()
+                    } else {
+                        law.is_none()
+                    },
                 }
             }),
+            slides,
         })
     }
 
@@ -852,13 +864,28 @@ impl State {
     /// The offset O that an operator's parameters give it on a side of an instant
     /// as a jet (MATH §3.2, §10.10), none where it is silent: its offset at the
     /// note's onset, which holds still, or under `scaling.key = pitch` its law in
-    /// its key ([`OffsetLaw::jet`]), the scaling key's jet there on the side.
-    fn law_jet(&self, k: usize, at: Instant, motion: Motion, side: &Aspect, context: &Context<'_>) -> Option<Jet> {
+    /// its key at the scaling key's jet there on the side, with the slopes of the
+    /// grade by which it goes there, where that is given ([`OffsetLaw::jet_by`]),
+    /// or of the one that the key there and the way that it goes say
+    /// ([`OffsetLaw::jet`]).
+    fn law_jet(
+        &self,
+        k: usize,
+        at: Instant,
+        motion: Motion,
+        side: &Aspect,
+        grade: Option<Grade>,
+        context: &Context<'_>,
+    ) -> Option<Jet> {
         if context.configuration.scaling_key != ScalingKey::Pitch {
             return self.operators.get(k)?.offset.map(Jet::constant);
         }
         let key = self.pitch_key_jet(side, at, motion, context);
-        offset_in_key(context.patch.operators.get(k)?, self.note?.velocity).jet(key, side.before)
+        let law = offset_in_key(context.patch.operators.get(k)?, self.note?.velocity);
+        match grade {
+            Some(grade) => law.jet_by(key, &grade),
+            None => law.jet(key, side.before),
+        }
     }
 
     /// An operator's offset O on a side of an instant as a jet in T steps a
@@ -866,30 +893,30 @@ impl State {
     /// what its parameters give it there ([`State::law_jet`]), and while a
     /// change's ramp moves on the side, that, or the ramp's own target where the
     /// operator falls silent, less (1 − r) times the ramp's difference, whose
-    /// slope is the difference over the glide. `ending`, where the ramp ends at
-    /// the instant, whether this is the side before its end: that side takes the
-    /// ramp's slope with r = 1, its target's value, and the side after the new
-    /// parameters' offset alone, as the output takes it there
-    /// ([`LevelRamp::over`]).
+    /// slope is the difference over the glide. `ending` gives how the law goes in
+    /// its key on the side, and where the ramp ends at the instant, whether this
+    /// is the side before its end: that side takes the ramp's slope with r = 1,
+    /// its target's value, and the side after the new parameters' offset alone,
+    /// as the output takes it there ([`LevelRamp::over`]).
     fn offset_jet(
         &self,
         (k, operator): (usize, &Operator),
         at: Instant,
         motion: Motion,
         side: &Aspect,
+        ending: Sides,
         context: &Context<'_>,
-        ending: Option<bool>,
     ) -> Option<Jet> {
-        let law = self.law_jet(k, at, motion, side, context);
+        let law = self.law_jet(k, at, motion, side, ending.grade, context);
         let Some(ramp) = operator.ramp else {
             return law;
         };
         let glide = glide(context);
-        if !ending.unwrap_or_else(|| !ramp.over(at, glide)) {
+        if !ending.offset.unwrap_or_else(|| !ramp.over(at, glide)) {
             return law;
         }
         let target = ramp.silent.map(Jet::constant).or(law)?;
-        let left = if ending.is_some() {
+        let left = if ending.offset.is_some() {
             0.0
         } else {
             (1.0 - ramp.progress(at, glide)) * ramp.difference
@@ -1121,7 +1148,7 @@ impl State {
             curvature: finite(finite(speed * LN_2) * slope),
         };
         let level = self
-            .offset_jet((k, operator), at, motion, side, context, ending.offset)
+            .offset_jet((k, operator), at, motion, side, ending, context)
             .and_then(|offset| {
                 let level = level(offset.value)?;
                 Some(Jet {
@@ -1486,6 +1513,134 @@ struct Finding<'a> {
     /// Whether each operator sounds at the sample's start, by its index, none
     /// where its corners are not found or it is silent.
     sounds: &'a mut [Option<bool>],
+    /// The scaling key's pieces over the sample where it moves with the pitch,
+    /// none where its walk gave way.
+    scaling: Option<&'a [KeyPiece]>,
+    /// Whether that key jumps at the sample's end.
+    jumps: bool,
+    /// Room for the slides of an operator's offset.
+    slides: &'a mut Vec<Slide>,
+    /// The bends of the operators' offsets, each with its operator's index,
+    /// within the room there.
+    bends: &'a mut Vec<(usize, Bend)>,
+    /// How each operator's offset goes in its scaling key at the sample's start,
+    /// by its index, none where no slides are found.
+    grades: &'a mut [Option<Grade>],
+}
+
+/// An instant inside a sample at which an operator's offset O starts to go in its
+/// scaling key by another grade of its law (MATH §3.2, §10.10), O's slope jumping
+/// there, and that grade.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Bend {
+    /// The instant.
+    at: Instant,
+    /// The grade from there on.
+    grade: Grade,
+}
+
+impl Finding<'_> {
+    /// Runs an operator's envelope over the sample from an instant, as
+    /// [`run_operators`] does, bit for bit, `take` taking its ends, and finds the
+    /// corners of its level inside it and the bends of its offset (MATH §10.10):
+    /// its offset holding still, or moved by a ramp that a change made, or by its
+    /// scaling key where that moves with the pitch, `still` saying whether the
+    /// pitch holds still over the sample ([`Finding::slide`]). False, the envelope
+    /// left as it was, where the slides of its offset are not found, whose
+    /// envelope's corners are not either.
+    fn run(
+        &mut self,
+        (k, envelope): (usize, &mut Envelope),
+        (keys, still): (&Keys, bool),
+        state: &State,
+        from: Instant,
+        take: &mut dyn FnMut(End),
+        context: &Context<'_>,
+    ) -> bool {
+        let (compiled, configuration) = (&context.patch.operators[k], context.configuration);
+        let start = state.saved_motion;
+        let ramp = state.operators[k].ramp;
+        let ramped = ramp.is_some_and(|ramp| !ramp.over(from, glide(context)));
+        // A key that holds still under a ramp to silence takes its offset from the
+        // ramp's end to what its law gives there.
+        let keyed = configuration.scaling_key == ScalingKey::Pitch && (ramped || !still);
+        let velocity = state.note.map_or(0.0, |note| note.velocity);
+        let law = keyed
+            .then(|| offset_in_key(compiled, velocity))
+            .filter(|law| !law.holds());
+        if let Some(law) = &law
+            && !self.slide(k, law, from, configuration.max_pieces)
+        {
+            return false;
+        }
+        let slides = law.as_ref().map(|law| Slides {
+            from,
+            to: from.after(1.0).unwrap_or(from),
+            jumps: self.jumps,
+            law,
+            slides: self.slides,
+        });
+        // Where nothing moves it, its offset at the sample's start holds.
+        let still = (law.is_none() && !ramped).then(|| state.offset_at(k, from, start, context));
+        let cut = match still {
+            Some(offset) => offset.map(|_| Cut {
+                level: end_level(configuration.end_db),
+                ramp: None,
+                slides: None,
+            }),
+            None => state.cut(k, from, start, slides, context),
+        };
+        let offset = |at| still.unwrap_or_else(|| state.offset_at(k, at, start, context));
+        let (first, corners) = (self.corners.len(), &mut *self.corners);
+        let visit = |corner| {
+            if corners.len() < corners.capacity() {
+                corners.push((k, corner));
+            }
+        };
+        let sounding = envelope.run_with_corners(
+            from,
+            keys,
+            &compiled.envelope,
+            &configuration.envelope,
+            (offset, cut),
+            (take, visit),
+        );
+        if sounding.is_none() {
+            self.corners.truncate(first);
+        }
+        if let Some(slot) = self.sounds.get_mut(k) {
+            *slot = sounding.filter(|_| cut.is_some());
+        }
+        true
+    }
+
+    /// The slides of an operator's offset over the sample from an instant, by its
+    /// law in its scaling key (MATH §3.2, §10.10, [`slide::slides`]), and its bends
+    /// from one to the next. False where the scaling key's walk gave way or its
+    /// slides pass their budget.
+    fn slide(&mut self, k: usize, law: &OffsetLaw, from: Instant, limit: u64) -> bool {
+        let taken = |pieces| slide::slides(pieces, 1.0, law, limit, self.slides);
+        if !self.scaling.is_some_and(taken) {
+            return false;
+        }
+        let mut last = None;
+        for slide in &*self.slides {
+            match last {
+                None => {
+                    if let Some(slot) = self.grades.get_mut(k) {
+                        *slot = Some(slide.grade);
+                    }
+                }
+                Some(last) if last != slide.grade && self.bends.len() < self.bends.capacity() => {
+                    let at = from.after(slide.start).unwrap_or(from);
+                    self.bends.push((k, Bend { at, grade: slide.grade }));
+                }
+                Some(_) => {}
+            }
+            last = Some(slide.grade);
+        }
+        true
+    }
 }
 
 /// Runs a voice's operators over the sample from an instant, from their states
@@ -1494,9 +1649,8 @@ struct Finding<'a> {
 /// sample at the rates' key over it, its ends inside the sample into `ends`,
 /// which a kernel's jumps take (§10.9); and where `finding` is given, the
 /// corners of each envelope that its run finds inside the sample, whose jumps
-/// its part band-limits (§10.10), none where the scaling key moves under
-/// `scaling.key = pitch` over the sample, which moves the operators' offsets
-/// under them, and which the runs do not follow yet.
+/// its part band-limits (§10.10), with those of the operators' offsets where the
+/// scaling key moves them under `scaling.key = pitch` ([`Finding::run`]).
 fn run_operators(
     state: &mut State,
     parts: &Parts,
@@ -1508,7 +1662,6 @@ fn run_operators(
 ) {
     let (patch, configuration) = (context.patch, context.configuration);
     let (start, rate) = (state.saved_motion, configuration.sample_rate);
-    let followed = configuration.scaling_key != ScalingKey::Pitch || parts.still();
     for (k, compiled) in patch.operators.iter().enumerate() {
         let increment = increment(parts, compiled, state.constant(k, context), rate);
         let mut envelope = state.operators[k].envelope;
@@ -1516,30 +1669,17 @@ fn run_operators(
         let (parameters, settings) = (&compiled.envelope, &configuration.envelope);
         // The ends inside the sample, which a kernel's jumps take.
         let (mut ended, mut count) = ([None; ENDS], 0);
-        let take = |end| {
+        let mut take = |end| {
             if let Some(slot) = ended.get_mut(count) {
                 *slot = Some(end);
                 count += 1;
             }
         };
-        if let Some(Finding { corners, sounds }) = finding.as_mut()
-            && followed
-        {
-            let first = corners.len();
-            let cut = state.cut(k, from, start, context);
-            let visit = |corner| {
-                if corners.len() < corners.capacity() {
-                    corners.push((k, corner));
-                }
-            };
-            let sounding = envelope.run_with_corners(from, keys, parameters, settings, (offset, cut), (take, visit));
-            if sounding.is_none() {
-                corners.truncate(first);
-            }
-            if let Some(slot) = sounds.get_mut(k) {
-                *slot = sounding.filter(|_| cut.is_some());
-            }
-        } else {
+        let found = finding.as_mut().is_some_and(|finding| {
+            let over = (keys, parts.still());
+            finding.run((k, &mut envelope), over, state, from, &mut take, context)
+        });
+        if !found {
             envelope.run(from, keys, parameters, settings, offset, take);
         }
         if let Some(slot) = ends.get_mut(k) {
@@ -1555,13 +1695,17 @@ fn run_operators(
 /// What a voice finds of its output's discontinuities inside the last sample
 /// that it integrated (MATH §10.10), with room for the corners that the search
 /// of each of its operators' envelopes gives at most, [`CORNERS`] and
-/// `osc.max_pieces`, for one at each split of its pitch's walk,
-/// `osc.max_pieces` and one at the sample's end, for the corner of its
-/// amplitude modulation's depth, for the end of each operator's switch's ramp
-/// and of the ramp of its offset that a change made, and for the end of its
-/// fade, taken when it is made, which a copy keeps.
+/// `osc.max_pieces`, for the bends of each of their offsets, `osc.max_pieces`,
+/// for one at each split of its pitch's walk, `osc.max_pieces` and one at the
+/// sample's end, for the corner of its amplitude modulation's depth, for the
+/// end of each operator's switch's ramp and of the ramp of its offset that a
+/// change made, and for the end of its fade, taken when it is made, which a copy
+/// keeps.
 #[derive(Debug)]
 struct Discontinuities {
+    /// Whether any was looked for since they were last let go of, as in no sample
+    /// of a voice that does not sound.
+    used: bool,
     /// The corners of its operators' envelopes inside the sample, each with its
     /// operator's index, an operator's in the order of their instants.
     corners: Vec<(usize, Corner)>,
@@ -1570,6 +1714,18 @@ struct Discontinuities {
     /// up to an instant say; none where its corners are not found, where T
     /// itself decides.
     sounds: Vec<Option<bool>>,
+    /// The scaling key's pieces over the sample where it moves with the pitch and
+    /// the rates' key is another (MATH §2.6).
+    scaling: Keys,
+    /// Room for the slides of an operator's offset over the sample.
+    slides: Vec<Slide>,
+    /// The bends of its operators' offsets inside the sample, each with its
+    /// operator's index, an operator's in the order of their instants.
+    bends: Vec<(usize, Bend)>,
+    /// How each operator's offset goes in its scaling key at the sample's start
+    /// and then as its bends up to an instant say; none where they are not found,
+    /// where the key itself decides.
+    grades: Vec<Option<Grade>>,
     /// The discontinuities of its pitch inside the sample, each at its instant
     /// ([`pieces::discontinuities`]).
     pitches: Vec<(Instant, Discontinuity)>,
@@ -1600,10 +1756,16 @@ impl Discontinuities {
     fn new(operators: usize, max_pieces: u64) -> Option<Self> {
         let pieces = usize::try_from(max_pieces).ok()?;
         let corners = operators.checked_mul(CORNERS.checked_add(pieces)?)?;
+        let bends = operators.checked_mul(pieces)?;
         let pitches = pieces.checked_add(1)?;
         Some(Self {
+            used: false,
             corners: room(corners)?,
             sounds: filled(operators, None)?,
+            scaling: Keys::new(max_pieces)?,
+            slides: room(pieces)?,
+            bends: room(bends)?,
+            grades: filled(operators, None)?,
             pitches: room(pitches)?,
             sides: filled(operators, [None; 2])?,
             sums: filled(operators, 0.0)?,
@@ -1613,6 +1775,7 @@ impl Discontinuities {
             fade: None,
             found: room(
                 corners
+                    .checked_add(bends)?
                     .checked_add(pitches)?
                     .checked_add(operators.checked_mul(2)?)?
                     .checked_add(2)?,
@@ -1622,11 +1785,17 @@ impl Discontinuities {
 }
 
 impl Discontinuities {
-    /// Lets go of the last sample's.
+    /// Lets go of the last sample's, where it held any.
     fn clear(&mut self) {
+        if !self.used {
+            return;
+        }
+        self.used = false;
         self.found.clear();
         self.corners.clear();
         self.sounds.fill(None);
+        self.bends.clear();
+        self.grades.fill(None);
         self.pitches.clear();
         self.amplitude = None;
         self.switches.clear();
@@ -1651,6 +1820,7 @@ impl Discontinuities {
         operators: &[Operator],
         context: &Context<'_>,
     ) {
+        self.used = true;
         if parts.walked() && !parts.summed() {
             let pitches = &mut self.pitches;
             pieces::discontinuities(from, moving, context.configuration.max_pieces, |discontinuity| {
@@ -1666,9 +1836,48 @@ impl Discontinuities {
         self.fade = fading.and_then(|start| fade_end(start, from, glide(context)));
     }
 
+    /// Where the run of a voice's operators over the sample from an instant puts
+    /// what it finds of their envelopes and their offsets there, with the scaling
+    /// key's pieces, whose base and whose signals there are given, where it moves
+    /// with the pitch (MATH §2.6): the rates' key's, where that is the same key,
+    /// and else those that a walk of the pitch gives; none where a walk gave way
+    /// or the pitch took whole periods of the LFO together, whose corners are not
+    /// taken either.
+    fn finding<'s>(
+        &'s mut self,
+        parts: &Parts,
+        keys: &'s Keys,
+        (from, scaling, moving): (Instant, f64, &Signals<'_>),
+        context: &Context<'_>,
+    ) -> Finding<'s> {
+        let configuration = context.configuration;
+        let walked = parts.walked() && !parts.summed();
+        let pieces = if configuration.scaling_key != ScalingKey::Pitch || !walked {
+            None
+        } else if configuration.rate_key == RateKey::Level {
+            keys.pieces()
+        } else {
+            self.scaling.pitch_walk(from, scaling, context.bend, moving);
+            self.scaling.pieces()
+        };
+        Finding {
+            corners: &mut self.corners,
+            sounds: &mut self.sounds,
+            scaling: pieces,
+            jumps: self
+                .pitches
+                .last()
+                .is_some_and(|(_, last)| last.samples >= 1.0 && (last.split.edge || last.split.step)),
+            slides: &mut self.slides,
+            bends: &mut self.bends,
+            grades: &mut self.grades,
+        }
+    }
+
     /// Whether it holds any inside the last sample.
     fn any(&self) -> bool {
         !self.corners.is_empty()
+            || !self.bends.is_empty()
             || !self.pitches.is_empty()
             || self.amplitude.is_some()
             || !self.switches.is_empty()
@@ -1678,23 +1887,38 @@ impl Discontinuities {
 }
 
 /// What lies at an instant inside a sample for each of a voice's operators: the
-/// corners of their envelopes there and the ends of their switches' ramps and
-/// of the ramps of their offsets there, each with its operator's index.
+/// corners of their envelopes there, the bends of their offsets and the ends of
+/// their switches' ramps and of the ramps of their offsets there, each with its
+/// operator's index.
 #[derive(Clone, Copy)]
 struct Lying<'a> {
     /// The corners.
     corners: &'a [(usize, Corner)],
+    /// The bends.
+    bends: &'a [(usize, Bend)],
     /// The switches' ramps' ends.
     ramps: &'a [(usize, Instant)],
     /// The offsets' ramps' ends.
     levels: &'a [(usize, Instant)],
 }
 
+impl Lying<'_> {
+    /// Whether anything lies there.
+    const fn any(&self) -> bool {
+        !self.corners.is_empty() || !self.bends.is_empty() || !self.ramps.is_empty() || !self.levels.is_empty()
+    }
+}
+
 impl Clone for Discontinuities {
     fn clone(&self) -> Self {
         Self {
+            used: self.used,
             corners: copied(&self.corners, self.corners.capacity()),
             sounds: self.sounds.clone(),
+            scaling: self.scaling.clone(),
+            slides: copied(&self.slides, self.slides.capacity()),
+            bends: copied(&self.bends, self.bends.capacity()),
+            grades: self.grades.clone(),
             pitches: copied(&self.pitches, self.pitches.capacity()),
             sides: self.sides.clone(),
             sums: self.sums.clone(),
@@ -1709,7 +1933,7 @@ impl Clone for Discontinuities {
 
 /// The jumps of a voice's output at the discontinuities inside the sample that
 /// its state has just run (MATH §10.10), the corners of its operators'
-/// envelopes, those of its pitch, the corner of its amplitude modulation's
+/// envelopes and offsets, those of its pitch, the corner of its amplitude modulation's
 /// depth, the ends of its operators' ramps and of its fade, into `found` in the
 /// order of their instants, the sample's parts, its graph and the fade of
 /// another part's taking given: at each instant at which one or more lie, the
@@ -1732,7 +1956,10 @@ impl Clone for Discontinuities {
 /// ([`Corner::sounds`]), so that its T, which rounds, decides nowhere between
 /// two of its corners: the operators' jumps, each at its own instants, add up
 /// to the output's move over the sample however near one another those lie, as
-/// they do where one change silences several.
+/// they do where one change silences several. So does its offset go in its
+/// scaling key by the grade that its last bend before that side gave it, or that
+/// it had at the sample's start, on whichever side of a corner of its law the key
+/// rounds there.
 ///
 /// A discontinuity of the pitch lies where a piece of the sample's walk
 /// starts or at the sample's end ([`Parts::prefix`]), where the span's parts
@@ -1753,6 +1980,8 @@ fn discontinuities_take(
     let Discontinuities {
         corners,
         sounds,
+        bends,
+        grades,
         pitches,
         sides,
         sums,
@@ -1761,8 +1990,9 @@ fn discontinuities_take(
         levels,
         fade,
         found,
+        ..
     } = found;
-    let mut pending = Pending::sorted(corners, pitches, (*amplitude, *fade), switches, levels);
+    let mut pending = Pending::sorted(corners, bends, pitches, (*amplitude, *fade), switches, levels);
     let count = context
         .patch
         .operators
@@ -1813,12 +2043,17 @@ fn discontinuities_take(
         sides_at(
             state,
             (samples, increments),
-            (count, here.lying, sounds),
+            (count, here.lying, sounds, grades),
             (aspects, above),
             motion,
             sides,
             context,
         );
+        for &(k, bend) in here.lying.bends {
+            if let Some(slot) = grades.get_mut(k) {
+                *slot = Some(bend.grade);
+            }
+        }
         let before = plan.jets(|k| sides.get(k).and_then(|side| side[0]), jets);
         let after = plan.jets(|k| sides.get(k).and_then(|side| side[1]), jets);
         if let (Some(before), Some(after)) = (before, after) {
@@ -1836,6 +2071,8 @@ fn discontinuities_take(
 struct Pending<'a> {
     /// The corners of its envelopes.
     corners: &'a [(usize, Corner)],
+    /// The bends of its offsets.
+    bends: &'a [(usize, Bend)],
     /// The discontinuities of its pitch.
     pitches: &'a [(Instant, Discontinuity)],
     /// The corner of its amplitude modulation's depth.
@@ -1863,19 +2100,21 @@ struct Here<'a> {
     lying: Lying<'a>,
 }
 
-/// Sorts a voice's corners in place by their instants, those at one instant by
-/// their operators' indices, and leaves an operator's at one instant in their
-/// order, as its T goes from the first to the last there: by insertion, the
-/// corners of a sample being few and each operator's in order already.
-fn sort_corners(corners: &mut [(usize, Corner)]) {
-    for placed in 1..corners.len() {
+/// Sorts what a voice found of its operators, their corners or their bends, in
+/// place by their instants, those at one instant by their operators' indices, and
+/// leaves an operator's at one instant in their order, as its T goes from the
+/// first to the last there: by insertion, those of a sample being few and each
+/// operator's in order already.
+fn sort_found<T>(items: &mut [(usize, T)], at: impl Fn(&T) -> Instant) {
+    for placed in 1..items.len() {
         let mut index = placed;
         while index > 0 {
-            let ((first, one), (second, other)) = (&corners[index - 1], &corners[index]);
-            if one.at < other.at || (one.at == other.at && first <= second) {
+            let ((first, one), (second, other)) = (&items[index - 1], &items[index]);
+            let (one, other) = (at(one), at(other));
+            if one < other || (one == other && first <= second) {
                 break;
             }
-            corners.swap(index - 1, index);
+            items.swap(index - 1, index);
             index -= 1;
         }
     }
@@ -1884,9 +2123,10 @@ fn sort_corners(corners: &mut [(usize, Corner)]) {
 impl<'a> Pending<'a> {
     /// A voice's found, each kind sorted by its instants, those of the
     /// operators' at one instant by their operators' indices
-    /// ([`sort_corners`]).
+    /// ([`sort_found`]).
     fn sorted(
         corners: &'a mut [(usize, Corner)],
+        bends: &'a mut [(usize, Bend)],
         pitches: &'a [(Instant, Discontinuity)],
         (amplitude, fade): (Option<Instant>, Option<Instant>),
         switches: &'a mut [(usize, Instant)],
@@ -1899,9 +2139,11 @@ impl<'a> Pending<'a> {
                     .then(first.cmp(second))
             });
         }
-        sort_corners(corners);
+        sort_found(corners, |corner| corner.at);
+        sort_found(bends, |bend| bend.at);
         Self {
             corners,
+            bends,
             pitches,
             amplitude,
             switches,
@@ -1915,6 +2157,7 @@ impl<'a> Pending<'a> {
     fn next(&mut self) -> Option<Here<'a>> {
         let at = [
             self.corners.first().map(|&(_, corner)| corner.at),
+            self.bends.first().map(|&(_, bend)| bend.at),
             self.pitches.first().map(|&(at, _)| at),
             self.amplitude,
             self.switches.first().map(|&(_, end)| end),
@@ -1927,6 +2170,9 @@ impl<'a> Pending<'a> {
         let there = self.corners.iter().take_while(|(_, corner)| corner.at == at).count();
         let (corners, later) = self.corners.split_at(there);
         self.corners = later;
+        let there = self.bends.iter().take_while(|(_, bend)| bend.at == at).count();
+        let (bends, later) = self.bends.split_at(there);
+        self.bends = later;
         let (ramps, later) = self
             .switches
             .split_at(self.switches.iter().take_while(|&&(_, end)| end == at).count());
@@ -1950,8 +2196,13 @@ impl<'a> Pending<'a> {
         if faded {
             self.fade = None;
         }
-        let lying = Lying { corners, ramps, levels };
-        let any = !corners.is_empty() || pitch.is_some() || met || faded || !ramps.is_empty() || !levels.is_empty();
+        let lying = Lying {
+            corners,
+            bends,
+            ramps,
+            levels,
+        };
+        let any = pitch.is_some() || met || faded || lying.any();
         any.then_some(Here {
             at,
             pitch,
@@ -1969,6 +2220,9 @@ impl<'a> Pending<'a> {
 /// with a corner of `lying` there taking T just before its first and just
 /// after its last and sounding or not as they say, and the others T from their
 /// envelopes there, sounding or not as `sounds` says by its index; each
+/// operator's offset in its scaling key by the grade that `grades` gives by its
+/// index, and from a bend of `lying`'s there on by that one's, the sample's end
+/// alone taking on the side after what the key there says; each
 /// operator whose switch's ramp or the ramp of its offset that a change made
 /// ends there, one of `lying`'s, the ramp's slope on the side before and none
 /// after; `laws` the pitch's and the LFO's laws on each side ([`Aspect`]), and
@@ -1981,7 +2235,7 @@ impl<'a> Pending<'a> {
 fn sides_at(
     state: &mut State,
     (samples, increments): (f64, Option<&[f64]>),
-    (count, lying, sounds): (usize, Lying<'_>, &[Option<bool>]),
+    (count, lying, sounds, grades): (usize, Lying<'_>, &[Option<bool>], &[Option<Grade>]),
     (laws, above): ([Aspect; 2], [Option<bool>; 2]),
     motion: Motion,
     sides: &mut [[Option<(Jet, Jet)>; 2]],
@@ -1998,6 +2252,12 @@ fn sides_at(
         let switching = lying.ramps.iter().any(|&(index, _)| index == k);
         let leveling = lying.levels.iter().any(|&(index, _)| index == k);
         let until = sounds.get(k).copied().flatten();
+        let mut bends = lying.bends.iter().filter(|&&(index, _)| index == k);
+        let going = grades.get(k).copied().flatten();
+        let bent = match bends.next_back() {
+            Some((_, bend)) => Some(bend.grade),
+            None => going.filter(|_| samples < 1.0),
+        };
         let earlier = if until.is_some() && samples < 1.0 {
             &laws[1]
         } else {
@@ -2008,8 +2268,10 @@ fn sides_at(
             offset: leveling.then_some(before),
             sounding: match if before { first } else { last } {
                 Some(corner) => corner.sounds.map(|[first, last]| if before { first } else { last }),
-                None => until,
+                // At the sample's end the pitch may jump, and T there decides.
+                None => until.filter(|_| before || samples < 1.0),
             },
+            grade: if before { going } else { bent },
         };
         let before = state.jets_with(
             k,
@@ -3026,9 +3288,9 @@ impl Voice {
             &moving,
             context,
         );
-        let finding = correcting.then_some(Finding {
-            corners: &mut self.discontinuities.corners,
-            sounds: &mut self.discontinuities.sounds,
+        let finding = correcting.then(|| {
+            self.discontinuities
+                .finding(&self.parts, &self.keys, (from, state.scaling, &moving), context)
         });
         run_operators(state, &self.parts, &self.keys, &mut self.ends, finding, from, context);
         state.motion = start.at(to, context);
@@ -3301,6 +3563,16 @@ impl Voice {
         &self.discontinuities.pitches
     }
 
+    /// The instants inside the last sample that it integrated at which one of its
+    /// operators' offsets starts to go in its scaling key by another grade of its
+    /// law, each with the operator's index, in their order (MATH §3.2, §10.10,
+    /// [`slide::slides`]): under `scaling.key = pitch`, where the engine's reach R
+    /// is above 0 under no kernel and the walk of the sample's pitch took its
+    /// pieces one by one; none elsewhere.
+    pub fn bends(&self) -> impl Iterator<Item = (usize, Instant)> {
+        self.discontinuities.bends.iter().map(|&(k, bend)| (k, bend.at))
+    }
+
     /// The instant inside the last sample that it integrated at which its
     /// amplitude modulation's depth met the room that the EG bias leaves it
     /// as the LFO's fade rose (MATH §7.2, §10.10), where the engine's reach R
@@ -3411,7 +3683,7 @@ impl Voice {
 
 #[cfg(test)]
 mod tests {
-    use super::{Corner, Instant, sort_corners};
+    use super::{Corner, Instant, sort_found};
     use crate::jet::Jet;
 
     /// Corners are taken by their instants and then by their operators, an
@@ -3433,7 +3705,7 @@ mod tests {
                 corners.push((k, corner([0.25, 0.5, 0.75][index / 3], f64::from(order))));
             }
         }
-        sort_corners(&mut corners);
+        sort_found(&mut corners, |corner| corner.at);
         let got: Vec<_> = corners
             .iter()
             .map(|(k, corner)| (corner.at.fraction(), *k, corner.before.expect("a jet").value))

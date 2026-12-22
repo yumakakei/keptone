@@ -539,15 +539,20 @@ impl Offset {
 
     /// An end level as the corners of an envelope take it over the sample from
     /// an instant, none where the operator is silent.
-    pub fn cut(&self, from: Instant, level: f64) -> Option<Cut> {
+    pub fn cut(&self, from: Instant, level: f64) -> Option<Cut<'static>> {
         self.at(from)?;
         let ramp = self.ramp.filter(|ramp| from < ramp.end()).map(|ramp| OffsetRamp {
             slope: ramp.difference / ramp.glide,
+            left: (1.0 - from.samples_since(ramp.start) / ramp.glide) * ramp.difference,
             end: Some(ramp.end()),
             target: ramp.target,
             silent: ramp.silent,
         });
-        Some(Cut { level, ramp })
+        Some(Cut {
+            level,
+            ramp,
+            slides: None,
+        })
     }
 
     /// Takes a change at an instant to the offset that new parameters give,
