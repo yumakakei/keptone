@@ -39,6 +39,7 @@
 //! that the metric is the same number wherever its renders are the same.
 
 use core::f64::consts::LOG10_2;
+use std::rc::Rc;
 
 use keptone_engine::configuration::FeedbackModel;
 use keptone_math::{exp2, fft, log2};
@@ -64,6 +65,20 @@ pub struct Metric {
 
 /// The first factor of the reference's oversampling (MATH §16.1).
 pub const FIRST_FACTOR: u64 = 64;
+
+/// A render's alias metric with the renders that gave it, which the spectra
+/// across rates compare (MATH §16.2).
+#[derive(Debug, Clone)]
+pub struct Measured {
+    /// The metric.
+    pub metric: Metric,
+    /// The render.
+    pub render: Frames,
+    /// The reference at the metric's factor.
+    pub reference: Frames,
+    /// The reference at twice the metric's factor.
+    pub fine: Frames,
+}
 
 /// Why a metric was not made.
 #[derive(Debug, Clone, PartialEq)]
@@ -121,8 +136,9 @@ fn product(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     (a.0.mul_add(b.0, -(a.1 * b.1)), a.0.mul_add(b.1, a.1 * b.0))
 }
 
-/// A complex quotient, a·conj(b)/|b|².
-fn quotient(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+/// A complex quotient, a·conj(b)/|b|²: a·conj(b) by one fused product a
+/// part, |b|² by one fused step, and each part divided by it.
+pub(crate) fn quotient(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     let size = b.0.mul_add(b.0, b.1 * b.1);
     let top = product(a, (b.0, -b.1));
     (top.0 / size, top.1 / size)
@@ -133,26 +149,33 @@ fn norm(a: (f64, f64)) -> f64 {
     a.0.mul_add(a.0, a.1 * a.1)
 }
 
-/// Each channel's transform's bins from 0 to N/2, its samples zero-padded to
-/// N, those before the latency at the end, where the transform's circle puts
-/// the negative times that they stand for; none where its memory cannot be
-/// had, or where the frames do not fit N.
+/// Each channel's transform's bins from 0 to N/2, its samples [`placed`] in
+/// N; none where its memory cannot be had, or where the frames do not fit N.
 fn spectra(frames: &Frames, length: usize) -> Option<Vec<Vec<(f64, f64)>>> {
     let channels = usize::from(frames.channels);
     let mut out = Vec::new();
     out.try_reserve_exact(channels).ok()?;
     for channel in 0..channels {
-        let mut padded = Vec::new();
-        padded.try_reserve_exact(length).ok()?;
-        padded.resize(length, 0.0);
-        let early = frames.latency.min(length);
-        for (n, &sample) in frames.samples.iter().skip(channel).step_by(channels).enumerate() {
-            let place = if n < early { length - early + n } else { n - early };
-            *padded.get_mut(place)? = sample;
-        }
-        out.push(fft::real(&padded)?);
+        out.push(fft::real(&placed(frames, channel, length)?)?);
     }
     Some(out)
+}
+
+/// A channel's samples zero-padded to `length`, those before the latency at
+/// the end, where a transform's circle puts the negative times that they stand
+/// for (MATH §16.1); none where its memory cannot be had, or where the frames
+/// do not fit the length.
+pub(crate) fn placed(frames: &Frames, channel: usize, length: usize) -> Option<Vec<f64>> {
+    let channels = usize::from(frames.channels);
+    let mut padded = Vec::new();
+    padded.try_reserve_exact(length).ok()?;
+    padded.resize(length, 0.0);
+    let early = frames.latency.min(length);
+    for (n, &sample) in frames.samples.iter().skip(channel).step_by(channels).enumerate() {
+        let place = if n < early { length - early + n } else { n - early };
+        *padded.get_mut(place)? = sample;
+    }
+    Some(padded)
 }
 
 /// Σ|w₁(t)A − w₂(t)B|² over Σ|w₂(t)B|² at the passband's bins of two
@@ -214,7 +237,20 @@ fn decibels(x: f64) -> f64 {
     10.0 * LOG10_2 * log2(x)
 }
 
-/// The alias metric of the render of a patch that options give (MATH §16.1).
+/// The alias metric of the render of a patch that options give (MATH §16.1):
+/// [`measured`]'s metric.
+///
+/// # Errors
+///
+/// Where [`measured`] gives none.
+pub fn metric(source: Source<'_>, options: &Options) -> Result<Metric, Error> {
+    measured(source, options).map(|measured| measured.metric)
+}
+
+/// The alias metric of the render of a patch that options give (MATH §16.1),
+/// with the render and the pair of references that gave it: those at the
+/// metric's factor and at twice it, where they resolve the render or where they
+/// are the last that the doublings reach.
 ///
 /// # Errors
 ///
@@ -223,7 +259,7 @@ fn decibels(x: f64) -> f64 {
 /// `--max-seconds`, where the reference holds nothing in the passband, and
 /// where the transforms' memory cannot be had. A reference whose factor would
 /// pass 2⁶³ is not rendered: the metric is then the last pair's.
-pub fn metric(source: Source<'_>, options: &Options) -> Result<Metric, Error> {
+pub fn measured(source: Source<'_>, options: &Options) -> Result<Measured, Error> {
     let render = render::frames(source, options).map_err(Error::Render)?;
     if render.configuration.feedback.model == FeedbackModel::Dx7Discrete {
         return Err(Error::Discrete);
@@ -232,59 +268,81 @@ pub fn metric(source: Source<'_>, options: &Options) -> Result<Metric, Error> {
         return Err(Error::Unended);
     }
     let stopband = render.configuration.stopband_db + 20.0;
-    let reference_at = |factor: u64| -> Result<Frames, Error> {
+    let reference_at = |factor: u64| -> Result<Rc<Frames>, Error> {
         let frames = render::frames(source, &referenced(options, factor, stopband)).map_err(Error::Render)?;
-        if frames.ended { Ok(frames) } else { Err(Error::Unended) }
+        if frames.ended {
+            Ok(Rc::new(frames))
+        } else {
+            Err(Error::Unended)
+        }
     };
-    let measured = |factor: u64, reference: &Frames, fine: &Frames| -> Result<Metric, Error> {
+    let pair = |factor: u64, reference: Rc<Frames>, fine: Rc<Frames>| -> Result<Pair, Error> {
         let rho = measure(
             &render,
-            reference,
+            &reference,
             |_| (1.0, 0.0),
             |turns| quotient(render.design.response(turns), reference.design.response(turns)),
         )?;
         let check = measure(
-            reference,
-            fine,
+            &reference,
+            &fine,
             |turns| quotient((1.0, 0.0), reference.design.response(turns)),
             |turns| quotient((1.0, 0.0), fine.design.response(turns)),
         )?;
-        Ok(floor(decibels(rho), decibels(check), factor))
+        Ok((floor(decibels(rho), decibels(check), factor), (reference, fine)))
     };
     // The pairs at factors 64, 128, …, each reference rendered once: the
-    // finer of a pair is the coarser of the next.
+    // finer of a pair is the coarser of the next, which they share.
     let fine = reference_at(2 * FIRST_FACTOR)?;
-    let first = measured(FIRST_FACTOR, &reference_at(FIRST_FACTOR)?, &fine)?;
+    let first = pair(FIRST_FACTOR, reference_at(FIRST_FACTOR)?, Rc::clone(&fine))?;
     let mut coarse = Some((2 * FIRST_FACTOR, fine));
-    let later = core::iter::from_fn(|| {
+    let later = core::iter::from_fn(move || {
         let (factor, reference) = coarse.take()?;
         let twice = factor.checked_mul(2)?;
         Some(reference_at(twice).and_then(|fine| {
-            let pair = measured(factor, &reference, &fine)?;
+            let next = pair(factor, reference, Rc::clone(&fine))?;
             coarse = Some((twice, fine));
-            Ok(pair)
+            Ok(next)
         }))
     });
-    settled(first, later)
+    let (metric, (reference, fine)) = settled(first, later)?;
+    Ok(Measured {
+        metric,
+        render,
+        reference: owned(reference),
+        fine: owned(fine),
+    })
+}
+
+/// A pair's metric with its two references.
+type Pair = (Metric, (Rc<Frames>, Rc<Frames>));
+
+/// Frames that a pair held, owned again: taken out of their `Rc` where it is
+/// the last, as it is once the doublings are over, and copied otherwise.
+fn owned(frames: Rc<Frames>) -> Frames {
+    Rc::try_unwrap(frames).unwrap_or_else(|shared| Frames::clone(&shared))
 }
 
 /// The metric that the pairs of references at doubling factors give, the
-/// first and those that follow it (MATH §16.1): the first pair that resolves
-/// the render; or, where a pair's reference lies no lower than the one before
-/// it, or no pair follows, the pair before's floor, the least that the
-/// references resolve.
-fn settled(first: Metric, later: impl Iterator<Item = Result<Metric, Error>>) -> Result<Metric, Error> {
+/// first and those that follow it (MATH §16.1), each with what it carries: the
+/// first pair that resolves the render; or, where a pair's reference lies no
+/// lower than the one before it, or no pair follows, the pair before's floor,
+/// the least that the references resolve.
+fn settled<T>(
+    first: (Metric, T),
+    later: impl Iterator<Item = Result<(Metric, T), Error>>,
+) -> Result<(Metric, T), Error> {
     let mut pair = first;
     let mut later = later;
     loop {
-        if let Some(metric) = resolved(pair) {
-            return Ok(metric);
+        if let Some(metric) = resolved(pair.0) {
+            return Ok((metric, pair.1));
         }
         let next = match later.next() {
             Some(next) => next?,
             None => return Ok(pair),
         };
-        if next.reference >= pair.reference {
+        if next.0.reference >= pair.0.reference {
             return Ok(pair);
         }
         pair = next;
@@ -346,7 +404,7 @@ mod tests {
                 .zip(list)
                 .map(|(doublings, &(measured, reference))| floor(measured, reference, 64 << doublings));
             let first = pairs.next().expect("a pair");
-            settled(first, pairs.map(Ok)).map(|metric| (metric.decibels, metric.factor))
+            settled((first, ()), pairs.map(|pair| Ok((pair, ())))).map(|(metric, ())| (metric.decibels, metric.factor))
         };
         // Resolved at the first pair, and at the third.
         assert_eq!(at(&[(-100.0, -125.0)]), Ok((-100.0, 64)));
@@ -365,7 +423,7 @@ mod tests {
         // An error that a later pair meets ends it.
         let failing = [Err(Error::Unended)];
         assert_eq!(
-            settled(floor(-100.0, -110.0, 64), failing.into_iter()),
+            settled((floor(-100.0, -110.0, 64), ()), failing.into_iter()),
             Err(Error::Unended)
         );
     }

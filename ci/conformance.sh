@@ -11,12 +11,13 @@
 #
 # Measures the alias metric of each conformance patch that bench/baselines.toml
 # measures, at each of its rates, against its baseline there (docs/MATH.md §16),
-# with the latest stable toolchain, which rust-toolchain.toml names: the test of
-# keptone-tools that every other run of the tests leaves out for its minutes
+# and compares the patch's spectra across those rates (§16.2), with the latest
+# stable toolchain, which rust-toolchain.toml names: the test of keptone-tools
+# that every other run of the tests leaves out for its minutes
 # (tests/conformance.rs), in the release profile. It fails where a metric lies
-# above its baseline, and prints those that lie below theirs, to which the
-# baselines may be lowered. Nothing is fetched from crates.io (--locked keeps it
-# that way).
+# above its baseline or a patch's spectra beyond their bounds, and prints the
+# metrics that lie below theirs, to which the baselines may be lowered. Nothing
+# is fetched from crates.io (--locked keeps it that way).
 set -euo pipefail
 
 rustc --version

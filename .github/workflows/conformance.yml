@@ -9,11 +9,12 @@
 # The conformance job of docs/DESIGN.md §13.2. Once a day, and whenever it is
 # started by hand, it measures the alias metric of each conformance patch that
 # bench/baselines.toml measures, at each of its rates, against its baseline
-# there (docs/MATH.md §16), on Ubuntu (ci/conformance.sh): the test that the
-# rust job of CI (ci.yml) leaves out for its minutes. The metric is the same
-# number wherever its renders are the same (docs/MATH.md §16.1), and the
+# there (docs/MATH.md §16), and compares the patch's spectra across those rates
+# (§16.2), on Ubuntu (ci/conformance.sh): the test that the rust job of CI
+# (ci.yml) leaves out for its minutes. The metric and the spectra are the same
+# numbers wherever their renders are the same (docs/MATH.md §16.1), and the
 # portable form makes them the same on every system (§0.2), as the rust job's
-# digests check on three: one system measures it.
+# digests check on three: one system measures them.
 #
 # The checkout is plain git, as in ci.yml, and ci/setup.sh installs the pinned
 # LLVM toolchain that links the tests; no action is used.
@@ -36,10 +37,10 @@ jobs:
   conformance:
     name: conformance (ubuntu-26.04)
     runs-on: ubuntu-26.04
-    # The measurement took 21 minutes on four threads of two P-cores of an
-    # i7-1360P, and 20 on eight of its threads (one run each): room for a
-    # slower runner several times over, within the six hours that a hosted
-    # runner allows a job.
+    # The measurement took 15 minutes on eight threads of the efficiency cores
+    # of an i7-1360P, at up to 3.7 GHz (one run): room for a slower runner
+    # several times over, within the six hours that a hosted runner allows a
+    # job.
     timeout-minutes: 180
 
     steps:

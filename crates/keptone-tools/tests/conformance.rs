@@ -13,10 +13,12 @@
 //! build that runs the tests; every patch plays in a render; and the binary
 //! renders one of them in two processes, in blocks of two kinds, to those
 //! bytes. And the alias metrics of the baselines (MATH §16.1): each patch that
-//! they measure, at the four rates of MATH §16; and, in the conformance job
-//! (docs/DESIGN.md §13.2), for its minutes, each metric at or below its
-//! baseline.
+//! they measure, at the four rates of MATH §16 with the same arguments but its
+//! rate; and, in the conformance job (docs/DESIGN.md §13.2), for its minutes,
+//! each metric at or below its baseline, and each patch's spectra at its four
+//! rates within the bounds of MATH §16.2.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::num::NonZero;
@@ -28,6 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use keptone_model::sha256;
 use keptone_tools::alias;
 use keptone_tools::render::{self, Options, Source};
+use keptone_tools::spectra::{self, Comparison, Pair, Rated};
 
 /// A render that bench/baselines.toml names.
 #[derive(Debug, Default)]
@@ -338,6 +341,25 @@ fn every_metric_measures_a_patch_at_the_four_rates() {
         let rates = measured.iter().filter(|&&(other, _)| other == state).count();
         assert_eq!(rates, RATES.len(), "{state} at {rates} rates");
     }
+    // A patch's four metrics take the same arguments but the rate, so that
+    // their spectra compare the same note (MATH §16.2).
+    let but_rate = |baseline: &Baseline| {
+        let mut words = baseline.arguments.clone();
+        let at = words.iter().position(|word| word == "--rate").expect("a rate");
+        words.drain(at..at + 2);
+        words
+    };
+    for baseline in &baselines {
+        for other in baselines.iter().filter(|other| other.state == baseline.state) {
+            assert_eq!(
+                but_rate(other),
+                but_rate(baseline),
+                "alias.{} and alias.{}",
+                baseline.name,
+                other.name
+            );
+        }
+    }
 }
 
 /// The metrics above their baselines, or that could not be had, and those
@@ -394,6 +416,89 @@ fn metrics_are_judged_against_their_baselines() {
     assert_eq!(below, "[alias.below] decibels = -100.00000000000001\n");
 }
 
+/// A patch's spectra across rates, compared, a line for each rate and each
+/// two rates; and the patches whose spectra could not be compared, or a pair
+/// of whose rates lies beyond MATH §16.2's bounds, a line each.
+fn spectral(compared: &[(String, Result<Comparison, String>)]) -> (String, String) {
+    let (mut report, mut failed) = (String::new(), String::new());
+    for (state, comparison) in compared {
+        match comparison {
+            Ok(comparison) => {
+                writeln!(report, "{state}: T {} s, {} bins", comparison.seconds, comparison.bins).expect("a string");
+                for Rated { rate, factor, r, e, .. } in &comparison.rates {
+                    writeln!(
+                        report,
+                        "  {rate} Hz at {factor} times: ‖r‖ {:.3e}, ‖e‖ {:.3e}",
+                        r.0, e.0
+                    )
+                    .expect("a string");
+                }
+                for pair in &comparison.pairs {
+                    let Pair {
+                        rates,
+                        references,
+                        renders,
+                    } = pair;
+                    let line = format!(
+                        "{} Hz against {} Hz: the references {:.3e} within {:.3e}, the renders {:.3e} within {:.3e}",
+                        rates.0, rates.1, references.0, references.1, renders.0, renders.1
+                    );
+                    writeln!(report, "  {line}").expect("a string");
+                    if !pair.holds() {
+                        writeln!(failed, "{state}: {line}").expect("a string");
+                    }
+                }
+            }
+            Err(error) => writeln!(failed, "{state}: no spectra: {error}").expect("a string"),
+        }
+    }
+    (report, failed)
+}
+
+#[test]
+fn spectra_are_judged_against_their_bounds() {
+    // A pair within its bounds is reported alone, one beyond either bound and
+    // a patch whose spectra could not be compared are listed as failed.
+    let pair = |references: f64, renders: f64| Pair {
+        rates: (44_100.0, 48_000.0),
+        references: (references, 1.0),
+        renders: (renders, 2.0),
+    };
+    let comparison = |pairs: Vec<Pair>| Comparison {
+        seconds: 0.5,
+        bins: 9923,
+        rates: Vec::new(),
+        pairs,
+    };
+    let compared = [
+        ("within.json".to_owned(), Ok(comparison(vec![pair(1.0, 2.0)]))),
+        ("references.json".to_owned(), Ok(comparison(vec![pair(1.5, 1.0)]))),
+        ("renders.json".to_owned(), Ok(comparison(vec![pair(0.5, 2.5)]))),
+        ("none.json".to_owned(), Err("a rate has no metric".to_owned())),
+    ];
+    let (report, failed) = spectral(&compared);
+    assert_eq!(
+        failed,
+        "references.json: 44100 Hz against 48000 Hz: the references 1.500e0 within 1.000e0, the renders 1.000e0 within 2.000e0\n\
+         renders.json: 44100 Hz against 48000 Hz: the references 5.000e-1 within 1.000e0, the renders 2.500e0 within 2.000e0\n\
+         none.json: no spectra: a rate has no metric\n"
+    );
+    assert!(report.starts_with("within.json: T 0.5 s, 9923 bins\n"), "{report}");
+}
+
+/// What the workers of the conformance job gather: each metric by its
+/// baseline's index, each patch's renders until its four rates are in, and
+/// each patch's spectra across rates once they are.
+#[derive(Default)]
+struct Gathered<'a> {
+    /// Each metric by its baseline's index, or why it could not be had.
+    metrics: Vec<(usize, Result<f64, String>)>,
+    /// Each patch's renders, by its state, until its four rates are in.
+    renders: BTreeMap<&'a str, Vec<Option<alias::Measured>>>,
+    /// Each patch's spectra across rates, or why they could not be compared.
+    spectra: Vec<(String, Result<Comparison, String>)>,
+}
+
 #[test]
 #[ignore = "minutes in release: the conformance job's (docs/DESIGN.md §13.2)"]
 fn every_metric_lies_at_or_below_its_baseline() {
@@ -401,11 +506,14 @@ fn every_metric_lies_at_or_below_its_baseline() {
     // of MATH may raise it (MATH §16.1): a metric above its baseline fails, one
     // below it is printed, to lower the baseline to. Each metric is measured on
     // a thread of its own, eight at a time at most, as each of its references
-    // takes some 200 MB.
+    // takes some 200 MB. The worker that brings a patch's fourth rate compares
+    // the four rates' spectra (MATH §16.2) and lets their renders go, so that
+    // few patches' renders are held at once: a pair beyond §16.2's bounds, or
+    // a patch whose spectra cannot be compared, fails.
     let baselines = baselines();
     let workers = std::thread::available_parallelism().map_or(1, NonZero::get).min(8);
     let next = AtomicUsize::new(0);
-    let measured: Mutex<Vec<(usize, Result<f64, String>)>> = Mutex::new(Vec::new());
+    let gathered: Mutex<Gathered<'_>> = Mutex::new(Gathered::default());
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -415,19 +523,60 @@ fn every_metric_lies_at_or_below_its_baseline() {
                         break;
                     };
                     let bytes = std::fs::read(patch(&baseline.state)).expect("a patch");
-                    let metric = alias::metric(Source::State(&bytes), &options(baseline))
-                        .map(|metric| metric.decibels)
-                        .map_err(|error| error.to_string());
-                    measured.lock().expect("the metrics").push((index, metric));
+                    let result = alias::measured(Source::State(&bytes), &options(baseline));
+                    let metric = result
+                        .as_ref()
+                        .map(|measured| measured.metric.decibels)
+                        .map_err(ToString::to_string);
+                    let four = {
+                        let mut gathered = gathered.lock().expect("the metrics");
+                        gathered.metrics.push((index, metric));
+                        let renders = gathered.renders.entry(baseline.state.as_str()).or_default();
+                        renders.push(result.ok());
+                        if renders.len() == RATES.len() {
+                            gathered.renders.remove(baseline.state.as_str())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(four) = four {
+                        let comparison = if four.iter().all(Option::is_some) {
+                            let mut all: Vec<&alias::Measured> = four.iter().flatten().collect();
+                            all.sort_by(|a, b| {
+                                a.render
+                                    .configuration
+                                    .host_rate
+                                    .total_cmp(&b.render.configuration.host_rate)
+                            });
+                            spectra::compare(&all).map_err(|error| error.to_string())
+                        } else {
+                            Err("a rate has no metric".to_owned())
+                        };
+                        let mut gathered = gathered.lock().expect("the spectra");
+                        gathered.spectra.push((baseline.state.clone(), comparison));
+                    }
                 }
             });
         }
     });
-    let mut measured = measured.into_inner().expect("the metrics");
+    let Gathered {
+        metrics: mut measured,
+        renders,
+        spectra: mut compared,
+    } = gathered.into_inner().expect("the metrics");
     measured.sort_by_key(|&(index, _)| index);
+    compared.sort_by(|a, b| a.0.cmp(&b.0));
+    assert!(
+        renders.is_empty(),
+        "patches not at the four rates: {:?}",
+        renders.keys()
+    );
     let (above, below) = judged(&baselines, &measured);
     if !below.is_empty() {
         println!("metrics below their baselines, which may be lowered to them:\n{below}");
     }
+    let (report, failed) = spectral(&compared);
+    println!("spectra across rates (MATH §16.2):\n{report}");
     assert!(above.is_empty(), "metrics above their baselines:\n{above}");
+    assert!(failed.is_empty(), "spectra beyond their bounds:\n{failed}");
 }
