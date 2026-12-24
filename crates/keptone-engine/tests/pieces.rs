@@ -36,6 +36,7 @@ use keptone_engine::pieces::{
 use keptone_engine::pitch::phase::gauss_instants;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::Place;
 use keptone_math::eft::two_sum;
 use keptone_math::quadrature::Rule;
 use keptone_math::{MinMax, cos2pi, exp2, log2, sin2pi};
@@ -346,6 +347,7 @@ impl Voice {
             pitch_envelope: self.envelope,
             pitch_parameters: &self.parameters,
             portamento: self.portamento,
+            place: Place::from(60.0),
             lfo: &self.lfo,
             wave: self.wave,
             sensitivity: self.sensitivity,
@@ -837,6 +839,7 @@ fn a_swinging_key_never_holds_still() {
         pitch_envelope: envelope,
         pitch_parameters: &parameters,
         portamento: Portamento::Still,
+        place: Place::from(60.0),
         lfo: &lfo,
         wave: Wave::Sine,
         sensitivity: pitch_sensitivity(7.0),

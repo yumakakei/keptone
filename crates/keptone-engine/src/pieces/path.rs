@@ -123,7 +123,8 @@ impl Path {
         levels.fill(first.pitch);
         if first.slope != 0.0 {
             for (sample, level) in (from.sample()..).zip(levels.iter_mut()) {
-                *level = moving_at(&signals.pitch_envelope, &signals.portamento, Instant::at(sample)).pitch;
+                let at = Instant::at(sample);
+                *level = moving_at(&signals.pitch_envelope, &signals.portamento, signals.place, at).pitch;
             }
         }
         // The wave's phase there.
@@ -217,7 +218,7 @@ impl Path {
 fn piece_from(at: Instant, (fade, grid): (&Fade, &Grid), signals: &Signals<'_>) -> Option<Piece> {
     let depths = Depths::over(signals, fade, 0.0, 1.0);
     let shape = grid.shape(signals.lfo, signals.wave, grid.cell(0.0), 0.0);
-    let moved = moving_at(&signals.pitch_envelope, &signals.portamento, at);
+    let moved = moving_at(&signals.pitch_envelope, &signals.portamento, signals.place, at);
     depths.slope.is_finite().then(|| Piece::of(moved, depths, shape, 1.0))
 }
 
@@ -247,6 +248,7 @@ mod tests {
     use crate::portamento::{self, Glide, Glissando, Unit};
     use crate::random;
     use crate::time::Instant;
+    use crate::tuning::Place;
 
     /// The outputs of a `SplitMix64` generator, one after another.
     struct Random {
@@ -366,6 +368,7 @@ mod tests {
                 pitch_envelope: voice.envelope,
                 pitch_parameters: &voice.parameters,
                 portamento: voice.portamento,
+                place: Place::from(60.0),
                 lfo: &voice.lfo,
                 wave: voice.wave,
                 sensitivity: pitch_sensitivity(random.pick(&[0.0, 3.0, 7.0, 7.0, 900.0])),

@@ -30,10 +30,10 @@ use keptone_engine::graph::evaluation::{Kapteyn, Returned, Room};
 use keptone_engine::jet::Jet;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
-use keptone_engine::pitch::TwelveTet;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::Tuning;
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::kapteyn::Table;
 use keptone_math::{MinMax, cos2pi, exp2};
@@ -191,7 +191,7 @@ const CLAMP: f64 = 0.5;
 /// levels, envelopes and pitch envelopes, its LFO the same in each.
 struct Rig {
     configuration: Configuration,
-    tuning: TwelveTet,
+    tuning: Tuning,
     lfo: Lfo,
     patches: Vec<CompiledPatch>,
     streams: Streams,
@@ -274,7 +274,7 @@ impl Rig {
             })
             .collect();
         Self {
-            tuning: TwelveTet::new(configuration.a4_hz),
+            tuning: Tuning::equal(configuration.a4_hz),
             lfo: Lfo::new(Instant::at(0), speed, RATE, streams.part, 0),
             configuration,
             patches,

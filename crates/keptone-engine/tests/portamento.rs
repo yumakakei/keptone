@@ -19,6 +19,7 @@ use std::f64::consts::LN_2;
 
 use keptone_engine::portamento::{Glide, Glissando, Unit, speed};
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::Place;
 use keptone_math::{MinMax, log2};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -211,9 +212,11 @@ fn the_portamento_runs_its_scenarios_as_the_references_do() {
                 let at = Instant::at(n);
                 match (word.as_str(), &mut state.motion) {
                     ("time", Motion::Glide(glide)) => glide.set_speed(at, kappa(x[1]), state.rate),
-                    ("time", Motion::Glissando(glissando)) => glissando.set_speed(at, kappa(x[1]), state.rate),
+                    ("time", Motion::Glissando(glissando)) => {
+                        glissando.set_speed(at, kappa(x[1]), state.rate, Place::from(60.0));
+                    }
                     ("target", Motion::Glide(glide)) => glide.retarget(at, x[1]),
-                    ("target", Motion::Glissando(glissando)) => glissando.retarget(at, x[1]),
+                    ("target", Motion::Glissando(glissando)) => glissando.retarget(at, x[1], Place::from(60.0)),
                     (_, Motion::Glide(glide)) => {
                         assert_eq!(state.unit, Unit::Keys, "a glissando in keys");
                         let offset = glide.offset(at);
@@ -327,10 +330,10 @@ fn the_portamento_gives_these_exactly() {
     let at = Instant::at(1000);
     let between = glissando.glide(at);
     assert!((between - (-2.0 + 1000.0 * step)).abs() <= 4.0 * U);
-    glissando.set_speed(at, 2.0, rate);
+    glissando.set_speed(at, 2.0, rate, Place::from(60.0));
     assert_eq!(glissando.offset(), -2.0);
     assert!((glissando.glide(at) - between).abs() <= 4.0 * U);
-    glissando.retarget(at, 5.0);
+    glissando.retarget(at, 5.0, Place::from(60.0));
     assert_eq!(glissando.offset(), 3.0);
     let end = glissando.end().expect("a step");
     let expected = 1000.0 + ((between + 5.0) - 2.0) / (2.0 * step);

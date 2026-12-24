@@ -31,9 +31,10 @@
 //! sample's instant (§0.3); λ is the voice's, the pitch envelope, the
 //! portamento and the LFO's pitch in the ratio mode, and the LFO's pitch alone
 //! in the fixed mode. The bend, the per-note pitch and the portamento move the
-//! pitch in octaves; under 12-TET, the only tuning that milestone M3 computes,
-//! a glide or a glissando in keys moves it by a twelfth of an octave a key, so
-//! that `tuning.modulation`'s two modes are the same (§2.1).
+//! pitch in octaves; a glissando, which moves in keys, moves it by the intervals that
+//! the tuning puts between them (`crate::tuning::Place`), a twelfth of an octave a key
+//! under 12-TET, where a glide in keys does so too and `tuning.modulation`'s two modes
+//! are the same (§2.1).
 //!
 //! The rates' key of the operators' envelopes over a sample, [`Keys`], is
 //! split likewise where the pitch envelope reaches its target and where the
@@ -75,6 +76,7 @@ use crate::pitch::HIGHEST_PITCH;
 use crate::pitch::phase::{gauss_increment, gauss_instants, linear_increment};
 use crate::portamento::{Glide, Glissando, Unit};
 use crate::time::Instant;
+use crate::tuning::Place;
 
 pub(crate) use path::Path;
 
@@ -1424,10 +1426,10 @@ impl Portamento {
         }
     }
 
-    /// Its offset at an instant in keys, a glide's as its law gives it in keys
-    /// and its rate, or a glissando's key heard; under 12-TET twelve keys to
-    /// an octave.
-    fn keys(&self, at: Instant) -> (f64, Option<f64>) {
+    /// Its offset at an instant in keys of 12-TET's scale, twelve to an octave (MATH §2.6):
+    /// a glide's as its law gives it and its rate, or that of a glissando's key that sounds,
+    /// toward the key of a place.
+    fn keys(&self, at: Instant, place: Place<'_>) -> (f64, Option<f64>) {
         match self {
             Self::Still => (0.0, None),
             Self::Glide(glide) => {
@@ -1438,18 +1440,19 @@ impl Portamento {
                 };
                 (keys, Some(glide.rate()))
             }
-            Self::Glissando(glissando) => (glissando.offset(), None),
+            Self::Glissando(glissando) => (place.semitones(glissando.sounding(place)), None),
         }
     }
 
     /// Its offset at an instant in octaves, once [`Portamento::advance`] has
-    /// taken it there: a glide's, or a glissando's key heard.
+    /// taken it there: a glide's, or that of a glissando's key that sounds, toward the key
+    /// of a place.
     #[must_use]
-    pub fn octaves(&self, at: Instant) -> f64 {
+    pub fn octaves(&self, at: Instant, place: Place<'_>) -> f64 {
         match self {
             Self::Still => 0.0,
             Self::Glide(_) => self.glide(at).map_or(0.0, |(octaves, _)| octaves),
-            Self::Glissando(glissando) => glissando.offset() / 12.0,
+            Self::Glissando(glissando) => place.octaves(glissando.sounding(place)),
         }
     }
 }
@@ -1464,6 +1467,9 @@ pub struct Signals<'a> {
     pub pitch_parameters: &'a peg::Parameters,
     /// The voice's portamento.
     pub portamento: Portamento,
+    /// The voice's key after transposition k′ in its tuning, toward which the portamento
+    /// goes (MATH §2.1).
+    pub place: Place<'a>,
     /// The LFO that the voice takes, its part's or its own (MATH §6.5).
     pub lfo: &'a Lfo,
     /// The LFO's wave.
@@ -1796,7 +1802,7 @@ pub fn reaching(lfo: &Lfo, from: Instant, fade: f64) -> Option<f64> {
 }
 
 /// What moves the pitch but the LFO at an instant, as a piece from there takes it: the
-/// pitch envelope's level with a glissando's key heard, its slope while its segment
+/// pitch envelope's level with a glissando's key that sounds, its slope while its segment
 /// moves, and a glide's offset with its law's rate, 0 where there is none.
 #[derive(Debug, Clone, Copy)]
 struct Moved {
@@ -1811,14 +1817,14 @@ struct Moved {
 }
 
 /// [`Moved`] at an instant at which the envelope's and the portamento's own ends before
-/// it are passed.
-fn moving_at(envelope: &PitchEnvelope, portamento: &Portamento, at: Instant) -> Moved {
+/// it are passed, toward the key of a place.
+fn moving_at(envelope: &PitchEnvelope, portamento: &Portamento, place: Place<'_>, at: Instant) -> Moved {
     let (glide, rate) = portamento
         .glide(at)
         .filter(|(offset, _)| *offset != 0.0)
         .unwrap_or((0.0, 0.0));
     let held = match portamento {
-        Portamento::Glissando(glissando) => glissando.offset() / 12.0,
+        Portamento::Glissando(glissando) => place.octaves(glissando.sounding(place)),
         Portamento::Still | Portamento::Glide(_) => 0.0,
     };
     Moved {
@@ -2079,7 +2085,7 @@ fn pieces_of(
                 corner,
             ],
         );
-        let moved = moving_at(&envelope, &portamento, at);
+        let moved = moving_at(&envelope, &portamento, signals.place, at);
         if summable && whole.is_none() && moved.rate <= 0.0 {
             // λ's largest magnitude over the window: its pitch with a glide
             // that holds still and its line at the start, and the depth at the
@@ -2273,7 +2279,7 @@ fn fallback(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
                 signals.sample_rate,
             );
             let lfo = finite(signals.depth_at(signals.lfo.fade(at)) * signals.lfo.wave(at, signals.wave));
-            *pitch = finite(finite(envelope.level(at) + portamento.octaves(at)) + lfo);
+            *pitch = finite(finite(envelope.level(at) + portamento.octaves(at, signals.place)) + lfo);
             *fixed = lfo;
         }
         parts.push(&Part::Rule {
@@ -2417,18 +2423,18 @@ impl Keys {
     }
 
     /// The pieces of kᴿ over the sample that runs one engine sample from an
-    /// instant, under `scaling.rate_key = frequency` (MATH §2.6): k′ plus 12
-    /// keys an octave of the pitch envelope's level and the portamento's
-    /// offset under 12-TET, k′ the key after transposition, `key`;
+    /// instant, under `scaling.rate_key = frequency` (MATH §2.6): the key of 12-TET's
+    /// scale at the pitch of k′, the key after transposition in its tuning, `key`, plus
+    /// 12 keys an octave of the pitch envelope's level and the portamento's offset;
     /// split where the pitch envelope reaches its target and where the
     /// portamento changes, a glide's arrival or a glissando's step, each piece
     /// a part of the budget; past it, the key at the rule's instants of
     /// `osc.max_pieces` equal parts, each signal by its own law there. The
     /// signals' own states are left as they are.
-    pub fn walk(
+    pub fn walk<'p>(
         &mut self,
         from: Instant,
-        key: f64,
+        key: impl Into<Place<'p>>,
         pitch_envelope: PitchEnvelope,
         parameters: &peg::Parameters,
         portamento: Portamento,
@@ -2444,16 +2450,17 @@ impl Keys {
         clippy::too_many_arguments,
         reason = "a span's key takes all the signals that move it"
     )]
-    pub fn span(
+    pub fn span<'p>(
         &mut self,
         from: Instant,
         length: f64,
-        key: f64,
+        key: impl Into<Place<'p>>,
         pitch_envelope: PitchEnvelope,
         parameters: &peg::Parameters,
         portamento: Portamento,
         sample_rate: f64,
     ) {
+        let key = key.into();
         self.length = length;
         self.walked = self.walk_pieces(from, length, key, pitch_envelope, parameters, portamento, sample_rate);
         if !self.walked {
@@ -2470,7 +2477,7 @@ impl Keys {
         &mut self,
         from: Instant,
         length: f64,
-        key: f64,
+        key: Place<'_>,
         pitch_envelope: PitchEnvelope,
         parameters: &peg::Parameters,
         portamento: Portamento,
@@ -2482,6 +2489,7 @@ impl Keys {
         let most = usize::try_from(self.limit)
             .unwrap_or(usize::MAX)
             .min(self.pieces.capacity());
+        let measured = key.measured();
         let (mut samples, mut jumps) = (0.0, false);
         while samples < length {
             if self.pieces.len() >= most {
@@ -2503,7 +2511,7 @@ impl Keys {
                 ],
             );
             let moving = envelope.moves(at);
-            let (offset, rate) = portamento.keys(at);
+            let (offset, rate) = portamento.keys(at, key);
             let (glide, rate, heard) = match rate {
                 Some(rate) if offset != 0.0 => (offset, rate, 0.0),
                 Some(_) => (0.0, 0.0, 0.0),
@@ -2513,7 +2521,7 @@ impl Keys {
                 start: samples,
                 length: next - samples,
                 key: Key {
-                    key: finite(finite(12.0_f64.mul_add(envelope.level(at), key)) + heard),
+                    key: finite(finite(12.0_f64.mul_add(envelope.level(at), measured)) + heard),
                     slope: if moving { finite(12.0 * envelope.slope()) } else { 0.0 },
                     glide,
                     rate,
@@ -2539,7 +2547,7 @@ impl Keys {
         &mut self,
         from: Instant,
         length: f64,
-        key: f64,
+        key: Place<'_>,
         pitch_envelope: PitchEnvelope,
         parameters: &peg::Parameters,
         portamento: Portamento,
@@ -2556,6 +2564,7 @@ impl Keys {
             }
         };
         let (mut envelope, mut portamento) = (pitch_envelope, portamento);
+        let measured = key.measured();
         for index in 0..count {
             let start = boundary(index);
             let length = boundary(index + 1) - start;
@@ -2563,8 +2572,8 @@ impl Keys {
             for (node, instant) in nodes.iter_mut().zip(gauss_instants(Rule::THREE, length)) {
                 let at = instant_after(from, start + instant);
                 advance(&mut envelope, parameters, &mut portamento, at, sample_rate);
-                let (offset, _) = portamento.keys(at);
-                *node = finite(finite(12.0_f64.mul_add(envelope.level(at), key)) + offset);
+                let (offset, _) = portamento.keys(at, key);
+                *node = finite(finite(12.0_f64.mul_add(envelope.level(at), measured)) + offset);
             }
             if self.nodes.len() < self.nodes.capacity() {
                 self.nodes.push(nodes);
@@ -2652,7 +2661,7 @@ impl Keys {
                     signals.sample_rate,
                 );
                 let lfo = finite(signals.depth_at(signals.lfo.fade(at)) * signals.lfo.wave(at, signals.wave));
-                let octaves = finite(finite(envelope.level(at) + portamento.octaves(at)) + lfo);
+                let octaves = finite(finite(envelope.level(at) + portamento.octaves(at, signals.place)) + lfo);
                 *node = finite(finite(12.0_f64.mul_add(octaves, base)) + bend);
             }
             if self.nodes.len() < self.nodes.capacity() {

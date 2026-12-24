@@ -18,9 +18,9 @@
 
 mod common;
 
-use common::beside::Beside;
+use common::beside::{self, Beside, Input};
 use common::roundings::STEPS;
-use common::{CONTROLLERS, Change, Host, Random, near, says_the_same};
+use common::{CONTROLLERS, Change, Host, Random, near, says_the_same, sounding_part};
 use keptone_engine::compile::{CompiledPart, CompiledPatch};
 use keptone_engine::engine::{Controller, Engine, Key, Kind, Notes};
 use keptone_engine::graph::alignment::Kernel;
@@ -30,7 +30,7 @@ use keptone_math::MinMax;
 use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::part::{NoteShift, Part};
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::voice::{Algorithm, Curve, Value as Parameter, Wave};
+use keptone_model::voice::{Curve, Value as Parameter};
 
 /// The host's rate.
 const RATE: f64 = 48_000.0;
@@ -80,54 +80,6 @@ const fn off(id: u64) -> Kind {
     Kind::NoteOff { notes: of(id) }
 }
 
-/// A patch of a part of an algorithm, its numbers drawn on their scales, one in four
-/// between their steps, sounding at every carrier: what modulates a note moves the
-/// numbers alone, so that the wave, the curves and the switches are the algorithm's.
-fn drawn(random: &mut Random, algorithm: u8) -> Part {
-    let mut part = Part::initial(true);
-    let mut number = |low: f64, high: f64| {
-        let drawn = random.unit().mul_add(high - low, low);
-        if random.next().is_multiple_of(4) {
-            drawn
-        } else {
-            drawn.round()
-        }
-    };
-    let voice = &mut part.patch.voice;
-    voice.algorithm = Algorithm::new(algorithm).expect("an algorithm");
-    let waves = [Wave::Triangle, Wave::Sine, Wave::Square, Wave::SampleAndHold];
-    voice.lfo.wave = waves[usize::from(algorithm) % 4];
-    voice.oscillator_sync = algorithm.is_multiple_of(2);
-    for (k, operator) in voice.operators.iter_mut().enumerate() {
-        operator.envelope.rates = [(); 4].map(|()| value(number(40.0, 99.0)));
-        operator.envelope.levels = [(); 4].map(|()| value(number(60.0, 99.0)));
-        operator.envelope.levels[3] = value(0.0);
-        operator.output_level = value(number(70.0, 99.0));
-        operator.rate_scaling = value(number(0.0, 7.0));
-        operator.velocity_sensitivity = value(number(0.0, 7.0));
-        operator.amplitude_sensitivity = value(number(0.0, 3.0));
-        operator.break_point = value(number(20.0, 60.0));
-        operator.left_depth = value(number(0.0, 50.0));
-        operator.right_depth = value(number(0.0, 50.0));
-        operator.left_curve = [Curve::NegativeLinear, Curve::PositiveExponential][k % 2];
-        operator.coarse = value(number(0.0, 5.0));
-        operator.fine = value(number(0.0, 30.0));
-        operator.detune = value(number(0.0, 14.0));
-    }
-    // Half the loops make less of a rounding than it is.
-    let highest = if algorithm.is_multiple_of(2) { 3.0 } else { 7.0 };
-    voice.feedback = value(number(0.0, highest));
-    voice.pitch_envelope.rates = [(); 4].map(|()| value(number(60.0, 99.0)));
-    voice.pitch_envelope.levels = [(); 4].map(|()| value(number(40.0, 60.0)));
-    voice.lfo.speed = value(number(20.0, 99.0));
-    voice.lfo.delay = value(number(0.0, 30.0));
-    voice.lfo.pitch_depth = value(number(0.0, 50.0));
-    voice.lfo.amplitude_depth = value(number(0.0, 60.0));
-    voice.pitch_sensitivity = value(number(0.0, 7.0));
-    voice.transpose = value(number(12.0, 36.0));
-    part
-}
-
 /// The same part with another's LFO speed and delay, which every note of a part shares
 /// under `lfo.scope = part`.
 fn sharing(mut part: Part, other: &Part) -> Part {
@@ -160,49 +112,18 @@ fn patch(engine: &Engine, part: &Part) -> CompiledPatch {
     CompiledPatch::new(&part.patch, &part.function, engine.configuration())
 }
 
-/// What an engine is given: its events, what its notes have of their own and the parts
-/// that its events bring in.
-struct Input<'a> {
-    events: &'a [(u64, Kind)],
-    changes: &'a [Change],
-    parts: Vec<CompiledPart>,
-}
-
-/// Renders so many samples of two engines' inputs that give one signal from a sample on,
-/// and holds the two to their bounds as they go ([`Beside`]), given the patches that their
-/// voices play, a few notes at once at most: the outputs, and after every 50 samples what
-/// the voices took and go on from. Something sounds. Gives whether the outputs' bound told
-/// something.
+/// Asserts that two engines' inputs give one signal ([`beside::assert_one_signal`]) that
+/// sounds; gives whether the outputs' bound told something.
 fn assert_one_signal(
     engines: [&mut Engine; 2],
-    inputs: [Input<'_>; 2],
-    (from, samples): (u64, u64),
-    (patches, notes): (&[&Part], usize),
+    inputs: [&mut Input<'_>; 2],
+    span: (u64, u64),
+    played: (&[&Part], usize),
     label: &str,
 ) -> bool {
-    let [engine, other] = engines;
-    let [mut own, mut others] = inputs;
-    let voices: Vec<_> = patches.iter().map(|part| &part.patch.voice).collect();
-    let bounds = Beside::anywhere(&voices, engine.configuration(), samples, notes);
-    let mut hosts = [Host::default(), Host::default()];
-    let mut peak = 0.0_f64;
-    for start in (0..samples).step_by(50) {
-        let given = hosts[0].render(engine, (own.events, own.changes), &mut own.parts, 50);
-        let expected = hosts[1].render(other, (others.events, others.changes), &mut others.parts, 50);
-        if start < from {
-            continue;
-        }
-        let label = format!("{label}, from sample {start}");
-        for (&given, &expected) in given.iter().zip(&expected) {
-            bounds.assert_outputs([given, expected], &label);
-            peak = peak.at_least(expected.abs());
-        }
-        bounds.assert_taken(0, [engine, other], &label);
-        bounds.assert_states(0, [engine, other], &label);
-        bounds.assert_found(0, [engine, other], &label);
-    }
+    let (told, peak) = beside::assert_one_signal(engines, inputs, span, played, label);
     assert!(peak > 1e-3, "{label}: nothing sounds");
-    bounds.output().is_some()
+    told
 }
 
 /// How many cases a test draws.
@@ -212,12 +133,12 @@ const CASES: u64 = if cfg!(debug_assertions) { 12 } else { 40 };
 /// `lfo.scope = part`.
 fn patches<const N: usize>(random: &mut Random) -> [Part; N] {
     let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
-    let first = drawn(random, algorithm);
+    let first = sounding_part(random, algorithm);
     core::array::from_fn(|index| {
         if index == 0 {
             first.clone()
         } else {
-            sharing(drawn(random, algorithm), &first)
+            sharing(sounding_part(random, algorithm), &first)
         }
     })
 }
@@ -248,21 +169,23 @@ fn compare(
         .iter()
         .map(|part| CompiledPart::new(part, other.configuration()))
         .collect();
-    let inputs = [
+    let mut inputs = [
         Input {
             events,
             changes: &changes,
             parts: Vec::new(),
+            ..Input::default()
         },
         Input {
             events: others,
             changes: &[],
             parts: compiled,
+            ..Input::default()
         },
     ];
     assert_one_signal(
         [&mut engine, &mut other],
-        inputs,
+        inputs.each_mut(),
         (0, 5000),
         (own, 1),
         &format!("{label}, {settings:?}"),
@@ -363,21 +286,23 @@ fn a_part_s_new_patch_asks_for_its_notes_own_anew() {
             ];
             let mut other = prepared(&settings, core::slice::from_ref(&own));
             let last = after.unwrap_or(&next);
-            let inputs = [
+            let mut inputs = [
                 Input {
                     events: &events,
                     changes: &changes,
                     parts: vec![CompiledPart::new(&next, engine.configuration())],
+                    ..Input::default()
                 },
                 Input {
                     events: &events,
                     changes: &[],
                     parts: vec![CompiledPart::new(last, engine.configuration())],
+                    ..Input::default()
                 },
             ];
             assert_one_signal(
                 [&mut engine, &mut other],
-                inputs,
+                inputs.each_mut(),
                 (0, 5000),
                 (&[&own, last], 1),
                 &format!("seed {seed}, {at}, own: {}, {settings:?}", after.is_some()),
@@ -590,21 +515,22 @@ fn a_part_s_new_function_data_take_a_note_s_own_positions() {
         let mut one = prepared(&settings, core::slice::from_ref(&part));
         let mut other = prepared(&settings, core::slice::from_ref(start));
         let changes = [(100, &mine), (1300, &then)].map(|(at, own)| (at, 0, of(7), Some(patch(&one, own))));
-        let inputs = [
+        let mut inputs = [
             Input {
                 events: &events,
                 changes: if owns { &changes } else { &[] },
                 parts: vec![CompiledPart::new(&next, one.configuration())],
+                ..Input::default()
             },
             Input {
                 events: &others,
-                changes: &[],
                 parts: vec![CompiledPart::new(last, one.configuration())],
+                ..Input::default()
             },
         ];
         assert_one_signal(
             [&mut one, &mut other],
-            inputs,
+            inputs.each_mut(),
             (0, 4000),
             (&[start, last], 1),
             &format!("seed {seed}, own: {owns}, {settings:?}"),
@@ -1100,21 +1026,23 @@ fn a_slot_s_next_note_plays_the_part_s_patch_again() {
     let mut other = engine.clone();
     let changes = [(100, 0, of(1), Some(patch(&engine, &own)))];
     let events = [(100, on(57, 1)), (200, off(1)), (20_000, on(57, 2))];
-    let inputs = [
+    let mut inputs = [
         Input {
             events: &events,
             changes: &changes,
             parts: Vec::new(),
+            ..Input::default()
         },
         Input {
             events: &events[2..],
             changes: &[],
             parts: Vec::new(),
+            ..Input::default()
         },
     ];
     assert_one_signal(
         [&mut engine, &mut other],
-        inputs,
+        inputs.each_mut(),
         (20_000, 24_000),
         (&[&part], 1),
         "the next note",

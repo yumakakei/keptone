@@ -38,6 +38,7 @@ use keptone_engine::pitch::detune;
 use keptone_engine::pitch::{TwelveTet, transposed_key};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::{Place, Tuning};
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::eft::two_product;
 use keptone_math::kapteyn::Table;
@@ -105,7 +106,7 @@ const NONE: Limited = Limited {
 /// What a voice's part gives it, the part's LFO from sample 0 on.
 struct Rig {
     configuration: Configuration,
-    tuning: TwelveTet,
+    tuning: Tuning,
     lfo: Lfo,
     patch: CompiledPatch,
     streams: Streams,
@@ -125,7 +126,7 @@ impl Rig {
         let patch = CompiledPatch::new(patch, &Function::initial(), &configuration);
         let lfo = Lfo::new(Instant::at(0), patch.lfo.speed, RATE, streams.part, 0);
         Self {
-            tuning: TwelveTet::new(configuration.a4_hz),
+            tuning: Tuning::equal(configuration.a4_hz),
             configuration,
             lfo,
             patch,
@@ -474,6 +475,7 @@ impl Driven {
                     pitch_envelope: start,
                     pitch_parameters: &patch.pitch_envelope,
                     portamento: Portamento::Still,
+                    place: Place::from(60.0),
                     lfo: &rig.lfo,
                     wave: patch.lfo.wave,
                     sensitivity: patch.pitch_sensitivity,
@@ -1041,6 +1043,7 @@ fn within_follows(
                 pitch_envelope: moving,
                 pitch_parameters: &patch.pitch_envelope,
                 portamento: Portamento::Still,
+                place: Place::from(60.0),
                 lfo: &rig.lfo,
                 wave: patch.lfo.wave,
                 sensitivity: patch.pitch_sensitivity,
@@ -1287,6 +1290,7 @@ fn the_pitch_follows_the_lfo_that_the_voice_follows() {
                 pitch_envelope: moving,
                 pitch_parameters: &rig.patch.pitch_envelope,
                 portamento: Portamento::Still,
+                place: Place::from(60.0),
                 lfo,
                 wave,
                 sensitivity: rig.patch.pitch_sensitivity,
@@ -1373,6 +1377,7 @@ fn whole_periods_wait_for_the_highest_constant_of_the_voice() {
             pitch_envelope: moving,
             pitch_parameters: &rig.patch.pitch_envelope,
             portamento: Portamento::Still,
+            place: Place::from(60.0),
             lfo: &rig.lfo,
             wave: Wave::Triangle,
             sensitivity: rig.patch.pitch_sensitivity,

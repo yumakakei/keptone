@@ -56,6 +56,7 @@ use keptone_engine::pitch::{TwelveTet, detune, frequency, transposed_key};
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::{Place, Tuning};
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::bandlimited::corrections;
 use keptone_math::{MinMax, cos2pi, sin2pi};
@@ -242,7 +243,7 @@ const NONE: Limited = Limited {
 /// What a voice's part gives it.
 struct Rig {
     configuration: Configuration,
-    tuning: TwelveTet,
+    tuning: Tuning,
     lfo: Lfo,
     patch: CompiledPatch,
     streams: Streams,
@@ -262,7 +263,7 @@ impl Rig {
         let patch = CompiledPatch::new(patch, &Function::initial(), &configuration);
         let lfo = Lfo::new(Instant::at(0), patch.lfo.speed, RATE, streams.part, 0);
         Self {
-            tuning: TwelveTet::new(configuration.a4_hz),
+            tuning: Tuning::equal(configuration.a4_hz),
             configuration,
             lfo,
             patch,
@@ -1315,6 +1316,7 @@ impl Driven {
     fn signals<'r>(&self, rig: &'r Rig) -> Signals<'r> {
         Signals {
             portamento: self.portamento,
+            place: Place::from(60.0),
             ..mirrored_signals(rig, self.pitch, 20.0)
         }
     }
@@ -1353,7 +1355,10 @@ impl Driven {
             self.pitch.key_off(at, parameters, RATE);
             voice.key_off(at, &rig.context());
         }
-        let key = 12.0_f64.mul_add(self.pitch.level(at) + self.portamento.octaves(at), 60.0);
+        let key = 12.0_f64.mul_add(
+            self.pitch.level(at) + self.portamento.octaves(at, Place::from(60.0)),
+            60.0,
+        );
         let settings = &rig.configuration.envelope;
         for (mirror, compiled) in self.mirrors.iter_mut().zip(&rig.patch.operators) {
             let parameters = &compiled.envelope;
@@ -2974,6 +2979,7 @@ fn mirrored_signals(rig: &Rig, envelope: PitchEnvelope, highest: f64) -> Signals
         pitch_envelope: envelope,
         pitch_parameters: &rig.patch.pitch_envelope,
         portamento: Portamento::Still,
+        place: Place::from(60.0),
         lfo: &rig.lfo,
         wave: rig.patch.lfo.wave,
         sensitivity: rig.patch.pitch_sensitivity,

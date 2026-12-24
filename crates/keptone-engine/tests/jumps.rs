@@ -34,9 +34,9 @@ use keptone_engine::graph::evaluation::Jump;
 use keptone_engine::level::gain;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
-use keptone_engine::pitch::TwelveTet;
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::Tuning;
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_model::function::Function;
 use keptone_model::patch::Patch;
@@ -71,7 +71,7 @@ fn value<const MAX: u8>(value: f64) -> Parameter<MAX> {
 /// sample 0 on.
 struct Rig {
     configuration: Configuration,
-    tuning: TwelveTet,
+    tuning: Tuning,
     lfo: Lfo,
     patch: CompiledPatch,
     streams: Streams,
@@ -98,7 +98,7 @@ impl Rig {
         let patch = CompiledPatch::new(patch, &Function::initial(), &configuration);
         let lfo = Lfo::new(Instant::at(0), patch.lfo.speed, RATE, streams.part, 0);
         Self {
-            tuning: TwelveTet::new(configuration.a4_hz),
+            tuning: Tuning::equal(configuration.a4_hz),
             configuration,
             lfo,
             patch,

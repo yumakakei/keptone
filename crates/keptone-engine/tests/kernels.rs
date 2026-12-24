@@ -48,9 +48,10 @@ use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Jump, Plan, Recorded};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
-use keptone_engine::pitch::{TwelveTet, frequency};
+use keptone_engine::pitch::frequency;
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::Tuning;
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::kapteyn::Table;
 use keptone_math::{adaa, kepler, sin2pi, sinc};
@@ -114,7 +115,7 @@ fn value<const MAX: u8>(value: f64) -> Parameter<MAX> {
 /// series' table where its settings take the band-limited form (MATH §9.5).
 struct Rig {
     configuration: Configuration,
-    tuning: TwelveTet,
+    tuning: Tuning,
     lfo: Lfo,
     patch: CompiledPatch,
     /// The graph that the patch plays, with its feedback edges and their κ.
@@ -136,7 +137,7 @@ impl Rig {
         let lfo = Lfo::new(Instant::at(0), patch.lfo.speed, RATE, streams.part, 0);
         let series = (configuration.feedback.band.beta_max > 0.0).then(table);
         Self {
-            tuning: TwelveTet::new(configuration.a4_hz),
+            tuning: Tuning::equal(configuration.a4_hz),
             configuration,
             lfo,
             patch,

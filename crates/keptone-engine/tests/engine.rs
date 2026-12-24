@@ -33,10 +33,10 @@ use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
 use keptone_engine::level;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
-use keptone_engine::pitch::TwelveTet;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::{Place, Tuning};
 use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
@@ -177,7 +177,7 @@ fn a_note_plays_as_its_voice_driven_apart() {
     let part = CompiledPart::new(&Part::initial(true), &configuration);
     let streams = Streams::of(configuration.lfo_seed, 0);
     let mut lfo = Lfo::new(Instant::at(0), part.patch.lfo.speed, RATE, streams.part, 0);
-    let tuning = TwelveTet::new(configuration.a4_hz);
+    let tuning = Tuning::equal(configuration.a4_hz);
     let wheel = Source {
         position: 0.0,
         range: 99.0,
@@ -1779,7 +1779,7 @@ fn glissando(from: f64, to: f64, start: u64) -> Glissando {
 fn retargeted(glissando: &Glissando, at: u64, from: f64, to: f64) -> Glissando {
     let mut glissando = *glissando;
     glissando.advance(Instant::at(at));
-    glissando.retarget(Instant::at(at), from - to);
+    glissando.retarget(Instant::at(at), from - to, Place::from(from));
     glissando
 }
 
@@ -2018,7 +2018,7 @@ fn context_of<'a>(
     part: &'a CompiledPart,
     lfo: &'a Lfo,
     configuration: &'a keptone_engine::configuration::Configuration,
-    tuning: &'a TwelveTet,
+    tuning: &'a Tuning,
 ) -> Context<'a> {
     let wheel = Source {
         position: 0.0,
@@ -2067,7 +2067,7 @@ fn a_note_through_a_patch_change_plays_as_its_voice_changed_apart() {
     // the part's LFO taking the new speed and DELAY there.
     let mut engine = prepared(&[], &[]);
     let configuration = *engine.configuration();
-    let tuning = TwelveTet::new(configuration.a4_hz);
+    let tuning = Tuning::equal(configuration.a4_hz);
     let before = compiled(&engine, &Part::initial(true));
     let after = compiled(&engine, &changed());
     let mut patches = [after.clone()];
@@ -2314,7 +2314,7 @@ fn a_patch_change_retimes_a_glide() {
         stepped(&glissando, n)
     });
     glissando.advance(Instant::at(1500));
-    glissando.set_speed(Instant::at(1500), speed(80.0), RATE);
+    glissando.set_speed(Instant::at(1500), speed(80.0), RATE, Place::from(67.0));
     hears(&mut engine, (&events, &mut patches), (1, &[1500, 1700, 1999]), |n| {
         stepped(&glissando, n)
     });
@@ -2609,7 +2609,7 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                     },
                 },
                 Kind::Patch { index, .. } if patches => Kind::Patch { part, index },
-                Kind::Patch { .. } | Kind::MasterTune { .. } => return None,
+                Kind::Patch { .. } | Kind::MasterTune { .. } | Kind::Tuning => return None,
             };
             Some((at, kind))
         })

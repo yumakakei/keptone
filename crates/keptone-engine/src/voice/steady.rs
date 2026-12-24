@@ -259,8 +259,8 @@ impl Steady {
         }
         let (patch, configuration) = (context.patch, context.configuration);
         let (motion, lfo) = (state.motion, state.lfo(context));
-        let moving = signals(motion, lfo, context, state.highest(context));
-        rates_keys(keys, (state.transposed, state.scaling), at, 1.0, &moving, context);
+        let moving = signals(motion, state.place(context), lfo, context, state.highest(context));
+        rates_keys(keys, state.scaling, at, 1.0, &moving, context);
         let Some([piece]) = keys.pieces() else {
             return;
         };
@@ -278,7 +278,7 @@ impl Steady {
         let split = split.at_most(corner.unwrap_or(f64::INFINITY));
         let mut until = at.sample().saturating_add(floor_count(split - 1.0));
         let (glide, end) = (glide(context), end_level(configuration.end_db));
-        // Without a depth the wave has no part in what an operator keeps.
+        // What an operator keeps where the wave has no part in it.
         let still = kept(context.bias, modulation(tremolo, 0.0, controllers), 0.0);
         for (k, compiled) in patch.operators.iter().enumerate() {
             let (Some(operator), Some(even)) = (state.operators.get(k), self.operators.get_mut(k)) else {
@@ -522,7 +522,7 @@ impl Steady {
             return;
         }
         let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
-        let moving = signals(state.motion, lfo, context, self.highest);
+        let moving = signals(state.motion, state.place(context), lfo, context, self.highest);
         if path.take(from, count, &moving) {
             for (row, (compiled, &constant)) in rows.zip(operators) {
                 let (ratio, fixed) = rated(compiled, rate);
@@ -542,7 +542,8 @@ impl Steady {
     /// them where the pitch moves.
     fn move_on(&mut self, state: &State, parts: &mut Parts, from: Instant, context: &Context<'_>) {
         let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
-        pieces::sample(parts, from, &signals(state.motion, lfo, context, self.highest));
+        let moving = signals(state.motion, state.place(context), lfo, context, self.highest);
+        pieces::sample(parts, from, &moving);
         let given = context.patch.operators.iter().zip(&self.constants);
         for (step, (compiled, &constant)) in self.steps.iter_mut().zip(given) {
             *step = increment(parts, compiled, constant, context.configuration.sample_rate);
@@ -626,7 +627,7 @@ impl Steady {
         let place = |k: usize, index: u64| k * room + usize::try_from(index).unwrap_or(0);
         if self.moves || order.iter().any(|&k| self.strided[k] != substep.count) {
             let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
-            let moving = signals(state.motion, lfo, context, self.highest);
+            let moving = signals(state.motion, state.place(context), lfo, context, self.highest);
             let taken = if self.moves {
                 substep.index..=substep.index
             } else {

@@ -26,6 +26,7 @@ use keptone_math::{MinMax, exp2m1, log2p1};
 use crate::binary64::finite;
 use crate::peg;
 use crate::time::Instant;
+use crate::tuning::Place;
 
 /// 2⁵³: the most steps that a glissando counts at once.
 const STEPS: f64 = 9_007_199_254_740_992.0;
@@ -192,7 +193,8 @@ impl Glide {
 /// glissando's pitch \[AJXS-ROM `PORTA_PROCESS`\]. The key heard is constant
 /// between those instants, which [`Glissando::end`] gives in their order. A
 /// change keeps the glide where it lies between keys and the key heard
-/// (MATH §7.3).
+/// (MATH §7.3). Where the tuning gives the key heard no pitch, the one that sounds is the
+/// last before it that has one ([`Glissando::sounding`]).
 ///
 /// Its speed in keys a sample, 36κ/fₑ, is within 2u of itself beside κ's
 /// error; an instant at which the key heard changes lies within u(|h − g| +
@@ -209,6 +211,9 @@ pub struct Glissando {
     glide: f64,
     /// The key heard's offset from the target there.
     heard: f64,
+    /// The offset from the target of the key that sounds there, the key heard's but where
+    /// the tuning gives that one no pitch.
+    sounded: f64,
     /// The whole keys that the key heard has stepped since the anchor.
     steps: f64,
     /// Its speed in keys a sample, 36κ/fₑ.
@@ -223,15 +228,18 @@ impl Glissando {
     /// at the engine's rate.
     #[must_use]
     pub fn new(at: Instant, offset: f64, speed: f64, sample_rate: f64) -> Self {
-        Self::anchored(at, offset, offset, finite(finite(36.0 * speed) / sample_rate))
+        let step = finite(finite(36.0 * speed) / sample_rate);
+        Self::anchored(at, offset, [offset; 2], step)
     }
 
-    /// A glissando anchored at an instant with its glide and its key heard.
-    fn anchored(at: Instant, glide: f64, heard: f64, step: f64) -> Self {
+    /// A glissando anchored at an instant with its glide, its key heard and the key that
+    /// sounds.
+    fn anchored(at: Instant, glide: f64, [heard, sounded]: [f64; 2], step: f64) -> Self {
         let mut glissando = Self {
             start: at,
             glide,
             heard,
+            sounded,
             steps: 0.0,
             step,
             end: None,
@@ -343,7 +351,33 @@ impl Glissando {
     /// to its next ([`Glissando::end`]).
     #[must_use]
     pub fn offset(&self) -> f64 {
-        finite(self.direction().mul_add(self.steps, self.heard))
+        self.stepped(self.steps)
+    }
+
+    /// The key heard's offset after so many steps from the anchor.
+    fn stepped(&self, steps: f64) -> f64 {
+        finite(self.direction().mul_add(steps, self.heard))
+    }
+
+    /// The offset from the target of the key that sounds, in keys, from the key heard's last
+    /// change to its next (MATH §7.3): the key heard's, or, where the tuning gives it no
+    /// pitch, the last's before it that has one, back to the one that sounded at the anchor.
+    /// `target` is the target's key in its tuning, which sounds whether it has a pitch or
+    /// not. Only MIDI's 128 keys can have none, so that it looks at 129 keys at most.
+    #[must_use]
+    pub fn sounding(&self, target: Place<'_>) -> f64 {
+        if target.full() || (self.glide == 0.0 && self.heard == 0.0) {
+            return self.offset();
+        }
+        let mut steps = self.steps;
+        while steps >= 1.0 {
+            let offset = self.stepped(steps);
+            if target.sounds(offset) {
+                return offset;
+            }
+            steps -= 1.0;
+        }
+        self.sounded
     }
 
     /// The glide's offset from the target at an instant at or after its
@@ -377,6 +411,7 @@ impl Glissando {
                 start: end,
                 glide: 0.0,
                 heard: 0.0,
+                sounded: 0.0,
                 steps: 0.0,
                 step: self.step,
                 end: None,
@@ -385,18 +420,27 @@ impl Glissando {
     }
 
     /// A change of its target at an instant, which moves its offsets by a
-    /// shift in keys (MATH §7.3): re-anchored there, its glide and its key
-    /// heard kept.
-    pub fn retarget(&mut self, at: Instant, shift: f64) {
+    /// shift in keys (MATH §7.3): re-anchored there, its glide, its key
+    /// heard and the key that sounds kept, `target` the one before the change.
+    pub fn retarget(&mut self, at: Instant, shift: f64, target: Place<'_>) {
         let glide = finite(self.glide(at) + shift);
-        let heard = finite(self.offset() + shift);
-        *self = Self::anchored(at, glide, heard, self.step);
+        let keys = [self.offset(), self.sounding(target)].map(|offset| finite(offset + shift));
+        *self = Self::anchored(at, glide, keys, self.step);
+    }
+
+    /// A new tuning at an instant, `target`'s before it and after it (MATH §2.1, §7.3):
+    /// re-anchored there, its glide and its key heard kept. The key heard sounds where the
+    /// new tuning gives it a pitch, and else the one that sounded goes on.
+    pub fn retune(&mut self, at: Instant, [old, new]: [Place<'_>; 2]) {
+        let (glide, heard) = (self.glide(at), self.offset());
+        let sounded = if new.sounds(heard) { heard } else { self.sounding(old) };
+        *self = Self::anchored(at, glide, [heard, sounded], self.step);
     }
 
     /// A change of its speed at an instant (MATH §7.3): re-anchored there, its
-    /// glide and its key heard kept.
-    pub fn set_speed(&mut self, at: Instant, speed: f64, sample_rate: f64) {
-        let (glide, heard) = (self.glide(at), self.offset());
-        *self = Self::anchored(at, glide, heard, finite(finite(36.0 * speed) / sample_rate));
+    /// glide, its key heard and the key that sounds kept.
+    pub fn set_speed(&mut self, at: Instant, speed: f64, sample_rate: f64, target: Place<'_>) {
+        let (glide, keys) = (self.glide(at), [self.offset(), self.sounding(target)]);
+        *self = Self::anchored(at, glide, keys, finite(finite(36.0 * speed) / sample_rate));
     }
 }

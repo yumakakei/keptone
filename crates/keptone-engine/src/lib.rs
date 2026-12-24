@@ -67,6 +67,8 @@
 //!   level's scaling, where that key moves with the pitch;
 //! - [`time`]: the instants at which segments start and from which they count
 //!   their time;
+//! - [`tuning`]: the pitches that 12-TET or the tuning of Scala's files gives the
+//!   keys, and what lies some keys or some octaves from a key;
 //! - [`voice`]: one voice, the note it plays and its operators' phases,
 //!   envelopes, offsets and switches, integrated over each engine sample and
 //!   evaluated through its graph at the sample's instant.
@@ -93,4 +95,5 @@ pub mod resample;
 pub mod slide;
 mod steps;
 pub mod time;
+pub mod tuning;
 pub mod voice;

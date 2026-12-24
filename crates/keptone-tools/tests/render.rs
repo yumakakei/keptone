@@ -19,7 +19,7 @@ use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
 use keptone_model::dx7ii::Index;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::state::{self, State};
+use keptone_model::state::{self, ScalaFile, State};
 use keptone_model::syx::{self, Channel};
 use keptone_model::voice::{Value as Parameter, Voice};
 use keptone_tools::render::{self, Blocks, Error, Options, Source, UNCOMPUTED};
@@ -423,6 +423,31 @@ fn a_bank_s_voice_and_a_state_s_parts_play() {
 }
 
 #[test]
+fn a_state_s_scala_files_tune_its_note() {
+    // Quarter tones, twenty-four to an octave, key 67 at 440 Hz by the mapping: key 69 has
+    // the pitch of 12-TET's key 70, and sounds as it, no scaling of the voice taking the
+    // key. The files of a state whose `tuning.source` is `12-tet` tune nothing.
+    let steps: Vec<String> = (1..=24).map(|step| format!("{}.0", 50 * step)).collect();
+    let scale = format!("quarter tones\n24\n{}\n", steps.join("\n"));
+    let mapping = "0\n0\n127\n69\n67\n440.0\n0\n";
+    let mut state = State::new();
+    state.parts_mut()[0].patch.voice = voice();
+    state.tuning.scale = Some(ScalaFile::scale(scale).expect("a scale"));
+    state.tuning.keyboard_mapping = Some(ScalaFile::keyboard_mapping(mapping.to_owned()).expect("a mapping"));
+    let of = |state: &State, note: &str| {
+        let text = state::write(state);
+        let options = options(&["--hold", "0.2", "--note", note]);
+        rendered(Source::State(text.as_bytes()), &options)
+    };
+    let equal = state.clone();
+    let source = settings::number_of("tuning.source").expect("a setting");
+    assert!(state.set_setting(source, Value::Choice(1)));
+    assert!(alike(&of(&state, "69"), &of(&equal, "70")));
+    assert!(alike(&of(&state, "67"), &of(&equal, "69")));
+    assert!(!alike(&of(&state, "69"), &of(&equal, "69")));
+}
+
+#[test]
 fn a_held_note_ends_at_the_longest_render() {
     // Held for ten seconds, rendered for a tenth: 4800 frames.
     let options = options(&["--hold", "10", "--max-seconds", "0.1"]);
@@ -460,7 +485,7 @@ fn what_cannot_render_is_refused() {
         }))
     ));
     assert!(matches!(
-        refused(&["--set", "tuning.source=scala"]),
+        refused(&["--set", "tuning.source=mts-esp"]),
         Some(Error::Refused(_))
     ));
     assert_eq!(refused(&["--voice", "2"]), Some(Error::Single(2)));

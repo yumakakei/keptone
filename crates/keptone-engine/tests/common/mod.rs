@@ -32,6 +32,7 @@ use keptone_engine::engine::{Controller, Ended, Engine, Event, Key, Kind, Notes,
 use keptone_engine::jet::Jet;
 use keptone_engine::peg;
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::Tuning;
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Assign, Polyphony, PortamentoMode};
@@ -92,6 +93,13 @@ pub struct Host {
     given: u64,
     /// The parts and the places of the notes that the engine has asked for.
     pub asked: Vec<(usize, u64)>,
+    /// The tunings that its [`Kind::Tuning`] events put in the engine's place, in their
+    /// order, each of which leaves the one before it at the end.
+    pub tunings: Vec<Tuning>,
+    /// The notes that have ended, each with the host sample at which it did.
+    pub over: Vec<(u64, Played)>,
+    /// The host sample from which it renders.
+    from: u64,
 }
 
 /// The four controllers, in the order of their positions.
@@ -135,10 +143,26 @@ impl Player for Host {
 
     fn ended(&mut self, ended: Ended) {
         self.notes.retain(|kept| kept.note != ended.note);
+        self.over.push((self.from + u64::from(ended.offset), ended.note));
+    }
+
+    fn tuning(&mut self) -> Option<&mut Tuning> {
+        if !self.tunings.is_empty() {
+            self.tunings.rotate_left(1);
+        }
+        self.tunings.last_mut()
     }
 }
 
 impl Host {
+    /// One that has tunings for its engine.
+    pub fn tuned(tunings: Vec<Tuning>) -> Self {
+        Self {
+            tunings,
+            ..Self::default()
+        }
+    }
+
     /// Renders so many samples from the engine's next, the events and the changes at
     /// samples counted from the engine's first, each of which lies in the render or is
     /// passed over; gives the left channel.
@@ -184,6 +208,7 @@ impl Host {
             let now: Vec<Event> = kinds.into_iter().map(|kind| Event { offset: 0, kind }).collect();
             let length = usize::try_from(pair[1] - pair[0]).expect("a short render");
             let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
+            self.from = pair[0];
             engine.render_notes(&now, patches, &mut [&mut left, &mut right], self);
             output.extend(left);
         }
@@ -614,6 +639,59 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
     }
     events.sort_by_key(|&(at, _)| at);
     events
+}
+
+/// A parameter of a scale.
+fn stepped<const MAX: u8>(value: f64) -> Parameter<MAX> {
+    Parameter::new(value).expect("a finite value")
+}
+
+/// A patch of a part of an algorithm, its numbers drawn on their scales, one in four
+/// between their steps, sounding at every carrier: what modulates a note moves the
+/// numbers alone, so that the wave, the curves and the switches are the algorithm's.
+pub fn sounding_part(random: &mut Random, algorithm: u8) -> Part {
+    let mut part = Part::initial(true);
+    let mut number = |low: f64, high: f64| {
+        let drawn = random.unit().mul_add(high - low, low);
+        if random.next().is_multiple_of(4) {
+            drawn
+        } else {
+            drawn.round()
+        }
+    };
+    let voice = &mut part.patch.voice;
+    voice.algorithm = Algorithm::new(algorithm).expect("an algorithm");
+    let waves = [Wave::Triangle, Wave::Sine, Wave::Square, Wave::SampleAndHold];
+    voice.lfo.wave = waves[usize::from(algorithm) % 4];
+    voice.oscillator_sync = algorithm.is_multiple_of(2);
+    for (k, operator) in voice.operators.iter_mut().enumerate() {
+        operator.envelope.rates = [(); 4].map(|()| stepped(number(40.0, 99.0)));
+        operator.envelope.levels = [(); 4].map(|()| stepped(number(60.0, 99.0)));
+        operator.envelope.levels[3] = stepped(0.0);
+        operator.output_level = stepped(number(70.0, 99.0));
+        operator.rate_scaling = stepped(number(0.0, 7.0));
+        operator.velocity_sensitivity = stepped(number(0.0, 7.0));
+        operator.amplitude_sensitivity = stepped(number(0.0, 3.0));
+        operator.break_point = stepped(number(20.0, 60.0));
+        operator.left_depth = stepped(number(0.0, 50.0));
+        operator.right_depth = stepped(number(0.0, 50.0));
+        operator.left_curve = [Curve::NegativeLinear, Curve::PositiveExponential][k % 2];
+        operator.coarse = stepped(number(0.0, 5.0));
+        operator.fine = stepped(number(0.0, 30.0));
+        operator.detune = stepped(number(0.0, 14.0));
+    }
+    // Half the loops make less of a rounding than it is.
+    let highest = if algorithm.is_multiple_of(2) { 3.0 } else { 7.0 };
+    voice.feedback = stepped(number(0.0, highest));
+    voice.pitch_envelope.rates = [(); 4].map(|()| stepped(number(60.0, 99.0)));
+    voice.pitch_envelope.levels = [(); 4].map(|()| stepped(number(40.0, 60.0)));
+    voice.lfo.speed = stepped(number(20.0, 99.0));
+    voice.lfo.delay = stepped(number(0.0, 30.0));
+    voice.lfo.pitch_depth = stepped(number(0.0, 50.0));
+    voice.lfo.amplitude_depth = stepped(number(0.0, 60.0));
+    voice.pitch_sensitivity = stepped(number(0.0, 7.0));
+    voice.transpose = stepped(number(12.0, 36.0));
+    part
 }
 
 /// A drawn render: its engine, prepared in drawn settings at a drawn host rate

@@ -29,6 +29,7 @@ use keptone_engine::lfo::Lfo;
 use keptone_engine::peg::{Parameters, PitchEnvelope, level};
 use keptone_engine::portamento::Glissando;
 use keptone_engine::time::Instant;
+use keptone_engine::tuning::Place;
 use keptone_model::settings::{self, SPECS, Settings, Value};
 use keptone_model::sha256;
 use keptone_model::voice::Wave;
@@ -321,7 +322,7 @@ fn steps_beyond_binary64_take_its_largest_number() {
     let mut glissando = Glissando::new(start, -3.0, 1.0, rate);
     assert_eq!(glissando.glide(start).to_bits(), (-3.0_f64).to_bits());
     assert_eq!(glissando.offset().to_bits(), (-3.0_f64).to_bits());
-    glissando.set_speed(start, 2.0, rate);
+    glissando.set_speed(start, 2.0, rate, Place::from(60.0));
     assert_eq!(glissando.glide(start).to_bits(), (-3.0_f64).to_bits());
     assert_eq!(glissando.glide(later).to_bits(), 0);
 }

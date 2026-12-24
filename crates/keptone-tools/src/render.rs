@@ -23,9 +23,10 @@ use std::ffi::OsString;
 use std::fmt;
 
 use keptone_engine::configuration::{Channels, Configuration, Refusal};
-use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
+use keptone_engine::engine::{Engine, Event, Key, Kind, Notes, Player};
 use keptone_engine::random;
 use keptone_engine::resample::Design;
+use keptone_engine::tuning::Tuning;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Kind as Takes, SPECS, Settings, Value};
 use keptone_model::state;
@@ -539,13 +540,38 @@ pub fn frames(source: Source<'_>, options: &Options) -> Result<Frames, Error> {
     rendered(source, options, false)
 }
 
+/// The tuning that settings give (docs/MATH.md §2.1), a state's Scala files with them: that
+/// of the files under `tuning.source = scala`, 12-TET without either, and else 12-TET, A4
+/// at `a4_hz` hertz.
+fn tuning_of(settings: &Settings, files: &state::Tuning, a4_hz: f64) -> Tuning {
+    if value_of(settings, "tuning.source") == Some(Value::Choice(1)) {
+        let scale = files.scale.as_ref().map(state::ScalaFile::value);
+        Tuning::scala(
+            scale,
+            files.keyboard_mapping.as_ref().map(state::ScalaFile::value),
+            a4_hz,
+        )
+    } else {
+        Tuning::equal(a4_hz)
+    }
+}
+
+/// What gives the engine the tuning in which a note plays (docs/MATH.md §2.1).
+struct Tuned(Tuning);
+
+impl Player for Tuned {
+    fn tuning(&mut self) -> Option<&mut Tuning> {
+        Some(&mut self.0)
+    }
+}
+
 /// The frames of [`frames`], as many as a WAV file holds where `wav`.
 fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, Error> {
     let defaults = configured(Settings::new(), &options.settings)?;
-    let (settings, parts, findings) = match source {
+    let (settings, parts, files, findings) = match source {
         Source::Syx(bytes) => {
             let (parts, findings) = syx_parts(bytes, (options.dump, options.voice), syx_options(&defaults))?;
-            (defaults, parts, findings)
+            (defaults, parts, state::Tuning::default(), findings)
         }
         Source::State(bytes) => {
             let depth = match value_of(&defaults, "json.max_depth") {
@@ -555,10 +581,11 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
             let (state, findings) = state::read(bytes, depth).map_err(Error::State)?;
             let settings = configured(state.settings().clone(), &options.settings)?;
             let findings = findings.iter().map(|finding| format!("{finding:?}")).collect();
-            (settings, state.parts().to_vec(), findings)
+            (settings, state.parts().to_vec(), state.tuning, findings)
         }
     };
     let mut engine = Engine::new(&settings, options.rate, &parts).map_err(Error::Refused)?;
+    let mut player = Tuned(tuning_of(&settings, &files, engine.configuration().a4_hz));
     let stereo = engine.configuration().channels == Channels::Stereo;
     let channels: u16 = if stereo { 2 } else { 1 };
     // The output's frames from its host sample Nₗₐₜ, the first that the
@@ -592,9 +619,13 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
         if (done + length).saturating_sub(latency) > room {
             return Err(Error::Wav(wav::Error::Size));
         }
-        let mut events = Vec::with_capacity(2);
+        let mut events = Vec::with_capacity(3);
         let at = |sample: u64| u32::try_from(sample - done).unwrap_or(u32::MAX);
         if done == 0 {
+            events.push(Event {
+                offset: 0,
+                kind: Kind::Tuning,
+            });
             events.push(Event {
                 offset: 0,
                 kind: Kind::NoteOn {
@@ -618,7 +649,7 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
             .try_reserve(span * usize::from(channels))
             .map_err(|_| Error::Memory)?;
         let (first, second) = (&mut left[..span], &mut right[..span]);
-        engine.render(&events, &mut [], &mut [first, second]);
+        engine.render_notes(&events, &mut [], &mut [first, second], &mut player);
         // Every frame, those before the output's host sample Nₗₐₜ among them.
         for index in 0..span {
             samples.push(left[index]);

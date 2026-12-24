@@ -61,11 +61,12 @@ use crate::equaliser::Equaliser;
 use crate::jet::Jet;
 use crate::lfo::Lfo;
 use crate::pieces::{Portamento, copied};
-use crate::pitch::{TwelveTet, transposed_key};
+use crate::pitch::transposed_key;
 use crate::portamento::{Glide, Glissando, Unit};
 use crate::random::Streams;
 use crate::resample::{Decimators, Design};
 use crate::time::Instant;
+use crate::tuning::{Place, Tuning};
 use crate::voice::{Bench, Context, Note, RUN, Voice, faded};
 
 mod slots;
@@ -196,6 +197,11 @@ pub enum Kind {
         /// The cents.
         cents: f64,
     },
+    /// A new tuning (§2.1), the one that the engine's player has ([`Player::tuning`]),
+    /// which the engine exchanges with its own, so that every part plays in the new one from
+    /// the event's instant and the one that they played in goes back in its place. Nothing
+    /// where the player has none.
+    Tuning,
     /// A part's new compiled patch, with the part's own parameters (§0.3,
     /// §13.5; DESIGN §5): the compiled part at an index of those that come
     /// with the block, which the engine exchanges with the part's own, so that
@@ -227,6 +233,7 @@ impl Kind {
             | Self::Choke { .. }
             | Self::Sustain { .. }
             | Self::MasterTune { .. }
+            | Self::Tuning
             | Self::Patch { .. } => true,
         }
     }
@@ -331,6 +338,12 @@ pub trait Player {
     /// The end of a note (MATH §13.3).
     fn ended(&mut self, ended: Ended) {
         let _ = ended;
+    }
+
+    /// The tuning that a [`Kind::Tuning`] puts in the place of the engine's, which it leaves
+    /// there; none where there is none.
+    fn tuning(&mut self) -> Option<&mut Tuning> {
+        None
     }
 }
 
@@ -919,16 +932,17 @@ impl Controls {
         }
     }
 
-    /// A key after the patch's transposition and the part's note shift (MATH
+    /// A key after a patch's transposition and the part's note shift, in the tuning (MATH
     /// §2.1), as its voices take it.
-    fn transposed(&self, key: u8, transpose: f64, configuration: &Configuration) -> f64 {
-        transposed_key(
+    fn place<'t>(&self, key: u8, transpose: f64, configuration: &Configuration, tuning: &'t Tuning) -> Place<'t> {
+        let key = transposed_key(
             f64::from(key),
             transpose,
             self.compiled.note_shift,
             configuration.transpose_octave,
-            TwelveTet::PERIOD,
-        )
+            tuning.period(),
+        );
+        Place::new(key, tuning)
     }
 
     /// What its voices take from it.
@@ -1255,23 +1269,32 @@ impl PartState {
     }
 }
 
-/// The glide of a part's portamento from a key to a note's key after
-/// transposition, both in keys, at an instant (MATH §7.3): with glissando in
-/// keys; otherwise in octaves under `tuning.modulation = pitch`, twelve keys to
-/// an octave under 12-TET, and in keys under `keys`; at the speed of the
-/// function data's TIME, and none at TIME 0 or below.
-fn glide(function: &CompiledFunction, configuration: &Configuration, at: Instant, from: f64, to: f64) -> Portamento {
+/// The glide of a part's portamento at an instant from so many keys from a note's key (MATH
+/// §7.3): with glissando of the tuning's keys; otherwise of 12-TET's scale, twelve to an
+/// octave (§2.6), in octaves under `tuning.modulation = pitch` and in keys under `keys`; at
+/// the speed of the function data's TIME, and none at TIME 0 or below.
+fn glide(function: &CompiledFunction, configuration: &Configuration, at: Instant, keys: f64) -> Portamento {
     let Some(speed) = function.portamento_speed else {
         return Portamento::Still;
     };
     let rate = configuration.sample_rate;
-    let keys = finite(from - to);
     if function.glissando {
         return Portamento::Glissando(Glissando::new(at, keys, speed, rate));
     }
     Portamento::Glide(match configuration.modulation {
         Modulation::Pitch => Glide::new(at, keys / 12.0, speed, Unit::Octaves, rate),
         Modulation::Keys => Glide::new(at, keys, speed, Unit::Keys, rate),
+    })
+}
+
+/// How far a glide of a part's portamento ([`glide`]) has to go from one key to another, in
+/// the tuning's keys with glissando and otherwise in those of 12-TET's scale at the two
+/// keys' pitches.
+fn apart(function: &CompiledFunction, from: Place<'_>, to: Place<'_>) -> f64 {
+    finite(if function.glissando {
+        from.key() - to.key()
+    } else {
+        from.measured() - to.measured()
     })
 }
 
@@ -1287,20 +1310,23 @@ fn moved(
     at: Instant,
     voice: &Voice,
     context: &Context<'_>,
-    to: f64,
+    to: Place<'_>,
 ) -> Portamento {
-    if function.portamento_speed.is_none() {
-        return Portamento::Still;
-    }
+    let place = Place::new(voice.transposed(), context.tuning);
     match voice.portamento(at, context) {
+        Some(_) if function.portamento_speed.is_none() => Portamento::Still,
         None => Portamento::Still,
         Some(Portamento::Glissando(mut glissando)) if function.glissando => {
-            glissando.retarget(at, finite(voice.transposed() - to));
+            glissando.retarget(at, finite(place.key() - to.key()), place);
             Portamento::Glissando(glissando)
         }
-        Some(_) => voice
-            .heard(at, context)
-            .map_or(Portamento::Still, |from| glide(function, configuration, at, from, to)),
+        Some(portamento) if function.glissando => {
+            let from = finite(place.key() + place.keys(portamento.octaves(at, place)));
+            glide(function, configuration, at, finite(from - to.key()))
+        }
+        Some(_) => voice.heard(at, context).map_or(Portamento::Still, |from| {
+            glide(function, configuration, at, finite(from - to.measured()))
+        }),
     }
 }
 
@@ -1377,8 +1403,8 @@ fn series(configuration: &Configuration) -> Result<Option<Table>, Refusal> {
 /// tuning and the table of the Kapteyn coefficients.
 #[derive(Debug, Clone)]
 struct Shared {
-    /// The tuning, 12-TET until milestone M5.
-    tuning: TwelveTet,
+    /// The tuning, 12-TET until its player gives another (MATH §2.1).
+    tuning: Tuning,
     /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
     /// (MATH §9.5), where the band-limited form can apply: none where that
     /// setting is 0 or `feedback.model` is `dx7-discrete`.
@@ -1442,7 +1468,9 @@ impl Engine {
     /// every part's `voice.count` slots and their voices, its equaliser and
     /// its decimators, and the table of the Kapteyn coefficients where the
     /// band-limited form can apply, taken now, as the engine is prepared and
-    /// never on the audio thread (MATH §9.5, §10.7, §11.2, §13.1).
+    /// never on the audio thread (MATH §9.5, §10.7, §11.2, §13.1). It plays in 12-TET with
+    /// A4 at `tuning.a4_hz` until a [`Kind::Tuning`] gives it another tuning, as that of
+    /// Scala's files under `tuning.source = scala`, which its first sample can bring.
     ///
     /// # Errors
     ///
@@ -1504,7 +1532,7 @@ impl Engine {
         let bench = Bench::new(configuration.operators).ok_or(Refusal::Memory)?;
         Ok(Self {
             shared: Shared {
-                tuning: TwelveTet::new(configuration.a4_hz),
+                tuning: Tuning::equal(configuration.a4_hz),
                 series,
             },
             idle: (configuration.idle_s * configuration.sample_rate).ceil(),
@@ -1527,7 +1555,7 @@ impl Engine {
     /// Takes it back to where its preparation left it (MATH §0.3): its first
     /// sample to come, no voice sounding and nothing left to sound, every
     /// controller at rest, its LFOs and its random streams at their start, with
-    /// the parts, the master tune and the configuration as they are, so that it
+    /// the parts, the tuning, the master tune and the configuration as they are, so that it
     /// renders what an engine just prepared with them does. It allocates and
     /// frees nothing: a host may ask for it on the audio thread.
     pub fn reset(&mut self) {
@@ -1991,15 +2019,18 @@ impl Engine {
             }
             Kind::Modulation { part, ref notes } => self.modulate(part, notes, at, caller),
             Kind::MasterTune { cents } => self.tune(cents),
+            Kind::Tuning => self.retune(at, caller),
             Kind::Patch { part, index } => self.exchange(part, index, patches, at, caller),
         }
     }
 
-    /// A note's start at an instant in each part that takes it (MATH §13.2, §13.5), in the
-    /// order of the parts; one that none has taken ends there.
+    /// A note's start at an instant in each part that takes it (MATH §13.2, §13.5) and in
+    /// which its key has a pitch (§2.1), in the order of the parts; one that none has taken
+    /// ends there.
     fn start_note(&mut self, note: Played, velocity: f64, at: Instant, caller: &mut Caller<'_>) {
         for part in 0..self.parts.len() {
-            if self.parts[part].controls.compiled.takes(note.channel, note.key.get()) {
+            let takes = self.parts[part].controls.compiled.takes(note.channel, note.key.get());
+            if takes && self.sounds(part, &note, caller) {
                 self.note_on(part, note, velocity, at, caller);
             }
         }
@@ -2104,6 +2135,41 @@ impl Engine {
         self.master_tune = finite(cents / 1200.0);
         for part in &mut self.parts {
             part.controls.count();
+        }
+    }
+
+    /// The player's tuning in the place of the one in use at an instant (MATH §2.1): every
+    /// voice's pitch takes it there, its phases going on, and with it what goes by the pitch,
+    /// the rates' key and the scaling key of `scaling.key = pitch` ([`Voice::change`]).
+    fn retune(&mut self, at: Instant, caller: &mut Caller<'_>) {
+        let Some(given) = caller.player.tuning() else {
+            return;
+        };
+        core::mem::swap(&mut self.shared.tuning, given);
+        let old: &Tuning = given;
+        for PartState { controls, slots, .. } in &mut self.parts {
+            controls.count();
+            let new = controls.context(&self.configuration, &self.shared, self.master_tune);
+            let previous = Context { tuning: old, ..new };
+            for index in 0..slots.len() {
+                if slots[index].voice.note().is_some()
+                    && let Some(slot) = slots.wake(index, at)
+                {
+                    slot.follow(at, &previous, (&new, controls));
+                }
+            }
+        }
+    }
+
+    /// Whether a note sounds in a part (MATH §2.1): where the tuning gives its key after
+    /// transposition a pitch, or that key lies between two.
+    fn sounds(&self, part: usize, note: &Played, caller: &mut Caller<'_>) -> bool {
+        let tuning = &self.shared.tuning;
+        tuning.full() || {
+            let transpose = self.transpose(part, &caller.player.own(part, note));
+            let controls = &self.parts[part].controls;
+            let place = controls.place(note.key.get(), transpose, &self.configuration, tuning);
+            tuning.sounds(place.key())
         }
     }
 
@@ -2241,10 +2307,16 @@ impl Engine {
         if !controls.foot || function.portamento_speed.is_none() {
             return Portamento::Still;
         }
-        let target = controls.transposed(key, transpose, configuration);
+        let tuning = &shared.tuning;
+        let target = controls.place(key, transpose, configuration, tuning);
         if !function.follow {
             return controls.previous.map_or(Portamento::Still, |from| {
-                glide(function, configuration, at, from, target)
+                glide(
+                    function,
+                    configuration,
+                    at,
+                    apart(function, Place::new(from, tuning), target),
+                )
             });
         }
         let context = controls.context(configuration, shared, *master_tune);
@@ -2253,7 +2325,7 @@ impl Engine {
             let up = held.voice.note().is_some() && held.fading.is_none() && !(held.playing() && held.down);
             if up && let Some(held) = slots.wake(other, at) {
                 let (voice, context) = held.voiced(&context);
-                let target = controls.transposed(key, context.patch.transpose, configuration);
+                let target = controls.place(key, context.patch.transpose, configuration, tuning);
                 let portamento = moved(function, configuration, at, voice, &context, target);
                 voice.retarget(at, f64::from(key), None, portamento, &context);
             }
@@ -2319,10 +2391,18 @@ impl Engine {
     /// Notes released, or choked, in a mono part at an instant (MATH §7.3, §13.3): the
     /// keys that the event names leave; with others held the highest of them sounds where
     /// the legato goes up and the lowest where it goes down, in the voice that then plays
-    /// it; with none held the voice is released, or held by the sustain pedal, but for a
+    /// it, one to which the tuning has come to give no pitch leaving with them (§2.1);
+    /// with none held the voice is released, or held by the sustain pedal, but for a
     /// choke, which leaves it to [`Engine::choke_notes`].
     fn mono_off(&mut self, part: usize, notes: &Notes, choked: bool, at: Instant, caller: &mut Caller<'_>) {
         let gone = self.mono_let_go(part, |held| held.named(notes), caller);
+        while gone
+            && let Some(next) = self.parts[part].mono.after_release()
+            && self.parts[part].mono.sounding != Some(next.note)
+            && !self.sounds(part, &next.note, caller)
+        {
+            self.mono_let_go(part, |held| *held == next.note, caller);
+        }
         let mono = &mut self.parts[part].mono;
         if mono.keys.is_empty() {
             if !choked && gone && mono.sounding.take().is_some() {
@@ -2411,7 +2491,7 @@ impl Engine {
         let slot = &state.slots[0];
         let context = controls.context(&self.configuration, &self.shared, self.master_tune);
         let context = slot.kept.context(&context);
-        let target = controls.transposed(key, transpose, &self.configuration);
+        let target = controls.place(key, transpose, &self.configuration, &self.shared.tuning);
         moved(function, &self.configuration, at, &slot.voice, &context, target)
     }
 

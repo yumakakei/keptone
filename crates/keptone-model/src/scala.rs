@@ -47,6 +47,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::num::NonZeroUsize;
 
 /// A pitch of a scale above its 1/1, which the files leave out, as a `.scl`
 /// file writes it.
@@ -213,17 +214,121 @@ impl Integer {
         }
         self.magnitude().and_then(|magnitude| usize::try_from(magnitude).ok())
     }
-}
 
-impl From<i64> for Integer {
-    fn from(integer: i64) -> Self {
-        let magnitude = integer.unsigned_abs();
+    /// The binary64 nearest to it, ties to even \[IEEE-754\], or binary64's largest
+    /// finite number with its sign where it lies beyond that.
+    #[must_use]
+    pub fn to_f64(&self) -> f64 {
+        let magnitude = if self.is_zero() {
+            0.0
+        } else {
+            quotient(&self.limbs, &[1]).unwrap_or(f64::MAX)
+        };
+        if self.negative { -magnitude } else { magnitude }
+    }
+
+    /// The integer that a magnitude is.
+    fn above(magnitude: u64) -> Self {
         let limbs = [low(magnitude), low(magnitude >> 32)];
         let length = limbs.iter().rposition(|&limb| limb != 0).map_or(0, |top| top + 1);
         let (limbs, _) = limbs.split_at(length);
         Self {
-            negative: integer < 0,
+            negative: false,
             limbs: limbs.to_vec(),
+        }
+    }
+
+    /// It less another.
+    #[must_use]
+    pub fn minus(&self, other: &Self) -> Self {
+        self.plus(&Self {
+            negative: !other.negative && !other.is_zero(),
+            limbs: other.limbs.clone(),
+        })
+    }
+
+    /// It and another.
+    fn plus(&self, other: &Self) -> Self {
+        // Of two of different signs, the one of the larger magnitude has the sum's.
+        let (large, small) = match less(&self.limbs, &other.limbs) {
+            Ordering::Less => (other, self),
+            Ordering::Equal | Ordering::Greater => (self, other),
+        };
+        let mut limbs = large.limbs.clone();
+        if self.negative == other.negative {
+            add(&mut limbs, &small.limbs);
+        } else {
+            subtract(&mut limbs, &small.limbs);
+        }
+        Self {
+            negative: large.negative && !limbs.is_empty(),
+            limbs,
+        }
+    }
+
+    /// It times a number.
+    fn times(&self, factor: i64) -> Self {
+        let mut limbs = Vec::new();
+        let mut carry = 0_u128;
+        if factor != 0 {
+            for &limb in &self.limbs {
+                carry += u128::from(limb) * u128::from(factor.unsigned_abs());
+                limbs.push(low_of(carry));
+                carry >>= 32;
+            }
+            while carry != 0 {
+                limbs.push(low_of(carry));
+                carry >>= 32;
+            }
+        }
+        Self {
+            negative: self.negative != (factor < 0) && !limbs.is_empty(),
+            limbs,
+        }
+    }
+
+    /// Its quotient by a count, rounded down, and what that leaves of it, from 0 to below
+    /// the count.
+    fn divided(&self, by: NonZeroUsize) -> (Self, usize) {
+        let divisor = u128::try_from(by.get()).unwrap_or(u128::MAX);
+        let mut limbs = self.limbs.clone();
+        let mut remainder = 0_u128;
+        for limb in limbs.iter_mut().rev() {
+            // Below the divisor, of 64 bits at most, times 2³², and a limb.
+            let value = remainder << 32 | u128::from(*limb);
+            *limb = low_of(value / divisor);
+            remainder = value % divisor;
+        }
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        if self.negative && remainder != 0 {
+            add(&mut limbs, &[1]);
+            remainder = divisor - remainder;
+        }
+        let quotient = Self {
+            negative: self.negative && !limbs.is_empty(),
+            limbs,
+        };
+        (quotient, usize::try_from(remainder).unwrap_or(usize::MAX))
+    }
+}
+
+/// Where a key lies in a scale (docs/MATH.md §2.1): its degree g, which may be any
+/// integer, by the scale's count N of notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Degree {
+    /// ⌊g/N⌋, the scale's whole periods below it.
+    pub periods: Integer,
+    /// g mod N, its step within a period, 0 for 1/1.
+    pub step: usize,
+}
+
+impl From<i64> for Integer {
+    fn from(integer: i64) -> Self {
+        Self {
+            negative: integer < 0,
+            ..Self::above(integer.unsigned_abs())
         }
     }
 }
@@ -289,6 +394,22 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// The mapping of a scale that comes without one (docs/MATH.md §2.1): each of MIDI's
+    /// keys the next degree, 1/1 at key 60, from key 69 at 440 Hz.
+    #[must_use]
+    pub fn linear() -> Self {
+        Self {
+            size: Integer::default(),
+            first: Key(0),
+            last: Key(127),
+            middle: Key(60),
+            reference: Key(69),
+            frequency: Frequency(440.0),
+            octave: Integer::default(),
+            degrees: Vec::new(),
+        }
+    }
+
     /// How many keys the pattern takes before it repeats a formal octave
     /// higher, a count of any length; 0 for a linear mapping, each key the
     /// next degree of the scale. Of a size beyond any number of entries that
@@ -345,6 +466,33 @@ impl Mapping {
     #[must_use]
     pub fn degrees(&self) -> &[Option<Integer>] {
         &self.degrees
+    }
+
+    /// The degree that a key plays of a scale of so many notes (docs/MATH.md §2.1),
+    /// whether the mapping retunes it or not ([`Mapping::first`], [`Mapping::last`]):
+    /// its entry's in the pattern, a formal octave higher or lower for each time that the
+    /// pattern repeats between the middle key and it; or, of a linear mapping, its
+    /// distance from the middle key. None for a key left unmapped.
+    #[must_use]
+    pub fn degree(&self, key: Key, count: NonZeroUsize) -> Option<Degree> {
+        let offset = i64::from(key.get()) - i64::from(self.middle.get());
+        let degree = if self.size.is_zero() {
+            Integer::from(offset)
+        } else {
+            // Of a size beyond any number of entries, no key repeats the pattern, and one
+            // below the middle key plays an entry after the last.
+            let size = self.size.to_usize().and_then(|size| i64::try_from(size).ok());
+            let (entry, repeats) = size.map_or((offset, 0), |size| (offset.rem_euclid(size), offset.div_euclid(size)));
+            let entry = self.degrees.get(usize::try_from(entry).ok()?)?.as_ref()?;
+            let octave = if self.octave.is_zero() {
+                &Integer::above(u64::try_from(count.get()).unwrap_or(u64::MAX))
+            } else {
+                &self.octave
+            };
+            entry.plus(&octave.times(repeats))
+        };
+        let (periods, step) = degree.divided(count);
+        Some(Degree { periods, step })
     }
 }
 
@@ -686,6 +834,11 @@ fn natural(digits: &[u8]) -> Vec<u32> {
     limbs
 }
 
+/// The low 32 bits of a number of 128.
+fn low_of(number: u128) -> u32 {
+    u32::try_from(number & u128::from(u32::MAX)).unwrap_or(u32::MAX)
+}
+
 /// The low 32 bits of a number.
 fn low(number: u64) -> u32 {
     u32::try_from(number & u64::from(u32::MAX)).unwrap_or(u32::MAX)
@@ -800,6 +953,22 @@ fn subtract(minuend: &mut Vec<u32>, subtrahend: &[u32]) {
     }
 }
 
+/// Another natural number added to a natural number.
+fn add(sum: &mut Vec<u32>, addend: &[u32]) {
+    if sum.len() < addend.len() {
+        sum.resize(addend.len(), 0);
+    }
+    let mut carry = 0;
+    for (place, limb) in sum.iter_mut().enumerate() {
+        let value = u64::from(*limb) + u64::from(addend.get(place).copied().unwrap_or(0)) + carry;
+        *limb = low(value);
+        carry = value >> 32;
+    }
+    if carry != 0 {
+        sum.push(low(carry));
+    }
+}
+
 /// A natural number doubled.
 fn double(number: &mut Vec<u32>) {
     let mut carry = 0;
@@ -815,7 +984,9 @@ fn double(number: &mut Vec<u32>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Integer, Lines, Pitch, Ratio, parse_kbm, parse_scl, token};
+    use std::num::NonZeroUsize;
+
+    use super::{Degree, Error, Integer, Key, Lines, Pitch, Ratio, parse_kbm, parse_scl, token};
 
     #[test]
     fn lines_end_every_way() {
@@ -1082,6 +1253,136 @@ mod tests {
         }
         let wide = parse_kbm(wide.as_bytes()).expect("a mapping");
         assert_eq!(wide.degrees().len(), 300);
+    }
+
+    /// The outputs of a `SplitMix64` generator, one after another.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        /// An integer of any number of bits up to 62, its low half often 0 or all ones, so
+        /// that carries and borrows go through whole limbs.
+        fn integer(&mut self) -> i64 {
+            let value = self.next() >> (2 + self.next() % 62);
+            let value = match self.next() % 4 {
+                0 => value & !0xffff_ffff,
+                1 => value | (0xffff_ffff >> (self.next() % 32)),
+                _ => value,
+            };
+            let value = i64::try_from(value >> 1).expect("62 bits");
+            if self.next().is_multiple_of(2) { -value } else { value }
+        }
+    }
+
+    #[test]
+    fn integers_add_multiply_and_divide_exactly() {
+        let of = |number: i128| Integer::of(number.to_string().as_bytes()).expect("an integer");
+        let mut random = Random(0x6964_6976);
+        for _ in 0..20_000 {
+            let (left, right) = (random.integer(), random.integer());
+            let count = NonZeroUsize::new(usize::try_from(random.integer().unsigned_abs() + 1).expect("a count"));
+            let count = count.expect("above 0");
+            let by = i128::try_from(count.get()).expect("a count");
+            let wide = i128::from(left) * i128::from(right) + i128::from(right);
+            assert_eq!(
+                Integer::from(left).plus(&Integer::from(right)),
+                of(i128::from(left) + i128::from(right))
+            );
+            assert_eq!(
+                Integer::from(left).minus(&Integer::from(right)),
+                of(i128::from(left) - i128::from(right))
+            );
+            assert_eq!(
+                Integer::from(left).times(right),
+                of(i128::from(left) * i128::from(right))
+            );
+            let (quotient, remainder) = of(wide).divided(count);
+            assert_eq!(quotient, of(wide.div_euclid(by)), "{wide} by {by}");
+            assert_eq!(
+                i128::try_from(remainder).expect("a count"),
+                wide.rem_euclid(by),
+                "{wide} by {by}"
+            );
+            // An integer of 53 bits is a binary64.
+            let small = left >> 9;
+            let float = Integer::from(small).to_f64();
+            assert_eq!(
+                format!("{float:.0}"),
+                if small == 0 { "0".to_owned() } else { small.to_string() }
+            );
+        }
+        assert_eq!(of(0).to_f64().to_bits(), 0.0_f64.to_bits());
+        // Past 53 bits, to the nearest, and beyond binary64 to its largest number.
+        assert_eq!(
+            of((1 << 53) + 1).to_f64().to_bits(),
+            9_007_199_254_740_992.0_f64.to_bits()
+        );
+        assert_eq!(
+            of(-(1 << 53) - 3).to_f64().to_bits(),
+            (-9_007_199_254_740_996.0_f64).to_bits()
+        );
+        let beyond = Integer::of(format!("-1{}", "0".repeat(400)).as_bytes()).expect("an integer");
+        assert_eq!(beyond.to_f64().to_bits(), f64::MIN.to_bits());
+    }
+
+    #[test]
+    fn keys_play_the_degrees_of_their_patterns() {
+        // A pattern of three keys from key 60, the second unmapped, a formal octave of 5
+        // degrees apart, in a scale of 7 notes.
+        let count = NonZeroUsize::new(7).expect("7");
+        let key = |key: u8| Key::new(key).expect("a key");
+        let degree = |periods: i64, step: usize| {
+            Some(Degree {
+                periods: Integer::from(periods),
+                step,
+            })
+        };
+        let mapping = parse_kbm(
+            b"3 0 127 60 60 261.6 5 0 x 4"
+                .map(|byte| if byte == b' ' { b'\n' } else { byte })
+                .as_slice(),
+        )
+        .expect("a mapping");
+        for (number, expected) in [
+            (60, degree(0, 0)),
+            (61, None),
+            (62, degree(0, 4)),
+            (63, degree(0, 5)),
+            (65, degree(1, 2)),
+            (59, degree(-1, 6)),
+            (58, None),
+            (57, degree(-1, 2)),
+            (0, degree(-15, 5)),
+        ] {
+            assert_eq!(mapping.degree(key(number), count), expected, "{number}");
+        }
+        // A linear mapping plays each degree in turn, and a formal octave of 0 is the
+        // scale's own.
+        let linear = parse_kbm(b"0\n0\n127\n60\n69\n440\n0").expect("a mapping");
+        assert_eq!(linear.degree(key(69), count), degree(1, 2));
+        assert_eq!(linear.degree(key(59), count), degree(-1, 6));
+        let octaves = parse_kbm(b"2\n0\n127\n60\n60\n440\n0\n0\n3").expect("a mapping");
+        assert_eq!(octaves.degree(key(63), count), degree(1, 3));
+        assert_eq!(octaves.degree(key(57), count), degree(-2, 3));
+        // Of a size beyond any number of entries, the keys below the middle are unmapped,
+        // and an entry of any length is held exactly.
+        let long = format!("{0}\n0\n127\n60\n60\n440\n0\n1{0}\n-{0}", "0".repeat(29) + "7");
+        let long = long.replacen(&"0".repeat(29), &format!("1{}", "0".repeat(28)), 1);
+        let mapping = parse_kbm(long.as_bytes()).expect("a mapping");
+        assert_eq!(mapping.degree(key(59), count), None);
+        assert_eq!(mapping.degree(key(62), count), None);
+        let first = mapping.degree(key(60), count).expect("a degree");
+        let whole = first
+            .periods
+            .times(7)
+            .plus(&Integer::from(i64::try_from(first.step).expect("a step")));
+        assert_eq!(whole.to_string(), format!("1{}7", "0".repeat(29)));
     }
 
     #[test]

@@ -21,17 +21,19 @@
 
 use core::ops::RangeInclusive;
 
+use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::{Configuration, ScalingKey};
-use keptone_engine::engine::Engine;
+use keptone_engine::engine::{Engine, Kind};
 use keptone_engine::jet::Jet;
 use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
 use keptone_math::MinMax;
+use keptone_model::part::Part;
 use keptone_model::voice::Voice as VoiceData;
 
 use super::roundings::{ANY_KEY, GAIN, OCTAVES, between_voices_at, turns};
 use super::scales::{KEYS, LOUDEST};
-use super::{near, on_circle};
+use super::{Change, Host, near, on_circle};
 
 /// A part of a jump that a comparison passes over, far above the roundings of an output of
 /// some 1 and below what is heard.
@@ -216,6 +218,57 @@ impl Beside {
             }
         }
     }
+}
+
+/// What an engine is given: who answers for its notes, its events, what its notes have of
+/// their own and the parts that its events bring in.
+#[derive(Default)]
+pub struct Input<'a> {
+    pub host: Host,
+    pub events: &'a [(u64, Kind)],
+    pub changes: &'a [Change],
+    pub parts: Vec<CompiledPart>,
+}
+
+impl Input<'_> {
+    /// An engine's next 50 host samples of it.
+    fn render(&mut self, engine: &mut Engine) -> Vec<f64> {
+        let given = (self.events, self.changes);
+        self.host.render(engine, given, &mut self.parts, 50)
+    }
+}
+
+/// Renders so many samples of two engines' inputs that give one signal from a sample on,
+/// and holds the two to their bounds as they go ([`Beside`]), given the patches that their
+/// voices play and how many voices sound at once at most: the outputs, and after every 50
+/// samples what the voices took and go on from. Gives whether the outputs' bound told
+/// something, and their peak.
+pub fn assert_one_signal(
+    engines: [&mut Engine; 2],
+    inputs: [&mut Input<'_>; 2],
+    (from, samples): (u64, u64),
+    (patches, voices): (&[&Part], usize),
+    label: &str,
+) -> (bool, f64) {
+    let ([engine, other], [own, others]) = (engines, inputs);
+    let played: Vec<_> = patches.iter().map(|part| &part.patch.voice).collect();
+    let bounds = Beside::anywhere(&played, engine.configuration(), samples, voices);
+    let mut peak = 0.0_f64;
+    for start in (0..samples).step_by(50) {
+        let (given, expected) = (own.render(engine), others.render(other));
+        if start < from {
+            continue;
+        }
+        let label = format!("{label}, from sample {start}");
+        for (&given, &expected) in given.iter().zip(&expected) {
+            bounds.assert_outputs([given, expected], &label);
+            peak = peak.at_least(expected.abs());
+        }
+        bounds.assert_taken(0, [engine, other], &label);
+        bounds.assert_states(0, [engine, other], &label);
+        bounds.assert_found(0, [engine, other], &label);
+    }
+    (bounds.output().is_some(), peak)
 }
 
 /// Whether two readings of a gain lie within both's bounds of each other.
