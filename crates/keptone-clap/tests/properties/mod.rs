@@ -19,15 +19,16 @@ use keptone_host::parameters::Parameter;
 use keptone_model::id::ParameterId;
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{self, State};
+use keptone_model::system::{Block, ProgramSelect};
 
-use crate::simulator::{Block, Event, Format, Role, Simulator, header};
+use crate::simulator::{Block as Rendered, Event, Format, Role, Simulator, header};
 
 /// The most samples that an input renders.
 const MOST: u32 = 4096;
 
 /// Asserts that a block is one that a host can take: rendered, every sample a number, and what the
 /// plugin sent in the order of its samples.
-pub fn assert_sound(block: &Block, label: &str) {
+pub fn assert_sound(block: &Rendered, label: &str) {
     assert_ne!(block.status, abi::PROCESS_ERROR, "{label}");
     for channel in &block.channels {
         for (n, sample) in channel.iter().enumerate() {
@@ -183,6 +184,12 @@ impl Bytes<'_> {
         ] {
             let number = settings::number_of(name).expect("a setting");
             assert!(state.set_setting(number, value), "{name}");
+        }
+        if on(6) == 1 {
+            state.system.program_select = ProgramSelect::Performance;
+        }
+        if on(7) == 1 {
+            state.system.receive_block = Block::SECOND;
         }
         state
     }

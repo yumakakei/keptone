@@ -214,7 +214,8 @@ def main() -> int:
     write(SEEDS / "kbm", kbm_seeds())
     write(SEEDS / "state", state_seeds())
     write(SEEDS / "midi", midi_seeds())
-    write(SEEDS / "plugin", plugin_seeds(voice))
+    arranged = [performance, performance_edit, system, edit, tx802_universal(14, b"LM  8952PM", *packed)]
+    write(SEEDS / "plugin", plugin_seeds(voice, arranged))
     return 0
 
 
@@ -715,14 +716,15 @@ def midi_seeds() -> dict[str, bytes]:
     }
 
 
-def plugin_seeds(voice: bytes) -> dict[str, bytes]:
+def plugin_seeds(voice: bytes, arranged: list[bytes]) -> dict[str, bytes]:
     """The seeds of the plugin target, the calls of a host in the form in which the property that it checks reads them
     (`drive` in crates/keptone-clap/tests/properties/mod.rs): four bytes of settings, and then a byte for each call, a
     block's with its count of events in the low four bits, and what the call needs. One plays notes with expressions,
     values and modulation to their ends; one sends MIDI's messages, an MPE zone's among them, and one MIDI 2.0's and a
     request in packets; one a voice's dump and requests for it; one saves, loads, activates and asks between the blocks;
-    and one gives values that a host may give by mistake and those of a part that is off, and loads states whose numbers
-    lie beyond their scales."""
+    one gives values that a host may give by mistake and those of a part that is off, and loads states whose numbers lie
+    beyond their scales; and one sends the dumps of a performance of the DX1's, of the DX7II's, of its system set-up, of
+    the TX802's and of its memory's, changes of them, a program that selects one, and requests for them all."""
 
     def block(samples: int, *events: bytes, kind: int = 0) -> bytes:
         return bytes((kind | len(events), samples)) + b"".join(events)
@@ -765,6 +767,20 @@ def plugin_seeds(voice: bytes) -> dict[str, bytes]:
     for step in (247, 0, 251, 252, 248):
         values += put(level, step) + ask + level.to_bytes(2, "little")
     values += put(level, 160) + put(gain, 251) + block(99, note(0, 0, 3, 60), kind=16) + block(99) + again
+    dx1, dx7ii, system, tx802, memory = arranged
+    # A key shift of the side A's, a split point of the DX7II's, its first receive channel and a voice of the TX802's.
+    of = [change(0, 0x04, 29, 30), change(3, 0x19, 7, 60), change(3, 0x19, 66, 2)]
+    of.append(bytes((0xF0, 0x43, 0x10, 0x1A, 16, 0, 5, 0xF7)))
+    performed = block(64, note(0, 0, 1, 57), sysex(10, dx1), sysex(20, of[0]), note(0, 21, 2, 64), sysex(40, dx7ii))
+    performed += block(64, sysex(0, of[1]), sysex(9, system), sysex(18, of[2]), note(0, 20, 3, 72), sysex(50, tx802))
+    performed += block(64, sysex(0, of[3]), sysex(9, memory), bytes((6, 30, 0xC0, 1, 0)), note(0, 31, 4, 48)) + attend
+    names = (b"8973PE", b"8973PM", b"8973S ", b"8952PE", b"8952PM", b"8952S ")
+    formats = [b"\x01", b"\x02", *(b"\x7eLM  " + name for name in names)]
+    asks = [sysex(place, request(0, *asked_for)) for place, asked_for in enumerate(formats)]
+    # Few enough at once for the room that there is for them on their way to the main thread.
+    for some in (asks[:4], asks[4:]):
+        performed += block(20, *some) + attend + block(70)
+    performed += again + block(60, note(0, 0, 5, 60))
     return {
         "notes.bin": bytes((3, 1, 0, 3)) + played,
         "midi.bin": bytes((1, 1, 8, 1)) + block(200, *messages) + block(200),
@@ -772,6 +788,7 @@ def plugin_seeds(voice: bytes) -> dict[str, bytes]:
         "dumps.bin": bytes((2, 0, 0, 0)) + dumps,
         "states.bin": bytes((0, 2, 6, 4)) + states,
         "values.bin": bytes((1, 1, 0, 0)) + values,
+        "performances.bin": bytes((2, 2, 0xE0, 1)) + performed,
     }
 
 
