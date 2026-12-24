@@ -29,15 +29,18 @@
 //! samples and at the instants of the grid (`tests/data/audio.txt`), and the
 //! rates against one another at the instants that they share.
 
+mod common;
+
 use std::collections::BTreeMap;
 
+use common::scenario::{audio_part, integer, kind, settings_of, value};
 use keptone_engine::eg::envelope::Stage;
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
+use keptone_engine::engine::{Engine, Event, Kind};
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
 use keptone_model::part::Part;
-use keptone_model::settings::{self, Settings, Value};
-use keptone_model::voice::{Algorithm, Mode, Value as Parameter, Wave};
+use keptone_model::settings::Value;
+use keptone_model::voice::{Mode, Wave};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -52,54 +55,6 @@ struct Scenario {
     head: Vec<f64>,
     events: Vec<(u64, Kind)>,
     rates: Vec<(u64, Vec<Vec<f64>>)>,
-}
-
-/// A whole number that a binary64 of the references holds.
-fn integer(x: f64) -> u64 {
-    x.to_string().parse().expect("a whole number")
-}
-
-/// A key that a binary64 of the references holds.
-fn key(x: f64) -> Key {
-    Key::new(u8::try_from(integer(x)).expect("a key")).expect("a key")
-}
-
-/// An event of the references: its kind's name and its numbers after its step.
-fn kind(name: &str, x: &[f64]) -> Kind {
-    match name {
-        "on" => Kind::NoteOn {
-            channel: 0,
-            key: key(x[0]),
-            velocity: x[1],
-            id: None,
-        },
-        "off" => Kind::NoteOff {
-            channel: 0,
-            key: key(x[0]),
-            id: None,
-        },
-        "wheel" => Kind::Controller {
-            channel: 0,
-            controller: Controller::Wheel,
-            position: x[0],
-        },
-        "bend" => Kind::Bend {
-            channel: 0,
-            position: x[0],
-        },
-        "per-note" => Kind::PerNote {
-            channel: 0,
-            key: key(x[0]),
-            id: None,
-            keys: x[1],
-        },
-        "tune" => Kind::MasterTune { cents: x[0] },
-        "foot" => Kind::Portamento {
-            channel: 0,
-            on: x[0] != 0.0,
-        },
-        _ => panic!("an event of no kind: {name}"),
-    }
 }
 
 /// The references' scenarios.
@@ -130,11 +85,6 @@ fn references() -> Vec<Scenario> {
         }
     }
     scenarios
-}
-
-/// A parameter of a scale.
-fn value<const MAX: u8>(value: f64) -> Parameter<MAX> {
-    Parameter::new(value).expect("a finite value")
 }
 
 /// The part of a scenario's head: VOICE INIT with its pitch envelope, its LFO,
@@ -174,23 +124,10 @@ fn part(head: &[f64]) -> Part {
 /// neither the band-limited form's series nor the discontinuities' residuals, and
 /// the scenario's `lfo.scope`.
 fn engine(head: &[f64], rate: u64) -> Engine {
-    let mut settings = Settings::new();
-    let changes = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("adaa.order", Value::Choice(0)),
-        ("output.discontinuity_reach", Value::Integer(0)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
-        (
-            "lfo.scope",
-            Value::Choice(u8::try_from(integer(head[0])).expect("a scope")),
-        ),
-    ];
-    for (name, value) in changes {
-        assert!(
-            settings.set(settings::number_of(name).expect("a setting"), value),
-            "{name}"
-        );
-    }
+    let settings = settings_of(&[(
+        "lfo.scope",
+        Value::Choice(u8::try_from(integer(head[0])).expect("a scope")),
+    )]);
     let rate = f64::from(u32::try_from(rate).expect("a rate"));
     Engine::new(&settings, rate, &[part(head)]).expect("an engine")
 }
@@ -454,12 +391,7 @@ fn level_part(head: &[f64]) -> Part {
 /// An engine at a rate for a level scenario: point samples as [`engine`] takes
 /// them, the scenario's `scaling.rate_key` and its `eg.rate_law`.
 fn level_engine(head: &[f64], rate: u64) -> Engine {
-    let mut settings = Settings::new();
-    let changes = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("adaa.order", Value::Choice(0)),
-        ("output.discontinuity_reach", Value::Integer(0)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
+    let settings = settings_of(&[
         (
             "scaling.rate_key",
             Value::Choice(u8::try_from(integer(head[1])).expect("a key")),
@@ -468,13 +400,7 @@ fn level_engine(head: &[f64], rate: u64) -> Engine {
             "eg.rate_law",
             Value::Choice(u8::try_from(integer(head[2])).expect("a law")),
         ),
-    ];
-    for (name, value) in changes {
-        assert!(
-            settings.set(settings::number_of(name).expect("a setting"), value),
-            "{name}"
-        );
-    }
+    ]);
     let rate = f64::from(u32::try_from(rate).expect("a rate"));
     Engine::new(&settings, rate, &[level_part(head)]).expect("an engine")
 }
@@ -698,65 +624,17 @@ fn audio_references() -> Vec<Audio> {
     scenarios
 }
 
-/// The part of an audio scenario's head: VOICE INIT with its algorithm, its
-/// feedback, its pitch envelope, its LFO without a delay, its PMS and
-/// TRANSPOSE, and each operator's mode, COARSE, FINE, DETUNE, envelope, rate
-/// scaling, output level and velocity sensitivity; and its bend and
-/// modulation wheel.
-fn audio_part(head: &[f64]) -> Part {
-    let mut part = Part::initial(true);
-    let voice = &mut part.patch.voice;
-    voice.algorithm = Algorithm::new(u8::try_from(integer(head[1])).expect("a number")).expect("an algorithm");
-    voice.feedback = value(head[2]);
-    voice.pitch_envelope.rates = [value(head[6]), value(head[7]), value(head[8]), value(head[9])];
-    voice.pitch_envelope.levels = [value(head[10]), value(head[11]), value(head[12]), value(head[13])];
-    voice.lfo.speed = value(head[14]);
-    voice.lfo.wave = Wave::from_step(u8::try_from(integer(head[15])).expect("a step")).expect("a wave");
-    voice.lfo.sync = head[16] != 0.0;
-    voice.lfo.pitch_depth = value(head[17]);
-    voice.pitch_sensitivity = value(head[18]);
-    voice.transpose = value(head[19]);
-    for (k, operator) in voice.operators.iter_mut().enumerate() {
-        let x = &head[23 + 15 * k..38 + 15 * k];
-        operator.mode = if x[0] == 0.0 { Mode::Ratio } else { Mode::Fixed };
-        operator.coarse = value(x[1]);
-        operator.fine = value(x[2]);
-        operator.detune = value(x[3]);
-        operator.envelope.rates = [value(x[4]), value(x[5]), value(x[6]), value(x[7])];
-        operator.envelope.levels = [value(x[8]), value(x[9]), value(x[10]), value(x[11])];
-        operator.rate_scaling = value(x[12]);
-        operator.output_level = value(x[13]);
-        operator.velocity_sensitivity = value(x[14]);
-    }
-    let function = &mut part.function;
-    function.pitch_bend_range = value(head[20]);
-    function.pitch_bend_step = value(head[21]);
-    function.modulation_wheel.range = value(head[22]);
-    part
-}
-
 /// An engine at a rate for an audio scenario: point samples as [`engine`] takes
 /// them, and the scenario's `lfo.scope`, `feedback.model`, `scaling.rate_key` and
 /// `eg.rate_law`.
 fn audio_engine(head: &[f64], rate: u64) -> Engine {
-    let mut settings = Settings::new();
     let choice = |x: f64| Value::Choice(u8::try_from(integer(x)).expect("a choice"));
-    let changes = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("adaa.order", Value::Choice(0)),
-        ("output.discontinuity_reach", Value::Integer(0)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
+    let settings = settings_of(&[
         ("lfo.scope", choice(head[0])),
         ("feedback.model", choice(head[3])),
         ("scaling.rate_key", choice(head[4])),
         ("eg.rate_law", choice(head[5])),
-    ];
-    for (name, value) in changes {
-        assert!(
-            settings.set(settings::number_of(name).expect("a setting"), value),
-            "{name}"
-        );
-    }
+    ]);
     let rate = f64::from(u32::try_from(rate).expect("a rate"));
     Engine::new(&settings, rate, &[audio_part(head)]).expect("an engine")
 }

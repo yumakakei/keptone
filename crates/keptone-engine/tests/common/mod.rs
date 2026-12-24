@@ -18,6 +18,7 @@
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
 
 pub mod roundings;
+pub mod scenario;
 
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::eg::envelope::{Cut, OffsetRamp};
