@@ -1012,8 +1012,8 @@ impl Random {
 
 /// Random input over so many samples: notes on two channels, their releases,
 /// the four controllers, the bend, the sustain pedal, the portamento's foot
-/// switch, per-note pitches and the master tune, about one event every 40
-/// samples.
+/// switch, the notes' own pitches, positions and volumes, and the master tune, about
+/// one event every 40 samples.
 fn random_events(random: &mut Random, samples: u64) -> Vec<(u64, Kind)> {
     let mut events = Vec::new();
     let mut held: Vec<(u8, u8)> = Vec::new();
@@ -1028,7 +1028,7 @@ fn random_events(random: &mut Random, samples: u64) -> Vec<(u64, Kind)> {
             continue;
         }
         let channel = u8::try_from(random.below(2)).expect("a channel");
-        let kind = match random.below(12) {
+        let kind = match random.below(14) {
             0..=2 => {
                 let number = u8::try_from(36 + random.below(48)).expect("a key");
                 held.push((channel, number));
@@ -1061,6 +1061,22 @@ fn random_events(random: &mut Random, samples: u64) -> Vec<(u64, Kind)> {
             }
             9 => foot(channel, random.below(3) != 0),
             10 => patch(index(random.below(2)), index(random.below(4))),
+            11 | 12 if !held.is_empty() => {
+                let (channel, number) = held[index(random.below(u64::try_from(held.len()).expect("a short test")))];
+                let notes = Notes::on(channel, key(number));
+                if random.below(2) == 0 {
+                    Kind::NoteController {
+                        notes,
+                        controller: controllers[index(random.below(4))],
+                        position: random.unit(),
+                    }
+                } else {
+                    Kind::Volume {
+                        notes,
+                        volume: 2.0 * random.unit(),
+                    }
+                }
+            }
             _ => Kind::MasterTune {
                 cents: 100.0 * random.unit() - 50.0,
             },
@@ -2565,6 +2581,25 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                         ..notes
                     },
                     keys,
+                },
+                Kind::NoteController {
+                    notes,
+                    controller,
+                    position,
+                } => Kind::NoteController {
+                    notes: Notes {
+                        channel: Some(channel),
+                        ..notes
+                    },
+                    controller,
+                    position,
+                },
+                Kind::Volume { notes, volume } => Kind::Volume {
+                    notes: Notes {
+                        channel: Some(channel),
+                        ..notes
+                    },
+                    volume,
                 },
                 Kind::Modulation { notes, .. } => Kind::Modulation {
                     part,

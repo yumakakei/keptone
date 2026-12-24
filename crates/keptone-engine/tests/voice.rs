@@ -1902,7 +1902,8 @@ fn a_voice_evaluated_after_its_records_gives_what_it_gives_at_once() {
     // which keeps its feedback's component and under the patch's scope gives
     // it a new graph in each record, a change of patch from algorithm 1 to 4,
     // which alters the component, its key-off, its end, a new voice after it,
-    // two changes of patch within each of six samples, its fade as another
+    // two changes of patch within each of six samples, changes of its volume,
+    // its fade as another
     // part takes it, its end once the fade has reached 0, and a new voice at
     // once, the second's output, its operators' outputs and its feedback's
     // states are the first's three samples before, under each
@@ -1976,6 +1977,8 @@ fn a_voice_evaluated_after_its_records_gives_what_it_gives_at_once() {
                             voice.change(at, &context(from), &context(to));
                         }
                         500 => voice.change(at, &context(&first), &context(&second)),
+                        600 | 1450 => voice.set_volume(0.7),
+                        603 | 1000 => voice.set_volume(1.3),
                         700 => voice.key_off(at, &context(&second)),
                         // Two changes within one sample, back to algorithm 1
                         // and on to 4 again: one change of graph a record.

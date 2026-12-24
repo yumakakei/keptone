@@ -305,6 +305,21 @@ fn out_of_silences() -> (Vec<(u64, Kind)>, Vec<u64>, u64) {
                 },
             ));
             events.push((
+                quiet + 3610,
+                Kind::NoteController {
+                    notes: Notes::on(0, key(number)),
+                    controller: Controller::Wheel,
+                    position: 0.5,
+                },
+            ));
+            events.push((
+                quiet + 3611,
+                Kind::Volume {
+                    notes: Notes::on(0, key(number)),
+                    volume: 0.5,
+                },
+            ));
+            events.push((
                 quiet + 4000,
                 Kind::Patch {
                     part: usize::from(channel),

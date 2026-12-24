@@ -1540,17 +1540,18 @@ fn divisor(plan: &Plan, normalization: Normalization) -> f64 {
 
 /// A voice's output as a jet at an instant from its carriers' sum's (MATH
 /// §10.10): divided by their count or its square root as
-/// `output.carrier_normalization` says, switched off or not, and times its
+/// `output.carrier_normalization` says, switched off or not, times the note's
+/// volume (§14), and times its
 /// fade's factor where another part has taken it, `ending` the side of the
 /// fade's end where it ends at the instant ([`faded_jet`]).
 fn finished(
     sum: Jet,
     plan: &Plan,
-    (fading, ending): (Option<Instant>, Option<bool>),
+    (volume, fading, ending): (f64, Option<Instant>, Option<bool>),
     at: Instant,
     context: &Context<'_>,
 ) -> Jet {
-    let normalized = sum / divisor(plan, context.configuration.normalization);
+    let normalized = sum / divisor(plan, context.configuration.normalization) * volume;
     match fading {
         Some(start) => normalized * faded_jet(start, at, glide(context), ending),
         None => normalized,
@@ -2038,7 +2039,7 @@ fn discontinuities_take(
     plan: &Plan,
     found: &mut Discontinuities,
     jets: &mut [Jet],
-    fading: Option<Instant>,
+    (volume, fading): (f64, Option<Instant>),
     mut returning: Returning<'_>,
     context: &Context<'_>,
 ) {
@@ -2123,8 +2124,8 @@ fn discontinuities_take(
         returning.come(plan, samples, sides, context);
         let [before, after] = [0, 1].map(|side| returning.jets(plan, sides, side, jets, context));
         if let (Some(before), Some(after)) = (before, after) {
-            let jump = finished(after, plan, (fading, falling[1]), at, context)
-                - finished(before, plan, (fading, falling[0]), at, context);
+            let jump = finished(after, plan, (volume, fading, falling[1]), at, context)
+                - finished(before, plan, (volume, fading, falling[0]), at, context);
             if jump != Jet::ZERO && found.len() < found.capacity() {
                 found.push((at, jump));
             }
@@ -2657,6 +2658,8 @@ struct Record {
     /// The graph that the events give the evaluation, by its index among the
     /// voice's.
     plan: Option<usize>,
+    /// The note's volume at its instant (MATH §14).
+    volume: f64,
     /// Where the fade of a voice that another part took started, at its
     /// instant (MATH §13.2), none for a voice that no part has taken.
     fading: Option<Instant>,
@@ -2710,6 +2713,7 @@ impl Record {
             renewed: filled(operators, false)?,
             fresh: false,
             plan: None,
+            volume: 1.0,
             fading: None,
             step: filled(operators, 0.0)?,
             middle: filled(operators, (0.0, 0.0))?,
@@ -2767,6 +2771,7 @@ impl Record {
         self.renewed.fill(false);
         self.fresh = false;
         self.plan = None;
+        self.volume = 1.0;
         self.fading = None;
     }
 
@@ -2854,6 +2859,8 @@ pub struct Voice {
     /// The samples, up to its last evaluated, at which every operator's gain
     /// has been 0 since the last at which one was not (MATH §13.4).
     silent: f64,
+    /// Its note's volume (MATH §14).
+    volume: f64,
     /// Where its fade started, another part having taken it (MATH §13.2),
     /// none since its last note's key-on.
     fading: Option<Instant>,
@@ -2917,6 +2924,7 @@ impl Voice {
             keys: Keys::new(max_pieces)?,
             ends: filled(operators, [None; ENDS])?,
             silent: 0.0,
+            volume: 1.0,
             fading: None,
             recorded: None,
             evaluated: None,
@@ -2940,6 +2948,7 @@ impl Voice {
             outputs,
             sounding,
             silent,
+            volume,
             fading,
             recorded,
             evaluated,
@@ -2987,6 +2996,7 @@ impl Voice {
         outputs.fill(0.0);
         *sounding = false;
         *silent = 0.0;
+        *volume = 1.0;
         *fading = None;
         *recorded = None;
         *evaluated = None;
@@ -3644,7 +3654,7 @@ impl Voice {
         );
         let divisor = divisor(plan, configuration.normalization);
         for (out, sum) in out.iter_mut().zip(&rows.sums[1..=count]) {
-            *out = sum / divisor;
+            *out = finite(sum / divisor * self.volume);
         }
         for (k, output) in self.outputs.iter_mut().enumerate().take(operators) {
             *output = rows.outputs.row(k)[count];
@@ -3752,7 +3762,7 @@ impl Voice {
                 plan,
                 &mut self.discontinuities,
                 &mut self.jets,
-                self.fading,
+                (self.volume, self.fading),
                 returning,
                 context,
             );
@@ -3781,6 +3791,19 @@ impl Voice {
         }
     }
 
+    /// Its note's volume from the instant of the events that act now on, a factor of its
+    /// output (MATH §14).
+    pub const fn set_volume(&mut self, volume: f64) {
+        self.steady.end();
+        self.volume = volume;
+    }
+
+    /// Ends what it has kept from one sample to the next, its context having changed where
+    /// the count of its part's changes has not.
+    pub const fn unsettle(&mut self) {
+        self.steady.end();
+    }
+
     /// Starts its fade at an instant, another part having taken it (MATH
     /// §13.2): its evaluations from that instant on scale its output by the
     /// fade, until its next note's key-on.
@@ -3799,6 +3822,7 @@ impl Voice {
         let state = &self.state;
         let record = &mut self.records[index];
         record.sounds = state.sounds(context);
+        record.volume = self.volume;
         record.fading = self.fading;
         if !record.sounds {
             return;
@@ -3899,7 +3923,7 @@ impl Voice {
         } else {
             self.silent = 0.0;
         }
-        let sum = sum / divisor(plan, configuration.normalization);
+        let sum = finite(sum / divisor(plan, configuration.normalization) * record.volume);
         match record.fading {
             Some(start) => finite(sum * faded(start, at, glide(context))),
             None => sum,
@@ -3971,7 +3995,7 @@ impl Voice {
             &mut self.loops,
             &mut self.jets,
         )?;
-        Some(finished(sum, plan, (self.fading, None), at, context))
+        Some(finished(sum, plan, (self.volume, self.fading, None), at, context))
     }
 
     /// The jumps of its output at the discontinuities inside the last sample

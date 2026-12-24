@@ -200,8 +200,12 @@ pub fn settings(random: &mut Random) -> Settings {
     settings
 }
 
-/// Notes held long, released and pressed again, with controllers, bends, pedals and
-/// new patches among them, some at the sample after the one before.
+/// The largest volume that [`events`] give a note.
+pub const LOUDEST: f64 = 1.3;
+
+/// Notes held long, released and pressed again, with controllers, bends, pedals, the
+/// notes' own positions and volumes and new patches among them, some at the sample
+/// after the one before.
 pub fn events(random: &mut Random, samples: u64, patches: usize) -> Vec<(u64, Kind)> {
     let controllers = [Controller::Foot, Controller::Breath, Controller::Aftertouch];
     let mut events = vec![(0, on(random))];
@@ -211,7 +215,7 @@ pub fn events(random: &mut Random, samples: u64, patches: usize) -> Vec<(u64, Ki
         if at >= samples {
             return events;
         }
-        let kind = match random.below(12) {
+        let kind = match random.below(14) {
             0..=3 => on(random),
             4..=6 => Kind::NoteOff {
                 notes: Notes::on(0, one_of_six(random)),
@@ -232,6 +236,15 @@ pub fn events(random: &mut Random, samples: u64, patches: usize) -> Vec<(u64, Ki
             10 => Kind::Portamento {
                 channel: 0,
                 on: random.one_in(2),
+            },
+            11 => Kind::NoteController {
+                notes: Notes::on(0, one_of_six(random)),
+                controller: controllers[random.index(3)],
+                position: [0.0, 0.25, 1.0][random.index(3)],
+            },
+            12 => Kind::Volume {
+                notes: Notes::on(0, one_of_six(random)),
+                volume: [0.5, 0.7, LOUDEST][random.index(3)],
             },
             _ => Kind::Patch {
                 part: 0,

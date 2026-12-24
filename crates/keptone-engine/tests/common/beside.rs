@@ -30,7 +30,7 @@ use keptone_math::MinMax;
 use keptone_model::voice::Voice as VoiceData;
 
 use super::roundings::{ANY_KEY, GAIN, OCTAVES, between_voices_at, turns};
-use super::scales::KEYS;
+use super::scales::{KEYS, LOUDEST};
 use super::{near, on_circle};
 
 /// A part of a jump that a comparison passes over, far above the roundings of an output of
@@ -87,8 +87,8 @@ impl Beside {
                 *widest = widest.at_least(2.0 * turns);
             }
         }
-        // Each slot plays any of the patches; the residuals and the filters of the
-        // output twice the voices' bound, as `between_renders` has it.
+        // Each slot plays any of the patches, at a volume of its note's; the residuals and
+        // the filters of the output twice the voices' bound, as `between_renders` has it.
         let keys = match configuration.scaling_key {
             ScalingKey::Key => notes.clone(),
             ScalingKey::OnsetPitch | ScalingKey::Pitch => ANY_KEY,
@@ -97,7 +97,7 @@ impl Beside {
             .iter()
             .map(|patch| between_voices_at(patch, configuration, samples, &keys));
         let voices = f64::from(u32::try_from(voices).expect("a few voices"));
-        let output = 2.0 * voices * configuration.output_gain.abs() * one.fold(0.0, f64::at_least);
+        let output = 2.0 * LOUDEST * voices * configuration.output_gain.abs() * one.fold(0.0, f64::at_least);
         Self {
             turns: widest,
             output: (output < 1e-3).then_some(output),
@@ -203,11 +203,12 @@ impl Beside {
         label: &str,
         check: impl Fn([&Voice; 2], usize, f64) -> Option<String>,
     ) {
-        assert_eq!(engines[0].sample(), engines[1].sample(), "{label}");
         let voices = engines.map(|engine| engine.voice(part, slot).expect("a slot"));
         let sounds = voices.map(|voice| voice.note().is_some() && voice.ending().is_none());
         assert_eq!(sounds[0], sounds[1], "{label}, slot {slot}");
         if sounds[0] {
+            // In silence an engine may stand at the last sample of a host's or the next.
+            assert_eq!(engines[0].sample(), engines[1].sample(), "{label}");
             for (k, &turns) in self.turns.iter().enumerate() {
                 if let Some(amiss) = check(voices, k, turns) {
                     panic!("{label}, slot {slot}, OP{}: {amiss}", k + 1);

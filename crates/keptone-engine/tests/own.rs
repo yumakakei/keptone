@@ -6,20 +6,24 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Notes that play a compiled patch of their own in the place of their part's, as what
-//! modulates one note gives it (docs/DESIGN.md §7.4): from their start and from later
-//! instants, through their part's new patches, taken while they sound, and in a mono part
-//! as its keys come and go, each beside the same notes in a part that has the patch, one
-//! signal within the bounds of both renders' roundings ([`common::beside`]); the other
-//! notes of their part as they were; and which notes the engine asks for, and when.
+//! What notes have of their own (docs/DESIGN.md §7.3, §7.4). Notes that play a compiled
+//! patch in the place of their part's, as what modulates one note gives it: from their
+//! start and from later instants, through their part's new patches, taken while they
+//! sound, and in a mono part as its keys come and go, each beside the same notes in a
+//! part that has the patch, one signal within the bounds of both renders' roundings
+//! ([`common::beside`]). Notes with positions of the four controllers, which add to their
+//! part's (docs/MATH.md §7.1), beside a part whose controllers lie at the sums; and their
+//! volumes (§14), beside their outputs without. The other notes of their part as they
+//! were; and which notes the engine asks for, and when.
 
 mod common;
 
 use common::beside::Beside;
 use common::roundings::STEPS;
-use common::{Change, Host, Random, near, says_the_same};
+use common::{CONTROLLERS, Change, Host, Random, near, says_the_same};
 use keptone_engine::compile::{CompiledPart, CompiledPatch};
-use keptone_engine::engine::{Engine, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Engine, Key, Kind, Notes};
+use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
 use keptone_math::MinMax;
@@ -463,6 +467,366 @@ fn a_mono_part_s_keys_sound_with_their_own_patches() {
             (first, &others, &[part, silent, last]),
             &format!("seed {seed}"),
         );
+    }
+}
+
+/// The part's position of a controller.
+const fn moved(controller: Controller, position: f64) -> Kind {
+    Kind::Controller {
+        channel: 0,
+        controller,
+        position,
+    }
+}
+
+/// The own position of a controller of the notes of an identifier.
+const fn touched(id: u64, controller: Controller, position: f64) -> Kind {
+    Kind::NoteController {
+        notes: of(id),
+        controller,
+        position,
+    }
+}
+
+/// The volume of the notes of an identifier.
+const fn loud(id: u64, volume: f64) -> Kind {
+    Kind::Volume { notes: of(id), volume }
+}
+
+/// A part whose controllers have ranges and assignments drawn at random.
+fn assigned(random: &mut Random, mut part: Part) -> Part {
+    let function = &mut part.function;
+    for controller in [
+        &mut function.modulation_wheel,
+        &mut function.foot_controller,
+        &mut function.breath_controller,
+        &mut function.aftertouch,
+    ] {
+        controller.range = value(random.unit() * 99.0);
+        controller.assign.pitch = random.index(2) == 0;
+        controller.assign.amplitude = random.index(2) == 0;
+        controller.assign.eg_bias = random.index(3) == 0;
+    }
+    part
+}
+
+#[test]
+fn a_note_s_own_positions_add_to_its_part_s() {
+    // One controller moved by the part and by the note, at the note's start and while it
+    // sounds, the other three by the part alone: against a part whose controller lies at
+    // each sum, or at 1 where the sum lies beyond.
+    let mut random = Random(0x706F_7369_7469_6F6E);
+    let (mut full, mut less) = (0, 0);
+    for seed in 0..2 * CASES {
+        let [part] = patches(&mut random);
+        let part = assigned(&mut random, part);
+        let own = CONTROLLERS[random.index(4)];
+        let mut position = || [0.0, 0.125, 0.4, 0.5, 0.75, 1.0][random.index(6)];
+        let [first, second, third, fourth] = [(); 4].map(|()| position());
+        let sums = [first + second, first + third, fourth + third];
+        full += sums.iter().filter(|&&sum| sum >= 1.0).count();
+        less += sums.iter().filter(|&&sum| sum < 1.0).count();
+        let others = CONTROLLERS
+            .iter()
+            .filter(|&&controller| controller != own)
+            .map(|&controller| (20, moved(controller, 0.3)));
+        let others: Vec<(u64, Kind)> = others.collect();
+        let events = [
+            (50, moved(own, first)),
+            (100, on(57, 7)),
+            (100, touched(7, own, second)),
+            (900, touched(7, own, third)),
+            (1600, moved(own, fourth)),
+            (2500, off(7)),
+        ];
+        let [at_start, later, last] = sums.map(|sum: f64| moved(own, sum.at_most(1.0)));
+        let summed = [
+            (50, at_start),
+            (100, on(57, 7)),
+            (900, later),
+            (1600, last),
+            (2500, off(7)),
+        ];
+        compare(
+            &case(&mut random, seed),
+            &part,
+            (&[&others[..], &events].concat(), &|_| Vec::new(), &[&part]),
+            (&part, &[&others[..], &summed].concat(), &[]),
+            &format!("seed {seed}, {own:?}, {sums:?}"),
+        );
+    }
+    assert!(full > 10 && less > 10, "{full}, {less}");
+}
+
+#[test]
+fn a_part_s_new_function_data_take_a_note_s_own_positions() {
+    // The ranges and the assignments change under a note with positions of its own, which in
+    // half of the cases plays a patch of its own besides, another with the part's new one.
+    let mut random = Random(0x7265_6173_7369_676E);
+    for seed in 0..CASES {
+        let [part, next, mine, then] = patches(&mut random).map(|part| assigned(&mut random, part));
+        let with = |patch: Part, of: &Part| Part {
+            patch: patch.patch,
+            ..of.clone()
+        };
+        let (mine, then) = (with(mine, &part), with(then, &next));
+        let owns = seed % 2 == 1;
+        let events = [
+            (100, on(57, 7)),
+            (100, touched(7, Controller::Foot, 0.625)),
+            (100, touched(7, Controller::Aftertouch, 0.5)),
+            (1300, exchange(0)),
+            (2500, off(7)),
+        ];
+        let others = [
+            (50, moved(Controller::Foot, 0.625)),
+            (60, moved(Controller::Aftertouch, 0.5)),
+            events[0],
+            events[3],
+            events[4],
+        ];
+        let settings = case(&mut random, seed);
+        let (start, last) = if owns { (&mine, &then) } else { (&part, &next) };
+        let mut one = prepared(&settings, core::slice::from_ref(&part));
+        let mut other = prepared(&settings, core::slice::from_ref(start));
+        let changes = [(100, &mine), (1300, &then)].map(|(at, own)| (at, 0, of(7), Some(patch(&one, own))));
+        let inputs = [
+            Input {
+                events: &events,
+                changes: if owns { &changes } else { &[] },
+                parts: vec![CompiledPart::new(&next, one.configuration())],
+            },
+            Input {
+                events: &others,
+                changes: &[],
+                parts: vec![CompiledPart::new(last, one.configuration())],
+            },
+        ];
+        assert_one_signal(
+            [&mut one, &mut other],
+            inputs,
+            (0, 4000),
+            (&[start, last], 1),
+            &format!("seed {seed}, own: {owns}, {settings:?}"),
+        );
+    }
+}
+
+#[test]
+fn a_mono_part_s_keys_sound_with_their_own_positions() {
+    // As the keys' own patches: the first key's positions, moved while it is silent, come
+    // with it as it sounds again, and the second's go with it.
+    let mut random = Random(0x6D6F_6E6F_706F_7321);
+    let controller = Controller::Breath;
+    for seed in 0..CASES {
+        let [mut part] = patches(&mut random);
+        part.function.polyphony = Polyphony::Mono;
+        part.function.breath_controller.range = value(80.0);
+        part.function.breath_controller.assign.pitch = true;
+        part.function.breath_controller.assign.amplitude = true;
+        let events = [
+            (100, on(57, 1)),
+            (100, touched(1, controller, 0.25)),
+            (1100, on(64, 2)),
+            (1100, touched(2, controller, 0.75)),
+            (1600, touched(1, controller, 0.5)),
+            (2100, off(2)),
+            (4000, off(1)),
+        ];
+        let others = [
+            (50, moved(controller, 0.25)),
+            events[0],
+            (1100, moved(controller, 0.75)),
+            events[2],
+            (2100, moved(controller, 0.5)),
+            events[5],
+            events[6],
+        ];
+        compare(
+            &case(&mut random, seed),
+            &part,
+            (&events, &|_| Vec::new(), &[&part]),
+            (&part, &others, &[]),
+            &format!("seed {seed}"),
+        );
+    }
+}
+
+/// Asserts that a render is another of one note's signal times a factor that goes from one
+/// to the next at samples, within the bounds of both at the larger of the factor and 1, and
+/// the product's rounding; false where the outputs' bound tells nothing.
+fn assert_scaled(engine: &Engine, part: &Part, renders: [&[f64]; 2], factors: &[(u64, f64)], label: &str) -> bool {
+    let [given, plain] = renders;
+    let samples = u64::try_from(given.len()).expect("a short render");
+    let bounds = Beside::anywhere(&[&part.patch.voice], engine.configuration(), samples, 1);
+    let Some(bound) = bounds.output() else {
+        return false;
+    };
+    let mut factor = 1.0_f64;
+    for (n, (&given, &plain)) in (0_u64..).zip(given.iter().zip(plain)) {
+        factor = factors
+            .iter()
+            .find(|&&(at, _)| at == n)
+            .map_or(factor, |&(_, next)| next);
+        let expected = plain * factor;
+        let within = f64::EPSILON.mul_add(expected.abs(), bound * factor.at_least(1.0));
+        assert!(
+            (given - expected).abs() <= within,
+            "{label}, sample {n}: {given:e}, not {expected:e}"
+        );
+    }
+    assert!(plain.iter().any(|value| value.abs() > 1e-3), "{label}: nothing sounds");
+    true
+}
+
+#[test]
+fn a_note_s_volume_is_a_factor_of_its_output() {
+    // Point samples: the output at each sample is what it is without a volume, times the
+    // volume of the note that plays then. A note's from its start, changed twice while it
+    // sounds, 0 among them; a note that takes its voice, at 1 again; and a mono part's keys,
+    // each with its own as it sounds.
+    let mut random = Random(0x766F_6C75_6D65_7321);
+    let points = [
+        ("engine.oversampling", Value::Integer(1)),
+        ("voice.count", Value::Integer(1)),
+        ("voice.steal", Value::Choice(1)),
+    ];
+    let mut told = 0;
+    for seed in 0..CASES {
+        for mono in [false, true] {
+            let [mut part] = patches(&mut random);
+            part.function.polyphony = if mono { Polyphony::Mono } else { Polyphony::Poly };
+            let mut settings = case(&mut random, seed).to_vec();
+            settings.retain(|(name, _)| *name != "output.discontinuity_reach");
+            settings.push(("output.discontinuity_reach", Value::Integer(0)));
+            settings.extend(points);
+            let notes = [(100, on(57, 1)), (1800, on(64, 2)), (2600, off(2)), (3400, off(1))];
+            let volumes = [
+                (100, loud(1, 0.5)),
+                (700, loud(1, 0.0)),
+                (900, loud(1, 4.0)),
+                (2200, loud(2, 0.7)),
+            ];
+            // In a poly part the second note keeps the voice once it is released; in a mono
+            // part the first key sounds again.
+            let last = if mono { 4.0 } else { 0.7 };
+            let factors = [
+                (100, 0.5),
+                (700, 0.0),
+                (900, 4.0),
+                (1800, 1.0),
+                (2200, 0.7),
+                (2600, last),
+            ];
+            let engine = prepared(&settings, core::slice::from_ref(&part));
+            let render =
+                |events: &[(u64, Kind)]| Host::default().render(&mut engine.clone(), (events, &[]), &mut [], 4500);
+            let mut events = [&notes[..], &volumes].concat();
+            events.sort_by_key(|&(at, _)| at);
+            let label = format!("seed {seed}, mono: {mono}, {settings:?}");
+            let renders = [render(&events), render(&notes)];
+            let compared = assert_scaled(&engine, &part, [&renders[0], &renders[1]], &factors, &label);
+            told += u64::from(compared);
+        }
+    }
+    assert!(4 * told >= CASES, "{told}");
+}
+
+#[test]
+fn a_volume_scales_what_the_output_s_filters_and_residuals_give() {
+    // At the defaults, half the volume from the note's start is half the output.
+    let mut random = Random(0x6861_6C66_7321);
+    let mut told = 0;
+    for seed in 0..CASES {
+        let [part] = patches(&mut random);
+        let settings = case(&mut random, seed);
+        let engine = prepared(&settings, core::slice::from_ref(&part));
+        let render = |events: &[(u64, Kind)]| Host::default().render(&mut engine.clone(), (events, &[]), &mut [], 4000);
+        let half = render(&[(100, on(57, 1)), (100, loud(1, 0.5)), (2500, off(1))]);
+        let whole = render(&[(100, on(57, 1)), (2500, off(1))]);
+        let label = format!("seed {seed}, {settings:?}");
+        let compared = assert_scaled(&engine, &part, [&half, &whole], &[(0, 0.5)], &label);
+        told += u64::from(compared);
+    }
+    assert!(4 * told >= CASES, "{told}");
+}
+
+#[test]
+fn a_volume_acts_on_the_samples_after_it_under_a_kernel_too() {
+    // Whose evaluations follow their records by the output's delay: a sample's volume is the
+    // one that its record has, whatever the note has had since.
+    let mut random = Random(0x6B65_726E_656C_2076);
+    let mut told = 0;
+    for seed in 0..CASES {
+        let [part] = patches(&mut random);
+        let mut settings = case(&mut random, seed).to_vec();
+        settings.retain(|(name, _)| *name != "output.discontinuity_reach");
+        settings.extend([
+            ("output.discontinuity_reach", Value::Integer(0)),
+            ("engine.oversampling", Value::Integer(1)),
+            // Which would spread each change over its taps.
+            ("adaa.droop_eq", Value::Choice(2)),
+        ]);
+        let mut configuration = *prepared(&settings, core::slice::from_ref(&part)).configuration();
+        configuration.kernel = Kernel {
+            order: [1, 2][random.index(2)],
+            modulators: random.one_in(2),
+        };
+        let label = format!("seed {seed}, {:?}, {settings:?}", configuration.kernel);
+        let engine = Engine::prepared(configuration, core::slice::from_ref(&part)).expect("an engine");
+        let delay = engine.latency();
+        assert!(delay > 0, "{label}");
+        let render = |events: &[(u64, Kind)]| Host::default().render(&mut engine.clone(), (events, &[]), &mut [], 3000);
+        let notes = [(100, on(57, 1)), (2500, off(1))];
+        let volumes = [
+            (100, loud(1, 0.5)),
+            (700, loud(1, 0.0)),
+            (900, loud(1, 4.0)),
+            (2600, loud(1, 0.7)),
+        ];
+        let mut events = [&notes[..], &volumes].concat();
+        events.sort_by_key(|&(at, _)| at);
+        let factors = [(0, 0.5), (700 + delay, 0.0), (900 + delay, 4.0), (2600 + delay, 0.7)];
+        let compared = assert_scaled(&engine, &part, [&render(&events), &render(&notes)], &factors, &label);
+        told += u64::from(compared);
+    }
+    assert!(4 * told >= CASES, "{told}");
+}
+
+#[test]
+fn the_other_notes_of_a_part_keep_their_positions_and_volumes() {
+    let mut random = Random(0x6F74_6865_7270_6F73);
+    for seed in 0..CASES {
+        let [part] = patches(&mut random);
+        let part = assigned(&mut random, part);
+        let settings = case(&mut random, seed);
+        let notes = [(10, on(50, 1)), (20, on(57, 2)), (30, on(64, 3)), (1500, off(2))];
+        let own = [
+            (20, touched(2, Controller::Foot, 0.5)),
+            (400, moved(Controller::Foot, 0.25)),
+            (700, touched(2, Controller::Wheel, 0.75)),
+            (900, loud(2, 0.5)),
+        ];
+        let mut engines = [(); 2].map(|()| prepared(&settings, core::slice::from_ref(&part)));
+        let mut hosts = [Host::default(), Host::default()];
+        let mut events = [&notes[..], &own].concat();
+        let mut plain = [&notes[..], &own[1..2]].concat();
+        events.sort_by_key(|&(at, _)| at);
+        plain.sort_by_key(|&(at, _)| at);
+        let bounds = Beside::anywhere(&[&part.patch.voice], engines[0].configuration(), 2000, 1);
+        for n in 0..2000 {
+            let ([one, other], [host, second]) = (&mut engines, &mut hosts);
+            host.render(one, (&events, &[]), &mut [], 1);
+            second.render(other, (&plain, &[]), &mut [], 1);
+            let label = format!("seed {seed}, sample {n}, {settings:?}");
+            for slot in [0, 2] {
+                bounds.assert_slot(0, slot, [&*one, &*other], &label);
+                let outputs = [&*one, &*other].map(|engine| engine.voice(0, slot).expect("a voice").outputs());
+                for (&given, &expected) in outputs[0].iter().zip(outputs[1]) {
+                    bounds.assert_outputs([given, expected], &label);
+                }
+            }
+        }
     }
 }
 

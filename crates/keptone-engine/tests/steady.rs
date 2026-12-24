@@ -896,9 +896,22 @@ fn an_event_ends_the_stretches_of_the_voices_that_it_changes_alone() {
         },
         keys: 0.5,
     };
+    let own = |controller: Controller| Kind::NoteController {
+        notes: Notes::on(0, key(64)),
+        controller,
+        position: 0.5,
+    };
     for (kind, expected) in [
         // What changes one voice.
         (per_note(None), [true, false, true]),
+        (own(Controller::Wheel), [true, false, true]),
+        (
+            Kind::Volume {
+                notes: Notes::on(0, key(64)),
+                volume: 0.5,
+            },
+            [true, false, true],
+        ),
         (
             Kind::NoteOff {
                 notes: Notes::on(0, key(60)),
@@ -912,8 +925,9 @@ fn an_event_ends_the_stretches_of_the_voices_that_it_changes_alone() {
         // What changes every voice.
         (Kind::MasterTune { cents: 10.0 }, [false; 3]),
         // What changes none: a channel that no part receives, a position that a
-        // controller has already, a pedal and a foot switch, and a note that no
-        // voice plays.
+        // controller has already, one of a controller that is assigned to nothing, a
+        // pedal and a foot switch, and a note that no voice plays.
+        (own(Controller::Breath), [true; 3]),
         (bend(5, 0.5), [true; 3]),
         (bend(0, 0.0), [true; 3]),
         (wheel(0, 0.0), [true; 3]),

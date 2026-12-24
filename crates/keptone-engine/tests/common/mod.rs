@@ -79,10 +79,11 @@ pub fn changes() -> u64 {
 }
 
 /// Whoever gives an engine its events and answers for what its notes have of their own
-/// ([`Player`]): it knows each note from its start to its end, keeps the per-note pitch
-/// that the events give the note, whether a voice plays it or not, and the patches of its
-/// own that a test gives it, a part's each, and splits a render at the samples of its
-/// events, so that what comes at a note's sample belongs to its start (docs/MATH.md §0.3).
+/// ([`Player`]): it knows each note from its start to its end, keeps the per-note pitch,
+/// the positions and the volume that the events give the note, whether a voice plays it or
+/// not, and the patches of its own that a test gives it, a part's each, and splits a render
+/// at the samples of its events, so that what comes at a note's sample belongs to its start
+/// (docs/MATH.md §0.3).
 #[derive(Default, Clone)]
 pub struct Host {
     /// The notes that have not ended.
@@ -93,6 +94,14 @@ pub struct Host {
     pub asked: Vec<(usize, u64)>,
 }
 
+/// The four controllers, in the order of their positions.
+pub const CONTROLLERS: [Controller; 4] = [
+    Controller::Wheel,
+    Controller::Foot,
+    Controller::Breath,
+    Controller::Aftertouch,
+];
+
 /// A note as a [`Host`] keeps it.
 #[derive(Clone)]
 struct Kept {
@@ -100,6 +109,10 @@ struct Kept {
     note: Played,
     /// Its per-note pitch.
     keys: f64,
+    /// Its positions of the controllers.
+    positions: [f64; 4],
+    /// Its volume.
+    volume: f64,
     /// Its own patches, each with its part.
     patches: Vec<(usize, CompiledPatch)>,
 }
@@ -114,6 +127,8 @@ impl Player for Host {
         let kept = self.notes.iter().find(|kept| kept.note == *note).expect("a note");
         Own {
             keys: kept.keys,
+            positions: kept.positions,
+            volume: kept.volume,
             patch: kept.patches.iter().find(|(of, _)| *of == part).map(|(_, patch)| patch),
         }
     }
@@ -187,6 +202,8 @@ impl Host {
                         place: self.given,
                     },
                     keys: 0.0,
+                    positions: [0.0; 4],
+                    volume: 1.0,
                     patches: Vec::new(),
                 });
                 self.given += 1;
@@ -194,6 +211,24 @@ impl Host {
             Kind::PerNote { ref notes, keys } => {
                 for kept in self.notes.iter_mut().filter(|kept| kept.note.named(notes)) {
                     kept.keys = keys;
+                }
+            }
+            Kind::NoteController {
+                ref notes,
+                controller,
+                position,
+            } => {
+                let place = CONTROLLERS
+                    .iter()
+                    .position(|&of| of == controller)
+                    .expect("a controller");
+                for kept in self.notes.iter_mut().filter(|kept| kept.note.named(notes)) {
+                    kept.positions[place] = position;
+                }
+            }
+            Kind::Volume { ref notes, volume } => {
+                for kept in self.notes.iter_mut().filter(|kept| kept.note.named(notes)) {
+                    kept.volume = volume;
                 }
             }
             _ => {}
@@ -504,12 +539,6 @@ pub fn key(random: &mut Random) -> Key {
 /// per-note pitches, the master tune and new compiled patches, about one
 /// event every 30 samples.
 pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: usize) -> Vec<(u64, Kind)> {
-    const CONTROLLERS: [Controller; 4] = [
-        Controller::Wheel,
-        Controller::Foot,
-        Controller::Breath,
-        Controller::Aftertouch,
-    ];
     let mut events = Vec::new();
     for at in 0..samples {
         if !random.one_in(30) {
@@ -557,6 +586,33 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
         };
         events.push((at, kind));
     }
+    // What the notes have of their own, from a stream of its own, which leaves what the
+    // others draw as it is.
+    let mut own = Random(random.0 ^ 0x006E_6F74_6573_206F);
+    for at in 0..samples {
+        if !own.one_in(60) {
+            continue;
+        }
+        let notes = Notes {
+            channel: own.one_in(2).then(|| u8::from(own.one_in(2))),
+            key: own.one_in(3).then(|| key(&mut own)),
+            id: None,
+        };
+        let kind = if own.one_in(3) {
+            Kind::Volume {
+                notes,
+                volume: own.wild(2.0),
+            }
+        } else {
+            Kind::NoteController {
+                notes,
+                controller: CONTROLLERS[own.index(4)],
+                position: own.wild(1.0),
+            }
+        };
+        events.push((at, kind));
+    }
+    events.sort_by_key(|&(at, _)| at);
     events
 }
 

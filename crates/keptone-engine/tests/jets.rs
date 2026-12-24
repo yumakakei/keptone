@@ -3851,11 +3851,11 @@ fn rendered(
             .map(|&(_, kind)| Event { offset: 0, kind })
             .collect();
         // Each voice that has had a note taken over the sample, and its jets at
-        // its end before the events there, in the part's context before them.
+        // its end before the events there, in its slot's context before them.
         let at = Instant::at(n);
         let before: Vec<Option<(Voice, Option<Jet>)>> = (0..16)
             .map(|slot| {
-                let context = engine.context(0)?;
+                let context = engine.context_of(0, slot)?;
                 let voice = engine.voice(0, slot)?;
                 voice.heard(at, &context)?;
                 let mut voice = voice.clone();
@@ -3876,9 +3876,8 @@ fn rendered(
         if here.is_empty() {
             continue;
         }
-        let context = engine.context(0).expect("a part");
         for (slot, voice) in before.into_iter().enumerate() {
-            let Some(after) = engine.voice(0, slot) else {
+            let (Some(after), Some(context)) = (engine.voice(0, slot), engine.context_of(0, slot)) else {
                 continue;
             };
             // One that had no note before them gave 0.
@@ -3987,9 +3986,9 @@ fn an_engine_adds_the_residuals_of_the_events_that_move_the_pitch() {
     // A triangle LFO in the pitch, whose sync restarts the part's LFO at a
     // key-on under the voice that sounds already; the bend, the modulation
     // wheel assigned to the pitch and the master tune, which move every
-    // voice's pitch; and a note's own pitch, which moves one: with the scaling
-    // key the key, and with it moving with the pitch, OP1's offset with it,
-    // under `scaling.key = pitch`.
+    // voice's pitch; and a note's own pitch, its own position of the wheel and
+    // its volume, which move one: with the scaling key the key, and with it
+    // moving with the pitch, OP1's offset with it, under `scaling.key = pitch`.
     let mut patch = fast(patch(1, [99.0, 80.0, 99.0, 75.0, 70.0, 65.0], true));
     patch.voice.lfo.wave = Wave::Triangle;
     patch.voice.lfo.speed = value(60.0);
@@ -4011,7 +4010,7 @@ fn an_engine_adds_the_residuals_of_the_events_that_move_the_pitch() {
             Kind::Controller {
                 channel: 0,
                 controller: Controller::Wheel,
-                position: 0.8,
+                position: 0.1,
             },
         ),
         (1100, Kind::MasterTune { cents: 30.0 }),
@@ -4020,6 +4019,21 @@ fn an_engine_adds_the_residuals_of_the_events_that_move_the_pitch() {
             Kind::PerNote {
                 notes: Notes::on(0, key(67)),
                 keys: 0.5,
+            },
+        ),
+        (
+            1160,
+            Kind::NoteController {
+                notes: Notes::on(0, key(67)),
+                controller: Controller::Wheel,
+                position: 0.1,
+            },
+        ),
+        (
+            1170,
+            Kind::Volume {
+                notes: Notes::on(0, key(60)),
+                volume: 0.7,
             },
         ),
         (1200, off(60)),
@@ -4034,8 +4048,12 @@ fn an_engine_adds_the_residuals_of_the_events_that_move_the_pitch() {
                 .filter(|(at, _)| at.fraction() == 0.0 && at.sample() == sample)
                 .count()
         };
-        let counts = [700, 900, 1000, 1100, 1150].map(at);
-        assert_eq!(counts, [2, 2, 2, 2, 1], "the voices that each event moves, {changes:?}");
+        let counts = [700, 900, 1000, 1100, 1150, 1160, 1170].map(at);
+        assert_eq!(
+            counts,
+            [2, 2, 2, 2, 1, 1, 1],
+            "the voices that each event moves, {changes:?}"
+        );
     }
 }
 
