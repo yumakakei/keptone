@@ -661,7 +661,15 @@ const ROOMS: [(&str, &[&str]); 8] = [
     ("Voice", &["room", "parts", "keys", "ends", "jets", "loops"]),
     (
         "Steady",
-        &["constants", "steps", "operators", "values", "strides", "strided"],
+        &[
+            "rides",
+            "constants",
+            "steps",
+            "operators",
+            "values",
+            "strides",
+            "strided",
+        ],
     ),
     ("State", &["span_parts", "span_keys"]),
     ("Discontinuities", &["scaling", "slides", "sides", "sums"]),

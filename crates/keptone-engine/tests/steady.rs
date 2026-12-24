@@ -8,20 +8,20 @@
 
 //! Steady stretches (docs/MATH.md §0.2, §16): a voice takes the samples in
 //! which nothing of its laws changes by its phases' last increments and its
-//! levels' closed forms, without the walk of its pieces and the search for its
-//! corners, and many of them at once where no event comes between them.
-//! `tests/signal.rs` holds what it gives to exact values; here engines that play parts
-//! drawn on the instruments' scales, under settings drawn among those that a stretch
-//! asks, go beside the same engines made to walk every sample ([`Engine::walk`]), so
-//! that a corner that a stretch passes over shows itself wherever it lies: their phases
-//! and gains, and their outputs where no loop makes more of a rounding, lie within the
-//! bounds of both ways' roundings ([`common::beside`]), in blocks of one sample, with
-//! an event at every sample, so that each is taken by itself, and in blocks of random
-//! lengths, over which the voices are taken ahead of the engine in runs; and so do
-//! designed cases whose corners lie where a stretch might miss them, and every kind of
-//! feedback. Then which voices an event takes out of their stretches; and how much of a
-//! note is steady: most of one whose pitch holds still or that the LFO alone moves, and
-//! none of one whose pitch envelope is on its way.
+//! levels' closed forms, along a rates' key that holds still or moves, without the walk
+//! of its pieces and the search for its corners, and many of them at once where no
+//! event comes between them. `tests/signal.rs` holds what it gives to exact values;
+//! here engines that play parts drawn on the instruments' scales, under settings drawn
+//! among those that a stretch asks, go beside the same engines made to walk every
+//! sample ([`Engine::walk`]), so that a corner that a stretch passes over shows itself
+//! wherever it lies: their phases and gains, and their outputs where no loop makes more
+//! of a rounding, lie within the bounds of both ways' roundings ([`common::beside`]),
+//! in blocks of one sample, with an event at every sample, so that each is taken by
+//! itself, and in blocks of random lengths, over which the voices are taken ahead of
+//! the engine in runs; and so do designed cases whose corners lie where a stretch might
+//! miss them, and every kind of feedback. Then which voices an event takes out of their
+//! stretches; and how much of a note is steady: most of one whose pitch holds still, or
+//! that the LFO or the pitch envelope moves.
 
 mod common;
 
@@ -33,6 +33,7 @@ use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
 use keptone_engine::lfo::frequency;
 use keptone_engine::time::Instant;
+use keptone_engine::{peg, portamento};
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::part::Part;
@@ -324,21 +325,41 @@ fn most_of_a_note_that_nothing_but_the_lfo_moves_is_steady() {
         let shares = [share(tremolo), share(vibrato)];
         assert!(shares.iter().all(|&share| share > 0.98), "{wave:?}: {shares:?}");
     }
-    // A pitch envelope on its way moves the pitch and the rates' key in every
-    // sample.
+    // A pitch envelope on its way, with every rate scaling at its most, whose corners in
+    // the rates' key alone are walked with those of the pitch.
     let bent = |part: &mut Part| {
         let envelope = &mut part.patch.voice.pitch_envelope;
-        envelope.rates = [value(10.0); 4];
+        envelope.rates = [value(40.0); 4];
         envelope.levels = [value(99.0), value(0.0), value(50.0), value(50.0)];
+        for operator in &mut part.patch.voice.operators {
+            operator.rate_scaling = value(7.0);
+            operator.envelope.rates = [value(80.0), value(20.0), value(20.0), value(50.0)];
+        }
     };
-    assert!(share(bent) < 0.01);
+    assert!(share(bent) > 0.97);
 }
 
-/// Holds a note of a part under settings and at a rate beside an engine made to walk each
-/// sample ([`beside`]), in every way of cutting it into blocks, its outputs compared, and
-/// gives what was seen of the voice, over how many samples it was taken at once from the
-/// random blocks alone.
+/// A note's start on a key at a sample.
+fn struck(at: u64, number: u8) -> (u64, Kind) {
+    let kind = Kind::NoteOn {
+        channel: 0,
+        key: key(number),
+        velocity: 100.0,
+        id: None,
+    };
+    (at, kind)
+}
+
+/// Holds a note of a part under settings and at a rate, as [`played`] plays it.
 fn held(changes: &[(&str, Value)], rate: f64, part: &Part, number: u8, samples: u64) -> Count {
+    played(changes, rate, part, &[struck(0, number)], samples)
+}
+
+/// Plays a part's events, a few notes at most, under settings and at a rate beside an engine
+/// made to walk each sample ([`beside`]), in every way of cutting it into blocks, its
+/// outputs compared, and gives what was seen of the voices, over how many samples they
+/// were taken at once from the random blocks alone.
+fn played(changes: &[(&str, Value)], rate: f64, part: &Part, events: &[(u64, Kind)], samples: u64) -> Count {
     let mut settings = Settings::new();
     for &(name, value) in changes {
         assert!(
@@ -346,15 +367,10 @@ fn held(changes: &[(&str, Value)], rate: f64, part: &Part, number: u8, samples: 
             "{name}"
         );
     }
-    let note = Kind::NoteOn {
-        channel: 0,
-        key: key(number),
-        velocity: 100.0,
-        id: None,
-    };
     let engine = Engine::new(&settings, rate, core::slice::from_ref(part)).expect("an engine");
     let voice = &part.patch.voice;
-    let bounds = Beside::new(&[voice], engine.configuration(), samples, 1);
+    let notes = events.iter().filter(|(_, kind)| matches!(kind, Kind::NoteOn { .. }));
+    let bounds = Beside::new(&[voice], engine.configuration(), samples, notes.count());
     let label = format!(
         "{:?}, algorithm {}, FB {}",
         voice.lfo.wave,
@@ -364,12 +380,7 @@ fn held(changes: &[(&str, Value)], rate: f64, part: &Part, number: u8, samples: 
     assert!(bounds.output().is_some(), "{label}");
     let mut total = Count::default();
     for blocks in [Blocks::Single, Blocks::Busy, Blocks::Random] {
-        let seen = beside(
-            &mut engine.clone(),
-            (&[(0, note)], &[]),
-            (samples, blocks),
-            (&bounds, &label),
-        );
+        let seen = beside(&mut engine.clone(), (events, &[]), (samples, blocks), (&bounds, &label));
         total.taken += seen.taken;
         total.steady += seen.steady;
         total.ahead = seen.ahead;
@@ -398,6 +409,131 @@ fn an_edge_at_a_sample_s_instant_changes_the_next_sample() {
         voice.pitch_sensitivity = value(5.0);
         let total = held(&settings, rate, &part, 30, long(4000));
         assert!(total.share() > 0.75, "{wave:?}: {total:?}");
+    }
+}
+
+/// Where a segment of the pitch envelope ends at a sample's instant exactly, the rates'
+/// key at the end of the sample that ends there rounds apart from the key that holds
+/// still from there on, and the next sample already takes the speeds at the latter.
+#[test]
+fn a_pitch_envelope_may_come_to_rest_at_a_sample_s_instant() {
+    let settings = [("engine.oversampling", Value::Integer(1))];
+    // Whole numbers of samples from its level at rest to its first, by steps that round.
+    for (transpose, samples) in [(20.3, 705.0), (20.3, 810.0), (20.1, 1153.0), (20.3, 1377.0)] {
+        let rate = samples * peg::speed(50.0) / (peg::level(60.0) - peg::level(50.0));
+        let mut part = Part::initial(true);
+        let voice = &mut part.patch.voice;
+        voice.transpose = value(transpose);
+        voice.pitch_envelope.rates = [value(50.0); 4];
+        voice.pitch_envelope.levels = [value(60.0), value(60.0), value(60.0), value(50.0)];
+        for (operator, scaling) in voice.operators.iter_mut().zip([7.0, 6.0, 5.0, 4.0, 3.0, 2.0]) {
+            operator.output_level = value(90.0);
+            operator.rate_scaling = value(scaling);
+            operator.envelope.rates = [value(70.0), value(30.0), value(20.0), value(50.0)];
+            operator.envelope.levels = [value(99.0), value(60.0), value(20.0), value(0.0)];
+        }
+        let total = held(&settings, rate, &part, 57, long(6000));
+        assert!(total.share() > 0.95, "{transpose}: {total:?}");
+    }
+}
+
+/// Where a glissando steps at a sample's instant exactly, the sample that ends there takes
+/// the speeds at the key before the step to its end, and no stretch goes on from there at
+/// them: the next takes the speeds at the key after it.
+#[test]
+fn a_glissando_may_step_at_a_sample_s_instant() {
+    let time = 40.0;
+    // Whole numbers of samples a key, 36 keys a second at an octave a second.
+    let keys = 36.0 * portamento::speed(time).expect("a speed");
+    let mut part = Part::initial(true);
+    part.function.portamento_time = value(time);
+    part.function.glissando = true;
+    for (operator, scaling) in part
+        .patch
+        .voice
+        .operators
+        .iter_mut()
+        .zip([7.0, 6.0, 5.0, 4.0, 3.0, 2.0])
+    {
+        operator.output_level = value(90.0);
+        operator.rate_scaling = value(scaling);
+        operator.envelope.rates = [value(60.0), value(25.0), value(20.0), value(50.0)];
+        operator.envelope.levels = [value(99.0), value(40.0), value(20.0), value(0.0)];
+    }
+    let pedal = Kind::Portamento { channel: 0, on: true };
+    let settings = [("engine.oversampling", Value::Integer(1))];
+    for (samples, from, to) in [(512.0, 40, 52), (1024.0, 76, 70)] {
+        let events = [(0, pedal), struck(0, from), struck(300, to)];
+        let total = played(&settings, samples * keys, &part, &events, long(12_000));
+        assert!(total.share() > 0.95, "{samples}, {from} to {to}: {total:?}");
+    }
+}
+
+/// Where a pitch envelope or a portamento moves the rates' key, each envelope goes on by
+/// its progress along the key from the stretch's start (MATH §4.7), and a stretch ends
+/// before the key crosses a corner of an envelope's speed: under both laws of the speed,
+/// at whole steps of the rates' scales and between them, in waits and in moves, at rate
+/// scalings that keep every envelope apart, with loops that lag by substeps inside the
+/// samples, and with a tremolo.
+#[test]
+fn a_stretch_follows_the_rates_key() {
+    let moving = |rates: [f64; 4], feedback: f64| {
+        let mut part = Part::initial(true);
+        let voice = &mut part.patch.voice;
+        voice.feedback = value(feedback);
+        voice.lfo.speed = value(45.0);
+        voice.lfo.amplitude_depth = value(60.0);
+        for (operator, scaling) in voice.operators.iter_mut().zip([7.0, 5.0, 3.0, 1.0, 0.0, 6.5]) {
+            operator.output_level = value(90.0);
+            operator.rate_scaling = value(scaling);
+            operator.envelope.rates = rates.map(value);
+            operator.envelope.levels = [value(99.0), value(72.0), value(72.0), value(0.0)];
+        }
+        voice.operators[2].amplitude_sensitivity = value(2.0);
+        voice.operators[5].output_level = value(97.0);
+        part
+    };
+    let bent = |mut part: Part| {
+        let envelope = &mut part.patch.voice.pitch_envelope;
+        envelope.rates = [value(75.0), value(60.0), value(45.0), value(50.0)];
+        envelope.levels = [value(85.0), value(20.0), value(60.0), value(50.0)];
+        part
+    };
+    for law in 0..2 {
+        let settings = [("eg.rate_law", Value::Choice(law))];
+        for (rates, feedback) in [
+            ([80.0, 45.0, 30.0, 40.0], 3.5),
+            ([70.5, 52.25, 41.0, 40.0], 4.4),
+            ([99.0, 60.0, 20.0, 40.0], -11.0),
+        ] {
+            let total = held(&settings, 48_000.0, &bent(moving(rates, feedback)), 57, long(6000));
+            assert!(
+                total.share() > 0.9 && total.ahead > long(700),
+                "{law}, {rates:?}: {total:?}"
+            );
+            // A second note that glides from the first, by the law of MATH §7.3 and by
+            // whole keys.
+            for glissando in [false, true] {
+                let mut part = moving(rates, feedback);
+                part.function.portamento_time = value(70.0);
+                part.function.glissando = glissando;
+                let pedal = Kind::Portamento { channel: 0, on: true };
+                let events = [(0, pedal), struck(0, 40), struck(500, 76)];
+                let total = played(&settings, 48_000.0, &part, &events, long(5000));
+                // Under the exponential law a glide is walked.
+                let least = if law == 0 || glissando { 0.8 } else { 0.4 };
+                assert!(total.share() > least, "{law}, {rates:?}, {glissando}: {total:?}");
+                // And against a pitch envelope that rises, so that the key turns some 400
+                // samples after its key-on.
+                let mut part = bent(part);
+                part.function.portamento_time = value(30.0);
+                let envelope = &mut part.patch.voice.pitch_envelope;
+                (envelope.rates[0], envelope.levels[0]) = (value(94.0), value(99.0));
+                let events = [(0, pedal), struck(0, 76), struck(500, 70)];
+                let total = played(&settings, 48_000.0, &part, &events, long(5000));
+                assert!(total.share() > least, "{law}, {rates:?}, {glissando}: {total:?}");
+            }
+        }
     }
 }
 

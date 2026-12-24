@@ -18,7 +18,10 @@
 //! the first in which a law may have a corner take that increment, or where the pitch
 //! moves the one that the sample's one piece gives, and each level by its closed form
 //! at the sample's instant ([`Steady::run`]), by the functions that the walk takes them
-//! by, within the same bounds.
+//! by, within the same bounds. Where the pitch envelope or a glide moves the rates' key,
+//! each envelope's progress from the stretch's start follows in closed form as well, from
+//! how far the key has gone ([`Pace`]), up to where the key turns or meets a corner of
+//! an envelope's speed.
 //!
 //! The first such sample is found once, early where a rounding could decide: a
 //! sample walked without need costs its walk, and one that was not walked where a
@@ -31,6 +34,8 @@ use crate::binary64::{count_f64, finite, floor_count, same};
 use crate::configuration::ScalingKey;
 use crate::control::{kept, lowering, meeting_fade, modulation, trembles};
 use crate::eg::end_level;
+use crate::eg::envelope::Envelope;
+use crate::eg::progress::{Gone, Key, Pace};
 use crate::graph::evaluation::{Rows, Substep};
 use crate::level::{self, gain};
 use crate::pieces::{self, Keys, Parts, Path, reaching, until_split};
@@ -56,6 +61,8 @@ pub(crate) struct Bench {
     /// Each operator's phases at the starts of the run's samples, an operator's after
     /// another's, [`RUN`] each.
     pub(super) starts: Vec<Phase>,
+    /// How far the rates' key has gone at each sample.
+    ways: Vec<Gone>,
     /// What the LFO takes from a level at a sensitivity at each sample.
     lowered: Vec<f64>,
     /// Whether an operator sounds at each sample.
@@ -71,9 +78,41 @@ impl Bench {
             path: Path::new(RUN)?,
             increments: filled(operators.checked_mul(RUN)?, 0.0)?,
             starts: filled(operators.checked_mul(RUN)?, Phase::ZERO)?,
+            ways: filled(RUN, Gone::default())?,
             lowered: filled(RUN, 0.0)?,
             sounds: filled(RUN, false)?,
         })
+    }
+}
+
+/// The most samples, 1024, that a stretch over which the rates' key moves lasts before the
+/// voice looks how far it goes on: the farther a key goes, the more corners of an
+/// envelope's speed there are to look for.
+const FARTHEST: f64 = 1024.0;
+
+/// An operator's envelope over a stretch in which the rates' key moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ride {
+    /// It at the stretch's start, none before the first such stretch.
+    envelope: Option<Envelope>,
+    /// The progress that its piece of law had made there.
+    made: f64,
+    /// Its speed along the key.
+    pace: Pace,
+}
+
+impl Ride {
+    /// None.
+    const NONE: Self = Self {
+        envelope: None,
+        made: 0.0,
+        pace: Pace::NONE,
+    };
+
+    /// The level T where the key has gone so far, at an offset O, none where it is silent.
+    fn level(&self, gone: &Gone, offset: f64) -> Option<f64> {
+        let (progress, _) = self.pace.over(gone);
+        self.envelope?.level_after(finite(self.made + progress), offset)
     }
 }
 
@@ -102,6 +141,11 @@ pub(super) struct Steady {
     changes: u64,
     /// Whether the pitch moves in it.
     moves: bool,
+    /// Where the pitch envelope or a glide moves the rates' key in it (MATH §4.7), the
+    /// key's law from its first instant on, and each operator's envelope along it, by its
+    /// index.
+    key: Option<(Key, Instant)>,
+    rides: Vec<Ride>,
     /// The constant part of each operator's pitch (MATH §2.2–§2.4), by its index,
     /// and the highest of them.
     constants: Vec<f64>,
@@ -137,6 +181,8 @@ impl Steady {
             until: 0,
             changes: 0,
             moves: false,
+            key: None,
+            rides: filled(operators, Ride::NONE)?,
             constants: filled(operators, 0.0)?,
             steps: filled(operators, 0.0)?,
             highest: 0.0,
@@ -166,6 +212,7 @@ impl Steady {
         self.until = 0;
         self.changes = 0;
         self.moves = false;
+        self.key = None;
         self.highest = 0.0;
         self.at = None;
     }
@@ -189,14 +236,14 @@ impl Steady {
 
     /// Looks whether a stretch begins at an instant, the end of a sample that was
     /// walked, its events not acted yet, from the voice's state there and the walk of
-    /// the sample after it, into `parts` and `keys`, which hold the sample's before:
-    /// the rates' key holding still, every envelope at its speed; no scaling key that
+    /// the sample after it, into `parts` and `keys`: the rates' key holding still, every
+    /// envelope at its speed, or moving along a line or a glide; no scaling key that
     /// moves with the pitch; and no ramp of an offset or a switch under way. The
     /// stretch lasts until the first sample in which the walk splits, though what
     /// splits it may move nothing, as the LFO's turns do at a depth of 0; in which the
-    /// tremolo's depth meets the room that
-    /// the EG bias leaves it (MATH §7.2); or in which an envelope's segment may end or
-    /// its level meet a corner.
+    /// tremolo's depth meets the room that the EG bias leaves it (MATH §7.2); in which the
+    /// rates' key may turn or cross a corner of an envelope's speed (§4.7); or in which an
+    /// envelope's segment may end or its level meet a corner.
     pub(super) fn settle(
         &mut self,
         state: &State,
@@ -210,16 +257,15 @@ impl Steady {
         if self.forbidden {
             return;
         }
-        if keys.still().is_none() {
-            return;
-        }
         let (patch, configuration) = (context.patch, context.configuration);
         let (motion, lfo) = (state.motion, state.lfo(context));
         let moving = signals(motion, lfo, context, state.highest(context));
         rates_keys(keys, (state.transposed, state.scaling), at, 1.0, &moving, context);
-        let Some(key) = keys.still() else {
+        let Some([piece]) = keys.pieces() else {
             return;
         };
+        let key = piece.key;
+        let drives = key.moves();
         pieces::sample(parts, at, &moving);
         let moves = !parts.still();
         if moves && configuration.scaling_key == ScalingKey::Pitch {
@@ -242,9 +288,25 @@ impl Steady {
             // rounded to: its end is found with the sample that holds it (MATH §10.10).
             if operator.ramp.is_some_and(|ramp| !ramp.over(at, glide))
                 || operator.switch.end(glide).is_some_and(|end| end > at)
-                || !operator.envelope.runs_at(key)
+                || !(drives || operator.envelope.runs_at(key.at(0.0)))
             {
                 return;
+            }
+            // The largest progress a sample.
+            let mut step = operator.envelope.step();
+            if drives {
+                let rates = operator.envelope.rates(&compiled.envelope, &configuration.envelope);
+                let ahead = count_f64(until.saturating_sub(at.sample())).at_most(FARTHEST);
+                let Some((pace, clear)) = Pace::along(&rates, &key, ahead) else {
+                    return;
+                };
+                until = until.min(at.sample().saturating_add(floor_count(clear - 1.0)));
+                self.rides[k] = Ride {
+                    envelope: Some(operator.envelope),
+                    made: operator.envelope.progress(at),
+                    pace,
+                };
+                step = pace.most;
             }
             let offset = match configuration.scaling_key {
                 ScalingKey::Pitch => state.offset_at(k, at, motion, context),
@@ -253,7 +315,8 @@ impl Steady {
             let sensitivity = compiled.amplitude_sensitivity;
             let lowered = (!trembles || finite(configuration.am_max_steps / 8.0 * sensitivity) == 0.0)
                 .then(|| lowering(configuration.am_max_steps, sensitivity, still));
-            until = until.min(operator.envelope.even_until(at, offset.map(|offset| (offset, end))));
+            let cut = offset.map(|offset| (offset, end));
+            until = until.min(operator.envelope.even_until(at, step, cut));
             *even = Even {
                 offset,
                 lowered,
@@ -262,7 +325,8 @@ impl Steady {
             if let Some(lowered) = lowered
                 && operator.envelope.holds_still(at)
             {
-                even.gain = Some(Self::gain(k, *even, lowered, state, at, end));
+                let level = offset.and_then(|offset| operator.envelope.level(at, offset));
+                even.gain = Some(gain_of(level, lowered, operator.switch.on, end));
             }
         }
         if until <= at.sample() {
@@ -272,6 +336,7 @@ impl Steady {
         self.changes = context.changes;
         self.strided.fill(0);
         self.moves = moves;
+        self.key = drives.then_some((key, at));
         self.highest = moving.highest;
         for (k, compiled) in patch.operators.iter().enumerate() {
             let constant = state.constant(k, context);
@@ -280,17 +345,27 @@ impl Steady {
         }
     }
 
-    /// An operator's gain at an instant, its level lowered so (MATH §3.4, §7.2,
-    /// §8.5), as `State::gain_of` gives it.
-    fn gain(k: usize, even: Even, lowered: f64, state: &State, at: Instant, end: f64) -> f64 {
-        let operator = &state.operators[k];
-        let level = even.offset.and_then(|offset| operator.envelope.level(at, offset));
-        match level {
-            Some(level) if level >= end => {
-                let factor = if operator.switch.on { 1.0 } else { 0.0 };
-                finite(gain(finite(level - lowered)) * factor)
-            }
-            _ => 0.0,
+    /// Takes the envelopes of so many operators to a sample's instant along the rates' key
+    /// where it moves, those at the instant a sample before beside them.
+    fn ride(&self, state: &mut State, to: Instant, operators: usize) {
+        let Some((key, start)) = &self.key else {
+            return;
+        };
+        let at = |instant: Instant| {
+            let samples = instant.samples_since(*start);
+            (instant, key.at(samples), key.gone(samples))
+        };
+        let (before, now) = (at(Instant::at(to.sample().saturating_sub(1))), at(to));
+        let states = state.operators.iter_mut().zip(&mut state.saved);
+        for ((operator, saved), ride) in states.zip(&self.rides).take(operators) {
+            let Some(envelope) = ride.envelope else {
+                return;
+            };
+            let after = |(instant, key, gone): (Instant, f64, Gone)| {
+                let (progress, step) = ride.pace.over(&gone);
+                envelope.after((*start, instant), progress, (key, step))
+            };
+            (saved.envelope, operator.envelope) = (after(before), after(now));
         }
     }
 
@@ -321,6 +396,7 @@ impl Steady {
             operator.step = step;
             operator.phase.advance(step);
         }
+        self.ride(state, to, count);
         let end = end_level(configuration.end_db);
         // What the LFO leaves an operator there, once for all of them, and what
         // that takes from a level at a sensitivity, once for those that have the
@@ -328,10 +404,11 @@ impl Steady {
         let mut left = None;
         let mut last: Option<(f64, f64)> = None;
         for (k, compiled) in patch.operators.iter().enumerate() {
-            let even = self.operators[k];
+            let (even, operator) = (self.operators[k], &state.operators[k]);
+            let level = || even.offset.and_then(|offset| operator.envelope.level(to, offset));
             let gain = match (even.gain, even.lowered) {
                 (Some(gain), _) => gain,
-                (None, Some(lowered)) => Self::gain(k, even, lowered, state, to, end),
+                (None, Some(lowered)) => gain_of(level(), lowered, operator.switch.on, end),
                 (None, None) => {
                     let kept = *left.get_or_insert_with(|| trembling(state, to, context));
                     let sensitivity = compiled.amplitude_sensitivity;
@@ -340,10 +417,10 @@ impl Steady {
                         _ => lowering(configuration.am_max_steps, sensitivity, kept),
                     };
                     last = Some((sensitivity, lowered));
-                    Self::gain(k, even, lowered, state, to, end)
+                    gain_of(level(), lowered, operator.switch.on, end)
                 }
             };
-            self.values[k] = (state.operators[k].phase.turns(), gain);
+            self.values[k] = (operator.phase.turns(), gain);
         }
         self.at = Some(to.sample());
     }
@@ -382,6 +459,7 @@ impl Steady {
         }
         self.phases_over(state, parts, bench, (from, count), context);
         self.gains_over(state, bench, (from, count), context);
+        self.ride(state, later(from, count), operators);
         for (k, value) in self.values.iter_mut().enumerate().take(operators) {
             *value = (bench.rows.turns.row(k)[count], bench.rows.gains.row(k)[count]);
         }
@@ -475,10 +553,19 @@ impl Steady {
     /// the rows from entry 1 on.
     fn gains_over(&self, state: &State, bench: &mut Bench, (from, count): (Instant, usize), context: &Context<'_>) {
         let Bench {
-            rows, lowered, sounds, ..
+            rows,
+            ways,
+            lowered,
+            sounds,
+            ..
         } = bench;
         let configuration = context.configuration;
         let end = end_level(configuration.end_db);
+        if let Some((key, start)) = &self.key {
+            for (j, way) in ways.iter_mut().enumerate().take(count) {
+                *way = key.gone(later(from, j + 1).samples_since(*start));
+            }
+        }
         // The sensitivity at which `lowered` holds what the LFO takes from a level.
         let mut lowered_at: Option<f64> = None;
         for (k, compiled) in context.patch.operators.iter().enumerate() {
@@ -498,9 +585,13 @@ impl Steady {
             }
             let operator = &state.operators[k];
             for (j, gain) in gains.iter_mut().enumerate() {
-                let level = even
-                    .offset
-                    .and_then(|offset| operator.envelope.level(later(from, j + 1), offset));
+                let level = even.offset.and_then(|offset| {
+                    if self.key.is_some() {
+                        self.rides[k].level(&ways[j], offset)
+                    } else {
+                        operator.envelope.level(later(from, j + 1), offset)
+                    }
+                });
                 let level = level.filter(|&level| level >= end);
                 sounds[j] = level.is_some();
                 *gain = level.map_or(0.0, |level| finite(level - even.lowered.unwrap_or(lowered[j])));
@@ -563,10 +654,24 @@ impl Steady {
                     let sensitivity = context.patch.operators[k].amplitude_sensitivity;
                     lowering(configuration.am_max_steps, sensitivity, trembling(state, at, context))
                 });
-                Self::gain(k, even, lowered, state, at, end_level(configuration.end_db))
+                let operator = &state.operators[k];
+                let level = even.offset.and_then(|offset| match &self.key {
+                    Some((key, start)) => self.rides[k].level(&key.gone(at.samples_since(*start)), offset),
+                    None => operator.envelope.level(at, offset),
+                });
+                gain_of(level, lowered, operator.switch.on, end_level(configuration.end_db))
             });
             *slot = (phase.turns(), gain);
         }
+    }
+}
+
+/// An operator's gain at its level lowered so (MATH §3.4, §7.2, §8.5), 0 where it is
+/// silent, switched off or below the end level.
+fn gain_of(level: Option<f64>, lowered: f64, on: bool, end: f64) -> f64 {
+    match level {
+        Some(level) if level >= end => finite(gain(finite(level - lowered)) * if on { 1.0 } else { 0.0 }),
+        _ => 0.0,
     }
 }
 

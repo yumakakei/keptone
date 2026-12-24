@@ -406,7 +406,7 @@ impl Envelope {
 
     /// The progress of its piece at an instant: what it had made by its start
     /// and its step times the samples since, none before it.
-    fn progress(&self, at: Instant) -> f64 {
+    pub(crate) fn progress(&self, at: Instant) -> f64 {
         let moved = finite(self.piece.step * at.samples_since(self.piece.start).at_least(0.0));
         finite(self.piece.base + (self.piece.low + moved))
     }
@@ -433,14 +433,34 @@ impl Envelope {
         matches!(self.piece.law, Law::Still(_)) || self.piece.law.arrival().is_some_and(|arrival| arrival < before)
     }
 
+    /// Its progress a sample, which holds still while the rates' key does.
+    pub(crate) const fn step(&self) -> f64 {
+        self.piece.step
+    }
+
+    /// Its level after a progress of its piece of law, at an offset O, none where it is
+    /// silent.
+    pub(crate) fn level_after(&self, progress: f64, offset: f64) -> Option<f64> {
+        self.value(progress, offset)
+    }
+
+    /// It at an instant after a way from another along which the rates' key moved and
+    /// neither a corner of its speed nor one of its own lies: its progress over the way,
+    /// and the key at the way's end with the progress a sample there.
+    pub(crate) fn after(mut self, (from, to): (Instant, Instant), progress: f64, (key, step): (f64, f64)) -> Self {
+        self.freeze(from);
+        self.add(progress);
+        (self.piece.start, self.piece.key, self.piece.step) = (to, key, step);
+        self
+    }
+
     /// The last engine sample after an instant's up to which no segment of it ends
     /// and its level meets no corner, neither its target, its knee nor the end
     /// level, given with the offset O, both holding still, where the operator is
-    /// not silent: a sample early, and the instant's own where a corner lies
-    /// within a sample before it or two after it, so that no rounding of the
-    /// progress or of the instant decides.
-    pub(crate) fn even_until(&self, at: Instant, cut: Option<(f64, f64)>) -> u64 {
-        let step = self.piece.step;
+    /// not silent, its progress a sample a step at the most: a sample early, and the
+    /// instant's own where a corner lies within a sample before it or two after it, so
+    /// that no rounding of the progress or of the instant decides.
+    pub(crate) fn even_until(&self, at: Instant, step: f64, cut: Option<(f64, f64)>) -> u64 {
         if step <= 0.0 {
             return u64::MAX;
         }
@@ -659,7 +679,7 @@ impl Envelope {
     /// The rates of its stage (MATH §4.1): the rate R of its segment, R3 while
     /// it holds and R4 while it rests, and the operator's rate scaling, with
     /// the settings.
-    fn rates(&self, parameters: &Parameters, settings: &Settings) -> Rates {
+    pub(crate) fn rates(&self, parameters: &Parameters, settings: &Settings) -> Rates {
         let index = match self.stage {
             Stage::Segment(segment) => usize::from(segment),
             Stage::Held => 2,
@@ -1003,5 +1023,47 @@ impl Envelope {
             law,
             end,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Envelope, Parameters, Settings};
+    use crate::eg::RateLaw;
+    use crate::time::Instant;
+
+    /// A way along a moving key adds its progress to what the envelope had made by the
+    /// way's start, whenever its piece of law began, and leaves it on its way at the key
+    /// and the progress a sample of the way's end.
+    #[test]
+    fn a_way_goes_on_from_what_the_envelope_had_made() {
+        let settings = Settings {
+            sample_rate: 48_000.0,
+            clock_hz: 49_096.0,
+            rate_law: RateLaw::Dx7,
+            attack_jump: true,
+            waits: true,
+        };
+        let parameters = Parameters {
+            rates: [40.0; 4],
+            levels: [99.0, 80.0, 60.0, 0.0],
+            rate_scaling: 3.0,
+        };
+        let [struck, from, to, later] = [10, 200, 201, 209].map(Instant::at);
+        let mut envelope = Envelope::new(&parameters, 0.0, Instant::at(0));
+        envelope.key_on(struck, &parameters, &settings, 60.0, 0.0);
+        let made = envelope.progress(from);
+        assert!(made > 0.0);
+        let way = envelope.after((from, to), 0.75, (61.5, 0.25));
+        // Each sum of three numbers rounds at most thrice.
+        for (at, more) in [(to, 0.75), (later, 2.75)] {
+            let progress = way.progress(at);
+            assert!(
+                (progress - (made + more)).abs() <= 2.0 * f64::EPSILON * progress,
+                "{progress} against {made} + {more}"
+            );
+        }
+        assert!(way.runs_at(61.5) && !way.runs_at(60.0));
+        assert!((way.step() - 0.25).abs() <= 0.0);
     }
 }

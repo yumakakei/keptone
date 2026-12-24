@@ -53,6 +53,10 @@ const HIGHEST: f64 = 114.0;
 /// Below this the mean of e⁻ˣ over [0, x] is 1 − x/2 within x²/6, below u/700.
 const SMALL: f64 = 1.0 / 1_073_741_824.0;
 
+/// 2⁻³⁰ of a key, by which a way without a corner of ρ ([`Pace::along`]) stops before the
+/// next one, so that no rounding of the key decides.
+const EARLY: f64 = 1.0 / 1_073_741_824.0;
+
 /// The most iterations of a bracketed search: each takes Newton's step where
 /// the step falls strictly inside the bracket, and the bracket's middle
 /// otherwise, as where the step stalls at one of its ends; the bracket's ends
@@ -291,6 +295,32 @@ impl Key {
         }
     }
 
+    /// How far it has gone by τ samples into the piece, without a swing: kᴿ(τ) − kᴿ(0) =
+    /// bτ + g(e^(−ρτ) − 1), g the glide's amplitude, and the integral of that from 0 to
+    /// τ, τ²(b/2 − gρH(ρτ)) ([`second_mean`]).
+    ///
+    /// Each term within a few u of itself: exp2m1 keeps its accuracy where the key has
+    /// hardly moved, so that both lie within 10u of |b|τ + |g|ρτ, and of τ/2 times that,
+    /// however long the way.
+    pub(crate) fn gone(&self, samples: f64) -> Gone {
+        let line = finite(self.slope * samples);
+        if !self.glides() {
+            return Gone {
+                samples,
+                keys: line,
+                sum: finite(line * samples / 2.0),
+            };
+        }
+        let x = self.rate * samples;
+        let falling = finite(self.rate * self.amplitude());
+        let half = (-falling).mul_add(second_mean(x), self.slope / 2.0);
+        Gone {
+            samples,
+            keys: finite(self.amplitude().mul_add(exp2m1(-x * LOG2_E), line)),
+            sum: finite(half * samples * samples),
+        }
+    }
+
     /// The key's law from τ samples into the piece on, as a piece that starts
     /// there takes it: the line moved by bτ, the glide's offset there with
     /// its rate, its law being the same from any of its instants, and the
@@ -419,6 +449,111 @@ impl Key {
         }
         bounds[0] = finite(bounds[0] + self.slope.abs());
         bounds
+    }
+}
+
+/// How far the rates' key has gone from the start of a way ([`Key::gone`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Gone {
+    /// The samples from the start.
+    samples: f64,
+    /// By how many keys it has moved.
+    keys: f64,
+    /// The integral of that over the samples.
+    sum: f64,
+}
+
+/// The speed of a segment along a way of the rates' key on which ρ has no corner (MATH
+/// §4.7): there ρ is linear in the key under the dx7 law, and its logarithm under the
+/// exponential one, so that the progress from the way's start follows in closed form from
+/// how far the key has gone, which is the same for every operator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pace {
+    /// `eg.rate_law`.
+    law: RateLaw,
+    /// The progress a sample at the way's start, ρ/fₑ.
+    step: f64,
+    /// What a key adds to it under the dx7 law, and the octaves of ρ a key under the
+    /// exponential one.
+    rise: f64,
+    /// The largest progress a sample on the way.
+    pub(crate) most: f64,
+}
+
+impl Pace {
+    /// One that makes no progress.
+    pub(crate) const NONE: Self = Self {
+        law: RateLaw::Dx7,
+        step: 0.0,
+        rise: 0.0,
+        most: 0.0,
+    };
+
+    /// The pace of a segment's rates along a key, and for how many samples from the key's
+    /// start on, `length` at the most, it holds: up to the key's turn, or 2⁻³⁰ of a key
+    /// before the first corner of ρ. None where the LFO swings the key; where a glide
+    /// moves it under the exponential law, whose progress has no closed form; and where ρ
+    /// lies at its largest number, which holds it.
+    ///
+    /// The rise is that between the way's two ends, each speed within ε of itself
+    /// ([`Rates::step`]): what it adds where the key has gone a part of the way lies
+    /// within that part of 2ε of the larger speed.
+    pub(crate) fn along(rates: &Rates, key: &Key, length: f64) -> Option<(Self, f64)> {
+        if key.swing.is_some() || key.glides() && rates.law == RateLaw::Exponential {
+            return None;
+        }
+        let length = key.turn(length).unwrap_or(length);
+        let (from, to) = (key.at(0.0), key.at(length));
+        let clear = match knot(rates, from, to) {
+            None => length,
+            Some(corner) => {
+                let early = corner - EARLY.copysign(to - from);
+                if (early > from) == (to > from) {
+                    crossing(key, early, 0.0, length)
+                } else {
+                    0.0
+                }
+            }
+        };
+        let rate = [from, key.at(clear)].map(|key| rates.q(key));
+        let [step, last] = rate.map(|rate| rates.step_of(rate));
+        let most = step.at_least(last);
+        if most >= rates.fastest() {
+            return None;
+        }
+        let risen = match rates.law {
+            RateLaw::Dx7 => last - step,
+            RateLaw::Exponential => (rate[1] - rate[0]) / 4.0,
+        };
+        let keys = key.gone(clear).keys;
+        let rise = if keys == 0.0 { 0.0 } else { risen / keys };
+        let pace = Self {
+            law: rates.law,
+            step,
+            rise,
+            most,
+        };
+        rise.is_finite().then_some((pace, clear))
+    }
+
+    /// The progress from the way's start to where the key has gone so far, and the
+    /// progress a sample there: under the dx7 law ρ₀τ + r∫(kᴿ − kᴿ(0)) and ρ₀ + r(kᴿ −
+    /// kᴿ(0)), whose terms, ρ varying by less than an octave between two corners, cancel
+    /// by less than a half; under the exponential one ρ₀∫2^(r(kᴿ − kᴿ(0))) dτ along a
+    /// line ([`linear_increment`]) and ρ₀2^(r(kᴿ − kᴿ(0))). Within 3ε and 30u of
+    /// themselves, ε the bound of [`Rates::step`], however long the way.
+    pub(crate) fn over(&self, gone: &Gone) -> (f64, f64) {
+        let moved = finite(self.rise * gone.keys);
+        match self.law {
+            RateLaw::Dx7 => (
+                finite(self.step.mul_add(gone.samples, finite(self.rise * gone.sum))),
+                finite(self.step + moved),
+            ),
+            RateLaw::Exponential => (
+                linear_increment(finite(self.step * gone.samples), 0.0, moved, 1.0),
+                finite(self.step * exp2(moved)),
+            ),
+        }
     }
 }
 
@@ -704,18 +839,19 @@ fn mean_of_falling(x: f64) -> f64 {
 /// log₂ e))/x², whose difference loses at most 3 bits of exp2m1's 0.62 ulp:
 /// within 8u relatively.
 fn second_mean(x: f64) -> f64 {
+    /// 1/(n + 2)! for n from 0 to 17.
+    const TERMS: [f64; 18] = {
+        let (mut terms, mut factorial, mut next, mut n) = ([0.0; 18], 1.0, 2.0, 0);
+        while n < terms.len() {
+            factorial *= next;
+            terms[n] = 1.0 / factorial;
+            next += 1.0;
+            n += 1;
+        }
+        terms
+    };
     if x < 0.5 {
-        let mut sum = 0.0;
-        let mut factorial = 1.0;
-        let mut terms = [0.0; 18];
-        for (n, term) in (2_u32..).zip(terms.iter_mut()) {
-            factorial *= f64::from(n);
-            *term = 1.0 / factorial;
-        }
-        for term in terms.iter().rev() {
-            sum = (-x).mul_add(sum, *term);
-        }
-        sum
+        TERMS.iter().rev().fold(0.0, |sum, term| (-x).mul_add(sum, *term))
     } else {
         (x + exp2m1(-x * LOG2_E)) / (x * x)
     }
@@ -1453,4 +1589,241 @@ pub fn split(
         visit,
     };
     walk.over(length) == Taken::On
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f64::consts::LN_2;
+
+    use keptone_math::{MinMax, log2};
+
+    use super::{EARLY, Key, Pace, Rates, Reach, Swing, advance, knot};
+    use crate::eg::RateLaw;
+    use crate::pieces::{Budget, Shape};
+    use crate::random;
+
+    /// u = 2⁻⁵³, the unit roundoff of binary64.
+    const U: f64 = f64::EPSILON / 2.0;
+
+    /// The outputs of a `SplitMix64` generator, one after another.
+    struct Random {
+        seed: u64,
+        drawn: u64,
+    }
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.drawn += 1;
+            random::value(self.seed, self.drawn)
+        }
+
+        fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+            of[usize::try_from(self.next() % u64::try_from(of.len()).expect("a length")).expect("an index")]
+        }
+
+        fn within(&mut self, low: f64, high: f64) -> f64 {
+            let unit = f64::from(u32::try_from(self.next() >> 32).expect("32 bits")) / 4_294_967_296.0;
+            unit.mul_add(high - low, low)
+        }
+    }
+
+    /// The share of itself within which a progress lies whose speeds are taken at q up to
+    /// so much and at keys of so much: three times ε, 2.86u and a quarter of q's error, at
+    /// most 12u of q's own magnitude and the slope of the rate scaling, KRS/7 of 1.6 a key,
+    /// times the key's few u; and 30u.
+    fn share(rates: &Rates, key: &Key) -> f64 {
+        let reach = key.key.abs() + 5.0 * key.glide.abs() + 150.0;
+        let q = rates.rate.abs() + rates.sensitivity.abs() * 5.0;
+        3.0f64.mul_add(q, rates.sensitivity.abs() * reach).mul_add(3.0, 40.0) * U
+    }
+
+    /// The progresses of tests/data/progress.txt over a piece on which ρ has no corner and
+    /// the key does not turn: the pace's closed form lies within the bound of the exact
+    /// value that the walk's documented errors give, and its own share of it.
+    #[test]
+    fn a_pace_lies_within_its_bound_of_the_exact_progress() {
+        let number = |word: &str| f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal bits"));
+        let lines = include_str!("../../tests/data/progress.txt").lines();
+        let (mut count, mut glides, mut worst) = (0, 0, 0.0_f64);
+        for line in lines.filter(|line| line.starts_with("progress ")) {
+            let x: Vec<f64> = line.split(' ').skip(1).map(number).collect();
+            let rates = Rates {
+                law: if x[0] == 0.0 {
+                    RateLaw::Dx7
+                } else {
+                    RateLaw::Exponential
+                },
+                rate: x[1],
+                sensitivity: x[2],
+                clock_hz: x[3],
+                sample_rate: x[4],
+            };
+            let key = Key {
+                key: x[5],
+                slope: x[6],
+                glide: x[7],
+                rate: x[8],
+                swing: None,
+            };
+            let (length, exact, bound) = (x[9], x[10], x[12]);
+            let Some((pace, clear)) = Pace::along(&rates, &key, length) else {
+                continue;
+            };
+            if clear < length {
+                continue;
+            }
+            let (progress, _) = pace.over(&key.gone(length));
+            let error = ((progress - exact) - x[11]).abs();
+            let bound = bound + share(&rates, &key) * exact.abs();
+            assert!(error <= bound, "{line}: {progress:e}, {error:e} > {bound:e}");
+            count += 1;
+            glides += u32::from(key.glide != 0.0);
+            worst = worst.at_least(error / bound);
+        }
+        println!("{count} progresses, {glides} along glides, the worst {worst:.3} of its bound");
+        assert!(count > 100 && glides > 20, "{count}, {glides}");
+    }
+
+    /// A key that the LFO swings is not followed, whatever moves it besides, since its
+    /// speed has corners where its wave turns.
+    #[test]
+    fn a_swinging_key_has_no_pace() {
+        let rates = Rates {
+            rate: 40.0,
+            sensitivity: 7.0,
+            clock_hz: 49_096.0,
+            law: RateLaw::Dx7,
+            sample_rate: 48_000.0,
+        };
+        let key = Key {
+            slope: 1.0e-3,
+            ..Key::still(60.25)
+        };
+        assert!(Pace::along(&rates, &key, 64.0).is_some());
+        let swing = Swing {
+            depth: 0.5,
+            depth_slope: 0.0,
+            shape: Shape::Sine {
+                turns: 0.125,
+                step: 1.0e-3,
+            },
+        };
+        let other = Key {
+            swing: Some(swing),
+            ..key
+        };
+        assert!(Pace::along(&rates, &other, 64.0).is_none());
+    }
+
+    /// A key that moves along a line, a glide or both, from slower than any on the scales
+    /// to a key in a few samples.
+    fn key(random: &mut Random) -> Key {
+        let speed = random.pick(&[1.0e-12, 1.0e-6, 1.0e-4, 0.01, 0.3]) * random.within(0.5, 2.0);
+        let base = random.within(18.0, 120.0);
+        // Some from a whole key, where the law on one side of it is not the other's.
+        let base = Key::still(if random.next().is_multiple_of(4) {
+            base.floor()
+        } else {
+            base
+        });
+        let slope = random.pick(&[-1.0, 1.0]) * speed;
+        let gliding = Key {
+            glide: random.within(-30.0, 30.0),
+            rate: speed,
+            ..base
+        };
+        match random.next() % 3 {
+            0 => Key { slope, ..base },
+            1 => gliding,
+            // A slope of a part of the glide's or more, so that many turn.
+            _ => Key {
+                slope: slope * random.within(0.0, 40.0),
+                ..gliding
+            },
+        }
+    }
+
+    /// Over the samples for which a pace holds, the walk finds no corner, its progress
+    /// from the key's start on lies beside the pace's within both ways' bounds, however
+    /// long the way, and no speed passes the largest that the pace names; and the samples
+    /// end where a corner of the speed lies or where the key turns.
+    #[test]
+    fn a_pace_holds_as_far_as_the_speed_has_no_corner() {
+        let mut random = Random {
+            seed: 0x7061_6365,
+            drawn: 0,
+        };
+        // The ways along a line, along a glide and along both, and those that a corner and
+        // that a turn ended.
+        let (mut lines, mut glides, mut both, mut ended, mut turned) = (0, 0, 0, 0, 0);
+        for drawn in 0..if cfg!(debug_assertions) { 2000 } else { 20_000 } {
+            let rates = Rates {
+                rate: random.pick(&[0.0, 30.0, 45.0, 77.0, 99.0, 45.5, -3.0, 130.0, -6500.0, 6500.0]),
+                sensitivity: random.pick(&[0.0, 1.0, 3.0, 7.0, 7.0, 2.5, 12.0]),
+                clock_hz: random.pick(&[49_096.0, 20_000.0, 1.0e-12]),
+                law: random.pick(&[RateLaw::Dx7, RateLaw::Dx7, RateLaw::Exponential]),
+                sample_rate: random.pick(&[44_100.0, 96_000.0]),
+            };
+            let key = key(&mut random);
+            let label = format!("{drawn}: {rates:?}, {key:?}");
+            // As far as the glide takes to arrive.
+            let far = if key.glide == 0.0 {
+                1024.0
+            } else {
+                (log2(1.0 + key.glide.abs() / 3.0) * LN_2 / key.rate - 1.0).clamp(0.0, 1024.0)
+            };
+            let Some((pace, clear)) = Pace::along(&rates, &key, far) else {
+                let ruled = key.glide != 0.0 && rates.law == RateLaw::Exponential;
+                assert!(ruled || rates.step(key.at(0.0)) >= rates.fastest(), "{label}");
+                continue;
+            };
+            assert!((0.0..=far).contains(&clear), "{label}: {clear}");
+            let turn = key.turn(far);
+            let end = turn.unwrap_or(far);
+            if clear < end {
+                let corner = knot(&rates, key.at(0.0), key.at(end)).expect("a corner");
+                assert!(
+                    (key.at(clear) - corner).abs() < 4.0 * EARLY,
+                    "{label}: {clear}, {corner}"
+                );
+                ended += 1;
+            } else {
+                turned += u32::from(turn.is_some());
+            }
+            let share = 2.0 * share(&rates, &key);
+            for samples in [1.0, random.within(0.01, 0.99), random.within(0.0, clear), clear] {
+                if samples > clear {
+                    continue;
+                }
+                assert_eq!(knot(&rates, key.at(0.0), key.at(samples)), None, "{label}, {samples}");
+                let (progress, step) = pace.over(&key.gone(samples));
+                let mut budget = Budget::of(1);
+                let Some(Reach::Beyond(walked)) = advance(&rates, &key, samples, None, &mut budget) else {
+                    panic!("{label}, {samples}: no walk");
+                };
+                assert!(
+                    (progress - walked).abs() <= share * walked + f64::MIN_POSITIVE,
+                    "{label}, {samples}: {progress:e} against {walked:e}"
+                );
+                let at = rates.step(key.at(samples));
+                assert!(
+                    (step - at).abs() <= share * at + f64::MIN_POSITIVE,
+                    "{label}, {samples}: {step:e} against {at:e}"
+                );
+                assert!(
+                    step <= pace.most * (1.0 + share) + f64::MIN_POSITIVE,
+                    "{label}, {samples}: {step:e} past the most"
+                );
+            }
+            lines += u32::from(key.glide == 0.0);
+            glides += u32::from(key.slope == 0.0);
+            both += u32::from(key.glide != 0.0 && key.slope != 0.0);
+        }
+        let least = if cfg!(debug_assertions) { 200 } else { 2000 };
+        assert!(
+            lines > least && glides > least && both > least,
+            "{lines}, {glides}, {both}"
+        );
+        assert!(ended > least / 2 && turned > least / 20, "{ended}, {turned}");
+    }
 }
