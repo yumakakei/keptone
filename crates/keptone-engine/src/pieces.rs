@@ -1001,8 +1001,8 @@ impl Piece {
         (finite(pitch + shift), finite(fixed + fixed_shift))
     }
 
-    /// The voice's λ at τ samples into the piece, as [`Piece::at`] gives it, bit
-    /// for bit, with its slope a sample there (MATH §10.10): in the ratio mode
+    /// The voice's λ at τ samples into the piece, as [`Piece::at`] gives it, with
+    /// its slope a sample there (MATH §10.10): in the ratio mode
     /// λ′ = b + G′ + A′ℓ + Aℓ′ + S′, and A′ℓ + Aℓ′ + S′ in the fixed mode, and P + G with
     /// its slope b + G′ apart, the glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its
     /// target, the depth's A′ by its law ([`Piece::depth_rate`]) and the wave's

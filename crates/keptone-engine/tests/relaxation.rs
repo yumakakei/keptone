@@ -14,8 +14,8 @@
 //! that the feedback leaves converges at order 2, and the default's error,
 //! against a render with many times its substeps, lies within the
 //! extrapolation of its doublings through h⁴. Below the onset, where the
-//! operator takes the delay-free solution, the renders are the same bit for
-//! bit.
+//! operator takes the delay-free solution, the renders lie within their
+//! roundings of each other.
 
 mod common;
 

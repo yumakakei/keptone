@@ -13,10 +13,9 @@
 //! compare equal \[RUST-F64\], and where +0 and −0 meet they do not agree:
 //! AArch64 gives −0 for the lesser, and x86-64 gives +0 in a release build
 //! but the second of the two in a debug build (rustc 1.100.1). A zero's sign
-//! shows wherever a later operation divides by it, multiplies it by a
-//! negative number or adds it to a zero of the other sign, and in the bits of
-//! the output, so that the portable form would not give the same bits on
-//! every processor. [`MinMax`] orders −0 below +0, as IEEE 754-2019's
+//! shows wherever a later operation divides by it, where one of them gives +∞
+//! and the other −∞, or copies it to another number, so that what follows
+//! would rest on the processor. [`MinMax`] orders −0 below +0, as IEEE 754-2019's
 //! minimumNumber and maximumNumber do \[IEEE-754\], and gives what `f64::min`
 //! and `f64::max` give everywhere else: the other of the two where one is a
 //! NaN, and a NaN where both are. Clippy's `disallowed-methods` refuses

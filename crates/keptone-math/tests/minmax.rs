@@ -10,7 +10,7 @@
 //! either sign ordered −0 below +0; a NaN giving the other, of every payload
 //! and sign, quiet or signaling; every two numbers as their total order gives
 //! them; and every two values but two zeros or two NaNs as Rust's `f64::min`
-//! and `f64::max` give them, bit for bit, so that taking `MinMax` in their
+//! and `f64::max` give them, so that taking `MinMax` in their
 //! place changes nothing but the sign of a zero where +0 and −0 meet.
 
 mod common;

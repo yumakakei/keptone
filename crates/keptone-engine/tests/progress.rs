@@ -962,9 +962,9 @@ fn the_step_s_slope_follows_the_rate_law_on_either_side_of_an_instant() {
 
 #[test]
 fn a_walk_shows_the_stretches_that_it_takes() {
-    // A walk that shows its stretches gives what one that does not gives, bit
-    // for bit, over the references' pieces, whole and up to their targets (MATH
-    // §4.7): its stretches follow one another from the piece's start to its end
+    // A walk that shows its stretches gives what one that does not gives, within
+    // some roundings, over the references' pieces, whole and up to their targets
+    // (MATH §4.7): its stretches follow one another from the piece's start to its end
     // or to where the progress reaches the target, each from the end and the
     // progress of the one before. On each, the progress rises from what was made
     // by its start to what by its end, reaches a value where it has it, and is

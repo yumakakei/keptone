@@ -769,8 +769,7 @@ impl Envelope {
 
     /// Runs it over a sample as [`Envelope::run`] says, and where `finder` is
     /// given, finds the corners of its level on the way
-    /// ([`Envelope::run_with_corners`]), which leaves what it runs as it is, bit
-    /// for bit. Whether it has gone over all of the sample so: false where it
+    /// ([`Envelope::run_with_corners`]), which leaves what it runs as it is. Whether it has gone over all of the sample so: false where it
     /// takes the fallback, which finds none.
     fn over(
         &mut self,
