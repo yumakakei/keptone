@@ -46,6 +46,8 @@
 //! ended rests until an event changes it, and a stretch in which no slot is
 //! awake and the output has given all that it held is passed over at once.
 
+use std::sync::Arc;
+
 use keptone_math::MinMax;
 use keptone_math::bandlimited::corrections;
 use keptone_math::kapteyn::Table;
@@ -71,6 +73,7 @@ use crate::voice::{Bench, Context, Note, RUN, Voice, faded};
 
 mod gain;
 mod slots;
+mod tables;
 use gain::{Level, Lines};
 use slots::Slots;
 
@@ -1035,7 +1038,7 @@ impl Controls {
             patch: &self.compiled.patch,
             configuration,
             tuning: &shared.tuning,
-            series: shared.series.as_ref(),
+            series: shared.series.as_deref(),
             lfo: &self.lfo,
             note_shift: self.compiled.note_shift,
             pitch_controllers: self.depths.pitch,
@@ -1474,13 +1477,14 @@ fn slots(
 }
 
 /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
-/// that a configuration asks for (MATH §9.5): none where that setting is 0 or
-/// `feedback.model` is `dx7-discrete`, under which the band-limited form never
-/// applies, and [`Refusal::Series`] where it cannot be made.
-fn series(configuration: &Configuration) -> Result<Option<Table>, Refusal> {
+/// that a configuration asks for (MATH §9.5), which every engine of the process that
+/// asks for it has: none where that setting is 0 or `feedback.model` is
+/// `dx7-discrete`, under which the band-limited form never applies, and
+/// [`Refusal::Series`] where it cannot be made.
+fn series(configuration: &Configuration) -> Result<Option<Arc<Table>>, Refusal> {
     let feedback = &configuration.feedback;
     if feedback.band.beta_max > 0.0 && feedback.model != FeedbackModel::Dx7Discrete {
-        Table::new(feedback.band.beta_max, feedback.series_epsilon)
+        tables::shared(feedback.band.beta_max, feedback.series_epsilon)
             .map(Some)
             .ok_or(Refusal::Series)
     } else {
@@ -1497,7 +1501,7 @@ struct Shared {
     /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
     /// (MATH §9.5), where the band-limited form can apply: none where that
     /// setting is 0 or `feedback.model` is `dx7-discrete`.
-    series: Option<Table>,
+    series: Option<Arc<Table>>,
 }
 
 /// The engine (MATH §0.3, §13, §14): the configuration that it was prepared
@@ -1572,7 +1576,7 @@ impl Engine {
     pub fn prepared(configuration: Configuration, parts: &[part::Part]) -> Result<Self, Refusal> {
         let design = Design::new(&configuration)?;
         let series = series(&configuration)?;
-        let (terms, steps) = (series.as_ref().map_or(0, Table::len), configuration.feedback.steps());
+        let (terms, steps) = (series.as_deref().map_or(0, Table::len), configuration.feedback.steps());
         let (depth, held) = rings(&design, &configuration)?;
         // The residuals' ring of sₒᵤₜ + R samples and the room for a
         // discontinuity's 2R, under no kernel (MATH §10.10).
