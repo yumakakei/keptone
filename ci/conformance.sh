@@ -15,8 +15,9 @@
 # stable toolchain, which rust-toolchain.toml names: the test of keptone-tools
 # that every other run of the tests leaves out for its minutes
 # (tests/conformance.rs), in the release profile. It fails where a metric lies
-# above its baseline or a patch's spectra beyond their bounds, and prints the
-# metrics that lie below theirs, to which the baselines may be lowered. Nothing
+# more than its tolerance above its baseline or a patch's spectra beyond their
+# bounds, and prints the metrics that lie as far below theirs, to which the
+# baselines may be lowered. Nothing
 # is fetched from crates.io (--locked keeps it that way).
 set -euo pipefail
 

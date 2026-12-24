@@ -6,7 +6,7 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 """The conformance patches of docs/MATH.md §16: native states, each the state that Keptone starts in with some of its
-members changed, which `keptone-tools render` plays for the renders whose SHA-256 bench/baselines.toml holds.
+members changed, which `keptone-tools` renders and whose alias metrics bench/baselines.toml holds.
 
     python3 scripts/conformance_patches.py
 

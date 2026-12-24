@@ -14,8 +14,7 @@
 //! processor has and the environment allows. `KEPTONE_ISA=<level>` caps the
 //! level, and `KEPTONE_KERNELS=portable` forces the portable form, as
 //! `engine.kernels = portable` does (docs/MATH.md §0.2, docs/DESIGN.md §10).
-//! The choice is made once, so that one build, one choice, one set of settings
-//! and one input give the same output bit for bit.
+//! Each form meets the kernel's contract of accuracy, and the choice is made once.
 //!
 //! Nothing is here yet: the crate is filled with the first vector form, in
 //! milestone M7 (docs/DESIGN.md §16).

@@ -11,10 +11,9 @@
 # bench/baselines.toml measures, at each of its rates, against its baseline
 # there (docs/MATH.md §16), and compares the patch's spectra across those rates
 # (§16.2), on Ubuntu (ci/conformance.sh): the test that the rust job of CI
-# (ci.yml) leaves out for its minutes. The metric and the spectra are the same
-# numbers wherever their renders are the same (docs/MATH.md §16.1), and the
-# portable form makes them the same on every system (§0.2), as the rust job's
-# digests check on three: one system measures them.
+# (ci.yml) leaves out for its minutes. One system measures them: on every system
+# the tests against references hold the engine to an accuracy at which a metric
+# stays within its tolerance (docs/MATH.md §0.2, §16.1).
 #
 # The checkout is plain git, as in ci.yml, and ci/setup.sh installs the pinned
 # LLVM toolchain that links the tests; no action is used.

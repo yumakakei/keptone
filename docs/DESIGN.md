@@ -29,11 +29,9 @@ It is to offer, in time, the features of the DX7's family as well: two voices la
 3. **Free**: every behaviour-changing choice is a setting. The defaults suit the main use, playing DX7 patches. Nothing is a hard-coded limit: polyphony, operator count, oversampling, tolerances and table sizes are all configurable, bounded only by memory.
 4. **Safe**: hostile input (patch files, SysEx, host state, tuning files, events) can never cause memory unsafety, undefined behaviour, a panic on the audio thread, or a non-finite output.
 5. **Real-time**: the audio thread never allocates, frees, waits for a lock or makes a system call.
-6. **Accurate and reproducible**:
-   - Every kernel meets a stated accuracy contract, in every form.
-   - One build, kernel selection, settings and input give the same output bit for bit, whatever the block sizes and the thread timing.
-   - `engine.kernels = portable` extends that to every supported processor (MATH §0.2–0.3).
-   - Vector forms are free to reorder within their contracts, so optimisation is not tied to the reference's operation order.
+6. **Accurate**:
+   - Every kernel meets a stated accuracy contract against a high-precision reference, in every form, whatever the block sizes and the thread timing (MATH §0.2–0.3).
+   - No two ways of computing, builds, processors, versions or runs are asked for the same results: neither optimisation nor accuracy is tied to an order of operations, and the more accurate result is the more correct one.
 7. **Portable**: Linux, Windows and macOS. CLAP, VST3 and AUv2, and a standalone program after them (§7.2). Linux is the primary platform.
 8. **Family-wide**: the features the DX7's family adds to the DX7 (§6.4) are Keptone's own, at the family's level, all of them together if the user wishes. An instrument's data becomes Keptone's, and Keptone's becomes the instrument's again as far as its data can hold it.
 
@@ -157,7 +155,7 @@ For each engine sample, voices are processed in **structure-of-arrays** form, wi
 2. Evaluate the SCCs in order, each operator at its own instant: feedback solves (MATH §9) and ADAA operators (MATH §10).
 3. Sum each part's carriers at the output's instant; each part's equaliser and decimators give a host sample every $`M`$ engine samples (MATH §14).
 
-Lanes are independent and each lane runs the same instruction sequence. A voice's result therefore does not depend on which lane it lands in or how many voices are active, which reproducibility needs: there must be no "scalar tail" path that rounds differently from the vector body. Sums across voices happen after the lanes, in the order of each part's slots (MATH §13.2). Events split the block at their sample offsets.
+Lanes are independent, and a voice's results meet their bounds of error in whichever lane it lands and however many voices are active: the values left over at a row's end, fewer than the lanes, meet the bound that the others meet, whichever form takes them. Sums across voices happen after the lanes, in the order of each part's slots (MATH §13.2). Events split the block at their sample offsets.
 
 Each voice holds the compiled patch of its part, so voices of different parts share the lanes. A batch of lanes runs one instruction sequence, so it holds voices of one graph: voices are grouped by their graph, their part's algorithm or user graph (MATH §8.3, §8.4), when one starts or ends or a part's patch changes, at that event's sample. A voice's result does not depend on its lane, so the grouping changes nothing but the speed. Each part sums its voices in the order of its slots, and the output adds the parts in the order of their indices (MATH §14).
 
@@ -202,7 +200,7 @@ A test of each of these crates keeps its declarations true to the format's own h
 - audio-ports with `CLAP_AUDIO_PORT_SUPPORTS_64BITS` and `CLAP_AUDIO_PORT_PREFERS_64BITS`: one output port, stereo, or mono as `output.channels` says (MATH §14);
 - latency (the output's, $`N_{\mathrm{lat}}`$ host samples, MATH §10.5), tail, voice-info and thread-check; gui (§8), with timer-support and posix-fd-support where the platform layer needs them; and preset-load and state-context with the library (M8b).
 
-Two extensions are left out. The mode of render tells a plugin whether the host renders in real time: Keptone's output is the same either way (MATH §0.2), and the extension's header asks a plugin that the mode does not change not to implement it [CLAP]. And note-name names keys, which Keptone does not.
+Two extensions are left out. The mode of render tells a plugin whether the host renders in real time: Keptone computes its output by the same laws, within the same bounds of error, either way (MATH §0.2), and the extension's header asks a plugin that the mode does not change not to implement it [CLAP]. And note-name names keys, which Keptone does not.
 
 ### 7.2 VST3 and AUv2
 
@@ -352,12 +350,12 @@ The floating-point environment is never changed (MATH §0.2). Subnormals are avo
 
 ### 10.1 Baselines
 
-- **x86-64:** builds target x86-64-v3 (AVX2, FMA, BMI2), as ADLplug-Next's do. FMA in hardware makes the portable form's `mul_add` fast and lets `engine.kernels = portable` give identical bits on every machine (MATH §0.2). Every x86-64 machine a DAW runs on in 2026 has it. An x86-64-v4 build (AVX-512, all 512 bits) is offered as well. Runtime dispatch picks AVX-512 forms in the v3 build too when the processor has them. Wherever Rust code is compiled for AVX-512, it takes vectors of 512 bits: every x86-64 build turns LLVM's `prefer-256-bit` tuning off (`.cargo/config.toml`), which x86-64-v4 and Intel's processors otherwise imply, and rustc's warning that it does not know that feature is expected.
+- **x86-64:** builds target x86-64-v3 (AVX2, FMA, BMI2), as ADLplug-Next's do. FMA in hardware makes the portable form's `mul_add` fast. Every x86-64 machine a DAW runs on in 2026 has it. An x86-64-v4 build (AVX-512, all 512 bits) is offered as well. Runtime dispatch picks AVX-512 forms in the v3 build too when the processor has them. Wherever Rust code is compiled for AVX-512, it takes vectors of 512 bits: every x86-64 build turns LLVM's `prefer-256-bit` tuning off (`.cargo/config.toml`), which x86-64-v4 and Intel's processors otherwise imply, and rustc's warning that it does not know that feature is expected.
 - **AArch64:** NEON, which has FMA. Apple M-series builds target macOS 26 (kiral's choice).
 
 ### 10.2 Forms
 
-Every kernel has a **portable form** in plain Rust: the reference, written so the compiler can vectorise it (fixed chunks, lanes as independent sums). A form in assembly is added only with a measurement showing the portable form is slower, recorded in the kernel's comment (rates, processor, clock), as kiral does. It is tested against the reference at every level of the processor, and under Intel SDE for levels no runner has (`ci/emulated.sh`).
+Every kernel has a **portable form** in plain Rust: the reference, written so the compiler can vectorise it (fixed chunks, lanes as independent sums). A form in assembly is added only with a measurement showing the portable form is slower, recorded in the kernel's comment (rates, processor, clock), as kiral does. It is held to the kernel's contract against the high-precision references that the portable form is held to (MATH §0.2), at every level of the processor, and under Intel SDE for levels no runner has (`ci/emulated.sh`).
 
 ### 10.3 How assembly is written
 
@@ -502,7 +500,7 @@ As kiral and JPEG-Unround:
 
 GitHub Actions, plain git checkout, no third-party actions:
 
-1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in dev and release, at every level the runner has, with the files of CORE-MATH that `ci/core-math.sh` fetches for them, the conformance renders' digests against `bench/baselines.toml` among them (MATH §16).
+1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in dev and release, at every level the runner has, with the files of CORE-MATH that `ci/core-math.sh` fetches for them (MATH §16).
 2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**: SDE runs on a machine of one's own.
 3. **plugins** (`ci/plugins.sh`): each format's plugin built and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 and the AUv2 ones with pluginval at strictness 10, and the latter with auval (M6).
 4. **sanitizers**:
@@ -510,7 +508,7 @@ GitHub Actions, plain git checkout, no third-party actions:
    - ASan and TSan on the same simulator, which calls the plugin from the threads that a host uses;
    - Miri on the simulator over short sessions, for the `unsafe` of `keptone-clap`, at settings that make no table.
 5. **fuzz**: on push, every libFuzzer target for a minute; daily, for thirty minutes each (`.github/workflows/fuzz.yml`), carrying on from the corpus the last daily run kept as an artifact. Earlier crashes are replayed first (ADLplug-Next's `ci/fuzz.sh` behaviour). A pinned nightly toolchain and cargo-fuzz build the targets with the address sanitizer, overflow checks and debug assertions; each target holds its parser to the same property as the parser's mutation tests.
-6. **conformance**: daily, and whenever started by hand (`.github/workflows/conformance.yml`), the alias metric of each conformance patch that `bench/baselines.toml` measures, at each of its rates, against its baseline there (MATH §16), and the patch's spectra across those rates against the bounds of MATH §16.2, on Ubuntu (`ci/conformance.sh`): a test of `keptone-tools` that the rust job leaves out for its minutes. The metric is the same number wherever its renders are the same (MATH §16.1), as the portable form makes them on every system, which the rust job's digests check: one system measures it. The independences of MATH §16, of rate, blocks and parts, are tests that the rust job runs.
+6. **conformance**: daily, and whenever started by hand (`.github/workflows/conformance.yml`), the alias metric of each conformance patch that `bench/baselines.toml` measures, at each of its rates, against its baseline there (MATH §16), and the patch's spectra across those rates against the bounds of MATH §16.2, on Ubuntu (`ci/conformance.sh`): a test of `keptone-tools` that the rust job leaves out for its minutes. One system measures it: on every system the tests against references hold the engine to an accuracy at which the metric stays within its tolerance (MATH §16.1). The independences of MATH §16, of rate, blocks and parts, are tests that the rust job runs.
 7. **reuse**: `reuse lint`. **python**: `ruff`.
 
 ## 14. Legal hygiene
@@ -586,7 +584,7 @@ Each milestone ends with its tests green in CI and its docs updated. An item tag
 | M5a | `keptone-rt`, `keptone-host` and `keptone-clap`, a plugin that plays: the parameters, with modulation per note, the state, notes by their identifiers, note expressions, MIDI 1.0 and 2.0 and MPE, the system-exclusive messages of voices and function data, Scala tunings, a memory of voices from which program changes select, 64-bit audio, latency, tail and voice-info, and the parts' channels (§6.4). The engine made real-time: what it computes anew at every sample without need is kept, its results within the same bounds of error (MATH §0.2). The engine refuses `control.glide_s` above 0 until it moves the controllers' positions in lines (MATH §7.1). | clap-validator clean on the three systems; RTSan clean on random sessions; block independence and reproducibility (MATH §0) through the plugin's ABI; at the defaults and 48 kHz, sixteen voices of six sounding operators take at most half the time of one performance core of an i7-1360P. |
 | M5b | The family's performances and system set-ups as parts (§6.4), and the answers to the dump requests for them (§11.2). | They become parts and come back byte for byte. |
 | M6 | `keptone-vst3` and `keptone-auv2` (§7.2). | pluginval at strictness 10 and auval pass. |
-| M7 | `keptone-kernels`: measured vector forms (§10.4), dispatch, SDE tests; CPU budget report. | Contracts met at all levels; engine-level agreement and reproducibility tests pass; measured speedups recorded. |
+| M7 | `keptone-kernels`: measured vector forms (§10.4), dispatch, SDE tests; CPU budget report. | Contracts met at all levels, and the engine's renders within their bounds at each; measured speedups recorded. |
 | M8a | `keptone-platform` + `keptone-render`: windows on four systems; `cpu.rs`, then `d3d11.rs`, `metal.rs`, `vulkan.rs`; device sharing, loss and fallback. | Scene-equivalence tests pass against `cpu.rs`; a test editor opens in Bitwig, REAPER, Logic and Ardour (X11) and as a Wayland floating window; an idle editor draws no frames. |
 | M8b | `keptone-ui`: the editor of `docs/UI.md`, including the graph editor, user graphs (MATH §8.4) with the law of the components that MATH §9.7 leaves silent, and the front panels of the family (UI.md §2.6). | UI.md §8 tests pass; event-sequence fuzzing clean; no RTSan reports with the editor open. |
 | M9a | Voices of the family: what a voice's supplement does (amplitude modulation sensitivity 0–7, the pitch EG's range, velocity switch and rate scaling, the LFO's key trigger, unison and its detune, random pitch, the pitch bend's modes, portamento's steps, the controllers and their biases), fractional scaling and micro tuning, each a law of Keptone's own that keeps what a voice's data means (§6.4). | Every law in MATH with its source, its verify items resolved in `docs/VERIFICATION.md`. |
