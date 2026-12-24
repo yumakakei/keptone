@@ -340,6 +340,21 @@ struct Operator {
     step: f64,
 }
 
+impl Operator {
+    /// That of a voice that has had no note, from an instant on: its phase at 0,
+    /// its envelope at rest, silent, its switch on.
+    fn new(at: Instant) -> Self {
+        Self {
+            phase: Phase::ZERO,
+            envelope: Envelope::new(&RESTING, SILENT, at),
+            offset: None,
+            ramp: None,
+            switch: Ramp::settled(true, at),
+            step: 0.0,
+        }
+    }
+}
+
 /// What moves a voice's pitch: its pitch envelope and its portamento.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Motion {
@@ -350,6 +365,15 @@ struct Motion {
 }
 
 impl Motion {
+    /// That of a voice that has had no note, from an instant on: its pitch
+    /// envelope at rest at its centre, and no glide.
+    fn new(at: Instant) -> Self {
+        Self {
+            envelope: PitchEnvelope::new(&CENTRED, at),
+            portamento: Portamento::Still,
+        }
+    }
+
     /// Its states taken to an instant from where they are, as the walk takes
     /// them within a sample ([`pieces::advance`]).
     fn at(mut self, at: Instant, context: &Context<'_>) -> Self {
@@ -2704,6 +2728,13 @@ impl Record {
         }
     }
 
+    /// Whether it holds nothing that an evaluation takes: the voice sounds
+    /// neither over its sample nor at its instant, and no event there changed
+    /// its evaluation. As such it is as good as opened anew.
+    fn is_empty(&self) -> bool {
+        !(self.sounded || self.sounds || self.fresh || self.plan.is_some() || self.renewed.contains(&true))
+    }
+
     /// Opened for a sample: nothing recorded of it yet.
     fn open(&mut self) {
         self.sounded = false;
@@ -2713,6 +2744,7 @@ impl Record {
         self.renewed.fill(false);
         self.fresh = false;
         self.plan = None;
+        self.fading = None;
     }
 
     /// The jumps of operator k's gain inside its sample, in their order, none
@@ -2829,18 +2861,8 @@ impl Voice {
     /// thread (MATH §13.1), or none where it cannot be had.
     #[must_use]
     pub fn new(operators: usize, max_pieces: u64, terms: usize, steps: u64, depth: usize, at: Instant) -> Option<Self> {
-        let operator = Operator {
-            phase: Phase::ZERO,
-            envelope: Envelope::new(&RESTING, SILENT, at),
-            offset: None,
-            ramp: None,
-            switch: Ramp::settled(true, at),
-            step: 0.0,
-        };
-        let motion = Motion {
-            envelope: PitchEnvelope::new(&CENTRED, at),
-            portamento: Portamento::Still,
-        };
+        let operator = Operator::new(at);
+        let motion = Motion::new(at);
         Some(Self {
             state: State {
                 note: None,
@@ -2876,6 +2898,71 @@ impl Voice {
             loops: Room::new(operators)?,
             discontinuities: Discontinuities::new(operators, max_pieces)?,
         })
+    }
+
+    /// Takes it back to a voice that has had no note, from an instant on, as
+    /// [`Voice::new`] gives it (MATH §0.3).
+    pub fn reset(&mut self, at: Instant) {
+        let Self {
+            state,
+            memory,
+            plans,
+            latest,
+            evaluating,
+            records,
+            outputs,
+            sounding,
+            silent,
+            fading,
+            recorded,
+            evaluated,
+            discontinuities,
+            // Working room, written before it is read.
+            room: _,
+            parts: _,
+            keys: _,
+            ends: _,
+            jets: _,
+            loops: _,
+        } = self;
+        let State {
+            note,
+            transposed,
+            scaling,
+            held,
+            ended,
+            lfo,
+            operators,
+            saved,
+            motion,
+            saved_motion,
+            from,
+            span_parts: _,
+            span_keys: _,
+        } = state;
+        *note = None;
+        *transposed = 0.0;
+        *scaling = 0.0;
+        *held = false;
+        *ended = None;
+        *lfo = None;
+        operators.fill(Operator::new(at));
+        saved.fill(Operator::new(at));
+        *motion = Motion::new(at);
+        *saved_motion = *motion;
+        *from = at;
+        memory.reset();
+        plans.iter_mut().for_each(Plan::clear);
+        *latest = 0;
+        *evaluating = 0;
+        records.iter_mut().for_each(Record::open);
+        outputs.fill(0.0);
+        *sounding = false;
+        *silent = 0.0;
+        *fading = None;
+        *recorded = None;
+        *evaluated = None;
+        discontinuities.clear();
     }
 
     /// The index of an instant's record in its ring.
@@ -3796,6 +3883,25 @@ impl Voice {
             .rev()
             .take(self.records.len())
             .all(|sample| !self.records[self.slot(Instant::at(sample))].sounds)
+    }
+
+    /// Takes up its samples again at an instant after a rest, before the events
+    /// there ([`Voice::rests`]): nothing that it recorded is left to evaluate, so
+    /// that both its last record and its last evaluation are the sample's before,
+    /// from which what its loops feed back follows ([`Voice::jets`]).
+    pub(crate) const fn wake(&mut self, at: Instant) {
+        self.recorded = at.sample().checked_sub(1);
+        self.evaluated = self.recorded;
+    }
+
+    /// Whether each sample from its last evaluation on would leave it as it is
+    /// until an event changes it (MATH §13.4): no record of its ring holds
+    /// anything that an evaluation takes, as none does once its note has ended,
+    /// or it has had none, and its evaluation has come to where it ended, so that
+    /// each evaluation gives 0. Its feedback's states then move by nothing but a
+    /// flush, once.
+    pub(crate) fn rests(&self) -> bool {
+        self.records.iter().all(Record::is_empty)
     }
 
     /// Whether its note has ended at an instant (MATH §13.3): no key or pedal

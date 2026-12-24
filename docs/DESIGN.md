@@ -155,6 +155,8 @@ For each engine sample, voices are processed in **structure-of-arrays** form, wi
 2. Evaluate the SCCs in order, each operator at its own instant: feedback solves (MATH §9) and ADAA operators (MATH §10).
 3. Sum each part's carriers at the output's instant; each part's equaliser and decimators give a host sample every $`M`$ engine samples (MATH §14).
 
+What does not sound costs nothing (MATH §13.4). A slot whose voice's note has ended, once its evaluation has come to that end, takes no part in the loop until an event changes it, so that the loop's work grows with the voices that sound and not with `voice.count`; and while no voice sounds and the output's filters hold 0, the loop passes over the samples up to the next event at once.
+
 Lanes are independent, and a voice's results meet their bounds of error in whichever lane it lands and however many voices are active: the values left over at a row's end, fewer than the lanes, meet the bound that the others meet, whichever form takes them. Sums across voices happen after the lanes, in the order of each part's slots (MATH §13.2). Events split the block at their sample offsets.
 
 Each voice holds the compiled patch of its part, so voices of different parts share the lanes. A batch of lanes runs one instruction sequence, so it holds voices of one graph: voices are grouped by their graph, their part's algorithm or user graph (MATH §8.3, §8.4), when one starts or ends or a part's patch changes, at that event's sample. A voice's result does not depend on its lane, so the grouping changes nothing but the speed. Each part sums its voices in the order of its slots, and the output adds the parts in the order of their indices (MATH §14).

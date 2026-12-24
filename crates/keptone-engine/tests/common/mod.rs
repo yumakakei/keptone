@@ -13,11 +13,15 @@
 //! render them (docs/MATH.md §16); and an operator's offset as changes ramp it
 //! (§4.7), which the suites of the envelope's corners and of a voice's jets
 //! move beside the engine's. [`roundings`] says how far apart two renders of one
-//! signal may lie.
+//! signal may lie, [`beside`] holds two engines of one input to it, [`scales`] draws
+//! such input on the instruments' scales, and [`scenario`] reads that of the exact
+//! values.
 
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
 
+pub mod beside;
 pub mod roundings;
+pub mod scales;
 pub mod scenario;
 
 use keptone_engine::compile::CompiledPart;

@@ -164,6 +164,12 @@ impl Elliptic {
         self.pending = 0.0;
     }
 
+    /// As [`Elliptic::new`] gives it: every state 0, and its next input even.
+    fn reset(&mut self) {
+        self.zero();
+        self.odd_next = false;
+    }
+
     /// Whether every state holds 0.
     fn holds_zero(&self) -> bool {
         self.pending == 0.0
@@ -243,6 +249,13 @@ impl Windowed {
     /// Sets every input it keeps to 0, its phase kept.
     fn zero(&mut self) {
         self.ring.fill(0.0);
+    }
+
+    /// As [`Windowed::new`] gives it: every input 0, and its next even.
+    fn reset(&mut self) {
+        self.zero();
+        self.next = 0;
+        self.odd_next = false;
     }
 
     /// Whether every input it keeps is 0.
@@ -355,6 +368,17 @@ impl Decimators {
             Stages::None => {}
             Stages::Elliptic(stages) => stages.iter_mut().for_each(Elliptic::zero),
             Stages::Windowed(stages) => stages.iter_mut().for_each(Windowed::zero),
+        }
+    }
+
+    /// Takes them back to where they were made: every stage's states 0, as
+    /// [`Decimators::zero`] sets them, and its next input its first, so that
+    /// the next engine sample gives a host sample (MATH §0.3).
+    pub fn reset(&mut self) {
+        match &mut self.stages {
+            Stages::None => {}
+            Stages::Elliptic(stages) => stages.iter_mut().for_each(Elliptic::reset),
+            Stages::Windowed(stages) => stages.iter_mut().for_each(Windowed::reset),
         }
     }
 

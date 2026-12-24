@@ -41,6 +41,10 @@
 //! says, fingered or full time. A part's new compiled patch comes with a block
 //! and takes the part's place at its event's sample, the part's own going back
 //! in its place: the part's voices go on under it as §4.7 and §8.3 say.
+//!
+//! What does not sound costs nothing (§13.4): a slot whose voice's note has
+//! ended rests until an event changes it, and a stretch in which no slot is
+//! awake and the output has given all that it held is passed over at once.
 
 use keptone_math::MinMax;
 use keptone_math::bandlimited::corrections;
@@ -63,6 +67,9 @@ use crate::random::Streams;
 use crate::resample::{Decimators, Design};
 use crate::time::Instant;
 use crate::voice::{Context, Note, Voice, faded};
+
+mod slots;
+use slots::Slots;
 
 /// One of MIDI's 128 keys.
 pub type Key = Index<127>;
@@ -234,6 +241,39 @@ struct Slot {
 }
 
 impl Slot {
+    /// A slot whose voice has had no note.
+    const fn new(voice: Voice) -> Self {
+        Self {
+            voice,
+            identity: None,
+            down: false,
+            sustained: false,
+            started: 0,
+            released: 0,
+            fading: None,
+        }
+    }
+
+    /// Takes it back to [`Slot::new`]'s, from an instant on.
+    fn reset(&mut self, at: Instant) {
+        let Self {
+            voice,
+            identity,
+            down,
+            sustained,
+            started,
+            released,
+            fading,
+        } = self;
+        voice.reset(at);
+        *identity = None;
+        *down = false;
+        *sustained = false;
+        *started = 0;
+        *released = 0;
+        *fading = None;
+    }
+
     /// Whether its voice plays a note that has not ended and that no other
     /// part has taken: one that the pool counts.
     fn playing(&self) -> bool {
@@ -289,6 +329,76 @@ struct Controls {
 }
 
 impl Controls {
+    /// Those of a part whose engine is prepared or reset, from the engine's first
+    /// sample on: its LFO at phase 0, every controller, the bend and the pedals at
+    /// rest, and no note played yet.
+    fn new(compiled: CompiledPart, streams: Streams, configuration: &Configuration) -> Self {
+        let none = Limited {
+            value: 0.0,
+            on_scale: 0.0,
+        };
+        let mut controls = Self {
+            lfo: Lfo::new(
+                Instant::at(0),
+                compiled.patch.lfo.speed,
+                configuration.sample_rate,
+                streams.part,
+                0,
+            ),
+            compiled,
+            streams,
+            positions: [0.0; 4],
+            pitch: none,
+            amplitude: none,
+            bias: none,
+            position: 0.0,
+            bend: 0.0,
+            sustain: false,
+            last: None,
+            notes: 0,
+            foot: false,
+            previous: None,
+        };
+        controls.settle();
+        controls
+    }
+
+    /// Takes them back to [`Controls::new`]'s, the compiled part as it is.
+    fn reset(&mut self, configuration: &Configuration) {
+        let Self {
+            compiled,
+            lfo,
+            streams,
+            positions,
+            position,
+            sustain,
+            last,
+            notes,
+            foot,
+            previous,
+            // What the positions give, settled below.
+            pitch: _,
+            amplitude: _,
+            bias: _,
+            bend: _,
+        } = self;
+        *lfo = Lfo::new(
+            Instant::at(0),
+            compiled.patch.lfo.speed,
+            configuration.sample_rate,
+            streams.part,
+            0,
+        );
+        *positions = [0.0; 4];
+        *position = 0.0;
+        *sustain = false;
+        *last = None;
+        *notes = 0;
+        *foot = false;
+        *previous = None;
+        self.settle();
+    }
+
     /// A key after the patch's transposition and the part's note shift (MATH
     /// §2.1), as its voices take it.
     fn transposed(&self, key: u8, configuration: &Configuration) -> f64 {
@@ -523,8 +633,8 @@ fn ring(design: &Design, reach: usize) -> Result<usize, Refusal> {
 struct PartState {
     /// What it keeps beside its slots.
     controls: Controls,
-    /// Its slots, `voice.count` of them.
-    slots: Vec<Slot>,
+    /// Its slots, `voice.count` of them, and those that are awake.
+    slots: Slots,
     /// The keys that it holds while it plays mono.
     mono: Mono,
     /// Its output's filters.
@@ -541,6 +651,32 @@ struct PartState {
 }
 
 impl PartState {
+    /// Takes it back to where its preparation left it, its compiled part as it
+    /// is (MATH §0.3).
+    fn reset(&mut self, configuration: &Configuration) {
+        let Self {
+            controls,
+            slots,
+            mono,
+            output,
+            sums,
+            residuals,
+            jets,
+        } = self;
+        controls.reset(configuration);
+        slots.reset(Instant::at(0));
+        mono.keys.clear();
+        mono.up = None;
+        mono.sounding = None;
+        output.equaliser.zero();
+        output.decimators.reset();
+        output.silent = 0.0;
+        sums.fill(Sum::NONE);
+        residuals.values.fill(0.0);
+        residuals.until = None;
+        jets.fill(None);
+    }
+
     /// Its voices' sum at one of the last instants that it holds, none where it
     /// holds none.
     fn sum(&self, sample: u64) -> Option<&Sum> {
@@ -641,7 +777,7 @@ fn zeros<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Refusal> {
 /// note and its room for so many Kapteyn coefficients and substeps and the
 /// records of so many samples (MATH §10.5, §13.1): [`Refusal::Memory`] where
 /// the memory cannot be had.
-fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) -> Result<Vec<Slot>, Refusal> {
+fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) -> Result<Slots, Refusal> {
     let mut slots = Vec::new();
     slots
         .try_reserve_exact(configuration.voice_count)
@@ -656,17 +792,9 @@ fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) 
             Instant::at(0),
         )
         .ok_or(Refusal::Memory)?;
-        slots.push(Slot {
-            voice,
-            identity: None,
-            down: false,
-            sustained: false,
-            started: 0,
-            released: 0,
-            fading: None,
-        });
+        slots.push(Slot::new(voice));
     }
-    Ok(slots)
+    Slots::new(slots)
 }
 
 /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
@@ -781,35 +909,8 @@ impl Engine {
                 None => CompiledPart::new(&part::Part::initial(index == 0), &configuration),
             };
             let streams = Streams::of(configuration.lfo_seed, u64::try_from(index).unwrap_or(u64::MAX));
-            let lfo = Lfo::new(
-                Instant::at(0),
-                compiled.patch.lfo.speed,
-                configuration.sample_rate,
-                streams.part,
-                0,
-            );
             let slots = slots(&configuration, terms, steps, depth)?;
-            let none = Limited {
-                value: 0.0,
-                on_scale: 0.0,
-            };
-            let mut controls = Controls {
-                compiled,
-                lfo,
-                streams,
-                positions: [0.0; 4],
-                pitch: none,
-                amplitude: none,
-                bias: none,
-                position: 0.0,
-                bend: 0.0,
-                sustain: false,
-                last: None,
-                notes: 0,
-                foot: false,
-                previous: None,
-            };
-            controls.settle();
+            let controls = Controls::new(compiled, streams, &configuration);
             let mut keys = Vec::new();
             keys.try_reserve_exact(256 * 128).map_err(|_| Refusal::Memory)?;
             let mono = Mono {
@@ -855,6 +956,37 @@ impl Engine {
         })
     }
 
+    /// Takes it back to where its preparation left it (MATH §0.3): its first
+    /// sample to come, no voice sounding and nothing left to sound, every
+    /// controller at rest, its LFOs and its random streams at their start, with
+    /// the parts, the master tune and the configuration as they are, so that it
+    /// renders what an engine just prepared with them does. It allocates and
+    /// frees nothing: a host may ask for it on the audio thread.
+    pub fn reset(&mut self) {
+        let Self {
+            configuration,
+            parts,
+            sample,
+            host,
+            pool,
+            order,
+            shared: _,
+            latency: _,
+            delay: _,
+            idle: _,
+            design: _,
+            master_tune: _,
+            entries: _,
+        } = self;
+        for part in parts.iter_mut() {
+            part.reset(configuration);
+        }
+        *sample = 0;
+        *host = 0;
+        *pool = 0;
+        *order = 0;
+    }
+
     /// Its configuration.
     #[must_use]
     pub const fn configuration(&self) -> &Configuration {
@@ -893,13 +1025,32 @@ impl Engine {
         self.parts.iter().all(|part| {
             part.output.equaliser.holds_zero()
                 && part.output.decimators.holds_zero()
-                && part.slots.iter().all(|slot| slot.voice.quiet())
+                && (part.slots.rest() || part.slots.iter().all(|slot| slot.voice.quiet()))
                 && (next.unwrap_or(0)..self.sample).all(|sample| !part.sum(sample).is_some_and(|sum| sum.sounds))
                 && part
                     .residuals
                     .until
                     .is_none_or(|until| next.is_some_and(|next| until < next))
         })
+    }
+
+    /// How many of a part's slots are awake (MATH §13.4), as MATH §16's suites
+    /// read it: those whose voices sound or have yet to be evaluated where they
+    /// did, and those that the last sample's events changed; 0 beyond the parts.
+    #[must_use]
+    pub fn awake(&self, part: usize) -> usize {
+        self.parts.get(part).map_or(0, |part| part.slots.awake())
+    }
+
+    /// Lets go of what it keeps from one sample to the next only so as not to
+    /// compute it again, which changes nothing that it gives: every slot is
+    /// awake until its next sample. MATH §16's suites compare an engine with
+    /// one that forgets before its samples.
+    pub fn forget(&mut self) {
+        let at = Instant::at(self.sample);
+        for part in &mut self.parts {
+            part.slots.rouse(at);
+        }
     }
 
     /// How many voices sound, as the pool of MATH §13.1 counts them: those
@@ -953,13 +1104,36 @@ impl Engine {
     /// whose notes have ended there end (MATH §13.3), the events act, the
     /// output is taken, and the tiny states are flushed (§13.4): a voice that
     /// ends between two samples is free for the notes of the first sample
-    /// after it, at every rate.
+    /// after it, at every rate. Host samples up to the next event in which
+    /// nothing sounds and the output holds nothing are 0, which computing each
+    /// of them would give (§13.4), and are passed over together.
     pub fn render(&mut self, events: &[Event], patches: &mut [CompiledPart], outputs: &mut [&mut [f64]]) {
         let length = outputs.iter().map(|channel| channel.len()).min().unwrap_or(0);
         let factor = 1_u64.checked_shl(self.configuration.stages).unwrap_or(u64::MAX);
+        let channels = match self.configuration.channels {
+            Channels::Stereo => 2,
+            Channels::Mono => 1,
+        };
         let mut next = 0;
-        for index in 0..length {
+        let mut index = 0;
+        while index < length {
             let last = index + 1 == length;
+            // The host sample at which the next event acts, the block's last
+            // where it lies beyond the block, and the block's end where none
+            // is left.
+            let until = events.get(next).map_or(length, |event| {
+                usize::try_from(event.offset).map_or(length - 1, |offset| offset.min(length - 1))
+            });
+            if until > index && self.rests() {
+                for channel in outputs.iter_mut().take(channels) {
+                    if let Some(silence) = channel.get_mut(index..until) {
+                        silence.fill(0.0);
+                    }
+                }
+                self.pass(until - index);
+                index = until;
+                continue;
+            }
             let target = self.host.saturating_mul(factor);
             let value = loop {
                 let at = Instant::at(self.sample);
@@ -989,17 +1163,33 @@ impl Engine {
                     break value;
                 }
             };
-            let channels = match self.configuration.channels {
-                Channels::Stereo => 2,
-                Channels::Mono => 1,
-            };
             for channel in outputs.iter_mut().take(channels) {
                 if let Some(slot) = channel.get_mut(index) {
                     *slot = value;
                 }
             }
             self.host = self.host.saturating_add(1);
+            index += 1;
         }
+    }
+
+    /// Whether nothing of it moves but the count of its samples, and its
+    /// output gives 0, until an event comes (MATH §13.4): every slot of every
+    /// part rests and its output gives nothing more ([`Engine::quiet`]).
+    fn rests(&self) -> bool {
+        self.parts.iter().all(|part| part.slots.rest()) && self.quiet()
+    }
+
+    /// Passes over so many host samples in which nothing of it moves but the
+    /// count of its samples ([`Engine::rests`]): M engine samples for each, after
+    /// which its decimators' next input is the one that it was. Its parts' counts
+    /// of silent samples stay where they are: what they would set to 0 holds 0
+    /// already.
+    fn pass(&mut self, samples: usize) {
+        let samples = u64::try_from(samples).unwrap_or(u64::MAX);
+        let factor = 1_u64.checked_shl(self.configuration.stages).unwrap_or(u64::MAX);
+        self.host = self.host.saturating_add(samples);
+        self.sample = self.sample.saturating_add(samples.saturating_mul(factor));
     }
 
     /// Every voice that sounds, its fading ones included, integrates the
@@ -1023,12 +1213,12 @@ impl Engine {
                 ..
             } = part;
             let context = controls.context(configuration, shared, *master_tune);
-            for slot in slots.iter_mut() {
+            slots.each(|_, slot| {
                 slot.voice.advance(from, &context);
                 for &(at, jumps) in slot.voice.found() {
                     residuals.add(at, jumps, entries);
                 }
-            }
+            });
         }
     }
 
@@ -1047,9 +1237,12 @@ impl Engine {
                 controls, slots, jets, ..
             } = part;
             let context = controls.context(configuration, shared, *master_tune);
-            for (slot, jet) in slots.iter_mut().zip(jets.iter_mut()) {
-                *jet = slot.voice.jets(at, &context);
-            }
+            jets.fill(Some(Jet::ZERO));
+            slots.each(|index, slot| {
+                if let Some(jet) = jets.get_mut(index) {
+                    *jet = slot.voice.jets(at, &context);
+                }
+            });
         }
     }
 
@@ -1076,14 +1269,15 @@ impl Engine {
                 ..
             } = part;
             let context = controls.context(configuration, shared, *master_tune);
-            for (slot, before) in slots.iter_mut().zip(jets.iter()) {
-                if let (Some(before), Some(after)) = (*before, slot.voice.jets(at, &context)) {
+            slots.each(|index, slot| {
+                let before = jets.get(index).copied().flatten();
+                if let (Some(before), Some(after)) = (before, slot.voice.jets(at, &context)) {
                     let jumps = after - before;
                     if jumps != Jet::ZERO {
                         residuals.add(at, jumps, entries);
                     }
                 }
-            }
+            });
         }
     }
 
@@ -1174,11 +1368,12 @@ impl Engine {
                         controls, slots, mono, ..
                     } = part;
                     let context = controls.context(configuration, shared, *master_tune);
-                    for slot in slots.iter_mut() {
+                    // A slot that plays is awake.
+                    slots.each(|_, slot| {
                         if slot.playing() && slot.identity.is_some_and(|note| note.named(channel, key.get(), id)) {
                             slot.voice.set_per_note(keys, &context);
                         }
-                    }
+                    });
                     for held in &mut mono.keys {
                         if held.identity.named(channel, key.get(), id) {
                             held.per_note = keys;
@@ -1227,8 +1422,13 @@ impl Engine {
             bend: before.3,
             ..new
         };
-        for slot in slots.iter_mut() {
-            slot.voice.change(at, &previous, &new);
+        // A voice that has had no note takes nothing of it.
+        for index in 0..slots.len() {
+            if slots[index].voice.note().is_some()
+                && let Some(slot) = slots.wake(index, at)
+            {
+                slot.voice.change(at, &previous, &new);
+            }
         }
         if switched {
             for slot in 0..self.parts[part].slots.len() {
@@ -1309,9 +1509,10 @@ impl Engine {
             });
         }
         let context = controls.context(configuration, shared, *master_tune);
-        for (other, held) in slots.iter_mut().enumerate() {
+        for other in (0..slots.len()).filter(|&other| other != slot) {
+            let held = &slots[other];
             let up = held.voice.note().is_some() && held.fading.is_none() && !(held.playing() && held.down);
-            if other != slot && up {
+            if up && let Some(held) = slots.wake(other, at) {
                 let portamento = moved(function, configuration, at, &held.voice, &context, target);
                 held.voice.retarget(at, f64::from(key), None, portamento, &context);
             }
@@ -1408,7 +1609,9 @@ impl Engine {
             let context = state
                 .controls
                 .context(&self.configuration, &self.shared, self.master_tune);
-            state.slots[slot].voice.set_per_note(held.per_note, &context);
+            if let Some(slot) = state.slots.wake(slot, at) {
+                slot.voice.set_per_note(held.per_note, &context);
+            }
         } else {
             let portamento = self.mono_glide(part, identity.key, false, at);
             let Self {
@@ -1420,11 +1623,12 @@ impl Engine {
             } = self;
             let PartState { controls, slots, .. } = &mut parts[part];
             let context = controls.context(configuration, shared, *master_tune);
-            let first = &mut slots[0];
-            first
-                .voice
-                .retarget(at, f64::from(identity.key), Some(held.per_note), portamento, &context);
-            first.identity = Some(identity);
+            if let Some(first) = slots.wake(0, at) {
+                first
+                    .voice
+                    .retarget(at, f64::from(identity.key), Some(held.per_note), portamento, &context);
+                first.identity = Some(identity);
+            }
         }
         self.parts[part].mono.sounding = Some(identity);
     }
@@ -1506,7 +1710,9 @@ impl Engine {
         }
         let nth = controls.notes;
         let context = controls.context(configuration, shared, *master_tune);
-        let held = &mut slots[slot];
+        let Some(held) = slots.wake(slot, at) else {
+            return;
+        };
         let note = Note {
             key: f64::from(identity.key),
             velocity,
@@ -1562,7 +1768,7 @@ impl Engine {
     /// its note's, so that a mono part has then no key that sounds.
     fn fade(&mut self, part: usize, slot: usize, at: Instant) {
         let state = &mut self.parts[part];
-        if let Some(held) = state.slots.get_mut(slot) {
+        if let Some(held) = state.slots.wake(slot, at) {
             held.fading = Some(at);
             held.voice.fade(at);
         }
@@ -1645,7 +1851,9 @@ impl Engine {
             ..
         } = self;
         let PartState { controls, slots, .. } = &mut parts[part];
-        let held = &mut slots[slot];
+        let Some(held) = slots.wake(slot, at) else {
+            return;
+        };
         held.down = false;
         held.released = *order;
         *order = order.saturating_add(1);
@@ -1673,10 +1881,13 @@ impl Engine {
             return;
         }
         let context = controls.context(configuration, shared, *master_tune);
-        for held in slots.iter_mut().filter(|slot| slot.sustained) {
-            held.sustained = false;
-            held.voice.key_off(at, &context);
-        }
+        // A slot that the pedal holds is awake.
+        slots.each(|_, held| {
+            if held.sustained {
+                held.sustained = false;
+                held.voice.key_off(at, &context);
+            }
+        });
     }
 
     /// The output at an engine sample's instant after its events (MATH §10.5,
@@ -1720,14 +1931,14 @@ impl Engine {
             // The voices at the instant at which they are evaluated.
             let instant = if sums.is_empty() { evaluated } else { Some(at) };
             let mut now = Sum::NONE;
-            for slot in slots.iter_mut() {
+            slots.each(|_, slot| {
                 slot.voice.record(at, &context);
                 if let Some(instant) = instant {
                     now.value = finite(now.value + slot.voice.evaluate(instant, &context));
                 }
                 now.silent &= slot.voice.silent();
                 now.sounds |= slot.voice.sounded();
-            }
+            });
             if let Some(slot) = place(sums.len(), at.sample()).and_then(|index| sums.get_mut(index)) {
                 *slot = now;
                 now = evaluated.map_or(Sum::NONE, |evaluated| {
@@ -1770,7 +1981,7 @@ impl Engine {
         for part in parts.iter_mut() {
             let PartState { controls, slots, .. } = part;
             let context = controls.context(configuration, shared, *master_tune);
-            for slot in slots.iter_mut() {
+            slots.each(|_, slot| {
                 if let Some(start) = slot.fading {
                     if faded(start, at, glide) <= 0.0 || slot.voice.ended(at, &context) {
                         slot.voice.end(at);
@@ -1782,20 +1993,22 @@ impl Engine {
                     slot.sustained = false;
                     *pool = pool.saturating_sub(1);
                 }
-            }
+            });
         }
     }
 
     /// At every sample, after its output, the voices' feedback states below
     /// `engine.flush_below`, 2⁻⁵⁰⁰ by default, are set to 0 (MATH §13.4), so
     /// that none keeps a subnormal from one sample to the next, however fast it
-    /// decays.
+    /// decays; and the slots whose voices have nothing left to do rest from
+    /// here on, their states flushed.
     fn flush(&mut self) {
         let below = self.configuration.flush_below;
         for part in &mut self.parts {
-            for slot in &mut part.slots {
+            part.slots.settle(|slot| {
                 slot.voice.flush(below);
-            }
+                slot.voice.rests()
+            });
         }
     }
 }

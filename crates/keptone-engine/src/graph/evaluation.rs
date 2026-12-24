@@ -766,6 +766,30 @@ impl Plan {
             && other.gives.len() <= self.gives.capacity()
     }
 
+    /// Takes it back to [`Plan::room`]'s: no graph, its room kept.
+    pub fn clear(&mut self) {
+        let Self {
+            stages,
+            members,
+            modulators,
+            runs,
+            carriers,
+            evaluations,
+            takes,
+            gives,
+            kernel,
+        } = self;
+        stages.clear();
+        members.clear();
+        modulators.clear();
+        runs.clear();
+        carriers.clear();
+        evaluations.clear();
+        takes.clear();
+        gives.clear();
+        *kernel = POINT;
+    }
+
     /// Copies another plan into its own room, neither allocating nor freeing
     /// memory, and tells whether it did: false, and nothing copied, where its
     /// room does not hold the other ([`Plan::has_room_for`]).
@@ -2690,6 +2714,51 @@ impl Memory {
             depth: depth.max(1),
             pass: 0,
         })
+    }
+
+    /// Takes it back to where it was made, as [`Memory::new`] gives it: every
+    /// state 0, every stage fresh, and no kernel under way (MATH §0.3).
+    pub fn reset(&mut self) {
+        let Self {
+            lagged,
+            before,
+            fresh,
+            lagging,
+            // Working room, written before it is read.
+            scratch: _,
+            slopes: _,
+            from: _,
+            to: _,
+            reached,
+            inside,
+            mu,
+            start,
+            side,
+            restart,
+            points,
+            beta,
+            kappa,
+            outer,
+            steady,
+            split,
+            partial,
+            last,
+            history,
+            depth: _,
+            pass,
+        } = self;
+        for states in [lagged, before, mu, start, points, beta, kappa, outer, partial, last] {
+            states.fill(0.0);
+        }
+        for flags in [lagging, restart, steady, split] {
+            flags.fill(false);
+        }
+        fresh.fill(true);
+        reached.fill((0, 0.0));
+        inside.fill(None);
+        side.fill((0.0, 0.0));
+        history.fill((0.0, 0.0));
+        *pass = 0;
     }
 
     /// Whether it holds so many operators.

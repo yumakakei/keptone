@@ -144,10 +144,11 @@ impl Equaliser {
         sum
     }
 
-    /// Sets every input that it keeps to 0 (MATH §13.4).
+    /// Sets every input that it keeps to 0 (MATH §13.4), as it was made, at rest.
     pub fn zero(&mut self) {
         if let Some(filter) = &mut self.filter {
             filter.ring.fill(0.0);
+            filter.next = 0;
         }
     }
 
