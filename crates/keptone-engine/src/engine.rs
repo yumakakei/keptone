@@ -2538,8 +2538,10 @@ impl Engine {
     /// the voice's last pitch while the foot switch is on; a second key sets
     /// the legato's direction, up where it lies at or above the first, and
     /// sounds; a further key sounds where it lies at or above the sounding one
-    /// while the legato goes up, and below it while it goes down; each change
-    /// of the sounding key while keys are held a legato, without a key event.
+    /// while the legato goes up, and below it while it goes down, and where it
+    /// is the sounding one pressed again, so that the voice always plays a note
+    /// whose key is held; each change of the sounding key while keys are held a
+    /// legato, without a key event.
     fn mono_on(
         &mut self,
         part: usize,
@@ -2562,8 +2564,10 @@ impl Engine {
             true
         } else {
             sounding.is_none_or(|sounding| {
-                let sounding = self.key(&sounding, caller);
-                self.parts[part].mono.prefers(key, sounding)
+                sounding.again(&note) || {
+                    let sounding = self.key(&sounding, caller);
+                    self.parts[part].mono.prefers(key, sounding)
+                }
             })
         };
         if sounds {

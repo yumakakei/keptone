@@ -345,6 +345,74 @@ fn a_mono_part_s_choked_key_leaves_its_voice_to_the_next() {
 }
 
 #[test]
+fn a_mono_part_s_sounding_key_pressed_again_plays_on_as_its_new_note() {
+    // Three keys with the legato's direction down and up, the last of which sounds, then that
+    // key pressed again, without an identifier: the voice goes on at the same pitch, as the
+    // new note, and the one before has ended.
+    let choke = |id| Kind::Choke {
+        notes: Notes {
+            id: Some(id),
+            ..Notes::ALL
+        },
+    };
+    for keys in [[67, 64, 60], [60, 64, 67]] {
+        let mut engine = prepared(&[], &[mono()]);
+        let events = [
+            (0, on(0, keys[0], 100.0, Some(0))),
+            (100, on(0, keys[1], 100.0, Some(1))),
+            (200, on(0, keys[2], 100.0, Some(2))),
+        ];
+        play(&mut engine, &events, 300, || 64);
+        let before = voice(&engine, 0).note().map(|note| note.key);
+        assert_eq!(before, Some(f64::from(keys[2])));
+        let (_, ends) = play(&mut engine, &[(300, on(0, keys[2], 100.0, None))], 10, || 10);
+        assert_eq!(ids(&ends), [(300, Some(2))], "{keys:?}");
+        assert_eq!(voice(&engine, 0).note().map(|note| note.key), before);
+        // A choke of the note that has ended reaches nothing, and one of the new note leaves
+        // the voice to the next key.
+        let (_, ends) = play(&mut engine, &[(310, choke(2))], 10, || 10);
+        assert!(ends.is_empty() && !engine.fading(0, 0), "{keys:?}");
+        let named = Kind::Choke {
+            notes: Notes::on(0, key(keys[2])),
+        };
+        let (_, ends) = play(&mut engine, &[(320, named)], 10, || 10);
+        assert_eq!(ids(&ends), [(320, None)], "{keys:?}");
+        assert!(!engine.fading(0, 0) && voice(&engine, 0).held());
+        assert_eq!(voice(&engine, 0).note().map(|note| note.key), Some(f64::from(keys[1])));
+    }
+}
+
+#[test]
+fn a_key_layered_on_a_mono_part_s_sounding_one_sounds_by_the_direction_alone() {
+    // The key that sounds, pressed again with another identifier, is held beside it: it sounds
+    // where the direction is up, being at the sounding one, and not where it is down. What
+    // moves a note by its identifier tells which the voice plays.
+    for (keys, plays) in [([67, 64, 60], 2), ([60, 64, 67], 3)] {
+        let mut engine = prepared(&[], &[mono()]);
+        let events = [
+            (0, on(0, keys[0], 100.0, Some(0))),
+            (100, on(0, keys[1], 100.0, Some(1))),
+            (200, on(0, keys[2], 100.0, Some(2))),
+            (300, on(0, keys[2], 100.0, Some(3))),
+        ];
+        let (_, ends) = play(&mut engine, &events, 310, || 64);
+        assert!(ends.is_empty(), "{keys:?}");
+        for (at, id, own) in [(310, 5 - plays, 0.0), (320, plays, 0.5)] {
+            let moved = Kind::PerNote {
+                notes: Notes {
+                    id: Some(id),
+                    ..Notes::ALL
+                },
+                keys: 0.5,
+            };
+            play(&mut engine, &[(at, moved)], 10, || 10);
+            let note = voice(&engine, 0).note().expect("a note");
+            assert_eq!(note.per_note.to_bits(), f64::to_bits(own), "{keys:?}, {id}");
+        }
+    }
+}
+
+#[test]
 fn a_choke_reaches_the_voices_that_a_part_had_before_it_played_mono() {
     // Two voices of a poly part release as it turns mono; the choke of the second leaves
     // the first, and the key that the part then holds and sounds, as they are.
@@ -671,6 +739,8 @@ impl Model {
             let (of, at, with) = notes[other];
             (of, at) != (channel, number) || (id.is_some() && with.is_some() && id != with)
         });
+        // The key that sounds, pressed again, goes on as the note that pressed it.
+        let again = self.sounds.is_some_and(|sounding| !self.held.contains(&sounding));
         self.held.push(note);
         let sounds = match (self.held.len(), self.sounds) {
             (1, _) => {
@@ -682,6 +752,7 @@ impl Model {
                 true
             }
             (_, None) => true,
+            _ if again => true,
             (_, Some(sounding)) => match self.up {
                 Some(true) => number >= notes[sounding].1,
                 Some(false) => number < notes[sounding].1,
