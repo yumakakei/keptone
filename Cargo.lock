@@ -23,8 +23,10 @@ name = "keptone-host"
 version = "0.1.0"
 dependencies = [
  "keptone-engine",
+ "keptone-math",
  "keptone-model",
  "keptone-rt",
+ "keptone-sys",
 ]
 
 [[package]]

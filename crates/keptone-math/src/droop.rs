@@ -19,7 +19,7 @@
 
 use core::f64::consts::{LN_2, LN_10, LOG2_E, TAU};
 
-use crate::{MinMax, cos2pi, cosines, exp2, exp2m1, kapteyn, log2, log2p1, sinc};
+use crate::{MinMax, cos2pi, cosines, exp2, exp2m1, kapteyn, log2, log2p1, room, sinc};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -160,13 +160,11 @@ pub fn coefficients(values: &[f64]) -> Option<Vec<f64>> {
     }
     let period = n.checked_mul(2)?;
     let turns = whole_f64(period);
-    let mut table = Vec::new();
-    table.try_reserve_exact(period).ok()?;
+    let mut table = room::empty(period)?;
     for m in 0..period {
         table.push(cos2pi(whole_f64(m) / turns));
     }
-    let mut out = Vec::new();
-    out.try_reserve_exact(n.checked_add(1)?).ok()?;
+    let mut out = room::empty(n.checked_add(1)?)?;
     let scale = whole_f64(n);
     for k in 0..=n {
         let (mut sum, mut m) = (0.0_f64, 0_usize);
@@ -535,8 +533,7 @@ impl Recurrence {
         if !coefficients.iter().all(|c| c.is_finite()) {
             return None;
         }
-        let mut weights = Vec::new();
-        weights.try_reserve_exact(coefficients.len() - 1).ok()?;
+        let mut weights = room::empty(coefficients.len() - 1)?;
         for (k, &c) in coefficients.iter().enumerate().skip(1) {
             weights.push(2.0 * whole_f64(k) * c);
         }
@@ -624,8 +621,7 @@ fn valid(passband: f64, order: u32, cap: f64) -> bool {
 
 /// The N + 1 values of the function [`fitted`] at tⱼ = j/(2N).
 fn values(n: usize, passband: f64, order: u32, cap: f64) -> Option<Vec<f64>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(n.checked_add(1)?).ok()?;
+    let mut out = room::empty(n.checked_add(1)?)?;
     let period = whole_f64(n.checked_mul(2)?);
     for j in 0..=n {
         out.push(fitted(whole_f64(j) / period, passband, order, cap));

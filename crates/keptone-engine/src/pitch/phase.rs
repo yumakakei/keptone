@@ -24,6 +24,7 @@ use core::f64::consts::LN_2;
 
 use keptone_math::eft::{two_product, two_sum};
 use keptone_math::quadrature::{HIGHEST, Rule};
+use keptone_math::room::filled;
 use keptone_math::{MinMax, exp2, exp2m1, lanes};
 
 use super::HIGHEST_PITCH;
@@ -61,21 +62,13 @@ pub(crate) struct Falls {
     parts: Vec<f64>,
 }
 
-/// A row of so many numbers, none where its memory cannot be had.
-fn row(count: usize) -> Option<Vec<f64>> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(count).ok()?;
-    values.resize(count, 0.0);
-    Some(values)
-}
-
 impl Falls {
     /// Room for so many lines.
     pub(crate) fn new(count: usize) -> Option<Self> {
         Some(Self {
-            means: row(count)?,
-            wholes: row(count)?,
-            parts: row(count)?,
+            means: filled(count, 0.0)?,
+            wholes: filled(count, 0.0)?,
+            parts: filled(count, 0.0)?,
         })
     }
 
@@ -109,9 +102,9 @@ impl Work {
     /// Room for so many samples, none where the memory cannot be had.
     pub(crate) fn new(count: usize) -> Option<Self> {
         Some(Self {
-            exponents: row(count.checked_mul(HIGHEST)?)?,
-            octaves: row(count)?,
-            sums: row(count)?,
+            exponents: filled(count.checked_mul(HIGHEST)?, 0.0)?,
+            octaves: filled(count, 0.0)?,
+            sums: filled(count, 0.0)?,
         })
     }
 }

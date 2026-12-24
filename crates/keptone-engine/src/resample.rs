@@ -30,7 +30,7 @@
 use core::f64::consts::TAU;
 
 use keptone_math::eft::two_product;
-use keptone_math::{cos2pi, droop, halfband, kaiser, sin2pi, sinc};
+use keptone_math::{cos2pi, droop, halfband, kaiser, room, sin2pi, sinc};
 
 use crate::binary64::{finite, scaled};
 use crate::configuration::{Configuration, Filter, Refusal};
@@ -120,11 +120,9 @@ impl Elliptic {
             input: 0.0,
             output: 0.0,
         };
-        let mut even = Vec::new();
-        even.try_reserve_exact(coefficients.len().div_ceil(2)).ok()?;
+        let mut even = room::empty(coefficients.len().div_ceil(2))?;
         even.extend(coefficients.iter().step_by(2).map(section));
-        let mut odd = Vec::new();
-        odd.try_reserve_exact(coefficients.len() / 2).ok()?;
+        let mut odd = room::empty(coefficients.len() / 2)?;
         odd.extend(coefficients.iter().skip(1).step_by(2).map(section));
         Some(Self {
             even,
@@ -206,15 +204,9 @@ impl Windowed {
     /// cannot be had or where it has no tap.
     fn new(taps: &[f64]) -> Option<Self> {
         let length = taps.len().checked_sub(1)?.checked_mul(2)?.checked_add(1)?;
-        let mut kept = Vec::new();
-        kept.try_reserve_exact(taps.len()).ok()?;
-        kept.extend_from_slice(taps);
-        let mut ring = Vec::new();
-        ring.try_reserve_exact(length).ok()?;
-        ring.resize(length, 0.0);
         Some(Self {
-            taps: kept,
-            ring,
+            taps: room::copy(taps)?,
+            ring: room::filled(length, 0.0)?,
             next: 0,
             odd_next: false,
         })
@@ -304,8 +296,7 @@ impl Decimators {
         if stages.is_empty() {
             return Some(Self::none());
         }
-        let mut built = Vec::new();
-        built.try_reserve_exact(stages.len()).ok()?;
+        let mut built = room::empty(stages.len())?;
         for coefficients in stages {
             built.push(Elliptic::new(coefficients)?);
         }
@@ -330,8 +321,7 @@ impl Decimators {
         if stages.len() == 0 {
             return Some(Self::none());
         }
-        let mut built = Vec::new();
-        built.try_reserve_exact(stages.len()).ok()?;
+        let mut built = room::empty(stages.len())?;
         for taps in stages {
             built.push(Windowed::new(taps)?);
         }

@@ -21,6 +21,7 @@ use crate::MinMax;
 use crate::exponential::{exp2, exp2m1};
 use crate::logarithm::{log2, log2p1};
 use crate::products;
+use crate::room;
 use crate::trig::{cos2pi, sin2pi};
 
 /// (π log₂ e)², correctly rounded: log₂ q · log₂ q′ for the nomes q and q′ of
@@ -189,8 +190,7 @@ pub fn coefficients(passband: f64, order: u64) -> Option<Vec<f64>> {
         return None;
     }
     let count = usize::try_from((order - 1) / 2).ok()?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(count).ok()?;
+    let mut out = room::empty(count)?;
     let size = u128::from(order);
     let exponent = -log2(stage.nome);
     let factor = if stage.complementary {
@@ -435,10 +435,9 @@ fn response_bound(n: usize) -> f64 {
 #[must_use]
 pub fn cascade(host_rate: f64, stages: u32, passband: f64, attenuation: f64) -> Option<Cascade> {
     let mut out = Cascade {
-        stages: Vec::new(),
+        stages: room::empty(usize::try_from(stages).ok()?)?,
         delay: 0.0,
     };
-    out.stages.try_reserve_exact(usize::try_from(stages).ok()?).ok()?;
     for j in 1..=stages {
         let ratio = exp2(f64::from(stages - j + 1));
         let p = passband / (host_rate * ratio);

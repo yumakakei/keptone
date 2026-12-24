@@ -17,6 +17,7 @@
 //! at its key-on. A supplement and a fractional scaling are held by the patch
 //! and not heard until their laws are written (MATH §13.5, DESIGN §16).
 
+use keptone_math::room;
 use keptone_model::function::{Controller, Function, Polyphony, PortamentoMode};
 use keptone_model::graph::Graph;
 use keptone_model::part::{KeyFilter, NoteLimit, Part};
@@ -250,8 +251,7 @@ impl CompiledPatch {
     /// A copy with room for every patch of its configuration, or none where the memory
     /// cannot be had.
     pub(crate) fn copied(&self, configuration: &Configuration) -> Option<Self> {
-        let mut operators = Vec::new();
-        operators.try_reserve_exact(configuration.operators).ok()?;
+        let mut operators = room::empty(configuration.operators)?;
         operators.extend_from_slice(&self.operators);
         let mut plan = Plan::room(configuration.operators)?;
         plan.copy_from(&self.plan).then_some(Self {

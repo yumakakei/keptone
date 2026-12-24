@@ -13,6 +13,8 @@
 
 use std::collections::VecDeque;
 
+use keptone_math::room::empty;
+
 use crate::binary64::{count_f64, finite};
 
 /// The line by which a number goes from a host sample on.
@@ -52,10 +54,7 @@ impl Lines {
     /// A number that holds still, with room for a line at each of so many host samples after
     /// the output's instant; none where the memory cannot be had.
     pub(super) fn new(number: f64, length: f64, latency: u64) -> Option<Self> {
-        let mut lines = VecDeque::new();
-        lines
-            .try_reserve_exact(usize::try_from(latency).ok()?.checked_add(2)?)
-            .ok()?;
+        let mut lines = VecDeque::from(empty(usize::try_from(latency).ok()?.checked_add(2)?)?);
         lines.push_back(Line {
             start: 0,
             from: number,

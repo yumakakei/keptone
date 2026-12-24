@@ -64,6 +64,7 @@ mod path;
 
 use keptone_math::eft::two_product;
 use keptone_math::quadrature::{HIGHEST, Rule};
+use keptone_math::room::empty;
 use keptone_math::{MinMax, cos2pi, exp2, exp2m1, lanes, log2, sin2pi};
 use keptone_model::voice::Wave;
 
@@ -1165,20 +1166,14 @@ impl Parts {
         let limit = limit.max(1);
         let count = usize::try_from(limit).ok()?;
         let pitches = count.checked_mul(3)?;
-        let (mut parts, mut ratio, mut fixed) = (Vec::new(), Vec::new(), Vec::new());
-        parts.try_reserve_exact(count).ok()?;
-        ratio.try_reserve_exact(pitches).ok()?;
-        fixed.try_reserve_exact(pitches).ok()?;
-        let mut starts = Vec::new();
-        starts.try_reserve_exact(count).ok()?;
         Some(Self {
-            held: parts,
-            pitches: ratio,
-            fixed,
+            held: empty(count)?,
+            pitches: empty(pitches)?,
+            fixed: empty(pitches)?,
             limit,
             walked: false,
             summed: false,
-            starts,
+            starts: empty(count)?,
             length: 0.0,
         })
     }
@@ -2346,9 +2341,7 @@ impl Keys {
     pub fn new(limit: u64) -> Option<Self> {
         let limit = limit.max(1);
         let count = usize::try_from(limit).ok()?;
-        let (mut pieces, mut nodes) = (Vec::new(), Vec::new());
-        pieces.try_reserve_exact(count).ok()?;
-        nodes.try_reserve_exact(count).ok()?;
+        let (pieces, nodes) = (empty(count)?, empty(count)?);
         Some(Self {
             pieces,
             nodes,

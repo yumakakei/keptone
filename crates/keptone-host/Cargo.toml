@@ -18,8 +18,10 @@ publish.workspace = true
 
 [dependencies]
 keptone-engine = { path = "../keptone-engine" }
+keptone-math = { path = "../keptone-math" }
 keptone-model = { path = "../keptone-model" }
 keptone-rt = { path = "../keptone-rt" }
+keptone-sys = { path = "../keptone-sys" }
 
 [lints]
 workspace = true

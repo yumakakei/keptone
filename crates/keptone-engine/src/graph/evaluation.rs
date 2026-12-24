@@ -42,6 +42,7 @@ use std::f64::consts::TAU;
 
 use keptone_math::adaa;
 use keptone_math::kapteyn::Table;
+use keptone_math::room::{empty, filled};
 use keptone_math::{MinMax, cos2pi, sin2pi};
 use keptone_model::graph::{Graph, Kind};
 
@@ -729,20 +730,17 @@ impl Plan {
     #[must_use]
     pub fn room(operators: usize) -> Option<Self> {
         let mut plan = Self::empty();
-        plan.stages.try_reserve_exact(operators).ok()?;
-        plan.members.try_reserve_exact(operators).ok()?;
-        plan.modulators
-            .try_reserve_exact(operators.checked_mul(operators)?)
-            .ok()?;
-        plan.runs.try_reserve_exact(operators).ok()?;
-        plan.carriers.try_reserve_exact(operators).ok()?;
+        let edges = operators.checked_mul(operators)?;
+        plan.stages = empty(operators)?;
+        plan.members = empty(operators)?;
+        plan.modulators = empty(edges)?;
+        plan.runs = empty(operators)?;
+        plan.carriers = empty(operators)?;
         // An alignment evaluates a component twice at most, and each takes
         // the edges into it from outside it.
-        plan.evaluations.try_reserve_exact(operators.checked_mul(2)?).ok()?;
-        plan.takes
-            .try_reserve_exact(operators.checked_mul(operators)?.checked_mul(2)?)
-            .ok()?;
-        plan.gives.try_reserve_exact(operators).ok()?;
+        plan.evaluations = empty(operators.checked_mul(2)?)?;
+        plan.takes = empty(edges.checked_mul(2)?)?;
+        plan.gives = empty(operators)?;
         Some(plan)
     }
 
@@ -3063,15 +3061,6 @@ impl Memory {
             }
         }
     }
-}
-
-/// A vector of so many copies of a value, its memory taken now, none where it
-/// cannot be had.
-fn filled<T: Clone>(count: usize, value: T) -> Option<Vec<T>> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(count).ok()?;
-    values.resize(count, value);
-    Some(values)
 }
 
 /// Whether an old plan has a stage of a new plan's: a feedback stage of the

@@ -16,7 +16,7 @@
 //! keeps whose magnitude lies below `engine.flush_below` are set to 0 after
 //! each of its outputs (MATH §13.4).
 
-use keptone_math::droop;
+use keptone_math::{droop, room};
 
 use crate::binary64::finite;
 use crate::configuration::{Configuration, DroopEq, Refusal};
@@ -94,16 +94,10 @@ impl Equaliser {
         if taps.is_empty() {
             return None;
         }
-        let mut kept = Vec::new();
-        kept.try_reserve_exact(taps.len()).ok()?;
-        kept.extend_from_slice(taps);
-        let mut ring = Vec::new();
-        ring.try_reserve_exact(taps.len()).ok()?;
-        ring.resize(taps.len(), 0.0);
         Some(Self {
             filter: Some(Filter {
-                taps: kept,
-                ring,
+                taps: room::copy(taps)?,
+                ring: room::filled(taps.len(), 0.0)?,
                 next: 0,
             }),
             below: TINY,

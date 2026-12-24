@@ -18,7 +18,7 @@
 use core::f64::consts::{FRAC_1_PI, LOG2_10, TAU};
 
 use crate::eft::{two_product, two_sum};
-use crate::{MinMax, cos2pi, cosines, exp2, log2, products, sin2pi};
+use crate::{MinMax, cos2pi, cosines, exp2, log2, products, room, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -66,9 +66,7 @@ pub fn taps(half: u64, beta: f64) -> Option<Vec<f64>> {
     let norm = bessel_i0(0.25 * (beta * beta))?;
     let scale = beta / (2.0 * whole_f64(u128::from(half)));
     let square = scale * scale;
-    let mut out = Vec::new();
-    out.try_reserve_exact(usize::try_from(half).ok()?.checked_add(1)?)
-        .ok()?;
+    let mut out = room::empty(usize::try_from(half).ok()?.checked_add(1)?)?;
     out.push(0.5);
     for n in 1..=half {
         if n % 2 == 0 {
@@ -452,10 +450,9 @@ fn response_bound(taps: &[f64], h: (f64, f64)) -> f64 {
 #[must_use]
 pub fn cascade(host_rate: f64, stages: u32, passband: f64, attenuation: f64) -> Option<Cascade> {
     let mut out = Cascade {
-        stages: Vec::new(),
+        stages: room::empty(usize::try_from(stages).ok()?)?,
         delay: 0.0,
     };
-    out.stages.try_reserve_exact(usize::try_from(stages).ok()?).ok()?;
     for j in 1..=stages {
         let ratio = exp2(f64::from(stages - j + 1));
         let stage = design(passband / (host_rate * ratio), attenuation)?;

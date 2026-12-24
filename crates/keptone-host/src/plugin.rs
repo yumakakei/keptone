@@ -28,10 +28,12 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use keptone_engine::configuration::Refusal;
 use keptone_engine::tuning::Tuning;
+use keptone_math::room;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::state::{self, Finding, Place, ScalaFile, State, Stored};
 use keptone_model::syx::{self, Request, Sysex};
 use keptone_rt::{Reader, Receiver, Sender, Writer, mailbox, ring};
+use keptone_sys::memory;
 
 use crate::answers::answer;
 use crate::io::{Input, Message, Output};
@@ -395,8 +397,15 @@ impl Active {
 }
 
 impl Main {
-    /// Prepares the audio thread's half.
+    /// Prepares the audio thread's half, in the memory that the system says is there: a state
+    /// that asks for more is refused, where the system may grant it and end the host as it is
+    /// written.
     fn activate(&mut self, host_rate: f64) -> Result<Audio, Refusal> {
+        room::within(memory::available(), || self.prepare(host_rate))
+    }
+
+    /// Prepares it.
+    fn prepare(&mut self, host_rate: f64) -> Result<Audio, Refusal> {
         let settings = self.state.settings().clone();
         let processor = Processor::new(&settings, host_rate, self.values.clone(), self.tuning(&settings))?;
         let shown = Shown {
@@ -407,6 +416,8 @@ impl Main {
         };
         let bytes = usize::try_from(count(&settings, "syx.report_bytes")).unwrap_or(usize::MAX);
         let slots = NonZeroUsize::new(bytes.div_ceil(BYTES)).unwrap_or(NonZeroUsize::MIN);
+        // Each slot of a ring is a `Mutex` about a piece.
+        room::take::<Mutex<Option<Piece>>>(slots.get()).ok_or(Refusal::Memory)?;
         let (given, taken) = ring(BETWEEN).ok_or(Refusal::Memory)?;
         let (returns, returned) = ring(BETWEEN).ok_or(Refusal::Memory)?;
         let (sends, pieces) = ring(slots).ok_or(Refusal::Memory)?;

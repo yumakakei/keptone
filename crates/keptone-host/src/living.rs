@@ -17,6 +17,8 @@
 use keptone_engine::engine::Played;
 use keptone_model::id::PartParameter;
 
+use keptone_math::room::filled;
+
 use crate::io::Expression;
 
 /// The expressions that move one of the four controllers.
@@ -190,12 +192,4 @@ impl Living {
             }
         }
     }
-}
-
-/// So many of a value, none where the memory cannot be had.
-fn filled<T: Clone>(count: usize, value: T) -> Option<Vec<T>> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(count).ok()?;
-    values.resize(count, value);
-    Some(values)
 }

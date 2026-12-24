@@ -51,6 +51,7 @@ use std::sync::Arc;
 use keptone_math::MinMax;
 use keptone_math::bandlimited::corrections;
 use keptone_math::kapteyn::Table;
+use keptone_math::room;
 use keptone_model::dx7ii::Index;
 use keptone_model::part;
 use keptone_model::settings::Settings;
@@ -1441,10 +1442,7 @@ fn rings(design: &Design, configuration: &Configuration) -> Result<(usize, usize
 /// A vector of so many copies of a value, its memory taken now, or the refusal
 /// where it cannot be had.
 fn zeros<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Refusal> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(count).map_err(|_| Refusal::Memory)?;
-    values.resize(count, value);
-    Ok(values)
+    room::filled(count, value).ok_or(Refusal::Memory)
 }
 
 /// A part's slots, `voice.count` of them, each with a voice that has had no
@@ -1456,11 +1454,7 @@ fn slots(
     patch: &CompiledPatch,
     (terms, steps, depth): (usize, u64, usize),
 ) -> Result<Slots, Refusal> {
-    let mut slots = Vec::new();
-    slots
-        .try_reserve_exact(configuration.voice_count)
-        .map_err(|_| Refusal::Memory)?;
-    for _ in 0..configuration.voice_count {
+    let slots = room::each(configuration.voice_count, || {
         let voice = Voice::new(
             configuration.operators,
             configuration.max_pieces,
@@ -1468,12 +1462,10 @@ fn slots(
             steps,
             depth,
             Instant::at(0),
-        )
-        .ok_or(Refusal::Memory)?;
-        let patch = patch.copied(configuration).ok_or(Refusal::Memory)?;
-        slots.push(Slot::new(voice, patch)?);
-    }
-    Slots::new(slots)
+        )?;
+        Slot::new(voice, patch.copied(configuration)?).ok()
+    });
+    Slots::new(slots.ok_or(Refusal::Memory)?)
 }
 
 /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
@@ -1588,45 +1580,42 @@ impl Engine {
         let length = ring(&design, reach)?;
         let movement = finite(configuration.control_glide_s * configuration.host_rate);
         let entries = zeros(reach.checked_mul(2).ok_or(Refusal::Memory)?, [0.0; 3])?;
-        let mut built = Vec::new();
-        built
-            .try_reserve_exact(configuration.part_count)
-            .map_err(|_| Refusal::Memory)?;
-        for index in 0..configuration.part_count {
+        let mut index = 0;
+        let built = room::each(configuration.part_count, || {
             let compiled = match parts.get(index) {
                 Some(given) => CompiledPart::new(given, &configuration),
                 None => CompiledPart::new(&part::Part::initial(index == 0), &configuration),
             };
             let streams = Streams::of(configuration.lfo_seed, u64::try_from(index).unwrap_or(u64::MAX));
-            let slots = slots(&configuration, &compiled.patch, (terms, steps, depth))?;
+            let slots = slots(&configuration, &compiled.patch, (terms, steps, depth)).ok()?;
             let controls = Controls::new(compiled, streams, &configuration);
-            let mut keys = Vec::new();
-            keys.try_reserve_exact(256 * 128).map_err(|_| Refusal::Memory)?;
             let mono = Mono {
-                keys,
+                keys: room::empty(256 * 128)?,
                 up: None,
                 sounding: None,
             };
             let output = Output {
-                equaliser: design.equaliser().ok_or(Refusal::Memory)?,
-                decimators: design.decimators().ok_or(Refusal::Memory)?,
+                equaliser: design.equaliser()?,
+                decimators: design.decimators()?,
                 silent: 0.0,
             };
-            built.push(PartState {
+            index += 1;
+            Some(PartState {
                 controls,
                 slots,
                 mono,
                 output,
-                level: Level::new(movement, design.latency()).ok_or(Refusal::Memory)?,
-                sums: zeros(held, Sum::NONE)?,
+                level: Level::new(movement, design.latency())?,
+                sums: room::filled(held, Sum::NONE)?,
                 residuals: Residuals {
-                    values: zeros(length, 0.0)?,
+                    values: room::filled(length, 0.0)?,
                     until: None,
                     delay: design.delay(),
                 },
-                jets: zeros(configuration.voice_count, None)?,
-            });
-        }
+                jets: room::filled(configuration.voice_count, None)?,
+            })
+        });
+        let built = built.ok_or(Refusal::Memory)?;
         let bench = Bench::new(configuration.operators).ok_or(Refusal::Memory)?;
         let glide = finite(configuration.level_glide_s * configuration.host_rate);
         let gain = Lines::new(configuration.output_gain, glide, design.latency()).ok_or(Refusal::Memory)?;

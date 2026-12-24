@@ -12,5 +12,7 @@
 //! or `objc2`. Each call is one unsafe block whose comment says what makes it
 //! sound, and the functions here are safe to call.
 //!
-//! Nothing is here yet: the crate gains each function with the first milestone
-//! that needs it.
+//! The crate gains each function with the first milestone that needs it. So far:
+//! [`memory`], the memory that is there to be taken.
+
+pub mod memory;

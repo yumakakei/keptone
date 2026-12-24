@@ -53,7 +53,9 @@
 //! exponential and the solver of Kepler's equation at many values at once, within the
 //! bounds of the functions of one value (§12), in [`lanes`]; and the
 //! lesser and the greater of two numbers with −0 below +0, which every crate
-//! takes in place of `f64::min` and `f64::max`, in [`MinMax`].
+//! takes in place of `f64::min` and `f64::max`, in [`MinMax`]. And the memory that
+//! its tables and designs take, and the voices of the engine, within what a preparation
+//! may have, in [`room`].
 //!
 //! These are the portable forms, which every vector form in `keptone-kernels`
 //! must agree with to within its accuracy contract (MATH §0.2). They use
@@ -87,6 +89,7 @@ mod logarithm;
 pub mod minmax;
 mod products;
 pub mod quadrature;
+pub mod room;
 mod sinc;
 mod trig;
 

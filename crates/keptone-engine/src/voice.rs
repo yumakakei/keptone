@@ -48,6 +48,7 @@ use core::ops::Range;
 use keptone_math::MinMax;
 use keptone_math::eft::two_product;
 use keptone_math::kapteyn::Table;
+use keptone_math::room::{each, empty, filled};
 use keptone_model::voice::Mode;
 
 use crate::binary64::{count_f64, finite, same};
@@ -474,15 +475,6 @@ struct State {
     span_parts: Parts,
     /// The rates' key over it.
     span_keys: Keys,
-}
-
-/// A vector of so many values, its memory taken now or none where it cannot
-/// be had.
-fn filled<T: Clone>(count: usize, value: T) -> Option<Vec<T>> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(count).ok()?;
-    values.resize(count, value);
-    Some(values)
 }
 
 /// The signals that move a voice's pitch, as they are at an instant (MATH
@@ -1557,14 +1549,6 @@ fn finished(
     }
 }
 
-/// An empty vector with room for so many values, taken now, or none where the
-/// memory cannot be had.
-fn room<T>(count: usize) -> Option<Vec<T>> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(count).ok()?;
-    Some(values)
-}
-
 /// Where the run of a voice's operators over a sample puts what it finds of
 /// their envelopes' corners inside it (MATH §10.10).
 struct Finding<'a> {
@@ -1820,20 +1804,20 @@ impl Discontinuities {
         let pitches = pieces.checked_add(1)?;
         Some(Self {
             used: false,
-            corners: room(corners)?,
+            corners: empty(corners)?,
             sounds: filled(operators, None)?,
             scaling: Keys::new(max_pieces)?,
-            slides: room(pieces)?,
-            bends: room(bends)?,
+            slides: empty(pieces)?,
+            bends: empty(bends)?,
             grades: filled(operators, None)?,
-            pitches: room(pitches)?,
+            pitches: empty(pitches)?,
             sides: filled(operators, [None; 2])?,
             sums: filled(operators, 0.0)?,
             amplitude: None,
-            switches: room(operators)?,
-            levels: room(operators)?,
+            switches: empty(operators)?,
+            levels: empty(operators)?,
             fade: None,
-            found: room(
+            found: empty(
                 corners
                     .checked_add(bends)?
                     .checked_add(pitches)?
@@ -2912,10 +2896,10 @@ impl Voice {
                 span_keys: Keys::new(max_pieces)?,
             },
             memory: Memory::new(operators, depth.max(1))?,
-            plans: filled(depth.max(1).checked_add(1)?, Plan::room(operators)?)?,
+            plans: each(depth.max(1).checked_add(1)?, || Plan::room(operators))?,
             latest: 0,
             evaluating: 0,
-            records: filled(depth.max(1), Record::new(operators, steps, max_pieces)?)?,
+            records: each(depth.max(1), || Record::new(operators, steps, max_pieces))?,
             outputs: filled(operators, 0.0)?,
             sounding: false,
             room: filled(terms, 0.0)?,

@@ -26,6 +26,7 @@ use crate::MinMax;
 use crate::eft::{two_product, two_sum};
 use crate::exponential::exp2;
 use crate::kepler::solve;
+use crate::room;
 use crate::trig::{cos2pi, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -139,8 +140,7 @@ pub fn coefficients(beta: f64, count: u64, points: u64) -> Option<Vec<f64>> {
 /// f of 0, 1, … for so many values, in memory taken first: none where it
 /// cannot be had or where f gives none.
 fn gathered<T>(count: u64, mut f: impl FnMut(u64) -> Option<T>) -> Option<Vec<T>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(usize::try_from(count).ok()?).ok()?;
+    let mut out = room::empty(usize::try_from(count).ok()?)?;
     for i in 0..count {
         out.push(f(i)?);
     }
@@ -353,10 +353,9 @@ fn chebyshev(values: &[Vec<f64>], nodes: u64, epsilon: f64, dft_noise: f64) -> F
         return Fit::Unheld;
     };
     let weight = |j: u64| if j == 0 || j == nodes { 0.5 } else { 1.0 };
-    let mut series = Vec::new();
-    if series.try_reserve_exact(values[0].len()).is_err() {
+    let Some(mut series) = room::empty(values[0].len()) else {
         return Fit::Unheld;
-    }
+    };
     for n in 0..values[0].len() {
         let scale = values.iter().map(|v| v[n].abs()).fold(0.0, f64::at_least);
         let noise = 2.0 * (0.6 * U).mul_add(scale, dft_noise) / size.sqrt();

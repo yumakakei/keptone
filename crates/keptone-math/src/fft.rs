@@ -14,6 +14,7 @@
 //! allocates, so the audio path never takes it.
 
 use crate::minmax::MinMax;
+use crate::room;
 use crate::trig::{cos2pi, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -78,15 +79,12 @@ pub fn transform(data: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
         return None;
     }
     let bits = n.trailing_zeros();
-    let mut out = Vec::new();
-    out.try_reserve_exact(n).ok()?;
-    out.resize(n, (0.0, 0.0));
+    let mut out = zeros(n)?;
     for (i, &x) in data.iter().enumerate() {
         out[reversed(i, bits)] = x;
     }
     let size = exact(n);
-    let mut twiddles = Vec::new();
-    twiddles.try_reserve_exact(n / 2).ok()?;
+    let mut twiddles = room::empty(n / 2)?;
     twiddles.extend((0..n / 2).map(|k| {
         let turns = exact(k) / size;
         (cos2pi(turns), -sin2pi(turns))
@@ -116,8 +114,7 @@ pub fn transform(data: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
 /// its memory cannot be had.
 #[must_use]
 pub fn real(data: &[f64]) -> Option<Vec<(f64, f64)>> {
-    let mut complex = Vec::new();
-    complex.try_reserve_exact(data.len()).ok()?;
+    let mut complex = room::empty(data.len())?;
     complex.extend(data.iter().map(|&x| (x, 0.0)));
     let mut out = transform(&complex)?;
     out.truncate(data.len() / 2 + 1);
@@ -169,9 +166,7 @@ pub fn real(data: &[f64]) -> Option<Vec<(f64, f64)>> {
 pub fn bins(data: &[(f64, f64)], count: usize) -> Option<Bins> {
     let n = data.len();
     if n == 0 || count == 0 {
-        let mut values = Vec::new();
-        values.try_reserve_exact(count).ok()?;
-        values.resize(count, (0.0, 0.0));
+        let values = zeros(count)?;
         return Some(Bins { values, bound: 0.0 });
     }
     let taps = n.checked_add(count)? - 1;
@@ -197,8 +192,7 @@ pub fn bins(data: &[(f64, f64)], count: usize) -> Option<Bins> {
     let c = transform(&c)?;
     // 1/L, a power of two, exactly.
     let scale = 1.0 / exact(size);
-    let mut values = Vec::new();
-    values.try_reserve_exact(count).ok()?;
+    let mut values = room::empty(count)?;
     values.extend(
         chirp[..count]
             .iter()
@@ -214,8 +208,7 @@ pub fn bins(data: &[(f64, f64)], count: usize) -> Option<Bins> {
 /// bound; `None` where it gives none.
 #[must_use]
 pub fn real_bins(data: &[f64], count: usize) -> Option<Bins> {
-    let mut complex = Vec::new();
-    complex.try_reserve_exact(data.len()).ok()?;
+    let mut complex = room::empty(data.len())?;
     complex.extend(data.iter().map(|&x| (x, 0.0)));
     bins(&complex, count)
 }
@@ -226,8 +219,7 @@ pub fn real_bins(data: &[f64], count: usize) -> Option<Bins> {
 fn chirp(n: usize, count: usize) -> Option<Vec<(f64, f64)>> {
     let period = u128::try_from(n).ok()?.checked_mul(2)?;
     let size = wide(period);
-    let mut out = Vec::new();
-    out.try_reserve_exact(count).ok()?;
+    let mut out = room::empty(count)?;
     for m in 0..count {
         let m = u128::try_from(m).ok()?;
         let rest = (m * m) % period;
@@ -294,10 +286,7 @@ fn conjugate(z: (f64, f64)) -> (f64, f64) {
 
 /// `count` zeros, or `None` where their memory cannot be had.
 fn zeros(count: usize) -> Option<Vec<(f64, f64)>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(count).ok()?;
-    out.resize(count, (0.0, 0.0));
-    Some(out)
+    room::filled(count, (0.0, 0.0))
 }
 
 /// i with its `bits` low bits in reverse order.

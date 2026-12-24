@@ -26,6 +26,8 @@ use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 
+use keptone_math::room::{empty, filled};
+
 use crate::io::{Expression, Input, Message, Output};
 use crate::living::{Living, moves};
 use crate::midi::{Act, Expressions, MOST_ACTS, Midi};
@@ -264,10 +266,10 @@ impl Hands {
         Some(Self {
             compiler: Compiler::new(configuration),
             spares: values.parts.iter().map(|part| Some(compile(part))).collect(),
-            changed: room(parts, false)?,
+            changed: filled(parts, false)?,
             amounts: [0.0; 3],
-            part_amounts: room(parts.checked_mul(PartParameter::COUNT)?, 0.0)?,
-            modulated: room(parts, false)?,
+            part_amounts: filled(parts.checked_mul(PartParameter::COUNT)?, 0.0)?,
+            modulated: filled(parts, false)?,
             patch: compile(&first),
             scratch: first,
             midi: Midi::new(
@@ -846,18 +848,4 @@ const fn alone(note: &Played) -> Notes {
         id: note.id,
         down: false,
     }
-}
-
-/// Room for so many of a value, filled with it, none where the memory cannot be had.
-fn room<T: Clone>(count: usize, value: T) -> Option<Vec<T>> {
-    let mut values = empty(count)?;
-    values.resize(count, value);
-    Some(values)
-}
-
-/// Room for so many values, none where the memory cannot be had.
-fn empty<T>(count: usize) -> Option<Vec<T>> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(count).ok()?;
-    Some(values)
 }

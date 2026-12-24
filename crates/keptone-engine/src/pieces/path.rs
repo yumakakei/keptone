@@ -13,6 +13,7 @@
 //! ([`super::Part::increment`]).
 
 use keptone_math::quadrature::{HIGHEST, Rule};
+use keptone_math::room::filled;
 
 use super::{Depths, Fade, Grid, Part, Piece, Shape, Signals, line_of, moving_at};
 use crate::binary64::finite;
@@ -51,13 +52,7 @@ pub(crate) struct Path {
 impl Path {
     /// Room for runs of so many samples, none where the memory cannot be had.
     pub(crate) fn new(samples: usize) -> Option<Self> {
-        let row = |rows: usize| {
-            let mut values = Vec::new();
-            let count = samples.checked_mul(rows)?;
-            values.try_reserve_exact(count).ok()?;
-            values.resize(count, 0.0);
-            Some(values)
-        };
+        let row = |rows: usize| filled(samples.checked_mul(rows)?, 0.0);
         Some(Self {
             room: samples,
             kind: Kind::Lines,
