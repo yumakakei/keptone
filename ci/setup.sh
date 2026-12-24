@@ -8,20 +8,24 @@
 # (LICENSES/AGPL-3.0-or-later.txt). It follows kiral's ci/setup.sh, and through
 # it JPEG-Unround's and ADLplug-Next's, by the same author.
 #
+#   ci/setup.sh [clap-validator]
+#
 # Sets up a GitHub Actions runner to build and test Keptone: Clang, LLD and the
 # LLVM tools of one pinned version, first on PATH for the later steps, and the
-# latest stable Rust. Clang is the linker driver and LLD the linker on every
-# system (.cargo/config.toml), and Clang compiles the C of the tests. The runner
-# images carry an older LLVM, or none, so the toolchain is fetched every time:
+# latest stable Rust; and on PATH as well, where it is asked for, clap-validator,
+# from the archives of a pinned release, checked by their SHA-256. Clang is the
+# linker driver and LLD the linker on every system (.cargo/config.toml), and
+# Clang compiles the C of the tests. The runner images carry an older LLVM, or
+# none, so the toolchain is fetched every time:
 #   - Windows and macOS: LLVM's release archives, checked by their SHA-256.
 #   - Ubuntu: the packages of apt.llvm.org, whose signing key is checked by its
 #     fingerprint. What apt.llvm.org offers for a release is a snapshot of its
 #     branch, rebuilt often, so its version can run ahead of the archives'.
 # On macOS, SDKROOT names the SDK for whatever runs Clang as a linker (cargo).
 #
-# To move to another version of LLVM, change the values below; the pin is the
-# latest release at the time it is set. GitHub lists the SHA-256 of release
-# archives as the asset's digest.
+# To move to another version of LLVM or of clap-validator, change the values
+# below; each pin is the latest release at the time it is set. GitHub lists the
+# SHA-256 of release archives as the asset's digest.
 set -euo pipefail
 
 llvm_major=23
@@ -31,6 +35,12 @@ windows_sha256=b2be33385ddc86e83511417a060de927ae8b09d1f3017cc3cdce5c73cd5029d7
 macos_archive=LLVM-$llvm_release-macOS-ARM64.tar.zst
 macos_sha256=503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
 apt_key_fingerprint=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+
+validator_release=0.4.1
+validator_build=127-g152b982
+validator_linux_sha256=49edadcfb407ea0dd946ce418300e853fbd2660fa4b0d00e4f19ff8eef24ad90
+validator_windows_sha256=d935c3af0a45c3911ea2e900f4aa5d6709dac82bb485f0c4ce28648ab2cd0c10
+validator_macos_sha256=bbec8cd7d18274e549d5d8c12ece3cec54be966129388dd2e742b9957f2ba9f1
 
 # Pipelines below are written so that no command stops reading early: with
 # pipefail, a writer killed by SIGPIPE would fail the script.
@@ -103,7 +113,35 @@ setup_macos() {
   echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
 }
 
+# Fetches clap-validator's release for a system: a zip, which holds the program
+# itself on Windows, and elsewhere an archive of tar's with it.
+setup_validator() {  # system sha256
+  local archive=clap-validator-$validator_release-$validator_build-$1.zip
+  local temp=$RUNNER_TEMP
+  if [ "$RUNNER_OS" = Windows ]; then
+    temp=$(cygpath --unix "$temp")
+  fi
+  validator_bin=$temp/clap-validator
+  mkdir -p "$validator_bin"
+  download "https://github.com/free-audio/clap-validator/releases/download/$validator_release/$archive" \
+    "$temp/$archive" "$2"
+  unzip -q -d "$validator_bin" "$temp/$archive"
+  rm -f "$temp/$archive"
+  local inner
+  for inner in "$validator_bin"/*.tar.gz; do
+    if [ -e "$inner" ]; then
+      tar -x -z -f "$inner" -C "$validator_bin"
+    fi
+  done
+  # On macOS it lies in a directory of the archive's.
+  if [ -d "$validator_bin/binaries" ]; then
+    validator_bin=$validator_bin/binaries
+  fi
+  "$validator_bin/clap-validator" --version
+}
+
 llvm_bin=
+validator_bin=
 case "${RUNNER_OS:-}" in
   Linux) setup_linux ;;
   Windows) setup_windows ;;
@@ -118,6 +156,13 @@ case "$version" in
   *"clang version $llvm_major."*) ;;
   *) echo "error: expected Clang $llvm_major" >&2; exit 1 ;;
 esac
+case "${1:-}-$RUNNER_OS" in
+  -*) ;;
+  clap-validator-Linux) setup_validator ubuntu-22.04 "$validator_linux_sha256" ;;
+  clap-validator-Windows) setup_validator windows "$validator_windows_sha256" ;;
+  clap-validator-macOS) setup_validator macos-universal "$validator_macos_sha256" ;;
+  *) echo "error: there is no $1 to set up" >&2; exit 1 ;;
+esac
 # Rust: the latest stable, which rust-toolchain.toml names. A runner's rustup
 # holds the stable of its image, which "stable" would take as it is, older than
 # the latest; updated here, every run builds with the latest, as a developer's
@@ -130,9 +175,14 @@ case "$RUNNER_OS" in
   *) grep -m 1 '^model name' /proc/cpuinfo || true ;;
 esac
 
-if [ "$RUNNER_OS" = Windows ]; then
-  cygpath --windows "$llvm_bin"
-else
-  echo "$llvm_bin"
-fi >> "$GITHUB_PATH"
+# The runner puts each line before the ones before it, so that LLVM's comes first.
+for directory in "$validator_bin" "$llvm_bin"; do
+  if [ -z "$directory" ]; then
+    continue
+  elif [ "$RUNNER_OS" = Windows ]; then
+    cygpath --windows "$directory"
+  else
+    echo "$directory"
+  fi
+done >> "$GITHUB_PATH"
 echo "KEPTONE_LLVM_MAJOR=$llvm_major" >> "$GITHUB_ENV"

@@ -37,6 +37,11 @@
 # input that fails is kept as an artifact of the run. The long fuzzing, once a
 # day, is a workflow of its own (fuzz.yml).
 #
+# The plugins job builds the plugins in the release profile on each of the three
+# systems, puts them into the form in which hosts look for them there
+# (ci/plugins.sh), has clap-validator, whose pinned release ci/setup.sh fetches,
+# validate the CLAP plugin, and keeps them as an artifact of the run.
+#
 # The sanitizers job drives the CLAP plugin through its binary interface, as its
 # tests do, under LLVM's sanitizers of real-time contexts, of addresses and of
 # threads, on Ubuntu, by the same nightly toolchain (ci/sanitizers.sh).
@@ -55,8 +60,8 @@
 # no ref in a file of its own (.git/HEAD and .git/refs/ hold only stubs
 # there), so that every step is checked to ask git for a ref, not to read one
 # from a file. The one action used is GitHub's own actions/upload-artifact, in
-# the fuzz job, pinned to the commit of its release as ADLplug-Next pins it; no
-# action from elsewhere is used.
+# the plugins and the fuzz job, pinned to the commit of its release as
+# ADLplug-Next pins it; no action from elsewhere is used.
 
 name: CI
 
@@ -188,6 +193,44 @@ jobs:
 
       - name: Check the licensing of every file
         run: reuse lint
+
+  plugins:
+    name: plugins (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025-vs2026, ubuntu-26.04, macos-26]
+
+    steps:
+      - name: Check out
+        run: |
+          git config --global core.autocrlf false
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='%H %s'
+
+      - name: Set up the toolchain and the validator
+        run: bash ci/setup.sh clap-validator
+
+      - name: Build the plugins, and validate them
+        run: bash ci/plugins.sh clap-validator
+
+      # In an archive of tar's, which keeps what a file may do, as an artifact by
+      # itself does not.
+      - name: Pack them
+        run: tar -czf target/keptone-plugins.tar.gz -C target/plugins .
+
+      - name: Keep them
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keptone-plugins-${{ matrix.os }}
+          path: target/keptone-plugins.tar.gz
+          if-no-files-found: error
+          retention-days: 14
 
   sanitizers:
     name: sanitizers (ubuntu-26.04)

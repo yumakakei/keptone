@@ -11,8 +11,9 @@
 //!
 //! The `#[repr(C)]` structures and function tables are written from the CLAP
 //! headers, and a test has Clang check every offset, size and alignment of them
-//! against the headers (docs/DESIGN.md §7). The crate builds the shared library
-//! that is the CLAP plugin. Its unsafe code is the foreign-function interface,
+//! against the headers (docs/DESIGN.md §7). Built as a
+//! shared library, which `ci/plugins.sh` does, the crate is the CLAP plugin; the
+//! tests link it as any other. Its unsafe code is the foreign-function interface,
 //! each block one operation with the reason it is sound.
 //!
 //! - [`abi`]: the declarations;

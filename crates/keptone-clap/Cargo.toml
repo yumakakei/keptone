@@ -16,10 +16,6 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[lib]
-# The CLAP plugin is the shared library; the tests link the rlib.
-crate-type = ["cdylib", "rlib"]
-
 [dependencies]
 keptone-engine = { path = "../keptone-engine" }
 keptone-host = { path = "../keptone-host" }
