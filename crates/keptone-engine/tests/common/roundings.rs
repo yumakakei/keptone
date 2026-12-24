@@ -16,7 +16,7 @@
 use core::f64::consts::TAU;
 use core::ops::RangeInclusive;
 
-use keptone_engine::configuration::{Configuration, Feedback, FeedbackModel};
+use keptone_engine::configuration::Configuration;
 use keptone_engine::feedback::kappa;
 use keptone_engine::graph::components;
 use keptone_engine::level::{self, OffsetLaw, Side};
@@ -112,18 +112,13 @@ pub fn turns(voice: &VoiceData, configuration: &Configuration, samples: u64) -> 
 ///
 /// An output errs by g(2π(the phase's error and its modulators') + the gain's share), and
 /// what a loop feeds back by 1/(1 − B) times what goes once round it, B its loop gain at
-/// the peaks, below 1, the sum over its paths; infinitely where that can reach 1, but
-/// under `clamp`, which holds it. Where the relaxation lags (§9.6), a substep of length
+/// the peaks, below 1, the sum over its paths; infinitely where that can reach 1.
+/// Where the relaxation lags (§9.6), a substep of length
 /// 2τa passes the error of Z = (1 + a)Y − ay on by (1 − c)/(1 + c), c = a(1 − s) with s the
 /// loop's slope, within ±B: below 1 in magnitude at every a, and for a up to 1, τ from a
 /// quarter of a sample on at the defaults, with the same sum 1/(1 − B) in Y. A gain that
 /// passes the onset goes through the larger a, which damp less, within a few samples.
-pub fn outputs(
-    graph: &Graph,
-    kappa: impl Fn(&Edge) -> f64,
-    (peaks, turns, share): (&[f64], &[f64], f64),
-    feedback: &Feedback,
-) -> Vec<f64> {
+pub fn outputs(graph: &Graph, kappa: impl Fn(&Edge) -> f64, (peaks, turns, share): (&[f64], &[f64], f64)) -> Vec<f64> {
     let mut errors = vec![0.0; peaks.len()];
     for component in components(graph) {
         // From the operator that the feedback enters to the one that it leaves.
@@ -140,15 +135,12 @@ pub fn outputs(
         for &k in &order {
             errors[k] = own(k, &errors, 0.0);
         }
-        // A loop that two edges close, which no model solves, gives nothing.
+        // A loop that two edges close, which has no solution here, gives nothing.
         let [edge] = closing[..] else {
             continue;
         };
         let kappa = kappa(edge).abs();
-        let mut loop_gain = kappa * loop_slope(graph, edge, peaks);
-        if feedback.model == FeedbackModel::Clamp {
-            loop_gain = loop_gain.clamp(0.0, feedback.beta_clamp);
-        }
+        let loop_gain = kappa * loop_slope(graph, edge, peaks);
         let fed = if loop_gain < 1.0 {
             kappa * errors[edge.from] / (1.0 - loop_gain)
         } else {
@@ -178,18 +170,28 @@ pub fn loop_slope(graph: &Graph, closing: &Edge, peaks: &[f64]) -> f64 {
     slopes[closing.from]
 }
 
+/// The largest gain that each operator of a voice takes at any key of a range.
+fn peaks(voice: &VoiceData, keys: &RangeInclusive<i16>) -> Vec<f64> {
+    let operators = voice.operators.iter();
+    operators.map(|operator| peak(operator, keys.clone())).collect()
+}
+
+/// The κ at which a voice's loop has a loop gain of 1 with its operators at their largest
+/// gains at any key.
+pub fn whole_loop(voice: &VoiceData) -> f64 {
+    let graph = Graph::of_algorithm(voice.algorithm, true);
+    let closing = graph.edges().iter().find(|edge| edge.kind == Kind::Feedback);
+    1.0 / loop_slope(&graph, closing.expect("a loop"), &peaks(voice, &ANY_KEY))
+}
+
 /// The bound of a voice's roundings in its carriers' sum, and in any of its operators'
 /// outputs, after so many host samples ([`outputs`]).
 fn voice(voice: &VoiceData, configuration: &Configuration, samples: u64, keys: &RangeInclusive<i16>) -> f64 {
     let graph = Graph::of_algorithm(voice.algorithm, true);
-    let peaks: Vec<f64> = voice
-        .operators
-        .iter()
-        .map(|operator| peak(operator, keys.clone()))
-        .collect();
+    let peaks = peaks(voice, keys);
     let turns = turns(voice, configuration, samples);
     let kappa = |_: &Edge| kappa(voice.feedback.get());
-    let errors = outputs(&graph, kappa, (&peaks, &turns, GAIN), &configuration.feedback);
+    let errors = outputs(&graph, kappa, (&peaks, &turns, GAIN));
     let carriers: f64 = graph.carriers().iter().map(|&carrier| errors[carrier]).sum();
     errors.into_iter().fold(carriers, f64::at_least)
 }

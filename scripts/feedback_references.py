@@ -14,9 +14,8 @@ Computes the laws of docs/MATH.md §9 exactly at binary64 inputs, with fractions
 mpmath at 400 bits: kappa of FB, 2^(FB - 8) at the steps, linear between them from 0
 at FB 0 and along its first step below 0; the loop gain beta = 2 pi kappa g; the
 delay-free operator y = g sin Theta, Theta - beta sin Theta = Phi, solved by
-Newton's method to 400 bits, for beta of either sign below 1 in magnitude, and
-clamped; sequences of the DX7's recurrence, y[n] = g sin(2 pi (theta[n] +
-kappa (y[n-1] + y[n-2])/2)), at the engine rate; and sequences of the
+Newton's method to 400 bits, for beta of either sign below 1 in magnitude; and
+sequences of the
 relaxation's trapezoidal substeps, each of whose equations it solves to 400 bits,
 with theta and g given at the substeps' instants, the substeps short enough that
 each equation has one root. Its inputs are drawn from SplitMix64 with a fixed seed.
@@ -54,8 +53,7 @@ HEADER = """\
 # Written by scripts/feedback_references.py with mpmath; do not edit.
 # Every number the binary64 bits in hexadecimal; each line's inputs, then its
 # value as a double-double and the bound of its error:
-#   kappa FB | beta kappa g | point phase g beta | clamped phase g beta clamp
-#   discrete kappa, then its lines: step phase g, then y
+#   kappa FB | beta kappa g | point phase g beta
 #   relaxation kappa tau rate, then its lines: sample m, then m + 1 pairs of
 #     theta and g, the sample before's first, then y and the bound of its
 #     error, and Y and the bound of its error
@@ -173,7 +171,7 @@ def pick(randoms: Iterator[int], choices: list[Callable[[], float]]) -> float:
 
 
 def laws(randoms: Iterator[int]) -> Iterator[Line]:
-    """kappa, beta, the point solution and the clamped one."""
+    """kappa, beta and the point solution."""
     u = ulps()
     fbs = [x for f in range(-3, 12) for x in (float(f), f + 0.5, f + 0.25)] + [*neighbours(0.0, 1), 1e3, 1100.0, 2e3]
     fbs += [draw(randoms, -5.0, 12.0) for _ in range(RANDOM)]
@@ -197,39 +195,6 @@ def laws(randoms: Iterator[int]) -> Iterator[Line]:
         )
         y, error = point(phase, gain, beta, beta < 0)
         yield ["point", phase, gain, beta, *double_double(y), float(error)]
-    for _ in range(RANDOM):
-        phase, gain = uniform(randoms, 0.0, 1.0), uniform(randoms, 0.0, 2.0)
-        beta = pick(randoms, [lambda: uniform(randoms, -4.0, 4.0), lambda: uniform(randoms, -1.0, 1.0)])
-        clamp = pick(randoms, [lambda: 0.999, lambda: uniform(randoms, 0.5, 0.999)])
-        taken = max(-clamp, min(clamp, beta))
-        y, error = point(phase, gain, taken, taken < 0)
-        yield ["clamped", phase, gain, beta, clamp, *double_double(y), float(error)]
-
-
-def discrete(randoms: Iterator[int]) -> Iterator[Line]:
-    """Sequences of the DX7's recurrence from a new voice's outputs, with the bounds of the
-    engine's errors followed through them."""
-    u = ulps()
-    for _ in range(60):
-        k = pick(randoms, [lambda: float(2 ** (next(randoms) % 7 - 7)), lambda: uniform(randoms, -0.02, 0.6)])
-        yield ["discrete", k]
-        kk = exact(Fraction(k))
-        previous = before = (mpmath.mpf(0), mpmath.mpf(0))
-        phase = uniform(randoms, 0.0, 1.0)
-        step = uniform(randoms, 0.0, 0.05)
-        steps = 12
-        for _ in range(steps):
-            gain = uniform(randoms, 0.0, 2.0)
-            g = exact(Fraction(gain))
-            mean = (previous[0] + before[0]) / 2
-            mean_error = (previous[1] + before[1]) / 2 + u * abs(mean)
-            argument = exact(Fraction(phase)) + kk * mean
-            y = g * mpmath.sin(2 * mpmath.pi * argument)
-            slope = g * 2 * mpmath.pi * abs(mpmath.cos(2 * mpmath.pi * argument))
-            error = slope * (abs(kk) * mean_error + u * abs(argument)) + mpmath.mpf("2.46") * u * abs(y)
-            yield ["step", phase, gain, *double_double(y), float(error)]
-            before, previous = previous, (y, error)
-            phase = float(Fraction(phase) + Fraction(step)) % 1.0
 
 
 @dataclass(frozen=True)
@@ -351,7 +316,7 @@ def main() -> None:
     mpmath.mp.prec = 400
     randoms = splitmix64(SEED)
     out = [HEADER.rstrip("\n")]
-    for name, *numbers in itertools.chain(laws(randoms), discrete(randoms), relaxations(randoms)):
+    for name, *numbers in itertools.chain(laws(randoms), relaxations(randoms)):
         out.append(" ".join([str(name), *(f"{to_bits(x):016x}" for x in numbers)]))
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text("\n".join(out) + "\n", encoding="utf-8")

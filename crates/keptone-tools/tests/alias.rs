@@ -11,8 +11,8 @@
 //! host aliasing less as the engine's oversampling rises, each metric
 //! resolved by its reference; a metric the same whatever the render's blocks;
 //! a sine's metric below the FM note's and resolved; a render cut short by
-//! `--max-seconds`, a render under `dx7-discrete` and a silent one having
-//! none; and the binary printing it and exiting as it says.
+//! `--max-seconds` and a silent one having none; and the binary printing it and
+//! exiting as it says.
 
 use core::f64::consts::{LN_2, LN_10, LOG10_2};
 use std::ffi::OsString;
@@ -410,10 +410,6 @@ fn what_has_no_metric() {
         operator.envelope.rates[3] = Parameter::new(30.0).expect("a value");
     }
     assert_eq!(metric(&slow, &["--max-seconds", "0.05"]), Err(Error::Unended));
-    assert_eq!(
-        metric(&bright(), &["--set", "feedback.model=dx7-discrete"]),
-        Err(Error::Discrete)
-    );
     let mut silent = quick();
     silent.operators[0].output_level = Parameter::new(0.0).expect("a value");
     assert_eq!(metric(&silent, &[]), Err(Error::Silent));
@@ -421,7 +417,7 @@ fn what_has_no_metric() {
         metric(&bright(), &["--set", "graph.operators=7"]),
         Err(Error::Render(render::Error::Refused(_)))
     ));
-    for error in [Error::Discrete, Error::Unended, Error::Silent, Error::Memory] {
+    for error in [Error::Unended, Error::Silent, Error::Memory] {
         assert_ne!(error.to_string(), "");
     }
 }
@@ -453,7 +449,7 @@ fn the_binary_prints_the_metric() {
         )
     );
     assert_eq!(run(&["--bogus"]).status.code(), Some(2));
-    assert_eq!(run(&["--set", "feedback.model=dx7-discrete"]).status.code(), Some(1));
+    assert_eq!(run(&["--set", "graph.operators=7"]).status.code(), Some(1));
     let usage = std::process::Command::new(binary)
         .args(["alias", "--help"])
         .output()

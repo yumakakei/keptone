@@ -22,8 +22,8 @@
 //! at the instants that they share, within the sum of their bounds.
 //!
 //! Its audio scenarios render a part of six operators where no law is
-//! integrated step by step, the feedback the delay-free solution under
-//! `feedback.model = relaxation` below its onset or under `clamp`, and read
+//! integrated step by step, the feedback the delay-free solution
+//! below the onset of its lag, and read
 //! the output and, through the probes, each voice's phases: against the exact
 //! values that `scripts/audio_references.py` computes at each rate's own
 //! samples and at the instants of the grid (`tests/data/audio.txt`), and the
@@ -625,15 +625,14 @@ fn audio_references() -> Vec<Audio> {
 }
 
 /// An engine at a rate for an audio scenario: point samples as [`engine`] takes
-/// them, and the scenario's `lfo.scope`, `feedback.model`, `scaling.rate_key` and
+/// them, and the scenario's `lfo.scope`, `scaling.rate_key` and
 /// `eg.rate_law`.
 fn audio_engine(head: &[f64], rate: u64) -> Engine {
     let choice = |x: f64| Value::Choice(u8::try_from(integer(x)).expect("a choice"));
     let settings = settings_of(&[
         ("lfo.scope", choice(head[0])),
-        ("feedback.model", choice(head[3])),
-        ("scaling.rate_key", choice(head[4])),
-        ("eg.rate_law", choice(head[5])),
+        ("scaling.rate_key", choice(head[3])),
+        ("eg.rate_law", choice(head[4])),
     ]);
     let rate = f64::from(u32::try_from(rate).expect("a rate"));
     Engine::new(&settings, rate, &[audio_part(head)]).expect("an engine")

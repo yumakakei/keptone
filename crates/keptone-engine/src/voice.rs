@@ -55,8 +55,7 @@ use keptone_model::voice::Mode;
 use crate::binary64::{count_f64, finite, same};
 use crate::compile::{CompiledFunction, CompiledOperator, CompiledPatch};
 use crate::configuration::{
-    AlgorithmScope, Configuration, FeedbackModel, FreePhaseStart, LfoScope, Modulation, Normalization, RateKey,
-    ScalingKey,
+    AlgorithmScope, Configuration, FreePhaseStart, LfoScope, Modulation, Normalization, RateKey, ScalingKey,
 };
 use crate::control::{kept, lowering, lowering_jet, modulation};
 use crate::eg::end_level;
@@ -2164,7 +2163,8 @@ struct Returning<'a> {
     room: &'a mut Room,
     /// Room for the Kapteyn coefficients of a self-loop's band-limited form.
     terms: &'a mut [f64],
-    /// What the relaxation takes of the sample, none under another model.
+    /// What the relaxation takes of the sample, none where the voice gave no output at its
+    /// start.
     sampled: Option<Sampled<'a>>,
     /// Its operators' outputs at the sample's start.
     outputs: &'a [f64],
@@ -2190,7 +2190,7 @@ impl Returning<'_> {
             sampled,
             self.outputs,
             (elapsed, before),
-            (&configuration.feedback, configuration.sample_rate),
+            configuration.sample_rate,
         );
     }
 
@@ -2206,7 +2206,7 @@ impl Returning<'_> {
     ) -> Option<Jet> {
         let configuration = context.configuration;
         let feedback = &configuration.feedback;
-        let returned = |to: usize| self.memory.inside(to, feedback.model).filter(|_| self.known);
+        let returned = |to: usize| self.memory.inside(to).filter(|_| self.known);
         let values = |k: usize| {
             let [before, after] = *sides.get(k)?;
             match side {
@@ -3242,8 +3242,8 @@ impl Voice {
     /// laws that held over it (MATH §0.3): each
     /// operator's phase by its increment over the sample's pieces (§2.5), its
     /// envelope run over the sample at the rates' key (§4.7), and the pitch
-    /// envelope and the portamento taken to the sample's end; and under
-    /// `relaxation` the lags of its feedback (§9.6, [`Sampled`]), from its
+    /// envelope and the portamento taken to the sample's end; and
+    /// the lags of its feedback (§9.6, [`Sampled`]), from its
     /// operators' θ and g at the sample's two ends, each feedback stage's lag, and
     /// the stage's operators' θ and g at its substeps' instants, as
     /// [`Voice::within`] gives them, where it gave its output at the sample's
@@ -3283,17 +3283,16 @@ impl Voice {
         let to = from.after(1.0).unwrap_or(from);
         self.discontinuities.clear();
         let (configuration, count) = (context.configuration, context.patch.operators.len());
-        let feedback = &configuration.feedback;
-        let relaxation = self.follows(to) && feedback.model == FeedbackModel::Relaxation;
+        let follows = self.follows(to);
         let lagged = &mut self.lagged;
         // θ and g at its start, which the sample before left.
         let start = self.steady.values(from, context).map(|values| {
-            if relaxation {
+            if follows {
                 lagged.start[..count].copy_from_slice(&values[..count]);
             }
         });
         self.steady.run(&mut self.state, &mut self.parts, (from, to), context);
-        if !relaxation {
+        if !follows {
             return;
         }
         if start.is_none() {
@@ -3304,8 +3303,7 @@ impl Voice {
         }
         substeps_take(&mut self.state, lagged, &self.plan, context);
         let (sampled, rate) = (lagged.sampled(from), configuration.sample_rate);
-        self.plan
-            .integrate(&mut self.memory, &sampled, &self.outputs, feedback, rate);
+        self.plan.integrate(&mut self.memory, &sampled, &self.outputs, rate);
     }
 
     /// How many samples from its last output's instant on it can take at once
@@ -3450,9 +3448,8 @@ impl Voice {
         });
         run_operators(state, &self.parts, &self.keys, finding, from, context);
         state.motion = start.at(to, context);
-        let (plan, lagged, feedback) = (&self.plan, &mut self.lagged, &configuration.feedback);
-        let relaxation = known && feedback.model == FeedbackModel::Relaxation;
-        if relaxation {
+        let (plan, lagged) = (&self.plan, &mut self.lagged);
+        if known {
             state.within(1.0, &mut lagged.end[..count], context);
             state.within(0.0, &mut lagged.start[..count], context);
             substeps_take(state, lagged, plan, context);
@@ -3462,7 +3459,7 @@ impl Voice {
                 memory: &mut self.memory,
                 room: &mut self.loops,
                 terms: &mut self.room,
-                sampled: relaxation.then(|| lagged.sampled(from)),
+                sampled: known.then(|| lagged.sampled(from)),
                 outputs: &self.outputs,
                 known,
             };
@@ -3477,9 +3474,9 @@ impl Voice {
                 context,
             );
         }
-        if relaxation {
+        if known {
             // Its lags over the sample, so that the events at its end find them taken.
-            plan.integrate(&mut self.memory, &lagged.sampled(from), &self.outputs, feedback, rate);
+            plan.integrate(&mut self.memory, &lagged.sampled(from), &self.outputs, rate);
         }
     }
 
@@ -3550,8 +3547,8 @@ impl Voice {
 
     /// Its output at an instant after the events there (MATH §1, §8.2, §14):
     /// the stages whose feedback the events start anew, renewed; its operators'
-    /// outputs from their θ and g there through its graph, the
-    /// feedback as `feedback.model` says; and the carriers' sum divided by their
+    /// outputs from their θ and g there through its graph; and the
+    /// carriers' sum divided by their
     /// count or its square root as `output.carrier_normalization` says,
     /// switched off or not; 0 where it does not sound there. Its count of
     /// silent samples goes on, and once it reaches ⌈`engine.idle_s`·fₑ⌉ its
@@ -3634,7 +3631,7 @@ impl Voice {
                 ))
             }),
             |to| {
-                let returned = self.memory.returned(to, feedback.model).filter(|_| follows)?;
+                let returned = self.memory.returned(to).filter(|_| follows)?;
                 let renewed = self.renewed.get(to).copied().unwrap_or(false);
                 Some(if renewed {
                     Returned {

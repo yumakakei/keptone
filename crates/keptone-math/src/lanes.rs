@@ -76,14 +76,14 @@ fn power_of_two(k: f64) -> f64 {
 ///
 /// Every phase of a pass takes the steps that the one with the most needs, and one
 /// that has its solution keeps it.
-pub fn kepler(phases: &mut [f64], betas: &[f64], max_iterations: u64) {
+pub fn kepler(phases: &mut [f64], betas: &[f64]) {
     for (phases, betas) in phases.chunks_mut(PASS).zip(betas.chunks(PASS)) {
-        pass(phases, betas, max_iterations);
+        pass(phases, betas);
     }
 }
 
 /// [`kepler`] at the values of a pass.
-fn pass(phases: &mut [f64], betas: &[f64], max_iterations: u64) {
+fn pass(phases: &mut [f64], betas: &[f64]) {
     let count = phases.len().min(betas.len()).min(PASS);
     let (phases, betas) = (&mut phases[..count], &betas[..count]);
     // The scalar solver's variables: r, ε, τ, the bracket and its first top, and
@@ -114,10 +114,8 @@ fn pass(phases: &mut [f64], betas: &[f64], max_iterations: u64) {
         opens[i] = if common { 1.0 } else { 0.0 };
         others[i] = if common { 0.0 } else { 1.0 };
     }
-    let mut iterations = 0;
     let mut left = 1;
-    while left > 0 && iterations < max_iterations {
-        iterations += 1;
+    while left > 0 {
         left = 0_u64;
         for i in 0..count {
             let (tau, r, beta, epsilon) = (turns[i], reduced[i], betas[i], epsilons[i]);
@@ -145,9 +143,10 @@ fn pass(phases: &mut [f64], betas: &[f64], max_iterations: u64) {
             } else {
                 outside
             };
-            // At a root the step is 0, and the last.
+            // At a root the step is 0, and the last; and where the next point is the one
+            // just taken, no number is left inside the bracket.
             let solved = if last { ended } else { inside };
-            let goes_on = open && !last;
+            let goes_on = open && !last && inside - tau != 0.0;
             turns[i] = if open { solved } else { tau };
             lows[i] = if open { next_low } else { low };
             highs[i] = if open { next_high } else { high };
@@ -165,7 +164,7 @@ fn pass(phases: &mut [f64], betas: &[f64], max_iterations: u64) {
     if remaining > 0 {
         for i in 0..count {
             if others[i] > 0.5 {
-                phases[i] = solve(given[i], betas[i], max_iterations).turns;
+                phases[i] = solve(given[i], betas[i]).turns;
             }
         }
     }

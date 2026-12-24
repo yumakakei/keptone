@@ -20,8 +20,8 @@ mod common;
 use common::{assert_alike, near};
 use keptone_engine::compile::{CompiledPart, CompiledPatch, Compiler, FeedbackEdge};
 use keptone_engine::configuration::{
-    AlgorithmScope, Channels, Configuration, FeedbackModel, FreePhaseStart, FunctionSource, LfoScope, Modulation,
-    Normalization, RateKey, Refusal, Retrigger, ScalingKey, Steal,
+    AlgorithmScope, Channels, Configuration, FreePhaseStart, FunctionSource, LfoScope, Modulation, Normalization,
+    RateKey, Refusal, Retrigger, ScalingKey, Steal,
 };
 use keptone_engine::control::{amplitude_sensitivity, pitch_sensitivity};
 use keptone_engine::eg::RateLaw;
@@ -72,8 +72,6 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.am_max_steps, 2048.0);
     assert_eq!(configuration.operators, 6);
     assert_eq!(configuration.feedback.tau_s, 1.5 / 49_096.0);
-    assert_eq!(configuration.feedback.beta_clamp, 0.999);
-    assert_eq!(configuration.feedback.max_iterations, 16);
     assert_eq!(configuration.feedback.relaxation_onset, 0.9);
     assert_eq!(configuration.feedback.max_substeps, 64);
     assert_eq!(configuration.feedback.substep_factor, 2);
@@ -106,8 +104,6 @@ fn the_configuration_reads_every_setting_it_takes() {
         ("lfo.seed", Value::Integer(u64::MAX)),
         ("am.max_steps", Value::Number(1000.0)),
         ("feedback.tau_s", Value::Number(1e-5)),
-        ("feedback.beta_clamp", Value::Number(0.5)),
-        ("feedback.max_iterations", Value::Integer(3)),
         ("feedback.relaxation_onset", Value::Number(0.25)),
         ("feedback.max_substeps", Value::Integer(9)),
         ("feedback.substep_factor", Value::Integer(4)),
@@ -135,8 +131,6 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.lfo_seed, u64::MAX);
     assert_eq!(configuration.am_max_steps, 1000.0);
     assert_eq!(configuration.feedback.tau_s, 1e-5);
-    assert_eq!(configuration.feedback.beta_clamp, 0.5);
-    assert_eq!(configuration.feedback.max_iterations, 3);
     assert_eq!(configuration.feedback.relaxation_onset, 0.25);
     assert_eq!(configuration.feedback.max_substeps, 9);
     assert_eq!(configuration.feedback.substep_factor, 4);
@@ -163,8 +157,6 @@ fn values_that_only_the_wider_bounds_hold_are_taken_as_they_are() {
     for (name, value) in [
         ("eg.end_db", Value::Number(6.0)),
         ("am.max_steps", Value::Number(-2048.0)),
-        ("feedback.beta_clamp", Value::Number(1.0)),
-        ("feedback.max_iterations", Value::Integer(0)),
         ("alias.epsilon", Value::Number(1e300)),
         ("output.gain", Value::Number(-0.5)),
         ("feedback.relaxation_onset", Value::Number(-0.5)),
@@ -176,8 +168,6 @@ fn values_that_only_the_wider_bounds_hold_are_taken_as_they_are() {
     let configuration = configured(&wide);
     assert_eq!(configuration.end_db, 6.0);
     assert_eq!(configuration.am_max_steps, -2048.0);
-    assert_eq!(configuration.feedback.beta_clamp, 1.0);
-    assert_eq!(configuration.feedback.max_iterations, 0);
     assert_eq!(configuration.feedback.band.alias, f64::MAX);
     assert_eq!(configuration.output_gain, -0.5);
     assert_eq!(configuration.feedback.relaxation_onset, -0.5);
@@ -193,7 +183,6 @@ fn counts_beyond_2_32_are_taken_as_they_are() {
     // The substeps' most is their product, at most the largest u64.
     let mut wide = settings();
     for (name, value) in [
-        ("feedback.max_iterations", Value::Integer(1 << 40)),
         ("feedback.max_substeps", Value::Integer((1 << 33) + 1)),
         ("feedback.substep_factor", Value::Integer((1 << 33) + 3)),
         ("osc.max_pieces", Value::Integer(u64::MAX)),
@@ -202,7 +191,6 @@ fn counts_beyond_2_32_are_taken_as_they_are() {
         assert!(set(&mut wide, name, value), "{name}");
     }
     let configuration = configured(&wide);
-    assert_eq!(configuration.feedback.max_iterations, 1 << 40);
     assert_eq!(configuration.feedback.max_substeps, (1 << 33) + 1);
     assert_eq!(configuration.feedback.substep_factor, (1 << 33) + 3);
     assert_eq!(configuration.feedback.steps(), u64::MAX);
@@ -268,15 +256,6 @@ fn the_configuration_reads_every_choice() {
         &[AlgorithmScope::Patch, AlgorithmScope::Voice],
     );
     choices(
-        "feedback.model",
-        |c| c.feedback.model,
-        &[
-            FeedbackModel::Relaxation,
-            FeedbackModel::Dx7Discrete,
-            FeedbackModel::Clamp,
-        ],
-    );
-    choices(
         "voice.steal",
         |c| c.steal,
         &[Steal::Dx7, Steal::Oldest, Steal::Quietest, Steal::ReleasedFirst],
@@ -301,7 +280,6 @@ fn the_configuration_reads_every_choice() {
     let configuration = configured(&settings());
     assert_eq!(configuration.retrigger, Retrigger::NewVoice);
     assert_eq!(configuration.rate_key, RateKey::Frequency);
-    assert_eq!(configuration.feedback.model, FeedbackModel::Relaxation);
 }
 
 #[test]

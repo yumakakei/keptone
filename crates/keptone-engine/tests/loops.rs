@@ -8,8 +8,8 @@
 
 //! The jets of a graph whose loops feed back, and the jumps of their voices'
 //! outputs (docs/MATH.md §9.6, §9.7, §10.2): each algorithm's loop at its
-//! delay-free solution, κ as it is or scaled to a clamp, under the relaxation's
-//! lag and with the recurrence's mean, against exact ones that their definition
+//! delay-free solution and under the relaxation's
+//! lag, against exact ones that their definition
 //! checks, `scripts/jet_references.py`'s; and the relaxation's Y at instants inside a
 //! sample, taken by the substeps that the sample's integration takes.
 
@@ -18,7 +18,7 @@ mod common;
 use common::{Random, jets_near};
 use core::f64::consts::TAU;
 use keptone_engine::compile::FeedbackEdge;
-use keptone_engine::configuration::{Configuration, Feedback, FeedbackModel};
+use keptone_engine::configuration::{Configuration, Feedback};
 use keptone_engine::feedback::{band_limited_jet, beta};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Kapteyn, Lag, Memory, Plan, Returned, Room, Sampled, Series};
@@ -184,14 +184,8 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
         // A memory renewed since the sample before has no lag to take.
         memory.enter();
         let there = |k: usize| sample.at(0.5, k);
-        plan.relax(
-            &mut memory,
-            &sample.sampled(),
-            &outputs,
-            (0.5, there),
-            (&feedback, RATE),
-        );
-        let anew = memory.inside(entered, feedback.model).expect("a loop");
+        plan.relax(&mut memory, &sample.sampled(), &outputs, (0.5, there), RATE);
+        let anew = memory.inside(entered).expect("a loop");
         assert_eq!((anew.value, anew.lagging), (0.0, None), "case {case}, a memory renewed");
         plan.output(
             &mut memory,
@@ -202,8 +196,8 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
         );
         let at = |memory: &mut Memory, outputs: &[f64; 6], elapsed: f64| {
             let there = |k: usize| sample.at(elapsed, k);
-            plan.relax(memory, &sample.sampled(), outputs, (elapsed, there), (&feedback, RATE));
-            let returned = memory.inside(entered, feedback.model).expect("a loop");
+            plan.relax(memory, &sample.sampled(), outputs, (elapsed, there), RATE);
+            let returned = memory.inside(entered).expect("a loop");
             assert_eq!(returned.lagging, Some(true));
             returned.value
         };
@@ -245,12 +239,12 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
         }
         assert_eq!(memory.states().collect::<Vec<f64>>(), before, "Y is left as it was");
         let end = at(&mut memory, &outputs, 1.0);
-        plan.integrate(&mut memory, &sample.sampled(), &outputs, &feedback, RATE);
+        plan.integrate(&mut memory, &sample.sampled(), &outputs, RATE);
         let own = memory.states().nth(entered).expect("Y");
         assert!((own - end).abs() <= 1e-13, "case {case}: Y at the sample's end");
         // In the next sample, before a lag of its is taken, Y is that at its start.
         memory.enter();
-        let next = memory.inside(entered, feedback.model).expect("a loop");
+        let next = memory.inside(entered).expect("a loop");
         assert!((next.value - own).abs() <= 1e-13 && next.lagging == Some(false));
     }
     println!("{inside} instants between substeps, {worst:.2e} off their steps at the worst");
@@ -295,14 +289,8 @@ fn the_relaxation_takes_each_of_its_loops_alone() {
             );
             memory.enter();
             let there = |k: usize| sample.at(0.4, k);
-            plan.relax(
-                &mut memory,
-                &sample.sampled(),
-                &outputs,
-                (0.4, there),
-                (&feedback, RATE),
-            );
-            [0, 3].map(|k| memory.inside(k, feedback.model).expect("an operator"))
+            plan.relax(&mut memory, &sample.sampled(), &outputs, (0.4, there), RATE);
+            [0, 3].map(|k| memory.inside(k).expect("an operator"))
         };
         let both = taken(&plan, &sample);
         for (place, entered) in [0, 3].into_iter().enumerate() {
@@ -330,7 +318,7 @@ const fn parts(jet: Jet) -> [f64; 3] {
 /// sum's.
 struct Looped {
     algorithm: Algorithm,
-    model: usize,
+    lags: bool,
     x: Vec<f64>,
 }
 
@@ -343,7 +331,7 @@ impl Looped {
                 let words: Vec<&str> = line.split(' ').collect();
                 Self {
                     algorithm: Algorithm::new(words[1].parse().expect("an algorithm")).expect("1 to 32"),
-                    model: words[2].parse().expect("a model"),
+                    lags: words[2] == "1",
                     x: words[3..].iter().map(|word| bits(word)).collect(),
                 }
             })
@@ -360,7 +348,7 @@ impl Looped {
             slope: self.x[at + 1],
             curvature: self.x[at + 2],
         };
-        (jet(4 + 6 * k), jet(7 + 6 * k))
+        (jet(3 + 6 * k), jet(6 + 6 * k))
     }
 
     /// Its feedback's settings: at an engine rate of 1 a lag of τ seconds is one of τ
@@ -370,14 +358,7 @@ impl Looped {
             .expect("a configuration")
             .feedback;
         Feedback {
-            model: [
-                FeedbackModel::Relaxation,
-                FeedbackModel::Clamp,
-                FeedbackModel::Relaxation,
-                FeedbackModel::Dx7Discrete,
-            ][self.model],
             tau_s: self.x[2],
-            beta_clamp: self.x[3],
             ..default
         }
     }
@@ -410,38 +391,37 @@ impl Looped {
 
 #[test]
 fn a_loop_s_jets_lie_within_their_bounds() {
-    let (mut cases, mut worst) = ([0; 4], [0.0_f64; 4]);
+    let (mut cases, mut worst) = ([0; 2], [0.0_f64; 2]);
     for case in Looped::all() {
-        let (algorithm, model, x) = (case.algorithm, case.model, &case.x);
-        for (k, got) in case.jets(&case.feedback(), x[1], model == 2).into_iter().enumerate() {
+        let (algorithm, lags, x) = (case.algorithm, case.lags, &case.x);
+        for (k, got) in case.jets(&case.feedback(), x[1], lags).into_iter().enumerate() {
             for (part, value) in parts(got).into_iter().enumerate() {
-                let place = 40 + 9 * k + 3 * part;
+                let place = 39 + 9 * k + 3 * part;
                 let (high, low, bound) = (x[place], x[place + 1], x[place + 2]);
                 let error = ((value - high) - low).abs();
                 let limit = bound * SECOND_ORDER;
                 assert!(
                     error <= limit,
-                    "algorithm {algorithm:?}, model {model}, output {k}, part {part}: {value:e}, exactly {high:e}: \
+                    "algorithm {algorithm:?}, lagging {lags}, output {k}, part {part}: {value:e}, exactly {high:e}: \
                      {error:e} > {limit:e}"
                 );
                 if limit > 0.0 {
-                    worst[model] = worst[model].at_least(error / limit);
+                    worst[usize::from(lags)] = worst[usize::from(lags)].at_least(error / limit);
                 }
             }
         }
-        cases[model] += 1;
+        cases[usize::from(lags)] += 1;
     }
-    println!("{cases:?} loops by their models, the worst errors {worst:?} of their bounds");
-    assert_eq!(cases, [96, 64, 96, 64]);
+    println!("{cases:?} loops without a lag and with one, the worst errors {worst:?} of their bounds");
+    assert_eq!(cases, [128, 128]);
 }
 
 #[test]
 fn a_loop_s_jets_take_its_output_s_value() {
-    // A delay-free loop's, κ as it is and scaled to its clamp: the sum's value and
+    // A delay-free loop's: the sum's value and
     // each operator's those that the output takes there, within the roundings of six
     // operators and of a solution.
-    let mut scaled = 0;
-    for case in Looped::all().filter(|case| case.model < 2) {
+    for case in Looped::all().filter(|case| !case.lags) {
         let feedback = case.feedback();
         let mut memory = Memory::new(6).expect("memory");
         let mut outputs = [0.0; 6];
@@ -454,14 +434,7 @@ fn a_loop_s_jets_take_its_output_s_value() {
             let apart = (jet.value - output).abs();
             assert!(apart <= 1e-11, "algorithm {:?}: {apart:e}", case.algorithm);
         }
-        let free = Feedback {
-            model: FeedbackModel::Relaxation,
-            relaxation_onset: 0.999,
-            ..feedback
-        };
-        scaled += usize::from(case.model == 1 && jets != case.jets(&free, case.x[1], false));
     }
-    assert!(scaled > 30, "{scaled} loops scaled to their clamps");
 }
 
 #[test]
@@ -470,26 +443,22 @@ fn a_lag_that_the_samples_do_not_resolve_is_taken_as_none_or_as_one_sample() {
     // delay-free solution, derivatives and all; from 1 on it is taken as a sample.
     for case in Looped::all() {
         let feedback = case.feedback();
-        match case.model {
-            0 => {
-                let brief = Feedback {
-                    relaxation_onset: -0.5,
-                    tau_s: 0.9,
-                    ..feedback
-                };
-                let solved = case.jets(&feedback, case.x[1], false);
-                let given = case.jets(&brief, case.x[1], false);
-                let alike = given.iter().zip(&solved).all(|(&a, &b)| jets_near(a, b, 1e-9));
-                assert!(alike, "{:?}: {given:?} against {solved:?}", case.algorithm);
-            }
-            2 => {
-                let [brief, whole] = [0.3, 1.0].map(|tau_s| Feedback { tau_s, ..feedback });
-                let one = case.jets(&whole, case.x[1], true);
-                let given = case.jets(&brief, case.x[1], true);
-                let alike = given.iter().zip(&one).all(|(&a, &b)| jets_near(a, b, 1e-9));
-                assert!(alike, "{:?}: {given:?} against {one:?}", case.algorithm);
-            }
-            _ => {}
+        if case.lags {
+            let [brief, whole] = [0.3, 1.0].map(|tau_s| Feedback { tau_s, ..feedback });
+            let one = case.jets(&whole, case.x[1], true);
+            let given = case.jets(&brief, case.x[1], true);
+            let alike = given.iter().zip(&one).all(|(&a, &b)| jets_near(a, b, 1e-9));
+            assert!(alike, "{:?}: {given:?} against {one:?}", case.algorithm);
+        } else {
+            let brief = Feedback {
+                relaxation_onset: -0.5,
+                tau_s: 0.9,
+                ..feedback
+            };
+            let solved = case.jets(&feedback, case.x[1], false);
+            let given = case.jets(&brief, case.x[1], false);
+            let alike = given.iter().zip(&solved).all(|(&a, &b)| jets_near(a, b, 1e-9));
+            assert!(alike, "{:?}: {given:?} against {solved:?}", case.algorithm);
         }
     }
 }
@@ -619,7 +588,7 @@ fn a_self_loop_takes_its_band_limited_form_s_jets_where_its_output_takes_the_for
 }
 
 #[test]
-fn a_loop_that_no_model_solves_gives_no_jets_of_its_own() {
+fn a_loop_that_two_edges_close_gives_no_jets_of_its_own() {
     // OP1 and OP2 in a loop, OP1 feeding itself back besides: more than one feedback
     // edge closes their component, which is silent (MATH §9.7), whatever its operators
     // gave before in the same room, and OP3 beside it is heard alone.
@@ -666,7 +635,7 @@ fn a_loop_that_comes_to_lag_starts_from_its_solution() {
     // solution, whatever the value returned, and Y goes on from it: the jets are those
     // of a loop that lags and returns that solution, within what its last bits move.
     let mut looped = 0;
-    for case in Looped::all().filter(|case| case.model == 2) {
+    for case in Looped::all().filter(|case| case.lags) {
         let feedback = case.feedback();
         let from = case.plan().feedback_stages().next().expect("a loop").len();
         let given = case.jets(&feedback, case.x[1], false);

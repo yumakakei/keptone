@@ -31,7 +31,7 @@ use keptone_model::settings::Value;
 const U: f64 = f64::EPSILON / 2.0;
 
 /// The numbers of a line after its rate and its length that are an audio scenario's.
-const AUDIO: usize = 113;
+const AUDIO: usize = 112;
 
 /// A scenario of the references: its rate, its length, its numbers, its events at
 /// samples and its outputs, each its sample, its value and its bound.
@@ -93,16 +93,15 @@ fn part(head: &[f64]) -> Part {
     part
 }
 
-/// An engine for a scenario, with its `lfo.scope`, `feedback.model`, `scaling.rate_key`
-/// and `eg.rate_law`.
+/// An engine for a scenario, with its `lfo.scope`, `scaling.rate_key` and
+/// `eg.rate_law`.
 fn engine(scenario: &Scenario) -> Engine {
     let choice = |x: f64| Value::Choice(u8::try_from(integer(x)).expect("a choice"));
     let head = &scenario.head;
     let settings = settings_of(&[
         ("lfo.scope", choice(head[0])),
-        ("feedback.model", choice(head[3])),
-        ("scaling.rate_key", choice(head[4])),
-        ("eg.rate_law", choice(head[5])),
+        ("scaling.rate_key", choice(head[3])),
+        ("eg.rate_law", choice(head[4])),
     ]);
     Engine::new(&settings, scenario.rate, &[part(head)]).expect("an engine")
 }

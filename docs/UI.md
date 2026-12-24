@@ -20,7 +20,7 @@ This document specifies what the editor shows and how it behaves. The architectu
 3. **Compare, don't hide.** FM sound design is relational: a modulator's level matters relative to its carrier's ratio, and an operator's envelope relative to the others'. Nothing that edits one operator may hide all the others (see §2.3 on dialogs).
 4. **Direct manipulation, with an exact alternative.** Every drag (a knob, an envelope point, an edge in the graph) has a precise keyboard or typed alternative and a single-click alternative ([WCAG22] SC 2.5.7).
 5. **Nothing is lost.** Every edit is undoable, including graph edits, bank loads and randomisation. A destructive action (overwrite a bank file, delete a folder) asks first and names what it will change.
-6. **Freedom by settings, defaults for the main use.** Anything that changes behaviour is a setting with a visible default and a reset. The editor warns about unusual choices (a silent operator, a chaotic feedback loop) but never forbids them.
+6. **Freedom by settings, defaults for the main use.** Anything that changes behaviour is a setting with a visible default and a reset. The editor warns about unusual choices (a silent operator, a feedback loop beyond a gain of 1) but never forbids them.
 7. **Live.** What the engine is doing is shown where it applies: operator activity in the graph nodes, the envelope position on the envelope plot, the output scope and spectrum. All of it comes from the telemetry ring (DESIGN §5). The editor never reads engine state directly.
 
 ## 1. What AV Dexed does well, and what this editor changes
@@ -49,7 +49,7 @@ Default size 1200 × 760 logical px. Minimum 880 × 560. Freely resizable; the l
 │  closed   │            GRAPH CANVAS                  │ Operator 3   [⚙ pin]  │
 │  by       │                                          │ ─ Frequency ───────── │
 │  default) │        ┌───┐                             │  ratio 2.10  924 Hz   │
-│           │        │ 6 │◯ FB 7  β 6.28 ⚠ chaotic     │  coarse 2  fine 5 …   │
+│           │        │ 6 │◯ FB 7  β 6.28 ⚠ lagging     │  coarse 2  fine 5 …   │
 │           │        └─┬─┘                             │ ─ Level ───────────── │
 │           │        ┌─┴─┐                             │  99 → index 4π rad    │
 │           │  ┌───┐ │ 5 │                             │ ─ Envelope ────────── │
@@ -185,7 +185,7 @@ A **front panel** plays an instrument of the DX7's family the way its own panel 
 - **Edges.** Phase-modulation edges are arrows from a modulator's output port to the target's input port. The carrier connection is a short drop to the **output bus**, a horizontal bar at the bottom.
 - **Feedback.** A self-loop is drawn as a loop on the node's side, labelled `FB n`, β (at full level and live, MATH §9.2), and a regime badge:
   - none for β < 1 (unique solution);
-  - ⚠ for β ≥ 1, with the active `feedback.model`.
+  - ⚠ for β ≥ 1, where the feedback lags (MATH §9.6).
 
   A multi-operator loop (algorithms 4 and 6, or user graphs) is drawn as an edge routed back up the side, with the same label on that edge.
 - **Not heard.** An operator with no path to the bus is dimmed and labelled "not heard". It costs no CPU (the compile step drops it) but keeps its parameters.

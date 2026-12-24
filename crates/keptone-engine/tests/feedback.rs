@@ -8,15 +8,15 @@
 
 //! The feedback (docs/MATH.md §9) against the exact values of its laws at
 //! binary64 inputs that `scripts/feedback_references.py` computed
-//! (`tests/data/feedback.txt`): κ, β, the point solution and the clamped one
-//! within the bounds that their functions document; the DX7's recurrence and
-//! the relaxation's samples, in the order of their time, within the bounds of
+//! (`tests/data/feedback.txt`): κ, β and the point solution
+//! within the bounds that their functions document; the relaxation's samples, in
+//! the order of their time, within the bounds of
 //! their errors that the script followed through them; the relaxation's order
 //! 2 as its substeps double; and the values that they give exactly.
 
 use std::f64::consts::TAU;
 
-use keptone_engine::feedback::{Discrete, Relaxation, beta, clamped, kappa, lag, point, substeps};
+use keptone_engine::feedback::{Relaxation, beta, kappa, lag, point, substeps};
 use keptone_math::{MinMax, cos2pi, exp2, sin2pi};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -29,9 +29,6 @@ const SECOND_ORDER: f64 = 1.0 + 1e-6;
 /// Two steps of the subnormals, beside a bound, for values in the subnormal
 /// range.
 const SUBNORMAL: f64 = f64::from_bits(2);
-
-/// `feedback.max_iterations`'s default (MATH §17).
-const ITERATIONS: u64 = 16;
 
 /// 2⁻⁵⁰⁰, `engine.flush_below`'s default (MATH §17).
 const TINY: f64 = f64::from_bits(0x20b0_0000_0000_0000);
@@ -84,57 +81,32 @@ fn within(name: &str, y: f64, hi: f64, lo: f64, bound: f64) -> f64 {
 
 #[test]
 fn the_laws_within_their_bounds() {
-    let (mut counted, mut worst) = ([0_usize; 4], [0.0_f64; 4]);
+    let (mut counted, mut worst) = ([0_usize; 3], [0.0_f64; 3]);
     for (word, x) in lines() {
         let (index, share) = match word.as_str() {
             "kappa" => (0, within("kappa", kappa(x[0]), x[1], x[2], x[3])),
             "beta" => (1, within("beta", beta(x[0], x[1]), x[2], x[3], x[4])),
-            "point" => (
-                2,
-                within("point", point(x[0], x[1], x[2], ITERATIONS), x[3], x[4], x[5]),
-            ),
-            "clamped" => {
-                let y = clamped(x[0], x[1], x[2], x[3], ITERATIONS);
-                (3, within("clamped", y, x[4], x[5], x[6]))
-            }
+            "point" => (2, within("point", point(x[0], x[1], x[2]), x[3], x[4], x[5])),
             _ => continue,
         };
         counted[index] += 1;
         worst[index] = worst[index].at_least(share);
     }
     assert!(counted.iter().all(|&n| n >= 400), "{counted:?}");
-    println!("κ, β, point and clamped: {counted:?} lines, the worst errors {worst:.3?} of their bounds");
-}
-
-/// A scenario's state as the test drives it.
-enum Run {
-    /// The DX7's recurrence at a κ.
-    Discrete(Discrete, f64),
-    /// The relaxation at κ, τ and the engine's rate.
-    Relaxation(Relaxation, f64, f64, f64),
+    println!("κ, β and point: {counted:?} lines, the worst errors {worst:.3?} of their bounds");
 }
 
 #[test]
-fn the_recurrence_and_the_relaxation_run_as_the_references_do() {
-    let (mut steps, mut samples, mut worst_step, mut worst_output, mut worst_lag) = (0, 0, 0.0_f64, 0.0_f64, 0.0_f64);
-    let mut run: Option<Run> = None;
+fn the_relaxation_runs_as_the_references_do() {
+    let (mut samples, mut worst_output, mut worst_lag) = (0, 0.0_f64, 0.0_f64);
+    // The relaxation, κ, τ and the engine's rate.
+    let mut run: Option<(Relaxation, [f64; 3])> = None;
     for (word, x) in lines() {
         match word.as_str() {
-            "kappa" | "beta" | "point" | "clamped" => {}
-            "discrete" => run = Some(Run::Discrete(Discrete::new(), x[0])),
-            "relaxation" => run = Some(Run::Relaxation(Relaxation::new(), x[0], x[1], x[2])),
-            "step" => {
-                let Some(Run::Discrete(state, kappa)) = run.as_mut() else {
-                    panic!("a recurrence first");
-                };
-                let y = state.output(x[0], x[1], *kappa);
-                worst_step = worst_step.at_least(within("step", y, x[2], x[3], x[4]));
-                steps += 1;
-            }
+            "kappa" | "beta" | "point" => {}
+            "relaxation" => run = Some((Relaxation::new(), [x[0], x[1], x[2]])),
             "sample" => {
-                let Some(Run::Relaxation(state, kappa, tau, rate)) = run.as_mut() else {
-                    panic!("a relaxation first");
-                };
+                let (state, [kappa, tau, rate]) = run.as_mut().expect("a relaxation first");
                 let m = count(x[0]);
                 let end = 1 + 2 * (usize::try_from(m).expect("a count") + 1);
                 let pairs = &x[1..end];
@@ -142,7 +114,7 @@ fn the_recurrence_and_the_relaxation_run_as_the_references_do() {
                     let j = usize::try_from(j).expect("an index");
                     (pairs[2 * j], pairs[2 * j + 1])
                 };
-                let y = state.output(at, m, *kappa, *tau, *rate, ITERATIONS);
+                let y = state.output(at, m, *kappa, *tau, *rate);
                 let rest = &x[end..];
                 worst_output = worst_output.at_least(within("output", y, rest[0], rest[1], rest[2]));
                 worst_lag = worst_lag.at_least(within("lag", state.lagged(), rest[3], rest[4], rest[5]));
@@ -151,9 +123,9 @@ fn the_recurrence_and_the_relaxation_run_as_the_references_do() {
             other => panic!("a line of {other}"),
         }
     }
-    assert!(steps >= 700 && samples >= 500, "{steps} steps, {samples} samples");
+    assert!(samples >= 500, "{samples} samples");
     println!(
-        "{steps} steps of the recurrence, {samples} samples of the relaxation; the worst errors {worst_step:.3}, {worst_output:.3} and {worst_lag:.3} of their bounds"
+        "{samples} samples of the relaxation; the worst errors {worst_output:.3} and {worst_lag:.3} of their bounds"
     );
 }
 
@@ -169,7 +141,7 @@ fn relaxed(samples: u32, substeps: u64, frequency: f64, gain: f64, slope: f64, k
             let t = (f64::from(n - 1) + small(j) / small(substeps)) / rate;
             ((0.125 + frequency * t).fract(), gain + slope * t)
         };
-        state.output(at, substeps, kappa, TAU_S, rate, ITERATIONS);
+        state.output(at, substeps, kappa, TAU_S, rate);
     }
     state.lagged()
 }
@@ -223,30 +195,12 @@ fn the_feedback_gives_these_exactly() {
     assert_eq!(beta(0.5, 2.0), TAU);
     // The point solution: 0 at a phase of 0 and of a half turn, the sine without
     // feedback, a negative β half a turn away.
-    assert_eq!(point(0.0, 1.5, 0.8, ITERATIONS), 0.0);
-    assert_eq!(point(0.5, 1.5, 0.8, ITERATIONS).abs(), 0.0);
-    assert_eq!(point(0.25, 1.5, 0.0, ITERATIONS), 1.5);
+    assert_eq!(point(0.0, 1.5, 0.8), 0.0);
+    assert_eq!(point(0.5, 1.5, 0.8).abs(), 0.0);
+    assert_eq!(point(0.25, 1.5, 0.0), 1.5);
     for phase in [0.1, 0.3, 0.77, 0.9] {
-        assert_eq!(
-            point(phase, 1.5, -0.6, ITERATIONS),
-            -point(phase - 0.5, 1.5, 0.6, ITERATIONS)
-        );
+        assert_eq!(point(phase, 1.5, -0.6), -point(phase - 0.5, 1.5, 0.6));
     }
-    assert_eq!(
-        clamped(0.2, 1.0, 5.0, 0.999, ITERATIONS),
-        point(0.2, 1.0, 0.999, ITERATIONS)
-    );
-    assert_eq!(
-        clamped(0.2, 1.0, -5.0, 0.999, ITERATIONS),
-        point(0.2, 1.0, -0.999, ITERATIONS)
-    );
-    // The recurrence starts from no earlier outputs, then feeds back the mean of
-    // the two before.
-    let mut discrete = Discrete::new();
-    let first = discrete.output(0.1, 1.0, 0.25);
-    assert_eq!(first, sin2pi(0.1));
-    let second = discrete.output(0.2, 1.0, 0.25);
-    assert_eq!(second, sin2pi(0.25f64.mul_add(first / 2.0, 0.2)));
     // The lag: none up to the onset, τ from |β| = 1 on, linear between.
     assert_eq!(lag(0.5, 0.9, TAU_S), 0.0);
     assert_eq!(lag(0.9, 0.9, TAU_S), 0.0);
@@ -273,20 +227,13 @@ fn the_feedback_gives_these_exactly() {
     // With no lag the relaxation is the point solution, and Y follows it.
     let mut relaxation = Relaxation::new();
     assert_eq!(relaxation.lagged(), 0.0);
-    let y = relaxation.output(|_| (0.3, 1.2), 1, 0.05, 0.0, rate, ITERATIONS);
-    assert_eq!(y, point(0.3, 1.2, beta(0.05, 1.2), ITERATIONS));
+    let y = relaxation.output(|_| (0.3, 1.2), 1, 0.05, 0.0, rate);
+    assert_eq!(y, point(0.3, 1.2, beta(0.05, 1.2)));
     assert_eq!(relaxation.lagged(), y);
     // Without feedback the lag follows the output: from Y = 0 one substep of the
     // trapezoidal rule takes Y to a(y₀ + y₁)/(1 + a).
     let mut plain = Relaxation::new();
-    let output = plain.output(
-        |j| if j == 0 { (0.1, 1.0) } else { (0.2, 1.0) },
-        1,
-        0.0,
-        TAU_S,
-        rate,
-        ITERATIONS,
-    );
+    let output = plain.output(|j| if j == 0 { (0.1, 1.0) } else { (0.2, 1.0) }, 1, 0.0, TAU_S, rate);
     assert_eq!(output, sin2pi(0.2));
     let a = 1.0 / (2.0 * TAU_S * rate);
     let expected = a * (sin2pi(0.1) + sin2pi(0.2)) / (1.0 + a);
@@ -294,62 +241,19 @@ fn the_feedback_gives_these_exactly() {
     // States below the threshold, `engine.flush_below`, are flushed to 0; at a
     // threshold of 0, or one no larger than they are, they stay.
     let mut tiny = Relaxation::new();
-    tiny.output(|_| (0.25, 1e-200), 1, 0.0, TAU_S, rate, ITERATIONS);
+    tiny.output(|_| (0.25, 1e-200), 1, 0.0, TAU_S, rate);
     assert!(tiny.lagged() > 0.0);
-    tiny.output(|_| (0.25, 0.0), 1, 0.0, TAU_S, rate, ITERATIONS);
+    tiny.output(|_| (0.25, 0.0), 1, 0.0, TAU_S, rate);
     let mut kept = tiny;
     kept.flush(0.0);
     kept.flush(kept.lagged());
     assert_eq!(kept.lagged().to_bits(), tiny.lagged().to_bits());
     tiny.flush(TINY);
     assert_eq!(tiny.lagged(), 0.0);
-    let mut faint = Discrete::new();
-    faint.output(0.25, 1e-160, 0.0);
-    faint.output(0.25, 1e-160, 0.0);
-    let mut stays = faint;
-    faint.flush(TINY);
-    stays.flush(0.0);
-    // κ large enough that the outputs before turn the phase by a quarter where
-    // they stay.
-    let after = faint.output(0.25, 1.0, 2.5e159);
-    assert_eq!(after, sin2pi(0.25));
-    let turned = stays.output(0.25, 1.0, 2.5e159);
-    assert_eq!(turned, sin2pi(0.5));
 }
 
 #[test]
-fn a_clamp_of_0_leaves_the_plain_operator_and_one_of_1_the_cusp() {
-    // MATH §9.6: `feedback.beta_clamp` 0 leaves no feedback, the plain
-    // operator, and 1 takes the cusp's solution, §9.4's at β = ±1,
-    // wherever |β| reaches 1; with no iteration the solution is Markley's
-    // starter, within his relative 2.8·10⁻⁴ of Θ, so that y lies within
-    // 2.8·10⁻⁴·π|g| of its solution.
-    for phase in [0.0, 1e-300, 0.03, 0.25, -0.31, 0.5, 12.6] {
-        for gain in [1.0, -0.3, 3.7e5] {
-            let plain = gain * sin2pi(phase);
-            for beta in [0.0, 0.5, -0.9, 1.0, -3.0, 1e300, f64::MIN] {
-                let given = clamped(phase, gain, beta, 0.0, ITERATIONS);
-                let apart = (given - plain).abs();
-                assert!(apart <= 8.0 * U * gain.abs(), "θ {phase}, g {gain}, β {beta}");
-            }
-            for (beta, cusp) in [(1.0, 1.0), (3.0, 1.0), (f64::MAX, 1.0), (-1.0, -1.0), (f64::MIN, -1.0)] {
-                let given = clamped(phase, gain, beta, 1.0, ITERATIONS);
-                let expected = point(phase, gain, cusp, ITERATIONS);
-                assert!(given.is_finite(), "θ {phase}, g {gain}, β {beta}");
-                // At these phases 1 − β cos Θ is at least 0.5, or Θ is far below u.
-                let apart = (given - expected).abs();
-                assert!(apart <= 64.0 * U * gain.abs(), "θ {phase}, g {gain}, β {beta}");
-            }
-            for beta in [0.5, -0.9, 0.999, 1.0] {
-                let started = point(phase, gain, beta, 0);
-                let solved = point(phase, gain, beta, ITERATIONS);
-                assert!(
-                    (started - solved).abs() <= 2.8e-4 * std::f64::consts::PI * gain.abs(),
-                    "θ {phase}, g {gain}, β {beta}: {started} against {solved}"
-                );
-            }
-        }
-    }
+fn an_onset_below_0_lags_every_loop_gain() {
     // An onset below 0 lags every β, 0 included, by τ's share
     // (|β| − onset)/(1 − onset), within 4u.
     for (beta, onset, expected) in [
@@ -387,7 +291,7 @@ fn the_feedback_stays_within_binary64_at_its_edge() {
     // At gains near binary64's largest number, where the sums of two outputs,
     // the relaxation's bracket and its width, and a bracket's width of a
     // loop, leave binary64 unheld, and at κg beyond binary64, where κY + θ
-    // does: every output of the relaxation and of the recurrence and every Y
+    // does: every output of the relaxation and every Y
     // stay finite, each output a sine times g, under loop gains of 0.5, 2 and
     // 9 and τ whose a is 1/20, 1 and 50, over 64 samples whose phase moves.
     let rate = 48_000.0;
@@ -405,21 +309,13 @@ fn the_feedback_stays_within_binary64_at_its_edge() {
                 let mut relaxation = Relaxation::new();
                 for n in 0..64 {
                     let at = |j: u64| ((0.013 * (small(n) + small(j) / 4.0)).fract(), gain);
-                    let y = relaxation.output(at, 4, kappa, tau, rate, ITERATIONS);
+                    let y = relaxation.output(at, 4, kappa, tau, rate);
                     assert!(
                         y.is_finite() && y.abs() <= gain && relaxation.lagged().is_finite(),
                         "g {gain:e}, κ {kappa:e}, a {a}, sample {n}: y {y:e}, Y {:e}",
                         relaxation.lagged()
                     );
                 }
-            }
-            let mut discrete = Discrete::new();
-            for n in 0..64 {
-                let y = discrete.output((0.013 * small(n)).fract(), gain, kappa);
-                assert!(
-                    y.is_finite() && y.abs() <= gain,
-                    "g {gain:e}, κ {kappa:e}, sample {n}: y {y:e}"
-                );
             }
         }
     }
@@ -487,7 +383,7 @@ fn the_relaxation_solves_its_substeps_at_any_loop_gain() {
             } else {
                 random.within(0.0, 1.0)
             };
-            let output = relaxation.output(|j| (if j == 0 { start } else { end }, gain), 1, kappa, tau, rate, 64);
+            let output = relaxation.output(|j| (if j == 0 { start } else { end }, gain), 1, kappa, tau, rate);
             let lagged = relaxation.lagged();
             let turns = [kappa.mul_add(from, start), kappa.mul_add(lagged, end)];
             let [before, after] = turns.map(|turns| gain * sin2pi(turns));
@@ -552,7 +448,7 @@ fn the_relaxation_solves_its_substep_at_binary64_s_edge() {
         for (start, end) in [(0.25, 0.2), (0.25, 0.25), (0.3, 0.25), (0.2, 0.3)] {
             let mut relaxation = Relaxation::new();
             let at = |j: u64| (if j == 0 { start } else { end }, gain);
-            relaxation.output(at, 1, kappa, tau, rate, ITERATIONS);
+            relaxation.output(at, 1, kappa, tau, rate);
             let lagged = relaxation.lagged();
             let quarter = 0.25 * gain;
             let before = quarter * sin2pi(start);

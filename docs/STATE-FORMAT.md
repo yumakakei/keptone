@@ -55,55 +55,52 @@ Keptone writes the members of each object in the order this document gives them,
 | 12 | `am.max_steps` | any number |
 | 13 | `graph.algorithm_scope` | `"patch"`, `"voice"` |
 | 14 | `graph.operators` | an integer of at least 1 |
-| 15 | `feedback.model` | `"relaxation"`, `"dx7-discrete"`, `"clamp"` |
-| 16 | `feedback.tau_s` | a number above 0 |
-| 17 | `feedback.beta_clamp` | a number of at least 0 and at most 1 |
-| 18 | `feedback.max_iterations` | an integer of at least 0 |
-| 19 | `feedback.series_beta_max` | a number of at least 0 and below 1 |
-| 20 | `feedback.series_epsilon` | a number above 0 |
-| 21 | `alias.epsilon` | any number |
-| 22 | `output.passband_hz` | a number above 0, or `"auto"` |
-| 23 | `engine.oversampling` | a power of two: 1, 2, 4 and on |
-| 24 | `engine.kernels` | `"auto"`, `"portable"` |
-| 25 | `resample.filter` | `"iir"`, `"fir"` |
-| 26 | `resample.stopband_db` | a number above 0 |
-| 27 | `voice.count` | an integer of at least 1 |
-| 28 | `voice.steal` | `"dx7"`, `"oldest"`, `"quietest"`, `"released-first"` |
-| 29 | `voice.retrigger` | `"same-voice"`, `"new-voice"` |
-| 30 | `engine.idle_s` | a number of at least 0 |
-| 31 | `part.count` | an integer of at least 1 |
-| 32 | `part.function_source` | `"patch"`, `"part"` |
-| 33 | `output.gain` | any number |
-| 34 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
-| 35 | `output.channels` | `"stereo"`, `"mono"` |
-| 36 | `syx.accept_bad_checksum` | `true`, `false` |
-| 37 | `syx.out_of_range` | `"clamp"`, `"reject"`, `"keep"` |
-| 38 | `syx.export_rounding` | `"nearest"`, `"floor"` |
-| 39 | `syx.performance_sensitivity` | `"linear"`, `"firmware"` |
-| 40 | `json.max_depth` | an integer of at least 0 |
-| 41 | `tuning.transpose_octave` | `"keys"`, `"period"` |
-| 42 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
-| 43 | `tuning.modulation` | `"pitch"`, `"keys"` |
-| 44 | `feedback.max_substeps` | an integer of at least 1 |
-| 45 | `feedback.relaxation_onset` | a number below 1 |
-| 46 | `scaling.rate_key` | `"frequency"`, `"level"` |
-| 47 | `osc.max_pieces` | an integer of at least 1 |
-| 48 | `feedback.substep_factor` | an integer of at least 1 |
-| 49 | `feedback.series_taper` | a number of at least 0 |
-| 50 | `feedback.series_blend` | a number of at least 0 |
-| 51 | `engine.flush_below` | a number of at least 0 |
-| 52 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
-| 53 | `output.discontinuity_reach` | an integer of at least 0 |
-| 54 | `output.discontinuity_band` | a number of at least 0 |
-| 55 | `control.glide_s` | a number of at least 0 |
-| 56 | `expression.pressure` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 57 | `expression.brightness` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 58 | `expression.vibrato` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 59 | `expression.expression` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 60 | `midi.mpe_lower` | an integer of at least 0 |
-| 61 | `midi.mpe_upper` | an integer of at least 0 |
-| 62 | `expression.notes` | an integer of at least 0 |
-| 63 | `syx.report_bytes` | an integer of at least 0 |
+| 15 | `feedback.tau_s` | a number above 0 |
+| 16 | `feedback.series_beta_max` | a number of at least 0 and below 1 |
+| 17 | `feedback.series_epsilon` | a number above 0 |
+| 18 | `alias.epsilon` | any number |
+| 19 | `output.passband_hz` | a number above 0, or `"auto"` |
+| 20 | `engine.oversampling` | a power of two: 1, 2, 4 and on |
+| 21 | `engine.kernels` | `"auto"`, `"portable"` |
+| 22 | `resample.filter` | `"iir"`, `"fir"` |
+| 23 | `resample.stopband_db` | a number above 0 |
+| 24 | `voice.count` | an integer of at least 1 |
+| 25 | `voice.steal` | `"dx7"`, `"oldest"`, `"quietest"`, `"released-first"` |
+| 26 | `voice.retrigger` | `"same-voice"`, `"new-voice"` |
+| 27 | `engine.idle_s` | a number of at least 0 |
+| 28 | `part.count` | an integer of at least 1 |
+| 29 | `part.function_source` | `"patch"`, `"part"` |
+| 30 | `output.gain` | any number |
+| 31 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
+| 32 | `output.channels` | `"stereo"`, `"mono"` |
+| 33 | `syx.accept_bad_checksum` | `true`, `false` |
+| 34 | `syx.out_of_range` | `"clamp"`, `"reject"`, `"keep"` |
+| 35 | `syx.export_rounding` | `"nearest"`, `"floor"` |
+| 36 | `syx.performance_sensitivity` | `"linear"`, `"firmware"` |
+| 37 | `json.max_depth` | an integer of at least 0 |
+| 38 | `tuning.transpose_octave` | `"keys"`, `"period"` |
+| 39 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
+| 40 | `tuning.modulation` | `"pitch"`, `"keys"` |
+| 41 | `feedback.max_substeps` | an integer of at least 1 |
+| 42 | `feedback.relaxation_onset` | a number below 1 |
+| 43 | `scaling.rate_key` | `"frequency"`, `"level"` |
+| 44 | `osc.max_pieces` | an integer of at least 1 |
+| 45 | `feedback.substep_factor` | an integer of at least 1 |
+| 46 | `feedback.series_taper` | a number of at least 0 |
+| 47 | `feedback.series_blend` | a number of at least 0 |
+| 48 | `engine.flush_below` | a number of at least 0 |
+| 49 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
+| 50 | `output.discontinuity_reach` | an integer of at least 0 |
+| 51 | `output.discontinuity_band` | a number of at least 0 |
+| 52 | `control.glide_s` | a number of at least 0 |
+| 53 | `expression.pressure` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 54 | `expression.brightness` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 55 | `expression.vibrato` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 56 | `expression.expression` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 57 | `midi.mpe_lower` | an integer of at least 0 |
+| 58 | `midi.mpe_upper` | an integer of at least 0 |
+| 59 | `expression.notes` | an integer of at least 0 |
+| 60 | `syx.report_bytes` | an integer of at least 0 |
 
 ## 4. Tuning
 

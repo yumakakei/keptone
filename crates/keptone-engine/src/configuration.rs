@@ -162,29 +162,11 @@ pub enum AlgorithmScope {
     Voice,
 }
 
-/// What an operator's feedback does where its loop gain reaches 1 (MATH §9.6):
-/// `feedback.model`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FeedbackModel {
-    /// The lag of the fed-back signal.
-    Relaxation,
-    /// The DX7's recurrence at the engine rate.
-    Dx7Discrete,
-    /// The point solution with the loop gain held below 1.
-    Clamp,
-}
-
 /// The settings of the feedback (MATH §9).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Feedback {
-    /// `feedback.model`.
-    pub model: FeedbackModel,
     /// `feedback.tau_s`.
     pub tau_s: f64,
-    /// `feedback.beta_clamp`.
-    pub beta_clamp: f64,
-    /// `feedback.max_iterations`.
-    pub max_iterations: u64,
     /// `feedback.relaxation_onset`.
     pub relaxation_onset: f64,
     /// `feedback.max_substeps`.
@@ -221,14 +203,7 @@ impl Feedback {
     /// The feedback's settings of a set of settings.
     fn new(settings: &Settings) -> Self {
         Self {
-            model: match choice(settings, "feedback.model") {
-                0 => FeedbackModel::Relaxation,
-                1 => FeedbackModel::Dx7Discrete,
-                _ => FeedbackModel::Clamp,
-            },
             tau_s: number(settings, "feedback.tau_s", 1.5 / 49096.0),
-            beta_clamp: number(settings, "feedback.beta_clamp", 0.999),
-            max_iterations: integer(settings, "feedback.max_iterations", 16),
             relaxation_onset: number(settings, "feedback.relaxation_onset", 0.9),
             max_substeps: integer(settings, "feedback.max_substeps", 64),
             substep_factor: integer(settings, "feedback.substep_factor", 2),

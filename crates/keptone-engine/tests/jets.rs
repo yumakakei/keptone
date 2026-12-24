@@ -76,7 +76,7 @@ fn count(carriers: usize) -> f64 {
 /// How far the value of a voice's jets may lie from the output that it gives at the
 /// same instant, from the same phases and gains: the roundings of two evaluations of
 /// one graph, some u each, taken up by a chain of six operators at gains of up to 2 by
-/// at most (4π)⁵, some 3·10⁵ times, and by a loop at `feedback.beta_clamp` by 10³.
+/// at most (4π)⁵, some 3·10⁵ times, and by a loop below the lag's onset by 10 more.
 const VALUE: f64 = 1e-9;
 
 /// u = 2⁻⁵³.
@@ -2098,15 +2098,15 @@ fn tremolo(wave: Wave, speed: f64, delay: f64, (depth, sensitivity): (f64, f64))
 #[test]
 fn a_voice_s_jets_take_its_new_loops_values_where_its_graph_changes() {
     // A patch whose graph feeds back, exchanged every 90 samples with one of another
-    // loop, under each model of the feedback: at every sample, those of the changes
-    // among them, whose loops start anew (MATH §8.3), the value of the voice's jets is
-    // its output's.
-    let mut checked = [0; 3];
-    for (model, checked) in (0..3).zip(&mut checked) {
-        let rigs = [(1, 7.0), (4, 5.0), (6, 7.0)].map(|(algorithm, feedback)| {
+    // loop, the loops lagging at FB 7 and 5 and delay-free at FB 1: at every sample,
+    // those of the changes among them, whose loops start anew (MATH §8.3), the value
+    // of the voice's jets is its output's.
+    let mut checked = [0; 2];
+    for (scale, checked) in [7.0, 1.0].into_iter().zip(&mut checked) {
+        let rigs = [(1, 1.0), (4, 5.0 / 7.0), (6, 1.0)].map(|(algorithm, share)| {
             let mut patch = patch(algorithm, [99.0, 90.0, 80.0, 85.0, 80.0, 75.0], true);
-            patch.voice.feedback = value(feedback);
-            Rig::new(&[("feedback.model", Value::Choice(model))], &patch)
+            patch.voice.feedback = value(scale * share);
+            Rig::new(&[], &patch)
         });
         let mut voice = rigs[0].voice();
         let mut playing = 0;
@@ -2123,7 +2123,7 @@ fn a_voice_s_jets_take_its_new_loops_values_where_its_graph_changes() {
             let context = rigs[playing].context();
             let jet = voice.jets(at, &context).expect("jets");
             let output = voice.output(at, &context);
-            assert!((jet.value - output).abs() <= VALUE, "model {model} at {n}");
+            assert!((jet.value - output).abs() <= VALUE, "FB {scale} at {n}");
             *checked += usize::from(n % 90 == 0 && output.abs() > 1e-3);
         }
     }

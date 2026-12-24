@@ -12,8 +12,8 @@
 
 Runs scenarios of a part of six operators and its input, every event on the grid of 1/300 s that 44.1, 48, 96 and
 192 kHz share (docs/MATH.md §0.3, §16), at each of the four rates as keptone-engine runs them, where no law is
-integrated step by step: each operator's feedback is the delay-free solution of §9.4 and §9.7, under `feedback.model
-= relaxation` with the loop gain below `feedback.relaxation_onset` at every operator's largest gain or under `clamp`
+integrated step by step: each operator's feedback is the delay-free solution of §9.4 and §9.7, the loop gain below
+`feedback.relaxation_onset` at every operator's largest gain
 (§9.6); the envelopes' rates take the key k' (§2.6); and every level of the envelopes lies above 0, so that no
 operator falls to the end level of `eg.end_db` and no voice ends. Each voice's pitch moves with its pitch envelope,
 the LFO, the bend, the modulation wheel, its per-note pitch and the master tune, and each operator's level with its
@@ -101,8 +101,7 @@ RANDOM = 4
 RATES = (44100, 48000, 96000, 192000)
 LENGTH = 60
 OPERATORS = 6
-RELAXATION, CLAMP = 0, 2
-ONSET, BETA_CLAMP = 0.9, 0.999
+ONSET = 0.9
 FITTED = 0.85
 SINE = 4
 
@@ -114,7 +113,7 @@ HEADER = """\
 #
 # Written by scripts/audio_references.py with mpmath; do not edit.
 # Every number the binary64 bits in hexadecimal:
-#   audio scope algorithm FB model rate_key law, R1..R4 L1..L4 of the pitch
+#   audio scope algorithm FB rate_key law, R1..R4 L1..L4 of the pitch
 #     envelope, the LFO's speed wave sync PMD PMS, TRANSPOSE, the bend's range
 #     and step, the modulation wheel's range, then for OP1 to OP6 its mode (0
 #     ratio, 1 fixed) COARSE FINE DETUNE R1..R4 L1..L4 RATE SCALING OUTPUT
@@ -184,7 +183,6 @@ class AudioScenario:
     scope: int
     algorithm: int
     feedback: float
-    model: int
     rate_key: int
     law: int
     pitch_rates: list[float]
@@ -204,7 +202,7 @@ class AudioScenario:
 
     def head(self) -> Line:
         """The scenario's line."""
-        numbers = [float(self.scope), float(self.algorithm), self.feedback, float(self.model)]
+        numbers = [float(self.scope), float(self.algorithm), self.feedback]
         numbers += [float(self.rate_key), float(self.law), *self.pitch_rates, *self.pitch_levels]
         numbers += [self.speed, float(self.wave), float(self.sync), self.pmd, self.pms, self.transpose]
         numbers += [self.bend_range, self.bend_step, self.wheel]
@@ -560,7 +558,7 @@ class Run:
         u = ulps()
         total, total_error = mpmath.mpf(0), mpmath.mpf(0)
         for slot in range(len(self.part.voices)):
-            evaluation = Operators(self.graph, self.kappa, self.scenario.model, self.inputs(sample, slot))
+            evaluation = Operators(self.graph, self.kappa, self.inputs(sample, slot))
             value, error = evaluation.voice()
             total += value
             total_error += error + (u * abs(total) if slot > 0 else 0)
@@ -602,8 +600,8 @@ class Operators:
     """A voice's operators at an instant: each one's exact output from the exact phases and gains, and the bound of
     keptone-engine's error, as scripts/evaluation_references.py follows it with the inputs' errors beside."""
 
-    def __init__(self, graph: Graph, kappa: mpmath.mpf, model: int, inputs: list[Inputs]) -> None:
-        self.graph, self.kappa, self.model, self.inputs = graph, kappa, model, inputs
+    def __init__(self, graph: Graph, kappa: mpmath.mpf, inputs: list[Inputs]) -> None:
+        self.graph, self.kappa, self.inputs = graph, kappa, inputs
         self.outputs: dict[int, Value] = {}
 
     @staticmethod
@@ -639,7 +637,7 @@ class Operators:
 
     def kepler(self) -> None:
         """A self-loop's delay-free solution, y = g sin Theta, Theta - beta sin Theta = Phi, beta = 2 pi kappa g
-        below 1 or clamped (MATH §9.4, §9.6), and the bound that keptone-engine's point documents, the phase's and
+        below the onset (MATH §9.4, §9.6), and the bound that keptone-engine's point documents, the phase's and
         the gain's errors beside, the latter also in beta."""
         u = ulps()
         (k,) = self.graph.stage
@@ -650,11 +648,9 @@ class Operators:
         phase_error = mu_error + u * abs(phase) + theta_error
         beta = 2 * mpmath.pi * self.kappa * g
         beta_error = 3 * u * abs(beta) + 2 * mpmath.pi * abs(self.kappa) * g_error
-        if self.model == RELAXATION and beta >= ONSET:
+        if beta >= ONSET:
             message = f"a loop gain {beta} beyond the relaxation's onset"
             raise ValueError(message)
-        if self.model == CLAMP and beta > mpmath.mpf(BETA_CLAMP):
-            beta = mpmath.mpf(BETA_CLAMP)
         r = phase - mpmath.nint(phase)
         root = bracketed(
             lambda x: x - beta * mpmath.sin(x) - 2 * mpmath.pi * r,
@@ -739,9 +735,6 @@ class Operators:
             if len(self.graph.stage) == 1:
                 self.kepler()
             else:
-                if self.model != RELAXATION:
-                    message = "a loop of several operators under clamp"
-                    raise ValueError(message)
                 self.fixed()
         for k in self.graph.rest:
             self.operator(k)
@@ -767,9 +760,9 @@ def peak_gains(scenario: AudioScenario) -> list[mpmath.mpf]:
 
 
 def fit(scenario: AudioScenario, algorithms: list) -> None:
-    """Under relaxation, lowers FB until the loop gain at every operator's largest gain lies below 0.85, short of
+    """Lowers FB until the loop gain at every operator's largest gain lies below 0.85, short of
     the onset, 0.9: whole FBs down to 1, then FB times 2^-k below 1."""
-    if scenario.model != RELAXATION or scenario.feedback == 0:
+    if scenario.feedback == 0:
         return
     graph = Graph.of(algorithms[scenario.algorithm - 1], feedback=True)
     peaks = peak_gains(scenario)
@@ -824,8 +817,8 @@ def run(scenario: AudioScenario, rate: int, algorithms: list, cache: dict, rando
 
 
 def designed() -> list[AudioScenario]:
-    """Scenarios by hand: three pairs under relaxation with a triangle LFO, its sync and a moving pitch envelope,
-    the rates' key the level's; six carriers under clamp at FB 7 with a deep sine LFO, the pitch envelope at rest
+    """Scenarios by hand: three pairs with a triangle LFO, its sync and a moving pitch envelope,
+    the rates' key the level's; six carriers with a deep sine LFO, the pitch envelope at rest
     and the exponential rate law; a loop of two with each voice's saw LFO; a loop of three with the sample and hold;
     a chain with a square LFO and the bend's steps; and five modulators of one carrier with each voice's sine LFO
     and a fast pitch envelope; each with notes that overlap and the controllers that move the pitch."""
@@ -885,42 +878,42 @@ def designed() -> list[AudioScenario]:
     still = [50.0, 50.0, 50.0, 50.0]
     return [
         scenario_of(
-            [0, 5, 3.0, RELAXATION, 1, 0],
+            [0, 5, 3.0, 1, 0],
             [*peg, 62.0, 40.0, 56.0, 50.0],
             [60.0, 0, 1, 50.0, 4.0, 24.0, 2.0, 0.0, 50.0],
             pairs,
             notes,
         ),
         scenario_of(
-            [0, 32, 7.0, CLAMP, 0, 1],
+            [0, 32, 7.0, 0, 1],
             [*peg, *still],
             [75.0, SINE, 0, 99.0, 6.0, 24.0, 7.0, 0.0, 99.0],
             carriers,
             chords,
         ),
         scenario_of(
-            [1, 6, 1.0, RELAXATION, 1, 1],
+            [1, 6, 1.0, 1, 1],
             [70.0, 60.0, 90.0, 40.0, 45.0, 60.0, 50.0, 50.0],
             [80.0, 1, 1, 70.0, 5.0, 26.0, 12.0, 0.0, 30.0],
             loops,
             notes,
         ),
         scenario_of(
-            [0, 4, 1.0, RELAXATION, 0, 0],
+            [0, 4, 1.0, 0, 0],
             [*peg, *still],
             [90.0, 5, 0, 60.0, 3.0, 24.0, 4.0, 0.0, 70.0],
             loops,
             chords,
         ),
         scenario_of(
-            [0, 1, 2.0, RELAXATION, 1, 0],
+            [0, 1, 2.0, 1, 0],
             [99.0, 80.0, 99.0, 60.0, 70.0, 30.0, 55.0, 50.0],
             [45.0, 3, 1, 80.0, 7.0, 24.0, 12.0, 2.0, 99.0],
             pairs,
             notes,
         ),
         scenario_of(
-            [1, 16, 3.0, RELAXATION, 1, 1],
+            [1, 16, 3.0, 1, 1],
             [99.0, 85.0, 95.0, 70.0, 80.0, 25.0, 60.0, 50.0],
             [85.0, SINE, 1, 75.0, 5.0, 22.0, 3.0, 0.0, 60.0],
             sines,
@@ -932,16 +925,15 @@ def designed() -> list[AudioScenario]:
 def scenario_of(
     settings: list[float], pitch: list[float], controls: list[float], operators: list[dict], events: list[Line]
 ) -> AudioScenario:
-    """A scenario from its head's numbers as the file writes them: its scope, algorithm, FB, model, rates' key and
+    """A scenario from its head's numbers as the file writes them: its scope, algorithm, FB, rates' key and
     law; its pitch envelope's R1..R4 and L1..L4; its LFO's speed, wave, sync, PMD and PMS, its TRANSPOSE, and its
     bend's range and step and modulation wheel's range; its operators and its events."""
-    scope, algorithm, feedback, model, rate_key, law = settings
+    scope, algorithm, feedback, rate_key, law = settings
     speed, wave, sync, pmd, pms, *function = controls
     return AudioScenario(
         int(scope),
         int(algorithm),
         feedback,
-        int(model),
         int(rate_key),
         int(law),
         pitch[:4],
@@ -991,8 +983,8 @@ def events_of(randoms: Iterator[int], length: int) -> list[Line]:
 
 
 def drawn(randoms: Iterator[int], algorithms: list) -> AudioScenario:
-    """A scenario drawn at random: its algorithm, its feedback, under relaxation fitted below the onset or under
-    clamp, its operators' frequencies, envelopes, levels and sensitivities, its LFO and its pitch envelope, at rest
+    """A scenario drawn at random: its algorithm, its feedback, fitted below the onset, its operators'
+    frequencies, envelopes, levels and sensitivities, its LFO and its pitch envelope, at rest
     where the rates' key is the frequency's."""
 
     def rate() -> float:
@@ -1009,7 +1001,6 @@ def drawn(randoms: Iterator[int], algorithms: list) -> AudioScenario:
         return operator([*tuning, *envelope, *(float(whole(randoms, 0, n)) for n in (7, 99, 7))])
 
     algorithm = whole(randoms, 1, 32)
-    model = CLAMP if algorithm not in (4, 6) and next(randoms) & 1 else RELAXATION
     feedback = pick(randoms, [lambda: float(whole(randoms, 0, 7)), lambda: draw(randoms, 0.0, 1.0)])
     rate_key = int(next(randoms) & 1)
     pitch_levels = [level() for _ in range(4)] if rate_key == 1 else [50.0] * 4
@@ -1017,7 +1008,6 @@ def drawn(randoms: Iterator[int], algorithms: list) -> AudioScenario:
         scope=int(next(randoms) & 1),
         algorithm=algorithm,
         feedback=feedback,
-        model=model,
         rate_key=rate_key,
         law=int(next(randoms) & 1),
         pitch_rates=[rate() for _ in range(4)],

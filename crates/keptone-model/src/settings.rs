@@ -30,8 +30,6 @@ pub enum Bounds {
     BelowOne,
     /// 0 or above, and below 1.
     HalfOpen,
-    /// 0 or above, and 1 or below.
-    Closed,
 }
 
 impl Bounds {
@@ -45,7 +43,6 @@ impl Bounds {
                 Self::NonNegative => value >= 0.0,
                 Self::BelowOne => value < 1.0,
                 Self::HalfOpen => (0.0..1.0).contains(&value),
-                Self::Closed => (0.0..=1.0).contains(&value),
             }
     }
 }
@@ -169,7 +166,7 @@ const fn expression(name: &'static str, default: u8) -> Spec {
 const FLUSH_BELOW: f64 = f64::from_bits(0x20b0_0000_0000_0000);
 
 /// How many settings there are.
-pub const COUNT: usize = 64;
+pub const COUNT: usize = 61;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -193,10 +190,7 @@ pub const SPECS: [Spec; COUNT] = [
     number("am.max_steps", Bounds::Finite, 2048.0),
     choice("graph.algorithm_scope", &["patch", "voice"]),
     count("graph.operators", 1, 6),
-    choice("feedback.model", &["relaxation", "dx7-discrete", "clamp"]),
     number("feedback.tau_s", Bounds::Positive, 1.5 / 49096.0),
-    number("feedback.beta_clamp", Bounds::Closed, 0.999),
-    count("feedback.max_iterations", 0, 16),
     number("feedback.series_beta_max", Bounds::HalfOpen, 0.8),
     // 2⁻⁵³, half of binary64's epsilon of 2⁻⁵².
     number("feedback.series_epsilon", Bounds::Positive, f64::EPSILON / 2.0),
@@ -267,7 +261,7 @@ pub const SPECS: [Spec; COUNT] = [
 pub const A4_HZ: u16 = 0;
 
 /// The number of `output.gain`, which a host has among its parameters as well.
-pub const OUTPUT_GAIN: u16 = 33;
+pub const OUTPUT_GAIN: u16 = 30;
 
 /// The number of a setting of a name, if one has it.
 #[must_use]

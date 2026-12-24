@@ -51,9 +51,6 @@ use crate::coefficients::{
 use crate::eft::{two_product, two_sum};
 use crate::trig::{past_a_quarter, sin_kernel};
 
-/// The default of `feedback.max_iterations` (MATH §17).
-pub const DEFAULT_MAX_ITERATIONS: u64 = 16;
-
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 pub(crate) const U: f64 = f64::EPSILON / 2.0;
 
@@ -82,14 +79,15 @@ pub struct Solution {
 /// 0 ≤ β ≤ 1 (MATH §9.4), from \[MARKLEY\]'s starter: at β = 1 the solution is
 /// unique too, with a cusp at Θ = 0 (MATH §9.3), which Φ = 0 gives exactly.
 ///
-/// The iteration stops when a step is at most 2u max(1/(2π), |τ|), or after
-/// `max_iterations` (`feedback.max_iterations`, [`DEFAULT_MAX_ITERATIONS`]).
+/// The iteration stops when a step is at most 2u max(1/(2π), |τ|), within 8 steps
+/// wherever it was measured, and at the latest once no number is left inside its
+/// bracket, which each step narrows, so that it ends at every input.
 /// β = 0, r = 0 and r = ±1/2 are solved exactly, without an iteration. For
 /// β > 1 the equation has more than one solution (MATH §9.3); the result is
 /// one of them, which §9.6 does not take. A non-finite input, or β < 0, gives
 /// NaN.
 #[must_use]
-pub fn solve(phase: f64, beta: f64, max_iterations: u64) -> Solution {
+pub fn solve(phase: f64, beta: f64) -> Solution {
     let r = phase - phase.round_ties_even();
     if !r.is_finite() || !beta.is_finite() || beta < 0.0 {
         return Solution {
@@ -98,17 +96,17 @@ pub fn solve(phase: f64, beta: f64, max_iterations: u64) -> Solution {
         };
     }
     if r < 0.0 {
-        let mirrored = solve_reduced(-r, beta, max_iterations);
+        let mirrored = solve_reduced(-r, beta);
         return Solution {
             turns: -mirrored.turns,
             iterations: mirrored.iterations,
         };
     }
-    solve_reduced(r, beta, max_iterations)
+    solve_reduced(r, beta)
 }
 
 /// [`solve`] for r in [0, 1/2].
-fn solve_reduced(r: f64, beta: f64, max_iterations: u64) -> Solution {
+fn solve_reduced(r: f64, beta: f64) -> Solution {
     #[expect(
         clippy::float_cmp,
         reason = "Φ = π is an exact root, Θ = π, which an iteration would only perturb"
@@ -130,7 +128,7 @@ fn solve_reduced(r: f64, beta: f64, max_iterations: u64) -> Solution {
     // evaluation has replaced: the residual there is not negative.
     let mut top_is_bound = true;
     let mut iterations = 0;
-    while iterations < max_iterations {
+    loop {
         iterations += 1;
         let (f, slope) = residual(tau, r, beta, epsilon, complement);
         if f > 0.0 {
@@ -146,14 +144,19 @@ fn solve_reduced(r: f64, beta: f64, max_iterations: u64) -> Solution {
             tau = (tau + step).at_least(floor).at_most(ceiling);
             break;
         }
-        let next = tau + step;
-        tau = if low < next && next < high {
-            next
-        } else if next >= high && top_is_bound {
+        let stepped = tau + step;
+        let next = if low < stepped && stepped < high {
+            stepped
+        } else if stepped >= high && top_is_bound {
             high
         } else {
             f64::midpoint(low, high)
         };
+        if next.to_bits() == tau.to_bits() {
+            // No number is left inside the bracket.
+            break;
+        }
+        tau = next;
     }
     Solution { turns: tau, iterations }
 }
@@ -270,30 +273,30 @@ fn cube_root(x: f64) -> f64 {
 mod tests {
     use core::f64::consts::TAU;
 
-    use super::{DEFAULT_MAX_ITERATIONS, TWO_TO_600, cube_root, markley, solve};
+    use super::{TWO_TO_600, cube_root, markley, solve};
 
     #[test]
     fn exact_cases() {
         for phase in [0.0, 0.5, -0.5, 3.0, -7.5] {
-            let s = solve(phase, 0.9, DEFAULT_MAX_ITERATIONS);
+            let s = solve(phase, 0.9);
             assert_eq!(s.iterations, 0, "{phase}");
             assert_eq!(s.turns, phase - phase.round_ties_even(), "{phase}");
         }
-        let s = solve(0.3, 0.0, DEFAULT_MAX_ITERATIONS);
+        let s = solve(0.3, 0.0);
         assert_eq!((s.turns, s.iterations), (0.3, 0));
-        assert!(solve(f64::NAN, 0.5, 8).turns.is_nan());
-        assert!(solve(0.1, -0.5, 8).turns.is_nan());
-        assert!(solve(0.1, f64::NAN, 8).turns.is_nan());
+        assert!(solve(f64::NAN, 0.5).turns.is_nan());
+        assert!(solve(0.1, -0.5).turns.is_nan());
+        assert!(solve(0.1, f64::NAN).turns.is_nan());
     }
 
     #[test]
     fn odd_and_periodic() {
         for (phase, beta) in [(0.1, 0.5), (0.37, 0.95), (0.01, 0.999), (1.0e-12, 0.999)] {
-            let up = solve(phase, beta, DEFAULT_MAX_ITERATIONS);
-            let down = solve(-phase, beta, DEFAULT_MAX_ITERATIONS);
+            let up = solve(phase, beta);
+            let down = solve(-phase, beta);
             assert_eq!(up.turns.to_bits(), (-down.turns).to_bits(), "{phase}, {beta}");
-            let far = solve(phase + 1.0e6, beta, DEFAULT_MAX_ITERATIONS);
-            let near = solve((phase + 1.0e6) - 1.0e6, beta, DEFAULT_MAX_ITERATIONS);
+            let far = solve(phase + 1.0e6, beta);
+            let near = solve((phase + 1.0e6) - 1.0e6, beta);
             assert_eq!(far, near, "{phase}, {beta}");
         }
     }
@@ -330,7 +333,7 @@ mod tests {
             (3.0, 1.0),
             (1.0e-10, 1.0 - f64::EPSILON / 2.0),
         ] {
-            let solution = TAU * solve(mean / TAU, e, DEFAULT_MAX_ITERATIONS).turns;
+            let solution = TAU * solve(mean / TAU, e).turns;
             let start = markley(mean, e);
             assert!(
                 (start / solution - 1.0).abs() <= 2.8e-4,

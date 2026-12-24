@@ -13,12 +13,12 @@
 Evaluates the DX7's 32 algorithms, as crates/keptone-model/tests/data/algorithms.txt gives them, exactly at
 binary64 inputs with mpmath at 400 bits (docs/MATH.md §1, §8.2, §9): each operator on no loop y = g sin 2 pi
 (theta + mu); a self-loop's delay-free solution by Kepler's equation and a loop's by its fixed point y_b =
-G(y_b); the DX7's recurrence, which feeds back the mean of y_b's two outputs before; and the relaxation, whose
+G(y_b); and beyond the onset the relaxation, whose
 trapezoidal substeps' equations it solves to 400 bits, theta and g given at the substeps' instants by the laws
 of the sample. Each operator's theta and g follow lines in time, which may jump at a sample, where the
 sample's events would act. In the last cases kappa goes from one value to another in a straight line over
 some samples (§7.1, §9.1). The choices that the engine makes in binary64, the loop gains, the lag tau, the
-substeps, a, kappa on its way and the clamped kappa, are made here in the same binary64 operations, so that
+substeps, a and kappa on its way, are made here in the same binary64 operations, so that
 the exact values are those of the engine's own choices. Its inputs are drawn from SplitMix64 with a fixed seed.
 
 Beside each value it writes the bound of keptone-engine's error that the functions' documentation gives, first
@@ -40,9 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ALGORITHMS = ROOT / "crates" / "keptone-model" / "tests" / "data" / "algorithms.txt"
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "evaluation.txt"
 SEED = 0x6576616C75617465
-RELAXATION, DX7, CLAMP = 0, 1, 2
-GENERAL, CASES = 288, 384
-WAYS = 72
+GENERAL, CASES = 192, 288
+WAYS = 48
 
 # The head of the file written, which names its copyright holder and license as
 # every file of the repository does.
@@ -52,7 +51,7 @@ HEADER = """\
 #
 # Written by scripts/evaluation_references.py with mpmath; do not edit.
 # A case's lines, every number the binary64 bits in hexadecimal:
-#   case algorithm feedback model kappa tau onset clamp iterations substeps rate samples, then six
+#   case algorithm feedback kappa tau onset substeps rate samples, then six
 #     operators' laws, each theta0 speed gain0 slope jump theta0' speed' gain0' slope', theta in turns
 #     theta0 + speed t and g gain0 + slope t at t samples, the primed ones in effect from the jump's
 #     sample on, at its instant and over the samples after it (the jump 2^60 where there is none)
@@ -116,16 +115,13 @@ class Law:
 
 @dataclass
 class Case:
-    """A case: an algorithm, its feedback, the model and its settings, and the operators' laws."""
+    """A case: an algorithm, its feedback and its settings, and the operators' laws."""
 
     algorithm: int
     feedback: bool
-    model: int
     kappa: float
     tau: float
     onset: float
-    clamp: float
-    iterations: int
     substeps: int
     rate: float
     samples: int
@@ -333,9 +329,9 @@ def stop(evaluation: Evaluation, fed: mpmath.mpf, kappa: float) -> mpmath.mpf:
     return 2 * U * max(1 / TWO_PI, abs(reduced)) / max(abs(exact(kappa)), mpmath.mpf(2) ** -60)
 
 
-def kepler(case: Case, graph: Graph, evaluation: Evaluation, *, clamp: bool) -> tuple[mpmath.mpf, mpmath.mpf]:
+def kepler(graph: Graph, evaluation: Evaluation) -> tuple[mpmath.mpf, mpmath.mpf]:
     """A self-loop's delay-free solution y = g sin Theta, Theta - beta sin Theta = Phi, at the phase theta +
-    mu of its other modulators, beta of either sign below 1 (clamped where clamp is true), and the bound
+    mu of its other modulators, beta of either sign below 1, and the bound
     that keptone-engine's point documents."""
     (to,) = graph.stage
     theta, gain = evaluation.values(to)
@@ -348,9 +344,6 @@ def kepler(case: Case, graph: Graph, evaluation: Evaluation, *, clamp: bool) -> 
     phase_error = mu_error + U * abs(phase)
     beta = beta64(evaluation.kappa, gain)
     beta_error = 3 * U * abs(exact(beta))
-    if clamp and abs(beta) > case.clamp:
-        beta = math.copysign(case.clamp, beta)
-        beta_error = mpmath.mpf(0)
     b = exact(beta)
     shifted = b < 0
     target = phase - mpmath.mpf(1) / 2 if shifted else phase
@@ -370,7 +363,7 @@ def kepler(case: Case, graph: Graph, evaluation: Evaluation, *, clamp: bool) -> 
     return y, bound + U * abs(y)
 
 
-def loop_gain(case: Case, graph: Graph, gains: Callable[[int], float], kappa: float) -> float:
+def loop_gain(graph: Graph, gains: Callable[[int], float], kappa: float) -> float:
     """B of MATH §9.7 in binary64 as the engine forms it: 2 pi kappa g of the operator the edge enters
     times 2 pi g of each other, in the stage's order."""
     product = 1.0
@@ -378,15 +371,13 @@ def loop_gain(case: Case, graph: Graph, gains: Callable[[int], float], kappa: fl
     for k in graph.stage:
         factor = beta64(kappa, gains(k)) if k == to else finite(TAU * gains(k))
         product = finite(product * factor)
-    _ = case
     return product
 
 
-def fixed(evaluation: Evaluation, graph: Graph, kappa: float) -> tuple[mpmath.mpf, mpmath.mpf]:
-    """A loop's delay-free solution y_b = G(y_b) at a binary64 kappa, unique where its gain lies below 1,
+def fixed(evaluation: Evaluation, graph: Graph) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """A loop's delay-free solution y_b = G(y_b), unique where its gain lies below 1,
     and the bound of the engine's error: the error of G at y_b and the residual's rounding over 1 - G',
     and the stopping rule's step."""
-    evaluation.kappa = kappa
     frm = graph.stage[-1]
     _, bound_gain = evaluation.values(frm)
     reach = abs(exact(bound_gain))
@@ -396,7 +387,7 @@ def fixed(evaluation: Evaluation, graph: Graph, kappa: float) -> tuple[mpmath.mp
     g_error = evaluation.outputs[frm][1]
     evaluation.outputs = saved
     slope = evaluation.derivative(root)
-    error = (g_error + 2 * U * abs(root)) / abs(1 - slope) + stop(evaluation, root, kappa)
+    error = (g_error + 2 * U * abs(root)) / abs(1 - slope) + stop(evaluation, root, evaluation.kappa)
     return root, error
 
 
@@ -405,7 +396,6 @@ class State:
     """What the engine's memory holds for the feedback stage, exactly, with the bounds of its errors."""
 
     lagged: tuple[mpmath.mpf, mpmath.mpf] = (mpmath.mpf(0), mpmath.mpf(0))
-    before: tuple[mpmath.mpf, mpmath.mpf] = (mpmath.mpf(0), mpmath.mpf(0))
     fresh: bool = True
     lagging: bool = False
 
@@ -413,7 +403,7 @@ class State:
 def integrate(case: Case, graph: Graph, state: State, n: int, before: dict) -> bool:
     """The relaxation's substeps over sample n, from n - 1 to n, by the laws that held over it; false
     where a substep's equation might have more than one root, which the references leave out."""
-    if case.model != RELAXATION or not graph.stage or state.fresh:
+    if not graph.stage or state.fresh:
         return True
 
     def within(samples: float) -> Callable[[int], tuple[float, float]]:
@@ -423,7 +413,7 @@ def integrate(case: Case, graph: Graph, state: State, n: int, before: dict) -> b
     def kappa(samples: float) -> float:
         return case.kappa_at(float(n - 1) + samples)
 
-    ends = [abs(loop_gain(case, graph, lambda k, s=s: within(s)(k)[1], kappa(s))) for s in (0.0, 1.0)]
+    ends = [abs(loop_gain(graph, lambda k, s=s: within(s)(k)[1], kappa(s))) for s in (0.0, 1.0)]
     largest = max(ends)
     tau = lag64(largest, case.onset, case.tau)
     state.lagging = tau > 0.0
@@ -472,43 +462,23 @@ def integrate(case: Case, graph: Graph, state: State, n: int, before: dict) -> b
 
 
 def stage_output(case: Case, graph: Graph, state: State, evaluation: Evaluation) -> bool:
-    """The feedback stage's outputs at the instant by the case's model, the state updated; false where a
+    """The feedback stage's outputs at the instant, the state updated; false where a
     delay-free solution of a loop might not be unique."""
-    stage, frm, to = graph.stage, graph.stage[-1], graph.stage[0]
-    single, own = len(stage) == 1, evaluation.kappa
-    gain = loop_gain(case, graph, lambda k: evaluation.values(k)[1], own)
-    if case.model == RELAXATION:
-        if state.fresh:
-            state.lagging = lag64(gain, case.onset, case.tau) > 0.0
-            state.lagged = (mpmath.mpf(0), mpmath.mpf(0))
-        if state.lagging:
-            evaluation.stage_with(state.lagged)
-        elif single:
-            evaluation.outputs[to] = kepler(case, graph, evaluation, clamp=False)
-            state.lagged = evaluation.outputs[to]
-        else:
-            if abs(gain) >= 1.0:
-                return False
-            state.lagged = fixed(evaluation, graph, own)
-            evaluation.kappa = own
-            evaluation.stage_with(state.lagged)
-    elif case.model == DX7:
-        mean = (state.lagged[0] + state.before[0]) / 2
-        mean_error = (state.lagged[1] + state.before[1]) / 2 + U * abs(mean)
-        evaluation.stage_with((mean, mean_error))
-        state.before = state.lagged
-        state.lagged = evaluation.outputs[frm]
-    elif single:
-        evaluation.outputs[to] = kepler(case, graph, evaluation, clamp=True)
+    stage, to = graph.stage, graph.stage[0]
+    gain = loop_gain(graph, lambda k: evaluation.values(k)[1], evaluation.kappa)
+    if state.fresh:
+        state.lagging = lag64(gain, case.onset, case.tau) > 0.0
+        state.lagged = (mpmath.mpf(0), mpmath.mpf(0))
+    if state.lagging:
+        evaluation.stage_with(state.lagged)
+    elif len(stage) == 1:
+        evaluation.outputs[to] = kepler(graph, evaluation)
         state.lagged = evaluation.outputs[to]
     else:
-        magnitude = abs(gain)
-        kappa = finite(own * (case.clamp / magnitude)) if magnitude > case.clamp else own
-        if abs(loop_gain(case, graph, lambda k: evaluation.values(k)[1], kappa)) >= 1.0:
+        if abs(gain) >= 1.0:
             return False
-        state.lagged = fixed(evaluation, graph, kappa)
+        state.lagged = fixed(evaluation, graph)
         evaluation.stage_with(state.lagged)
-        evaluation.kappa = own
     state.fresh = False
     return True
 
@@ -558,10 +528,9 @@ def draw_way(randoms: Iterator[int], algorithms: list, number: int) -> Case:
 
 
 def draw_case(randoms: Iterator[int], algorithms: list, number: int) -> Case:
-    """A case drawn at random: an algorithm, its feedback, a model and the operators' laws; past the
+    """A case drawn at random: an algorithm, its feedback and the operators' laws; past the
     first GENERAL cases, which take the 32 algorithms in turn, the loops of algorithms 4 and 6."""
     algorithm = number % 32 if number < GENERAL else (3, 5)[number % 2]
-    model = (number // 32) % 3 if number < GENERAL else (number // 2) % 3
     feedback = next(randoms) % 5 != 0
     fb = uniform(randoms, -1.0, 7.5) if next(randoms) % 4 else float(next(randoms) % 8)
     kappa = 0.0
@@ -571,16 +540,13 @@ def draw_case(randoms: Iterator[int], algorithms: list, number: int) -> Case:
             feedback = False
     looped = algorithm in (3, 5)
     size = next(randoms) % 3 if looped else 2
-    samples = 1 + next(randoms) % (16 if model == RELAXATION and feedback else 6)
+    samples = 1 + next(randoms) % (16 if feedback else 6)
     case = Case(
         algorithm=algorithm + 1,
         feedback=feedback,
-        model=model,
         kappa=kappa,
         tau=1.5 / 49096 if next(randoms) % 2 else uniform(randoms, 1e-5, 6e-5),
         onset=0.9 if next(randoms) % 3 else uniform(randoms, 0.5, 0.95),
-        clamp=0.999 if next(randoms) % 3 else uniform(randoms, 0.3, 0.99),
-        iterations=16,
         substeps=64,
         rate=[48000.0, 44100.0, 96000.0][next(randoms) % 3],
         samples=samples,
@@ -645,12 +611,9 @@ def main() -> None:
         head = [
             float(case.algorithm),
             1.0 if case.feedback else 0.0,
-            float(case.model),
             case.kappa,
             case.tau,
             case.onset,
-            case.clamp,
-            float(case.iterations),
             float(case.substeps),
             case.rate,
             float(case.samples),

@@ -31,10 +31,7 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `am.max_steps` | 2048 (provisional) | any | 7.2 |
 | `graph.algorithm_scope` | patch | patch / voice | 8.3 |
 | `graph.operators` | 6 | ≥ 1 | 8.4 |
-| `feedback.model` | relaxation (provisional) | relaxation / dx7-discrete / clamp | 9.6 |
 | `feedback.tau_s` | 1.5/49096 | > 0 | 9.6 |
-| `feedback.beta_clamp` | 0.999 | [0, 1] | 9.6 |
-| `feedback.max_iterations` | 16 | ≥ 0 | 9.4 |
 | `feedback.series_beta_max` | 0.8 | [0, 1) | 9.5 |
 | `feedback.series_epsilon` | 2⁻⁵³ | > 0 | 9.5 |
 | `alias.epsilon` | −180 dB | any | 9.5 |

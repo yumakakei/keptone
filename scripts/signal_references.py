@@ -48,9 +48,7 @@ import mpmath
 import audio_references
 import rate_references
 from audio_references import (
-    CLAMP,
     OPERATORS,
-    RELAXATION,
     SINE,
     WAVE_ROUNDING,
     AudioScenario,
@@ -115,7 +113,7 @@ HEADER = """\
 #
 # Written by scripts/signal_references.py with mpmath; do not edit.
 # Every number the binary64 bits in hexadecimal:
-#   signal rate length, then scope algorithm FB model rate_key law, R1..R4
+#   signal rate length, then scope algorithm FB rate_key law, R1..R4
 #     L1..L4 of the pitch envelope, the LFO's speed wave sync PMD PMS,
 #     TRANSPOSE, the bend's range and step, the modulation wheel's range, then
 #     for OP1 to OP6 its mode (0 ratio, 1 fixed) COARSE FINE DETUNE R1..R4
@@ -557,7 +555,6 @@ def drawn(randoms: Iterator[int], kind: int, algorithms: list) -> Signal:
         return audio_references.operator([*tuning, *envelope, *map(float, numbers)])
 
     algorithm = whole(randoms, 1, 32)
-    model = CLAMP if algorithm not in (4, 6) and next(randoms) & 1 else RELAXATION
     feedback = pick(randoms, [lambda: float(whole(randoms, 0, 7)), lambda: draw(randoms, 0.0, 1.0)])
     vibrato, tremolo, delay = kind in (1, 4, 5), kind in (0, 4, 5), kind == 1 or (kind == 4 and next(randoms) & 1)
     glides, driven = kind == 2 or (kind == 4 and next(randoms) & 1), kind == 3
@@ -567,7 +564,6 @@ def drawn(randoms: Iterator[int], kind: int, algorithms: list) -> Signal:
         scope=int(next(randoms) & 1),
         algorithm=algorithm,
         feedback=feedback,
-        model=model,
         rate_key=rate_key,
         law=int(next(randoms) & 1),
         pitch_rates=[draw(randoms, 60.0, 99.0) for _ in range(4)],

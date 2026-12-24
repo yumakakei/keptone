@@ -34,8 +34,8 @@
 //!   events that is its input, and its output, rendered an engine sample at a
 //!   time;
 //! - [`feedback`]: an operator's feedback, the scale of FB and the loop gain,
-//!   the delay-free point solution and the models for a loop gain of 1 and
-//!   more: relaxation, the DX7's recurrence and clamp;
+//!   the delay-free point solution, and the lag of what it feeds back where the
+//!   loop gain comes near 1 and beyond;
 //! - [`graph`]: the order in which a voice evaluates its operators, a graph's
 //!   strongly connected components, for any graph, and in
 //!   [`graph::evaluation`] their evaluation;

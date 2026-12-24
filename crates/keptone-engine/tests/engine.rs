@@ -1144,26 +1144,25 @@ fn random_parts() -> [Part; 2] {
 #[test]
 fn a_render_keeps_to_its_signal_however_its_samples_are_split_into_blocks() {
     // Each policy and retrigger, both channels' forms, both LFO scopes and
-    // both graph scopes and three feedback models, and the rates' key of the
+    // both graph scopes, and the rates' key of the
     // level's under `scaling.key = pitch`, which the LFO moves, three voices for
     // two parts: random input, with new compiled patches among it, rendered in
     // one block and in blocks of 1 to 700 samples.
     let samples = 6000;
     let configurations = [
-        (0, 1, 0, 0, 0, 0, 0, 0),
-        (1, 0, 1, 1, 1, 1, 0, 0),
-        (2, 1, 0, 1, 2, 0, 0, 0),
-        (3, 0, 0, 0, 0, 1, 0, 0),
-        (0, 0, 1, 1, 0, 0, 1, 2),
+        (0, 1, 0, 0, 0, 0, 0),
+        (1, 0, 1, 1, 1, 0, 0),
+        (2, 1, 0, 1, 0, 0, 0),
+        (3, 0, 0, 0, 1, 0, 0),
+        (0, 0, 1, 1, 0, 1, 2),
     ];
-    for (seed, &(steal, retrigger, channels, scope, model, graph, rate_key, key)) in (1_u64..).zip(&configurations) {
+    for (seed, &(steal, retrigger, channels, scope, graph, rate_key, key)) in (1_u64..).zip(&configurations) {
         let changes = [
             ("voice.count", Value::Integer(3)),
             ("voice.steal", Value::Choice(steal)),
             ("voice.retrigger", Value::Choice(retrigger)),
             ("output.channels", Value::Choice(channels)),
             ("lfo.scope", Value::Choice(scope)),
-            ("feedback.model", Value::Choice(model)),
             ("graph.algorithm_scope", Value::Choice(graph)),
             ("scaling.rate_key", Value::Choice(rate_key)),
             ("scaling.key", Value::Choice(key)),
@@ -2372,14 +2371,14 @@ fn audible(algorithm: u8, feedback: f64) -> Part {
 
 #[test]
 fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
-    // Under output.carrier_normalization = count, algorithm 1 at FB 7, two
+    // Under output.carrier_normalization = count, algorithm 1 at FB 6, whose
+    // self-loop is delay-free and keeps no state, two
     // carriers, changed at sample 1000 while a note sounds to algorithm 5 at FB
-    // 4, three carriers, its self-loop on OP6 as algorithm 1's, or to algorithm
+    // 4, three carriers, its self-loop on OP6 as algorithm 1's, or at FB 6.5,
+    // whose loop gain of 0.91 lags and stays below 1, to algorithm
     // 6, its loop from OP5 back to OP6. Under graph.algorithm_scope = voice the
-    // note goes on as it was, under clamp and, for algorithm 6, under the
-    // relaxation, its state kept, at FB 6.5, whose loop gain of 0.91 lags and
-    // stays below 1; under clamp, whose self-loops keep
-    // no state, the next note, in a voice that has had none, plays the new
+    // note goes on as it was, its state kept, and
+    // the next note, in a voice that has had none, plays the new
     // graph as a part that had it from the start; under patch the note takes
     // the new graph at once, and the κ of the self-loop that it keeps where
     // `control.glide_s` is 0.
@@ -2395,9 +2394,8 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
         .filter(|(_, kind)| !matches!(kind, Kind::Patch { .. }))
         .collect();
     let samples = 9000;
-    for (scope, model, algorithm, fb) in [(1, 2, 5, 7.0), (1, 0, 6, 6.5), (0, 2, 5, 7.0)] {
+    for (scope, algorithm, fb) in [(1, 5, 6.0), (1, 6, 6.5), (0, 5, 6.0)] {
         let changes = [
-            ("feedback.model", Value::Choice(model)),
             ("graph.algorithm_scope", Value::Choice(scope)),
             ("output.carrier_normalization", Value::Choice(1)),
             ("control.glide_s", Value::Number(0.0)),
@@ -2410,8 +2408,8 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
         let played = [audible(1, fb), audible(algorithm, 4.0)];
         let bound = between_renders(&played, engine.configuration(), samples);
         assert!(differ(&kept[1000..3000], &new[1000..3000], 0.01));
-        match (scope, model) {
-            (1, 2) => {
+        match (scope, algorithm) {
+            (1, 5) => {
                 assert_renders(&x[1000..6000], &kept[1000..6000], bound, "the graph kept");
                 assert_renders(&x[6000..9000], &new[6000..9000], bound, "the next note's");
             }
@@ -2442,12 +2440,12 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
 
 #[test]
 fn a_change_that_alters_a_component_starts_its_feedback_anew() {
-    // Under feedback.model = dx7-discrete: algorithm 1's self-loop on OP6
-    // changed at sample 1000 to algorithm 4's loop from OP4 back to OP6, which
-    // starts anew: its first output there feeds back κ times the mean of two
-    // outputs at 0, as algorithm 4 at FB 0 gives, and the next does not. At FB
+    // Under feedback.relaxation_onset = −1, where every loop lags: algorithm 1's
+    // self-loop on OP6 changed at sample 1000 to algorithm 4's loop from OP4 back to
+    // OP6, which starts anew: its first output there feeds back κ times a Y of 0, as
+    // algorithm 4 at FB 0 gives, and the next does not. At FB
     // 4 the loops' gains stay below 1.
-    let changes = [("feedback.model", Value::Choice(1))];
+    let changes = [("feedback.relaxation_onset", Value::Number(-1.0))];
     let events = [(10, on(0, 60, 100.0)), (1000, patch(0, 0))];
     let mut looped = prepared(&changes, &[audible(1, 4.0)]);
     let mut patches = [compiled(&looped, &audible(4, 4.0))];
@@ -2463,14 +2461,14 @@ fn a_change_that_alters_a_component_starts_its_feedback_anew() {
 
 #[test]
 fn a_change_of_fb_from_0_keeps_the_feedback_state() {
-    // Under feedback.model = dx7-discrete: algorithm 1 at FB 0, whose
-    // self-loop on OP6 stays in the graph at κ 0 (MATH §8.1), changed at sample
-    // 1000 to FB 7, which alters no component (§8.3): its state, the two
-    // outputs before, goes on, so that its first output there feeds them back,
+    // Under feedback.relaxation_onset = −1, where every loop lags: algorithm 1 at FB
+    // 0, whose self-loop on OP6 stays in the graph at κ 0 (MATH §8.1), changed at
+    // sample 1000 to FB 7, which alters no component (§8.3): its state, the Y that
+    // follows its output, goes on, so that its first output there feeds it back,
     // κ being there at once at `control.glide_s` 0,
     // where a state started anew would feed back 0, as FB 0 does.
     let changes = [
-        ("feedback.model", Value::Choice(1)),
+        ("feedback.relaxation_onset", Value::Number(-1.0)),
         ("control.glide_s", Value::Number(0.0)),
     ];
     let events = [(10, on(0, 60, 100.0)), (1000, patch(0, 0))];
@@ -2487,7 +2485,7 @@ fn a_change_of_fb_from_0_keeps_the_feedback_state() {
 
 #[test]
 fn a_note_that_takes_a_sounding_voice_gives_it_the_part_s_graph() {
-    // Under graph.algorithm_scope = voice and feedback.model = dx7-discrete,
+    // Under graph.algorithm_scope = voice and an onset of −1, where every loop lags,
     // the sounding voice keeps algorithm 1's self-loop on OP6 through a change
     // to algorithm 4 at sample 1000, and the key pressed again at 1500 under
     // voice.retrigger = same-voice restarts it with algorithm 4, whose loop
@@ -2496,7 +2494,7 @@ fn a_note_that_takes_a_sounding_voice_gives_it_the_part_s_graph() {
     // have risen. At FB 4 the loops' gains stay below 1.
     let changes = [
         ("graph.algorithm_scope", Value::Choice(1)),
-        ("feedback.model", Value::Choice(1)),
+        ("feedback.relaxation_onset", Value::Number(-1.0)),
         ("voice.retrigger", Value::Choice(0)),
     ];
     let events = [(10, on(0, 60, 100.0)), (1000, patch(0, 0)), (1500, on(0, 60, 100.0))];
@@ -2681,13 +2679,9 @@ fn a_part_plays_its_notes_whatever_the_other_parts_play() {
     // outputs of their operators, their notes and the stages of their
     // envelopes, whether the second part plays
     // random input of its own on its channel, new compiled patches among it,
-    // or nothing, under three seeds (MATH §13.5); under dx7-discrete, whose
-    // feedback costs least and keeps a state.
+    // or nothing, under three seeds (MATH §13.5).
     let count: u64 = 64;
-    let changes = [
-        ("voice.count", Value::Integer(count)),
-        ("feedback.model", Value::Choice(1)),
-    ];
+    let changes = [("voice.count", Value::Integer(count))];
     let [mut first, second] = random_parts();
     first.omni = false;
     let parts = [first, second.clone()];

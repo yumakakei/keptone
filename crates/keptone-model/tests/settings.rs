@@ -33,9 +33,8 @@ fn table() -> Vec<(String, String, String)> {
 
 /// The settings that are counts, which the table writes as "≥ 1" or "≥ 0"
 /// as it writes a number.
-const COUNTS: [&str; 13] = [
+const COUNTS: [&str; 12] = [
     "graph.operators",
-    "feedback.max_iterations",
     "voice.count",
     "part.count",
     "json.max_depth",
@@ -102,7 +101,6 @@ fn every_setting_of_math_17() {
                     "≥ 0" => Bounds::NonNegative,
                     "< 1" => Bounds::BelowOne,
                     "[0, 1)" => Bounds::HalfOpen,
-                    "[0, 1]" => Bounds::Closed,
                     other => panic!("{name}: bounds {other}"),
                 };
                 assert_eq!(bounds, expected, "{name}");
@@ -146,32 +144,32 @@ fn numbers_names_and_ids() {
     }
     assert_eq!(settings.get(beyond()), None);
     // A setting added later takes the next number, whatever its section.
-    assert_eq!(settings::number_of("json.max_depth"), Some(40));
-    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(41));
-    assert_eq!(settings::number_of("scaling.key"), Some(42));
-    assert_eq!(settings::number_of("tuning.modulation"), Some(43));
-    assert_eq!(settings::number_of("feedback.max_substeps"), Some(44));
-    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(45));
-    assert_eq!(settings::number_of("scaling.rate_key"), Some(46));
-    assert_eq!(settings::number_of("osc.max_pieces"), Some(47));
-    assert_eq!(settings::number_of("feedback.substep_factor"), Some(48));
-    assert_eq!(settings::number_of("feedback.series_taper"), Some(49));
-    assert_eq!(settings::number_of("feedback.series_blend"), Some(50));
-    assert_eq!(settings::number_of("engine.flush_below"), Some(51));
-    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(52));
-    assert_eq!(settings::number_of("output.discontinuity_reach"), Some(53));
-    assert_eq!(settings::number_of("output.discontinuity_band"), Some(54));
-    assert_eq!(settings::number_of("control.glide_s"), Some(55));
-    assert_eq!(settings::number_of("expression.pressure"), Some(56));
-    assert_eq!(settings::number_of("expression.brightness"), Some(57));
-    assert_eq!(settings::number_of("expression.vibrato"), Some(58));
-    assert_eq!(settings::number_of("expression.expression"), Some(59));
-    assert_eq!(settings::number_of("midi.mpe_lower"), Some(60));
-    assert_eq!(settings::number_of("midi.mpe_upper"), Some(61));
-    assert_eq!(settings::number_of("expression.notes"), Some(62));
-    assert_eq!(settings::number_of("syx.report_bytes"), Some(63));
+    assert_eq!(settings::number_of("json.max_depth"), Some(37));
+    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(38));
+    assert_eq!(settings::number_of("scaling.key"), Some(39));
+    assert_eq!(settings::number_of("tuning.modulation"), Some(40));
+    assert_eq!(settings::number_of("feedback.max_substeps"), Some(41));
+    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(42));
+    assert_eq!(settings::number_of("scaling.rate_key"), Some(43));
+    assert_eq!(settings::number_of("osc.max_pieces"), Some(44));
+    assert_eq!(settings::number_of("feedback.substep_factor"), Some(45));
+    assert_eq!(settings::number_of("feedback.series_taper"), Some(46));
+    assert_eq!(settings::number_of("feedback.series_blend"), Some(47));
+    assert_eq!(settings::number_of("engine.flush_below"), Some(48));
+    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(49));
+    assert_eq!(settings::number_of("output.discontinuity_reach"), Some(50));
+    assert_eq!(settings::number_of("output.discontinuity_band"), Some(51));
+    assert_eq!(settings::number_of("control.glide_s"), Some(52));
+    assert_eq!(settings::number_of("expression.pressure"), Some(53));
+    assert_eq!(settings::number_of("expression.brightness"), Some(54));
+    assert_eq!(settings::number_of("expression.vibrato"), Some(55));
+    assert_eq!(settings::number_of("expression.expression"), Some(56));
+    assert_eq!(settings::number_of("midi.mpe_lower"), Some(57));
+    assert_eq!(settings::number_of("midi.mpe_upper"), Some(58));
+    assert_eq!(settings::number_of("expression.notes"), Some(59));
+    assert_eq!(settings::number_of("syx.report_bytes"), Some(60));
     // A renamed setting keeps its place in the table.
-    assert_eq!(settings::number_of("output.passband_hz"), Some(22));
+    assert_eq!(settings::number_of("output.passband_hz"), Some(19));
 }
 
 /// The number after the last setting's.
@@ -216,12 +214,6 @@ fn each_setting_takes_its_values() {
         ("eg.end_db", Value::Number(f64::MAX), true),
         ("eg.end_db", Value::Number(f64::INFINITY), false),
         ("am.max_steps", Value::Number(-2048.0), true),
-        ("feedback.beta_clamp", Value::Number(0.5), true),
-        ("feedback.beta_clamp", Value::Number(1.0), true),
-        ("feedback.beta_clamp", Value::Number(0.0), true),
-        ("feedback.beta_clamp", Value::Number(1.0 + f64::EPSILON), false),
-        ("feedback.beta_clamp", Value::Number(-f64::MIN_POSITIVE), false),
-        ("feedback.max_iterations", Value::Integer(0), true),
         ("alias.epsilon", Value::Number(0.0), true),
         ("alias.epsilon", Value::Number(f64::MAX), true),
         ("output.gain", Value::Number(-1.0), true),

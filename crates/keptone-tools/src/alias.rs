@@ -40,7 +40,6 @@
 use core::f64::consts::LOG10_2;
 use std::rc::Rc;
 
-use keptone_engine::configuration::FeedbackModel;
 use keptone_math::{exp2, fft, log2};
 use keptone_model::settings::{self, Value};
 
@@ -84,9 +83,6 @@ pub struct Measured {
 pub enum Error {
     /// A render, the render's own or a reference's, was not made.
     Render(render::Error),
-    /// The render's feedback is `dx7-discrete`, whose timbre follows the
-    /// engine's rate (MATH §9.6): it has no metric.
-    Discrete,
     /// A render, the render's own or a reference's, did not reach its own end
     /// within `--max-seconds`: cut there, it would not take the output stage's
     /// response as a whole signal does, and has no metric.
@@ -102,7 +98,6 @@ impl core::fmt::Display for Error {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Render(error) => write!(formatter, "{error}"),
-            Self::Discrete => write!(formatter, "feedback.model = dx7-discrete has no alias metric"),
             Self::Unended => write!(formatter, "a render does not end within --max-seconds"),
             Self::Silent => write!(formatter, "the reference holds nothing in the passband"),
             Self::Memory => write!(formatter, "the memory for the transforms cannot be had"),
@@ -251,16 +246,12 @@ pub fn metric(source: Source<'_>, options: &Options) -> Result<Metric, Error> {
 ///
 /// # Errors
 ///
-/// Where a render is not made ([`render::frames`]), where the render's
-/// feedback is `dx7-discrete`, where a render does not reach its own end within
-/// `--max-seconds`, where the reference holds nothing in the passband, and
-/// where the transforms' memory cannot be had. A reference whose factor would
-/// pass 2⁶³ is not rendered: the metric is then the last pair's.
+/// Where a render is not made ([`render::frames`]), where one does not reach its
+/// own end within `--max-seconds`, where the reference holds nothing in the
+/// passband, and where the transforms' memory cannot be had. A reference whose
+/// factor would pass 2⁶³ is not rendered: the metric is then the last pair's.
 pub fn measured(source: Source<'_>, options: &Options) -> Result<Measured, Error> {
     let render = render::frames(source, options).map_err(Error::Render)?;
-    if render.configuration.feedback.model == FeedbackModel::Dx7Discrete {
-        return Err(Error::Discrete);
-    }
     if !render.ended {
         return Err(Error::Unended);
     }

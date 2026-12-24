@@ -92,23 +92,23 @@ pub fn value<const MAX: u8>(value: f64) -> Parameter<MAX> {
 /// feedback, its pitch envelope, its LFO without a delay, its PMS and
 /// TRANSPOSE, and each operator's mode, COARSE, FINE, DETUNE, envelope, rate
 /// scaling, output level and velocity sensitivity; and its bend and
-/// modulation wheel: the 113 numbers that begin a line of `audio.txt` and, after its
+/// modulation wheel: the 112 numbers that begin a line of `audio.txt` and, after its
 /// rate and its length, of `signal.txt`.
 pub fn audio_part(head: &[f64]) -> Part {
     let mut part = Part::initial(true);
     let voice = &mut part.patch.voice;
     voice.algorithm = Algorithm::new(u8::try_from(integer(head[1])).expect("a number")).expect("an algorithm");
     voice.feedback = value(head[2]);
-    voice.pitch_envelope.rates = [value(head[6]), value(head[7]), value(head[8]), value(head[9])];
-    voice.pitch_envelope.levels = [value(head[10]), value(head[11]), value(head[12]), value(head[13])];
-    voice.lfo.speed = value(head[14]);
-    voice.lfo.wave = Wave::from_step(u8::try_from(integer(head[15])).expect("a step")).expect("a wave");
-    voice.lfo.sync = head[16] != 0.0;
-    voice.lfo.pitch_depth = value(head[17]);
-    voice.pitch_sensitivity = value(head[18]);
-    voice.transpose = value(head[19]);
+    voice.pitch_envelope.rates = [value(head[5]), value(head[6]), value(head[7]), value(head[8])];
+    voice.pitch_envelope.levels = [value(head[9]), value(head[10]), value(head[11]), value(head[12])];
+    voice.lfo.speed = value(head[13]);
+    voice.lfo.wave = Wave::from_step(u8::try_from(integer(head[14])).expect("a step")).expect("a wave");
+    voice.lfo.sync = head[15] != 0.0;
+    voice.lfo.pitch_depth = value(head[16]);
+    voice.pitch_sensitivity = value(head[17]);
+    voice.transpose = value(head[18]);
     for (k, operator) in voice.operators.iter_mut().enumerate() {
-        let x = &head[23 + 15 * k..38 + 15 * k];
+        let x = &head[22 + 15 * k..37 + 15 * k];
         operator.mode = if x[0] == 0.0 { Mode::Ratio } else { Mode::Fixed };
         operator.coarse = value(x[1]);
         operator.fine = value(x[2]);
@@ -120,8 +120,8 @@ pub fn audio_part(head: &[f64]) -> Part {
         operator.velocity_sensitivity = value(x[14]);
     }
     let function = &mut part.function;
-    function.pitch_bend_range = value(head[20]);
-    function.pitch_bend_step = value(head[21]);
-    function.modulation_wheel.range = value(head[22]);
+    function.pitch_bend_range = value(head[19]);
+    function.pitch_bend_step = value(head[20]);
+    function.modulation_wheel.range = value(head[21]);
     part
 }

@@ -1147,20 +1147,18 @@ fn lagging(fb: f64) -> Patch {
 
 #[test]
 fn a_voice_taken_while_it_sounds_goes_on_and_a_new_one_starts_anew() {
-    // Under dx7-discrete, OP6 takes the mean of its two outputs before.
-    let rig = Rig::new(&[("feedback.model", Value::Choice(1))], &fed_back());
+    // OP6's loop lags (MATH §9.6): it takes κ times the Y that its lag has come to.
+    let rig = Rig::new(&[], &fed_back());
     let context = rig.context();
     let note = note(60.0, 100.0, 0.0);
     let mut voice = rig.voice();
     voice.key_on(Instant::at(0), note, Portamento::Still, 0, &context);
     voice.output(Instant::at(0), &context);
-    let mut history = [0.0; 2];
     for n in 1..200 {
         step(&mut voice, &context, n);
-        history = [history[1], voice.outputs()[5]];
     }
     // Taken while it sounds: its levels go on from where they are, and OP6's
-    // feedback from its two outputs before, its phase 0 by OSC KEY SYNC.
+    // feedback from its Y, its phase 0 by OSC KEY SYNC.
     let at = Instant::at(200);
     voice.advance(Instant::at(199), &context);
     let levels: Vec<_> = (0..6)
@@ -1171,11 +1169,11 @@ fn a_voice_taken_while_it_sounds_goes_on_and_a_new_one_starts_anew() {
         let after = voice.probe(k, at, &context).expect("a probe").level;
         assert!(levels_near(after, *level, STEPS), "operator {k}");
     }
+    let lagged = voice.memory().states().nth(5).expect("OP6's Y");
     voice.output(at, &context);
-    // OP6's output, g·sin2pi(0 + κ·mean) as the plan forms it, the mean of
-    // its outputs at the two samples before.
+    // OP6's output, g·sin2pi(0 + κY) as the plan forms it.
     let held = voice.probe(5, at, &context).expect("a probe").gain;
-    let expected = held * sin2pi(kappa(7.0) * f64::midpoint(history[1], history[0]));
+    let expected = held * sin2pi(kappa(7.0) * lagged);
     assert!((voice.outputs()[5] - expected).abs() <= 1e-12);
     assert!(expected.abs() > 0.01);
     // Ended while OP6 still sounds, then a new voice: its envelopes from T(L4)

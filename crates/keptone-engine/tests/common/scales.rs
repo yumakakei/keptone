@@ -143,14 +143,12 @@ pub fn part(random: &mut Random) -> Part {
     part
 }
 
-/// Settings drawn among those that change what a voice's samples take: the feedback's
-/// model and its band-limited form, the rates' and the
-/// levels' keys, the envelopes' laws, the LFO's scope, and the output's filters and
-/// residuals.
+/// Settings drawn among those that change what a voice's samples take: the
+/// feedback's band-limited form, the rates' and the levels' keys, the envelopes'
+/// laws, the LFO's scope, and the output's filters and residuals.
 pub fn settings(random: &mut Random) -> Settings {
     let mut settings = Settings::new();
     let choices = [
-        ("feedback.model", 3),
         ("scaling.key", 3),
         ("scaling.rate_key", 2),
         ("eg.rate_law", 2),

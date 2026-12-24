@@ -178,8 +178,7 @@ fn random_setting(random: &mut SplitMix64, kind: settings::Kind) -> settings::Va
         Bounds::NonNegative if random.below(2) == 0 => 0.0,
         Bounds::Finite | Bounds::Positive | Bounds::NonNegative => magnitude,
         Bounds::BelowOne => 1.0 - magnitude,
-        Bounds::Closed if random.below(2) == 0 => 1.0,
-        Bounds::HalfOpen | Bounds::Closed => unit(random),
+        Bounds::HalfOpen => unit(random),
     };
     match kind {
         settings::Kind::Switch => settings::Value::Switch(random.below(2) == 1),
@@ -346,9 +345,9 @@ const REFUSED: [(&str, &str, &str, &str); 50] = [
         "a value that the setting does not take",
     ),
     (
-        "\"feedback.model\": \"relaxation\"",
-        "\"feedback.model\": 0",
-        "/settings/feedback.model",
+        "\"voice.steal\": \"dx7\"",
+        "\"voice.steal\": 0",
+        "/settings/voice.steal",
         "a value that the setting does not take",
     ),
     (
@@ -634,10 +633,10 @@ fn a_refusal_says_where() {
         "\"voice.op6.eg.rate.1\": 99",
         "\"voice.op6.eg.rate.1\": 1e400",
     ));
-    assert_eq!((error.line, error.column), (127, 7));
+    assert_eq!((error.line, error.column), (124, 7));
     assert_eq!(
         error.to_string(),
-        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 127, column 7"
+        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 124, column 7"
     );
     // The opening brace of the object that lacks a member.
     let error = refusal(&initial_with("    \"lfo.seed\": 0,\n", ""));
@@ -649,7 +648,7 @@ fn a_refusal_says_where() {
     let error = refusal(&initial_with("      \"part.on\": false,\n", ""));
     assert_eq!(
         (error.pointer.as_str(), error.line, error.column),
-        ("/parts/1/part.on", 281, 5)
+        ("/parts/1/part.on", 278, 5)
     );
     // The text itself, where it is not JSON, or not an object.
     let error = refusal("{\"format\": }");
@@ -1297,7 +1296,6 @@ fn the_document_lists_every_member_by_its_name_and_number() {
         Bounds::NonNegative => "a number of at least 0",
         Bounds::BelowOne => "a number below 1",
         Bounds::HalfOpen => "a number of at least 0 and below 1",
-        Bounds::Closed => "a number of at least 0 and at most 1",
     };
     let specs: Vec<(String, String)> = SPECS
         .iter()

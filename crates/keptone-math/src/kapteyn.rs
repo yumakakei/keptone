@@ -100,10 +100,7 @@ pub fn terms(beta: f64, epsilon: f64) -> Option<u64> {
 ///
 /// aₙ = (4/K) Σ sin 2πτₘ · sin 2πnm/K, over m from 1 to K/2 − 1,
 ///
-/// sin Θ being odd in Φ, τₘ from [`solve`] to its stopping rule, which it
-/// meets within 8 iterations (MATH §16), whatever cap `feedback.max_iterations`
-/// sets on the engine's own solutions, so that the coefficients are the
-/// operator's own. The phases m/K and nm/K mod 1 are exact while
+/// sin Θ being odd in Φ, τₘ from [`solve`]. The phases m/K and nm/K mod 1 are exact while
 /// K is at most 2⁵³ and rounded once beyond, where binary64 holds no finer
 /// phase, and each sum is kept in double-double, so that what remains is the
 /// error of each sin 2πτₘ, a few u, which the sum averages, and the rounding
@@ -120,7 +117,7 @@ pub fn coefficients(beta: f64, count: u64, points: u64) -> Option<Vec<f64>> {
     let size = to_f64(k);
     let mask = k - 1;
     let sines = gathered(k, |j| Some(sin2pi(to_f64(j) / size)))?;
-    let samples = gathered(k / 2, |m| Some(sin2pi(solve(to_f64(m) / size, beta, u64::MAX).turns)))?;
+    let samples = gathered(k / 2, |m| Some(sin2pi(solve(to_f64(m) / size, beta).turns)))?;
     let scale = 4.0 / size;
     gathered(count, |i| {
         let n = i + 1;

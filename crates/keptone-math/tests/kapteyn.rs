@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 
 use common::{SplitMix64, ulp};
 use keptone_math::kapteyn::{Table, coefficients, omega, series, tail_bound, terms};
-use keptone_math::kepler::{DEFAULT_MAX_ITERATIONS, solve};
+use keptone_math::kepler::solve;
 use keptone_math::{MinMax, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -299,7 +299,7 @@ fn the_series_is_the_point_form() {
         let sum = series_bound(ours);
         for &phi in &phases {
             for (coefficients, shift, sign) in [(ours, 0.0, 1.0), (&alternating[..], 0.5, -1.0)] {
-                let point = sign * sin2pi(solve(phi - shift, beta, DEFAULT_MAX_ITERATIONS).turns);
+                let point = sign * sin2pi(solve(phi - shift, beta).turns);
                 let r = (phi - shift) - (phi - shift).round_ties_even();
                 let kepler = 4.0 * U * (TAU * r.abs()).at_least(1.0) / (1.0 - beta) + 1.46 * U;
                 let bound = table_error + tail + sum + kepler;

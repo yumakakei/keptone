@@ -382,10 +382,9 @@ pub enum Drawing {
 pub fn drawing(name: &str, bounds: Bounds) -> Drawing {
     match (name, bounds) {
         ("eg.end_db" | "alias.epsilon", _) => Drawing::Negative,
-        ("feedback.beta_clamp", _) => Drawing::Open,
         (_, Bounds::Positive) => Drawing::Positive,
         (_, Bounds::NonNegative | Bounds::Finite) => Drawing::NonNegative,
-        (_, Bounds::HalfOpen | Bounds::BelowOne | Bounds::Closed) => Drawing::HalfOpen,
+        (_, Bounds::HalfOpen | Bounds::BelowOne) => Drawing::HalfOpen,
     }
 }
 
@@ -407,7 +406,6 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             "voice.count" => Value::Integer(1 + random.below(8)),
             "osc.max_pieces" => Value::Integer(1 + random.below(96)),
             "feedback.max_substeps" => Value::Integer(1 + random.below(24)),
-            "feedback.max_iterations" => Value::Integer(1 + random.below(20)),
             // From a stream of its own, so that every other draw, of the
             // settings, the rate, the parts and the input, is the one that the
             // seeds of tests/finiteness.rs's edges were found with.
@@ -466,20 +464,26 @@ enum Gone {
     Number(Drawing),
     /// A choice of so many, a switch's of two.
     Choice(usize),
+    /// A count, drawn at every seed, its default never kept.
+    Count,
 }
 
 /// The draws of the settings that are gone, each by the setting that follows its
 /// place.
-const GONE: [(&str, &[Gone]); 1] = [(
-    "output.passband_hz",
-    &[
-        Gone::Number(Drawing::Positive),
-        Gone::Choice(2),
-        Gone::Choice(2),
-        Gone::Choice(2),
-        Gone::Choice(3),
-    ],
-)];
+const GONE: [(&str, &[Gone]); 3] = [
+    ("feedback.tau_s", &[Gone::Choice(3)]),
+    ("feedback.series_beta_max", &[Gone::Number(Drawing::Open), Gone::Count]),
+    (
+        "output.passband_hz",
+        &[
+            Gone::Number(Drawing::Positive),
+            Gone::Choice(2),
+            Gone::Choice(2),
+            Gone::Choice(2),
+            Gone::Choice(3),
+        ],
+    ),
+];
 
 /// Makes the draws of the settings that stood before one, each left at its default
 /// one time in three as [`drawn_settings`] leaves them, and drops them: they keep
@@ -488,10 +492,11 @@ const GONE: [(&str, &[Gone]); 1] = [(
 fn dropped(random: &mut Random, before: &str) {
     let gone = GONE.iter().filter(|(name, _)| *name == before);
     for draw in gone.flat_map(|(_, draws)| draws.iter()) {
-        if random.one_in(3) {
-            continue;
-        }
         match *draw {
+            Gone::Count => {
+                random.next();
+            }
+            _ if random.one_in(3) => {}
             Gone::Number(drawing) => {
                 random.within(drawing);
             }

@@ -14,13 +14,12 @@
 //! so that its own error, about 10⁻³⁰, does not count. The same holds beyond
 //! the grid, nearer the cusp, up to β = 1 − 2⁻⁵² and at β = 1, and at its
 //! smallest phases, binary64's least number among them. The solver at many phases at
-//! once ([`keptone_math::lanes::kepler`]), given no more than 8 iterations, meets the
-//! same bound at the same points.
+//! once ([`keptone_math::lanes::kepler`]) meets the same bound at the same points.
 
 mod common;
 
 use common::{Dd, SplitMix64, residual_ratio, sin2pi_dd};
-use keptone_math::kepler::{DEFAULT_MAX_ITERATIONS, solve};
+use keptone_math::kepler::solve;
 use keptone_math::{MinMax, lanes, sin2pi};
 
 /// The largest residual ratio and iteration count found, a histogram of the counts, and
@@ -39,7 +38,7 @@ impl Record {
     /// once.
     fn take(&mut self, phases: &[f64], beta: f64) {
         for &phase in phases {
-            let solution = solve(phase, beta, DEFAULT_MAX_ITERATIONS);
+            let solution = solve(phase, beta);
             let ratio = residual_ratio(phase, beta, solution.turns);
             assert!(ratio.is_finite(), "{solution:?} at a phase of {phase:e} and {beta}");
             if ratio > self.ratio {
@@ -50,7 +49,7 @@ impl Record {
             self.counts[index] += 1;
         }
         let mut turns = phases.to_vec();
-        lanes::kepler(&mut turns, &vec![beta; phases.len()], 8);
+        lanes::kepler(&mut turns, &vec![beta; phases.len()]);
         for (&phase, &turns) in phases.iter().zip(&turns) {
             let ratio = residual_ratio(phase, beta, turns);
             assert!(ratio.is_finite(), "{turns:e} at a phase of {phase:e} and {beta}");

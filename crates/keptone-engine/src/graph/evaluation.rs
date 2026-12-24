@@ -9,7 +9,7 @@
 //! A voice's operators at an engine sample (docs/MATH.md §1, §8.2, §9):
 //! its graph's strongly connected components in their order of evaluation,
 //! an operator on no loop by y = g sin 2π(θ + μ), and a self-loop and a loop
-//! through several operators by the model that `feedback.model` names (§9.6,
+//! through several operators by their delay-free solution or their lag (§9.6,
 //! §9.7); and the sum of the carriers' outputs.
 //!
 //! A sample is evaluated in two steps. [`Plan::integrate`] takes the lags of
@@ -28,7 +28,7 @@
 //! An operator's μ adds its modulators' outputs in the ascending order of
 //! their operators, and the carriers' sum adds theirs in that order too, so
 //! that each sum's order is fixed (MATH §8.2); a feedback edge's term is κ
-//! times the value that its model feeds back. tests/evaluation.rs measures the
+//! times the value that its loop feeds back. tests/evaluation.rs measures the
 //! outputs of every algorithm against their exact values at binary64 inputs
 //! (`scripts/evaluation_references.py`), within the bounds that the functions
 //! here and in `crate::feedback` document.
@@ -45,7 +45,7 @@ use keptone_model::graph::{Graph, Kind};
 use super::Component;
 use crate::binary64::{count_f64, finite};
 use crate::compile::FeedbackEdge;
-use crate::configuration::{Feedback, FeedbackModel};
+use crate::configuration::Feedback;
 use crate::feedback::{self, Band, Fed, Relaxed};
 use crate::jet::Jet;
 use crate::pieces::copied;
@@ -179,8 +179,8 @@ enum Stage {
 /// §9.7, §10.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Returned {
-    /// The relaxation's Y or the recurrence's mean there, or the value from which a
-    /// loop's delay-free solution is looked for.
+    /// The relaxation's Y there, or the value from which a loop's delay-free solution is
+    /// looked for.
     pub value: f64,
     /// Whether the relaxation lags there, as over the sample that ends there or
     /// holds it, none for a memory renewed there, which its loop gain there says.
@@ -241,8 +241,6 @@ enum Law {
     Solved,
     /// Toward the loop's output by a lag of so many samples.
     Lagged(f64),
-    /// Not at all.
-    Held,
 }
 
 /// Whether a feedback stage is a self-loop whose value is its delay-free
@@ -621,8 +619,7 @@ impl Plan {
     /// take at an instant (MATH §9.5), with the κ to which the self-loop's goes: each
     /// self-loop's, where nothing else modulates its operator and its κ is not
     /// 0, nor goes there from 0, in the stages' order. The form takes the frequency where the loop
-    /// gain, at most `feedback.beta_clamp` in magnitude under `clamp`, lies
-    /// below `feedback.series_beta_max` in magnitude.
+    /// gain lies below `feedback.series_beta_max` in magnitude.
     pub fn series_operators(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
         self.stages.iter().filter_map(|stage| match stage {
             Stage::Feedback(stage)
@@ -700,23 +697,15 @@ impl Plan {
     /// `before` holds the operators' outputs at the instant before, at which a
     /// stage's modulators outside it, which none of the DX7's algorithms has
     /// (§8.1), are held over the substeps; user graphs (M8b) will take them at
-    /// the substeps' instants. Nothing under the other models, which keep no
-    /// lag, nor for a renewed memory, whose voice starts at the next output's
-    /// instant, nor where the memory, `before` or the record holds fewer
-    /// operators or stages than the plan; and each substep's root by
+    /// the substeps' instants. Nothing for a renewed memory, whose voice starts at
+    /// the next output's instant, nor where the memory, `before` or the record
+    /// holds fewer operators or stages than the plan; and each substep's root by
     /// `crate::feedback`'s Newton iteration within its bracket.
-    pub fn integrate(
-        &self,
-        memory: &mut Memory,
-        sampled: &Sampled<'_>,
-        before: &[f64],
-        settings: &Feedback,
-        sample_rate: f64,
-    ) {
+    pub fn integrate(&self, memory: &mut Memory, sampled: &Sampled<'_>, before: &[f64], sample_rate: f64) {
         let count = self.operators();
         let held = memory.holds(count) && before.len() >= count;
         let recorded = sampled.start.len() >= count && sampled.end.len() >= count;
-        if settings.model != FeedbackModel::Relaxation || !held || !recorded {
+        if !held || !recorded {
             return;
         }
         let stages = self.stages.iter().filter_map(|stage| match stage {
@@ -747,7 +736,7 @@ impl Plan {
                 lag,
                 [sampled.start, sampled.end],
                 before,
-                (sampled.from, settings, sample_rate),
+                (sampled.from, sample_rate),
                 |_, _, out| {
                     if let Some(instant) = instants.next() {
                         out[..instant.len()].copy_from_slice(instant);
@@ -772,7 +761,7 @@ impl Plan {
         Lag { tau, steps }: Lag,
         [start, end]: [&[(f64, f64)]; 2],
         before: &[f64],
-        (start_at, settings, sample_rate): (Instant, &Feedback, f64),
+        (start_at, sample_rate): (Instant, f64),
         mut within: impl FnMut(u64, &[usize], &mut [(f64, f64)]),
     ) {
         let count = self.operators();
@@ -815,7 +804,7 @@ impl Plan {
                     to[k] = value;
                 }
             }
-            value = self.relaxed(&there(j), (value, a), to, settings, scratch, slopes);
+            value = self.relaxed(&there(j), (value, a), to, scratch, slopes);
             core::mem::swap(from, to);
         }
         lagged[entered] = value.lagged;
@@ -834,7 +823,7 @@ impl Plan {
     ) -> Relaxed {
         Relaxed {
             lagged,
-            output: self.chain(stage, stage.kappa, lagged, |k| at[k], scratch, slopes).value,
+            output: self.chain(stage, lagged, |k| at[k], scratch, slopes).value,
         }
     }
 
@@ -846,19 +835,17 @@ impl Plan {
         stage: &Loop,
         (value, a): (Relaxed, f64),
         to: &[(f64, f64)],
-        settings: &Feedback,
         scratch: &mut [f64],
         slopes: &mut [f64],
     ) -> Relaxed {
-        let (kappa, most) = (stage.kappa, settings.max_iterations);
         if let &[k] = self.order(stage) {
             let (phase, gain) = to[k];
             let phase = finite(phase + self.modulation(k, scratch, 0.0, 0.0));
-            return feedback::own_trapezoid(value, a, (phase, gain), kappa, most);
+            return feedback::own_trapezoid(value, a, (phase, gain), stage.kappa);
         }
         let bound = to[stage.from].1;
-        feedback::trapezoid(value, a, bound, kappa, most, |fed| {
-            self.chain(stage, kappa, fed, |k| to[k], scratch, slopes)
+        feedback::trapezoid(value, a, bound, stage.kappa, |fed| {
+            self.chain(stage, fed, |k| to[k], scratch, slopes)
         })
     }
 
@@ -876,7 +863,7 @@ impl Plan {
         sampled: &Sampled<'_>,
         before: &[f64],
         (elapsed, there): (f64, impl Fn(usize) -> (f64, f64)),
-        (settings, sample_rate): (&Feedback, f64),
+        sample_rate: f64,
     ) {
         let count = self.operators();
         let recorded = sampled.start.len() >= count && sampled.end.len() >= count;
@@ -939,7 +926,7 @@ impl Plan {
                 for (place, &k) in order.iter().enumerate() {
                     to[k] = at(step, place, k);
                 }
-                value = self.relaxed(&stage_after(gone(step)), (value, a), to, settings, scratch, slopes);
+                value = self.relaxed(&stage_after(gone(step)), (value, a), to, scratch, slopes);
                 core::mem::swap(from, to);
             }
             reached[stage.to] = (step, value.lagged);
@@ -949,7 +936,7 @@ impl Plan {
                     to[k] = there(k);
                 }
                 let a = finite(left / (2.0 * tau * sample_rate));
-                value = self.relaxed(&stage_after(elapsed), (value, a), to, settings, scratch, slopes);
+                value = self.relaxed(&stage_after(elapsed), (value, a), to, scratch, slopes);
             }
             inside[stage.to] = Some(value.lagged);
         }
@@ -959,18 +946,12 @@ impl Plan {
     /// `outputs` by their indices, and the carriers' sum (MATH §1, §8.2):
     /// `values(k)` gives operator k's θ in turns and its gain g there, after the
     /// sample's events. Each operator on no loop is g·sin2pi(θ + μ); a
-    /// feedback stage is its model's:
-    ///
-    /// - `relaxation`: where its lag over the sample was 0, the delay-free
-    ///   solution, to which Y is set; elsewhere its operators with κY fed back.
-    ///   A renewed memory takes its lag at the instant alone, from Y = 0.
-    /// - `dx7-discrete`: its operators with κ times the mean of yᵇ's two
-    ///   outputs before, both 0 for a renewed memory.
-    /// - `clamp`: the delay-free solution with κ scaled so that the loop gain
-    ///   is at most `feedback.beta_clamp`.
+    /// feedback stage is its delay-free solution, to which Y is set, where its
+    /// lag over the sample was 0, and elsewhere its operators with κY fed back;
+    /// a renewed memory takes its lag at the instant alone, from Y = 0.
     ///
     /// A self-loop's delay-free solution is Kepler's equation's
-    /// ([`feedback::point`], at β clamped under `clamp`); a loop's is
+    /// ([`feedback::point`]); a loop's is
     /// `crate::feedback`'s Newton iteration from the previous sample's yᵇ, 0
     /// for a renewed memory. Where the series is given, a self-loop that
     /// nothing else modulates takes the band-limited form where its delay-free
@@ -1066,11 +1047,9 @@ impl Plan {
                     let form = series.as_mut().filter(|_| self.unmodulated(stage.to));
                     if let (Solving::Solution(law), Some(series)) = (taken, form) {
                         let (phase, gain) = at(stage.to)?;
-                        let clamp = (settings.model == FeedbackModel::Clamp).then_some(settings.beta_clamp);
-                        let kappa = self.scaled_kappa(edge, &at, self.gain(stage, |_| gain.value), clamp)?;
                         let beta = Jet {
-                            value: looped_beta(stage.kappa, gain.value, clamp),
-                            ..kappa * gain * TAU
+                            value: feedback::beta(stage.kappa, gain.value),
+                            ..moving * gain * TAU
                         };
                         let carried = room.carried[stage.to];
                         let form = band_limited(carried, (phase, gain, beta), &settings.band, series);
@@ -1112,17 +1091,16 @@ impl Plan {
     /// A feedback stage's operators' outputs as jets on a side of an instant
     /// (MATH §10.2), into `outputs`, those of its modulators outside it there
     /// already: its loop's value as [`Plan::output`] takes it, and its
-    /// derivatives by its model there.
+    /// derivatives by its law there.
     ///
     /// With κ·Y in the operator that the edge enters, the loop's output yᵇ is a
     /// function of Y and time whose slope is A·Y′ + B and whose curvature A·Y″ +
     /// C, A the loop's own slope and B and C what the operators' θ and g give at
     /// Y′ = 0 and at that Y′. A delay-free solution has Y = yᵇ, so that Y′ = B/(1 −
     /// A) and Y″ = C/(1 − A); the relaxation's Y goes toward yᵇ by its lag of ε
-    /// samples, Y′ = (yᵇ − Y)/ε and Y″ = (yᵇ′ − Y′)/ε; and the recurrence's mean
-    /// holds still. Under `clamp` above its loop gain κ falls as the gains rise.
+    /// samples, Y′ = (yᵇ − Y)/ε and Y″ = (yᵇ′ − Y′)/ε.
     ///
-    /// Under `relaxation` Y is the lagged one wherever the output takes that, so
+    /// Y is the lagged one wherever the output takes that, so
     /// that nothing jumps where nothing happens. Where the loop's lag lies below an
     /// engine sample at a loop gain below 1, which the samples do not resolve, Y moves
     /// from there as the delay-free solution does, and above that gain such a lag is
@@ -1162,46 +1140,35 @@ impl Plan {
         }
         let value = |k: usize| at(k).map_or((0.0, 0.0), |(phase, gain)| (phase.value, gain.value));
         let loop_gain = self.gain(stage, |k| value(k).1);
-        let clamp = (settings.model == FeedbackModel::Clamp).then_some(settings.beta_clamp);
-        let kappa = self.scaled_kappa((stage, moving), at, loop_gain, clamp)?;
         let lag = feedback::lag(loop_gain, settings.relaxation_onset, settings.tau_s);
         let samples = finite(lag * sample_rate);
-        let law = match settings.model {
-            FeedbackModel::Dx7Discrete => Law::Held,
-            FeedbackModel::Relaxation if samples >= 1.0 || loop_gain.abs() >= 1.0 => Law::Lagged(samples.at_least(1.0)),
-            FeedbackModel::Relaxation | FeedbackModel::Clamp => Law::Solved,
+        let law = if samples >= 1.0 || loop_gain.abs() >= 1.0 {
+            Law::Lagged(samples.at_least(1.0))
+        } else {
+            Law::Solved
         };
-        // Whether the output takes the value returned, a mean or a lagged Y, and else
-        // the value fed back is the delay-free solution, a self-loop's its solver's.
-        let kept = match settings.model {
-            FeedbackModel::Dx7Discrete => true,
-            FeedbackModel::Relaxation => returned.lagging.unwrap_or(lag > 0.0),
-            FeedbackModel::Clamp => false,
-        };
+        // Whether the output takes the value returned, a lagged Y, and else the value fed
+        // back is the delay-free solution, a self-loop's its solver's.
+        let kept = returned.lagging.unwrap_or(lag > 0.0);
         let single = stage.order.len == 1;
         let (fed, solved) = match law {
             _ if kept => (returned.value, None),
             _ if single => {
                 let (phase, gain) = value(stage.to);
                 let turns = phase + self.modulation(stage.to, scratch, 0.0, 0.0);
-                let beta = looped_beta(stage.kappa, gain, clamp);
-                let point = feedback::point(turns, gain, beta, settings.max_iterations);
+                let point = feedback::point(turns, gain, feedback::beta(stage.kappa, gain));
                 (point, Some(point))
             }
-            _ => {
-                let found = self.solve(stage, kappa.value, returned.value, &value, settings, scratch, slopes);
-                (found, None)
-            }
+            _ => (self.solve(stage, returned.value, &value, scratch, slopes), None),
         };
         let mut fed_by = |outputs: &mut [Jet], fed: Jet| -> Option<Jet> {
-            let term = kappa * fed;
+            let term = moving * fed;
             for &k in order {
                 (outputs[k], carried[k]) = self.jet(k, at(k)?, outputs, (term, band));
             }
             Some(outputs[stage.from])
         };
         let returns = match law {
-            Law::Held => Jet::constant(fed),
             Law::Lagged(lag) => {
                 let still = fed_by(outputs, Jet::constant(fed))?;
                 let slope = finite(finite(still.value - fed) / lag);
@@ -1213,7 +1180,7 @@ impl Plan {
                 }
             }
             Law::Solved => {
-                let chained = self.chain(stage, kappa.value, fed, value, scratch, slopes);
+                let chained = self.chain(stage, fed, value, scratch, slopes);
                 let rest = finite(1.0 - chained.slope).at_least(f64::EPSILON);
                 let still = fed_by(outputs, Jet::constant(fed))?;
                 let slope = finite(still.slope / rest);
@@ -1236,35 +1203,6 @@ impl Plan {
         })
     }
 
-    /// A feedback stage's κ as a jet: its edge's, `moving`, or where its loop gain passes a
-    /// clamp, that times the clamp over the loop gain, which moves with its
-    /// operators' gains alone, whatever its edge's does. None where an operator's jets are
-    /// none.
-    fn scaled_kappa(
-        &self,
-        (stage, moving): (&Loop, Jet),
-        at: &impl Fn(usize) -> Option<(Jet, Jet)>,
-        loop_gain: f64,
-        clamp: Option<f64>,
-    ) -> Option<Jet> {
-        let magnitude = loop_gain.abs();
-        let Some(clamp) = clamp.filter(|&clamp| magnitude > clamp) else {
-            return Some(moving);
-        };
-        // The loop gain over its value there.
-        let mut share = Jet::constant(1.0);
-        for &k in self.order(stage) {
-            let (_, gain) = at(k)?;
-            share = share * (gain / gain.value);
-        }
-        let falls = Jet {
-            value: 1.0,
-            slope: -share.slope,
-            curvature: finite(finite(2.0 * finite(share.slope * share.slope)) - share.curvature),
-        };
-        Some(falls * finite(stage.kappa * (clamp / magnitude)))
-    }
-
     /// A feedback stage's outputs at the sample's instant (see [`Plan::output`]),
     /// into `outputs`, the operators outside it taken from the scratch, which holds
     /// `outputs`.
@@ -1280,7 +1218,6 @@ impl Plan {
         let count = self.operators();
         let Memory {
             lagged,
-            before,
             fresh,
             lagging,
             scratch,
@@ -1288,67 +1225,34 @@ impl Plan {
             ..
         } = memory;
         let to = stage.to;
-        let single = stage.order.len == 1;
-        let loop_gain = self.gain(stage, |k| at(k).1);
         scratch[..count].copy_from_slice(&outputs[..count]);
-        match settings.model {
-            FeedbackModel::Relaxation => {
-                // A renewed memory's Y is 0 ([`Memory::renew`]).
-                if fresh[to] {
-                    let tau = feedback::lag(loop_gain, settings.relaxation_onset, settings.tau_s);
-                    lagging[to] = tau > 0.0;
-                }
-                if lagging[to] {
-                    self.feed(stage, stage.kappa, lagged[to], at, scratch, slopes, outputs);
-                } else if single {
-                    lagged[to] = self.kepler(stage, at, settings, None, series, scratch, outputs);
-                } else {
-                    lagged[to] = self.solve(stage, stage.kappa, lagged[to], at, settings, scratch, slopes);
-                    self.feed(stage, stage.kappa, lagged[to], at, scratch, slopes, outputs);
-                }
-            }
-            FeedbackModel::Dx7Discrete => {
-                let mean = f64::midpoint(lagged[to], before[to]);
-                self.feed(stage, stage.kappa, mean, at, scratch, slopes, outputs);
-                before[to] = lagged[to];
-                lagged[to] = outputs[stage.from];
-            }
-            FeedbackModel::Clamp => {
-                if single {
-                    lagged[to] = self.kepler(stage, at, settings, Some(settings.beta_clamp), series, scratch, outputs);
-                } else {
-                    let magnitude = loop_gain.abs();
-                    let kappa = if magnitude > settings.beta_clamp {
-                        finite(stage.kappa * (settings.beta_clamp / magnitude))
-                    } else {
-                        stage.kappa
-                    };
-                    lagged[to] = self.solve(stage, kappa, lagged[to], at, settings, scratch, slopes);
-                    self.feed(stage, kappa, lagged[to], at, scratch, slopes, outputs);
-                }
-            }
+        // A renewed memory's Y is 0 ([`Memory::renew`]).
+        if core::mem::take(&mut fresh[to]) {
+            let loop_gain = self.gain(stage, |k| at(k).1);
+            lagging[to] = feedback::lag(loop_gain, settings.relaxation_onset, settings.tau_s) > 0.0;
         }
-        fresh[to] = false;
+        if lagging[to] {
+            self.feed(stage, lagged[to], at, scratch, slopes, outputs);
+        } else if stage.order.len == 1 {
+            lagged[to] = self.kepler(stage, at, settings, series, scratch, outputs);
+        } else {
+            lagged[to] = self.solve(stage, lagged[to], at, scratch, slopes);
+            self.feed(stage, lagged[to], at, scratch, slopes, outputs);
+        }
     }
 
     /// A self-loop's delay-free solution at the instant, Kepler's equation's
-    /// at θ + μ, its modulators' outputs but its own in μ from the scratch,
-    /// with |β| clamped where a clamp is given, which it gives
-    /// (`feedback::point`); its output, written into outputs, is that solution,
+    /// at θ + μ, its modulators' outputs but its own in μ from the scratch, which
+    /// it gives (`feedback::point`); its output, written into outputs, is that solution,
     /// or the band-limited form where the series is given, nothing else modulates
     /// the operator and |β| lies below `feedback.series_beta_max` (MATH §9.5). At
     /// κ = 0, FB 0, both are the plain operator's output g sin 2π(θ + μ), as an
     /// operator on no loop gives it (MATH §9.1).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a stage's evaluation takes all that it depends on"
-    )]
     fn kepler(
         &self,
         stage: &Loop,
         at: &impl Fn(usize) -> (f64, f64),
         settings: &Feedback,
-        clamp: Option<f64>,
         series: &mut Option<Series<'_>>,
         scratch: &[f64],
         outputs: &mut [f64],
@@ -1362,8 +1266,8 @@ impl Plan {
             outputs[to] = plain;
             return plain;
         }
-        let beta = looped_beta(stage.kappa, gain, clamp);
-        let point = feedback::point(turns, gain, beta, settings.max_iterations);
+        let beta = feedback::beta(stage.kappa, gain);
+        let point = feedback::point(turns, gain, beta);
         outputs[to] = match series {
             Some(series) if beta.abs() < settings.band.beta_max && self.unmodulated(to) => feedback::band_limited(
                 point,
@@ -1385,47 +1289,35 @@ impl Plan {
         self.modulators_of(k).iter().all(|modulator| modulator.feedback)
     }
 
-    /// A loop's delay-free solution yᵇ at the instant, at a κ, from a start,
+    /// A loop's delay-free solution yᵇ at the instant, from a start,
     /// by `crate::feedback`'s Newton iteration within [−|gᵇ|, |gᵇ|], the
     /// operators outside the stage taken from the scratch.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a loop's solution takes all that it depends on"
-    )]
     fn solve(
         &self,
         stage: &Loop,
-        kappa: f64,
         start: f64,
         at: &impl Fn(usize) -> (f64, f64),
-        settings: &Feedback,
         scratch: &mut [f64],
         slopes: &mut [f64],
     ) -> f64 {
         let bound = at(stage.from).1;
-        feedback::fixed_point(start, bound, kappa, settings.max_iterations, |fed| {
-            self.chain(stage, kappa, fed, at, scratch, slopes)
+        feedback::fixed_point(start, bound, stage.kappa, |fed| {
+            self.chain(stage, fed, at, scratch, slopes)
         })
     }
 
-    /// A feedback stage's operators at the instant with a value fed back at a
-    /// κ, from the operators outside the stage in the scratch, written into
-    /// outputs.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a stage's evaluation takes all that it depends on"
-    )]
+    /// A feedback stage's operators at the instant with a value fed back, from the
+    /// operators outside the stage in the scratch, written into outputs.
     fn feed(
         &self,
         stage: &Loop,
-        kappa: f64,
         fed: f64,
         at: &impl Fn(usize) -> (f64, f64),
         scratch: &mut [f64],
         slopes: &mut [f64],
         outputs: &mut [f64],
     ) {
-        self.chain(stage, kappa, fed, at, scratch, slopes);
+        self.chain(stage, fed, at, scratch, slopes);
         for &k in self.order(stage) {
             outputs[k] = scratch[k];
         }
@@ -1460,19 +1352,19 @@ impl Plan {
     }
 
     /// A feedback stage's operators evaluated in their order with a value
-    /// `fed` fed back at a κ, into the scratch, whose entries outside the stage hold
+    /// `fed` fed back, into the scratch, whose entries outside the stage hold
     /// its modulators' outputs: each operator's output and its derivative in
     /// the fed-back value, forward from κ where the feedback edge enters; G of
     /// the fed-back value and its slope.
     fn chain(
         &self,
         stage: &Loop,
-        kappa: f64,
         fed: f64,
         values: impl Fn(usize) -> (f64, f64),
         scratch: &mut [f64],
         slopes: &mut [f64],
     ) -> Fed {
+        let kappa = stage.kappa;
         let mut entering = 0.0;
         let order = self.order(stage);
         for &k in order {
@@ -1527,13 +1419,6 @@ fn lag_between(ends: [f64; 2], settings: &Feedback, sample_rate: f64) -> Lag {
     Lag { tau, steps }
 }
 
-/// β = 2πκg of a self-loop at a gain, its magnitude held at `clamp` where
-/// one is given (MATH §9.1, §9.6).
-fn looped_beta(kappa: f64, gain: f64, clamp: Option<f64>) -> f64 {
-    let beta = feedback::beta(kappa, gain);
-    clamp.map_or(beta, |clamp| beta.clamp(-clamp, clamp))
-}
-
 /// The operators that a loop's operators run through, in an order in which
 /// each comes after its modulators but the feedback edge's, with the feedback
 /// edge's ends: none where the loop is closed by more than one feedback edge,
@@ -1570,16 +1455,14 @@ fn loop_order(graph: &Graph, operators: &[usize]) -> Option<(Vec<usize>, usize, 
 
 /// What a voice's feedback keeps from sample to sample (MATH §9.6, §9.7),
 /// for each feedback stage by the operator that its edge enters: the
-/// relaxation's lagged Y and whether the sample's lag was above 0, the DX7's
-/// recurrence's two outputs before, the delay-free solution's last yᵇ, from
-/// which the next starts, and whether its voice starts at the next output's
-/// instant; and the room in which a stage is evaluated.
+/// relaxation's lagged Y, or the delay-free solution's last yᵇ, from which the
+/// next starts, whether the sample's lag was above 0, and whether its voice
+/// starts at the next output's instant; and the room in which a stage is
+/// evaluated.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Memory {
-    /// Y, yᵇ\[n − 1\] or the last yᵇ.
+    /// Y or the last yᵇ.
     lagged: Vec<f64>,
-    /// yᵇ\[n − 2\].
-    before: Vec<f64>,
     /// Whether the stage's voice starts at the next output's instant.
     fresh: Vec<bool>,
     /// Whether the relaxation's lag over the sample was above 0.
@@ -1609,7 +1492,6 @@ impl Memory {
     pub fn new(operators: usize) -> Option<Self> {
         Some(Self {
             lagged: filled(operators, 0.0)?,
-            before: filled(operators, 0.0)?,
             fresh: filled(operators, true)?,
             lagging: filled(operators, false)?,
             scratch: filled(operators, 0.0)?,
@@ -1627,7 +1509,6 @@ impl Memory {
     pub fn reset(&mut self) {
         let Self {
             lagged,
-            before,
             fresh,
             lagging,
             // Working room, written before it is read.
@@ -1640,7 +1521,6 @@ impl Memory {
             inside,
         } = self;
         lagged.fill(0.0);
-        before.fill(0.0);
         lagging.fill(false);
         fresh.fill(true);
         reached.fill((0, 0.0));
@@ -1656,7 +1536,6 @@ impl Memory {
     /// next output's instant (MATH §9.6).
     pub fn renew(&mut self) {
         self.lagged.fill(0.0);
-        self.before.fill(0.0);
         self.fresh.fill(true);
     }
 
@@ -1670,7 +1549,6 @@ impl Memory {
             };
             if !kept(old, new, stage) && stage.to < self.lagged.len() {
                 self.lagged[stage.to] = 0.0;
-                self.before[stage.to] = 0.0;
                 self.fresh[stage.to] = true;
             }
         }
@@ -1685,7 +1563,6 @@ impl Memory {
         for (k, (&mark, fresh)) in marked {
             if mark {
                 self.lagged[k] = 0.0;
-                self.before[k] = 0.0;
                 *fresh = true;
             }
         }
@@ -1710,20 +1587,14 @@ impl Memory {
 
     /// What the stage whose edge enters an operator feeds back at the instant that
     /// follows its last evaluation's, before the evaluation there (MATH §9.6, §9.7):
-    /// the relaxation's Y with whether it lagged over the sample between them, the
-    /// mean of the recurrence's two last outputs, or the delay-free solution's last
-    /// yᵇ; and of a memory renewed since, 0, as its first evaluation takes it. None
-    /// beyond the operators that it holds.
+    /// the relaxation's Y with whether it lagged over the sample between them, or the
+    /// delay-free solution's last yᵇ; and of a memory renewed since, 0, as its first
+    /// evaluation takes it. None beyond the operators that it holds.
     #[must_use]
-    pub fn returned(&self, operator: usize, model: FeedbackModel) -> Option<Returned> {
-        let (&lagged, &before) = (self.lagged.get(operator)?, self.before.get(operator)?);
+    pub fn returned(&self, operator: usize) -> Option<Returned> {
         let fresh = *self.fresh.get(operator)?;
         Some(Returned {
-            value: if model == FeedbackModel::Dx7Discrete {
-                f64::midpoint(lagged, before)
-            } else {
-                lagged
-            },
+            value: *self.lagged.get(operator)?,
             lagging: (!fresh).then(|| self.lagging(operator)),
         })
     }
@@ -1733,8 +1604,8 @@ impl Memory {
     /// took it, where that lags over the sample, and else as [`Memory::returned`]
     /// gives it, without a lag.
     #[must_use]
-    pub fn inside(&self, operator: usize, model: FeedbackModel) -> Option<Returned> {
-        let returned = self.returned(operator, model)?;
+    pub fn inside(&self, operator: usize) -> Option<Returned> {
+        let returned = self.returned(operator)?;
         Some(match *self.inside.get(operator)? {
             Some(value) => Returned {
                 value,
@@ -1748,24 +1619,22 @@ impl Memory {
     }
 
     /// Every state that it keeps from one sample to the next, by the operator
-    /// that each stage's feedback edge enters: Y, yᵇ\[n − 1\] or the last yᵇ
-    /// for each operator, then yᵇ\[n − 2\] for each, 0 where no stage enters
-    /// the operator.
+    /// that each stage's feedback edge enters: Y or the last yᵇ for each
+    /// operator, 0 where no stage enters it.
     pub fn states(&self) -> impl Iterator<Item = f64> + '_ {
-        self.lagged.iter().chain(&self.before).copied()
+        self.lagged.iter().copied()
     }
 
     /// Sets every stage's state to 0, its voice going on, as MATH §13.4 does
     /// once a voice has been silent for `engine.idle_s`.
     pub fn zero(&mut self) {
         self.lagged.fill(0.0);
-        self.before.fill(0.0);
     }
 
     /// Sets each state whose magnitude lies below a threshold to 0, as MATH
     /// §13.4 does at every engine sample below `engine.flush_below`.
     pub fn flush(&mut self, below: f64) {
-        for state in self.lagged.iter_mut().chain(self.before.iter_mut()) {
+        for state in &mut self.lagged {
             if state.abs() < below {
                 *state = 0.0;
             }

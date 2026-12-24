@@ -56,7 +56,7 @@ use keptone_model::settings::Settings;
 
 use crate::binary64::{finite, floor_count, same};
 use crate::compile::{CompiledFunction, CompiledPart, CompiledPatch};
-use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
+use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control;
 use crate::jet::Jet;
 use crate::lfo::Lfo;
@@ -1473,12 +1473,11 @@ fn slots(configuration: &Configuration, patch: &CompiledPatch, (terms, steps): (
 
 /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
 /// that a configuration asks for (MATH §9.5), which every engine of the process that
-/// asks for it has: none where that setting is 0 or `feedback.model` is
-/// `dx7-discrete`, under which the band-limited form never applies, and
-/// [`Refusal::Series`] where it cannot be made.
+/// asks for it has: none where that setting is 0, and [`Refusal::Series`]
+/// where it cannot be made.
 fn series(configuration: &Configuration) -> Result<Option<Arc<Table>>, Refusal> {
     let feedback = &configuration.feedback;
-    if feedback.band.beta_max > 0.0 && feedback.model != FeedbackModel::Dx7Discrete {
+    if feedback.band.beta_max > 0.0 {
         tables::shared(feedback.band.beta_max, feedback.series_epsilon)
             .map(Some)
             .ok_or(Refusal::Series)
@@ -1495,7 +1494,7 @@ struct Shared {
     tuning: Tuning,
     /// The table of the Kapteyn coefficients up to `feedback.series_beta_max`
     /// (MATH §9.5), where the band-limited form can apply: none where that
-    /// setting is 0 or `feedback.model` is `dx7-discrete`.
+    /// setting is 0.
     series: Option<Arc<Table>>,
 }
 

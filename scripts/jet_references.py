@@ -25,13 +25,13 @@ sum's, each value as a double-double and the bound of its error, every number as
 binary64.
 
 At another kappa the loop of the algorithm's feedback edge gives its own jets (MATH §9.6, §9.7, §10.2): the value fed
-back is the delay-free solution, kappa as it is or scaled to a clamp of the loop gain; the relaxation's Y, which moves
-toward the loop's output by its lag; or a mean that holds still. The jets are computed as keptone-engine computes them
+back is the delay-free solution, or the relaxation's Y, which moves
+toward the loop's output by its lag. The jets are computed as keptone-engine computes them
 (Plan::looped), with the bound of its error followed through its operations and its solvers' own, and checked against
 their definition: the loop's output at the instant and 10^-20 of a sample on either side of it, theta and g along their
 jets, the delay-free solution solved anew at each and Y along its own law, whose differences give its derivatives. Lines
-"loop" with the algorithm's number, the model (0 delay-free, 1 clamp, 2 a lag, 3 a mean), kappa, the value returned, the
-lag in engine samples and the clamp, then as the lines "jets".
+"loop" with the algorithm's number, 0 for a delay-free one and 1 for one that lags, kappa, the value returned and the
+lag in engine samples, then as the lines "jets".
 """
 
 from __future__ import annotations
@@ -51,9 +51,8 @@ OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "jets.txt"
 SEED = 0x6A657473
 CASES = 8
 LOOP_SEED = 0x6C6F6F70
-# The models, and how many loops of each are drawn for each algorithm.
-SOLVED, CLAMPED, LAGGED, MEAN = range(4)
-LOOPS = (SOLVED, SOLVED, SOLVED, CLAMPED, CLAMPED, LAGGED, LAGGED, LAGGED, MEAN, MEAN)
+# How many loops without a lag and with one are drawn for each algorithm.
+LOOPS = 4
 mpmath.mp.dps = 60
 # The part of a sample over which a derivative's definition is checked.
 STEP = mpmath.mpf(10) ** -20
@@ -66,8 +65,8 @@ HEADER = """\
 # Written by scripts/jet_references.py with mpmath; do not edit.
 # jets, the algorithm's number, each operator's theta, theta', theta'', g, g', g'', then each operator's output's
 # value, slope and curvature and the sum's, each as high, low and the bound of its error: binary64 bits in hexadecimal.
-# loop, the algorithm's number and its feedback's model, kappa, the value returned, the lag in samples and the clamp,
-# and then the same.
+# loop, the algorithm's number and whether its loop lags, 0 or 1, kappa, the value returned and the lag in samples, and
+# then the same.
 """
 
 U = mpmath.mpf(2) ** -53
@@ -175,14 +174,13 @@ class Jet:
 
 @dataclass
 class Loop:
-    """How an algorithm's loop feeds back: its model, its edge's kappa, the value returned, the lag in samples and the
-    clamp of the loop gain."""
+    """How an algorithm's loop feeds back: whether it lags, its edge's kappa, the value returned and the lag in
+    samples."""
 
-    model: int
+    lags: bool
     kappa: float
     returned: float
     lag: float
-    clamp: float
 
 
 TAU = Tracked(2 * mpmath.pi, TAU_ERROR * 2 * mpmath.pi)
@@ -195,15 +193,6 @@ def loop_order(algorithm: tuple) -> list[int]:
     while chain[-1] != last:
         chain.append(next(k for j, k in modulations if j == chain[-1] and (k == last or first != last)))
     return chain
-
-
-def loop_gain(chain: list[int], gains: list[Tracked], kappa: float) -> Tracked:
-    """The loop gain as Plan::gain forms it: 2 pi (kappa g) of the operator entered, times 2 pi g of each other."""
-    product = Tracked.exact(1.0)
-    for place, k in enumerate(chain):
-        factor = TAU * (Tracked.exact(kappa) * gains[k]) if place == 0 else TAU * gains[k]
-        product = product * factor
-    return product
 
 
 def chained(
@@ -240,23 +229,6 @@ def root(evaluate: Callable[[mpmath.mpf], tuple[mpmath.mpf, mpmath.mpf]], start:
         if abs(step) <= mpmath.mpf(10) ** -(mpmath.mp.dps - 5) * (1 + abs(y)):
             return y
     raise ValueError("a loop's solution does not converge")
-
-
-def scaled_kappa(chain: list[int], inputs: list[tuple[Jet, Jet]], loop: Loop) -> Jet:
-    """The loop's kappa as a jet, scaled to the clamp of its loop gain where that passes it, as Plan::scaled_kappa forms
-    it."""
-    there = loop_gain(chain, [gain.value for _, gain in inputs], loop.kappa)
-    if loop.model != CLAMPED or abs(there.value) <= loop.clamp:
-        return Jet.exact(loop.kappa, 0.0, 0.0)
-    share = Jet.exact(1.0, 0.0, 0.0)
-    for k in chain:
-        gain = inputs[k][1]
-        share = share * Jet(gain.value / gain.value, gain.slope / gain.value, gain.curvature / gain.value)
-    square = share.slope * share.slope
-    scale = Tracked.exact(loop.kappa) * (Tracked.exact(loop.clamp) / Tracked(abs(there.value), there.error))
-    falls = Tracked(-share.slope.value, share.slope.error)
-    still = Tracked.exact(0.0)
-    return Jet(Tracked.exact(1.0), falls, square.twice() - share.curvature) * Jet(scale, still, still)
 
 
 @dataclass
@@ -302,13 +274,11 @@ class Feeding:
         return Tracked(y, residual / (1 - slope.value * kappa.value))
 
     def fed(self, loop: Loop) -> Jet:
-        """The value that the loop feeds back as a jet, by its model."""
+        """The value that the loop feeds back as a jet."""
         still = Tracked.exact(0.0)
-        value = Tracked.exact(loop.returned) if loop.model in (LAGGED, MEAN) else self.solution()
-        if loop.model == MEAN:
-            return Jet(value, still, still)
+        value = Tracked.exact(loop.returned) if loop.lags else self.solution()
         there = self.evaluated(Jet(value, still, still))
-        if loop.model == LAGGED:
+        if loop.lags:
             lag = Tracked.exact(loop.lag)
             slope = (there.value - value) / lag
             return Jet(value, slope, (self.evaluated(Jet(value, slope, still)).slope - slope) / lag)
@@ -323,7 +293,7 @@ def looped(algorithm: tuple, inputs: list[tuple[Jet, Jet]], loop: Loop) -> tuple
     modulators = [sorted(j for j, k in modulations if k == operator) for operator in range(6)]
     chain = loop_order(algorithm)
     outside = {j for k in chain for j in modulators[k]} - set(chain)
-    kappa = scaled_kappa(chain, inputs, loop)
+    kappa = Jet.exact(loop.kappa, 0.0, 0.0)
     feeding = Feeding(modulators, chain, inputs, kappa, *([Jet.zero() for _ in range(6)] for _ in range(2)))
     out, carried = feeding.out, feeding.carried
     done: list[int] = []
@@ -359,12 +329,6 @@ def defined(algorithm: tuple, inputs: list[tuple[Jet, Jet]], loop: Loop) -> list
     def at(t: mpmath.mpf, fed: Callable[[mpmath.mpf], mpmath.mpf] | None) -> list[mpmath.mpf]:
         """The outputs t samples after the instant, `fed` giving the value fed back there or none the solution."""
         kappa = mpmath.mpf(loop.kappa)
-        if loop.model == CLAMPED:
-            product = 2 * mpmath.pi * kappa * along(inputs[first][1], t)
-            for k in chain[1:]:
-                product *= 2 * mpmath.pi * along(inputs[k][1], t)
-            if abs(product) > loop.clamp:
-                kappa *= mpmath.mpf(loop.clamp) / abs(product)
 
         def through(y: mpmath.mpf) -> list[mpmath.mpf]:
             out: dict[int, mpmath.mpf] = {}
@@ -388,13 +352,8 @@ def defined(algorithm: tuple, inputs: list[tuple[Jet, Jet]], loop: Loop) -> list
                 break
         return through(y)
 
-    if loop.model in (SOLVED, CLAMPED):
+    if not loop.lags:
         fed = None
-    elif loop.model == MEAN:
-
-        def fed(_: mpmath.mpf) -> mpmath.mpf:
-            return mpmath.mpf(loop.returned)
-
     else:
         start, lag = mpmath.mpf(loop.returned), mpmath.mpf(loop.lag)
         slope = (at(mpmath.mpf(0), lambda _: start)[last] - start) / lag
@@ -411,19 +370,13 @@ def defined(algorithm: tuple, inputs: list[tuple[Jet, Jet]], loop: Loop) -> list
     ]
 
 
-def drawn_loop(randoms: Iterator[int], algorithm: tuple, model: int) -> tuple[list[tuple[Jet, Jet]], Loop]:
-    """A loop of a model with its operators' theta and g: kappa at an FB of the scale, the loop's gains scaled to a loop
-    gain below the relaxation's onset, below or above the clamp, or up to FB 7's at full level."""
+def drawn_loop(randoms: Iterator[int], algorithm: tuple, *, lags: bool) -> tuple[list[tuple[Jet, Jet]], Loop]:
+    """A loop with its operators' theta and g: kappa at an FB of the scale, the loop's gains scaled to a loop
+    gain below the onset or, where it lags, from 1 up to FB 7's at full level."""
     inputs = drawn(randoms, 0)
     chain = loop_order(algorithm)
     kappa = 2.0 ** uniform(randoms, -7.0, -1.0) * (-1.0 if next(randoms) % 4 == 0 else 1.0)
-    clamp = uniform(randoms, 0.3, 0.999)
-    wanted = {
-        SOLVED: lambda: uniform(randoms, 0.05, 0.89),
-        CLAMPED: lambda: uniform(randoms, 0.1, 4.0),
-        LAGGED: lambda: uniform(randoms, 1.01, 6.3),
-        MEAN: lambda: uniform(randoms, 0.05, 6.3),
-    }[model]()
+    wanted = uniform(randoms, 1.01, 6.3) if lags else uniform(randoms, 0.05, 0.89)
     size = 2 * math.pi * abs(kappa)
     for place, k in enumerate(chain):
         size *= inputs[k][1].value.value * (2 * math.pi if place > 0 else 1)
@@ -435,25 +388,25 @@ def drawn_loop(randoms: Iterator[int], algorithm: tuple, model: int) -> tuple[li
             Jet.exact(*(float(part.value * share) for part in (gain.value, gain.slope, gain.curvature))),
         )
     reach = float(inputs[chain[-1]][1].value.value)
-    returned = 0.0 if model in (SOLVED, CLAMPED) else reach * uniform(randoms, -1.0, 1.0)
-    return inputs, Loop(model, kappa, returned, uniform(randoms, 1.0, 6.0), clamp)
+    returned = reach * uniform(randoms, -1.0, 1.0) if lags else 0.0
+    return inputs, Loop(lags, kappa, returned, uniform(randoms, 1.0, 6.0))
 
 
 def loops() -> Iterator[str]:
     """The lines of the loops, each checked against its definition."""
     randoms = splitmix64(LOOP_SEED)
     for number, algorithm in enumerate(read_algorithms(), 1):
-        for model in LOOPS:
-            inputs, loop = drawn_loop(randoms, algorithm, model)
+        for place in range(2 * LOOPS):
+            inputs, loop = drawn_loop(randoms, algorithm, lags=place >= LOOPS)
             out, total = looped(algorithm, inputs, loop)
             with mpmath.workdps(100):
                 for jet, parts in zip(out, defined(algorithm, inputs, loop), strict=True):
                     for tracked_part, part in zip((jet.value, jet.slope, jet.curvature), parts, strict=True):
                         if abs(tracked_part.value - part) > mpmath.mpf(10) ** -25 * (1 + abs(part)):
-                            raise ValueError(f"algorithm {number}, model {model}: {tracked_part.value} for {part}")
-            numbers = [loop.kappa, loop.returned, loop.lag, loop.clamp, *flat(inputs)]
+                            raise ValueError(f"algorithm {number}, {loop}: {tracked_part.value} for {part}")
+            numbers = [loop.kappa, loop.returned, loop.lag, *flat(inputs)]
             numbers += [x for jet in [*out, total] for x in tracked(jet)]
-            yield f"loop {number} {model} {line(numbers)}"
+            yield f"loop {number} {int(loop.lags)} {line(numbers)}"
 
 
 def order(modulators: list[list[int]]) -> list[int]:

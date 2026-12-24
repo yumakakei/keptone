@@ -17,14 +17,18 @@
 //!
 //! A gain that a jump of a law gives, at an edge of the LFO's wave or the end level,
 //! belongs to either side of the jump where that lies within its rounding of a sample's
-//! instant: a render in which that happens is to be drawn anew.
+//! instant: a render in which that happens is to be drawn anew, but where the gain itself
+//! is the end level's, at which a ramp from silence or to it starts or ends, which either
+//! side then agrees with.
 
 use core::ops::RangeInclusive;
 
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::{Configuration, ScalingKey};
+use keptone_engine::eg::end_level;
 use keptone_engine::engine::{Engine, Kind};
 use keptone_engine::jet::Jet;
+use keptone_engine::level::gain;
 use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
 use keptone_math::MinMax;
@@ -58,6 +62,7 @@ fn at_once(found: &[(Instant, Jet)], at: Instant) -> Option<[f64; 3]> {
 pub struct Beside {
     turns: Vec<f64>,
     output: Option<f64>,
+    end: f64,
 }
 
 impl Beside {
@@ -103,6 +108,7 @@ impl Beside {
         Self {
             turns: widest,
             output: (output < 1e-3).then_some(output),
+            end: gain(end_level(configuration.end_db)),
         }
     }
 
@@ -140,7 +146,7 @@ impl Beside {
             let agree = match taken {
                 [Some(a), Some(b)] => {
                     on_circle(a.phase, b.phase) <= turns
-                        && gains_agree(a.gain, b.gain)
+                        && self.gains_agree(a.gain, b.gain)
                         && near(a.frequency, b.frequency, 2.0 * OCTAVES / f64::EPSILON)
                 }
                 [None, None] => true,
@@ -191,12 +197,21 @@ impl Beside {
             self.each_operator((part, slot), engines, label, |voices, k, turns| {
                 let states = [0, 1].map(|n| voices[n].probe(k, at, &contexts[n]));
                 let agree = matches!(states, [Some(a), Some(b)] if on_circle(a.phase, b.phase) <= turns
-                    && gains_agree(a.gain, b.gain)
+                    && self.gains_agree(a.gain, b.gain)
                     && (a.pitch - b.pitch).abs() <= OCTAVES
                     && a.stage == b.stage);
                 (!agree).then(|| format!("{states:?}, {turns:e} turns"))
             });
         }
+    }
+
+    /// Whether two readings of a gain lie within both's bounds of each other, or one of them
+    /// within its bound of the end level's gain and the other at 0: a ramp from silence or to
+    /// it starts or ends at that level itself, and the level's rounding decides whether the
+    /// operator sounds there (MATH §4.6).
+    fn gains_agree(&self, a: f64, b: f64) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= 2.0 * GAIN * a.at_least(b);
+        near(a, b) || (a.at_most(b) == 0.0 && near(a.at_least(b), self.end))
     }
 
     /// Asks a check of each operator of the voice of a part's slot, which must sound in
@@ -274,9 +289,4 @@ pub fn assert_one_signal(
         bounds.assert_found(0, [engine, other], &label);
     }
     (bounds.output().is_some(), peak)
-}
-
-/// Whether two readings of a gain lie within both's bounds of each other.
-fn gains_agree(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 2.0 * GAIN * a.at_least(b)
 }

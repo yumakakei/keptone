@@ -505,7 +505,7 @@ fn the_arguments_that_do_not_read_are_refused() {
         &["in.syx", "-o", "out.wav", "--set", "output.gain"],
         &["in.syx", "-o", "out.wav", "--set", "no.such=1"],
         &["in.syx", "-o", "out.wav", "--set", "output.channels=quad"],
-        &["in.syx", "-o", "out.wav", "--set", "feedback.beta_clamp=1.5"],
+        &["in.syx", "-o", "out.wav", "--set", "feedback.series_beta_max=1.5"],
         &["in.syx", "-o", "out.wav", "--set", "voice.count=+3"],
         &["in.syx", "-o", "out.wav", "--blocks", "0"],
         &["in.syx", "-o", "out.wav", "--blocks", "random:x"],

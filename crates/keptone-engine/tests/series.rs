@@ -21,9 +21,9 @@
 //! tending to the plain operator as β falls to 0, at every frequency; a
 //! self-loop that another operator modulates kept to its point
 //! form, and one at κ 0 a plain operator; the engine's table, refused where its
-//! sizes pass the largest u64; and a voice's self-loop, under `relaxation` and
-//! `clamp`, its ratio 2 and its pitch moved by the LFO, the form at each
-//! sample, its θ, g, β and frequency the voice's there, and its state the point
+//! sizes pass the largest u64; and a voice's self-loop, its ratio 2 and its pitch
+//! moved by the LFO, the form at each
+//! sample without a lag, its θ, g, β and frequency the voice's there, and its state the point
 //! form's; and over runs of samples in which the pitch sweeps by octaves or the
 //! gain rises, as sample after sample, and while a change of FB moves its κ to 0 or from it.
 
@@ -36,7 +36,7 @@ use common::{Random, jets_near, near};
 
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::compile::FeedbackEdge;
-use keptone_engine::configuration::{Feedback, FeedbackModel, Refusal};
+use keptone_engine::configuration::{Feedback, Refusal};
 use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
 use keptone_engine::feedback::{Band, band_limited, band_limited_jet, beta, blend, kappa, point, taper};
 use keptone_engine::graph::components;
@@ -53,9 +53,6 @@ use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
-
-/// `feedback.max_iterations` at its default.
-const ITERATIONS: u64 = 16;
 
 /// The table of the defaults, `feedback.series_beta_max` 0.8 and
 /// `feedback.series_epsilon` 2⁻⁵³, which the engine builds from them too,
@@ -239,7 +236,7 @@ fn expected(point: f64, phase: f64, gain: f64, beta: f64, nu: f64, band: &Band) 
 
 /// The form at a phase, a gain, a β and a frequency, from the point form there.
 fn form(phase: f64, gain: f64, beta: f64, nu: f64, band: &Band) -> (f64, f64) {
-    let solution = point(phase, gain, beta, ITERATIONS);
+    let solution = point(phase, gain, beta);
     (form_from(solution, phase, gain, beta, nu, band), solution)
 }
 
@@ -279,7 +276,7 @@ fn the_form_is_its_law() {
             for nu in [0.0, 1e-6, 0.003, 0.02, 0.1, 0.3, 0.46, 0.49, 0.5, 0.6, 3.7, -0.02] {
                 for gain in [1.0, 0.3, -9.536_743_164_062_5e-7, 3.7e5] {
                     for phase in [0.0, 0.03, 0.25, -0.31, 0.5, 0.77, 12.6] {
-                        let solution = point(phase, gain, beta, ITERATIONS);
+                        let solution = point(phase, gain, beta);
                         let given = form_from(solution, phase, gain, beta, nu, &band);
                         let (value, bound) = expected(solution, phase, gain, beta, nu, &band);
                         if bound == 0.0 {
@@ -507,7 +504,7 @@ impl Moving {
     fn after(&self, t: f64, band: &Band) -> [f64; 2] {
         let at = |jet: Jet| t.mul_add(0.5 * jet.curvature * t + jet.slope, jet.value);
         let [phase, gain, beta, nu] = [self.phase, self.gain, self.beta, self.nu].map(at);
-        let point = point(phase, gain, beta, ITERATIONS);
+        let point = point(phase, gain, beta);
         let mut room = vec![0.0; table().len()];
         [
             point,
@@ -641,10 +638,7 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_point_form() {
         .collect();
     let plan = Plan::new(&graph, &components(&graph), &feedback);
     let settings = Feedback {
-        model: FeedbackModel::Clamp,
         tau_s: 1.5 / 49_096.0,
-        beta_clamp: 0.999,
-        max_iterations: ITERATIONS,
         relaxation_onset: 0.9,
         max_substeps: 64,
         substep_factor: 2,
@@ -670,7 +664,7 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_point_form() {
     );
     let (one, _) = form(phases[1], gains[1], beta(kappa, gains[1]), nu, &settings.band);
     assert!((outputs[1] - one).abs() <= 1e-12, "operator 1's series");
-    let modulated = point(phases[0] + outputs[1], gains[0], beta(kappa, gains[0]), ITERATIONS);
+    let modulated = point(phases[0] + outputs[1], gains[0], beta(kappa, gains[0]));
     assert!((outputs[0] - modulated).abs() <= 1e-12, "operator 0's point form");
     assert!(near(sum, outputs[0], 2.0));
 }
@@ -678,7 +672,7 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_point_form() {
 #[test]
 fn a_self_loop_at_kappa_0_is_a_plain_operator() {
     // FB 0 keeps its self-loop at κ 0 (MATH §8.1), where the operator's output
-    // is the plain one, g sin 2πθ, under every model, the
+    // is the plain one, g sin 2πθ, without a lag and with one at every loop gain, the
     // band-limited form given or not: at frequencies below the taper,
     // in it and past the Nyquist frequency.
     let graph = Graph::new(
@@ -705,17 +699,10 @@ fn a_self_loop_at_kappa_0_is_a_plain_operator() {
         .into_iter()
         .chain((0..64_u32).map(|k| (f64::from(k) / 32.0 - 0.9961, 1.5 - 0.7 * f64::from(k % 5))))
         .collect();
-    for model in [
-        FeedbackModel::Relaxation,
-        FeedbackModel::Dx7Discrete,
-        FeedbackModel::Clamp,
-    ] {
+    for relaxation_onset in [0.9, -1.0] {
         let settings = Feedback {
-            model,
             tau_s: 1.5 / 49_096.0,
-            beta_clamp: 0.999,
-            max_iterations: ITERATIONS,
-            relaxation_onset: 0.9,
+            relaxation_onset,
             max_substeps: 64,
             substep_factor: 2,
             series_epsilon: U,
@@ -741,7 +728,10 @@ fn a_self_loop_at_kappa_0_is_a_plain_operator() {
                 );
                 let expected = gain * sin2pi(phase);
                 let apart = (outputs[0] - expected).abs();
-                assert!(apart <= 8.0 * U * gain.abs(), "{model:?}, ν {nu}, θ {phase}");
+                assert!(
+                    apart <= 8.0 * U * gain.abs(),
+                    "onset {relaxation_onset}, ν {nu}, θ {phase}"
+                );
             }
         }
     }
@@ -761,10 +751,7 @@ fn a_self_loop_at_kappa_0_is_a_plain_operator() {
     let graph = Graph::new(2, edges, [0]).expect("a graph");
     let plan = Plan::new(&graph, &components(&graph), &feedback);
     let settings = Feedback {
-        model: FeedbackModel::Clamp,
         tau_s: 1.5 / 49_096.0,
-        beta_clamp: 0.999,
-        max_iterations: ITERATIONS,
         relaxation_onset: 0.9,
         max_substeps: 64,
         substep_factor: 2,
@@ -832,8 +819,6 @@ fn the_engine_takes_its_table_where_it_can_be_made() {
         Engine::new(&settings(&huge), 48_000.0, &parts).err(),
         Some(Refusal::Series)
     );
-    let discrete = [huge[0], huge[1], ("feedback.model", Value::Choice(1))];
-    assert!(Engine::new(&settings(&discrete), 48_000.0, &parts).is_ok());
     let none = [("feedback.series_beta_max", Value::Number(0.0))];
     assert!(Engine::new(&settings(&none), 48_000.0, &parts).is_ok());
     assert!(Engine::new(&settings(&[]), 48_000.0, &parts).is_ok());
@@ -876,13 +861,7 @@ fn self_loop(feedback: f64) -> Part {
 /// what two renders of one signal may.
 #[test]
 fn a_self_loop_on_its_way_takes_the_form_over_runs() {
-    for (model, fb, sweeps) in [
-        (0_u8, 3.0, true),
-        (2, 3.0, true),
-        (2, 3.5, true),
-        (0, 4.0, false),
-        (2, 3.8, false),
-    ] {
+    for (fb, sweeps) in [(3.0, true), (3.5, true), (4.0, false), (3.8, false)] {
         let mut part = self_loop(fb);
         let voice = &mut part.patch.voice;
         if sweeps {
@@ -894,7 +873,6 @@ fn a_self_loop_on_its_way_takes_the_form_over_runs() {
         }
         // The rates' key does not follow the envelope, so that the voice goes in runs.
         let settings = settings(&[
-            ("feedback.model", Value::Choice(model)),
             ("alias.epsilon", Value::Number(-60.0)),
             ("scaling.rate_key", Value::Choice(1)),
         ]);
@@ -917,7 +895,7 @@ fn a_self_loop_on_its_way_takes_the_form_over_runs() {
             (left, between_renders([&part], engine.configuration(), 4096))
         };
         let ((runs, bound), (samples, _)) = (render(4096), render(1));
-        assert_renders(&runs, &samples, bound, &format!("model {model}, FB {fb}"));
+        assert_renders(&runs, &samples, bound, &format!("FB {fb}"));
     }
 }
 
@@ -959,7 +937,7 @@ fn a_self_loop_whose_feedback_comes_and_goes_takes_the_form_on_its_way() {
             let there = kappa(from) + (kappa(to) - kappa(from)) * share;
             let nu = frequency(context.patch.operators[5].ratio / rate, probe.pitch).abs();
             let loop_gain = beta(there, probe.gain);
-            let solution = point(probe.phase, probe.gain, loop_gain, ITERATIONS);
+            let solution = point(probe.phase, probe.gain, loop_gain);
             let expected = band_limited(
                 solution,
                 probe.phase,
@@ -988,21 +966,10 @@ fn a_self_loop_whose_feedback_comes_and_goes_takes_the_form_on_its_way() {
 #[test]
 fn a_self_loop_takes_the_form_at_each_sample() {
     let rate = 48_000.0;
-    for (model, fb, key, clamp) in [
-        (0_u8, 5.0, 84_u8, 0.999),
-        (2, 6.0, 84, 0.999),
-        (2, 6.0, 84, 0.5),
-        (0, 5.0, 60, 0.999),
-        (2, 6.0, 36, 0.999),
-    ] {
-        let changes = [
-            ("feedback.model", Value::Choice(model)),
-            ("feedback.beta_clamp", Value::Number(clamp)),
-        ];
-        let configuration_settings = settings(&changes);
+    for (fb, key) in [(5.0, 84_u8), (4.0, 84), (3.0, 84), (5.0, 60), (6.0, 36)] {
+        let configuration_settings = settings(&[]);
         let mut engine = Engine::new(&configuration_settings, rate, &[self_loop(fb)]).expect("an engine");
         let band = engine.configuration().feedback.band;
-        let clamp = engine.configuration().feedback.beta_clamp;
         let on = Kind::NoteOn {
             channel: 0,
             key: Key::new(key).expect("a key"),
@@ -1030,16 +997,15 @@ fn a_self_loop_takes_the_form_at_each_sample() {
             };
             let ratio = context.patch.operators[5].ratio;
             let nu = frequency(ratio / rate, probe.pitch).abs();
-            let full = beta(kappa(fb), probe.gain);
-            let loop_gain = if model == 2 { full.clamp(-clamp, clamp) } else { full };
+            let loop_gain = beta(kappa(fb), probe.gain);
             let lags = before.at_least(loop_gain.abs()) > engine.configuration().feedback.relaxation_onset;
             before = loop_gain.abs();
-            if model == 0 && lags {
+            if lags {
                 // The relaxation lags where |β| passes its onset at either end
                 // of the sample (MATH §9.6).
                 continue;
             }
-            let solution = point(probe.phase, probe.gain, loop_gain, ITERATIONS);
+            let solution = point(probe.phase, probe.gain, loop_gain);
             let expected = band_limited(
                 solution,
                 probe.phase,
@@ -1050,12 +1016,12 @@ fn a_self_loop_takes_the_form_at_each_sample() {
                 table(),
                 &mut room,
             );
-            // The relaxation's Y, and the clamp's state, is the point form still.
+            // Y is the point form still.
             let state = voice.memory().states().nth(5).expect("OP6's state");
-            assert!((state - solution).abs() <= 1e-11, "model {model}, sample {n}: Y");
+            assert!((state - solution).abs() <= 1e-11, "FB {fb}, sample {n}: Y");
             assert!(
                 (left[0] - expected).abs() <= 1e-11,
-                "model {model}, FB {fb}, key {key}, sample {n}: {} against {expected}",
+                "FB {fb}, key {key}, sample {n}: {} against {expected}",
                 left[0]
             );
             let weight = blend(loop_gain.abs(), band.beta_max, band.blend);
@@ -1067,20 +1033,15 @@ fn a_self_loop_takes_the_form_at_each_sample() {
                 forms += 1;
             }
         }
-        println!(
-            "model {model}, FB {fb}, key {key}, clamp {clamp}: {forms} series, {blended} blended, {points} point forms"
-        );
-        if key == 84 && clamp > 0.8 {
-            assert!(
-                forms > 100 && blended > 10,
-                "model {model}: {forms} series, {blended} blended"
-            );
+        println!("FB {fb}, key {key}: {forms} series, {blended} blended, {points} point forms");
+        if key == 84 {
+            assert!(forms > 100, "FB {fb}: {forms} series");
         }
-        if clamp < 0.8 {
-            assert!(forms > 1000, "a clamp of {clamp}: {forms} series");
+        if key == 84 && fb > 4.5 {
+            assert!(blended > 10, "FB {fb}: {blended} blended");
         }
         if key == 36 {
-            assert!(points > 1000, "model {model}, key {key}: {points} point forms");
+            assert!(points > 100, "key {key}: {points} point forms");
         }
     }
 }

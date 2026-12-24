@@ -7,15 +7,15 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! A voice's operators at engine samples (docs/MATH.md §1, §8.2, §9): the
-//! outputs of the DX7's 32 algorithms with and without their feedback, under
-//! the three models of `feedback.model`, through sequences from a new voice in
+//! outputs of the DX7's 32 algorithms with and without their feedback, through
+//! sequences from a new voice in
 //! which θ and g move and may jump where a sample's events would act, against
 //! their exact values at binary64 inputs, which
 //! `scripts/evaluation_references.py` computed with mpmath
 //! (`tests/data/evaluation.txt`), within the bounds of their errors that the
 //! script follows from the documented ones, one sample at a time and in runs of
 //! many at once ([`Plan::run`]); graphs that no algorithm has, taken both ways, within
-//! the bounds of their roundings; a loop that no model solves; the memory's renewal;
+//! the bounds of their roundings; a loop that has no solution here; the memory's renewal;
 //! and the relaxation's order of convergence on the loops of algorithms 4 and 6.
 
 use core::f64::consts::TAU;
@@ -24,7 +24,7 @@ mod common;
 
 use common::{Random, near, roundings};
 use keptone_engine::compile::FeedbackEdge;
-use keptone_engine::configuration::{Feedback, FeedbackModel};
+use keptone_engine::configuration::Feedback;
 use keptone_engine::feedback::{Band, beta, lag, substeps};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Kapteyn, Lag, Memory, Plan, Rows, Sampled, Series, Substep};
@@ -103,20 +103,7 @@ struct Case {
 impl Case {
     /// The case of a head line.
     fn of(x: &[f64]) -> Self {
-        let [
-            algorithm,
-            feedback,
-            model,
-            kappa,
-            tau,
-            onset,
-            clamp,
-            iterations,
-            substeps,
-            rate,
-            _,
-        ] = x[..11]
-        else {
+        let [algorithm, feedback, kappa, tau, onset, substeps, rate, _] = x[..8] else {
             panic!("a case's head")
         };
         let algorithm = (1..=32_u8)
@@ -124,18 +111,13 @@ impl Case {
             .expect("an algorithm");
         let graph = Graph::of_algorithm(Algorithm::new(algorithm).expect("1 to 32"), feedback != 0.0);
         let plan = plan_of(&graph, kappa);
-        let model = match model {
-            0.0 => FeedbackModel::Relaxation,
-            1.0 => FeedbackModel::Dx7Discrete,
-            _ => FeedbackModel::Clamp,
-        };
         let count = |value: f64| {
             (1..=1024_u32)
                 .find(|n| f64::from(*n).to_bits() == value.to_bits())
                 .map(u64::from)
                 .expect("a count")
         };
-        let laws = x[11..]
+        let laws = x[8..]
             .as_chunks::<9>()
             .0
             .iter()
@@ -149,10 +131,7 @@ impl Case {
             algorithm,
             plan,
             settings: Feedback {
-                model,
                 tau_s: tau,
-                beta_clamp: clamp,
-                max_iterations: count(iterations),
                 relaxation_onset: onset,
                 max_substeps: count(substeps),
                 substep_factor: 1,
@@ -201,7 +180,7 @@ fn integrate_sample(
         lags: &lags,
         substeps: &substeps,
     };
-    plan.integrate(memory, &sampled, before, settings, rate);
+    plan.integrate(memory, &sampled, before, rate);
 }
 
 /// A graph's plan, its feedback edges at a κ.
@@ -256,9 +235,8 @@ impl<'a> Exact<'a> {
             let e = error(given, hi, lo);
             assert!(
                 e <= bound,
-                "algorithm {}, {:?}, sample {}, {what}: {given:e}, exactly {hi:e}, error {e:e} > {bound:e}",
+                "algorithm {}, sample {}, {what}: {given:e}, exactly {hi:e}, error {e:e} > {bound:e}",
                 case.algorithm,
-                case.settings.model,
                 self.sample
             );
             if bound > 0.0 {
@@ -283,7 +261,7 @@ fn under_way(plan: &Plan, kappa: f64, length: f64) -> Plan {
 fn each_case(mut take: impl FnMut(&Case, &[Exact<'_>])) {
     let lines = references();
     let mut index = 0;
-    let (mut models, mut ways) = ([0; 3], 0);
+    let (mut cases, mut ways) = (0, 0);
     while index < lines.len() {
         let (kind, head) = &lines[index];
         assert_eq!(kind, "case");
@@ -302,17 +280,10 @@ fn each_case(mut take: impl FnMut(&Case, &[Exact<'_>])) {
             .map(|(_, row)| Exact::of(row))
             .collect();
         take(&case, &samples);
-        models[match case.settings.model {
-            FeedbackModel::Relaxation => 0,
-            FeedbackModel::Dx7Discrete => 1,
-            FeedbackModel::Clamp => 2,
-        }] += 1;
+        cases += 1;
         index += count + 1;
     }
-    assert!(
-        models.iter().all(|&count| count > 100) && ways > 60,
-        "{models:?}, {ways}"
-    );
+    assert!(cases > 250 && ways > 40, "{cases}, {ways}");
 }
 
 impl Case {
@@ -516,22 +487,14 @@ struct DrawnRun {
 }
 
 impl DrawnRun {
-    /// A graph, a model, its loops' gains below 1 and of either sign at the operators'
+    /// A graph, its loops' gains below 1 and of either sign at the operators'
     /// largest gains, 2, in half of them on their way there from smaller ones of either sign,
     /// some of them from the opposite one, through 0 at a sample's instant, and up to 24
     /// samples.
     fn new(random: &mut Random, band: Band) -> Self {
         let graph = drawn(random);
-        let models = [
-            FeedbackModel::Relaxation,
-            FeedbackModel::Dx7Discrete,
-            FeedbackModel::Clamp,
-        ];
         let settings = Feedback {
-            model: models[random.index(3)],
             tau_s: 1.5 / 49_096.0,
-            beta_clamp: 0.999,
-            max_iterations: 16,
             relaxation_onset: [0.9, 0.6][random.index(2)],
             max_substeps: 64,
             substep_factor: 2,
@@ -561,7 +524,7 @@ impl DrawnRun {
         // modulators within 2, and the outputs' roundings below 8u of them.
         let turns = vec![16.0 * f64::EPSILON; operators];
         let share = 4.0 * f64::EPSILON;
-        let bounds = roundings::outputs(&graph, kappa, (&peaks, &turns, share), &settings);
+        let bounds = roundings::outputs(&graph, kappa, (&peaks, &turns, share));
         let count = 1 + random.index(24);
         // At their largest gains the loops of the largest loop gain lag.
         let full = random.one_in(3);
@@ -690,7 +653,7 @@ impl DrawnRun {
 }
 
 /// Graphs that no algorithm has beside those that one does, whose loops take modulators
-/// from outside them, under every model, their loop gains drawn below 1 and of either
+/// from outside them, their loop gains drawn below 1 and of either
 /// sign, at gains that move or hold still and that may be 0, through silences that set
 /// the feedback's states to 0: a run's samples beside the same taken one at a time, the
 /// outputs, the sum and the states within the bounds of both ways' roundings
@@ -707,7 +670,7 @@ fn drawn_graphs_agree_in_runs_and_one_sample_at_a_time() {
     let (mut modulated, mut lagged) = ([0; 2], 0);
     for number in 0..if cfg!(debug_assertions) { 600 } else { 6000 } {
         let drawn = DrawnRun::new(&mut random, band);
-        let label = format!("run {number}, {:?}, {:?}", drawn.settings.model, drawn.graph);
+        let label = format!("run {number}, {:?}", drawn.graph);
         assert!(
             drawn.bounds.iter().all(|&bound| bound < 1e-3),
             "{label}: {:?}",
@@ -769,7 +732,7 @@ fn drawn_graphs_agree_in_runs_and_one_sample_at_a_time() {
 }
 
 #[test]
-fn a_loop_that_no_model_solves_gives_nothing() {
+fn a_loop_that_two_edges_close_gives_nothing() {
     // Two feedback edges close one loop of OP1 and OP2, which no algorithm has:
     // its operators give 0 and the carrier above them takes nothing from them.
     let edges = [
@@ -791,17 +754,7 @@ fn a_loop_that_no_model_solves_gives_nothing() {
     ];
     let graph = Graph::new(3, edges, [2]).expect("a graph");
     let plan = plan_of(&graph, 0.25);
-    let settings = Feedback {
-        model: FeedbackModel::Clamp,
-        tau_s: 1.5 / 49096.0,
-        beta_clamp: 0.999,
-        max_iterations: 16,
-        relaxation_onset: 0.9,
-        max_substeps: 64,
-        substep_factor: 1,
-        series_epsilon: f64::EPSILON / 2.0,
-        band: NO_SERIES,
-    };
+    let settings = settings();
     let mut memory = Memory::new(3).expect("memory");
     let mut outputs = [1.0; 3];
     let sum = plan.output(
@@ -836,14 +789,11 @@ fn a_loop_that_no_model_solves_gives_nothing() {
     assert_eq!(given.to_bits(), 0);
 }
 
-/// The feedback's default settings but its model and `feedback.substep_factor`,
+/// The feedback's default settings but `feedback.substep_factor`,
 /// 1, at which `scripts/evaluation_references.py` counts the substeps.
-fn settings(model: FeedbackModel) -> Feedback {
+fn settings() -> Feedback {
     Feedback {
-        model,
         tau_s: 1.5 / 49096.0,
-        beta_clamp: 0.999,
-        max_iterations: 16,
         relaxation_onset: 0.9,
         max_substeps: 64,
         substep_factor: 1,
@@ -854,7 +804,7 @@ fn settings(model: FeedbackModel) -> Feedback {
 
 #[test]
 fn the_feedback_stages_take_their_lags_from_the_sample_s_ends() {
-    let settings = settings(FeedbackModel::Relaxation);
+    let settings = settings();
     let rate = 48_000.0;
     // Algorithm 4's loop through OP4, OP5 and OP6 is one stage of three
     // operators, whose loop gain at gains of 0.01 lies far below the onset and
@@ -919,7 +869,7 @@ fn an_integration_takes_nothing_from_a_short_record() {
     // relaxation lags over several substeps: a record that holds fewer lags or
     // fewer substeps' values than the plan needs leaves the memory as it was,
     // and the whole record moves it.
-    let settings = settings(FeedbackModel::Relaxation);
+    let settings = settings();
     let rate = 48_000.0;
     let graph = Graph::of_algorithm(Algorithm::new(1).expect("an algorithm"), true);
     let plan = plan_of(&graph, 0.5);
@@ -953,7 +903,7 @@ fn an_integration_takes_nothing_from_a_short_record() {
             lags,
             substeps,
         };
-        plan.integrate(&mut memory, &sampled, &[0.0; 6], &settings, rate);
+        plan.integrate(&mut memory, &sampled, &[0.0; 6], rate);
         memory.states().collect::<Vec<f64>>()
     };
     let before: Vec<f64> = primed().states().collect();
@@ -968,7 +918,7 @@ fn two_feedback_stages_integrate_from_one_record_as_each_alone() {
     // gains lie above the onset, so that each lags over substeps of a count of
     // its own: integrated from one record, each stage's state is what it is
     // integrated alone.
-    let settings = settings(FeedbackModel::Relaxation);
+    let settings = settings();
     let rate = 48_000.0;
     let edge = |k| Edge {
         from: k,
@@ -1038,20 +988,16 @@ fn two_feedback_stages_integrate_from_one_record_as_each_alone() {
 #[test]
 fn a_self_loop_that_an_operator_modulates_is_one_at_the_phase_that_it_gives() {
     // OP2 holds still, so that what it gives OP1, whose output feeds back into itself,
-    // only moves OP1's phase: under every model, at a loop gain that the relaxation lags at.
+    // only moves OP1's phase: at a loop gain that lags, and at one that does not.
     let edge = |from: usize, to: usize, kind: Kind| Edge { from, to, kind };
     let lone = Graph::new(1, [edge(0, 0, Kind::Feedback)], [0]).expect("a graph");
     let edges = [edge(1, 0, Kind::Modulation), edge(0, 0, Kind::Feedback)];
     let modulated = Graph::new(2, edges, [0]).expect("a graph");
     let given = 0.7 * sin2pi(0.15);
-    for model in [
-        FeedbackModel::Relaxation,
-        FeedbackModel::Dx7Discrete,
-        FeedbackModel::Clamp,
-    ] {
-        let settings = settings(model);
+    let settings = settings();
+    for kappa in [0.4, 0.09] {
         let run = |graph: &Graph, moved: f64| -> Vec<f64> {
-            let plan = plan_of(graph, 0.4);
+            let plan = plan_of(graph, kappa);
             let count = graph.operators();
             let law = |k: usize, t: f64| {
                 if k == 0 {
@@ -1080,7 +1026,7 @@ fn a_self_loop_that_an_operator_modulates_is_one_at_the_phase_that_it_gives() {
         };
         let (with, without) = (run(&modulated, 0.0), run(&lone, given));
         for (n, (with, without)) in with.iter().zip(&without).enumerate() {
-            assert!((with - without).abs() <= 1e-10, "{model:?}, {n}: {with} and {without}");
+            assert!((with - without).abs() <= 1e-10, "κ {kappa}, {n}: {with} and {without}");
         }
         assert!(with.iter().any(|x| x.abs() > 0.5));
     }
@@ -1088,15 +1034,22 @@ fn a_self_loop_that_an_operator_modulates_is_one_at_the_phase_that_it_gives() {
 
 #[test]
 fn a_memory_is_renewed_where_its_component_changes() {
-    // Under the DX7's recurrence a stage's output depends on its two outputs
-    // before: a memory renewed gives a new voice's first output again, and one
+    // At loop gains of 3.9 and 12 a stage lags, its output going with the Y that its
+    // samples brought it to: a memory renewed gives a new voice's first output again,
+    // the sample before it not integrated, and one
     // kept where the component stays goes on with its sequence.
-    let settings = settings(FeedbackModel::Dx7Discrete);
+    let settings = settings();
     let one = plan_of(&Graph::of_algorithm(Algorithm::new(1).expect("1"), true), 0.5);
     let two = plan_of(&Graph::of_algorithm(Algorithm::new(2).expect("2"), true), 0.5);
     let at = |k: usize| (0.1 + 0.07 * f64::from(u32::try_from(k).expect("small")), 1.25);
     let run = |plan: &Plan, memory: &mut Memory| {
         let mut outputs = [0.0; 6];
+        let still = |_, out: &mut [(f64, f64)]| {
+            for (k, slot) in out.iter_mut().enumerate() {
+                *slot = at(k);
+            }
+        };
+        integrate_sample(plan, memory, (Instant::at(0), still), &[0.0; 6], &settings, 48_000.0);
         plan.output(memory, (Instant::at(0), at), &settings, None, &mut outputs);
         outputs
     };
@@ -1105,7 +1058,7 @@ fn a_memory_is_renewed_where_its_component_changes() {
     let mut fresh = Memory::new(6).expect("memory");
     let first = run(&one, &mut fresh);
     let second = run(&one, &mut fresh);
-    assert!((first[5] - second[5]).abs() > 1e-3, "the recurrence moves");
+    assert!((first[5] - second[5]).abs() > 1e-3, "the lag moves");
     let first_two = run(&two, &mut Memory::new(6).expect("memory"));
     // Algorithm 1 kept: OP6's self-loop stays, and so does its memory.
     let mut kept = Memory::new(6).expect("memory");
@@ -1131,36 +1084,6 @@ fn a_memory_is_renewed_where_its_component_changes() {
     run(&one, &mut renewed);
     renewed.renew();
     assert!(same(run(&one, &mut renewed)[5], first[5]));
-    // Under the relaxation, at a loop gain of 3.9 where it lags, a renewed
-    // memory's voice starts at the next output's instant: the sample before it
-    // is not integrated, and its first output is a new voice's.
-    let relaxation = self::settings(FeedbackModel::Relaxation);
-    let lagging = |plan: &Plan, memory: &mut Memory, integrate: bool| {
-        let mut outputs = [0.0; 6];
-        if integrate {
-            integrate_sample(
-                plan,
-                memory,
-                (Instant::at(0), |_, out: &mut [(f64, f64)]| {
-                    for (k, slot) in out.iter_mut().enumerate() {
-                        *slot = at(k);
-                    }
-                }),
-                &[0.0; 6],
-                &relaxation,
-                48_000.0,
-            );
-        }
-        plan.output(memory, (Instant::at(0), at), &relaxation, None, &mut outputs);
-        outputs
-    };
-    let started = lagging(&one, &mut Memory::new(6).expect("memory"), false);
-    let mut going = Memory::new(6).expect("memory");
-    lagging(&one, &mut going, false);
-    let goes_on = lagging(&one, &mut going, true);
-    assert!((goes_on[5] - started[5]).abs() > 1e-3, "the lag moves");
-    going.renew();
-    assert!(same(lagging(&one, &mut going, true)[5], started[5]));
     // flush sets states below its threshold, 2⁻⁵⁰⁰ by default, to 0 and keeps
     // the others; at 0 it sets none.
     let mut tiny = Memory::new(6).expect("memory");
@@ -1175,7 +1098,8 @@ fn a_memory_is_renewed_where_its_component_changes() {
     none.flush(0.0);
     assert_eq!(none, tiny);
     let mut loud = Memory::new(6).expect("memory");
-    one.output(&mut loud, (Instant::at(0), at), &settings, None, &mut outputs);
+    run(&one, &mut loud);
+    run(&one, &mut loud);
     let mut unchanged = loud.clone();
     unchanged.flush(f64::from_bits(0x20b0_0000_0000_0000));
     assert_eq!(unchanged, loud);
@@ -1275,7 +1199,7 @@ fn the_relaxation_of_a_loop_converges_at_order_two() {
     for (algorithm, gains) in [(4_u8, [0.5, 0.25, 0.16]), (6, [0.5, 0.25, 0.0])] {
         let graph = Graph::of_algorithm(Algorithm::new(algorithm).expect("an algorithm"), true);
         let plan = plan_of(&graph, 0.5);
-        let settings = settings(FeedbackModel::Relaxation);
+        let settings = settings();
         let at_rate = |rate: f64| {
             let law = |k: usize, seconds: f64| {
                 let index = f64::from(u32::try_from(k).expect("small"));
@@ -1341,8 +1265,9 @@ fn the_relaxation_of_a_loop_converges_at_order_two() {
 fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
     // FB 0 keeps its feedback edge at κ 0 (MATH §8.1, §9.1), where a stage
     // gives its operators' plain outputs: every algorithm's graph with
-    // its feedback edge at κ 0 gives the outputs of the graph without it, under
-    // every model, over samples whose θ and g move, the roundings of a chain of six
+    // its feedback edge at κ 0 gives the outputs of the graph without it, without a
+    // lag and with one at every loop gain, over samples whose θ and g move, the
+    // roundings of a chain of six
     // operators at gains of up to 1.5 taken up by at most (3π)⁵, some 10⁵ times.
     let law = |k: usize, n: f64| {
         let index = f64::from(u32::try_from(k).expect("small"));
@@ -1354,12 +1279,11 @@ fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
         let algorithm = Algorithm::new(algorithm).expect("1 to 32");
         let with = plan_of(&Graph::of_algorithm(algorithm, true), 0.0);
         let without = plan_of(&Graph::of_algorithm(algorithm, false), 0.0);
-        for model in [
-            FeedbackModel::Relaxation,
-            FeedbackModel::Dx7Discrete,
-            FeedbackModel::Clamp,
-        ] {
-            let settings = settings(model);
+        for relaxation_onset in [0.9, -1.0] {
+            let settings = Feedback {
+                relaxation_onset,
+                ..settings()
+            };
             let (mut memory, mut plain) = (Memory::new(6).expect("memory"), Memory::new(6).expect("memory"));
             let (mut outputs, mut expected, mut before) = ([0.0; 6], [0.0; 6], [0.0; 6]);
             for n in 0..64_u32 {
@@ -1394,7 +1318,10 @@ fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
                 );
                 let each = outputs.iter().zip(&expected).chain([(&sum, &plain_sum)]);
                 let apart = each.map(|(a, b)| (a - b).abs()).fold(0.0, f64::at_least);
-                assert!(apart <= 1e-9, "{algorithm:?}, {model:?}, sample {n}: {apart:e}");
+                assert!(
+                    apart <= 1e-9,
+                    "{algorithm:?}, onset {relaxation_onset}, sample {n}: {apart:e}"
+                );
                 before = outputs;
             }
         }
@@ -1405,55 +1332,49 @@ fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
 fn loops_stay_within_binary64_at_their_edge() {
     // The loops of algorithms 4 and 6 with every gain near binary64's largest
     // number, where a loop's fixed point brackets [−|g|, |g|], whose width
-    // leaves binary64, and its slope's g·2π does: under every model, at κ from
+    // leaves binary64, and its slope's g·2π does: at κ from
     // 10⁻³⁰⁸ to 1, every operator's output stays finite and within its gain,
     // over 64 samples whose phases move.
     for algorithm in [4_u8, 6] {
         let graph = Graph::of_algorithm(Algorithm::new(algorithm).expect("an algorithm"), true);
-        for model in [
-            FeedbackModel::Relaxation,
-            FeedbackModel::Dx7Discrete,
-            FeedbackModel::Clamp,
-        ] {
-            let settings = settings(model);
-            for gain in [0.9 * f64::MAX, f64::MAX] {
-                for kappa in [1e-308, 1e-300, 1.0] {
-                    let plan = plan_of(&graph, kappa);
-                    let law = |k: usize, n: f64| {
-                        let index = f64::from(u32::try_from(k).expect("small"));
-                        ((0.11 * index + 0.013 * n).fract(), gain)
-                    };
-                    let mut memory = Memory::new(6).expect("memory");
-                    let (mut outputs, mut before) = ([0.0; 6], [0.0; 6]);
-                    for n in 0..64_u32 {
-                        let n = f64::from(n);
-                        if n > 0.0 {
-                            integrate_sample(
-                                &plan,
-                                &mut memory,
-                                (Instant::at(0), |s, out: &mut [(f64, f64)]| {
-                                    for (k, slot) in out.iter_mut().enumerate() {
-                                        *slot = law(k, (n - 1.0) + s);
-                                    }
-                                }),
-                                &before,
-                                &settings,
-                                48_000.0,
-                            );
-                        }
-                        plan.output(
+        let settings = settings();
+        for gain in [0.9 * f64::MAX, f64::MAX] {
+            for kappa in [1e-308, 1e-300, 1.0] {
+                let plan = plan_of(&graph, kappa);
+                let law = |k: usize, n: f64| {
+                    let index = f64::from(u32::try_from(k).expect("small"));
+                    ((0.11 * index + 0.013 * n).fract(), gain)
+                };
+                let mut memory = Memory::new(6).expect("memory");
+                let (mut outputs, mut before) = ([0.0; 6], [0.0; 6]);
+                for n in 0..64_u32 {
+                    let n = f64::from(n);
+                    if n > 0.0 {
+                        integrate_sample(
+                            &plan,
                             &mut memory,
-                            (Instant::at(0), |k| law(k, n)),
+                            (Instant::at(0), |s, out: &mut [(f64, f64)]| {
+                                for (k, slot) in out.iter_mut().enumerate() {
+                                    *slot = law(k, (n - 1.0) + s);
+                                }
+                            }),
+                            &before,
                             &settings,
-                            None,
-                            &mut outputs,
+                            48_000.0,
                         );
-                        assert!(
-                            outputs.iter().all(|y| y.is_finite() && y.abs() <= gain),
-                            "algorithm {algorithm}, {model:?}, g {gain:e}, κ {kappa:e}, sample {n}: {outputs:?}"
-                        );
-                        before = outputs;
                     }
+                    plan.output(
+                        &mut memory,
+                        (Instant::at(0), |k| law(k, n)),
+                        &settings,
+                        None,
+                        &mut outputs,
+                    );
+                    assert!(
+                        outputs.iter().all(|y| y.is_finite() && y.abs() <= gain),
+                        "algorithm {algorithm}, g {gain:e}, κ {kappa:e}, sample {n}: {outputs:?}"
+                    );
+                    before = outputs;
                 }
             }
         }
@@ -1476,38 +1397,36 @@ fn a_loop_s_fixed_point_solves_its_equation_at_binary64_s_edge() {
     // check's roundings add 4u·g₆ and 4u·g₅.
     let graph = Graph::of_algorithm(Algorithm::new(6).expect("an algorithm"), true);
     let u = f64::EPSILON / 2.0;
-    for model in [FeedbackModel::Relaxation, FeedbackModel::Clamp] {
-        let settings = settings(model);
-        for gain in [0.9 * f64::MAX, f64::MAX] {
-            let kappa = 0.85 / TAU / TAU / gain;
-            let plan = plan_of(&graph, kappa);
-            let law = |k: usize, n: f64| {
-                let index = f64::from(u32::try_from(k).expect("small"));
-                let g = match k {
-                    4 => gain,
-                    _ => 1.0,
-                };
-                ((0.11 * index + 0.037 * n).fract(), g)
+    let settings = settings();
+    for gain in [0.9 * f64::MAX, f64::MAX] {
+        let kappa = 0.85 / TAU / TAU / gain;
+        let plan = plan_of(&graph, kappa);
+        let law = |k: usize, n: f64| {
+            let index = f64::from(u32::try_from(k).expect("small"));
+            let g = match k {
+                4 => gain,
+                _ => 1.0,
             };
-            let mut memory = Memory::new(6).expect("memory");
-            let mut outputs = [0.0; 6];
-            for n in 0..32_u32 {
-                let n = f64::from(n);
-                plan.output(
-                    &mut memory,
-                    (Instant::at(0), |k| law(k, n)),
-                    &settings,
-                    None,
-                    &mut outputs,
-                );
-                let ((theta5, _), (theta6, _)) = (law(4, n), law(5, n));
-                let sixth = outputs[5] - sin2pi(kappa.mul_add(outputs[4], theta6));
-                let fifth = 0.25 * outputs[4] - (0.25 * gain) * sin2pi(theta5 + outputs[5]);
-                assert!(
-                    sixth.abs() <= 16.0 * u && fifth.abs() <= 32.0 * u * gain,
-                    "{model:?}, g {gain:e}, sample {n}: {outputs:?}, residuals {sixth:e} and {fifth:e} at a quarter"
-                );
-            }
+            ((0.11 * index + 0.037 * n).fract(), g)
+        };
+        let mut memory = Memory::new(6).expect("memory");
+        let mut outputs = [0.0; 6];
+        for n in 0..32_u32 {
+            let n = f64::from(n);
+            plan.output(
+                &mut memory,
+                (Instant::at(0), |k| law(k, n)),
+                &settings,
+                None,
+                &mut outputs,
+            );
+            let ((theta5, _), (theta6, _)) = (law(4, n), law(5, n));
+            let sixth = outputs[5] - sin2pi(kappa.mul_add(outputs[4], theta6));
+            let fifth = 0.25 * outputs[4] - (0.25 * gain) * sin2pi(theta5 + outputs[5]);
+            assert!(
+                sixth.abs() <= 16.0 * u && fifth.abs() <= 32.0 * u * gain,
+                "g {gain:e}, sample {n}: {outputs:?}, residuals {sixth:e} and {fifth:e} at a quarter"
+            );
         }
     }
 }

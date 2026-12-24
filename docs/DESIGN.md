@@ -381,7 +381,7 @@ The audio thread: a format's `process` and everything it calls.
 - No allocation or deallocation.
 - No lock but by `try_lock` (§5), and no waiting for one.
 - No system calls, no I/O, no unbounded loops.
-- Every loop is bounded by the block length, the length of the events that come with the block, the voice count, the part count, `feedback.max_iterations` or a table size fixed at activation.
+- Every loop is bounded by the block length, the length of the events that come with the block, the voice count, the part count or a table size fixed at activation, but for the searches of a root, each of which ends within its bracket (MATH §9.4, §9.6).
 
 ### 9.2 Checking it
 
@@ -513,7 +513,7 @@ A part plays in the tuning that `tuning.source` gives (MATH §2.1), or in a micr
 
 - It renders the note as `render` does, and more times as the reference: with `engine.oversampling` at 64 and at twice that, and at twice the last as long as MATH §16.1's check asks for a finer reference, `resample.filter = fir` and `resample.stopband_db` 20 dB above the render's, every other setting as the render's. Each must reach its own end within `--max-seconds`, and each is taken from its first output sample, the frames before the latency at the negative times that they stand for (MATH §16.1).
 - It prints the metric in decibels, then the reference's factor that it took, the render's 10 log₁₀ ρ against that reference and that reference's 10 log₁₀ ρ′ against the one at twice its factor, each the shortest decimal that reads back as its binary64.
-- It gives no metric, and exits with 1 naming why, where a render is not made, where the render's `feedback.model` is `dx7-discrete`, where a render is cut by `--max-seconds`, and where the reference holds nothing in the passband; arguments that do not read exit with 2 after the usage, as `render`'s do.
+- It gives no metric, and exits with 1 naming why, where a render is not made, where a render is cut by `--max-seconds`, and where the reference holds nothing in the passband; arguments that do not read exit with 2 after the usage, as `render`'s do.
 
 ### 11.7 Performances and system set-ups
 
@@ -652,7 +652,7 @@ The earlier working name SIXOP was dropped: it is an anagram of Korg's *opsix*, 
 These are recorded here and settled by the author (and GRØVeN where it is their use):
 
 1. ~~The product name~~ — **decided: Keptone** (2026-11-16; §14.1).
-2. **The default for β ≥ 1** (MATH §9.6): `relaxation` or `clamp`. Decide by listening tests with FB 6–7 patches.
+2. ~~The law for β ≥ 1~~ — **decided: the lag alone** (2026-12-24; MATH §9.6). The DX7's recurrence at the engine's rate gives a signal that follows that rate and, at FB 7 and full level, one that the last place of its numbers decides after some hundred samples at most notes (MATH §9.1); and a loop gain held below 1 leaves another signal wherever β passes it, from FB 5 on at full level, as far from the lag's as the signal is large.
 3. **EG clock** 49 096 vs 44 100 (MATH §4.1), by verification.
 4. **The default AA preset**: the discontinuities' residuals over 16 engine samples (MATH §10.2) + ×2 IIR oversampling, the factor to be confirmed against the CPU budget measured in M7: at R = 16 the alias metric of the conformance patches falls by 1.6 to 24.0 dB from M = 2 to M = 4 at 48 kHz, for twice the cost.
 5. **GRØVeN's priorities**: which DAW (Logic → AUv2 first?), and whether the librarian or the sound engine matters more to him first.
@@ -668,7 +668,7 @@ These are recorded here and settled by the author (and GRØVeN where it is their
 15. **Parameter IDs for more parts and operators** (§7.4): an ID gives a part's index 16 bits and a number 12, so that a part past the 65 536th has no IDs, and the voice's numbers, the DX7's for six operators, leave no room for an operator past some 185 once `graph.operators` exceeds 6. To be designed again with M8b, where the count of operators grows.
 16. ~~Antiderivative antialiasing of any order~~ — **decided: none** (2026-12-24; item 18).
 17. ~~Oversampling by factors other than powers of two~~ — **decided: powers of two** (2026-12-10; MATH §11.1).
-18. ~~Antiderivative antialiasing~~ — **decided: none** (2026-12-24; MATH §10). It averages an operator's output over a kernel in time, a box of a sample or a tent of two, in closed form where the phase is linear within a sample [PARKER-ADAA, BILBAO-ADAA], and a modulator or the relaxation's lag bends it there. Measured with `keptone-tools alias` at 48 kHz, each note held 0.2 s with `feedback.series_beta_max` at 0, the conformance patches `pair`, `layered`, `feedback` and `loop2` at M = 2 lie at −68.7, −56.0, −17.0 and −40.6 dB under the tent, against −120.0, −118.4, −40.4 and −75.2 dB as point samples, and a self-loop at FB 6 under the relaxation's lag, OP6 alone at OL 99 on algorithm 32 at M = 1, at −28.8 dB against −74.3 dB; the kernels leave less only where the phase is linear, in a self-loop solved without lag, −52.7 dB against −38.3 dB at FB 7 under `clamp`, and cost 20 to 35 % more. They lower a modulator's index besides, by 3.5 % at 10 kHz under the tent at an engine rate of 96 kHz, which no equaliser of the output undoes.
+18. ~~Antiderivative antialiasing~~ — **decided: none** (2026-12-24; MATH §10). It averages an operator's output over a kernel in time, a box of a sample or a tent of two, in closed form where the phase is linear within a sample [PARKER-ADAA, BILBAO-ADAA], and a modulator or the relaxation's lag bends it there. Measured with `keptone-tools alias` at 48 kHz, each note held 0.2 s with `feedback.series_beta_max` at 0, the conformance patches `pair`, `layered`, `feedback` and `loop2` at M = 2 lie at −68.7, −56.0, −17.0 and −40.6 dB under the tent, against −120.0, −118.4, −40.4 and −75.2 dB as point samples, and a self-loop at FB 6 under the relaxation's lag, OP6 alone at OL 99 on algorithm 32 at M = 1, at −28.8 dB against −74.3 dB; the kernels leave less only where the phase is linear, in a self-loop solved without lag, −52.7 dB against −38.3 dB at FB 7 with its loop gain held below 1, and cost 20 to 35 % more. They lower a modulator's index besides, by 3.5 % at 10 kHz under the tent at an engine rate of 96 kHz, which no equaliser of the output undoes.
 19. ~~The plugin's identifier~~ — **decided: `jp.yumakakei.keptone`** (2026-12-23; §7.1).
 20. **The standalone program** (§7.2): whether the audio and MIDI devices of each system are reached through functions declared by hand, as the other functions of the systems are, or through a library. After M9.
 21. **The pressure of single keys on the DX1** (§11.7): whether M9b gives a law to each operator's sensitivity to it, with the rates at which its effect decays and releases [DX1-SERVICE].

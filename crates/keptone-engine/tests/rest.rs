@@ -430,7 +430,6 @@ fn silence_without_filters_is_as_if_it_had_been_computed() {
     let plain = [
         ("engine.oversampling", Value::Integer(1)),
         ("output.discontinuity_reach", Value::Integer(0)),
-        ("feedback.model", Value::Choice(1)),
     ];
     assert_rests(&plain, "point samples");
 }
@@ -820,7 +819,6 @@ fn a_reset_engine_keeps_its_parts_its_tuning_and_its_gain() {
         &[
             ("resample.filter", Value::Choice(1)),
             ("engine.oversampling", Value::Integer(8)),
-            ("feedback.model", Value::Choice(1)),
             ("lfo.scope", Value::Choice(1)),
         ],
         "windowed decimators",

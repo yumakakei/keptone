@@ -25,9 +25,10 @@ use std::sync::OnceLock;
 
 use common::Random;
 use common::hand::Hand;
+use common::roundings::whole_loop;
 use common::tunings::uneven_steps;
 use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
-use keptone_engine::configuration::{Configuration, Feedback, FeedbackModel, Modulation};
+use keptone_engine::configuration::{Configuration, Feedback, Modulation};
 use keptone_engine::graph::evaluation::{Kapteyn, Plan, Returned, Room};
 use keptone_engine::jet::Jet;
 use keptone_engine::lfo::Lfo;
@@ -172,9 +173,8 @@ fn scale(random: &mut Random, patch: &mut Patch) {
 struct Moves {
     /// Whether their levels' scaling key moves with their pitch (MATH §2.6).
     scaled: bool,
-    /// The model of their feedback, which their patches then have, none without any
-    /// (MATH §9.6).
-    feedback: Option<FeedbackModel>,
+    /// How their loops feed back.
+    fed: Fed,
     /// Whether a self-loop takes its band-limited form (§9.5), their pitches then
     /// holding still, so that no harmonic comes to its taper's ends.
     banded: bool,
@@ -182,6 +182,17 @@ struct Moves {
     touched: bool,
     /// The tuning in which they play.
     plays: Plays,
+}
+
+/// How the loops of a run's voices feed back (MATH §9.1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fed {
+    /// Not at all.
+    Never,
+    /// At a loop gain of [`LOOP_GAIN`] at the most.
+    Solved,
+    /// At any FB from 0.5 to 7.5.
+    Any,
 }
 
 /// The tuning in which a run's voices play (MATH §2.1).
@@ -199,9 +210,20 @@ fn table() -> &'static Table {
     TABLE.get_or_init(|| Table::new(0.8, f64::EPSILON / 2.0).expect("a table"))
 }
 
-/// The clamp of the loop gain (MATH §9.6), far enough from 1 that a loop's
+/// The largest loop gain (MATH §9.1), far enough from 1 that a loop's
 /// solution is a polynomial of 31 degrees over a sample, to its roundings.
-const CLAMP: f64 = 0.5;
+const LOOP_GAIN: f64 = 0.5;
+
+/// The FB of a κ (MATH §9.1): 2^(FB − 8) at whole FBs from 1, linear between them.
+fn feedback_of(kappa: f64) -> f64 {
+    let first = 1.0 / 128.0;
+    if kappa < first {
+        return kappa / first;
+    }
+    let whole = (1..12_u8).rev().find(|&whole| kappa >= exp2(f64::from(whole) - 8.0));
+    let whole = f64::from(whole.expect("an FB from 1 on"));
+    whole + kappa / exp2(whole - 8.0) - 1.0
+}
 
 /// A voice's part: its settings and patches, which differ in their operators'
 /// levels, envelopes and pitch envelopes, its LFO the same in each.
@@ -220,7 +242,7 @@ impl Rig {
     fn drawn(random: &mut Random, moves: Moves) -> Self {
         let Moves {
             scaled,
-            feedback,
+            fed,
             banded,
             touched,
             plays,
@@ -247,15 +269,6 @@ impl Rig {
             ("eg.end_db", Value::Number(between(random, -110.0, -30.0))),
             ("param.level_glide_s", Value::Number(between(random, 2.0, 40.0) / RATE)),
             ("scaling.key", Value::Choice(if scaled { 2 } else { 0 })),
-            ("feedback.beta_clamp", Value::Number(CLAMP)),
-            (
-                "feedback.model",
-                Value::Choice(match feedback {
-                    None | Some(FeedbackModel::Relaxation) => 0,
-                    Some(FeedbackModel::Dx7Discrete) => 1,
-                    Some(FeedbackModel::Clamp) => 2,
-                }),
-            ),
         ] {
             assert!(
                 settings.set(settings::number_of(name).expect("a setting"), value),
@@ -267,7 +280,6 @@ impl Rig {
             assert!(settings.set(modulation, Value::Choice(u8::from(!random.one_in(6)))));
         }
         let mut configuration = Configuration::new(&settings, RATE).expect("a configuration");
-        assert!(feedback.is_none_or(|model| configuration.feedback.model == model));
         configuration.reach = 16;
         let streams = Streams::of(configuration.lfo_seed, 0);
         let algorithm = 1 + u8::try_from(random.index(32)).expect("an algorithm");
@@ -294,9 +306,15 @@ impl Rig {
                 if scaled {
                     scale(random, &mut patch);
                 }
-                if feedback.is_some() {
-                    patch.voice.feedback = value(between(random, 0.5, 7.5));
-                }
+                patch.voice.feedback = value(match fed {
+                    Fed::Never => 0.0,
+                    // At an FB of 7 at the most, where the loop's operators hardly sound.
+                    Fed::Solved => {
+                        let kappa = between(random, 0.1, 1.0) * LOOP_GAIN * whole_loop(&patch.voice);
+                        feedback_of(kappa.at_most(0.5))
+                    }
+                    Fed::Any => between(random, 0.5, 7.5),
+                });
                 if banded {
                     patch.voice.feedback = value(between(random, 4.0, 7.0));
                     for operator in &mut patch.voice.operators {
@@ -428,8 +446,7 @@ impl Act {
 /// A voice's output at so many samples into the last sample that it ran, its
 /// operators' θ and g there ([`Voice::within`]) through its patch's graph, its
 /// loop taking its delay-free solution, or its band-limited form at the frequency
-/// that its phase moves at over the sample, or a mean, held over it; times its note's volume
-/// there.
+/// that its phase moves at over the sample; times its note's volume there.
 fn output_within(voice: &mut Voice, samples: f64, held: &Held<'_>, context: &Context<'_>) -> f64 {
     let mut values = [(0.0, 0.0); 6];
     voice.within(samples, &mut values, context);
@@ -453,7 +470,7 @@ fn output_within(voice: &mut Voice, samples: f64, held: &Held<'_>, context: &Con
     let feedback = (&context.configuration.feedback, RATE, f64::MAX);
     let returned = |_| {
         Some(Returned {
-            value: held.mean,
+            value: 0.0,
             lagging: Some(false),
         })
     };
@@ -471,8 +488,6 @@ fn output_within(voice: &mut Voice, samples: f64, held: &Held<'_>, context: &Con
 
 /// What a voice's output takes over a sample beside its operators and its context.
 struct Held<'a> {
-    /// What its loop feeds back, where its model holds it.
-    mean: f64,
     /// The sample's start.
     from: Instant,
     /// Its note's volume, and the length of its way.
@@ -543,7 +558,7 @@ fn tail(series: &[f64; POINTS]) -> f64 {
 /// in radians, from its operators' θ and g: each operator's output within its g
 /// times 1 and its modulators' outputs' own times 2π, the carriers' summed, and
 /// four times that where a loop feeds back, whose solution takes its equation's
-/// error over 1 − [`CLAMP`]. An algorithm's modulators have the higher indices.
+/// error over 1 − [`LOOP_GAIN`]. An algorithm's modulators have the higher indices.
 fn magnified(values: &[(f64, f64); 6], context: &Context<'_>) -> f64 {
     let plan = &context.patch.plan;
     let mut errors = [0.0; 6];
@@ -570,19 +585,15 @@ fn feedback(patch: &CompiledPatch) -> FeedbackEdge {
 
 /// Which law the loop gain of a voice's feedback gives it so many samples into the
 /// last sample that it ran, by how many of the loop gains at which one gives way to
-/// another it passes: [`CLAMP`] in the clamp's model, the relaxation's onset, and the
+/// another it passes: the relaxation's onset, and the
 /// blend's two ends where a band-limited form is given (MATH §9.5, §9.6).
 fn law(voice: &mut Voice, (from, samples): (Instant, f64), context: &Context<'_>) -> usize {
     let feedback = &context.configuration.feedback;
-    let limits = match feedback.model {
-        FeedbackModel::Clamp => [CLAMP, f64::MAX, f64::MAX],
-        FeedbackModel::Relaxation => [
-            feedback.relaxation_onset,
-            feedback.band.beta_max - feedback.band.blend,
-            feedback.band.beta_max,
-        ],
-        FeedbackModel::Dx7Discrete => return 0,
-    };
+    let limits = [
+        feedback.relaxation_onset,
+        feedback.band.beta_max - feedback.band.blend,
+        feedback.band.beta_max,
+    ];
     let mut values = [(0.0, 0.0); 6];
     voice.within(samples, &mut values, context);
     let (plan, at) = (voice.graph(), from.after(samples).expect("an instant"));
@@ -717,8 +728,7 @@ impl Tally {
 
 /// Checks the output of a voice over the last sample that it ran between the
 /// discontinuities that it found there and its ends, and at each of them, its
-/// operators' gains and phases within so many u of themselves, its loop feeding
-/// back a mean, held over the sample, where its model does; and the jets that it
+/// operators' gains and phases within so many u of themselves; and the jets that it
 /// gave at the sample's start after its events, `ends`' first, and at its end before
 /// those there, its second, against the output beside them (MATH §10.2).
 fn checked(
@@ -878,11 +888,6 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             voice.move_volume(Instant::at(0), volume.target(), rig.hand.length);
             voice.output(Instant::at(0), &rig.context(configuration, current));
         }
-        // The output of the operator that the feedback leaves, at the last two
-        // samples.
-        let edge = feedback(&rig.patches[0]).from;
-        let leaving = |voice: &Voice| voice.outputs()[edge];
-        let mut last = [leaving(&pair[0]), 0.0];
         // Its jets at the sample's start after its events, before its evaluation.
         let mut ahead = None;
         for n in 1..=90_u64 {
@@ -892,8 +897,6 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             }
             let what = format!("voice {case} at {n}");
             let context = rig.context(&reached, current);
-            // The recurrence's mean over the sample, of its loop's two outputs before.
-            let mean = f64::midpoint(last[0], last[1]);
             let behind = pair[0].jets(at, &context);
             assert!(behind.is_some(), "{what}: no jets");
             // What lies a rounding after the instant, as the end of a ramp of a whole
@@ -910,7 +913,6 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             let lagged = (0..6).any(|k| pair[0].memory().lagging(k));
             let ends = [ahead, behind.filter(|_| !close && !lagged)];
             let held = Held {
-                mean,
                 from,
                 volume: &rig.hand.volume,
                 length: rig.hand.length,
@@ -935,17 +937,13 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             if let Some(Act::Change(next)) = act {
                 current = next;
             }
-            // The recurrence's mean moves at every sample's instant, and holds over the
-            // sample from there.
-            let holds = moves.feedback != Some(FeedbackModel::Dx7Discrete) && !lagged;
             let context = rig.context(&reached, current);
-            ahead = pair[0].jets(at, &context).filter(|_| holds);
+            ahead = pair[0].jets(at, &context).filter(|_| !lagged);
             let sums = [0, 1].map(|index| pair[index].output(at, &rig.context(configurations[index], current)));
             let [own, other] = pair.each_ref().map(Voice::outputs);
             let each = own.iter().zip(other).chain([(&sums[0], &sums[1])]);
             let apart = each.map(|(a, b)| (a - b).abs()).fold(0.0, f64::at_least);
             assert!(apart <= 1e-9, "{what}: {apart:e}");
-            last = [leaving(&pair[0]), last[0]];
         }
     }
     tally.tell();
@@ -962,21 +960,18 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
 /// output of the operator that its feedback leaves, a value fed back held.
 fn through((graph, at): (&Plan, Instant), values: &[(f64, f64); 6], fed: f64, context: &Context<'_>) -> (f64, f64) {
     let still = |k: usize| Some((Jet::constant(values[k].0), Jet::constant(values[k].1)));
-    let held = Feedback {
-        model: FeedbackModel::Dx7Discrete,
-        ..context.configuration.feedback
-    };
+    // A loop that lags takes the value returned as its Y.
     let returned = |_| {
         Some(Returned {
             value: fed,
-            lagging: Some(false),
+            lagging: Some(true),
         })
     };
     let (mut room, mut jets) = (Room::new(6).expect("memory"), [Jet::ZERO; 6]);
     let sum = graph.jets(
         ((at, Side::After), still),
         returned,
-        (&held, RATE, f64::MAX),
+        (&context.configuration.feedback, RATE, f64::MAX),
         None,
         &mut room,
         &mut jets,
@@ -1150,7 +1145,7 @@ fn voices(count: usize) -> usize {
 fn between_its_discontinuities_a_voice_s_output_is_smooth() {
     let moves = Moves {
         scaled: false,
-        feedback: None,
+        fed: Fed::Never,
         banded: false,
         touched: false,
         plays: Plays::Equal,
@@ -1166,7 +1161,7 @@ fn between_its_discontinuities_a_voice_whose_controllers_move_is_smooth() {
     for (scaled, within) in [(false, 64.0), (true, 512.0)] {
         let moves = Moves {
             scaled,
-            feedback: None,
+            fed: Fed::Never,
             banded: false,
             touched: true,
             plays: Plays::Equal,
@@ -1183,7 +1178,7 @@ fn between_its_discontinuities_a_voice_that_goes_through_a_scale_s_keys_is_smoot
     for (scaled, within) in [(false, 64.0), (true, 512.0)] {
         let moves = Moves {
             scaled,
-            feedback: None,
+            fed: Fed::Never,
             banded: false,
             touched: true,
             plays: Plays::Uneven,
@@ -1194,19 +1189,13 @@ fn between_its_discontinuities_a_voice_that_goes_through_a_scale_s_keys_is_smoot
 
 #[test]
 fn between_its_discontinuities_a_voice_whose_loop_feeds_back_is_smooth() {
-    // Every algorithm's loop at its delay-free solution, κ as it is or scaled to a
-    // clamp of the loop gain, and with the recurrence's mean, which holds over each
-    // sample (MATH §9.6, §9.7, §10.2); and again with κ on its way from one patch's to the
+    // Every algorithm's loop at its delay-free solution (MATH §9.4, §9.7, §10.2); and
+    // again with κ on its way from one patch's to the
     // next's, beside the controllers' on theirs (§7.1, §9.1).
-    for (model, touched) in [
-        (FeedbackModel::Clamp, false),
-        (FeedbackModel::Dx7Discrete, false),
-        (FeedbackModel::Clamp, true),
-        (FeedbackModel::Dx7Discrete, true),
-    ] {
+    for touched in [false, true] {
         let moves = Moves {
             scaled: false,
-            feedback: Some(model),
+            fed: Fed::Solved,
             banded: false,
             touched,
             plays: Plays::Equal,
@@ -1216,7 +1205,7 @@ fn between_its_discontinuities_a_voice_whose_loop_feeds_back_is_smooth() {
         assert_eq!(tally.turning > 5 * voices(240), touched, "{}", tally.turning);
         assert!(
             tally.bent < tally.stretches / 20,
-            "{} of {} pass the clamp",
+            "{} of {} pass the onset",
             tally.bent,
             tally.stretches
         );
@@ -1230,7 +1219,7 @@ fn between_its_discontinuities_a_voice_whose_loop_is_band_limited_is_smooth() {
     // blends into the point form (MATH §9.5, §10.2).
     let moves = Moves {
         scaled: false,
-        feedback: Some(FeedbackModel::Relaxation),
+        fed: Fed::Any,
         banded: true,
         touched: false,
         plays: Plays::Equal,
@@ -1259,7 +1248,7 @@ fn a_voice_whose_loop_lags_jumps_as_its_output_does() {
     for case in 0..count {
         let moves = Moves {
             scaled: false,
-            feedback: Some(FeedbackModel::Relaxation),
+            fed: Fed::Any,
             banded: false,
             touched: 2 * case >= count,
             plays: Plays::Equal,
@@ -1334,7 +1323,7 @@ fn between_its_discontinuities_a_voice_whose_scaling_key_moves_is_smooth() {
     // the logarithm to silence below λ = 1 (§3.2), jumping where the pitch does.
     let moves = Moves {
         scaled: true,
-        feedback: None,
+        fed: Fed::Never,
         banded: false,
         touched: false,
         plays: Plays::Equal,

@@ -631,7 +631,7 @@ fn a_sine_of_many_turns_a_sample_is_summed_as_the_walk_sums_it() {
 }
 
 /// A run takes every kind of feedback as its samples take it one at a time: loops of
-/// two and of three operators and a self-loop, under each model, of loop gains that fall
+/// two and of three operators and a self-loop, of loop gains that fall
 /// from close below 1 through the relaxation's onset, of either sign; and self-loops
 /// under a vibrato, one that lags and one whose frequency goes back and forth over the
 /// one from which its band-limited form needs more harmonics than the point form's tail
@@ -650,16 +650,13 @@ fn a_run_takes_every_feedback_as_its_samples_do() {
         }
         part
     };
-    for model in 0..3 {
-        let settings = [("feedback.model", Value::Choice(model))];
-        for (algorithm, feedbacks) in [(1, [4.4, 3.0, -11.0]), (4, [0.1, 0.05, -0.1]), (6, [1.0, 0.5, -1.0])] {
-            for feedback in feedbacks {
-                let total = held(&settings, 48_000.0, &falling(algorithm, feedback), 50, long(4000));
-                assert!(
-                    total.share() > 0.95 && total.ahead > long(700),
-                    "{algorithm}, FB {feedback}: {total:?}"
-                );
-            }
+    for (algorithm, feedbacks) in [(1, [4.4, 3.0, -11.0]), (4, [0.1, 0.05, -0.1]), (6, [1.0, 0.5, -1.0])] {
+        for feedback in feedbacks {
+            let total = held(&[], 48_000.0, &falling(algorithm, feedback), 50, long(4000));
+            assert!(
+                total.share() > 0.95 && total.ahead > long(700),
+                "{algorithm}, FB {feedback}: {total:?}"
+            );
         }
     }
     for feedback in [4.0, 4.4] {

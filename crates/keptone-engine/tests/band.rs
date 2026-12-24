@@ -32,8 +32,7 @@ const AGAIN: usize = 29;
 /// The gain of a carrier at full level (MATH §3.4).
 const FULL: f64 = 2.0;
 
-/// A patch of one carrier at full level, what modulates it, the key that strikes it
-/// and its feedback's model.
+/// A patch of one carrier at full level, what modulates it and the key that strikes it.
 struct Struck {
     name: &'static str,
     /// The carrier's coarse, FB on it where that is above 0, and its modulator's
@@ -42,7 +41,8 @@ struct Struck {
     feedback: f64,
     modulator: (f64, f64),
     key: u8,
-    model: u8,
+    /// `feedback.relaxation_onset`.
+    onset: f64,
 }
 
 /// A parameter of a scale.
@@ -61,8 +61,8 @@ fn struck(patch: &Struck, reach: u64, band: f64) -> Vec<f64> {
         ("part.count", Value::Integer(1)),
         ("output.gain", Value::Number(1.0)),
         ("output.channels", Value::Choice(1)),
-        ("feedback.model", Value::Choice(patch.model)),
         ("output.discontinuity_band", Value::Number(band)),
+        ("feedback.relaxation_onset", Value::Number(patch.onset)),
     ] {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
@@ -115,7 +115,7 @@ fn a_correction_stays_within_the_gains_of_its_carriers() {
         feedback: 0.0,
         modulator: (0.0, 1.0),
         key: 127,
-        model: 0,
+        onset: 0.9,
     };
     let patches = [
         Struck {
@@ -126,11 +126,12 @@ fn a_correction_stays_within_the_gains_of_its_carriers() {
             ..plain
         },
         Struck {
-            name: "FB 7 without lag, at key 100",
+            // κ 0.0794, and β 0.997 at a gain of 2.
+            name: "FB 4.27 without lag, at key 100",
             carrier: 1.0,
-            feedback: 7.0,
+            feedback: 4.27,
             key: 100,
-            model: 2,
+            onset: 0.999,
             ..plain
         },
         plain,

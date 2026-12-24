@@ -11,16 +11,14 @@
 //! any kind beside its neighbours', so that no value's solution can take anything from
 //! another's. The residual is within the bound that the solver of one phase meets on
 //! its grid (tests/kepler.rs, which takes that grid with both), at phases within a turn
-//! and far out, at β from 0 to 1 and at both ends; the exact solutions are exact; a
-//! number that is no phase or no β gives NaN; and where the iterations are too few, no
-//! solution is further off than the solver of one phase leaves it. The sine and 2^z at
+//! and far out, at β from 0 to 1 and at both ends; the exact solutions are exact; and a
+//! number that is no phase or no β gives NaN. The sine and 2^z at
 //! many values at once are measured in tests/oracle.rs.
 
 mod common;
 
 use common::{SplitMix64, residual_ratio};
-use keptone_math::kepler::DEFAULT_MAX_ITERATIONS;
-use keptone_math::{MinMax, kepler, lanes};
+use keptone_math::{MinMax, lanes};
 
 /// The runs of a test, fewer in debug.
 fn runs(count: u64) -> u64 {
@@ -66,7 +64,7 @@ fn solutions_meet_the_solver_s_bound_whatever_lies_beside_them() {
         let phases: Vec<f64> = (0..length(&mut rng)).map(|_| phase(&mut rng)).collect();
         let betas: Vec<f64> = phases.iter().map(|_| beta(&mut rng)).collect();
         let mut turns = phases.clone();
-        lanes::kepler(&mut turns, &betas, DEFAULT_MAX_ITERATIONS);
+        lanes::kepler(&mut turns, &betas);
         for ((&phase, &beta), &turns) in phases.iter().zip(&betas).zip(&turns) {
             let ratio = residual_ratio(phase, beta, turns);
             assert!(ratio <= 1.0, "{turns:e} at {phase:e} and {beta}: {ratio} of the bound");
@@ -91,7 +89,7 @@ fn exact_solutions_are_exact() {
             })
             .collect();
         let mut given = phases.clone();
-        lanes::kepler(&mut given, &betas, 16);
+        lanes::kepler(&mut given, &betas);
         assert!(
             given.iter().zip(&phases).all(|(a, b)| (a - b).abs() == 0.0),
             "{given:?}"
@@ -116,7 +114,7 @@ fn what_the_solver_refuses_gives_nan() {
         for place in [0, 3, 30, 31, 32, 39] {
             let (mut phases, mut betas) = ([0.1; 40], [0.5; 40]);
             (phases[place], betas[place]) = (phase, beta);
-            lanes::kepler(&mut phases, &betas, DEFAULT_MAX_ITERATIONS);
+            lanes::kepler(&mut phases, &betas);
             for (n, &turns) in phases.iter().enumerate() {
                 if n == place {
                     assert!(turns.is_nan(), "{turns} at {phase} and {beta}");
@@ -131,44 +129,11 @@ fn what_the_solver_refuses_gives_nan() {
     }
 }
 
-/// After fewer iterations than a solution takes, none is further off than twice what the
-/// solver of one phase leaves, beside the bound; and as many are yet to be solved, within
-/// a twentieth, so that `feedback.max_iterations` bounds the work of both alike.
-#[test]
-fn iterations_cut_short_leave_no_more_than_one_phase_s_solver_does() {
-    let mut rng = SplitMix64(0x0066_6577);
-    let mut unsolved = [[0_u64; 2]; 4];
-    for _ in 0..runs(20_000) {
-        let phases: Vec<f64> = (0..40).map(|_| 2.0 * rng.unit() - 1.0).collect();
-        let betas: Vec<f64> = phases.iter().map(|_| beta(&mut rng)).collect();
-        let most = rng.below(4);
-        let mut turns = phases.clone();
-        lanes::kepler(&mut turns, &betas, most);
-        for ((&phase, &beta), &turns) in phases.iter().zip(&betas).zip(&turns) {
-            let one = residual_ratio(phase, beta, kepler::solve(phase, beta, most).turns);
-            let ratio = residual_ratio(phase, beta, turns);
-            assert!(
-                ratio <= 2.0f64.mul_add(one, 1.0),
-                "{ratio}, not {one}, after {most} at {phase:e} and {beta}"
-            );
-            let counts = &mut unsolved[usize::try_from(most).expect("a few")];
-            for (count, ratio) in counts.iter_mut().zip([ratio, one]) {
-                *count += u64::from(ratio > 10.0);
-            }
-        }
-    }
-    println!("yet to be solved after 0 to 3 iterations, of many phases and of one: {unsolved:?}");
-    for [many, one] in unsolved {
-        assert!(20 * many.abs_diff(one) <= one + 200, "{unsolved:?}");
-    }
-    assert!(unsolved[0][1] > runs(20_000), "{unsolved:?}");
-}
-
 /// Values beyond the shorter slice stay as they are.
 #[test]
 fn solutions_are_as_many_as_there_are_both_of() {
     let mut phases = [0.1; 40];
-    lanes::kepler(&mut phases, &[0.5; 35], 16);
+    lanes::kepler(&mut phases, &[0.5; 35]);
     assert!(phases[..35].iter().all(|&turns| residual_ratio(0.1, 0.5, turns) <= 1.0));
     assert!(phases[35..].iter().all(|&phase| (phase - 0.1).abs() == 0.0));
 }

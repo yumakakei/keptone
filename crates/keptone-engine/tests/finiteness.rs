@@ -107,26 +107,31 @@ fn the_renders_at_binary64_s_edges_are_finite() {
 #[test]
 fn the_edges_draw_what_they_were_found_with() {
     let digests = [
-        0xf2ea_9637_6ee6_980a,
-        0x1172_208b_928d_d2be,
-        0x64e3_e63e_d431_c773,
-        0x0e88_01c3_e2cd_53ab,
-        0x6aea_fdc7_1206_c6b7,
-        0xa8ef_da2b_365f_81c1,
-        0x7c83_e96c_b168_5bd2,
+        0x0252_032a_9c26_6e37,
+        0x42b6_9518_10ef_29ff,
+        0xc000_edbc_b964_2687,
+        0x3de5_ec44_9ae6_e495,
+        0xb443_2d5c_a8e0_151b,
+        0x4364_9f79_2f54_c514,
+        0xcab3_1104_d54b_c706,
     ];
-    for (seed, digest) in EDGES.into_iter().zip(digests) {
-        assert_eq!(draws(seed), digest, "seed {seed}");
-    }
+    // What each seed draws, by which a setting added or taken away is told from a draw that
+    // has moved.
+    let drawn = EDGES.map(|seed| {
+        let (text, digest) = draws(seed);
+        println!("DRAW {seed} {text}\nPIN {seed} {digest:#018x}");
+        digest
+    });
+    assert_eq!(drawn, digests, "{EDGES:?}");
 }
 
-/// The first eight bytes, read big-endian, of the SHA-256 of a seed's draws in
-/// [`drawn`] over 3000 samples: of each setting that it draws away from its
+/// A seed's draws in [`drawn`] over 3000 samples as a text, and the first eight bytes, read
+/// big-endian, of its SHA-256: of each setting that it draws away from its
 /// default, its name and its value, which a setting added at its default, or
 /// whose default becomes the value drawn, leaves out; of its host rate; and of
 /// the random source's state after every
 /// draw, which, `SplitMix64` moving it by one step a draw, counts them.
-fn draws(seed: u64) -> u64 {
+fn draws(seed: u64) -> (String, u64) {
     let drawn = drawn(seed, 3000);
     let mut text = String::new();
     for (number, spec) in (0_u16..).zip(&SPECS) {
@@ -137,7 +142,8 @@ fn draws(seed: u64) -> u64 {
     }
     write!(text, "{};{:016x}", drawn.label, drawn.random.0).expect("a string");
     let digest = sha256::digest(text.as_bytes());
-    u64::from_be_bytes(digest[..8].try_into().expect("eight bytes"))
+    let digest = u64::from_be_bytes(digest[..8].try_into().expect("eight bytes"));
+    (text, digest)
 }
 
 #[test]
@@ -190,8 +196,7 @@ fn series(seed: u64) -> impl Fn(&mut Settings) {
 /// band-limited form's: each, one time in two, at one of the values that only
 /// the wider bounds take, binary64's extremes among them, so that every
 /// operator can be silent or raised to the largest gain by the amplitude
-/// modulation, the clamp can leave no feedback or take the cusp, the solvers
-/// can take no iteration, the output can be inverted to its largest
+/// modulation, the output can be inverted to its largest
 /// magnitude, the relaxation can lag every β, the taper, the blend and the
 /// alias amplitude can leave the series nothing or take it everywhere, and the
 /// controllers can move at once, within a sample or for longer than binary64 counts.
@@ -200,10 +205,9 @@ fn widened(seed: u64) -> impl Fn(&mut Settings) {
     move |settings: &mut Settings| {
         banded(settings);
         let mut random = Random(seed ^ 0x3c6e_f372_fe94_f82b);
-        let values: [(&str, &[f64]); 9] = [
+        let values: [(&str, &[f64]); 8] = [
             ("eg.end_db", &[0.0, 6.0, 1e300, f64::MAX]),
             ("am.max_steps", &[-2048.0, -1.0, -1e300, f64::MIN]),
-            ("feedback.beta_clamp", &[0.0, 1.0]),
             ("alias.epsilon", &[0.0, 100.0, 1e300, f64::MAX]),
             ("output.gain", &[-0.5, -1e300, f64::MIN]),
             ("feedback.relaxation_onset", &[-0.5, -1e300, f64::MIN]),
@@ -219,10 +223,6 @@ fn widened(seed: u64) -> impl Fn(&mut Settings) {
                     "{name}"
                 );
             }
-        }
-        if random.one_in(2) {
-            let iterations = settings::number_of("feedback.max_iterations").expect("a setting");
-            assert!(settings.set(iterations, Value::Integer(0)));
         }
     }
 }

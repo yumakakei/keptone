@@ -20,9 +20,9 @@
 
 use keptone_math::{lanes, sin2pi};
 
-use super::{Kapteyn, Lag, Loop, Memory, Plan, Series, Stage, filled, lag_between, looped_beta};
+use super::{Kapteyn, Lag, Loop, Memory, Plan, Series, Stage, filled, lag_between};
 use crate::binary64::{count_f64, finite, same};
-use crate::configuration::{Feedback, FeedbackModel};
+use crate::configuration::Feedback;
 use crate::feedback::{self, Relaxed};
 use crate::time::Instant;
 
@@ -179,21 +179,13 @@ impl Plan {
                     let below_onset =
                         |(&gain, &kappa): (&f64, &f64)| feedback::beta(kappa, gain).abs() <= settings.relaxation_onset;
                     let mut taken = rows.gains.row(stage.to)[..=count].iter().zip(&rows.kappas);
-                    match settings.model {
-                        FeedbackModel::Clamp if alone => {
-                            let clamp = Some(settings.beta_clamp);
-                            self.delayless(stage, memory, rows, count, (law, clamp), &mut series);
-                        }
-                        FeedbackModel::Relaxation if alone && taken.all(below_onset) => {
-                            memory.lagging[stage.to] = false;
-                            self.delayless(stage, memory, rows, count, (law, None), &mut series);
-                        }
-                        FeedbackModel::Relaxation if alone && self.unmodulated(stage.to) => {
-                            self.lagging(stage, memory, rows, (from, count), law, &mut series, within);
-                        }
-                        FeedbackModel::Relaxation | FeedbackModel::Dx7Discrete | FeedbackModel::Clamp => {
-                            self.sequential(stage, memory, rows, (from, count), law, &mut series, within);
-                        }
+                    if alone && taken.all(below_onset) {
+                        memory.lagging[stage.to] = false;
+                        self.delayless(stage, memory, rows, count, law, &mut series);
+                    } else if alone && self.unmodulated(stage.to) {
+                        self.lagging(stage, memory, rows, (from, count), law, &mut series, within);
+                    } else {
+                        self.sequential(stage, memory, rows, (from, count), law, &mut series, within);
                     }
                 }
             }
@@ -235,14 +227,14 @@ impl Plan {
     }
 
     /// A self-loop over a run at whose every instant its feedback takes its delay-free
-    /// solution ([`Plan::kepler`]), β clamped where a clamp is given.
+    /// solution ([`Plan::kepler`]).
     fn delayless(
         &self,
         stage: &Loop,
         memory: &mut Memory,
         rows: &mut Rows,
         count: usize,
-        ((settings, _, below), clamp): (Law<'_>, Option<f64>),
+        (settings, _, below): Law<'_>,
         series: &mut Option<Kapteyn<'_>>,
     ) {
         let to = stage.to;
@@ -258,12 +250,12 @@ impl Plan {
         // The solution at a negative β is the one at |β| half a turn away, its sine
         // turned over (MATH §9.4, `feedback::solved`).
         for (j, (&gain, &kappa)) in gains.iter().zip(&rows.kappas[1..]).enumerate() {
-            let beta = looped_beta(kappa, gain, clamp);
+            let beta = feedback::beta(kappa, gain);
             betas[j] = beta;
             magnitudes[j] = if beta < 0.0 { -beta } else { beta };
             solved[j] = if beta < 0.0 { phases[j] - 0.5 } else { phases[j] };
         }
-        lanes::kepler(solved, magnitudes, settings.max_iterations);
+        lanes::kepler(solved, magnitudes);
         lanes::sin2pi(solved);
         let outputs = &mut rows.outputs.row_mut(to)[1..=count];
         for (j, &gain) in gains.iter().enumerate() {
@@ -377,7 +369,7 @@ impl Plan {
                         within(substep, &[to], &mut next);
                     }
                     let [next] = next;
-                    standing = feedback::own_trapezoid(standing, a, next, kappa, settings.max_iterations);
+                    standing = feedback::own_trapezoid(standing, a, next, kappa);
                 }
                 rows.outputs.row_mut(to)[j] = standing.output;
                 value = standing.lagged;
@@ -393,7 +385,7 @@ impl Plan {
                     kappa: kappas[1],
                     ..*stage
                 };
-                value = self.kepler(stage, &|_| end, settings, None, &mut form, &[], &mut rows.now);
+                value = self.kepler(stage, &|_| end, settings, &mut form, &[], &mut rows.now);
                 rows.outputs.row_mut(to)[j] = rows.now[to];
                 left = None;
             }
@@ -440,25 +432,23 @@ impl Plan {
                 now,
                 ..
             } = rows;
-            if settings.model == FeedbackModel::Relaxation {
-                let lag = self.lag(&ends, [start, end], settings, sample_rate);
-                self.integrate_stage(
-                    stage,
-                    memory,
-                    lag,
-                    [start, end],
-                    before,
-                    (from.later(j - 1), settings, sample_rate),
-                    |index, order, out| {
-                        let substep = Substep {
-                            sample: j,
-                            index,
-                            count: lag.steps,
-                        };
-                        within(substep, order, out);
-                    },
-                );
-            }
+            let lag = self.lag(&ends, [start, end], settings, sample_rate);
+            self.integrate_stage(
+                stage,
+                memory,
+                lag,
+                [start, end],
+                before,
+                (from.later(j - 1), sample_rate),
+                |index, order, out| {
+                    let substep = Substep {
+                        sample: j,
+                        index,
+                        count: lag.steps,
+                    };
+                    within(substep, order, out);
+                },
+            );
             let frequency = |k: usize| frequencies.row(k)[j];
             let mut form = series.as_mut().map(|series| Series {
                 table: series.table,
@@ -469,9 +459,7 @@ impl Plan {
             for &k in self.order(stage) {
                 rows.outputs.row_mut(k)[j] = rows.now[k];
             }
-            for state in [&mut memory.lagged[to], &mut memory.before[to]] {
-                *state = kept(*state, rows.idle[j], below);
-            }
+            memory.lagged[to] = kept(memory.lagged[to], rows.idle[j], below);
             core::mem::swap(&mut rows.start, &mut rows.end);
             core::mem::swap(&mut rows.before, &mut rows.now);
         }
