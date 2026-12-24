@@ -12,7 +12,7 @@ specification: the GNU Affero General Public License, version 3 or any later ver
 
 ## 17. Settings index
 
-Every setting is stored in the plugin state and has a host parameter where continuous automation makes sense. Defaults are chosen for the main use (playing DX7 patches cleanly). Anything else is the user's choice. A setting's row is its number, which its ID holds (DESIGN §7.4): from Keptone's first release on, a setting added later takes the next row, whatever its section, and none is taken away.
+Every setting is stored in the plugin's state. Two of them, `output.gain` and `tuning.a4_hz`, have a host parameter and may change while notes sound; a change of any other holds from the plugin's next activation on, for which it asks the host (DESIGN §5, §7.4). Defaults are chosen for the main use (playing DX7 patches cleanly). Anything else is the user's choice. A setting's row is its number, which its ID holds (DESIGN §7.4): from Keptone's first release on, a setting added later takes the next row, whatever its section, and none is taken away.
 
 | Setting | Default | Values | § |
 | --- | --- | --- | --- |

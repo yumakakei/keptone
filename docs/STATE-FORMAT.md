@@ -274,7 +274,7 @@ The area of what a part has of its own is 4. `part.note_limit` is a count of voi
 
 ## 6. IDs
 
-A host knows each parameter by an ID of 32 bits (DESIGN §7.4, `keptone_model::id::ParameterId`): its area in bits 31 to 28, the index of its part in bits 27 to 12, 0 for the first part and for a setting, and its number in bits 11 to 0. The settings' area is 0, the voice's 1, the function data's 2, the supplement's 3 and that of what a part has of its own 4. So `tuning.a4_hz` is `0x00000000`, and `voice.op6.eg.rate.1` of the second part `0x10001000`.
+A host knows each parameter by an ID of 32 bits (DESIGN §7.4, `keptone_model::id::ParameterId`): its area in bits 31 to 28, the index of its part in bits 27 to 12, 0 for the first part and for what belongs to none, and its number in bits 11 to 0. The settings' area is 0, the voice's 1, the function data's 2, the supplement's 3, that of what a part has of its own 4 and the system set-up's 5. So `tuning.a4_hz` is `0x00000000`, and `voice.op6.eg.rate.1` of the second part `0x10001000`.
 
 ## 7. The patch's digest
 
