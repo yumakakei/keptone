@@ -35,8 +35,9 @@ mapping, keys left unmapped and a mapping's integers past 64 bits.
 fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and docs/MATH.md §17 alone:
 the state that Keptone starts in, a state of random values in three parts and a memory of three voices, and a state of
 one part (state_seeds). fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number and the message's
-three, or eight a packet of MIDI 2.0's, after four that say how the decoder starts (midi_seeds). The script writes the
-same bytes every time.
+three, or eight a packet of MIDI 2.0's, after four that say how the decoder starts (midi_seeds). fuzz/seeds/plugin/
+holds what a host calls of the plugin, a byte for each call and what it needs after it (plugin_seeds). The script
+writes the same bytes every time.
 """
 
 import sys
@@ -213,6 +214,7 @@ def main() -> int:
     write(SEEDS / "kbm", kbm_seeds())
     write(SEEDS / "state", state_seeds())
     write(SEEDS / "midi", midi_seeds())
+    write(SEEDS / "plugin", plugin_seeds(voice))
     return 0
 
 
@@ -691,6 +693,66 @@ def midi_seeds() -> dict[str, bytes]:
         "channel.bin": seed((0, 0), 1, channel),
         "zones.bin": seed((3, 0), 0, zones),
         "packets.bin": bytes((0x64, 2, 0, 0)) + b"".join(packets),
+    }
+
+
+def plugin_seeds(voice: bytes) -> dict[str, bytes]:
+    """The seeds of the plugin target, the calls of a host in the form in which the property that it checks reads them
+    (`drive` in crates/keptone-clap/tests/properties/mod.rs): four bytes of settings, and then a byte for each call, a
+    block's with its count of events in the low four bits, and what the call needs. One plays notes with expressions,
+    values and modulation to their ends; one sends MIDI's messages, an MPE zone's among them, and one MIDI 2.0's and a
+    request in packets; one a voice's dump and requests for it; one saves, loads, activates and asks between the blocks;
+    and one gives values that a host may give by mistake and those of a part that is off, and loads states whose numbers
+    lie beyond their scales."""
+
+    def block(samples: int, *events: bytes, kind: int = 0) -> bytes:
+        return bytes((kind | len(events), samples)) + b"".join(events)
+
+    def note(kind: int, time: int, name: int, key: int, step: int = 200) -> bytes:
+        return bytes((kind, time, name, 0, key, step))
+
+    def sysex(time: int, message: bytes) -> bytes:
+        return bytes((7, time)) + len(message).to_bytes(2, "little") + message
+
+    attend, again, reset, restart, ask, load = (bytes((call,)) for call in range(0xD0, 0xD6))
+    played = block(200, note(0, 0, 1, 60), note(0, 50, 2, 67, 120), bytes((3, 60, 6, 1, 150)), bytes((3, 90, 2, 2, 90)))
+    played += block(120, bytes((4, 0, 20, 0, 90)), bytes((5, 30, 30, 0, 1, 130)), bytes((4, 60, 0, 0, 100)), kind=16)
+    played += block(250, note(1, 10, 1, 60), note(2, 99, 2, 67)) + block(250) * 4 + reset + block(9, note(0, 0, 3, 48))
+    midi = [(0x91, 60, 100), (0xE1, 0, 80), (0xD1, 70, 0), (0xB1, 74, 90), (0xB0, 1, 127), (0xB0, 64, 127)]
+    midi += [(0xB0, 7, 90), (0xB0, 65, 127), (0xB0, 5, 30), (0x81, 60, 0), (0x90, 64, 99), (0xC0, 1, 0), (0xB0, 121, 0)]
+    messages = [bytes((6, 9 * place, *message)) for place, message in enumerate(midi)]
+    asked = bytes((0xF0, 0x43, 0x20, 0x00, 0xF7))
+    parts = [*notes_of(0x40), *packets_of(asked, 0x30)]
+    wide = [bytes((9, 8 * place)) + message for place, message in enumerate(parts)]
+    packets = b"".join(block(250, *wide[at : at + 15]) for at in range(0, len(wide), 15))
+    dumps = block(64, note(0, 0, 1, 57), sysex(20, voice), sysex(40, asked)) + attend + block(100) + attend
+    dumps += block(99, note(0, 0, 2, 59), sysex(0, bytes((0xF0, 0x43, 0x10, 0x01, 0x06, 0x05, 0xF7))), kind=32)
+    states = ask + bytes((9, 1)) + block(80, note(0, 0, 1, 72)) + again + block(80) + restart + bytes((2,))
+    states += block(30, note(0, 5, 4, 36)) + load + bytes((2, 0)) + b"{}" + attend + bytes((0xC1,))
+    states += bytes((4, 0, 1, 0, 99)) + ask + bytes((240, 0)) + restart + bytes((0,)) + block(40)
+
+    def given(place: int, step: int) -> bytes:
+        return bytes((0xD6,)) + place.to_bytes(2, "little") + bytes((step,))
+
+    def put(place: int, step: int) -> bytes:
+        return bytes((0xE0,)) + place.to_bytes(2, "little") + bytes((step,))
+
+    # The gain, OP6's level, the algorithm of the part that is on, and OP6's level of the one that is off.
+    gain, level, algorithm, other = 0, 3 + 16, 3 + 134, 3 + 233 + 16
+    values = b"".join(
+        given(place, step) for place in (gain, level, algorithm, other) for step in (90, 0, 247, *range(248, 255))
+    )
+    values += given(other, 120) + again + block(60, note(0, 0, 1, 60, 248), note(0, 9, 2, 64, 249))
+    for step in (247, 0, 251, 252, 248):
+        values += put(level, step) + ask + level.to_bytes(2, "little")
+    values += put(level, 160) + put(gain, 251) + block(99, note(0, 0, 3, 60), kind=16) + block(99) + again
+    return {
+        "notes.bin": bytes((3, 1, 0, 3)) + played,
+        "midi.bin": bytes((1, 1, 8, 1)) + block(200, *messages) + block(200),
+        "packets.bin": bytes((1, 1, 0, 1)) + packets + attend + block(200),
+        "dumps.bin": bytes((2, 0, 0, 0)) + dumps,
+        "states.bin": bytes((0, 2, 6, 4)) + states,
+        "values.bin": bytes((1, 1, 0, 0)) + values,
     }
 
 

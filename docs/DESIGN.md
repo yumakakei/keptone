@@ -386,7 +386,7 @@ The audio thread: a format's `process` and everything it calls.
 ### 9.2 Checking it
 
 - RealtimeSanitizer [RTSAN] watches random sessions of a host simulator, which drives the plugin through its ABI. The functions of the audio thread, `process` among them, are marked as real-time contexts by rustc's `#[sanitize(realtime = "nonblocking")]`, an unstable attribute, which only the build for the sanitizer has (`cfg(keptone_rtsan)`, `ci/sanitizers.sh`), by the pinned nightly toolchain.
-- An allocator of the tests' own passes every call on to the system's, and aborts where the audio thread allocates or frees. The simulator always runs with it, and so do the fuzz targets that reach `process`, on every system, Windows, which has no RealtimeSanitizer, among them.
+- An allocator of the tests' own passes every call on to the system's, and aborts where the audio thread allocates or frees. The simulator always runs with it, on every system, Windows, which has no RealtimeSanitizer, among them, and in the fuzz target `plugin`, whose inputs are the calls of a host with their events, states and streams: for any bytes every sample is finite, the plugin's events come in order, a plugin that says that it sleeps gives silence, the host sees values within their ranges, and a state that is saved loads as itself.
 - A canary that allocates inside `process` must be reported by each of the two, as ADLplug-Next's `tests/sanitizers/realtime_canary.cc` is, so that the silence of the real run means something.
 
 ### 9.3 No panics on the audio thread

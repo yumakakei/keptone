@@ -13,6 +13,7 @@
 //! the audio thread never calls the allocator, which ends the test where it does: that it would
 //! a canary shows. What a session gives does not hang on the blocks in which it is rendered.
 
+mod properties;
 mod simulator;
 
 use std::path::Path;
@@ -23,7 +24,8 @@ use keptone_host::parameters::Parameter;
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{self, State};
 use keptone_model::syx::{self, Options};
-use simulator::{Block, Event, Format, Role, Simulator, clumsily, header};
+use properties::assert_sound;
+use simulator::{Event, Format, Role, Simulator, clumsily, header};
 
 /// The outputs of a `SplitMix64` generator, one after another.
 struct Random(u64);
@@ -189,18 +191,6 @@ fn configured(random: &mut Random) -> State {
     set("syx.report_bytes", Value::Integer(random.pick(&[0, 300, 262_144])));
     set("syx.accept_bad_checksum", Value::Switch(random.below(2) == 0));
     state
-}
-
-/// Asserts that a block is one that a host can take.
-fn assert_sound(block: &Block, label: &str) {
-    assert_ne!(block.status, abi::PROCESS_ERROR, "{label}");
-    for channel in &block.channels {
-        for (n, sample) in channel.iter().enumerate() {
-            assert!(sample.is_finite(), "{label}, sample {n}: {sample}");
-        }
-    }
-    let times: Vec<u32> = block.sent.iter().map(|event| event.header().time).collect();
-    assert!(times.is_sorted(), "{label}: {times:?}");
 }
 
 /// Drives a third of the sessions, from one on.
