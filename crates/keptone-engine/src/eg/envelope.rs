@@ -89,7 +89,8 @@ enum Side {
 /// there, none where it is silent. After segment 0 or 1 the next segment
 /// starts there, a rise jumping as §4.3 says, so that the two differ where it
 /// does; after segment 2 and 3 the level goes on by the segment's law into
-/// the hold or the rest, and they are the same.
+/// the hold or the rest, or holds its target once it has reached it, and they
+/// are the same but for the law's rounding there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct End {
     /// Its instant.
@@ -182,6 +183,17 @@ impl Law {
                 Some(to)
             }
             _ => self.level(progress),
+        }
+    }
+
+    /// The law that goes on after a progress at which its segment has ended: once it has
+    /// reached its target, that level holding still, so that its arrival, the end's own
+    /// corner, is not found again however the sums of its progress round.
+    fn onward(self, progress: f64) -> Self {
+        if self.arrival().is_some_and(|arrival| progress >= arrival) {
+            Self::Still(self.settled(progress))
+        } else {
+            self
         }
     }
 
@@ -480,8 +492,8 @@ impl Envelope {
     /// the offset O there (MATH §4.5): after segment 0 or 1 the next, from the
     /// level that the segment's law gives at its end's progress; after segment
     /// 2 the hold at L3, and after segment 3 the rest at L4, in each of which
-    /// the level goes on by the segment's law. Nothing where it holds; else the
-    /// end, T on either side of it.
+    /// the level goes on by the segment's law, or holds its target once it has
+    /// reached it. Nothing where it holds; else the end, T on either side of it.
     pub fn next(&mut self, parameters: &Parameters, settings: &Settings, key: f64, offset: f64) -> Option<End> {
         let at = self.end()?;
         self.finish(at, parameters, settings, key, offset)
@@ -549,17 +561,12 @@ impl Envelope {
                 self.begin(segment + 1, at, progress, parameters, settings, key, offset);
                 self.level(at, offset)
             }
-            Stage::Segment(2) => {
-                self.stage = Stage::Held;
+            Stage::Segment(segment) => {
+                self.stage = if segment == 2 { Stage::Held } else { Stage::Resting };
+                self.piece.law = self.piece.law.onward(progress);
                 self.piece.end = None;
                 self.anchored = at;
-                level
-            }
-            Stage::Segment(_) => {
-                self.stage = Stage::Resting;
-                self.piece.end = None;
-                self.anchored = at;
-                level
+                self.value(progress, offset)
             }
             Stage::Held | Stage::Resting => return None,
         };

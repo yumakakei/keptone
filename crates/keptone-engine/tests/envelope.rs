@@ -1314,6 +1314,18 @@ fn trivial(corner: &Corner) -> bool {
         && close(before.curvature, after.curvature, bends + slopes)
 }
 
+/// Whether a corner goes on from another that a rounding parts from it, where one corner
+/// found twice would not: T's jet just before it that just after the other, each part
+/// within 10⁻⁶ of the two, as nothing moves far in so short a time. Corners at one instant
+/// are one, from the first's before to the last's after.
+fn goes_on(from: Option<Jet>, before: Option<Jet>) -> bool {
+    let (Some(from), Some(before)) = (from, before) else {
+        return from == before;
+    };
+    let close = |one: f64, other: f64| (one - other).abs() <= 1e-6 * (1.0 + one.abs() + other.abs());
+    close(from.value, before.value) && close(from.slope, before.slope) && close(from.curvature, before.curvature)
+}
+
 /// A scenario of the references of driven corners from its head, keyed on at
 /// sample 0: its envelope with its offset and its end level, and what moves its
 /// rates' key.
@@ -1374,6 +1386,10 @@ fn referred(found: &mut VecDeque<Corner>, x: &[f64], what: &str) -> (f64, u32) {
     let (mut last, mut nearest) = (first, first);
     while let Some(corner) = found.front().filter(|corner| near(corner) <= 1e-7).copied() {
         found.pop_front();
+        assert!(
+            corner.at == last.at || goes_on(last.after, corner.before),
+            "{what}: {corner:?} after {last:?}"
+        );
         last = corner;
         if near(&corner) < near(&nearest) {
             nearest = corner;
@@ -1601,7 +1617,13 @@ fn between_its_corners_a_driven_envelope_s_level_is_the_integral_of_its_jets() {
                 for corner in &found {
                     let samples = corner.at.samples_since(from);
                     match sides.last_mut().filter(|(last, _)| samples - *last <= 1e-10) {
-                        Some((_, [_, side])) => *side = corner.after,
+                        Some((last, [_, side])) => {
+                            assert!(
+                                samples <= *last || goes_on(*side, corner.before),
+                                "at {n}: {corner:?} after {side:?}"
+                            );
+                            *side = corner.after;
+                        }
                         None => sides.push((samples, [corner.before, corner.after])),
                     }
                 }

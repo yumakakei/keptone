@@ -943,6 +943,22 @@ fn corner_scenarios() -> Vec<Scenario> {
     ]
 }
 
+/// Whether two instants are one corner's, as a voice and a mirror of it find it: within
+/// 2⁻²⁴ samples of each other, far more than the roundings of the progress over its speed
+/// and far less than two corners lie apart.
+fn at_once(one: Instant, other: Instant) -> bool {
+    one.samples_since(other).abs() <= 1.0 / 16_777_216.0
+}
+
+/// The jump that a voice found at once with an instant, the nearest where it found more.
+fn nearest(found: &[(Instant, Jet)], instant: Instant) -> Option<&(Instant, Jet)> {
+    let apart = |there: Instant| there.samples_since(instant).abs();
+    found
+        .iter()
+        .filter(|(there, _)| at_once(*there, instant))
+        .min_by(|(one, _), (other, _)| apart(*one).total_cmp(&apart(*other)))
+}
+
 /// The corners of the audible operators' mirrors inside the sample from an
 /// instant, each with its operator's index, from their states at its start.
 fn mirrored(rig: &Rig, mirrors: &[Option<Mirror>], from: Instant, keys: &Keys) -> Vec<(usize, Corner)> {
@@ -1113,7 +1129,7 @@ fn a_voice_s_jumps_inside_its_samples_follow_the_laws_that_it_composes() {
                     Normalization::None | Normalization::SqrtCount => 1.0,
                 };
                 let expected: [f64; 3] = core::array::from_fn(|part| (after[part] - before[part]) / count);
-                let got = found.iter().find(|(there, _)| *there == instant);
+                let got = nearest(&found, instant);
                 if expected.iter().all(|&part| part == 0.0) {
                     assert!(got.is_none(), "{} at {}: a jump where none is", scenario.name, n);
                     still += 1;
@@ -1450,15 +1466,15 @@ fn a_voice_s_jumps_where_its_rates_key_moves_follow_the_laws_that_it_composes() 
             let mut instants: Vec<Instant> = corners.iter().map(|(_, corner)| corner.at).collect();
             instants.extend(turns.iter().map(|(at, _)| *at));
             instants.sort_by(|one, other| one.partial_cmp(other).expect("instants"));
-            instants.dedup();
+            // Corners that lie at once, such as those of two operators where the key passes one
+            // of ρ's, may be found at one instant or at several.
             let mut matched = 0;
-            for instant in instants {
-                let group: Vec<_> = corners
-                    .iter()
-                    .filter(|(_, corner)| corner.at == instant)
-                    .copied()
-                    .collect();
-                let turn = turns.iter().find(|(at, _)| *at == instant).map(|(_, turn)| *turn);
+            for lying in instants.chunk_by(|one, other| at_once(*one, *other)) {
+                let of = |at: Instant| lying.iter().any(|&instant| at_once(at, instant));
+                let group: Vec<_> = corners.iter().filter(|(_, corner)| of(corner.at)).copied().collect();
+                let turn = turns.iter().find(|(at, _)| of(*at)).map(|(_, turn)| *turn);
+                let jumps: Vec<_> = found.iter().filter(|(there, _)| of(*there)).collect();
+                let instant = jumps.first().map_or(lying[0], |(there, _)| *there);
                 let moving = turn.map_or_else(
                     || {
                         let limit = rig.configuration.max_pieces;
@@ -1468,22 +1484,31 @@ fn a_voice_s_jumps_where_its_rates_key_moves_follow_the_laws_that_it_composes() 
                 );
                 let [(before, low), (after, high)] = driven.sides(&rig, &mut voice, (from, instant), &group, moving);
                 let expected: [f64; 3] = core::array::from_fn(|part| after[part] - before[part]);
-                let bounds: [f64; 3] = core::array::from_fn(|part| 16.0 * U * (low[part] + high[part]));
+                // Between the instants the output moves by less than a hundred times its
+                // terms a sample.
+                let spread = lying.iter().map(|at| at.samples_since(instant).abs());
+                let slack = 100.0_f64.mul_add(spread.fold(0.0, MinMax::at_least), 16.0 * U);
+                let bounds: [f64; 3] = core::array::from_fn(|part| slack * (low[part] + high[part]));
                 let what = format!("{} at {instant:?}", scenario.name);
-                let Some(&(_, jump)) = found.iter().find(|(there, _)| *there == instant) else {
+                if jumps.is_empty() {
                     let within = expected.iter().zip(bounds).all(|(part, bound)| part.abs() <= bound);
                     assert!(within, "{what}: no jump, but {expected:?}");
                     continue;
-                };
-                worst = worst.at_least(jump_within(jump, expected, bounds, &what));
+                }
+                let sum = jumps.iter().fold(Jet::default(), |sum, (_, jump)| Jet {
+                    value: sum.value + jump.value,
+                    slope: sum.slope + jump.slope,
+                    curvature: sum.curvature + jump.curvature,
+                });
+                worst = worst.at_least(jump_within(sum, expected, bounds, &what));
                 counts[match (group.is_empty(), turn) {
                     (false, None) => 0,
                     (false, Some(_)) => 1,
                     (true, Some(turn)) if !turn.split.step => 2,
                     (true, _) => 3,
                 }] += 1;
-                whole += u32::from(instant == at);
-                matched += 1;
+                whole += u32::from(at_once(instant, at));
+                matched += jumps.len();
             }
             assert_eq!(
                 matched,
@@ -1755,7 +1780,11 @@ fn checked_jump(
     key: f64,
     what: &str,
 ) -> (usize, f64) {
-    let got = voice.found().iter().find(|(there, _)| *there == instant).copied();
+    let got = voice
+        .found()
+        .iter()
+        .find(|(there, _)| at_once(*there, instant))
+        .copied();
     let mut values = [(0.0, 0.0); 6];
     voice.within(instant.samples_since(from), &mut values, &rig.context());
     let sides = [discontinuity.before, discontinuity.after];
@@ -1825,7 +1854,11 @@ fn checked_bend(
     inputs[0] = ([theta; 2], levels);
     let [(before, low), (after, high)] = composed(32, &inputs);
     let expected: [f64; 3] = core::array::from_fn(|part| after[part] - before[part]);
-    let got = voice.found().iter().find(|(there, _)| *there == instant).copied();
+    let got = voice
+        .found()
+        .iter()
+        .find(|(there, _)| at_once(*there, instant))
+        .copied();
     let (_, jump) = got.unwrap_or_else(|| panic!("{what}: no jump at {instant:?}"));
     // The voice takes T at the key there, which rounds within 8u of its parts and
     // moves the gain by that times O's slope in the key and ln 2/256.
@@ -2372,7 +2405,11 @@ fn a_voice_s_jumps_where_its_amplitude_modulation_bends_or_jumps_follow_the_laws
                     let speed = frequency(ratio, constant(&rig, 60.0, 0) + pitch);
                     let values = (values[0].0, level.expect("a level"), speed);
                     let (expected, magnitudes) = tremolo_jump(&rig, values, tremor.sides, tremor.above);
-                    let got = voice.found().iter().find(|(there, _)| *there == tremor.at).copied();
+                    let got = voice
+                        .found()
+                        .iter()
+                        .find(|(there, _)| at_once(*there, tremor.at))
+                        .copied();
                     if expected.iter().all(|&part| part == 0.0) {
                         assert!(got.is_none(), "{name} at {:?}: a jump where none is", tremor.at);
                         continue;
@@ -2465,7 +2502,7 @@ fn switches_scenario(glide: f64, acts: &[(u64, Act)]) -> (Vec<f64>, f64) {
                     terms[0].abs() + 2.0 * terms[1].abs() + others[1],
                     terms[2].abs() + 2.0 * terms[3].abs() + others[2],
                 ];
-                let got = voice.found().iter().find(|(there, _)| *there == end).copied();
+                let got = nearest(voice.found(), end).copied();
                 let (_, jump) = got.unwrap_or_else(|| panic!("no jump at {end:?}"));
                 let bounds = magnitudes.map(|magnitude| 16.0 * U * magnitude);
                 let what = format!("the ramp's end at {end:?}");
@@ -2672,7 +2709,7 @@ fn level_end_within(
         terms[1].abs() + 2.0 * terms[2].abs() + others[1],
         terms[3].abs() + terms[4].abs() + 2.0 * terms[5].abs() + others[2],
     ];
-    let got = voice.found().iter().find(|(there, _)| *there == end).copied();
+    let got = nearest(voice.found(), end).copied();
     let (_, jump) = got.unwrap_or_else(|| panic!("no jump at {end:?}"));
     let bounds = magnitudes.map(|magnitude| 16.0 * U * magnitude);
     jump_within(jump, expected, bounds, &format!("the ramp's end at {end:?}"))
@@ -2697,7 +2734,7 @@ fn fade_end_within(
     let magnitude = [0, 1].map(|part| terms[0][part].abs() + terms[1][part].abs());
     let expected = [0.0, sum[0] / glide, 2.0 * sum[1] / glide];
     let bounds = [0.0, 2.0 * magnitude[0] / glide, 4.0 * magnitude[1] / glide].map(|m| 16.0 * U * m);
-    let got = voice.found().iter().find(|(there, _)| *there == end).copied();
+    let got = nearest(voice.found(), end).copied();
     let (_, jump) = got.unwrap_or_else(|| panic!("no jump at {end:?}"));
     jump_within(jump, expected, bounds, &format!("the fade's end at {end:?}"))
 }
@@ -3474,7 +3511,7 @@ fn checked_changes(
         let algorithm = if algorithm == 6 { 32 } else { 1 };
         let [(before, low), (after, high)] = composed(algorithm, &inputs);
         let expected: [f64; 3] = core::array::from_fn(|part| after[part] - before[part]);
-        let got = found.iter().find(|(there, _)| *there == at);
+        let got = nearest(&found, at);
         if expected.iter().all(|&part| part == 0.0) {
             assert!(got.is_none(), "{name} at {at:?}: a jump where none is");
             continue;
@@ -4549,7 +4586,11 @@ fn a_voice_goes_on_by_the_last_of_the_bends_of_its_offset_at_one_instant() {
                 sides[1].pitch += 1e-12;
                 let inputs: Vec<Operating> = (0..6).map(|k| pitched(&rig, k, values[k].0, 15.0, sides)).collect();
                 let [(before, low), (after, high)] = composed(32, &inputs);
-                let (_, jump) = voice.found().iter().find(|(there, _)| *there == at).expect("a jump");
+                let (_, jump) = voice
+                    .found()
+                    .iter()
+                    .find(|(there, _)| at_once(*there, at))
+                    .expect("a jump");
                 let (slope, size) = (after[1] - before[1], low[1] + high[1]);
                 assert!(
                     (jump.slope - slope).abs() <= 1e-9 * size,
