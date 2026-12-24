@@ -27,13 +27,48 @@
 use keptone_math::MinMax;
 
 use super::{Context, State, filled, glide, increment, rates_keys, signals};
-use crate::binary64::{finite, floor_count, same};
+use crate::binary64::{count_f64, finite, floor_count, same};
 use crate::configuration::ScalingKey;
 use crate::control::{kept, lowering, meeting_fade, modulation, trembles};
 use crate::eg::end_level;
-use crate::level::gain;
+use crate::graph::evaluation::{Rows, Substep};
+use crate::level::{self, gain};
 use crate::pieces::{self, Keys, Parts, reaching, until_split};
+use crate::pitch::phase::Phase;
 use crate::time::Instant;
+
+/// The most samples that a voice is taken over at once ([`Steady::run_over`]): enough
+/// that what a run costs beside its samples is small, and few enough that its rows
+/// stay in the processor's nearest cache.
+pub(crate) const RUN: usize = 64;
+
+/// What a run of samples is worked on, which every voice of an engine can share: its
+/// operators' rows, and room for their phases and their gains.
+#[derive(Debug, Clone)]
+pub(crate) struct Bench {
+    /// The operators' rows.
+    pub(super) rows: Rows,
+    /// Each operator's phases at the starts of the run's samples, an operator's after
+    /// another's, [`RUN`] each.
+    pub(super) starts: Vec<Phase>,
+    /// What the LFO takes from a level at a sensitivity at each sample.
+    lowered: Vec<f64>,
+    /// Whether an operator sounds at each sample.
+    sounds: Vec<bool>,
+}
+
+impl Bench {
+    /// Room for a voice of so many operators over [`RUN`] samples, none where the
+    /// memory cannot be had.
+    pub(crate) fn new(operators: usize) -> Option<Self> {
+        Some(Self {
+            rows: Rows::new(operators, RUN)?,
+            starts: filled(operators.checked_mul(RUN)?, Phase::ZERO)?,
+            lowered: filled(RUN, 0.0)?,
+            sounds: filled(RUN, false)?,
+        })
+    }
+}
 
 /// How an operator's gain follows from its level in a steady stretch.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,8 +99,8 @@ pub(super) struct Steady {
     /// and the highest of them.
     constants: Vec<f64>,
     highest: f64,
-    /// Each operator's increment over the stretch's first sample, and over each of
-    /// them where the pitch holds still, by its index.
+    /// Each operator's increment over each sample where the pitch holds still, by its
+    /// index, and else over the last one that was taken by itself.
     steps: Vec<f64>,
     /// How each operator's gain follows, by its index.
     operators: Vec<Even>,
@@ -74,12 +109,17 @@ pub(super) struct Steady {
     at: Option<u64>,
     /// Their θ and g there.
     values: Vec<(f64, f64)>,
+    /// Each operator's increments from a sample's start to its substeps' instants, an
+    /// operator's after another's, by the instants' indices, and the count of substeps
+    /// whose instants they lie at, 0 where they are not every sample's.
+    strides: Vec<f64>,
+    strided: Vec<u64>,
 }
 
 impl Steady {
     /// Room for a voice of so many operators, or none where the memory cannot be
     /// had.
-    pub(super) fn new(operators: usize) -> Option<Self> {
+    pub(super) fn new(operators: usize, steps: u64) -> Option<Self> {
         let even = Even {
             offset: None,
             lowered: None,
@@ -96,6 +136,8 @@ impl Steady {
             operators: filled(operators, even)?,
             at: None,
             values: filled(operators, (0.0, 0.0))?,
+            strides: filled(operators.checked_mul(usize::try_from(steps).ok()?)?, 0.0)?,
+            strided: filled(operators, 0)?,
         })
     }
 
@@ -221,6 +263,7 @@ impl Steady {
         }
         self.until = until;
         self.changes = context.changes;
+        self.strided.fill(0);
         self.moves = moves;
         self.highest = moving.highest;
         for (k, compiled) in patch.operators.iter().enumerate() {
@@ -258,33 +301,24 @@ impl Steady {
     ) {
         let (patch, configuration) = (context.patch, context.configuration);
         let count = patch.operators.len();
-        // What the state keeps of a sample's start: from the stretch's second sample
-        // on, the phases alone differ from the sample before.
         if self.at.is_none() {
-            state.saved[..count].copy_from_slice(&state.operators[..count]);
-            state.saved_motion = state.motion;
-            for (operator, &step) in state.operators.iter_mut().zip(&self.steps) {
-                operator.step = step;
-            }
+            Self::enter(state, count);
         }
         state.from = from;
         if self.moves {
-            let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
-            pieces::sample(parts, from, &signals(state.motion, lfo, context, self.highest));
-            let given = patch.operators.iter().zip(&self.constants);
-            for (operator, (compiled, &constant)) in state.operators.iter_mut().zip(given) {
-                operator.step = increment(parts, compiled, constant, configuration.sample_rate);
-            }
+            self.move_on(state, parts, from, context);
         }
-        for (operator, saved) in state.operators.iter_mut().zip(&mut state.saved).take(count) {
-            saved.phase = operator.phase;
-            operator.phase.advance(operator.step);
+        let operators = state.operators.iter_mut().zip(&mut state.saved);
+        for ((operator, saved), &step) in operators.zip(&self.steps).take(count) {
+            (saved.phase, saved.step) = (operator.phase, operator.step);
+            operator.step = step;
+            operator.phase.advance(step);
         }
         let end = end_level(configuration.end_db);
         // What the LFO leaves an operator there, once for all of them, and what
         // that takes from a level at a sensitivity, once for those that have the
         // sensitivity of the one before.
-        let mut trembling = None;
+        let mut left = None;
         let mut last: Option<(f64, f64)> = None;
         for (k, compiled) in patch.operators.iter().enumerate() {
             let even = self.operators[k];
@@ -292,11 +326,7 @@ impl Steady {
                 (Some(gain), _) => gain,
                 (None, Some(lowered)) => Self::gain(k, even, lowered, state, to, end),
                 (None, None) => {
-                    let kept = *trembling.get_or_insert_with(|| {
-                        let lfo = state.lfo(context);
-                        let depth = modulation(patch.lfo.amplitude_depth, lfo.fade(to), context.amplitude_controllers);
-                        kept(context.bias, depth, lfo.wave(to, patch.lfo.wave))
-                    });
+                    let kept = *left.get_or_insert_with(|| trembling(state, to, context));
                     let sensitivity = compiled.amplitude_sensitivity;
                     let lowered = match last {
                         Some((other, lowered)) if same(other, sensitivity) => lowered,
@@ -310,4 +340,199 @@ impl Steady {
         }
         self.at = Some(to.sample());
     }
+
+    /// How many samples of the stretch follow an instant.
+    pub(super) const fn left(&self, from: Instant, context: &Context<'_>) -> u64 {
+        if self.holds(from, context) {
+            self.until - from.sample()
+        } else {
+            0
+        }
+    }
+
+    /// Runs the voice's operators over `count` samples of the stretch from an instant,
+    /// as [`Steady::run`] does over each of them: their θ and g into the bench's rows,
+    /// those at the instant itself at entry 0. What the state and the stretch keep is
+    /// then what the last of the samples leaves.
+    pub(super) fn run_over(
+        &mut self,
+        state: &mut State,
+        parts: &mut Parts,
+        bench: &mut Bench,
+        (from, count): (Instant, usize),
+        context: &Context<'_>,
+    ) {
+        let operators = context.patch.operators.len();
+        if self.at.is_none() {
+            for k in 0..operators {
+                self.values[k] = state.value(k, &state.operators[k], from, state.motion, context);
+            }
+            Self::enter(state, operators);
+        }
+        for (k, &(turns, gain)) in self.values.iter().enumerate().take(operators) {
+            bench.rows.turns.row_mut(k)[0] = turns;
+            bench.rows.gains.row_mut(k)[0] = gain;
+        }
+        self.phases_over(state, parts, bench, (from, count), context);
+        self.gains_over(state, bench, (from, count), context);
+        for (k, value) in self.values.iter_mut().enumerate().take(operators) {
+            *value = (bench.rows.turns.row(k)[count], bench.rows.gains.row(k)[count]);
+        }
+        state.from = later(from, count - 1);
+        self.at = Some(later(from, count).sample());
+    }
+
+    /// What the state keeps from the stretch's first sample on: the operators as they
+    /// are at its start, of which the phases and the increments alone then differ from a
+    /// sample's start to the next.
+    fn enter(state: &mut State, operators: usize) {
+        state.saved[..operators].copy_from_slice(&state.operators[..operators]);
+        state.saved_motion = state.motion;
+    }
+
+    /// The operators' phases over a run of samples from an instant, their θ into the
+    /// rows from entry 1 on, and the phases at each sample's start beside them.
+    fn phases_over(
+        &mut self,
+        state: &mut State,
+        parts: &mut Parts,
+        bench: &mut Bench,
+        (from, count): (Instant, usize),
+        context: &Context<'_>,
+    ) {
+        for j in 1..=count {
+            if self.moves {
+                self.move_on(state, parts, later(from, j - 1), context);
+            }
+            let operators = state.operators.iter_mut().zip(&mut state.saved).zip(&self.steps);
+            for (k, ((operator, saved), &step)) in operators.enumerate().take(context.patch.operators.len()) {
+                (saved.phase, saved.step) = (operator.phase, operator.step);
+                bench.starts[k * RUN + j - 1] = operator.phase;
+                operator.step = step;
+                operator.phase.advance(step);
+                bench.rows.turns.row_mut(k)[j] = operator.phase.turns();
+            }
+        }
+    }
+
+    /// The operators' increments over the sample from an instant, whose one piece gives
+    /// them where the pitch moves.
+    fn move_on(&mut self, state: &State, parts: &mut Parts, from: Instant, context: &Context<'_>) {
+        let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
+        pieces::sample(parts, from, &signals(state.motion, lfo, context, self.highest));
+        let given = context.patch.operators.iter().zip(&self.constants);
+        for (step, (compiled, &constant)) in self.steps.iter_mut().zip(given) {
+            *step = increment(parts, compiled, constant, context.configuration.sample_rate);
+        }
+    }
+
+    /// The operators' gains at the instants of a run of samples from an instant, into
+    /// the rows from entry 1 on.
+    fn gains_over(&self, state: &State, bench: &mut Bench, (from, count): (Instant, usize), context: &Context<'_>) {
+        let Bench {
+            rows, lowered, sounds, ..
+        } = bench;
+        let configuration = context.configuration;
+        let end = end_level(configuration.end_db);
+        // The sensitivity at which `lowered` holds what the LFO takes from a level.
+        let mut lowered_at: Option<f64> = None;
+        for (k, compiled) in context.patch.operators.iter().enumerate() {
+            let even = self.operators[k];
+            let gains = &mut rows.gains.row_mut(k)[1..=count];
+            if let Some(gain) = even.gain {
+                gains.fill(gain);
+                continue;
+            }
+            let sensitivity = compiled.amplitude_sensitivity;
+            if even.lowered.is_none() && !lowered_at.is_some_and(|last| same(last, sensitivity)) {
+                for (j, lowered) in lowered.iter_mut().enumerate().take(count) {
+                    let kept = trembling(state, later(from, j + 1), context);
+                    *lowered = lowering(configuration.am_max_steps, sensitivity, kept);
+                }
+                lowered_at = Some(sensitivity);
+            }
+            let operator = &state.operators[k];
+            for (j, gain) in gains.iter_mut().enumerate() {
+                let level = even
+                    .offset
+                    .and_then(|offset| operator.envelope.level(later(from, j + 1), offset));
+                let level = level.filter(|&level| level >= end);
+                sounds[j] = level.is_some();
+                *gain = level.map_or(0.0, |level| finite(level - even.lowered.unwrap_or(lowered[j])));
+            }
+            level::gains(gains);
+            let factor = if operator.switch.on { 1.0 } else { 0.0 };
+            for (gain, &sounds) in gains.iter_mut().zip(sounds.iter()) {
+                *gain = if sounds { finite(*gain * factor) } else { 0.0 };
+            }
+        }
+    }
+
+    /// The θ and g of a stage's operators at a substep's instant inside a sample of the
+    /// last run from an instant, in the stage's order, as [`State::within_of`] gives
+    /// them, `starts` the phases at the samples' starts that the run left: each phase
+    /// from the sample's start by its increment over the part of the sample up to there,
+    /// which is every sample's where the pitch holds still, and each gain from its level
+    /// there.
+    pub(super) fn within(
+        &mut self,
+        state: &State,
+        (parts, starts): (&mut Parts, &[Phase]),
+        (from, substep): (Instant, Substep),
+        order: &[usize],
+        out: &mut [(f64, f64)],
+        context: &Context<'_>,
+    ) {
+        let configuration = context.configuration;
+        let start = later(from, substep.sample - 1);
+        let samples = |index: u64| count_f64(index) / count_f64(substep.count);
+        let room = self.strides.len() / self.strided.len().max(1);
+        let place = |k: usize, index: u64| k * room + usize::try_from(index).unwrap_or(0);
+        if self.moves || order.iter().any(|&k| self.strided[k] != substep.count) {
+            let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
+            let moving = signals(state.motion, lfo, context, self.highest);
+            let taken = if self.moves {
+                substep.index..=substep.index
+            } else {
+                1..=substep.count - 1
+            };
+            for index in taken {
+                pieces::span(parts, start, samples(index), &moving);
+                for &k in order {
+                    let compiled = &context.patch.operators[k];
+                    self.strides[place(k, index)] =
+                        increment(parts, compiled, self.constants[k], configuration.sample_rate);
+                }
+            }
+            for &k in order {
+                self.strided[k] = substep.count;
+            }
+        }
+        let at = start.after(samples(substep.index)).unwrap_or(start);
+        for (&k, slot) in order.iter().zip(out) {
+            let even = self.operators[k];
+            let mut phase = starts[k * RUN + substep.sample - 1];
+            phase.advance(self.strides[place(k, substep.index)]);
+            let gain = even.gain.unwrap_or_else(|| {
+                let lowered = even.lowered.unwrap_or_else(|| {
+                    let sensitivity = context.patch.operators[k].amplitude_sensitivity;
+                    lowering(configuration.am_max_steps, sensitivity, trembling(state, at, context))
+                });
+                Self::gain(k, even, lowered, state, at, end_level(configuration.end_db))
+            });
+            *slot = (phase.turns(), gain);
+        }
+    }
+}
+
+/// A sample's instant so many samples after another's.
+pub(super) fn later(at: Instant, samples: usize) -> Instant {
+    Instant::at(at.sample().saturating_add(u64::try_from(samples).unwrap_or(u64::MAX)))
+}
+
+/// What the LFO leaves an operator at an instant (MATH §7.2, [`kept`]).
+fn trembling(state: &State, at: Instant, context: &Context<'_>) -> f64 {
+    let (lfo, patch) = (state.lfo(context), context.patch);
+    let depth = modulation(patch.lfo.amplitude_depth, lfo.fade(at), context.amplitude_controllers);
+    kept(context.bias, depth, lfo.wave(at, patch.lfo.wave))
 }

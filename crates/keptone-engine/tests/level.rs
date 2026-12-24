@@ -19,7 +19,7 @@ use core::f64::consts::LN_2;
 
 use keptone_engine::jet::Jet;
 use keptone_engine::level::{
-    FULL_SCALE, Grade, HIGHEST_OFFSET, OffsetLaw, Scaling, Side, curve, distance, envelope, gain, group,
+    FULL_SCALE, Grade, HIGHEST_OFFSET, OffsetLaw, Scaling, Side, curve, distance, envelope, gain, gains, group,
     keyboard_scaling, offset, scaling_curve, total, velocity_offset,
 };
 use keptone_math::{MinMax, exp2, log2};
@@ -116,6 +116,41 @@ fn the_total_level_and_the_gain_within_their_bounds() {
         |x, t| U * ((x[0] + x[1]).abs() + t.abs()),
     );
     check("gain", |x| gain(x[0]), |_, g| 1.86 * U * g + SUBNORMAL);
+}
+
+/// Many levels at once, in slices of every length up to 70: those within the reach of the
+/// vectors by themselves, and each beside others further out.
+#[test]
+fn the_gains_of_many_levels_within_the_same_bound() {
+    let references = references("gain");
+    let near = |numbers: &&Vec<f64>| numbers[0].abs() <= 256_000.0;
+    let mut worst = 0.0_f64;
+    for (what, taken) in [
+        ("near", references.iter().filter(near).collect::<Vec<_>>()),
+        ("all", references.iter().collect()),
+    ] {
+        assert!(taken.len() > 700, "{what}: {}", taken.len());
+        let mut left = &taken[..];
+        let mut length = 0;
+        while !left.is_empty() {
+            length = (length + 1) % 71;
+            let (now, later) = left.split_at(length.min(left.len()));
+            left = later;
+            let mut given: Vec<f64> = now.iter().map(|numbers| numbers[0]).collect();
+            gains(&mut given);
+            for (&given, numbers) in given.iter().zip(now) {
+                let limit = 1.86f64.mul_add(U * numbers[1], SUBNORMAL) * SECOND_ORDER;
+                let e = error(given, numbers[1], numbers[2]);
+                assert!(
+                    e <= limit,
+                    "{what}, {:e}: {given:e}, error {e:e} > {limit:e}",
+                    numbers[0]
+                );
+                worst = worst.at_least(e / limit);
+            }
+        }
+    }
+    println!("the gains of many levels: the worst error {worst:.3} of its bound");
 }
 
 #[test]

@@ -36,6 +36,8 @@
 //! (`scripts/evaluation_references.py`), within the bounds that the functions
 //! here and in `crate::feedback` document.
 
+mod run;
+
 use std::f64::consts::TAU;
 
 use keptone_math::adaa;
@@ -51,6 +53,8 @@ use crate::configuration::{Feedback, FeedbackModel};
 use crate::feedback::{self, Band, Fed};
 use crate::jet::Jet;
 use crate::pieces::copied;
+
+pub use run::{Matrix, Rows, Substep};
 
 /// A feedback stage's lag of the relaxation over an engine sample (MATH §9.6):
 /// τ, at the larger of the stage's loop gains' magnitudes at the sample's two
@@ -953,18 +957,24 @@ impl Plan {
             Stage::Operator(_) | Stage::Silent(_) => None,
         });
         for (stage, lag) in stages.zip(lags.iter_mut()) {
-            let ends = [start, end].map(|at| self.gain(stage, |k| at[k].1).abs());
-            let largest = ends[0].at_least(ends[1]);
-            let tau = feedback::lag(largest, settings.relaxation_onset, settings.tau_s);
-            let steps = if tau > 0.0 {
-                feedback::substeps(largest, tau, sample_rate, settings.max_substeps)
-                    .max(1)
-                    .saturating_mul(settings.substep_factor.max(1))
-            } else {
-                0
-            };
-            *lag = Lag { tau, steps };
+            *lag = self.lag(stage, start, end, settings, sample_rate);
         }
+    }
+
+    /// A feedback stage's lag over an engine sample ([`Plan::lags`]).
+    fn lag(
+        &self,
+        stage: &Loop,
+        start: &[(f64, f64)],
+        end: &[(f64, f64)],
+        settings: &Feedback,
+        sample_rate: f64,
+    ) -> Lag {
+        lag_between(
+            [start, end].map(|at| self.gain(stage, |k| at[k].1).abs()),
+            settings,
+            sample_rate,
+        )
     }
 
     /// The lags of the relaxation over an engine sample (MATH §9.6, §9.7),
@@ -994,28 +1004,18 @@ impl Plan {
         if settings.model != FeedbackModel::Relaxation || !held || !recorded {
             return;
         }
-        let Memory {
-            lagged,
-            fresh,
-            lagging,
-            scratch,
-            slopes,
-            from,
-            to,
-            ..
-        } = memory;
         let stages = self.stages.iter().filter_map(|stage| match stage {
             Stage::Feedback(stage) => Some(stage),
             Stage::Operator(_) | Stage::Silent(_) => None,
         });
         let mut first = 0_usize;
         for (n, stage) in stages.enumerate() {
-            let Some(&Lag { tau, steps }) = sampled.lags.get(n) else {
+            let Some(&lag) = sampled.lags.get(n) else {
                 return;
             };
             let order = self.order(stage);
             // Its operators' values at its substeps' instants.
-            let span = usize::try_from(steps.saturating_sub(1))
+            let span = usize::try_from(lag.steps.saturating_sub(1))
                 .ok()
                 .and_then(|instants| instants.checked_mul(order.len()));
             let Some(last) = span.and_then(|span| first.checked_add(span)) else {
@@ -1025,33 +1025,80 @@ impl Plan {
                 return;
             };
             first = last;
-            let entered = stage.to;
-            if fresh[entered] {
-                continue;
-            }
-            lagging[entered] = tau > 0.0;
-            if tau <= 0.0 {
-                continue;
-            }
-            let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
-            scratch[..count].copy_from_slice(&before[..count]);
-            from[..count].copy_from_slice(&sampled.start[..count]);
-            let mut value = lagged[entered];
             let mut instants = values.chunks_exact(order.len().max(1));
-            for j in 1..=steps {
-                if j >= steps {
-                    to[..count].copy_from_slice(&sampled.end[..count]);
-                } else if let Some(instant) = instants.next() {
-                    // The stage's own operators alone: the others are not read.
-                    for (&k, &value) in order.iter().zip(instant) {
-                        to[k] = value;
+            self.integrate_stage(
+                stage,
+                memory,
+                lag,
+                [sampled.start, sampled.end],
+                before,
+                (settings, sample_rate),
+                |_, _, out| {
+                    if let Some(instant) = instants.next() {
+                        out[..instant.len()].copy_from_slice(instant);
                     }
-                }
-                value = self.relaxed(stage, (value, a), [from, to], settings, scratch, slopes);
-                core::mem::swap(from, to);
-            }
-            lagged[entered] = value;
+                },
+            );
         }
+    }
+
+    /// A feedback stage's Y taken over an engine sample ([`Plan::integrate`]) from
+    /// the operators' θ and g at its two ends and their outputs at its start, by its
+    /// lag there; its operators' θ and g at the i-th of its substeps' instants, i
+    /// from 1 on, given in their order by `within`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a stage's integration takes all that it depends on"
+    )]
+    fn integrate_stage(
+        &self,
+        stage: &Loop,
+        memory: &mut Memory,
+        Lag { tau, steps }: Lag,
+        [start, end]: [&[(f64, f64)]; 2],
+        before: &[f64],
+        (settings, sample_rate): (&Feedback, f64),
+        mut within: impl FnMut(u64, &[usize], &mut [(f64, f64)]),
+    ) {
+        let count = self.operators();
+        let Memory {
+            lagged,
+            fresh,
+            lagging,
+            scratch,
+            slopes,
+            from,
+            to,
+            instant,
+            ..
+        } = memory;
+        let entered = stage.to;
+        if fresh[entered] {
+            return;
+        }
+        lagging[entered] = tau > 0.0;
+        if tau <= 0.0 {
+            return;
+        }
+        let order = self.order(stage);
+        let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
+        scratch[..count].copy_from_slice(&before[..count]);
+        from[..count].copy_from_slice(&start[..count]);
+        let mut value = lagged[entered];
+        for j in 1..=steps {
+            if j >= steps {
+                to[..count].copy_from_slice(&end[..count]);
+            } else {
+                // The stage's own operators alone: the others are not read.
+                within(j, order, &mut instant[..order.len()]);
+                for (&k, &value) in order.iter().zip(instant.iter()) {
+                    to[k] = value;
+                }
+            }
+            value = self.relaxed(stage, (value, a), [from, to], settings, scratch, slopes);
+            core::mem::swap(from, to);
+        }
+        lagged[entered] = value;
     }
 
     /// The relaxation's Y at the end of a substep (MATH §9.6) from its value at the
@@ -2479,6 +2526,21 @@ fn taken_from(history: &[(f64, f64)], depth: usize, pass: u64, input: &Taken) ->
     if input.averaged { averaged } else { point }
 }
 
+/// A feedback stage's lag over an engine sample ([`Plan::lags`]) from the magnitudes of
+/// its loop gain at the sample's two ends.
+fn lag_between(ends: [f64; 2], settings: &Feedback, sample_rate: f64) -> Lag {
+    let largest = ends[0].at_least(ends[1]);
+    let tau = feedback::lag(largest, settings.relaxation_onset, settings.tau_s);
+    let steps = if tau > 0.0 {
+        feedback::substeps(largest, tau, sample_rate, settings.max_substeps)
+            .max(1)
+            .saturating_mul(settings.substep_factor.max(1))
+    } else {
+        0
+    };
+    Lag { tau, steps }
+}
+
 /// β = 2πκg of a self-loop at a gain, its magnitude held at `clamp` where
 /// one is given (MATH §9.1, §9.6).
 fn looped_beta(kappa: f64, gain: f64, clamp: Option<f64>) -> f64 {
@@ -2636,6 +2698,8 @@ pub struct Memory {
     from: Vec<(f64, f64)>,
     /// At its end.
     to: Vec<(f64, f64)>,
+    /// A stage's operators' θ and g at a substep's instant, in its order.
+    instant: Vec<(f64, f64)>,
     /// The substeps of the last sample taken for the jets inside it, and Y there
     /// ([`Plan::relax`]).
     reached: Vec<(u64, f64)>,
@@ -2696,6 +2760,7 @@ impl Memory {
             slopes: filled(operators, 0.0)?,
             from: filled(operators, (0.0, 0.0))?,
             to: filled(operators, (0.0, 0.0))?,
+            instant: filled(operators, (0.0, 0.0))?,
             reached: filled(operators, (0, 0.0))?,
             inside: filled(operators, None)?,
             mu: filled(operators.checked_mul(2)?, 0.0)?,
@@ -2729,6 +2794,7 @@ impl Memory {
             slopes: _,
             from: _,
             to: _,
+            instant: _,
             reached,
             inside,
             mu,

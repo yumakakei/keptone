@@ -35,8 +35,8 @@ fn number<const MAX: u8>(random: &mut Random, least: u64) -> Parameter<MAX> {
 }
 
 /// A part whose voice is drawn on the DX7's scales: envelopes that move fast and
-/// slowly, reach their targets, wait and hold, any algorithm and feedback, and an
-/// LFO that moves the amplitude, the pitch or neither.
+/// slowly, reach their targets, wait and hold, any algorithm, any feedback or one below
+/// its scale, and an LFO that moves the amplitude, the pitch or neither.
 pub fn part(random: &mut Random) -> Part {
     let mut part = Part::initial(true);
     let voice = &mut part.patch.voice;
@@ -47,6 +47,10 @@ pub fn part(random: &mut Random) -> Part {
     } else {
         value([0.0, 1.0, 2.6, 3.0][random.index(4)])
     };
+    if random.one_in(5) {
+        // Below its scale, whose loop gain is negative (MATH §9.1).
+        voice.feedback = value([-1.0, -16.0][random.index(2)] * voice.feedback.get());
+    }
     voice.oscillator_sync = random.one_in(2);
     let curves = [
         Curve::NegativeLinear,
@@ -186,6 +190,11 @@ pub fn settings(random: &mut Random) -> Settings {
     }
     if random.one_in(3) {
         set("feedback.series_beta_max", Value::Number(0.0));
+    }
+    if random.one_in(3) {
+        // Silence that sets the feedback's states to 0 within a note, and no flush.
+        set("engine.idle_s", Value::Number([0.0, 0.0001, 0.004][random.index(3)]));
+        set("engine.flush_below", Value::Number([0.0, 1.0e-3][random.index(2)]));
     }
     set("voice.count", Value::Integer(1 + random.below(4)));
     settings

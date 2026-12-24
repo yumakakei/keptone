@@ -22,7 +22,7 @@
 
 use core::f64::consts::LOG2_E;
 
-use keptone_math::{MinMax, exp2, log2};
+use keptone_math::{MinMax, exp2, lanes, log2};
 use keptone_model::voice::Curve;
 
 use crate::binary64::{finite, scaled, split};
@@ -751,4 +751,26 @@ pub fn total(envelope: f64, offset: f64) -> f64 {
 pub fn gain(level: f64) -> f64 {
     let (whole, part) = split(level / 256.0);
     scaled(exp2(part), whole - 14.0)
+}
+
+/// The gain at each of many levels ([`gain`]), the levels side by side
+/// (`keptone_math::lanes`): 2^(T/256)·2⁻¹⁴, the quotient and the product exact, within
+/// the bound of [`gain`], for levels within ±256 000, far beyond any that sounds; where
+/// one of them lies further out every level takes [`gain`].
+pub fn gains(levels: &mut [f64]) {
+    /// 2⁻¹⁴.
+    const FULL_SCALE_GAIN: f64 = 1.0 / 16_384.0;
+    if !levels.iter().all(|level| (-256_000.0..=256_000.0).contains(level)) {
+        for level in levels {
+            *level = gain(*level);
+        }
+        return;
+    }
+    for level in levels.iter_mut() {
+        *level /= 256.0;
+    }
+    lanes::exp2(levels);
+    for level in levels {
+        *level *= FULL_SCALE_GAIN;
+    }
 }

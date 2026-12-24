@@ -58,7 +58,7 @@ use crate::configuration::{
 use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation, trembles};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, SILENT, Stage};
-use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Returned, Room, Sampled, Series};
+use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Returned, Room, Rows, Sampled, Series};
 use crate::jet::Jet;
 use crate::level::{Grade, OffsetLaw, gain};
 use crate::lfo::Lfo;
@@ -72,7 +72,8 @@ use crate::slide::{self, Slide, Slides};
 use crate::time::Instant;
 
 mod steady;
-use steady::Steady;
+pub(crate) use steady::{Bench, RUN};
+use steady::{Steady, later};
 
 /// A phase's increment a sample from which it is a whole number of turns at
 /// binary64's precision, 2⁵², at which a phase stands still (MATH §2.2).
@@ -1525,6 +1526,18 @@ fn faded_jet(start: Instant, at: Instant, glide: f64, before: Option<bool>) -> J
     }
 }
 
+/// What `output.carrier_normalization` divides a graph's sum by (MATH §8.2): 1, which
+/// leaves it as it is, or its carriers' count or that count's square root, switched off
+/// or not.
+fn divisor(plan: &Plan, normalization: Normalization) -> f64 {
+    let carriers = count_f64(u64::try_from(plan.carriers().len()).unwrap_or(u64::MAX));
+    match normalization {
+        Normalization::Count if carriers > 0.0 => carriers,
+        Normalization::SqrtCount if carriers > 0.0 => carriers.sqrt(),
+        Normalization::None | Normalization::Count | Normalization::SqrtCount => 1.0,
+    }
+}
+
 /// A voice's output as a jet at an instant from its carriers' sum's (MATH
 /// §10.10): divided by their count or its square root as
 /// `output.carrier_normalization` says, switched off or not, and times its
@@ -1537,12 +1550,7 @@ fn finished(
     at: Instant,
     context: &Context<'_>,
 ) -> Jet {
-    let carriers = count_f64(u64::try_from(plan.carriers().len()).unwrap_or(u64::MAX));
-    let normalized = match context.configuration.normalization {
-        Normalization::Count if carriers > 0.0 => sum / carriers,
-        Normalization::SqrtCount if carriers > 0.0 => sum / carriers.sqrt(),
-        Normalization::None | Normalization::Count | Normalization::SqrtCount => sum,
-    };
+    let normalized = sum / divisor(plan, context.configuration.normalization);
     match fading {
         Some(start) => normalized * faded_jet(start, at, glide(context), ending),
         None => normalized,
@@ -2915,7 +2923,7 @@ impl Voice {
             jets: filled(operators, Jet::ZERO)?,
             loops: Room::new(operators)?,
             discontinuities: Discontinuities::new(operators, max_pieces)?,
-            steady: Steady::new(operators)?,
+            steady: Steady::new(operators, steps)?,
         })
     }
 
@@ -3572,6 +3580,103 @@ impl Voice {
         }
     }
 
+    /// How many samples from its last evaluation's instant on it can take at once
+    /// ([`Voice::run`]): those left of a stretch in which nothing of its laws changes.
+    pub(crate) fn ahead(&self, from: Instant, context: &Context<'_>) -> u64 {
+        if self.evaluated == Some(from.sample()) {
+            self.steady.left(from, context)
+        } else {
+            0
+        }
+    }
+
+    /// Takes the samples after an instant at once, [`Voice::ahead`] and as many as `out`
+    /// and `silences` have room for and [`RUN`] at most, their outputs into the one and
+    /// whether it is silent at each ([`Voice::silent`]) into the other, and gives how
+    /// many they are, as [`Voice::advance`], [`Voice::output`] and [`Voice::flush`] take
+    /// them one after another.
+    pub(crate) fn run(
+        &mut self,
+        from: Instant,
+        bench: &mut Bench,
+        context: &Context<'_>,
+        (out, silences): (&mut [f64], &mut [bool]),
+    ) -> usize {
+        let configuration = context.configuration;
+        let ahead = usize::try_from(self.ahead(from, context)).unwrap_or(usize::MAX);
+        let count = ahead.min(out.len()).min(silences.len()).min(RUN);
+        if count == 0 {
+            return 0;
+        }
+        let operators = context.patch.operators.len();
+        for (k, &output) in self.outputs.iter().enumerate().take(operators) {
+            bench.rows.outputs.row_mut(k)[0] = output;
+        }
+        self.discontinuities.clear();
+        self.steady
+            .run_over(&mut self.state, &mut self.parts, bench, (from, count), context);
+        let Bench { rows, starts, .. } = bench;
+        self.frequencies_over(rows, (from, count), context);
+        let limit = (configuration.idle_s * configuration.sample_rate).ceil();
+        for (j, silence) in (1..=count).zip(silences.iter_mut()) {
+            *silence = (0..operators).all(|k| rows.gains.row(k)[j] == 0.0);
+            self.silent = if *silence { self.silent + 1.0 } else { 0.0 };
+            rows.idle[j] = *silence && self.silent >= limit;
+        }
+        let plan = &self.plans[self.evaluating];
+        plan.run(
+            &mut self.memory,
+            rows,
+            count,
+            (
+                &configuration.feedback,
+                configuration.sample_rate,
+                configuration.flush_below,
+            ),
+            context.series.map(|table| Kapteyn {
+                table,
+                room: &mut self.room,
+            }),
+            &mut |substep, order, inside| {
+                let (rooms, place) = ((&mut self.parts, &starts[..]), (from, substep));
+                self.steady.within(&self.state, rooms, place, order, inside, context);
+            },
+        );
+        let divisor = divisor(plan, configuration.normalization);
+        for (out, sum) in out.iter_mut().zip(&rows.sums[1..=count]) {
+            *out = sum / divisor;
+        }
+        for (k, output) in self.outputs.iter_mut().enumerate().take(operators) {
+            *output = rows.outputs.row(k)[count];
+        }
+        self.sounding = true;
+        self.record(later(from, count), context);
+        self.evaluated = self.recorded;
+        count
+    }
+
+    /// The frequencies over a run of samples from an instant, after which it stands, of
+    /// the self-loops that the series can take, into the rows from entry 1 on: those of
+    /// its record at the instant where the pitch holds still.
+    fn frequencies_over(&self, rows: &mut Rows, (from, count): (Instant, usize), context: &Context<'_>) {
+        if context.series.is_none() {
+            return;
+        }
+        let first = &self.records[self.slot(from)];
+        for (k, _) in self.plans[self.evaluating].series_operators() {
+            let frequencies = &mut rows.frequencies.row_mut(k)[1..=count];
+            if !self.steady.moves() {
+                frequencies.fill(first.frequencies[k]);
+                continue;
+            }
+            for (j, frequency) in frequencies.iter_mut().enumerate() {
+                *frequency = self
+                    .state
+                    .frequency_from(k, later(from, j + 1), self.state.motion, context);
+            }
+        }
+    }
+
     /// Integrates a sample as [`Voice::advance`] says, walking it: its pieces,
     /// its operators over them, and the discontinuities inside it.
     fn walk(&mut self, from: Instant, context: &Context<'_>) {
@@ -3794,15 +3899,10 @@ impl Voice {
         } else {
             self.silent = 0.0;
         }
-        let carriers = count_f64(u64::try_from(plan.carriers().len()).unwrap_or(u64::MAX));
-        let normalized = match configuration.normalization {
-            Normalization::Count if carriers > 0.0 => sum / carriers,
-            Normalization::SqrtCount if carriers > 0.0 => sum / carriers.sqrt(),
-            Normalization::None | Normalization::Count | Normalization::SqrtCount => sum,
-        };
+        let sum = sum / divisor(plan, configuration.normalization);
         match record.fading {
-            Some(start) => finite(normalized * faded(start, at, glide(context))),
-            None => normalized,
+            Some(start) => finite(sum * faded(start, at, glide(context))),
+            None => sum,
         }
     }
 

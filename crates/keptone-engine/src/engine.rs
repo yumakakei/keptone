@@ -66,7 +66,7 @@ use crate::portamento::{Glide, Glissando, Unit};
 use crate::random::Streams;
 use crate::resample::{Decimators, Design};
 use crate::time::Instant;
-use crate::voice::{Context, Note, Voice, faded};
+use crate::voice::{Bench, Context, Note, RUN, Voice, faded};
 
 mod slots;
 use slots::Slots;
@@ -220,6 +220,39 @@ impl Identity {
     }
 }
 
+/// What a slot's voice gives at samples to which it has been taken ahead of the engine
+/// ([`Voice::run`]).
+#[derive(Debug, Clone)]
+struct Ahead {
+    /// The first of the samples.
+    first: u64,
+    /// How many they are, 0 where the voice is at the engine's sample.
+    count: usize,
+    /// Its outputs there, with room for a run's.
+    outputs: Vec<f64>,
+    /// Whether it is silent at each of them (MATH §13.4).
+    silences: Vec<bool>,
+}
+
+impl Ahead {
+    /// Room for a run's samples, none taken, or [`Refusal::Memory`].
+    fn new() -> Result<Self, Refusal> {
+        Ok(Self {
+            first: 0,
+            count: 0,
+            outputs: zeros(RUN, 0.0)?,
+            silences: zeros(RUN, false)?,
+        })
+    }
+
+    /// The voice's output at a sample and whether it is silent there, none where the
+    /// voice has not been taken to it.
+    fn at(&self, sample: u64) -> Option<(f64, bool)> {
+        let index = usize::try_from(sample.checked_sub(self.first)?).ok()?;
+        (index < self.count).then(|| (self.outputs[index], self.silences[index]))
+    }
+}
+
 /// A part's slot (MATH §13.2): its voice, and what the part keeps of the note
 /// that the voice plays.
 #[derive(Debug, Clone)]
@@ -238,12 +271,14 @@ struct Slot {
     released: u64,
     /// Where another part took its voice, from which the voice fades out.
     fading: Option<Instant>,
+    /// What its voice gives ahead of the engine's sample.
+    ahead: Ahead,
 }
 
 impl Slot {
-    /// A slot whose voice has had no note.
-    const fn new(voice: Voice) -> Self {
-        Self {
+    /// A slot whose voice has had no note, or [`Refusal::Memory`].
+    fn new(voice: Voice) -> Result<Self, Refusal> {
+        Ok(Self {
             voice,
             identity: None,
             down: false,
@@ -251,7 +286,8 @@ impl Slot {
             started: 0,
             released: 0,
             fading: None,
-        }
+            ahead: Ahead::new()?,
+        })
     }
 
     /// Takes it back to [`Slot::new`]'s, from an instant on.
@@ -264,6 +300,7 @@ impl Slot {
             started,
             released,
             fading,
+            ahead,
         } = self;
         voice.reset(at);
         *identity = None;
@@ -272,6 +309,80 @@ impl Slot {
         *started = 0;
         *released = 0;
         *fading = None;
+        ahead.first = 0;
+        ahead.count = 0;
+    }
+
+    /// Its voice's part of its part's sum at a sample, taken from what it gives ahead
+    /// of the engine, to which it is taken now where it can be, up to a sample at most;
+    /// none where its voice has to take the sample by itself.
+    fn ahead(&mut self, at: Instant, last: u64, bench: &mut Bench, context: &Context<'_>) -> Option<Sum> {
+        let sample = at.sample();
+        if self.ahead.at(sample).is_none() {
+            let Ahead {
+                first,
+                count,
+                outputs,
+                silences,
+            } = &mut self.ahead;
+            let room = usize::try_from(last.checked_sub(sample)?.saturating_add(1)).unwrap_or(usize::MAX);
+            let room = room.min(outputs.len());
+            let from = Instant::at(sample.checked_sub(1)?);
+            *first = sample;
+            *count = self
+                .voice
+                .run(from, bench, context, (&mut outputs[..room], &mut silences[..room]));
+        }
+        let (value, silent) = self.ahead.at(sample)?;
+        Some(Sum {
+            value,
+            silent,
+            sounds: true,
+        })
+    }
+
+    /// Its voice integrates the sample that runs one engine sample from an instant, and
+    /// the residuals of the jumps that it finds inside it are added to its part's
+    /// (MATH §10.10), in their order.
+    fn advance(&mut self, from: Instant, residuals: &mut Residuals, entries: &mut [[f64; 3]], context: &Context<'_>) {
+        self.voice.advance(from, context);
+        for &(at, jumps) in self.voice.found() {
+            residuals.add(at, jumps, entries);
+        }
+    }
+
+    /// Ends its voice at an engine sample where the voice's note has ended there or
+    /// its fade has reached 0 (MATH §13.3); whether the pool counted it.
+    fn end(&mut self, at: Instant, glide: f64, context: &Context<'_>) -> bool {
+        let taken = self.fading;
+        let over = taken.is_some_and(|start| faded(start, at, glide) <= 0.0);
+        if !(taken.is_some() || self.playing()) || !(over || self.voice.ended(at, context)) {
+            return false;
+        }
+        self.voice.end(at);
+        self.fading = None;
+        self.sustained = false;
+        taken.is_none()
+    }
+
+    /// Its voice's feedback states below a threshold set to 0 after a sample's output
+    /// (MATH §13.4); whether it rests from here on, its voice having nothing left to do
+    /// ([`Voice::rests`]).
+    fn rest(&mut self, below: f64) -> bool {
+        self.voice.flush(below);
+        self.voice.rests()
+    }
+
+    /// Its voice's part of its part's sum at a sample after its events, recorded there
+    /// and evaluated at the instant given, where one is.
+    fn give(&mut self, at: Instant, evaluated: Option<Instant>, context: &Context<'_>) -> Sum {
+        self.voice.record(at, context);
+        let value = evaluated.map_or(0.0, |evaluated| self.voice.evaluate(evaluated, context));
+        Sum {
+            value,
+            silent: self.voice.silent(),
+            sounds: self.voice.sounded(),
+        }
     }
 
     /// Whether its voice plays a note that has not ended and that no other
@@ -612,6 +723,13 @@ impl Sum {
         silent: true,
         sounds: false,
     };
+
+    /// Adds a voice to the sum.
+    fn add(&mut self, voice: Self) {
+        self.value = finite(self.value + voice.value);
+        self.silent &= voice.silent;
+        self.sounds |= voice.sounds;
+    }
 }
 
 /// The residuals of a part's discontinuities that its output has yet to take
@@ -673,6 +791,11 @@ impl Residuals {
     fn pending(&self, sample: u64) -> bool {
         self.until.is_some_and(|until| until >= sample)
     }
+}
+
+/// The output with a part's host sample added at `output.gain` (MATH §14).
+fn mixed(output: Option<f64>, gain: f64, part: f64) -> f64 {
+    finite(output.unwrap_or(0.0) + finite(gain * part))
 }
 
 /// The place of a sample in a ring of so many, none in one of none.
@@ -740,6 +863,54 @@ impl PartState {
         residuals.values.fill(0.0);
         residuals.until = None;
         jets.fill(None);
+    }
+
+    /// The instant at which its voices are evaluated at a sample, under a delay sₒᵤₜ of
+    /// the output: the sample's own where it holds their sums until the output's instant
+    /// comes to them, and the output's, sₒᵤₜ before, where they wait for the records of
+    /// a kernel, none before the engine's first sample (MATH §10.5).
+    fn evaluated(&self, at: Instant, delay: u64) -> Option<Instant> {
+        if self.sums.is_empty() {
+            at.sample().checked_sub(delay).map(Instant::at)
+        } else {
+            Some(at)
+        }
+    }
+
+    /// What it gives at an engine sample, where its decimators give a host sample there
+    /// (MATH §11.2, §14): its voices' sum at the output's instant, taken from those that
+    /// it holds, where it does, after the sample's own is put among them; with the
+    /// residuals that reach that instant (§10.10), through its equaliser and its
+    /// decimators, which are set to 0 once it has been silent there for ⌈`engine.idle_s`·fₑ⌉
+    /// samples, `idle`, at least one (§13.4).
+    fn give(&mut self, now: Sum, at: Instant, delay: u64, idle: f64) -> Option<f64> {
+        let Self {
+            output,
+            sums,
+            residuals,
+            ..
+        } = self;
+        let evaluated = at.sample().checked_sub(delay);
+        let mut now = now;
+        if let Some(slot) = place(sums.len(), at.sample()).and_then(|index| sums.get_mut(index)) {
+            *slot = now;
+            now = evaluated
+                .and_then(|sample| sums.get(place(sums.len(), sample)?))
+                .copied()
+                .unwrap_or(Sum::NONE);
+        }
+        let mut sum = now.value;
+        if let Some(sample) = evaluated {
+            sum = finite(sum + residuals.take(sample));
+        }
+        let silent = now.silent && evaluated.is_none_or(|sample| !residuals.pending(sample));
+        output.silent = if silent { output.silent + 1.0 } else { 0.0 };
+        let given = output.decimators.push(output.equaliser.push(sum));
+        if output.silent >= idle.at_least(1.0) {
+            output.equaliser.zero();
+            output.decimators.zero();
+        }
+        given
     }
 
     /// Its voices' sum at one of the last instants that it holds, none where it
@@ -857,7 +1028,7 @@ fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) 
             Instant::at(0),
         )
         .ok_or(Refusal::Memory)?;
-        slots.push(Slot::new(voice));
+        slots.push(Slot::new(voice)?);
     }
     Slots::new(slots)
 }
@@ -922,6 +1093,8 @@ pub struct Engine {
     /// Room for the 2R windowed residuals of a discontinuity (MATH §10.10),
     /// none where R is 0 or a kernel takes the jumps.
     entries: Vec<[f64; 3]>,
+    /// What its voices' runs of samples are worked on.
+    bench: Bench,
 }
 
 impl Engine {
@@ -1001,6 +1174,7 @@ impl Engine {
                 jets: zeros(configuration.voice_count, None)?,
             });
         }
+        let bench = Bench::new(configuration.operators).ok_or(Refusal::Memory)?;
         Ok(Self {
             shared: Shared {
                 tuning: TwelveTet::new(configuration.a4_hz),
@@ -1018,6 +1192,7 @@ impl Engine {
             pool: 0,
             order: 0,
             entries,
+            bench,
         })
     }
 
@@ -1042,6 +1217,7 @@ impl Engine {
             design: _,
             master_tune: _,
             entries: _,
+            bench: _,
         } = self;
         for part in parts.iter_mut() {
             part.reset(configuration);
@@ -1105,6 +1281,17 @@ impl Engine {
     #[must_use]
     pub fn awake(&self, part: usize) -> usize {
         self.parts.get(part).map_or(0, |part| part.slots.awake())
+    }
+
+    /// How many samples the voice of a part's slot was last taken over at once, its
+    /// outputs held until the engine came to them, 0 where it never was, as MATH §16's
+    /// suites read it.
+    #[must_use]
+    pub fn ahead(&self, part: usize, slot: usize) -> usize {
+        self.parts
+            .get(part)
+            .and_then(|part| part.slots.get(slot))
+            .map_or(0, |slot| slot.ahead.count)
     }
 
     /// Lets go of what it keeps from one sample to the next only so as not to
@@ -1210,8 +1397,21 @@ impl Engine {
                 continue;
             }
             let target = self.host.saturating_mul(factor);
+            // The last sample to which the voices may be taken ahead of the engine: the
+            // one before the next event's, or the block's last.
+            let left = u64::try_from(until.min(length - 1) - index).unwrap_or(0);
+            let end = self.host.saturating_add(left).saturating_mul(factor);
+            let end = if until < length { end.saturating_sub(1) } else { end };
             let value = loop {
                 let at = Instant::at(self.sample);
+                if self.sample > 0 && self.sample <= end {
+                    let given = self.quietly(at, end);
+                    self.sample = self.sample.saturating_add(1);
+                    if let Some(value) = given {
+                        break value;
+                    }
+                    continue;
+                }
                 if let Some(from) = self.sample.checked_sub(1) {
                     self.advance(Instant::at(from));
                 }
@@ -1291,12 +1491,7 @@ impl Engine {
                 ..
             } = part;
             let context = controls.context(configuration, shared, *master_tune);
-            slots.each(|_, slot| {
-                slot.voice.advance(from, &context);
-                for &(at, jumps) in slot.voice.found() {
-                    residuals.add(at, jumps, entries);
-                }
-            });
+            slots.each(|_, slot| slot.advance(from, residuals, entries, &context));
         }
     }
 
@@ -2003,49 +2198,64 @@ impl Engine {
             idle,
             ..
         } = self;
-        let evaluated = at.sample().checked_sub(*delay).map(Instant::at);
         let mut output = None;
         for part in parts.iter_mut() {
+            let evaluated = part.evaluated(at, *delay);
+            let PartState { controls, slots, .. } = part;
+            let context = controls.context(configuration, shared, *master_tune);
+            let mut now = Sum::NONE;
+            slots.each(|_, slot| now.add(slot.give(at, evaluated, &context)));
+            if let Some(given) = part.give(now, at, *delay, *idle) {
+                output = Some(mixed(output, configuration.output_gain, given));
+            }
+        }
+        output
+    }
+
+    /// A whole engine sample at which no event acts, as [`Engine::advance`],
+    /// [`Engine::end`], [`Engine::output`] and [`Engine::flush`] take it, slot by slot,
+    /// which nothing but an event relates to one another: a voice in a stretch in which
+    /// nothing of its laws changes is taken as many samples ahead at once as it can be,
+    /// up to `last` ([`Slot::ahead`]), the last sample before the next event's or the
+    /// last that the engine is asked for.
+    fn quietly(&mut self, at: Instant, last: u64) -> Option<f64> {
+        let Self {
+            configuration,
+            shared,
+            parts,
+            master_tune,
+            delay,
+            idle,
+            pool,
+            entries,
+            bench,
+            ..
+        } = self;
+        let from = Instant::at(at.sample().saturating_sub(1));
+        let glide = finite(configuration.level_glide_s * configuration.sample_rate);
+        let mut output = None;
+        for part in parts.iter_mut() {
+            let evaluated = part.evaluated(at, *delay);
             let PartState {
                 controls,
                 slots,
-                output: pipe,
-                sums,
                 residuals,
                 ..
             } = part;
             let context = controls.context(configuration, shared, *master_tune);
-            // The voices at the instant at which they are evaluated.
-            let instant = if sums.is_empty() { evaluated } else { Some(at) };
             let mut now = Sum::NONE;
-            slots.each(|_, slot| {
-                slot.voice.record(at, &context);
-                if let Some(instant) = instant {
-                    now.value = finite(now.value + slot.voice.evaluate(instant, &context));
+            slots.settle(|slot| {
+                if let Some(ahead) = slot.ahead(at, last, bench, &context) {
+                    now.add(ahead);
+                    return false;
                 }
-                now.silent &= slot.voice.silent();
-                now.sounds |= slot.voice.sounded();
+                slot.advance(from, residuals, entries, &context);
+                *pool = pool.saturating_sub(usize::from(slot.end(at, glide, &context)));
+                now.add(slot.give(at, evaluated, &context));
+                slot.rest(configuration.flush_below)
             });
-            if let Some(slot) = place(sums.len(), at.sample()).and_then(|index| sums.get_mut(index)) {
-                *slot = now;
-                now = evaluated.map_or(Sum::NONE, |evaluated| {
-                    let index = place(sums.len(), evaluated.sample()).unwrap_or(0);
-                    sums.get(index).copied().unwrap_or(Sum::NONE)
-                });
-            }
-            let mut sum = now.value;
-            if let Some(evaluated) = evaluated {
-                sum = finite(sum + residuals.take(evaluated.sample()));
-            }
-            let silent = now.silent && evaluated.is_none_or(|evaluated| !residuals.pending(evaluated.sample()));
-            pipe.silent = if silent { pipe.silent + 1.0 } else { 0.0 };
-            let given = pipe.decimators.push(pipe.equaliser.push(sum));
-            if pipe.silent >= idle.at_least(1.0) {
-                pipe.equaliser.zero();
-                pipe.decimators.zero();
-            }
-            if let Some(host) = given {
-                output = Some(finite(output.unwrap_or(0.0) + finite(configuration.output_gain * host)));
+            if let Some(given) = part.give(now, at, *delay, *idle) {
+                output = Some(mixed(output, configuration.output_gain, given));
             }
         }
         output
@@ -2069,17 +2279,7 @@ impl Engine {
             let PartState { controls, slots, .. } = part;
             let context = controls.context(configuration, shared, *master_tune);
             slots.each(|_, slot| {
-                if let Some(start) = slot.fading {
-                    if faded(start, at, glide) <= 0.0 || slot.voice.ended(at, &context) {
-                        slot.voice.end(at);
-                        slot.fading = None;
-                        slot.sustained = false;
-                    }
-                } else if slot.playing() && slot.voice.ended(at, &context) {
-                    slot.voice.end(at);
-                    slot.sustained = false;
-                    *pool = pool.saturating_sub(1);
-                }
+                *pool = pool.saturating_sub(usize::from(slot.end(at, glide, &context)));
             });
         }
     }
@@ -2092,10 +2292,7 @@ impl Engine {
     fn flush(&mut self) {
         let below = self.configuration.flush_below;
         for part in &mut self.parts {
-            part.slots.settle(|slot| {
-                slot.voice.flush(below);
-                slot.voice.rests()
-            });
+            part.slots.settle(|slot| slot.rest(below));
         }
     }
 }

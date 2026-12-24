@@ -16,13 +16,13 @@
 use core::f64::consts::TAU;
 use core::ops::RangeInclusive;
 
-use keptone_engine::configuration::{Configuration, FeedbackModel};
+use keptone_engine::configuration::{Configuration, Feedback, FeedbackModel};
 use keptone_engine::feedback::kappa;
 use keptone_engine::graph::components;
 use keptone_engine::level::{self, OffsetLaw, Side};
 use keptone_engine::pitch;
 use keptone_math::MinMax;
-use keptone_model::graph::{Graph, Kind};
+use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::part::Part;
 use keptone_model::voice::{Mode, Operator, Voice as VoiceData};
 
@@ -106,12 +106,80 @@ pub fn turns(voice: &VoiceData, configuration: &Configuration, samples: u64) -> 
     voice.operators.iter().map(bound).collect()
 }
 
+/// What the roundings of a graph's evaluation come to in each of its operators' outputs,
+/// from the errors of the operators' phases, in turns, and of their gains, a share of
+/// each, at gains up to the operators' peaks.
+///
+/// An output errs by g(2π(the phase's error and its modulators') + the gain's share), and
+/// what a loop feeds back by 1/(1 − B) times what goes once round it, B its loop gain at
+/// the peaks, below 1, the sum over its paths; infinitely where that can reach 1, but
+/// under `clamp`, which holds it. Where the relaxation lags (§9.6), a substep of length
+/// 2τa passes the error of Z = (1 + a)Y − ay on by (1 − c)/(1 + c), c = a(1 − s) with s the
+/// loop's slope, within ±B: below 1 in magnitude at every a, and for a up to 1, τ from a
+/// quarter of a sample on at the defaults, with the same sum 1/(1 − B) in Y. A gain that
+/// passes the onset goes through the larger a, which damp less, within a few samples.
+pub fn outputs(
+    graph: &Graph,
+    kappa: impl Fn(&Edge) -> f64,
+    (peaks, turns, share): (&[f64], &[f64], f64),
+    feedback: &Feedback,
+) -> Vec<f64> {
+    let mut errors = vec![0.0; peaks.len()];
+    for component in components(graph) {
+        // From the operator that the feedback enters to the one that it leaves.
+        let mut order = component.operators().to_vec();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        let closes =
+            |edge: &&Edge| edge.kind == Kind::Feedback && [edge.from, edge.to].iter().all(|k| order.contains(k));
+        let closing: Vec<&Edge> = graph.edges().iter().filter(closes).collect();
+        let taken = |k: usize| graph.edges_to(k).iter().filter(|edge| !closing.contains(edge));
+        let own = |k: usize, errors: &[f64], fed: f64| {
+            let modulators: f64 = taken(k).map(|edge| errors[edge.from]).sum();
+            peaks[k] * TAU.mul_add(turns[k] + modulators + fed, share)
+        };
+        for &k in &order {
+            errors[k] = own(k, &errors, 0.0);
+        }
+        // A loop that two edges close, which no model solves, gives nothing.
+        let [edge] = closing[..] else {
+            continue;
+        };
+        let kappa = kappa(edge).abs();
+        let mut loop_gain = kappa * loop_slope(graph, edge, peaks);
+        if feedback.model == FeedbackModel::Clamp {
+            loop_gain = loop_gain.clamp(0.0, feedback.beta_clamp);
+        }
+        let fed = if loop_gain < 1.0 {
+            kappa * errors[edge.from] / (1.0 - loop_gain)
+        } else {
+            f64::INFINITY
+        };
+        for &k in &order {
+            errors[k] = own(k, &errors, if k == edge.to { fed } else { 0.0 });
+        }
+    }
+    errors
+}
+
+/// The largest slope of the output that a loop feeds back in the phase of the operator
+/// that the feedback enters, in turns, over the graph's paths from the one down to the
+/// other, each operator at its peak: 1/κ of the loop's gain.
+pub fn loop_slope(graph: &Graph, closing: &Edge, peaks: &[f64]) -> f64 {
+    let mut slopes = vec![0.0; peaks.len()];
+    for k in (closing.from..=closing.to).rev() {
+        let paths = if k == closing.to {
+            1.0
+        } else {
+            let modulators = graph.edges_to(k).iter().filter(|edge| edge.kind == Kind::Modulation);
+            modulators.map(|edge| slopes[edge.from]).sum()
+        };
+        slopes[k] = TAU * peaks[k] * paths;
+    }
+    slopes[closing.from]
+}
+
 /// The bound of a voice's roundings in its carriers' sum, and in any of its operators'
-/// outputs, after so many host samples:
-/// each operator's output errs by g(2π(the phase's error and its modulators') + the
-/// gain's share), and what a loop feeds back by 1/(1 − B) times what goes once round
-/// it, B its loop gain at the operators' largest gains, below 1. Infinite where a loop's
-/// gain can reach 1, but under `clamp`, which holds it.
+/// outputs, after so many host samples ([`outputs`]).
 fn voice(voice: &VoiceData, configuration: &Configuration, samples: u64, keys: &RangeInclusive<i16>) -> f64 {
     let graph = Graph::of_algorithm(voice.algorithm, true);
     let peaks: Vec<f64> = voice
@@ -120,43 +188,8 @@ fn voice(voice: &VoiceData, configuration: &Configuration, samples: u64, keys: &
         .map(|operator| peak(operator, keys.clone()))
         .collect();
     let turns = turns(voice, configuration, samples);
-    let mut errors = vec![0.0; peaks.len()];
-    let own = |k: usize, errors: &[f64], fed: f64| {
-        let modulators: f64 = graph
-            .edges_to(k)
-            .iter()
-            .filter(|edge| edge.kind == Kind::Modulation)
-            .map(|edge| errors[edge.from])
-            .sum();
-        peaks[k] * TAU.mul_add(turns[k] + modulators + fed, GAIN)
-    };
-    for component in components(&graph) {
-        // From the operator that the feedback enters to the one that it leaves.
-        let mut order = component.operators().to_vec();
-        order.sort_unstable_by(|a, b| b.cmp(a));
-        for &k in &order {
-            errors[k] = own(k, &errors, 0.0);
-        }
-        let (Some(&to), Some(&from)) = (order.first(), order.last()) else {
-            continue;
-        };
-        let feeds = |edge: &&keptone_model::graph::Edge| edge.kind == Kind::Feedback && edge.from == from;
-        if graph.edges_to(to).iter().any(|edge| feeds(&edge)) {
-            let kappa = kappa(voice.feedback.get()).abs();
-            let mut loop_gain = order.iter().fold(kappa, |gain, &k| gain * TAU * peaks[k]);
-            if configuration.feedback.model == FeedbackModel::Clamp {
-                loop_gain = loop_gain.clamp(0.0, configuration.feedback.beta_clamp);
-            }
-            let fed = if loop_gain < 1.0 {
-                kappa * errors[from] / (1.0 - loop_gain)
-            } else {
-                f64::INFINITY
-            };
-            for &k in &order {
-                errors[k] = own(k, &errors, if k == to { fed } else { 0.0 });
-            }
-        }
-    }
+    let kappa = |_: &Edge| kappa(voice.feedback.get());
+    let errors = outputs(&graph, kappa, (&peaks, &turns, GAIN), &configuration.feedback);
     let carriers: f64 = graph.carriers().iter().map(|&carrier| errors[carrier]).sum();
     errors.into_iter().fold(carriers, f64::at_least)
 }

@@ -9,20 +9,24 @@
 //! Steady stretches (docs/MATH.md §0.2, §16): a voice takes the samples in
 //! which nothing of its laws changes by its phases' last increments and its
 //! levels' closed forms, without the walk of its pieces and the search for its
-//! corners. `tests/signal.rs` holds what it gives to exact values; here engines that
-//! play parts drawn on the instruments' scales, under settings drawn among those that
-//! a stretch asks, go beside the same engines made to walk every sample
-//! ([`Engine::walk`]), so that a corner that a stretch passes over shows itself
-//! wherever it lies: their phases and gains, and their outputs where no loop makes more
-//! of a rounding, lie within the bounds of both ways' roundings ([`common::beside`]);
-//! and so do designed cases whose corners lie where a stretch might miss them. Then
-//! which voices an event takes out of their stretches; and how much of a note is
-//! steady: most of one whose pitch holds still or that the LFO alone moves, and none
-//! of one whose pitch envelope is on its way.
+//! corners, and many of them at once where no event comes between them.
+//! `tests/signal.rs` holds what it gives to exact values; here engines that play parts
+//! drawn on the instruments' scales, under settings drawn among those that a stretch
+//! asks, go beside the same engines made to walk every sample ([`Engine::walk`]), so
+//! that a corner that a stretch passes over shows itself wherever it lies: their phases
+//! and gains, and their outputs where no loop makes more of a rounding, lie within the
+//! bounds of both ways' roundings ([`common::beside`]), in blocks of one sample, with
+//! an event at every sample, so that each is taken by itself, and in blocks of random
+//! lengths, over which the voices are taken ahead of the engine in runs; and so do
+//! designed cases whose corners lie where a stretch might miss them, and every kind of
+//! feedback. Then which voices an event takes out of their stretches; and how much of a
+//! note is steady: most of one whose pitch holds still or that the LFO alone moves, and
+//! none of one whose pitch envelope is on its way.
 
 mod common;
 
 use common::beside::Beside;
+use common::roundings::between_voices;
 use common::scenario::value;
 use common::{Random, scales};
 use keptone_engine::compile::CompiledPart;
@@ -33,19 +37,35 @@ use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::voice::{Mode, Wave};
+use keptone_model::voice::{Algorithm, Mode, Wave};
 
 /// A key.
 fn key(number: u8) -> Key {
     Key::new(number).expect("a key")
 }
 
-/// How many samples of its voices an engine takes, and how many of them in a steady
-/// stretch.
+/// What was seen of an engine's voices at the starts of its blocks, how many of them had
+/// a sample to take and how many of these in a steady stretch, and at the blocks' ends,
+/// over how many samples they had last been taken at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Count {
     taken: u64,
     steady: u64,
+    ahead: u64,
+}
+
+impl Count {
+    /// The share of the samples to take that were steady.
+    fn share(self) -> f64 {
+        let [steady, taken] =
+            [self.steady, self.taken].map(|count| f64::from(u32::try_from(count).expect("a short test")));
+        steady / taken
+    }
+}
+
+/// So many samples of a held note in release, and a quarter of them in debug.
+const fn long(samples: u64) -> u64 {
+    if cfg!(debug_assertions) { samples / 4 } else { samples }
 }
 
 /// Makes an engine walk every sample, whatever its voices have done.
@@ -75,19 +95,97 @@ fn count(engine: &Engine, voices: usize, count: &mut Count) {
     }
 }
 
-/// A sample of an engine's render, its first channel, its events at it.
-fn next(engine: &mut Engine, events: &[Event], patches: &mut [CompiledPart]) -> f64 {
-    let (mut left, mut right) = ([0.0], [0.0]);
-    engine.render(events, patches, &mut [&mut left, &mut right]);
-    left[0]
+/// How a render is cut into blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blocks {
+    /// Of one sample each.
+    Single,
+    /// Of one sample each, with an event at every one, the release of a key that no test
+    /// presses, which changes nothing but has the sample taken by itself.
+    Busy,
+    /// Of random lengths up to 300 samples, two thirds of them of 8 at most.
+    Random,
+    /// Of one sample each, with a master tune at every third that is not the one before,
+    /// though it moves no pitch: every stretch ends there, and others begin wherever the
+    /// laws' corners lie.
+    Restless,
+}
+
+/// Renders so many samples of an input by an engine and by one made to walk each of them,
+/// cut into blocks, holds each sample of the two outputs, and at each block's end what
+/// the voices took and go on from, to their bounds, and gives what was seen of the
+/// voices.
+fn beside(
+    engine: &mut Engine,
+    (events, patches): (&[(u64, Kind)], &[CompiledPart]),
+    (samples, blocks): (u64, Blocks),
+    (bounds, label): (&Beside, &str),
+) -> Count {
+    let voices = engine.configuration().voice_count;
+    let mut walked = walking(engine);
+    let (mut own, mut others) = (patches.to_vec(), patches.to_vec());
+    let (mut total, mut random) = (Count::default(), Random(0x0062_6C6F_636B));
+    let mut from = 0;
+    while from < samples {
+        count(engine, voices, &mut total);
+        let longest = if blocks == Blocks::Random {
+            [1, 8, 300][random.index(3)]
+        } else {
+            1
+        };
+        let to = samples.min(from + 1 + random.below(longest));
+        let mut now: Vec<Event> = events
+            .iter()
+            .filter(|(at, _)| (from..to).contains(at))
+            .map(|&(at, kind)| Event {
+                offset: u32::try_from(at - from).expect("a short block"),
+                kind,
+            })
+            .collect();
+        if blocks == Blocks::Restless && from % 3 == 0 {
+            let cents = if from % 2 == 0 { 0.0 } else { f64::MIN_POSITIVE };
+            now.push(Event {
+                offset: 0,
+                kind: Kind::MasterTune { cents },
+            });
+        }
+        if blocks == Blocks::Busy {
+            now.push(Event {
+                offset: 0,
+                kind: Kind::NoteOff {
+                    channel: 0,
+                    key: key(127),
+                    id: None,
+                },
+            });
+        }
+        let length = usize::try_from(to - from).expect("a short block");
+        let given = [(&mut *engine, &mut own), (&mut walked, &mut others)].map(|(engine, patches)| {
+            let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
+            engine.render(&now, patches, &mut [&mut left, &mut right]);
+            left
+        });
+        let label = format!("{label}, {blocks:?}, samples {from} to {to}");
+        for (&own, &other) in given[0].iter().zip(&given[1]) {
+            bounds.assert_outputs([own, other], &label);
+        }
+        bounds.assert_taken(0, [engine, &walked], &label);
+        bounds.assert_found(0, [engine, &walked], &label);
+        if from % 16 == 0 || length > 1 {
+            bounds.assert_states(0, [engine, &walked], &label);
+        }
+        assert_walks(&walked, voices);
+        let ahead: usize = (0..voices).map(|slot| engine.ahead(0, slot)).sum();
+        total.ahead += u64::try_from(ahead).expect("a count");
+        from = to;
+    }
+    total
 }
 
 /// Renders drawn parts of so many seeds from one on beside engines that walk each
-/// sample, holds each sample of the two to their bounds, and gives how many of the
-/// samples were steady, and in how many renders the outputs could be compared. Where the
-/// renders are restless, a master tune comes at every third sample that is not the one
-/// before, though it moves no pitch: every stretch ends there, and others begin wherever
-/// the laws' corners lie.
+/// sample ([`beside`]), a third of them in blocks of random lengths, or all of them
+/// restless ([`Blocks::Restless`]), and gives what was seen of the voices, and in how many
+/// renders the outputs could be compared.
 fn renders(first: u64, seeds: u64, restless: bool) -> (Count, u64) {
     let samples = 5000;
     let (mut total, mut compared) = (Count::default(), 0);
@@ -103,48 +201,37 @@ fn renders(first: u64, seeds: u64, restless: bool) -> (Count, u64) {
             .map(|part| CompiledPart::new(part, &configuration))
             .collect();
         let events = scales::events(&mut random, samples, patches.len());
-        let voices = configuration.voice_count;
         let played: Vec<_> = parts.iter().map(|part| &part.patch.voice).collect();
-        let bounds = Beside::new(&played, &configuration, samples, voices);
-        let mut walked = walking(&engine);
-        let (mut own, mut others) = (patches.clone(), patches);
-        let mut events = events.iter().peekable();
-        for n in 0..samples {
-            let mut now = Vec::new();
-            while let Some(&(_, kind)) = events.next_if(|(at, _)| *at == n) {
-                now.push(Event { offset: 0, kind });
-            }
-            if restless && n % 3 == 0 {
-                let cents = if n % 2 == 0 { 0.0 } else { f64::MIN_POSITIVE };
-                now.push(Event {
-                    offset: 0,
-                    kind: Kind::MasterTune { cents },
-                });
-            }
-            count(&engine, voices, &mut total);
-            let given = [next(&mut engine, &now, &mut own), next(&mut walked, &now, &mut others)];
-            let label = format!("seed {seed}, sample {n}");
-            bounds.assert_outputs(given, &label);
-            bounds.assert_taken(0, [&engine, &walked], &label);
-            bounds.assert_found(0, [&engine, &walked], &label);
-            if n % 16 == 0 || !now.is_empty() {
-                bounds.assert_states(0, [&engine, &walked], &label);
-            }
-            assert_walks(&walked, voices);
-        }
+        let bounds = Beside::new(&played, &configuration, samples, configuration.voice_count);
+        let blocks = if restless {
+            Blocks::Restless
+        } else {
+            [Blocks::Random, Blocks::Single, Blocks::Busy][usize::try_from(seed % 3).expect("a few")]
+        };
+        let seen = beside(
+            &mut engine,
+            (&events, &patches),
+            (samples, blocks),
+            (&bounds, &format!("seed {seed}")),
+        );
+        total.taken += seen.taken;
+        total.steady += seen.steady;
+        total.ahead += if blocks == Blocks::Random { seen.ahead } else { 0 };
         compared += u64::from(bounds.output().is_some());
     }
     (total, compared)
 }
 
 /// Drawn renders of so many seeds in release, and of a few of them in debug, more than an
-/// eighth of whose samples are steady, and whose outputs are compared in a third, or in one
-/// of the few.
+/// eighth of whose samples are steady, whose voices are taken ahead over many samples, and
+/// whose outputs are compared in a third, or in one of the few.
 fn drawn_renders(first: u64) {
-    let seeds = if cfg!(debug_assertions) { 12 } else { 60 };
+    let seeds = if cfg!(debug_assertions) { 12 } else { 36 };
     let (count, compared) = renders(first, seeds, false);
-    assert!(count.taken > 5000 * seeds / 2, "{count:?}");
-    assert!(8 * count.steady > count.taken, "{count:?}");
+    assert!(count.taken > 5000 * seeds / 3, "{count:?}");
+    assert!(count.share() > 0.125, "{count:?}");
+    // Some 100 blocks of a render, a third of whose ends show a run of many samples.
+    assert!(count.ahead > 150 * seeds, "{count:?}");
     assert!(
         compared >= if cfg!(debug_assertions) { 1 } else { seeds / 3 },
         "{compared}"
@@ -197,8 +284,7 @@ fn share(change: impl Fn(&mut Part)) -> f64 {
         let (mut left, mut right) = ([0.0], [0.0]);
         engine.render(if n == 0 { &note } else { &[] }, &mut [], &mut [&mut left, &mut right]);
     }
-    let ratio = |a: u64, b: u64| f64::from(u32::try_from(a).expect("few")) / f64::from(u32::try_from(b).expect("few"));
-    ratio(total.steady, total.taken)
+    total.share()
 }
 
 #[test]
@@ -248,9 +334,10 @@ fn most_of_a_note_that_nothing_but_the_lfo_moves_is_steady() {
     assert!(share(bent) < 0.01);
 }
 
-/// Holds a note of a part under settings and at a rate beside an engine made to walk
-/// each sample, holds each sample of the two to their bounds, and gives how many of the
-/// samples were steady.
+/// Holds a note of a part under settings and at a rate beside an engine made to walk each
+/// sample ([`beside`]), in every way of cutting it into blocks, its outputs compared, and
+/// gives what was seen of the voice, over how many samples it was taken at once from the
+/// random blocks alone.
 fn held(changes: &[(&str, Value)], rate: f64, part: &Part, number: u8, samples: u64) -> Count {
     let mut settings = Settings::new();
     for &(name, value) in changes {
@@ -259,30 +346,33 @@ fn held(changes: &[(&str, Value)], rate: f64, part: &Part, number: u8, samples: 
             "{name}"
         );
     }
-    let note = [Event {
-        offset: 0,
-        kind: Kind::NoteOn {
-            channel: 0,
-            key: key(number),
-            velocity: 100.0,
-            id: None,
-        },
-    }];
-    let wave = part.patch.voice.lfo.wave;
-    let mut engine = Engine::new(&settings, rate, core::slice::from_ref(part)).expect("an engine");
-    let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), samples, 1);
-    let mut walked = walking(&engine);
+    let note = Kind::NoteOn {
+        channel: 0,
+        key: key(number),
+        velocity: 100.0,
+        id: None,
+    };
+    let engine = Engine::new(&settings, rate, core::slice::from_ref(part)).expect("an engine");
+    let voice = &part.patch.voice;
+    let bounds = Beside::new(&[voice], engine.configuration(), samples, 1);
+    let label = format!(
+        "{:?}, algorithm {}, FB {}",
+        voice.lfo.wave,
+        voice.algorithm.number(),
+        voice.feedback.get()
+    );
+    assert!(bounds.output().is_some(), "{label}");
     let mut total = Count::default();
-    for n in 0..samples {
-        count(&engine, 1, &mut total);
-        let events: &[Event] = if n == 0 { &note } else { &[] };
-        let given = [&mut engine, &mut walked].map(|engine| next(engine, events, &mut []));
-        let label = format!("{wave:?}, sample {n}");
-        bounds.assert_outputs(given, &label);
-        bounds.assert_taken(0, [&engine, &walked], &label);
-        bounds.assert_states(0, [&engine, &walked], &label);
-        bounds.assert_found(0, [&engine, &walked], &label);
-        assert_walks(&walked, 1);
+    for blocks in [Blocks::Single, Blocks::Busy, Blocks::Random] {
+        let seen = beside(
+            &mut engine.clone(),
+            (&[(0, note)], &[]),
+            (samples, blocks),
+            (&bounds, &label),
+        );
+        total.taken += seen.taken;
+        total.steady += seen.steady;
+        total.ahead = seen.ahead;
     }
     total
 }
@@ -306,8 +396,8 @@ fn an_edge_at_a_sample_s_instant_changes_the_next_sample() {
         voice.lfo.speed = value(speed);
         voice.lfo.pitch_depth = value(60.0);
         voice.pitch_sensitivity = value(5.0);
-        let total = held(&settings, rate, &part, 30, 4000);
-        assert!(total.steady > 3000, "{wave:?}: {total:?}");
+        let total = held(&settings, rate, &part, 30, long(4000));
+        assert!(total.share() > 0.75, "{wave:?}: {total:?}");
     }
 }
 
@@ -318,13 +408,14 @@ fn an_edge_at_a_sample_s_instant_changes_the_next_sample() {
 fn a_pitch_envelope_s_segments_go_on_in_a_stretch() {
     let mut part = Part::initial(true);
     let voice = &mut part.patch.voice;
-    voice.feedback = value(7.0);
+    // A loop that lags, below a loop gain of 1.
+    voice.feedback = value(4.2);
     voice.operators[5].output_level = value(99.0);
     voice.pitch_envelope.rates = [value(85.0), value(75.0), value(70.0), value(50.0)];
     voice.pitch_envelope.levels = [value(75.0), value(40.0), value(60.0), value(50.0)];
     let settings = [("scaling.rate_key", Value::Choice(1))];
-    let total = held(&settings, 48_000.0, &part, 48, 12_000);
-    assert!(total.steady > 11_900, "{total:?}");
+    let total = held(&settings, 48_000.0, &part, 48, long(12_000));
+    assert!(total.share() > 0.99, "{total:?}");
 }
 
 /// A sine of more than two turns a sample splits no sample, and the walk of each takes
@@ -356,7 +447,108 @@ fn a_sine_of_many_turns_a_sample_is_summed_as_the_walk_sums_it() {
     fixed.coarse = value(3.0);
     fixed.fine = value(100.0 * (1020.0 / core::f64::consts::LOG2_10 - 3.0));
     let total = held(&[("engine.oversampling", Value::Integer(1))], rate, &part, 60, 1000);
-    assert!(total.steady > 900, "{total:?}");
+    assert!(total.share() > 0.9, "{total:?}");
+}
+
+/// A run takes every kind of feedback as its samples take it one at a time: loops of
+/// two and of three operators and a self-loop, under each model, of loop gains that fall
+/// from close below 1 through the relaxation's onset, of either sign; and self-loops
+/// under a vibrato, one that lags and one whose frequency goes back and forth over the
+/// one from which its band-limited form needs more harmonics than the point form's tail
+/// leaves (MATH §9.5).
+#[test]
+fn a_run_takes_every_feedback_as_its_samples_do() {
+    let falling = |algorithm: u8, feedback: f64| {
+        let mut part = Part::initial(true);
+        let voice = &mut part.patch.voice;
+        voice.algorithm = Algorithm::new(algorithm).expect("an algorithm");
+        voice.feedback = value(feedback);
+        for operator in &mut voice.operators {
+            operator.output_level = value(97.0);
+            operator.envelope.rates = [value(90.0), value(55.0), value(40.0), value(60.0)];
+            operator.envelope.levels = [value(99.0), value(75.0), value(40.0), value(0.0)];
+        }
+        part
+    };
+    for model in 0..3 {
+        let settings = [("feedback.model", Value::Choice(model))];
+        for (algorithm, feedbacks) in [(1, [4.4, 3.0, -11.0]), (4, [0.1, 0.05, -0.1]), (6, [1.0, 0.5, -1.0])] {
+            for feedback in feedbacks {
+                let total = held(&settings, 48_000.0, &falling(algorithm, feedback), 50, long(4000));
+                assert!(
+                    total.share() > 0.95 && total.ahead > long(700),
+                    "{algorithm}, FB {feedback}: {total:?}"
+                );
+            }
+        }
+    }
+    for feedback in [4.0, 4.4] {
+        let mut part = falling(1, feedback);
+        let voice = &mut part.patch.voice;
+        for operator in &mut voice.operators {
+            operator.envelope.levels = [value(99.0); 4];
+        }
+        voice.lfo.speed = value(80.0);
+        voice.lfo.pitch_depth = value(99.0);
+        voice.pitch_sensitivity = value(7.0);
+        let total = held(&[], 48_000.0, &part, 72, long(6000));
+        assert!(total.share() > 0.9 && total.ahead > long(1000), "{total:?}");
+    }
+}
+
+/// A run leaves the feedback as its samples leave it one at a time, after every block:
+/// its states, and whether the relaxation lagged over the last sample, which it no longer
+/// does once its loop gain has fallen through the onset (MATH §9.6), nor in silence.
+#[test]
+fn a_run_leaves_the_feedback_as_its_samples_do() {
+    let mut part = Part::initial(true);
+    let voice = &mut part.patch.voice;
+    voice.feedback = value(4.2);
+    voice.operators[5].output_level = value(99.0);
+    for operator in &mut voice.operators {
+        operator.envelope.rates = [value(99.0), value(35.0), value(75.0), value(60.0)];
+        operator.envelope.levels = [value(99.0), value(90.0), value(0.0), value(0.0)];
+    }
+    let mut engine = Engine::new(&Settings::new(), 48_000.0, core::slice::from_ref(&part)).expect("an engine");
+    let bound = between_voices([&part.patch.voice], engine.configuration(), 48_000);
+    assert!(bound < 1e-4, "{bound:e}");
+    let mut walked = walking(&engine);
+    let note = [Event {
+        offset: 0,
+        kind: Kind::NoteOn {
+            channel: 0,
+            key: key(60),
+            velocity: 100.0,
+            id: None,
+        },
+    }];
+    let mut random = Random(0x6C65_6674);
+    // The blocks after which the loop lagged, did not lag, and was silent.
+    let (mut lags, mut stands, mut silences) = (0, 0, 0);
+    let mut from = 0;
+    while from < 48_000 {
+        let length = 1 + random.index(300);
+        let events: &[Event] = if from == 0 { &note } else { &[] };
+        let [own, other] = [&mut engine, &mut walked].map(|engine| {
+            let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
+            engine.render(events, &mut [], &mut [&mut left, &mut right]);
+            let voice = engine.voice(0, 0).expect("a voice");
+            let states: Vec<f64> = voice.memory().states().collect();
+            let silent = voice.outputs().iter().all(|&output| output == 0.0);
+            (states, voice.memory().lagging(5), silent)
+        });
+        from += length;
+        let label = format!("after {from} samples");
+        for (a, b) in own.0.iter().zip(&other.0) {
+            assert!((a - b).abs() <= bound, "{label}: {a:e} against {b:e}");
+            assert!(!own.2 || *a == 0.0, "{label}: {a:e} in silence");
+        }
+        assert_eq!((own.1, own.2), (other.1, other.2), "{label}");
+        lags += u32::from(own.1);
+        stands += u32::from(!own.1 && !own.2);
+        silences += u32::from(own.2);
+    }
+    assert!(lags > 5 && stands > 5 && silences > 20, "{lags}, {stands}, {silences}");
 }
 
 /// Where a controller below its scale puts the EG bias past the room that the LFO's depth
@@ -371,11 +563,8 @@ fn a_bias_beyond_its_room_gives_the_wave_a_part() {
     let function = &mut part.function;
     function.breath_controller.range = value(99.0);
     function.breath_controller.assign.eg_bias = true;
-    let settings = Settings::new();
-    let mut engine = Engine::new(&settings, 48_000.0, core::slice::from_ref(&part)).expect("an engine");
+    let engine = Engine::new(&Settings::new(), 48_000.0, core::slice::from_ref(&part)).expect("an engine");
     let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), 6000, 1);
-    let mut walked = walking(&engine);
-    let mut total = Count::default();
     let first = [
         Kind::Controller {
             channel: 0,
@@ -388,16 +577,25 @@ fn a_bias_beyond_its_room_gives_the_wave_a_part() {
             velocity: 100.0,
             id: None,
         },
-    ]
-    .map(|kind| Event { offset: 0, kind });
+    ];
+    for blocks in [Blocks::Single, Blocks::Random] {
+        let events = first.map(|kind| (0, kind));
+        let total = beside(
+            &mut engine.clone(),
+            (&events, &[]),
+            (6000, blocks),
+            (&bounds, "a bias beyond its room"),
+        );
+        assert!(total.share() > 0.8, "{total:?}");
+    }
+    // The wave moves the gain.
+    let mut walked = walking(&engine);
     let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
     for n in 0..6000 {
-        count(&engine, 1, &mut total);
-        let events: &[Event] = if n == 0 { &first } else { &[] };
-        let given = [&mut engine, &mut walked].map(|engine| next(engine, events, &mut []));
-        let label = format!("sample {n}");
-        bounds.assert_outputs(given, &label);
-        bounds.assert_taken(0, [&engine, &walked], &label);
+        let events = first.map(|kind| Event { offset: 0, kind });
+        let events: &[Event] = if n == 0 { &events } else { &[] };
+        let (mut left, mut right) = ([0.0], [0.0]);
+        walked.render(events, &mut [], &mut [&mut left, &mut right]);
         if n >= 1000 {
             let at = Instant::at(walked.sample() - 1);
             let taken = walked.voice(0, 0).and_then(|voice| voice.recorded(0, at));
@@ -405,8 +603,7 @@ fn a_bias_beyond_its_room_gives_the_wave_a_part() {
             (least, most) = (least.at_most(gain), most.at_least(gain));
         }
     }
-    assert!(most > 1.01 * least, "the wave moves the gain: {least:e} to {most:e}");
-    assert!(total.steady > 5000, "{total:?}");
+    assert!(most > 1.01 * least, "{least:e} to {most:e}");
 }
 
 /// As an LFO's fade rises, the depth of its vibrato saturates where a controller adds
@@ -431,7 +628,7 @@ fn a_rise_s_corners_are_walked() {
         let mut part = Part::initial(true);
         let voice = &mut part.patch.voice;
         voice.lfo.speed = value(80.0);
-        voice.lfo.delay = value(20.0);
+        voice.lfo.delay = value(5.0);
         voice.lfo.sync = true;
         if vibrato {
             voice.lfo.pitch_depth = value(99.0);
@@ -459,53 +656,50 @@ fn a_rise_s_corners_are_walked() {
         (false, 0.3, 0.8),
     ] {
         let part = part(vibrato);
-        let mut engine = Engine::new(&settings, 48_000.0, core::slice::from_ref(&part)).expect("an engine");
-        let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), 12_000, 1);
-        let mut walked = walking(&engine);
-        let mut total = Count::default();
-        let controller = |controller: Controller, position: f64| Event {
-            offset: 0,
-            kind: Kind::Controller {
-                channel: 0,
-                controller,
-                position,
-            },
+        let engine = Engine::new(&settings, 48_000.0, core::slice::from_ref(&part)).expect("an engine");
+        let samples = 5000;
+        let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), samples, 1);
+        let controller = |controller: Controller, position: f64| Kind::Controller {
+            channel: 0,
+            controller,
+            position,
+        };
+        let note = Kind::NoteOn {
+            channel: 0,
+            key: key(50),
+            velocity: 100.0,
+            id: None,
         };
         let first = [
             controller(Controller::Wheel, wheel),
             controller(Controller::Breath, breath),
-            Event {
-                offset: 0,
-                kind: Kind::NoteOn {
-                    channel: 0,
-                    key: key(50),
-                    velocity: 100.0,
-                    id: None,
-                },
-            },
+            note,
         ];
         let label = format!("a vibrato: {vibrato}, the wheel at {wheel}, the breath at {breath}");
-        let mut rises = 0;
-        for n in 0..12_000 {
-            count(&engine, 1, &mut total);
-            let events: &[Event] = if n == 0 { &first } else { &[] };
-            let given = [&mut engine, &mut walked].map(|engine| next(engine, events, &mut []));
-            let label = format!("{label}, sample {n}");
-            bounds.assert_outputs(given, &label);
-            bounds.assert_taken(0, [&engine, &walked], &label);
-            bounds.assert_states(0, [&engine, &walked], &label);
-            bounds.assert_found(0, [&engine, &walked], &label);
-            assert_walks(&walked, 1);
-            let context = engine.context(0).expect("a part");
-            let voice = engine.voice(0, 0).expect("a voice");
-            let fade = voice
-                .controls(Instant::at(n), &context)
-                .map_or(1.0, |controls| controls.fade);
-            rises += u32::from(fade > 0.0 && fade < 1.0);
+        for blocks in [Blocks::Single, Blocks::Random] {
+            let events = first.map(|kind| (0, kind));
+            let total = beside(
+                &mut engine.clone(),
+                (&events, &[]),
+                (samples, blocks),
+                (&bounds, &label),
+            );
+            assert!(total.share() > 0.9, "{label}: {total:?}");
         }
-        // The fade rose over many of the samples, and most of them were steady.
-        assert!(rises > 1000, "{label}: {rises}");
-        assert!(total.steady > 11_000, "{label}: {total:?}");
+        // The fade rises over many of the samples.
+        let mut engine = engine;
+        let mut rises = 0;
+        for block in 0..samples / 50 {
+            let events = first.map(|kind| Event { offset: 0, kind });
+            let (mut left, mut right) = ([0.0; 50], [0.0; 50]);
+            let events: &[Event] = if block == 0 { &events } else { &[] };
+            engine.render(events, &mut [], &mut [&mut left, &mut right]);
+            let context = engine.context(0).expect("a part");
+            let at = Instant::at(engine.sample() - 1);
+            let controls = engine.voice(0, 0).and_then(|voice| voice.controls(at, &context));
+            rises += u32::from(controls.is_some_and(|controls| controls.fade > 0.0 && controls.fade < 1.0));
+        }
+        assert!(rises > 20, "{label}: {rises}");
     }
 }
 

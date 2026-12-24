@@ -13,20 +13,22 @@
 //! their exact values at binary64 inputs, which
 //! `scripts/evaluation_references.py` computed with mpmath
 //! (`tests/data/evaluation.txt`), within the bounds of their errors that the
-//! script follows from the documented ones; a loop that no model solves; the
-//! memory's renewal; and the relaxation's order of convergence on the loops of
-//! algorithms 4 and 6.
+//! script follows from the documented ones, one sample at a time and in runs of
+//! many at once ([`Plan::run`]); graphs that no algorithm has, taken both ways, within
+//! the bounds of their roundings; a loop that no model solves; the memory's renewal;
+//! and the relaxation's order of convergence on the loops of algorithms 4 and 6.
 
 use core::f64::consts::TAU;
 
 mod common;
 
-use common::near;
+use common::{Random, near, roundings};
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel};
 use keptone_engine::feedback::{Band, beta, lag, substeps};
 use keptone_engine::graph::components;
-use keptone_engine::graph::evaluation::{Lag, Memory, Plan, Sampled};
+use keptone_engine::graph::evaluation::{Kapteyn, Lag, Memory, Plan, Rows, Sampled, Series, Substep};
+use keptone_math::kapteyn::Table;
 use keptone_math::{MinMax, sin2pi};
 use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::voice::Algorithm;
@@ -220,81 +222,481 @@ fn error(y: f64, hi: f64, lo: f64) -> f64 {
     ((y - hi) - lo).abs()
 }
 
-#[test]
-fn outputs_within_their_bound() {
+/// A case's samples: the row of a line, its sample, the operators' exact outputs and
+/// their bounds, and the carriers' sum's.
+struct Exact<'a> {
+    /// The sample.
+    sample: f64,
+    /// Each operator's output as a double-double and its bound.
+    outputs: &'a [[f64; 3]],
+    /// The carriers' sum and its bound.
+    sum: [f64; 3],
+}
+
+impl<'a> Exact<'a> {
+    /// The sample of a line.
+    fn of(row: &'a [f64]) -> Self {
+        let (outputs, _) = row[1..19].as_chunks::<3>();
+        Self {
+            sample: row[0],
+            outputs,
+            sum: [row[19], row[20], row[21]],
+        }
+    }
+
+    /// Asserts that the operators' outputs and their sum lie within their bounds, and
+    /// gives the worst error over its bound.
+    fn assert(&self, outputs: &[f64], sum: f64, case: &Case) -> f64 {
+        let mut worst = 0.0_f64;
+        let named = (1..).zip(outputs).map(|(k, &output)| (format!("OP{k}"), output));
+        let exact = self.outputs.iter().chain([&self.sum]);
+        for ((what, given), &[hi, lo, bound]) in named.chain([("the sum".to_owned(), sum)]).zip(exact) {
+            let e = error(given, hi, lo);
+            assert!(
+                e <= bound,
+                "algorithm {}, {:?}, sample {}, {what}: {given:e}, exactly {hi:e}, error {e:e} > {bound:e}",
+                case.algorithm,
+                case.settings.model,
+                self.sample
+            );
+            if bound > 0.0 {
+                worst = worst.at_least(e / bound);
+            }
+        }
+        worst
+    }
+}
+
+/// Each case of the references with its samples.
+fn each_case(mut take: impl FnMut(&Case, &[Exact<'_>])) {
     let lines = references();
     let mut index = 0;
-    let (mut cases, mut samples, mut worst, mut models) = (0, 0, 0.0_f64, [0; 3]);
+    let mut models = [0; 3];
     while index < lines.len() {
         let (kind, head) = &lines[index];
         assert_eq!(kind, "case");
-        index += 1;
         let case = Case::of(head);
+        let count = lines[index + 1..]
+            .iter()
+            .take_while(|(kind, _)| kind == "sample")
+            .count();
+        let samples: Vec<Exact> = lines[index + 1..=index + count]
+            .iter()
+            .map(|(_, row)| Exact::of(row))
+            .collect();
+        take(&case, &samples);
         models[match case.settings.model {
             FeedbackModel::Relaxation => 0,
             FeedbackModel::Dx7Discrete => 1,
             FeedbackModel::Clamp => 2,
         }] += 1;
-        let mut memory = Memory::new(6, 1).expect("memory");
-        let (mut outputs, mut before) = ([0.0; 6], [0.0; 6]);
-        while index < lines.len() && lines[index].0 == "sample" {
-            let row = &lines[index].1;
-            index += 1;
-            let n = row[0];
-            if n > 0.0 {
-                integrate_sample(
-                    &case.plan,
-                    &mut memory,
-                    |s, out: &mut [(f64, f64)]| {
-                        for (k, slot) in out.iter_mut().enumerate() {
-                            *slot = case.laws[k].at((n - 1.0) + s, n - 1.0);
-                        }
-                    },
-                    &before,
-                    &case.settings,
-                    case.rate,
-                );
-            }
-            let sum = case.plan.output(
-                &mut memory,
-                |k| case.laws[k].at(n, n),
-                &case.settings,
-                None,
-                &mut outputs,
-            );
-            for (k, output) in outputs.iter().enumerate() {
-                let [hi, lo, bound] = row[1 + 3 * k..4 + 3 * k] else {
-                    panic!("an output")
-                };
-                let e = error(*output, hi, lo);
-                assert!(
-                    e <= bound,
-                    "algorithm {}, {:?}, sample {n}, OP{}: {output:e}, exactly {hi:e}, error {e:e} > {bound:e}",
-                    case.algorithm,
-                    case.settings.model,
-                    k + 1
-                );
-                if bound > 0.0 {
-                    worst = worst.at_least(e / bound);
+        index += count + 1;
+    }
+    assert!(models.iter().all(|&count| count > 100), "{models:?}");
+}
+
+impl Case {
+    /// A sample taken by itself: the lags over it but where it is the first, then the
+    /// outputs, which it leaves in place of the last ones; the carriers' sum.
+    fn one(&self, memory: &mut Memory, n: f64, outputs: &mut [f64]) -> f64 {
+        if n > 0.0 {
+            let within = |s: f64, out: &mut [(f64, f64)]| {
+                for (law, slot) in self.laws.iter().zip(out) {
+                    *slot = law.at((n - 1.0) + s, n - 1.0);
                 }
-            }
-            let [hi, lo, bound] = row[19..22] else { panic!("a sum") };
-            let e = error(sum, hi, lo);
-            assert!(
-                e <= bound,
-                "algorithm {}, sample {n}: the sum {sum:e}, exactly {hi:e}",
-                case.algorithm
-            );
-            before = outputs;
+            };
+            integrate_sample(&self.plan, memory, within, outputs, &self.settings, self.rate);
+        }
+        self.plan
+            .output(memory, |k| self.laws[k].at(n, n), &self.settings, None, outputs)
+    }
+}
+
+#[test]
+fn outputs_within_their_bound() {
+    let (mut samples, mut worst) = (0, 0.0_f64);
+    each_case(|case, exact| {
+        let mut memory = Memory::new(6, 1).expect("memory");
+        let mut outputs = [0.0; 6];
+        for exact in exact {
+            let sum = case.one(&mut memory, exact.sample, &mut outputs);
+            worst = worst.at_least(exact.assert(&outputs, sum, case));
             samples += 1;
         }
-        cases += 1;
+    });
+    println!("evaluation: {samples} samples, the worst error {worst:.3} of its bound");
+}
+
+/// The samples of a case after its first, taken in runs, each as long as may be: from a
+/// sample to the one before the next at which a law jumps, as events would there, whose
+/// own sample is taken by itself.
+#[test]
+fn runs_within_their_bound() {
+    let mut rows = Rows::new(6, 64).expect("rows");
+    let (mut taken, mut lagged, mut worst) = (0, 0, 0.0_f64);
+    each_case(|case, exact| {
+        let mut memory = Memory::new(6, 1).expect("memory");
+        let mut outputs = [0.0; 6];
+        let jumps = |n: f64| case.laws.iter().any(|law| law.jump.to_bits() == n.to_bits());
+        let mut index = 0;
+        while index < exact.len() {
+            let count = exact[index..].iter().take_while(|exact| !jumps(exact.sample)).count();
+            if index == 0 || count == 0 {
+                let sum = case.one(&mut memory, exact[index].sample, &mut outputs);
+                exact[index].assert(&outputs, sum, case);
+                index += 1;
+                continue;
+            }
+            let first = exact[index].sample - 1.0;
+            for (k, law) in case.laws.iter().enumerate() {
+                rows.outputs.row_mut(k)[0] = outputs[k];
+                for j in 0..=count {
+                    let n = first + f64::from(u32::try_from(j).expect("a few"));
+                    (rows.turns.row_mut(k)[j], rows.gains.row_mut(k)[j]) = law.at(n, first);
+                }
+            }
+            rows.idle[..=count].fill(false);
+            case.plan.run(
+                &mut memory,
+                &mut rows,
+                count,
+                (&case.settings, case.rate, 0.0),
+                None,
+                &mut |substep: Substep, order, out| {
+                    let start = first + f64::from(u32::try_from(substep.sample - 1).expect("a few"));
+                    for (&k, slot) in order.iter().zip(out) {
+                        *slot = case.laws[k].at(start + small(substep.index) / small(substep.count), start);
+                    }
+                    lagged += 1;
+                },
+            );
+            for (j, exact) in (1..=count).zip(&exact[index..]) {
+                for (k, output) in outputs.iter_mut().enumerate() {
+                    *output = rows.outputs.row(k)[j];
+                }
+                worst = worst.at_least(exact.assert(&outputs, rows.sums[j], case));
+            }
+            taken += count;
+            index += count;
+        }
+    });
+    println!("evaluation: {taken} samples in runs, the worst error {worst:.3} of its bound");
+    assert!(taken > 1000 && lagged > 500, "{taken}, {lagged}");
+}
+
+/// A graph of two to seven operators, modulations from an operator to those below it
+/// drawn among them, and one or two feedback edges back up or from an operator to itself.
+fn drawn(random: &mut Random) -> Graph {
+    let operators = 2 + random.index(6);
+    let mut edges = Vec::new();
+    for from in 1..operators {
+        for to in 0..from {
+            if random.one_in(3) {
+                let kind = Kind::Modulation;
+                edges.push(Edge { from, to, kind });
+            }
+        }
     }
+    let mut closing: Vec<(usize, usize)> = Vec::new();
+    for _ in 0..=random.index(2) {
+        let to = random.index(operators);
+        let from = random.index(to + 1);
+        if !closing.contains(&(from, to)) {
+            closing.push((from, to));
+            let kind = Kind::Feedback;
+            edges.push(Edge { from, to, kind });
+        }
+    }
+    let carriers: Vec<usize> = (0..operators).filter(|&k| k == 0 || random.one_in(3)).collect();
+    Graph::new(operators, edges, carriers).expect("a graph")
+}
+
+/// θ and g of an operator over a run: θ at the instant before it and its increments, and
+/// g at each instant from there on.
+struct Course {
+    turns: Vec<f64>,
+    steps: Vec<f64>,
+    gains: Vec<f64>,
+}
+
+impl Course {
+    /// A course over so many samples, its gain up to 2, or there throughout, and in a third
+    /// of them 0 from somewhere on.
+    fn drawn(random: &mut Random, count: usize, full: bool) -> Self {
+        let step = 0.0005 + 0.2 * random.unit();
+        let bent: f64 = [0.0, 0.0, 0.001][random.index(3)];
+        let mut turns = vec![random.unit()];
+        let mut steps = Vec::new();
+        for j in 0..count {
+            steps.push(bent.mul_add(f64::from(u32::try_from(j).expect("a few")), step));
+            turns.push((turns[j] + steps[j]).fract());
+        }
+        let (from, to) = (2.0 * random.unit(), 2.0 * random.unit());
+        let to = if random.one_in(2) { from } else { to };
+        let (from, to) = if full { (2.0, 2.0) } else { (from, to) };
+        let silent = if random.one_in(3) {
+            random.index(count)
+        } else {
+            count + 1
+        };
+        let [last] = [count].map(|n| f64::from(u32::try_from(n).expect("a few")));
+        let gain = |j: usize| (to - from).mul_add(f64::from(u32::try_from(j).expect("a few")) / last, from);
+        Self {
+            turns,
+            steps,
+            gains: (0..=count).map(|j| if j >= silent { 0.0 } else { gain(j) }).collect(),
+        }
+    }
+
+    /// θ and g inside the j-th sample, i of its m parts from its start.
+    fn at(&self, j: usize, index: u64, parts: u64) -> (f64, f64) {
+        let part = small(index) / small(parts);
+        (
+            self.steps[j - 1].mul_add(part, self.turns[j - 1]).fract(),
+            (self.gains[j] - self.gains[j - 1]).mul_add(part, self.gains[j - 1]),
+        )
+    }
+}
+
+/// The rate of the drawn runs.
+const RATE: f64 = 48_000.0;
+
+/// A graph drawn with what moves its operators over a run.
+struct DrawnRun {
+    graph: Graph,
+    plan: Plan,
+    settings: Feedback,
+    courses: Vec<Course>,
+    /// Whether the voice is silent for long at each sample, and `engine.flush_below`.
+    idle: Vec<bool>,
+    below: f64,
+    /// How far apart the operators' outputs may lie either way.
+    bounds: Vec<f64>,
+}
+
+impl DrawnRun {
+    /// A graph, a model, its loops' gains below 1 and of either sign at the operators'
+    /// largest gains, 2, and up to 24 samples.
+    fn new(random: &mut Random, band: Band) -> Self {
+        let graph = drawn(random);
+        let models = [
+            FeedbackModel::Relaxation,
+            FeedbackModel::Dx7Discrete,
+            FeedbackModel::Clamp,
+        ];
+        let settings = Feedback {
+            model: models[random.index(3)],
+            tau_s: 1.5 / 49_096.0,
+            beta_clamp: 0.999,
+            max_iterations: 16,
+            relaxation_onset: 0.9,
+            max_substeps: 64,
+            substep_factor: 2,
+            series_epsilon: f64::EPSILON / 2.0,
+            band,
+        };
+        let gain = [0.0, 0.3, 0.85, 0.95, -0.5][random.index(5)];
+        let operators = graph.operators();
+        let peaks = vec![2.0; operators];
+        let kappa = |edge: &Edge| {
+            // An edge up that closes no loop modulates, whatever its κ.
+            let slope = roundings::loop_slope(&graph, edge, &peaks);
+            if slope > 0.0 { gain / slope } else { gain }
+        };
+        let feedback: Vec<FeedbackEdge> = graph
+            .edges()
+            .iter()
+            .filter(|edge| edge.kind == Kind::Feedback)
+            .map(|edge| FeedbackEdge {
+                from: edge.from,
+                to: edge.to,
+                kappa: kappa(edge),
+            })
+            .collect();
+        // The phases are the same numbers either way: what θ + μ and the sine's own
+        // rounding add lies below 2⁻⁴⁸ of a turn at θ within a turn and at most six
+        // modulators within 2, and the outputs' roundings below 8u of them.
+        let turns = vec![16.0 * f64::EPSILON; operators];
+        let share = 4.0 * f64::EPSILON;
+        let bounds = roundings::outputs(&graph, kappa, (&peaks, &turns, share), &settings);
+        let count = 1 + random.index(24);
+        // At their largest gains the loops of the largest loop gain lag.
+        let full = random.one_in(3);
+        Self {
+            plan: Plan::new(&graph, &components(&graph), &feedback),
+            settings,
+            courses: (0..operators).map(|_| Course::drawn(random, count, full)).collect(),
+            idle: (0..=count).map(|_| random.one_in(8)).collect(),
+            below: [0.0, 1.0e-3, f64::from_bits((1023 - 500) << 52)][random.index(3)],
+            bounds: bounds.into_iter().map(|bound| 2.0 * bound).collect(),
+            graph,
+        }
+    }
+
+    /// Its samples after the first instant.
+    fn count(&self) -> usize {
+        self.idle.len() - 1
+    }
+
+    /// How many of its loops take modulators from outside them, those of several
+    /// operators and those of one.
+    fn modulated(&self) -> [u32; 2] {
+        let mut found = [0; 2];
+        for order in self.plan.feedback_stages() {
+            let outside = |edge: &Edge| !order.contains(&edge.from);
+            if order.iter().any(|&k| self.graph.edges_to(k).iter().any(outside)) {
+                found[usize::from(order.len() == 1)] += 1;
+            }
+        }
+        found
+    }
+
+    /// So many samples from one on in a run, from the outputs at its start.
+    fn run(&self, memory: &mut Memory, rows: &mut Rows, (from, count): (usize, usize), last: &[f64], series: Kapteyn) {
+        for (k, course) in self.courses.iter().enumerate() {
+            rows.turns.row_mut(k)[..=count].copy_from_slice(&course.turns[from..=from + count]);
+            rows.gains.row_mut(k)[..=count].copy_from_slice(&course.gains[from..=from + count]);
+            rows.outputs.row_mut(k)[0] = last[k];
+            rows.frequencies.row_mut(k)[1..=count].copy_from_slice(&course.steps[from..from + count]);
+        }
+        rows.idle[..=count].copy_from_slice(&self.idle[from..=from + count]);
+        let law = (&self.settings, RATE, self.below);
+        self.plan.run(
+            memory,
+            rows,
+            count,
+            law,
+            Some(series),
+            &mut |substep: Substep, order, out| {
+                for (&k, slot) in order.iter().zip(out) {
+                    *slot = self.courses[k].at(from + substep.sample, substep.index, substep.count);
+                }
+            },
+        );
+    }
+
+    /// The j-th sample by itself, from the outputs at its start to those at its end, as a
+    /// voice takes it; the carriers' sum.
+    fn one(&self, memory: &mut Memory, j: usize, outputs: &mut [f64], (table, room): (&Table, &mut [f64])) -> f64 {
+        let within = |s: f64, out: &mut [(f64, f64)]| {
+            for (course, slot) in self.courses.iter().zip(out) {
+                let gains = [course.gains[j - 1], course.gains[j]];
+                *slot = (
+                    course.steps[j - 1].mul_add(s, course.turns[j - 1]).fract(),
+                    (gains[1] - gains[0]).mul_add(s, gains[0]),
+                );
+            }
+        };
+        integrate_sample(&self.plan, memory, within, outputs, &self.settings, RATE);
+        let frequency = |k: usize| self.courses[k].steps[j - 1];
+        let series = Series {
+            table,
+            room,
+            frequency: &frequency,
+        };
+        let end = |k: usize| (self.courses[k].turns[j], self.courses[k].gains[j]);
+        let sum = self.plan.output(memory, end, &self.settings, Some(series), outputs);
+        if self.idle[j] {
+            memory.zero();
+        }
+        memory.flush(self.below);
+        sum
+    }
+
+    /// Asserts that the feedback's states agree after both ways, and gives how many loops
+    /// lag, which both must say alike.
+    fn assert_states(&self, run: &Memory, other: &Memory, label: &str) -> u32 {
+        let bound = self.bounds.iter().copied().fold(0.0, f64::at_least);
+        for (a, b) in run.states().zip(other.states()) {
+            // About the threshold a state may be set to 0 one way alone.
+            let flushed = [a, b].iter().all(|state| state.abs() < self.below + bound);
+            assert!(
+                (a - b).abs() <= bound || flushed,
+                "{label}: a state of {a:e} against {b:e}"
+            );
+        }
+        let mut lags = 0;
+        for &k in self.plan.feedback_stages().flatten() {
+            assert_eq!(run.lagging(k), other.lagging(k), "{label}, operator {k}");
+            lags += u32::from(run.lagging(k));
+        }
+        lags
+    }
+}
+
+/// Graphs that no algorithm has beside those that one does, whose loops take modulators
+/// from outside them, under every model, their loop gains drawn below 1 and of either
+/// sign, at gains that move or hold still and that may be 0, through silences that set
+/// the feedback's states to 0: a run's samples beside the same taken one at a time, the
+/// outputs, the sum and the states within the bounds of both ways' roundings
+/// ([`roundings::outputs`]).
+#[test]
+fn drawn_graphs_agree_in_runs_and_one_sample_at_a_time() {
+    let band = Band {
+        beta_max: 0.8,
+        ..NO_SERIES
+    };
+    let table = Table::new(band.beta_max, f64::EPSILON / 2.0).expect("a table");
+    let mut room = vec![0.0; table.len()];
+    let mut random = Random(0x7275_6E73);
+    let (mut modulated, mut lagged) = ([0; 2], 0);
+    for number in 0..if cfg!(debug_assertions) { 600 } else { 6000 } {
+        let drawn = DrawnRun::new(&mut random, band);
+        let label = format!("run {number}, {:?}, {:?}", drawn.settings.model, drawn.graph);
+        assert!(
+            drawn.bounds.iter().all(|&bound| bound < 1e-3),
+            "{label}: {:?}",
+            drawn.bounds
+        );
+        for (all, found) in modulated.iter_mut().zip(drawn.modulated()) {
+            *all += found;
+        }
+        let operators = drawn.graph.operators();
+        // The instant before the first run, which either way has been evaluated.
+        let mut memory = Memory::new(operators, 1).expect("memory");
+        let mut outputs = vec![0.0; operators];
+        let first = |k: usize| (drawn.courses[k].turns[0], drawn.courses[k].gains[0]);
+        drawn
+            .plan
+            .output(&mut memory, first, &drawn.settings, None, &mut outputs);
+        let mut run = memory.clone();
+        let mut last = outputs.clone();
+        let mut rows = Rows::new(operators, drawn.count()).expect("rows");
+        let mut from = 0;
+        while from < drawn.count() {
+            let count = 1 + random.index(drawn.count() - from);
+            let series = Kapteyn {
+                table: &table,
+                room: &mut room,
+            };
+            drawn.run(&mut run, &mut rows, (from, count), &last, series);
+            for j in 1..=count {
+                let sum = drawn.one(&mut memory, from + j, &mut outputs, (&table, &mut room));
+                for (k, (&output, &bound)) in outputs.iter().zip(&drawn.bounds).enumerate() {
+                    let given = rows.outputs.row(k)[j];
+                    assert!(
+                        (given - output).abs() <= bound,
+                        "{label}, operator {k}, sample {j} from {from}: {given:e} against {output:e}, {bound:e}"
+                    );
+                }
+                let (given, all) = (rows.sums[j], drawn.bounds.iter().sum::<f64>());
+                assert!(
+                    (given - sum).abs() <= all,
+                    "{label}, sample {j} from {from}: {given:e} against {sum:e}"
+                );
+            }
+            for (k, last) in last.iter_mut().enumerate() {
+                *last = rows.outputs.row(k)[count];
+            }
+            lagged += drawn.assert_states(&run, &memory, &label);
+            from += count;
+        }
+    }
+    let least = if cfg!(debug_assertions) { 20 } else { 200 };
     assert!(
-        cases >= 384 && models.iter().all(|&count| count > 100),
-        "{cases} cases, {models:?}"
+        modulated.iter().all(|&loops| loops > least) && lagged > least,
+        "{modulated:?}, {lagged}"
     );
-    println!("evaluation: {cases} cases, {samples} samples, the worst error {worst:.3} of its bound");
 }
 
 #[test]

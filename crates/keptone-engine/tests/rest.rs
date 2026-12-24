@@ -25,7 +25,7 @@ mod common;
 
 use common::beside::Beside;
 use common::roundings::{assert_renders, between_renders, differ};
-use common::{Drawn, Random, drawn, near, scales};
+use common::{Drawn, Random, drawn, near, scales, state};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
@@ -564,72 +564,6 @@ fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
         "the block's last sample",
     );
     assert!(given[0].iter().any(|value| value.abs() > 0.01));
-}
-
-/// The rooms of an engine that it writes before it reads them, which a reset leaves
-/// as they are: the fields of each type.
-const ROOMS: [(&str, &[&str]); 7] = [
-    ("Engine", &["entries"]),
-    ("Voice", &["room", "parts", "keys", "ends", "jets", "loops"]),
-    ("Steady", &["constants", "steps", "operators", "values"]),
-    ("State", &["span_parts", "span_keys"]),
-    ("Discontinuities", &["scaling", "slides", "sides", "sums"]),
-    ("Memory", &["scratch", "slopes", "from", "to"]),
-    (
-        "Record",
-        &[
-            "start",
-            "end",
-            "lags",
-            "substeps",
-            "values",
-            "frequencies",
-            "step",
-            "middle",
-            "first",
-            "middle_frequencies",
-            "jumps",
-        ],
-    ),
-];
-
-/// An engine's state as its `Debug` gives it, line by line, but for its [`ROOMS`].
-fn state(engine: &Engine) -> Vec<String> {
-    let text = format!("{engine:#?}");
-    let mut kept = Vec::new();
-    // The types that the lines lie in, each with the indentation of its first and
-    // its last line; and the indentation of a room while its lines are passed over.
-    let mut within: Vec<(usize, &str)> = Vec::new();
-    let mut room = None;
-    for line in text.lines() {
-        let field = line.trim_start();
-        let indentation = line.len() - field.len();
-        if let Some(outer) = room {
-            if indentation == outer {
-                room = None;
-            }
-            continue;
-        }
-        let name = field.split_once(": ").map_or("", |(name, _)| name);
-        let is_room = within.last().is_some_and(|(_, outer)| {
-            ROOMS
-                .iter()
-                .any(|(owner, rooms)| owner == outer && rooms.contains(&name))
-        });
-        if is_room {
-            if field.ends_with(['[', '{', '(']) {
-                room = Some(indentation);
-            }
-            continue;
-        }
-        if within.last().is_some_and(|&(outer, _)| outer == indentation) {
-            within.pop();
-        } else if let Some(opened) = field.strip_suffix(" {") {
-            within.push((indentation, opened.rsplit(' ').next().unwrap_or(opened)));
-        }
-        kept.push(line.to_owned());
-    }
-    kept
 }
 
 /// Whether two lines of a state say the same: the same words, and numbers that lie

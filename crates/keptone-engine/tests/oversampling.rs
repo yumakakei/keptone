@@ -700,6 +700,30 @@ fn a_part_s_filters_are_set_to_zero_after_their_count_of_idle_samples() {
     }
 }
 
+/// A voice whose envelopes have fallen to silence while its key is down is silent, though it
+/// plays on: its part's decimators are set to 0 once it has been so for their count (MATH
+/// §13.4), and the output is exactly 0 from then on, where they would ring for thousands of
+/// samples more with a count that the render does not reach.
+#[test]
+fn a_held_voice_that_falls_silent_sets_its_part_s_filters_to_zero() {
+    let mut part = Part::initial(true);
+    // L3 of OP1, which alone is heard, and which then falls at once.
+    let third = Parameter::new(111).expect("a parameter");
+    assert!(part.patch.voice.set_value(third, 0.0));
+    let [soon, never] = [0.004, 10.0].map(|idle| {
+        let changes = [
+            ("engine.oversampling", Value::Integer(2)),
+            ("resample.filter", Value::Choice(0)),
+            ("engine.idle_s", Value::Number(idle)),
+        ];
+        let mut engine = Engine::new(&settings(&changes), 48_000.0, std::slice::from_ref(&part)).expect("an engine");
+        let output = render(&mut engine, &[(0, note(60, true))], 12_000, &[12_000]);
+        assert_eq!(engine.sounding(), 1);
+        output.iter().rposition(|&x| x != 0.0).expect("a sample that is heard")
+    });
+    assert!(soon + 192 < never && never < 23_000, "{soon} {never}");
+}
+
 /// Under `fir` at 48 kHz and M = 2, sₒᵤₜ is one engine sample: once a note's
 /// first host sample has been rendered, which the decimators give at the
 /// engine's first sample, they have taken only 0, the output's instant lying

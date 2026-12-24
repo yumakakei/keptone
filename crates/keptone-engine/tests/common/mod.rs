@@ -652,3 +652,81 @@ pub fn pitch_rate(keys: f64, sample_rate: f64) -> f64 {
     }
     low
 }
+
+/// The rooms of an engine that it writes before it reads them, which hold what was in
+/// them last and are no part of its state: the fields of each type.
+const ROOMS: [(&str, &[&str]); 8] = [
+    ("Engine", &["entries", "bench"]),
+    ("Ahead", &["outputs", "silences"]),
+    ("Voice", &["room", "parts", "keys", "ends", "jets", "loops"]),
+    (
+        "Steady",
+        &["constants", "steps", "operators", "values", "strides", "strided"],
+    ),
+    ("State", &["span_parts", "span_keys"]),
+    ("Discontinuities", &["scaling", "slides", "sides", "sums"]),
+    ("Memory", &["scratch", "slopes", "from", "to", "instant"]),
+    (
+        "Record",
+        &[
+            "start",
+            "end",
+            "lags",
+            "substeps",
+            "values",
+            "frequencies",
+            "step",
+            "middle",
+            "first",
+            "middle_frequencies",
+            "jumps",
+        ],
+    ),
+];
+
+/// The state of an engine or of a part of one, as its `Debug` gives it, line by line,
+/// but for its [`ROOMS`].
+pub fn state(of: &impl core::fmt::Debug) -> Vec<String> {
+    state_but(of, &[])
+}
+
+/// The state as [`state`] gives it, but for some fields more, each with the type that it
+/// lies in.
+pub fn state_but(of: &impl core::fmt::Debug, left_out: &[(&str, &str)]) -> Vec<String> {
+    let text = format!("{of:#?}");
+    let mut kept = Vec::new();
+    // The types that the lines lie in, each with the indentation of its first and
+    // its last line; and the indentation of a room while its lines are passed over.
+    let mut within: Vec<(usize, &str)> = Vec::new();
+    let mut room = None;
+    for line in text.lines() {
+        let field = line.trim_start();
+        let indentation = line.len() - field.len();
+        if let Some(outer) = room {
+            if indentation == outer {
+                room = None;
+            }
+            continue;
+        }
+        let name = field.split_once(": ").map_or("", |(name, _)| name);
+        let is_room = within.last().is_some_and(|(_, outer)| {
+            ROOMS
+                .iter()
+                .any(|(owner, rooms)| owner == outer && rooms.contains(&name))
+                || left_out.contains(&(outer, name))
+        });
+        if is_room {
+            if field.ends_with(['[', '{', '(']) {
+                room = Some(indentation);
+            }
+            continue;
+        }
+        if within.last().is_some_and(|&(outer, _)| outer == indentation) {
+            within.pop();
+        } else if let Some(opened) = field.strip_suffix(" {") {
+            within.push((indentation, opened.rsplit(' ').next().unwrap_or(opened)));
+        }
+        kept.push(line.to_owned());
+    }
+    kept
+}

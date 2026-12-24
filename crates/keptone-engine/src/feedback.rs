@@ -182,6 +182,19 @@ pub fn blend(magnitude: f64, beta_max: f64, blend: f64) -> f64 {
     }
 }
 
+/// Whether the point form stands for a self-loop's band-limited form at a loop gain
+/// and a frequency in cycles an engine sample ([`band_limited`]).
+#[must_use]
+pub fn point_stands(beta: f64, frequency: f64, band: &Band, table: &Table) -> bool {
+    let (magnitude, nu) = (beta.abs(), frequency.abs());
+    if !(magnitude < band.beta_max && magnitude <= table.beta_max() && nu > 0.0) {
+        return true;
+    }
+    // The fundamental, which the taper leaves whole, is always among the terms
+    // that the series sums.
+    tail_bound(magnitude, floor_count(0.5 * (1.0 - band.taper) / nu).max(1)) < band.alias
+}
+
 /// A self-loop's output by MATH §9.5's band-limited form, at an instant at
 /// which nothing but its own output modulates it, or under a kernel of order r
 /// at its stamp (§10.8), from the form that stands for it where the series
@@ -233,15 +246,10 @@ pub fn band_limited(
     table: &Table,
     room: &mut [f64],
 ) -> f64 {
+    if point_stands(beta, frequency, band, table) {
+        return point;
+    }
     let (magnitude, nu) = (beta.abs(), frequency.abs());
-    if !(magnitude < band.beta_max && magnitude <= table.beta_max() && nu > 0.0) {
-        return point;
-    }
-    // The fundamental, which the taper leaves whole, is always among the terms
-    // that the series sums.
-    if tail_bound(magnitude, floor_count(0.5 * (1.0 - band.taper) / nu).max(1)) < band.alias {
-        return point;
-    }
     let harmonics = usize::try_from(floor_count(0.5 / nu)).unwrap_or(usize::MAX).max(1);
     let count = harmonics.min(room.len()).min(table.len());
     let room = &mut room[..count];
