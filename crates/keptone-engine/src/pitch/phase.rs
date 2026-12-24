@@ -24,10 +24,10 @@ use core::f64::consts::LN_2;
 
 use keptone_math::eft::{two_product, two_sum};
 use keptone_math::quadrature::{HIGHEST, Rule};
-use keptone_math::{MinMax, exp2, exp2m1};
+use keptone_math::{MinMax, exp2, exp2m1, lanes};
 
 use super::HIGHEST_PITCH;
-use crate::binary64::{finite, scaled, split};
+use crate::binary64::{finite, same, scaled, split};
 
 /// Below this the mean of 2⁻ˣ over [0, w] is 1 − w ln 2/2 within u/2500.
 const SMALL: f64 = 1.0 / 1_073_741_824.0;
@@ -45,6 +45,169 @@ fn mean_of_falling(w: f64) -> f64 {
         (-w).mul_add(LN_2 / 2.0, 1.0)
     } else {
         -exp2m1(-w) / (w * LN_2)
+    }
+}
+
+/// What the slopes of lines over whole samples give their increments
+/// ([`linear_increments`]), each b's F(|b|) and the octaves that a rise adds, split
+/// into whole ones and what is left ([`closed`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Falls {
+    /// F(|b|).
+    means: Vec<f64>,
+    /// The whole octaves of max(b, 0).
+    wholes: Vec<f64>,
+    /// What is left of it.
+    parts: Vec<f64>,
+}
+
+/// A row of so many numbers, none where its memory cannot be had.
+fn row(count: usize) -> Option<Vec<f64>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).ok()?;
+    values.resize(count, 0.0);
+    Some(values)
+}
+
+impl Falls {
+    /// Room for so many lines.
+    pub(crate) fn new(count: usize) -> Option<Self> {
+        Some(Self {
+            means: row(count)?,
+            wholes: row(count)?,
+            parts: row(count)?,
+        })
+    }
+
+    /// Takes the slopes of lines.
+    pub(crate) fn take(&mut self, slopes: &[f64]) {
+        let mut last = None;
+        for (j, &slope) in slopes.iter().enumerate() {
+            // The slope of one line is that of the next on most of a wave.
+            let (mean, (whole, part)) = match last {
+                Some((of, fall)) if same(of, slope) => fall,
+                _ => (mean_of_falling(slope.abs()), split(slope.at_least(0.0))),
+            };
+            last = Some((slope, (mean, (whole, part))));
+            (self.means[j], self.wholes[j], self.parts[j]) = (mean, whole, part);
+        }
+    }
+}
+
+/// Working room for the increments of so many samples at once.
+#[derive(Debug, Clone)]
+pub(crate) struct Work {
+    /// Exponents of 2, for a rule's instants an instant's after another's.
+    exponents: Vec<f64>,
+    /// Whole octaves.
+    octaves: Vec<f64>,
+    /// A rule's sums.
+    sums: Vec<f64>,
+}
+
+impl Work {
+    /// Room for so many samples, none where the memory cannot be had.
+    pub(crate) fn new(count: usize) -> Option<Self> {
+        Some(Self {
+            exponents: row(count.checked_mul(HIGHEST)?)?,
+            octaves: row(count)?,
+            sums: row(count)?,
+        })
+    }
+}
+
+/// The increments over whole samples on which the pitch is a line, one line a sample,
+/// each from its pitch at its slope with a constant added to the pitch: those of
+/// [`linear_increment`] at one ratio over a length of 1, within its bound, the samples
+/// side by side.
+pub(crate) fn linear_increments(
+    ratio: f64,
+    constant: f64,
+    (pitches, slopes, falls): (&[f64], &[f64], &Falls),
+    out: &mut [f64],
+    work: &mut Work,
+) {
+    let count = out.len();
+    let (exponents, octaves) = (&mut work.exponents[..count], &mut work.octaves[..count]);
+    let (pitches, slopes) = (&pitches[..count], &slopes[..count]);
+    let (wholes, parts) = (&falls.wholes[..count], &falls.parts[..count]);
+    let mut common = ratio.is_finite();
+    for j in 0..count {
+        let pitch = finite(constant + pitches[j]);
+        let (whole, part) = split(pitch);
+        exponents[j] = part + parts[j];
+        octaves[j] = whole + wholes[j];
+        // Within the powers of 2 that one factor takes; the parts that were split off being
+        // 1/2 at the most each, the pitch then stays below the highest throughout.
+        common &= octaves[j].abs() <= 1022.0;
+    }
+    if !common {
+        for (j, out) in out.iter_mut().enumerate() {
+            *out = linear_increment(ratio, finite(constant + pitches[j]), slopes[j], 1.0);
+        }
+        return;
+    }
+    lanes::exp2(exponents);
+    lanes::exp2(octaves);
+    let means = &falls.means[..count];
+    for (j, out) in out.iter_mut().enumerate() {
+        *out = finite(ratio * means[j] * exponents[j] * octaves[j]);
+    }
+}
+
+/// The increments over whole samples by a rule: the pitches at its instants from `nodes`,
+/// an instant's for each sample after another's, `stride` apart, with a constant added to
+/// each: those of [`gauss_increment`] at one ratio over a length of 1, within its bound,
+/// the samples side by side.
+pub(crate) fn gauss_increments(
+    ratio: f64,
+    constant: f64,
+    (rule, nodes, stride): (Rule, &[f64], usize),
+    out: &mut [f64],
+    work: &mut Work,
+) {
+    let (count, order) = (out.len(), rule.order());
+    let Work { exponents, sums, .. } = work;
+    let sums = &mut sums[..count];
+    let mut common = ratio.is_finite();
+    for (node, exponents) in exponents.chunks_exact_mut(count).enumerate().take(order) {
+        for (exponent, pitch) in exponents.iter_mut().zip(&nodes[node * stride..][..count]) {
+            *exponent = finite(constant + pitch);
+            // Within ±1000 a sum of the powers of 2 lies among the normal numbers.
+            common &= exponent.abs() <= 1000.0;
+        }
+    }
+    if !common {
+        for (j, out) in out.iter_mut().enumerate() {
+            let mut pitches = [0.0; HIGHEST];
+            for (pitch, node) in pitches.iter_mut().zip(0..order) {
+                *pitch = exponents[node * count + j];
+            }
+            *out = gauss_increment(ratio, 1.0, rule, &pitches);
+        }
+        return;
+    }
+    // The rule's sum of each sample's values, from the outermost pair in ([`Rule::sum`]).
+    lanes::exp2(&mut exponents[..order * count]);
+    sums.fill(0.0);
+    let weights = rule.weights();
+    for (low, weight) in weights.iter().enumerate().take(order / 2) {
+        let high = order - 1 - low;
+        let pair = exponents[low * count..][..count]
+            .iter()
+            .zip(&exponents[high * count..][..count]);
+        for (sum, (low, high)) in sums.iter_mut().zip(pair) {
+            *sum = weight.mul_add(low + high, *sum);
+        }
+    }
+    if order % 2 == 1 {
+        let middle = order / 2;
+        for (sum, value) in sums.iter_mut().zip(&exponents[middle * count..][..count]) {
+            *sum = weights[middle].mul_add(*value, *sum);
+        }
+    }
+    for (out, sum) in out.iter_mut().zip(sums.iter()) {
+        *out = finite(ratio * sum);
     }
 }
 
@@ -232,4 +395,42 @@ impl Phase {
 /// A phase in [0, 1]: 1, which a rounding reaches from just below it, is 0.
 fn wrapped(turns: f64) -> f64 {
     if turns >= 1.0 { 0.0 } else { turns }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Falls, Work, linear_increment, linear_increments};
+    use crate::random;
+
+    /// Lines side by side, whose slopes differ or go on from one to the next, have the
+    /// increments that each has alone: either lies within 13u of the exact one, but for
+    /// the terms of u² that a pitch passing the highest brings, which none here does.
+    #[test]
+    fn lines_side_by_side_have_slopes_of_their_own() {
+        let (mut falls, mut work) = (Falls::new(32).expect("room"), Work::new(32).expect("room"));
+        for drawn in 0..500 {
+            let unit = |index: u64| {
+                f64::from(u32::try_from(random::value(drawn, index) >> 32).expect("32 bits")) / 4_294_967_296.0
+            };
+            let mut pitches = [0.0; 32];
+            let mut slopes = [0.0; 32];
+            for (j, (pitch, slope)) in (0..).zip(pitches.iter_mut().zip(&mut slopes)) {
+                *pitch = 24.0 * unit(1000 + j) - 8.0;
+                // Three lines of one slope after another's.
+                let steepness =
+                    [0.0, 0.01, 3.0, 40.0][usize::try_from(random::value(drawn, 1 + j / 3) % 4).expect("a place")];
+                *slope = steepness * (unit(100 + j / 3) - 0.5);
+            }
+            falls.take(&slopes);
+            let mut out = [f64::NAN; 32];
+            linear_increments(0.37, 8.5, (&pitches, &slopes, &falls), &mut out, &mut work);
+            for ((given, pitch), slope) in out.into_iter().zip(pitches).zip(slopes) {
+                let alone = linear_increment(0.37, 8.5 + pitch, slope, 1.0);
+                assert!(
+                    (given - alone).abs() <= 13.0 * f64::EPSILON * alone.abs(),
+                    "{drawn}: {pitch} at {slope}: {given:e} against {alone:e}"
+                );
+            }
+        }
+    }
 }

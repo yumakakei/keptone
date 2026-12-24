@@ -190,9 +190,24 @@ pub fn point_stands(beta: f64, frequency: f64, band: &Band, table: &Table) -> bo
     if !(magnitude < band.beta_max && magnitude <= table.beta_max() && nu > 0.0) {
         return true;
     }
-    // The fundamental, which the taper leaves whole, is always among the terms
-    // that the series sums.
-    tail_bound(magnitude, floor_count(0.5 * (1.0 - band.taper) / nu).max(1)) < band.alias
+    tail_bound(magnitude, whole_terms(nu, band)) < band.alias
+}
+
+/// Nₜ at a frequency above 0, the series' terms that the taper leaves whole, the
+/// fundamental always among them.
+fn whole_terms(frequency: f64, band: &Band) -> u64 {
+    floor_count(0.5 * (1.0 - band.taper) / frequency).max(1)
+}
+
+/// Whether the point form stands ([`point_stands`]) at every loop gain up to one in
+/// magnitude and at every frequency up to one, both taken without their signs, where one
+/// bound decides for them all: the tail bound rises with |β| and falls with Nₜ, which
+/// falls as the frequency rises, so that none of theirs passes the one at both. Each is
+/// computed within a factor of 2 of itself, (Nₜ + 1)·2⁻⁵⁰ and a few u, below 2⁴⁸ terms.
+/// False where it does not decide, as at a frequency of 0, whose terms have no end.
+pub(crate) fn points_stand(beta: f64, frequency: f64, band: &Band) -> bool {
+    let terms = whole_terms(frequency, band);
+    terms < 1 << 48 && 2.0 * tail_bound(beta, terms) < band.alias
 }
 
 /// A self-loop's output by MATH §9.5's band-limited form, at an instant at

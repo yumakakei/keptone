@@ -25,12 +25,14 @@
 //! sizes pass the largest u64; and a voice's self-loop, under `relaxation` and
 //! `clamp`, its ratio 2 and its pitch moved by the LFO, the form at each
 //! sample, its θ, g, β and frequency the voice's there, and its state the point
-//! form's.
+//! form's; and over runs of samples in which the pitch sweeps by octaves or the
+//! gain rises, as sample after sample.
 
 mod common;
 
 use std::sync::OnceLock;
 
+use common::roundings::{assert_renders, between_renders};
 use common::{Random, jets_near, near};
 
 use keptone_engine::compile::FeedbackEdge;
@@ -899,6 +901,59 @@ fn self_loop(feedback: f64) -> Part {
         envelope.levels[j] = Parameter::new(level).expect("a level");
     }
     part
+}
+
+/// Runs of samples over which the pitch envelope sweeps by more than half an octave each, up
+/// and down past the frequencies at which the point form ceases to stand for the band-limited
+/// one, or over which the gain rises past the loop gain at which it does, take the form at each
+/// sample that needs it, wherever in its run it lies, as a render sample after sample does:
+/// with an alias amplitude of 10⁻³, by which the two forms then differ, some thousands of times
+/// what two renders of one signal may.
+#[test]
+fn a_self_loop_on_its_way_takes_the_form_over_runs() {
+    for (model, fb, sweeps) in [
+        (0_u8, 3.0, true),
+        (2, 3.0, true),
+        (2, 3.5, true),
+        (0, 4.0, false),
+        (2, 3.8, false),
+    ] {
+        let mut part = self_loop(fb);
+        let voice = &mut part.patch.voice;
+        if sweeps {
+            let envelope = &mut voice.pitch_envelope;
+            envelope.rates = [Parameter::new(10_000.0).expect("a rate"); 4];
+            envelope.levels = [0.0, 99.0, 0.0, 50.0].map(|level| Parameter::new(level).expect("a level"));
+        } else {
+            voice.operators[5].envelope.rates[0] = Parameter::new(70.0).expect("a rate");
+        }
+        // The rates' key does not follow the envelope, so that the voice goes in runs.
+        let settings = settings(&[
+            ("feedback.model", Value::Choice(model)),
+            ("alias.epsilon", Value::Number(-60.0)),
+            ("scaling.rate_key", Value::Choice(1)),
+        ]);
+        let on = Event {
+            offset: 0,
+            kind: Kind::NoteOn {
+                channel: 0,
+                key: Key::new(if sweeps { 60 } else { 84 }).expect("a key"),
+                velocity: 100.0,
+                id: None,
+            },
+        };
+        let render = |block: usize| {
+            let mut engine = Engine::new(&settings, 48_000.0, std::slice::from_ref(&part)).expect("an engine");
+            let (mut left, mut right) = (vec![0.0; 4096], vec![0.0; 4096]);
+            for (n, (left, right)) in left.chunks_mut(block).zip(right.chunks_mut(block)).enumerate() {
+                let events = if n == 0 { &[on][..] } else { &[] };
+                engine.render(events, &mut [], &mut [left, right]);
+            }
+            (left, between_renders([&part], engine.configuration(), 4096))
+        };
+        let ((runs, bound), (samples, _)) = (render(4096), render(1));
+        assert_renders(&runs, &samples, bound, &format!("model {model}, FB {fb}"));
+    }
 }
 
 #[test]

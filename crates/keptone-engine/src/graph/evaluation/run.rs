@@ -271,10 +271,29 @@ impl Plan {
         let Some(series) = series.as_mut().filter(|_| self.unmodulated(to)) else {
             return;
         };
+        let frequencies = &rows.frequencies.row(to)[1..=count];
+        // The largest |β| that the series can take, and the largest frequency.
+        let below = |largest: f64, &magnitude: &f64| {
+            if magnitude < settings.band.beta_max && magnitude > largest {
+                magnitude
+            } else {
+                largest
+            }
+        };
+        let highest = |largest: f64, &frequency: &f64| {
+            let nu = frequency.abs();
+            if nu > largest { nu } else { largest }
+        };
+        let largest = (
+            magnitudes.iter().fold(0.0, below),
+            frequencies.iter().fold(0.0, highest),
+        );
+        if feedback::points_stand(largest.0, largest.1, &settings.band) {
+            return;
+        }
         // Whether the point form stands for the band-limited one at the last β and
         // frequency that asked.
         let mut last: Option<(f64, f64, bool)> = None;
-        let frequencies = &rows.frequencies.row(to)[1..];
         for (j, (output, (&beta, &frequency))) in outputs.iter_mut().zip(betas.iter().zip(frequencies)).enumerate() {
             let stands = match last {
                 Some((of, at, stands)) if same(of, beta) && same(at, frequency) => stands,

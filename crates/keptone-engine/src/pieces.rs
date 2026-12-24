@@ -59,9 +59,11 @@
 use core::f64::consts::{LN_2, LOG2_E, PI, TAU};
 use core::ops::Range;
 
+mod path;
+
 use keptone_math::eft::two_product;
 use keptone_math::quadrature::{HIGHEST, Rule};
-use keptone_math::{MinMax, cos2pi, exp2, exp2m1, log2, sin2pi};
+use keptone_math::{MinMax, cos2pi, exp2, exp2m1, lanes, log2, sin2pi};
 use keptone_model::voice::Wave;
 
 use crate::binary64::{count_f64, finite, floor_count};
@@ -73,6 +75,8 @@ use crate::pitch::HIGHEST_PITCH;
 use crate::pitch::phase::{gauss_increment, gauss_instants, linear_increment};
 use crate::portamento::{Glide, Glissando, Unit};
 use crate::time::Instant;
+
+pub(crate) use path::Path;
 
 /// 2⁻⁶⁰, the share of a part's integral below which the rule's truncation on
 /// it stays (MATH §2.5): the n-point rule's truncation on a part of length h is
@@ -630,6 +634,24 @@ pub(crate) fn turns_after(turns: f64, step: f64, samples: f64) -> f64 {
 }
 
 impl Piece {
+    /// A piece of so many samples that stands for itself.
+    fn of(moved: Moved, depths: Depths, shape: Shape, length: f64) -> Self {
+        Self {
+            length,
+            pitch: moved.pitch,
+            slope: moved.slope,
+            glide: moved.glide,
+            rate: moved.rate,
+            depth: depths.depth,
+            depth_slope: depths.slope,
+            depth_rate: depths.rate,
+            fade: depths.fade,
+            fade_slope: depths.fade_slope,
+            shape,
+            periods: None,
+        }
+    }
+
     /// The largest magnitude of a linear quantity over the piece, at one of its
     /// ends.
     fn ends(&self, start: f64, slope: f64) -> f64 {
@@ -989,6 +1011,25 @@ impl Piece {
             wave_curvature,
             fade: finite(self.fade_slope.mul_add(samples, self.fade)),
             fade_slope: self.fade_slope,
+        }
+    }
+
+    /// λ in either mode at τ samples into pieces that are this one but for P and the
+    /// LFO's phase at their starts, as [`Piece::at`] gives it, of a sine whose depth holds
+    /// still.
+    fn over(&self, samples: f64, (levels, turns): (&[f64], &[f64]), (ratio, fixed): (&mut [f64], &mut [f64])) {
+        let step = match self.shape {
+            Shape::Sine { step, .. } => step,
+            Shape::Constant(_) | Shape::Linear { .. } => 0.0,
+        };
+        for (slot, &turns) in fixed.iter_mut().zip(turns) {
+            *slot = turns_after(turns, step, samples);
+        }
+        lanes::sin2pi(fixed);
+        for ((ratio, fixed), &level) in ratio.iter_mut().zip(fixed.iter_mut()).zip(levels) {
+            let motion = Self { pitch: level, ..*self }.motion(samples);
+            *fixed = finite(self.depth * -*fixed);
+            *ratio = finite(motion + *fixed);
         }
     }
 
@@ -1500,6 +1541,12 @@ impl Grid {
         }
     }
 
+    /// The fraction of its period at which the cell of the sample's start begins, 0 for
+    /// a wave without cells.
+    fn first(&self) -> f64 {
+        self.cell(0.0) * self.width
+    }
+
     /// The samples from the sample's start to the start of cell k, where the
     /// phase φ + sτ, counted on from φ without its whole turns taken away,
     /// reaches k·w, w the cells' width: (k·w − φ)/s, rounding within u of the
@@ -1566,30 +1613,33 @@ impl Grid {
         };
         let f = within.clamp(first, last);
         let s = self.step;
+        if let Some((rise, start)) = line_of(wave, first) {
+            return Shape::Linear {
+                value: rise.mul_add(f, start),
+                slope: rise * s,
+            };
+        }
         match wave {
-            Wave::Triangle if first < 0.5 => Shape::Linear {
-                value: (-4.0_f64).mul_add(f, 1.0),
-                slope: -4.0 * s,
-            },
-            Wave::Triangle => Shape::Linear {
-                value: 4.0_f64.mul_add(f, -3.0),
-                slope: 4.0 * s,
-            },
-            Wave::SawDown => Shape::Linear {
-                value: (-2.0_f64).mul_add(f, 1.0),
-                slope: -2.0 * s,
-            },
-            Wave::SawUp => Shape::Linear {
-                value: 2.0_f64.mul_add(f, -1.0),
-                slope: 2.0 * s,
-            },
             Wave::Square => Shape::Constant(if first < 0.5 { -1.0 } else { 1.0 }),
             Wave::SampleAndHold => Shape::Constant(lfo.held(self.draws.wrapping_add(whole(cell)))),
-            Wave::Sine => Shape::Sine {
+            Wave::Triangle | Wave::SawDown | Wave::SawUp | Wave::Sine => Shape::Sine {
                 turns: turns_after(self.turns, s, samples),
                 step: s,
             },
         }
+    }
+}
+
+/// The line that a wave takes in its phase f on a cell that begins at a fraction of its
+/// period (MATH §6.2): its rise a turn and its value at f = 0; none for the waves that
+/// take none.
+fn line_of(wave: Wave, first: f64) -> Option<(f64, f64)> {
+    match wave {
+        Wave::Triangle if first < 0.5 => Some((-4.0, 1.0)),
+        Wave::Triangle => Some((4.0, -3.0)),
+        Wave::SawDown => Some((-2.0, 1.0)),
+        Wave::SawUp => Some((2.0, -1.0)),
+        Wave::Square | Wave::Sine | Wave::SampleAndHold => None,
     }
 }
 
@@ -1722,6 +1772,12 @@ impl Fade {
         }
     }
 
+    /// Whether w holds still from its instant on until the walk splits, as it does where
+    /// w begins to rise: it is full, or has not begun to.
+    fn still(&self) -> bool {
+        self.full <= 0.0 || self.rise > 0.0
+    }
+
     /// The samples to where w reaches a fade within its rise, none where it
     /// does not.
     fn reaching(&self, fade: f64) -> Option<f64> {
@@ -1737,6 +1793,74 @@ impl Fade {
 #[must_use]
 pub fn reaching(lfo: &Lfo, from: Instant, fade: f64) -> Option<f64> {
     Fade::new(lfo.fading(from)).reaching(fade)
+}
+
+/// What moves the pitch but the LFO at an instant, as a piece from there takes it: the
+/// pitch envelope's level with a glissando's key heard, its slope while its segment
+/// moves, and a glide's offset with its law's rate, 0 where there is none.
+#[derive(Debug, Clone, Copy)]
+struct Moved {
+    /// P.
+    pitch: f64,
+    /// b.
+    slope: f64,
+    /// d.
+    glide: f64,
+    /// ρ.
+    rate: f64,
+}
+
+/// [`Moved`] at an instant at which the envelope's and the portamento's own ends before
+/// it are passed.
+fn moving_at(envelope: &PitchEnvelope, portamento: &Portamento, at: Instant) -> Moved {
+    let (glide, rate) = portamento
+        .glide(at)
+        .filter(|(offset, _)| *offset != 0.0)
+        .unwrap_or((0.0, 0.0));
+    let held = match portamento {
+        Portamento::Glissando(glissando) => glissando.offset() / 12.0,
+        Portamento::Still | Portamento::Glide(_) => 0.0,
+    };
+    Moved {
+        pitch: finite(envelope.level(at) + held),
+        slope: if envelope.moves(at) { envelope.slope() } else { 0.0 },
+        glide,
+        rate,
+    }
+}
+
+/// The LFO's depth over a piece: at its start, the slope of the line through its ends
+/// and the slope by its law, and its fade there with its slope.
+#[derive(Debug, Clone, Copy)]
+struct Depths {
+    /// A.
+    depth: f64,
+    /// A's line's slope a sample, which may lie beyond binary64.
+    slope: f64,
+    /// A's slope a sample by its law.
+    rate: f64,
+    /// w.
+    fade: f64,
+    /// w's slope a sample.
+    fade_slope: f64,
+}
+
+impl Depths {
+    /// Those over a piece between two instants of a sample, so many samples from its
+    /// start, in the stage of the fade that holds the piece's middle.
+    fn over(signals: &Signals<'_>, fade: &Fade, samples: f64, next: f64) -> Self {
+        let length = next - samples;
+        let middle = samples + length / 2.0;
+        let depth = signals.depth_at(fade.at(samples, middle));
+        let depth_end = signals.depth_at(fade.at(next, middle));
+        Self {
+            depth,
+            slope: (depth_end - depth) / length,
+            rate: signals.depth_rate(fade, middle),
+            fade: fade.at(samples, middle),
+            fade_slope: fade.slope(middle),
+        }
+    }
 }
 
 /// The samples from an instant to where a walk from there splits next, whatever
@@ -1955,52 +2079,30 @@ fn pieces_of(
                 corner,
             ],
         );
-        let moving = envelope.moves(at);
-        let glide = portamento.glide(at).filter(|(offset, _)| *offset != 0.0);
-        let held = match portamento {
-            Portamento::Glissando(glissando) => glissando.offset() / 12.0,
-            Portamento::Still | Portamento::Glide(_) => 0.0,
-        };
-        let pitch = finite(envelope.level(at) + held);
-        let slope = if moving { envelope.slope() } else { 0.0 };
-        if summable && whole.is_none() && glide.is_none_or(|(_, rate)| rate <= 0.0) {
+        let moved = moving_at(&envelope, &portamento, at);
+        if summable && whole.is_none() && moved.rate <= 0.0 {
             // λ's largest magnitude over the window: its pitch with a glide
             // that holds still and its line at the start, and the depth at the
             // ends, between which it is linear.
-            let still = glide.map_or(0.0, |(offset, _)| offset);
             let span = window - samples;
             let depths = [samples, window].map(|end| signals.depth_at(fade.at(end, samples + span / 2.0)).abs());
-            let line = finite(finite(pitch + still).abs() + finite(slope.abs() * span));
+            let line = finite(finite(moved.pitch + moved.glide).abs() + finite(moved.slope.abs() * span));
             let largest = finite(line + depths[0].at_least(depths[1]));
             whole = whole_periods(samples, window, grid.step, finite(signals.highest + largest));
         }
         let end = whole.map_or(window, |(end, _, _)| end);
         let next = earliest(samples, end, [grid.next(cell), None, None, None, None, None]);
-        let length = next - samples;
-        let middle = samples + length / 2.0;
-        let depth = signals.depth_at(fade.at(samples, middle));
-        let depth_end = signals.depth_at(fade.at(next, middle));
-        let mut depth_slope = (depth_end - depth) / length;
-        if !depth_slope.is_finite() {
+        let mut depths = Depths::over(signals, &fade, samples, next);
+        if !depths.slope.is_finite() {
             if lines {
                 return false;
             }
-            depth_slope = finite(depth_slope);
+            depths.slope = finite(depths.slope);
         }
-        let depth_rate = signals.depth_rate(&fade, middle);
+        let shape = grid.shape(signals.lfo, signals.wave, cell, samples);
         let piece = Piece {
-            length,
-            pitch,
-            slope,
-            glide: glide.map_or(0.0, |(offset, _)| offset),
-            rate: glide.map_or(0.0, |(_, rate)| rate),
-            depth,
-            depth_slope,
-            depth_rate,
-            fade: fade.at(samples, middle),
-            fade_slope: fade.slope(middle),
-            shape: grid.shape(signals.lfo, signals.wave, cell, samples),
             periods: whole.map(|(_, _, periods)| periods),
+            ..Piece::of(moved, depths, shape, next - samples)
         };
         if !visit(samples, &piece, split) {
             return false;
