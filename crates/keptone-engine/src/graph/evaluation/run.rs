@@ -18,14 +18,12 @@
 //! gives what [`Plan::integrate`], [`Plan::output`] and [`Memory::flush`] give at its
 //! samples one at a time, by the same equations and within the same bounds.
 
-use std::f64::consts::TAU;
-
-use keptone_math::{lanes, sin_cos2pi};
+use keptone_math::{lanes, sin2pi};
 
 use super::{Kapteyn, Lag, Loop, Memory, Plan, Series, Stage, filled, lag_between, looped_beta};
 use crate::binary64::{count_f64, finite, same};
 use crate::configuration::{Feedback, FeedbackModel};
-use crate::feedback::{self, Fed};
+use crate::feedback::{self, Relaxed};
 
 /// A row of numbers for each operator, whose length is a run's most samples and one more.
 #[derive(Debug, Clone)]
@@ -335,25 +333,9 @@ impl Plan {
         within: Within<'_>,
     ) {
         let (to, kappa) = (stage.to, stage.kappa);
-        // The operator's output at a θ and g with a value fed back, and its slope in
-        // that value, as [`Plan::chain`] gives them.
-        let output = |(phase, gain): (f64, f64), value: f64| {
-            let turns = phase + finite(kappa * value);
-            let (sine, cosine) = sin_cos2pi(turns);
-            let derivative = gain * TAU * cosine;
-            let product = derivative * kappa;
-            let slope = if derivative.is_finite() && product.is_finite() {
-                product
-            } else {
-                finite(gain * (TAU * cosine * kappa))
-            };
-            Fed {
-                turns,
-                value: finite(gain * sine),
-                slope,
-            }
-        };
         let mut value = memory.lagged[to];
+        // Where a lag has left the loop at the sample's start.
+        let mut left: Option<Relaxed> = None;
         let mut start = (rows.turns.row(to)[0], rows.gains.row(to)[0]);
         // The lag between the last two gains.
         let mut known: Option<(f64, f64, Lag)> = None;
@@ -370,7 +352,13 @@ impl Plan {
             memory.lagging[to] = lag.tau > 0.0;
             if lag.tau > 0.0 {
                 let a = finite(1.0 / (2.0 * lag.tau * sample_rate * count_f64(lag.steps)));
-                let mut from = start;
+                let mut standing = left.unwrap_or_else(|| {
+                    let (phase, gain) = start;
+                    Relaxed {
+                        lagged: value,
+                        output: finite(gain * sin2pi(finite(kappa.mul_add(value, phase)))),
+                    }
+                });
                 for index in 1..=lag.steps {
                     let mut next = [end];
                     if index < lag.steps {
@@ -382,14 +370,11 @@ impl Plan {
                         within(substep, &[to], &mut next);
                     }
                     let [next] = next;
-                    let yielded = output(from, value).value;
-                    let bound = next.1;
-                    value = feedback::trapezoid(value, yielded, a, bound, kappa, settings.max_iterations, |value| {
-                        output(next, value)
-                    });
-                    from = next;
+                    standing = feedback::own_trapezoid(standing, a, next, kappa, settings.max_iterations);
                 }
-                rows.outputs.row_mut(to)[j] = output(end, value).value;
+                rows.outputs.row_mut(to)[j] = standing.output;
+                value = standing.lagged;
+                left = Some(standing);
             } else {
                 let frequency = |k: usize| rows.frequencies.row(k)[j];
                 let mut form = series.as_mut().map(|series| Series {
@@ -399,8 +384,11 @@ impl Plan {
                 });
                 (value, _) = self.kepler(stage, &|_| end, settings, None, &mut form, &[], &mut rows.now);
                 rows.outputs.row_mut(to)[j] = rows.now[to];
+                left = None;
             }
+            let before = value;
             value = kept(value, rows.idle[j], below);
+            left = left.filter(|_| same(value, before));
             start = end;
         }
         memory.lagged[to] = value;

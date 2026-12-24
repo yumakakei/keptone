@@ -420,8 +420,8 @@ struct Course {
 }
 
 impl Course {
-    /// A course over so many samples, its gain up to 2, or there throughout, and in a third
-    /// of them 0 from somewhere on.
+    /// A course over so many samples, its gain up to 2, or there throughout, less than half of
+    /// that for a few samples in a third of them, and in a third 0 from somewhere on.
     fn drawn(random: &mut Random, count: usize, full: bool) -> Self {
         let step = 0.0005 + 0.2 * random.unit();
         let bent: f64 = [0.0, 0.0, 0.001][random.index(3)];
@@ -439,8 +439,13 @@ impl Course {
         } else {
             count + 1
         };
+        let falls = random.index(count);
+        let falls = falls..falls + if random.one_in(3) { 1 + random.index(4) } else { 0 };
         let [last] = [count].map(|n| f64::from(u32::try_from(n).expect("a few")));
-        let gain = |j: usize| (to - from).mul_add(f64::from(u32::try_from(j).expect("a few")) / last, from);
+        let gain = |j: usize| {
+            let line = (to - from).mul_add(f64::from(u32::try_from(j).expect("a few")) / last, from);
+            if falls.contains(&j) { 0.4 * line } else { line }
+        };
         Self {
             turns,
             steps,
@@ -927,6 +932,56 @@ fn two_feedback_stages_integrate_from_one_record_as_each_alone() {
     assert!((together[0] - one[0]).abs() <= 1e-9, "OP1's Y");
     assert!((together[1] - two[1]).abs() <= 1e-9, "OP2's Y");
     assert!(together[0].abs() > 1e-3 && together[1].abs() > 1e-3);
+}
+
+#[test]
+fn a_self_loop_that_an_operator_modulates_is_one_at_the_phase_that_it_gives() {
+    // OP2 holds still, so that what it gives OP1, whose output feeds back into itself,
+    // only moves OP1's phase: under every model, at a loop gain that the relaxation lags at.
+    let edge = |from: usize, to: usize, kind: Kind| Edge { from, to, kind };
+    let lone = Graph::new(1, [edge(0, 0, Kind::Feedback)], [0]).expect("a graph");
+    let edges = [edge(1, 0, Kind::Modulation), edge(0, 0, Kind::Feedback)];
+    let modulated = Graph::new(2, edges, [0]).expect("a graph");
+    let given = 0.7 * sin2pi(0.15);
+    for model in [
+        FeedbackModel::Relaxation,
+        FeedbackModel::Dx7Discrete,
+        FeedbackModel::Clamp,
+    ] {
+        let settings = settings(model);
+        let run = |graph: &Graph, moved: f64| -> Vec<f64> {
+            let plan = plan_of(graph, 0.4);
+            let count = graph.operators();
+            let law = |k: usize, t: f64| {
+                if k == 0 {
+                    (0.1 + moved + 0.02 * t, 1.5)
+                } else {
+                    (0.15, 0.7)
+                }
+            };
+            let mut memory = Memory::new(count, 1).expect("memory");
+            let mut outputs = vec![0.0; count];
+            (0..48_u32)
+                .map(|n| {
+                    let n = f64::from(n);
+                    if n > 0.0 {
+                        let within = |s: f64, out: &mut [(f64, f64)]| {
+                            for (k, slot) in out.iter_mut().enumerate() {
+                                *slot = law(k, (n - 1.0) + s);
+                            }
+                        };
+                        integrate_sample(&plan, &mut memory, within, &outputs, &settings, 48_000.0);
+                    }
+                    plan.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs)
+                })
+                .collect()
+        };
+        let (with, without) = (run(&modulated, 0.0), run(&lone, given));
+        for (n, (with, without)) in with.iter().zip(&without).enumerate() {
+            assert!((with - without).abs() <= 1e-10, "{model:?}, {n}: {with} and {without}");
+        }
+        assert!(with.iter().any(|x| x.abs() > 0.5));
+    }
 }
 
 #[test]

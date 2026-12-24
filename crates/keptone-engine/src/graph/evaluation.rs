@@ -51,7 +51,7 @@ use super::alignment::{Alignment, Input, Kernel, need};
 use crate::binary64::{count_f64, finite, same};
 use crate::compile::FeedbackEdge;
 use crate::configuration::{Feedback, FeedbackModel};
-use crate::feedback::{self, Band, Fed};
+use crate::feedback::{self, Band, Fed, Relaxed};
 use crate::jet::Jet;
 use crate::pieces::copied;
 
@@ -1117,7 +1117,7 @@ impl Plan {
         let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
         scratch[..count].copy_from_slice(&before[..count]);
         from[..count].copy_from_slice(&start[..count]);
-        let mut value = lagged[entered];
+        let mut value = self.standing(stage, lagged[entered], from, scratch, slopes);
         for j in 1..=steps {
             if j >= steps {
                 to[..count].copy_from_slice(&end[..count]);
@@ -1128,36 +1128,51 @@ impl Plan {
                     to[k] = value;
                 }
             }
-            value = self.relaxed(stage, (value, a), [from, to], settings, scratch, slopes);
+            value = self.relaxed(stage, (value, a), to, settings, scratch, slopes);
             core::mem::swap(from, to);
         }
-        lagged[entered] = value;
+        lagged[entered] = value.lagged;
     }
 
-    /// The relaxation's Y at the end of a substep (MATH §9.6) from its value at the
-    /// substep's start, a the substep over twice its lag, its stage's operators' θ
-    /// and g by their indices at the two, the operators outside the stage taken from
-    /// the scratch.
+    /// Where the relaxation of a stage stands at an instant from its Y there, its
+    /// operators' θ and g by their indices there, the operators outside the stage taken
+    /// from the scratch.
+    fn standing(
+        &self,
+        stage: &Loop,
+        lagged: f64,
+        at: &[(f64, f64)],
+        scratch: &mut [f64],
+        slopes: &mut [f64],
+    ) -> Relaxed {
+        Relaxed {
+            lagged,
+            output: self.chain(stage, stage.kappa, lagged, |k| at[k], scratch, slopes).value,
+        }
+    }
+
+    /// Where it stands at the end of a substep (MATH §9.6) from where it stood at the
+    /// substep's start, a the substep over twice its lag, and its stage's operators' θ
+    /// and g by their indices at the end, those outside it as in [`Plan::standing`].
     fn relaxed(
         &self,
         stage: &Loop,
-        (value, a): (f64, f64),
-        [from, to]: [&[(f64, f64)]; 2],
+        (value, a): (Relaxed, f64),
+        to: &[(f64, f64)],
         settings: &Feedback,
         scratch: &mut [f64],
         slopes: &mut [f64],
-    ) -> f64 {
-        let yielded = self.chain(stage, stage.kappa, value, |k| from[k], scratch, slopes);
+    ) -> Relaxed {
+        let (kappa, most) = (stage.kappa, settings.max_iterations);
+        if let &[k] = self.order(stage) {
+            let (phase, gain) = to[k];
+            let phase = finite(phase + self.modulation(k, scratch, 0.0, 0.0));
+            return feedback::own_trapezoid(value, a, (phase, gain), kappa, most);
+        }
         let bound = to[stage.from].1;
-        feedback::trapezoid(
-            value,
-            yielded.value,
-            a,
-            bound,
-            stage.kappa,
-            settings.max_iterations,
-            |fed| self.chain(stage, stage.kappa, fed, |k| to[k], scratch, slopes),
-        )
+        feedback::trapezoid(value, a, bound, kappa, most, |fed| {
+            self.chain(stage, kappa, fed, |k| to[k], scratch, slopes)
+        })
     }
 
     /// Each feedback stage's Y at an instant inside the sample that `sampled`
@@ -1221,29 +1236,30 @@ impl Plan {
                 }
             };
             scratch[..count].copy_from_slice(&before[..count]);
-            let (mut step, mut value) = reached[stage.to];
+            let (mut step, value) = reached[stage.to];
             for (place, &k) in order.iter().enumerate() {
                 from[k] = at(step, place, k);
             }
+            let mut value = self.standing(stage, value, from, scratch, slopes);
             let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
             while step < steps && count_f64(step + 1) <= elapsed * count_f64(steps) {
                 step += 1;
                 for (place, &k) in order.iter().enumerate() {
                     to[k] = at(step, place, k);
                 }
-                value = self.relaxed(stage, (value, a), [from, to], settings, scratch, slopes);
+                value = self.relaxed(stage, (value, a), to, settings, scratch, slopes);
                 core::mem::swap(from, to);
             }
-            reached[stage.to] = (step, value);
+            reached[stage.to] = (step, value.lagged);
             let left = elapsed - count_f64(step) / count_f64(steps);
             if left > 0.0 {
                 for &k in order {
                     to[k] = there(k);
                 }
                 let a = finite(left / (2.0 * tau * sample_rate));
-                value = self.relaxed(stage, (value, a), [from, to], settings, scratch, slopes);
+                value = self.relaxed(stage, (value, a), to, settings, scratch, slopes);
             }
-            inside[stage.to] = Some(value);
+            inside[stage.to] = Some(value.lagged);
         }
     }
 

@@ -28,7 +28,7 @@ use std::f64::consts::TAU;
 
 use keptone_math::kapteyn::{self, Table, tail_bound};
 use keptone_math::kepler;
-use keptone_math::{MinMax, cos2pi, log2, sin2pi, sinc};
+use keptone_math::{MinMax, cos2pi, log2, sin_cos2pi, sin2pi, sinc};
 
 use crate::binary64::{count_f64, finite, floor_count, scaled};
 use crate::jet::Jet;
@@ -507,16 +507,15 @@ fn reduced(turns: f64) -> f64 {
 /// taken over 1 + a, Y − d·Yₖ − c·(yₖ + g sin(2π(θ + κY))) = 0 with c = a/(1 +
 /// a) and d = (1 − a)/(1 + a), whose coefficients lie within 1 of 0 for every
 /// a, so that no term leaves binary64 where Y and the outputs do not, as
-/// (1 + a)Y would for an a beyond 2⁶⁴: by Newton from Yₖ inside its bracket, Y
-/// within c·g of d·Yₖ + c·yₖ, bisecting where a step leaves it, and stopping
-/// where a step moves θ + κY by at most 2u·max(1/(2π), |θ + κY|) turns, θ + κY
-/// reduced to a half turn, or after `feedback.max_iterations`. Over 1 + a, the
-/// equation's evaluation rounds within u(3|Y| + 4|d·Yₖ| + 5.5c|yₖ| + 6.5c·g),
-/// yₖ's own rounding among them, c within 2u and d within 3u of themselves,
-/// each sine's argument within u|θ + κY| turns, and a, within 3u of itself,
-/// moves it by 3u|Y − Yₖ|/(1 + a): the step's Y lies within that over
-/// |1 − c·β cos 2π(θ + κY)|, F′(Y)/(1 + a), and the stopping rule's step, of
-/// the root of its equation at its binary64 inputs and Yₖ.
+/// (1 + a)Y would for an a beyond 2⁶⁴: by Halley's iteration (`own_trapezoid`), up to
+/// where it leaves of the equation at most 2u·max(1/(2π), |θ + κY|) turns, θ + κY
+/// reduced to a half turn, or for `feedback.max_iterations`. Over
+/// 1 + a, the equation's evaluation rounds within u(3|Y| + 4|d·Yₖ| + 5.5c|yₖ| +
+/// 6.5c·g), yₖ's own rounding among them, c within 2u and d within 3u of
+/// themselves, each sine's argument within u|θ + κY| turns, and a, within 3u of
+/// itself, moves it by 3u|Y − Yₖ|/(1 + a): the step's Y lies within that, with what the
+/// iteration leaves over κ, over |1 − c·β cos 2π(θ + κY)|, F′(Y)/(1 + a), of the root of
+/// its equation at its binary64 inputs and Yₖ.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Relaxation {
     /// Y, the lagged fed-back signal, in the unit of the output.
@@ -558,14 +557,16 @@ impl Relaxation {
             return output;
         }
         let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
-        let (mut phase, mut gain) = at(0);
+        let (phase, gain) = at(0);
+        let mut value = Relaxed {
+            lagged: self.lagged,
+            output: finite(gain * sin2pi(finite(kappa.mul_add(self.lagged, phase)))),
+        };
         for j in 1..=steps {
-            let start = self.lagged;
-            let before = finite(gain * sin2pi(finite(kappa.mul_add(start, phase))));
-            (phase, gain) = at(j);
-            self.lagged = solve(start, before, phase, gain, kappa, a, max_iterations);
+            value = own_trapezoid(value, a, at(j), kappa, max_iterations);
         }
-        finite(gain * sin2pi(finite(kappa.mul_add(self.lagged, phase))))
+        self.lagged = value.lagged;
+        value.output
     }
 
     /// Sets Y to 0 where its magnitude lies below a threshold, as MATH §13.4
@@ -577,17 +578,14 @@ impl Relaxation {
     }
 }
 
-/// The root of one trapezoidal substep's equation (see [`Relaxation`]), from
-/// the lagged value and the output at its start, θ and g at its end, κ and a.
-fn solve(start: f64, before: f64, phase: f64, gain: f64, kappa: f64, a: f64, max_iterations: u64) -> f64 {
-    trapezoid(start, before, a, gain, kappa, max_iterations, |lagged| {
-        let turns = finite(kappa.mul_add(lagged, phase));
-        Fed {
-            turns,
-            value: finite(gain * sin2pi(turns)),
-            slope: finite(TAU * finite(gain * (kappa * cos2pi(turns)))),
-        }
-    })
+/// Where a loop stands in the relaxation: its lagged fed-back signal Y, and the output that
+/// feeds back there, G(Y).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Relaxed {
+    /// Y.
+    pub(crate) lagged: f64,
+    /// G(Y).
+    pub(crate) output: f64,
 }
 
 /// What a fed-back signal Y gives at a value of it: the phase in turns of the
@@ -609,14 +607,15 @@ pub(crate) struct Fed {
 /// and κ, the equation taken over 1 + a, Y − d·Yₖ − c·(yₖ + G(Y)) = 0 with c =
 /// a/(1 + a) and d = (1 − a)/(1 + a), within 1 of 0 for every a, so that no
 /// term on the way leaves binary64 where Y and the outputs lie within it: by
-/// Newton from Yₖ inside its bracket, Y within c·|bound| of d·Yₖ + c·yₖ,
-/// bisecting where a step leaves it, and stopping where a step moves the
-/// fed-back phase by at most 2u·max(1/(2π), |θ + μ + κY|) turns, that phase
-/// reduced to a half turn, or after `feedback.max_iterations`. A self-loop's G
-/// is g sin 2π(θ + κY) ([`Relaxation`], whose documentation bounds the root's
-/// error); a loop's, its operators composed. F′/(1 + a) = 1 − c·G′ lies above
-/// 0 where a(B − 1) < 1, B a bound of |G′|, which the substeps keep, so that
-/// the root is unique.
+/// Newton inside its bracket, Y within c·|bound| of d·Yₖ + c·yₖ, from d·Yₖ +
+/// 2c·yₖ, which it is where the output holds still, bisecting where a step leaves
+/// the bracket, and stopping where a step moves the fed-back phase by at most
+/// 2u·max(1/(2π), |θ + μ + κY|) turns, that phase reduced to a half turn, or after
+/// `feedback.max_iterations`. G at the root is its tangent's at the last point,
+/// which the last step, so short, leaves by nothing but terms of its square. A
+/// self-loop's G is g sin 2π(θ + κY) ([`own_trapezoid`]); a loop's, its operators
+/// composed. F′/(1 + a) = 1 − c·G′ lies above 0 where a(B − 1) < 1, B a bound of
+/// |G′|, which the substeps keep, so that the root is unique.
 ///
 /// Where Yₖ, yₖ or the bound lies beyond 2¹⁰²⁰, at which d·Yₖ + c·(yₖ + G)
 /// and the bracket could leave binary64 though the root does not, it solves
@@ -625,21 +624,22 @@ pub(crate) struct Fed {
 /// every value on the way lies within binary64 at any gain, and the root is
 /// taken up by 8 again (MATH §0.5).
 pub(crate) fn trapezoid(
-    start: f64,
-    before: f64,
+    from: Relaxed,
     a: f64,
     bound: f64,
     kappa: f64,
     max_iterations: u64,
     mut fed: impl FnMut(f64) -> Fed,
-) -> f64 {
-    if start.abs().at_least(before.abs()).at_least(bound.abs()) <= TWO_TO_1020 {
-        return substep(start, before, a, bound, kappa, max_iterations, fed);
+) -> Relaxed {
+    if within_a_substep(from, bound) {
+        return substep(from, a, bound, kappa, max_iterations, fed);
     }
     let down = |value: f64| value / 8.0;
     let root = substep(
-        down(start),
-        down(before),
+        Relaxed {
+            lagged: down(from.lagged),
+            output: down(from.output),
+        },
         a,
         down(bound),
         finite(kappa * 8.0),
@@ -653,40 +653,86 @@ pub(crate) fn trapezoid(
             }
         },
     );
-    finite(root * 8.0)
+    Relaxed {
+        lagged: finite(root.lagged * 8.0),
+        output: finite(root.output * 8.0),
+    }
+}
+
+/// Whether a substep's equation can be solved as it stands, its terms within 2¹⁰²⁰.
+fn within_a_substep(from: Relaxed, bound: f64) -> bool {
+    from.lagged.abs().at_least(from.output.abs()).at_least(bound.abs()) <= TWO_TO_1020
+}
+
+/// A substep's equation over 1 + a, Y = d·Yₖ + c·(yₖ + G(Y)).
+#[derive(Debug, Clone, Copy)]
+struct Equation {
+    /// Yₖ and yₖ.
+    from: Relaxed,
+    /// a/(1 + a) and (1 − a)/(1 + a).
+    c: f64,
+    d: f64,
+}
+
+impl Equation {
+    fn new(from: Relaxed, a: f64) -> Self {
+        Self {
+            from,
+            c: a / (1.0 + a),
+            d: (1.0 - a) / (1.0 + a),
+        }
+    }
+
+    /// The bracket of its root for a bound of |G|, and where Y goes with the output as it
+    /// was at the start.
+    fn bracket(self, bound: f64) -> (f64, f64, f64) {
+        let Self { from, c, d } = self;
+        let centre = d.mul_add(from.lagged, c * from.output);
+        let reach = c * bound.abs();
+        let (low, high) = (centre - reach, centre + reach);
+        let start = c.mul_add(from.output, centre);
+        (start.at_least(low).at_most(high), low, high)
+    }
+
+    /// What is left of it at a Y whose G is given.
+    fn residual(self, lagged: f64, output: f64) -> f64 {
+        let Self { from, c, d } = self;
+        lagged - d.mul_add(from.lagged, c * (from.output + output))
+    }
 }
 
 /// [`trapezoid`]'s root at values within 2¹⁰²⁰.
 fn substep(
-    start: f64,
-    before: f64,
+    from: Relaxed,
     a: f64,
     bound: f64,
     kappa: f64,
     max_iterations: u64,
     mut fed: impl FnMut(f64) -> Fed,
-) -> f64 {
-    let c = a / (1.0 + a);
-    let d = (1.0 - a) / (1.0 + a);
-    let centre = d.mul_add(start, c * before);
-    let reach = c * bound.abs();
-    let (mut low, mut high) = (centre - reach, centre + reach);
-    let mut lagged = start.at_least(low).at_most(high);
+) -> Relaxed {
+    let equation = Equation::new(from, a);
+    let (mut lagged, mut low, mut high) = equation.bracket(bound);
     for _ in 0..max_iterations {
         let at = fed(lagged);
-        let residual = lagged - d.mul_add(start, c * (before + at.value));
+        let residual = equation.residual(lagged, at.value);
         if residual > 0.0 {
             high = lagged;
         } else if residual < 0.0 {
             low = lagged;
         } else {
-            break;
+            return Relaxed {
+                lagged,
+                output: at.value,
+            };
         }
-        let slope = finite(1.0 - c * at.slope);
+        let slope = finite(1.0 - equation.c * at.slope);
         let step = -residual / slope;
         let next = lagged + step;
         if (step * kappa).abs() <= 2.0 * U * reduced(at.turns).abs().at_least(ONE_RADIAN) {
-            return next.at_least(low).at_most(high);
+            return Relaxed {
+                lagged: next.at_least(low).at_most(high),
+                output: finite(at.slope.mul_add(step, at.value)),
+            };
         }
         lagged = if low < next && next < high {
             next
@@ -694,7 +740,85 @@ fn substep(
             low + (high - low) / 2.0
         };
     }
-    lagged
+    Relaxed {
+        lagged,
+        output: fed(lagged).value,
+    }
+}
+
+/// [`trapezoid`] for a self-loop, whose G(Y) = g sin 2π(θ + κY), θ its phase with what
+/// modulates it: one sine and one cosine give the equation's value and its first two
+/// derivatives, and so a step of Halley's, −FF′/(F′² − FF″/2), whose error is of the
+/// third order in it. With m the radians by which it moves the phase, C = c·2πκg cos and S =
+/// c·2πκg sin at the phase from which it goes, it leaves (S²/(4F′) − C/6)m³ radians of the
+/// equation but for terms of m⁴, 2πκF being the equation in radians; and G at the root, by
+/// its Taylor polynomial of the second degree there, lies within g|m|³/6 of what it is. It
+/// ends where the two together are at most 2u·max(1, 2π|θ + κY|), θ + κY reduced to a half
+/// turn, what the phase itself rounds; from where [`trapezoid`] starts it takes one or two
+/// points. Where the substeps keep the root unique, S²/(4F′) is at most 1/2.
+pub(crate) fn own_trapezoid(
+    from: Relaxed,
+    a: f64,
+    (phase, gain): (f64, f64),
+    kappa: f64,
+    max_iterations: u64,
+) -> Relaxed {
+    let at = |lagged: f64| {
+        let turns = finite(kappa.mul_add(lagged, phase));
+        let (sine, cosine) = sin_cos2pi(turns);
+        (turns, finite(gain * sine), cosine)
+    };
+    // The radians by which a unit of Y moves the phase.
+    let turning = TAU * kappa;
+    if !(within_a_substep(from, gain) && turning.is_finite()) {
+        return trapezoid(from, a, gain, kappa, max_iterations, |lagged| {
+            let (turns, value, cosine) = at(lagged);
+            Fed {
+                turns,
+                value,
+                slope: finite(TAU * finite(gain * (kappa * cosine))),
+            }
+        });
+    }
+    let equation = Equation::new(from, a);
+    let (mut lagged, mut low, mut high) = equation.bracket(gain);
+    for _ in 0..max_iterations {
+        let (turns, output, cosine) = at(lagged);
+        let cosine = gain * cosine;
+        let residual = equation.residual(lagged, output);
+        if residual > 0.0 {
+            high = lagged;
+        } else if residual < 0.0 {
+            low = lagged;
+        } else {
+            return Relaxed { lagged, output };
+        }
+        let given = equation.c * turning;
+        // C and S, F′, and FF″/2 over F.
+        let (level, curve) = (given * cosine, given * output);
+        let slope = 1.0 - level;
+        let bend = 0.5 * turning * curve;
+        let step = -residual * slope / slope.mul_add(slope, -residual * bend);
+        let next = lagged + step;
+        if !(low < next && next < high) {
+            // A step that is no number is one that leaves the bracket.
+            lagged = low + (high - low) / 2.0;
+            continue;
+        }
+        let moved = turning * step;
+        let left = (curve * curve / (4.0 * slope) + (level.abs() + 1.0) / 6.0) * (moved * moved * moved).abs();
+        if slope > 0.0 && left <= 2.0 * U * TAU * reduced(turns).abs().at_least(ONE_RADIAN) {
+            return Relaxed {
+                lagged: next,
+                output: moved.mul_add(cosine - 0.5 * moved * output, output),
+            };
+        }
+        lagged = next;
+    }
+    Relaxed {
+        lagged,
+        output: at(lagged).1,
+    }
 }
 
 /// The delay-free solution y = G(y) of a loop through several operators
@@ -766,4 +890,86 @@ fn fixed(start: f64, bound: f64, kappa: f64, max_iterations: u64, mut fed: impl 
         };
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f64::consts::TAU;
+
+    use keptone_math::{cos2pi, sin2pi};
+
+    use super::{Fed, Relaxed, own_trapezoid, trapezoid};
+
+    /// A substep's equation with κ taken up by a power of two, and the gain, Y and the outputs
+    /// down by it, is the same one in other units: it is solved alike where the gain lies beyond
+    /// 2¹⁰²⁰, and where κ lies so near binary64's end that 2πκ is beyond it.
+    #[test]
+    fn a_substep_is_solved_alike_at_every_scale() {
+        // 2^k, below the normal numbers too.
+        let power = |k: i32| {
+            let normal = |k: i32| f64::from_bits(u64::try_from(k + 1023).expect("a normal exponent") << 52);
+            normal(k / 2) * normal(k - k / 2)
+        };
+        let (kappa, gain, phase, a) = (0.9, 1.25, 0.2, 0.15);
+        let from = Relaxed {
+            lagged: 0.5,
+            output: -0.4,
+        };
+        let solved = |k: i32| {
+            let (up, down) = (power(k), power(-k));
+            let scaled = Relaxed {
+                lagged: from.lagged * down,
+                output: from.output * down,
+            };
+            let own = own_trapezoid(scaled, a, (phase, gain * down), kappa * up, 16);
+            let of_loop = trapezoid(scaled, a, gain * down, kappa * up, 16, |lagged| {
+                let turns = kappa * (lagged * up) + phase;
+                Fed {
+                    turns,
+                    value: gain * sin2pi(turns) * down,
+                    slope: TAU * kappa * gain * cos2pi(turns),
+                }
+            });
+            [own, of_loop].map(|root| [root.lagged * up, root.output * up])
+        };
+        let expected = solved(0);
+        for k in [-1021, -500, 1021, 1023] {
+            for (given, expected) in solved(k).iter().flatten().zip(expected.iter().flatten()) {
+                assert!((given - expected).abs() <= 1e-14, "2^{k}: {given:e}, {expected:e}");
+            }
+        }
+    }
+
+    /// A search that `feedback.max_iterations` ends gives the operator's output at the Y at
+    /// which it ends, from which the next substep goes on.
+    #[test]
+    fn a_search_that_is_cut_gives_the_output_where_it_ends() {
+        let (kappa, gain, phase, a) = (0.3, 1.25, 0.2, 2.0);
+        let from = Relaxed {
+            lagged: 0.5,
+            output: -0.4,
+        };
+        let mut last = [f64::NAN; 2];
+        for most in 0..4 {
+            let of_loop = trapezoid(from, a, gain, kappa, most, |lagged| {
+                let turns = kappa * lagged + phase;
+                Fed {
+                    turns,
+                    value: gain * sin2pi(turns),
+                    slope: TAU * kappa * gain * cos2pi(turns),
+                }
+            });
+            let own = own_trapezoid(from, a, (phase, gain), kappa, most);
+            for (last, given) in last.iter_mut().zip([of_loop, own]) {
+                let there = gain * sin2pi(kappa * given.lagged + phase);
+                assert!((given.output - there).abs() <= 1e-15, "{most}: {given:?}, {there}");
+                // The first three searches end at other places.
+                assert!(
+                    most == 3 || given.lagged.to_bits() != last.to_bits(),
+                    "{most}: {given:?}"
+                );
+                *last = given.lagged;
+            }
+        }
+    }
 }

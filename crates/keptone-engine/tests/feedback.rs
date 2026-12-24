@@ -17,7 +17,7 @@
 use std::f64::consts::TAU;
 
 use keptone_engine::feedback::{Discrete, Relaxation, beta, clamped, kappa, lag, point, substeps};
-use keptone_math::{MinMax, sin2pi};
+use keptone_math::{MinMax, cos2pi, exp2, sin2pi};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
@@ -423,6 +423,107 @@ fn the_feedback_stays_within_binary64_at_its_edge() {
             }
         }
     }
+}
+
+/// The outputs of a `SplitMix64` generator, one after another.
+struct Random(u64);
+
+impl Random {
+    /// From one number to another.
+    fn within(&mut self, low: f64, high: f64) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let unit = f64::from(u32::try_from((z ^ (z >> 31)) >> 32).expect("32 bits")) / 4_294_967_296.0;
+        unit.mul_add(high - low, low)
+    }
+}
+
+#[test]
+fn the_relaxation_solves_its_substeps_at_any_loop_gain() {
+    // Sequences of one substep a sample, whose equation Y = d·Yₖ + c·(yₖ + g sin 2π(θ + κY))
+    // each Y satisfies: at c·β below 1, where it has one root, and near 1, where the root
+    // moves far with what the equation is given, as with the fewest substeps; and above 1,
+    // where it can have several, as `feedback.max_substeps` allows. What is left of the
+    // equation is at most what its evaluation rounds (Relaxation) with this check's, which is
+    // no more; what the iteration may leave, 2u·max(1/(2π), |θ + κY|)/κ; and F′/(1 + a), at
+    // most 1 + c·β, times what Y itself rounds.
+    let mut random = Random(0x7374_6565);
+    let rate = 48_000.0;
+    let sequences = if cfg!(debug_assertions) { 4000 } else { 40_000 };
+    let mut worst: f64 = 0.0;
+    for drawn in 0..sequences {
+        let meeting = random.within(0.0, 0.247);
+        let steep = match drawn % 4 {
+            0 => random.within(0.0, 1.0),
+            1 => 1.0 - random.within(0.0, 0.05),
+            2 => 1.0 - random.within(0.0, 0.001),
+            // Where cos Φ = 1/(c·β), Φ in turns from 0 on.
+            _ => 1.0 / cos2pi(meeting),
+        };
+        let a = exp2(random.within(-3.0, 3.0));
+        let gain = exp2(random.within(-6.0, 2.0));
+        let (c, d) = (a / (1.0 + a), (1.0 - a) / (1.0 + a));
+        let kappa = steep / (c * TAU * gain);
+        let tau = 1.0 / (2.0 * a * rate);
+        let mut relaxation = Relaxation::new();
+        let mut start = random.within(0.0, 1.0);
+        for _ in 0..8 {
+            let from = relaxation.lagged();
+            // Half of the sequences come next to where a root moves farthest with what the
+            // equation Φ - c·β sin Φ = M is given, M the phase that the start leaves: to an M of 0
+            // at c·β up to 1, and above 1 to where two roots meet.
+            let end = if drawn / 4 % 2 == 0 {
+                let given = kappa * d.mul_add(from, c * gain * sin2pi(kappa.mul_add(from, start)));
+                let aside = exp2(random.within(-24.0, -4.0));
+                let there = if steep > 1.0 {
+                    meeting - steep * sin2pi(meeting) / TAU + aside
+                } else if random.within(0.0, 1.0) < 0.5 {
+                    aside
+                } else {
+                    -aside
+                };
+                (given.round() - given) + there
+            } else {
+                random.within(0.0, 1.0)
+            };
+            let output = relaxation.output(|j| (if j == 0 { start } else { end }, gain), 1, kappa, tau, rate, 64);
+            let lagged = relaxation.lagged();
+            let turns = [kappa.mul_add(from, start), kappa.mul_add(lagged, end)];
+            let [before, after] = turns.map(|turns| gain * sin2pi(turns));
+            let left = lagged - d.mul_add(from, c * (before + after));
+            let rounded = 3.0 * lagged.abs()
+                + 4.0 * (d * from).abs()
+                + 5.5 * c * before.abs()
+                + 6.5 * c * gain
+                + TAU * c * gain * (turns[0].abs() + turns[1].abs())
+                + 3.0 * (lagged - from).abs() / (1.0 + a);
+            let reduced = (turns[1] - turns[1].round()).abs();
+            let iteration = 2.0 * if reduced * TAU > 1.0 { reduced } else { 1.0 / TAU } / kappa;
+            let bound = U * 2.0f64.mul_add(rounded, (1.0 + steep).mul_add(lagged.abs(), iteration));
+            worst = if left.abs() / bound > worst {
+                left.abs() / bound
+            } else {
+                worst
+            };
+            assert!(
+                left.abs() <= bound,
+                "sequence {drawn}: a {a}, g {gain}, c·β {steep}, θ {start}, {end}: Y {lagged} from {from}, left {left:e} of {bound:e}"
+            );
+            // And the output is the operator's there: the phase of either rounds within u of
+            // itself, and Y's sum with the last step, whose error moves the phase as above; the
+            // sines and their products within 4u.
+            let apart = (output - after).abs();
+            let phases = 2.0f64.mul_add(turns[1].abs() + reduced, kappa * lagged.abs());
+            let bound = U * gain * TAU.mul_add(phases, 6.0);
+            assert!(
+                apart <= bound,
+                "sequence {drawn}: {output} against {after}, {apart:e} of {bound:e}"
+            );
+            start = end;
+        }
+    }
+    println!("the substeps' equations: {worst:.3} of what they may leave");
 }
 
 #[test]
