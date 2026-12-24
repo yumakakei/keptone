@@ -1,0 +1,854 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! The processor's audio half (docs/DESIGN.md §5): what a host sends in a block, each message at
+//! its own sample, and the engine that renders it.
+//!
+//! [`Processor`] owns what sounds, the engine and the values of its parts, while the plugin is
+//! active. It renders from each sample at which messages lie to the next, and makes the engine's
+//! events from the messages as the engine asks for them, one after another
+//! ([`Player::event`]), so that nothing has to hold them, however many a host sends at one
+//! sample. What changes a value changes the typed part; the part is compiled again, once for all
+//! the changes that follow one another at a sample, before anything there that sounds by it.
+//!
+//! Nothing here allocates, frees, locks, waits or calls the system once it is made.
+
+use keptone_engine::compile::{CompiledPart, Compiler};
+use keptone_engine::configuration::{Configuration, Refusal};
+use keptone_engine::engine::{Controller, Ended, Engine, Kind, Notes, Own, Played, Player, To};
+use keptone_engine::tuning::Tuning;
+use keptone_model::id::{Area, PartParameter};
+use keptone_model::part::Part;
+use keptone_model::settings::{self, Settings, Value};
+use keptone_model::system::MasterTune;
+use keptone_model::syx::{Options, OutOfRange};
+
+use crate::io::{Expression, Input, Message, Output};
+use crate::living::{Living, moves};
+use crate::midi::{Act, Expressions, MOST_ACTS, Midi};
+use crate::parameters::Parameter;
+use crate::sysex::{Changed, Sysex};
+use crate::values::Values;
+
+/// The processor's audio half.
+#[derive(Debug)]
+pub struct Processor {
+    engine: Engine,
+    hands: Hands,
+}
+
+impl Processor {
+    /// One prepared in settings at a host's rate, with the values that it is to have, as many
+    /// parts as `part.count` says, those that are missing as they start; and with a tuning in
+    /// the place of 12-TET at `tuning.a4_hz`. All of its memory is taken here.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the configuration or of the engine's preparation, and [`Refusal::Memory`]
+    /// where the memory cannot be had.
+    pub fn new(
+        settings: &Settings,
+        host_rate: f64,
+        mut values: Values,
+        tuning: Option<Tuning>,
+    ) -> Result<Self, Refusal> {
+        let mut configuration = Configuration::new(settings, host_rate)?;
+        // The output starts at the values' gain, to which it would move as the engine is told of
+        // it before its first sample; what else it is told then it takes at once.
+        configuration.output_gain = values.gain;
+        let parts = configuration.part_count;
+        values.parts.truncate(parts);
+        while values.parts.len() < parts {
+            values.parts.push(Part::initial(values.parts.is_empty()));
+        }
+        let hands = Hands::new(settings, &configuration, values, tuning).ok_or(Refusal::Memory)?;
+        let engine = Engine::prepared(configuration, &hands.values.parts)?;
+        Ok(Self { engine, hands })
+    }
+
+    /// The engine.
+    #[must_use]
+    pub const fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    /// The values that sound.
+    #[must_use]
+    pub const fn values(&self) -> &Values {
+        &self.hands.values
+    }
+
+    /// Takes everything back to where the preparation left it, but the values and what modulates
+    /// them: no note, every message forgotten, and the parts' controllers where the values say
+    /// that they stand.
+    pub fn reset(&mut self) {
+        self.engine.reset();
+        self.hands.reset();
+    }
+
+    /// Renders a block into the output's channels, as long as the shortest of them, each of the
+    /// messages that come with it acting at its sample, in their order: one whose sample lies
+    /// beyond the block at the block's last, and one that comes after one of a later sample at
+    /// that later one. A block of no samples takes the values that its messages set and nothing
+    /// else ([`Processor::flush`]).
+    pub fn process(&mut self, input: &dyn Input, output: &mut dyn Output, channels: &mut [&mut [f64]]) {
+        let length = channels.iter().map(|channel| channel.len()).min().unwrap_or(0);
+        let Some(last) = length.checked_sub(1) else {
+            self.flush(input);
+            return;
+        };
+        let count = input.count();
+        let (mut from, mut next) = (0, 0);
+        while from < length {
+            // The messages of this sample, and the sample of the first after them.
+            let (mut end, mut until) = (next, length);
+            while end < count {
+                let at = usize::try_from(input.message(end).0).unwrap_or(last).min(last);
+                if at > from {
+                    until = at;
+                    break;
+                }
+                end += 1;
+            }
+            let mut playing = Playing {
+                hands: &mut self.hands,
+                input,
+                output,
+                next,
+                end,
+                from: u32::try_from(from).unwrap_or(u32::MAX),
+            };
+            match channels {
+                [left, right, ..] => {
+                    let halves = &mut [&mut left[from..until], &mut right[from..until]];
+                    self.engine.render_notes(&[], &mut [], halves, &mut playing);
+                }
+                [one] => {
+                    let one = &mut [&mut one[from..until]];
+                    self.engine.render_notes(&[], &mut [], one, &mut playing);
+                }
+                [] => {}
+            }
+            (from, next) = (until, end);
+        }
+    }
+
+    /// Takes the values that messages set, and the amounts by which they modulate all of a
+    /// part or more, where no sample is rendered: the engine has them from the next one on.
+    /// Every other message is one of a sample's, and is passed over.
+    pub fn flush(&mut self, input: &dyn Input) {
+        for place in 0..input.count() {
+            match input.message(place).1 {
+                Some(Message::Set { parameter, value }) => self.hands.set(parameter, value),
+                Some(Message::Modulate {
+                    parameter,
+                    notes: None,
+                    amount,
+                }) => self.hands.modulate(parameter, amount),
+                _ => {}
+            }
+            // What the engine is to be told of a controller it is told with all of them.
+            self.hands.queue.clear();
+        }
+        self.hands.taken = 0;
+        self.hands.fresh = true;
+    }
+}
+
+/// What makes the engine's events: the values, what modulates them, and what the messages before
+/// have left.
+#[derive(Debug)]
+struct Hands {
+    values: Values,
+    compiler: Compiler,
+    /// The compiled part that each part is given next, none while the engine takes it.
+    spares: Vec<Option<CompiledPart>>,
+    /// Which parts have changed since the engine was given them.
+    changed: Vec<bool>,
+    /// The amounts by which the parameters that belong to no part are modulated, `output.gain`,
+    /// `tuning.a4_hz` and the master tune.
+    amounts: [f64; 3],
+    /// Those of the parts' parameters, one part's after another's, and which parts have one that
+    /// is not 0.
+    part_amounts: Vec<f64>,
+    modulated: Vec<bool>,
+    /// A part as its modulation has it, and the patch that a note plays of its own.
+    scratch: Part,
+    patch: CompiledPart,
+    midi: Midi,
+    sysex: Sysex,
+    living: Living,
+    /// The controller that each expression moves, in the order of [`moves`], where it moves one.
+    movers: [Option<Controller>; 4],
+    /// What a message of MIDI's does, what a system-exclusive one changes, and the events that
+    /// one message of the host's makes, of which the engine has taken so many.
+    acts: Vec<Act>,
+    changes: Vec<Changed>,
+    queue: Vec<Kind>,
+    taken: usize,
+    /// How many notes the engine has been given since its first sample, by which it counts them.
+    given: u64,
+    /// Whether the engine has yet to be told where the controllers stand.
+    fresh: bool,
+    /// The tuning that it has yet to be given.
+    tuning: Option<Tuning>,
+}
+
+impl Hands {
+    /// Those of a configuration, none where the memory cannot be had.
+    fn new(settings: &Settings, configuration: &Configuration, values: Values, tuning: Option<Tuning>) -> Option<Self> {
+        let count = |name: &str| match settings::number_of(name).and_then(|number| settings.get(number)) {
+            Some(Value::Integer(count)) => count,
+            _ => 0,
+        };
+        let choice = |name: &str| match settings::number_of(name).and_then(|number| settings.get(number)) {
+            Some(Value::Choice(choice)) => choice,
+            _ => 0,
+        };
+        // `none`, and then the four in the function data's order (MATH §17).
+        let mover = |name: &str| match choice(name) {
+            1 => Some(Controller::Wheel),
+            2 => Some(Controller::Foot),
+            3 => Some(Controller::Breath),
+            4 => Some(Controller::Aftertouch),
+            _ => None,
+        };
+        let options = Options {
+            accept_bad_checksum: settings::number_of("syx.accept_bad_checksum")
+                .and_then(|number| settings.get(number))
+                .is_none_or(|value| value == Value::Switch(true)),
+            out_of_range: match choice("syx.out_of_range") {
+                0 => OutOfRange::Clamp,
+                1 => OutOfRange::Reject,
+                _ => OutOfRange::Keep,
+            },
+        };
+        let movers =
+            ["pressure", "brightness", "vibrato", "expression"].map(|name| mover(&format!("expression.{name}")));
+        let [pressure, brightness, ..] = movers;
+        let parts = values.parts.len();
+        let notes = usize::try_from(count("expression.notes")).ok()?;
+        let compile = |part: &Part| CompiledPart::new(part, configuration);
+        let first = values.parts.first().cloned().unwrap_or_else(|| Part::initial(true));
+        // A message makes an event for each of its acts and each part, or one for each living
+        // note; and as many as there are controllers tell the engine where they stand.
+        let most = parts.checked_mul(MOST_ACTS)?.max(notes).max(1);
+        Some(Self {
+            compiler: Compiler::new(configuration),
+            spares: values.parts.iter().map(|part| Some(compile(part))).collect(),
+            changed: room(parts, false)?,
+            amounts: [0.0; 3],
+            part_amounts: room(parts.checked_mul(PartParameter::COUNT)?, 0.0)?,
+            modulated: room(parts, false)?,
+            patch: compile(&first),
+            scratch: first,
+            midi: Midi::new(
+                Expressions { pressure, brightness },
+                [count("midi.mpe_lower"), count("midi.mpe_upper")],
+            ),
+            sysex: Sysex::new(parts, options),
+            living: Living::new(notes, parts)?,
+            movers,
+            acts: empty(MOST_ACTS)?,
+            changes: empty(PartParameter::COUNT)?,
+            queue: empty(most)?,
+            taken: 0,
+            given: 0,
+            fresh: true,
+            tuning,
+            values,
+        })
+    }
+
+    /// Forgets the notes and the messages before.
+    fn reset(&mut self) {
+        self.midi.reset();
+        self.sysex.reset();
+        self.living.clear();
+        self.queue.clear();
+        self.taken = 0;
+        self.given = 0;
+        self.fresh = true;
+    }
+
+    /// Puts an event into the queue, which has room for all that one message makes.
+    fn push(&mut self, kind: Kind) {
+        debug_assert!(self.queue.len() < self.queue.capacity(), "{kind:?}");
+        if self.queue.len() < self.queue.capacity() {
+            self.queue.push(kind);
+        }
+    }
+
+    /// The next event of the queue.
+    fn pop(&mut self) -> Option<Kind> {
+        let kind = self.queue.get(self.taken).copied();
+        if kind.is_some() {
+            self.taken += 1;
+        } else {
+            self.queue.clear();
+            self.taken = 0;
+        }
+        kind
+    }
+
+    /// A parameter's value, none where nothing has it.
+    fn value(&self, parameter: Parameter) -> Option<f64> {
+        match parameter {
+            Parameter::Gain => Some(self.values.gain),
+            Parameter::A4 => Some(self.values.a4_hz),
+            Parameter::MasterTune => Some(self.values.system.master_tune.cents()),
+            Parameter::Part(part, parameter) => self.values.parts.get(usize::from(part))?.value(parameter),
+        }
+    }
+
+    /// A value that the host sets.
+    fn set(&mut self, parameter: Parameter, given: f64) {
+        let Some(value) = self.value(parameter).and_then(|value| parameter.taken(value, given)) else {
+            return;
+        };
+        match parameter {
+            Parameter::Gain => self.values.gain = value,
+            Parameter::A4 if value > 0.0 => self.values.a4_hz = value,
+            Parameter::A4 => return,
+            Parameter::MasterTune => match MasterTune::new(value) {
+                Some(tune) => self.values.system.master_tune = tune,
+                None => return,
+            },
+            Parameter::Part(part, of) => {
+                let part = self.values.parts.get_mut(usize::from(part));
+                if !part.is_some_and(|part| part.set_value(of, value)) {
+                    return;
+                }
+            }
+        }
+        self.moved(parameter);
+    }
+
+    /// The amount by which the host modulates a parameter as a whole.
+    fn modulate(&mut self, parameter: Parameter, amount: f64) {
+        if !amount.is_finite() || !parameter.is_number() {
+            return;
+        }
+        let held = match parameter {
+            Parameter::Gain => Some(&mut self.amounts[0]),
+            Parameter::A4 => Some(&mut self.amounts[1]),
+            Parameter::MasterTune => Some(&mut self.amounts[2]),
+            Parameter::Part(part, of) => usize::from(part)
+                .checked_mul(PartParameter::COUNT)
+                .and_then(|first| first.checked_add(of.index()))
+                .and_then(|place| self.part_amounts.get_mut(place)),
+        };
+        let Some(held) = held.filter(|held| held.to_bits() != amount.to_bits()) else {
+            return;
+        };
+        *held = amount;
+        if let Parameter::Part(part, _) = parameter {
+            let part = usize::from(part);
+            let first = part * PartParameter::COUNT;
+            let amounts = &self.part_amounts[first..first + PartParameter::COUNT];
+            self.modulated[part] = amounts.iter().any(|&amount| amount != 0.0);
+        }
+        self.moved(parameter);
+    }
+
+    /// Has the engine take a parameter whose value or modulation has changed: by an event, or
+    /// with its part.
+    fn moved(&mut self, parameter: Parameter) {
+        let [gain, a4, tune] = self.amounts;
+        let kind = match parameter {
+            Parameter::Gain => Kind::Gain {
+                gain: self.values.gain + gain,
+            },
+            Parameter::A4 => Kind::A4 {
+                hz: self.values.a4_hz + a4,
+            },
+            Parameter::MasterTune => Kind::MasterTune {
+                cents: self.values.system.master_tune.cents() + tune,
+            },
+            Parameter::Part(part, of) => {
+                let part = usize::from(part);
+                if let Some(kind) = self.stands(part, of) {
+                    kind
+                } else {
+                    if let Some(changed) = self.changed.get_mut(part) {
+                        *changed = true;
+                    }
+                    return;
+                }
+            }
+        };
+        self.push(kind);
+    }
+
+    /// The event that tells the engine where a controller of a part's stands, its modulation
+    /// with it; none for a parameter that is no controller's.
+    fn stands(&self, part: usize, parameter: PartParameter) -> Option<Kind> {
+        if parameter.area() != Area::Controller {
+            return None;
+        }
+        let amount = self
+            .part_amounts
+            .get(part * PartParameter::COUNT + parameter.index())
+            .copied()
+            .unwrap_or(0.0);
+        let position = self.values.parts.get(part)?.value(parameter)? + amount;
+        let to = To::Part(part);
+        let controller = |controller| Kind::Controller {
+            to,
+            controller,
+            position,
+        };
+        Some(match parameter {
+            PartParameter::MODULATION_WHEEL => controller(Controller::Wheel),
+            PartParameter::FOOT_CONTROLLER => controller(Controller::Foot),
+            PartParameter::BREATH_CONTROLLER => controller(Controller::Breath),
+            PartParameter::AFTERTOUCH => controller(Controller::Aftertouch),
+            PartParameter::BEND => Kind::Bend { to, position },
+            PartParameter::SUSTAIN => Kind::Sustain { to, on: position > 0.5 },
+            PartParameter::PORTAMENTO => Kind::Portamento { to, on: position > 0.5 },
+            PartParameter::VOLUME => Kind::PartVolume { to, position },
+            _ => Kind::Expression { to, position },
+        })
+    }
+
+    /// What the engine is told before its first sample, and after a reset: where every part's
+    /// controllers stand, and the three that belong to no part.
+    fn tell(&mut self) {
+        self.fresh = false;
+        for part in 0..self.values.parts.len() {
+            for parameter in PartParameter::all().filter(|parameter| parameter.area() == Area::Controller) {
+                if let Some(kind) = self.stands(part, parameter) {
+                    self.push(kind);
+                }
+            }
+        }
+        for parameter in [Parameter::Gain, Parameter::A4, Parameter::MasterTune] {
+            self.moved(parameter);
+        }
+        if self.tuning.is_some() {
+            self.push(Kind::Tuning);
+        }
+    }
+
+    /// The next part that has changed, or the next note whose modulation has, for the engine to
+    /// take.
+    fn settle(&mut self) -> Option<Kind> {
+        if let Some(part) = self.changed.iter().position(|&changed| changed) {
+            self.changed[part] = false;
+            return Some(Kind::Patch { part, index: part });
+        }
+        let (part, note) = self.living.changed()?;
+        Some(Kind::Modulation {
+            part,
+            notes: alone(&note),
+        })
+    }
+
+    /// Whether there is one.
+    fn unsettled(&self) -> bool {
+        self.changed.contains(&true) || self.living.has_changed()
+    }
+
+    /// An expression of notes.
+    fn express(&mut self, notes: Notes, expression: Expression, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        for place in 0..self.living.places() {
+            if let Some(live) = self.living.at_mut(place)
+                && live.note.named(&notes)
+            {
+                live.express(expression, value);
+            }
+        }
+        let Some(place) = moves(expression) else {
+            self.push(if expression == Expression::Volume {
+                Kind::Volume { notes, volume: value }
+            } else {
+                Kind::PerNote { notes, keys: value }
+            });
+            return;
+        };
+        let Some(controller) = self.movers[place] else {
+            return;
+        };
+        if self.movers.iter().filter(|&&mover| mover == Some(controller)).count() == 1 {
+            self.push(Kind::NoteController {
+                notes,
+                controller,
+                position: value,
+            });
+            return;
+        }
+        // Two that move one controller add, note by note.
+        for place in 0..self.living.places() {
+            let Some(live) = self.living.at(place).filter(|live| live.note.named(&notes)) else {
+                continue;
+            };
+            let kind = Kind::NoteController {
+                notes: alone(&live.note),
+                controller,
+                position: positions(self.movers, live.moving)[controller.index()],
+            };
+            self.push(kind);
+        }
+    }
+
+    /// The amount by which the host modulates a parameter for notes alone.
+    fn modulate_notes(&mut self, parameter: Parameter, notes: Notes, amount: f64) {
+        let Parameter::Part(part, of) = parameter else {
+            return;
+        };
+        if !amount.is_finite() || !parameter.is_modulated_by_notes(true) {
+            return;
+        }
+        for place in 0..self.living.places() {
+            if self.living.at(place).is_some_and(|live| live.note.named(&notes)) {
+                self.living.modulate(place, usize::from(part), of.index(), amount);
+            }
+        }
+    }
+
+    /// A part as its modulation has it, with a note's own amounts in the place of the part's
+    /// where one is given, into the scratch one.
+    fn modulated(&mut self, part: usize, note: Option<usize>) {
+        let Some(values) = self.values.parts.get(part) else {
+            return;
+        };
+        self.scratch.set_from(values);
+        let own = note.and_then(|place| self.living.amounts(place, part));
+        let first = part * PartParameter::COUNT;
+        let whole = &self.part_amounts[first..first + PartParameter::COUNT];
+        for (index, (parameter, &whole)) in PartParameter::all().zip(whole).enumerate() {
+            let own = own.and_then(|own| own.get(index)).copied().filter(|own| !own.is_nan());
+            let amount = own.unwrap_or(whole);
+            if amount != 0.0
+                && let Some(value) = values.value(parameter)
+            {
+                self.scratch.set_value(parameter, value + amount);
+            }
+        }
+    }
+}
+
+/// The messages of one sample, on their way to the engine.
+struct Playing<'a> {
+    hands: &'a mut Hands,
+    input: &'a dyn Input,
+    output: &'a mut dyn Output,
+    /// The places of the next message and of the first of a later sample.
+    next: usize,
+    end: usize,
+    /// The sample.
+    from: u32,
+}
+
+impl Playing<'_> {
+    /// The message at a place, where the sample has it.
+    fn message(&self, place: usize) -> Option<Message<'_>> {
+        self.input.message(place).1
+    }
+
+    /// Takes a message.
+    fn take(&mut self, place: usize) {
+        let input = self.input;
+        let Some(message) = input.message(place).1 else {
+            return;
+        };
+        match message {
+            Message::NoteOn {
+                channel,
+                key,
+                velocity,
+                id,
+            } => self.hands.push(Kind::NoteOn {
+                channel,
+                key,
+                velocity,
+                id: id.map(u64::from),
+            }),
+            Message::NoteOff(notes) => self.hands.push(Kind::NoteOff { notes }),
+            Message::Choke(notes) => self.hands.push(Kind::Choke { notes }),
+            Message::Expression {
+                notes,
+                expression,
+                value,
+            } => self.hands.express(notes, expression, value),
+            Message::Set { parameter, value } => self.hands.set(parameter, value),
+            Message::Modulate {
+                parameter,
+                notes,
+                amount,
+            } => match notes {
+                Some(notes) => self.hands.modulate_notes(parameter, notes, amount),
+                None => self.hands.modulate(parameter, amount),
+            },
+            Message::Midi { group, bytes } => self.take_midi(group, bytes),
+            Message::Sysex { group, bytes } => self.take_sysex(group, bytes),
+        }
+    }
+
+    /// Takes a message of MIDI 1.0's.
+    fn take_midi(&mut self, group: u8, bytes: [u8; 3]) {
+        let Hands { midi, acts, .. } = &mut *self.hands;
+        acts.clear();
+        midi.take(group, bytes, &mut |act| {
+            debug_assert!(acts.len() < acts.capacity(), "{act:?}");
+            if acts.len() < acts.capacity() {
+                acts.push(act);
+            }
+        });
+        for index in 0..self.hands.acts.len() {
+            match self.hands.acts[index] {
+                Act::Event(kind) => self.hands.push(kind),
+                Act::Set {
+                    channel,
+                    own,
+                    parameter,
+                    value,
+                } => {
+                    for part in 0..self.hands.values.parts.len() {
+                        let taken = &mut self.hands.values.parts[part];
+                        let reached = if own {
+                            taken.on && taken.own_channel() == channel
+                        } else {
+                            taken.receives(channel)
+                        };
+                        let before = taken.value(parameter);
+                        if reached && taken.set_value(parameter, value) && taken.value(parameter) != before {
+                            self.tell(part, parameter, value);
+                        }
+                    }
+                }
+                Act::Program { channel, place } => {
+                    if let Some(part) = self.hands.values.program(channel, place) {
+                        self.renew(part);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes a system-exclusive message.
+    fn take_sysex(&mut self, group: u8, bytes: &[u8]) {
+        let Hands {
+            sysex, values, changes, ..
+        } = &mut *self.hands;
+        changes.clear();
+        sysex.take(group, bytes, values, &mut |changed| {
+            if changes.len() < changes.capacity() {
+                changes.push(changed);
+            }
+        });
+        for index in 0..self.hands.changes.len() {
+            match self.hands.changes[index] {
+                Changed::Value { part, parameter, value } => self.tell(part, parameter, value),
+                Changed::Patch { part } => self.renew(part),
+                Changed::Memory => {}
+                Changed::MasterTune => {
+                    let cents = self.hands.values.system.master_tune.cents();
+                    self.output.set(self.from, Parameter::MasterTune, cents);
+                    self.hands.moved(Parameter::MasterTune);
+                }
+            }
+        }
+    }
+
+    /// A value of a part's that a message has changed, for the engine and the host.
+    fn tell(&mut self, part: usize, parameter: PartParameter, value: f64) {
+        let Ok(part) = u16::try_from(part) else {
+            return;
+        };
+        let parameter = Parameter::Part(part, parameter);
+        self.output.set(self.from, parameter, value);
+        self.hands.moved(parameter);
+    }
+
+    /// Another patch of a part's, for the engine and the host.
+    fn renew(&mut self, part: usize) {
+        self.hands.changed[part] = true;
+        self.output.renewed(self.from, part);
+    }
+
+    /// A note that starts, with what the rest of the sample's messages give it, which belongs to
+    /// its start (MATH §0.3).
+    fn start(&mut self, note: Played) {
+        self.hands.given = self.hands.given.saturating_add(1);
+        let Some(place) = self.hands.living.begin(note) else {
+            return;
+        };
+        for message in self.next..self.end {
+            match self.input.message(message).1 {
+                Some(Message::Expression {
+                    notes,
+                    expression,
+                    value,
+                }) if value.is_finite() && note.named(&notes) => {
+                    if let Some(live) = self.hands.living.at_mut(place) {
+                        live.express(expression, value);
+                    }
+                }
+                Some(Message::Modulate {
+                    parameter: parameter @ Parameter::Part(part, of),
+                    notes: Some(notes),
+                    amount,
+                }) if amount.is_finite() && parameter.is_modulated_by_notes(true) && note.named(&notes) => {
+                    self.hands.living.modulate(place, usize::from(part), of.index(), amount);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Player for Playing<'_> {
+    fn event(&mut self) -> Option<Kind> {
+        loop {
+            if let Some(kind) = self.hands.pop() {
+                if let Kind::NoteOn { channel, key, id, .. } = kind {
+                    self.start(Played {
+                        channel,
+                        key,
+                        id,
+                        place: self.hands.given,
+                    });
+                }
+                return Some(kind);
+            }
+            if self.hands.fresh {
+                self.hands.tell();
+                continue;
+            }
+            let more = self.next < self.end;
+            if self.hands.unsettled()
+                && !(more
+                    && self
+                        .message(self.next)
+                        .is_none_or(|message| changes_values_alone(&message)))
+                && let Some(kind) = self.hands.settle()
+            {
+                return Some(kind);
+            }
+            if !more {
+                return None;
+            }
+            let place = self.next;
+            self.next += 1;
+            self.take(place);
+        }
+    }
+
+    fn compiled(&mut self, index: usize) -> Option<CompiledPart> {
+        let hands = &mut *self.hands;
+        let mut spare = hands.spares.get_mut(index)?.take()?;
+        let part = if hands.modulated[index] {
+            hands.modulated(index, None);
+            &hands.scratch
+        } else {
+            &hands.values.parts[index]
+        };
+        let compiled = hands.compiler.compile(part, &mut spare);
+        debug_assert!(compiled, "a part of the configuration has room for each other");
+        Some(spare)
+    }
+
+    fn replaced(&mut self, index: usize, old: CompiledPart) {
+        if let Some(spare) = self.hands.spares.get_mut(index) {
+            *spare = Some(old);
+        }
+    }
+
+    fn own(&mut self, part: usize, note: &Played) -> Own<'_> {
+        let hands = &mut *self.hands;
+        let place = hands.living.place(note);
+        let live = place.and_then(|place| hands.living.at(place));
+        let (mut keys, volume) = live.map_or((0.0, 1.0), |live| (live.keys, live.volume));
+        let mut positions = live.map_or([0.0; 4], |live| positions(hands.movers, live.moving));
+        if let Some(touch) = hands.midi.touch(note.id) {
+            keys += touch.keys;
+            for (position, touched) in positions.iter_mut().zip(touch.positions) {
+                *position += touched;
+            }
+        }
+        let own = place.filter(|&place| hands.living.amounts(place, part).is_some());
+        let patch = own.map(|place| {
+            hands.modulated(part, Some(place));
+            let compiled = hands.compiler.compile(&hands.scratch, &mut hands.patch);
+            debug_assert!(compiled, "a part of the configuration has room for each other");
+            &hands.patch.patch
+        });
+        Own {
+            keys,
+            positions,
+            volume,
+            patch,
+        }
+    }
+
+    fn ended(&mut self, ended: Ended) {
+        self.hands.living.end(&ended.note);
+        self.output.ended(self.from.saturating_add(ended.offset), &ended.note);
+    }
+
+    fn tuning(&mut self) -> Option<&mut Tuning> {
+        self.hands.tuning.as_mut()
+    }
+}
+
+/// Whether a message changes values alone, after which others may come before the engine has to
+/// have what changed: not one that starts, releases or chokes a note.
+fn changes_values_alone(message: &Message<'_>) -> bool {
+    match message {
+        Message::NoteOn { .. } | Message::NoteOff(_) | Message::Choke(_) => false,
+        Message::Midi {
+            bytes: [status, number, _],
+            ..
+        } => match status >> 4 {
+            0x8 | 0x9 => false,
+            0xb => *number < 120,
+            _ => true,
+        },
+        Message::Expression { .. } | Message::Set { .. } | Message::Modulate { .. } | Message::Sysex { .. } => true,
+    }
+}
+
+/// The positions of the four controllers that a note's expressions give, those that move one
+/// controller added.
+fn positions(movers: [Option<Controller>; 4], moving: [f64; 4]) -> [f64; 4] {
+    let mut positions = [0.0; 4];
+    for (mover, position) in movers.into_iter().zip(moving) {
+        if let Some(controller) = mover {
+            positions[controller.index()] += position;
+        }
+    }
+    positions
+}
+
+/// What names a note, and any other of its channel and key where neither has an identifier.
+const fn alone(note: &Played) -> Notes {
+    Notes {
+        channel: Some(note.channel),
+        key: Some(note.key),
+        id: note.id,
+        down: false,
+    }
+}
+
+/// Room for so many of a value, filled with it, none where the memory cannot be had.
+fn room<T: Clone>(count: usize, value: T) -> Option<Vec<T>> {
+    let mut values = empty(count)?;
+    values.resize(count, value);
+    Some(values)
+}
+
+/// Room for so many values, none where the memory cannot be had.
+fn empty<T>(count: usize) -> Option<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).ok()?;
+    Some(values)
+}

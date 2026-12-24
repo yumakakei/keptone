@@ -33,7 +33,7 @@ fn table() -> Vec<(String, String, String)> {
 
 /// The settings that are counts, which the table writes as "≥ 1" or "≥ 0"
 /// as it writes a number.
-const COUNTS: [&str; 11] = [
+const COUNTS: [&str; 12] = [
     "graph.operators",
     "feedback.max_iterations",
     "voice.count",
@@ -45,6 +45,7 @@ const COUNTS: [&str; 11] = [
     "output.discontinuity_reach",
     "midi.mpe_lower",
     "midi.mpe_upper",
+    "expression.notes",
 ];
 
 /// A number as the table writes a default: with a minus sign, a power of two,
@@ -168,6 +169,7 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("expression.expression"), Some(65));
     assert_eq!(settings::number_of("midi.mpe_lower"), Some(66));
     assert_eq!(settings::number_of("midi.mpe_upper"), Some(67));
+    assert_eq!(settings::number_of("expression.notes"), Some(68));
     // A renamed setting keeps its place in the table.
     assert_eq!(settings::number_of("output.passband_hz"), Some(26));
 }

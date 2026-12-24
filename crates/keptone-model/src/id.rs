@@ -292,6 +292,24 @@ impl PartParameter {
             .chain(of(Area::Controller, 0..length(CONTROLLER.len())))
     }
 
+    /// Its place among them all ([`PartParameter::all`]), below [`PartParameter::COUNT`].
+    #[must_use]
+    pub fn index(self) -> usize {
+        let number = usize::from(self.number);
+        let voice = usize::from(LAST_OF_VOICE) + 1;
+        let function = voice + 6;
+        let supplement = function + FUNCTION.len();
+        let part = supplement + OPERATOR_SUPPLEMENT + SUPPLEMENT.len();
+        match self.area {
+            Area::Voice if self.number >= FIRST_SWITCH => voice + number - usize::from(FIRST_SWITCH),
+            Area::Voice | Area::Setting | Area::System => number,
+            Area::Function => function + number,
+            Area::Supplement => supplement + number,
+            Area::Part => part + number,
+            Area::Controller => part + PART.len() + number,
+        }
+    }
+
     /// The parameter of a name, if one has it.
     #[must_use]
     pub fn of_name(name: &str) -> Option<Self> {

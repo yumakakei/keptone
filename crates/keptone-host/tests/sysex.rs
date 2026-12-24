@@ -50,6 +50,8 @@ fn channel(number: u8) -> Channel {
 /// So many parts, every one on and receiving every channel.
 fn values(parts: usize) -> Values {
     Values {
+        gain: 1.0,
+        a4_hz: 440.0,
         parts: vec![Part::initial(true); parts],
         system: System::initial(),
         memory: Memory::new(Vec::new()),

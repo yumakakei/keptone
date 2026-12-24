@@ -240,6 +240,14 @@ fn the_parameters_that_messages_set_have_their_names() {
 }
 
 #[test]
+fn each_parameter_has_its_place() {
+    for (place, parameter) in PartParameter::all().enumerate() {
+        assert_eq!(parameter.index(), place, "{}", parameter.name());
+    }
+    assert_eq!(PartParameter::all().count(), PartParameter::COUNT);
+}
+
+#[test]
 fn the_layout_of_an_id() {
     let areas = [
         (Area::Setting, "setting"),

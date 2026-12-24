@@ -237,6 +237,7 @@ LV2: not planned (CLAP and VST3 cover the Linux hosts in use). AAX: no. AUv3: on
 | pan | the note's place in the output, with the parts' pans (M9b) | |
 
 - Each of the four settings names the controller that its expression moves, one of the four or `none`; the positions that two of them give the same controller add.
+- What a note has of its own, its expressions and the amounts of its modulation (§7.4), is kept from its start to its end (MATH §13.3), since a mono part may hold its key in silence and sound it later, for as many notes at once as `expression.notes` says. A note beyond them sounds, and has nothing of its own.
 - Per-note pitch is a real number of semitones added to a note's pitch, or of keys added to its note before the tuning, as `tuning.modulation` says (MATH §2.1).
 - A part that receives an MPE zone takes the notes of all of its channels (§6.4, §7.5).
 

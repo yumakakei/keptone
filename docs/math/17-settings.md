@@ -84,5 +84,6 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `expression.expression` | breath-controller | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
 | `midi.mpe_lower` | 0 | ≥ 0 | DESIGN §7.5 |
 | `midi.mpe_upper` | 0 | ≥ 0 | DESIGN §7.5 |
+| `expression.notes` | 256 | ≥ 0 | DESIGN §7.3 |
 
 Previous: [16. Tests and tolerances](16-tests.md)

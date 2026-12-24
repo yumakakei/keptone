@@ -286,6 +286,38 @@ impl Part {
         }
     }
 
+    /// Takes every value of another part but its voice's name, which allocates nothing.
+    pub fn set_from(&mut self, other: &Self) {
+        let Self {
+            on,
+            omni,
+            group,
+            channel,
+            lowest_key,
+            highest_key,
+            key_filter,
+            note_shift,
+            note_limit,
+            alternate,
+            controllers,
+            function,
+            patch,
+        } = other;
+        self.on = *on;
+        self.omni = *omni;
+        self.group = *group;
+        self.channel = *channel;
+        self.lowest_key = *lowest_key;
+        self.highest_key = *highest_key;
+        self.key_filter = *key_filter;
+        self.note_shift = *note_shift;
+        self.note_limit = *note_limit;
+        self.alternate = *alternate;
+        self.controllers = *controllers;
+        self.function.clone_from(function);
+        self.patch.set_from(patch);
+    }
+
     /// The channel of its own, by its number across the groups of MIDI 2.0, sixteen in
     /// each.
     #[must_use]

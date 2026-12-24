@@ -169,7 +169,7 @@ const fn expression(name: &'static str, default: u8) -> Spec {
 const FLUSH_BELOW: f64 = f64::from_bits(0x20b0_0000_0000_0000);
 
 /// How many settings there are.
-pub const COUNT: usize = 68;
+pub const COUNT: usize = 69;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -265,6 +265,7 @@ pub const SPECS: [Spec; COUNT] = [
     expression("expression.expression", 3),
     count("midi.mpe_lower", 0, 0),
     count("midi.mpe_upper", 0, 0),
+    count("expression.notes", 0, 256),
 ];
 
 /// The number of `tuning.a4_hz`, which a host has among its parameters (docs/DESIGN.md §7.4).

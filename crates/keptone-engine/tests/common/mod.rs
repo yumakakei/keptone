@@ -427,7 +427,8 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             | "expression.vibrato"
             | "expression.expression"
             | "midi.mpe_lower"
-            | "midi.mpe_upper" => continue,
+            | "midi.mpe_upper"
+            | "expression.notes" => continue,
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),

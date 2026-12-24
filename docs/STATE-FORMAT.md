@@ -105,6 +105,7 @@ Keptone writes the members of each object in the order this document gives them,
 | 65 | `expression.expression` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
 | 66 | `midi.mpe_lower` | an integer of at least 0 |
 | 67 | `midi.mpe_upper` | an integer of at least 0 |
+| 68 | `expression.notes` | an integer of at least 0 |
 
 ## 4. Tuning
 

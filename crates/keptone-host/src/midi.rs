@@ -35,6 +35,11 @@ const RANGE: [u8; 2] = [2, 0];
 /// The most member channels that a zone has.
 const MOST_MEMBERS: u8 = 15;
 
+/// The most that one message does: one that configures a zone may stop the notes of each of a
+/// group's channels, put what it moves to rest, ten acts for each, set the manager's range and
+/// bend the notes of its members.
+pub const MOST_ACTS: usize = 16 * 10 + 1 + 15;
+
 /// What a message does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Act {

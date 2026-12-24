@@ -21,9 +21,14 @@ use keptone_model::system::System;
 /// start.
 pub const BANK: usize = 32;
 
-/// The parts, the system set-up and the memory of voices.
+/// The parts, the system set-up, the memory of voices, and the two settings that move while
+/// notes sound.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Values {
+    /// `output.gain` (docs/MATH.md §14).
+    pub gain: f64,
+    /// `tuning.a4_hz` (MATH §2.1).
+    pub a4_hz: f64,
     /// The parts.
     pub parts: Vec<Part>,
     /// The system set-up.
