@@ -27,22 +27,22 @@
 [alias.beyond-44100]
 state = "beyond.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -141.18076843762816
+decibels = -141.33820474365712
 
 [alias.beyond-48000]
 state = "beyond.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -142.81548458752573
+decibels = -142.97632793316276
 
 [alias.beyond-96000]
 state = "beyond.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -164.05757020218587
+decibels = -165.84698875573216
 
 [alias.beyond-192000]
 state = "beyond.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -171.95156873014804
+decibels = -172.53223116729168
 
 [alias.feedback-44100]
 state = "feedback.json"
@@ -67,142 +67,142 @@ decibels = -56.056797787650495
 [alias.fixed-44100]
 state = "fixed.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -152.63152240382647
+decibels = -162.5606456338469
 
 [alias.fixed-48000]
 state = "fixed.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -154.04133439504318
+decibels = -163.77204703440964
 
 [alias.fixed-96000]
 state = "fixed.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -165.8465433931775
+decibels = -173.32697732573627
 
 [alias.fixed-192000]
 state = "fixed.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -178.20124554732337
+decibels = -187.92367270247158
 
 [alias.held-pitch-44100]
 state = "held_pitch.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -141.93072986851763
+decibels = -142.3113923836517
 
 [alias.held-pitch-48000]
 state = "held_pitch.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -148.27679106855842
+decibels = -149.21285921809906
 
 [alias.held-pitch-96000]
 state = "held_pitch.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -160.44122882739728
+decibels = -161.65835799144693
 
 [alias.held-pitch-192000]
 state = "held_pitch.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -173.74579256609096
+decibels = -175.50043185706284
 
 [alias.init-44100]
 state = "init.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -151.48266628914703
+decibels = -151.6163849399214
 
 [alias.init-48000]
 state = "init.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -151.50621942741927
+decibels = -151.62818995869162
 
 [alias.init-96000]
 state = "init.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -167.6444354592027
+decibels = -167.92264115565857
 
 [alias.init-192000]
 state = "init.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -177.98632367925205
+decibels = -178.22051196214932
 
 [alias.layered-44100]
 state = "layered.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -148.76867210531023
+decibels = -153.06302812145216
 
 [alias.layered-48000]
 state = "layered.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -149.9278432405609
+decibels = -153.86457190543757
 
 [alias.layered-96000]
 state = "layered.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -164.20040618041529
+decibels = -177.86208665087977
 
 [alias.layered-192000]
 state = "layered.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -176.39582951441287
+decibels = -199.3357020602554
 
 [alias.lfo-sample-hold-44100]
 state = "lfo_sample_hold.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -150.3771616854042
+decibels = -151.01019847187132
 
 [alias.lfo-sample-hold-48000]
 state = "lfo_sample_hold.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -151.31718634403185
+decibels = -151.8711194650163
 
 [alias.lfo-sample-hold-96000]
 state = "lfo_sample_hold.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -155.95146539601728
+decibels = -156.04336500102937
 
 [alias.lfo-sample-hold-192000]
 state = "lfo_sample_hold.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -173.45542341188101
+decibels = -173.78608254835828
 
 [alias.lfo-sine-44100]
 state = "lfo_sine.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -159.21060202391203
+decibels = -173.83199628304985
 
 [alias.lfo-sine-48000]
 state = "lfo_sine.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -160.76345992436458
+decibels = -178.01256960811
 
 [alias.lfo-sine-96000]
 state = "lfo_sine.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -172.74762030812283
+decibels = -184.5134183482118
 
 [alias.lfo-sine-192000]
 state = "lfo_sine.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -184.81351155473402
+decibels = -196.54644861994035
 
 [alias.lfo-triangle-44100]
 state = "lfo_triangle.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -158.9535043995252
+decibels = -169.3633358879724
 
 [alias.lfo-triangle-48000]
 state = "lfo_triangle.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -160.63723374142097
+decibels = -173.76395832498343
 
 [alias.lfo-triangle-96000]
 state = "lfo_triangle.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -172.32049488388643
+decibels = -180.37100007661536
 
 [alias.lfo-triangle-192000]
 state = "lfo_triangle.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -184.3402650015433
+decibels = -192.24461007941977
 
 [alias.loop2-44100]
 state = "loop2.json"
@@ -247,62 +247,62 @@ decibels = -82.91905313107777
 [alias.pair-44100]
 state = "pair.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -158.95611796050255
+decibels = -169.36595210949488
 
 [alias.pair-48000]
 state = "pair.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -160.63984728847467
+decibels = -173.76657294590507
 
 [alias.pair-96000]
 state = "pair.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -172.32310837362863
+decibels = -180.37361413075743
 
 [alias.pair-192000]
 state = "pair.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -184.34287834955643
+decibels = -192.2472242219611
 
 [alias.pitch-envelope-44100]
 state = "pitch_envelope.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -156.37893907313145
+decibels = -171.3255187791409
 
 [alias.pitch-envelope-48000]
 state = "pitch_envelope.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -157.91845730557574
+decibels = -175.14359690366828
 
 [alias.pitch-envelope-96000]
 state = "pitch_envelope.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -169.87546947510953
+decibels = -181.2865466090983
 
 [alias.pitch-envelope-192000]
 state = "pitch_envelope.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -181.90634755725247
+decibels = -192.88129129542827
 
 [alias.swing-44100]
 state = "swing.json"
 arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -147.8513061191449
+decibels = -148.61435367140191
 
 [alias.swing-48000]
 state = "swing.json"
 arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -153.29195729788498
+decibels = -155.2122606635331
 
 [alias.swing-96000]
 state = "swing.json"
 arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -159.3907858646233
+decibels = -159.9047489083388
 
 [alias.swing-192000]
 state = "swing.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -172.3614508806763
+decibels = -172.99460968087837
 
 [zipper.carrier-amplitude-4]
 destination = "carrier-amplitude"

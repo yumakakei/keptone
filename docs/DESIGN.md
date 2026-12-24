@@ -605,7 +605,7 @@ These are recorded here and settled by the author (and GRØVeN where it is their
 1. ~~The product name~~ — **decided: Keptone** (2026-11-16; §14.1).
 2. **The default for β ≥ 1** (MATH §9.6): `relaxation` or `clamp`. Decide by listening tests with FB 6–7 patches.
 3. **EG clock** 49 096 vs 44 100 (MATH §4.1), by verification.
-4. **The default AA preset**: point samples (`adaa.order = 0`, item 18) with the discontinuities' residuals over 16 engine samples (MATH §10.10) + ×2 IIR oversampling, the factor to be confirmed against the CPU budget measured in M7: at order 0 and R = 16 the alias metric of the conformance patches falls by 1.6 to 21.3 dB from M = 2 to M = 4 at 48 kHz, for twice the cost.
+4. **The default AA preset**: point samples (`adaa.order = 0`, item 18) with the discontinuities' residuals over 16 engine samples (MATH §10.10) + ×2 IIR oversampling, the factor to be confirmed against the CPU budget measured in M7: at order 0 and R = 16 the alias metric of the conformance patches falls by 1.6 to 24.0 dB from M = 2 to M = 4 at 48 kHz, for twice the cost.
 5. **GRØVeN's priorities**: which DAW (Logic → AUv2 first?), and whether the librarian or the sound engine matters more to him first.
 6. **GUI**: confirm §8 (renderer architecture) and `docs/UI.md` §9 (its open questions).
 7. ~~Dump requests and panel switches~~ — **decided** (2026-11-17; §11.2, UI.md §2.6).
