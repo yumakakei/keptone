@@ -96,6 +96,11 @@ Keptone writes the members of each object in the order this document gives them,
 | 58 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
 | 59 | `output.discontinuity_reach` | an integer of at least 0 |
 | 60 | `output.discontinuity_band` | a number of at least 0 |
+| 61 | `control.glide_s` | a number of at least 0 |
+| 62 | `expression.pressure` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 63 | `expression.brightness` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 64 | `expression.vibrato` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 65 | `expression.expression` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
 
 ## 4. Tuning
 

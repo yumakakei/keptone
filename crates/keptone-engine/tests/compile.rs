@@ -328,6 +328,8 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         ("graph.operators", Value::Integer(7)),
         ("adaa.order", Value::Choice(1)),
         ("adaa.order", Value::Choice(2)),
+        ("control.glide_s", Value::Number(f64::MIN_POSITIVE)),
+        ("control.glide_s", Value::Number(0.01)),
     ] {
         let mut refused = settings();
         assert!(set(&mut refused, name, value), "{name}");

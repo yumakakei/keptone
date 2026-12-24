@@ -153,6 +153,11 @@ fn numbers_names_and_ids() {
     assert_eq!(settings::number_of("syx.export_out_of_range"), Some(58));
     assert_eq!(settings::number_of("output.discontinuity_reach"), Some(59));
     assert_eq!(settings::number_of("output.discontinuity_band"), Some(60));
+    assert_eq!(settings::number_of("control.glide_s"), Some(61));
+    assert_eq!(settings::number_of("expression.pressure"), Some(62));
+    assert_eq!(settings::number_of("expression.brightness"), Some(63));
+    assert_eq!(settings::number_of("expression.vibrato"), Some(64));
+    assert_eq!(settings::number_of("expression.expression"), Some(65));
     // A renamed setting keeps its place in the table.
     assert_eq!(settings::number_of("output.passband_hz"), Some(26));
 }
@@ -165,6 +170,23 @@ fn beyond() -> u16 {
 /// The number of a setting of a name.
 fn number(name: &str) -> u16 {
     settings::number_of(name).expect("a setting")
+}
+
+#[test]
+fn each_expression_takes_a_controller_or_none() {
+    for (name, default) in [
+        ("expression.pressure", 4),
+        ("expression.brightness", 2),
+        ("expression.vibrato", 1),
+        ("expression.expression", 3),
+    ] {
+        let mut settings = Settings::new();
+        assert_eq!(settings.get(number(name)), Some(Value::Choice(default)), "{name}");
+        for controller in 0..5 {
+            assert!(settings.set(number(name), Value::Choice(controller)), "{name}");
+        }
+        assert!(!settings.set(number(name), Value::Choice(5)), "{name}");
+    }
 }
 
 #[test]
@@ -242,6 +264,8 @@ fn each_setting_takes_its_values() {
         ("output.discontinuity_band", Value::Number(0.0), true),
         ("output.discontinuity_band", Value::Number(f64::MAX), true),
         ("output.discontinuity_band", Value::Number(-f64::MIN_POSITIVE), false),
+        ("control.glide_s", Value::Number(0.01), true),
+        ("control.glide_s", Value::Number(-f64::MIN_POSITIVE), false),
         ("feedback.series_blend", Value::Integer(0), false),
         ("adaa.droop_eq_max_db", Value::Number(12.0), true),
         ("adaa.droop_eq_max_db", Value::Number(0.0), false),

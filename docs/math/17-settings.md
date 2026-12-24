@@ -77,5 +77,10 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `syx.export_out_of_range` | keep | keep / clamp | DESIGN §7.4 |
 | `output.discontinuity_reach` | 16 | ≥ 0 | 10.10 |
 | `output.discontinuity_band` | 0.5 | ≥ 0 | 10.10 |
+| `control.glide_s` | 0 | ≥ 0 | 7.1 |
+| `expression.pressure` | aftertouch | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
+| `expression.brightness` | foot-controller | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
+| `expression.vibrato` | modulation-wheel | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
+| `expression.expression` | breath-controller | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
 
 Previous: [16. Tests and tolerances](16-tests.md)

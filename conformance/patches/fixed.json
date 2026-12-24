@@ -62,7 +62,12 @@
     "engine.flush_below": 3.054936363499605e-151,
     "syx.export_out_of_range": "keep",
     "output.discontinuity_reach": 16,
-    "output.discontinuity_band": 0.5
+    "output.discontinuity_band": 0.5,
+    "control.glide_s": 0,
+    "expression.pressure": "aftertouch",
+    "expression.brightness": "foot-controller",
+    "expression.vibrato": "modulation-wheel",
+    "expression.expression": "breath-controller"
   },
   "tuning": {
     "scale": null,

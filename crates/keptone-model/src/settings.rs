@@ -149,11 +149,27 @@ const fn count(name: &'static str, least: u64, default: u64) -> Spec {
     }
 }
 
+/// The controller whose position of a note one of its expressions moves (MATH
+/// §7.1, DESIGN §7.3), its default given by its index.
+const fn expression(name: &'static str, default: u8) -> Spec {
+    Spec {
+        name,
+        kind: Kind::Choice(&[
+            "none",
+            "modulation-wheel",
+            "foot-controller",
+            "breath-controller",
+            "aftertouch",
+        ]),
+        default: Value::Choice(default),
+    }
+}
+
 /// 2⁻⁵⁰⁰, `engine.flush_below`'s default (MATH §13.4, §17).
 const FLUSH_BELOW: f64 = f64::from_bits(0x20b0_0000_0000_0000);
 
 /// How many settings there are.
-pub const COUNT: usize = 61;
+pub const COUNT: usize = 66;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -242,6 +258,11 @@ pub const SPECS: [Spec; COUNT] = [
     choice("syx.export_out_of_range", &["keep", "clamp"]),
     count("output.discontinuity_reach", 0, 16),
     number("output.discontinuity_band", Bounds::NonNegative, 0.5),
+    number("control.glide_s", Bounds::NonNegative, 0.0),
+    expression("expression.pressure", 4),
+    expression("expression.brightness", 2),
+    expression("expression.vibrato", 1),
+    expression("expression.expression", 3),
 ];
 
 /// The number of a setting of a name, if one has it.
