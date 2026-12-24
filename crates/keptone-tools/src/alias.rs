@@ -35,8 +35,8 @@
 //! metric is 10 log₁₀ ρ; elsewhere the reference is taken at twice its factor,
 //! and so on, until the check holds, or until a doubling no longer lowers ρ′,
 //! where the references resolve no more and the metric is 10 log₁₀(100ρ′) of
-//! the factor before, the least that they resolve. Every quantity is a binary64, the transforms keptone-math's, so
-//! that the metric is the same number wherever its renders are the same.
+//! the factor before, the least that they resolve. Every quantity is a binary64, and
+//! the transforms are keptone-math's.
 
 use core::f64::consts::LOG10_2;
 use std::rc::Rc;

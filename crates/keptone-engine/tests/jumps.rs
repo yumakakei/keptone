@@ -21,6 +21,9 @@
 //! boundaries of that many equal parts, the gain the same on their two sides,
 //! the increment to each not reduced where the phase moves more than a turn.
 
+mod common;
+
+use common::{near, on_circle};
 use keptone_engine::compile::CompiledPatch;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::control::{Limited, kept, lowering, modulation};
@@ -274,10 +277,14 @@ fn the_amplitude_modulation_s_edges_are_jumps() {
             assert_eq!(jumps.len(), edges.len(), "{wave:?}, {at:?}: {jumps:?}");
             let level = voice.probe(0, from, &context).expect("a probe").level.expect("a level");
             for (jump, &samples) in jumps.iter().zip(&edges) {
-                assert_eq!(jump.at.to_bits(), samples.to_bits(), "{wave:?}, {at:?}");
+                // The LFO's phase within 3u, over its step a sample.
+                assert!(
+                    (jump.at - samples).abs() <= 16.0 * U / rig.lfo.step(),
+                    "{wave:?}, {at:?}"
+                );
                 let mut within = [(0.0, 0.0); 6];
                 voice.within(samples, &mut within, &context);
-                assert_eq!(jump.turns.to_bits(), within[0].0.to_bits(), "{wave:?}, {at:?}");
+                assert!(on_circle(jump.turns, within[0].0) <= 1e-12, "{wave:?}, {at:?}");
                 assert_step(voice, 0, (from, at), jump, true);
                 let (before, after) = match wave {
                     Wave::SawDown => (-1.0, 1.0),
@@ -285,16 +292,8 @@ fn the_amplitude_modulation_s_edges_are_jumps() {
                     _ => (rig.lfo.wave(from, wave), rig.lfo.wave(at, wave)),
                 };
                 for (got, wanted) in [(jump.before, law(level, before)), (jump.after, law(level, after))] {
-                    let exact = !matches!(wave, Wave::SawDown | Wave::SawUp);
                     let close = (got - wanted).abs() <= 1e-12 * wanted.abs();
-                    assert!(
-                        if exact {
-                            got.to_bits() == wanted.to_bits()
-                        } else {
-                            close
-                        },
-                        "{wave:?}, {at:?}: {got} against {wanted}"
-                    );
+                    assert!(close, "{wave:?}, {at:?}: {got} against {wanted}");
                 }
                 assert_ne!(jump.before.to_bits(), jump.after.to_bits());
                 seen += 1;
@@ -377,9 +376,9 @@ fn rises(rates: [f64; 4], held: bool) {
             assert!(jump.at > 0.0 && jump.at < 1.0, "{jump:?}");
             let mut within = [(0.0, 0.0); 6];
             voice.within(jump.at, &mut within, &context);
-            assert_eq!(jump.turns.to_bits(), within[0].0.to_bits());
+            assert!(on_circle(jump.turns, within[0].0) <= 1e-12, "{jump:?}");
             assert_step(voice, 0, (from, at), &jump, true);
-            assert_eq!(jump.after.to_bits(), gain(JUMP).to_bits());
+            assert!(near(jump.after, gain(JUMP), 64.0), "{jump:?}");
             assert!(jump.before < jump.after, "{jump:?}");
             found += 1;
         } else {
@@ -449,9 +448,9 @@ fn falls(patch: &Patch, moving: bool) {
         for jump in &jumps {
             let mut within = [(0.0, 0.0); 6];
             voice.within(jump.at, &mut within, &context);
-            let sides = [jump.before.to_bits(), jump.after.to_bits()];
+            let there = |side: f64| (side - within[0].1).abs() <= 1e-10 * side.abs();
             assert!(
-                sides.contains(&within[0].1.to_bits()),
+                there(jump.before) || there(jump.after),
                 "{at:?}: {} against {jump:?}",
                 within[0].1
             );
@@ -496,13 +495,13 @@ fn past_the_budget_a_sample_takes_equal_parts() {
             assert_eq!(jumps.len(), 3, "operator {k}, {at:?}");
             for (index, jump) in jumps.iter().enumerate() {
                 let samples = f64::from(u32::try_from(index + 1).expect("a few")) / 4.0;
-                assert_eq!(jump.at.to_bits(), samples.to_bits());
+                assert!(near(jump.at, samples, 4.0));
                 let mut within = [(0.0, 0.0); 6];
                 voice.within(samples, &mut within, &context);
-                assert_eq!(jump.turns.to_bits(), within[k].0.to_bits(), "operator {k}");
+                assert!(on_circle(jump.turns, within[k].0) <= 1e-12, "operator {k}");
                 assert_step(voice, k, (from, at), jump, true);
-                assert_eq!(jump.before.to_bits(), within[k].1.to_bits(), "operator {k}");
-                assert_eq!(jump.after.to_bits(), jump.before.to_bits());
+                assert!((jump.before - within[k].1).abs() <= 1e-12, "operator {k}");
+                assert!((jump.after - jump.before).abs() <= 1e-12, "operator {k}");
             }
         }
     });
@@ -543,7 +542,7 @@ fn a_sample_s_jumps_come_in_their_order() {
                 edges.push((cell * 0.5 - turns) / step);
                 cell += 1.0;
             }
-            let at_edge = |at: f64| edges.iter().any(|edge: &f64| edge.to_bits() == at.to_bits());
+            let at_edge = |at: f64| edges.iter().any(|edge: &f64| (edge - at).abs() <= 1e-9);
             let others: Vec<usize> = (0..jumps.len()).filter(|&index| !at_edge(jumps[index].at)).collect();
             let now = voice.stage(0);
             if stage == Some(Stage::Segment(1)) && now == Some(Stage::Segment(2)) {

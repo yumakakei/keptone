@@ -7,8 +7,8 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The offline renderer (docs/DESIGN.md §11.5): a voice's note rendered to a
-//! WAV file against the engine's own render of it, bit for bit; the same bytes
-//! whatever the blocks; the header's every field; the 32-bit samples, one
+//! WAV file against the engine's own render of it, and whatever its
+//! blocks; the header's every field; the 32-bit samples, one
 //! channel under mono, a bank's voice, a state's parts, the settings and the
 //! engine's refusals; the arguments that do not read; and the binary's exit
 //! codes, the file that it writes and the findings that it reports.
@@ -185,20 +185,46 @@ fn played(voice: &Voice) -> Vec<Part> {
     vec![part]
 }
 
+/// How far apart two renders of the test's voice may lie, each within its roundings of
+/// one signal: some 10⁻⁹ of each operator's gain, 0.2 at output level 70, which a chain
+/// of four such operators takes up by less than 10.
+const RENDERS: f64 = 1e-8;
+
+/// Asserts that two renders are of one signal.
+#[track_caller]
+fn assert_renders(actual: &[f64], expected: &[f64], label: &str) {
+    assert_eq!(actual.len(), expected.len(), "{label}");
+    for (n, (a, b)) in actual.iter().zip(expected).enumerate() {
+        assert!((a - b).abs() <= RENDERS, "{label}, sample {n}: {a:e} against {b:e}");
+    }
+}
+
+/// Whether two files hold renders of one signal: the same format, and samples no
+/// further apart than two renders' roundings, a frame that only one of them has, their
+/// silent ends left out, as silent as that.
+fn alike(a: &[u8], b: &[u8]) -> bool {
+    let (a, b) = (read(a), read(b));
+    let shared = a.samples.len().min(b.samples.len());
+    let mut pairs = a.samples.iter().zip(&b.samples);
+    (a.channels, a.rate, a.bits) == (b.channels, b.rate, b.bits)
+        && pairs.all(|(a, b)| (a - b).abs() <= RENDERS)
+        && a.samples[shared..]
+            .iter()
+            .chain(&b.samples[shared..])
+            .all(|x| x.abs() <= RENDERS)
+}
+
 #[test]
 fn a_voice_renders_as_the_engine_renders_its_note() {
     // A held note of half a second, its release ending it: the file's frames
-    // the engine's render in one block, bit for bit, up to its last frame that
+    // the engine's render in one block, up to its last frame that
     // is not 0, which the file's last frame is.
     let soft = options(&["--hold", "0.5", "--note", "57", "--velocity", "90"]);
     let wav = read(&rendered(Source::Syx(&single(&voice())), &soft));
     assert_eq!((wav.channels, wav.rate, wav.bits), (2, 48_000, 64));
     let expected = reference(&played(&voice()), &soft, 96_000);
     assert!(expected.len() > 2 * 24_000 && expected.len() < 2 * 96_000);
-    assert_eq!(wav.samples.len(), expected.len());
-    for (n, (actual, expected)) in wav.samples.iter().zip(&expected).enumerate() {
-        assert_eq!(actual.to_bits(), expected.to_bits(), "sample {n}");
-    }
+    assert_renders(&wav.samples, &expected, "the note");
     assert!(wav.samples[wav.samples.len() - 2..].iter().any(|&sample| sample != 0.0));
     // The velocity is heard: at 100, the default, the note is another.
     let louder = read(&rendered(
@@ -222,14 +248,13 @@ fn the_frames_begin_before_the_latency() {
         let (expected, latency) = everything(&played(&voice()), &options, 48_000);
         assert_eq!(frames.latency, latency, "{filter}");
         assert!(latency > 0, "{filter}");
-        let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&frames.samples), bits(&expected), "{filter}");
+        assert_renders(&frames.samples, &expected, filter);
         assert!(
             frames.samples[..2 * latency].iter().any(|&sample| sample != 0.0),
             "{filter}"
         );
         let wav = read(&rendered(Source::Syx(&source), &options));
-        assert_eq!(bits(&wav.samples), bits(&frames.samples[2 * latency..]), "{filter}");
+        assert_renders(&wav.samples, &frames.samples[2 * latency..], filter);
     }
 }
 
@@ -261,7 +286,7 @@ fn a_wav_file_takes_a_whole_rate_below_2_32() {
 }
 
 #[test]
-fn the_blocks_do_not_change_the_bytes() {
+fn the_blocks_do_not_change_what_a_file_holds() {
     let source = single(&voice());
     let whole = rendered(Source::Syx(&source), &options(&["--hold", "0.2"]));
     for blocks in [
@@ -274,7 +299,7 @@ fn the_blocks_do_not_change_the_bytes() {
         "random:4:100000",
     ] {
         let split = rendered(Source::Syx(&source), &options(&["--hold", "0.2", "--blocks", blocks]));
-        assert!(split == whole, "--blocks {blocks}");
+        assert!(alike(&split, &whole), "--blocks {blocks}");
     }
     assert_eq!(
         options(&["--blocks", "random:9"]).blocks,
@@ -322,7 +347,10 @@ fn the_formats_and_the_channels_follow_the_options() {
     assert_eq!(narrow.bits, 32);
     assert_eq!(narrow.samples.len(), wide.samples.len());
     for (a, b) in narrow.samples.iter().zip(&wide.samples) {
-        assert_eq!(a.to_bits(), f64::from(narrowed(*b)).to_bits());
+        // Each a binary32, half a unit in its last place from the wide one at the most
+        // but for what the two renders differ by.
+        assert_eq!(*a, f64::from(narrowed(*a)));
+        assert!((a - b).abs() <= f64::from(f32::EPSILON) / 2.0 * b.abs() + RENDERS);
     }
     let mono = read(&rendered(
         Source::Syx(&source),
@@ -330,14 +358,13 @@ fn the_formats_and_the_channels_follow_the_options() {
     ));
     assert_eq!(mono.channels, 1);
     let left: Vec<f64> = wide.samples.as_chunks::<2>().0.iter().map(|frame| frame[0]).collect();
-    assert_eq!(mono.samples, left);
+    assert_renders(&mono.samples, &left, "one channel");
     let half = read(&rendered(
         Source::Syx(&source),
         &options(&["--hold", "0.2", "--set", "output.gain=0.25"]),
     ));
-    for (a, b) in half.samples.iter().zip(&wide.samples) {
-        assert_eq!(a.to_bits(), (0.5 * b).to_bits());
-    }
+    let halves: Vec<f64> = wide.samples.iter().map(|x| 0.5 * x).collect();
+    assert_renders(&half.samples, &halves, "half the gain");
     // A sample beyond binary32's largest is taken at it, with its sign.
     let saturated = wav::write(&[f64::MAX, -f64::MAX], 2, 1, Format::F32).expect("a file");
     assert_eq!(
@@ -359,13 +386,15 @@ fn a_bank_s_voice_and_a_state_s_parts_play() {
     });
     let bank = syx::write_bank(&voices, Channel::new(0).expect("a channel"), syx::Export::default()).0;
     let fifth = rendered(Source::Syx(&bank), &options(&["--hold", "0.2", "--voice", "5"]));
-    assert!(fifth == rendered(Source::Syx(&single(&voices[4])), &options(&["--hold", "0.2"])));
+    let alone = rendered(Source::Syx(&single(&voices[4])), &options(&["--hold", "0.2"]));
+    assert!(alike(&fifth, &alone));
     assert!(fifth != rendered(Source::Syx(&bank), &options(&["--hold", "0.2"])));
     let mut state = State::new();
     state.parts_mut()[0].patch.voice = voice();
     let text = state::write(&state);
     let of_state = rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"]));
-    assert!(of_state == rendered(Source::Syx(&single(&voice())), &options(&["--hold", "0.2"])));
+    let of_dump = rendered(Source::Syx(&single(&voice())), &options(&["--hold", "0.2"]));
+    assert!(alike(&of_state, &of_dump));
     let mono = settings::number_of("output.channels").expect("a setting");
     assert!(state.set_setting(mono, Value::Choice(1)));
     let text = state::write(&state);
@@ -386,7 +415,10 @@ fn a_bank_s_voice_and_a_state_s_parts_play() {
         assert!(refused.set_setting(number, value));
         let text = state::write(&refused);
         assert!(
-            rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"])) == of_state,
+            alike(
+                &rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"])),
+                &of_state
+            ),
             "{name}"
         );
     }
@@ -583,7 +615,8 @@ fn the_binary_writes_the_file_and_exits_as_it_says() {
         Some(0)
     );
     let written = std::fs::read(&output).expect("the file");
-    assert!(written == rendered(Source::Syx(&single(&voice())), &options(&["--hold", "0.2"])));
+    let expected = rendered(Source::Syx(&single(&voice())), &options(&["--hold", "0.2"]));
+    assert!(alike(&written, &expected));
     let missing = directory.join("render-test-missing.syx").into_os_string();
     assert_eq!(run(&[&word("render"), &missing, &word("-o"), &output_word]), Some(1));
     let voice_2 = [word("--voice"), word("2")];
@@ -672,12 +705,13 @@ fn the_syx_settings_and_the_release_s_sample_hold() {
     let clamp = options(&["--hold", "0.1", "--set", "syx.out_of_range=clamp"]);
     let clamped = render::render(Source::Syx(&wide), &clamp).expect("a render");
     assert_eq!(clamped.findings, render.findings);
-    assert!(rendered(Source::Syx(&wide), &clamp) != rendered(Source::Syx(&wide), &options(&["--hold", "0.1"])));
+    let kept = rendered(Source::Syx(&wide), &options(&["--hold", "0.1"]));
+    assert!(!alike(&rendered(Source::Syx(&wide), &clamp), &kept));
     // The release falls at the first sample at or after --hold: 0.48 and
     // 0.99 of a sample at 48 kHz both give sample 1, and 0 gives sample 0.
     let at = |hold: &str| rendered(Source::Syx(&good), &options(&["--hold", hold]));
-    assert!(at("0.00001") == at("0.0000206"));
-    assert!(at("0.00001") != at("0"));
+    assert!(alike(&at("0.00001"), &at("0.0000206")));
+    assert!(!alike(&at("0.00001"), &at("0")));
 }
 
 #[test]
@@ -700,10 +734,10 @@ fn a_file_plays_the_dump_that_dump_names() {
     let hold = ["--hold", "0.2"];
     let dump = |words: &[&str]| rendered(Source::Syx(&file), &options(&[&hold[..], words].concat()));
     let alone = |voice: &Voice| rendered(Source::Syx(&single(voice)), &options(&hold));
-    assert!(dump(&[]) == alone(&first));
-    assert!(dump(&["--dump", "1"]) == alone(&first));
-    assert!(dump(&["--dump", "2", "--voice", "5"]) == alone(&voices[4]));
-    assert!(dump(&["--dump", "3"]) == alone(&second));
+    assert!(alike(&dump(&[]), &alone(&first)));
+    assert!(alike(&dump(&["--dump", "1"]), &alone(&first)));
+    assert!(alike(&dump(&["--dump", "2", "--voice", "5"]), &alone(&voices[4])));
+    assert!(alike(&dump(&["--dump", "3"]), &alone(&second)));
     assert!(dump(&["--dump", "1"]) != dump(&["--dump", "3"]));
     let refused = |words: &[&str]| render::render(Source::Syx(&file), &options(words)).err();
     assert_eq!(refused(&["--dump", "4"]), Some(Error::NoVoice(4)));
@@ -730,8 +764,8 @@ fn a_note_sounds_on_the_channel_that_channel_names() {
     };
     let plain = at(&omni, "0");
     assert_ne!(read(&plain).samples.len(), 0);
-    assert!(at(&one, "18") == plain);
+    assert!(alike(&at(&one, "18"), &plain));
     assert_eq!(read(&at(&one, "2")).samples.len(), 0);
     assert_eq!(read(&at(&one, "0")).samples.len(), 0);
-    assert!(at(&omni, "200") == plain);
+    assert!(alike(&at(&omni, "200"), &plain));
 }

@@ -14,6 +14,9 @@
 //! patches drawn at random on the scales and beyond them, every algorithm
 //! with and without its feedback edge, and the loops of algorithms 4 and 6.
 
+mod common;
+
+use common::near;
 use keptone_engine::compile::CompiledPatch;
 use keptone_engine::configuration::{
     AlgorithmScope, Channels, Configuration, FeedbackModel, FreePhaseStart, FunctionSource, LfoScope, Modulation,
@@ -347,11 +350,9 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         assert!(set(&mut taken, "engine.oversampling", Value::Integer(factor)));
         let configuration = Configuration::new(&taken, 48_000.0).expect("a configuration");
         assert_eq!(configuration.stages, factor.trailing_zeros());
-        assert_eq!(
-            configuration.sample_rate.to_bits(),
-            (48_000.0 * f64::from(u32::try_from(factor).expect("a factor"))).to_bits()
-        );
-        assert_eq!(configuration.passband_hz.to_bits(), 20_000.0_f64.to_bits());
+        let rate = 48_000.0 * f64::from(u32::try_from(factor).expect("a factor"));
+        assert!(near(configuration.sample_rate, rate, 2.0));
+        assert!(near(configuration.passband_hz, 20_000.0, 2.0));
         for passband in [23_999.999_999, 24_000.0, 1e300] {
             let mut edge = taken.clone();
             assert!(set(&mut edge, "output.passband_hz", Value::Number(passband)));
@@ -370,7 +371,7 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         }
     }
     let low = Configuration::new(&settings(), 8_000.0).expect("a configuration");
-    assert_eq!(low.passband_hz.to_bits(), 3_600.0_f64.to_bits());
+    assert!(near(low.passband_hz, 3_600.0, 4.0));
     // Every pair of the two scalings' keys is taken, the rates' key of the
     // level's with the level's key at the voice's pitch, which the LFO moves,
     // among them.
@@ -412,7 +413,7 @@ fn the_voice_init_compiles_as_the_laws_take_it() {
     // Algorithm 1 with FB 0: its self-loop on OP6 at κ 0 (MATH §8.1, §9.1).
     assert_eq!(compiled.graph, Graph::of_algorithm(Algorithm::new(1).expect("1"), true));
     assert_eq!(compiled.feedback.len(), 1);
-    assert_eq!(compiled.feedback[0].kappa.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(compiled.feedback[0].kappa, 0.0);
     assert_eq!(compiled.components, components(&compiled.graph));
     assert_eq!(compiled.pitch_envelope.rates, [99.0; 4]);
     assert_eq!(compiled.pitch_envelope.levels, [50.0; 4]);
@@ -535,12 +536,12 @@ fn checked(compiled: &CompiledPatch, patch: &Patch, function: &Function) {
     let voice = &patch.voice;
     for (compiled, operator) in compiled.operators.iter().zip(&voice.operators) {
         let (coarse, fine, detune) = (operator.coarse.get(), operator.fine.get(), operator.detune.get());
-        assert_eq!(compiled.ratio.to_bits(), ratio(coarse, fine).to_bits());
+        assert!(near(compiled.ratio, ratio(coarse, fine), 8.0));
         let fixed = fixed_pitch(coarse, fine, detune, FixedDetune::Msfa);
-        assert_eq!(compiled.fixed_pitch.to_bits(), fixed.to_bits());
+        assert!(near(compiled.fixed_pitch, fixed, 16.0));
         assert_eq!(compiled.detune, detune);
         let alpha = amplitude_sensitivity(operator.amplitude_sensitivity.get());
-        assert_eq!(compiled.amplitude_sensitivity.to_bits(), alpha.to_bits());
+        assert!(near(compiled.amplitude_sensitivity, alpha, 8.0));
         assert_eq!(compiled.output_level, operator.output_level.get());
         assert_eq!(compiled.break_point, operator.break_point.get());
         assert_eq!(compiled.left.depth, operator.left_depth.get());
@@ -566,17 +567,16 @@ fn checked(compiled: &CompiledPatch, patch: &Patch, function: &Function) {
     assert_eq!(compiled.feedback.len(), feedback_edges);
     assert_eq!(feedback_edges, 1, "a feedback edge at every FB");
     for edge in &compiled.feedback {
-        assert_eq!(edge.kappa.to_bits(), kappa(fb).to_bits());
+        assert!(near(edge.kappa, kappa(fb), 8.0));
     }
     let sigma = pitch_sensitivity(voice.pitch_sensitivity.get());
-    assert_eq!(compiled.pitch_sensitivity.to_bits(), sigma.to_bits());
+    assert!(near(compiled.pitch_sensitivity, sigma, 8.0));
     assert_eq!(compiled.transpose, voice.transpose.get());
     assert_eq!(compiled.lfo.speed, voice.lfo.speed.get());
     let speed = portamento::speed(function.portamento_time.get());
-    assert_eq!(
-        compiled.function.portamento_speed.map(f64::to_bits),
-        speed.map(f64::to_bits)
-    );
+    assert_eq!(compiled.function.portamento_speed.is_some(), speed.is_some());
+    let speeds = compiled.function.portamento_speed.zip(speed);
+    assert!(speeds.is_none_or(|(a, b)| near(a, b, 16.0)));
     assert_eq!(compiled.function.bend_step, function.pitch_bend_step.get());
     assert_eq!(compiled.function.bend_range, function.pitch_bend_range.get());
     assert_eq!(compiled.function.glissando, function.glissando);

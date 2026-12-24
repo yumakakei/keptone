@@ -249,8 +249,7 @@ pub fn band_limited(
         return point;
     };
     // The gain taken down by a power of two where it lies beyond 2⁹⁰⁰, and the
-    // sum taken back up by it: exact, so that the sum is the same bits
-    // wherever it holds within binary64 at the gain itself, while its
+    // sum taken back up by it, both exactly, so that nothing is lost, while its
     // recurrence, whose terms reach 4|g| Σ n aₙ ≤ 4|g|/(1 − |β|), at most
     // 2⁵⁵|g|, holds within binary64 at any gain.
     let shift = if gain.abs() > TWO_TO_900 {

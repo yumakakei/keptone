@@ -1260,7 +1260,7 @@ impl Parts {
     /// An operator's increment over a run of the parts, in turns, added to a
     /// sum, as [`Parts::increment`] sums them: the parts' increments added to
     /// it in their order, so that a sum over the parts before an index, carried
-    /// on over those from it, is the sum over both, bit for bit. An index
+    /// on over those from it, is the sum over both. An index
     /// beyond the parts takes none.
     #[must_use]
     pub fn increment_over(&self, run: Range<usize>, sum: f64, ratio: f64, constant: f64, fixed: bool) -> f64 {

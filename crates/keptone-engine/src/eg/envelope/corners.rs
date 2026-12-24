@@ -17,8 +17,8 @@
 //! holding still or moved by a change's ramp and by its scaling key ([`Cut`]). The
 //! corners of the offset itself lie where its slides meet ([`crate::slide`]).
 //!
-//! The envelope finds them as it runs the sample, which leaves the run as it is,
-//! bit for bit ([`Envelope::run_with_corners`]): in closed form where its rates'
+//! The envelope finds them as it runs the sample, which leaves the run as it is
+//! ([`Envelope::run_with_corners`]): in closed form where its rates'
 //! key holds still, and stretch by stretch between ρ's corners where the key
 //! moves ([`Stretch`]), so that its segments end at the run's own instants.
 //! Each corner of its law is decided by the progress against the law's own, so
@@ -1012,7 +1012,7 @@ impl Envelope {
     }
 
     /// Runs it over the sample that runs from an instant at the rates' key over
-    /// it, `keys`, as [`Envelope::run`] does, bit for bit, calling `ends` as it
+    /// it, `keys`, as [`Envelope::run`] does, calling `ends` as it
     /// does, and calls `visit` with each corner of its level inside the sample,
     /// in their order, T on either side at the offset that a segment starting at
     /// an instant within it takes, [`SILENT`] where that is none, the operator

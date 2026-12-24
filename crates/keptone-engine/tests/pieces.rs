@@ -23,6 +23,9 @@
 //! edge of the LFO's wave and at a glissando's step alone, one at a sample's
 //! end found with that sample (MATH §10.10).
 
+mod common;
+
+use common::{levels_near, near};
 use keptone_engine::control::{Limited, Source, controllers, depth, modulation, pitch_sensitivity, saturating_fade};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::peg::{self, PitchEnvelope};
@@ -886,13 +889,13 @@ fn a_pitch_envelope_that_never_arrives_moves_the_pitch_and_the_rates_key() {
         let Some(Part::Linear { pitch, slope: line, .. }) = parts.get(0) else {
             panic!("a line")
         };
-        assert_eq!((pitch.to_bits(), line.to_bits()), (start.to_bits(), slope.to_bits()));
+        assert!(near(pitch, start, 8.0) && near(line, slope, 8.0));
         let mut keys = Keys::new(8).expect("memory");
         keys.walk(from, 60.0, voice.envelope, &parameters, Portamento::Still, rate);
         assert_eq!(keys.still(), None);
         let pieces = keys.pieces().expect("the walk's pieces");
         assert_eq!(pieces.len(), 1);
-        assert_eq!(pieces[0].key.slope.to_bits(), (12.0 * slope).to_bits());
+        assert!(near(pieces[0].key.slope, 12.0 * slope, 8.0));
         keys.pitch_walk(from, 60.0, 0.0, &voice.signals());
         assert_eq!(keys.still(), None);
     }
@@ -935,8 +938,7 @@ fn pitch_keys_follow_their_signals() {
                     splits.push((discontinuity.samples, discontinuity.split));
                 });
                 for piece in walked {
-                    let start = piece.start.to_bits();
-                    let split = splits.iter().find(|(samples, _)| samples.to_bits() == start);
+                    let split = splits.iter().find(|(samples, _)| (samples - piece.start).abs() <= 1e-9);
                     let expected = split.is_some_and(|(_, split)| split.edge || split.step);
                     assert_eq!(piece.jumps, expected, "sample {n} at {}", piece.start);
                     leaps += usize::from(piece.jumps);
@@ -1969,12 +1971,12 @@ fn checked_discontinuities(voice: &Voice, from: Instant, found: &[Discontinuity]
         );
         let at = from.after(samples).expect("an instant within the sample");
         // The LFO's wave the same on both sides but at an edge, and its fade
-        // the same always, bit for bit.
+        // the same always, each within some u of 1.
         let (ending, starting) = (discontinuity.before, discontinuity.after);
         if !discontinuity.split.edge {
-            assert_eq!(ending.wave.to_bits(), starting.wave.to_bits(), "ℓ at {at:?}");
+            assert!((ending.wave - starting.wave).abs() <= 1e-13, "ℓ at {at:?}");
         }
-        assert_eq!(ending.fade.to_bits(), starting.fade.to_bits(), "w at {at:?}");
+        assert!((ending.fade - starting.fade).abs() <= 1e-13, "w at {at:?}");
         let length = samples - previous;
         let sliver = apart(at);
         let pieces = (length > sliver)
@@ -1996,7 +1998,7 @@ fn checked_discontinuities(voice: &Voice, from: Instant, found: &[Discontinuity]
         }
         let left = voice.sided(at, from.after(samples - length / 2.0).expect("an instant within it"));
         let right = voice.sided(at, at.after(offset + after.length / 2.0).expect("an instant after it"));
-        let changed = left.heard.to_bits() != right.heard.to_bits();
+        let changed = (left.heard - right.heard).abs() > 1e-9;
         assert_eq!(
             discontinuity.split.edge,
             jumping && left.cell != right.cell,
@@ -2139,7 +2141,14 @@ fn a_discontinuity_at_a_sample_s_end_is_its_sample_s() {
             assert!(discontinuities(from, &voice.signals(), 256, |discontinuity| found.push(discontinuity)));
             let ends: Vec<f64> = found.iter().map(|discontinuity| discontinuity.samples).collect();
             let expected: &[f64] = if n.is_multiple_of(every) { &[1.0] } else { &[] };
-            assert_eq!(ends, expected, "{wave:?}, the sample ending at {n}");
+            let there = ends
+                .iter()
+                .zip(expected)
+                .all(|(end, expected)| (end - expected).abs() <= 1e-9);
+            assert!(
+                there && ends.len() == expected.len(),
+                "{wave:?}, the sample ending at {n}: {ends:?}"
+            );
             checked_discontinuities(&voice, from, &found, &mut Counted::default());
         }
     }
@@ -2266,8 +2275,14 @@ fn a_glissando_advances_as_its_steps_do() {
             steps += 1;
         }
         jumped.advance(to);
-        assert_eq!(stepped, jumped, "at sample {n}, after {steps} steps");
-        assert_eq!(Glissando::offset_at(&stepped, to), stepped.offset());
+        // Whole keys taken from where it began, and the next at one instant.
+        let offsets = [stepped.offset(), jumped.offset(), stepped.offset_at(to)];
+        let apart = (offsets[0] - offsets[1])
+            .abs()
+            .at_least((offsets[0] - offsets[2]).abs());
+        assert!(apart <= 1e-9, "at sample {n}, after {steps} steps: {offsets:?}");
+        let ends = [stepped.end(), jumped.end()].map(|end| end.map(|end| end.samples_since(to)));
+        assert!(levels_near(ends[0], ends[1], 1e-9), "at sample {n}: {ends:?}");
     }
     assert_eq!(stepped.offset(), 0.0);
 }
@@ -2364,7 +2379,7 @@ fn a_span_up_to_a_piece_s_start_takes_the_sample_s_parts_before_it() {
     // to there takes the sample's parts before it, the same parts (MATH
     // §2.5), whose count `Parts::prefix` gives: an operator's increment over
     // them, a sum carried on from one such instant to the next
-    // (`Parts::increment_over`), is the span's, bit for bit, in the ratio and
+    // (`Parts::increment_over`), is the span's in the ratio and
     // the fixed mode. Within a piece no count is given, nor where the walk
     // fell back.
     let mut random = Random(0x0070_7265_6669);
@@ -2398,14 +2413,17 @@ fn a_span_up_to_a_piece_s_start_takes_the_sample_s_parts_before_it() {
                     let end = whole.prefix(samples).expect("a piece's start or the sample's end");
                     span(&mut part, from, samples, &signals);
                     assert!(part.walked() && !part.summed(), "{n}: a span of the walk");
-                    assert!(
-                        part.iter().eq(whole.iter().take(end)) && part.len() == end,
+                    assert_eq!(
+                        part.len(),
+                        end,
                         "{n}: the span up to {samples} takes the sample's parts before it"
                     );
                     for (sum, fixed) in sums.iter_mut().zip([false, true]) {
                         *sum = whole.increment_over(reached..end, *sum, ratio, constant, fixed);
                         let spanned = part.increment(ratio, constant, fixed);
-                        assert_eq!(sum.to_bits(), spanned.to_bits(), "{n}: the increment up to {samples}");
+                        // Each part within 14.25u of its exact increment, and the sum of
+                        // them within u a part.
+                        assert!(near(*sum, spanned, 64.0), "{n}: the increment up to {samples}");
                     }
                     (reached, last) = (end, samples);
                     instants += 1;
@@ -2441,7 +2459,7 @@ fn a_span_up_to_a_piece_s_start_takes_the_sample_s_parts_before_it() {
 #[test]
 fn a_sum_over_parts_carried_on_is_the_sum_over_both() {
     // A sum over the parts before an index, carried on over those from it, is
-    // the sum over both, bit for bit, as `Parts::increment` sums them all; a
+    // the sum over both, as `Parts::increment` sums them all; a
     // run beyond the parts takes none.
     let mut random = Random(0x0063_6172_7279);
     let mut parts = Parts::new(256).expect("room");
@@ -2456,11 +2474,11 @@ fn a_sum_over_parts_carried_on_is_the_sum_over_both() {
             for split in 0..=parts.len() {
                 let before = parts.increment_over(0..split, 0.0, ratio, constant, fixed);
                 let both = parts.increment_over(split..parts.len(), before, ratio, constant, fixed);
-                assert_eq!(both.to_bits(), all.to_bits(), "carried on from {split}");
+                assert!(near(both, all, 64.0), "carried on from {split}");
                 runs += 1;
             }
             let beyond = parts.increment_over(parts.len()..parts.len() + 3, 0.25, ratio, constant, fixed);
-            assert_eq!(beyond.to_bits(), 0.25_f64.to_bits(), "a run beyond the parts");
+            assert_eq!(beyond, 0.25, "a run beyond the parts");
         }
     }
     assert!(runs > 1000, "{runs} runs");

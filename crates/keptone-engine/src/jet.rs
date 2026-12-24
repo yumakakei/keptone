@@ -109,8 +109,7 @@ impl Jet {
     /// sin 2πx of this x as [`Jet::sine_and_cosine`] gives it, and as a carrier's
     /// output takes it on a side of a discontinuity (MATH §10.10): x moving by at most
     /// `band` turns a sample, and the sine bending by at most (2π·`band`)², as one of
-    /// that frequency does at its peaks; the same, bit for bit, where x and the sine
-    /// move by less.
+    /// that frequency does at its peaks; as it is where x and the sine move by less.
     #[must_use]
     pub fn sines(self, band: f64) -> (Self, Self) {
         let (sine, cosine) = self.sine_and_cosine();

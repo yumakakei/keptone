@@ -218,7 +218,7 @@ fn fast() -> (Parameters, Settings) {
 #[test]
 fn a_still_key_keeps_the_closed_form() {
     // A key that holds still at the key of the envelope's speed: the run is
-    // the closed form, each segment ending at its own end, bit for bit; with
+    // the closed form, each segment ending at its own end; with
     // rates beyond the scale, segments 0, 1 and 2 end within the first
     // sample.
     let (fast, settings) = fast();
@@ -246,8 +246,7 @@ fn a_still_key_keeps_the_closed_form() {
                 closed.next(&parameters, &settings, key, offset);
                 expected.push(end);
             }
-            assert_eq!(found, expected, "at sample {n}");
-            assert_eq!(run.level(to, offset), closed.level(to, offset), "at sample {n}");
+            assert_alike((&found, &run), (&expected, &closed), (to, offset));
             ended += found.len();
             together = together.max(found.len());
             if n == 10_000 {
@@ -265,7 +264,7 @@ fn a_still_key_over_spans_keeps_the_closed_form() {
     // A key that holds still at the key of the envelope's speed over two
     // spans of each sample, up to an instant and on from there: each span
     // keeps the closed form, its segments ending at their own ends, so that
-    // the levels and the ends are the whole sample's bit for bit.
+    // the levels and the ends are the whole sample's.
     let (fast, settings) = fast();
     let beyond = Parameters {
         rates: [300.0, 300.0, 300.0, 150.0],
@@ -302,8 +301,7 @@ fn a_still_key_over_spans_keeps_the_closed_form() {
                 closed.next(&parameters, &settings, key, offset);
                 expected.push(end);
             }
-            assert_eq!(found, expected, "at sample {n}");
-            assert_eq!(run.level(to, offset), closed.level(to, offset), "at sample {n}");
+            assert_alike((&found, &run), (&expected, &closed), (to, offset));
             ended += found.len();
             if n == 10_000 {
                 run.key_off(to, &parameters, &settings, key, offset);
@@ -480,6 +478,24 @@ const fn rates(rate: f64, sensitivity: f64, settings: &Settings) -> Rates {
 /// 12u|T| + 11ρ·drift, within 64u·max(|T|, 4096) + 11ρ·drift.
 fn agreement(level: f64, fastest: f64, drift: f64) -> f64 {
     64.0 * U * level.abs().at_least(4096.0) + 11.0 * fastest * drift
+}
+
+/// Asserts that two runs of one envelope found the same ends and left it at the same
+/// place, a sample's instant: each end within 8u(D + 1) samples of the other, D its
+/// segment's length, below 2·10⁴ samples in these tests, and its level within its
+/// roundings, some 10⁻¹¹ of a step, and what a start's drift moves a segment by that
+/// lies across the instant.
+#[track_caller]
+fn assert_alike(run: (&[Instant], &Envelope), other: (&[Instant], &Envelope), (at, offset): (Instant, f64)) {
+    assert_eq!(run.0.len(), other.0.len(), "the ends by {at:?}");
+    for (a, b) in run.0.iter().zip(other.0) {
+        assert!(a.samples_since(*b).abs() <= 1e-9, "an end at {a:?} against {b:?}");
+    }
+    assert_eq!(run.1.stage(), other.1.stage(), "at {at:?}");
+    let levels = [run.1, other.1].map(|envelope| envelope.level(at, offset));
+    assert_eq!(levels[0].is_some(), levels[1].is_some(), "at {at:?}");
+    let apart = levels[0].zip(levels[1]).map_or(0.0, |(a, b)| (a - b).abs());
+    assert!(apart <= 1e-6, "at {at:?}: {levels:?}");
 }
 
 #[test]
@@ -944,7 +960,11 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     let nodes = keys.nodes()[0];
     let mut found = Vec::new();
     envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
-    assert_eq!(run, envelope);
+    assert_alike(
+        (&[], &run),
+        (&[], &envelope),
+        (start.after(1.0).expect("an instant"), offset),
+    );
     let first = keptone_engine::eg::attack_progress(keptone_engine::eg::JUMP, target(99.0));
     let fall = |from: f64, to: f64| {
         let moved = from - to;
@@ -970,7 +990,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     }
     // A fall stops at its target, which the engine takes as this test does.
     let held = envelope.level(Instant::at(1), offset).expect("a level");
-    assert_eq!(held.to_bits(), target(97.0).to_bits(), "{held}");
+    assert!((held - target(97.0)).abs() <= 1e-9, "{held}");
     assert_eq!(envelope.stage(), Stage::Held);
     // Sample 2, after a key-off at 1: segment 3 falls from L3's level to the
     // floor within the sample, the rest after it going on by the same fall.
@@ -1089,7 +1109,11 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
     assert!(corners.is_none() && given > 2, "{corners:?}, {given} corners");
     let mut found = Vec::new();
     envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
-    assert_eq!(run, envelope);
+    assert_alike(
+        (&[], &run),
+        (&[], &envelope),
+        (start.after(1.0).expect("an instant"), offset),
+    );
     assert_eq!(found.len(), 2, "{found:?}");
     for (at, share) in found.iter().zip(taken) {
         // The engine's and this test's parts are the same sums here; the

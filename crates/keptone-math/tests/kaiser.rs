@@ -115,12 +115,33 @@ fn taps_are_exact_where_they_are_whole_or_zero() {
     }
 }
 
+/// Whether two ways of one value lie within so many u of each other, relatively to
+/// the larger.
+fn near(a: f64, b: f64, units: f64) -> bool {
+    (a - b).abs() <= units * U * a.abs().at_least(b.abs())
+}
+
+/// Whether two sets of taps are of one window of a β: as many, each within its bound of
+/// the exact one.
+fn alike(a: &[f64], b: &[f64], beta: f64) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(&a, &b)| (a - b).abs() <= 2.0 * tap_bound(beta, a))
+}
+
+/// Whether two designs are of one stage: their taps', their attenuations and their
+/// bounds alike.
+fn same(a: &Design, b: &Design) -> bool {
+    alike(&a.taps, &b.taps, a.beta) && near(a.attenuation, b.attenuation, 4.0) && near(a.bound, b.bound, 1e7)
+}
+
 #[test]
 fn windows_of_no_width_are_the_ideal_halfband() {
     for half in [1, 2, 7, 64, 1001] {
         let h = taps(half, 0.0).expect("a design");
         let negative = taps(half, -0.0).expect("a design");
-        assert_eq!(h, negative);
+        assert!(alike(&h, &negative, 0.0), "d = {half}");
         for (n, &tap) in h.iter().enumerate().skip(1).step_by(2) {
             let exact = core::f64::consts::FRAC_1_PI / f64::from(u32::try_from(n).expect("n"));
             assert!((tap.abs() - exact).abs() <= 3.0 * U * exact, "h{n} = {tap:e}");
@@ -131,7 +152,8 @@ fn windows_of_no_width_are_the_ideal_halfband() {
 #[test]
 fn windows_are_even_in_beta() {
     for (half, beta) in [(11, 2.5), (101, 14.579_34), (4999, 700.0)] {
-        assert_eq!(taps(half, beta), taps(half, -beta), "d = {half}, β = {beta}");
+        let [right, left] = [beta, -beta].map(|beta| taps(half, beta).expect("a design"));
+        assert!(alike(&right, &left, beta), "d = {half}, β = {beta}");
     }
 }
 
@@ -173,8 +195,13 @@ fn bounds_hold_their_stopbands() {
     let (mut worst, mut count) = (0.0_f64, 0);
     for (half, passband, beta, high, low, sum) in peaks() {
         let h = taps(half, beta).expect("a design");
-        // The taps are those whose stopband the script measured.
-        assert_eq!(h.iter().sum::<f64>().to_bits(), sum.to_bits(), "d = {half}, β = {beta}");
+        // The taps are those whose stopband the script measured, but for their roundings,
+        // which the bound's own `rounding` holds.
+        let largest = h.iter().map(|tap| 2.0 * tap_bound(beta, tap.abs())).sum::<f64>();
+        assert!(
+            (h.iter().sum::<f64>() - sum).abs() <= largest + 1e-15,
+            "d = {half}, β = {beta}"
+        );
         let Bound {
             value,
             rounding,
@@ -410,11 +437,9 @@ fn designs_meet_their_condition_first_on_their_way() {
             } = design(passband, attenuation).expect("a design");
             let target = exp2(-(attenuation * core::f64::consts::LOG2_10) / 20.0);
             assert!(value <= target.at_least(floor), "p = {passband}, A = {attenuation}");
-            assert_eq!(b, beta(chosen));
-            assert_eq!(
-                h,
-                taps(half_length(chosen, 0.5 - 2.0 * passband).expect("d"), b).expect("taps")
-            );
+            assert!(near(b, beta(chosen), 8.0));
+            let expected = taps(half_length(chosen, 0.5 - 2.0 * passband).expect("d"), b).expect("taps");
+            assert!(alike(&h, &expected, b), "p = {passband}, A = {attenuation}");
             // Its start: A, or the floor's attenuation of the design for A, or
             // for ATTESTED above it.
             let (_, probe) = stage(passband, attenuation.at_most(ATTESTED));
@@ -471,7 +496,8 @@ fn designs_beyond_the_floor_are_alike() {
     let passband = 19_845.0 / 88_200.0;
     let at = design(passband, ATTESTED).expect("a design");
     for attenuation in [ATTESTED + 1.0, 1e4, 1e300, f64::INFINITY] {
-        assert_eq!(design(passband, attenuation), Some(at.clone()), "A = {attenuation}");
+        let beyond = design(passband, attenuation).expect("a design");
+        assert!(same(&beyond, &at), "A = {attenuation}");
     }
     assert!(
         at.bound <= at.floor && at.taps.len() < 200,
@@ -522,7 +548,8 @@ fn cascades_at_the_defaults() {
         let passband = f64::at_most(0.45 * host, 20_000.0);
         let Cascade { stages, delay: got } = cascade(host, 1, passband, 150.0).expect("a cascade");
         assert_eq!(got, delay, "{host} Hz");
-        assert_eq!(stages, vec![design(passband / (2.0 * host), 150.0).expect("a design")]);
+        let expected = design(passband / (2.0 * host), 150.0).expect("a design");
+        assert!(stages.len() == 1 && same(&stages[0], &expected), "{host} Hz");
     }
 }
 
@@ -538,11 +565,8 @@ fn cascades_take_their_stages_designs() {
         let mut delay = 0.0;
         for (j, stage) in (1..=stages).zip(&c.stages) {
             let ratio = f64::from(1_u32 << (stages - j + 1));
-            assert_eq!(
-                stage,
-                &design(20_000.0 / (48_000.0 * ratio), 120.0).expect("a design"),
-                "stage {j}"
-            );
+            let expected = design(20_000.0 / (48_000.0 * ratio), 120.0).expect("a design");
+            assert!(same(stage, &expected), "stage {j}");
             delay += f64::from(u32::try_from(stage.taps.len() - 1).expect("d")) / ratio;
         }
         assert_eq!(c.delay, delay, "m = {stages}");
@@ -555,7 +579,9 @@ fn cascades_take_their_stages_designs() {
                 let h = response(&stage.taps, turns / f64::from(1_u32 << (stages - j + 1)));
                 out = (out.0.mul_add(h.0, -(out.1 * h.1)), out.0.mul_add(h.1, out.1 * h.0));
             }
-            assert_eq!(c.response(turns), out, "m = {stages}, t = {turns}");
+            let got = c.response(turns);
+            let apart = (got.0 - out.0).hypot(got.1 - out.1);
+            assert!(apart <= 2.0 * c.bound(turns), "m = {stages}, t = {turns}: {apart:e}");
         }
         // The passband passes within the stopbands' ripples.
         let pass = c.response(0.1);

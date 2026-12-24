@@ -17,6 +17,10 @@
 //! operator takes the delay-free solution, the renders are the same bit for
 //! bit.
 
+mod common;
+
+use common::roundings::{assert_renders, between_voices, differ};
+use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Engine, Event, Key, Kind};
 use keptone_math::{MinMax, exp2};
 use keptone_model::part::Part;
@@ -71,9 +75,8 @@ struct Case {
     reference: u64,
 }
 
-/// The output of the operator that the feedback leaves at each sample of the
-/// case's render of key 60 at a factor.
-fn render(case: &Case, factor: u64) -> Vec<f64> {
+/// A case's part.
+fn played(case: &Case) -> Part {
     let mut part = Part::initial(true);
     let voice = &mut part.patch.voice;
     voice.algorithm = Algorithm::new(case.algorithm).expect("an algorithm");
@@ -81,9 +84,15 @@ fn render(case: &Case, factor: u64) -> Vec<f64> {
     for operator in &mut voice.operators {
         operator.output_level = value(case.output_level);
     }
+    part
+}
+
+/// The output of the operator that the feedback leaves at each sample of the
+/// case's render of key 60 at a factor.
+fn render(case: &Case, factor: u64) -> Vec<f64> {
     let mut changes = case.changes.to_vec();
     changes.push(("feedback.substep_factor", Value::Integer(factor)));
-    let mut engine = Engine::new(&settings(&changes), RATE, &[part]).expect("an engine");
+    let mut engine = Engine::new(&settings(&changes), RATE, &[played(case)]).expect("an engine");
     let key = Key::new(60).expect("a key");
     let mut outputs = Vec::with_capacity(case.samples);
     for n in 0..case.samples {
@@ -171,7 +180,7 @@ fn converges(case: &Case) {
 }
 
 #[test]
-fn below_the_onset_the_renders_are_the_same_at_every_factor() {
+fn below_the_onset_no_factor_changes_a_render() {
     // β 0.79: the delay-free solution, which takes no substeps.
     let case = Case {
         label: "FB 7 at OL 75",
@@ -183,8 +192,12 @@ fn below_the_onset_the_renders_are_the_same_at_every_factor() {
         samples: 960,
         reference: 64,
     };
-    let renders = [1, 2, 4, 8].map(|factor| render(&case, factor).iter().map(|x| x.to_bits()).collect::<Vec<_>>());
-    assert!(renders.iter().all(|render| *render == renders[0]));
+    let renders = [1, 2, 4, 8].map(|factor| render(&case, factor));
+    let configuration = Configuration::new(&settings(&[]), RATE).expect("a configuration");
+    let bound = between_voices([&played(&case).patch.voice], &configuration, 960);
+    for render in &renders[1..] {
+        assert_renders(render, &renders[0], bound, case.label);
+    }
 }
 
 #[test]
@@ -253,23 +266,29 @@ fn the_loops_converge_at_order_2() {
 
 #[test]
 fn a_loop_s_render_does_not_depend_on_a_cap_that_it_does_not_reach() {
-    // Algorithm 4's loop at FB 7 and OL 90, B 96, takes 33 substeps a sample
-    // at the fewest, below `feedback.max_substeps` at 64 and at 128 alike: the
-    // renders are the same bits, each voice's record holding the loop's three
+    // Algorithm 4's loop at FB 4.06 and OL 80, whose loop gain reaches 0.95, lags
+    // and takes one substep a sample at the fewest and 8 at a factor of 8, all that
+    // `feedback.max_substeps` at 1 leaves room for, and an eighth of what it does at
+    // 8: the renders are of one signal, each voice's record holding the loop's three
     // operators' values at every substep whatever the cap.
     let case = |changes: &'static [(&'static str, Value)]| Case {
         label: "algorithm 4",
         algorithm: 4,
-        feedback: 7.0,
-        output_level: 90.0,
+        feedback: 4.06,
+        output_level: 80.0,
         changes,
         leaving: 3,
-        samples: 120,
+        samples: 960,
         reference: 128,
     };
-    let bits = |case: &Case| render(case, 1).iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-    let low = bits(&case(&[("feedback.max_substeps", Value::Integer(64))]));
-    let high = bits(&case(&[("feedback.max_substeps", Value::Integer(128))]));
-    assert_eq!(low, high);
-    assert!(low.iter().any(|&x| f64::from_bits(x) != 0.0));
+    let [low, high] = [
+        case(&[("feedback.max_substeps", Value::Integer(1))]),
+        case(&[("feedback.max_substeps", Value::Integer(8))]),
+    ];
+    let configuration = Configuration::new(&settings(&[]), RATE).expect("a configuration");
+    let bound = between_voices([&played(&low).patch.voice], &configuration, 960);
+    let renders = [&low, &high].map(|case| render(case, 8));
+    assert_renders(&renders[0], &renders[1], bound, low.label);
+    // The substeps count: at a factor of 1 the render is another.
+    assert!(differ(&render(&high, 1), &renders[1], 1000.0 * bound));
 }

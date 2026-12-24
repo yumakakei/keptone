@@ -137,7 +137,7 @@ pub fn part(midpoint: f64, increment: f64, length: f64, weight: f64, slope: f64)
 /// of length L, on which the kernel weighs by w at its middle and its weight
 /// moves by γ a sample, contributes L(wB − γL·C/(2π)), B and C of the part's
 /// own two Θs, as [`part`] does for a plain operator. At β = 0 they are
-/// [`side`]'s, bit for bit. β is at most 1 in size.
+/// [`side`]'s. β is at most 1 in size.
 ///
 /// Where β cos σ < 0, D is at least 1 − 0.22|β|, nothing cancels, and B and C
 /// are taken as written above: B within u(5.92 + 9.10|β|)/D + 2u

@@ -56,9 +56,7 @@ pub struct Bins {
 /// any other length or where its memory cannot be had. The numbers are taken in bit-reversed order, then t
 /// stages, t = log₂ N, join pairs of transforms of N/2ˢ numbers by butterflies
 /// (a, b) → (a + wb, a − wb), w = e^(−2πik/N) from [`cos2pi`] and [`sin2pi`] at
-/// the exact k/N, each product's two parts fused; every operation is in one
-/// order for one N, so that the transform is the same number wherever its
-/// input is.
+/// the exact k/N, each product's two parts fused.
 ///
 /// Each stage maps its input to √2 times a unitary map of it, so that, with
 /// each stage's roundings within η of its result in the 2-norm, the transform
@@ -114,7 +112,7 @@ pub fn transform(data: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
 /// The first N/2 + 1 bins of the transform of N real numbers, N a power of
 /// two: yₖ for k from 0 to N/2, the others being their conjugates,
 /// y_(N−k) = ȳₖ. They are [`transform`]'s of the numbers with no imaginary
-/// part, bit for bit, within its bound; `None` for any other length or where
+/// part, within its bound; `None` for any other length or where
 /// its memory cannot be had.
 #[must_use]
 pub fn real(data: &[f64]) -> Option<Vec<(f64, f64)>> {
@@ -212,7 +210,7 @@ pub fn bins(data: &[(f64, f64)], count: usize) -> Option<Bins> {
 }
 
 /// The first `count` bins of the transform of N real numbers, N any length:
-/// [`bins`]'s of the numbers with no imaginary part, bit for bit, with its
+/// [`bins`]'s of the numbers with no imaginary part, with its
 /// bound; `None` where it gives none.
 #[must_use]
 pub fn real_bins(data: &[f64], count: usize) -> Option<Bins> {

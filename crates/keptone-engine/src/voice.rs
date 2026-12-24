@@ -1561,7 +1561,7 @@ struct Bend {
 
 impl Finding<'_> {
     /// Runs an operator's envelope over the sample from an instant, as
-    /// [`run_operators`] does, bit for bit, `take` taking its ends, and finds the
+    /// [`run_operators`] does, `take` taking its ends, and finds the
     /// corners of its level inside it and the bends of its offset (MATH §10.10):
     /// its offset holding still, or moved by a ramp that a change made, or by its
     /// scaling key where that moves with the pitch, `still` saying whether the
@@ -1985,7 +1985,7 @@ impl Clone for Discontinuities {
 /// starts or at the sample's end ([`Parts::prefix`]), where the span's parts
 /// are the sample's before it: there each phase's increment over the span is
 /// the sum over those parts, carried on from the last such instant, as the
-/// span's walk would sum them, bit for bit, so that the work grows as the
+/// span's walk would sum them, so that the work grows as the
 /// sample's parts, not as their square. A corner of an envelope that lies
 /// within a piece takes its span's walk.
 #[expect(

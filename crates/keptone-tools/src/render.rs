@@ -17,8 +17,7 @@
 //! released at the first sample at or after
 //! `--hold` seconds; the render goes on in the blocks that `--blocks` gives
 //! until no voice sounds once the key has been released, or `--max-seconds` at
-//! most, and the frames at its end that are 0 in every channel are left out,
-//! so that the bytes are the same whatever the blocks (docs/MATH.md §0.3).
+//! most, and the frames at its end that are 0 in every channel are left out.
 
 use std::ffi::OsString;
 use std::fmt;

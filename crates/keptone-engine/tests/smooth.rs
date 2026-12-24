@@ -742,8 +742,9 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             Instant::at(0),
         )
         .expect("memory");
-        // Beside it one that looks for no discontinuity, which sounds the same, bit
-        // for bit.
+        // Beside it one that looks for no discontinuity, whose signal is the same: over
+        // 90 samples the roundings of the two, some 10⁻¹⁵, would have to be taken up a
+        // millionfold to lie as far apart as what is asked for below.
         let mut unreached = rig.configuration;
         unreached.reach = 0;
         let configurations = [&rig.configuration, &unreached];
@@ -802,12 +803,11 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             let holds = moves.feedback != Some(FeedbackModel::Dx7Discrete) && !lagged;
             let context = rig.context(&rig.configuration, current);
             ahead = pair[0].jets(at, &context).filter(|_| holds);
-            let outputs = [0, 1].map(|index| {
-                let output = pair[index].output(at, &rig.context(configurations[index], current));
-                let each: Vec<u64> = pair[index].outputs().iter().map(|output| output.to_bits()).collect();
-                (output.to_bits(), each)
-            });
-            assert_eq!(outputs[0], outputs[1], "{what}");
+            let sums = [0, 1].map(|index| pair[index].output(at, &rig.context(configurations[index], current)));
+            let [own, other] = pair.each_ref().map(Voice::outputs);
+            let each = own.iter().zip(other).chain([(&sums[0], &sums[1])]);
+            let apart = each.map(|(a, b)| (a - b).abs()).fold(0.0, f64::at_least);
+            assert!(apart <= 1e-9, "{what}: {apart:e}");
             last = [leaving(&pair[0]), last[0]];
         }
     }

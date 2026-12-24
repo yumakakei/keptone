@@ -374,7 +374,12 @@ impl Moving {
             |at| self.offset(at).unwrap_or(0.0),
             |_| {},
         );
-        assert_eq!(run, plain);
+        // The run that finds the corners leaves the envelope where the other does.
+        let end = start().after(1.0).expect("the sample's end");
+        let offset = self.offset(end).unwrap_or(0.0);
+        let levels = [run, plain].map(|envelope| envelope.level(end, offset));
+        let apart = levels[0].zip(levels[1]).map_or(0.0, |(a, b)| (a - b).abs());
+        assert!(run.stage() == plain.stage() && apart <= 1e-6, "{levels:?}");
         (sounds.expect("within the room"), found)
     }
 

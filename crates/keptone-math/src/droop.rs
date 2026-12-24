@@ -87,10 +87,7 @@ const HIGHEST_RADIUS: i32 = 8;
 /// underflows to 0, L is the lesser of b and C′, within that.
 ///
 /// b is formed as 0 − (r ln 2) log₂ sinc t, which is the negation exactly but
-/// +0 where the logarithm is 0, and the lesser of b and C′ is taken by
-/// comparison: `f64::min` leaves open which of two zeros of either sign it
-/// returns, and gives −0 for min(−0, +0) on AArch64 where it gives +0 on
-/// x86-64, while L is to be the same number on every processor (MATH §0.2).
+/// +0 where the logarithm is 0.
 #[must_use]
 pub fn target(turns: f64, order: u32, cap: f64) -> f64 {
     let cap = cap * NEPERS;

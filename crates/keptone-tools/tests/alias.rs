@@ -304,7 +304,7 @@ fn the_metric_is_its_definition() {
             "{label}: {metric:?} against ρ′ {check} ± {check_bound:e}"
         );
         assert!(metric.reference <= metric.measured - 20.0, "{label}: {metric:?}");
-        assert_eq!(metric.decibels.to_bits(), metric.measured.to_bits(), "{label}");
+        assert_eq!(metric.decibels, metric.measured, "{label}");
         if metric.factor > 64 {
             // The pair before it: its reference did not resolve the render,
             // and lay above the one taken, so that the doubling went on.
@@ -333,7 +333,7 @@ fn more_oversampling_aliases_less() {
         let metric = metric(&bright(), &["--set", &set]).expect("a metric");
         assert!(metric.decibels < before, "M = {factor}: {metric:?}");
         assert!(metric.reference <= metric.measured - 20.0, "M = {factor}: {metric:?}");
-        assert_eq!(metric.decibels.to_bits(), metric.measured.to_bits());
+        assert_eq!(metric.decibels, metric.measured);
         before = metric.decibels;
         println!("M = {factor}: {} dB", metric.decibels);
     }
@@ -386,8 +386,16 @@ fn the_series_aliases_less_than_the_point_form() {
 fn the_metric_does_not_depend_on_the_blocks() {
     let whole = metric(&bright(), &["--set", "engine.oversampling=2"]).expect("a metric");
     let split = metric(&bright(), &["--set", "engine.oversampling=2", "--blocks", "random:5"]).expect("a metric");
-    assert_eq!(whole.decibels.to_bits(), split.decibels.to_bits());
-    assert_eq!(whole.reference.to_bits(), split.reference.to_bits());
+    // Within what a metric may lie above its baseline (MATH §16.1), and the reference's
+    // error, which lies far lower, within a decibel.
+    assert!(
+        (whole.decibels - split.decibels).abs() <= 0.01,
+        "{whole:?} against {split:?}"
+    );
+    assert!(
+        (whole.reference - split.reference).abs() <= 1.0,
+        "{whole:?} against {split:?}"
+    );
 }
 
 #[test]

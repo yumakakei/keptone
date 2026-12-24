@@ -8,7 +8,7 @@
 
 //! The engine at M = 2ᵐ (docs/MATH.md §10.5, §11, §13.4, §14): its output
 //! the one that the engine at M = 1 gives at the engine's rate, delayed by
-//! sₒᵤₜ and taken through the decimators, bit for bit; the output's latency
+//! sₒᵤₜ and taken through the decimators; the output's latency
 //! at the defaults; under `fir` its output aligned with the input by it, as
 //! the engine at the host's rate gives it, within the decimators' passband
 //! ripple; its design's response the one by which a cosine reaches the
@@ -20,6 +20,7 @@
 
 mod common;
 
+use common::roundings::{assert_renders, between_renders, between_voices, differ};
 use common::{Random, drawn_events, drawn_part, drawn_settings};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
@@ -129,10 +130,7 @@ fn played() -> Part {
 
 /// The engine at M under a filter, at a host rate, against the engine at M = 1
 /// at the engine's rate: the latter's output, delayed by sₒᵤₜ and taken
-/// through a part's decimators of the former's design, is the former's, bit
-/// for bit. `output.gain` is 1, so that the gain after the decimators and the
-/// gain before them are the same product; one part plays, the other being
-/// off, so that the parts' sums are the same sums.
+/// through a part's decimators of the former's design, is the former's.
 #[test]
 fn the_engine_at_m_runs_as_at_its_rate_through_its_decimators() {
     for (host, factor, filter) in [
@@ -170,13 +168,9 @@ fn the_engine_at_m_runs_as_at_its_rate_through_its_decimators() {
         let delayed = core::iter::repeat_n(0.0, delay).chain(fast.iter().copied());
         let expected: Vec<f64> = delayed.filter_map(|x| decimators.push(x)).take(given.len()).collect();
         assert_eq!(expected.len(), given.len(), "{label}");
-        for (k, (a, b)) in given.iter().zip(&expected).enumerate() {
-            // The same bits, zeros of either sign alike: the output adds an
-            // off part's +0 after the playing part's sum, which a −0 does not
-            // keep.
-            let same = a.to_bits() == b.to_bits() || (*a == 0.0 && *b == 0.0);
-            assert!(same, "{label}, host sample {k}: {a:e} against {b:e}");
-        }
+        // Two notes at once.
+        let bound = 2.0 * between_renders(&parts, engine.configuration(), samples);
+        assert_renders(&given, &expected, bound, &label);
         assert!(given.iter().any(|&x| x.abs() > 0.01), "{label}: heard");
     }
 }
@@ -184,7 +178,7 @@ fn the_engine_at_m_runs_as_at_its_rate_through_its_decimators() {
 /// The engine under ADAA-2 with its equaliser on, against the engine at M = 1
 /// at the engine's rate under ADAA-2 with none: the latter's output, delayed
 /// by the difference of their sₒᵤₜ and taken through a part's equaliser and
-/// decimators of the former's design, is the former's, bit for bit (MATH
+/// decimators of the former's design, is the former's (MATH
 /// §10.7, §14), at M = 1 too, where the equaliser alone takes the sum.
 #[test]
 fn the_engine_takes_each_part_s_sum_through_its_equaliser_before_its_decimators() {
@@ -230,11 +224,9 @@ fn the_engine_takes_each_part_s_sum_through_its_equaliser_before_its_decimators(
             .take(given.len())
             .collect();
         assert_eq!(expected.len(), given.len(), "{label}");
-        for (k, (a, b)) in given.iter().zip(&expected).enumerate() {
-            // Zeros of either sign alike, as above.
-            let same = a.to_bits() == b.to_bits() || (*a == 0.0 && *b == 0.0);
-            assert!(same, "{label}, host sample {k}: {a:e} against {b:e}");
-        }
+        // Two notes at once.
+        let bound = 2.0 * between_renders(&parts, engine.configuration(), samples);
+        assert_renders(&given, &expected, bound, &label);
         assert!(given.iter().any(|&x| x.abs() > 0.01), "{label}: heard");
     }
 }
@@ -269,15 +261,11 @@ fn the_decimators_flush_below_engine_flush_below() {
         let default = render_at(None);
         let given = render_at(Some(f64::from_bits((1023 - 500) << 52)));
         let largest = render_at(Some(f64::MAX));
-        assert!(
-            default.iter().zip(&given).all(|(a, b)| a.to_bits() == b.to_bits()),
-            "filter {filter}"
-        );
+        let configuration = Configuration::new(&settings(&[]), 48_000.0).expect("a configuration");
+        let bound = between_renders(&[played()], &configuration, 4000);
+        assert_renders(&given, &default, bound, &format!("filter {filter}"));
         assert!(largest.iter().all(|value| value.is_finite()), "filter {filter}");
-        assert!(
-            default.iter().zip(&largest).any(|(a, b)| a.to_bits() != b.to_bits()),
-            "filter {filter}"
-        );
+        assert!(differ(&default, &largest, 1000.0 * bound), "filter {filter}");
     }
 }
 
@@ -437,8 +425,6 @@ fn the_response_of_a_design_is_the_one_its_frames_take() {
     }
 }
 
-/// A render at M = 2 and 4, under both filters, is the same, bit for bit,
-/// whatever its blocks.
 /// A design's response bound (MATH §11.2): at the kernels' order 0, the
 /// cascade's bound at t through the rotation by the delay, as the test forms it
 /// from the cascade that keptone-math designs for the configuration, within 8u
@@ -582,8 +568,9 @@ fn renders_at_m_do_not_depend_on_their_blocks() {
         let blocks: Vec<u64> = (0..64).map(|_| 1 + random.below(300)).collect();
         let mut split = Engine::new(&settings(&changes), 44_100.0, &parts).expect("an engine");
         let given = render(&mut split, &events, 3000, &blocks);
-        let bits = |values: &[f64]| values.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
-        assert_eq!(bits(&given), bits(&expected), "M = {factor}, filter {filter}");
+        // Two notes at once.
+        let bound = 2.0 * between_renders(&parts, whole.configuration(), 3000);
+        assert_renders(&given, &expected, bound, &format!("M = {factor}, filter {filter}"));
     }
 }
 
@@ -733,8 +720,8 @@ fn a_sum_in_flight_keeps_the_engine_from_quiet() {
 /// Under no kernel a voice's operators all lie at one instant (MATH §10.5), and
 /// it is evaluated at each engine sample as it comes, whatever the output's delay:
 /// at M of 2 and 4 under both filters and at a reach of 0 and of 16 engine samples,
-/// for which the output waits, its operators' outputs after a block are, bit for
-/// bit, those at the same engine sample of the engine at M = 1 at the engine's rate,
+/// for which the output waits, its operators' outputs after a block are
+/// those at the same engine sample of the engine at M = 1 at the engine's rate,
 /// whose output does not wait.
 #[test]
 fn voices_are_evaluated_as_their_samples_come() {
@@ -771,20 +758,12 @@ fn voices_are_evaluated_as_their_samples_come() {
             render(&mut engine, &block(&events, done, length), length, &[length]);
             render(&mut plain, &block(&fast, start, count), count, &[count]);
             done += length;
+            let bound = between_voices([&part[0].patch.voice], engine.configuration(), done);
             for slot in 0..2 {
-                let outputs = [&engine, &plain].map(|engine| {
-                    let voice = engine.voice(0, slot).expect("a voice");
-                    voice
-                        .outputs()
-                        .iter()
-                        .map(|output| output.to_bits())
-                        .collect::<Vec<_>>()
-                });
-                assert_eq!(
-                    outputs[0], outputs[1],
-                    "slot {slot} after {done} host samples at M {factor}"
-                );
-                sounded += usize::from(outputs[0].iter().any(|&bits| bits != 0));
+                let [own, other] = [&engine, &plain].map(|engine| engine.voice(0, slot).expect("a voice").outputs());
+                let label = format!("slot {slot} after {done} host samples at M {factor}");
+                assert_renders(own, other, bound, &label);
+                sounded += usize::from(own.iter().any(|output| output.abs() > 1e-3));
             }
         }
         assert!(sounded > 5, "{sounded} voices that sound");

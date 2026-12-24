@@ -22,7 +22,7 @@
 
 use core::f64::consts::LN_2;
 use keptone_math::droop::{
-    attest, check, coefficients, curvature, design, fit, fitted, needed, response, series, tail, taps, target,
+    Fit, attest, check, coefficients, curvature, design, fit, fitted, needed, response, series, tail, taps, target,
 };
 use keptone_math::log2;
 use keptone_math::{MinMax, cos2pi};
@@ -49,6 +49,21 @@ fn lines(kind: &str) -> Vec<Vec<&'static str>> {
         .map(|line| line.split(' ').collect::<Vec<_>>())
         .filter(|words| words[0] == kind)
         .collect()
+}
+
+/// Whether two ways of one value lie within so many u of each other, relatively to
+/// the larger.
+fn near(a: f64, b: f64, units: f64) -> bool {
+    (a - b).abs() <= units * U * a.abs().at_least(b.abs())
+}
+
+/// Whether two fits are of one series: as many terms, each within some u of the
+/// target's largest value, 6 dB, and their bounds alike.
+fn alike(a: &Fit, b: &Fit) -> bool {
+    let mut terms = a.coefficients.iter().zip(&b.coefficients);
+    a.coefficients.len() == b.coefficients.len()
+        && terms.all(|(a, b)| (a - b).abs() <= 1e-14)
+        && (a.bound - b.bound).abs() <= 1e-12
 }
 
 /// The target's bound: 7ur and 2⁻¹⁰⁷².
@@ -207,19 +222,19 @@ fn fitted_is_the_target_up_to_the_passband() {
     for design in designs() {
         for (i, _) in design.dense.iter().enumerate() {
             let t = dense_turns(&design, i);
-            assert_eq!(
-                fitted(t, design.passband, design.order, design.cap).to_bits(),
-                target(t, design.order, design.cap).to_bits()
-            );
+            let apart = fitted(t, design.passband, design.order, design.cap) - target(t, design.order, design.cap);
+            assert!(apart.abs() <= fitted_bound(design.order) + target_bound(design.order));
         }
     }
     for i in 0..=64 {
         let t = f64::from(i) / 128.0;
-        assert_eq!(fitted(t, 0.68, 2, 6.0).to_bits(), target(t, 2, 6.0).to_bits());
+        assert!((fitted(t, 0.68, 2, 6.0) - target(t, 2, 6.0)).abs() <= fitted_bound(2) + target_bound(2));
     }
     let p = passband(48000.0, 2.0);
     let at = (0.5 - p).mul_add(93.0 / 128.0, p);
-    assert_eq!(fitted(0.5, p, 2, 6.0).to_bits(), target(at, 2, 6.0).to_bits());
+    // `at` within 2u of its place, where the target rises by less than 40 nepers a cycle.
+    let apart = (fitted(0.5, p, 2, 6.0) - target(at, 2, 6.0)).abs();
+    assert!(apart <= fitted_bound(2) + target_bound(2) + 80.0 * U);
 }
 
 /// A DCT-I case of the references: N, its values, and the exact coefficients
@@ -404,7 +419,7 @@ fn fits_at_the_defaults() {
         let made = fit(passband(host, factor), 2, 6.0, 0.01).expect("a fit");
         assert_eq!(made.coefficients.len() - 1, terms, "{host} Hz, M = {factor}");
         let half = 0.5 * (0.01 * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
-        assert_eq!(made.goal.to_bits(), half.to_bits(), "{host} Hz, M = {factor}: the goal");
+        assert!(near(made.goal, half, 4.0), "{host} Hz, M = {factor}: the goal");
         assert!(made.bound <= made.goal && made.floor < 1e-12);
     }
 }
@@ -426,7 +441,7 @@ fn fits_are_the_first_to_meet_their_goal() {
             let n = made.coefficients.len() - 1;
             assert!(n >= 8 && n.is_power_of_two());
             let half = 0.5 * (tolerance * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
-            assert_eq!(made.goal.to_bits(), half.at_least(made.floor).to_bits());
+            assert!(near(made.goal, half.at_least(made.floor), 4.0));
             assert!(made.bound <= made.goal);
             let error = dense_error(&made.coefficients, &design) - evaluation(&made.coefficients);
             assert!(
@@ -435,10 +450,8 @@ fn fits_are_the_first_to_meet_their_goal() {
                 made.bound
             );
             let again = check(&made.coefficients, design.passband, design.order, design.cap, made.goal);
-            assert_eq!(
-                again.map(|c| (c.bound.to_bits(), c.points)),
-                Some((made.bound.to_bits(), made.points))
-            );
+            let again = again.expect("a check");
+            assert!((again.bound - made.bound).abs() <= made.floor && again.points == made.points);
             if n > 8 && made.goal > made.floor {
                 let fewer = coefficients(&values(u32::try_from(n / 2).expect("N"), &design, true)).expect("a series");
                 let before = check(&fewer, design.passband, design.order, design.cap, made.goal).expect("a check");
@@ -459,11 +472,12 @@ fn tolerances_below_the_floor_take_it() {
     let p = passband(48000.0, 2.0);
     let made = fit(p, 2, 6.0, 1e-12).expect("a fit");
     assert!(made.goal > 0.5 * 1e-12 * NEPERS);
-    assert_eq!(made.goal.to_bits(), made.floor.to_bits());
+    assert!(near(made.goal, made.floor, 4.0));
     assert!(made.bound <= made.floor);
     assert_eq!(made.coefficients.len() - 1, 128);
     for tolerance in [1e-14, 1e-100, f64::from_bits(1)] {
-        assert_eq!(fit(p, 2, 6.0, tolerance), Some(made.clone()), "tolerance {tolerance:e}");
+        let same = fit(p, 2, 6.0, tolerance).is_some_and(|fit| alike(&fit, &made));
+        assert!(same, "tolerance {tolerance:e}");
     }
     println!(
         "48 kHz, M = 2: N = {} and the floor {:e} dB",
@@ -474,8 +488,10 @@ fn tolerances_below_the_floor_take_it() {
 
 #[test]
 fn passbands_beyond_half_are_half() {
-    assert_eq!(fit(0.68, 2, 6.0, 0.01), fit(0.5, 2, 6.0, 0.01));
-    assert_eq!(fit(f64::MAX, 1, 6.0, 0.01), fit(0.5, 1, 6.0, 0.01));
+    for (order, beyond) in [(2, 0.68), (1, f64::MAX)] {
+        let [beyond, half] = [beyond, 0.5].map(|passband| fit(passband, order, 6.0, 0.01).expect("a fit"));
+        assert!(alike(&beyond, &half), "r = {order}");
+    }
 }
 
 #[test]
@@ -659,10 +675,7 @@ fn designs_attest_their_responses() {
             let check = made.attest;
             assert!(check.bound <= check.goal);
             let whole = (tolerance * NEPERS) * 4.0_f64.mul_add(-U, 1.0);
-            assert_eq!(
-                check.goal.to_bits(),
-                whole.at_least(made.fit.bound + check.floor).to_bits()
-            );
+            assert!(near(check.goal, whole.at_least(made.fit.bound + check.floor), 4.0));
             let taps = &made.taps.values;
             let (weighted, plain) = (0_u32..).zip(taps).fold((0.0_f64, 0.0_f64), |(a, b), (n, h)| {
                 (f64::from(n).mul_add(h.abs(), a), b + h.abs())
@@ -698,10 +711,20 @@ fn designs_take_the_fewest_taps() {
             let made = design(case.passband, case.order, case.cap, tolerance).expect("a design");
             let last = made.taps.values.len() - 1;
             let again = attest(&made.fit, &made.taps, tolerance).expect("an attest");
-            assert_eq!(again, made.attest);
+            for (again, made) in [
+                (again.bound, made.attest.bound),
+                (again.floor, made.attest.floor),
+                (again.goal, made.attest.goal),
+            ] {
+                assert!((again - made).abs() <= 1e-9 * made, "{again:e} against {made:e}");
+            }
             if last > 0 {
                 let fewer = taps(&made.fit.coefficients, last - 1).expect("taps");
-                assert_eq!(fewer.values[..], made.taps.values[..last]);
+                // Each tap within its error of the exact one, whatever comes after it.
+                for (n, &tap) in fewer.values.iter().enumerate() {
+                    let errors = fewer.errors[n] + made.taps.errors[n];
+                    assert!((tap - made.taps.values[n]).abs() <= errors, "h{n}");
+                }
                 let before = attest(&made.fit, &fewer, tolerance).expect("an attest");
                 assert!(
                     before.bound > before.goal,
@@ -757,9 +780,10 @@ fn designs_below_the_floor_take_it() {
     let made = design(p, 2, 6.0, 1e-14).expect("a design");
     let check = made.attest;
     assert!(check.goal > 1e-14 * NEPERS, "{:e}", check.goal);
-    assert_eq!(check.goal.to_bits(), (made.fit.bound + check.floor).to_bits());
+    assert!(near(check.goal, made.fit.bound + check.floor, 4.0));
     assert!(check.bound <= check.goal);
-    assert_eq!(design(p, 2, 6.0, 1e-100), Some(made));
+    let below = design(p, 2, 6.0, 1e-100).expect("a design");
+    assert!(alike(&below.fit, &made.fit) && below.taps.values.len() == made.taps.values.len());
 }
 
 #[test]

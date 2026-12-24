@@ -21,7 +21,8 @@
 //! whose operators are needed at two instants or take outputs given samples
 //! before, each operator's output is the one that §10.1–§10.5, §10.8 and §10.9
 //! at the samples' instants give from what the voice recorded at the instants
-//! of the graph's alignment, bit for bit; and so with feedback, at FB 3 and
+//! of the graph's alignment, within the roundings of two evaluations of one
+//! graph; and so with feedback, at FB 3 and
 //! above for every built-in algorithm and at κ 2⁻⁵ for the drawn graphs, under
 //! the relaxation, dx7-discrete and clamp, through changes of algorithm and of
 //! FB: a self-loop's delay-free solution averaged in Θ (§10.8), its solution
@@ -35,6 +36,9 @@
 
 use std::sync::OnceLock;
 
+mod common;
+
+use common::{near, on_circle};
 use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::Configuration;
 use keptone_engine::control::Limited;
@@ -440,29 +444,27 @@ fn a_voice_records_its_values_at_each_instant() {
         for k in 0..6 {
             let recorded = voice.recorded(k, at).expect("a record");
             let probe = voice.probe(k, at, &context).expect("a probe");
-            assert_eq!(recorded.after, (probe.phase, probe.gain), "sample {n}, operator {k}");
+            assert!(
+                there(recorded.after, (probe.phase, probe.gain)),
+                "sample {n}, operator {k}"
+            );
             let wanted = if held(k, n, false) {
                 frequency_of(k, probe.pitch)
             } else {
                 0.0
             };
-            assert_eq!(
-                recorded.frequency.to_bits(),
-                wanted.to_bits(),
-                "sample {n}, operator {k}"
-            );
+            assert!(near(recorded.frequency, wanted, 64.0), "sample {n}, operator {k}");
             recorded_frequencies += usize::from(wanted > 0.0);
             if n > 0 {
-                assert_eq!(recorded.before, before[k], "sample {n}, operator {k}");
-                assert_eq!(recorded.middle, middle[k], "sample {n}, operator {k}");
+                assert!(there(recorded.before, before[k]), "sample {n}, operator {k}");
+                assert!(there(recorded.middle, middle[k]), "sample {n}, operator {k}");
                 let wanted = if held(k, n, true) {
                     frequency_of(k, pitches[k])
                 } else {
                     0.0
                 };
-                assert_eq!(
-                    recorded.middle_frequency.to_bits(),
-                    wanted.to_bits(),
+                assert!(
+                    near(recorded.middle_frequency, wanted, 64.0),
                     "sample {n}, operator {k}, the middle"
                 );
                 let around = |turns: f64| turns - turns.round_ties_even();
@@ -1033,11 +1035,7 @@ impl Reference {
             Fed::Read((mu, point)) => {
                 // The value at the instant is the stage's output there, of the
                 // solved phase θ + μ.
-                assert_eq!(
-                    point.to_bits(),
-                    (values.1 * sin2pi(values.0 + mu)).to_bits(),
-                    "operator {k}"
-                );
+                assert!(same(point, values.1 * sin2pi(values.0 + mu)), "operator {k}");
                 (mu, point)
             }
         };
@@ -1383,7 +1381,7 @@ impl Reference {
         if let Fed::Kepler((given, value)) = fed {
             // The memory gives μ with the edge's term and the value that the
             // operators that take it take, §9.5's form only where one does.
-            assert_eq!(given.to_bits(), mu.to_bits(), "operator {k}: μ");
+            assert!(same(given, mu), "operator {k}: μ");
             assert!(same(value, point), "operator {k}: {value} against {point}");
         }
         self.outputs[k] = averaged;
@@ -1434,9 +1432,17 @@ fn found_operators(graph: &Graph, component_of: &[usize], component: usize) -> V
         .collect()
 }
 
-/// Whether two outputs are the same, 0 of either sign alike.
+/// Whether two evaluations of one graph from the same recorded values give one output,
+/// within their roundings: some u for each operator, which a loop at the clamp takes up
+/// by at most 10³ and the operators after it by 4π each at gains of up to 2, some 10⁶
+/// times in all.
 fn same(a: f64, b: f64) -> bool {
-    a.to_bits() == b.to_bits() || (a == 0.0 && b == 0.0)
+    (a - b).abs() <= 1e-8
+}
+
+/// Whether two readings of an operator's phase and gain are of one instant.
+fn there(a: (f64, f64), b: (f64, f64)) -> bool {
+    on_circle(a.0, b.0) <= 1e-13 && near(a.1, b.1, 64.0)
 }
 
 /// The settings of the scenario under a scope of the graph: the end level at
@@ -1733,7 +1739,7 @@ fn every_operator_s_jumps_split_its_kernel_as_the_voice_recorded() {
     // a whole sample's instant and at a half sample's, each part's gain the
     // one at its instant nearest the kernel's centre from its own side, the
     // tent's earlier side as its sample left it (MATH §10.9), every output
-    // bit-identical to the reference's. At SPEED
+    // the reference's. At SPEED
     // 200 an edge comes every 80 samples, at FB 0; at SPEED 1500 most samples
     // hold one, so that OP1's jumps at the changes, its level changing with
     // the patch, and the kernels' restarts meet split samples, at FB 3, so

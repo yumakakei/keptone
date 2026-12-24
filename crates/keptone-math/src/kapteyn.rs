@@ -251,7 +251,7 @@ impl Table {
 
     /// aₙ at β with its first and its second derivative in β, n from 1 up to N, by
     /// the recurrences that differentiating Clenshaw's gives, without allocating;
-    /// aₙ as [`Table::coefficients`] gives it, bit for bit. `None` for another n
+    /// aₙ as [`Table::coefficients`] gives it. `None` for another n
     /// and where β is not in [0, βₘₐₓ] or βₘₐₓ is 0.
     ///
     /// The derivatives weigh the errors of the series' coefficients, and those that

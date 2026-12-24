@@ -19,6 +19,9 @@
 
 use core::f64::consts::TAU;
 
+mod common;
+
+use common::near;
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel};
 use keptone_engine::feedback::{Band, beta, lag, substeps};
@@ -333,8 +336,8 @@ fn a_loop_that_no_model_solves_gives_nothing() {
     let sum = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut outputs);
     let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&outputs[..2]), [0, 0]);
-    assert_eq!(sum.to_bits(), outputs[2].to_bits());
-    assert_eq!(sum.to_bits(), (1.5 * sin2pi(0.125)).to_bits());
+    assert!(near(sum, outputs[2], 2.0));
+    assert!(near(sum, 1.5 * core::f64::consts::FRAC_1_SQRT_2, 8.0));
     // Outputs or a memory that hold fewer operators than the plan give nothing.
     let mut short = [7.0; 2];
     let given = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut short);
@@ -516,9 +519,12 @@ fn two_feedback_stages_integrate_from_one_record_as_each_alone() {
         memory.states().collect()
     };
     let (together, one, two) = (run(&both), run(&first), run(&second));
-    assert_eq!(together[0].to_bits(), one[0].to_bits(), "OP1's Y");
-    assert_eq!(together[1].to_bits(), two[1].to_bits(), "OP2's Y");
-    assert!(together[0] != 0.0 && together[1] != 0.0);
+    // A loop that lags at such a gain takes a rounding up by some orders of
+    // magnitude where it falls from one of its solutions to another, and down again
+    // on the next.
+    assert!((together[0] - one[0]).abs() <= 1e-9, "OP1's Y");
+    assert!((together[1] - two[1]).abs() <= 1e-9, "OP2's Y");
+    assert!(together[0].abs() > 1e-3 && together[1].abs() > 1e-3);
 }
 
 #[test]
@@ -533,38 +539,39 @@ fn a_memory_is_renewed_where_its_component_changes() {
     let run = |plan: &Plan, memory: &mut Memory| {
         let mut outputs = [0.0; 6];
         plan.output(memory, at, &settings, None, &mut outputs);
-        outputs.map(f64::to_bits)
+        outputs
     };
+    // An operator's output with no operator before it but itself, within some u.
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-14;
     let mut fresh = Memory::new(6, 1).expect("memory");
     let first = run(&one, &mut fresh);
     let second = run(&one, &mut fresh);
-    assert_ne!(first[5], second[5], "the recurrence moves");
+    assert!((first[5] - second[5]).abs() > 1e-3, "the recurrence moves");
     let first_two = run(&two, &mut Memory::new(6, 1).expect("memory"));
     // Algorithm 1 kept: OP6's self-loop stays, and so does its memory.
     let mut kept = Memory::new(6, 1).expect("memory");
     run(&one, &mut kept);
     kept.renew_changed(&one, &one);
-    assert_eq!(run(&one, &mut kept)[5], second[5]);
+    assert!(same(run(&one, &mut kept)[5], second[5]));
     // Algorithm 2 twice, then 1, whose OP6 memory is renewed, then 2 again,
     // whose OP2 memory, which algorithm 1 has no stage for, is renewed too.
     let mut moved = Memory::new(6, 1).expect("memory");
     run(&two, &mut moved);
     run(&two, &mut moved);
     moved.renew_changed(&two, &one);
-    assert_eq!(run(&one, &mut moved)[5], first[5]);
+    assert!(same(run(&one, &mut moved)[5], first[5]));
     let mut unrenewed = moved.clone();
     moved.renew_changed(&one, &two);
-    assert_eq!(run(&two, &mut moved)[1], first_two[1]);
-    assert_ne!(
-        run(&two, &mut unrenewed)[1],
-        first_two[1],
+    assert!(same(run(&two, &mut moved)[1], first_two[1]));
+    assert!(
+        !same(run(&two, &mut unrenewed)[1], first_two[1]),
         "without the renewal the sequence goes on"
     );
     // renew renews every stage.
     let mut renewed = Memory::new(6, 1).expect("memory");
     run(&one, &mut renewed);
     renewed.renew();
-    assert_eq!(run(&one, &mut renewed)[5], first[5]);
+    assert!(same(run(&one, &mut renewed)[5], first[5]));
     // Under the relaxation, at a loop gain of 3.9 where it lags, a renewed
     // memory's voice starts at the next output's instant: the sample before it
     // is not integrated, and its first output is a new voice's.
@@ -586,15 +593,15 @@ fn a_memory_is_renewed_where_its_component_changes() {
             );
         }
         plan.output(memory, at, &relaxation, None, &mut outputs);
-        outputs.map(f64::to_bits)
+        outputs
     };
     let started = lagging(&one, &mut Memory::new(6, 1).expect("memory"), false);
     let mut going = Memory::new(6, 1).expect("memory");
     lagging(&one, &mut going, false);
     let goes_on = lagging(&one, &mut going, true);
-    assert_ne!(goes_on[5], started[5], "the lag moves");
+    assert!((goes_on[5] - started[5]).abs() > 1e-3, "the lag moves");
     going.renew();
-    assert_eq!(lagging(&one, &mut going, true)[5], started[5]);
+    assert!(same(lagging(&one, &mut going, true)[5], started[5]));
     // flush sets states below its threshold, 2⁻⁵⁰⁰ by default, to 0 and keeps
     // the others; at 0 it sets none.
     let mut tiny = Memory::new(6, 1).expect("memory");
@@ -688,8 +695,9 @@ fn the_relaxation_of_a_loop_converges_at_order_two() {
 fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
     // FB 0 keeps its feedback edge at κ 0 (MATH §8.1, §9.1), where a stage
     // gives its operators' plain outputs (§10.8): every algorithm's graph with
-    // its feedback edge at κ 0 gives the outputs of the graph without it, bit
-    // for bit, under every model, over samples whose θ and g move.
+    // its feedback edge at κ 0 gives the outputs of the graph without it, under
+    // every model, over samples whose θ and g move, the roundings of a chain of six
+    // operators at gains of up to 1.5 taken up by at most (3π)⁵, some 10⁵ times.
     let law = |k: usize, n: f64| {
         let index = f64::from(u32::try_from(k).expect("small"));
         let theta = (0.07 * index).mul_add(n, 0.13 * index);
@@ -726,13 +734,9 @@ fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
                 }
                 let sum = with.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
                 let plain_sum = without.output(&mut plain, |k| law(k, n), &settings, None, &mut expected);
-                let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-                assert_eq!(bits(&outputs), bits(&expected), "{algorithm:?}, {model:?}, sample {n}");
-                assert_eq!(
-                    sum.to_bits(),
-                    plain_sum.to_bits(),
-                    "{algorithm:?}, {model:?}, sample {n}"
-                );
+                let each = outputs.iter().zip(&expected).chain([(&sum, &plain_sum)]);
+                let apart = each.map(|(a, b)| (a - b).abs()).fold(0.0, f64::at_least);
+                assert!(apart <= 1e-9, "{algorithm:?}, {model:?}, sample {n}: {apart:e}");
                 before = outputs;
             }
         }

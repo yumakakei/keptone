@@ -12,13 +12,17 @@
 //! number, of either sign, as the suites of finiteness and of subnormals
 //! render them (docs/MATH.md §16); and an operator's offset as changes ramp it
 //! (§4.7), which the suites of the envelope's corners and of a voice's jets
-//! move beside the engine's.
+//! move beside the engine's. [`roundings`] says how far apart two renders of one
+//! signal may lie.
 
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
+
+pub mod roundings;
 
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::eg::envelope::{Cut, OffsetRamp};
 use keptone_engine::engine::{Controller, Engine, Key, Kind};
+use keptone_engine::jet::Jet;
 use keptone_engine::peg;
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
@@ -27,6 +31,35 @@ use keptone_model::function::{Assign, Polyphony, PortamentoMode};
 use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::settings::{Bounds, Kind as SettingKind, SPECS, Settings, Value};
 use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
+
+/// Whether two ways of one law's value lie within so many u of each other, relatively
+/// to the larger: the sum of the roundings of both.
+pub fn near(a: f64, b: f64, units: f64) -> bool {
+    (a - b).abs() <= units * f64::EPSILON / 2.0 * a.abs().at_least(b.abs())
+}
+
+/// Whether two readings of a level that may be silent agree: both silent, or both
+/// within a distance of each other.
+pub fn levels_near(a: Option<f64>, b: Option<f64>, within: f64) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() <= within,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// How far apart two phases lie on the circle, in turns.
+pub fn on_circle(a: f64, b: f64) -> f64 {
+    let apart = (a - b).abs();
+    apart.at_most((1.0 - apart).abs())
+}
+
+/// Whether two jets lie within a distance of each other in each of their parts.
+pub fn jets_near(a: Jet, b: Jet, within: f64) -> bool {
+    [a.value - b.value, a.slope - b.slope, a.curvature - b.curvature]
+        .iter()
+        .all(|apart| apart.abs() <= within)
+}
 
 /// `SplitMix64`, the tests' random source.
 pub struct Random(pub u64);

@@ -1351,7 +1351,7 @@ pub fn advance(rates: &Rates, key: &Key, length: f64, target: Option<f64>, budge
     walked(Law { rates, key }, length, target, budget, None)
 }
 
-/// The progress of a segment over a piece, as [`advance`] gives it, bit for bit,
+/// The progress of a segment over a piece, as [`advance`] gives it,
 /// calling `visit` with each stretch that it takes on the way, in their order,
 /// each from the end of the one before; the last ends where the piece does, or
 /// where the progress reaches the target. Where it gives none, it has shown

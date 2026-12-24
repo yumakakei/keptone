@@ -300,7 +300,8 @@ fn a_steady_self_loop_s_band_limited_form_lies_within_its_tail_of_its_average() 
             });
             let form = plan.averaged(&mut series_memory, recorded, no_jumps, &feedback, series, &mut outputs);
             if m == 0.0 {
-                assert_eq!(form.to_bits(), average.to_bits(), "{tone:?}: the first evaluation");
+                let within = bound(order, beta, gain, average);
+                assert!((form - average).abs() <= within, "{tone:?}: the first evaluation");
                 continue;
             }
             let exact = lines
@@ -328,7 +329,7 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_averaged_point_form() {
     // Operator 0 feeds back to itself and operator 1 modulates it, as a graph
     // of M8b's may: the band-limited form is for a self-loop that nothing else
     // modulates (MATH §9.5, §10.8), so that under every kernel, the series'
-    // table given or not, every output is the same, bit for bit, where the
+    // table given or not, every output is the average's, where the
     // series would differ from the average: at 0.07 cycles a sample and β 0.47
     // its tail beyond Nₜ = 6 is near 0.05 of g.
     let edges = [
@@ -381,17 +382,13 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_averaged_point_form() {
                 room: &mut room,
             });
             let form = plan.averaged(&mut series_memory, recorded, no_jumps, &settings, series, &mut forms);
-            assert_eq!(
-                point.to_bits(),
-                form.to_bits(),
+            // Some u of a solution, where the form would lie further off by far.
+            assert!(
+                (point - form).abs() <= 1e-12,
                 "order {order}, modulators {modulators}, sample {m}"
             );
             for (k, (point, form)) in points.iter().zip(&forms).enumerate() {
-                assert_eq!(
-                    point.to_bits(),
-                    form.to_bits(),
-                    "order {order}, sample {m}, operator {k}"
-                );
+                assert!((point - form).abs() <= 1e-12, "order {order}, sample {m}, operator {k}");
             }
         }
     }

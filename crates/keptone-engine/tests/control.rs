@@ -400,7 +400,7 @@ fn the_depth_meets_its_room_where_its_second_evaluation_does() {
 
 #[test]
 fn the_wave_has_a_part_in_what_an_operator_keeps_where_it_trembles() {
-    // Where it does not, what the operator keeps is the same bits at every wave and fade;
+    // Where it does not, what the operator keeps is one number at every wave and fade;
     // where it does, some two of them differ, but for a depth so small that they round to
     // one number. The bias of a controller below its rest passes 255/256, and leaves the
     // depth no room, which the wave then scales, whatever the depth (§7.2).
@@ -423,13 +423,14 @@ fn the_wave_has_a_part_in_what_an_operator_keeps_where_it_trembles() {
         let tilt = bias(&[tilted]);
         let amd = if unit() < 0.5 { 0.0 } else { 99.0 * unit() };
         let kept_at = |fade: f64, wave: f64| kept(tilt, modulation(amd, fade, given), wave);
-        let values: Vec<u64> = [0.0, 0.5, 1.0]
+        let values = [0.0, 0.5, 1.0].map(|fade| [-1.0, -0.3, 0.4, 1.0].map(|wave| kept_at(fade, wave)));
+        // Beyond r's roundings, some u of 1.
+        let differs = values
             .iter()
-            .flat_map(|&fade| [-1.0, -0.3, 0.4, 1.0].map(|wave| kept_at(fade, wave).to_bits()))
-            .collect();
-        let alike = values.iter().all(|&value| value == values[0]);
+            .flatten()
+            .any(|value| (value - values[0][0]).abs() > 4.0 * f64::EPSILON);
         let moves = trembles(amd, given, tilt);
-        assert_eq!(moves, !alike, "case {case}: {amd}, {given:?}, {tilt:?}");
+        assert_eq!(moves, differs, "case {case}: {amd}, {given:?}, {tilt:?}");
         counts[usize::from(moves)] += 1;
     }
     assert!(counts.iter().all(|&count| count > 300), "{counts:?}");

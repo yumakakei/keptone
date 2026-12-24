@@ -2221,7 +2221,7 @@ impl Plan {
     /// series is given, nothing else modulates the operator and |β| lies below
     /// `feedback.series_beta_max` (MATH §9.5). At κ = 0, FB 0, both are the
     /// plain operator's output g sin 2π(θ + μ), as an operator on no loop gives
-    /// it, bit for bit (MATH §9.1, §10.8), and Θ − Φ is 0.
+    /// it (MATH §9.1, §10.8), and Θ − Φ is 0.
     #[expect(
         clippy::too_many_arguments,
         reason = "a stage's evaluation takes all that it depends on"

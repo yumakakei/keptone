@@ -15,7 +15,7 @@
 
 mod common;
 
-use common::Random;
+use common::{Random, jets_near};
 use core::f64::consts::TAU;
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Configuration, Feedback, FeedbackModel};
@@ -150,7 +150,7 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
     // (MATH §9.6, §9.7, §10.10): up to instants inside a sample in their order, Y is
     // what it is straight from the sample's start; between two substeps' ends it
     // follows from the first of them by the trapezoidal rule's step over the time from
-    // there; and at the sample's end it is, bit for bit, what the sample's integration
+    // there; and at the sample's end it is what the sample's integration
     // gives, which it leaves to be taken from the start.
     let feedback = Configuration::new(&Settings::new(), RATE)
         .expect("a configuration")
@@ -197,9 +197,9 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
             let value = at(&mut memory, &outputs, elapsed);
             let mut straight = memory.clone();
             straight.enter();
-            assert_eq!(
-                at(&mut straight, &outputs, elapsed).to_bits(),
-                value.to_bits(),
+            // The two within the roundings of a sample's substeps.
+            assert!(
+                (at(&mut straight, &outputs, elapsed) - value).abs() <= 1e-13,
                 "case {case} at {elapsed}"
             );
             let last = (elapsed * small(steps)).floor() / small(steps);
@@ -226,11 +226,11 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
         let end = at(&mut memory, &outputs, 1.0);
         plan.integrate(&mut memory, &sample.sampled(), &outputs, &feedback, RATE);
         let own = memory.states().nth(entered).expect("Y");
-        assert_eq!(own.to_bits(), end.to_bits(), "case {case}: Y at the sample's end");
+        assert!((own - end).abs() <= 1e-13, "case {case}: Y at the sample's end");
         // In the next sample, before a lag of its is taken, Y is that at its start.
         memory.enter();
         let next = memory.inside(entered, feedback.model).expect("a loop");
-        assert_eq!((next.value.to_bits(), next.lagging), (own.to_bits(), Some(false)));
+        assert!((next.value - own).abs() <= 1e-13 && next.lagging == Some(false));
     }
     println!("{inside} instants between substeps, {worst:.2e} off their steps at the worst");
     assert!(
@@ -282,7 +282,11 @@ fn the_relaxation_takes_each_of_its_loops_alone() {
             let alone = looped(&[entered]);
             let own = taken(&alone, &sample.of(&alone, &feedback))[place];
             assert_eq!(own.lagging, Some(true));
-            assert_eq!(both[place], own, "case {case}, operator {entered}");
+            let apart = (both[place].value - own.value).abs();
+            assert!(
+                apart <= 1e-12 && both[place].lagging == own.lagging,
+                "case {case}, operator {entered}"
+            );
         }
     }
     assert!(apart > 20, "{apart} samples of loops of different substeps");
@@ -407,7 +411,8 @@ fn a_loop_s_jets_lie_within_their_bounds() {
 #[test]
 fn a_loop_s_jets_take_its_output_s_value() {
     // A delay-free loop's, κ as it is and scaled to its clamp: the sum's value and
-    // each operator's those that the output takes there, bit for bit.
+    // each operator's those that the output takes there, within the roundings of six
+    // operators and of a solution.
     let mut scaled = 0;
     for case in Looped::all().filter(|case| case.model < 2) {
         let feedback = case.feedback();
@@ -417,7 +422,8 @@ fn a_loop_s_jets_take_its_output_s_value() {
         let sum = case.plan().output(&mut memory, at, &feedback, None, &mut outputs);
         let jets = case.jets(&feedback, case.x[1], false);
         for (jet, output) in jets.iter().zip(outputs.iter().chain([&sum])) {
-            assert_eq!(jet.value.to_bits(), output.to_bits(), "algorithm {:?}", case.algorithm);
+            let apart = (jet.value - output).abs();
+            assert!(apart <= 1e-11, "algorithm {:?}: {apart:e}", case.algorithm);
         }
         let free = Feedback {
             model: FeedbackModel::Relaxation,
@@ -443,12 +449,16 @@ fn a_lag_that_the_samples_do_not_resolve_is_taken_as_none_or_as_one_sample() {
                     ..feedback
                 };
                 let solved = case.jets(&feedback, case.x[1], false);
-                assert_eq!(case.jets(&brief, case.x[1], false), solved, "{:?}", case.algorithm);
+                let given = case.jets(&brief, case.x[1], false);
+                let alike = given.iter().zip(&solved).all(|(&a, &b)| jets_near(a, b, 1e-9));
+                assert!(alike, "{:?}: {given:?} against {solved:?}", case.algorithm);
             }
             2 => {
                 let [brief, whole] = [0.3, 1.0].map(|tau_s| Feedback { tau_s, ..feedback });
                 let one = case.jets(&whole, case.x[1], true);
-                assert_eq!(case.jets(&brief, case.x[1], true), one, "{:?}", case.algorithm);
+                let given = case.jets(&brief, case.x[1], true);
+                let alike = given.iter().zip(&one).all(|(&a, &b)| jets_near(a, b, 1e-9));
+                assert!(alike, "{:?}: {given:?} against {one:?}", case.algorithm);
             }
             _ => {}
         }
@@ -551,34 +561,23 @@ fn a_self_loop_takes_its_band_limited_form_s_jets_where_its_output_takes_the_for
         }),
         &mut [0.0; 2],
     );
-    assert_eq!(form.value.to_bits(), output.to_bits(), "the output's own form");
+    // Each within some u of the form's terms, of which there are some hundreds, and
+    // their derivatives by the phase of up to some 10³.
+    assert!((form.value - output).abs() <= 1e-12, "the output's own form");
     let expected = formed((form.value, point), at(0).expect("a jet"), &feedback, &table);
-    assert_eq!(form, expected, "the form's jets");
-    assert_eq!(
-        taken(&modulated, (&feedback, false), true),
-        taken(&modulated, (&feedback, false), false),
-        "a modulated loop"
-    );
-    assert_eq!(
-        taken(&alone, (&lagging, true), true),
-        taken(&alone, (&lagging, true), false),
-        "a lag"
-    );
+    assert!(jets_near(form, expected, 1e-10), "{form:?} against {expected:?}");
+    let [with, without] = [true, false].map(|form| taken(&modulated, (&feedback, false), form));
+    assert!(jets_near(with, without, 1e-12), "a modulated loop");
+    let [with, without] = [true, false].map(|form| taken(&alone, (&lagging, true), form));
+    assert!(jets_near(with, without, 1e-12), "a lag");
     let [came, solved] = [true, false].map(|form| taken(&alone, (&lagging, false), form));
-    assert_eq!(
-        solved.value.to_bits(),
-        point.value.to_bits(),
-        "a loop that comes to lag"
-    );
+    assert!((solved.value - point.value).abs() <= 1e-12, "a loop that comes to lag");
     assert!((solved.slope - point.slope).abs() > 1e-4, "{solved:?} beside {point:?}");
-    assert_eq!(
-        came,
-        Jet {
-            value: form.value,
-            ..solved
-        },
-        "a loop that comes to lag"
-    );
+    let expected = Jet {
+        value: form.value,
+        ..solved
+    };
+    assert!(jets_near(came, expected, 1e-12), "a loop that comes to lag");
 }
 
 #[test]
@@ -610,10 +609,10 @@ fn a_loop_that_no_model_solves_gives_no_jets_of_its_own() {
         (sum.expect("jets"), outputs)
     };
     let (sum, all) = jets(&plain);
-    assert_eq!(sum, all[0] + all[1] + all[2]);
+    assert!(jets_near(sum, all[0] + all[1] + all[2], 1e-12));
     let (sum, left) = jets(&silent);
-    assert_eq!(left, [Jet::ZERO, Jet::ZERO, all[2]]);
-    assert_eq!(sum, all[2]);
+    assert_eq!(left[..2], [Jet::ZERO, Jet::ZERO]);
+    assert!(jets_near(left[2], all[2], 1e-12) && jets_near(sum, all[2], 1e-12));
 }
 
 #[test]

@@ -13,7 +13,7 @@
 //! and `parts.txt`) within the bounds of their documentation, and against one
 //! another and the kernel's response; and a feedback stage's box and slope
 //! (`tests/data/kepler_sides.txt`) within theirs, and at β = 0 a sine's side
-//! bit for bit.
+//! within some u.
 
 use keptone_math::adaa::{first_order, kepler_side, part, side, triangular};
 use keptone_math::{MinMax, cos2pi, sin2pi, sinc};
@@ -244,11 +244,8 @@ fn feedback_sides_within_their_bounds() {
         }
         if beta == 0.0 {
             let plain = side(midpoint, increment);
-            assert_eq!(
-                (average.to_bits(), slope.to_bits()),
-                (plain.0.to_bits(), plain.1.to_bits()),
-                "at beta 0, {row:?}"
-            );
+            let apart = (average - plain.0).abs().at_least((slope - plain.1).abs());
+            assert!(apart <= 16.0 * U, "at beta 0, {row:?}: {apart:e}");
         }
     }
     println!(

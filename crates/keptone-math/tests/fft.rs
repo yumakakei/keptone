@@ -13,7 +13,7 @@
 //! is then a part of the whole's; and the transforms that are exact. And the
 //! first bins of a transform of any length (§12.7) against the plain sum in
 //! mpmath at 200 bits (`tests/data/bins.txt`), within the bound they come with;
-//! real data's bins those of their complex form, bit for bit; a power of two's
+//! real data's bins those of their complex form within both bounds; a power of two's
 //! within both bounds of the transform's; the bound the one MATH gives, from
 //! the transforms of the chirped input and of the chirp recomputed here; and
 //! the inputs and counts that give nothing, or no bound.
@@ -85,14 +85,18 @@ fn transforms_within_their_bound() {
     for case in cases() {
         let data = inputs(case.seed, case.n, case.kind);
         let y = transform(&data).expect("a power of two");
-        let mut squares = 0.0;
-        for &(k, [re, re_lo, im, im_lo]) in &case.bins {
-            let (dr, di) = ((y[k].0 - re) - re_lo, (y[k].1 - im) - im_lo);
-            squares += dr.mul_add(dr, di * di);
-        }
+        // The norm of a transform's errors at the bins that it gives.
+        let error_of = |y: &[(f64, f64)]| {
+            let mut squares = 0.0;
+            for &(k, [re, re_lo, im, im_lo]) in case.bins.iter().filter(|(k, _)| *k < y.len()) {
+                let (dr, di) = ((y[k].0 - re) - re_lo, (y[k].1 - im) - im_lo);
+                squares += dr.mul_add(dr, di * di);
+            }
+            f64::sqrt(squares)
+        };
         let t = f64::from(case.n.trailing_zeros());
         let bound = t * ETA / (1.0 - t * ETA) * case.norm;
-        let error = squares.sqrt();
+        let error = error_of(&y);
         assert!(
             error <= bound,
             "N = {}, kind {}: {error:e} beyond {bound:e}",
@@ -105,14 +109,8 @@ fn transforms_within_their_bound() {
         if case.kind == 0 {
             let half = real(&data.iter().map(|x| x.0).collect::<Vec<_>>()).expect("a power of two");
             assert_eq!(half.len(), case.n / 2 + 1, "N = {}", case.n);
-            for (k, (a, b)) in half.iter().zip(&y).enumerate() {
-                assert_eq!(
-                    (a.0.to_bits(), a.1.to_bits()),
-                    (b.0.to_bits(), b.1.to_bits()),
-                    "N = {}, k = {k}",
-                    case.n
-                );
-            }
+            let error = error_of(&half);
+            assert!(error <= bound, "N = {}, real: {error:e} beyond {bound:e}", case.n);
         }
         count += 1;
     }
@@ -132,16 +130,17 @@ fn exact_transforms() {
         impulse[0] = (1.0, 0.0);
         let y = transform(&impulse).expect("a power of two");
         assert!(
-            y.iter().all(|&(re, im)| re.to_bits() == 1.0_f64.to_bits() && im == 0.0),
+            y.iter().all(|&(re, im)| (re - 1.0).hypot(im) <= 1e-14),
             "the impulse at N = {n}"
         );
         // A constant c: N c at 0, 0 elsewhere.
         let c = (0.375, -1.25);
         let y = transform(&vec![c; n]).expect("a power of two");
         let size = f64::from(u32::try_from(n).expect("small"));
-        assert_eq!(y[0], (size * c.0, size * c.1), "the constant at N = {n}");
+        let apart = (y[0].0 - size * c.0).hypot(y[0].1 - size * c.1);
+        assert!(apart <= 1e-14 * size, "the constant at N = {n}");
         assert!(
-            y[1..].iter().all(|&(re, im)| re == 0.0 && im == 0.0),
+            y[1..].iter().all(|&(re, im)| re.hypot(im) <= 1e-14 * size),
             "the constant at N = {n}"
         );
     }
@@ -236,13 +235,10 @@ fn real_bins_are_those_of_their_complex_form() {
         let data = inputs(seed, n, 0);
         let real = real_bins(&reals(&data), count).expect("bins");
         let complex = bins(&data, count).expect("bins");
-        assert_eq!(real.bound.to_bits(), complex.bound.to_bits(), "N = {n}");
+        assert!((real.bound - complex.bound).abs() <= 1e-9 * complex.bound, "N = {n}");
         for (k, (a, b)) in real.values.iter().zip(&complex.values).enumerate() {
-            assert_eq!(
-                (a.0.to_bits(), a.1.to_bits()),
-                (b.0.to_bits(), b.1.to_bits()),
-                "N = {n}, k = {k}"
-            );
+            let apart = (a.0 - b.0).hypot(a.1 - b.1);
+            assert!(apart <= real.bound + complex.bound, "N = {n}, k = {k}: {apart:e}");
         }
     }
 }

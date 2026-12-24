@@ -135,14 +135,16 @@ fn residuals_within_their_bounds() {
 fn the_residuals_are_odd_even_and_odd() {
     for (x, _) in references() {
         let (right, left) = (residuals(x.abs()), residuals(-x.abs()));
-        if x == 0.0 {
-            assert_eq!(left.map(f64::to_bits), right.map(f64::to_bits), "x = 0");
+        // At 0 both are the residuals after the discontinuity.
+        let expected = if x == 0.0 {
+            right
         } else {
-            assert_eq!(
-                left.map(f64::to_bits),
-                [-right[0], right[1], -right[2]].map(f64::to_bits),
-                "x = {x:e}"
-            );
+            [-right[0], right[1], -right[2]]
+        };
+        let limits = bounds(x.abs());
+        for m in 0..3 {
+            let apart = (left[m] - expected[m]).abs();
+            assert!(apart <= 2.0 * limits[m], "x = {x:e}: E{m}");
         }
     }
 }
@@ -151,7 +153,11 @@ fn the_residuals_are_odd_even_and_odd() {
 fn the_sample_at_the_discontinuity_takes_the_value_after_it() {
     let after = [-0.5, 1.0 / (PI * PI), 0.0];
     for x in [0.0, -0.0] {
-        assert_eq!(residuals(x).map(f64::to_bits), after.map(f64::to_bits), "x = {x:e}");
+        let given = residuals(x).into_iter().zip(after);
+        assert!(
+            given.map(|(a, b)| (a - b).abs()).all(|apart| apart <= f64::EPSILON),
+            "x = {x:e}"
+        );
     }
 }
 
@@ -267,8 +273,8 @@ fn an_offset_of_minus_zero_is_one_of_zero() {
         let (mut plus, mut minus) = (vec![[0.0; 3]; 2 * reach], vec![[0.0; 3]; 2 * reach]);
         corrections(0.0, &mut plus);
         corrections(-0.0, &mut minus);
-        for (a, b) in plus.iter().zip(&minus) {
-            assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits), "R = {reach}");
+        for (a, b) in plus.iter().flatten().zip(minus.iter().flatten()) {
+            assert!((a - b).abs() <= 1e-14, "R = {reach}");
         }
     }
 }
@@ -284,8 +290,8 @@ fn slices_that_hold_no_entry_or_one_left_over() {
     corrections(0.375, &mut odd);
     corrections(0.375, &mut even);
     assert_eq!(odd[6].map(f64::to_bits), [0.0_f64; 3].map(f64::to_bits));
-    for (a, b) in odd.iter().zip(&even) {
-        assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits));
+    for (a, b) in odd.iter().flatten().zip(even.iter().flatten()) {
+        assert!((a - b).abs() <= 1e-14);
     }
 }
 

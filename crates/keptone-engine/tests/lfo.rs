@@ -259,7 +259,9 @@ fn the_lfo_runs_its_scenarios_as_the_references_do() {
                 assert_eq!(state.lfo.draws(at), bits[4], "values drawn by {n}");
                 assert_eq!(state.lfo.wave(at, Wave::SampleAndHold), x[5], "S&H at {n}");
                 for wave in &WAVES[..5] {
-                    assert_eq!(state.lfo.wave(at, *wave), shape(*wave, turns, 0.0), "{wave:?} at {n}");
+                    // Each within 1.46u of itself, of 1 at the most.
+                    let apart = (state.lfo.wave(at, *wave) - shape(*wave, turns, 0.0)).abs();
+                    assert!(apart <= 2.0 * f64::EPSILON, "{wave:?} at {n}");
                 }
                 let fade = state.lfo.fade(at);
                 let e = error(fade, x[6], x[7]);

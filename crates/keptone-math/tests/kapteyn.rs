@@ -77,7 +77,8 @@ fn tables_refuse_only_what_no_memory_holds() {
     assert!(coefficients(0.5, u64::MAX, 8).is_none());
     assert!(coefficients(0.5, 1, 1 << 63).is_none());
     // The DFT takes four phases a term at least, however few points are asked.
-    assert_eq!(coefficients(0.5, 100, 8), coefficients(0.5, 100, 400));
+    let [few, all] = [8, 400].map(|points| coefficients(0.5, 100, points).expect("coefficients"));
+    assert!(few.len() == all.len() && few.iter().zip(&all).all(|(a, b)| (a - b).abs() <= 1e-15));
 }
 
 #[test]
