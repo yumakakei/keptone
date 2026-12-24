@@ -3916,10 +3916,11 @@ fn off(number: u8) -> Kind {
 }
 
 /// Asserts that an engine at a reach R of 16 under no kernel gives the output
-/// at R = 0 with the residuals of its voices' jumps added, R samples late, bit
-/// for bit, in the order in which it adds them, to the samples within R of each
-/// jump, the window being 0 at R (MATH §10.10), and that at R = 0 its voices
-/// find no jump inside a sample; the jumps.
+/// at R = 0 with the residuals of its voices' jumps added, R samples late, within
+/// the bound of two such outputs, to the samples within R of each jump, the window
+/// being 0 at R (MATH §10.10), those before the render's first among them, which the
+/// output's first R samples take; and that at R = 0 its voices find no jump inside a
+/// sample; the jumps.
 fn assert_corrected(patch: &Patch, events: &[(u64, Kind)], samples: u64) -> Vec<(Instant, Jet)> {
     assert_corrected_in(patch, events, (&[], &[]), samples)
 }
@@ -3941,15 +3942,16 @@ fn assert_corrected_in(
     let (mut reached, mut patches) = engine_in(REACH, patch, changes, others);
     assert_eq!(reached.latency(), 16);
     let (corrected, jumps) = rendered(&mut reached, (events, &mut patches), samples);
+    // Each at the sample of the output that takes it, R after its own.
     let mut residuals = vec![0.0; usize::try_from(samples).expect("short")];
     let mut entries = [[0.0; 3]; 2 * REACH];
     for &(at, jump) in &jumps {
         corrections(at.fraction(), &mut entries);
         let within = if at.fraction() > 0.0 { REACH } else { REACH - 1 };
         for (j, entry) in entries.iter().enumerate().take(REACH + within) {
-            let first = usize::try_from(at.sample()).expect("short") + 1 + j;
-            // Those before the render and past its end are not in it.
-            let Some(slot) = first.checked_sub(REACH).and_then(|sample| residuals.get_mut(sample)) else {
+            let taken = usize::try_from(at.sample()).expect("short") + 1 + j;
+            // Those past the render's end are not in it.
+            let Some(slot) = residuals.get_mut(taken) else {
                 continue;
             };
             let residual = jump
@@ -3959,11 +3961,10 @@ fn assert_corrected_in(
         }
     }
     let gain = rig_gain();
-    for (n, &value) in corrected.iter().enumerate().skip(REACH) {
-        let sum = plain[n - REACH] / gain + residuals[n - REACH];
-        assert!((value - gain * sum).abs() <= VALUE, "at {n}");
+    for (n, (&value, &residual)) in corrected.iter().zip(&residuals).enumerate() {
+        let played = n.checked_sub(REACH).map_or(0.0, |n| plain[n] / gain);
+        assert!((value - gain * (played + residual)).abs() <= VALUE, "at {n}");
     }
-    assert!(corrected[..REACH].iter().all(|&value| value == 0.0));
     assert!(
         residuals.iter().any(|&residual| residual != 0.0),
         "the discontinuities leave residuals"

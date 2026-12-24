@@ -1152,13 +1152,18 @@ impl Sum {
 /// The residuals of a part's discontinuities that its output has yet to take
 /// (MATH §10.10): a ring of sₒᵤₜ + R engine samples, from the instant that the
 /// output evaluates to R − 1 after the last instant walked, none where R is 0,
-/// and the last sample that a residual has reached.
+/// and the last sample that a residual has reached. Each instant is known by the
+/// engine sample at which the output takes it, sₒᵤₜ later, so that those before the
+/// engine's first, which the output takes in its first sₒᵤₜ samples, have places too.
 #[derive(Debug, Clone)]
 struct Residuals {
-    /// The ring, each sample at its index modulo the ring's length.
+    /// The ring, each instant's residuals at the index of the engine sample that takes
+    /// them modulo the ring's length.
     values: Vec<f64>,
-    /// The last sample that a residual has reached, none before the first.
+    /// The last engine sample that takes one, none before the first residual.
     until: Option<u64>,
+    /// sₒᵤₜ, at least R.
+    delay: u64,
 }
 
 impl Residuals {
@@ -1167,8 +1172,7 @@ impl Residuals {
     /// samples within R of it, from m + 1 − R to m + R, or to m + R − 1 where
     /// φ = 0, Hann's window being 0 at R: J₀E₀ + J₁E₁ + J₂E₂ of each sample's
     /// windowed residuals, which `entries`, room for the 2R of them, takes from
-    /// [`corrections`], time counting engine samples; those before the engine's
-    /// first sample are left out. Nothing where R is 0.
+    /// [`corrections`], time counting engine samples. Nothing where R is 0.
     fn add(&mut self, at: Instant, jumps: Jet, entries: &mut [[f64; 3]]) {
         let reach = u64::try_from(entries.len() / 2).unwrap_or(u64::MAX);
         let length = u64::try_from(self.values.len()).unwrap_or(u64::MAX);
@@ -1178,23 +1182,22 @@ impl Residuals {
         corrections(at.fraction(), entries);
         // At φ = 0 the last entry lies at R, where the window is 0.
         let within = if at.fraction() > 0.0 { reach } else { reach - 1 };
-        let first = at.sample().saturating_add(1);
+        // The engine sample that takes the first of them, sₒᵤₜ being at least R.
+        let taken = at.sample().saturating_add(self.delay);
+        let first = taken.saturating_add(1).saturating_sub(reach);
         for (j, entry) in (0_u64..).zip(entries.iter()).take_while(|&(j, _)| j < reach + within) {
-            let Some(sample) = first.saturating_add(j).checked_sub(reach) else {
-                continue;
-            };
-            let index = usize::try_from(sample % length).unwrap_or(0);
+            let index = usize::try_from(first.saturating_add(j) % length).unwrap_or(0);
             let residual = jumps
                 .value
                 .mul_add(entry[0], jumps.slope.mul_add(entry[1], jumps.curvature * entry[2]));
             self.values[index] = finite(self.values[index] + finite(residual));
         }
-        let last = at.sample().saturating_add(within);
+        let last = taken.saturating_add(within);
         self.until = Some(self.until.map_or(last, |until| until.max(last)));
     }
 
-    /// The residuals at a sample, taken: its place in the ring is set to 0 for
-    /// the sample that it holds next. 0 where R is 0.
+    /// The residuals that an engine sample takes, those of the output's instant there: their
+    /// place in the ring is set to 0 for what it holds next. 0 where R is 0.
     fn take(&mut self, sample: u64) -> f64 {
         let length = u64::try_from(self.values.len()).unwrap_or(u64::MAX);
         if length == 0 {
@@ -1204,7 +1207,7 @@ impl Residuals {
         core::mem::replace(&mut self.values[index], 0.0)
     }
 
-    /// Whether a residual reaches a sample at or after this one.
+    /// Whether an engine sample from this one on takes a residual.
     fn pending(&self, sample: u64) -> bool {
         self.until.is_some_and(|until| until >= sample)
     }
@@ -1321,11 +1324,8 @@ impl PartState {
                 .copied()
                 .unwrap_or(Sum::NONE);
         }
-        let mut sum = now.value;
-        if let Some(sample) = evaluated {
-            sum = finite(sum + residuals.take(sample));
-        }
-        let silent = now.silent && evaluated.is_none_or(|sample| !residuals.pending(sample));
+        let sum = finite(now.value + residuals.take(at.sample()));
+        let silent = now.silent && !residuals.pending(at.sample());
         output.silent = if silent { output.silent + 1.0 } else { 0.0 };
         let given = output.decimators.push(output.equaliser.push(sum));
         if output.silent >= idle.at_least(1.0) {
@@ -1617,6 +1617,7 @@ impl Engine {
                 residuals: Residuals {
                     values: zeros(length, 0.0)?,
                     until: None,
+                    delay: design.delay(),
                 },
                 jets: zeros(configuration.voice_count, None)?,
             });
@@ -1724,10 +1725,7 @@ impl Engine {
                 && part.output.decimators.holds_zero()
                 && (part.slots.rest() || part.slots.iter().all(|slot| slot.voice.quiet()))
                 && (next.unwrap_or(0)..self.sample).all(|sample| !part.sum(sample).is_some_and(|sum| sum.sounds))
-                && part
-                    .residuals
-                    .until
-                    .is_none_or(|until| next.is_some_and(|next| until < next))
+                && !part.residuals.pending(self.sample)
         })
     }
 

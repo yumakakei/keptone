@@ -698,6 +698,85 @@ fn a_part_s_filters_are_set_to_zero_after_their_count_of_idle_samples() {
     }
 }
 
+/// A part is not silent while a residual of its last discontinuity is to come (MATH §10.10,
+/// §13.4): the engine whose sample rate is the host's, whose output so ends with that residual,
+/// tells the engine sample L that takes it, and at M = 2 the filters are set to 0 n samples after
+/// it, n the count of idle samples, so that the engine is quiet first once the host sample
+/// ⌈(L + n)/2⌉ has been rendered, for counts of either parity.
+#[test]
+fn a_part_is_silent_after_its_last_residual() {
+    let quiet = |changes: &[(&str, Value)], rate: f64, factor: u64| {
+        let mut engine = Engine::new(&settings(changes), rate, &[Part::initial(true)]).expect("an engine");
+        assert_eq!(engine.design().delay(), 16);
+        let mut output = render(
+            &mut engine,
+            &[(0, note(60, true)), (100 * factor, note(60, false))],
+            200 * factor,
+            &[200 * factor],
+        );
+        while !engine.quiet() {
+            output.extend(render(&mut engine, &[], 1, &[1]));
+            assert!(output.len() < 80_000, "never quiet");
+        }
+        output
+    };
+    let ends = ("eg.end_db", Value::Number(-40.0));
+    let reach = ("output.discontinuity_reach", Value::Integer(16));
+    let plain = quiet(&[ends, reach, ("engine.oversampling", Value::Integer(1))], 96_000.0, 2);
+    let last = plain.iter().rposition(|&x| x != 0.0).expect("a signal");
+    // The residual itself, far below the end level of a voice and far above its rounding.
+    assert!((1e-12..1e-3).contains(&plain[last].abs()), "{}", plain[last]);
+    for count in [1, 384, 385] {
+        let idle = (f64::from(count) - 0.5) / 96_000.0;
+        let changes = [
+            ends,
+            reach,
+            ("engine.oversampling", Value::Integer(2)),
+            ("resample.filter", Value::Choice(0)),
+            ("engine.idle_s", Value::Number(idle)),
+        ];
+        let rendered = quiet(&changes, 48_000.0, 1).len();
+        let count = usize::try_from(count).expect("a small count");
+        assert_eq!(rendered - 1, (last + count).div_ceil(2), "count {count}");
+    }
+}
+
+/// A note sounds alike whenever it starts, at the engine's first sample as later (MATH
+/// §10.10): what band-limits its start lies on both sides of it, and the output's first sₒᵤₜ
+/// samples take the side that lies before the engine's first. OSC KEY SYNC off starts its
+/// operators' phases elsewhere than at 0, so that its output jumps.
+#[test]
+fn a_note_sounds_alike_whenever_it_starts() {
+    let mut part = played();
+    let sync = Parameter::new(136).expect("a parameter");
+    assert!(part.patch.voice.set_value(sync, 0.0));
+    let mut told = 0;
+    for (factor, filter, reach) in [(1, 0, 16), (2, 0, 16), (2, 1, 16), (1, 0, 1), (4, 0, 7), (2, 0, 0)] {
+        let changes = [
+            ("engine.oversampling", Value::Integer(factor)),
+            ("resample.filter", Value::Choice(filter)),
+            ("output.discontinuity_reach", Value::Integer(reach)),
+        ];
+        let label = format!("M = {factor}, filter {filter}, R = {reach}");
+        let started = |at: u64| {
+            let mut engine =
+                Engine::new(&settings(&changes), 48_000.0, std::slice::from_ref(&part)).expect("an engine");
+            let output = render(&mut engine, &[(at, note(60, true))], at + 600, &[250]);
+            (output, between_renders([&part], engine.configuration(), at + 600))
+        };
+        let (later, bound) = started(300);
+        for at in [0_u64, 1, 5] {
+            let (output, _) = started(at);
+            let from = usize::try_from(at).expect("a short render");
+            assert_renders(&output[from..], &later[300..], bound, &format!("{label}, at {at}"));
+        }
+        // The jump's residuals before the note are heard, some hundred times the bound.
+        let before = later[300..].iter().take(8).any(|x| x.abs() > 100.0 * bound);
+        told += u32::from(before);
+    }
+    assert!(told > 0);
+}
+
 /// A voice whose envelopes have fallen to silence while its key is down is silent, though it
 /// plays on: its part's decimators are set to 0 once it has been so for their count (MATH
 /// §13.4), and the output is exactly 0 from then on, where they would ring for thousands of
