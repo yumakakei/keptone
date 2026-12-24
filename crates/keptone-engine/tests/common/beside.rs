@@ -40,7 +40,7 @@ use super::scales::{KEYS, LOUDEST};
 use super::{Change, Host, near, on_circle};
 
 /// A part of a jump that a comparison passes over, far above the roundings of an output of
-/// some 1 and below what is heard.
+/// some 1.
 const SLIGHT: f64 = 1e-11;
 
 /// The share of a jump's part by which two engines' may lie apart: their sizes follow the

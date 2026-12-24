@@ -234,7 +234,7 @@ pub fn between_voices_at(
 }
 
 /// Asserts that each sample of one render lies within a bound of the other's, and that
-/// the bound is one: finite, and far below what is heard.
+/// the bound is one that tells something: finite, and below a thousandth.
 #[track_caller]
 pub fn assert_renders(actual: &[f64], expected: &[f64], bound: f64, label: &str) {
     assert!(bound < 1e-3, "{label}: a bound of {bound:e} tells nothing");

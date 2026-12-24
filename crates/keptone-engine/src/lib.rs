@@ -13,7 +13,8 @@
 //! and compiles them on the main thread. It owns no threads, and allocates only
 //! when it is prepared for a sample rate and a set of settings. Its output lies
 //! within the same bounds of the ideal signal however the host splits time into
-//! blocks, and agrees in the audible band at every sample rate (MATH §0.3).
+//! blocks, and that signal is one at every sample rate, each taking what its band
+//! holds (MATH §0.3).
 //!
 //! It is filled in milestones M3 and M4 (docs/DESIGN.md §16). So far:
 //!
