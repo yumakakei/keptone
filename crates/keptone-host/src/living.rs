@@ -19,43 +19,17 @@ use keptone_model::id::PartParameter;
 
 use keptone_math::room::filled;
 
-use crate::io::Expression;
+use crate::io::Expressed;
 
-/// The expressions that move one of the four controllers.
-const MOVING: [Expression; 4] = [
-    Expression::Pressure,
-    Expression::Brightness,
-    Expression::Vibrato,
-    Expression::Expression,
-];
-
-/// The place of an expression in [`MOVING`], none for the tuning and the volume.
-pub(crate) fn moves(expression: Expression) -> Option<usize> {
-    MOVING.iter().position(|&moving| moving == expression)
-}
-
-/// A note that lives, and its expressions.
+/// A note that lives.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Live {
     /// The note.
     pub note: Played,
-    /// The expressions that move a controller, in the order of [`moves`], each at rest at 0.
-    pub moving: [f64; 4],
-    /// Its per-note pitch, in keys.
-    pub keys: f64,
-    /// Its volume.
-    pub volume: f64,
-}
-
-impl Live {
-    /// Sets an expression.
-    pub fn express(&mut self, expression: Expression, value: f64) {
-        match (expression, moves(expression)) {
-            (_, Some(place)) => self.moving[place] = value,
-            (Expression::Volume, None) => self.volume = value,
-            (_, None) => self.keys = value,
-        }
-    }
+    /// What it has of its own.
+    pub own: Expressed,
+    /// Whether it answers the messages of its key no longer (docs/DESIGN.md §7.5).
+    pub detached: bool,
 }
 
 /// The notes that live, each in a place of its own, with the amounts of its modulation beside.
@@ -99,14 +73,14 @@ impl Living {
         }
     }
 
-    /// Takes a note that starts, and gives its place, none where there is no room.
-    pub fn begin(&mut self, note: Played) -> Option<usize> {
+    /// Takes a note that starts, with what it has of its own, and gives its place, none where
+    /// there is no room.
+    pub fn begin(&mut self, note: Played, own: Expressed) -> Option<usize> {
         let place = self.notes.iter().position(Option::is_none)?;
         self.notes[place] = Some(Live {
             note,
-            moving: [0.0; 4],
-            keys: 0.0,
-            volume: 1.0,
+            own,
+            detached: false,
         });
         Some(place)
     }

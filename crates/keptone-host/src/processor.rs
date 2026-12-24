@@ -28,9 +28,10 @@ use keptone_model::settings::{self, Settings, Value};
 
 use keptone_math::room::{empty, filled};
 
-use crate::io::{Expression, Input, Message, Output};
-use crate::living::{Living, moves};
-use crate::midi::{Act, Expressions, MOST_ACTS, Midi};
+use crate::io::{Expressed, Expression, Input, MOVING, Message, Output, moves};
+use crate::living::{Live, Living};
+use crate::midi::{Act, Expressions, MOST_ACTS, MOST_EXPRESSIONS, Midi};
+use crate::packets::Gather;
 use crate::parameters::Parameter;
 use crate::sysex::{Changed, Sysex, options};
 use crate::values::Values;
@@ -179,6 +180,10 @@ impl Processor {
                     notes: None,
                     amount,
                 }) => self.hands.modulate(parameter, amount),
+                // A message that began in one of a block's may end here.
+                Some(Message::Packet(packet)) => {
+                    self.hands.gather.take(packet);
+                }
                 _ => {}
             }
             // What the engine is to be told of a controller it is told with all of them.
@@ -210,10 +215,14 @@ struct Hands {
     scratch: Part,
     patch: CompiledPart,
     midi: Midi,
+    gather: Gather,
     sysex: Sysex,
     living: Living,
-    /// The controller that each expression moves, in the order of [`moves`], where it moves one.
-    movers: [Option<Controller>; 4],
+    /// The pitch in the place of its key's of the note that starts next, where its message gives
+    /// one.
+    starts: Option<f64>,
+    /// The controller that each expression moves, in the order of [`MOVING`], where it moves one.
+    movers: [Option<Controller>; MOVING.len()],
     /// What a message of MIDI's does, what a system-exclusive one changes, and the events that
     /// one message of the host's makes, of which the engine has taken so many.
     acts: Vec<Act>,
@@ -253,16 +262,25 @@ impl Hands {
             4 => Some(Controller::Aftertouch),
             _ => None,
         };
-        let movers =
+        let [pressure, brightness, vibrato, expression] =
             ["pressure", "brightness", "vibrato", "expression"].map(|name| mover(&format!("expression.{name}")));
-        let [pressure, brightness, ..] = movers;
+        let movers = [
+            pressure,
+            brightness,
+            vibrato,
+            expression,
+            Some(Controller::Wheel),
+            Some(Controller::Breath),
+        ];
         let parts = values.parts.len();
         let notes = usize::try_from(count("expression.notes")).ok()?;
         let compile = |part: &Part| CompiledPart::new(part, configuration);
         let first = values.parts.first().cloned().unwrap_or_else(|| Part::initial(true));
-        // A message makes an event for each of its acts and each part, or one for each living
-        // note; and as many as there are controllers tell the engine where they stand.
-        let most = parts.checked_mul(MOST_ACTS)?.max(notes).max(1);
+        // A message makes an event for each of its acts and each part, and one for each living
+        // note and each of its expressions; and as many as there are controllers tell the engine
+        // where they stand.
+        let expressions = notes.checked_mul(MOST_EXPRESSIONS)?;
+        let most = parts.checked_mul(MOST_ACTS)?.checked_add(expressions)?.max(1);
         Some(Self {
             compiler: Compiler::new(configuration),
             spares: values.parts.iter().map(|part| Some(compile(part))).collect(),
@@ -275,9 +293,11 @@ impl Hands {
             midi: Midi::new(
                 Expressions { pressure, brightness },
                 [count("midi.mpe_lower"), count("midi.mpe_upper")],
-            ),
+            )?,
+            gather: Gather::new(usize::try_from(count("syx.report_bytes")).ok()?)?,
             sysex: Sysex::new(parts, options(settings)),
             living: Living::new(notes, parts)?,
+            starts: None,
             movers,
             acts: empty(MOST_ACTS)?,
             changed_by: empty(PartParameter::COUNT)?,
@@ -296,8 +316,10 @@ impl Hands {
     /// Forgets the notes and the messages before.
     fn reset(&mut self) {
         self.midi.reset();
+        self.gather.reset();
         self.sysex.reset();
         self.living.clear();
+        self.starts = None;
         self.queue.clear();
         self.taken = 0;
         self.given = 0;
@@ -458,46 +480,48 @@ impl Hands {
         self.changed.contains(&true) || self.living.has_changed()
     }
 
-    /// An expression of notes.
+    /// An expression of notes, which each of them takes for itself, beside what else it has.
     fn express(&mut self, notes: Notes, expression: Expression, value: f64) {
-        if !value.is_finite() {
-            return;
-        }
-        for place in 0..self.living.places() {
-            if let Some(live) = self.living.at_mut(place)
-                && live.note.named(&notes)
-            {
-                live.express(expression, value);
-            }
-        }
-        let Some(place) = moves(expression) else {
-            self.push(if expression == Expression::Volume {
-                Kind::Volume { notes, volume: value }
-            } else {
-                Kind::PerNote { notes, keys: value }
+        if value.is_finite() {
+            self.move_notes(notes, |live| {
+                live.own.express(expression, value);
+                Some(expression)
             });
-            return;
-        };
-        let Some(controller) = self.movers[place] else {
-            return;
-        };
-        if self.movers.iter().filter(|&&mover| mover == Some(controller)).count() == 1 {
-            self.push(Kind::NoteController {
-                notes,
-                controller,
-                position: value,
-            });
-            return;
         }
-        // Two that move one controller add, note by note.
+    }
+
+    /// Has each of the notes that an event names take what `moved` gives it, and the engine what
+    /// then moves by the expression that it names, where it names one.
+    fn move_notes(&mut self, notes: Notes, moved: impl Fn(&mut Live) -> Option<Expression>) {
         for place in 0..self.living.places() {
-            let Some(live) = self.living.at(place).filter(|live| live.note.named(&notes)) else {
+            let Some(live) = self.living.at_mut(place).filter(|live| live.note.named(&notes)) else {
                 continue;
             };
-            let kind = Kind::NoteController {
-                notes: alone(&live.note),
-                controller,
-                position: positions(self.movers, live.moving)[controller.index()],
+            let Some(expression) = moved(live) else {
+                continue;
+            };
+            let (notes, own) = (alone(&live.note), live.own);
+            let kind = match (expression, moves(expression), own.pitch) {
+                (Expression::Volume, ..) => Kind::Volume {
+                    notes,
+                    volume: own.volume,
+                },
+                (_, None, Some(pitch)) => Kind::Pitch {
+                    notes,
+                    pitch,
+                    keys: own.keys,
+                },
+                (_, None, None) => Kind::PerNote { notes, keys: own.keys },
+                (_, Some(place), _) => {
+                    let Some(controller) = self.movers[place] else {
+                        continue;
+                    };
+                    Kind::NoteController {
+                        notes,
+                        controller,
+                        position: positions(self.movers, own.moving)[controller.index()],
+                    }
+                }
             };
             self.push(kind);
         }
@@ -592,16 +616,35 @@ impl Playing<'_> {
                 Some(notes) => self.hands.modulate_notes(parameter, notes, amount),
                 None => self.hands.modulate(parameter, amount),
             },
-            Message::Midi { group, bytes } => self.take_midi(group, bytes),
+            Message::Midi { group, bytes } => self.take_midi(|midi, act| midi.take(group, bytes, act)),
+            Message::Packet(packet) => self.take_packet(packet),
             Message::Sysex { group, bytes } => self.take_sysex(group, bytes),
         }
     }
 
-    /// Takes a message of MIDI 1.0's.
-    fn take_midi(&mut self, group: u8, bytes: [u8; 3]) {
+    /// Takes a packet of MIDI 2.0's: a message of either protocol's channels, or a part of a
+    /// system-exclusive one, of which the last has the whole of it taken.
+    fn take_packet(&mut self, packet: [u32; 4]) {
+        // It is put back as it was, whose memory it holds.
+        let mut gather = core::mem::take(&mut self.hands.gather);
+        if let Some((group, bytes)) = gather.take(packet) {
+            self.take_sysex(group, bytes);
+        }
+        self.hands.gather = gather;
+        let [head, data, ..] = packet;
+        let [first, bytes @ ..] = head.to_be_bytes();
+        match first >> 4 {
+            0x2 => self.take_midi(|midi, act| midi.take(first & 15, bytes, act)),
+            0x4 => self.take_midi(|midi, act| midi.take_wide([head, data], act)),
+            _ => {}
+        }
+    }
+
+    /// Takes a message of a channel's, which `take` has the decoder read.
+    fn take_midi(&mut self, take: impl FnOnce(&mut Midi, &mut dyn FnMut(Act))) {
         let Hands { midi, acts, .. } = &mut *self.hands;
         acts.clear();
-        midi.take(group, bytes, &mut |act| {
+        take(midi, &mut |act| {
             debug_assert!(acts.len() < acts.capacity(), "{act:?}");
             if acts.len() < acts.capacity() {
                 acts.push(act);
@@ -610,6 +653,29 @@ impl Playing<'_> {
         for index in 0..self.hands.acts.len() {
             match self.hands.acts[index] {
                 Act::Event(kind) => self.hands.push(kind),
+                Act::Starts { pitch } => self.hands.starts = Some(pitch),
+                Act::Express {
+                    notes,
+                    expression,
+                    value,
+                } => self.hands.move_notes(notes, |live| {
+                    if live.detached {
+                        return None;
+                    }
+                    live.own.express(expression, value);
+                    Some(expression)
+                }),
+                Act::Pitch { notes, pitch } => self.hands.move_notes(notes, |live| {
+                    if live.detached {
+                        return None;
+                    }
+                    live.own.pitch = Some(pitch);
+                    Some(Expression::Tuning)
+                }),
+                Act::Detach { notes } => self.hands.move_notes(notes, |live| {
+                    live.detached = true;
+                    None
+                }),
                 Act::Set {
                     channel,
                     own,
@@ -690,7 +756,9 @@ impl Playing<'_> {
     /// its start (MATH §0.3).
     fn start(&mut self, note: Played) {
         self.hands.given = self.hands.given.saturating_add(1);
-        let Some(place) = self.hands.living.begin(note) else {
+        let mut own = self.hands.midi.held(&note);
+        own.pitch = self.hands.starts.take().or(own.pitch);
+        let Some(place) = self.hands.living.begin(note, own) else {
             return;
         };
         for message in self.next..self.end {
@@ -701,7 +769,7 @@ impl Playing<'_> {
                     value,
                 }) if value.is_finite() && note.named(&notes) => {
                     if let Some(live) = self.hands.living.at_mut(place) {
-                        live.express(expression, value);
+                        live.own.express(expression, value);
                     }
                 }
                 Some(Message::Modulate {
@@ -778,8 +846,13 @@ impl Player for Playing<'_> {
         let hands = &mut *self.hands;
         let place = hands.living.place(note);
         let live = place.and_then(|place| hands.living.at(place));
-        let (mut keys, volume) = live.map_or((0.0, 1.0), |live| (live.keys, live.volume));
-        let mut positions = live.map_or([0.0; 4], |live| positions(hands.movers, live.moving));
+        let Expressed {
+            moving,
+            mut keys,
+            volume,
+            ..
+        } = live.map_or(Expressed::REST, |live| live.own);
+        let mut positions = positions(hands.movers, moving);
         if let Some(touch) = hands.midi.touch(note.id) {
             keys += touch.keys;
             for (position, touched) in positions.iter_mut().zip(touch.positions) {
@@ -801,6 +874,11 @@ impl Player for Playing<'_> {
         }
     }
 
+    fn pitch(&mut self, note: &Played) -> Option<f64> {
+        let living = &self.hands.living;
+        living.at(living.place(note)?)?.own.pitch
+    }
+
     fn ended(&mut self, ended: Ended) {
         self.hands.living.end(&ended.note);
         self.output.ended(self.from.saturating_add(ended.offset), &ended.note);
@@ -814,23 +892,29 @@ impl Player for Playing<'_> {
 /// Whether a message changes values alone, after which others may come before the engine has to
 /// have what changed: not one that starts, releases or chokes a note.
 fn changes_values_alone(message: &Message<'_>) -> bool {
+    // Notes' starts and releases, and the modes, of either protocol's.
+    let alone = |status: u8, number: u8| match status >> 4 {
+        0x8 | 0x9 => false,
+        0xb => number < 120,
+        _ => true,
+    };
     match message {
         Message::NoteOn { .. } | Message::NoteOff(_) | Message::Choke(_) => false,
         Message::Midi {
             bytes: [status, number, _],
             ..
-        } => match status >> 4 {
-            0x8 | 0x9 => false,
-            0xb => *number < 120,
-            _ => true,
-        },
+        } => alone(*status, *number),
+        Message::Packet([head, ..]) => {
+            let [first, status, number, _] = head.to_be_bytes();
+            !matches!(first >> 4, 0x2 | 0x4) || alone(status, number)
+        }
         Message::Expression { .. } | Message::Set { .. } | Message::Modulate { .. } | Message::Sysex { .. } => true,
     }
 }
 
 /// The positions of the four controllers that a note's expressions give, those that move one
 /// controller added.
-fn positions(movers: [Option<Controller>; 4], moving: [f64; 4]) -> [f64; 4] {
+fn positions(movers: [Option<Controller>; MOVING.len()], moving: [f64; MOVING.len()]) -> [f64; 4] {
     let mut positions = [0.0; 4];
     for (mover, position) in movers.into_iter().zip(moving) {
         if let Some(controller) = mover {
@@ -840,12 +924,10 @@ fn positions(movers: [Option<Controller>; 4], moving: [f64; 4]) -> [f64; 4] {
     positions
 }
 
-/// What names a note, and any other of its channel and key where neither has an identifier.
+/// What names a note, and no other.
 const fn alone(note: &Played) -> Notes {
     Notes {
-        channel: Some(note.channel),
-        key: Some(note.key),
-        id: note.id,
-        down: false,
+        place: Some(note.place),
+        ..Notes::ALL
     }
 }

@@ -74,6 +74,27 @@ const fn sysex(bytes: &[u8]) -> Message<'_> {
     Message::Sysex { group: 0, bytes }
 }
 
+/// The packets of MIDI 2.0's in which a group's system-exclusive message comes.
+fn packets(group: u8, message: &[u8]) -> Vec<Message<'static>> {
+    let bytes = &message[1..message.len() - 1];
+    let count = bytes.len().div_ceil(6);
+    let packet = |(n, chunk): (usize, &[u8])| {
+        let role = match (n == 0, n + 1 == count) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, false) => 2,
+            (false, true) => 3,
+        };
+        let mut packet = [0; 8];
+        packet[0] = 0x30 | group;
+        packet[1] = role << 4 | u8::try_from(chunk.len()).expect("a few bytes");
+        packet[2..2 + chunk.len()].copy_from_slice(chunk);
+        let [one, other] = [0, 4].map(|from| core::array::from_fn(|at| packet[from + at]));
+        Message::Packet([u32::from_be_bytes(one), u32::from_be_bytes(other), 0, 0])
+    };
+    bytes.chunks(6).enumerate().map(packet).collect()
+}
+
 /// A note's start on the first channel.
 fn on(number: u8) -> Message<'static> {
     Message::NoteOn {
@@ -561,6 +582,58 @@ fn answers_come_in_the_order_of_their_requests() {
 }
 
 #[test]
+fn a_message_that_comes_in_packets_is_read_once_it_is_whole() {
+    let plugin = Plugin::new();
+    plugin.activate(RATE).expect("an active plugin");
+    // A request in the second group, whose packets come in three calls, one of them without
+    // samples, among those of a parameter's change in the first.
+    let request = syx::write_request(
+        channel(3),
+        Requested::Universal {
+            classification: UniversalName::new(*b"LM  ").expect("a name"),
+            format: UniversalName::new(*b"FKSYE ").expect("a name"),
+        },
+    );
+    let change = [0xf0, 0x43, 0x10, 0x00, 0x00, 120, 0xf7];
+    let asked = packets(1, &request);
+    assert!(asked.len() > 2, "{asked:?}");
+    let mut parts = asked.iter().map(|&packet| [(0, packet)]);
+    let (_, _, status) = block(&plugin, &parts.next().expect("the first"), 16);
+    assert!(!status.attend, "nothing whole yet");
+    let status = plugin.flush(&&parts.next().expect("the second")[..]).expect("a flush");
+    assert!(!status.attend);
+    let changed: Vec<(u32, Message<'_>)> = packets(0, &change).into_iter().map(|packet| (3, packet)).collect();
+    let (_, _, status) = block(&plugin, &changed, 16);
+    assert!(status.attend);
+    // What the reader says of the change shows that it was read, and what the request asks for
+    // the patch does not have.
+    assert_eq!(plugin.attend().expect("a word").reports.len(), 1);
+    assert_eq!(plugin.value(named("voice.op6.eg.rate.1")), Some(120.0));
+    let rest: Vec<(u32, Message<'_>)> = parts.flatten().collect();
+    let (_, _, status) = block(&plugin, &rest, 16);
+    assert!(status.attend);
+    assert_eq!(plugin.attend().expect("a word").asks, []);
+    // A voice's request is answered, to the group that asked.
+    let request = syx::write_request(channel(3), Requested::Voice);
+    let ask: Vec<(u32, Message<'_>)> = packets(1, &request).into_iter().map(|packet| (0, packet)).collect();
+    block(&plugin, &ask, 16);
+    assert_eq!(plugin.attend().expect("a word").asks, [Ask::Process]);
+    let (_, sent, _) = block(&plugin, &[], 16);
+    let [(0, 1, bytes)] = &sent.messages[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(bytes.len(), 163);
+    // One that has begun is forgotten with a reset.
+    let voice = syx::write_voice(&voices()[0], channel(0), Export::default()).0;
+    let dump: Vec<(u32, Message<'_>)> = packets(0, &voice).into_iter().map(|packet| (0, packet)).collect();
+    let (first, last) = dump.split_at(dump.len() / 2);
+    block(&plugin, first, 16);
+    plugin.reset().expect("an active plugin");
+    let (_, _, status) = block(&plugin, last, 16);
+    assert!(!status.attend);
+}
+
+#[test]
 fn a_text_that_is_no_state_changes_nothing() {
     let plugin = Plugin::new();
     let before = plugin.save();
@@ -784,6 +857,13 @@ fn what_the_reader_finds_is_reported_and_what_finds_no_room_is_counted() {
     assert_eq!(
         reports(),
         ["2 system-exclusive messages passed by unread: more than `syx.report_bytes` came at once"]
+    );
+    // One that comes in packets is put together in as much room, and not read without it.
+    let long: Vec<(u32, Message<'_>)> = packets(0, &voice).into_iter().map(|packet| (0, packet)).collect();
+    block(&plugin, &long, 16);
+    assert_eq!(
+        reports(),
+        ["1 system-exclusive messages passed by unread: more than `syx.report_bytes` came at once"]
     );
     // What they do is done all the same, and there is room again.
     assert_eq!(plugin.value(named("voice.op6.eg.rate.1")), Some(120.0));

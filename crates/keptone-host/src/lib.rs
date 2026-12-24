@@ -13,8 +13,10 @@
 //! §16):
 //!
 //! - [`io`]: what a host and the processor say to each other in a block;
-//! - [`midi`]: MIDI 1.0's messages and MPE's zones, as events of the engine's and changes of
-//!   the parts' parameters;
+//! - [`midi`]: the messages of MIDI 1.0 and of MIDI 2.0 and MPE's zones, as events of the
+//!   engine's and changes of the parts' parameters;
+//! - [`packets`]: the system-exclusive messages that come in packets of MIDI 2.0's, put
+//!   together;
 //! - [`parameters`]: the parameters that a host sees, their identifiers, names, ranges and
 //!   texts, and what a value beyond its scale is to a host;
 //! - [`plugin`]: the two halves that a format's plugin holds, the main thread's and the audio
@@ -34,6 +36,7 @@ mod answers;
 pub mod io;
 mod living;
 pub mod midi;
+pub mod packets;
 pub mod parameters;
 pub mod plugin;
 pub mod processor;

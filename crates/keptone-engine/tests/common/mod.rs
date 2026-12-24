@@ -80,11 +80,11 @@ pub fn changes() -> u64 {
 }
 
 /// Whoever gives an engine its events and answers for what its notes have of their own
-/// ([`Player`]): it knows each note from its start to its end, keeps the per-note pitch,
-/// the positions and the volume that the events give the note, whether a voice plays it or
-/// not, and the patches of its own that a test gives it, a part's each, and splits a render
-/// at the samples of its events, so that what comes at a note's sample belongs to its start
-/// (docs/MATH.md §0.3).
+/// ([`Player`]): it knows each note from its start to its end, keeps the pitch in the place
+/// of its key's, the per-note pitch, the positions and the volume that the events give the
+/// note, whether a voice plays it or not, and the patches of its own that a test gives it, a
+/// part's each, and splits a render at the samples of its events, so that what comes at a
+/// note's sample belongs to its start (docs/MATH.md §0.3).
 #[derive(Default, Clone)]
 pub struct Host {
     /// The notes that have not ended.
@@ -93,6 +93,8 @@ pub struct Host {
     given: u64,
     /// The parts and the places of the notes that the engine has asked for.
     pub asked: Vec<(usize, u64)>,
+    /// The pitches that notes start with in the place of their keys', by their identifiers.
+    pub pitches: Vec<(u64, f64)>,
     /// The tunings that its [`Kind::Tuning`] events put in the engine's place, in their
     /// order, each of which leaves the one before it at the end.
     pub tunings: Vec<Tuning>,
@@ -115,6 +117,8 @@ pub const CONTROLLERS: [Controller; 4] = [
 struct Kept {
     /// The note.
     note: Played,
+    /// Its pitch in the place of its key's.
+    pitch: Option<f64>,
     /// Its per-note pitch.
     keys: f64,
     /// Its positions of the controllers.
@@ -139,6 +143,10 @@ impl Player for Host {
             volume: kept.volume,
             patch: kept.patches.iter().find(|(of, _)| *of == part).map(|(_, patch)| patch),
         }
+    }
+
+    fn pitch(&mut self, note: &Played) -> Option<f64> {
+        self.notes.iter().find(|kept| kept.note == *note).expect("a note").pitch
     }
 
     fn ended(&mut self, ended: Ended) {
@@ -219,7 +227,9 @@ impl Host {
     fn take(&mut self, kind: &Kind) {
         match *kind {
             Kind::NoteOn { channel, key, id, .. } => {
+                let given = self.pitches.iter().find(|&&(of, _)| Some(of) == id);
                 self.notes.push(Kept {
+                    pitch: given.map(|&(_, pitch)| pitch),
                     note: Played {
                         channel,
                         key,
@@ -236,6 +246,11 @@ impl Host {
             Kind::PerNote { ref notes, keys } => {
                 for kept in self.notes.iter_mut().filter(|kept| kept.note.named(notes)) {
                     kept.keys = keys;
+                }
+            }
+            Kind::Pitch { ref notes, pitch, keys } => {
+                for kept in self.notes.iter_mut().filter(|kept| kept.note.named(notes)) {
+                    (kept.pitch, kept.keys) = (Some(pitch), keys);
                 }
             }
             Kind::NoteController {

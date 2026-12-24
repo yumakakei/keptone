@@ -144,7 +144,8 @@ fn plays(engine: &Engine, slot: usize) -> bool {
 fn an_event_reaches_the_notes_that_have_all_that_it_names() {
     // Eight notes on two channels and two keys, each twice, with identifiers of their own,
     // and four without identifiers: every event that names a channel or none, a key or
-    // none, and an identifier or none, reaches those that have what it names and no other.
+    // none, an identifier or none, and a place or none, reaches those that have what it
+    // names and no other.
     let layered: Vec<(u8, u8, Option<u64>)> = (0..8_u8)
         .map(|n| (n & 1, 60 + (n & 2), Some(u64::from(n >> 2) + 1)))
         .collect();
@@ -162,11 +163,14 @@ fn an_event_reaches_the_notes_that_have_all_that_it_names() {
         assert!((0..notes.len()).all(|slot| plays(&engine, slot) && voice(&engine, slot).held()));
         for channel in [None, Some(0), Some(1), Some(2)] {
             for number in [None, Some(60), Some(62), Some(64)] {
-                for id in [None, Some(1), Some(2), Some(3)] {
+                let identifiers = [None, Some(1), Some(2), Some(3)];
+                let naming = identifiers.map(|id| [None, Some(0), Some(3), Some(9)].map(|place| (id, place)));
+                for (id, place) in naming.into_iter().flatten() {
                     let named = Notes {
                         channel,
                         key: number.map(key),
                         id,
+                        place,
                         down: false,
                     };
                     let events = [
@@ -185,7 +189,8 @@ fn an_event_reaches_the_notes_that_have_all_that_it_names() {
                     for (slot, &(of, at, with)) in notes.iter().enumerate() {
                         let has = channel.is_none_or(|channel| channel == of)
                             && number.is_none_or(|number| number == at)
-                            && (id.is_none() || id == with);
+                            && (id.is_none() || id == with)
+                            && place.is_none_or(|place| usize::try_from(place) == Ok(slot));
                         reached += usize::from(has);
                         let label = format!("{named:?}, {of}, {at}, {with:?}");
                         assert_eq!(!voice(&after[0], slot).held(), has, "{label}");
@@ -197,8 +202,9 @@ fn an_event_reaches_the_notes_that_have_all_that_it_names() {
             }
         }
     }
-    // Each of the eight by eight filters of the sixty-four, and each of the four by four.
-    assert_eq!(reached, 8 * 8 + 4 * 4);
+    // Each of the eight by eight filters of the sixty-four, and each of the four by four; and
+    // the two that a place names by those that it has.
+    assert_eq!(reached, 8 * 8 + 4 * 4 + 2 * 8 + 2 * 4);
 }
 
 #[test]

@@ -56,7 +56,7 @@ use keptone_model::dx7ii::Index;
 use keptone_model::part;
 use keptone_model::settings::Settings;
 
-use crate::binary64::{finite, same};
+use crate::binary64::{finite, floor_count, same};
 use crate::compile::{CompiledController, CompiledFunction, CompiledPart, CompiledPatch};
 use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control::{self, Limited, Source};
@@ -209,6 +209,17 @@ pub enum Kind {
         /// The pitch, in keys.
         keys: f64,
     },
+    /// The pitch that notes have in the place of their keys' from here on (§2.1), and their
+    /// per-note pitch beside it: their voices' kₙₒₜₑ is what takes them from where their keys
+    /// lie to there, and so many keys more.
+    Pitch {
+        /// The notes.
+        notes: Notes,
+        /// The pitch, in octaves as the tuning gives a key's, log₂ of a frequency in hertz.
+        pitch: f64,
+        /// The per-note pitch, in keys.
+        keys: f64,
+    },
     /// The notes' own position of a controller, from 0 at rest to 1 at its far end, which
     /// adds to their part's (§7.1).
     NoteController {
@@ -278,9 +289,10 @@ impl Kind {
     /// channel none of a part that does not receive it.
     fn reaches(&self, part: usize, compiled: &CompiledPart, slot: &Slot) -> bool {
         match self {
-            Self::PerNote { notes, .. } | Self::NoteController { notes, .. } | Self::Volume { notes, .. } => {
-                slot.named(notes)
-            }
+            Self::PerNote { notes, .. }
+            | Self::Pitch { notes, .. }
+            | Self::NoteController { notes, .. }
+            | Self::Volume { notes, .. } => slot.named(notes),
             Self::Modulation { part: of, notes } => *of == part && slot.named(notes),
             Self::Controller { to, .. } | Self::Bend { to, .. } => to.reaches(part, compiled),
             // The gains act after the filters, where no residual reaches.
@@ -308,8 +320,8 @@ pub struct Event {
 }
 
 /// The notes that an event names (MATH §13.2): those of a channel, of a key and of an
-/// identifier, each where it gives one; every note where it gives none; or of these those
-/// alone whose keys are down.
+/// identifier, each where it gives one, or the one of a place; every note where it gives
+/// none; or of these those alone whose keys are down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Notes {
     /// Their channel.
@@ -318,6 +330,8 @@ pub struct Notes {
     pub key: Option<Key>,
     /// Their identifier.
     pub id: Option<u64>,
+    /// The place of the one that they are ([`Played::place`]).
+    pub place: Option<u64>,
     /// Whether they are those alone whose keys are down, as a message of an MPE zone's
     /// member channel means them (DESIGN §7.5): not one that has been released, though the
     /// pedal holds it or its release sounds.
@@ -330,6 +344,7 @@ impl Notes {
         channel: None,
         key: None,
         id: None,
+        place: None,
         down: false,
     };
 
@@ -421,6 +436,16 @@ pub trait Player {
         Own::NONE
     }
 
+    /// The pitch that a note has in the place of its key's (MATH §2.1), in octaves as the
+    /// tuning gives a key's, log₂ of a frequency in hertz: the note then sounds as one of the
+    /// key at which the tuning has it, whatever its own key says, which only names it; none
+    /// where it sounds at its key. The engine asks as the note begins, and as a mono part goes
+    /// back to it.
+    fn pitch(&mut self, note: &Played) -> Option<f64> {
+        let _ = note;
+        None
+    }
+
     /// The end of a note (MATH §13.3).
     fn ended(&mut self, ended: Ended) {
         let _ = ended;
@@ -472,6 +497,7 @@ impl Played {
         notes.channel.is_none_or(|channel| channel == self.channel)
             && notes.key.is_none_or(|key| key == self.key)
             && (notes.id.is_none() || notes.id == self.id)
+            && notes.place.is_none_or(|place| place == self.place)
     }
 
     /// Whether two notes are one key pressed again: those of one channel and one key,
@@ -1021,9 +1047,9 @@ impl Controls {
 
     /// A key after a patch's transposition and the part's note shift, in the tuning (MATH
     /// §2.1), as its voices take it.
-    fn place<'t>(&self, key: u8, transpose: f64, configuration: &Configuration, tuning: &'t Tuning) -> Place<'t> {
+    fn place<'t>(&self, key: f64, transpose: f64, configuration: &Configuration, tuning: &'t Tuning) -> Place<'t> {
         let key = transposed_key(
-            f64::from(key),
+            key,
             transpose,
             self.compiled.note_shift,
             configuration.transpose_octave,
@@ -1096,18 +1122,11 @@ impl Clone for Mono {
 }
 
 impl Mono {
-    /// The key that sounds after a release while keys are held (MATH §7.3):
-    /// the highest of them where the legato goes up, the last pressed of equal
-    /// keys, and the lowest where it goes down, the first pressed of equal
-    /// keys, as the firmware's comparisons, at or above and below, take its
-    /// keys in order; the last pressed where no direction is set.
-    fn after_release(&self) -> Option<HeldKey> {
-        let key = |held: &&HeldKey| held.note.key;
-        match self.up {
-            Some(true) => self.keys.iter().max_by_key(key).copied(),
-            Some(false) => self.keys.iter().min_by_key(key).copied(),
-            None => self.keys.last().copied(),
-        }
+    /// Whether a key goes before another by the legato's direction (MATH §7.3), as the
+    /// firmware compares them: at or above it where the legato goes up, below it where it goes
+    /// down, and always where no direction is set.
+    fn prefers(&self, key: f64, other: f64) -> bool {
+        self.up.is_none_or(|up| if up { key >= other } else { key < other })
     }
 }
 
@@ -1360,6 +1379,12 @@ impl PartState {
     fn playing(&self) -> usize {
         self.slots.iter().filter(|slot| slot.playing()).count()
     }
+}
+
+/// The whole key nearest to the one at which a note sounds, by which a part's range of keys and
+/// its key filter take it (MATH §13.5).
+fn nearest(key: f64) -> u8 {
+    u8::try_from(floor_count((key + 0.5).clamp(0.0, 127.0))).unwrap_or(0)
 }
 
 /// The glide of a part's portamento at an instant from so many keys from a note's key (MATH
@@ -2120,7 +2145,8 @@ impl Engine {
                     }
                 }
             }
-            Kind::PerNote { ref notes, keys } => self.pitch_notes(notes, keys),
+            Kind::PerNote { ref notes, keys } => self.pitch_notes(notes, None, keys),
+            Kind::Pitch { ref notes, pitch, keys } => self.pitch_notes(notes, Some(pitch), keys),
             Kind::NoteController {
                 ref notes,
                 controller,
@@ -2165,13 +2191,23 @@ impl Engine {
     /// which its key has a pitch (§2.1), in the order of the parts; one that none has taken
     /// ends there.
     fn start_note(&mut self, note: Played, velocity: f64, at: Instant, caller: &mut Caller<'_>) {
+        let key = self.key(&note, caller);
         for part in 0..self.parts.len() {
-            let takes = self.parts[part].controls.compiled.takes(note.channel, note.key.get());
+            let takes = self.parts[part].controls.compiled.takes(note.channel, nearest(key));
             if takes && self.sounds(part, &note, caller) {
-                self.note_on(part, note, velocity, at, caller);
+                self.note_on(part, (note, key), velocity, at, caller);
             }
         }
         self.over(note, caller);
+    }
+
+    /// The key at which a note sounds, before a part's transposition (MATH §2.1): its own, or
+    /// the one at which the tuning has the pitch that it has in the place of its key's
+    /// ([`Player::pitch`]).
+    fn key(&self, note: &Played, caller: &mut Caller<'_>) -> f64 {
+        let own = || f64::from(note.key.get());
+        let pitch = caller.player.pitch(note);
+        pitch.map_or_else(own, |pitch| self.shared.tuning.key(pitch))
     }
 
     /// The release of the notes that an event names (MATH §4.5, §7.3), those of them whose
@@ -2207,8 +2243,9 @@ impl Engine {
     }
 
     /// The per-note pitch, in keys, of the notes that an event names (MATH §2.4), of the
-    /// voices that play them.
-    fn pitch_notes(&mut self, notes: &Notes, keys: f64) {
+    /// voices that play them, from their own keys or from a pitch in the place of those
+    /// (§2.1).
+    fn pitch_notes(&mut self, notes: &Notes, pitch: Option<f64>, keys: f64) {
         let Self {
             configuration,
             shared,
@@ -2223,7 +2260,12 @@ impl Engine {
             slots.each(|_, slot| {
                 if slot.named(notes) {
                     let (voice, context) = slot.voiced(&context);
-                    voice.set_per_note(keys, &context);
+                    let from = |pitch: f64| {
+                        let key = voice.note().map_or(0.0, |note| note.key);
+                        12.0 * finite(pitch - context.tuning.pitch(key))
+                    };
+                    let moved = pitch.map_or(0.0, from);
+                    voice.set_per_note(finite(moved + keys), &context);
                 }
             });
         }
@@ -2315,13 +2357,15 @@ impl Engine {
     }
 
     /// Whether a note sounds in a part (MATH §2.1): where the tuning gives its key after
-    /// transposition a pitch, or that key lies between two.
+    /// transposition a pitch, or that key lies between two, or the note has a pitch of its
+    /// own.
     fn sounds(&self, part: usize, note: &Played, caller: &mut Caller<'_>) -> bool {
         let tuning = &self.shared.tuning;
-        tuning.full() || {
+        tuning.full() || caller.player.pitch(note).is_some() || {
             let transpose = self.transpose(part, &caller.player.own(part, note));
             let controls = &self.parts[part].controls;
-            let place = controls.place(note.key.get(), transpose, &self.configuration, tuning);
+            let key = f64::from(note.key.get());
+            let place = controls.place(key, transpose, &self.configuration, tuning);
             tuning.sounds(place.key())
         }
     }
@@ -2396,9 +2440,16 @@ impl Engine {
     /// under `voice.retrigger = same-voice`, the one that started last where
     /// there are several, and under `new-voice` releases it if its key was still
     /// down and takes a voice as any note does.
-    fn note_on(&mut self, part: usize, note: Played, velocity: f64, at: Instant, caller: &mut Caller<'_>) {
+    fn note_on(
+        &mut self,
+        part: usize,
+        (note, key): (Played, f64),
+        velocity: f64,
+        at: Instant,
+        caller: &mut Caller<'_>,
+    ) {
         if self.parts[part].controls.compiled.patch.function.mono {
-            self.mono_on(part, note, velocity, at, caller);
+            self.mono_on(part, (note, key), velocity, at, caller);
             return;
         }
         let again = {
@@ -2419,8 +2470,8 @@ impl Engine {
         };
         if let Some(slot) = slot {
             let own = caller.player.own(part, &note);
-            let portamento = self.poly_glide(part, slot, note.key.get(), self.transpose(part, &own), at);
-            let before = self.start(part, slot, note, velocity, at, portamento, &own);
+            let portamento = self.poly_glide(part, slot, key, self.transpose(part, &own), at);
+            let before = self.start(part, slot, (note, key), velocity, at, portamento, &own);
             if let Some(before) = before {
                 self.over(before, caller);
             }
@@ -2440,7 +2491,7 @@ impl Engine {
     /// whether the pedal holds it, it releases or it is silent, gliding from
     /// where it is to the note's pitch. None otherwise, nor from a part or a
     /// slot that has had no note.
-    fn poly_glide(&mut self, part: usize, slot: usize, key: u8, transpose: f64, at: Instant) -> Portamento {
+    fn poly_glide(&mut self, part: usize, slot: usize, key: f64, transpose: f64, at: Instant) -> Portamento {
         let Self {
             configuration,
             shared,
@@ -2473,7 +2524,7 @@ impl Engine {
                 let (voice, context) = held.voiced(&context);
                 let target = controls.place(key, context.patch.transpose, configuration, tuning);
                 let portamento = moved(function, configuration, at, voice, &context, target);
-                voice.retarget(at, f64::from(key), None, portamento, &context);
+                voice.retarget(at, key, None, portamento, &context);
             }
         }
         let slot = &slots[slot];
@@ -2489,31 +2540,51 @@ impl Engine {
     /// sounds; a further key sounds where it lies at or above the sounding one
     /// while the legato goes up, and below it while it goes down; each change
     /// of the sounding key while keys are held a legato, without a key event.
-    fn mono_on(&mut self, part: usize, note: Played, velocity: f64, at: Instant, caller: &mut Caller<'_>) {
+    fn mono_on(
+        &mut self,
+        part: usize,
+        (note, key): (Played, f64),
+        velocity: f64,
+        at: Instant,
+        caller: &mut Caller<'_>,
+    ) {
         self.mono_let_go(part, |held| held.again(&note), caller);
         let mono = &mut self.parts[part].mono;
         if mono.keys.len() < mono.keys.capacity() {
             mono.keys.push(HeldKey { note, velocity });
         }
-        let sounds = match mono.keys.len() {
-            0 | 1 => {
-                mono.up = None;
-                true
-            }
-            2 => {
-                let first = mono.keys[0].note.key;
-                mono.up = Some(note.key >= first);
-                true
-            }
-            _ => mono.sounding.is_none_or(|sounding| match mono.up {
-                Some(true) => note.key >= sounding.key,
-                Some(false) => note.key < sounding.key,
-                None => true,
-            }),
+        let (count, sounding) = (mono.keys.len(), mono.sounding);
+        let sounds = if count < 3 {
+            // The first has no direction, and the second sets it.
+            let first = mono.keys.first().map(|held| held.note).filter(|_| count == 2);
+            let up = first.map(|first| key >= self.key(&first, caller));
+            self.parts[part].mono.up = up;
+            true
+        } else {
+            sounding.is_none_or(|sounding| {
+                let sounding = self.key(&sounding, caller);
+                self.parts[part].mono.prefers(key, sounding)
+            })
         };
         if sounds {
             self.mono_sound(part, note, at, caller);
         }
+    }
+
+    /// The key that sounds after a release while a mono part holds keys (MATH §7.3): the
+    /// highest of them where the legato goes up, the last pressed of equal keys, and the lowest
+    /// where it goes down, the first pressed of equal keys; the last pressed where no direction
+    /// is set ([`Mono::prefers`]).
+    fn mono_next(&self, part: usize, caller: &mut Caller<'_>) -> Option<Played> {
+        let mono = &self.parts[part].mono;
+        let mut next: Option<(Played, f64)> = None;
+        for held in &mono.keys {
+            let key = self.key(&held.note, caller);
+            if next.is_none_or(|(_, before)| mono.prefers(key, before)) {
+                next = Some((held.note, key));
+            }
+        }
+        next.map(|(note, _)| note)
     }
 
     /// Lets go of the keys of a mono part whose notes `goes` picks; whether there were
@@ -2543,11 +2614,11 @@ impl Engine {
     fn mono_off(&mut self, part: usize, notes: &Notes, choked: bool, at: Instant, caller: &mut Caller<'_>) {
         let gone = self.mono_let_go(part, |held| held.named(notes), caller);
         while gone
-            && let Some(next) = self.parts[part].mono.after_release()
-            && self.parts[part].mono.sounding != Some(next.note)
-            && !self.sounds(part, &next.note, caller)
+            && let Some(next) = self.mono_next(part, caller)
+            && self.parts[part].mono.sounding != Some(next)
+            && !self.sounds(part, &next, caller)
         {
-            self.mono_let_go(part, |held| *held == next.note, caller);
+            self.mono_let_go(part, |held| *held == next, caller);
         }
         let mono = &mut self.parts[part].mono;
         if mono.keys.is_empty() {
@@ -2557,10 +2628,10 @@ impl Engine {
             return;
         }
         if gone
-            && let Some(next) = mono.after_release()
-            && mono.sounding != Some(next.note)
+            && let Some(next) = self.mono_next(part, caller)
+            && self.parts[part].mono.sounding != Some(next)
         {
-            self.mono_sound(part, next.note, at, caller);
+            self.mono_sound(part, next, at, caller);
         }
     }
 
@@ -2579,18 +2650,18 @@ impl Engine {
         else {
             return;
         };
+        let key = self.key(&note, caller);
         if !self.parts[part].slots[0].playing() || !self.parts[part].slots[0].down {
             let Some(slot) = self.mono_slot(part, at) else {
                 return;
             };
             let own = caller.player.own(part, &note);
-            let portamento = self.mono_glide(part, note.key.get(), self.transpose(part, &own), true, at);
-            let before = self.start(part, slot, note, held.velocity, at, portamento, &own);
+            let portamento = self.mono_glide(part, key, self.transpose(part, &own), true, at);
+            let before = self.start(part, slot, (note, key), held.velocity, at, portamento, &own);
             if let Some(before) = before {
                 self.over(before, caller);
             }
         } else {
-            let key = note.key.get();
             let own = caller.player.own(part, &note);
             let portamento = self.mono_glide(part, key, self.transpose(part, &own), false, at);
             let Self {
@@ -2611,7 +2682,7 @@ impl Engine {
                 first.settle(controls);
                 first.voice.set_volume(own.volume);
                 let (voice, context) = first.voiced(&context);
-                voice.retarget(at, f64::from(key), Some(own.keys), portamento, &context);
+                voice.retarget(at, key, Some(own.keys), portamento, &context);
                 before = first.note.replace(note);
             }
             if let Some(before) = before {
@@ -2626,7 +2697,7 @@ impl Engine {
     /// last pitch, while the foot switch is on; a legato glides under fingered
     /// whatever the foot switch, and under full time while it is on. None at
     /// TIME 0 or below, nor from a voice that has had no note.
-    fn mono_glide(&self, part: usize, key: u8, transpose: f64, first: bool, at: Instant) -> Portamento {
+    fn mono_glide(&self, part: usize, key: f64, transpose: f64, first: bool, at: Instant) -> Portamento {
         let state = &self.parts[part];
         let controls = &state.controls;
         let function = &controls.compiled.patch.function;
@@ -2672,7 +2743,7 @@ impl Engine {
         &mut self,
         part: usize,
         slot: usize,
-        played: Played,
+        (played, key): (Played, f64),
         velocity: f64,
         at: Instant,
         portamento: Portamento,
@@ -2708,7 +2779,7 @@ impl Engine {
         held.settle(controls);
         held.voice.set_volume(own.volume);
         let note = Note {
-            key: f64::from(played.key.get()),
+            key,
             velocity,
             per_note: own.keys,
         };

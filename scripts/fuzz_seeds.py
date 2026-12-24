@@ -35,7 +35,8 @@ mapping, keys left unmapped and a mapping's integers past 64 bits.
 fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and docs/MATH.md §17 alone:
 the state that Keptone starts in, a state of random values in three parts and a memory of three voices, and a state of
 one part (state_seeds). fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number and the message's
-three, after four that say how the decoder starts (midi_seeds). The script writes the same bytes every time.
+three, or eight a packet of MIDI 2.0's, after four that say how the decoder starts (midi_seeds). The script writes the
+same bytes every time.
 """
 
 import sys
@@ -632,13 +633,37 @@ def state_seeds() -> dict[str, bytes]:
     }
 
 
+def packets_of(message: bytes, first: int) -> list[bytes]:
+    """The packets of a system-exclusive message [UMP], eight bytes each, whose first byte is one given."""
+    chunks = [message[at : at + 6] for at in range(1, len(message) - 1, 6)]
+    roles = [(0 if len(chunks) == 1 else 1) if at == 0 else 2 for at in range(len(chunks))]
+    roles[-1] = roles[-1] if len(chunks) == 1 else 3
+    pairs = zip(roles, chunks, strict=True)
+    return [bytes((first, role << 4 | len(chunk))) + chunk.ljust(6, b"\0") for role, chunk in pairs]
+
+
+def notes_of(first: int) -> list[bytes]:
+    """Channel messages of MIDI 2.0's [UMP], eight bytes each, whose first byte is one given: two notes on pitches of
+    their own, one that comes with its start, with every per-note message that Keptone reads; the channel's; a bank's
+    program, a range of the bends and a zone; and a key's management."""
+    messages = [(0x90, 3, 3, 0xC000_8100), (0x00, 90, 3, 0x7A80_0000), (0x90, 90, 0, 0x8000_0000)]
+    messages += [(0x00, 3, number, 0x9000_0000) for number in (1, 2, 7, 11, 74, 77)]
+    messages += [(0xA0, 90, 0, 0xFFFF_FFFF), (0x20, 0, 7, 0x1800_0000), (0x60, 90, 0, 0xB000_0000)]
+    messages += [(0x00, 90, 3, 0x7900_0000), (0xF0, 90, 2, 0), (0x60, 90, 0, 0), (0xF0, 90, 1, 0)]
+    messages += [(0xB0, 1, 0, 0x4000_0000), (0xD0, 0, 0, 0x4000_0000), (0xE0, 0, 0, 0xC000_0000)]
+    messages += [(0x20, 0, 0, 0x1A00_0000), (0xC0, 0, 1, 0x0100_0001), (0xB0, 121, 0, 0), (0x80, 3, 0, 0)]
+    messages += [(0x20, 0, 6, 0x0600_0000), (0x92, 64, 0, 0xFFFF_0000), (0xE2, 0, 0, 0), (0x82, 64, 0, 0)]
+    return [bytes((first, *message[:3])) + message[3].to_bytes(4) for message in messages]
+
+
 def midi_seeds() -> dict[str, bytes]:
     """The seeds of the midi target. Four bytes start each: the controllers that pressure and brightness move, 4 the
-    aftertouch and 2 the foot controller, and the member channels of the zones that the first group starts with; and
-    then four a message, its group and its three bytes. One has a channel's messages of every kind that Keptone reads:
-    notes, pressures, the controllers with their second bytes, the bend and its range, programs of banks, and the modes;
-    the other the zones that the examples of [MPE] configure, its example of a note's setup, and the note's
-    movements."""
+    aftertouch and 2 the foot controller, the first with the room for system-exclusive messages above it, and the member
+    channels of the zones that the first group starts with; and then four a message, its group and its three bytes, or
+    eight a packet. One has a channel's messages of every kind that Keptone reads: notes, pressures, the controllers
+    with their second bytes, the bend and its range, programs of banks, and the modes; one the zones that the examples
+    of [MPE] configure, its example of a note's setup, and the note's movements; and one MIDI 2.0's messages, with
+    system-exclusive ones of two groups between one another's packets."""
 
     def seed(members: tuple[int, int], group: int, messages: list[tuple[int, ...]]) -> bytes:
         body = [byte for message in messages for byte in (group, *message, 0)[:4]]
@@ -659,7 +684,14 @@ def midi_seeds() -> dict[str, bytes]:
             zones += registered(manager, 6, members)
         zones += [(0xE2, 0x2B, 0x41), (0xB2, 0x4A, 0x40), (0xD2, 0x00), (0x92, 0x3C, 0x38), (0xD2, 90), (0xE2, 0, 80)]
         zones += [*registered(2, 0, 24), (0xE0, 0, 0), (0x82, 0x3C, 0x00), (0xEF, 1, 1), (0xB2, 121, 0)]
-    return {"channel.bin": seed((0, 0), 1, channel), "zones.bin": seed((3, 0), 0, zones)}
+    first = packets_of(bytes((0xF0, *range(1, 20), 0xF7)), 0xC0)
+    second = packets_of(bytes((0xF0, 0x43, 0x20, 0x00, 0xF7)), 0xC1)
+    packets = [*notes_of(0x80), *first[:2], *second, *first[2:], first[0], notes_of(0x80)[0], first[-1]]
+    return {
+        "channel.bin": seed((0, 0), 1, channel),
+        "zones.bin": seed((3, 0), 0, zones),
+        "packets.bin": bytes((0x64, 2, 0, 0)) + b"".join(packets),
+    }
 
 
 def random_state(numbers: Iterator[int]) -> dict:

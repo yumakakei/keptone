@@ -25,10 +25,73 @@ pub enum Expression {
     Vibrato,
     /// The expression, from 0 to 1.
     Expression,
+    /// The note's own modulation wheel, from 0 to 1, whatever the settings say.
+    Modulation,
+    /// Its own breath controller, the same.
+    Breath,
     /// The per-note pitch, in semitones, or in keys under `tuning.modulation = keys`.
     Tuning,
     /// The volume, a factor of the note's output.
     Volume,
+}
+
+/// The expressions that move one of the four controllers: those whose controller a setting
+/// names, and the two that are a controller's own.
+pub const MOVING: [Expression; 6] = [
+    Expression::Pressure,
+    Expression::Brightness,
+    Expression::Vibrato,
+    Expression::Expression,
+    Expression::Modulation,
+    Expression::Breath,
+];
+
+/// The place of an expression in [`MOVING`], none for the tuning and the volume.
+pub(crate) fn moves(expression: Expression) -> Option<usize> {
+    MOVING.iter().position(|&moving| moving == expression)
+}
+
+/// What a note has of its own of what a player moves while it sounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Expressed {
+    /// The expressions that move a controller, in the order of [`MOVING`], each at rest at 0.
+    pub moving: [f64; MOVING.len()],
+    /// Its per-note pitch, in keys.
+    pub keys: f64,
+    /// Its volume.
+    pub volume: f64,
+    /// Its pitch in the place of its key's (docs/MATH.md §2.1), in octaves, log₂ of a frequency
+    /// in hertz, where it has one.
+    pub pitch: Option<f64>,
+}
+
+impl Expressed {
+    /// What a note has that nothing has moved.
+    pub const REST: Self = Self {
+        moving: [0.0; MOVING.len()],
+        keys: 0.0,
+        volume: 1.0,
+        pitch: None,
+    };
+
+    /// Its value of an expression.
+    #[must_use]
+    pub fn value(&self, expression: Expression) -> f64 {
+        match (expression, moves(expression)) {
+            (_, Some(place)) => self.moving[place],
+            (Expression::Volume, None) => self.volume,
+            (_, None) => self.keys,
+        }
+    }
+
+    /// Sets an expression.
+    pub fn express(&mut self, expression: Expression, value: f64) {
+        match (expression, moves(expression)) {
+            (_, Some(place)) => self.moving[place] = value,
+            (Expression::Volume, None) => self.volume = value,
+            (_, None) => self.keys = value,
+        }
+    }
 }
 
 /// What a host sends.
@@ -82,6 +145,9 @@ pub enum Message<'a> {
         /// Its bytes, those after its last whatever they are.
         bytes: [u8; 3],
     },
+    /// A packet of MIDI 2.0's Universal MIDI Packet format, whose words after its last are
+    /// whatever they are.
+    Packet([u32; 4]),
     /// A system-exclusive message, from 0xF0 to 0xF7.
     Sysex {
         /// Its group.

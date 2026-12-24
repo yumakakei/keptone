@@ -57,6 +57,71 @@ fn kept(directory: &str, target: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// A message of MIDI 2.0's, most often one of a note's own, on one of a few keys.
+fn wide(random: &mut Random) -> [u8; 8] {
+    let group = random.of(&[0, 0, 1]);
+    let channel = random.of(&[0, 1, 15, 9]);
+    let key = 60 + (random.byte() & 3);
+    let (status, first, last) = match random.below(12) {
+        0 => (random.byte() & 0xf0, random.byte(), random.byte()),
+        1 => (0x90, key, random.of(&[0, 0, 3])),
+        2 => (0x80, key, 0),
+        3 => (0x60, key, 0),
+        4 => (0xf0, key, random.byte() & 3),
+        5 => (0xa0, key, 0),
+        6 => (0x20, 0, random.of(&[0, 6, 7])),
+        7 => (0xb0, random.byte() & 127, 0),
+        _ => (0x00, key, random.of(&[1, 2, 3, 7, 11, 74, 77])),
+    };
+    let data = random.next().to_le_bytes();
+    let data = [data[0], data[1], data[2], data[3]];
+    let data = match random.below(6) {
+        0 => [0; 4],
+        1 => [0xff; 4],
+        // A few members of a zone.
+        2 => [data[0] & 7, 0, 0, 0],
+        _ => data,
+    };
+    [
+        0x80 | group,
+        status | channel,
+        first,
+        last,
+        data[0],
+        data[1],
+        data[2],
+        data[3],
+    ]
+}
+
+/// A packet of a system-exclusive message.
+fn exclusive(random: &mut Random) -> [u8; 8] {
+    let role = random.of(&[0x00, 0x10, 0x20, 0x20, 0x20, 0x30, 0x30, 0x50]);
+    let count = random.of(&[0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 9]);
+    let bytes = random.next().to_le_bytes().map(|byte| byte & 127);
+    let mut packet = [
+        0xc0 | random.of(&[0, 0, 1, 2]),
+        role | count,
+        bytes[0],
+        bytes[1],
+        0,
+        0,
+        0,
+        0,
+    ];
+    packet[4..].copy_from_slice(&bytes[2..6]);
+    packet
+}
+
+/// A message of either protocol's.
+fn any(random: &mut Random) -> Vec<u8> {
+    match random.below(4) {
+        0 => wide(random).to_vec(),
+        1 => exclusive(random).to_vec(),
+        _ => message(random).to_vec(),
+    }
+}
+
 /// A message of a channel's, most often one that MPE's zones are made of.
 fn message(random: &mut Random) -> [u8; 4] {
     let group = random.of(&[0, 0, 1]);
@@ -102,8 +167,14 @@ fn midi_takes_any_bytes() {
             random.of(&[0, 0, 7]),
         ]
         .to_vec();
+        // Those of one kind now and then, and else of all.
+        let alone = random.below(4);
         for _ in 0..random.below(2000) {
-            input.extend(message(&mut random));
+            match alone {
+                0 => input.extend(wide(&mut random)),
+                1 => input.extend(exclusive(&mut random)),
+                _ => input.extend(any(&mut random)),
+            }
         }
         play_midi(&input);
     }
@@ -120,7 +191,7 @@ fn midi_takes_any_bytes() {
                     1 => input.insert(at, random.byte()),
                     2 => input.truncate(at),
                     _ => {
-                        let message = message(&mut random);
+                        let message = any(&mut random);
                         input.splice(at..at, message);
                     }
                 }

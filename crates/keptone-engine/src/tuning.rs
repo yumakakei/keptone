@@ -250,15 +250,33 @@ impl Tuning {
         })
     }
 
-    /// How many keys from a key the pitch lies that is some octaves from the key's (MATH
-    /// §7.3), to the nearest key, between whole ones too, that has it: above the key where
-    /// the pitch lies above its and below it where it lies below, which 12-TET's keys on
-    /// either side of the mapping's always hold. The pitch there lies within the bounds of
-    /// the pitches about it and 8u times the largest magnitude of them of the pitch asked
-    /// for.
+    /// The key at which it has a pitch, in octaves as [`Tuning::pitch`] gives it (MATH
+    /// §2.1), a real number: under 12-TET [`TwelveTet::key`]'s, and else the nearest to that
+    /// one, on the side on which the pitch lies from that key's, that has it: the pitch there
+    /// within the bounds of the pitches about it and 8u times the largest magnitude of them of
+    /// the one asked for.
+    #[must_use]
+    pub fn key(&self, pitch: f64) -> f64 {
+        let equal = self.equal.key(pitch);
+        if self.mapped.is_none() {
+            return equal;
+        }
+        finite(equal + self.toward(equal, pitch))
+    }
+
+    /// How many keys from a key the pitch lies that is some octaves from the key's
+    /// ([`Tuning::toward`]).
     fn keys(&self, key: f64, octaves: f64) -> f64 {
+        self.toward(key, finite(self.pitch(key) + octaves))
+    }
+
+    /// How many keys from a key a pitch lies (MATH §7.3), to the nearest key, between whole
+    /// ones too, that has it: above the key where the pitch lies above its and below it where
+    /// it lies below, which 12-TET's keys on either side of the mapping's always hold. The
+    /// pitch there lies within the bounds of the pitches about it and 8u times the largest
+    /// magnitude of them of the pitch asked for.
+    fn toward(&self, key: f64, goal: f64) -> f64 {
         let start = self.pitch(key);
-        let goal = finite(start + octaves);
         let up = goal > start;
         if !up && goal >= start {
             return 0.0;

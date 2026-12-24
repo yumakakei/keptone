@@ -2617,6 +2617,14 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                     },
                     keys,
                 },
+                Kind::Pitch { notes, pitch, keys } => Kind::Pitch {
+                    notes: Notes {
+                        channel: Some(channel),
+                        ..notes
+                    },
+                    pitch,
+                    keys,
+                },
                 Kind::NoteController {
                     notes,
                     controller,

@@ -1361,6 +1361,41 @@ fn drawn_notes(random: &mut Random) -> Notes {
     }
 }
 
+/// A drawn packet of MIDI 2.0's: a message of a channel, most often one of a key's own, or a
+/// change of a voice's parameter in a system-exclusive one, now and then without its end.
+fn drawn_packet(random: &mut Random) -> [u32; 4] {
+    let key = 48 + 5 * random.byte(5);
+    let data = match random.below(4) {
+        0 => 0,
+        1 => u32::MAX,
+        _ => random.below(u32::MAX),
+    };
+    let (status, index, last) = match random.below(14) {
+        0..=3 => (0x90, key, [0, 3][usize::from(random.byte(2))]),
+        4 | 5 => (0x80, key, 0),
+        6 => (0x60, key, 0),
+        7 => (0xa0, key, 0),
+        8 => (0xf0, key, random.byte(4)),
+        9 => (0xb0, random.byte(128), 0),
+        10 => (0x20, 0, [0, 6, 7][usize::from(random.byte(3))]),
+        11 => {
+            let role = [0, 0, 1][usize::from(random.byte(3))];
+            let head = u32::from_be_bytes([0x30, role << 4 | 5, 0x43, 0x10]);
+            let bytes = [0, random.byte(128), random.byte(100), 0];
+            return [head, u32::from_be_bytes(bytes), 0, 0];
+        }
+        _ => (0x00, key, [1, 2, 3, 7, 11, 74, 77][usize::from(random.byte(7))]),
+    };
+    let head = u32::from_be_bytes([0x40, status | random.byte(2), index, last]);
+    // Two members of a zone at the most, so that a channel is left without one.
+    let data = if status == 0x20 && last == 6 {
+        (data % 3) << 25
+    } else {
+        data
+    };
+    [head, data, 0, 0]
+}
+
 /// A drawn message, `dumps` the system-exclusive ones.
 fn drawn<'a>(random: &mut Random, dumps: &'a [Vec<u8>]) -> Message<'a> {
     let parameter = loop {
@@ -1372,7 +1407,8 @@ fn drawn<'a>(random: &mut Random, dumps: &'a [Vec<u8>]) -> Message<'a> {
         }
     };
     let (least, most) = parameter.range();
-    match random.below(20) {
+    match random.below(24) {
+        20.. => Message::Packet(drawn_packet(random)),
         0..=5 => Message::NoteOn {
             channel: random.byte(2),
             key: key(48 + 5 * random.byte(5)),

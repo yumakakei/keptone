@@ -37,6 +37,7 @@ use keptone_sys::memory;
 
 use crate::answers::answer;
 use crate::io::{Input, Message, Output};
+use crate::packets::Gather;
 use crate::parameters::Parameter;
 use crate::processor::Processor;
 use crate::sysex::options;
@@ -345,7 +346,10 @@ impl Plugin {
     /// ([`Processor::reset`]): on the audio thread. None where there is none, or where another
     /// thread is in it.
     pub fn reset(&self) -> Option<()> {
-        open(&self.audio)?.as_mut()?.processor.reset();
+        let mut audio = open(&self.audio)?;
+        let audio = audio.as_mut()?;
+        audio.processor.reset();
+        audio.gather.reset();
         Some(())
     }
 }
@@ -445,6 +449,7 @@ impl Main {
             number: 0,
             lost: 0,
             left: [0; 3],
+            gather: Gather::new(bytes).ok_or(Refusal::Memory)?,
         })
     }
 
@@ -669,6 +674,9 @@ struct Audio {
     /// The processor's counts of changes and of renewals, and the messages lost, at the values
     /// left last.
     left: [u64; 3],
+    /// The system-exclusive messages that come in packets, whose pieces go to the main thread
+    /// once the last has come.
+    gather: Gather,
 }
 
 impl Audio {
@@ -717,12 +725,20 @@ impl Audio {
     /// reads one finds the values of its block.
     fn finish(&mut self, input: &dyn Input, returned: bool) -> Status {
         let mut attend = self.leave() || returned;
+        // It is put back as it was, whose memory it holds.
+        let mut gather = core::mem::take(&mut self.gather);
         for place in 0..input.count() {
-            if let Some(Message::Sysex { group, bytes }) = input.message(place).1 {
+            let whole = match input.message(place).1 {
+                Some(Message::Sysex { group, bytes }) => Some((group, bytes)),
+                Some(Message::Packet(packet)) => gather.take(packet),
+                _ => None,
+            };
+            if let Some((group, bytes)) = whole {
                 self.send(group, bytes);
                 attend = true;
             }
         }
+        self.gather = gather;
         // Where one was lost, the values left say so.
         self.leave();
         Status {
@@ -734,7 +750,8 @@ impl Audio {
     /// Leaves the values for the main thread where they have changed since the last left, and
     /// says whether the main thread has to tell the host of it.
     fn leave(&mut self) -> bool {
-        let left = [self.processor.changes(), self.processor.renewals(), self.lost];
+        let lost = self.lost.wrapping_add(self.gather.lost());
+        let left = [self.processor.changes(), self.processor.renewals(), lost];
         let before = core::mem::replace(&mut self.left, left);
         if left == before {
             return false;

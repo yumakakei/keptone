@@ -11,6 +11,7 @@
 
 use keptone_engine::control::bend_position;
 use keptone_engine::engine::{Controller, Key, Kind, Notes};
+use keptone_host::io::Expression;
 use keptone_host::midi::{Act, Expressions, Midi, Touch};
 use keptone_model::id::PartParameter;
 
@@ -19,6 +20,20 @@ const DEFAULT: Expressions = Expressions {
     pressure: Some(Controller::Aftertouch),
     brightness: Some(Controller::Foot),
 };
+
+/// A decoder that no message has reached, its first group's zones of so many members.
+fn decoder(expressions: Expressions, members: [u64; 2]) -> Midi {
+    Midi::new(expressions, members).expect("the memory")
+}
+
+/// The pressure of notes by their keys.
+const fn pressure(notes: Notes, value: f64) -> Act {
+    Act::Express {
+        notes,
+        expression: Expression::Pressure,
+        value,
+    }
+}
 
 /// The identifier of the notes of a zone's channel.
 fn member(channel: u8) -> u64 {
@@ -56,7 +71,7 @@ fn configuration(channel: u8, members: u8) -> [[u8; 3]; 3] {
 
 #[test]
 fn notes_are_their_channel_s() {
-    let mut midi = Midi::new(DEFAULT, [0; 2]);
+    let mut midi = decoder(DEFAULT, [0; 2]);
     let on = |channel: u8, velocity: f64| {
         Act::Event(Kind::NoteOn {
             channel,
@@ -77,17 +92,13 @@ fn notes_are_their_channel_s() {
     let mut taken = Vec::new();
     midi.take(2, [0x93, 60, 1], &mut |act| taken.push(act));
     assert_eq!(taken, [on(2 * 16 + 3, 1.0)]);
-    let pressed = Act::Event(Kind::NoteController {
-        notes: Notes::on(3, key(60)),
-        controller: Controller::Aftertouch,
-        position: 1.0,
-    });
+    let pressed = pressure(Notes::on(3, key(60)), 1.0);
     assert_eq!(acts(&mut midi, &[[0xa3, 60, 127]]), [pressed]);
 }
 
 #[test]
 fn controllers_move_the_parts_of_their_channel() {
-    let mut midi = Midi::new(DEFAULT, [0; 2]);
+    let mut midi = decoder(DEFAULT, [0; 2]);
     for (number, parameter, scale) in [
         (1, PartParameter::MODULATION_WHEEL, 1.0),
         (2, PartParameter::BREATH_CONTROLLER, 1.0),
@@ -166,7 +177,7 @@ fn controllers_move_the_parts_of_their_channel() {
 
 #[test]
 fn a_program_is_one_of_its_bank() {
-    let mut midi = Midi::new(DEFAULT, [0; 2]);
+    let mut midi = decoder(DEFAULT, [0; 2]);
     let program = |channel, place| Act::Program { channel, place };
     assert_eq!(acts(&mut midi, &[[0xc2, 5, 0]]), [program(2, 5)]);
     // A bank's selection changes nothing by itself; its first byte sets its second to 0.
@@ -178,7 +189,7 @@ fn a_program_is_one_of_its_bank() {
 
 #[test]
 fn modes_release_the_notes_and_set_the_parts_of_the_channel_s_own() {
-    let mut midi = Midi::new(DEFAULT, [0; 2]);
+    let mut midi = decoder(DEFAULT, [0; 2]);
     let notes = Notes {
         channel: Some(4),
         ..Notes::ALL
@@ -226,11 +237,7 @@ fn modes_release_the_notes_and_set_the_parts_of_the_channel_s_own() {
     ]
     .map(|(parameter, value)| set(4, parameter, value))
     .into();
-    expected.push(Act::Event(Kind::NoteController {
-        notes,
-        controller: Controller::Aftertouch,
-        position: 0.0,
-    }));
+    expected.push(pressure(notes, 0.0));
     assert_eq!(rest, expected);
     let after = [[0xb4, 39, 0], [0xb4, 33, 0], [0xb4, 43, 9], [0xb4, 6, 12], [0xc4, 0, 0]];
     let expected = [
@@ -244,7 +251,7 @@ fn modes_release_the_notes_and_set_the_parts_of_the_channel_s_own() {
     ];
     assert_eq!(acts(&mut midi, &after), expected);
     // A channel that no message has reached rests alike.
-    let mut midi = Midi::new(DEFAULT, [0; 2]);
+    let mut midi = decoder(DEFAULT, [0; 2]);
     let rest = acts(&mut midi, &[[0xb0, 39, 9], [0xb0, 43, 9], [0xb0, 33, 0]]);
     let [volume, expression, wheel] = [
         (PartParameter::VOLUME, 1.0),
@@ -257,7 +264,7 @@ fn modes_release_the_notes_and_set_the_parts_of_the_channel_s_own() {
 
 #[test]
 fn the_bend_s_range_is_a_registered_parameter() {
-    let mut midi = Midi::new(DEFAULT, [0; 2]);
+    let mut midi = decoder(DEFAULT, [0; 2]);
     let range = |value| set(0, PartParameter::PITCH_BEND_RANGE, value);
     let select = [[0xb0, 101, 0], [0xb0, 100, 0]];
     assert_eq!(acts(&mut midi, &select), []);
@@ -325,7 +332,7 @@ fn zones_are_those_of_the_standard_s_examples() {
         (0..0, 4..16),
     ];
     for (steps, (lower, upper)) in steps.iter().zip(zones) {
-        let mut midi = Midi::new(DEFAULT, [0; 2]);
+        let mut midi = decoder(DEFAULT, [0; 2]);
         for &(channel, members) in *steps {
             acts(&mut midi, &configuration(channel, members));
         }
@@ -356,7 +363,7 @@ fn zones_are_those_of_the_standard_s_examples() {
         assert_eq!(managers(&mut midi), expected, "{steps:?}");
     }
     // The zones that Keptone starts with, and takes again as it is reset.
-    let mut midi = Midi::new(DEFAULT, [5, u64::MAX]);
+    let mut midi = decoder(DEFAULT, [5, u64::MAX]);
     let full: Vec<(u8, bool)> = vec![(15, true); 16];
     assert_eq!(managers(&mut midi), full);
     acts(&mut midi, &configuration(0, 15));
@@ -370,7 +377,7 @@ fn zones_are_those_of_the_standard_s_examples() {
 
 #[test]
 fn a_reset_forgets_every_message() {
-    let mut midi = Midi::new(DEFAULT, [0; 2]);
+    let mut midi = decoder(DEFAULT, [0; 2]);
     // A bank and a controller of a channel's, and a zone of another group's.
     acts(&mut midi, &[[0xb4, 0, 3], [0xb4, 1, 50]]);
     let started = |midi: &mut Midi| {
@@ -396,7 +403,7 @@ fn a_reset_forgets_every_message() {
 
 #[test]
 fn a_member_channel_moves_its_own_notes() {
-    let mut midi = Midi::new(DEFAULT, [7, 0]);
+    let mut midi = decoder(DEFAULT, [7, 0]);
     let down = |channel| Notes {
         channel: Some(0),
         id: Some(member(channel)),
@@ -450,7 +457,7 @@ fn a_member_channel_moves_its_own_notes() {
         channel: Some(0),
         key: Some(key(60)),
         id: Some(member(2)),
-        down: false,
+        ..Notes::ALL
     };
     assert_eq!(
         acts(&mut midi, &[[0x82, 60, 0]]),
@@ -485,7 +492,7 @@ fn a_member_channel_moves_its_own_notes() {
 
 #[test]
 fn a_manager_s_channel_moves_its_zone() {
-    let mut midi = Midi::new(DEFAULT, [0, 4]);
+    let mut midi = decoder(DEFAULT, [0, 4]);
     let whole = Notes {
         channel: Some(15),
         ..Notes::ALL
@@ -513,12 +520,7 @@ fn a_manager_s_channel_moves_its_zone() {
         id: Some(member(15)),
         ..whole
     };
-    let press = Act::Event(Kind::NoteController {
-        notes: pressed,
-        controller: Controller::Aftertouch,
-        position: 1.0,
-    });
-    assert_eq!(acts(&mut midi, &[[0xaf, 60, 127]]), [press]);
+    assert_eq!(acts(&mut midi, &[[0xaf, 60, 127]]), [pressure(pressed, 1.0)]);
     // The modes that a zone has, by the standard's appendix E: the manager's release all of
     // its notes, a member's its own, and none but a member's chokes them.
     let own = Notes {
@@ -545,7 +547,7 @@ fn expressions_that_move_one_controller_add() {
         pressure: Some(Controller::Wheel),
         brightness: Some(Controller::Wheel),
     };
-    let mut midi = Midi::new(both, [3, 0]);
+    let mut midi = decoder(both, [3, 0]);
     acts(&mut midi, &[[0xd1, 127, 0], [0xb1, 74, 127]]);
     assert_eq!(
         midi.touch(Some(member(1))).map(|touch| touch.positions),
@@ -555,15 +557,15 @@ fn expressions_that_move_one_controller_add() {
         pressure: None,
         brightness: None,
     };
-    let mut midi = Midi::new(none, [3, 0]);
-    let messages = [[0xd1, 127, 0], [0xb1, 74, 127], [0xb0, 74, 127], [0xa5, 60, 1]];
+    let mut midi = decoder(none, [3, 0]);
+    let messages = [[0xd1, 127, 0], [0xb1, 74, 127], [0xb0, 74, 127]];
     assert_eq!(acts(&mut midi, &messages), []);
     assert_eq!(midi.touch(Some(member(1))).map(|touch| touch.positions), Some([0.0; 4]));
 }
 
 #[test]
 fn a_change_of_zones_stops_the_notes_of_the_channels_that_it_moves() {
-    let mut midi = Midi::new(DEFAULT, [0; 2]);
+    let mut midi = decoder(DEFAULT, [0; 2]);
     acts(&mut midi, &[[0xb0, 101, 0], [0xb0, 100, 0], [0xb0, 6, 12]]);
     let given = acts(&mut midi, &configuration(0, 3));
     // Channels 0 to 3 enter the zone: their notes, by the addresses that they had, are choked
