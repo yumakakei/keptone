@@ -21,7 +21,7 @@ use keptone_host::values::{BANK, Naming, ROOM, Selected, Values};
 use keptone_math::room;
 use keptone_model::arrangement::Arrangement;
 use keptone_model::dx7ii::{self, Index};
-use keptone_model::id::PartParameter;
+use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::patch::Patch;
 use keptone_model::performance::{DxPerformanceParameter, SensitivityScale, VoiceSelect};
@@ -29,9 +29,9 @@ use keptone_model::settings::{self, Value};
 use keptone_model::state::{self, Performed, Place, State, Stored};
 use keptone_model::system::{Block, MasterTune, ProgramSelect};
 use keptone_model::syx::{
-    self, Change, Channel, Content, Dx7iiPerformanceStep, Export, FamilyPerformance, Instrument, KeptPerformance,
-    KeptSetup, Options, PerformanceForm, PerformanceStep, Requested, SetupForm, Sysex as Read, SystemStep,
-    Tx802PerformanceStep, TxFunctionParameter, TxStep,
+    self, Change, Channel, Content, Dx7iiPerformanceStep, Export, FamilyPerformance, Instrument, KeptDump,
+    KeptPerformance, KeptSetup, Options, PerformanceForm, PerformanceStep, Requested, SetupForm, Sysex as Read,
+    SystemStep, Tx802PerformanceStep, TxFunctionParameter, TxStep, UniversalName,
 };
 use keptone_model::tx802;
 use keptone_model::voice::{Name, Parameter as Of, Voice};
@@ -1257,6 +1257,262 @@ fn a_request_for_voices_is_answered_with_the_block_that_is_sent() {
             assert_eq!(voice, held.unwrap_or(&Voice::init()), "{number} {place}");
         }
     }
+}
+
+/// The request of an instrument's, for the performance that it plays, for its system set-up or for its
+/// memory of performances, on a channel.
+fn request(of: Asks, channel: u8) -> Vec<u8> {
+    let named = |format| Requested::Universal {
+        classification: UniversalName::new(*b"LM  ").expect("a name"),
+        format: UniversalName::new(format).expect("a name"),
+    };
+    let requested = match of {
+        Asks::Performance(Instrument::Dx1) => Requested::Performance,
+        Asks::Memory(Instrument::Dx1) => Requested::Performances,
+        Asks::Performance(Instrument::Dx7ii) => named(*b"8973PE"),
+        Asks::Memory(Instrument::Dx7ii) => named(*b"8973PM"),
+        Asks::Setup(SetupForm::Dx7ii | SetupForm::Dx7s) => named(*b"8973S "),
+        Asks::Performance(Instrument::Tx802) => named(*b"8952PE"),
+        Asks::Memory(Instrument::Tx802) => named(*b"8952PM"),
+        Asks::Setup(SetupForm::Tx802) => named(*b"8952S "),
+    };
+    syx::write_request(Channel::new(channel).expect("a channel"), requested)
+}
+
+/// What a request asks for.
+#[derive(Debug, Clone, Copy)]
+enum Asks {
+    Performance(Instrument),
+    Setup(SetupForm),
+    Memory(Instrument),
+}
+
+/// The dumps with which a plugin answers a request, on the channel that it names, and what it reports of
+/// them.
+fn answered(plugin: &Plugin, of: Asks, channel: u8) -> (Vec<Vec<u8>>, Vec<String>) {
+    block(plugin, &[sysex(&request(of, channel))]);
+    let reports = plugin.attend().expect("a word").reports;
+    (block(plugin, &[]).messages, reports)
+}
+
+#[test]
+fn what_nothing_has_changed_is_sent_as_it_came() {
+    let mut random = Random(0x7265_7175);
+    let voices = voices(256);
+    for _ in 0..if cfg!(debug_assertions) { 3 } else { 30 } {
+        // Of any data, with parts enough for the TX802's eight.
+        let plugin = active(&furnished(9, &voices));
+        for form in SINGLE {
+            let performance = random.performance(form);
+            block(&plugin, &[sysex(&dump(4, &[performance]))]);
+            plugin.attend().expect("a word");
+            let sent = answered(&plugin, Asks::Performance(form.instrument()), 11);
+            assert_eq!(sent, (vec![dump(11, &[performance])], vec![]), "{form:?}");
+        }
+        for form in SetupForm::ALL {
+            let setup = std::iter::repeat_with(|| random.setup())
+                .flatten()
+                .find(|setup| setup.form() == form)
+                .expect("a set-up of the form");
+            block(&plugin, &[sysex(&setup_dump(4, &setup))]);
+            plugin.attend().expect("a word");
+            let (sent, _) = answered(&plugin, Asks::Setup(form), 12);
+            assert_eq!(sent, [setup_dump(12, &setup)], "{form:?}");
+        }
+        for instrument in [Instrument::Dx1, Instrument::Dx7ii, Instrument::Tx802] {
+            let (form, count) = instrument.memory();
+            let all: Vec<KeptPerformance> = (0..count).map(|_| random.performance(form)).collect();
+            block(&plugin, &[sysex(&dump(4, &all))]);
+            plugin.attend().expect("a word");
+            let sent = answered(&plugin, Asks::Memory(instrument), 0);
+            assert_eq!(sent, (vec![dump(0, &all)], vec![]), "{instrument:?}");
+        }
+    }
+}
+
+#[test]
+fn what_an_instrument_can_say_of_the_parts_comes_back_whole() {
+    let mut random = Random(0x616e_7377);
+    let state = furnished(8, &voices(256));
+    let plugin = active(&state);
+    for draw in 0..if cfg!(debug_assertions) { 24 } else { 300 } {
+        let form = SINGLE[draw % SINGLE.len()];
+        let instrument = form.instrument();
+        // A performance and a set-up of the instrument's, and changes of them.
+        let setup = random.setup().filter(|setup| setup.form().instrument() == instrument);
+        let mut messages: Vec<Vec<u8>> = setup.iter().map(|setup| setup_dump(0, setup)).collect();
+        messages.push(dump(0, &[random.performance(form)]));
+        let changes = changes(&mut random);
+        let of: Vec<_> = changes.iter().filter(|(of, ..)| *of == instrument).collect();
+        for _ in 0..random.up_to(8) {
+            let (.., change) = of[usize::from(random.up_to(200)) % of.len()];
+            messages.push(syx::write_change(Channel::new(1).expect("a channel"), *change));
+        }
+        let messages: Vec<Message<'_>> = messages.iter().map(|message| sysex(message)).collect();
+        block(&plugin, &messages);
+        plugin.attend().expect("a word");
+        // And what the host has changed since, which the data that are kept do not say.
+        let mut given = saved(&plugin);
+        for part in given.parts_mut().iter_mut().filter(|part| part.on) {
+            part.note_shift = NoteShift::new(f64::from(random.up_to(48)) - 24.0).expect("a shift");
+        }
+        given.system.master_tune = MasterTune::of_step(random.up_to(127));
+        let latest = active(&given);
+        // The set-up first, by which the performance is read.
+        let mut others = Values::of(&state);
+        let setup = (instrument != Instrument::Dx1).then_some(match instrument {
+            Instrument::Tx802 => SetupForm::Tx802,
+            Instrument::Dx1 | Instrument::Dx7ii => SetupForm::Dx7ii,
+        });
+        for of in setup
+            .map(Asks::Setup)
+            .into_iter()
+            .chain([Asks::Performance(instrument)])
+        {
+            let (sent, reports) = answered(&latest, of, 5);
+            assert_eq!(reports, Vec::<String>::new(), "{of:?}");
+            assert_ne!(take(&mut others, &sent[0]), []);
+        }
+        if setup.is_some() {
+            assert_eq!(given.system.master_tune, others.system.master_tune, "{form:?}");
+        }
+        for (part, (given, other)) in given.parts().iter().zip(&others.parts).enumerate() {
+            assert_eq!(given.on, other.on, "{form:?}, part {part}");
+            if given.on {
+                assert_eq!(given.program, other.program, "{form:?}, part {part}");
+                // The DX1's have the function data too.
+                let of = |parameter: &PartParameter| match parameter.area() {
+                    Area::Part => true,
+                    Area::Function => instrument == Instrument::Dx1,
+                    _ => false,
+                };
+                for parameter in PartParameter::all().filter(of) {
+                    let [given, other] = [given, other].map(|part| part.value(parameter));
+                    assert_eq!(given, other, "{form:?}, part {part}: {parameter:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn what_never_came_is_answered_with_the_instrument_s_initial_data() {
+    let state = furnished(8, &voices(64));
+    for (form, setup) in SINGLE
+        .into_iter()
+        .zip([None, Some(SetupForm::Dx7ii), Some(SetupForm::Tx802)])
+    {
+        // The parts and Keptone's own set-up as these data give them, but without the data.
+        let performance = KeptPerformance::initial(form);
+        let setup = setup.map(KeptSetup::initial);
+        let plugin = active(&state);
+        let messages: Vec<Vec<u8>> = setup.iter().map(|setup| setup_dump(0, setup)).collect();
+        for message in messages.iter().chain([&dump(0, &[performance])]) {
+            block(&plugin, &[sysex(message)]);
+        }
+        plugin.attend().expect("a word");
+        let mut given = saved(&plugin);
+        assert_eq!(
+            (given.performance.take().is_some(), given.setup.take().is_some()),
+            (true, setup.is_some())
+        );
+        let plugin = active(&given);
+        let sent = answered(&plugin, Asks::Performance(form.instrument()), 3);
+        assert_eq!(sent, (vec![dump(3, &[performance])], vec![]), "{form:?}");
+        if let Some(setup) = setup {
+            let sent = answered(&plugin, Asks::Setup(setup.form()), 3);
+            assert_eq!(sent, (vec![setup_dump(3, &setup)], vec![]), "{form:?}");
+        }
+    }
+}
+
+#[test]
+fn what_an_answer_does_not_say_is_reported() {
+    let mut state = furnished(3, &voices(3));
+    let reported = |state: &State, of| answered(&active(state), of, 0).1;
+    // Three parts, each on a channel of its own, from keys of its own on.
+    let does_not = |sent: &str, part, what: &str| format!("the {sent} sent does not have part {part} as it is: {what}");
+    let third = does_not("performance", 3, "whether it is on");
+    let keys = |part| does_not("performance", part, "keys");
+    let dx7ii = Asks::Performance(Instrument::Dx7ii);
+    assert_eq!(reported(&state, dx7ii), [keys(1), keys(2), third.clone()]);
+    for (part, filter) in state.parts_mut().iter_mut().zip([KeyFilter::Odd, KeyFilter::Even]) {
+        part.lowest_key = Index::default();
+        part.key_filter = filter;
+    }
+    assert_eq!(reported(&state, dx7ii), std::slice::from_ref(&third));
+    // Its set-up has the channels, with one switch for both of its voices, which the initial one has on.
+    state.parts_mut()[1].omni = true;
+    assert_eq!(reported(&state, dx7ii), std::slice::from_ref(&third));
+    let of = |part, what| does_not("system set-up", part, what);
+    assert_eq!(
+        reported(&state, Asks::Setup(SetupForm::Dx7ii)),
+        [of(1, "channel, key filter"), of(2, "key filter")]
+    );
+    state.parts_mut()[1].omni = false;
+    let dx1 = Asks::Performance(Instrument::Dx1);
+    let filter = |part| does_not("performance", part, "key filter");
+    assert_eq!(reported(&state, dx1), [filter(1), filter(2), third.clone()]);
+    state.system.receive_block = block_of(2.0);
+    state.system.performance_channel = Some(16);
+    state.system.program_select = ProgramSelect::Performance;
+    let filter = |part| does_not("system set-up", part, "key filter");
+    let own = |what: &str| format!("the system set-up sent does not have Keptone's own as it is: {what}");
+    let of = Asks::Setup(SetupForm::Dx7ii);
+    assert_eq!(
+        reported(&state, of),
+        [filter(1), filter(2), own("block of voices that receives")]
+    );
+    let of = Asks::Setup(SetupForm::Tx802);
+    let two = "block of voices that receives, channel that selects performances";
+    assert_eq!(
+        reported(&state, of),
+        [own(two)],
+        "the one instrument's filter is the set-up's"
+    );
+    // The memory's: of another instrument, or none; and what one form has and the other has not.
+    let of = Asks::Memory(Instrument::Dx7ii);
+    let none = |count| {
+        format!(
+            "{count} places of the dump sent have an initial performance, as the memory holds none of the instrument there"
+        )
+    };
+    assert_eq!(reported(&state, of), [none(32)]);
+    let mut random = Random(0x6c61_636b);
+    state.performances = [PerformanceForm::Dx7ii, PerformanceForm::Dx1, PerformanceForm::Tx802]
+        .map(|form| Stored::new(random.performance(form)))
+        .into();
+    assert_eq!(reported(&state, of), [none(31)]);
+    let cut = "1 performances of the dump sent have no place for something of those that are kept".to_owned();
+    assert_eq!(reported(&state, Asks::Memory(Instrument::Dx1)), [none(63), cut.clone()]);
+    let (sent, reports) = answered(&active(&state), Asks::Memory(Instrument::Tx802), 0);
+    assert_eq!(reports, [none(63), cut]);
+    let initial = KeptPerformance::initial(PerformanceForm::Tx802Packed);
+    let held = KeptDump::of(&sent[0], Options::default()).expect("a dump");
+    for place in (0..64).filter(|&place| place != 2) {
+        assert_eq!(held.performance(place), Some(initial), "{place}");
+    }
+    let (packed, _) = state.performances[2]
+        .value()
+        .to_form(PerformanceForm::Tx802Packed, Export::default())
+        .expect("a form of the instrument's");
+    assert_eq!(held.performance(2), Some(packed));
+    // One that came from a memory, where the dump of one has no place for all that it says.
+    let performance = random.performance(PerformanceForm::Dx1Packed);
+    let (_, whole) = performance
+        .to_form(PerformanceForm::Dx1, Export::default())
+        .expect("a form of the instrument's");
+    assert!(!whole);
+    let parts = performed(&state, performance, None);
+    state.parts_mut().clone_from_slice(&parts);
+    state.performance = Some(Stored::new(Performed {
+        performance,
+        place: None,
+    }));
+    assert_eq!(
+        reported(&state, dx1),
+        ["the performance sent has no place for something of the one that is kept"]
+    );
 }
 
 #[test]

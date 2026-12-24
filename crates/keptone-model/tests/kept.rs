@@ -19,8 +19,8 @@ use common::{
 };
 use keptone_model::dx7ii;
 use keptone_model::syx::{
-    self, Content, FamilyPerformance, KeptDump, KeptPerformance, KeptSetup, Options, OutOfRange, PerformanceForm,
-    SetupForm, Sysex,
+    self, Channel, Content, Export, FamilyPerformance, KeptDump, KeptPerformance, KeptSetup, Options, OutOfRange,
+    PerformanceForm, SetupForm, Sysex,
 };
 use keptone_model::tx802;
 use keptone_model::voice::Rounding;
@@ -45,6 +45,19 @@ fn any_data(random: &mut SplitMix64, form: PerformanceForm) -> Vec<u8> {
 fn any_setup(random: &mut SplitMix64, form: SetupForm) -> Vec<u8> {
     (0..form.length()).map(|_| random.up_to(0x7f)).collect()
 }
+
+/// A performance of any data that a form can have.
+fn random_kept(random: &mut SplitMix64, form: PerformanceForm) -> KeptPerformance {
+    let data = any_data(random, form);
+    KeptPerformance::new(form, &data).expect("data of the form")
+}
+
+/// The forms of the system set-ups' dumps, with their names.
+const SETUPS: [(SetupForm, &[u8; 10]); 3] = [
+    (SetupForm::Dx7ii, b"LM  8973S "),
+    (SetupForm::Dx7s, b"LM  8973S "),
+    (SetupForm::Tx802, b"LM  8952S "),
+];
 
 /// The dump of one performance or, for the packed forms and the DX7II's, of its memory's, of
 /// data that the form has.
@@ -99,12 +112,7 @@ fn a_dump_of_performances_is_kept_byte_for_byte() {
 #[test]
 fn a_dump_of_a_system_set_up_is_kept_byte_for_byte() {
     let mut random = SplitMix64(0x7365_7475);
-    let forms: [(SetupForm, &[u8; 10]); 3] = [
-        (SetupForm::Dx7ii, b"LM  8973S "),
-        (SetupForm::Dx7s, b"LM  8973S "),
-        (SetupForm::Tx802, b"LM  8952S "),
-    ];
-    for (form, names) in forms {
+    for (form, names) in SETUPS {
         for _ in 0..DRAWS {
             let channel = random.up_to(15);
             let data = any_setup(&mut random, form);
@@ -117,6 +125,84 @@ fn a_dump_of_a_system_set_up_is_kept_byte_for_byte() {
             assert_eq!((setup.form(), setup.data()), (form, &data[..]));
             assert_eq!(KeptSetup::new(form, &data), Some(setup));
         }
+    }
+}
+
+#[test]
+fn what_is_kept_is_written_as_its_dump() {
+    let mut random = SplitMix64(0x7772_6974);
+    for (form, count, _) in DUMPS {
+        let data: Vec<Vec<u8>> = (0..count).map(|_| any_data(&mut random, form)).collect();
+        let channel = random.up_to(15);
+        let kept: Vec<KeptPerformance> = data
+            .iter()
+            .map(|data| KeptPerformance::new(form, data).expect("data of the form"))
+            .collect();
+        let written = syx::write_kept(&kept, Channel::new(channel).expect("a channel"));
+        assert_eq!(written, Some(message_of(form, channel, &data)), "{form:?} {count}");
+    }
+    for (form, names) in SETUPS {
+        let data = any_setup(&mut random, form);
+        let setup = KeptSetup::new(form, &data).expect("data of the form");
+        let written = syx::write_kept_setup(&setup, Channel::new(3).expect("a channel"));
+        assert_eq!(written, universal(3, names, &data), "{form:?}");
+    }
+    // More groups than a message has go to another; and what no dump has is none.
+    let channel = Channel::new(0).expect("a channel");
+    let mut kept = |form, count| vec![random_kept(&mut random, form); count];
+    let many = syx::write_kept(&kept(PerformanceForm::Tx802Packed, 65), channel).expect("two dumps");
+    let messages = many.split_inclusive(|&byte| byte == 0xf7);
+    let counts = messages.map(|message| KeptDump::of(message, Options::default()).map(|dump| dump.count()));
+    assert!(counts.eq([Some(64), Some(1)]));
+    for (form, count) in [
+        (PerformanceForm::Dx1, 0),
+        (PerformanceForm::Dx1, 2),
+        (PerformanceForm::Dx1, 64),
+        (PerformanceForm::Dx1Packed, 1),
+        (PerformanceForm::Dx1Packed, 32),
+        (PerformanceForm::Dx7ii, 2),
+        (PerformanceForm::Dx7ii, 64),
+        (PerformanceForm::Tx802, 2),
+    ] {
+        assert_eq!(syx::write_kept(&kept(form, count), channel), None, "{form:?} {count}");
+    }
+    let mut mixed = kept(PerformanceForm::Dx1Packed, 63);
+    mixed.extend(kept(PerformanceForm::Tx802Packed, 1));
+    assert_eq!(syx::write_kept(&mixed, channel), None);
+}
+
+#[test]
+fn a_performance_goes_from_one_form_of_its_instrument_s_to_the_other() {
+    use PerformanceForm::{Dx1, Dx1Packed, Dx7ii, Tx802, Tx802Packed};
+    let mut random = SplitMix64(0x666f_726d);
+    let export = Export::default();
+    for (from, to) in [
+        (Dx1Packed, Dx1),
+        (Tx802Packed, Tx802),
+        (Dx1, Dx1Packed),
+        (Tx802, Tx802Packed),
+    ] {
+        let (mut whole, mut cut) = (0, 0);
+        for _ in 0..DRAWS {
+            let kept = random_kept(&mut random, from);
+            let (other, exact) = kept.to_form(to, export).expect("a form of the instrument's");
+            assert_eq!(other.form(), to);
+            // It says the same, or the writers say that it does not.
+            assert_eq!(other.read() == kept.read(), exact, "{from:?} {:?}", kept.data());
+            *(if exact { &mut whole } else { &mut cut }) += 1;
+            assert_eq!(kept.to_form(from, export), Some((kept, true)));
+        }
+        // The packed ones of the TX802's have a place in the other for everything; the DX1's have
+        // the sensitivities to single keys there alone, which they hardly ever have not.
+        match from {
+            Tx802Packed => assert_eq!(cut, 0),
+            _ => assert!(cut > 0, "{from:?} {whole} {cut}"),
+        }
+        let initial = KeptPerformance::initial(from);
+        assert_eq!(initial.to_form(to, export), Some((KeptPerformance::initial(to), true)));
+    }
+    for (from, to) in [(Dx1, Dx7ii), (Dx7ii, Dx1Packed), (Tx802, Dx1), (Dx1Packed, Tx802Packed)] {
+        assert_eq!(KeptPerformance::initial(from).to_form(to, export), None);
     }
 }
 
@@ -339,12 +425,7 @@ fn clamped_steps(message: &[u8]) -> Vec<u8> {
 #[test]
 fn clamp_takes_the_bytes_of_a_set_up_beyond_their_ranges_as_their_largest() {
     let mut random = SplitMix64(0x63_6c61_6d74);
-    let forms: [(SetupForm, &[u8; 10]); 3] = [
-        (SetupForm::Dx7ii, b"LM  8973S "),
-        (SetupForm::Dx7s, b"LM  8973S "),
-        (SetupForm::Tx802, b"LM  8952S "),
-    ];
-    for (form, names) in forms {
+    for (form, names) in SETUPS {
         let mut beyond = 0;
         for _ in 0..DRAWS / 10 {
             let data = any_setup(&mut random, form);

@@ -16,6 +16,8 @@
 //! the data gives the parts what it names, and nothing else ([`Arrangement::change`]). None of it
 //! allocates, as messages ask for it on the audio thread (docs/DESIGN.md §5).
 
+use core::fmt;
+
 use crate::dx7ii::{self, Index, PlayMode};
 use crate::function::{Function, FunctionParameter};
 use crate::part::{KeyFilter, NoteLimit, NoteShift, Part};
@@ -225,6 +227,26 @@ pub enum Lost {
     TransmitBlock,
     /// The channel whose program changes select performances.
     PerformanceChannel,
+}
+
+impl fmt::Display for Lost {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::On => "whether it is on",
+            Self::Channel => "channel",
+            Self::Keys => "keys",
+            Self::KeyFilter => "key filter",
+            Self::NoteShift => "note shift",
+            Self::NoteLimit => "note limit",
+            Self::Alternate => "alternate group",
+            Self::Voice => "voice",
+            Self::Function(parameter) => return parameter.fmt(formatter),
+            Self::MasterTune => "master tune",
+            Self::ReceiveBlock => "block of voices that receives",
+            Self::TransmitBlock => "block of voices that is sent",
+            Self::PerformanceChannel => "channel that selects performances",
+        })
+    }
 }
 
 /// What the parts and Keptone's own system set-up take of a change: what one reading of the data

@@ -268,6 +268,29 @@ fn kept_whole(message: &[u8], options: Options, result: &Result<Sysex, syx::Erro
         (dump.channel(), dump.is_memory(), performances, setup)
     });
     assert_eq!(kept, expected);
+    // Written again, it is the message that came, but where that was not as its format has it.
+    let Ok(Sysex::Dump(dump)) = result else { return };
+    let written_otherwise = dump.findings.iter().any(|finding| {
+        matches!(
+            finding,
+            Finding::Checksum { .. }
+                | Finding::UniversalChecksum { .. }
+                | Finding::PerformanceFormat
+                | Finding::Tx802Digit { .. }
+        )
+    });
+    let Some(kept) = KeptDump::of(message, options).filter(|_| !written_otherwise) else {
+        return;
+    };
+    let all: Vec<KeptPerformance> = (0..kept.count()).filter_map(|place| kept.performance(place)).collect();
+    let again = match kept.setup() {
+        Some(setup) => Some(syx::write_kept_setup(&setup, kept.channel())),
+        None => syx::write_kept(&all, kept.channel()),
+    };
+    // One without a group has none to write, and one of more than 64 goes to two.
+    if options.out_of_range != OutOfRange::Clamp && kept.count() <= 64 && again.is_some() {
+        assert_eq!(again.as_deref(), Some(message));
+    }
 }
 
 /// A message read without allocating as a parameter change

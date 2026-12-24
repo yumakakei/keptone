@@ -12,11 +12,14 @@
 use super::{
     Channel, DATA_FIELD, DIGITS_FIELD, DUMP, DX7II_PERFORMANCE_BYTES, DX7II_PERFORMANCES_BYTES,
     DX7S_SYSTEM_SETUP_BYTES, Error, Export, Findings, Group, Options, OutOfRange, PACKED_PERFORMANCE_BYTES,
-    PACKED_PERFORMANCE_FIELDS, PACKED_TX802_FIELDS, PERFORMANCE_BYTES, PERFORMANCE_COUNT, PERFORMANCE_FORMAT,
-    PERFORMANCES_BYTES, PERFORMANCES_COUNT, PERFORMANCES_FORMAT, SYSTEM_SETUP_BYTES, TX802_PACKED_BYTES,
-    TX802_PERFORMANCE_BYTES, TX802_SYSTEM_BYTES, UNIVERSAL_FORMAT, UniversalKind, bytes_of_digits, checksum_of,
-    dx7ii_performance_of, group_of, number_step, opened, pack_performance, pack_tx802, performance_of, system_setup_of,
-    tx802_performance_of, tx802_system_of, universal_kind, unpack_performance, unpack_tx802,
+    PACKED_PERFORMANCE_FIELDS, PACKED_TX802_FIELDS, PERFORMANCE_BYTES, PERFORMANCE_COUNT, PERFORMANCE_EDIT,
+    PERFORMANCE_FORMAT, PERFORMANCE_MEMORY, PERFORMANCES_BYTES, PERFORMANCES_COUNT, PERFORMANCES_FORMAT,
+    PerformanceLoss, SYSTEM_SETUP, SYSTEM_SETUP_BYTES, TX802_PACKED_BYTES, TX802_PERFORMANCE_BYTES,
+    TX802_PERFORMANCE_EDIT, TX802_PERFORMANCE_MEMORY, TX802_SYSTEM_BYTES, TX802_SYSTEM_SETUP, UNIVERSAL_FORMAT,
+    UniversalKind, bytes_of_digits, checksum_of, digits_of as hexadecimal, dx7ii_performance_of, group_of, message,
+    number_step, opened, pack_performance, pack_tx802, performance_of, system_setup_of, tx802_performance_of,
+    tx802_system_of, universal_kind, universal_message, universal_messages, unpack_performance, unpack_tx802,
+    write_performance, write_performances, write_tx802_performance, write_tx802_performances,
 };
 use crate::dx7ii::{self, SystemParameter};
 use crate::performance::{self, PackedKeys};
@@ -59,6 +62,16 @@ impl Instrument {
             Self::Dx1 => PerformanceForm::Dx1,
             Self::Dx7ii => PerformanceForm::Dx7ii,
             Self::Tx802 => PerformanceForm::Tx802,
+        }
+    }
+
+    /// The form of the dump of its memory of performances, and how many that has.
+    #[must_use]
+    pub const fn memory(self) -> (PerformanceForm, usize) {
+        match self {
+            Self::Dx1 => (PerformanceForm::Dx1Packed, 64),
+            Self::Dx7ii => (PerformanceForm::Dx7ii, 32),
+            Self::Tx802 => (PerformanceForm::Tx802Packed, 64),
         }
     }
 }
@@ -291,6 +304,39 @@ impl KeptPerformance {
             let (step, _) = number_step(value, largest, field, export);
             self.put(number, step);
         }
+    }
+
+    /// The same performance in a form of its instrument's, and whether that holds it as it is: what
+    /// a reader has of the dump that the writers write of it, and itself in the form that it has.
+    /// None in a form of another instrument.
+    #[must_use]
+    pub fn to_form(&self, form: PerformanceForm, export: Export) -> Option<(Self, bool)> {
+        if form == self.form {
+            return Some((*self, true));
+        }
+        let channel = Channel(0);
+        let (message, exact) = match (self.read(), form) {
+            (FamilyPerformance::Dx1(performance), PerformanceForm::Dx1) => {
+                let (message, loss) = write_performance(&performance, channel, export);
+                (message, loss == PerformanceLoss::default())
+            }
+            (FamilyPerformance::Dx1(performance), PerformanceForm::Dx1Packed) => {
+                let all = core::array::from_fn(|_| performance.clone());
+                let (message, loss) = write_performances(&all, channel, export);
+                (message, loss == PerformanceLoss::default())
+            }
+            (FamilyPerformance::Tx802(performance), PerformanceForm::Tx802) => {
+                let (message, rounded) = write_tx802_performance(&performance, channel, export);
+                (message, rounded.is_empty())
+            }
+            (FamilyPerformance::Tx802(performance), PerformanceForm::Tx802Packed) => {
+                let (message, rounded) = write_tx802_performances(&[performance], channel, export);
+                (message, rounded.is_empty())
+            }
+            _ => return None,
+        };
+        let performance = KeptDump::of(&message, AS_IT_CAME)?.performance(0)?;
+        Some((performance, exact))
     }
 
     /// The performance as `syx.out_of_range = clamp` takes it: whatever lies beyond its
@@ -545,6 +591,44 @@ impl KeptSetup {
         }
         clamped
     }
+}
+
+/// The dump of performances on a channel, their bytes as they are kept: of one, where its form is
+/// that of the dump of one, or of a memory's, where they are as many as its dump has, 64 of the
+/// DX1's packed ones, 32 of the DX7II's and any number of the TX802's packed ones, 64 to a message.
+/// None of others, or of more forms than one.
+#[must_use]
+pub fn write_kept(performances: &[KeptPerformance], channel: Channel) -> Option<Vec<u8>> {
+    let form = performances.first()?.form;
+    if performances.iter().any(|performance| performance.form != form) {
+        return None;
+    }
+    let data: Vec<u8> = performances.iter().flat_map(KeptPerformance::data).copied().collect();
+    Some(match (form, performances.len()) {
+        (PerformanceForm::Dx1, 1) => message(channel, PERFORMANCE_FORMAT, PERFORMANCE_COUNT, &data),
+        (PerformanceForm::Dx1Packed, 64) => message(channel, PERFORMANCES_FORMAT, PERFORMANCES_COUNT, &data),
+        (PerformanceForm::Dx7ii, 1) => universal_message(channel, PERFORMANCE_EDIT, [&data[..]]),
+        (PerformanceForm::Dx7ii, 32) => universal_message(channel, PERFORMANCE_MEMORY, [&data[..]]),
+        (PerformanceForm::Tx802, 1) => universal_message(channel, TX802_PERFORMANCE_EDIT, [&hexadecimal(&data)[..]]),
+        (PerformanceForm::Tx802Packed, _) => {
+            let groups: Vec<Vec<u8>> = performances
+                .iter()
+                .map(|performance| hexadecimal(performance.data()))
+                .collect();
+            universal_messages(channel, TX802_PERFORMANCE_MEMORY, &groups)
+        }
+        _ => return None,
+    })
+}
+
+/// The dump of a system set-up on a channel, its bytes as they are kept.
+#[must_use]
+pub fn write_kept_setup(setup: &KeptSetup, channel: Channel) -> Vec<u8> {
+    let format = match setup.form {
+        SetupForm::Dx7ii | SetupForm::Dx7s => SYSTEM_SETUP,
+        SetupForm::Tx802 => TX802_SYSTEM_SETUP,
+    };
+    universal_message(channel, format, [setup.data()])
 }
 
 /// The bytes of a group of the TX802's dump of its memory: its count, its names, its digits and

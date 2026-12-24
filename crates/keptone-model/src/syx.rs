@@ -96,6 +96,7 @@ use std::fmt;
 
 pub use kept::{
     FamilyPerformance, FamilySetup, Instrument, KeptDump, KeptPerformance, KeptSetup, PerformanceForm, SetupForm,
+    write_kept, write_kept_setup,
 };
 pub use overlay::{Layer, Overlay};
 

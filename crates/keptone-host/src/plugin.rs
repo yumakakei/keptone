@@ -702,7 +702,7 @@ impl Main {
     /// that it had left when it sent the request, or later ones.
     fn answer(&mut self, group: u8, request: &Request) {
         self.look();
-        let answer = answer(request, group, &self.saved());
+        let answer = answer(request, group, &self.saved(), &self.values);
         if let (Some((bytes, lost)), Some(active)) = (answer, &mut self.active) {
             self.told.reports.extend(lost);
             active.waiting.push_back(Given::Message { group, bytes });

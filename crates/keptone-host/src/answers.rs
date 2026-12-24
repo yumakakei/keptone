@@ -8,14 +8,16 @@
 
 //! The answers to dump requests (docs/DESIGN.md §11.2), on the main thread.
 
+use keptone_model::arrangement::Lost;
 use keptone_model::dx7ii::FractionalScaling;
 use keptone_model::patch::Patch;
 use keptone_model::state::{State, Stored};
 use keptone_model::supplement::Supplement;
-use keptone_model::syx::{self, Request, Requested};
+use keptone_model::syx::{self, Channel, Instrument, KeptPerformance, KeptSetup, Request, Requested, SetupForm};
 use keptone_model::voice::Voice;
 
-use crate::sysex::export;
+use crate::sysex::Rules;
+use crate::values::Values;
 
 /// The data format names of a fractional scaling's universal bulk dumps, the one of a part's
 /// patch and those of the memory's.
@@ -27,8 +29,17 @@ const SCALING: [&[u8; 6]; 2] = [b"FKSYE ", b"FKSYC "];
 /// and what the dump does not hold of them as they are, in words. None where the request is for a
 /// part's data and no part receives the channel, and where there is no such data: a supplement or a
 /// fractional scaling that the patch has not, or one of the 32.
-pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec<u8>, Option<String>)> {
-    let (channel, export) = (request.channel, export(state.settings()));
+///
+/// A request for a performance or for a system set-up is answered with what the parts and Keptone's
+/// own set-up, those of `values`, give back (docs/DESIGN.md §11.7), and one for the memory of
+/// performances with those of the instrument that it holds, each whatever channel it names.
+pub(crate) fn answer(request: &Request, group: u8, state: &State, values: &Values) -> Option<(Vec<u8>, Vec<String>)> {
+    let channel = request.channel;
+    let rules = Rules::of(state.settings());
+    if let Some(asked) = Asked::of(request.requested) {
+        return asked.answer(channel, rules, values);
+    }
+    let export = rules.export;
     let patch = || {
         let mut parts = state.parts().iter();
         let part = parts.find(|part| part.receives((group & 15) << 4 | channel.get()));
@@ -84,7 +95,132 @@ pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec
         .map(|(count, of)| format!("{count} {of}"))
         .collect();
     let lost = (!said.is_empty()).then(|| format!("the dump sent does not hold as they are {}", said.join(", ")));
-    Some((bytes, lost))
+    Some((bytes, lost.into_iter().collect()))
+}
+
+/// What a request asks of an instrument's performances and of its system set-up.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    /// The performance that it plays.
+    Performance(Instrument),
+    /// Those of its memory.
+    Memory(Instrument),
+    /// Its system set-up.
+    Setup(Instrument),
+}
+
+impl Asked {
+    /// What a request asks, if it is of one of these.
+    fn of(requested: Requested) -> Option<Self> {
+        let format = match requested {
+            Requested::Performance => return Some(Self::Performance(Instrument::Dx1)),
+            Requested::Performances => return Some(Self::Memory(Instrument::Dx1)),
+            Requested::Universal { format, .. } => format.bytes(),
+            _ => return None,
+        };
+        Some(match &format {
+            b"8973PE" => Self::Performance(Instrument::Dx7ii),
+            b"8973PM" => Self::Memory(Instrument::Dx7ii),
+            b"8973S " => Self::Setup(Instrument::Dx7ii),
+            b"8952PE" => Self::Performance(Instrument::Tx802),
+            b"8952PM" => Self::Memory(Instrument::Tx802),
+            b"8952S " => Self::Setup(Instrument::Tx802),
+            _ => return None,
+        })
+    }
+
+    /// The dump that answers it, and what that does not hold as it is, in words.
+    fn answer(self, channel: Channel, rules: Rules, values: &Values) -> Option<(Vec<u8>, Vec<String>)> {
+        let (Self::Performance(instrument) | Self::Setup(instrument) | Self::Memory(instrument)) = self;
+        if let Self::Memory(_) = self {
+            return memory(instrument, channel, rules, values.performances.held());
+        }
+        let mut lost: Vec<(Option<usize>, Lost)> = Vec::new();
+        let kept = values.arrangement(instrument);
+        let back = kept.back(
+            &values.parts,
+            &values.system,
+            rules.scale,
+            rules.export,
+            |part, what| {
+                lost.push((part, what));
+            },
+        );
+        let setup = matches!(self, Self::Setup(_));
+        // Of the two that go together, what this one is to say: the DX7II's set-up has the channels,
+        // and every set-up the key filter, which the DX1's format has not.
+        lost.retain(|&(part, what)| match what {
+            Lost::Channel => setup == (instrument == Instrument::Dx7ii),
+            Lost::KeyFilter => setup || instrument == Instrument::Dx1,
+            _ => setup == part.is_none(),
+        });
+        let (bytes, whole) = if setup {
+            let form = match instrument {
+                Instrument::Tx802 => SetupForm::Tx802,
+                Instrument::Dx1 | Instrument::Dx7ii => SetupForm::Dx7ii,
+            };
+            let setup = back.setup().copied().unwrap_or_else(|| KeptSetup::initial(form));
+            (syx::write_kept_setup(&setup, channel), true)
+        } else {
+            let (performance, whole) = back.performance().to_form(instrument.form(), rules.export)?;
+            (syx::write_kept(&[performance], channel)?, whole)
+        };
+        let whole =
+            (!whole).then(|| "the performance sent has no place for something of the one that is kept".to_owned());
+        Some((
+            bytes,
+            words(&lost, if setup { "system set-up" } else { "performance" })
+                .chain(whole)
+                .collect(),
+        ))
+    }
+}
+
+/// The dump of an instrument's memory of performances, those that Keptone's holds in their places,
+/// from the first on, and the initial one in every other.
+fn memory(
+    instrument: Instrument,
+    channel: Channel,
+    rules: Rules,
+    held: &[KeptPerformance],
+) -> Option<(Vec<u8>, Vec<String>)> {
+    let (form, count) = instrument.memory();
+    let (mut others, mut cut) = (0, 0);
+    let performances: Vec<KeptPerformance> = (0..count)
+        .map(|place| {
+            let kept = held.get(place).and_then(|kept| kept.to_form(form, rules.export));
+            others += usize::from(kept.is_none());
+            cut += usize::from(kept.is_some_and(|(_, whole)| !whole));
+            kept.map_or_else(|| KeptPerformance::initial(form), |(performance, _)| performance)
+        })
+        .collect();
+    let lines = [
+        (
+            others,
+            "places of the dump sent have an initial performance, as the memory holds none of the instrument there",
+        ),
+        (
+            cut,
+            "performances of the dump sent have no place for something of those that are kept",
+        ),
+    ];
+    let lines = lines.iter().filter(|(count, _)| *count > 0);
+    Some((
+        syx::write_kept(&performances, channel)?,
+        lines.map(|(count, of)| format!("{count} {of}")).collect(),
+    ))
+}
+
+/// What a dump of these does not say, a line for each part and one for Keptone's own set-up.
+fn words<'a>(lost: &'a [(Option<usize>, Lost)], sent: &'a str) -> impl Iterator<Item = String> + 'a {
+    lost.chunk_by(|(part, _), (next, _)| part == next).map(move |of| {
+        let what: Vec<String> = of.iter().map(|(_, what)| what.to_string()).collect();
+        let what = what.join(", ");
+        match of[0].0 {
+            Some(part) => format!("the {sent} sent does not have part {} as it is: {what}", part + 1),
+            None => format!("the {sent} sent does not have Keptone's own as it is: {what}"),
+        }
+    })
 }
 
 /// What the first 32 of the patches of a memory's have, none where one of them has it not.

@@ -767,8 +767,11 @@ fn dump_requests_are_answered() {
     for (requested, expected) in asked.into_iter().zip(expected) {
         assert_eq!(answered(&plugin, 0, requested).0, Some(expected), "{requested:?}");
     }
-    // Nor is one of 32 where fewer have it, or of what comes later.
-    assert_eq!(answered(&plugin, 0, Requested::Performance).0, None);
+    // Nor is one of 32 where fewer have it, or of what comes later: a TX7's condition, and the micro
+    // tunings.
+    for requested in [Requested::Condition, universal(*b"MCRYE "), universal(*b"MCRYC ")] {
+        assert_eq!(answered(&plugin, 0, requested).0, None, "{requested:?}");
+    }
     full.memory.truncate(31);
     plugin.load(state::write(&full).as_bytes()).expect("a state");
     plugin.attend().expect("a word");
