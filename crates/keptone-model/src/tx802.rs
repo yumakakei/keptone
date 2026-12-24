@@ -51,7 +51,9 @@ pub enum Output {
 /// it \[TX802-SYSEX\] Table 3.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToneGenerator {
-    /// Its voice channel offset, 0 to 7 (VCHOFS).
+    /// Its voice channel offset, 0 to 7: the tone generator whose instrument it
+    /// plays in, itself where it is an instrument's first (VCHOFS)
+    /// \[TX802-DUMPS\].
     pub channel_offset: Index<7>,
     /// The channel it receives on, 0 to 15, 16 for omni (RXCH).
     pub receive_channel: Index<16>,
@@ -73,7 +75,8 @@ pub struct ToneGenerator {
     /// Whether its envelopes are damped when its voices are taken for other
     /// notes (FDAMP).
     pub forced_damp: bool,
-    /// Its key assign group switch (KASG).
+    /// Its key assign group switch: whether it alternates with the tone generator
+    /// at its left (KASG) \[TX802-MANUAL\].
     pub key_assign_group: bool,
     /// Its micro tuning table, 0 to 254 (MTTNUM).
     pub micro_tuning: Index<254>,

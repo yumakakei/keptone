@@ -15,29 +15,29 @@ checksums that a parser checks before anything else. fuzz/seeds/syx/ holds DX7 d
 numbers, each within the range of its parameter, laid out as [DEXED-SYSEX] lays them out (stated again here, apart from
 keptone-model and its tests): a single-voice dump, a 32-voice dump, a file of several messages among bytes that are
 none, and a dump whose checksum is wrong and some of whose bytes are out of range. No voice of Yamaha's is among them
-(docs/DESIGN.md §14). Beside them, the dumps of the performances of the DX1 and the TX7, of one and of 64, laid out as
-[TX7-MANUAL] lays them out, and the DX7II's dumps of supplements of voices, of one and of 32, laid out as [DX7II-MANUAL]
-lays them out, and its universal bulk dumps of a performance, of 32 and of its system set-up, and the DX7s's of its
-system set-up [DX7S-MANUAL], and of its micro tunings and its fractional scalings, the edit buffer's, a memory's and
-cartridges', all of random steps, with the changes of a key of the one and of a parameter of the other; and the TX802's
-performance edit buffer, performances of its memory and its system set-up, with changes of its performance and its panel
-[TX802-SYSEX]; and a file of the DX7's other messages and its family's: parameter changes of voice parameters, of the
-operators' switches and of every function parameter, the presses of the DX7's panel buttons that make it send its bank
-[AJXS-ROM], switches of the DX7II's switch remote, the TX7's changes of a performance, of its own settings and of its
-operator select, the DX7II's changes of a supplement, a performance and the system set-up, the DX7s's system reset, dump
-requests [DX7II-MANUAL] [TX7-MANUAL], a performance under format number 2 and a condition acknowledge, with some out of
-range and some of no kind read. fuzz/seeds/json/ holds JSON texts of the subset that the native state is written in:
-an object of settings and values nested a few levels, with an integer of 64 bits; strings with every escape, a
-surrogate pair and characters of several scripts; arrays and objects nested a few levels; and numbers at the ends of
-binary64's range. fuzz/seeds/scl/ and fuzz/seeds/kbm/ hold scales and keyboard mappings of Scala's: equal steps in
-cents, just intonation in ratios, ratios whose parts pass 64 bits, the three ends of a line, ISO 8859-1, a linear
-mapping, keys left unmapped and a mapping's integers past 64 bits.
-fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and docs/MATH.md §17 alone:
-the state that Keptone starts in, a state of random values in three parts and a memory of three voices, and a state of
-one part (state_seeds). fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number and the message's
-three, or eight a packet of MIDI 2.0's, after four that say how the decoder starts (midi_seeds). fuzz/seeds/plugin/
-holds what a host calls of the plugin, a byte for each call and what it needs after it (plugin_seeds). The script
-writes the same bytes every time.
+(docs/DESIGN.md §14). Beside them, the dumps of the performances of the DX1, the DX5 and the TX7, of one and of 64, laid
+out as [DX5-FORMAT] and [TX7-MANUAL] lay them out, and the DX7II's dumps of supplements of voices, of one and of 32,
+laid out as [DX7II-MANUAL] lays them out, and its universal bulk dumps of a performance, of 32 and of its system set-up,
+and the DX7s's of its system set-up [DX7S-MANUAL], and of its micro tunings and its fractional scalings, the edit
+buffer's, a memory's and cartridges', all of random steps, with the changes of a key of the one and of a parameter of
+the other; and the TX802's performance edit buffer, performances of its memory and its system set-up, with changes of
+its performance and its panel [TX802-SYSEX]; and a file of the DX7's other messages and its family's: parameter changes
+of voice parameters, of the operators' switches and of every function parameter, the presses of the DX7's panel buttons
+that make it send its bank [AJXS-ROM], switches of the DX7II's switch remote, the TX7's and the DX5's changes of a
+performance, of the TX7's own settings, of the operator select and of the DX5's modes, the DX7II's changes of a
+supplement, a performance and the system set-up, the DX7s's system reset, dump requests [DX7II-MANUAL] [TX7-MANUAL], a
+performance under format number 2 and a condition acknowledge, with some out of range and some of no kind read.
+fuzz/seeds/json/ holds JSON texts of the subset that the native state is written in: an object of settings and values
+nested a few levels, with an integer of 64 bits; strings with every escape, a surrogate pair and characters of several
+scripts; arrays and objects nested a few levels; and numbers at the ends of binary64's range. fuzz/seeds/scl/ and
+fuzz/seeds/kbm/ hold scales and keyboard mappings of Scala's: equal steps in cents, just intonation in ratios, ratios
+whose parts pass 64 bits, the three ends of a line, ISO 8859-1, a linear mapping, keys left unmapped and a mapping's
+integers past 64 bits. fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and
+docs/MATH.md §17 alone: the state that Keptone starts in, a state of random values in three parts and a memory of three
+voices, and a state of one part (state_seeds). fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number
+and the message's three, or eight a packet of MIDI 2.0's, after four that say how the decoder starts (midi_seeds).
+fuzz/seeds/plugin/ holds what a host calls of the plugin, a byte for each call and what it needs after it
+(plugin_seeds). The script writes the same bytes every time.
 """
 
 import sys
@@ -160,9 +160,9 @@ def main() -> int:
         )
     )
     others = messages(numbers)
-    # One performance, and 64 with random key assign modes.
+    # One performance, and 64, a number of 64 bits for what each has in the place of its sensitivities to single keys.
     performance = dump(10, 1, random_performance(numbers))
-    packed = [pack_performance(random_performance(numbers), next(numbers) % 3) for _ in range(64)]
+    packed = [pack_performance(random_performance(numbers), next(numbers)) for _ in range(64)]
     performances = dump(11, 2, [byte for performance_bytes in packed for byte in performance_bytes])
     # One supplement, and 32.
     supplement = dump(12, 5, random_supplement(numbers))
@@ -218,21 +218,28 @@ def main() -> int:
     return 0
 
 
-# The largest step of each byte of a side's thirty in the dump of one performance [TX7-MANUAL]: mono/poly at 2; the
-# pitch bend's range and step at 3 and 4; the portamento's time, glissando and mode at 5 to 7; the sensitivity and the
-# assignment of the modulation wheel, the foot controller, the aftertouch and the breath controller at 9 to 16; the
-# attenuation at 26. The bytes the manual leaves unnamed take any seven bits.
-SIDE_LARGEST = (0x7F, 0x7F, 1, 12, 12, 99, 1, 1, 0x7F, 15, 7, 15, 7, 15, 7, 15, 7, *(0x7F,) * 9, 7, 0x7F, 0x7F, 0x7F)
+# The largest step of each byte of a side's thirty in the dump of one performance [DX1-SERVICE] [DX5-FORMAT]: the
+# voice's number and the source select at 0 and 1; mono/poly at 2; the pitch bend's range and step at 3 and 4; the
+# portamento's time, glissando, mode and pedal at 5 to 8; the sensitivity and the assignment of the modulation wheel,
+# the foot controller, the aftertouch and the breath controller at 9 to 16; the seven sensitivities to single keys at 17
+# to 23 and their two rates; the attenuation at 26, the program output, the sustain pedal and the key shift. And that of
+# each byte of the performance's own from 60 on: the key assign mode, the voice memory select, the dual mode's detune
+# and the split point.
+SIDE_LARGEST = (0x7F, 16, 1, 12, 12, 99, 1, 1, 1, 15, 7, 15, 7, 15, 7, 15, 7, *(15,) * 7, 99, 99, 7, 1, 1, 48)
+PERFORMANCE_LARGEST = (2, 1, 15, 99)
 
 # Where each of a side's fields lies in its sixteen bytes of a packed performance, by its byte in the dump of one: some
 # of its bits' byte, the bit there of the lowest of them, that bit's place in the field, and how many they are.
 SIDE_PACKING = (
+    (0, ((0, 0, 0, 6), (14, 6, 6, 1))),
+    (1, ((3, 3, 0, 4),)),
     (2, ((0, 6, 0, 1),)),
     (3, ((1, 0, 0, 4),)),
     (4, ((1, 4, 0, 3), (15, 6, 3, 1))),
     (5, ((2, 0, 0, 7),)),
     (6, ((3, 0, 0, 1),)),
     (7, ((3, 1, 0, 1),)),
+    (8, ((3, 2, 0, 1),)),
     (9, ((4, 0, 0, 4),)),
     (10, ((4, 4, 0, 3),)),
     (11, ((5, 0, 0, 4),)),
@@ -242,15 +249,18 @@ SIDE_PACKING = (
     (15, ((7, 0, 0, 4),)),
     (16, ((7, 4, 0, 3),)),
     (26, ((14, 0, 0, 3),)),
+    (27, ((14, 3, 0, 1),)),
+    (28, ((14, 4, 0, 1),)),
+    (29, ((15, 0, 0, 6),)),
 )
 
 
 def performance_largest(number: int) -> int:
-    """The largest step of the byte of this number of the dump of one performance: the sides', the voice memory
-    select at 61, and the name, which takes any seven bits."""
+    """The largest step of the byte of this number of the dump of one performance: the sides', the performance's own,
+    and the name's, which take any seven bits."""
     if number < 60:
         return SIDE_LARGEST[number % 30]
-    return 1 if number == 61 else 0x7F
+    return PERFORMANCE_LARGEST[number - 60] if number < 64 else 0x7F
 
 
 def random_performance(numbers: Iterator[int]) -> list[int]:
@@ -258,17 +268,22 @@ def random_performance(numbers: Iterator[int]) -> list[int]:
     return [next(numbers) % (performance_largest(number) + 1) for number in range(94)]
 
 
-def pack_performance(steps: list[int], key_assign: int) -> list[int]:
-    """The 64 bytes of a packed performance of the dump of one's 94 and a key assign mode: side A in bytes 0 to 15,
-    side B in 16 to 31, the voice memory select and the key assign mode in byte 32, the name in 34 to 63."""
+def pack_performance(steps: list[int], bits: int) -> list[int]:
+    """The 64 bytes of a packed performance of the dump of one's 94: side A in bytes 0 to 15, side B in 16 to 31, the
+    detune, the voice memory select and the key assign mode in byte 32, the split point in 33 and the name in 34 to 63.
+    What a side has in the place of its sensitivities to single keys, bytes 8 to 13 and bit 5 of 14, is taken from these
+    bits, side B's in the reverse of side A's order."""
     packed = [0] * 64
     for side in range(2):
         for offset, places in SIDE_PACKING:
             step = steps[30 * side + offset]
             for byte, bit, low, width in places:
                 packed[16 * side + byte] |= (step >> low & ((1 << width) - 1)) << bit
-    packed[32] = steps[61] << 2 | key_assign
-    packed[34:] = steps[64:]
+        keys = [bits >> 7 * place & 0x7F for place in range(9)][:: 1 - 2 * side]
+        packed[16 * side + 8 : 16 * side + 14] = keys[:6]
+        packed[16 * side + 14] |= (keys[6] & 1) << 5
+    packed[32] = steps[62] << 3 | steps[61] << 2 | steps[60]
+    packed[33:] = steps[63:]
     return packed
 
 
@@ -532,25 +547,28 @@ def messages(numbers: Iterator[int]) -> bytes:
     # kind read: function parameter 50, a request of format 1.
     beyond = [change(10, 0x00, 0, 100), change(11, 0x08, 65, 13), change(12, 0x08, 32, 0x40)]
     unread = [change(13, 0x08, 50, 0), request(14, 0x03)]
-    # The TX7's: the source select, the aftertouch's sensitivity and the master tuning of a performance; its lowest
-    # note and its memory protect; its operator select; its requests; a performance under format number 2, as
-    # [DX7-MANUAL] prints it; and a condition acknowledge. Then some out of range, and some of no kind read.
+    # The TX7's and the DX5's: the source select, the aftertouch's sensitivity, the split point and the master tuning of
+    # a performance; the TX7's lowest note and its memory protect; the operator select and the DX5's switch of its edit
+    # mode; the requests; a performance under format number 2, as [DX7-MANUAL] prints it; and a condition acknowledge.
+    # Then some out of range, and some of no kind read.
     tx7 = [
         change(5, 0x04, 1, 11),
         change(5, 0x04, 13, 9),
+        change(5, 0x04, 33, 44),
         change(5, 0x04, 64, 64),
         change(6, 0x11, 5, 21),
         change(6, 0x11, 7, 0x7F),
         change(7, 0x01, 0x1C, 3),
+        change(7, 0x01, 0x1D, 0),
         request(8, 0x01),
         request(8, 0x02),
         request(8, 0x7D),
         dump(9, 2, random_performance(numbers)),
         dump(0, 0x7D, [*b"LM  8950  ", 1, 2, 0x58, 5, 31, 0]),
-        change(10, 0x04, 1, 0),
+        change(10, 0x04, 30, 3),
         change(11, 0x11, 0, 2),
         change(12, 0x01, 0x1C, 6),
-        change(13, 0x04, 8, 0),
+        change(13, 0x04, 65, 0),
         change(13, 0x11, 8, 0),
     ]
     # The DX7II's: a supplement's pitch bend range, its unison's detune, its breath controller's pitch bias out of

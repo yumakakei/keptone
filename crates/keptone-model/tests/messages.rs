@@ -10,8 +10,9 @@
 //! \[DX7-MANUAL\], \[DX7II-MANUAL\], \[TX7-MANUAL\] and \[AJXS-ROM\], whose
 //! bytes this file states again by itself: a parameter change is F0 43 1n, a
 //! group byte 0gggggpp, the parameter's number's low seven bits and one byte of
-//! data, F7; the voice group is 0, with the TX7's operator select at 156; the
-//! DX performance parameter change, which the TX7 receives, is group 1; the
+//! data, F7; the voice group is 0, with the TX7's operator select at 156 and the
+//! DX5's switches of its modes at 157 to 159; the performance parameter change,
+//! which the DX1, the DX5 and the TX7 receive, is group 1; the
 //! function group 2, which also carries the DX7's panel buttons 0 to 41; the
 //! TX function parameter change group 4 with the group byte's low bits 1; and
 //! the DX7II's switch remote is the group byte 0x1B. A dump request is F0 43
@@ -28,9 +29,9 @@ use keptone_model::function::FunctionParameter;
 use keptone_model::performance::DxPerformanceParameter;
 use keptone_model::supplement::SupplementParameter;
 use keptone_model::syx::{
-    self, Button, Change, Channel, Error, Finding, FunctionStep, OperatorSelect, Options, OutOfRange, ParameterChange,
-    PerformanceStep, RemoteSwitch, Request, Requested, SupplementStep, Sysex, TxFunctionParameter, TxStep,
-    UniversalName, VoiceStep,
+    self, Button, Byte, Change, Channel, Error, Finding, FunctionStep, ModeSwitch, OperatorSelect, Options, OutOfRange,
+    ParameterChange, PerformanceStep, RemoteSwitch, Request, Requested, SupplementStep, Sysex, TxFunctionParameter,
+    TxStep, UniversalName, VoiceStep,
 };
 use keptone_model::voice::{Parameter, Rounding, Value};
 
@@ -178,11 +179,12 @@ fn requests() {
 #[test]
 fn steps_and_data_out_of_range() {
     let source_select = DxPerformanceParameter::new(1).expect("a parameter");
+    let key_assign = DxPerformanceParameter::new(30).expect("a parameter");
     let receive = TxFunctionParameter::new(0).expect("a parameter");
     let protect = TxFunctionParameter::new(7).expect("a parameter");
     // OP6's R1 at 100; the pitch bend's range at 13; a button's data 0x40; the
-    // source select at 0 and at 17; the data entry receive switch at 2; the
-    // memory protect's data 0x40; the operator select at 6.
+    // key assign mode at 3 and the source select at 17; the data entry receive
+    // switch at 2; the memory protect's data 0x40; the operator select at 6.
     let cases: [(&[u8], Change, Finding); 8] = [
         (
             &[0xf0, 0x43, 0x10, 0x00, 0x00, 100, 0xf7],
@@ -207,11 +209,11 @@ fn steps_and_data_out_of_range() {
             Finding::SwitchData { data: 0x40 },
         ),
         (
-            &[0xf0, 0x43, 0x10, 0x04, 0x01, 0x00, 0xf7],
-            Change::Performance(PerformanceStep::new(source_select, 1).expect("a step")),
+            &[0xf0, 0x43, 0x10, 0x04, 30, 3, 0xf7],
+            Change::Performance(PerformanceStep::new(key_assign, 2).expect("a step")),
             Finding::DxPerformanceOutOfRange {
-                parameter: source_select,
-                step: 0,
+                parameter: key_assign,
+                step: 3,
             },
         ),
         (
@@ -321,17 +323,13 @@ fn numbers_beyond_their_scales_are_carried_as_they_came() {
 
 #[test]
 fn what_is_of_no_kind_read_is_refused() {
-    let unsupported: [&[u8]; 33] = [
-        // Voice parameter 157, and the voice group's numbers from 256 on.
-        &[0xf0, 0x43, 0x10, 0x01, 0x1d, 0x00, 0xf7],
+    let unsupported: [&[u8]; 29] = [
+        // Voice parameter 160, and the voice group's numbers from 256 on.
+        &[0xf0, 0x43, 0x10, 0x01, 0x20, 0x00, 0xf7],
         &[0xf0, 0x43, 0x10, 0x02, 0x00, 0x00, 0xf7],
-        // The DX performance parameter change's numbers that name nothing, 0,
-        // 8, 17, 27, 63 and 65, and with the group byte's low bits set.
+        // The performance parameter change's numbers that name nothing, 0 and 65,
+        // and with the group byte's low bits set.
         &[0xf0, 0x43, 0x10, 0x04, 0, 0x00, 0xf7],
-        &[0xf0, 0x43, 0x10, 0x04, 8, 0x00, 0xf7],
-        &[0xf0, 0x43, 0x10, 0x04, 17, 0x00, 0xf7],
-        &[0xf0, 0x43, 0x10, 0x04, 27, 0x00, 0xf7],
-        &[0xf0, 0x43, 0x10, 0x04, 63, 0x00, 0xf7],
         &[0xf0, 0x43, 0x10, 0x04, 65, 0x00, 0xf7],
         &[0xf0, 0x43, 0x10, 0x05, 2, 0x00, 0xf7],
         // The function group's numbers 42 to 63 and from 78, and with its low
@@ -400,46 +398,48 @@ fn what_is_of_no_kind_read_is_refused() {
 
 #[test]
 fn performance_changes_at_every_step() {
-    // The parameters of the DX performance parameter change and their ranges,
-    // \[TX7-MANUAL\] p. 40: the source select 1–16; mono/poly 0–1; the pitch
-    // bend's range and step 0–12; the portamento's time 0–99, glissando and
-    // mode 0–1; the sensitivity 0–15 and the assignment 0–7 of the modulation
-    // wheel, the foot controller, the aftertouch and the breath controller;
-    // the attenuator 0–7; the master tuning 0–127.
-    let ranges: [(u8, u8, u8); 17] = [
-        (1, 1, 16),
-        (2, 0, 1),
-        (3, 0, 12),
-        (4, 0, 12),
-        (5, 0, 99),
-        (6, 0, 1),
-        (7, 0, 1),
-        (9, 0, 15),
-        (10, 0, 7),
-        (11, 0, 15),
-        (12, 0, 7),
-        (13, 0, 15),
-        (14, 0, 7),
-        (15, 0, 15),
-        (16, 0, 7),
-        (26, 0, 7),
-        (64, 0, 127),
-    ];
-    let found: Vec<(u8, u8, u8)> = DxPerformanceParameter::all()
-        .map(|parameter| (parameter.number(), parameter.smallest(), parameter.largest()))
+    // The parameters of the performance parameter change and their ranges,
+    // \[DX1-SERVICE\] p. 10 and \[DX5-FORMAT\]: a side's 1 to 29, as `common` has
+    // them of the dump; the key assign mode 0–2, the voice memory select 0–1, the
+    // dual mode's detune 0–15 and the split point 0–99 at 30 to 33; the name's
+    // thirty letters at 34 to 63; and the master tuning 0–127 at 64.
+    let ranges: Vec<(u8, u8)> = (1..30)
+        .chain(60..94)
+        .map(common::performance_largest)
+        .chain([127])
+        .zip(1..)
+        .map(|(largest, number)| (number, largest))
         .collect();
-    assert_eq!(found, ranges);
-    for (number, smallest, largest) in ranges {
+    let found: Vec<(u8, u8)> = DxPerformanceParameter::all()
+        .map(|parameter| (parameter.number(), parameter.largest()))
+        .collect();
+    assert_eq!((found.len(), &found), (64, &ranges));
+    for (number, largest) in ranges {
         let parameter = DxPerformanceParameter::new(number).expect("a parameter");
-        for step in smallest..=largest {
+        for step in 0..=largest {
             let change = Change::Performance(PerformanceStep::new(parameter, step).expect("a step within its range"));
             let message = syx::write_change(channel(9), change);
             assert_eq!(message, [0xf0, 0x43, 0x19, 0x04, number, step, 0xf7]);
             assert_eq!(change_in(&message).change, change);
         }
         assert!(PerformanceStep::new(parameter, largest + 1).is_none());
-        assert!(smallest == 0 || PerformanceStep::new(parameter, smallest - 1).is_none());
     }
+}
+
+#[test]
+fn the_switches_of_the_dx5_s_modes() {
+    // \[DX5-FORMAT\]: 157 EDIT, 158 FUNCTION and 159 STORE, whose data, 0 or
+    // anything else, come back as they came.
+    for (number, switch) in (157..160).zip(ModeSwitch::ALL) {
+        assert_eq!((ModeSwitch::new(number), switch.number()), (Some(switch), number));
+        for data in 0..0x80 {
+            let change = Change::Mode(switch, Byte::new(data).expect("a byte"));
+            let message = syx::write_change(channel(2), change);
+            assert_eq!(message, [0xf0, 0x43, 0x12, 0x01, number - 128, data, 0xf7]);
+            assert_eq!(change_in(&message).change, change);
+        }
+    }
+    assert!(ModeSwitch::new(156).is_none() && ModeSwitch::new(160).is_none());
 }
 
 #[test]

@@ -249,8 +249,8 @@ pub struct Part {
     pub note_shift: NoteShift,
     /// At most how many voices it holds, if it has a limit.
     pub note_limit: Option<NoteLimit>,
-    /// Whether it takes its channel's notes in turn with the parts beside it
-    /// that alternate as well (MATH §13.5) \[TX802-MANUAL\].
+    /// Whether it belongs to the alternate group of the part before it, whose
+    /// parts take their channel's notes in turn (MATH §13.5) \[TX802-MANUAL\].
     pub alternate: bool,
     /// Where its controllers stand.
     pub controllers: Controllers,

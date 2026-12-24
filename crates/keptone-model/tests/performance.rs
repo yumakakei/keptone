@@ -6,24 +6,29 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The performances of the DX1 and the TX7, and the TX7's condition
-//! acknowledge, against \[TX7-MANUAL\], whose layouts `common` states again by
-//! itself: the dump of one performance, 94 bytes, a parameter each, under
-//! format number 1 and under 2, which \[DX7-MANUAL\] prints; the dump of 64,
-//! packed into 64 bytes each; and the condition acknowledge's 16 bytes. Each
-//! byte lands in its field, random valid dumps come back byte for byte, a
-//! performance is the same in both dumps, what is out of range or unused is
-//! reported and taken as `syx.out_of_range` says, what a dump cannot hold is
-//! reported, and a side's sensitivities become the DX7's ranges as
+//! The performances of the DX1, the DX5 and the TX7, and the TX7's condition
+//! acknowledge, against \[DX1-SERVICE\], \[DX5-FORMAT\] and \[TX7-MANUAL\], whose
+//! layouts `common` states again by itself: the dump of one performance, 94
+//! bytes, a parameter each, under format number 1 and under 2, which
+//! \[DX7-MANUAL\] prints; the dump of 64, packed into 64 bytes each; and the
+//! condition acknowledge's 16 bytes. Each byte lands in its field, random valid
+//! dumps come back byte for byte, a performance is the same in both dumps, what
+//! one of them has no place for is as the initial performance has it, what is out
+//! of range is reported and taken as `syx.out_of_range` says, what a dump cannot
+//! hold is reported, and a side's sensitivities become the DX7's ranges as
 //! `syx.performance_sensitivity` says (docs/MATH.md §7.4).
 
 mod common;
 
-use common::{SplitMix64, clamping, dump, keeping, random_performance_steps, random_performances};
+use common::{
+    Packed, SINGLE_KEYS, SplitMix64, clamping, dump, keeping, pack_performance, random_performance_steps,
+    random_performances,
+};
+use keptone_model::dx7ii::Index;
 use keptone_model::function::{Assign, Polyphony, PortamentoMode};
 use keptone_model::performance::{
-    DxPerformanceParameter, Effect, KeyAssign, Performance, PerformanceParameter, SensitivityScale, Side, Unnamed,
-    VoiceSelect,
+    DxPerformanceParameter, Effect, KeyAssign, PackedKeys, Performance, PerformanceParameter, SensitivityScale, Side,
+    SingleKeys, VoiceSelect,
 };
 use keptone_model::syx::{
     self, Byte, Channel, Condition, ConditionFlags, Content, Error, Finding, Options, OutOfRange, PerformanceLoss,
@@ -100,113 +105,137 @@ fn performances_of(message: &[u8], options: Options) -> (Box<[Performance; 64]>,
     }
 }
 
-/// The numbers of the bytes of the dump of one performance that \[TX7-MANUAL\]
-/// p. 42 leaves unnamed: of each side's thirty, 0, 1, 8, 17 to 25 and 27 to 29,
-/// then 60, 62 and 63.
-fn unnamed_numbers() -> Vec<usize> {
-    let side = [0, 1, 8, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29];
-    let mut numbers: Vec<usize> = side.iter().chain(&side.map(|offset| offset + 30)).copied().collect();
-    numbers.extend([60, 62, 63]);
-    numbers
+/// An index.
+fn index<const MAX: u8>(number: u8) -> Index<MAX> {
+    Index::new(number).expect("an index within its range")
 }
 
-/// The sides of the steps of [`each_byte_lands_in_its_field`], as the
-/// manual's table names their fields.
+/// The steps of a performance's 64 first bytes unlike each other where their
+/// ranges allow, so that a byte that set another's field would show: side A's,
+/// side B's, and the performance's own.
+const A: [u8; 30] = [
+    70, 16, 1, 12, 7, 99, 1, 0, 0, 15, 1, 3, 2, 9, 4, 5, 7, 14, 1, 2, 3, 4, 5, 6, 97, 98, 6, 1, 0, 41,
+];
+const B: [u8; 30] = [
+    33, 9, 0, 2, 12, 50, 0, 1, 1, 1, 6, 14, 5, 0, 3, 15, 0, 7, 8, 9, 10, 11, 12, 13, 60, 61, 1, 0, 1, 26,
+];
+const COMMON: [u8; 4] = [2, 1, 11, 71];
+
+/// The sides of those steps, as the tables of \[DX1-SERVICE\] p. 10 and
+/// \[DX5-FORMAT\] name their fields; an assignment's bits 0, 1 and 2 are the
+/// pitch, the amplitude and the EG bias \[TX7-MANUAL\] p. 40.
 fn sides_of_the_steps() -> [Side; 2] {
     let a = Side {
+        voice: index(70),
+        source_select: index(16),
         polyphony: Polyphony::Mono,
         pitch_bend_range: value(12),
         pitch_bend_step: value(7),
         portamento_time: value(99),
         glissando: true,
         portamento_mode: PortamentoMode::Retain,
+        portamento_pedal: false,
         modulation_wheel: effect(15, true, false, false),
         foot_controller: effect(3, false, true, false),
         aftertouch: effect(9, false, false, true),
         breath_controller: effect(5, true, true, true),
+        single_keys: SingleKeys {
+            sensitivity: value(14),
+            operators: [1, 2, 3, 4, 5, 6].map(value),
+            decay_rate: value(97),
+            release_rate: value(98),
+        },
         attenuation: value(6),
+        program_output: true,
+        sustain_pedal: false,
+        key_shift: value(41),
     };
     let b = Side {
+        voice: index(33),
+        source_select: index(9),
         polyphony: Polyphony::Poly,
         pitch_bend_range: value(2),
         pitch_bend_step: value(12),
         portamento_time: value(50),
         glissando: false,
         portamento_mode: PortamentoMode::Follow,
+        portamento_pedal: true,
         modulation_wheel: effect(1, false, true, true),
         foot_controller: effect(14, true, false, true),
         aftertouch: effect(0, true, true, false),
         breath_controller: effect(15, false, false, false),
+        single_keys: SingleKeys {
+            sensitivity: value(7),
+            operators: [8, 9, 10, 11, 12, 13].map(value),
+            decay_rate: value(60),
+            release_rate: value(61),
+        },
         attenuation: value(1),
+        program_output: false,
+        sustain_pedal: true,
+        key_shift: value(26),
     };
     [a, b]
 }
 
 #[test]
 fn each_byte_lands_in_its_field() {
-    // Steps unlike each other where the ranges allow, so that a byte that set
-    // another's field would show; an assignment's bits 0, 1 and 2 are the
-    // pitch, the amplitude and the EG bias \[TX7-MANUAL\] p. 40.
-    let mut steps = vec![0; 94];
-    let a = [
-        (2, 1),
-        (3, 12),
-        (4, 7),
-        (5, 99),
-        (6, 1),
-        (7, 0),
-        (9, 15),
-        (10, 1),
-        (11, 3),
-        (12, 2),
-        (13, 9),
-        (14, 4),
-        (15, 5),
-        (16, 7),
-        (26, 6),
-    ];
-    let b = [
-        (2, 0),
-        (3, 2),
-        (4, 12),
-        (5, 50),
-        (6, 0),
-        (7, 1),
-        (9, 1),
-        (10, 6),
-        (11, 14),
-        (12, 5),
-        (13, 0),
-        (14, 3),
-        (15, 15),
-        (16, 0),
-        (26, 1),
-    ];
-    for (offset, step) in a {
-        steps[offset] = step;
-    }
-    for (offset, step) in b {
-        steps[30 + offset] = step;
-    }
-    steps[61] = 1;
     let name = *b"THIRTY LETTERS OF A NAME, ~{|}";
-    steps[64..].copy_from_slice(&name);
-    let unnamed = unnamed_numbers();
-    assert_eq!(unnamed.len(), 33);
-    for (byte, &number) in (80..).zip(&unnamed) {
-        steps[number] = byte;
-    }
+    let mut steps = [&A[..], &B, &COMMON, &name].concat();
     let (performance, findings) = performance_of(&dump(3, 1, &steps), STRICT);
     assert_eq!(findings, []);
-    assert_eq!(performance.sides, sides_of_the_steps());
-    assert_eq!(performance.voice_select, VoiceSelect::B);
-    assert_eq!(performance.key_assign, KeyAssign::Single);
+    let expected = Performance {
+        sides: sides_of_the_steps(),
+        key_assign: KeyAssign::Split,
+        voice_select: VoiceSelect::B,
+        dual_detune: value(11),
+        split_point: index(71),
+        name: performance.name,
+        packed_keys: [PackedKeys::INITIAL; 2],
+    };
+    assert_eq!(performance, expected);
     assert_eq!(performance.name.bytes(), name);
-    let expected: Vec<u8> = (80..113).collect();
-    assert_eq!(performance.unnamed.bytes().as_slice(), expected);
     for (parameter, &step) in PerformanceParameter::all().zip(&steps) {
         assert_eq!(performance.step(parameter, Rounding::Nearest), step, "{parameter}");
     }
+    // The same of the dump of 64, but for what it has no place for.
+    let keys = [[1, 2, 3, 4, 5, 6, 0], [7, 8, 9, 10, 11, 12, 1]];
+    steps[1] = 15;
+    let data = pack_performance(&steps, keys).repeat(64);
+    let (performances, findings) = performances_of(&dump(3, 2, &data), STRICT);
+    assert_eq!(findings, []);
+    let mut expected = Performance {
+        packed_keys: keys.map(|keys| PackedKeys::new(keys).expect("seven bits each")),
+        ..expected
+    };
+    expected.sides[0].source_select = index(15);
+    for (side, initial) in expected.sides.iter_mut().zip(Performance::initial().sides) {
+        side.single_keys = initial.single_keys;
+    }
+    assert_eq!(performances[41], expected);
+}
+
+#[test]
+fn the_initial_performance() {
+    // \[DX1-MANUAL\] p. 44, for either side: the keyboard, poly, a bend of five
+    // semitones without steps, a portamento at 0 that retains, its pedal on, the
+    // modulation wheel at 15 on the pitch and the other controllers at 0 on
+    // nothing, no sensitivity to single keys and rates of 99, a level of 7, no
+    // program output, the sustain pedal on and no shift; no detune, the split point
+    // at C3, MIDI's key 60 and a break point's 39, and a blank name.
+    let side = |voice| {
+        let mut steps = vec![voice, 0, 0, 5, 0, 0, 0, 0, 1, 15, 1, 0, 0, 0, 0, 0, 0];
+        steps.extend(SINGLE_KEYS.map(|(_, step)| step));
+        steps.extend([7, 0, 1, 24]);
+        steps
+    };
+    let steps = [side(0), side(32), vec![0, 0, 0, 39], vec![b' '; 30]].concat();
+    let initial = Performance::initial();
+    for (parameter, &step) in PerformanceParameter::all().zip(&steps) {
+        assert!(initial.is_step(parameter));
+        assert_eq!(initial.step(parameter, Rounding::Nearest), step, "{parameter}");
+    }
+    assert_eq!(performance_of(&dump(0, 1, &steps), STRICT), (initial, vec![]));
 }
 
 #[test]
@@ -230,16 +259,23 @@ fn performances_come_back_byte_for_byte() {
     }
 }
 
+/// A performance of the dump of 64 as the dump of one, and as it is there.
+fn as_one((steps, keys): &Packed) -> Performance {
+    let (one, findings) = performance_of(&dump(4, 1, steps), STRICT);
+    assert_eq!(findings, []);
+    Performance {
+        packed_keys: keys.map(|keys| PackedKeys::new(keys).expect("seven bits each")),
+        ..one
+    }
+}
+
 #[test]
 fn a_performance_is_the_same_in_both_dumps() {
     let mut random = SplitMix64(32);
     let (performances, message) = random_performances(&mut random, 4);
     let (read, _) = performances_of(&message, STRICT);
-    for ((steps, key_assign), performance) in performances.iter().zip(read.iter()) {
-        let (single, findings) = performance_of(&dump(4, 1, steps), STRICT);
-        assert_eq!(findings, []);
-        let key_assign = KeyAssign::from_step(*key_assign).expect("a key assign mode");
-        assert_eq!(Performance { key_assign, ..single }, *performance);
+    for (packed, performance) in performances.iter().zip(read.iter()) {
+        assert_eq!(as_one(packed), *performance);
     }
 }
 
@@ -279,113 +315,108 @@ fn steps_and_bits_out_of_range() {
     assert_eq!(performance.voice_select, VoiceSelect::B);
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
     // In the dump of 64: the first performance's pitch bend range at 13 and its
-    // step at 15, its portamento time at 100 and its key assign mode at 3; and
-    // unused bits in bytes 0, 8 and 33 of the last.
+    // step at 15, its portamento time at 100, its key shift at 49, its key assign
+    // mode at 3 and its split point at 100.
     let mut data = vec![0; 4096];
     data[1] = 0x7d;
-    data[15] = 0x40;
+    data[15] = 0x71;
     data[2] = 100;
     data[32] = 0x03;
-    data[63 * 64] = 0x01;
-    data[63 * 64 + 8] = 0x7f;
-    data[63 * 64 + 33] = 0x10;
+    data[33] = 100;
     let message = dump(0, 2, &data);
     let (performances, findings) = performances_of(&message, CLAMP);
-    let unused = |byte, bits| Finding::PerformanceUnusedBits {
-        performance: 63,
-        byte,
-        bits,
-    };
-    assert_eq!(
-        findings,
-        [
-            beyond(0, 3, 13),
-            beyond(0, 4, 15),
-            beyond(0, 5, 100),
-            Finding::KeyAssignOutOfRange {
-                performance: 0,
-                step: 3
-            },
-            unused(0, 0x01),
-            unused(8, 0x7f),
-            unused(33, 0x10),
-        ]
-    );
+    let expected = [(3, 13), (4, 15), (5, 100), (29, 49), (60, 3), (63, 100)];
+    assert_eq!(findings, expected.map(|(number, step)| beyond(0, number, step)));
     let side = performances[0].sides[0];
     assert_eq!(
         (side.pitch_bend_range, side.pitch_bend_step, side.portamento_time),
         (value(12), value(12), value(99))
     );
+    assert_eq!(side.key_shift, value(48));
     assert_eq!(performances[0].key_assign, KeyAssign::Split);
-    assert_eq!(performances[63], performances[1]);
+    assert_eq!(performances[0].split_point, index(99));
     assert_eq!(syx::decode(&message, STRICT), Err(Error::Refused(findings[0])));
 }
 
 #[test]
-fn unused_bits_of_a_packed_performance() {
-    // Each bit of the first performance set alone: a finding where the layout
-    // leaves it unused, and none where a field takes it, every field's single
-    // bit being within its range.
-    let used = common::performance_used();
-    for (byte, &used) in (0..).zip(&used) {
+fn every_bit_of_a_packed_performance_has_its_place() {
+    // Each bit of the first performance set alone: it is no finding, every field's
+    // single bit being within its range but the key shift's 32, which is too, and
+    // it comes back.
+    for byte in 0..64 {
         for bit in 0..7 {
             let mut data = vec![0; 4096];
-            data[usize::from(byte)] = 1 << bit;
-            let (_, findings) = performances_of(&dump(0, 2, &data), CLAMP);
-            let expected = if used & 1 << bit == 0 {
-                vec![Finding::PerformanceUnusedBits {
-                    performance: 0,
-                    byte,
-                    bits: 1 << bit,
-                }]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(findings, expected, "byte {byte}, bit {bit}");
+            data[byte] = 1 << bit;
+            let message = dump(0, 2, &data);
+            let (performances, findings) = performances_of(&message, STRICT);
+            assert_eq!(findings, []);
+            let written = syx::write_performances(&performances, channel(0), keeping(Rounding::Nearest));
+            assert_eq!(written, (message, PerformanceLoss::default()), "byte {byte}, bit {bit}");
+            assert_ne!(performances[0], performances[1], "byte {byte}, bit {bit}");
         }
+    }
+    let keys = [0, 1, 2, 3, 4, 5, 0];
+    assert_eq!(PackedKeys::new(keys).map(PackedKeys::bytes), Some(keys));
+    for (place, beyond) in [(0, 0x80), (5, 0x80), (6, 2)] {
+        let mut keys = keys;
+        keys[place] = beyond;
+        assert_eq!(PackedKeys::new(keys), None);
     }
 }
 
 #[test]
 fn what_a_dump_cannot_hold() {
     let mut random = SplitMix64(34);
-    let (performance, _) = performance_of(&dump(0, 1, &random_performance_steps(&mut random)), STRICT);
-    // The dump of one holds no key assign mode, and the dump of 64 no unnamed
-    // byte.
-    let dual = Performance {
-        key_assign: KeyAssign::Dual,
-        ..performance.clone()
+    // The dump of one has no place for what the packed one has in the place of the
+    // sensitivities to single keys.
+    let (packed, message) = random_performances(&mut random, 0);
+    let (performances, _) = performances_of(&message, STRICT);
+    let (written, loss) = syx::write_performance(&performances[5], channel(0), keeping(Rounding::Nearest));
+    assert_eq!(written, dump(0, 1, &packed[5].0));
+    assert_eq!((&loss.rounded[..], &loss.packed_keys[..]), (&[][..], &[0][..]));
+    assert!(!loss.is_empty());
+    // The dump of 64 has none for those sensitivities, nor for a source select of 16.
+    let mut steps = random_performance_steps(&mut random);
+    let initial = |steps: &mut [u8]| {
+        for (number, step) in SINGLE_KEYS
+            .iter()
+            .flat_map(|&(offset, step)| [(offset, step), (30 + offset, step)])
+        {
+            steps[number] = step;
+        }
     };
-    let (_, loss) = syx::write_performance(&dual, channel(0), keeping(Rounding::Nearest));
-    let key_assign = PerformanceLoss {
-        key_assign: vec![0],
-        ..PerformanceLoss::default()
-    };
-    assert_eq!(loss, key_assign);
-    let mut performances = vec![
-        Performance {
-            unnamed: Unnamed::ZERO,
-            ..performance.clone()
-        };
-        64
-    ];
+    initial(&mut steps);
+    for (number, step) in [(1, 16), (17, 3), (24, 98), (31, 15), (53, 1), (55, 0)] {
+        steps[number] = step;
+    }
+    let (performance, _) = performance_of(&dump(0, 1, &steps), STRICT);
+    let mut performances = performances;
     performances[7] = performance.clone();
-    let performances = <Box<[Performance; 64]>>::try_from(performances.into_boxed_slice()).expect("64 performances");
-    let (_, loss) = syx::write_performances(&performances, channel(0), keeping(Rounding::Nearest));
-    let unnamed = PerformanceLoss {
-        unnamed: vec![7],
-        ..PerformanceLoss::default()
-    };
-    assert_eq!(loss, unnamed);
+    let (written, loss) = syx::write_performances(&performances, channel(0), keeping(Rounding::Nearest));
+    let left_out = [1, 17, 24, 53, 55].map(|number| (7, parameter(number)));
+    assert_eq!((&loss.rounded[..], &loss.packed_keys[..]), (&left_out[..], &[][..]));
+    assert!(!loss.is_empty());
+    // What it leaves out is read as the initial performance has it.
+    initial(&mut steps);
+    steps[1] = 0;
+    let (back, _) = performances_of(&written, STRICT);
+    assert_eq!(back[7], performance_of(&dump(0, 1, &steps), STRICT).0);
     // Values between steps are rounded as `syx.export_rounding` says, and
     // reported.
     let mut between = performance;
     between.sides[0].modulation_wheel.sensitivity = Value::new(7.25).expect("a sensitivity");
     between.sides[1].portamento_time = Value::new(41.5).expect("a time");
-    for (rounding, sensitivity, time) in [(Rounding::Nearest, 7, 42), (Rounding::Floor, 7, 41)] {
+    between.dual_detune = Value::new(2.5).expect("a detune");
+    for (rounding, sensitivity, time, detune) in [(Rounding::Nearest, 7, 42, 2), (Rounding::Floor, 7, 41, 2)] {
         let (written, loss) = syx::write_performance(&between, channel(0), keeping(rounding));
-        assert_eq!(loss.rounded, [(0, parameter(9)), (0, parameter(35))]);
-        assert_eq!((written[6 + 9], written[6 + 35]), (sensitivity, time));
+        assert_eq!(
+            loss.rounded,
+            [(0, parameter(9)), (0, parameter(35)), (0, parameter(62))]
+        );
+        assert_eq!(
+            (written[6 + 9], written[6 + 35], written[6 + 62]),
+            (sensitivity, time, detune)
+        );
     }
 }
 
@@ -453,7 +484,7 @@ fn sensitivities_become_ranges() {
                 aftertouch: effect(s, false, false, false),
                 ..sides_of_the_steps()[0]
             };
-            let again = Side::of_function(&side.function(scale), side.attenuation);
+            let again = side.with_function(&side.function(scale));
             assert_eq!(again.aftertouch.sensitivity.step(Rounding::Nearest), s, "{scale:?}");
         }
     }
@@ -483,7 +514,9 @@ fn a_side_gives_the_dx7_its_function_data() {
     assert_eq!(function.modulation_wheel.assign, a.modulation_wheel.assign);
     assert_eq!(function.breath_controller.assign, a.breath_controller.assign);
     assert_eq!(function.aftertouch.assign, a.aftertouch.assign);
-    let again = Side::of_function(&function, a.attenuation);
+    // Back into the other side, whose own of the rest stays.
+    let [_, b] = sides_of_the_steps();
+    let again = b.with_function(&function);
     for (back, sensitivity) in [
         (again.modulation_wheel, 15),
         (again.foot_controller, 3),
@@ -492,6 +525,8 @@ fn a_side_gives_the_dx7_its_function_data() {
     ] {
         assert_eq!(back.sensitivity.step(Rounding::Nearest), sensitivity);
     }
+    assert_eq!(again.function(SensitivityScale::Linear), function);
+    assert_eq!(again.with_function(&b.function(SensitivityScale::Linear)), b);
 }
 
 #[test]
@@ -512,8 +547,20 @@ fn parameters_and_their_names() {
         (61, "voice memory select"),
         (64, "name byte 1"),
         (93, "name byte 30"),
-        (0, "byte 0"),
-        (60, "byte 60"),
+        (30, "voice B number"),
+        (1, "voice A source select"),
+        (8, "voice A portamento pedal and knob assign"),
+        (17, "voice A single key sensitivity"),
+        (18, "voice A OP1 single key sensitivity"),
+        (53, "voice B OP6 single key sensitivity"),
+        (24, "voice A single key decay rate"),
+        (55, "voice B single key release rate"),
+        (27, "voice A program output"),
+        (58, "voice B sustain pedal assign"),
+        (59, "voice B key shift"),
+        (60, "key assign mode"),
+        (62, "dual mode detune"),
+        (63, "split point"),
     ];
     for (number, name) in names {
         assert_eq!(parameter(number).to_string(), name);
@@ -525,9 +572,26 @@ fn parameters_and_their_names() {
         [source_select, tuning, aftertouch].map(|parameter| parameter.to_string()),
         ["source select", "master tuning", "aftertouch sensitivity"]
     );
-    assert_eq!((source_select.side(), tuning.side()), (None, None));
-    assert_eq!(aftertouch.side(), Some(parameter(13)));
-    assert!(DxPerformanceParameter::new(0).is_none() && DxPerformanceParameter::new(8).is_none());
+    // A side's by the side, the performance's whichever, and the master tuning
+    // none's.
+    let of = |number, side| DxPerformanceParameter::new(number).expect("a parameter").of(side);
+    for number in 1..30 {
+        assert_eq!(of(number, VoiceSelect::A), Some(parameter(number)));
+        assert_eq!(of(number, VoiceSelect::B), Some(parameter(30 + number)));
+    }
+    for number in 30..64 {
+        for side in [VoiceSelect::A, VoiceSelect::B] {
+            assert_eq!(of(number, side), Some(parameter(30 + number)));
+        }
+    }
+    assert_eq!(tuning, DxPerformanceParameter::MASTER_TUNE);
+    assert_eq!((tuning.of(VoiceSelect::A), tuning.is_number()), (None, true));
+    for parameter in DxPerformanceParameter::all() {
+        assert_eq!(parameter.is_of_a_side(), parameter.number() < 30);
+        let of = parameter.of(VoiceSelect::B);
+        assert!(of.is_none_or(|of| (of.largest(), of.is_number()) == (parameter.largest(), parameter.is_number())));
+    }
+    assert!(DxPerformanceParameter::new(0).is_none() && DxPerformanceParameter::new(65).is_none());
 }
 
 #[test]
@@ -623,18 +687,23 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
     // (docs/MATH.md §0.5): written as 0 below it, and above it, where the
     // writers keep it, as the largest step its field holds, a byte's 127 in the
     // dump of one and in the dump of 64 the packed field's, four bits for the
-    // pitch bend's range, step and the sensitivities, a byte for the
-    // portamento's time and three bits for the attenuation; where they clamp
-    // it, as the scale's end.
+    // pitch bend's range, step, the sensitivities and the dual mode's detune, a
+    // byte for the portamento's time, three bits for the attenuation and six for
+    // the key shift; where they clamp it, as the scale's end.
     let mut random = SplitMix64(36);
     let (mut performance, _) = performance_of(&dump(0, 1, &random_performance_steps(&mut random)), STRICT);
-    let expected = |fields: [u8; 5]| {
+    for (side, initial) in performance.sides.iter_mut().zip(Performance::initial().sides) {
+        (side.single_keys, side.source_select) = (initial.single_keys, index(3));
+    }
+    let expected = |fields: [u8; 6]| {
         let mut expected = performance.clone();
+        expected.dual_detune = field_end(true, fields[4]);
         for (wanted, above) in expected.sides.iter_mut().zip([true, false]) {
             wanted.pitch_bend_range = field_end(above, fields[0]);
             wanted.pitch_bend_step = field_end(above, fields[1]);
             wanted.portamento_time = field_end(above, fields[2]);
             wanted.attenuation = field_end(above, fields[3]);
+            wanted.key_shift = field_end(above, fields[5]);
             for wanted in [
                 &mut wanted.modulation_wheel,
                 &mut wanted.foot_controller,
@@ -647,15 +716,17 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
         expected
     };
     let (byte, packed, clamped) = (
-        expected([127; 5]),
-        expected([15, 15, 127, 7, 15]),
-        expected([12, 12, 99, 7, 15]),
+        expected([127; 6]),
+        expected([15, 15, 127, 7, 15, 63]),
+        expected([12, 12, 99, 7, 15, 48]),
     );
+    performance.dual_detune = far(true);
     for (side, above) in performance.sides.iter_mut().zip([true, false]) {
         side.pitch_bend_range = far(above);
         side.pitch_bend_step = far(above);
         side.portamento_time = far(above);
         side.attenuation = far(above);
+        side.key_shift = far(above);
         for effect in [
             &mut side.modulation_wheel,
             &mut side.foot_controller,
@@ -673,21 +744,20 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
         ] {
             let (message, loss) = syx::write_performance(&performance, channel(0), export);
             assert!(is_sysex(&message));
-            assert_eq!(loss.rounded.len(), 2 * 8);
+            assert_eq!(loss.rounded.len(), 2 * 9 + 1);
             let (back, _) = performance_of(&message, KEEP);
             assert_eq!(&back, one);
             let performances: [Performance; 64] = std::array::from_fn(|_| performance.clone());
             let (message, loss) = syx::write_performances(&performances, channel(0), export);
             assert!(is_sysex(&message));
-            assert_eq!(loss.rounded.len(), 64 * 2 * 8);
+            assert_eq!(loss.rounded.len(), 64 * (2 * 9 + 1));
             let (backs, findings) = performances_of(&message, KEEP);
             assert!(
                 findings
                     .iter()
                     .all(|finding| matches!(finding, Finding::PerformanceOutOfRange { .. }))
             );
-            // The dump of 64 holds no unnamed byte, which the loss reports.
-            assert!(backs.iter().all(|back| back.sides == many.sides));
+            assert!(backs.iter().all(|back| back == many));
         }
     }
     // A conversion between scales that overflows binary64 gives its largest
@@ -698,6 +768,6 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
     }
     let mut function = performance.sides[0].function(SensitivityScale::Linear);
     function.modulation_wheel.range = Value::new(f64::MAX).expect("a range");
-    let side = Side::of_function(&function, value(0));
+    let side = performance.sides[1].with_function(&function);
     assert_eq!(side.modulation_wheel.sensitivity.get().to_bits(), f64::MAX.to_bits());
 }

@@ -241,48 +241,74 @@ pub fn random_bank(random: &mut SplitMix64, channel: u8) -> (Vec<Vec<u8>>, Vec<u
 }
 
 /// The largest step of each byte of a side's thirty in the dump of one
-/// performance, as \[TX7-MANUAL\] p. 42 gives them: mono/poly at 2 0–1; the
-/// pitch bend's range and step at 3 and 4 0–12; the portamento's time at 5
-/// 0–99, glissando and mode at 6 and 7 0–1; the sensitivity 0–15 and the
-/// assignment 0–7 of the modulation wheel, the foot controller, the aftertouch
-/// and the breath controller at 9 to 16; the attenuation at 26 0–7. The bytes
-/// it leaves unnamed take any seven bits.
+/// performance, as \[DX5-FORMAT\] and, for the sensitivities to single keys and
+/// their rates at 17 to 25, \[DX1-SERVICE\] p. 10 give them: the voice's number at
+/// 0 any seven bits, the source select at 1 0–16; mono/poly at 2 0–1; the pitch
+/// bend's range and step at 3 and 4 0–12; the portamento's time at 5 0–99,
+/// glissando, mode and pedal at 6 to 8 0–1; the sensitivity 0–15 and the
+/// assignment 0–7 of the modulation wheel, the foot controller, the aftertouch and
+/// the breath controller at 9 to 16; the sensitivities at 17 to 23 0–15 and the
+/// rates at 24 and 25 0–99; the attenuation at 26 0–7; the program output and the
+/// sustain pedal at 27 and 28 0–1; and the key shift at 29 0–48.
 const SIDE_LARGEST: [u8; 30] = [
-    0x7f, 0x7f, 1, 12, 12, 99, 1, 1, 0x7f, 15, 7, 15, 7, 15, 7, 15, 7, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f,
-    0x7f, 7, 0x7f, 0x7f, 0x7f,
+    0x7f, 16, 1, 12, 12, 99, 1, 1, 1, 15, 7, 15, 7, 15, 7, 15, 7, 15, 15, 15, 15, 15, 15, 15, 99, 99, 7, 1, 1, 48,
 ];
 
 /// The largest step of the byte of this number, below 94, of the dump of one
-/// performance: side A's thirty, side B's, the voice memory select at 61 0–1,
-/// and the name at 64 to 93, which, with the bytes left unnamed, takes any
-/// seven bits.
+/// performance: side A's thirty, side B's, the key assign mode at 60 0–2, the voice
+/// memory select at 61 0–1, the dual mode's detune at 62 0–15, the split point at 63
+/// 0–99, and the name at 64 to 93, which takes any seven bits.
 pub fn performance_largest(number: usize) -> u8 {
     match number {
         0..=59 => SIDE_LARGEST[number % 30],
+        60 => 2,
         61 => 1,
+        62 => 15,
+        63 => 99,
         _ => 0x7f,
     }
 }
+
+/// The steps that the initial performance of \[DX1-MANUAL\] p. 44 has of what the
+/// dump of 64 has no place for, by their offsets among a side's thirty: no
+/// sensitivity to single keys, and its rates at 99.
+pub const SINGLE_KEYS: [(usize, u8); 9] = [
+    (17, 0),
+    (18, 0),
+    (19, 0),
+    (20, 0),
+    (21, 0),
+    (22, 0),
+    (23, 0),
+    (24, 99),
+    (25, 99),
+];
 
 /// Where some of a field's bits lie: their byte, the bit there of the lowest of
 /// them, that bit's place in the field, and how many they are.
 type Bits = (usize, u8, u8, u8);
 
 /// Where each of a side's fields lies in its sixteen bytes of a packed
-/// performance \[TX7-MANUAL\] p. 43, by its byte in the dump of one: a list of
-/// (byte, bit, the field's own lowest bit, width). Mono/poly in byte 0 at bit
-/// 6; the pitch bend's range in byte 1 at bit 0, and its step's low three bits
-/// in byte 1 at bit 4 and its high bit in byte 15 at bit 6; the portamento's
-/// time in byte 2, its glissando and mode in byte 3 at bits 0 and 1; the
-/// sensitivity and the assignment of the four controllers in bytes 4 to 7 at
-/// bits 0 and 4; the attenuation in byte 14 at bit 0.
-const SIDE_PACKING: [(usize, &[Bits]); 15] = [
+/// performance \[DX5-FORMAT\] \[DX5-DUMPS\], by its byte in the dump of one: a
+/// list of (byte, bit, the field's own lowest bit, width). The voice's number has
+/// its low six bits in byte 0 at bit 0 and its high one in byte 14 at bit 6; the
+/// source select lies in byte 3 at bit 3; mono/poly in byte 0 at bit 6; the pitch
+/// bend's range in byte 1 at bit 0, and its step's low three bits in byte 1 at bit 4
+/// and its high bit in byte 15 at bit 6; the portamento's time in byte 2, its
+/// glissando, mode and pedal in byte 3 at bits 0, 1 and 2; the sensitivity and the
+/// assignment of the four controllers in bytes 4 to 7 at bits 0 and 4; the
+/// attenuation, the program output and the sustain pedal in byte 14 at bits 0, 3 and
+/// 4; and the key shift in byte 15 at bit 0.
+const SIDE_PACKING: [(usize, &[Bits]); 21] = [
+    (0, &[(0, 0, 0, 6), (14, 6, 6, 1)]),
+    (1, &[(3, 3, 0, 4)]),
     (2, &[(0, 6, 0, 1)]),
     (3, &[(1, 0, 0, 4)]),
     (4, &[(1, 4, 0, 3), (15, 6, 3, 1)]),
     (5, &[(2, 0, 0, 7)]),
     (6, &[(3, 0, 0, 1)]),
     (7, &[(3, 1, 0, 1)]),
+    (8, &[(3, 2, 0, 1)]),
     (9, &[(4, 0, 0, 4)]),
     (10, &[(4, 4, 0, 3)]),
     (11, &[(5, 0, 0, 4)]),
@@ -292,45 +318,33 @@ const SIDE_PACKING: [(usize, &[Bits]); 15] = [
     (15, &[(7, 0, 0, 4)]),
     (16, &[(7, 4, 0, 3)]),
     (26, &[(14, 0, 0, 3)]),
+    (27, &[(14, 3, 0, 1)]),
+    (28, &[(14, 4, 0, 1)]),
+    (29, &[(15, 0, 0, 6)]),
 ];
 
-/// The 64 bytes of a packed performance of the 94 steps of the dump of one and
-/// a key assign mode, laid out by the table above: side A in bytes 0 to 15,
-/// side B in 16 to 31, the voice memory select in byte 32 at bit 2 and the key
-/// assign mode at bit 0, the name in 34 to 63. The unnamed bytes are not held.
-pub fn pack_performance(steps: &[u8], key_assign: u8) -> Vec<u8> {
+/// The 64 bytes of a packed performance of the 94 steps of the dump of one, laid
+/// out by the table above: side A in bytes 0 to 15, side B in 16 to 31, the dual
+/// mode's detune, the voice memory select and the key assign mode in byte 32 at
+/// bits 3, 2 and 0, the split point in 33 and the name in 34 to 63; and of what it
+/// has of each side in the place of the sensitivities to single keys: six bytes at
+/// 8 to 13, and a bit at bit 5 of 14.
+pub fn pack_performance(steps: &[u8], keys: [[u8; 7]; 2]) -> Vec<u8> {
     assert_eq!(steps.len(), 94);
     let mut packed = vec![0; 64];
-    for side in 0..2 {
+    for (side, keys) in keys.into_iter().enumerate() {
         for (offset, places) in SIDE_PACKING {
             let step = steps[30 * side + offset];
             for &(byte, bit, low, width) in places {
                 packed[16 * side + byte] |= (step >> low & ((1 << width) - 1)) << bit;
             }
         }
+        packed[16 * side + 8..16 * side + 14].copy_from_slice(&keys[..6]);
+        packed[16 * side + 14] |= keys[6] << 5;
     }
-    packed[32] = steps[61] << 2 | key_assign;
-    packed[34..].copy_from_slice(&steps[64..]);
+    packed[32] = steps[62] << 3 | steps[61] << 2 | steps[60];
+    packed[33..].copy_from_slice(&steps[63..]);
     packed
-}
-
-/// The bits that each of a packed performance's 64 bytes uses, by the table
-/// above: the sides' fields, the voice memory select and the key assign mode in
-/// byte 32's bits 2–0, and the name in 34 to 63; the others are unused.
-pub fn performance_used() -> Vec<u8> {
-    let mut used = vec![0; 64];
-    for side in 0..2 {
-        for (_, places) in SIDE_PACKING {
-            for &(byte, bit, _, width) in places {
-                used[16 * side + byte] |= ((1 << width) - 1) << bit;
-            }
-        }
-    }
-    used[32] = 0x07;
-    for byte in &mut used[34..] {
-        *byte = 0x7f;
-    }
-    used
 }
 
 /// The 94 bytes of the dump of one performance of random steps, each within
@@ -341,30 +355,31 @@ pub fn random_performance_steps(random: &mut SplitMix64) -> Vec<u8> {
         .collect()
 }
 
-/// The steps of random performances, as the dump of 64 holds them, with no
-/// unnamed byte but 0, and random key assign modes; and a valid dump of 64 of
-/// them, on a channel.
-pub fn random_performances(random: &mut SplitMix64, channel: u8) -> (Vec<(Vec<u8>, u8)>, Vec<u8>) {
-    let performances: Vec<(Vec<u8>, u8)> = (0..64)
+/// A performance of the dump of 64: its steps, as the dump of one has them, and
+/// each side's bytes in the place of its sensitivities to single keys.
+pub type Packed = (Vec<u8>, [[u8; 7]; 2]);
+
+/// Random performances, as the dump of 64 holds them, the source select no more
+/// than 15 and the sensitivities to single keys the initial performance's; and a
+/// valid dump of 64 of them, on a channel.
+pub fn random_performances(random: &mut SplitMix64, channel: u8) -> (Vec<Packed>, Vec<u8>) {
+    let performances: Vec<Packed> = (0..64)
         .map(|_| {
-            let steps = (0..94)
-                .map(|number| {
-                    let named = SIDE_PACKING
-                        .iter()
-                        .any(|&(offset, _)| number < 60 && number % 30 == offset);
-                    if named || number == 61 || number >= 64 {
-                        random.up_to(performance_largest(number))
-                    } else {
-                        0
-                    }
-                })
-                .collect();
-            (steps, random.up_to(2))
+            let mut steps = random_performance_steps(random);
+            for side in [0, 30] {
+                steps[side + 1] = steps[side + 1].min(15);
+                for (offset, step) in SINGLE_KEYS {
+                    steps[side + offset] = step;
+                }
+            }
+            let keys =
+                std::array::from_fn(|_| std::array::from_fn(|place| random.up_to(if place < 6 { 0x7f } else { 1 })));
+            (steps, keys)
         })
         .collect();
     let data: Vec<u8> = performances
         .iter()
-        .flat_map(|(steps, key_assign)| pack_performance(steps, *key_assign))
+        .flat_map(|(steps, keys)| pack_performance(steps, *keys))
         .collect();
     let message = dump(channel, 2, &data);
     (performances, message)

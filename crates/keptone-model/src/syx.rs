@@ -18,7 +18,7 @@
 //!   two or three parameters packed into some of the bytes; and the DX7II's
 //!   supplements of voices ([`crate::supplement`]), one in 49 bytes and 32
 //!   packed into 35 bytes each;
-//! - the dumps of the performances of the DX1 and the TX7
+//! - the dumps of the performances of the DX1, the DX5 and the TX7
 //!   ([`crate::performance`]): one performance in 94 bytes, under format
 //!   number 1, and under 2, which \[DX7-MANUAL\] prints for it, and 64
 //!   performances packed into 64 bytes each; the TX7's condition acknowledge,
@@ -36,8 +36,9 @@
 //!   key of its micro tuning and of a parameter of its fractional scaling,
 //!   with three bytes of data and four, and the DX7s's system reset; the
 //!   TX802's, of a parameter of its performance and of a switch of its panel;
-//!   and the TX7's, of a performance's parameter, of one of its own settings and
-//!   of the operator its panel edits;
+//!   the DX1's, the DX5's and the TX7's, of a performance's parameter; the TX7's,
+//!   of one of its own settings and of the operator its panel edits; and the
+//!   DX5's, of a switch of its panel's modes;
 //! - the dump requests of the DX7II and the TX7, which the DX7 itself does not
 //!   answer, and Keptone does (docs/DESIGN.md §11.2).
 //!
@@ -81,8 +82,8 @@
 //! Every function here takes any bytes and gives a value or an error, never a
 //! panic, and allocates in proportion to the bytes it is given: [`read`] goes
 //! through a file a message at a time, and a dump decoded takes no more than
-//! ten times the bytes of its message, 1056 for each voice, 280 for each
-//! performance, 344 for each supplement, 1024 for each micro tuning, 1968
+//! ten times the bytes of its message, 1072 for each voice, 424 for each
+//! performance, 352 for each supplement, 1024 for each micro tuning, 1968
 //! for each fractional scaling and 344 for each of the TX802's performances on
 //! a 64-bit system. [`Overlay`] reads the dumps of voices, of supplements and of
 //! fractional scalings for whoever may not allocate: it checks them as
@@ -98,7 +99,7 @@ use crate::dx7ii::{
     self, FractionalScaling, Index, KeyPitch, MicroTuning, ScalingParameter, SystemParameter, SystemSetup,
 };
 use crate::function::{Function, FunctionParameter};
-use crate::performance::{DxPerformanceParameter, KeyAssign, Performance, PerformanceParameter, Unnamed};
+use crate::performance::{DxPerformanceParameter, PackedKeys, Performance, PerformanceParameter};
 use crate::supplement::{Supplement, SupplementParameter};
 use crate::tx802;
 use crate::voice::{self, Name, Parameter, Rounding, Voice};
@@ -368,36 +369,6 @@ const fn used() -> [u8; PACKED_BYTES] {
     used
 }
 
-/// The bits that each byte of a packed performance uses \[TX7-MANUAL\]; a
-/// valid dump leaves the others clear. Of each side's sixteen bytes, side A's
-/// first and side B's from byte 16, byte 0 holds mono/poly in bit 6; byte 1
-/// the pitch bend step's low three bits in bits 6–4 and the range in bits 3–0;
-/// byte 2 the portamento time; byte 3 the portamento mode and glissando in
-/// bits 1 and 0; bytes 4 to 7 the assignment in bits 6–4 and the sensitivity
-/// in bits 3–0 of the modulation wheel, the foot controller, the aftertouch
-/// and the breath controller; byte 14 the attenuation in bits 2–0; byte 15 the
-/// pitch bend step's high bit in bit 6; and bytes 8 to 13 nothing. Byte 32
-/// holds the voice memory select in bit 2 and the key assign mode in bits 1–0,
-/// 33 nothing, and 34 to 63 the name.
-const PERFORMANCE_USED: [u8; PACKED_PERFORMANCE_BYTES] = performance_used();
-
-/// The bits each byte of a packed performance uses: [`PERFORMANCE_USED`].
-const fn performance_used() -> [u8; PACKED_PERFORMANCE_BYTES] {
-    const SIDE: [u8; 16] = [
-        0x40, 0x7f, 0x7f, 0x03, 0x7f, 0x7f, 0x7f, 0x7f, 0, 0, 0, 0, 0, 0, 0x07, 0x40,
-    ];
-    let mut used = [0x7f; PACKED_PERFORMANCE_BYTES];
-    let mut byte = 0;
-    while byte < 16 {
-        used[byte] = SIDE[byte];
-        used[16 + byte] = SIDE[byte];
-        byte += 1;
-    }
-    used[32] = 0x07;
-    used[33] = 0;
-    used
-}
-
 /// The bits that each byte of a packed supplement uses \[DX7II-MANUAL\] p.
 /// Add-12; a valid dump leaves the others clear. Byte 0 holds the operators'
 /// scaling modes, OP1's in bit 5 to OP6's in bit 0; bytes 1 to 3 their
@@ -510,33 +481,35 @@ const PACKED_SUPPLEMENT_FIELDS: [u8; SUPPLEMENT_BYTES] = [
 const PERFORMANCE_FIELDS: [u8; PERFORMANCE_BYTES] = [DATA_FIELD; PERFORMANCE_BYTES];
 
 /// The largest step that each of the 94 steps of the dump of one performance
-/// holds once [`pack_performance`] lays it out, as [`PERFORMANCE_USED`] says,
-/// 0 for a byte that it does not hold: of each side's thirty, a bit for
-/// mono/poly, four bits for the pitch bend's range and four for its step,
-/// whose scales end at 12, a byte for the portamento's time, a bit each for
-/// glissando and the portamento's mode, four bits for each sensitivity, three
-/// for each assignment and three for the attenuation; a bit for the voice
-/// memory select, and a byte for each of the name's.
+/// holds once [`pack_performance`] lays it out, 0 for one that it has no place
+/// for: of each side's thirty, seven bits for the number of the voice, four for
+/// the source select, a bit for mono/poly, four bits for the pitch bend's range
+/// and four for its step, whose scales end at 12, a byte for the portamento's
+/// time, a bit each for glissando, the portamento's mode and its pedal, four
+/// bits for each controller's sensitivity and three for its assignment, none for
+/// the sensitivities to single keys and their rates, three for the attenuation, a
+/// bit each for the program output and the sustain pedal, and six for the key
+/// shift; two for the key assign mode, a bit for the voice memory select, four
+/// for the dual mode's detune, and a byte for the split point and for each of the
+/// name's.
 const PACKED_PERFORMANCE_FIELDS: [u8; PERFORMANCE_BYTES] = packed_performance_fields();
 
 /// The largest step each step of a packed performance holds:
 /// [`PACKED_PERFORMANCE_FIELDS`].
 const fn packed_performance_fields() -> [u8; PERFORMANCE_BYTES] {
     const SIDE: [u8; 30] = [
-        0, 0, 1, 15, 15, DATA_FIELD, 1, 1, 0, 15, 7, 15, 7, 15, 7, 15, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0,
+        DATA_FIELD, 15, 1, 15, 15, DATA_FIELD, 1, 1, 1, 15, 7, 15, 7, 15, 7, 15, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 1, 1,
+        63,
     ];
-    let mut fields = [0; PERFORMANCE_BYTES];
+    let mut fields = [DATA_FIELD; PERFORMANCE_BYTES];
     let mut step = 0;
     while step < 60 {
         fields[step] = SIDE[step % 30];
         step += 1;
     }
+    fields[60] = 3;
     fields[61] = 1;
-    step = 64;
-    while step < PERFORMANCE_BYTES {
-        fields[step] = DATA_FIELD;
-        step += 1;
-    }
+    fields[62] = 15;
     fields
 }
 
@@ -733,31 +706,13 @@ pub enum Finding {
         /// The step it held.
         step: u8,
     },
-    /// A key assign mode beyond its range, 0 to 2, in the dump of 64
-    /// performances.
-    KeyAssignOutOfRange {
-        /// The place of the performance, 0 to 63.
-        performance: u8,
-        /// The step it held.
-        step: u8,
-    },
-    /// A byte of a packed performance with bits set that the format leaves
-    /// unused.
-    PerformanceUnusedBits {
-        /// The place of the performance, 0 to 63.
-        performance: u8,
-        /// The place of the byte among the performance's 64.
-        byte: u8,
-        /// The bits it set that are unused.
-        bits: u8,
-    },
     /// The dump of one performance under format number 2, as \[DX7-MANUAL\]
     /// prints it, where the TX7 and the DX7's firmware have 1 and 2 is the dump
     /// of 64 \[TX7-MANUAL\] \[AJXS-ROM\]: read all the same, whatever the
     /// options say, and written under 1.
     PerformanceFormat,
-    /// A step of a parameter of the DX performance parameter change outside
-    /// its range ([`DxPerformanceParameter::smallest`] to its largest).
+    /// A step of a parameter of the performance parameter change beyond its
+    /// range ([`DxPerformanceParameter::largest`]).
     DxPerformanceOutOfRange {
         /// The parameter.
         parameter: DxPerformanceParameter,
@@ -952,20 +907,6 @@ impl Finding {
                 u16::from(performance) + 1,
                 parameter.largest()
             ),
-            Self::KeyAssignOutOfRange { performance, step } => write!(
-                formatter,
-                "performance {}: the key assign mode is {step}, beyond its largest, 2",
-                u16::from(performance) + 1
-            ),
-            Self::PerformanceUnusedBits {
-                performance,
-                byte,
-                bits,
-            } => write!(
-                formatter,
-                "performance {}: byte {byte} sets unused bits {bits:#04x}",
-                u16::from(performance) + 1
-            ),
             Self::Tx802UnusedBits {
                 performance,
                 byte,
@@ -980,8 +921,7 @@ impl Finding {
             ),
             Self::DxPerformanceOutOfRange { parameter, step } => write!(
                 formatter,
-                "{parameter} is {step}, outside its range, {} to {}",
-                parameter.smallest(),
+                "{parameter} is {step}, beyond its largest, {}",
                 parameter.largest()
             ),
             Self::TxFunctionOutOfRange { parameter, step } => write!(
@@ -1089,8 +1029,6 @@ impl Finding {
             | Self::FunctionOutOfRange { .. }
             | Self::SwitchData { .. }
             | Self::PerformanceOutOfRange { .. }
-            | Self::KeyAssignOutOfRange { .. }
-            | Self::PerformanceUnusedBits { .. }
             | Self::PerformanceFormat
             | Self::DxPerformanceOutOfRange { .. }
             | Self::TxFunctionOutOfRange { .. }
@@ -1424,15 +1362,14 @@ impl TxStep {
     }
 }
 
-/// A parameter of the DX performance parameter change and a step: what that
-/// change sets.
+/// A parameter of the performance parameter change of the DX1, the DX5 and the
+/// TX7 and a step: what that change sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PerformanceStep {
     /// The parameter.
     parameter: DxPerformanceParameter,
-    /// The step, from the parameter's smallest to its largest, or, of a
-    /// number, beyond it, as a change read under `syx.out_of_range = keep`
-    /// carries it.
+    /// The step, no more than the parameter's largest, or, of a number, beyond
+    /// it, as a change read under `syx.out_of_range = keep` carries it.
     step: u8,
 }
 
@@ -1440,9 +1377,7 @@ impl PerformanceStep {
     /// The parameter and step, if the step is within the parameter's range.
     #[must_use]
     pub fn new(parameter: DxPerformanceParameter, step: u8) -> Option<Self> {
-        (parameter.smallest()..=parameter.largest())
-            .contains(&step)
-            .then_some(Self { parameter, step })
+        (step <= parameter.largest()).then_some(Self { parameter, step })
     }
 
     /// The parameter.
@@ -1459,8 +1394,9 @@ impl PerformanceStep {
 }
 
 /// The operator a panel edits, by the step of voice parameter 156, 0 to 5. The
-/// TX7 numbers the operators from OP6, 0, to OP1, 5 \[TX7-MANUAL\], and the
-/// DX7II the other way, from OP1 to OP6 \[DX7II-MANUAL\]: the step is kept as
+/// TX7 and the DX5 number the operators from OP6, 0, to OP1, 5 \[TX7-MANUAL\]
+/// \[DX5-FORMAT\], and the DX7II the other way, from OP1 to OP6
+/// \[DX7II-MANUAL\]: the step is kept as
 /// it comes, to be read as the instrument that sent it numbers them, where
 /// that is known (docs/DESIGN.md §6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1949,6 +1885,44 @@ impl FunctionStep {
     }
 }
 
+/// A switch of the DX5's panel that takes it into one of its modes, by the
+/// number of a voice's parameter change that no parameter has \[DX5-FORMAT\].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModeSwitch {
+    /// 157: EDIT.
+    Edit,
+    /// 158: FUNCTION.
+    Function,
+    /// 159: STORE.
+    Store,
+}
+
+impl ModeSwitch {
+    /// Every one, in the order of their numbers.
+    pub const ALL: [Self; 3] = [Self::Edit, Self::Function, Self::Store];
+
+    /// The switch of a number, if it is 157 to 159.
+    #[must_use]
+    pub const fn new(number: u8) -> Option<Self> {
+        match number {
+            157 => Some(Self::Edit),
+            158 => Some(Self::Function),
+            159 => Some(Self::Store),
+            _ => None,
+        }
+    }
+
+    /// Its number.
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::Edit => 157,
+            Self::Function => 158,
+            Self::Store => 159,
+        }
+    }
+}
+
 /// What a parameter change changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Change {
@@ -1963,14 +1937,19 @@ pub enum Change {
     /// A switch of the DX7II's panel, pressed (true) or released, by its switch
     /// remote \[DX7II-MANUAL\].
     Remote(RemoteSwitch, bool),
-    /// A parameter of a performance, by the DX performance parameter change, of
-    /// group 1 \[TX7-MANUAL\].
+    /// A parameter of a performance, or the master tuning, by the performance
+    /// parameter change of the DX1, the DX5 and the TX7, of group 1
+    /// \[DX1-SERVICE\] \[DX5-FORMAT\] \[TX7-MANUAL\].
     Performance(PerformanceStep),
     /// One of the TX7's own settings, by the TX function parameter change, of
     /// group 4 with the group byte's low bits 1 \[TX7-MANUAL\].
     Tx(TxStep),
     /// The operator a panel edits, by voice parameter 156 \[TX7-MANUAL\].
     OperatorSelect(OperatorSelect),
+    /// A switch of the DX5's modes, by voice parameters 157 to 159: the data,
+    /// which \[DX5-FORMAT\] has 0 for on and anything else for off, kept as it
+    /// comes.
+    Mode(ModeSwitch, Byte),
     /// A parameter of the DX7II's supplement, of group 6 with the group byte's
     /// low bits 0 \[DX7II-MANUAL\].
     Supplement(SupplementStep),
@@ -2975,10 +2954,12 @@ fn change_of(channel: Channel, rest: &[u8], options: Options) -> Result<Paramete
 fn target_of(group: u8, number: u8) -> Option<Target> {
     match (group >> 2, group & 0x03) {
         (VOICE_GROUP, high) if [high, number] == OPERATOR_SELECT => Some(Target::OperatorSelect),
-        (VOICE_GROUP, high) => u8::try_from(u16::from(high) << 7 | u16::from(number))
-            .ok()
-            .and_then(Parameter::new)
-            .map(Target::Voice),
+        (VOICE_GROUP, high) => {
+            let number = u8::try_from(u16::from(high) << 7 | u16::from(number)).ok()?;
+            Parameter::new(number)
+                .map(Target::Voice)
+                .or_else(|| ModeSwitch::new(number).map(Target::Mode))
+        }
         (PERFORMANCE_GROUP, 0) => DxPerformanceParameter::new(number).map(Target::Performance),
         (FUNCTION_GROUP, 0) => FunctionParameter::new(number)
             .map(Target::Function)
@@ -3007,6 +2988,7 @@ enum Target {
     Performance(DxPerformanceParameter),
     Tx(TxFunctionParameter),
     OperatorSelect,
+    Mode(ModeSwitch),
     Supplement(SupplementParameter),
     Dx7iiPerformance(dx7ii::PerformanceParameter),
     System(SystemParameter),
@@ -3047,16 +3029,11 @@ impl Target {
             Self::Panel(button) => (Change::Panel(button, data != 0), switch_finding(data)),
             Self::Remote(switch) => (Change::Remote(switch, data != 0), switch_finding(data)),
             Self::Performance(parameter) => {
-                let (smallest, largest) = (parameter.smallest(), parameter.largest());
-                let finding = (!(smallest..=largest).contains(&data))
-                    .then_some(Finding::DxPerformanceOutOfRange { parameter, step: data });
+                let largest = parameter.largest();
+                let finding = (data > largest).then_some(Finding::DxPerformanceOutOfRange { parameter, step: data });
                 let step = PerformanceStep {
                     parameter,
-                    step: if keep && parameter.is_number() {
-                        data
-                    } else {
-                        data.max(smallest).min(largest)
-                    },
+                    step: carried(data, largest, keep && parameter.is_number()),
                 };
                 (Change::Performance(step), finding)
             }
@@ -3080,6 +3057,7 @@ impl Target {
                 let finding = (data > 5).then_some(Finding::OperatorSelectOutOfRange { step: data });
                 (Change::OperatorSelect(OperatorSelect(data.min(5))), finding)
             }
+            Self::Mode(switch) => (Change::Mode(switch, Byte(data)), None),
             Self::Supplement(parameter) => {
                 let largest = parameter.largest();
                 let finding = (data > largest).then_some(Finding::SupplementOutOfRange {
@@ -3617,8 +3595,8 @@ fn steps_of_dx7ii_performance(
 pub fn write_performance(performance: &Performance, channel: Channel, export: Export) -> (Vec<u8>, PerformanceLoss) {
     let mut loss = PerformanceLoss::default();
     let steps = steps_of_performance(performance, 0, export, &PERFORMANCE_FIELDS, &mut loss);
-    if performance.key_assign != KeyAssign::Single {
-        loss.key_assign.push(0);
+    if performance.packed_keys != [PackedKeys::INITIAL; 2] {
+        loss.packed_keys.push(0);
     }
     (message(channel, PERFORMANCE_FORMAT, PERFORMANCE_COUNT, &steps), loss)
 }
@@ -3626,9 +3604,11 @@ pub fn write_performance(performance: &Performance, channel: Channel, export: Ex
 /// The dump of 64 performances, on a channel: a message of 4104 bytes. Each
 /// value is written as `export` says, a number beyond its scale under
 /// `syx.export_out_of_range = keep` as far as its field of the packed
-/// performance holds it, to 15 for the pitch bend's range and step and to 127
-/// for the portamento's time; and what the dump could not hold of the
-/// performances is given beside it.
+/// performance holds it, to 15 for the pitch bend's range and step, to 63 for a
+/// key shift and to 127 for the portamento's time; and what the dump could not
+/// hold of the performances is given beside it: a source select of 16, for which
+/// the packed performance has four bits, and a side's sensitivities to single
+/// keys, for which it has [`PackedKeys`], among them.
 #[must_use]
 pub fn write_performances(
     performances: &[Performance; 64],
@@ -3639,10 +3619,7 @@ pub fn write_performances(
     let mut data = Vec::with_capacity(PERFORMANCES_BYTES);
     for (place, performance) in (0..).zip(performances) {
         let steps = steps_of_performance(performance, place, export, &PACKED_PERFORMANCE_FIELDS, &mut loss);
-        if performance.unnamed != Unnamed::ZERO {
-            loss.unnamed.push(place);
-        }
-        data.extend_from_slice(&pack_performance(&steps, performance.key_assign));
+        data.extend_from_slice(&pack_performance(&steps, performance.packed_keys));
     }
     (message(channel, PERFORMANCES_FORMAT, PERFORMANCES_COUNT, &data), loss)
 }
@@ -3683,6 +3660,10 @@ pub fn write_change(channel: Channel, change: Change) -> Vec<u8> {
         Change::OperatorSelect(select) => {
             let [high, number] = OPERATOR_SELECT;
             (VOICE_GROUP << 2 | high, number, select.0)
+        }
+        Change::Mode(switch, data) => {
+            let number = switch.number();
+            (VOICE_GROUP << 2 | number >> 7, number & 0x7f, data.0)
         }
         Change::Supplement(step) => (DX7II_GROUP << 2, step.parameter.number(), step.step),
         Change::Dx7iiPerformance(step) => (DX7II_GROUP << 2 | 1, step.parameter.number(), step.step),
@@ -3806,23 +3787,21 @@ impl Loss {
 pub struct PerformanceLoss {
     /// The parameters whose values the dump does not hold exactly: a value
     /// between steps, rounded, or beyond the steps that the dump writes of it
-    /// ([`Export`]), taken as the nearer of them; by the place of the
-    /// performance, 0 in the dump of one and 0 to 63 in the dump of 64, and the
-    /// parameter.
+    /// ([`Export`]), taken as the nearer of them; and one that the dump has no
+    /// place for, which is read from it as [`Performance::initial`] has it; by the
+    /// place of the performance, 0 in the dump of one and 0 to 63 in the dump of
+    /// 64, and the parameter.
     pub rounded: Vec<(u8, PerformanceParameter)>,
-    /// The places of the performances whose key assign mode is not single,
-    /// which the dump of one does not hold.
-    pub key_assign: Vec<u8>,
-    /// The places of the performances with an unnamed byte other than 0, which
-    /// the dump of 64 does not hold.
-    pub unnamed: Vec<u8>,
+    /// The places of the performances whose [`PackedKeys`] are not the initial
+    /// performance's, which the dump of one does not hold.
+    pub packed_keys: Vec<u8>,
 }
 
 impl PerformanceLoss {
     /// Whether the dump holds its performances exactly.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rounded.is_empty() && self.key_assign.is_empty() && self.unnamed.is_empty()
+        self.rounded.is_empty() && self.packed_keys.is_empty()
     }
 }
 
@@ -4101,13 +4080,14 @@ fn put(
 }
 
 /// The performance of the 94 bytes of the dump of one, each checked against
-/// its parameter's range.
+/// its parameter's range, with what the dump has no place for as the initial
+/// performance has it.
 fn performance_of(
     steps: &[u8; PERFORMANCE_BYTES],
     options: Options,
     findings: &mut Findings,
 ) -> Result<Performance, Error> {
-    let mut performance = Performance::zero();
+    let mut performance = Performance::initial();
     for (parameter, &step) in PerformanceParameter::all().zip(steps) {
         put(&mut performance, parameter, step, 0, options, findings)?;
     }
@@ -4116,7 +4096,8 @@ fn performance_of(
 
 /// The steps of a performance's parameters, as the dump of one holds them, each
 /// written as `export` says in a field that holds steps up to what `fields`
-/// gives, and what they lose of it.
+/// gives, or as 0 where the field does not hold it and it is no number, and what
+/// they lose of it.
 fn steps_of_performance(
     performance: &Performance,
     place: u8,
@@ -4124,16 +4105,20 @@ fn steps_of_performance(
     fields: &[u8; PERFORMANCE_BYTES],
     loss: &mut PerformanceLoss,
 ) -> [u8; PERFORMANCE_BYTES] {
+    let initial = Performance::initial();
     let mut steps = [0; PERFORMANCE_BYTES];
     for ((parameter, step), &field) in PerformanceParameter::all().zip(&mut steps).zip(fields) {
-        let exact;
-        (*step, exact) = if parameter.is_number() {
-            number_step(performance.value(parameter), parameter.largest(), field, export)
+        let exact = if field == 0 {
+            // No place, from which it is read as the initial performance has it.
+            performance.value(parameter).to_bits() == initial.value(parameter).to_bits()
+        } else if parameter.is_number() {
+            let exact;
+            (*step, exact) = number_step(performance.value(parameter), parameter.largest(), field, export);
+            exact
         } else {
-            (
-                performance.step(parameter, export.rounding),
-                performance.is_step(parameter),
-            )
+            let whole = performance.step(parameter, export.rounding);
+            *step = if whole > field { 0 } else { whole };
+            whole <= field
         };
         if !exact {
             loss.rounded.push((place, parameter));
@@ -4143,65 +4128,78 @@ fn steps_of_performance(
 }
 
 /// The 64 bytes of a packed performance of the 94 steps of the dump of one,
-/// every step within its field ([`PACKED_PERFORMANCE_FIELDS`]), and a key
-/// assign mode, laid out as [`PERFORMANCE_USED`] says. The steps' unnamed bytes are not held.
-fn pack_performance(steps: &[u8; PERFORMANCE_BYTES], key_assign: KeyAssign) -> [u8; PACKED_PERFORMANCE_BYTES] {
+/// every step within its field ([`PACKED_PERFORMANCE_FIELDS`]), and of what it
+/// has in the place of each side's sensitivities to single keys
+/// \[DX5-FORMAT\] \[TX7-MANUAL\] \[DX5-DUMPS\].
+///
+/// Of each side's sixteen bytes, side A's first and side B's from byte 16, byte 0
+/// holds mono/poly in bit 6 and the low six bits of the voice's number below it;
+/// byte 1 the pitch bend step's low three bits in bits 6–4 and the range in bits
+/// 3–0; byte 2 the portamento time; byte 3 the source select in bits 6–3, and the
+/// portamento's pedal, mode and glissando in bits 2, 1 and 0; bytes 4 to 7 the
+/// assignment in bits 6–4 and the sensitivity in bits 3–0 of the modulation
+/// wheel, the foot controller, the aftertouch and the breath controller; bytes 8
+/// to 13 and bit 5 of byte 14 [`PackedKeys`]; byte 14 the high bit of the voice's
+/// number, a cartridge's, in bit 6, the sustain pedal in bit 4, the program output
+/// in bit 3 and the attenuation in bits 2–0; and byte 15 the pitch bend step's high
+/// bit in bit 6 and the key shift below it. Byte 32 holds the dual mode's detune in
+/// bits 6–3, the voice memory select in bit 2 and the key assign mode in bits 1–0,
+/// 33 the split point, and 34 to 63 the name.
+fn pack_performance(steps: &[u8; PERFORMANCE_BYTES], keys: [PackedKeys; 2]) -> [u8; PACKED_PERFORMANCE_BYTES] {
     let mut packed = [0; PACKED_PERFORMANCE_BYTES];
     let (sides, common) = packed.split_at_mut(32);
     let (sides, _) = sides.as_chunks_mut::<16>();
     let (steps_of_sides, rest) = steps.split_at(60);
     let (steps_of_sides, _) = steps_of_sides.as_chunks::<30>();
-    for (to, from) in sides.iter_mut().zip(steps_of_sides) {
-        to[0] = from[2] << 6;
+    for ((to, from), keys) in sides.iter_mut().zip(steps_of_sides).zip(keys) {
+        let [keys @ .., bit] = keys.bytes();
+        to[0] = from[2] << 6 | from[0] & 0x3f;
         to[1] = (from[4] & 0x07) << 4 | from[3];
         to[2] = from[5];
-        to[3] = from[7] << 1 | from[6];
+        to[3] = from[1] << 3 | from[8] << 2 | from[7] << 1 | from[6];
         // The assignment and the sensitivity of the modulation wheel, the foot
         // controller, the aftertouch and the breath controller.
         for (byte, offset) in [(4, 9), (5, 11), (6, 13), (7, 15)] {
             to[byte] = from[offset + 1] << 4 | from[offset];
         }
-        to[14] = from[26];
-        to[15] = (from[4] >> 3) << 6;
+        to[8..14].copy_from_slice(&keys);
+        to[14] = (from[0] >> 6) << 6 | bit << 5 | from[28] << 4 | from[27] << 3 | from[26];
+        to[15] = (from[4] >> 3) << 6 | from[29];
     }
-    // The voice memory select is byte 61, 1 of `rest`, and the name 64 to 93.
-    common[0] = rest[1] << 2 | key_assign.step();
-    common[2..].copy_from_slice(&rest[4..]);
+    // Of `rest`, 0 is the key assign mode, 1 the voice memory select, 2 the
+    // detune, 3 the split point, and 4 on the name.
+    common[0] = rest[2] << 3 | rest[1] << 2 | rest[0];
+    common[1..].copy_from_slice(&rest[3..]);
     packed
 }
 
-/// The performance of the 64 bytes of a packed one. A byte with unused bits
-/// set is a finding, and the bits are ignored or the dump refused; a field
-/// wider than its range, as the pitch bend's range's four bits are for 0 to 12,
-/// may give a step beyond it, which is a finding as well.
+/// The performance of the 64 bytes of a packed one ([`pack_performance`]), with
+/// what they have no place for as the initial performance has it. Every bit is
+/// used; a field wider than its range, as the pitch bend's range's four bits are
+/// for 0 to 12, may give a step beyond it, which is a finding.
 fn unpack_performance(
     packed: &[u8; PACKED_PERFORMANCE_BYTES],
     place: u8,
     options: Options,
     findings: &mut Findings,
 ) -> Result<Performance, Error> {
-    for (byte, (&value, &used)) in (0..).zip(packed.iter().zip(&PERFORMANCE_USED)) {
-        let bits = value & !used;
-        if bits != 0 {
-            let finding = Finding::PerformanceUnusedBits {
-                performance: place,
-                byte,
-                bits,
-            };
-            note(finding, options, findings)?;
-        }
-    }
-    let mut performance = Performance::zero();
+    let mut performance = Performance::initial();
     let (sides, common) = packed.split_at(32);
     let (sides, _) = sides.as_chunks::<16>();
+    for (keys, side) in performance.packed_keys.iter_mut().zip(sides) {
+        *keys = PackedKeys::of_packed(side);
+    }
     for (base, side) in [0_u8, 30].into_iter().zip(sides) {
         let steps = [
+            (0, (side[14] >> 6 & 0x01) << 6 | side[0] & 0x3f),
+            (1, side[3] >> 3 & 0x0f),
             (2, side[0] >> 6),
             (3, side[1] & 0x0f),
             (4, (side[15] >> 6 & 0x01) << 3 | (side[1] >> 4 & 0x07)),
             (5, side[2]),
             (6, side[3] & 0x01),
             (7, side[3] >> 1 & 0x01),
+            (8, side[3] >> 2 & 0x01),
             (9, side[4] & 0x0f),
             (10, side[4] >> 4 & 0x07),
             (11, side[5] & 0x0f),
@@ -4211,38 +4209,25 @@ fn unpack_performance(
             (15, side[7] & 0x0f),
             (16, side[7] >> 4 & 0x07),
             (26, side[14] & 0x07),
+            (27, side[14] >> 3 & 0x01),
+            (28, side[14] >> 4 & 0x01),
+            (29, side[15] & 0x3f),
         ];
         for (offset, step) in steps {
             let parameter = PerformanceParameter(base + offset);
             put(&mut performance, parameter, step, place, options, findings)?;
         }
     }
-    let select = PerformanceParameter(61);
-    put(
-        &mut performance,
-        select,
-        common[0] >> 2 & 0x01,
-        place,
-        options,
-        findings,
-    )?;
-    let mode = common[0] & 0x03;
-    if KeyAssign::from_step(mode).is_none() {
-        note(
-            Finding::KeyAssignOutOfRange {
-                performance: place,
-                step: mode,
-            },
-            options,
-            findings,
-        )?;
-    }
-    performance.key_assign = KeyAssign::saturating(mode);
-    for (number, &byte) in (64..).zip(&common[2..]) {
+    let modes = [
+        (60, common[0] & 0x03),
+        (61, common[0] >> 2 & 0x01),
+        (62, common[0] >> 3 & 0x0f),
+    ];
+    for (number, step) in modes.into_iter().chain((63..).zip(common[1..].iter().copied())) {
         put(
             &mut performance,
             PerformanceParameter(number),
-            byte,
+            step,
             place,
             options,
             findings,
@@ -4462,11 +4447,11 @@ fn unpack(
 #[cfg(test)]
 mod tests {
     use super::{
-        BANK_BYTES, DATA_FIELD, DIGITS_FIELD, Findings, KeyAssign, OPERATOR_STEPS, Options, PACKED_BYTES,
-        PACKED_PERFORMANCE_FIELDS, PACKED_SUPPLEMENT_FIELDS, PACKED_TX802_FIELDS, PACKED_VOICE_FIELDS,
-        PERFORMANCE_BYTES, PERFORMANCE_USED, PerformanceParameter, SUPPLEMENT_BYTES, SUPPLEMENT_USED,
-        SupplementParameter, USED, VOICE_BYTES, checksum_of, pack, pack_performance, pack_supplement, pack_tx802,
-        tx802, unpack, unpack_performance, unpack_supplement, unpack_tx802,
+        BANK_BYTES, DATA_FIELD, DIGITS_FIELD, Findings, FractionalScaling, MicroTuning, OPERATOR_STEPS, Options,
+        PACKED_BYTES, PACKED_PERFORMANCE_FIELDS, PACKED_SUPPLEMENT_FIELDS, PACKED_TX802_FIELDS, PACKED_VOICE_FIELDS,
+        PERFORMANCE_BYTES, PackedKeys, Performance, PerformanceParameter, SUPPLEMENT_BYTES, SUPPLEMENT_USED,
+        Supplement, SupplementParameter, USED, VOICE_BYTES, Voice, checksum_of, pack, pack_performance,
+        pack_supplement, pack_tx802, tx802, unpack, unpack_performance, unpack_supplement, unpack_tx802,
     };
     use crate::voice::Parameter;
 
@@ -4529,29 +4514,49 @@ mod tests {
 
     #[test]
     fn packed_performance_fields() {
-        // A step that the packed performance does not hold, of a byte that has
-        // no name, has no field.
+        // Each step at the largest that its field holds, every other at 0, comes
+        // back from the packing by itself, in seven bits a byte, a number's beyond
+        // its scale too and any other's within its range; one more does not, where
+        // the field holds less than a byte's. The sensitivities to single keys have
+        // no field, and of the others the source select's alone is less than its
+        // range.
         for place in 0..PERFORMANCE_BYTES {
             let field = PACKED_PERFORMANCE_FIELDS[place];
             let parameter = PerformanceParameter(u8::try_from(place).expect("below 94"));
+            assert_eq!(field == 0, place < 60 && (17..26).contains(&(place % 30)), "{place}");
+            assert_eq!(
+                field < parameter.largest(),
+                field == 0 || [1, 31].contains(&place),
+                "{place}"
+            );
             if field == 0 {
-                assert!(!parameter.is_number(), "{place}");
                 continue;
             }
-            assert!(field >= parameter.largest(), "{place}");
             let mut steps = [0; PERFORMANCE_BYTES];
             steps[place] = field;
-            let packed = pack_performance(&steps, KeyAssign::Single);
-            assert!(!spills(&packed, &PERFORMANCE_USED), "{place}");
+            let packed = pack_performance(&steps, [PackedKeys::INITIAL; 2]);
+            assert!(packed.iter().all(|&byte| byte <= DATA_FIELD), "{place}");
             let mut findings = Findings::kept();
             let back = unpack_performance(&packed, 0, Options::default(), &mut findings).expect("a performance");
-            assert_eq!(back.value(parameter).to_bits(), f64::from(field).to_bits(), "{place}");
+            for other in PerformanceParameter::all().filter(|other| PACKED_PERFORMANCE_FIELDS[usize::from(other.0)] > 0)
+            {
+                let expected = match other == parameter {
+                    true if parameter.is_number() => field,
+                    true => field.min(parameter.largest()),
+                    false => 0,
+                };
+                assert_eq!(
+                    back.value(other).to_bits(),
+                    f64::from(expected).to_bits(),
+                    "{place}: {other}"
+                );
+            }
             if field < DATA_FIELD {
                 steps[place] = field + 1;
-                let packed = pack_performance(&steps, KeyAssign::Single);
+                let packed = pack_performance(&steps, [PackedKeys::INITIAL; 2]);
                 let back = unpack_performance(&packed, 0, Options::default(), &mut findings);
                 let kept = back.is_ok_and(|back| back.value(parameter).to_bits() == f64::from(field + 1).to_bits());
-                assert!(spills(&packed, &PERFORMANCE_USED) || !kept, "{place}");
+                assert!(packed.iter().any(|&byte| byte > DATA_FIELD) || !kept, "{place}");
             }
         }
     }
@@ -4590,6 +4595,19 @@ mod tests {
         assert_eq!(OPERATOR_STEPS, 6 * 21);
         assert_eq!(BANK_BYTES, 4096);
         assert_eq!(PACKED_BYTES * 32, BANK_BYTES);
+        // What a dump decoded takes of memory, as this module says it.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            [
+                size_of::<Voice>(),
+                size_of::<Performance>(),
+                size_of::<Supplement>(),
+                size_of::<MicroTuning>(),
+                size_of::<FractionalScaling>(),
+                size_of::<tx802::Performance>(),
+            ],
+            [1072, 424, 352, 1024, 1968, 344]
+        );
     }
 
     #[test]

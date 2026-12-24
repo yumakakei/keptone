@@ -214,7 +214,8 @@ pub struct Performance {
     pub micro_tuning: Channels,
     /// The dual mode's detune, 0 to 7 (6).
     pub dual_detune: Value<7>,
-    /// The key from which voice B plays in the split mode (7).
+    /// The highest key of voice A in the split mode (7), as the manual's figure
+    /// draws it \[DX7II-MANUAL\] p. 33.
     pub split_point: Index<127>,
     /// Whether a voice's envelope is damped when the voice is taken for another
     /// note (8).
@@ -227,10 +228,11 @@ pub struct Performance {
     pub foot_switch: Channels,
     /// The soft pedal's range, 0 to 7 (12).
     pub soft_pedal_range: Value<7>,
-    /// The note shift of voice A, and of both in the dual mode, 0 to 48, 24
-    /// being none (13).
+    /// The note shift of voice A, 0 to 48, 24 being none (13).
     pub note_shift_a: Value<48>,
-    /// The note shift of voice B in the split mode (14).
+    /// The note shift of voice B, in the dual mode too, as the factory's
+    /// performances use it \[DX7II-DUMPS\], where the manual's table gives that
+    /// mode voice A's for both (14).
     pub note_shift_b: Value<48>,
     /// The balance of the two voices' volumes, 0 to 100, 50 being even (15).
     pub balance: Value<100>,
@@ -1007,7 +1009,7 @@ impl MicroTuning {
 /// offsets are written alike.
 ///
 /// The dumps and the parameter change send it as a byte, any of 0 to 255,
-/// which holds it in two's complement, as the manuals do not say: dumps of
+/// which holds it in two's complement \[DX7II-MANUAL\] p. Add-3: dumps of
 /// DX7II banks hold 0x00 in the offset of every operator in fractional mode
 /// \[DX7II-DUMPS\], which two's complement reads as no offset. A byte read gives
 /// an integer, which is written back as the same byte, so that a dump comes
