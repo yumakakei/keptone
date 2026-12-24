@@ -8,7 +8,7 @@
 
 [package]
 name = "keptone-rt"
-description = "The wait-free queues between Keptone's audio thread and its other threads"
+description = "The queues between Keptone's audio thread and its main thread"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

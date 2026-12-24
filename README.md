@@ -24,7 +24,7 @@ English | [日本語](README.ja.md)
 - **The feedback operator solved.** For loop gains below 1, the DX7's delayed feedback loop tends, as the sample rate grows, to the solution of Kepler's equation, Θ − β sin Θ = Φ, which is how Tomisawa's patent ([US 4,249,447](https://patents.google.com/patent/US4249447A/en)) states the operator. Keptone solves it at every sample, and where nothing else modulates the operator, sums its exact Fourier series, a Kapteyn series, up to the Nyquist frequency. Gains of 1 and above, which have no delay-free limit, take a model chosen by a setting (MATH §9). Hence the name: Kepler and tone.
 - **Free.** Every choice that changes behaviour is a setting with a documented default (MATH §17). Polyphony, the number of operators, oversampling, tolerances and table sizes are bounded only by memory.
 - **The DX7's family.** What the DX1, the TX7, the DX7II, the DX7s and the TX802 added to the DX7 -- two voices layered or split, function data for each voice, supplements of voices, performances, pan, micro tunings, fractional scalings and more tone generators -- is to be Keptone's as well, as its own features: Keptone never reproduces an instrument. It plays parts, as many as the user sets, and reads each instrument's data into them ([docs/DESIGN.md](docs/DESIGN.md) §6.4).
-- **Safe and real-time.** Patch files, SysEx, the host's state and tuning files are parsed into typed values by parsers that give a value or an error for any bytes, so that hostile input can never cause memory unsafety, a panic on the audio thread or a non-finite output. The audio thread never allocates, frees, locks or makes a system call.
+- **Safe and real-time.** Patch files, SysEx, the host's state and tuning files are parsed into typed values by parsers that give a value or an error for any bytes, so that hostile input can never cause memory unsafety, a panic on the audio thread or a non-finite output. The audio thread never allocates, frees, waits for a lock or makes a system call.
 - **Accurate and reproducible.** Every kernel meets a stated accuracy contract against a high-precision reference, and one build, one choice of kernels, one set of settings and one input give the same output bit for bit, however the host splits time into blocks (MATH §0).
 
 ## Where it stands
@@ -44,7 +44,7 @@ M4, antialiasing, is under way: internal oversampling runs in the engine, each p
 | `keptone-model` | The typed patch model, the operator graph and the DX7's algorithms, and the parsers of DX7 SysEx and `.syx` files, the native state and Scala tunings | M2, M3 |
 | `keptone-engine` | Voices, envelopes, the LFO, the operator graph, feedback, oversampling and the mix | M3, M4 |
 | `keptone-tools` | The command line: offline and reference rendering, the alias metric, `.syx` tools, benchmarks | M3 on |
-| `keptone-rt` | The wait-free queues between the audio thread and the others | M5 |
+| `keptone-rt` | The queues between the audio thread and the main thread | M5 |
 | `keptone-host` | The processor, independent of the plugin format: parameters, events, threads, state | M5 |
 | `keptone-clap` | The CLAP plugin, its ABI declared by hand | M5 |
 | `keptone-cpu` | The processor's features, and the level of the kernels in effect | M7 |

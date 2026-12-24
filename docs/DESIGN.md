@@ -28,7 +28,7 @@ It is to offer, in time, the features of the DX7's family as well: two voices la
 2. **Faithful in meaning**: a DX7 patch keeps its envelopes, scaling, modulation, feedback character and algorithm. Hardware *artefacts* go; hardware *laws* stay (MATH §15).
 3. **Free**: every behaviour-changing choice is a setting. The defaults suit the main use, playing DX7 patches. Nothing is a hard-coded limit: polyphony, operator count, oversampling, tolerances and table sizes are all configurable, bounded only by memory.
 4. **Safe**: hostile input (patch files, SysEx, host state, tuning files, events) can never cause memory unsafety, undefined behaviour, a panic on the audio thread, or a non-finite output.
-5. **Real-time**: the audio thread never allocates, frees, locks, or makes system calls.
+5. **Real-time**: the audio thread never allocates, frees, waits for a lock or makes a system call.
 6. **Accurate and reproducible**:
    - Every kernel meets a stated accuracy contract, in every form.
    - One build, kernel selection, settings and input give the same output bit for bit, whatever the block sizes and the thread timing.
@@ -53,7 +53,7 @@ The project's analysis of Dexed 1.1.0 and AV Dexed found these classes of defect
 | Range checks only on some input paths. Dexed clamps cartridge voices, but single-voice SysEx and the legacy state reach the engine raw; an algorithm number ≥ 32 indexes past `algorithms[32]`. | **Parse, don't validate.** Every input becomes a typed `keptone-model` value, whose fields are range types, at exactly one boundary per format. The engine accepts only a `CompiledPatch` built from those types. An out-of-range value cannot be represented. |
 | Buffer over-reads. A size check of 156 bytes before reading 162; a legacy blob copied with no length check. | Safe Rust slices in all parsers (`#![forbid(unsafe_code)]` in `keptone-model`). Fuzzing and mutation tests on every format (§12.3). |
 | Integer truncation. The parameter-change group bits are truncated to `uint8`, so function parameters land on voice parameters. | `as` conversions are denied by lint (`clippy::as_conversions`); only checked conversions are used. Function parameters are a separate decoded type. |
-| Work on the audio thread. Host SysEx triggers some 150 parameter notifications and allocations in `processBlock`. | All parsing and patch compilation run on the main thread. The audio thread receives finished objects through wait-free queues (§5). |
+| Work on the audio thread. Host SysEx triggers some 150 parameter notifications and allocations in `processBlock`. | The audio thread decodes a message into values that are there already, in a time in proportion to its length, and allocates nothing. The main thread does whatever allocates, and tells the host of all that a message changed at once (§5). |
 | Data race. The MIDI-input thread writes the active program while the audio thread reads it. | Exactly one writer per object. Ownership moves through queues; nothing is shared and mutable (§5). |
 | Engine assumes sanitised data. | The `CompiledPatch` constructor is the only producer, and it is total: every typed input gives a valid compiled patch. |
 | Block-rate control (64-sample EG/LFO/pitch steps), 1024-point sine table, Q24 arithmetic. | Per-sample closed forms in binary64 (MATH §0.3, §12). |
@@ -70,7 +70,7 @@ crates/
   keptone-kernels/    vector forms of keptone-math/engine loops, per architecture (§10)
   keptone-model/      patches, function data, operator graphs, DX7 SysEx/.syx, state format, tuning files
   keptone-engine/     voices, envelopes, LFO, graph, feedback, oversampling, mixing
-  keptone-rt/         wait-free queues and mailboxes (the only lock-free code; Miri/loom-tested)
+  keptone-rt/         the queues between the audio thread and the main thread (§5)
   keptone-host/       format-neutral processor: parameter table, event decoding, threads, state
   keptone-clap/       the CLAP plugin: the ABI declared by hand, the entry and the extensions (§7.1)
   keptone-vst3/       the VST 3 plugin, written in the same way (§7.2)
@@ -103,8 +103,8 @@ assets/themes/      the built-in themes (*.keptone-theme), embedded in keptone-u
 | keptone-kernels | Vector forms, one module per architecture (§10). Each call into assembly is one `unsafe` block whose comment says what was checked. | per-arch modules only | keptone-cpu, keptone-math |
 | keptone-model | Typed patch model, every number any finite binary64 (MATH §0.5); the operator graph, of any number of operators, with the DX7's 32 algorithms as graphs (MATH §8); DX7 codecs (1-voice, 32-voice packed, the DX7II's supplements, performances, system set-up, micro tunings and fractional scalings, the TX802's performances and system set-up, the DX1's and the TX7's performances, parameter change incl. function group 2, the DX7's panel switches, the DX7II's switch remote and supplements, and the TX7's changes, request messages); parts and patches as Keptone plays them, the settings of MATH §17, and the parameters' stable IDs and names (§7.4); native state (docs/STATE-FORMAT.md); `.scl` and `.kbm`. | forbid | keptone-math (checksums need nothing else) |
 | keptone-engine | MATH §1–§14, parts among them (§6.4). Owns no threads and allocates only in `prepare()`. | forbid | keptone-math, keptone-kernels, keptone-model |
-| keptone-rt | SPSC ring, triple-buffer mailbox, drop-queue. | yes (atomics + `UnsafeCell`), each block one operation | std |
-| keptone-host | Processor/main/worker split (§5), parameter table and smoothing, event decoding (CLAP events, MIDI 1.0, MIDI 2.0 UMP, SysEx), the parts' channels, the family's performances and system set-ups as parts (§6.4), state save/load. | forbid | engine, model, rt |
+| keptone-rt | A bounded ring of one producer and one consumer, and a mailbox in which the latest value wins, their slots allocated beforehand (§5). | forbid | std |
+| keptone-host | The processor of every format's plugin: its main and its audio half (§5), the parameter table, event decoding (the formats' events, MIDI 1.0, MIDI 2.0 UMP, SysEx), the parts' channels, the family's performances and system set-ups as parts (§6.4), state save/load. | forbid | engine, model, rt |
 | keptone-clap | `#[repr(C)]` declarations of the CLAP structs and function tables, written by hand from `thirdparty/clap`; the entry, factory and extensions. | yes (FFI) | host |
 | keptone-vst3 | The same for VST 3, from its C API in `thirdparty/vst3_c_api`: the factory, and one object that is the component, its processor and its controller. | yes (FFI) | host |
 | keptone-auv2 | The same for Audio Units, from AudioToolbox's C API: the component's table of functions, its properties, its parameters and its MIDI. macOS alone. | yes (FFI) | host |
@@ -119,30 +119,35 @@ The lints follow kiral and JPEG-Unround exactly: `unsafe_op_in_unsafe_fn = forbi
 ## 5. Threads and data flow
 
 ```
-            main thread (CLAP main)              worker thread                audio thread (CLAP process)
-  host ──► params/state/GUI ─ compile ─┐      heavy jobs: Kapteyn tables,     ┌─► events at sample offsets
-           SysEx decode ◄──────────────┼──── decimator design, library scan  │   engine.render(..)
-                                       └──► mailbox(CompiledPatch) ─────────►┤
-                                            ring(Command)  ────────────────►┤
-  GUI ◄── ring(Telemetry: voice states, meters, current EG levels) ◄────────┘
-  main ◄── ring(Retired objects to drop) ◄──────────────────────────────────┘
+            main thread                                    audio thread (process)
+  host ───► the state, its names and texts,                parameters, notes, MIDI and SysEx, ◄─── host
+            the settings, engines prepared                 each applied at its own sample
+  editor ─► commands ───────────── ring ─────────────────► taken at a block's first sample
+            objects made ───────── ring ─────────────────► exchanged there for those in use
+                                                           engine.render(..)
+            values to show, to save ◄─ mailbox ─────────── the parts' values, the latest alone
+            names and reports ◄─────── ring ────────────── the SysEx as it came
+            dropped ◄───────────────── ring ────────────── the objects replaced
 ```
 
-- **Ownership only moves; it is never shared.** A `CompiledPatch` is built on the main thread and published through a triple-buffer mailbox (latest wins), one for each part (§6.4). The audio thread takes it as an event (MATH §0.3): a host's change at its own sample, and one published from the main thread at the first sample of the block in which the audio thread finds it, which is the instant it enters the engine's input. It returns the previous one through the retire ring. Memory is freed on the main thread.
-- **Commands** (note events from the GUI keyboard, settings that need no reallocation) go through a bounded SPSC ring, and the audio thread stamps each at the first sample of the block in which it takes it. A full ring is reported, never waited on.
-- **Reallocation** (voice count, part count, the output's channels, oversampling, operator count, and what fixes the output's latency or its filters: `adaa.order`, `adaa.modulators`, `adaa.droop_eq`, `adaa.droop_eq_max_db`, `adaa.droop_eq_tolerance_db`, `output.passband_hz`, `resample.filter`, `resample.stopband_db`; MATH §10.5, §14) needs CLAP's `deactivate`/`activate`. Changing these settings asks the host to restart the plugin (`clap_host.request_restart`).
-- **Host SysEx and MIDI** arrive on the audio thread inside `process`. They are copied raw into a bounded ring (no parsing), decoded on the main thread, and come back as a `CompiledPatch` or `Command`. Real-time notes and controllers are handled on the audio thread from fixed-size events.
-- **ADLplug-Next's rule** carries over: if the audio thread ever has to touch something the main thread may be rebuilding, it *tries* the lock and plays silence for that block if it cannot get it. The design aims to need no lock at all. Any `try_lock` that remains carries a comment giving its reason (cf. ADLplug-Next `sources/utility/realtime.h`).
+- **Everything has one owner.** While the plugin is active, the audio thread owns what sounds: the engine, and the values of every part, typed (`keptone_model::part::Part`). The main thread owns the rest: the settings, the names, the tuning's files, the memories as they are saved. While the plugin is not active, the main thread owns it all. Ownership moves through the queues below, and nothing is shared and mutable.
+- **What the host sends acts at its own sample.** Changes of parameters, notes, MIDI and system-exclusive messages reach the audio thread inside `process`. It decodes each there and applies it at its sample (MATH §0.3), allocating nothing and in a time in proportion to the event's length: it sets the value in the typed part and compiles the part again into room that is there already (§6.1), once for all that one sample changes. The dump of a voice acts so too. A host that renders offline passes seconds of music in the time that the main thread takes to answer, so that a dump decoded there would act late, and at another sample each time.
+- **What the main thread sends acts at a block's first sample.** An edit in the editor or a state that the host loads has no instant of its own in the music. The audio thread takes it at the first sample of the block in which it finds it, and that is the instant at which it enters the engine's input (MATH §0.3). Changes of values go through a ring of commands. What has to be allocated, a compiled tuning, a memory of voices, a message for the host, is made on the main thread; the audio thread puts it in the place of the one in use, which goes back through a ring to be freed on the main thread.
+- **What comes back.** At the end of a block in which a value changed, the audio thread leaves a copy of its values in a mailbox that keeps the latest alone, so that nothing is lost where the main thread seldom looks. Each command has a number, and the copy names the last command that it holds, so that the main thread shows and saves the values with its own later commands laid over them. System-exclusive messages come back through a ring as they came, for what the main thread makes of them: the names that they hold and the reports of §11.2. Where that ring is full, a report is lost, and said to be; the values stand. The editor's view of what sounds, the voices, their levels and the meters, comes back as the values do (M8b).
+- **The queues need no `unsafe`** (`keptone-rt`). Their slots are `Mutex`es, allocated beforehand, and atomics say which slots are whose, so that the one producer and the one consumer never reach for the same slot. The audio thread takes a slot by `try_lock` alone, which so never fails, never waits and never calls the system; were it to fail, the slot would count as full, or as empty. A full queue is reported, never waited on.
+- **A host that breaks the rules of threads** meets an error, never undefined behaviour. Each half of the processor lies in a `Mutex` of its own, which every call takes by `try_lock`: where two threads call the audio half at once, which no format allows, the second is refused.
+- **Reallocation** (voice count, part count, the output's channels, oversampling, operator count, and what fixes the output's latency or its filters: `adaa.order`, `adaa.modulators`, `adaa.droop_eq`, `adaa.droop_eq_max_db`, `adaa.droop_eq_tolerance_db`, `output.passband_hz`, `output.discontinuity_reach`, `resample.filter`, `resample.stopband_db`; MATH §10.5, §10.10, §14) needs the host to deactivate the plugin and to activate it again. Changing these settings asks the host for that (`clap_host.request_restart`).
+- **Preparing.** The main thread prepares an engine as the host activates the plugin, where every format lets a plugin allocate. The table of the Kapteyn coefficients, which takes most of that time, follows from the settings alone (MATH §9.5), and the plugins of one process whose settings agree share it. What an engine needs is computed before anything is allocated, and a configuration that needs more than the memory that the system says is available is refused by name, so that a state that asks for a million voices leaves the plugin silent and the host running.
 
 ## 6. The engine
 
-### 6.1 Compile step (main thread)
+### 6.1 Compile step
 
-`CompiledPatch::new(&Patch, &Function, &Configuration) -> CompiledPatch` is total: a part's patch, its function data and the engine's configuration, the settings it takes typed, which the engine checks when it is prepared and refuses by name where M3 does not compute them (§16). A patch is what a part plays (§6.4): a DX7 voice, with the DX7II's supplement and fractional scaling where it has them. Each part's patch is compiled by itself, with the part's own parameters, so that a change to one part recompiles that part alone.
+`CompiledPatch::new(&Patch, &Function, &Configuration) -> CompiledPatch` is total: a part's patch, its function data and the engine's configuration, the settings it takes typed, which the engine checks when it is prepared and refuses by name where M3 does not compute them (§16). A patch is what a part plays (§6.4): a DX7 voice, with the DX7II's supplement and fractional scaling where it has them. Each part's patch is compiled by itself, with the part's own parameters, so that a change to one part recompiles that part alone. The audio thread compiles a change where it arrives (§5), into room that the part was given when the engine was prepared, and allocates nothing.
 
 - What depends on the patch alone, a table's value or a law's, is resolved into binary64 coefficients; what depends on a note, its key and its velocity, at the note's key-on.
 - The algorithm graph is reduced to SCCs, an evaluation order, the ADAA offsets $`s_k`$ and the instants at which each operator is evaluated (MATH §10.5).
-- The Kapteyn tables are prepared if any operator might need them (MATH §9.5). Large tables are built on the worker thread before the patch that needs them is published, so that a patch reaches the audio thread complete and no output depends on when the worker finishes (MATH §0.2).
+- The table of the Kapteyn coefficients is made when the engine is prepared, where the band-limited form can apply (MATH §9.5). It follows from the settings alone, so that no patch waits for it and no output depends on when it is ready (MATH §0.2).
 
 ### 6.2 Render loop (audio thread)
 
@@ -302,17 +307,18 @@ The editor is optional to the processor. The host's generic parameter UI works f
 
 ### 9.1 The audio thread
 
-The audio thread: `clap_plugin.process` and everything it calls.
+The audio thread: a format's `process` and everything it calls.
 
 - No allocation or deallocation.
-- No locks except a documented `try_lock`.
+- No lock but by `try_lock` (§5), and no waiting for one.
 - No system calls, no I/O, no unbounded loops.
-- Every loop is bounded by the block length, the voice count, the part count, `feedback.max_iterations` or a table size fixed at activation.
+- Every loop is bounded by the block length, the length of the events that come with the block, the voice count, the part count, `feedback.max_iterations` or a table size fixed at activation.
 
 ### 9.2 Checking it
 
-- `keptone-host` marks the process path for RealtimeSanitizer [RTSAN]. Until rustc's `#[sanitize(realtime = "nonblocking")]` is stable, use `__rtsan_realtime_enter`/`__rtsan_realtime_exit`, declared by hand behind a cargo feature `rtsan`, and linked against the `clang_rt.rtsan` runtime of the pinned LLVM (no third-party crate).
-- A canary test must be reported, as ADLplug-Next's `tests/sanitizers/realtime_canary.cc` is, so the silence of the real run means something.
+- RealtimeSanitizer [RTSAN] watches random sessions of a host simulator, which drives the plugin through its ABI. `process` is marked as a real-time context by rustc's `#[sanitize(realtime = "nonblocking")]`, an unstable attribute, which only the builds for the sanitizer have, by the pinned nightly toolchain.
+- An allocator of the tests' own passes every call on to the system's, and aborts where the audio thread allocates or frees. The simulator always runs with it, and so do the fuzz targets that reach `process`, on every system, Windows, which has no RealtimeSanitizer, among them.
+- A canary that allocates inside `process` must be reported by each of the two, as ADLplug-Next's `tests/sanitizers/realtime_canary.cc` is, so that the silence of the real run means something.
 
 ### 9.3 No panics on the audio thread
 
@@ -437,7 +443,6 @@ Dependencies are kept to the minimum for their own sake, not banned. Each one is
 | CORE-MATH | submodule | tests only: the few files they compile, which `ci/core-math.sh` fetches | MIT | correctly rounded oracle |
 | MTS-ESP client | submodule | optional feature | 0BSD | dynamic tuning (loads the user's `libMTS`) |
 | libfuzzer-sys | crates.io | fuzz/libfuzzer only (nightly) | (MIT OR Apache-2.0) AND NCSA | coverage-guided fuzzing |
-| loom | crates.io | keptone-rt dev-dependency | MIT | exhaustive interleaving tests of the queues |
 | Python: mpmath, numpy, scipy | pip | scripts/ only | BSD | high-precision references, filter checks |
 | Sollya | tool | scripts/ only | CeCILL-C | coefficient design and error certificates |
 
@@ -468,7 +473,7 @@ GitHub Actions, plain git checkout, no third-party actions:
 4. **sanitizers**:
    - RTSan on a host simulator that drives a plugin's `process` through its ABI with random events;
    - ASan and TSan on the same simulator, which calls the plugin from the threads that a host uses;
-   - Miri on `keptone-rt`, `keptone-model` and `keptone-math`.
+   - Miri on the simulator over short sessions, for the `unsafe` of `keptone-clap`, at settings that make no table.
 5. **fuzz**: on push, every libFuzzer target for a minute; daily, for thirty minutes each (`.github/workflows/fuzz.yml`), carrying on from the corpus the last daily run kept as an artifact. Earlier crashes are replayed first (ADLplug-Next's `ci/fuzz.sh` behaviour). A pinned nightly toolchain and cargo-fuzz build the targets with the address sanitizer, overflow checks and debug assertions; each target holds its parser to the same property as the parser's mutation tests.
 6. **conformance**: daily, and whenever started by hand (`.github/workflows/conformance.yml`), the alias metric of each conformance patch that `bench/baselines.toml` measures, at each of its rates, against its baseline there (MATH §16), and the patch's spectra across those rates against the bounds of MATH §16.2, on Ubuntu (`ci/conformance.sh`): a test of `keptone-tools` that the rust job leaves out for its minutes. The metric is the same number wherever its renders are the same (MATH §16.1), as the portable form makes them on every system, which the rust job's digests check: one system measures it. The independences of MATH §16, of rate, blocks and parts, are tests that the rust job runs.
 7. **reuse**: `reuse lint`. **python**: `ruff`.
