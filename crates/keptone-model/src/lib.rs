@@ -33,6 +33,8 @@
 //!   fractional scaling it has;
 //! - [`part`]: a part, the notes it takes, where its controllers stand, its
 //!   function data and its patch, and how it starts;
+//! - [`arrangement`]: what a performance of the family gives the parts, with its
+//!   instrument's system set-up, and what the parts give back;
 //! - [`system`]: what belongs to no part, the master tune and what the memory
 //!   of voices takes;
 //! - [`settings`]: the settings of docs/MATH.md §17, each with the values it
@@ -66,6 +68,7 @@
 //! and never an unbounded allocation.
 #![forbid(unsafe_code)]
 
+pub mod arrangement;
 pub mod dx7ii;
 pub mod function;
 pub mod graph;

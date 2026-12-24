@@ -11,11 +11,11 @@
 
 use super::{
     Channel, DATA_FIELD, DIGITS_FIELD, DUMP, DX7II_PERFORMANCE_BYTES, DX7II_PERFORMANCES_BYTES,
-    DX7S_SYSTEM_SETUP_BYTES, Error, Findings, Group, Options, OutOfRange, PACKED_PERFORMANCE_BYTES,
+    DX7S_SYSTEM_SETUP_BYTES, Error, Export, Findings, Group, Options, OutOfRange, PACKED_PERFORMANCE_BYTES,
     PACKED_PERFORMANCE_FIELDS, PACKED_TX802_FIELDS, PERFORMANCE_BYTES, PERFORMANCE_COUNT, PERFORMANCE_FORMAT,
     PERFORMANCES_BYTES, PERFORMANCES_COUNT, PERFORMANCES_FORMAT, SYSTEM_SETUP_BYTES, TX802_PACKED_BYTES,
     TX802_PERFORMANCE_BYTES, TX802_SYSTEM_BYTES, UNIVERSAL_FORMAT, UniversalKind, bytes_of_digits, checksum_of,
-    dx7ii_performance_of, group_of, opened, pack_performance, pack_tx802, performance_of, system_setup_of,
+    dx7ii_performance_of, group_of, number_step, opened, pack_performance, pack_tx802, performance_of, system_setup_of,
     tx802_performance_of, tx802_system_of, universal_kind, unpack_performance, unpack_tx802,
 };
 use crate::dx7ii::{self, SystemParameter};
@@ -39,6 +39,34 @@ const AS_IT_CAME: Options = Options {
     out_of_range: OutOfRange::Keep,
 };
 
+/// The instruments of the family, by whose performances they are: those that have one format among
+/// them are one here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Instrument {
+    /// The DX1, the DX5 and the TX7.
+    Dx1,
+    /// The DX7II and the DX7s.
+    Dx7ii,
+    /// The TX802.
+    Tx802,
+}
+
+/// The initial performance of the DX7II \[DX7II-MANUAL\] p. Add-10, whose balance of 0 is the middle
+/// of its scale from −50 to 50.
+const DX7II_INITIAL: [u8; 31] = [
+    1, 0, 0, 0, 0, 0, 0, 60, 0, 3, 1, 3, 0, 24, 24, 50, 99, 0, 0, 0, 1, 0, 0, 99, 99, 99, 99, 50, 50, 50, 50,
+];
+
+/// The initial performance of the TX802, what each of its eight tone generators has \[TX802-MANUAL\]
+/// p. 13: one instrument of them all, on the first channel, with the first voice, a volume of 90,
+/// every key and both outputs, and otherwise what does nothing.
+const TX802_INITIAL: [u8; 12] = [0, 0, 0, 7, 90, 3, 0, 127, 24, 0, 0, 0];
+
+/// The initial system set-up of the DX7II, its bytes 0 to 19 \[DX7II-MANUAL\] p. Add-13: every
+/// channel received. Its master tune is 64, and each number of its table of program changes its
+/// place there.
+const DX7II_INITIAL_SETUP: [u8; 20] = [0, 1, 0, 0, 1, 12, 13, 14, 15, 0, 1, 0, 0, 0, 0, 1, 0, 2, 3, 3];
+
 /// The form in which a dump has a performance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PerformanceForm {
@@ -58,6 +86,16 @@ pub enum PerformanceForm {
 impl PerformanceForm {
     /// Every form.
     pub const ALL: [Self; 5] = [Self::Dx1, Self::Dx1Packed, Self::Dx7ii, Self::Tx802, Self::Tx802Packed];
+
+    /// Whose performances have it.
+    #[must_use]
+    pub const fn instrument(self) -> Instrument {
+        match self {
+            Self::Dx1 | Self::Dx1Packed => Instrument::Dx1,
+            Self::Dx7ii => Instrument::Dx7ii,
+            Self::Tx802 | Self::Tx802Packed => Instrument::Tx802,
+        }
+    }
 
     /// How many bytes a performance's data are.
     #[must_use]
@@ -122,6 +160,43 @@ impl KeptPerformance {
         }
     }
 
+    /// The initial performance of an instrument that has this form, as its manual gives it
+    /// (docs/DESIGN.md §11.7).
+    #[must_use]
+    pub fn initial(form: PerformanceForm) -> Self {
+        match form {
+            PerformanceForm::Dx1 | PerformanceForm::Dx1Packed => {
+                let performance = performance::Performance::initial();
+                let mut steps = [0; PERFORMANCE_BYTES];
+                for (step, parameter) in steps.iter_mut().zip(performance::PerformanceParameter::all()) {
+                    *step = performance.step(parameter, Rounding::Nearest);
+                }
+                if form == PerformanceForm::Dx1 {
+                    Self::of(form, &steps)
+                } else {
+                    Self::of(form, &pack_performance(&steps, performance.packed_keys))
+                }
+            }
+            PerformanceForm::Dx7ii => {
+                let mut steps = [b' '; DX7II_PERFORMANCE_BYTES];
+                steps[..31].copy_from_slice(&DX7II_INITIAL);
+                steps[31..40].copy_from_slice(b"INIT PERF");
+                Self::of(form, &steps)
+            }
+            PerformanceForm::Tx802 | PerformanceForm::Tx802Packed => {
+                let mut steps = [b' '; TX802_PARAMETERS];
+                for (generators, step) in steps.as_chunks_mut::<8>().0.iter_mut().zip(TX802_INITIAL) {
+                    generators.fill(step);
+                }
+                if form == PerformanceForm::Tx802 {
+                    Self::of(form, &steps)
+                } else {
+                    Self::of(form, &pack_tx802(&steps))
+                }
+            }
+        }
+    }
+
     /// The form that it is in.
     #[must_use]
     pub const fn form(&self) -> PerformanceForm {
@@ -173,12 +248,36 @@ impl KeptPerformance {
                 put_byte(&mut self.bytes[..self.form.length()], place, step, self.form.largest())
             }
             PerformanceForm::Dx1Packed => {
-                let without = [PackedKeys::of_packed(&[0; 16]); 2];
+                let without = [PackedKeys::ZERO; 2];
                 put_packed(&mut self.bytes, &PACKED_PERFORMANCE_FIELDS, place, step, |steps| {
                     pack_performance(steps, without)
                 })
             }
             PerformanceForm::Tx802Packed => put_packed(&mut self.bytes, &PACKED_TX802_FIELDS, place, step, pack_tx802),
+        }
+    }
+
+    /// Writes a number where the data have the parameter of a number, as the writers write it
+    /// (docs/DESIGN.md §7.4): the step nearest to it as `export` rounds, and one that lies beyond
+    /// the parameter's scale as far as its field holds it, or as the scale's end; nothing where the
+    /// form has no place for the parameter.
+    pub fn put_value(&mut self, number: u8, value: f64, export: Export) {
+        let place = usize::from(number);
+        let field = match self.form {
+            PerformanceForm::Dx1 | PerformanceForm::Dx7ii | PerformanceForm::Tx802 => self.form.largest(),
+            PerformanceForm::Dx1Packed => PACKED_PERFORMANCE_FIELDS.get(place).copied().unwrap_or(0),
+            PerformanceForm::Tx802Packed => PACKED_TX802_FIELDS.get(place).copied().unwrap_or(0),
+        };
+        let largest = match self.form.instrument() {
+            Instrument::Dx1 => {
+                performance::PerformanceParameter::new(number).map(performance::PerformanceParameter::largest)
+            }
+            Instrument::Dx7ii => dx7ii::PerformanceParameter::new(number).map(dx7ii::PerformanceParameter::largest),
+            Instrument::Tx802 => tx802::PerformanceParameter::new(number).map(tx802::PerformanceParameter::largest),
+        };
+        if let Some(largest) = largest {
+            let (step, _) = number_step(value, largest, field, export);
+            self.put(number, step);
         }
     }
 
@@ -265,6 +364,15 @@ impl SetupForm {
     /// Every form.
     pub const ALL: [Self; 3] = [Self::Dx7ii, Self::Dx7s, Self::Tx802];
 
+    /// Whose system set-ups have it.
+    #[must_use]
+    pub const fn instrument(self) -> Instrument {
+        match self {
+            Self::Dx7ii | Self::Dx7s => Instrument::Dx7ii,
+            Self::Tx802 => Instrument::Tx802,
+        }
+    }
+
     /// How many bytes a system set-up's data are.
     #[must_use]
     pub const fn length(self) -> usize {
@@ -308,6 +416,38 @@ impl KeptSetup {
             form,
             bytes: roomed(data),
         }
+    }
+
+    /// The initial system set-up of an instrument that has this form (docs/DESIGN.md §11.7): the
+    /// DX7II's as its manual gives it, for the DX7s too; and for the TX802, whose no document
+    /// gives, every message received on the channels of its performance, which its switches name
+    /// second, after off \[TX802-MANUAL\] p. 8, its tables at what they name themselves and the
+    /// performances' table off, and the master tune at concert pitch.
+    #[must_use]
+    pub fn initial(form: SetupForm) -> Self {
+        let mut setup = Self::of(form, &[]);
+        match form.instrument() {
+            Instrument::Dx1 | Instrument::Dx7ii => {
+                let table = (38..102).zip(0..);
+                for (byte, step) in (0..).zip(DX7II_INITIAL_SETUP).chain([(37, 64)]).chain(table) {
+                    setup.put(byte, step);
+                }
+            }
+            Instrument::Tx802 => {
+                let switches = [3, 4, 5, 12].map(|byte| (byte, 1));
+                let controllers = [1, 2, 4, 5, 7, 64, 65].map(|number| (13 + u16::from(number), number));
+                let programs = (135..263).zip(0..);
+                for (byte, step) in switches
+                    .into_iter()
+                    .chain(controllers)
+                    .chain([(11, 64)])
+                    .chain(programs)
+                {
+                    setup.put(byte, step);
+                }
+            }
+        }
+        setup
     }
 
     /// The form that it is in.

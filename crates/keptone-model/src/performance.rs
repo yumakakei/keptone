@@ -79,6 +79,14 @@ pub struct SingleKeys {
 }
 
 impl SingleKeys {
+    /// Every byte 0, as a performance of the TX7's has them, which has no such sensitivity.
+    pub(crate) const ZERO: Self = Self {
+        sensitivity: Value::ZERO,
+        operators: [Value::ZERO; 6],
+        decay_rate: Value::ZERO,
+        release_rate: Value::ZERO,
+    };
+
     /// The initial performance's: no sensitivity, and rates of 99
     /// \[DX1-MANUAL\] p. 44.
     fn initial() -> Self {
@@ -439,6 +447,9 @@ impl PackedKeys {
     /// The initial performance's, as most of the DX5's factory performances have
     /// them: no sensitivity, and rates of 99.
     pub const INITIAL: Self = Self([0, 0, 0, 0, 99, 99, 0]);
+
+    /// Every byte 0, as a performance of the TX7's has them, whose manual leaves them unnamed.
+    pub(crate) const ZERO: Self = Self([0; 7]);
 
     /// The bytes, if each of the first six is below 128 and the last is 0 or 1.
     #[must_use]

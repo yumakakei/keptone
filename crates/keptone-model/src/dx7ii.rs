@@ -100,7 +100,7 @@ pub enum PlayMode {
     Single,
     /// 1: A and B together.
     Dual,
-    /// 2: A below the split point and B from it.
+    /// 2: A up to the split point and B above it.
     Split,
 }
 

@@ -94,7 +94,9 @@ mod overlay;
 
 use std::fmt;
 
-pub use kept::{FamilyPerformance, FamilySetup, KeptDump, KeptPerformance, KeptSetup, PerformanceForm, SetupForm};
+pub use kept::{
+    FamilyPerformance, FamilySetup, Instrument, KeptDump, KeptPerformance, KeptSetup, PerformanceForm, SetupForm,
+};
 pub use overlay::{Layer, Overlay};
 
 use crate::dx7ii::{
