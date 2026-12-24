@@ -22,11 +22,11 @@ use crate::sysex::export;
 const SCALING: [&[u8; 6]; 2] = [b"FKSYE ", b"FKSYC "];
 
 /// The dump that answers a request that came to a group, with the data of the first part that is
-/// on and receives the channel that it names, or, whatever channel that is, of the memory's first
-/// 32 voices, VOICE INIT for those that it does not hold; and what the dump does not hold of them
-/// as they are, in words. None where the request is for a part's data and no part receives the
-/// channel, and where there is no such data: a supplement or a fractional scaling that the patch
-/// has not, or one of the 32.
+/// on and receives the channel that it names, or, whatever channel that is, of the 32 voices of the
+/// block of the memory that the system set-up has sent, VOICE INIT for those that it does not hold;
+/// and what the dump does not hold of them as they are, in words. None where the request is for a
+/// part's data and no part receives the channel, and where there is no such data: a supplement or a
+/// fractional scaling that the patch has not, or one of the 32.
 pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec<u8>, Option<String>)> {
     let (channel, export) = (request.channel, export(state.settings()));
     let patch = || {
@@ -34,7 +34,10 @@ pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec
         let part = parts.find(|part| part.receives((group & 15) << 4 | channel.get()));
         part.map(|part| &part.patch)
     };
-    let memory = || state.memory.iter().map(Stored::value);
+    let memory = || {
+        let first = state.system.transmit_block.first_place();
+        state.memory.iter().skip(first).map(Stored::value)
+    };
     let (bytes, rounded, rest) = match request.requested {
         Requested::Voice => {
             let (bytes, loss) = syx::write_voice(&patch()?.voice, channel, export);
@@ -84,7 +87,7 @@ pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec
     Some((bytes, lost))
 }
 
-/// What the first 32 patches of a memory have, none where one of them has it not.
+/// What the first 32 of the patches of a memory's have, none where one of them has it not.
 fn first<'a, T>(patches: impl Iterator<Item = &'a Patch>, of: impl Fn(&Patch) -> Option<T>) -> Option<Vec<T>> {
     let found: Option<Vec<T>> = patches.take(32).map(of).collect();
     found.filter(|found| found.len() == 32)

@@ -33,8 +33,8 @@ use crate::living::{Live, Living};
 use crate::midi::{Act, Expressions, MOST_ACTS, MOST_EXPRESSIONS, Midi};
 use crate::packets::Gather;
 use crate::parameters::Parameter;
-use crate::sysex::{Changed, Sysex, options};
-use crate::values::Values;
+use crate::sysex::{Changed, Sysex, options, scale};
+use crate::values::{Selected, Values};
 
 /// The processor's audio half.
 #[derive(Debug)]
@@ -102,7 +102,6 @@ impl Processor {
             return false;
         }
         core::mem::swap(&mut self.hands.values, values);
-        self.hands.values.memory.follow(&values.memory);
         self.hands.changed.fill(true);
         self.hands.sysex.reset();
         if tuning.is_some() {
@@ -295,7 +294,7 @@ impl Hands {
                 [count("midi.mpe_lower"), count("midi.mpe_upper")],
             )?,
             gather: Gather::new(usize::try_from(count("syx.report_bytes")).ok()?)?,
-            sysex: Sysex::new(parts, options(settings)),
+            sysex: Sysex::new(parts, options(settings), scale(settings)),
             living: Living::new(notes, parts)?,
             starts: None,
             movers,
@@ -697,9 +696,14 @@ impl Playing<'_> {
                     }
                 }
                 Act::Program { channel, place } => {
-                    if let Some(part) = self.hands.values.program(channel, place) {
-                        self.hands.changes = self.hands.changes.wrapping_add(1);
-                        self.renew(part);
+                    let scale = self.hands.sysex.scale();
+                    let Some(selected) = self.hands.values.program(channel, place, scale) else {
+                        continue;
+                    };
+                    self.hands.changes = self.hands.changes.wrapping_add(1);
+                    match selected {
+                        Selected::Voice(part) => self.renew(part),
+                        Selected::Performance => self.renew_all(),
                     }
                 }
             }
@@ -725,6 +729,7 @@ impl Playing<'_> {
             match self.hands.changed_by[index] {
                 Changed::Value { part, parameter, value } => self.tell(part, parameter, value),
                 Changed::Patch { part } => self.renew(part),
+                Changed::Parts => self.renew_all(),
                 Changed::Name | Changed::Memory => self.hands.renewals = self.hands.renewals.wrapping_add(1),
                 Changed::MasterTune => {
                     let cents = self.hands.values.system.master_tune.cents();
@@ -750,6 +755,13 @@ impl Playing<'_> {
         self.hands.renewals = self.hands.renewals.wrapping_add(1);
         self.hands.changed[part] = true;
         self.output.renewed(self.from, part);
+    }
+
+    /// Every part as another, as a performance gives them.
+    fn renew_all(&mut self) {
+        for part in 0..self.hands.values.parts.len() {
+            self.renew(part);
+        }
     }
 
     /// A note that starts, with what the rest of the sample's messages give it, which belongs to

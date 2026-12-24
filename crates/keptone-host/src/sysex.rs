@@ -8,8 +8,8 @@
 
 //! What a system-exclusive message of the DX7's family does to the values (docs/DESIGN.md §11.2),
 //! on the audio thread, at the sample at which it comes: the dumps of voices, of supplements and
-//! of fractional scalings, for a part or for the memory, and the changes of a part's parameters
-//! and of the master tune.
+//! of fractional scalings, for a part or for the memory; those of performances, for the parts or
+//! for their memory (§11.7); and the changes of a part's parameters and of the master tune.
 //!
 //! Nothing here allocates, and a message takes a time in proportion to its length. What it says
 //! besides, a dump request and what the reader reports, the main thread makes of the message
@@ -18,10 +18,12 @@
 
 use keptone_model::id::PartParameter;
 use keptone_model::part::Part;
-use keptone_model::performance::DxPerformanceParameter;
+use keptone_model::performance::{DxPerformanceParameter, SensitivityScale};
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::system::MasterTune;
-use keptone_model::syx::{Change, Export, ExportOutOfRange, Layer, Options, OutOfRange, Overlay, ParameterChange};
+use keptone_model::system::{Block, MasterTune};
+use keptone_model::syx::{
+    Change, Export, ExportOutOfRange, KeptDump, Layer, Options, OutOfRange, Overlay, ParameterChange,
+};
 use keptone_model::voice::Rounding;
 
 use crate::values::{Naming, Values};
@@ -37,6 +39,34 @@ pub fn options(settings: &Settings) -> Options {
             Some(Value::Choice(1)) => OutOfRange::Reject,
             _ => OutOfRange::Keep,
         },
+    }
+}
+
+/// How the settings have the sensitivities of a DX1's performance taken as ranges
+/// (docs/MATH.md §7.4).
+#[must_use]
+pub fn scale(settings: &Settings) -> SensitivityScale {
+    let number = settings::number_of("syx.performance_sensitivity");
+    match number.and_then(|number| settings.get(number)) {
+        Some(Value::Choice(1)) => SensitivityScale::Firmware,
+        _ => SensitivityScale::Linear,
+    }
+}
+
+/// Why a message for one of the memories leaves it as it is, in words, none where it does not: the
+/// memories are protected, or there is no room for the block of the memory of voices that is to
+/// receive it.
+#[must_use]
+pub fn refused(message: &[u8], options: Options, values: &Values) -> Option<&'static str> {
+    let voices = Overlay::of(message, options).is_some_and(|overlay| overlay.is_bank());
+    if !voices && !KeptDump::of(message, options).is_some_and(|dump| dump.is_memory()) {
+        None
+    } else if values.system.memory_protect {
+        Some("the memories are protected")
+    } else if voices && values.system.receive_block.first_place() >= values.memory.room() {
+        Some("there is no memory for the block of voices that is to receive it")
+    } else {
+        None
     }
 }
 
@@ -76,7 +106,9 @@ pub enum Changed {
     },
     /// The patch of a part has another name.
     Name,
-    /// Voices of the memory, or what goes with them.
+    /// Every part, by a performance, which gives them what a part has of its own.
+    Parts,
+    /// Voices of the memory, or what goes with them, or performances of theirs.
     Memory,
     /// The master tune.
     MasterTune,
@@ -93,8 +125,10 @@ struct Companions {
 /// The reader of the messages, which keeps what came just before.
 #[derive(Debug, Clone)]
 pub struct Sysex {
-    /// How it takes what a message holds that is not as its format has it.
+    /// How it takes what a message holds that is not as its format has it, and a performance's
+    /// sensitivities.
     options: Options,
+    scale: SensitivityScale,
     /// For each part, and for the memory.
     parts: Vec<Companions>,
     memory: Companions,
@@ -103,12 +137,19 @@ pub struct Sysex {
 impl Sysex {
     /// One for so many parts, that reads the messages as the `syx` settings say.
     #[must_use]
-    pub fn new(parts: usize, options: Options) -> Self {
+    pub fn new(parts: usize, options: Options, scale: SensitivityScale) -> Self {
         Self {
             options,
+            scale,
             parts: vec![Companions::default(); parts],
             memory: Companions::default(),
         }
+    }
+
+    /// How it takes the sensitivities of a performance.
+    #[must_use]
+    pub const fn scale(&self) -> SensitivityScale {
+        self.scale
     }
 
     /// Forgets what came before.
@@ -120,7 +161,7 @@ impl Sysex {
     /// Takes a message of a group's, from its first byte, 0xF0, to its last, 0xF7, and gives
     /// what it changed to `changed`. What is for a part, the first that is on and receives the
     /// channel that it names takes, and it changes nothing where there is none; what is for the
-    /// whole of Keptone, the memory of voices and the master tune, is taken on every channel.
+    /// whole of Keptone, the memories, a performance and the master tune, is taken on every channel.
     pub fn take(&mut self, group: u8, message: &[u8], values: &mut Values, changed: &mut dyn FnMut(Changed)) {
         let reached = |values: &Values, channel: u8| values.first((group & 15) << 4 | channel);
         if let Some(overlay) = Overlay::of(message, self.options) {
@@ -129,6 +170,8 @@ impl Sysex {
             } else if let Some(part) = reached(values, overlay.channel().get()) {
                 self.lay_part(&overlay, part, values, changed);
             }
+        } else if let Some(dump) = KeptDump::of(message, self.options) {
+            self.keep(&dump, values, changed);
         } else if let Some(ParameterChange { channel, change, .. }) = ParameterChange::of(message, self.options) {
             if let Some(tune) = master_tune(change) {
                 values.system.master_tune = tune;
@@ -156,14 +199,31 @@ impl Sysex {
         changed(Changed::Patch { part });
     }
 
-    /// Gives the memory voices, supplements or fractional scalings, unless it is protected.
+    /// Gives the parts a performance, or their memory performances, unless it is protected.
+    fn keep(&mut self, dump: &KeptDump<'_>, values: &mut Values, changed: &mut dyn FnMut(Changed)) {
+        if dump.is_memory() {
+            if !values.system.memory_protect {
+                values.performances.take(dump);
+                changed(Changed::Memory);
+            }
+        } else if let Some(performance) = dump.performance(0) {
+            values.perform(performance, None, self.scale);
+            // The voices of the memory that the parts have now came without those.
+            self.parts.fill(Companions::default());
+            changed(Changed::Parts);
+        }
+    }
+
+    /// Gives the memory voices, supplements or fractional scalings, unless it is protected: to the
+    /// places of the block that the system set-up says, as far as there is room for it.
     fn lay_memory(&mut self, overlay: &Overlay<'_>, values: &mut Values, changed: &mut dyn FnMut(Changed)) {
         if values.system.memory_protect {
             return;
         }
         let voices = overlay.layer() == Layer::Voice;
         let before = self.memory.follow(overlay.layer());
-        values.memory.lay(overlay.count(), voices, |place, patch, name| {
+        let block: Block = values.system.receive_block;
+        let laid = values.memory.lay(block, overlay.count(), voices, |place, patch, name| {
             overlay.lay(place, patch);
             if let Some(codes) = overlay.name(place) {
                 *name = Naming::of(codes);
@@ -172,7 +232,9 @@ impl Sysex {
                 before.keep(&mut patch.supplement, &mut patch.fractional_scaling);
             }
         });
-        changed(Changed::Memory);
+        if laid {
+            changed(Changed::Memory);
+        }
     }
 
     /// Changes a parameter of a part's.

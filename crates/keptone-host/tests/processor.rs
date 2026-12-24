@@ -28,7 +28,7 @@ use keptone_model::patch::Patch;
 use keptone_model::scala::parse_kbm;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::state::State;
-use keptone_model::system::MasterTune;
+use keptone_model::system::{MasterTune, ProgramSelect};
 use keptone_model::syx::{self, Channel, Export};
 use keptone_model::voice::{Value as Level, Voice};
 
@@ -1457,7 +1457,18 @@ fn drawn<'a>(random: &mut Random, dumps: &'a [Vec<u8>]) -> Message<'a> {
 #[test]
 fn a_drawn_session_is_the_same_in_any_blocks() {
     let seeds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/syx");
-    let dumps: Vec<Vec<u8>> = ["voice.syx", "bank.syx", "supplement.syx", "keys.syx", "messages.syx"]
+    let names = [
+        "voice.syx",
+        "bank.syx",
+        "supplement.syx",
+        "keys.syx",
+        "messages.syx",
+        "performance.syx",
+        "performances.syx",
+        "dx7ii.syx",
+        "tx802.syx",
+    ];
+    let dumps: Vec<Vec<u8>> = names
         .iter()
         .flat_map(|name| {
             let bytes = std::fs::read(seeds.join(name)).expect("a seed");
@@ -1484,7 +1495,8 @@ fn a_drawn_session_is_the_same_in_any_blocks() {
         ]);
         let mut both = Part::initial(true);
         both.omni = false;
-        let values = values(vec![Part::initial(true), both]);
+        let mut values = values(vec![Part::initial(true), both]);
+        values.system.program_select = [ProgramSelect::Voice, ProgramSelect::Performance][usize::from(random.byte(2))];
         let render = |blocks: &[usize]| {
             let mut processor = Processor::new(&settings, RATE, values.clone(), None).expect("a processor");
             let (mut out, mut said) = (vec![0.0; 6000], Said::default());

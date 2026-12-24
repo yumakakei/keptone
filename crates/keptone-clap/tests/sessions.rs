@@ -23,6 +23,7 @@ use keptone_clap::abi;
 use keptone_host::parameters::Parameter;
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{self, State};
+use keptone_model::system::{Block, ProgramSelect};
 use keptone_model::syx::{self, Options};
 use properties::assert_sound;
 use simulator::{Event, Format, Role, Simulator, clumsily, header};
@@ -71,7 +72,17 @@ impl Random {
 /// The system-exclusive messages of the seeds of the reader's fuzzing.
 fn dumps() -> Vec<Vec<u8>> {
     let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/syx");
-    let names = ["voice.syx", "bank.syx", "supplement.syx", "keys.syx", "messages.syx"];
+    let names = [
+        "voice.syx",
+        "bank.syx",
+        "supplement.syx",
+        "keys.syx",
+        "messages.syx",
+        "performance.syx",
+        "performances.syx",
+        "dx7ii.syx",
+        "tx802.syx",
+    ];
     names
         .iter()
         .flat_map(|name| {
@@ -190,6 +201,8 @@ fn configured(random: &mut Random) -> State {
     set("midi.mpe_lower", Value::Integer(random.pick(&[0, 0, 7])));
     set("syx.report_bytes", Value::Integer(random.pick(&[0, 300, 262_144])));
     set("syx.accept_bad_checksum", Value::Switch(random.below(2) == 0));
+    state.system.program_select = random.pick(&[ProgramSelect::Voice, ProgramSelect::Performance]);
+    state.system.receive_block = random.pick(&[Block::FIRST, Block::new(2.0).expect("a block")]);
     state
 }
 

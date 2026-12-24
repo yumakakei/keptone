@@ -6,27 +6,39 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! What sounds, as values (docs/DESIGN.md §5): the parts, the system set-up and the memory of
-//! voices, which the audio thread owns while the plugin is active. What the host, its messages
-//! and the main thread change is changed here, typed, and the engine's parts are compiled from
-//! it.
+//! What sounds, as values (docs/DESIGN.md §5): the parts, the system set-up, the memories of
+//! voices and of performances, and what is kept of an instrument (§11.7), which the audio thread
+//! owns while the plugin is active. What the host, its messages and the main thread change is
+//! changed here, typed, and the engine's parts are compiled from it.
 //!
 //! No change of a value allocates. A name does not sound, and is a text, of any length: the
 //! texts stay with the main thread, and here each patch has a [`Naming`], which says whose name
 //! of those that it was given with it has now, and what messages have written of it since.
 
+use keptone_math::room;
+use keptone_model::arrangement::Arrangement;
 use keptone_model::part::Part;
 use keptone_model::patch::Patch;
+use keptone_model::performance::SensitivityScale;
 use keptone_model::settings;
-use keptone_model::state::{Place, State};
-use keptone_model::system::{MasterTune, System};
+use keptone_model::state::{Performed, Place, State};
+use keptone_model::system::{Block, MasterTune, ProgramSelect, System};
+use keptone_model::syx::{KeptDump, KeptPerformance, KeptSetup, PerformanceForm};
 use keptone_model::voice::Name;
+use keptone_sys::memory;
 
 use crate::parameters::Parameter;
 
-/// How many voices a dump brings to the memory at once, and how many it has room for from the
-/// start.
-pub const BANK: usize = 32;
+/// How many voices a dump brings to the memory at once.
+pub const BANK: usize = Block::PLACES;
+
+/// How many voices, the two blocks of the family's instruments, and how many performances, as
+/// many as a dump of the DX1's or the TX802's brings, the memories have room for from the start.
+pub const ROOM: usize = 64;
+
+/// How many copies of the values there are while the plugin is active: the main thread's, the
+/// audio thread's, and those of the three slots of the mailbox between the two.
+const COPIES: usize = 5;
 
 /// How many characters of a name a dump holds, and a bit for each.
 const CHARACTERS: usize = 10;
@@ -94,8 +106,17 @@ impl Naming {
     }
 }
 
-/// The parts, the system set-up, the memory of voices, and the two settings that move while
-/// notes sound.
+/// What a program change has selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selected {
+    /// A voice, for this part.
+    Voice(usize),
+    /// A performance, for all the parts.
+    Performance,
+}
+
+/// The parts, the system set-up, the memories, what is kept of an instrument, and the two
+/// settings that move while notes sound.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Values {
     /// `output.gain` (docs/MATH.md §14).
@@ -110,6 +131,14 @@ pub struct Values {
     pub system: System,
     /// The memory of voices.
     pub memory: Memory,
+    /// The memory of performances.
+    pub performances: Performances,
+    /// The performance that the parts were given last, if they were given one, and how many they
+    /// were given.
+    performance: Option<Performed>,
+    performed: u64,
+    /// The system set-up that an instrument sent last, if one has.
+    pub setup: Option<KeptSetup>,
 }
 
 impl Values {
@@ -128,7 +157,14 @@ impl Values {
                 .collect(),
             parts: state.parts().to_vec(),
             system: state.system,
-            memory: Memory::new(state.memory.iter().map(|stored| stored.value().clone()).collect()),
+            memory: Memory::with_room(
+                state.memory.iter().map(|stored| stored.value().clone()).collect(),
+                state.system.receive_block.first_place().saturating_add(BANK),
+            ),
+            performances: Performances::new(state.performances.iter().map(|stored| *stored.value()).collect()),
+            performance: state.performance.as_ref().map(|stored| *stored.value()),
+            performed: 0,
+            setup: state.setup.as_ref().map(|stored| *stored.value()),
         }
     }
 
@@ -190,16 +226,61 @@ impl Values {
         self.parts.iter().position(|part| part.receives(channel))
     }
 
-    /// A program change on a channel: gives the first part that is on and receives the channel
-    /// the voice at a place of the memory, from 0, with its name, its supplement and its
-    /// fractional scaling, and has the part say so. The part, where it took one: not where the memory holds none there, or
-    /// the system set-up has program changes select nothing.
-    pub fn program(&mut self, channel: u8, place: usize) -> Option<usize> {
-        let part = self.first(channel).filter(|_| self.system.program_change)?;
-        self.parts[part].patch.set_from(self.memory.voices().get(place)?);
-        self.parts[part].program = Some(place);
-        self.names[part] = self.memory.names[place];
-        Some(part)
+    /// A program change on a channel, for the place in a memory that it counts, from 0
+    /// (docs/DESIGN.md §11.2, §11.7), and what it has selected: nothing where the memory holds
+    /// nothing there, or the system set-up has program changes select nothing. Where the set-up has
+    /// those of the channel select performances, one gives the parts the performance there, by the
+    /// scale of its sensitivities; and any other gives the first part that is on and receives the
+    /// channel the voice there.
+    pub fn program(&mut self, channel: u8, place: usize, scale: SensitivityScale) -> Option<Selected> {
+        let System {
+            program_change,
+            program_select,
+            performance_channel,
+            ..
+        } = self.system;
+        if !program_change {
+            return None;
+        }
+        if program_select == ProgramSelect::Performance && performance_channel.is_none_or(|own| own == channel) {
+            let performance = *self.performances.held().get(place)?;
+            self.perform(performance, Some(place), scale);
+            return Some(Selected::Performance);
+        }
+        let part = self.first(channel)?;
+        let Self {
+            parts, names, memory, ..
+        } = self;
+        memory
+            .give(place, &mut parts[part], &mut names[part])
+            .then_some(Selected::Voice(part))
+    }
+
+    /// Gives the parts a performance (docs/DESIGN.md §11.7), from its place in the memory of
+    /// performances where a program change selects it, by the scale of its sensitivities: each
+    /// part that it has everything that a part has of its own, and the voice that it means where
+    /// the memory of voices holds one there; and switches the others off. It is kept.
+    pub fn perform(&mut self, performance: KeptPerformance, place: Option<usize>, scale: SensitivityScale) {
+        let Self {
+            parts, names, memory, ..
+        } = self;
+        Arrangement::new(performance, place, self.setup).lay(parts, scale, |part, number, place| {
+            memory.give(place, part, &mut names[number]);
+        });
+        self.performance = Some(Performed { performance, place });
+        self.performed = self.performed.wrapping_add(1);
+    }
+
+    /// The performance that the parts were given last, if they were given one.
+    #[must_use]
+    pub const fn performance(&self) -> Option<&Performed> {
+        self.performance.as_ref()
+    }
+
+    /// How many performances the parts have been given.
+    #[must_use]
+    pub const fn performed(&self) -> u64 {
+        self.performed
     }
 
     /// The name that a dump brings a part's patch.
@@ -226,6 +307,10 @@ impl Values {
             names,
             system,
             memory,
+            performances,
+            performance,
+            performed,
+            setup,
         } = other;
         self.gain = *gain;
         self.a4_hz = *a4_hz;
@@ -237,17 +322,21 @@ impl Values {
         }
         self.system = *system;
         self.memory.set_from(memory);
+        self.performances.set_from(performances);
+        (self.performance, self.performed, self.setup) = (*performance, *performed, *setup);
     }
 }
 
 /// The memory of voices, from which program changes select (docs/DESIGN.md §11.2), each a patch.
-/// It has room for the [`BANK`] that a dump brings from the start, so that taking one allocates
-/// nothing.
+/// It has [`ROOM`] from the start, so that taking a dump for either of the family's two blocks
+/// allocates nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Memory {
     /// The voices that it holds, and room after them, and what each is called.
     voices: Vec<Patch>,
     names: Vec<Naming>,
+    /// VOICE INIT, which a place before a dump's holds where it had no voice yet.
+    initial: Patch,
     /// How many it holds.
     count: usize,
     /// How many messages have changed it, and over how many of its first patches they have laid
@@ -259,20 +348,46 @@ pub struct Memory {
 impl Memory {
     /// One that holds these voices.
     #[must_use]
-    pub fn new(mut voices: Vec<Patch>) -> Self {
+    pub fn new(voices: Vec<Patch>) -> Self {
+        Self::with_room(voices, 0)
+    }
+
+    /// One that holds these voices, and has room for so many places where there is memory for
+    /// every copy of them.
+    #[must_use]
+    pub fn with_room(mut voices: Vec<Patch>, places: usize) -> Self {
         let count = voices.len();
-        if count < BANK {
-            voices.resize(BANK, Patch::init());
-        }
+        let bytes = room::left().or_else(memory::available);
+        let fits = room::within(bytes, || room::take::<[(Patch, Naming); COPIES]>(places)).is_some();
+        voices.resize(if fits { places } else { 0 }.max(count).max(ROOM), Patch::init());
         Self {
             names: (0..voices.len())
                 .map(|place| Naming::given(Place::Memory(place)))
                 .collect(),
             voices,
+            initial: Patch::init(),
             count,
             changes: 0,
             reached: 0,
         }
+    }
+
+    /// How many voices it has room for.
+    #[must_use]
+    pub const fn room(&self) -> usize {
+        self.voices.len()
+    }
+
+    /// Gives a part the voice at a place, from 0, with its name, its supplement and its fractional
+    /// scaling, and has the part say which it is; and says whether it holds one there.
+    fn give(&self, place: usize, part: &mut Part, name: &mut Naming) -> bool {
+        let voice = self.voices().get(place);
+        if let Some(patch) = voice {
+            part.patch.set_from(patch);
+            part.program = Some(place);
+            *name = self.names[place];
+        }
+        voice.is_some()
     }
 
     /// The voices that it holds.
@@ -293,12 +408,6 @@ impl Memory {
         self.changes
     }
 
-    /// Counts its changes on from those of the one before it, so that whoever has that one's sees
-    /// that this is another.
-    pub(crate) const fn follow(&mut self, before: &Self) {
-        self.changes = before.changes.wrapping_add(1);
-    }
-
     /// Takes what messages have laid over the patches of another that was given with the same
     /// voices and names, unless it has it already.
     fn set_from(&mut self, other: &Self) {
@@ -313,18 +422,88 @@ impl Memory {
         (self.count, self.changes, self.reached) = (other.count, other.changes, other.reached);
     }
 
-    /// Lays something over so many of its first patches, those that it has yet to hold among
-    /// them, as far as it has room; `voices` where it is voices, which it then holds.
-    pub(crate) fn lay(&mut self, count: usize, voices: bool, mut over: impl FnMut(usize, &mut Patch, &mut Naming)) {
-        let count = count.min(self.voices.len());
+    /// Lays something over so many of its patches from the first of a block on, those that it has
+    /// yet to hold among them, as far as it has room, and says whether it had room for any. Where
+    /// it is voices, `voices`, it then holds them, and VOICE INIT at each place before them where it
+    /// held none.
+    pub(crate) fn lay(
+        &mut self,
+        block: Block,
+        count: usize,
+        voices: bool,
+        mut over: impl FnMut(usize, &mut Patch, &mut Naming),
+    ) -> bool {
+        let first = block.first_place();
+        let end = first.saturating_add(count).min(self.voices.len());
+        if first >= end {
+            return false;
+        }
+        if voices {
+            let before = self.voices.iter_mut().zip(&mut self.names).take(first);
+            for (patch, name) in before.skip(self.count) {
+                patch.set_from(&self.initial);
+                *name = Naming::of(*b"INIT VOICE");
+            }
+        }
         let patches = self.voices.iter_mut().zip(&mut self.names);
-        for (place, (patch, name)) in patches.enumerate().take(count) {
+        for (place, (patch, name)) in patches.take(end).skip(first).enumerate() {
             over(place, patch, name);
         }
         if voices {
-            self.count = self.count.max(count);
+            self.count = self.count.max(end);
         }
         self.changes = self.changes.wrapping_add(1);
-        self.reached = self.reached.max(count);
+        self.reached = self.reached.max(end);
+        true
+    }
+}
+
+/// The memory of performances, from which program changes select (docs/DESIGN.md §11.7), each as
+/// its dump had it. It has [`ROOM`] from the start, as the memory of voices has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Performances {
+    /// Those that it holds, and room after them.
+    all: Vec<KeptPerformance>,
+    /// How many it holds.
+    count: usize,
+    /// How many dumps have changed it.
+    changes: u64,
+}
+
+impl Performances {
+    /// One that holds these performances.
+    #[must_use]
+    pub fn new(mut all: Vec<KeptPerformance>) -> Self {
+        let count = all.len();
+        all.resize(count.max(ROOM), KeptPerformance::initial(PerformanceForm::Dx7ii));
+        Self { all, count, changes: 0 }
+    }
+
+    /// The performances that it holds.
+    #[must_use]
+    pub fn held(&self) -> &[KeptPerformance] {
+        &self.all[..self.count]
+    }
+
+    /// Takes the performances of a dump to its places from the first on, as far as it has room.
+    pub(crate) fn take(&mut self, dump: &KeptDump<'_>) {
+        let count = dump.count().min(self.all.len());
+        for (place, held) in self.all.iter_mut().enumerate().take(count) {
+            if let Some(performance) = dump.performance(place) {
+                *held = performance;
+            }
+        }
+        self.count = self.count.max(count);
+        self.changes = self.changes.wrapping_add(1);
+    }
+
+    /// Takes those of another that was given with the same, unless it has them already.
+    fn set_from(&mut self, other: &Self) {
+        if self.changes != other.changes {
+            for (held, other) in self.all.iter_mut().zip(other.held()) {
+                *held = *other;
+            }
+            (self.count, self.changes) = (other.count, other.changes);
+        }
     }
 }

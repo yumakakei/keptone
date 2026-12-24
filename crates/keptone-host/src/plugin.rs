@@ -29,8 +29,9 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 use keptone_engine::configuration::Refusal;
 use keptone_engine::tuning::Tuning;
 use keptone_math::room;
+use keptone_model::arrangement::{Arrangement, MOST};
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::state::{self, Finding, Place, ScalaFile, State, Stored};
+use keptone_model::state::{self, Finding, Performed, Place, ScalaFile, State, Stored};
 use keptone_model::syx::{self, Request, Sysex};
 use keptone_rt::{Reader, Receiver, Sender, Writer, mailbox, ring};
 use keptone_sys::memory;
@@ -40,7 +41,7 @@ use crate::io::{Input, Message, Output};
 use crate::packets::Gather;
 use crate::parameters::Parameter;
 use crate::processor::Processor;
-use crate::sysex::options;
+use crate::sysex::{options, refused, scale};
 use crate::values::{Naming, Values};
 
 /// How many states and messages lie between the threads at most; those after them wait with the
@@ -134,12 +135,14 @@ pub struct Status {
     pub attend: bool,
 }
 
-/// A state's values, in the place of those that sound, and its tuning, with its number.
+/// A state's values, in the place of those that sound, its tuning and its number; and where the
+/// audio thread leaves its values from then on, in slots with as much room as these have.
 #[derive(Debug)]
 struct Sounding {
     number: u64,
     values: Values,
     tuning: Option<Tuning>,
+    leaves: Writer<Shown>,
 }
 
 /// What the main thread gives the audio thread, and the audio thread gives back.
@@ -151,16 +154,27 @@ enum Given {
     Message { group: u8, bytes: Vec<u8> },
 }
 
-/// What the audio thread leaves of its values at the end of a block.
+/// What the audio thread leaves of its values at the end of a block, which went on from those of
+/// the state that the mailbox came with.
 #[derive(Debug, Clone)]
 struct Shown {
     values: Values,
-    /// The number of the state from which they went on.
-    number: u64,
     /// How many times messages changed what no parameter names ([`Processor::renewals`]).
     renewals: u64,
     /// How many messages were not sent to the main thread, for want of room.
     lost: u64,
+}
+
+impl Shown {
+    /// A mailbox for what is left of these values, in each of whose slots there is room for all
+    /// that they may become.
+    fn mailbox(values: &Values) -> (Writer<Self>, Reader<Self>) {
+        mailbox([(); 3].map(|()| Self {
+            values: values.clone(),
+            renewals: 0,
+            lost: 0,
+        }))
+    }
 }
 
 /// A piece of a system-exclusive message, on its way to the main thread.
@@ -412,12 +426,6 @@ impl Main {
     fn prepare(&mut self, host_rate: f64) -> Result<Audio, Refusal> {
         let settings = self.state.settings().clone();
         let processor = Processor::new(&settings, host_rate, self.values.clone(), self.tuning(&settings))?;
-        let shown = Shown {
-            values: processor.values().clone(),
-            number: 0,
-            renewals: 0,
-            lost: 0,
-        };
         let bytes = usize::try_from(count(&settings, "syx.report_bytes")).unwrap_or(usize::MAX);
         let slots = NonZeroUsize::new(bytes.div_ceil(BYTES)).unwrap_or(NonZeroUsize::MIN);
         // Each slot of a ring is a `Mutex` about a piece.
@@ -425,7 +433,7 @@ impl Main {
         let (given, taken) = ring(BETWEEN).ok_or(Refusal::Memory)?;
         let (returns, returned) = ring(BETWEEN).ok_or(Refusal::Memory)?;
         let (sends, pieces) = ring(slots).ok_or(Refusal::Memory)?;
-        let (leaves, shown) = mailbox([shown.clone(), shown.clone(), shown]);
+        let (leaves, shown) = Shown::mailbox(processor.values());
         self.active = Some(Active {
             settings,
             latency: processor.engine().latency(),
@@ -476,17 +484,15 @@ impl Main {
         })
     }
 
-    /// Takes the values that the audio thread left last, but where they are older than a state
-    /// that it has yet to take.
+    /// Takes the values that the audio thread left last since it took the state given last.
     fn look(&mut self) {
         let Some(active) = &mut self.active else {
             return;
         };
-        let (values, number) = (&mut self.values, active.number);
+        let values = &mut self.values;
+        let performed = values.performed();
         let seen = active.shown.read(|shown| {
-            if shown.number == number {
-                values.set_from(&shown.values);
-            }
+            values.set_from(&shown.values);
             (shown.renewals, shown.lost)
         });
         let Some((renewals, lost)) = seen else {
@@ -503,6 +509,40 @@ impl Main {
                 lost.wrapping_sub(active.lost)
             ));
             active.lost = lost;
+        }
+        if self.values.performed() != performed {
+            self.report_performance();
+        }
+    }
+
+    /// Reports what the parts have not of the performance that they were given last
+    /// (docs/DESIGN.md §11.7): the parts of it beyond theirs, and the voices that the memory did
+    /// not hold.
+    fn report_performance(&mut self) {
+        let Self {
+            state, values, told, ..
+        } = self;
+        let Some(&Performed { performance, place }) = values.performance() else {
+            return;
+        };
+        let arrangement = Arrangement::new(performance, place, values.setup);
+        let given = |parts| arrangement.given(parts, scale(state.settings()));
+        let sounding = |parts| given(parts).iter().flatten().filter(|given| given.on).count();
+        let parts = values.parts.len();
+        let beyond = sounding(MOST).saturating_sub(sounding(parts));
+        if beyond > 0 {
+            told.reports.push(format!(
+                "a performance has more parts than `part.count` gives: {beyond} of them do not sound"
+            ));
+        }
+        for (number, (part, given)) in values.parts.iter().zip(given(parts)).enumerate() {
+            if let Some(given) = given.filter(|given| given.on && part.program.is_none()) {
+                told.reports.push(format!(
+                    "a performance has voice {} for part {}, which keeps its own, as the memory holds none there",
+                    given.voice + 1,
+                    number + 1
+                ));
+            }
         }
     }
 
@@ -544,6 +584,16 @@ impl Main {
                 }
             }
         }
+        for (place, &performance) in values.performances.held().iter().enumerate() {
+            match saved.performances.get_mut(place) {
+                Some(stored) if *stored.value() == performance => {}
+                Some(stored) => *stored = Stored::new(performance),
+                None => saved.performances.push(Stored::new(performance)),
+            }
+        }
+        if saved.performance.as_ref().map(Stored::value) != values.performance() {
+            saved.performance = values.performance().copied().map(Stored::new);
+        }
         saved
     }
 
@@ -581,10 +631,13 @@ impl Main {
         };
         active.number = active.number.wrapping_add(1);
         active.waiting.retain(|given| !matches!(given, Given::State(_)));
+        let (leaves, shown) = Shown::mailbox(&values);
+        active.shown = shown;
         active.waiting.push_back(Given::State(Box::new(Sounding {
             number: active.number,
             values,
             tuning,
+            leaves,
         })));
         active.send();
         self.told.ask(Ask::Process);
@@ -624,11 +677,10 @@ impl Main {
             match syx::decode(&message, options(&active.settings)) {
                 Ok(Sysex::Request(request)) => self.answer(piece.group, &request),
                 Ok(Sysex::Dump(dump)) => {
-                    reports.extend(
-                        dump.findings
-                            .iter()
-                            .map(|finding| format!("a dump that came: {finding}")),
-                    );
+                    let findings = dump.findings.iter();
+                    reports.extend(findings.map(|finding| format!("a dump that came: {finding}")));
+                    let refused = refused(&message, options(&active.settings), &self.values);
+                    reports.extend(refused.map(|why| format!("a dump that came was not taken: {why}")));
                 }
                 Ok(Sysex::Change(change)) => {
                     let finding = change.finding;
@@ -707,6 +759,7 @@ impl Audio {
                 (Given::State(state), _) => {
                     if self.processor.exchange(&mut state.values, state.tuning.take()) {
                         self.number = state.number;
+                        core::mem::swap(&mut self.leaves, &mut state.leaves);
                     }
                 }
                 (Given::Message { group, bytes }, Some(output)) => output.sysex(0, *group, bytes),
@@ -756,11 +809,10 @@ impl Audio {
         if left == before {
             return false;
         }
-        let (processor, number) = (&self.processor, self.number);
+        let processor = &self.processor;
         self.leaves.write(|shown| {
             shown.values.set_from(processor.values());
             [_, shown.renewals, shown.lost] = left;
-            shown.number = number;
         });
         left[1..] != before[1..]
     }
