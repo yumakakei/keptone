@@ -69,7 +69,9 @@ use crate::time::Instant;
 use crate::tuning::{Place, Tuning};
 use crate::voice::{Bench, Context, Note, RUN, Voice, faded};
 
+mod gain;
 mod slots;
+use gain::OutputGain;
 use slots::Slots;
 
 /// One of MIDI's 128 keys.
@@ -192,6 +194,18 @@ pub enum Kind {
         /// The notes.
         notes: Notes,
     },
+    /// `output.gain`, to which the output's gain moves in a line from where it is (§14).
+    Gain {
+        /// The gain.
+        gain: f64,
+    },
+    /// `tuning.a4_hz`, the frequency of A4 in the tuning that the engine plays in, which every
+    /// pitch that goes by it takes at once (§2.1). Nothing where it is not a finite number
+    /// above 0.
+    A4 {
+        /// The frequency in hertz.
+        hz: f64,
+    },
     /// The master tune in cents (§2.4), the same for every part.
     MasterTune {
         /// The cents.
@@ -227,11 +241,12 @@ impl Kind {
             }
             Self::Modulation { part: of, notes } => *of == part && slot.named(notes),
             Self::Controller { channel, .. } | Self::Bend { channel, .. } => compiled.receives(*channel),
-            Self::Portamento { .. } => false,
+            Self::Portamento { .. } | Self::Gain { .. } => false,
             Self::NoteOn { .. }
             | Self::NoteOff { .. }
             | Self::Choke { .. }
             | Self::Sustain { .. }
+            | Self::A4 { .. }
             | Self::MasterTune { .. }
             | Self::Tuning
             | Self::Patch { .. } => true,
@@ -1436,6 +1451,8 @@ pub struct Engine {
     design: Design,
     /// The master tune in octaves (MATH §2.4).
     master_tune: f64,
+    /// The output's gain (MATH §14).
+    gain: OutputGain,
     /// How many voices sound, as the pool of MATH §13.1 counts them.
     pool: usize,
     /// The order of the notes that have started and the keys that have been
@@ -1530,6 +1547,8 @@ impl Engine {
             });
         }
         let bench = Bench::new(configuration.operators).ok_or(Refusal::Memory)?;
+        let glide = finite(configuration.level_glide_s * configuration.host_rate);
+        let gain = OutputGain::new(configuration.output_gain, glide, design.latency()).ok_or(Refusal::Memory)?;
         Ok(Self {
             shared: Shared {
                 tuning: Tuning::equal(configuration.a4_hz),
@@ -1544,6 +1563,7 @@ impl Engine {
             sample: 0,
             host: 0,
             master_tune: 0.0,
+            gain,
             pool: 0,
             order: 0,
             given: 0,
@@ -1555,9 +1575,10 @@ impl Engine {
     /// Takes it back to where its preparation left it (MATH §0.3): its first
     /// sample to come, no voice sounding and nothing left to sound, every
     /// controller at rest, its LFOs and its random streams at their start, with
-    /// the parts, the tuning, the master tune and the configuration as they are, so that it
-    /// renders what an engine just prepared with them does. It allocates and
-    /// frees nothing: a host may ask for it on the audio thread.
+    /// the parts, the tuning, the master tune, the gain that the output goes to and
+    /// the configuration as they are, so that it renders what an engine just
+    /// prepared with them does. It allocates and frees nothing: a host may ask for
+    /// it on the audio thread.
     pub fn reset(&mut self) {
         let Self {
             configuration,
@@ -1573,12 +1594,14 @@ impl Engine {
             idle: _,
             design: _,
             master_tune: _,
+            gain,
             entries: _,
             bench: _,
         } = self;
         for part in parts.iter_mut() {
             part.reset(configuration);
         }
+        gain.reset();
         *sample = 0;
         *host = 0;
         *pool = 0;
@@ -2018,6 +2041,8 @@ impl Engine {
                 }
             }
             Kind::Modulation { part, ref notes } => self.modulate(part, notes, at, caller),
+            Kind::Gain { gain } => self.gain.set(self.host, gain),
+            Kind::A4 { hz } => self.set_a4(hz, at),
             Kind::MasterTune { cents } => self.tune(cents),
             Kind::Tuning => self.retune(at, caller),
             Kind::Patch { part, index } => self.exchange(part, index, patches, at, caller),
@@ -2146,7 +2171,23 @@ impl Engine {
             return;
         };
         core::mem::swap(&mut self.shared.tuning, given);
-        let old: &Tuning = given;
+        self.take_tuning(given, at);
+    }
+
+    /// `tuning.a4_hz` at an instant (MATH §2.1), which moves what goes by it as a new tuning
+    /// does.
+    fn set_a4(&mut self, hz: f64, at: Instant) {
+        if !(hz > 0.0 && hz.is_finite()) {
+            return;
+        }
+        // A tuning has no memory of its own ([`Tuning`]).
+        let old = self.shared.tuning.clone();
+        self.shared.tuning.set_a4(hz);
+        self.take_tuning(&old, at);
+    }
+
+    /// Takes every voice from an old tuning to the one in use at an instant.
+    fn take_tuning(&mut self, old: &Tuning, at: Instant) {
         for PartState { controls, slots, .. } in &mut self.parts {
             controls.count();
             let new = controls.context(&self.configuration, &self.shared, self.master_tune);
@@ -2768,6 +2809,9 @@ impl Engine {
             shared,
             parts,
             master_tune,
+            gain,
+            host,
+            latency,
             delay,
             idle,
             ..
@@ -2780,7 +2824,7 @@ impl Engine {
             let mut now = Sum::NONE;
             slots.each(|_, slot| now.add(slot.give(at, evaluated, &context)));
             if let Some(given) = part.give(now, at, *delay, *idle) {
-                output = Some(mixed(output, configuration.output_gain, given));
+                output = Some(mixed(output, gain.at(host.saturating_sub(*latency)), given));
             }
         }
         output
@@ -2798,6 +2842,9 @@ impl Engine {
             shared,
             parts,
             master_tune,
+            gain,
+            host,
+            latency,
             delay,
             idle,
             pool,
@@ -2832,7 +2879,7 @@ impl Engine {
                 slot.rest(configuration.flush_below)
             });
             if let Some(given) = part.give(now, at, *delay, *idle) {
-                output = Some(mixed(output, configuration.output_gain, given));
+                output = Some(mixed(output, gain.at(host.saturating_sub(*latency)), given));
             }
         }
         if ended {

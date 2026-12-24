@@ -577,9 +577,18 @@ fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
     assert!(given[0].iter().any(|value| value.abs() > 0.01));
 }
 
-/// Asserts that an engine reset after so many host samples of its input, but for the
-/// parts and the tune that this gives it, which a reset keeps, starts from what it
-/// started from, in every number that it keeps; whether that input had moved its state.
+/// Whether an event sets what a reset keeps: a part, the tuning, the master tune, A4 and the
+/// gain that the output goes to.
+fn outlasts_a_reset(kind: &Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Patch { .. } | Kind::Tuning | Kind::MasterTune { .. } | Kind::A4 { .. } | Kind::Gain { .. }
+    )
+}
+
+/// Asserts that an engine reset after so many host samples of its input, but for what of
+/// this a reset keeps, starts from what it started from, in every number that it keeps;
+/// whether that input had moved its state.
 fn assert_state_resets(
     engine: &Engine,
     (events, patches): (&[(u64, Kind)], &[CompiledPart]),
@@ -588,7 +597,7 @@ fn assert_state_resets(
 ) -> bool {
     let events: Vec<(u64, Kind)> = events
         .iter()
-        .filter(|(_, kind)| !matches!(kind, Kind::Patch { .. } | Kind::MasterTune { .. }))
+        .filter(|(_, kind)| !outlasts_a_reset(kind))
         .copied()
         .collect();
     let expected = state(engine);
@@ -666,8 +675,8 @@ fn a_reset_engine_s_state_is_that_of_one_just_prepared() {
 
 #[test]
 fn a_reset_engine_renders_drawn_input_as_one_just_prepared() {
-    // The first input leaves the parts and the master tune as they were; the
-    // second, of the same draws, changes them as well.
+    // The first input leaves as it was what a reset keeps; the second, of the same draws,
+    // changes it as well.
     let samples = 2000;
     let mut compared = 0;
     for seed in 7200..7230 {
@@ -676,7 +685,7 @@ fn a_reset_engine_renders_drawn_input_as_one_just_prepared() {
         let first: Vec<(u64, Kind)> = drawn
             .events
             .iter()
-            .filter(|(_, kind)| !matches!(kind, Kind::Patch { .. } | Kind::MasterTune { .. }))
+            .filter(|(_, kind)| !outlasts_a_reset(kind))
             .copied()
             .collect();
         let played = 700 + 20 * (seed % 40);
@@ -708,7 +717,8 @@ fn a_reset_engine_renders_drawn_input_as_one_just_prepared() {
 }
 
 /// Notes held on both channels and by the pedal, one released, the portamento's foot
-/// switch down, the bend and the wheel moved, and both parts exchanged.
+/// switch down, the bend and the wheel moved, the tune, A4 and the gain set, and both
+/// parts exchanged.
 fn under_the_hands() -> Vec<(u64, Kind)> {
     vec![
         (2, on(0, 50)),
@@ -732,6 +742,8 @@ fn under_the_hands() -> Vec<(u64, Kind)> {
             },
         ),
         (200, Kind::MasterTune { cents: 31.0 }),
+        (210, Kind::Gain { gain: 0.6 }),
+        (220, Kind::A4 { hz: 442.0 }),
         (300, Kind::Patch { part: 0, index: 0 }),
         (310, Kind::Patch { part: 1, index: 1 }),
         (400, off(1, 60)),
@@ -739,42 +751,43 @@ fn under_the_hands() -> Vec<(u64, Kind)> {
     ]
 }
 
-/// Asserts that a runner reset while it plays, its parts exchanged and its master
-/// tune moved, renders what one prepared with those parts and that tune does.
+/// Asserts that a runner reset while it plays, its parts exchanged and its tune, its A4
+/// and its gain moved, renders what one that has taken them in silence does.
 fn assert_resets(changes: &[(&str, Value)], kernel: Option<Kernel>, label: &str) {
     let (engine, patches) = runner(changes, kernel);
     let first = under_the_hands();
     let (events, _, _) = out_of_silences();
-    // Another engine takes the same parts and tune in silence, and its own reset
-    // leaves it as its preparation would have with them.
+    // The other engine takes them at its first sample, and nothing sounds in either for
+    // longer than the line of 2 ms takes by which its gain goes to the new one.
+    let pause = 100;
     for samples in [1, 2, 301, 437, 444, 1200] {
         let mut engine = engine.clone();
         let mut given = patches.clone();
         render(&mut engine, (&first, &mut given), (0, samples), 1000, false);
         let mut settings = Vec::new();
         for &(at, kind) in &first {
-            if at < samples && matches!(kind, Kind::MasterTune { .. } | Kind::Patch { .. }) {
+            if at < samples && outlasts_a_reset(&kind) {
                 settings.push((0, kind));
             }
         }
         engine.reset();
         let (mut fresh, _) = runner(changes, kernel);
         let mut again = patches.clone();
-        render(&mut fresh, (&settings, &mut again), (0, 1), 1, false);
-        // One host sample in which nothing sounded.
-        let shifted: Vec<(u64, Kind)> = events.iter().map(|&(at, kind)| (at + 1, kind)).collect();
+        render(&mut fresh, (&settings, &mut again), (0, pause), 1, false);
+        let shifted: Vec<(u64, Kind)> = events.iter().map(|&(at, kind)| (at + pause, kind)).collect();
         let label = format!("{label}, reset after {samples}");
         let bound = runner_s_bound(&engine, 4000);
         let own = render(&mut engine, (&shifted, &mut given), (0, 4000), 128, false);
-        let expected = render(&mut fresh, (&shifted, &mut again), (1, 4000), 128, false);
-        assert!(own[0].iter().all(|&value| value == 0.0), "{label}");
-        assert_frames(&own[1..], &expected, bound, &label);
+        let expected = render(&mut fresh, (&shifted, &mut again), (pause, 4000), 128, false);
+        let (silent, sounding) = own.split_at(usize::try_from(pause).expect("a short pause"));
+        assert!(silent.iter().flatten().all(|&value| value == 0.0), "{label}");
+        assert_frames(sounding, &expected, bound, &label);
         assert!(own.iter().any(|frame| frame[0].abs() > 0.01), "{label}");
     }
 }
 
 #[test]
-fn a_reset_engine_keeps_its_parts_and_its_master_tune() {
+fn a_reset_engine_keeps_its_parts_its_tuning_and_its_gain() {
     assert_resets(&[], None, "the defaults");
     assert_resets(
         &[

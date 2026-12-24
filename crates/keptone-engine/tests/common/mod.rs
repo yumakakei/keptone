@@ -637,6 +637,20 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
         };
         events.push((at, kind));
     }
+    // And the settings that move while notes sound.
+    let mut moving = Random(random.0 ^ 0x0073_6574_7469_6E67);
+    for at in 0..samples {
+        if moving.one_in(400) {
+            events.push((
+                at,
+                if moving.one_in(2) {
+                    Kind::Gain { gain: moving.wild(1.0) }
+                } else {
+                    Kind::A4 { hz: moving.wild(880.0) }
+                },
+            ));
+        }
+    }
     events.sort_by_key(|&(at, _)| at);
     events
 }

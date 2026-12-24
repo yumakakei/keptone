@@ -2541,7 +2541,7 @@ fn under_keys_a_glissando_turns_on_and_off_in_keys() {
 
 /// Random input remade for one part: every event's channel moved to a
 /// channel and a patch event's part to a part, its patch events kept where
-/// asked, and the master tune, which every part takes, left out.
+/// asked, and what every part takes, the master tune among it, left out.
 fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> Vec<(u64, Kind)> {
     events
         .iter()
@@ -2609,7 +2609,9 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                     },
                 },
                 Kind::Patch { index, .. } if patches => Kind::Patch { part, index },
-                Kind::Patch { .. } | Kind::MasterTune { .. } | Kind::Tuning => return None,
+                Kind::Patch { .. } | Kind::MasterTune { .. } | Kind::Tuning | Kind::Gain { .. } | Kind::A4 { .. } => {
+                    return None;
+                }
             };
             Some((at, kind))
         })

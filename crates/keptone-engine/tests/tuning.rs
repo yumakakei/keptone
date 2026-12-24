@@ -37,7 +37,7 @@ use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::part::{NoteShift, Part};
 use keptone_model::scala::{Mapping, Scale, parse_kbm, parse_scl};
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::voice::Value as Parameter;
+use keptone_model::voice::{Mode, Value as Parameter};
 
 /// The host's rate.
 const RATE: f64 = 48_000.0;
@@ -496,6 +496,76 @@ fn a_tuning_that_comes_while_notes_sound_moves_them_as_their_own_pitch_does() {
         assert_eq!(left, [five_higher()], "back where it was");
     }
     assert!(4 * told[0] >= CASES && 10 * told[1] > 8 * CASES, "{told:?}");
+}
+
+#[test]
+fn a_new_a4_moves_notes_as_the_master_tune_does() {
+    // By the same interval at the same instants, whatever the voices do there: it moves every
+    // pitch that goes by it, and neither a fixed operator nor a scaling; without a detune,
+    // whose law takes the key's pitch.
+    let mut random = Random(0x6134_2061_3420);
+    let mut told = [0; 2];
+    for seed in 0..CASES {
+        let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
+        let mut part = sounding_part(&mut random, algorithm);
+        for operator in &mut part.patch.voice.operators {
+            operator.detune = value(7.0);
+        }
+        part.patch.voice.operators[1].mode = Mode::Fixed;
+        let part = gliding(&mut random, part);
+        let settings = case(&mut random, &[0, 1, 2]);
+        let events = notes(&mut random, 9000, 1);
+        let (mut moved, mut tuned) = (events.clone(), events);
+        for _ in 0..3 {
+            let (at, cents) = (random.below(9000), random.unit().mul_add(400.0, -200.0));
+            let hz = 440.0 * keptone_math::exp2(cents / 1200.0);
+            moved.push((at, Kind::A4 { hz }));
+            tuned.push((at, Kind::MasterTune { cents }));
+        }
+        let equal = (Tuning::equal(440.0), &moved[..]);
+        assert_tuned(&settings, [&part; 2], equal, &tuned, (seed, &mut told));
+    }
+    assert!(4 * told[0] >= CASES && 10 * told[1] > 8 * CASES, "{told:?}");
+}
+
+#[test]
+fn a_new_a4_is_a_new_tuning_of_the_same_files() {
+    let mut random = Random(0x6669_6C65_7361);
+    let mut told = 0;
+    for seed in 0..CASES {
+        let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
+        let part = sounding_part(&mut random, algorithm);
+        let part = gliding(&mut random, part);
+        let settings = case(&mut random, &[0, 1, 2]);
+        let first = drawn_tuning(&mut random, false);
+        let mut second = first.clone();
+        second.set_a4(466.0);
+        let at = 2000 + random.below(4000);
+        let mut events = vec![(0, Kind::Tuning)];
+        events.extend(notes(&mut random, 9000, 1));
+        let (mut moved, mut tuned) = (events.clone(), events);
+        // No frequency changes nothing.
+        moved.extend([0.0, -440.0, f64::NAN, f64::INFINITY].map(|hz| (at / 2, Kind::A4 { hz })));
+        moved.push((at, Kind::A4 { hz: 466.0 }));
+        tuned.push((at, Kind::Tuning));
+        let mut engines = [(); 2].map(|()| prepared(&settings, core::slice::from_ref(&part)));
+        let mut inputs = [
+            Input {
+                host: Host::tuned(vec![first.clone()]),
+                events: &moved,
+                ..Input::default()
+            },
+            Input {
+                host: Host::tuned(vec![first, second]),
+                events: &tuned,
+                ..Input::default()
+            },
+        ];
+        let label = format!("seed {seed}, {settings:?}");
+        let (compared, _) = assert_one_signal(engines.each_mut(), inputs.each_mut(), (0, 9000), (&[&part], 16), &label);
+        told += u64::from(compared);
+    }
+    assert!(4 * told >= CASES, "{told}");
 }
 
 /// A part of VOICE INIT whose notes glide by glissando.
