@@ -113,6 +113,17 @@ setup_macos() {
   echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
 }
 
+# Extracts a zip into a directory that is there: on Windows with the system's own
+# tar, which is libarchive's and reads one, since not every release of Git for
+# Windows, whose tools the runner has beside it, comes with unzip.
+extract_zip() {  # archive directory
+  if [ "$RUNNER_OS" = Windows ]; then
+    "$(cygpath --sysdir)/tar.exe" -x -f "$(cygpath --windows "$1")" -C "$(cygpath --windows "$2")"
+  else
+    unzip -q -d "$2" "$1"
+  fi
+}
+
 # Fetches clap-validator's release for a system: a zip, which holds the program
 # itself on Windows, and elsewhere an archive of tar's with it.
 setup_validator() {  # system sha256
@@ -125,7 +136,7 @@ setup_validator() {  # system sha256
   mkdir -p "$validator_bin"
   download "https://github.com/free-audio/clap-validator/releases/download/$validator_release/$archive" \
     "$temp/$archive" "$2"
-  unzip -q -d "$validator_bin" "$temp/$archive"
+  extract_zip "$temp/$archive" "$validator_bin"
   rm -f "$temp/$archive"
   local inner
   for inner in "$validator_bin"/*.tar.gz; do
