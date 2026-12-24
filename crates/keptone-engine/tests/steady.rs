@@ -30,6 +30,7 @@ use common::roundings::between_voices;
 use common::scenario::value;
 use common::{Random, scales};
 use keptone_engine::compile::CompiledPart;
+use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::lfo::frequency;
 use keptone_engine::time::Instant;
@@ -181,28 +182,58 @@ fn beside(
     total
 }
 
+/// What drawn renders are beside what they always are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drawn {
+    /// Nothing.
+    Plain,
+    /// All of them restless ([`Blocks::Restless`]).
+    Restless,
+    /// Of controllers, bends, per-note pitches, volumes and κ that move from one value to the
+    /// next over `control.glide_s` (MATH §7.1).
+    Gliding,
+}
+
 /// Renders drawn parts of so many seeds from one on beside engines that walk each
-/// sample ([`beside`]), a third of them in blocks of random lengths, or all of them
-/// restless ([`Blocks::Restless`]), and gives what was seen of the voices, and in how many
+/// sample ([`beside`]), a third of them in blocks of random lengths, or as `drawn` says,
+/// and gives what was seen of the voices, and in how many
 /// renders the outputs could be compared.
-fn renders(first: u64, seeds: u64, restless: bool) -> (Count, u64) {
+fn renders(first: u64, seeds: u64, drawn: Drawn) -> (Count, u64) {
     let samples = 5000;
     let (mut total, mut compared) = (Count::default(), 0);
     for seed in first..first + seeds {
         let mut random = Random(seed);
         let settings = scales::settings(&mut random);
         let rate = [44_100.0, 48_000.0, 96_000.0][random.index(3)];
-        let parts: Vec<Part> = (0..4).map(|_| scales::part(&mut random)).collect();
-        let mut engine = Engine::new(&settings, rate, &parts[..1]).expect("an engine");
-        let configuration = *engine.configuration();
+        let mut parts: Vec<Part> = (0..4).map(|_| scales::part(&mut random)).collect();
+        let mut configuration = Configuration::new(&settings, rate).expect("a configuration");
+        if drawn == Drawn::Gliding {
+            // Lengths over which the bend passes no step at a sample's instant, where its
+            // pitch would belong to either side of the step.
+            configuration.control_glide_s = [0.00031, 0.0031, 0.0207][random.index(3)];
+            let algorithm = parts[0].patch.voice.algorithm;
+            for part in &mut parts {
+                part.function.pitch_bend_range = value([2.0, 12.0][random.index(2)]);
+                part.function.pitch_bend_step = value([0.0, 0.0, 1.0, 2.5][random.index(4)]);
+                // A patch of the same algorithm leads κ from its FB to the next's.
+                if random.one_in(2) {
+                    part.patch.voice.algorithm = algorithm;
+                }
+            }
+        }
+        let mut engine = Engine::prepared(configuration, &parts[..1]).expect("an engine");
         let patches: Vec<CompiledPart> = parts[1..]
             .iter()
             .map(|part| CompiledPart::new(part, &configuration))
             .collect();
-        let events = scales::events(&mut random, samples, patches.len());
+        let mut events = scales::events(&mut random, samples, patches.len());
+        if drawn == Drawn::Gliding {
+            events.extend(scales::touches(&mut random, samples));
+            events.sort_by_key(|&(at, _)| at);
+        }
         let played: Vec<_> = parts.iter().map(|part| &part.patch.voice).collect();
         let bounds = Beside::new(&played, &configuration, samples, configuration.voice_count);
-        let blocks = if restless {
+        let blocks = if drawn == Drawn::Restless {
             Blocks::Restless
         } else {
             [Blocks::Random, Blocks::Single, Blocks::Busy][usize::try_from(seed % 3).expect("a few")]
@@ -226,7 +257,7 @@ fn renders(first: u64, seeds: u64, restless: bool) -> (Count, u64) {
 /// whose outputs are compared in a third, or in one of the few.
 fn drawn_renders(first: u64) {
     let seeds = if cfg!(debug_assertions) { 12 } else { 36 };
-    let (count, compared) = renders(first, seeds, false);
+    let (count, compared) = renders(first, seeds, Drawn::Plain);
     assert!(count.taken > 5000 * seeds / 3, "{count:?}");
     assert!(count.share() > 0.125, "{count:?}");
     // Some 100 blocks of a render, a third of whose ends show a run of many samples.
@@ -255,9 +286,18 @@ fn more_drawn_voices_agree_steady_and_walked() {
 #[test]
 fn stretches_that_begin_anywhere_agree_with_the_walk() {
     let seeds = if cfg!(debug_assertions) { 8 } else { 40 };
-    let (count, compared) = renders(3001, seeds, true);
+    let (count, compared) = renders(3001, seeds, Drawn::Restless);
     assert!(12 * count.steady > count.taken, "{count:?}");
     assert!(4 * compared >= seeds, "{compared}");
+}
+
+#[test]
+fn drawn_voices_whose_controllers_move_agree_steady_and_walked() {
+    let seeds = if cfg!(debug_assertions) { 9 } else { 60 };
+    let (count, compared) = renders(4001, seeds, Drawn::Gliding);
+    println!("{count:?}, {compared} compared");
+    assert!(4 * count.steady > 3 * count.taken, "{count:?}");
+    assert!(6 * compared >= seeds, "{compared}");
 }
 
 /// The share of a held note's samples from its 2000th on that are steady, under a

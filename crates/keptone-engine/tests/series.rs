@@ -26,7 +26,7 @@
 //! `clamp`, its ratio 2 and its pitch moved by the LFO, the form at each
 //! sample, its θ, g, β and frequency the voice's there, and its state the point
 //! form's; and over runs of samples in which the pitch sweeps by octaves or the
-//! gain rises, as sample after sample.
+//! gain rises, as sample after sample, and while a change of FB moves its κ to 0 or from it.
 
 mod common;
 
@@ -35,6 +35,7 @@ use std::sync::OnceLock;
 use common::roundings::{assert_renders, between_renders};
 use common::{Random, jets_near, near};
 
+use keptone_engine::compile::CompiledPart;
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel, Refusal};
 use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
@@ -708,7 +709,7 @@ fn a_self_loop_that_another_operator_modulates_keeps_its_point_form() {
     let mut outputs = [0.0; 2];
     let sum = plan.output(
         &mut memory,
-        |k| (phases[k], gains[k]),
+        (Instant::at(0), |k| (phases[k], gains[k])),
         &settings,
         Some(series),
         &mut outputs,
@@ -777,7 +778,13 @@ fn a_self_loop_at_kappa_0_is_a_plain_operator() {
                     frequency: &frequency,
                 };
                 let mut outputs = [0.0];
-                plan.output(&mut memory, |_| (phase, gain), &settings, Some(series), &mut outputs);
+                plan.output(
+                    &mut memory,
+                    (Instant::at(0), |_| (phase, gain)),
+                    &settings,
+                    Some(series),
+                    &mut outputs,
+                );
                 let expected = gain * sin2pi(phase);
                 let apart = (outputs[0] - expected).abs();
                 assert!(apart <= 8.0 * U * gain.abs(), "{model:?}, ν {nu}, θ {phase}");
@@ -813,7 +820,13 @@ fn a_self_loop_at_kappa_0_is_a_plain_operator() {
     let mut memory = Memory::new(2, 1).expect("memory");
     let mut outputs = [0.0; 2];
     let (phases, gains) = ([0.3, 0.2], [1.5, 0.8]);
-    plan.output(&mut memory, |k| (phases[k], gains[k]), &settings, None, &mut outputs);
+    plan.output(
+        &mut memory,
+        (Instant::at(0), |k| (phases[k], gains[k])),
+        &settings,
+        None,
+        &mut outputs,
+    );
     let modulator = gains[1] * sin2pi(phases[1]);
     assert!((outputs[1] - modulator).abs() <= 8.0 * U);
     let expected = gains[0] * sin2pi(phases[0] + modulator);
@@ -953,6 +966,71 @@ fn a_self_loop_on_its_way_takes_the_form_over_runs() {
         };
         let ((runs, bound), (samples, _)) = (render(4096), render(1));
         assert_renders(&runs, &samples, bound, &format!("model {model}, FB {fb}"));
+    }
+}
+
+#[test]
+fn a_self_loop_whose_feedback_comes_and_goes_takes_the_form_on_its_way() {
+    // A part's patch exchanged for one of another FB, 0 on one side: κ goes from one to the
+    // other in a line (MATH §7.1, §9.1), and the form, or the point form that stands for it,
+    // is taken at each sample at the κ there, from the way's first to its last.
+    const GLIDE: u64 = 480;
+    let rate = 48_000.0;
+    let settings = settings(&[("control.glide_s", Value::Number(0.01))]);
+    let mut room = vec![0.0; table().len()];
+    for (from, to) in [(4.0, 0.0), (0.0, 4.0), (2.5, 4.0)] {
+        let parts = [from, to].map(self_loop);
+        let mut engine = Engine::new(&settings, rate, &parts[..1]).expect("an engine");
+        let mut patches = [CompiledPart::new(&parts[1], engine.configuration())];
+        let band = engine.configuration().feedback.band;
+        let on = Kind::NoteOn {
+            channel: 0,
+            key: Key::new(84).expect("a key"),
+            velocity: 100.0,
+            id: None,
+        };
+        let (start, mut series) = (100, 0);
+        for n in 0..start + 2 * GLIDE {
+            let kind = match n {
+                0 => Some(on),
+                _ if n == start => Some(Kind::Patch { part: 0, index: 0 }),
+                _ => None,
+            };
+            let events: Vec<Event> = kind.map(|kind| Event { offset: 0, kind }).into_iter().collect();
+            let (mut left, mut right) = ([0.0], [0.0]);
+            engine.render(&events, &mut patches, &mut [&mut left, &mut right]);
+            let context = engine.context(0).expect("a part");
+            let voice = engine.voice(0, 0).expect("a voice");
+            let probe = voice.probe(5, Instant::at(n), &context).expect("a note");
+            let gone = f64::from(u32::try_from(n.saturating_sub(start).min(GLIDE)).expect("a count"));
+            let share = gone / f64::from(u32::try_from(GLIDE).expect("a count"));
+            let there = kappa(from) + (kappa(to) - kappa(from)) * share;
+            let nu = frequency(context.patch.operators[5].ratio / rate, probe.pitch).abs();
+            let loop_gain = beta(there, probe.gain);
+            let solution = point(probe.phase, probe.gain, loop_gain, ITERATIONS);
+            let expected = band_limited(
+                solution,
+                probe.phase,
+                probe.gain,
+                loop_gain,
+                nu,
+                0,
+                &band,
+                table(),
+                &mut room,
+            );
+            assert!(
+                (left[0] - expected).abs() <= 1e-11,
+                "FB {from} to {to}, sample {n}: {} against {expected}, the point form {solution}",
+                left[0]
+            );
+            let on_its_way = n > start && n < start + GLIDE;
+            series += usize::from(on_its_way && (expected - solution).abs() > 1e-9);
+        }
+        assert!(
+            series > 50,
+            "FB {from} to {to}: {series} samples of the series on its way"
+        );
     }
 }
 

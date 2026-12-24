@@ -10,7 +10,8 @@
 //! samples (docs/MATH.md §10.10): with voices drawn so that every law moves
 //! their pitch and their gains, their envelopes, their pitch envelope, glides
 //! and glissandos, the LFO's waves and its fade in the pitch and in the
-//! amplitude, their switches' ramps, the ramps of their offsets that changes
+//! amplitude, controllers, bends, per-note pitches and volumes on their way, their
+//! switches' ramps, the ramps of their offsets that changes
 //! make and an end level that they cross, the output between two neighbouring
 //! discontinuities is a smooth function of time, whose Chebyshev coefficients
 //! fall to its roundings, as they would not were one missed, whichever of its
@@ -23,14 +24,15 @@ use core::f64::consts::TAU;
 use std::sync::OnceLock;
 
 use common::Random;
+use common::hand::Hand;
 use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::{Configuration, Feedback, FeedbackModel};
-use keptone_engine::control::Limited;
-use keptone_engine::graph::evaluation::{Kapteyn, Returned, Room};
+use keptone_engine::graph::evaluation::{Kapteyn, Plan, Returned, Room};
 use keptone_engine::jet::Jet;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
+use keptone_engine::positions::{Side, Way};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Tuning;
@@ -175,6 +177,8 @@ struct Moves {
     /// Whether a self-loop takes its band-limited form (§9.5), their pitches then
     /// holding still, so that no harmonic comes to its taper's ends.
     banded: bool,
+    /// Whether events move their controllers, their bend and their per-note pitch (§7.1).
+    touched: bool,
 }
 
 /// The table of the Kapteyn coefficients at the settings' defaults (MATH §9.5).
@@ -195,7 +199,7 @@ struct Rig {
     lfo: Lfo,
     patches: Vec<CompiledPatch>,
     streams: Streams,
-    bias: Limited,
+    hand: Hand,
     banded: bool,
 }
 
@@ -206,6 +210,7 @@ impl Rig {
             scaled,
             feedback,
             banded,
+            touched,
         } = moves;
         let mut settings = Settings::new();
         let choice = |random: &mut Random, one_in: u64| Value::Choice(u8::from(random.one_in(one_in)));
@@ -253,9 +258,23 @@ impl Rig {
         let wave = WAVES[random.index(WAVES.len())];
         // About 0.27 turns a sample at the fastest.
         let speed = exp2(between(random, 4.0, 10.2));
+        // The controllers' depths beside the LFO's stay as far from where the lowering has
+        // its singularity as the LFO's alone do.
+        let hand = if touched {
+            configuration.control_glide_s = between(random, 1.3, 30.0) / RATE;
+            let length = configuration.control_glide_s * RATE;
+            Hand::drawn(random, [50.0, 15.0, 10.0, 12.0], length)
+        } else {
+            configuration.control_glide_s = 0.0;
+            let part = CompiledPatch::new(&Patch::init(), &Function::initial(), &configuration);
+            Hand::still(part.function)
+        };
         let patches: Vec<CompiledPatch> = (0..3)
             .map(|_| {
                 let mut patch = drawn_patch(random, algorithm, wave, speed);
+                if touched {
+                    patch.voice.lfo.amplitude_depth = value(between(random, 0.0, 35.0));
+                }
                 if scaled {
                     scale(random, &mut patch);
                 }
@@ -270,7 +289,9 @@ impl Rig {
                     patch.voice.pitch_envelope.levels = [value(50.0); 4];
                     patch.voice.lfo.pitch_depth = value(0.0);
                 }
-                CompiledPatch::new(&patch, &Function::initial(), &configuration)
+                let mut compiled = CompiledPatch::new(&patch, &Function::initial(), &configuration);
+                compiled.function.clone_from(&hand.function);
+                compiled
             })
             .collect();
         Self {
@@ -279,10 +300,7 @@ impl Rig {
             configuration,
             patches,
             streams,
-            bias: Limited {
-                value: 0.0,
-                on_scale: 0.0,
-            },
+            hand,
             banded,
         }
     }
@@ -298,10 +316,9 @@ impl Rig {
             series: self.banded.then(table),
             lfo: &self.lfo,
             note_shift: 0.0,
-            pitch_controllers: self.bias,
-            amplitude_controllers: self.bias,
-            bias: self.bias,
-            bend: 0.0,
+            depths: self.hand.depths(),
+            ways: self.hand.ways(),
+            bend: self.hand.bend_keys(),
             master_tune: 0.0,
             streams: self.streams,
         }
@@ -336,7 +353,13 @@ impl Act {
     fn on(&self, voice: &mut Voice, (at, n): (Instant, u64), rig: &Rig, configuration: &Configuration, current: usize) {
         let context = rig.context(configuration, current);
         match *self {
-            Self::On(note, portamento) => voice.key_on(at, note, portamento, n, &context),
+            Self::On(note, portamento) => {
+                let note = Note {
+                    per_note: rig.hand.per_note.target(),
+                    ..note
+                };
+                voice.key_on(at, note, portamento, n, &context);
+            }
             Self::Off => voice.key_off(at, &context),
             Self::Switch(operator, on) => voice.switch(at, operator, on, &context),
             Self::Change(next) => voice.change(at, &context, &rig.context(configuration, next)),
@@ -356,6 +379,7 @@ impl Act {
         let note = Note {
             key: between(random, 36.0, 84.0).floor(),
             velocity: 120.0,
+            // The hand's, once it acts.
             per_note: 0.0,
         };
         let speed = portamento::speed(between(random, 0.02, 3.0)).expect("a glide");
@@ -372,8 +396,9 @@ impl Act {
 /// A voice's output at so many samples into the last sample that it ran, its
 /// operators' θ and g there ([`Voice::within`]) through its patch's graph, its
 /// loop taking its delay-free solution, or its band-limited form at the frequency
-/// that its phase moves at over the sample, or a mean, held over it.
-fn output_within(voice: &mut Voice, samples: f64, mean: f64, context: &Context<'_>) -> f64 {
+/// that its phase moves at over the sample, or a mean, held over it; times its note's volume
+/// there.
+fn output_within(voice: &mut Voice, samples: f64, held: &Held<'_>, context: &Context<'_>) -> f64 {
     let mut values = [(0.0, 0.0); 6];
     voice.within(samples, &mut values, context);
     let mut jets = [Jet::ZERO; 6];
@@ -396,16 +421,35 @@ fn output_within(voice: &mut Voice, samples: f64, mean: f64, context: &Context<'
     let feedback = (&context.configuration.feedback, RATE, f64::MAX);
     let returned = |_| {
         Some(Returned {
-            value: mean,
+            value: held.mean,
             lagging: Some(false),
         })
     };
-    let sum = context
-        .patch
-        .plan
-        .jets(still, returned, feedback, series, &mut room, &mut jets);
-    sum.expect("a graph's output").value
+    let at = held.from.after(samples).expect("an instant");
+    let sum = voice.graph().jets(
+        ((at, Side::After), still),
+        returned,
+        feedback,
+        series,
+        &mut room,
+        &mut jets,
+    );
+    sum.expect("a graph's output").value * held.volume.at(at, held.length)
 }
+
+/// What a voice's output takes over a sample beside its operators and its context.
+struct Held<'a> {
+    /// What its loop feeds back, where its model holds it.
+    mean: f64,
+    /// The sample's start.
+    from: Instant,
+    /// Its note's volume, and the length of its way.
+    volume: &'a Way,
+    length: f64,
+}
+
+/// The most that a note's volume is ([`Hand`]).
+const LOUDEST: f64 = 1.3;
 
 /// cos(πk(2j + 1)/(2N)), Tₖ at the j-th of the [`POINTS`] Chebyshev points of
 /// [−1, 1], which for k = 1 is the point.
@@ -476,7 +520,7 @@ fn magnified(values: &[(f64, f64); 6], context: &Context<'_>) -> f64 {
         errors[k] = values[k].1 * (1.0 + TAU * error);
     }
     let size: f64 = plan.carriers().iter().map(|&carrier| errors[carrier]).sum();
-    if plan.feedback_edges().any(|edge| edge.kappa != 0.0) {
+    if plan.feedback_edges(Instant::at(0)).any(|edge| edge.kappa != 0.0) {
         4.0 * size
     } else {
         size
@@ -485,14 +529,18 @@ fn magnified(values: &[(f64, f64); 6], context: &Context<'_>) -> f64 {
 
 /// The feedback edge of a compiled patch's algorithm.
 fn feedback(patch: &CompiledPatch) -> FeedbackEdge {
-    patch.plan.feedback_edges().next().expect("a feedback edge")
+    patch
+        .plan
+        .feedback_edges(Instant::at(0))
+        .next()
+        .expect("a feedback edge")
 }
 
 /// Which law the loop gain of a voice's feedback gives it so many samples into the
 /// last sample that it ran, by how many of the loop gains at which one gives way to
 /// another it passes: [`CLAMP`] in the clamp's model, the relaxation's onset, and the
 /// blend's two ends where a band-limited form is given (MATH §9.5, §9.6).
-fn law(voice: &mut Voice, samples: f64, context: &Context<'_>) -> usize {
+fn law(voice: &mut Voice, (from, samples): (Instant, f64), context: &Context<'_>) -> usize {
     let feedback = &context.configuration.feedback;
     let limits = match feedback.model {
         FeedbackModel::Clamp => [CLAMP, f64::MAX, f64::MAX],
@@ -505,8 +553,8 @@ fn law(voice: &mut Voice, samples: f64, context: &Context<'_>) -> usize {
     };
     let mut values = [(0.0, 0.0); 6];
     voice.within(samples, &mut values, context);
-    let plan = &context.patch.plan;
-    let gains = plan.feedback_edges().map(|edge| {
+    let (plan, at) = (voice.graph(), from.after(samples).expect("an instant"));
+    let gains = plan.feedback_edges(at).map(|edge| {
         // From the operator that the edge enters to the one that it leaves.
         let (mut k, mut gain) = (edge.to, TAU * edge.kappa * values[edge.to].1);
         while k != edge.from {
@@ -531,17 +579,17 @@ fn law(voice: &mut Voice, samples: f64, context: &Context<'_>) -> usize {
 fn resolved(
     voice: &mut Voice,
     (a, b): (f64, f64),
-    (mean, context): (f64, &Context<'_>),
+    (held, context): (&Held<'_>, &Context<'_>),
     within: f64,
     halvings: u32,
 ) -> Resolved {
     let (middle, length) = (f64::midpoint(a, b), b - a);
-    let series = coefficients(|x| output_within(voice, middle + 0.5 * length * x, mean, context));
+    let series = coefficients(|x| output_within(voice, middle + 0.5 * length * x, held, context));
     // The last coefficients of a smooth stretch are its values' roundings
     // averaged.
     let mut values = [(0.0, 0.0); 6];
     voice.within(middle, &mut values, context);
-    let size = magnified(&values, context);
+    let size = LOUDEST * magnified(&values, context);
     let worst = tail(&series) / (within * U * size.at_least(1e-6));
     if worst <= 1.0 || halvings == 0 {
         return Resolved {
@@ -553,8 +601,8 @@ fn resolved(
             place: (a, b),
         };
     }
-    let one = resolved(voice, (a, middle), (mean, context), within, halvings - 1);
-    let other = resolved(voice, (middle, b), (mean, context), within, halvings - 1);
+    let one = resolved(voice, (a, middle), (held, context), within, halvings - 1);
+    let other = resolved(voice, (middle, b), (held, context), within, halvings - 1);
     Resolved {
         first: one.first,
         last: other.last,
@@ -587,7 +635,8 @@ struct Resolved {
 
 /// What the test counts: the stretches between discontinuities, those too
 /// short to look at, those in which one law of the feedback gives way to
-/// another and those in the blend of the band-limited form with the point form, the
+/// another and those in the blend of the band-limited form with the point form, the samples
+/// over which κ moves, the
 /// times
 /// that several discontinuities within a thousandth
 /// of a sample are looked at together, the jets compared at samples' instants, the
@@ -600,10 +649,36 @@ struct Tally {
     edges: usize,
     bent: usize,
     blended: usize,
+    turning: usize,
     clusters: usize,
     jumps: [usize; 3],
     worst: f64,
     apart: [f64; 3],
+}
+
+impl Tally {
+    /// Prints it.
+    fn tell(&self) {
+        println!(
+            "{} stretches between discontinuities, {} jets at samples' instants, {} too short to look at, {} in which one \
+             law of the feedback gives way to another, \
+             {} times several within a thousandth of a \
+             sample, the worst last coefficients {:.3} of their bound; {} jumps of the output, {} of its slope and {} of its \
+             curvature above their bounds, the worst apart {:.3}, {:.3} and {:.3} of them",
+            self.stretches,
+            self.edges,
+            self.short,
+            self.bent,
+            self.clusters,
+            self.worst,
+            self.jumps[0],
+            self.jumps[1],
+            self.jumps[2],
+            self.apart[0],
+            self.apart[1],
+            self.apart[2]
+        );
+    }
 }
 
 /// Checks the output of a voice over the last sample that it ran between the
@@ -614,12 +689,13 @@ struct Tally {
 /// those there, its second, against the output beside them (MATH §10.10).
 fn checked(
     voice: &mut Voice,
-    (from, ends): (Instant, [Option<Jet>; 2]),
-    (mean, context): (f64, &Context<'_>),
+    ends: [Option<Jet>; 2],
+    (held, context): (&Held<'_>, &Context<'_>),
     within: f64,
     tally: &mut Tally,
     what: &str,
 ) {
+    let from = held.from;
     let found = voice.found().to_vec();
     // The jets at the sample's end are those of the side after what lies there.
     let ends = [
@@ -647,7 +723,7 @@ fn checked(
         // Where the loop gain gives one law of the feedback way to another its output
         // bends, which a voice does not find (MATH §10.10).
         // Past every limit the relaxation lags, whose output is not looked at here.
-        let laws = [a + 1e-9, b - 1e-9].map(|at| law(voice, at, context));
+        let laws = [a + 1e-9, b - 1e-9].map(|at| law(voice, (from, at), context));
         let bends = laws[0] != laws[1] || laws[0] > 2;
         tally.blended += usize::from(context.series.is_some() && laws == [1, 1]);
         if b - a < 1e-2 || bends {
@@ -656,7 +732,7 @@ fn checked(
             (before, across) = (None, if bends { None } else { across });
             continue;
         }
-        let now = resolved(voice, (*a, *b), (mean, context), within, 3);
+        let now = resolved(voice, (*a, *b), (held, context), within, 3);
         assert!(
             now.worst <= 1.0,
             "{what} from {a} to {b}: last coefficients {} times their bound of {:e}, a discontinuity in {:?} that is not \
@@ -731,7 +807,7 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
     let mut random = Random(seed);
     let mut tally = Tally::default();
     for case in 0..voices {
-        let rig = Rig::drawn(&mut random, moves);
+        let mut rig = Rig::drawn(&mut random, moves);
         let voice = Voice::new(
             6,
             rig.configuration.max_pieces,
@@ -744,14 +820,18 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
         // Beside it one that looks for no discontinuity, whose signal is the same: over
         // 90 samples the roundings of the two, some 10⁻¹⁵, would have to be taken up a
         // millionfold to lie as far apart as what is asked for below.
-        let mut unreached = rig.configuration;
+        let reached = rig.configuration;
+        let mut unreached = reached;
         unreached.reach = 0;
-        let configurations = [&rig.configuration, &unreached];
+        let configurations = [&reached, &unreached];
         let mut pair = [voice.clone(), voice];
         let mut current = 0;
         let first = Act::note(&mut random, Instant::at(0)).held(moves.banded);
+        let volume = rig.hand.volume;
         for (voice, configuration) in pair.iter_mut().zip(configurations) {
             first.on(voice, (Instant::at(0), 0), &rig, configuration, current);
+            voice.set_volume(volume.at(Instant::at(0), rig.hand.length));
+            voice.move_volume(Instant::at(0), volume.target(), rig.hand.length);
             voice.output(Instant::at(0), &rig.context(configuration, current));
         }
         // The output of the operator that the feedback leaves, at the last two
@@ -767,7 +847,7 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
                 voice.advance(from, &rig.context(configuration, current));
             }
             let what = format!("voice {case} at {n}");
-            let context = rig.context(&rig.configuration, current);
+            let context = rig.context(&reached, current);
             // The recurrence's mean over the sample, of its loop's two outputs before.
             let mean = f64::midpoint(last[0], last[1]);
             let behind = pair[0].jets(at, &context);
@@ -785,7 +865,14 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             // lagged value, which the stretches beside it, of its solution, do not.
             let lagged = (0..6).any(|k| pair[0].memory().lagging(k));
             let ends = [ahead, behind.filter(|_| !close && !lagged)];
-            checked(&mut pair[0], (from, ends), (mean, &context), within, &mut tally, &what);
+            let held = Held {
+                mean,
+                from,
+                volume: &rig.hand.volume,
+                length: rig.hand.length,
+            };
+            tally.turning += usize::from(pair[0].graph().next_end(from).is_some());
+            checked(&mut pair[0], ends, (&held, &context), within, &mut tally, &what);
             let act = random
                 .one_in(25)
                 .then(|| Act::drawn(&mut random, at).held(moves.banded));
@@ -794,13 +881,20 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
                     act.on(voice, (at, n), &rig, configuration, current);
                 }
             }
+            if moves.touched && random.one_in(8) {
+                rig.hand.touch(&mut random, at);
+                for (voice, configuration) in pair.iter_mut().zip(configurations) {
+                    voice.set_per_note(rig.hand.per_note.target(), &rig.context(configuration, current));
+                    voice.move_volume(at, rig.hand.volume.target(), rig.hand.length);
+                }
+            }
             if let Some(Act::Change(next)) = act {
                 current = next;
             }
             // The recurrence's mean moves at every sample's instant, and holds over the
             // sample from there.
             let holds = moves.feedback != Some(FeedbackModel::Dx7Discrete) && !lagged;
-            let context = rig.context(&rig.configuration, current);
+            let context = rig.context(&reached, current);
             ahead = pair[0].jets(at, &context).filter(|_| holds);
             let sums = [0, 1].map(|index| pair[index].output(at, &rig.context(configurations[index], current)));
             let [own, other] = pair.each_ref().map(Voice::outputs);
@@ -810,25 +904,7 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             last = [leaving(&pair[0]), last[0]];
         }
     }
-    println!(
-        "{} stretches between discontinuities, {} jets at samples' instants, {} too short to look at, {} in which one \
-         law of the feedback gives way to another, \
-         {} times several within a thousandth of a \
-         sample, the worst last coefficients {:.3} of their bound; {} jumps of the output, {} of its slope and {} of its \
-         curvature above their bounds, the worst apart {:.3}, {:.3} and {:.3} of them",
-        tally.stretches,
-        tally.edges,
-        tally.short,
-        tally.bent,
-        tally.clusters,
-        tally.worst,
-        tally.jumps[0],
-        tally.jumps[1],
-        tally.jumps[2],
-        tally.apart[0],
-        tally.apart[1],
-        tally.apart[2]
-    );
+    tally.tell();
     assert!(
         tally.stretches > 80 * voices && tally.jumps.iter().all(|&jumps| jumps > 3 * voices),
         "{} stretches of {voices} voices, jumps {:?}",
@@ -838,9 +914,9 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
     tally
 }
 
-/// The carriers' sum of a voice's graph at its operators' θ and g, and the output
-/// of the operator that its feedback leaves, a value fed back held.
-fn through(values: &[(f64, f64); 6], fed: f64, context: &Context<'_>) -> (f64, f64) {
+/// The carriers' sum of a voice's graph at an instant at its operators' θ and g, and the
+/// output of the operator that its feedback leaves, a value fed back held.
+fn through((graph, at): (&Plan, Instant), values: &[(f64, f64); 6], fed: f64, context: &Context<'_>) -> (f64, f64) {
     let still = |k: usize| Some((Jet::constant(values[k].0), Jet::constant(values[k].1)));
     let held = Feedback {
         model: FeedbackModel::Dx7Discrete,
@@ -853,16 +929,20 @@ fn through(values: &[(f64, f64); 6], fed: f64, context: &Context<'_>) -> (f64, f
         })
     };
     let (mut room, mut jets) = (Room::new(6).expect("memory"), [Jet::ZERO; 6]);
-    let sum = context
-        .patch
-        .plan
-        .jets(still, returned, (&held, RATE, f64::MAX), None, &mut room, &mut jets);
+    let sum = graph.jets(
+        ((at, Side::After), still),
+        returned,
+        (&held, RATE, f64::MAX),
+        None,
+        &mut room,
+        &mut jets,
+    );
     let leaving = feedback(context.patch).from;
     (sum.expect("a graph's output").value, jets[leaving].value)
 }
 
-/// A voice's output over a stretch of the last sample that it ran while its loop
-/// lags (MATH §9.6), τY′ = y − Y, τ so many samples, from Y at the stretch's start:
+/// A voice's output over a stretch of the last sample that it ran, from an instant, while
+/// its loop lags (MATH §9.6), τY′ = y − Y, τ so many samples, from Y at the stretch's start:
 /// its Chebyshev coefficients, by Picard's iteration on the values at the points,
 /// each step the integral of the one before, which converges as the stretch over the
 /// lag taken to the steps' count over its factorial; and Y at its end, none where
@@ -870,16 +950,19 @@ fn through(values: &[(f64, f64); 6], fed: f64, context: &Context<'_>) -> (f64, f
 /// discontinuity of its operators among them that the carriers do not show.
 fn lagged(
     voice: &mut Voice,
-    (a, b): (f64, f64),
+    (from, a, b): (Instant, f64, f64),
     (start, lag): (f64, f64),
     context: &Context<'_>,
 ) -> ([f64; POINTS], Option<f64>) {
     let (middle, half) = (f64::midpoint(a, b), 0.5 * (b - a));
+    let instants: [Instant; POINTS] =
+        core::array::from_fn(|j| from.after(half.mul_add(cosine(1, j), middle)).expect("an instant"));
     let values: [[(f64, f64); 6]; POINTS] = core::array::from_fn(|j| {
         let mut values = [(0.0, 0.0); 6];
         voice.within(half.mul_add(cosine(1, j), middle), &mut values, context);
         values
     });
+    let graph = voice.graph();
     // The points' values by their indices, as `coefficients` calls for them.
     let series_of = |at: &dyn Fn(usize) -> f64| {
         let mut j = 0;
@@ -890,7 +973,7 @@ fn lagged(
     };
     let mut fed = [start; POINTS];
     for _ in 0..80 {
-        let flow = |j: usize| (through(&values[j], fed[j], context).1 - fed[j]) / lag;
+        let flow = |j: usize| (through((graph, instants[j]), &values[j], fed[j], context).1 - fed[j]) / lag;
         let sums = integral(&series_of(&flow));
         let next: [f64; POINTS] = core::array::from_fn(|j| {
             let sum: f64 = (0..POINTS).map(|k| sums[k] * cosine(k, j)).sum();
@@ -899,12 +982,12 @@ fn lagged(
         let moved = (0..POINTS).map(|j| (next[j] - fed[j]).abs()).fold(0.0, f64::at_least);
         fed = next;
         if moved < 1e-13 {
-            let flow = |j: usize| (through(&values[j], fed[j], context).1 - fed[j]) / lag;
+            let flow = |j: usize| (through((graph, instants[j]), &values[j], fed[j], context).1 - fed[j]) / lag;
             let flows = series_of(&flow);
             let end = half.mul_add(integral(&flows).iter().sum(), start);
             let smooth = tail(&flows) <= 1e-10 * flows[0].abs().at_least(1e-3);
             return (
-                series_of(&|j| through(&values[j], fed[j], context).0),
+                series_of(&|j| through((graph, instants[j]), &values[j], fed[j], context).0),
                 smooth.then_some(end),
             );
         }
@@ -913,10 +996,10 @@ fn lagged(
 }
 
 /// What the test of the lagging loops counts: the jumps and the jets compared, by
-/// their part of
-/// the output's jet, the worst differences over their bounds, the jets at samples'
-/// instants among them, the stretches looked at, the samples left where one was not smooth, and the worst difference of
-/// Y over its loop's reach.
+/// their part of the output's jet, the worst differences over their bounds, the jets at
+/// samples' instants among them, the stretches looked at, the samples left where one was
+/// not smooth, those over which κ moves, and the worst difference of Y over its loop's
+/// reach.
 #[derive(Debug, Default)]
 struct Lags {
     jumps: [usize; 3],
@@ -924,6 +1007,7 @@ struct Lags {
     edges: usize,
     stretches: usize,
     rough: usize,
+    turning: usize,
     worst: f64,
 }
 
@@ -952,7 +1036,7 @@ fn checked_lags(
             before = None;
             continue;
         }
-        let (series, end) = lagged(voice, (*a, *b), (fed, lag), context);
+        let (series, end) = lagged(voice, (from, *a, *b), (fed, lag), context);
         let Some(end) = end else {
             tally.rough += 1;
             return;
@@ -1020,22 +1104,48 @@ fn between_its_discontinuities_a_voice_s_output_is_smooth() {
         scaled: false,
         feedback: None,
         banded: false,
+        touched: false,
     };
     run(0x736d_6f6f_7468, moves, voices(240), 32.0);
+}
+
+#[test]
+fn between_its_discontinuities_a_voice_whose_controllers_move_is_smooth() {
+    // Events that move its controllers' positions, its note's own, its bend, through its
+    // steps in half of the voices, and its per-note pitch, each on its way for some samples
+    // (MATH §7.1), its scaling key among what moves with the pitch in the second run.
+    for (scaled, within) in [(false, 64.0), (true, 512.0)] {
+        let moves = Moves {
+            scaled,
+            feedback: None,
+            banded: false,
+            touched: true,
+        };
+        run(0x0074_6f75_6368, moves, voices(240), within);
+    }
 }
 
 #[test]
 fn between_its_discontinuities_a_voice_whose_loop_feeds_back_is_smooth() {
     // Every algorithm's loop at its delay-free solution, κ as it is or scaled to a
     // clamp of the loop gain, and with the recurrence's mean, which holds over each
-    // sample (MATH §9.6, §9.7, §10.10).
-    for model in [FeedbackModel::Clamp, FeedbackModel::Dx7Discrete] {
+    // sample (MATH §9.6, §9.7, §10.10); and again with κ on its way from one patch's to the
+    // next's, beside the controllers' on theirs (§7.1, §9.1).
+    for (model, touched) in [
+        (FeedbackModel::Clamp, false),
+        (FeedbackModel::Dx7Discrete, false),
+        (FeedbackModel::Clamp, true),
+        (FeedbackModel::Dx7Discrete, true),
+    ] {
         let moves = Moves {
             scaled: false,
             feedback: Some(model),
             banded: false,
+            touched,
         };
         let tally = run(0x6c6f_6f70_6564, moves, voices(240), 256.0);
+        println!("κ moves in {} samples", tally.turning);
+        assert_eq!(tally.turning > 5 * voices(240), touched, "{}", tally.turning);
         assert!(
             tally.bent < tally.stretches / 20,
             "{} of {} pass the clamp",
@@ -1054,6 +1164,7 @@ fn between_its_discontinuities_a_voice_whose_loop_is_band_limited_is_smooth() {
         scaled: false,
         feedback: Some(FeedbackModel::Relaxation),
         banded: true,
+        touched: false,
     };
     let tally = run(0x6261_6e64_6564, moves, voices(60), 1024.0);
     println!("{} of them in the blend", tally.blended);
@@ -1074,12 +1185,15 @@ fn a_voice_whose_loop_lags_jumps_as_its_output_does() {
     const LAG: f64 = 2.0;
     let mut random = Random(0x6c61_6773);
     let mut tally = Lags::default();
-    let moves = Moves {
-        scaled: false,
-        feedback: Some(FeedbackModel::Relaxation),
-        banded: false,
-    };
-    for case in 0..voices(40) {
+    // In the second half κ goes from one patch's to the next's in a line (§9.1).
+    let count = 2 * voices(40);
+    for case in 0..count {
+        let moves = Moves {
+            scaled: false,
+            feedback: Some(FeedbackModel::Relaxation),
+            banded: false,
+            touched: 2 * case >= count,
+        };
         let mut rig = Rig::drawn(&mut random, moves);
         rig.configuration.feedback = Feedback {
             tau_s: LAG / RATE,
@@ -1098,6 +1212,7 @@ fn a_voice_whose_loop_lags_jumps_as_its_output_does() {
             let entered = feedback(&rig.patches[current]).to;
             let start = voice.memory().states().nth(entered).expect("Y");
             let context = rig.context(&rig.configuration, current);
+            tally.turning += usize::from(voice.graph().next_end(from).is_some());
             voice.advance(from, &context);
             let what = format!("voice {case} at {n}");
             // What lies a rounding after the instant the jets there may take already.
@@ -1132,12 +1247,12 @@ fn a_voice_whose_loop_lags_jumps_as_its_output_does() {
         }
     }
     println!("{tally:?}");
-    let count = voices(40);
     assert!(
         tally.jumps[0] > 50 * count
             && tally.jumps[1] > 25 * count
             && tally.jumps[2] > 0
-            && tally.stretches > 50 * count,
+            && tally.stretches > 50 * count
+            && tally.turning > count,
         "{tally:?}"
     );
 }
@@ -1151,6 +1266,7 @@ fn between_its_discontinuities_a_voice_whose_scaling_key_moves_is_smooth() {
         scaled: true,
         feedback: None,
         banded: false,
+        touched: false,
     };
     let tally = run(0x7363_616c_6564, moves, voices(240), 512.0);
     assert!(

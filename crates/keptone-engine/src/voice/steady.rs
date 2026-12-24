@@ -32,14 +32,15 @@ use keptone_math::MinMax;
 use super::{Context, State, filled, glide, increment, rated, rates_keys, signals};
 use crate::binary64::{count_f64, finite, floor_count, same};
 use crate::configuration::ScalingKey;
-use crate::control::{kept, lowering, meeting_fade, modulation, trembles};
+use crate::control::{lowering, trembles};
 use crate::eg::end_level;
 use crate::eg::envelope::Envelope;
 use crate::eg::progress::{Gone, Key, Pace};
 use crate::graph::evaluation::{Rows, Substep};
 use crate::level::{self, gain};
-use crate::pieces::{self, Keys, Parts, Path, reaching, until_split};
+use crate::pieces::{self, Keys, Parts, Path, until_split};
 use crate::pitch::phase::Phase;
+use crate::positions::{Depths, Lines};
 use crate::time::Instant;
 
 /// The most samples that a voice is taken over at once ([`Steady::run_over`]): enough
@@ -141,6 +142,8 @@ pub(super) struct Steady {
     changes: u64,
     /// Whether the pitch moves in it.
     moves: bool,
+    /// What the controllers give from its first instant on.
+    given: (Lines, Instant),
     /// Where the pitch envelope or a glide moves the rates' key in it (MATH §4.7), the
     /// key's law from its first instant on, and each operator's envelope along it, by its
     /// index.
@@ -181,6 +184,7 @@ impl Steady {
             until: 0,
             changes: 0,
             moves: false,
+            given: (Lines::still(Depths::NONE), Instant::at(0)),
             key: None,
             rides: filled(operators, Ride::NONE)?,
             constants: filled(operators, 0.0)?,
@@ -205,6 +209,13 @@ impl Steady {
         self.until = 0;
     }
 
+    /// Ends it, at the latest, before the sample inside which an instant lies, or at whose
+    /// end, which that sample's walk is to find.
+    pub(super) fn stop_before(&mut self, corner: Instant) {
+        let whole = corner.fraction() == 0.0;
+        self.until = self.until.min(corner.sample().saturating_sub(u64::from(whole)));
+    }
+
     /// As [`Steady::new`] gives it, but for its rooms, which a stretch writes before
     /// it reads them.
     pub(super) const fn reset(&mut self) {
@@ -212,6 +223,7 @@ impl Steady {
         self.until = 0;
         self.changes = 0;
         self.moves = false;
+        self.given = (Lines::still(Depths::NONE), Instant::at(0));
         self.key = None;
         self.highest = 0.0;
         self.at = None;
@@ -240,8 +252,9 @@ impl Steady {
     /// envelope at its speed, or moving along a line or a glide; no scaling key that
     /// moves with the pitch; and no ramp of an offset or a switch under way. The
     /// stretch lasts until the first sample in which the walk splits, though what
-    /// splits it may move nothing, as the LFO's turns do at a depth of 0; in which the
-    /// tremolo's depth meets the room that the EG bias leaves it (MATH §7.2); in which the
+    /// splits it may move nothing, as the LFO's turns do at a depth of 0, a law of what the
+    /// controllers give changing or the tremolo's depth meeting the room that the EG bias
+    /// leaves it among them (MATH §7.1, §7.2); in which the
     /// rates' key may turn or cross a corner of an envelope's speed (§4.7); or in which an
     /// envelope's segment may end or its level meet a corner.
     pub(super) fn settle(
@@ -271,15 +284,21 @@ impl Steady {
         if moves && configuration.scaling_key == ScalingKey::Pitch {
             return;
         }
-        let (tremolo, controllers) = (patch.lfo.amplitude_depth, context.amplitude_controllers);
-        let trembles = trembles(tremolo, controllers, context.bias);
-        let split = until_split(at, &moving);
-        let corner = meeting_fade(tremolo, controllers, context.bias).and_then(|fade| reaching(lfo, at, fade));
-        let split = split.at_most(corner.unwrap_or(f64::INFINITY));
-        let mut until = at.sample().saturating_add(floor_count(split - 1.0));
+        // What the controllers give, and whether that or the LFO moves what an operator keeps.
+        let stretch = until_split(at, &moving);
+        let Lines {
+            depths: given, slopes, ..
+        } = stretch.lines;
+        let trembles = (slopes.amplitude, slopes.bias) != (Depths::NONE.amplitude, Depths::NONE.bias)
+            || trembles(patch.lfo.amplitude_depth, given.amplitude, given.bias);
+        let mut until = at.sample().saturating_add(floor_count(stretch.end - 1.0));
         let (glide, end) = (glide(context), end_level(configuration.end_db));
         // What an operator keeps where the wave has no part in it.
-        let still = kept(context.bias, modulation(tremolo, 0.0, controllers), 0.0);
+        let still = if trembles {
+            1.0
+        } else {
+            state.kept(&given, at, 0.0, context)
+        };
         for (k, compiled) in patch.operators.iter().enumerate() {
             let (Some(operator), Some(even)) = (state.operators.get(k), self.operators.get_mut(k)) else {
                 return;
@@ -336,6 +355,7 @@ impl Steady {
         self.changes = context.changes;
         self.strided.fill(0);
         self.moves = moves;
+        self.given = (stretch.lines, at);
         self.key = drives.then_some((key, at));
         self.highest = moving.highest;
         for (k, compiled) in patch.operators.iter().enumerate() {
@@ -410,7 +430,7 @@ impl Steady {
                 (Some(gain), _) => gain,
                 (None, Some(lowered)) => gain_of(level(), lowered, operator.switch.on, end),
                 (None, None) => {
-                    let kept = *left.get_or_insert_with(|| trembling(state, to, context));
+                    let kept = *left.get_or_insert_with(|| self.kept(state, to, context));
                     let sensitivity = compiled.amplitude_sensitivity;
                     let lowered = match last {
                         Some((other, lowered)) if same(other, sensitivity) => lowered,
@@ -449,9 +469,7 @@ impl Steady {
     ) {
         let operators = context.patch.operators.len();
         if self.at.is_none() {
-            for k in 0..operators {
-                self.values[k] = state.value(k, &state.operators[k], from, state.motion, context);
-            }
+            state.values(&mut self.values[..operators], from, context);
             Self::enter(state, operators);
         }
         for (k, &(turns, gain)) in self.values.iter().enumerate().take(operators) {
@@ -461,12 +479,12 @@ impl Steady {
         self.increments_over(state, (parts, bench), (from, count), ends, context);
         Self::phases_over(state, bench, count, operators);
         self.gains_over(state, bench, (from, count), context);
-        self.ride(state, later(from, count), operators);
+        self.ride(state, from.later(count), operators);
         for (k, value) in self.values.iter_mut().enumerate().take(operators) {
             *value = (bench.rows.turns.row(k)[count], bench.rows.gains.row(k)[count]);
         }
-        state.from = later(from, count - 1);
-        self.at = Some(later(from, count).sample());
+        state.from = from.later(count - 1);
+        self.at = Some(from.later(count).sample());
     }
 
     /// What the state keeps from the stretch's first sample on: the operators as they
@@ -524,7 +542,7 @@ impl Steady {
             return;
         }
         for j in 0..count {
-            pieces::sample(parts, later(from, j), &moving);
+            pieces::sample(parts, from.later(j), &moving);
             for (k, (compiled, &constant)) in operators.clone().enumerate() {
                 increments[k * RUN + j] = increment(parts, compiled, constant, rate);
             }
@@ -557,7 +575,7 @@ impl Steady {
         let end = end_level(configuration.end_db);
         if let Some((key, start)) = &self.key {
             for (j, way) in ways.iter_mut().enumerate().take(count) {
-                *way = key.gone(later(from, j + 1).samples_since(*start));
+                *way = key.gone(from.later(j + 1).samples_since(*start));
             }
         }
         // The sensitivity at which `lowered` holds what the LFO takes from a level.
@@ -572,7 +590,7 @@ impl Steady {
             let sensitivity = compiled.amplitude_sensitivity;
             if even.lowered.is_none() && !lowered_at.is_some_and(|last| same(last, sensitivity)) {
                 for (j, lowered) in lowered.iter_mut().enumerate().take(count) {
-                    let kept = trembling(state, later(from, j + 1), context);
+                    let kept = self.kept(state, from.later(j + 1), context);
                     *lowered = lowering(configuration.am_max_steps, sensitivity, kept);
                 }
                 lowered_at = Some(sensitivity);
@@ -583,7 +601,7 @@ impl Steady {
                     if self.key.is_some() {
                         self.rides[k].level(&ways[j], offset)
                     } else {
-                        operator.envelope.level(later(from, j + 1), offset)
+                        operator.envelope.level(from.later(j + 1), offset)
                     }
                 });
                 let level = level.filter(|&level| level >= end);
@@ -596,6 +614,14 @@ impl Steady {
                 *gain = if sounds { finite(*gain * factor) } else { 0.0 };
             }
         }
+    }
+
+    /// What the LFO and the controllers leave an operator at an instant of the stretch (MATH
+    /// §7.2).
+    fn kept(&self, state: &State, at: Instant, context: &Context<'_>) -> f64 {
+        let (lines, start) = &self.given;
+        let wave = state.lfo(context).wave(at, context.patch.lfo.wave);
+        state.kept(&lines.depths_at(at.samples_since(*start)), at, wave, context)
     }
 
     /// The θ and g of a stage's operators at a substep's instant inside a sample of the
@@ -614,7 +640,7 @@ impl Steady {
         context: &Context<'_>,
     ) {
         let configuration = context.configuration;
-        let start = later(from, substep.sample - 1);
+        let start = from.later(substep.sample - 1);
         let samples = |index: u64| count_f64(index) / count_f64(substep.count);
         let room = self.strides.len() / self.strided.len().max(1);
         let place = |k: usize, index: u64| k * room + usize::try_from(index).unwrap_or(0);
@@ -646,7 +672,7 @@ impl Steady {
             let gain = even.gain.unwrap_or_else(|| {
                 let lowered = even.lowered.unwrap_or_else(|| {
                     let sensitivity = context.patch.operators[k].amplitude_sensitivity;
-                    lowering(configuration.am_max_steps, sensitivity, trembling(state, at, context))
+                    lowering(configuration.am_max_steps, sensitivity, self.kept(state, at, context))
                 });
                 let operator = &state.operators[k];
                 let level = even.offset.and_then(|offset| match &self.key {
@@ -667,16 +693,4 @@ fn gain_of(level: Option<f64>, lowered: f64, on: bool, end: f64) -> f64 {
         Some(level) if level >= end => finite(gain(finite(level - lowered)) * if on { 1.0 } else { 0.0 }),
         _ => 0.0,
     }
-}
-
-/// A sample's instant so many samples after another's.
-pub(super) fn later(at: Instant, samples: usize) -> Instant {
-    Instant::at(at.sample().saturating_add(u64::try_from(samples).unwrap_or(u64::MAX)))
-}
-
-/// What the LFO leaves an operator at an instant (MATH §7.2, [`kept`]).
-fn trembling(state: &State, at: Instant, context: &Context<'_>) -> f64 {
-    let (lfo, patch) = (state.lfo(context), context.patch);
-    let depth = modulation(patch.lfo.amplitude_depth, lfo.fade(at), context.amplitude_controllers);
-    kept(context.bias, depth, lfo.wave(at, patch.lfo.wave))
 }

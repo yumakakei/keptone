@@ -23,6 +23,8 @@ use keptone_engine::feedback::{band_limited_jet, beta};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Kapteyn, Lag, Memory, Plan, Returned, Room, Sampled, Series};
 use keptone_engine::jet::Jet;
+use keptone_engine::positions::Side;
+use keptone_engine::time::Instant;
 use keptone_math::kapteyn::Table;
 use keptone_math::{MinMax, sin2pi};
 use keptone_model::graph::{Edge, Graph, Kind as EdgeKind};
@@ -71,7 +73,7 @@ impl Drawn {
     /// The sample of a plan between two ends.
     fn between(ends: [[(f64, f64); 6]; 2], plan: &Plan, feedback: &Feedback) -> Self {
         let mut lags = vec![Lag { tau: 0.0, steps: 0 }; 6];
-        plan.lags(&ends[0], &ends[1], feedback, RATE, &mut lags);
+        plan.lags(Instant::at(0), [&ends[0], &ends[1]], feedback, RATE, &mut lags);
         let mut drawn = Self {
             ends,
             lags,
@@ -102,6 +104,7 @@ impl Drawn {
 
     fn sampled(&self) -> Sampled<'_> {
         Sampled {
+            from: Instant::at(0),
             start: &self.ends[0],
             end: &self.ends[1],
             lags: &self.lags,
@@ -116,10 +119,10 @@ const RATE: f64 = 96_000.0;
 /// The κ of their loops.
 const KAPPA: f64 = 0.5;
 
-/// A loop's output yᵇ at a value fed back, so many samples into a sample, the
+/// A loop's output yᵇ at a value fed back, taken by its κ, so many samples into a sample, the
 /// operators outside it, which `outputs` holds, held there (MATH §9.7): each of the
-/// loop's in its order from its modulators' outputs, κ times the value added where
-/// the feedback edge enters.
+/// loop's in its order from its modulators' outputs, the value added where the feedback edge
+/// enters.
 fn yielded(graph: &Graph, order: &[usize], sample: &Drawn, outputs: &[f64; 6], (fed, elapsed): (f64, f64)) -> f64 {
     let mut outputs = *outputs;
     for &k in order {
@@ -128,7 +131,7 @@ fn yielded(graph: &Graph, order: &[usize], sample: &Drawn, outputs: &[f64; 6], (
             .iter()
             .filter(|edge| edge.to == k)
             .map(|edge| match edge.kind {
-                EdgeKind::Feedback => KAPPA * fed,
+                EdgeKind::Feedback => fed,
                 EdgeKind::Modulation => outputs[edge.from],
             })
             .sum();
@@ -151,7 +154,8 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
     // what it is straight from the sample's start; between two substeps' ends it
     // follows from the first of them by the trapezoidal rule's step over the time from
     // there; and at the sample's end it is what the sample's integration
-    // gives, which it leaves to be taken from the start.
+    // gives, which it leaves to be taken from the start. κ holds still, or falls on its way to
+    // its new value, over all of the sample or to its rest within it (§7.1, §9.1).
     let feedback = Configuration::new(&Settings::new(), RATE)
         .expect("a configuration")
         .feedback;
@@ -160,7 +164,18 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
     for case in 0..300_u32 {
         let algorithm = Algorithm::new([1, 4, 6][usize::try_from(case % 3).expect("small")]).expect("an algorithm");
         let graph = Graph::of_algorithm(algorithm, true);
-        let plan = plan_of(&graph, KAPPA);
+        let length = [0.0, 1.5, 0.6][usize::try_from(case / 3 % 3).expect("small")];
+        let kappa = |elapsed: f64| {
+            let left = if length > 0.0 {
+                (1.0 - elapsed / length).at_least(0.0)
+            } else {
+                0.0
+            };
+            KAPPA.mul_add(left, KAPPA)
+        };
+        let mut plan = Plan::room(6).expect("room");
+        let [old, new] = [plan_of(&graph, 2.0 * KAPPA), plan_of(&graph, KAPPA)];
+        assert!(plan.copy_from(&old) && plan.succeed((&old, &new), Instant::at(0), length));
         let order = plan.feedback_stages().next().expect("a loop").to_vec();
         let entered = order[0];
         let sample = Drawn::new(&mut random, &plan, &feedback);
@@ -178,7 +193,13 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
         );
         let anew = memory.inside(entered, feedback.model).expect("a loop");
         assert_eq!((anew.value, anew.lagging), (0.0, None), "case {case}, a memory renewed");
-        plan.output(&mut memory, |k| sample.ends[0][k], &feedback, None, &mut outputs);
+        plan.output(
+            &mut memory,
+            (Instant::at(0), |k| sample.ends[0][k]),
+            &feedback,
+            None,
+            &mut outputs,
+        );
         let at = |memory: &mut Memory, outputs: &[f64; 6], elapsed: f64| {
             let there = |k: usize| sample.at(elapsed, k);
             plan.relax(memory, &sample.sampled(), outputs, (elapsed, there), (&feedback, RATE));
@@ -212,7 +233,7 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
                 };
                 let a = (elapsed - last) / (2.0 * tau * RATE);
                 let [from, to] = [(first, last), (value, elapsed)]
-                    .map(|there| yielded(&graph, &order, &sample, &outputs, there) - there.0);
+                    .map(|(fed, at)| yielded(&graph, &order, &sample, &outputs, (kappa(at) * fed, at)) - fed);
                 // The step's solution is found to 2u and computed in some twenty
                 // operations of numbers of 1 at the most, a loop's slope at most 2πκg
                 // for each of three operators beside them.
@@ -265,7 +286,13 @@ fn the_relaxation_takes_each_of_its_loops_alone() {
         let taken = |plan: &Plan, sample: &Drawn| {
             let mut memory = Memory::new(6, 1).expect("memory");
             let mut outputs = [0.0; 6];
-            plan.output(&mut memory, |k| sample.ends[0][k], &feedback, None, &mut outputs);
+            plan.output(
+                &mut memory,
+                (Instant::at(0), |k| sample.ends[0][k]),
+                &feedback,
+                None,
+                &mut outputs,
+            );
             memory.enter();
             let there = |k: usize| sample.at(0.4, k);
             plan.relax(
@@ -369,7 +396,7 @@ impl Looped {
         let sum = self
             .plan()
             .jets(
-                |k| Some(self.at(k)),
+                ((Instant::at(0), Side::After), |k| Some(self.at(k))),
                 returned,
                 (feedback, 1.0, 0.5),
                 None,
@@ -419,7 +446,9 @@ fn a_loop_s_jets_take_its_output_s_value() {
         let mut memory = Memory::new(6, 1).expect("memory");
         let mut outputs = [0.0; 6];
         let at = |k: usize| (case.at(k).0.value, case.at(k).1.value);
-        let sum = case.plan().output(&mut memory, at, &feedback, None, &mut outputs);
+        let sum = case
+            .plan()
+            .output(&mut memory, (Instant::at(0), at), &feedback, None, &mut outputs);
         let jets = case.jets(&feedback, case.x[1], false);
         for (jet, output) in jets.iter().zip(outputs.iter().chain([&sum])) {
             let apart = (jet.value - output).abs();
@@ -543,7 +572,14 @@ fn a_self_loop_takes_its_band_limited_form_s_jets_where_its_output_takes_the_for
         let mut outputs = [Jet::ZERO; 2];
         let mut room = Room::new(2).expect("memory");
         plan_of(graph, KAPPA)
-            .jets(at, returned, (feedback, 1.0, 0.5), series, &mut room, &mut outputs)
+            .jets(
+                ((Instant::at(0), Side::After), at),
+                returned,
+                (feedback, 1.0, 0.5),
+                series,
+                &mut room,
+                &mut outputs,
+            )
             .expect("a loop's jets")
     };
     let [alone, modulated] = graphs.map(|graph| graph.expect("a graph"));
@@ -552,7 +588,9 @@ fn a_self_loop_takes_its_band_limited_form_s_jets_where_its_output_takes_the_for
     let mut own = vec![0.0; table.len()];
     let output = plan_of(&alone, KAPPA).output(
         &mut Memory::new(2, 1).expect("memory"),
-        |k| at(k).map(|(phase, gain)| (phase.value, gain.value)).expect("a jet"),
+        (Instant::at(0), |k| {
+            at(k).map(|(phase, gain)| (phase.value, gain.value)).expect("a jet")
+        }),
         &feedback,
         Some(Series {
             table: &table,
@@ -605,7 +643,14 @@ fn a_loop_that_no_model_solves_gives_no_jets_of_its_own() {
     let mut room = Room::new(3).expect("memory");
     let mut outputs = [Jet::ZERO; 3];
     let mut jets = |plan: &Plan| {
-        let sum = plan.jets(at, |_| None, (&feedback, 1.0, 0.5), None, &mut room, &mut outputs);
+        let sum = plan.jets(
+            ((Instant::at(0), Side::After), at),
+            |_| None,
+            (&feedback, 1.0, 0.5),
+            None,
+            &mut room,
+            &mut outputs,
+        );
         (sum.expect("jets"), outputs)
     };
     let (sum, all) = jets(&plain);

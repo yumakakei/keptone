@@ -34,6 +34,7 @@ use keptone_engine::graph::evaluation::Jump;
 use keptone_engine::level::gain;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
+use keptone_engine::positions::{Depths, Ways};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Tuning;
@@ -115,9 +116,8 @@ impl Rig {
             series: None,
             lfo: &self.lfo,
             note_shift: 0.0,
-            pitch_controllers: NONE,
-            amplitude_controllers: NONE,
-            bias: NONE,
+            depths: Depths::NONE,
+            ways: Ways::STILL,
             bend: 0.0,
             master_tune: 0.0,
             streams: self.streams,
@@ -315,7 +315,7 @@ fn a_bias_that_leaves_the_tremolo_no_room_jumps_with_the_wave() {
     let edges = |tilt: f64| {
         let rig = Rig::new(&[], &patch);
         let mut context = rig.context();
-        context.bias = Limited {
+        context.depths.bias = Limited {
             value: tilt,
             on_scale: tilt,
         };

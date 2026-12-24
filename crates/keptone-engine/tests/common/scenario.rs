@@ -16,13 +16,15 @@ use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Mode, Value as Parameter, Wave};
 
 /// Settings at their defaults but for point samples at the host's rate, with neither the
-/// band-limited form's series nor the discontinuities' residuals, and for some changes.
+/// band-limited form's series nor the discontinuities' residuals, for controllers that take
+/// their new positions at once, and for some changes.
 pub fn settings_of(changes: &[(&str, Value)]) -> Settings {
     let plain = [
         ("engine.oversampling", Value::Integer(1)),
         ("adaa.order", Value::Choice(0)),
         ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
+        ("control.glide_s", Value::Number(0.0)),
     ];
     let mut settings = Settings::new();
     for &(name, value) in plain.iter().chain(changes) {

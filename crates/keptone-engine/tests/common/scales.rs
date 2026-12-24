@@ -257,6 +257,43 @@ pub fn events(random: &mut Random, samples: u64, patches: usize) -> Vec<(u64, Ki
     }
 }
 
+/// Movements of the first part's controllers and its bend and of its notes' own and their
+/// per-note pitches, each to a value drawn, some at the sample after the one before.
+pub fn touches(random: &mut Random, samples: u64) -> Vec<(u64, Kind)> {
+    let controllers = [Controller::Wheel, Controller::Foot, Controller::Breath];
+    let (mut touches, mut at) = (Vec::new(), 0);
+    loop {
+        at += if random.one_in(6) { 1 } else { 1 + random.below(400) };
+        if at >= samples {
+            return touches;
+        }
+        let position = [0.0, 1.0, random.unit()][random.index(3)];
+        let controller = controllers[random.index(3)];
+        let notes = Notes::on(0, one_of_six(random));
+        let kind = match random.below(6) {
+            0 | 1 => Kind::Controller {
+                to: To::Part(0),
+                controller,
+                position,
+            },
+            2 => Kind::Bend {
+                to: To::Part(0),
+                position: 2.0 * position - 1.0,
+            },
+            3 | 4 => Kind::NoteController {
+                notes,
+                controller,
+                position,
+            },
+            _ => Kind::PerNote {
+                notes,
+                keys: 6.0 * position - 3.0,
+            },
+        };
+        touches.push((at, kind));
+    }
+}
+
 /// One of the six keys that the notes take.
 fn one_of_six(random: &mut Random) -> Key {
     Key::new(u8::try_from(40 + 6 * random.below(6)).expect("a key")).expect("a key")

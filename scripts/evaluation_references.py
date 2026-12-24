@@ -16,9 +16,10 @@ binary64 inputs with mpmath at 400 bits (docs/MATH.md §1, §8.2, §9): each ope
 G(y_b); the DX7's recurrence, which feeds back the mean of y_b's two outputs before; and the relaxation, whose
 trapezoidal substeps' equations it solves to 400 bits, theta and g given at the substeps' instants by the laws
 of the sample. Each operator's theta and g follow lines in time, which may jump at a sample, where the
-sample's events would act. The choices that the engine makes in binary64, the loop gains, the lag tau, the
-substeps, a and the clamped kappa, are made here in the same binary64 operations, so that the exact values are
-those of the engine's own choices. Its inputs are drawn from SplitMix64 with a fixed seed.
+sample's events would act. In the last cases kappa goes from one value to another in a straight line over
+some samples (§7.1, §9.1). The choices that the engine makes in binary64, the loop gains, the lag tau, the
+substeps, a, kappa on its way and the clamped kappa, are made here in the same binary64 operations, so that
+the exact values are those of the engine's own choices. Its inputs are drawn from SplitMix64 with a fixed seed.
 
 Beside each value it writes the bound of keptone-engine's error that the functions' documentation gives, first
 order in u = 2^-53, which it follows through every operator and every sample. It writes
@@ -41,6 +42,7 @@ OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "evaluation.txt
 SEED = 0x6576616C75617465
 RELAXATION, DX7, CLAMP = 0, 1, 2
 GENERAL, CASES = 288, 384
+WAYS = 72
 
 # The head of the file written, which names its copyright holder and license as
 # every file of the repository does.
@@ -54,6 +56,8 @@ HEADER = """\
 #     operators' laws, each theta0 speed gain0 slope jump theta0' speed' gain0' slope', theta in turns
 #     theta0 + speed t and g gain0 + slope t at t samples, the primed ones in effect from the jump's
 #     sample on, at its instant and over the samples after it (the jump 2^60 where there is none)
+#   way from length, after such a line: the case's kappa is where its edge's goes, in a straight line from
+#     the first over so many samples from sample 0 on
 #   sample n, then each operator's output hi lo bound, and the carriers' sum hi lo bound
 """
 
@@ -126,6 +130,14 @@ class Case:
     rate: float
     samples: int
     laws: list[Law] = field(default_factory=list)
+    way: tuple[float, float] | None = None
+
+    def kappa_at(self, t: float) -> float:
+        """Kappa t samples from sample 0 on in binary64, as keptone-engine's Way::at forms it."""
+        if self.way is None or t >= self.way[1]:
+            return self.kappa
+        start, length = self.way
+        return math.fma(t / length, self.kappa - start, start)
 
 
 def exact(x: float) -> mpmath.mpf:
@@ -334,7 +346,7 @@ def kepler(case: Case, graph: Graph, evaluation: Evaluation, *, clamp: bool) -> 
         mu_error += error + (U * abs(mu) if index > 0 else 0)
     phase = exact(theta) + mu
     phase_error = mu_error + U * abs(phase)
-    beta = beta64(case.kappa, gain)
+    beta = beta64(evaluation.kappa, gain)
     beta_error = 3 * U * abs(exact(beta))
     if clamp and abs(beta) > case.clamp:
         beta = math.copysign(case.clamp, beta)
@@ -408,7 +420,10 @@ def integrate(case: Case, graph: Graph, state: State, n: int, before: dict) -> b
         t = float(n - 1) + samples
         return lambda k: case.laws[k].at(t, n - 1)
 
-    ends = [abs(loop_gain(case, graph, lambda k, s=s: within(s)(k)[1], case.kappa)) for s in (0.0, 1.0)]
+    def kappa(samples: float) -> float:
+        return case.kappa_at(float(n - 1) + samples)
+
+    ends = [abs(loop_gain(case, graph, lambda k, s=s: within(s)(k)[1], kappa(s))) for s in (0.0, 1.0)]
     largest = max(ends)
     tau = lag64(largest, case.onset, case.tau)
     state.lagging = tau > 0.0
@@ -427,11 +442,11 @@ def integrate(case: Case, graph: Graph, state: State, n: int, before: dict) -> b
     frm = graph.stage[-1]
     for j in range(1, steps + 1):
         start, end = instant(j - 1), instant(j)
-        first = Evaluation(graph, within(start), case.kappa)
+        first = Evaluation(graph, within(start), kappa(start))
         first.outputs = dict(before)
         first.stage_with((value, value_error))
         yk, yk_error = first.outputs[frm]
-        last = Evaluation(graph, within(end), case.kappa)
+        last = Evaluation(graph, within(end), kappa(end))
         last.outputs = dict(before)
         _, g_bound = within(end)(frm)
         reach = a * abs(exact(g_bound)) / (1 + a) + mpmath.mpf(2) ** -300
@@ -450,7 +465,7 @@ def integrate(case: Case, graph: Graph, state: State, n: int, before: dict) -> b
         rounding = U * (3 * abs((1 + a) * root) + 4 * abs((1 - a) * value) + 4 * a * abs(yk) + 4 * a * abs(g_value))
         rounding += a * g_error
         carried = abs(1 - a) * value_error + a * yk_error
-        value_error = (rounding + carried) / abs(derivative) + stop(last, root, case.kappa)
+        value_error = (rounding + carried) / abs(derivative) + stop(last, root, kappa(end))
         value = root
     state.lagged = (value, value_error)
     return True
@@ -460,8 +475,8 @@ def stage_output(case: Case, graph: Graph, state: State, evaluation: Evaluation)
     """The feedback stage's outputs at the instant by the case's model, the state updated; false where a
     delay-free solution of a loop might not be unique."""
     stage, frm, to = graph.stage, graph.stage[-1], graph.stage[0]
-    single = len(stage) == 1
-    gain = loop_gain(case, graph, lambda k: evaluation.values(k)[1], case.kappa)
+    single, own = len(stage) == 1, evaluation.kappa
+    gain = loop_gain(case, graph, lambda k: evaluation.values(k)[1], own)
     if case.model == RELAXATION:
         if state.fresh:
             state.lagging = lag64(gain, case.onset, case.tau) > 0.0
@@ -474,8 +489,8 @@ def stage_output(case: Case, graph: Graph, state: State, evaluation: Evaluation)
         else:
             if abs(gain) >= 1.0:
                 return False
-            state.lagged = fixed(evaluation, graph, case.kappa)
-            evaluation.kappa = case.kappa
+            state.lagged = fixed(evaluation, graph, own)
+            evaluation.kappa = own
             evaluation.stage_with(state.lagged)
     elif case.model == DX7:
         mean = (state.lagged[0] + state.before[0]) / 2
@@ -488,12 +503,12 @@ def stage_output(case: Case, graph: Graph, state: State, evaluation: Evaluation)
         state.lagged = evaluation.outputs[to]
     else:
         magnitude = abs(gain)
-        kappa = finite(case.kappa * (case.clamp / magnitude)) if magnitude > case.clamp else case.kappa
+        kappa = finite(own * (case.clamp / magnitude)) if magnitude > case.clamp else own
         if abs(loop_gain(case, graph, lambda k: evaluation.values(k)[1], kappa)) >= 1.0:
             return False
         state.lagged = fixed(evaluation, graph, kappa)
         evaluation.stage_with(state.lagged)
-        evaluation.kappa = case.kappa
+        evaluation.kappa = own
     state.fresh = False
     return True
 
@@ -502,7 +517,7 @@ def output(case: Case, graph: Graph, state: State, n: int) -> tuple[dict, tuple[
     """The operators' outputs at sample n's instant, after its events, and the carriers' sum; none where
     a delay-free solution of a loop might not be unique."""
     t = float(n)
-    evaluation = Evaluation(graph, lambda k: case.laws[k].at(t, n), case.kappa)
+    evaluation = Evaluation(graph, lambda k: case.laws[k].at(t, n), case.kappa_at(t))
     if graph.stage and not stage_output(case, graph, state, evaluation):
         return None
     for k in graph.rest:
@@ -520,6 +535,28 @@ def double_double(value: mpmath.mpf) -> list[float]:
     return [hi, float(value - mpmath.mpf(hi))]
 
 
+def kappa_of(feedback: float) -> float:
+    """FB's kappa of MATH §9.1 in binary64."""
+    if feedback < 0:
+        return feedback / 128
+    whole = math.floor(feedback)
+    low = 0.0 if whole <= 0 else 2.0 ** (whole - 8)
+    high = 2.0 ** (whole + 1 - 8)
+    return low + (feedback - whole) * (high - low)
+
+
+def draw_way(randoms: Iterator[int], algorithms: list, number: int) -> Case:
+    """A case with a feedback whose kappa goes to its own from another over some samples, one that ends before
+    the case's last sample in two of three."""
+    while True:
+        case = draw_case(randoms, algorithms, number)
+        case.samples = max(case.samples, 4)
+        start = kappa_of(uniform(randoms, -1.0, 7.5))
+        case.way = (start, uniform(randoms, 0.7, 1.5 * case.samples))
+        if case.feedback:
+            return case
+
+
 def draw_case(randoms: Iterator[int], algorithms: list, number: int) -> Case:
     """A case drawn at random: an algorithm, its feedback, a model and the operators' laws; past the
     first GENERAL cases, which take the 32 algorithms in turn, the loops of algorithms 4 and 6."""
@@ -529,13 +566,7 @@ def draw_case(randoms: Iterator[int], algorithms: list, number: int) -> Case:
     fb = uniform(randoms, -1.0, 7.5) if next(randoms) % 4 else float(next(randoms) % 8)
     kappa = 0.0
     if feedback:
-        if fb < 0:
-            kappa = fb / 128
-        else:
-            whole = math.floor(fb)
-            low = 0.0 if whole <= 0 else 2.0 ** (whole - 8)
-            high = 2.0 ** (whole + 1 - 8)
-            kappa = low + (fb - whole) * (high - low)
+        kappa = kappa_of(fb)
         if kappa == 0.0:
             feedback = False
     looped = algorithm in (3, 5)
@@ -605,8 +636,8 @@ def main() -> None:
     lines = [HEADER.rstrip("\n")]
     written = 0
     number = 0
-    while written < CASES:
-        case = draw_case(randoms, algorithms, number)
+    while written < CASES + WAYS:
+        case = (draw_case if written < CASES else draw_way)(randoms, algorithms, number)
         number += 1
         rows = run(case, algorithms)
         if rows is None:
@@ -627,6 +658,8 @@ def main() -> None:
         for law in case.laws:
             head += law.numbers()
         lines.append("case " + " ".join(f"{to_bits(x):016x}" for x in head))
+        if case.way is not None:
+            lines.append("way " + " ".join(f"{to_bits(x):016x}" for x in case.way))
         lines += ["sample " + " ".join(f"{to_bits(x):016x}" for x in row) for row in rows]
         written += 1
     OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")

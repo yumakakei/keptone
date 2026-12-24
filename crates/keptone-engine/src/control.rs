@@ -34,7 +34,7 @@ use crate::jet::Jet;
 use crate::steps::{between, lerp, scale_value};
 
 /// The saturation of the firmware's sums of depths, 255/256 (MATH §7.1).
-const SATURATION: f64 = 255.0 / 256.0;
+pub(crate) const SATURATION: f64 = 255.0 / 256.0;
 
 /// pmstab of MATH §2.4, the pitch's sensitivity in 1/256 octave at PMS 0 to 7
 /// \[MSFA `pitchmodsenstab`; AJXS-ROM\].
@@ -104,6 +104,18 @@ impl Limited {
     }
 }
 
+impl Limited {
+    /// The slope of the first evaluation past a limit or before it, of the two
+    /// evaluations' slopes at the limit's input: before it the first's own, and past it
+    /// that of the bound with what the two differ by (MATH §0.7).
+    ///
+    /// Past it the difference and the sum round within u of themselves each.
+    #[must_use]
+    pub fn slope(self, bound: f64, past: bool) -> f64 {
+        if past { passed(bound, self) } else { self.value }
+    }
+}
+
 /// The first evaluation at a limit: the second's value there plus the
 /// difference between the two evaluations at the limit's input, exactly the
 /// second's where the two agree, the difference then 0, and otherwise within
@@ -144,81 +156,31 @@ pub fn controllers(sources: &[Source]) -> Limited {
     Limited { value, on_scale }.at_most(SATURATION)
 }
 
-/// D of MATH §2.4 or a of §7.2, the depth of the LFO's modulation of the pitch
-/// or of the amplitude: the [`depth`] of PMD or AMD times the fade w of the
-/// LFO's delay, added to the depth of the controllers assigned to the
-/// destination ([`controllers`]), and saturating at 255/256, a limit of the
-/// instrument that a depth or a range beyond its scale passes (MATH §0.7).
+/// What D of MATH §2.4 or a of §7.2 is before its limit, in both evaluations: the
+/// [`depth`] of PMD or AMD times the fade w of the LFO's delay, added to the depth of
+/// the controllers assigned to the destination ([`controllers`]). It is linear in the
+/// two, so that of their slopes in time it gives its own.
 ///
-/// Each evaluation, d·w + c in a fused step, c the controllers' depth, is
-/// within |w|e + u|d·w + c| of its exact value at the depth's error e, beside
-/// the error of the controllers' depth; the limit adds as in [`controllers`].
+/// Each evaluation, d·w + c in a fused step, c the controllers' depth, is within
+/// |w|e + u|d·w + c| of its exact value at the depth's error e, beside the error of the
+/// controllers' depth.
+#[must_use]
+pub fn swell(depth_parameter: f64, fade: f64, controllers: Limited) -> Limited {
+    Limited {
+        value: finite(depth(depth_parameter).mul_add(fade, controllers.value)),
+        on_scale: finite(depth(depth_parameter.clamp(0.0, 99.0)).mul_add(fade, controllers.on_scale)),
+    }
+}
+
+/// D of MATH §2.4 or a of §7.2, the depth of the LFO's modulation of the pitch
+/// or of the amplitude: the depth parameter's and the controllers' ([`swell`]),
+/// saturating at 255/256, a limit of the instrument that a depth or a range beyond its
+/// scale passes (MATH §0.7).
+///
+/// Each evaluation within the bound of [`swell`]; the limit adds as in [`controllers`].
 #[must_use]
 pub fn modulation(depth_parameter: f64, fade: f64, controllers: Limited) -> Limited {
-    let value = finite(depth(depth_parameter).mul_add(fade, controllers.value));
-    let on_scale = finite(depth(depth_parameter.clamp(0.0, 99.0)).mul_add(fade, controllers.on_scale));
-    Limited { value, on_scale }.at_most(SATURATION)
-}
-
-/// The slope in the fade w of [`modulation`]'s first evaluation, D, at a fade
-/// (MATH §0.7, §6.4): the [`depth`] of the depth parameter, d₁, while the
-/// second evaluation lies below 255/256, and d₁ − d₂ once it saturates there,
-/// d₂ the depth at the scale's nearer end, the part beyond the scale passing
-/// the limit; at the saturating fade itself the slope above it. The
-/// controllers' depth, which no fade moves, adds nothing. The difference
-/// rounds within u of itself, beside the depths' own errors.
-#[must_use]
-pub fn modulation_slope(depth_parameter: f64, fade: f64, controllers: Limited) -> f64 {
-    let full = depth(depth_parameter);
-    if modulation(depth_parameter, fade, controllers).on_scale >= SATURATION {
-        finite(full - depth(depth_parameter.clamp(0.0, 99.0)))
-    } else {
-        full
-    }
-}
-
-/// The fade w of the LFO's delay at which the second evaluation of
-/// [`modulation`] reaches 255/256 and saturates, the corner of the depth that
-/// a rising fade moves (MATH §2.5): (255/256 − c₂)/d₂, c₂ the second
-/// evaluation of the controllers' depth and d₂ the [`depth`] of the depth
-/// parameter at its scale's nearer end; none where that lies outside (0, 1),
-/// where no fade of a rise reaches it, or where d₂ is 0.
-///
-/// The difference and the quotient round within u each: the fade lies within
-/// 2u of the exact one relatively, beside d₂'s relative error, which
-/// [`depth`] documents. The depth is continuous there, so that a part of the
-/// pitch split near the corner errs by the second order of the distance.
-#[must_use]
-pub fn saturating_fade(depth_parameter: f64, controllers: Limited) -> Option<f64> {
-    let slope = depth(depth_parameter.clamp(0.0, 99.0));
-    if slope <= 0.0 {
-        return None;
-    }
-    let fade = finite(SATURATION - controllers.on_scale) / slope;
-    (fade > 0.0 && fade < 1.0).then_some(fade)
-}
-
-/// The fade w of the LFO's delay at which the second evaluation of the depth
-/// of the amplitude modulation ([`modulation`]) meets the room that the EG
-/// bias leaves it, 255/256 − b₂ ([`kept`]), the corner of the depth that the
-/// operator keeps, which a rising fade moves (MATH §7.2, §10.10):
-/// (255/256 − b₂ − c₂)/d₂, c₂ the controllers' depth's second evaluation and
-/// d₂ the [`depth`] of the depth parameter at its scale's nearer end; none
-/// where that lies outside (0, 1), where no fade of a rise reaches it, or
-/// where d₂ is 0. As [`saturating_fade`] finds the saturation at 255/256,
-/// which the room never passes, b₂ being 0 at least.
-///
-/// The room, the difference and the quotient round within u each: the fade
-/// lies within 3u of the exact one relatively, beside d₂'s relative error.
-#[must_use]
-pub fn meeting_fade(depth_parameter: f64, controllers: Limited, bias: Limited) -> Option<f64> {
-    let slope = depth(depth_parameter.clamp(0.0, 99.0));
-    if slope <= 0.0 {
-        return None;
-    }
-    let room = finite(SATURATION - bias.on_scale);
-    let fade = finite(room - controllers.on_scale) / slope;
-    (fade > 0.0 && fade < 1.0).then_some(fade)
+    swell(depth_parameter, fade, controllers).at_most(SATURATION)
 }
 
 /// b of MATH §7.1, the EG bias of the controllers assigned to it
@@ -379,35 +341,35 @@ pub fn lowering(max_steps: f64, sensitivity: f64, kept: f64) -> f64 {
 
 /// ΔT of MATH §7.2 as a jet in time on a side of an instant (§10.10), in steps,
 /// steps a sample and steps a sample squared: its value as [`lowering`] gives
-/// it at the LFO's wave ℓ and fade w there, and its slope and curvature from
-/// theirs, `wave` ℓ, ℓ′ and ℓ″ and `fade` w and w′, the fade moving w on a
-/// line: ΔT′ = −S·r′/(r ln 2) and ΔT″ = −S·(r″/r − (r′/r)²)/ln 2, S = Aₘₐₓα/8,
-/// r′ = −M′h + Mℓ′/2 and r″ = M′ℓ′ + Mℓ″/2, h = (1 − ℓ)/2 and M the depth as
-/// [`kept`] holds it within the room that the bias leaves. M′ is d₁w′ below
-/// the corner at which the depth's second evaluation meets that room, and
-/// (d₁ − d₂)w′ from there (MATH §0.7), d₁ the [`depth`] of the depth parameter
-/// and d₂ its depth at its scale's nearer end, so that on the scales the depth
-/// holds still beyond the corner; `above` chooses the side of that corner at
-/// the corner itself, where the second evaluation meets the room within its
-/// rounding. Where r is 0 or less, or S is 0, or neither the depth nor the
-/// wave moves r, ΔT holds its value there.
+/// it at the LFO's wave ℓ and fade w and at the controllers' depth c and bias b
+/// there, and its slope and curvature from theirs, `wave` ℓ, ℓ′ and ℓ″, `fade` w
+/// and w′, and `controllers` and `bias` each with its slope, the last three moving on
+/// lines: ΔT′ = −S·r′/(r ln 2) and ΔT″ = −S·(r″/r − (r′/r)²)/ln 2, S = Aₘₐₓα/8,
+/// r′ = Mℓ′/2 − M′h − b′ and r″ = M′ℓ′ + Mℓ″/2, h = (1 − ℓ)/2 and M the depth as
+/// [`kept`] holds it within the room that the bias leaves. M′ is a₁′ = d₁w′ + c₁′
+/// below the corner at which the depth's second evaluation meets that room, and
+/// a₁′ − a₂′ − b₂′ past it (MATH §0.7, [`Limited::slope`]), a₁ and a₂ the depth's two
+/// evaluations ([`swell`]), so that on the scales the depth then follows the room;
+/// `past` says on which side of that corner the instant's side lies. Where r is 0 or
+/// less, or S is 0, or nothing moves r, ΔT holds its value there.
 ///
 /// The value within [`lowering`]'s bound, beside the error e(r) of r, which
 /// [`kept`] documents and which moves it by S·e(r)/(r ln 2). M within the
 /// errors of the depth's two evaluations ([`modulation`]) and u of the room,
-/// their difference and itself; M′ within |w′| times the depths' errors
-/// ([`depth`]) and u of their difference, and u of itself; h within u of
-/// itself. r′ and r″ each within u of each of their terms, those terms'
-/// factors' errors and u of themselves; their quotients by r within u of
+/// their difference and itself; M′ within the errors of a₁′ and a₂′ ([`swell`]) and u of
+/// their difference, and u of itself; h within u of itself. r′ and r″ each within u of
+/// each of their terms, those terms' factors' errors, u of the partial sum and u of
+/// themselves; their quotients by r within u of
 /// themselves and the errors of r′, r″ and r over r; S/ln 2 within 2.5u of
 /// itself, S's rounding, log₂ e's and the product's; and the slope, q₁²,
 /// q₂ − q₁² and the curvature within u of themselves each.
 #[must_use]
 pub fn lowering_jet(
     (max_steps, sensitivity): (f64, f64),
-    (depth_parameter, controllers, bias): (f64, Limited, Limited),
+    depth_parameter: f64,
+    ([controllers, controllers_slope], [bias, bias_slope]): ([Limited; 2], [Limited; 2]),
     (wave, fade): ([f64; 3], [f64; 2]),
-    above: Option<bool>,
+    past: bool,
 ) -> Jet {
     let modulated = modulation(depth_parameter, fade[0], controllers);
     let kept = kept(bias, modulated, wave[0]);
@@ -419,18 +381,13 @@ pub fn lowering_jet(
     let room = finite(SATURATION - bias.on_scale);
     let held = modulated.on_scale.at_most(room);
     let depth_now = finite(held + finite(modulated.value - modulated.on_scale));
-    let first = depth(depth_parameter);
-    let rate = if above.unwrap_or(modulated.on_scale >= room) {
-        finite(first - depth(depth_parameter.clamp(0.0, 99.0)))
-    } else {
-        first
-    };
-    let moving = finite(rate * fade[1]);
-    if moving == 0.0 && (depth_now == 0.0 || (wave[1] == 0.0 && wave[2] == 0.0)) {
+    let moving = swell(depth_parameter, fade[1], controllers_slope).slope(-bias_slope.on_scale, past);
+    if moving == 0.0 && bias_slope.value == 0.0 && (depth_now == 0.0 || (wave[1] == 0.0 && wave[2] == 0.0)) {
         return Jet::constant(value);
     }
     let half = (1.0 - wave[0]) / 2.0;
     let slope = finite(finite(depth_now * wave[1]) / 2.0 - finite(moving * half));
+    let slope = finite(slope - bias_slope.value);
     let curvature = finite(finite(moving * wave[1]) + finite(depth_now * wave[2]) / 2.0);
     let (first_ratio, second_ratio) = (finite(slope / kept), finite(curvature / kept));
     let logarithmic = finite(scale * LOG2_E);

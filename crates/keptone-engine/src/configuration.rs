@@ -271,20 +271,18 @@ fn normalization(settings: &Settings) -> Normalization {
 }
 
 /// The first setting, in MATH §17's order, whose value the engine does not
-/// compute yet (DESIGN §16): each of these five must have one of the values that
+/// compute yet (DESIGN §16): each of these four must have one of the values that
 /// it computes, `tuning.modulation` `pitch` under a tuning of Scala's files alone, since
-/// under 12-TET its two values are the same, and `control.glide_s` 0 until the engine
-/// moves the controllers' positions in lines (MATH §7.1).
+/// under 12-TET its two values are the same.
 fn refused(settings: &Settings) -> Option<Refusal> {
     let sources = [Value::Choice(0), Value::Choice(1)];
     let scala = value(settings, "tuning.source") == sources[1];
     let modulations = [Value::Choice(0), Value::Choice(1)];
-    let computed: [(&'static str, &[Value]); 5] = [
+    let computed: [(&'static str, &[Value]); 4] = [
         ("tuning.source", &sources),
         ("tuning.modulation", &modulations[..if scala { 1 } else { 2 }]),
         ("graph.operators", &[Value::Integer(6)]),
         ("adaa.order", &[Value::Choice(0)]),
-        ("control.glide_s", &[Value::Number(0.0)]),
     ];
     computed.into_iter().find_map(|(name, computed)| {
         let value = value(settings, name);
@@ -453,8 +451,7 @@ pub struct Configuration {
     pub end_db: f64,
     /// `param.level_glide_s`.
     pub level_glide_s: f64,
-    /// `control.glide_s`, 0 until the engine moves every controller's position in lines
-    /// ([`Configuration::new`]).
+    /// `control.glide_s`.
     pub control_glide_s: f64,
     /// `scaling.key`.
     pub scaling_key: ScalingKey,
@@ -515,8 +512,8 @@ impl Configuration {
     /// The configuration of a host rate and a set of settings, or the reason it
     /// is refused: a host rate that is not finite and above 0; the first in
     /// MATH §17's order of `tuning.source = mts-esp`, `tuning.modulation = keys` under
-    /// `tuning.source = scala`, `graph.operators` other than 6, `adaa.order` above 0 and
-    /// `control.glide_s` above 0, whose values the engine does not compute yet
+    /// `tuning.source = scala`, `graph.operators` other than 6 and `adaa.order` above 0,
+    /// whose values the engine does not compute yet
     /// (DESIGN §16); and, where `engine.oversampling` is above 1,
     /// `output.passband_hz` at or above half the host's rate, which leaves the
     /// last decimator no transition (MATH §11.2).
@@ -568,7 +565,7 @@ impl Configuration {
             envelope: envelope(settings, sample_rate),
             end_db: number(settings, "eg.end_db", -200.0),
             level_glide_s: number(settings, "param.level_glide_s", 0.002),
-            control_glide_s: number(settings, "control.glide_s", 0.0),
+            control_glide_s: number(settings, "control.glide_s", 0.01),
             scaling_key: match choice(settings, "scaling.key") {
                 0 => ScalingKey::Key,
                 1 => ScalingKey::OnsetPitch,

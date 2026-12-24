@@ -400,26 +400,17 @@ fn a_bank_s_voice_and_a_state_s_parts_play() {
         read(&rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"]))).channels,
         1
     );
-    // A state's `adaa.order` or `control.glide_s` above 0, which the engine
-    // refuses, is taken at 0, the one value of it that the engine computes
-    // (DESIGN §11.5).
-    for (name, value) in [
-        ("adaa.order", Value::Choice(2)),
-        ("control.glide_s", Value::Number(0.01)),
-    ] {
-        let mut refused = State::new();
-        refused.parts_mut()[0].patch.voice = voice();
-        let number = settings::number_of(name).expect("a setting");
-        assert!(refused.set_setting(number, value));
-        let text = state::write(&refused);
-        assert!(
-            alike(
-                &rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"])),
-                &of_state
-            ),
-            "{name}"
-        );
-    }
+    // A state's `adaa.order` above 0, which the engine refuses, is taken at 0, the one value
+    // of it that the engine computes (DESIGN §11.5).
+    let mut refused = State::new();
+    refused.parts_mut()[0].patch.voice = voice();
+    let number = settings::number_of("adaa.order").expect("a setting");
+    assert!(refused.set_setting(number, Value::Choice(2)));
+    let text = state::write(&refused);
+    assert!(alike(
+        &rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"])),
+        &of_state
+    ));
 }
 
 #[test]
@@ -467,13 +458,6 @@ fn what_cannot_render_is_refused() {
         refused(&["--set", "adaa.order=1"]),
         Some(Error::Refused(keptone_engine::configuration::Refusal::Setting {
             name: "adaa.order",
-            ..
-        }))
-    ));
-    assert!(matches!(
-        refused(&["--set", "control.glide_s=0.01"]),
-        Some(Error::Refused(keptone_engine::configuration::Refusal::Setting {
-            name: "control.glide_s",
             ..
         }))
     ));

@@ -58,6 +58,9 @@
 //! - [`pitch`]: the laws of pitch and frequency, from the key after
 //!   transposition and 12-TET to an operator's ratio, detune and fixed pitch,
 //!   and in [`pitch::phase`] the phase that the frequency advances;
+//! - [`positions`]: the controllers' positions on their way from one value to
+//!   the next, and what they give a voice meanwhile: the depths of the LFO's
+//!   modulations, the EG bias, the bend and the per-note pitch;
 //! - [`random`]: the random source, `SplitMix64` read at counters, and a part's
 //!   streams;
 //! - [`resample`]: a part's decimators, the halfband stages that take its sum
@@ -90,6 +93,7 @@ pub mod peg;
 pub mod pieces;
 pub mod pitch;
 pub mod portamento;
+pub mod positions;
 pub mod random;
 pub mod resample;
 pub mod slide;

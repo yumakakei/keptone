@@ -31,6 +31,7 @@ use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::pitch::{FixedDetune, TransposeOctave, fixed_pitch, ratio};
 use keptone_engine::portamento;
+use keptone_engine::time::Instant;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::Function;
 use keptone_model::graph::{Graph, Kind};
@@ -334,8 +335,6 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         ("graph.operators", Value::Integer(7)),
         ("adaa.order", Value::Choice(1)),
         ("adaa.order", Value::Choice(2)),
-        ("control.glide_s", Value::Number(f64::MIN_POSITIVE)),
-        ("control.glide_s", Value::Number(0.01)),
     ] {
         let mut refused = settings();
         assert!(set(&mut refused, name, value), "{name}");
@@ -430,7 +429,7 @@ fn the_voice_init_compiles_as_the_laws_take_it() {
         to: 5,
         kappa: 0.0,
     };
-    assert_eq!(compiled.plan.feedback_edges().collect::<Vec<_>>(), [own]);
+    assert_eq!(compiled.plan.feedback_edges(Instant::at(0)).collect::<Vec<_>>(), [own]);
     assert_eq!(compiled.pitch_envelope.rates, [99.0; 4]);
     assert_eq!(compiled.pitch_envelope.levels, [50.0; 4]);
     assert_eq!(compiled.lfo.speed, 35.0);
@@ -649,7 +648,7 @@ fn the_feedback_edges_and_the_loops_compile() {
             patch.voice.feedback = value(fb);
             let compiled = CompiledPatch::new(&patch, &Function::initial(), &configuration);
             // A feedback edge at every FB, κ 0 at FB 0 (MATH §8.1).
-            let feedback: Vec<FeedbackEdge> = compiled.plan.feedback_edges().collect();
+            let feedback: Vec<FeedbackEdge> = compiled.plan.feedback_edges(Instant::at(0)).collect();
             let [edge] = feedback[..] else {
                 panic!("algorithm {number}, FB {fb}: {feedback:?}");
             };
@@ -675,7 +674,11 @@ fn the_feedback_edges_and_the_loops_compile() {
     // A negative FB inverts the feedback (MATH §9.1).
     patch.voice.feedback = value(-1.0);
     let compiled = CompiledPatch::new(&patch, &Function::initial(), &configuration);
-    let kappas: Vec<f64> = compiled.plan.feedback_edges().map(|edge| edge.kappa).collect();
+    let kappas: Vec<f64> = compiled
+        .plan
+        .feedback_edges(Instant::at(0))
+        .map(|edge| edge.kappa)
+        .collect();
     assert_eq!(kappas, [-1.0 / 128.0]);
 }
 

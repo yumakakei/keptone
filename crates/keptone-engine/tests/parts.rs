@@ -28,6 +28,7 @@ use keptone_engine::configuration::Configuration;
 use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Jump, Memory, Plan, Recorded};
+use keptone_engine::time::Instant;
 use keptone_math::MinMax;
 use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::settings::{self, Settings, Value};
@@ -218,7 +219,14 @@ fn a_kernel_averages_a_gain_that_jumps_as_its_integral() {
                 let n = usize::try_from(sample(j)).expect("a sample");
                 if operator == k { &table[n] } else { &[] }
             };
-            plan.averaged(&mut memory, recorded, jumps, &feedback, None, &mut outputs[..operators]);
+            plan.averaged(
+                &mut memory,
+                (Instant::at(0), recorded),
+                jumps,
+                &feedback,
+                None,
+                &mut outputs[..operators],
+            );
             if let Some(row) = tone.iter().find(|row| row[3].to_bits() == m.to_bits())
                 && m >= 2.0
             {
@@ -375,7 +383,14 @@ fn a_self_loop_s_kernel_averages_its_gain_s_jumps_as_its_integral() {
                 let n = usize::try_from(sample(j)).expect("a sample");
                 if operator == k { &table[n] } else { &[] }
             };
-            plan.averaged(&mut memory, recorded, jumps, &feedback, None, &mut outputs[..operators]);
+            plan.averaged(
+                &mut memory,
+                (Instant::at(0), recorded),
+                jumps,
+                &feedback,
+                None,
+                &mut outputs[..operators],
+            );
             if let Some(row) = tone.iter().find(|row| row[4].to_bits() == m.to_bits())
                 && m >= 2.0
             {

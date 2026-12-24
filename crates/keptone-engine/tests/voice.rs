@@ -36,6 +36,7 @@ use keptone_engine::peg::{self, PitchEnvelope};
 use keptone_engine::pieces::{self, Keys, Parts, Portamento, Signals, advance};
 use keptone_engine::pitch::detune;
 use keptone_engine::pitch::{TwelveTet, transposed_key};
+use keptone_engine::positions::{Depths, Ways};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::{Place, Tuning};
@@ -55,8 +56,8 @@ const U: f64 = f64::EPSILON / 2.0;
 const RATE: f64 = 48_000.0;
 
 /// Settings at their defaults but for point samples at the host's rate, with
-/// neither the band-limited form's series nor the discontinuities' residuals, and
-/// for some changes.
+/// neither the band-limited form's series nor the discontinuities' residuals, for
+/// positions that are there at once, and for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     let plain = [
@@ -64,6 +65,7 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
         ("adaa.order", Value::Choice(0)),
         ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
+        ("control.glide_s", Value::Number(0.0)),
     ];
     for &(name, value) in plain.iter().chain(changes) {
         assert!(
@@ -113,9 +115,7 @@ struct Rig {
     note_shift: f64,
     bend: f64,
     master_tune: f64,
-    pitch_controllers: Limited,
-    amplitude_controllers: Limited,
-    bias: Limited,
+    depths: Depths,
 }
 
 impl Rig {
@@ -134,9 +134,7 @@ impl Rig {
             note_shift: 0.0,
             bend: 0.0,
             master_tune: 0.0,
-            pitch_controllers: NONE,
-            amplitude_controllers: NONE,
-            bias: NONE,
+            depths: Depths::NONE,
         }
     }
 
@@ -150,9 +148,8 @@ impl Rig {
             series: None,
             lfo: &self.lfo,
             note_shift: self.note_shift,
-            pitch_controllers: self.pitch_controllers,
-            amplitude_controllers: self.amplitude_controllers,
-            bias: self.bias,
+            depths: self.depths,
+            ways: Ways::STILL,
             bend: self.bend,
             master_tune: self.master_tune,
             streams: self.streams,
@@ -405,7 +402,7 @@ enum RatesKey {
 /// here, and the LFO's pitch, and the bend.
 fn pitch_key(rig: &Rig, base: f64, at: Instant, envelope: PitchEnvelope) -> f64 {
     let patch = &rig.patch;
-    let depth = modulation(patch.lfo.pitch_depth, rig.lfo.fade(at), rig.pitch_controllers).value;
+    let depth = modulation(patch.lfo.pitch_depth, rig.lfo.fade(at), rig.depths.pitch).value;
     let lfo = (patch.pitch_sensitivity * depth) * rig.lfo.wave(at, patch.lfo.wave);
     12.0_f64.mul_add((envelope.level(at) + 0.0) + lfo, base) + rig.bend
 }
@@ -480,7 +477,9 @@ impl Driven {
                     wave: patch.lfo.wave,
                     sensitivity: patch.pitch_sensitivity,
                     depth: patch.lfo.pitch_depth,
-                    controllers: rig.pitch_controllers,
+                    tremolo: None,
+                    controllers: rig.depths,
+                    hands: None,
                     sample_rate: RATE,
                     highest: base / 12.0,
                 };
@@ -744,8 +743,8 @@ fn modulation_follows(rig: &Rig, voice: &mut Voice, from: u64, to: u64, lfo: imp
         let at = Instant::at(n);
         let probe = voice.probe(0, at, &context).expect("a probe");
         let (fade, wave) = lfo(at);
-        let depth = modulation(patch.lfo.amplitude_depth, fade, rig.amplitude_controllers);
-        let kept = kept(rig.bias, depth, wave);
+        let depth = modulation(patch.lfo.amplitude_depth, fade, rig.depths.amplitude);
+        let kept = kept(rig.depths.bias, depth, wave);
         let lowered = lowering(rig.configuration.am_max_steps, amplitude_sensitivity(3.0), kept);
         let expected = gain(probe.level.expect("a level") - lowered);
         assert!((probe.gain - expected).abs() <= 2e-9 * expected, "sample {n}");
@@ -757,11 +756,11 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
     let note = note(64.0, 100.0, 0.0);
     // The part's LFO.
     let mut rig = Rig::new(&[], &modulated(0.0, Wave::Triangle, true));
-    rig.amplitude_controllers = Limited {
+    rig.depths.amplitude = Limited {
         value: 0.1,
         on_scale: 0.1,
     };
-    rig.bias = Limited {
+    rig.depths.bias = Limited {
         value: 0.2,
         on_scale: 0.2,
     };
@@ -1048,7 +1047,9 @@ fn within_follows(
                 wave: patch.lfo.wave,
                 sensitivity: patch.pitch_sensitivity,
                 depth: patch.lfo.pitch_depth,
-                controllers: NONE,
+                tremolo: None,
+                controllers: Depths::NONE,
+                hands: None,
                 sample_rate: RATE,
                 // The LFO's speeds here hold no whole periods in a sample,
                 // so that the operators' highest constant decides nothing.
@@ -1295,7 +1296,9 @@ fn the_pitch_follows_the_lfo_that_the_voice_follows() {
                 wave,
                 sensitivity: rig.patch.pitch_sensitivity,
                 depth: rig.patch.lfo.pitch_depth,
-                controllers: NONE,
+                tremolo: None,
+                controllers: Depths::NONE,
+                hands: None,
                 sample_rate: RATE,
                 // The LFO's speeds here hold no whole periods in a sample,
                 // so that the operators' highest constant decides nothing.
@@ -1382,7 +1385,9 @@ fn whole_periods_wait_for_the_highest_constant_of_the_voice() {
             wave: Wave::Triangle,
             sensitivity: rig.patch.pitch_sensitivity,
             depth: rig.patch.lfo.pitch_depth,
-            controllers: NONE,
+            tremolo: None,
+            controllers: Depths::NONE,
+            hands: None,
             sample_rate: RATE,
             highest,
         };

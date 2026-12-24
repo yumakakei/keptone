@@ -1221,11 +1221,8 @@ fn a_tuning_comes_with_the_first_sample() {
         Processor::new(&Settings::new(), RATE, values(vec![part.clone()]), Some(lower)).expect("a processor");
     let (given, _) = render(&mut processor, &[(0, on(60, None))], 2000, 200);
     let equal = engine(&part, &[(0, starts(60))], &[], 2000);
-    let octave = Kind::PerNote {
-        notes: Notes::ALL,
-        keys: -12.0,
-    };
-    assert_one(&given, &engine(&part, &[(0, starts(60)), (0, octave)], &[], 2000));
+    let octave = Kind::MasterTune { cents: -1200.0 };
+    assert_one(&given, &engine(&part, &[(0, octave), (0, starts(60))], &[], 2000));
     assert!(differ(&given, &equal));
     // A reset keeps it, and so do new values that come without one; another takes its place.
     processor.reset();

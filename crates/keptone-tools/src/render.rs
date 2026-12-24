@@ -123,10 +123,7 @@ pub struct Options {
 /// The settings whose values the engine does not compute yet, at the values
 /// that it computes, which a render takes unless `--set` gives others
 /// (docs/DESIGN.md §16).
-pub const UNCOMPUTED: [(&str, Value); 2] = [
-    ("adaa.order", Value::Choice(0)),
-    ("control.glide_s", Value::Number(0.0)),
-];
+pub const UNCOMPUTED: [(&str, Value); 1] = [("adaa.order", Value::Choice(0))];
 
 /// The value that a text gives a setting: a switch's `true` or `false`, a
 /// choice's name, a number's binary64, `auto` for a number that MATH gives as

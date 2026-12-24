@@ -57,15 +57,16 @@ use keptone_model::part;
 use keptone_model::settings::Settings;
 
 use crate::binary64::{finite, floor_count, same};
-use crate::compile::{CompiledController, CompiledFunction, CompiledPart, CompiledPatch};
+use crate::compile::{CompiledFunction, CompiledPart, CompiledPatch};
 use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
-use crate::control::{self, Limited, Source};
+use crate::control;
 use crate::equaliser::Equaliser;
 use crate::jet::Jet;
 use crate::lfo::Lfo;
 use crate::pieces::{Portamento, copied};
 use crate::pitch::transposed_key;
 use crate::portamento::{Glide, Glissando, Unit};
+use crate::positions::{Depths, Way, Ways, movement, resting};
 use crate::random::Streams;
 use crate::resample::{Decimators, Design};
 use crate::time::Instant;
@@ -541,66 +542,9 @@ impl Ahead {
     }
 }
 
-/// What the controllers' positions give a voice (MATH §7.1).
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Depths {
-    /// The depth of the controllers assigned to the pitch.
-    pitch: Limited,
-    /// The depth of those assigned to the amplitude.
-    amplitude: Limited,
-    /// The EG bias of those assigned to it.
-    bias: Limited,
-}
-
-impl Depths {
-    /// No depth and no bias.
-    const NONE: Self = {
-        let none = Limited {
-            value: 0.0,
-            on_scale: 0.0,
-        };
-        Self {
-            pitch: none,
-            amplitude: none,
-            bias: none,
-        }
-    };
-
-    /// Those of the function data's ranges and assignments at the sums of a part's
-    /// positions and a note's own, each at most 1.
-    fn new(function: &CompiledFunction, part: &[f64; 4], own: &[f64; 4]) -> Self {
-        let assigned = |pick: fn(&CompiledController) -> bool| {
-            let mut sources = [Source {
-                position: 0.0,
-                range: 0.0,
-            }; 4];
-            let mut count = 0;
-            for ((controller, &part), &own) in function.controllers.iter().zip(part).zip(own) {
-                if pick(controller)
-                    && let Some(source) = sources.get_mut(count)
-                {
-                    *source = Source {
-                        position: finite(part + own).at_most(1.0),
-                        range: controller.range,
-                    };
-                    count += 1;
-                }
-            }
-            (sources, count)
-        };
-        let (pitch, pitches) = assigned(|controller| controller.pitch);
-        let (amplitude, amplitudes) = assigned(|controller| controller.amplitude);
-        let (bias, biases) = assigned(|controller| controller.eg_bias);
-        Self {
-            pitch: control::controllers(&pitch[..pitches]),
-            amplitude: control::controllers(&amplitude[..amplitudes]),
-            bias: control::bias(&bias[..biases]),
-        }
-    }
-}
-
 /// What a slot keeps of what its voice's note has of its own ([`Own`]), but for the
-/// per-note pitch and the volume, which the voice keeps.
+/// volume, which the voice keeps, and the per-note pitch to which it goes, which the voice
+/// has too.
 #[derive(Clone)]
 struct Kept {
     /// Room for the compiled patch that the note plays in the place of its part's, and the
@@ -609,9 +553,13 @@ struct Kept {
     /// Whether it plays one.
     plays: bool,
     /// Its own positions of the controllers.
-    positions: [f64; 4],
-    /// What they give with the part's, none where each of the note's is at rest and the
-    /// part's own is what the voice takes.
+    positions: [Way; 4],
+    /// Its per-note pitch in keys.
+    per_note: Way,
+    /// Where the last of these ways that do something comes to rest, none where each has.
+    moving: Option<Instant>,
+    /// What the positions give with the part's where they go, none where each of the note's
+    /// goes to 0 and the part's own is what the voice takes.
     depths: Option<Depths>,
 }
 
@@ -621,7 +569,9 @@ impl Kept {
         Self {
             patch,
             plays: false,
-            positions: [0.0; 4],
+            positions: [Way::still(0.0); 4],
+            per_note: Way::still(0.0),
+            moving: None,
             depths: None,
         }
     }
@@ -629,14 +579,50 @@ impl Kept {
     /// Takes it back to [`Kept::new`]'s.
     const fn reset(&mut self) {
         self.plays = false;
-        self.positions = [0.0; 4];
+        self.positions = [Way::still(0.0); 4];
+        self.per_note = Way::still(0.0);
+        self.moving = None;
         self.depths = None;
+    }
+
+    /// Takes the positions and the per-note pitch with which a note starts, or with which a
+    /// mono part goes on to it: each is there at once.
+    fn begin(&mut self, own: &Own<'_>) {
+        self.positions = own.positions.map(Way::still);
+        self.per_note = Way::still(own.keys);
+        self.moving = None;
     }
 
     /// What the slot's voice takes from its part.
     fn context<'c>(&'c self, part: &Context<'c>) -> Context<'c> {
         let patch = if self.plays { &self.patch } else { part.patch };
-        given(patch, self.depths, part)
+        self.given(patch, self.depths, part)
+    }
+
+    /// What a voice takes from its part under a patch, and under depths of its note's own
+    /// where it has them, its note's ways beside its part's.
+    fn given<'c>(&'c self, patch: &'c CompiledPatch, own: Option<Depths>, part: &Context<'c>) -> Context<'c> {
+        Context {
+            patch,
+            depths: own.unwrap_or(part.depths),
+            ways: Ways {
+                own: &self.positions,
+                per_note: &self.per_note,
+                moving: part.ways.moving || self.moving.is_some(),
+                ..part.ways
+            },
+            ..*part
+        }
+    }
+
+    /// Lets go of its ways where the last has come to rest by an instant.
+    fn rest(&mut self, at: Instant) {
+        self.moving = self.moving.filter(|&end| end > at);
+    }
+
+    /// Looks where the last of its ways comes to rest after an instant.
+    fn look(&mut self, function: &CompiledFunction, length: f64, at: Instant) {
+        self.moving = resting(function, (&self.positions, Some(&self.per_note)), length, at);
     }
 
     /// Takes the patch that a note has of its own, or none, the part's then being the one
@@ -646,29 +632,13 @@ impl Kept {
         self.plays = patch.is_some_and(|patch| self.patch.copy_from(patch));
     }
 
-    /// What the note's positions give with its part's as they are.
+    /// What the note's positions give with its part's where they go.
     fn summed(&self, controls: &Controls) -> Option<Depths> {
-        self.positions.iter().any(|&position| position != 0.0).then(|| {
+        self.positions.iter().any(|way| way.target() != 0.0).then(|| {
             let function = &controls.compiled.patch.function;
-            Depths::new(function, &controls.positions, &self.positions)
+            let [part, own] = [&controls.positions, &self.positions].map(|ways| ways.map(|way| way.target()));
+            Depths::new(function, &part, &own)
         })
-    }
-}
-
-/// What a voice takes from its part under a patch, and under depths of its note's own
-/// where it has them.
-fn given<'c>(patch: &'c CompiledPatch, own: Option<Depths>, part: &Context<'c>) -> Context<'c> {
-    let Depths { pitch, amplitude, bias } = own.unwrap_or(Depths {
-        pitch: part.pitch_controllers,
-        amplitude: part.amplitude_controllers,
-        bias: part.bias,
-    });
-    Context {
-        patch,
-        pitch_controllers: pitch,
-        amplitude_controllers: amplitude,
-        bias,
-        ..*part
     }
 }
 
@@ -679,6 +649,8 @@ impl core::fmt::Debug for Kept {
             .debug_struct("Kept")
             .field("patch", &self.plays.then_some(&self.patch))
             .field("positions", &self.positions)
+            .field("per_note", &self.per_note)
+            .field("moving", &self.moving)
             .field("depths", &self.depths)
             .finish()
     }
@@ -766,7 +738,7 @@ impl Slot {
         (new, controls): (&Context<'_>, &Controls),
     ) {
         let depths = self.kept.summed(controls);
-        let given = given(patch.unwrap_or(new.patch), depths, new);
+        let given = self.kept.given(patch.unwrap_or(new.patch), depths, new);
         self.voice.change(at, &self.kept.context(old), &given);
         self.kept.take(patch);
         self.kept.depths = depths;
@@ -778,17 +750,18 @@ impl Slot {
         let Self { voice, kept, .. } = self;
         let depths = kept.summed(controls);
         let patch = if kept.plays { &kept.patch } else { new.patch };
-        voice.change(at, &kept.context(old), &given(patch, depths, new));
+        voice.change(at, &kept.context(old), &kept.given(patch, depths, new));
         kept.depths = depths;
     }
 
     /// Takes the depths that its note's own positions give with its part's, a change of
-    /// which ends what its voice has kept from one sample to the next.
+    /// which ends what its voice has kept from one sample to the next, as a way of the note's
+    /// does.
     fn settle(&mut self, controls: &Controls) {
         let depths = self.kept.summed(controls);
         let [before, after] = [self.kept.depths, depths].map(|own| own.unwrap_or(controls.depths));
         self.kept.depths = depths;
-        if after != before {
+        if after != before || self.kept.moving.is_some() {
             self.voice.unsettle();
         }
     }
@@ -901,10 +874,12 @@ impl Slot {
 struct Given {
     /// Its LFO (MATH §6.5).
     lfo: Lfo,
-    /// What its controllers give (MATH §7.1).
+    /// What its controllers give where they go (MATH §7.1).
     depths: Depths,
-    /// The bend in keys (MATH §2.4).
+    /// The bend in keys where it goes (MATH §2.4).
     bend: f64,
+    /// The ways of its controllers and of its bend, where one that does something moves.
+    ways: Option<([Way; 4], Way)>,
 }
 
 /// What a part keeps beside its slots: its compiled part, its LFO and its
@@ -924,13 +899,15 @@ struct Controls {
     /// Its random streams (MATH §6.3).
     streams: Streams,
     /// The controllers' positions, in the function data's order.
-    positions: [f64; 4],
-    /// What they give (MATH §7.1).
+    positions: [Way; 4],
+    /// What they give where they go (MATH §7.1).
     depths: Depths,
     /// The bend's position.
-    position: f64,
-    /// The bend in keys (MATH §2.4).
+    position: Way,
+    /// The bend in keys where it goes (MATH §2.4).
     bend: f64,
+    /// Where the last of these ways that do something comes to rest, none where each has.
+    moving: Option<Instant>,
     /// Whether its sustain pedal is pressed.
     sustain: bool,
     /// The slot that it gave last.
@@ -962,14 +939,16 @@ impl Controls {
                 lfo,
                 depths: Depths::NONE,
                 bend: 0.0,
+                ways: None,
             },
             lfo,
             compiled,
             streams,
-            positions: [0.0; 4],
+            positions: [Way::still(0.0); 4],
             depths: Depths::NONE,
-            position: 0.0,
+            position: Way::still(0.0),
             bend: 0.0,
+            moving: None,
             sustain: false,
             last: None,
             notes: 0,
@@ -992,6 +971,7 @@ impl Controls {
             streams,
             positions,
             position,
+            moving,
             sustain,
             last,
             notes,
@@ -1009,8 +989,9 @@ impl Controls {
             0,
         );
         *changes = 0;
-        *positions = [0.0; 4];
-        *position = 0.0;
+        *positions = [Way::still(0.0); 4];
+        *position = Way::still(0.0);
+        *moving = None;
         *sustain = false;
         *last = None;
         *notes = 0;
@@ -1022,11 +1003,12 @@ impl Controls {
 
     /// What its voices take from it that an event can change, its patch and the
     /// master tune beside.
-    const fn gives(&self) -> Given {
+    fn gives(&self) -> Given {
         Given {
             lfo: self.lfo,
             depths: self.depths,
             bend: self.bend,
+            ways: self.moving.map(|_| (self.positions, self.position)),
         }
     }
 
@@ -1068,22 +1050,55 @@ impl Controls {
             series: shared.series.as_deref(),
             lfo: &self.lfo,
             note_shift: self.compiled.note_shift,
-            pitch_controllers: self.depths.pitch,
-            amplitude_controllers: self.depths.amplitude,
-            bias: self.depths.bias,
+            depths: self.depths,
             bend: self.bend,
+            ways: Ways {
+                part: &self.positions,
+                bend: &self.position,
+                moving: self.moving.is_some(),
+                ..Ways::STILL
+            },
             master_tune,
             streams: self.streams,
         }
     }
 
-    /// The controllers' depths and bias from their positions and the function
-    /// data's ranges and assignments (MATH §7.1), and the bend from its
-    /// position (§2.4).
+    /// The controllers' depths and bias from the positions to which they go and the
+    /// function data's ranges and assignments (MATH §7.1), and the bend from the
+    /// position to which it goes (§2.4).
     fn settle(&mut self) {
         let function = &self.compiled.patch.function;
-        self.depths = Depths::new(function, &self.positions, &[0.0; 4]);
-        self.bend = control::bend(self.position, function.bend_range, function.bend_step);
+        self.depths = Depths::new(function, &self.positions.map(|way| way.target()), &[0.0; 4]);
+        self.bend = control::bend(self.position.target(), function.bend_range, function.bend_step);
+    }
+
+    /// Moves a controller to a position from an instant on (MATH §7.1).
+    fn move_to(&mut self, controller: Controller, position: f64, at: Instant, length: f64) {
+        if let Some(way) = self.positions.get_mut(controller.index()) {
+            way.turn(at, position, length);
+            self.settle();
+            self.look(length, at);
+        }
+    }
+
+    /// Moves the bend to a position from an instant on.
+    fn bend_to(&mut self, position: f64, at: Instant, length: f64) {
+        self.position.turn(at, position, length);
+        self.settle();
+        self.look(length, at);
+    }
+
+    /// Looks where the last of its ways comes to rest after an instant.
+    fn look(&mut self, length: f64, at: Instant) {
+        let function = &self.compiled.patch.function;
+        let bends = function.bend_range != 0.0 || function.bend_step != 0.0;
+        let bend = bends.then_some(&self.position);
+        self.moving = resting(function, (&self.positions, bend), length, at);
+    }
+
+    /// Lets go of its ways where the last has come to rest by an instant.
+    fn rest(&mut self, at: Instant) {
+        self.moving = self.moving.filter(|&end| end > at);
     }
 }
 
@@ -2007,8 +2022,12 @@ impl Engine {
                 residuals,
                 ..
             } = part;
+            controls.rest(from);
             let context = controls.context(configuration, shared, *master_tune);
-            slots.each(|_, slot| slot.advance(from, residuals, entries, &context));
+            slots.each(|_, slot| {
+                slot.kept.rest(from);
+                slot.advance(from, residuals, entries, &context);
+            });
         }
     }
 
@@ -2104,21 +2123,17 @@ impl Engine {
                 controller,
                 position,
             } => {
-                for (index, part) in self.parts.iter_mut().enumerate() {
+                let length = movement(&self.configuration);
+                for part in self.reached(to) {
                     let PartState { controls, slots, .. } = part;
-                    if to.reaches(index, &controls.compiled)
-                        && let Some(held) = controls.positions.get_mut(controller.index())
-                    {
-                        *held = position;
-                        controls.settle();
-                        slots.each(|_, slot| slot.settle(controls));
-                    }
+                    controls.move_to(controller, position, at, length);
+                    slots.each(|_, slot| slot.settle(controls));
                 }
             }
             Kind::Bend { to, position } => {
+                let length = movement(&self.configuration);
                 for part in self.reached(to) {
-                    part.controls.position = position;
-                    part.controls.settle();
+                    part.controls.bend_to(position, at, length);
                 }
             }
             Kind::PartVolume { to, position } => {
@@ -2145,19 +2160,20 @@ impl Engine {
                     }
                 }
             }
-            Kind::PerNote { ref notes, keys } => self.pitch_notes(notes, None, keys),
-            Kind::Pitch { ref notes, pitch, keys } => self.pitch_notes(notes, Some(pitch), keys),
+            Kind::PerNote { ref notes, keys } => self.pitch_notes(notes, None, keys, at),
+            Kind::Pitch { ref notes, pitch, keys } => self.pitch_notes(notes, Some(pitch), keys, at),
             Kind::NoteController {
                 ref notes,
                 controller,
                 position,
-            } => self.touch_notes(notes, controller, position),
+            } => self.touch_notes(notes, controller, position, at),
             Kind::Volume { ref notes, volume } => {
+                let length = movement(&self.configuration);
                 for part in &mut self.parts {
                     // A slot that plays is awake.
                     part.slots.each(|_, slot| {
                         if slot.named(notes) {
-                            slot.voice.set_volume(volume);
+                            slot.voice.move_volume(at, volume, length);
                         }
                     });
                 }
@@ -2242,10 +2258,10 @@ impl Engine {
         }
     }
 
-    /// The per-note pitch, in keys, of the notes that an event names (MATH §2.4), of the
-    /// voices that play them, from their own keys or from a pitch in the place of those
-    /// (§2.1).
-    fn pitch_notes(&mut self, notes: &Notes, pitch: Option<f64>, keys: f64) {
+    /// The per-note pitch, in keys, of the notes that an event at an instant names (MATH
+    /// §2.4), of the voices that play them, from their own keys or from a pitch in the place
+    /// of those (§2.1), to which it moves from there on (§7.1).
+    fn pitch_notes(&mut self, notes: &Notes, pitch: Option<f64>, keys: f64, at: Instant) {
         let Self {
             configuration,
             shared,
@@ -2264,22 +2280,27 @@ impl Engine {
                         let key = voice.note().map_or(0.0, |note| note.key);
                         12.0 * finite(pitch - context.tuning.pitch(key))
                     };
-                    let moved = pitch.map_or(0.0, from);
-                    voice.set_per_note(finite(moved + keys), &context);
+                    let to = finite(pitch.map_or(0.0, from) + keys);
+                    voice.set_per_note(to, &context);
+                    let (kept, length) = (&mut slot.kept, movement(configuration));
+                    kept.per_note.turn(at, to, length);
+                    kept.look(&controls.compiled.patch.function, length, at);
                 }
             });
         }
     }
 
-    /// The position of a controller of their own of the notes that an event names (MATH
-    /// §7.1), of the voices that play them.
-    fn touch_notes(&mut self, notes: &Notes, controller: Controller, position: f64) {
+    /// The position of a controller of their own of the notes that an event at an instant
+    /// names, of the voices that play them, to which it moves from there on (MATH §7.1).
+    fn touch_notes(&mut self, notes: &Notes, controller: Controller, position: f64, at: Instant) {
+        let length = movement(&self.configuration);
         for PartState { controls, slots, .. } in &mut self.parts {
             slots.each(|_, slot| {
                 if slot.named(notes)
-                    && let Some(held) = slot.kept.positions.get_mut(controller.index())
+                    && let Some(way) = slot.kept.positions.get_mut(controller.index())
                 {
-                    *held = position;
+                    way.turn(at, position, length);
+                    slot.kept.look(&controls.compiled.patch.function, length, at);
                     slot.settle(controls);
                 }
             });
@@ -2387,6 +2408,8 @@ impl Engine {
         core::mem::swap(&mut controls.compiled, given);
         controls.count();
         controls.settle();
+        let length = movement(&self.configuration);
+        controls.look(length, at);
         let old: &CompiledPart = given;
         let rate = self.configuration.sample_rate;
         let (was, is) = (&old.patch.lfo, &controls.compiled.patch.lfo);
@@ -2401,9 +2424,7 @@ impl Engine {
         let previous = Context {
             patch: &old.patch,
             note_shift: old.note_shift,
-            pitch_controllers: before.pitch,
-            amplitude_controllers: before.amplitude,
-            bias: before.bias,
+            depths: before,
             bend,
             ..new
         };
@@ -2413,6 +2434,7 @@ impl Engine {
             if slots[index].voice.note().is_some()
                 && let Some(slot) = slots.wake(index, at)
             {
+                slot.kept.look(&controls.compiled.patch.function, length, at);
                 let asked = slot.note.filter(|_| slot.kept.plays && slot.playing());
                 if let Some(note) = asked {
                     slot.change(at, caller.player.own(part, &note).patch, &previous, (&new, controls));
@@ -2679,7 +2701,7 @@ impl Engine {
             let context = controls.context(configuration, shared, *master_tune);
             let mut before = None;
             if let Some(first) = slots.wake(0, at) {
-                first.kept.positions = own.positions;
+                first.kept.begin(&own);
                 if first.kept.plays || own.patch.is_some() {
                     first.change(at, own.patch, &context, (&context, controls));
                 }
@@ -2774,7 +2796,7 @@ impl Engine {
         let held = slots.wake(slot, at)?;
         // A voice that sounds goes on under the patch that it plays from here on, and under
         // the positions of the note that it now plays.
-        held.kept.positions = own.positions;
+        held.kept.begin(own);
         if !fresh && (held.kept.plays || own.patch.is_some()) {
             held.change(at, own.patch, &context, (&context, controls));
         } else {
@@ -3044,9 +3066,11 @@ impl Engine {
                 residuals,
                 ..
             } = part;
+            controls.rest(from);
             let context = controls.context(configuration, shared, *master_tune);
             let mut now = Sum::NONE;
             slots.settle(|slot| {
+                slot.kept.rest(from);
                 if let Some(ahead) = slot.ahead(at, last, bench, &context) {
                     now.add(ahead);
                     return false;

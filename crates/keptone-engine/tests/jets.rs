@@ -54,6 +54,7 @@ use keptone_engine::peg::{self, PitchEnvelope};
 use keptone_engine::pieces::{self, Discontinuity, Keys, Moving, Parts, Portamento, Signals, discontinuities, sample};
 use keptone_engine::pitch::{TwelveTet, detune, frequency, transposed_key};
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
+use keptone_engine::positions::{Depths, Lines, Side, Ways};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::{Place, Tuning};
@@ -114,7 +115,14 @@ fn jets_of(plan: &Plan, at: impl Fn(usize) -> Option<(Jet, Jet)>, band: f64, out
         .expect("a configuration")
         .feedback;
     let mut room = Room::new(6).expect("memory");
-    plan.jets(at, |_| None, (&feedback, RATE, band), None, &mut room, outputs)
+    plan.jets(
+        ((Instant::at(0), Side::After), at),
+        |_| None,
+        (&feedback, RATE, band),
+        None,
+        &mut room,
+        outputs,
+    )
 }
 
 /// A jet of the references: each part as its high and low parts and its bound.
@@ -284,9 +292,12 @@ impl Rig {
             series: None,
             lfo: &self.lfo,
             note_shift: 0.0,
-            pitch_controllers: NONE,
-            amplitude_controllers: self.amplitude,
-            bias: self.bias,
+            depths: Depths {
+                amplitude: self.amplitude,
+                bias: self.bias,
+                ..Depths::NONE
+            },
+            ways: Ways::STILL,
             bend: self.bend,
             master_tune: 0.0,
             streams: self.streams,
@@ -1392,7 +1403,7 @@ impl Driven {
         voice: &mut Voice,
         (from, at): (Instant, Instant),
         group: &[(usize, Corner)],
-        moving: [Moving; 2],
+        moving: &[Moving; 2],
     ) -> [([f64; 3], [f64; 3]); 2] {
         let samples = at.samples_since(from);
         let mut values = [(0.0, 0.0); 6];
@@ -1488,7 +1499,7 @@ fn a_voice_s_jumps_where_its_rates_key_moves_follow_the_laws_that_it_composes() 
                     },
                     |turn| [turn.before, turn.after],
                 );
-                let [(before, low), (after, high)] = driven.sides(&rig, &mut voice, (from, instant), &group, moving);
+                let [(before, low), (after, high)] = driven.sides(&rig, &mut voice, (from, instant), &group, &moving);
                 let expected: [f64; 3] = core::array::from_fn(|part| after[part] - before[part]);
                 // Between the instants the output moves by less than a hundred times its
                 // terms a sample.
@@ -1731,7 +1742,7 @@ fn constant(rig: &Rig, key: f64, operator: usize) -> f64 {
 /// λ given, with θ″ = f·ln 2·λ′; and its level E(99) + O − 4256, O at the key
 /// that it plays, or under `scaling.key = pitch` moving with the side's λ by its
 /// law in its key ([`OffsetLaw::jet`]).
-fn pitched(rig: &Rig, k: usize, theta: f64, key: f64, sides: [Moving; 2]) -> Operating {
+fn pitched(rig: &Rig, k: usize, theta: f64, key: f64, sides: &[Moving; 2]) -> Operating {
     let compiled = &rig.patch.operators[k];
     let (ratio, constant) = (compiled.ratio / RATE, constant(rig, key, k));
     let law = offset_law(compiled, 100.0);
@@ -1794,7 +1805,7 @@ fn checked_jump(
     let mut values = [(0.0, 0.0); 6];
     voice.within(instant.samples_since(from), &mut values, &rig.context());
     let sides = [discontinuity.before, discontinuity.after];
-    let inputs: Vec<Operating> = (0..6).map(|k| pitched(rig, k, values[k].0, key, sides)).collect();
+    let inputs: Vec<Operating> = (0..6).map(|k| pitched(rig, k, values[k].0, key, &sides)).collect();
     let [(before, low), (after, high)] = composed(32, &inputs);
     let expected: [f64; 3] = core::array::from_fn(|part| after[part] - before[part]);
     if expected.iter().all(|&part| part == 0.0) {
@@ -2215,23 +2226,23 @@ fn a_lagging_loop_s_jump_takes_what_it_fed_back_just_before() {
 /// its amplitude modulation has a corner or an edge, its pitch and its level
 /// T holding still (MATH §7.2, §10.10): y = g·sin 2πθ, y′ = g′s + 2πgcf and
 /// y″ = g″s + 4πg′cf − 4π²gsf², g = 2^((T − ΔT)/256 − 14), ΔT's jet on each side
-/// by its law ([`lowering_jet`]) at the wave and the fade given there, `above`
-/// the side of its depth's corner where that lies there. The jump, the side
+/// by its law ([`lowering_jet`]) at what the walk of the pitch says of the wave, the fade
+/// and the controllers there. The jump, the side
 /// after less the side before, and the magnitudes of its terms.
-fn tremolo_jump(
-    rig: &Rig,
-    (theta, level, speed): (f64, f64, f64),
-    sides: [([f64; 3], [f64; 2]); 2],
-    above: [Option<bool>; 2],
-) -> ([f64; 3], [f64; 3]) {
+fn tremolo_jump(rig: &Rig, (theta, level, speed): (f64, f64, f64), sides: &[Moving; 2]) -> ([f64; 3], [f64; 3]) {
     let compiled = &rig.patch.operators[0];
     let (s, c) = (sin2pi(theta), cos2pi(theta));
-    let jets = core::array::from_fn::<_, 2, _>(|side| {
+    let jets = sides.map(|side| {
+        let Lines { depths, slopes, .. } = side.lines;
         let lowered = lowering_jet(
             (rig.configuration.am_max_steps, compiled.amplitude_sensitivity),
-            (rig.patch.lfo.amplitude_depth, rig.amplitude, rig.bias),
-            sides[side],
-            above[side],
+            rig.patch.lfo.amplitude_depth,
+            ([depths.amplitude, slopes.amplitude], [depths.bias, slopes.bias]),
+            (
+                [side.wave, side.wave_slope, side.wave_curvature],
+                [side.fade, side.fade_slope],
+            ),
+            side.past,
         );
         let gain = (Jet::constant(level) - lowered).gain(f64::MAX);
         let turn = TAU * speed;
@@ -2257,19 +2268,6 @@ fn tremolo_jump(
         core::array::from_fn(|part| after[part] - before[part]),
         core::array::from_fn(|part| low[part] + high[part]),
     )
-}
-
-/// The LFO's wave ℓ, ℓ′ and ℓ″ and its fade w and w′ on a side of an instant,
-/// which the amplitude modulation takes.
-type Swaying = ([f64; 3], [f64; 2]);
-
-/// An instant inside a sample at which a voice's amplitude modulation has a
-/// corner or an edge: the LFO's laws on either side and the sides of its
-/// depth's corner where that lies there.
-struct Tremor {
-    at: Instant,
-    sides: [Swaying; 2],
-    above: [Option<bool>; 2],
 }
 
 /// The scenarios of the amplitude modulation's corners and edges: [`tremolo`]s
@@ -2338,47 +2336,6 @@ fn tremolo_scenarios() -> Vec<(&'static str, Patch, Limited, Limited)> {
     ]
 }
 
-/// The instants inside the last sample that a voice integrated at which its
-/// amplitude modulation may bend or jump: the discontinuities of its pitch,
-/// which are the walk's splits at the LFO's corners and edges and at the
-/// fade's, and the corner of the modulation's depth, the LFO's wave and fade
-/// there taken as the voice takes them, at the instant there.
-fn tremors(voice: &Voice, context: &Context<'_>) -> Vec<Tremor> {
-    let side = |moving: Moving| {
-        (
-            [moving.wave, moving.wave_slope, moving.wave_curvature],
-            [moving.fade, moving.fade_slope],
-        )
-    };
-    let mut tremors: Vec<Tremor> = voice
-        .pitch_discontinuities()
-        .iter()
-        .map(|&(at, discontinuity)| Tremor {
-            at,
-            sides: [side(discontinuity.before), side(discontinuity.after)],
-            above: [None; 2],
-        })
-        .collect();
-    if let Some(at) = voice.amplitude_corner() {
-        let moving = voice.moving(at, context).expect("the laws after the corner");
-        let controls = voice.controls(at, context).expect("the LFO's wave and fade");
-        let laws = (
-            [controls.wave, moving.wave_slope, moving.wave_curvature],
-            [controls.fade, moving.fade_slope],
-        );
-        let above = [Some(false), Some(true)];
-        match tremors.iter_mut().find(|tremor| tremor.at == at) {
-            Some(tremor) => tremor.above = above,
-            None => tremors.push(Tremor {
-                at,
-                sides: [laws; 2],
-                above,
-            }),
-        }
-    }
-    tremors
-}
-
 #[test]
 fn a_voice_s_jumps_where_its_amplitude_modulation_bends_or_jumps_follow_the_laws_that_it_composes() {
     // A lone carrier whose pitch holds still and whose amplitude an LFO moves
@@ -2403,28 +2360,26 @@ fn a_voice_s_jumps_where_its_amplitude_modulation_bends_or_jumps_follow_the_laws
             voice.advance(from, &context);
             if before && still(voice.stage(0)) {
                 let mut jumps = 0;
-                for tremor in tremors(&voice, &context) {
+                // The walk's splits, at the LFO's corners and edges, the fade's and the
+                // depth's.
+                for (there, Discontinuity { before, after, .. }) in voice.pitch_discontinuities().to_vec() {
                     let mut values = [(0.0, 0.0); 6];
-                    voice.within(tremor.at.samples_since(from), &mut values, &context);
-                    let level = voice.probe(0, tremor.at, &context).and_then(|probe| probe.level);
-                    let pitch = voice.moving(tremor.at, &context).expect("the laws").pitch;
+                    voice.within(there.samples_since(from), &mut values, &context);
+                    let level = voice.probe(0, there, &context).and_then(|probe| probe.level);
+                    let pitch = voice.moving(there, &context).expect("the laws").pitch;
                     let speed = frequency(ratio, constant(&rig, 60.0, 0) + pitch);
                     let values = (values[0].0, level.expect("a level"), speed);
-                    let (expected, magnitudes) = tremolo_jump(&rig, values, tremor.sides, tremor.above);
-                    let got = voice
-                        .found()
-                        .iter()
-                        .find(|(there, _)| at_once(*there, tremor.at))
-                        .copied();
+                    let (expected, magnitudes) = tremolo_jump(&rig, values, &[before, after]);
+                    let got = voice.found().iter().find(|(at, _)| at_once(*at, there)).copied();
                     if expected.iter().all(|&part| part == 0.0) {
-                        assert!(got.is_none(), "{name} at {:?}: a jump where none is", tremor.at);
+                        assert!(got.is_none(), "{name} at {there:?}: a jump where none is");
                         continue;
                     }
-                    let (_, jump) = got.unwrap_or_else(|| panic!("{name}: no jump at {:?}", tremor.at));
+                    let (_, jump) = got.unwrap_or_else(|| panic!("{name}: no jump at {there:?}"));
                     let bounds = magnitudes.map(|magnitude| 16.0 * U * magnitude);
-                    let what = format!("{name} at {:?}", tremor.at);
+                    let what = format!("{name} at {there:?}");
                     worst = worst.at_least(jump_within(jump, expected, bounds, &what));
-                    kinds[usize::from(expected[0] == 0.0) + usize::from(tremor.above[0].is_some())] += 1;
+                    kinds[usize::from(expected[0] == 0.0) + usize::from(before.past != after.past)] += 1;
                     jumps += 1;
                     checked += 1;
                 }
@@ -2984,7 +2939,9 @@ fn mirrored_signals(rig: &Rig, envelope: PitchEnvelope, highest: f64) -> Signals
         wave: rig.patch.lfo.wave,
         sensitivity: rig.patch.pitch_sensitivity,
         depth: rig.patch.lfo.pitch_depth,
-        controllers: NONE,
+        tremolo: None,
+        controllers: Depths::NONE,
+        hands: None,
         sample_rate: RATE,
         highest,
     }
@@ -4606,7 +4563,7 @@ fn a_voice_goes_on_by_the_last_of_the_bends_of_its_offset_at_one_instant() {
                 let key = landing(wrap.after, rig.bend);
                 assert!(key < 3.0 && key > 3.0 - 1e-14, "{key}");
                 sides[1].pitch += 1e-12;
-                let inputs: Vec<Operating> = (0..6).map(|k| pitched(&rig, k, values[k].0, 15.0, sides)).collect();
+                let inputs: Vec<Operating> = (0..6).map(|k| pitched(&rig, k, values[k].0, 15.0, &sides)).collect();
                 let [(before, low), (after, high)] = composed(32, &inputs);
                 let (_, jump) = voice
                     .found()

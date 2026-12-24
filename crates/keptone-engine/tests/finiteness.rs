@@ -192,14 +192,15 @@ fn series(seed: u64) -> impl Fn(&mut Settings) {
 /// operator can be silent or raised to the largest gain by the amplitude
 /// modulation, the clamp can leave no feedback or take the cusp, the solvers
 /// can take no iteration, the output can be inverted to its largest
-/// magnitude, the relaxation can lag every β, and the taper, the blend and the
-/// alias amplitude can leave the series nothing or take it everywhere.
+/// magnitude, the relaxation can lag every β, the taper, the blend and the
+/// alias amplitude can leave the series nothing or take it everywhere, and the
+/// controllers can move at once, within a sample or for longer than binary64 counts.
 fn widened(seed: u64) -> impl Fn(&mut Settings) {
     let banded = series(seed);
     move |settings: &mut Settings| {
         banded(settings);
         let mut random = Random(seed ^ 0x3c6e_f372_fe94_f82b);
-        let values: [(&str, &[f64]); 8] = [
+        let values: [(&str, &[f64]); 9] = [
             ("eg.end_db", &[0.0, 6.0, 1e300, f64::MAX]),
             ("am.max_steps", &[-2048.0, -1.0, -1e300, f64::MIN]),
             ("feedback.beta_clamp", &[0.0, 1.0]),
@@ -208,6 +209,7 @@ fn widened(seed: u64) -> impl Fn(&mut Settings) {
             ("feedback.relaxation_onset", &[-0.5, -1e300, f64::MIN]),
             ("feedback.series_taper", &[1.0, 2.0, 1e300, f64::MAX]),
             ("feedback.series_blend", &[0.8, 1.0, 1e300, f64::MAX]),
+            ("control.glide_s", &[0.0, 5e-324, 1e-5, 0.05, 1e300, f64::MAX]),
         ];
         for (name, choices) in values {
             if random.one_in(2) {

@@ -30,7 +30,7 @@ use keptone_math::MinMax;
 use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::part::{NoteShift, Part};
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::voice::{Curve, Value as Parameter};
+use keptone_model::voice::{Curve, Value as Parameter, Wave};
 
 /// The host's rate.
 const RATE: f64 = 48_000.0;
@@ -45,10 +45,10 @@ fn key(number: u8) -> Key {
     Key::new(number).expect("a key")
 }
 
-/// An engine for some changes of its settings.
+/// An engine whose positions are there at once, for some changes of its settings.
 fn prepared(changes: &[(&str, Value)], parts: &[Part]) -> Engine {
     let mut settings = Settings::new();
-    for &(name, value) in changes {
+    for &(name, value) in [("control.glide_s", Value::Number(0.0))].iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
             "{name}"
@@ -534,6 +534,219 @@ fn a_part_s_new_function_data_take_a_note_s_own_positions() {
             (0, 4000),
             (&[start, last], 1),
             &format!("seed {seed}, own: {owns}, {settings:?}"),
+        );
+    }
+}
+
+/// `control.glide_s` at 10 ms, 480 samples, and the voices' samples as they are, without the
+/// residuals that would tell of a discontinuity some samples before it and the filters that
+/// would tell of it long after.
+const GLIDING: [(&str, Value); 4] = [
+    ("control.glide_s", Value::Number(0.01)),
+    ("engine.oversampling", Value::Integer(1)),
+    ("output.discontinuity_reach", Value::Integer(0)),
+    ("feedback.series_beta_max", Value::Number(0.0)),
+];
+
+/// The part's bend.
+const fn bent(position: f64) -> Kind {
+    Kind::Bend {
+        to: To::Channel(0),
+        position,
+    }
+}
+
+#[test]
+fn a_part_s_new_function_data_take_the_positions_on_their_way() {
+    // The wheel and the breath controller go on their ways while the function data give them
+    // nothing to do, and new ones give them the amplitude and the EG bias before they arrive
+    // (MATH §7.1): from there on as in a part that has had the new ones from the first; and
+    // as in one that has never had them once they are taken away on the way.
+    let mut random = Random(0x756E_6465_7277_6179);
+    let mut heard = 0;
+    for seed in 0..CASES {
+        let [mut idle] = patches(&mut random);
+        idle.patch.voice.feedback = value(0.0);
+        for operator in &mut idle.patch.voice.operators {
+            operator.amplitude_sensitivity = value(3.0);
+        }
+        let mut busy = idle.clone();
+        busy.function.modulation_wheel.range = value(80.0);
+        busy.function.modulation_wheel.assign.amplitude = true;
+        busy.function.modulation_wheel.assign.pitch = false;
+        busy.function.breath_controller.range = value(60.0);
+        busy.function.breath_controller.assign.eg_bias = true;
+        idle.function.modulation_wheel.range = value(0.0);
+        let events = [
+            (100, on(57, 7)),
+            (1000, moved(Controller::Wheel, 1.0)),
+            (1050, moved(Controller::Breath, 0.75)),
+            (1100, exchange(0)),
+            (2500, off(7)),
+        ];
+        let others = [events[0], events[1], events[2], events[4]];
+        for (before, after) in [(&idle, &busy), (&busy, &idle)] {
+            let mut one = prepared(&GLIDING, core::slice::from_ref(before));
+            let mut other = prepared(&GLIDING, core::slice::from_ref(after));
+            let mut inputs = [
+                Input {
+                    events: &events,
+                    parts: vec![CompiledPart::new(after, one.configuration())],
+                    ..Input::default()
+                },
+                Input {
+                    events: &others,
+                    ..Input::default()
+                },
+            ];
+            let (_, peak) = beside::assert_one_signal(
+                [&mut one, &mut other],
+                inputs.each_mut(),
+                (1100, 3500),
+                (&[&idle], 1),
+                &format!("seed {seed}"),
+            );
+            heard += u64::from(peak > 1e-3);
+        }
+    }
+    assert!(heard > CASES, "{heard} of {} sound then", 2 * CASES);
+}
+
+#[test]
+fn a_bend_by_a_step_goes_its_way_without_a_range() {
+    // A STEP takes the bend over all of its keys whatever the RANGE is (MATH §2.4), 0 too,
+    // also while it is on its way.
+    let mut random = Random(0x7374_6570_7065_6462);
+    for seed in 0..CASES {
+        let [mut part] = patches(&mut random);
+        part.function.pitch_bend_step = value([1.0, 3.0, 2.5][random.index(3)]);
+        let ranged = |range: f64| {
+            let mut part = part.clone();
+            part.function.pitch_bend_range = value(range);
+            part
+        };
+        let events = [
+            (100, on(57, 7)),
+            (500, bent(1.0)),
+            (1300, bent(-0.6)),
+            (1500, bent(0.0)),
+            (2500, off(7)),
+        ];
+        let engines = [0.0, 7.0].map(|range| prepared(&GLIDING, &[ranged(range)]));
+        let [mut one, mut other] = engines;
+        let mut inputs = [(); 2].map(|()| Input {
+            events: &events,
+            ..Input::default()
+        });
+        assert_one_signal(
+            [&mut one, &mut other],
+            inputs.each_mut(),
+            (0, 3500),
+            (&[&part], 1),
+            &format!("seed {seed}"),
+        );
+    }
+}
+
+#[test]
+fn a_slot_s_next_note_starts_from_what_it_has_of_its_own() {
+    // One slot, whose first note has a per-note pitch and positions of its own, still on
+    // their ways over a quarter of a second when it has ended and the next begins, which has
+    // none; an engine that has had no note plays that one as this one does, while the part's
+    // wheel and bend go on theirs.
+    let mut random = Random(0x6E65_7874_6F77_6E73);
+    for seed in 0..CASES {
+        let [part] = patches(&mut random);
+        let mut part = assigned(&mut random, part);
+        part.function.pitch_bend_range = value(5.0);
+        for operator in &mut part.patch.voice.operators {
+            operator.envelope.rates[3] = value(99.0);
+        }
+        // Whose values and phases go by how many notes the part has had.
+        if part.patch.voice.lfo.wave == Wave::SampleAndHold {
+            part.patch.voice.lfo.wave = Wave::Triangle;
+        }
+        let mut settings = GLIDING.to_vec();
+        settings[0].1 = Value::Number(0.25);
+        settings.extend([
+            ("voice.count", Value::Integer(1)),
+            ("osc.free_phase_start", Value::Choice(1)),
+            ("lfo.scope", Value::Choice(1)),
+        ]);
+        let pitched = |keys: f64| Kind::PerNote { notes: of(1), keys };
+        let events = [
+            (100, on(57, 1)),
+            (100, pitched(3.0)),
+            (100, touched(1, Controller::Wheel, 0.75)),
+            (150, pitched(-2.0)),
+            (150, touched(1, Controller::Wheel, 0.25)),
+            (200, off(1)),
+            (8000, on(57, 2)),
+            (8100, moved(Controller::Wheel, 0.5)),
+            (8300, bent(0.7)),
+            (9500, moved(Controller::Wheel, 0.0)),
+        ];
+        let mut one = prepared(&settings, core::slice::from_ref(&part));
+        let mut other = one.clone();
+        let mut inputs = [&events[..], &events[6..]].map(|events| Input {
+            events,
+            ..Input::default()
+        });
+        assert_one_signal(
+            [&mut one, &mut other],
+            inputs.each_mut(),
+            (8000, 13_000),
+            (&[&part], 1),
+            &format!("seed {seed}"),
+        );
+    }
+}
+
+#[test]
+fn a_wheel_that_comes_to_rest_moves_the_gains_up_to_there() {
+    // Under a kernel the edges of the LFO's square split a sample while the wheel's depth
+    // falls to 0 as they do where it falls to a number that is all but 0 (MATH §10.9).
+    let mut random = Random(0x6564_6765_7300_0001);
+    for seed in 0..CASES {
+        let [mut part] = patches(&mut random);
+        let voice = &mut part.patch.voice;
+        voice.feedback = value(0.0);
+        voice.lfo.wave = Wave::Square;
+        voice.lfo.speed = value(400.0);
+        voice.lfo.delay = value(0.0);
+        voice.lfo.amplitude_depth = value(0.0);
+        for operator in &mut voice.operators {
+            operator.amplitude_sensitivity = value(3.0);
+        }
+        part.function.modulation_wheel.range = value(99.0);
+        part.function.modulation_wheel.assign.amplitude = true;
+        part.function.modulation_wheel.assign.pitch = false;
+        let settings = [&GLIDING[..], &[("adaa.droop_eq", Value::Choice(2))]].concat();
+        let mut configuration = *prepared(&settings, core::slice::from_ref(&part)).configuration();
+        configuration.kernel = Kernel {
+            order: [1, 2][random.index(2)],
+            modulators: random.one_in(2),
+        };
+        let engine = Engine::prepared(configuration, core::slice::from_ref(&part)).expect("an engine");
+        let render = |last: f64| {
+            let events = [
+                (50, moved(Controller::Wheel, 1.0)),
+                (100, on(57, 1)),
+                (1000, moved(Controller::Wheel, last)),
+            ];
+            Host::default().render(&mut engine.clone(), (&events, &[]), &mut [], 2000)
+        };
+        let [rests, all_but] = [0.0, 1e-300].map(render);
+        let peak = rests.iter().fold(0.0_f64, |peak, sample| peak.at_least(sample.abs()));
+        let apart = rests
+            .iter()
+            .zip(&all_but)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::at_least);
+        assert!(
+            peak > 1e-3 && apart <= 1e-9,
+            "seed {seed}, {:?}: {apart:e}",
+            configuration.kernel
         );
     }
 }

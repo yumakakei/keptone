@@ -25,16 +25,19 @@
 
 mod common;
 
+use common::hand::Hand;
+
 use common::{levels_near, near};
-use keptone_engine::control::{Limited, Source, controllers, depth, modulation, pitch_sensitivity, saturating_fade};
+use keptone_engine::control::{Limited, Source, controllers, modulation, pitch_sensitivity, swell};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::peg::{self, PitchEnvelope};
 use keptone_engine::pieces::{
-    Discontinuity, Keys, Part, Parts, Periods, Piece, Portamento, Shape, Signals, Sizing, advance, discontinuities,
-    first, sample, span,
+    Discontinuity, Keys, Moving, Part, Parts, Periods, Piece, Portamento, Shape, Signals, Sizing, advance,
+    discontinuities, first, sample, span,
 };
 use keptone_engine::pitch::phase::gauss_instants;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
+use keptone_engine::positions::{Depths, Lines, Way};
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Place;
 use keptone_math::eft::two_sum;
@@ -92,7 +95,7 @@ fn increment(piece: &Piece, ratio: f64, constant: f64, fixed: bool) -> (f64, f64
 
 #[test]
 fn pieces_within_their_bound() {
-    let (mut checked, mut worst, mut ruled) = (0, 0.0_f64, 0);
+    let (mut checked, mut worst) = (0, 0.0_f64);
     let mut orders = [0_usize; 14];
     for (kind, x) in references() {
         let [
@@ -143,6 +146,8 @@ fn pieces_within_their_bound() {
             depth_rate: depth_slope,
             fade: 1.0,
             fade_slope: 0.0,
+            lines: Lines::still(Depths::NONE),
+            past: false,
             shape,
             periods,
         };
@@ -178,6 +183,7 @@ fn pieces_within_their_bound() {
         // (`keptone_engine::pitch::phase`), beside the reference's bound,
         // where the piece takes the rule.
         let own = if is_ruled(&piece) {
+            orders[n - 3] += 1;
             (real(n.div_ceil(2)) + 6.25) * U * hi.abs() * (1.0 + 1e-6)
         } else {
             0.0
@@ -189,12 +195,9 @@ fn pieces_within_their_bound() {
         );
         worst = worst.at_least(error / bound);
         checked += 1;
-        if is_ruled(&piece) {
-            ruled += 1;
-            orders[n - 3] += 1;
-        }
     }
-    let higher: usize = orders[1..].iter().sum();
+    let ruled: usize = orders.iter().sum();
+    let higher = ruled - orders[0];
     assert!(
         checked > 2000 && ruled > 1000 && higher > 500,
         "{checked} pieces, {ruled} by the rule, {higher} of them by an order above 3"
@@ -232,6 +235,8 @@ fn a_sine_takes_the_parts_that_math_gives() {
             depth_rate: 0.0,
             fade: 1.0,
             fade_slope: 0.0,
+            lines: Lines::still(Depths::NONE),
+            past: false,
             shape: Shape::Sine {
                 turns: 0.0,
                 step: 49.25 / rate,
@@ -260,6 +265,8 @@ fn a_sine_takes_the_parts_that_math_gives() {
         depth_rate: 1e-3,
         fade: 1.0,
         fade_slope: 0.0,
+        lines: Lines::still(Depths::NONE),
+        past: false,
         shape: Shape::Constant(-1.0),
         periods: None,
     };
@@ -320,10 +327,84 @@ struct Voice {
     sensitivity: f64,
     /// PMD.
     depth: f64,
-    /// The controllers' depth of the pitch.
+    /// The controllers' depth of the pitch, where they go.
     controllers: Limited,
+    /// What moves its controllers, none where they hold still.
+    moving: Option<Hand>,
+    /// AMD, where the LFO modulates its amplitude.
+    tremolo: Option<f64>,
     /// The engine's rate.
     sample_rate: f64,
+}
+
+/// 255/256, where a depth saturates (MATH §0.7).
+const SATURATION: f64 = 255.0 / 256.0;
+
+/// The depth of the LFO's pitch and what the controllers give at an instant, on the side of it
+/// where another lies.
+struct Swung {
+    /// A and its slope a sample.
+    depth: [f64; 2],
+    /// What the controllers give.
+    lines: Lines,
+    /// How far, in samples, the second evaluation of D lies from its limit at the other instant,
+    /// infinitely where it does not move.
+    margin: f64,
+    /// Whether the depth of the amplitude modulation lies past its room there, none where it
+    /// lies within a rounding of it.
+    past: Option<bool>,
+}
+
+impl Voice {
+    /// An event at a sample that moves its controllers, in one sample of six
+    /// ([`Hand::touch`]).
+    fn touch(&mut self, random: &mut Random, at: Instant) {
+        if let Some(hand) = &mut self.moving
+            && random.next().is_multiple_of(6)
+        {
+            hand.touch(&mut common::Random(random.next()), at);
+            self.controllers = hand.depths().pitch;
+        }
+    }
+
+    /// What the controllers give at an instant, by the law of their stretch from another on.
+    fn given(&self, at: Instant, side: Instant) -> Lines {
+        let still = Depths {
+            pitch: self.controllers,
+            ..Depths::NONE
+        };
+        self.moving.as_ref().map_or(Lines::still(still), |hand| {
+            let stretch = hand.hands().course(side).stretch(0.0, f64::INFINITY);
+            stretch.lines.on(at.samples_since(side))
+        })
+    }
+
+    /// The LFO's depths at an instant by the laws at another, on its side of the instant, the
+    /// fade's slope there given.
+    fn swung(&self, at: Instant, side: Instant, fade_slope: f64) -> Swung {
+        let lines = self.given(at, side);
+        let (there, fade) = (self.given(side, side), self.lfo.fade(side));
+        let value = modulation(self.depth, self.lfo.fade(at), lines.depths.pitch).value;
+        // Each evaluation is a line before the limit, whose slope past it is what the two differ by.
+        let second = swell(self.depth, fade, there.depths.pitch).on_scale;
+        let slopes = swell(self.depth, fade_slope, there.slopes.pitch);
+        let slope = if second > SATURATION {
+            slopes.value - slopes.on_scale
+        } else {
+            slopes.value
+        };
+        let past = self.tremolo.map_or(Some(false), |tremolo| {
+            let depths = &there.depths;
+            let beyond = swell(tremolo, fade, depths.amplitude).on_scale + depths.bias.on_scale - SATURATION;
+            (beyond.abs() > 1e-12).then_some(beyond > 0.0)
+        });
+        Swung {
+            depth: [self.sensitivity * value, self.sensitivity * slope],
+            lines,
+            margin: ((SATURATION - second) / slopes.on_scale).abs(),
+            past,
+        }
+    }
 }
 
 impl Voice {
@@ -352,7 +433,15 @@ impl Voice {
             wave: self.wave,
             sensitivity: self.sensitivity,
             depth: self.depth,
-            controllers: self.controllers,
+            tremolo: self.tremolo,
+            controllers: self.moving.as_ref().map_or(
+                Depths {
+                    pitch: self.controllers,
+                    ..Depths::NONE
+                },
+                Hand::depths,
+            ),
+            hands: self.moving.as_ref().map(Hand::hands),
             sample_rate: self.sample_rate,
             highest: 14.0,
         }
@@ -392,13 +481,36 @@ impl Voice {
             }
             Portamento::Glissando(glissando) => (glissando.offset_at(at) / 12.0, 0.0, 0.0),
         };
-        let depth = self.sensitivity * modulation(self.depth, self.lfo.fade(at), self.controllers).value;
-        let lfo = depth * self.lfo.wave(at, self.wave);
-        let magnitude = level.abs() + porta.abs() + glide + 0.25 + depth.abs() * 8.0;
-        let speeds =
-            envelope.slope().abs() + rate * (glide + 0.25) + core::f64::consts::TAU * depth.abs() * self.lfo.step();
+        let (depths, slide) = self.moving.as_ref().map_or(
+            (
+                Depths {
+                    pitch: self.controllers,
+                    ..Depths::NONE
+                },
+                0.0,
+            ),
+            |hand| hand.hands().at(at),
+        );
+        let depth = self.sensitivity * modulation(self.depth, self.lfo.fade(at), depths.pitch).value;
+        let fixed = depth * self.lfo.wave(at, self.wave) + slide;
+        let Lines {
+            slopes, slide_slope, ..
+        } = self.given(at, at);
+        let magnitude = level.abs() + porta.abs() + glide + 0.25 + depth.abs() * 8.0 + slide.abs();
+        // The terms of the ways' lines, of either evaluation's three at most.
+        let magnitude = magnitude
+            + if self.moving.is_some() {
+                8.0 * self.sensitivity + 2.0
+            } else {
+                0.0
+            };
+        let speeds = envelope.slope().abs()
+            + rate * (glide + 0.25)
+            + core::f64::consts::TAU * depth.abs() * self.lfo.step()
+            + self.sensitivity * slopes.pitch.value.abs()
+            + slide_slope.abs();
         let tolerance = 64.0 * U * magnitude + 8.0 * U * (elapsed(at) + 1.0) * speeds;
-        (level + porta + lfo, lfo, tolerance)
+        (level + porta + fixed, fixed, tolerance)
     }
 }
 
@@ -456,21 +568,23 @@ impl Voice {
             .flatten()
             .any(|samples| samples.abs() < 1e-6);
         let fade_slope = if rising { 1.0 / fading.length } else { 0.0 };
-        let limited = modulation(self.depth, fading.depth, self.controllers);
-        let below = saturating_fade(self.depth, self.controllers).is_none_or(|fade| fading.depth < fade);
-        if let Some(fade) = saturating_fade(self.depth, self.controllers)
-            && rising
-        {
-            near |= ((fade - fading.depth) * fading.length).abs() < 1e-6;
+        let Swung {
+            depth: [amplitude, amplitude_slope],
+            lines,
+            margin,
+            ..
+        } = self.swung(at, at, fade_slope);
+        near |= margin < 1e-6;
+        if let Some(hand) = &self.moving {
+            // A corner of a line about there.
+            let before = match (at.sample(), at.fraction() - 1e-6) {
+                (sample, fraction) if fraction >= 0.0 => Instant::new(sample, fraction),
+                (0, _) => None,
+                (sample, fraction) => Instant::new(sample - 1, 1.0 + fraction),
+            };
+            let before = before.unwrap_or(at);
+            near |= hand.hands().course(before).stretch(0.0, f64::INFINITY).end < 2e-6;
         }
-        let saturated = !below || limited.on_scale >= 255.0 / 256.0;
-        let depth_slope = if saturated {
-            depth(self.depth) - depth(self.depth.clamp(0.0, 99.0))
-        } else {
-            depth(self.depth)
-        };
-        let amplitude = self.sensitivity * limited.value;
-        let amplitude_slope = self.sensitivity * depth_slope * fade_slope;
         let step = self.lfo.step();
         let turns = self.lfo.turns(at);
         let still = step <= 0.0 || step >= 9_007_199_254_740_992.0;
@@ -494,8 +608,9 @@ impl Voice {
             Wave::Sine => -core::f64::consts::TAU * step * cos2pi(turns),
         };
         let lfo_terms = [amplitude_slope * wave, amplitude * wave_slope];
-        let lfo = lfo_terms[0] + lfo_terms[1];
-        let terms = pitch.abs() + glide.abs() + lfo_terms[0].abs() + lfo_terms[1].abs();
+        let lfo = lfo_terms[0] + lfo_terms[1] + lines.slide_slope;
+        let slopes = self.sensitivity * lines.slopes.pitch.value.abs() + lines.slide_slope.abs();
+        let terms = pitch.abs() + glide.abs() + lfo_terms[0].abs() + lfo_terms[1].abs() + 4.0 * slopes;
         let omega = core::f64::consts::TAU * step;
         let sine = if self.wave == Wave::Sine && !still {
             amplitude.abs() * omega * omega
@@ -551,15 +666,27 @@ fn voice(random: &mut Random, sample_rate: f64) -> Voice {
         position: random.uniform(0.0, 1.0),
         range: random.pick(&[0.0, 50.0, 99.0]),
     };
+    let sensitivity = pitch_sensitivity(random.pick(&[3.0, 7.0, 7.0, 12.0]));
+    let depth = random.pick(&[0.0, 99.0, 99.0, 60.0, 200.0]);
+    // Half of them with controllers on their way.
+    let moving = random.next().is_multiple_of(2).then(|| {
+        let ranges = [0; 4].map(|_| random.pick(&[99.0, 99.0, 60.0, 0.0, 150.0]));
+        let length = random.pick(&[0.3, 1.7, 13.0, 60.25, 200.0]);
+        Hand::drawn(&mut common::Random(random.next()), ranges, length)
+    });
     Voice {
         envelope,
         parameters,
         portamento,
         lfo,
         wave,
-        sensitivity: pitch_sensitivity(random.pick(&[3.0, 7.0, 7.0, 12.0])),
-        depth: random.pick(&[0.0, 99.0, 99.0, 60.0, 200.0]),
-        controllers: controllers(&[wheel]),
+        sensitivity,
+        depth,
+        controllers: moving
+            .as_ref()
+            .map_or_else(|| controllers(&[wheel]), |hand| hand.depths().pitch),
+        moving,
+        tremolo: random.pick(&[None, Some(99.0), Some(50.0)]),
         sample_rate,
     }
 }
@@ -639,6 +766,8 @@ fn checked_over(parts: &Parts, from: Instant, span: f64, voice: &Voice) -> usize
             // in each evaluation, of where the walk puts it.
             let edge = if step > 0.0 { 8.0 * U / step } else { 0.0 } + 8.0 * U * (elapsed(at) + 1.0);
             let near = jumps && x.at_most(length - x) <= 32.0 * U * real(count) + edge;
+            // A step of the bend lies as near where its line meets one, by its roundings.
+            let near = near || (voice.moving.is_some() && x.at_most(length - x) < 1e-10);
             let error = (pitch - expected).abs().at_least((fixed - expected_fixed).abs());
             assert!(
                 error <= tolerance || near,
@@ -691,6 +820,7 @@ fn walks_follow_their_signals() {
                 to,
                 voice.sample_rate,
             );
+            voice.touch(&mut random, to);
             if n == length / 4 {
                 // A change of the levels re-anchors the envelope where it is,
                 // a hold among the places, which moves toward its new level
@@ -813,6 +943,7 @@ fn spans_follow_their_signals() {
                 Instant::at(n),
                 voice.sample_rate,
             );
+            voice.touch(&mut random, Instant::at(n));
         }
     }
     println!("spans: {spans} spans, {compared} compared with their samples, the worst {worst:.3} of its bound");
@@ -844,7 +975,9 @@ fn a_swinging_key_never_holds_still() {
         wave: Wave::Sine,
         sensitivity: pitch_sensitivity(7.0),
         depth,
-        controllers: controllers(&[]),
+        tremolo: None,
+        controllers: Depths::NONE,
+        hands: None,
         sample_rate: rate,
         highest: 14.0,
     };
@@ -879,6 +1012,8 @@ fn a_pitch_envelope_that_never_arrives_moves_the_pitch_and_the_rates_key() {
             sensitivity: 0.0,
             depth: 0.0,
             controllers: controllers(&[]),
+            moving: None,
+            tremolo: None,
             sample_rate: rate,
         };
         voice.envelope.key_on(Instant::at(0), &parameters, rate);
@@ -935,14 +1070,14 @@ fn pitch_keys_follow_their_signals() {
                 (got - expected).abs() / bound
             };
             if let Some(walked) = keys.pieces() {
-                // It jumps where the pitch does, at an edge or a glissando's step.
+                // It jumps where the pitch does, at an edge, a glissando's step or the bend's.
                 let mut splits = Vec::new();
                 discontinuities(from, &voice.signals(), 64, |discontinuity| {
                     splits.push((discontinuity.samples, discontinuity.split));
                 });
                 for piece in walked {
                     let split = splits.iter().find(|(samples, _)| (samples - piece.start).abs() <= 1e-9);
-                    let expected = split.is_some_and(|(_, split)| split.edge || split.step);
+                    let expected = split.is_some_and(|(_, split)| split.jumps());
                     assert_eq!(piece.jumps, expected, "sample {n} at {}", piece.start);
                     leaps += usize::from(piece.jumps);
                 }
@@ -953,12 +1088,17 @@ fn pitch_keys_follow_their_signals() {
                 let mut covered = 0.0;
                 for piece in walked {
                     swings += usize::from(piece.key.swing.is_some());
+                    covered += piece.length;
+                    // A sliver between two corners as near as their roundings, one of which
+                    // may be a step of the bend.
+                    if voice.moving.is_some() && piece.length < 1e-10 {
+                        continue;
+                    }
                     for share in [0.25, 0.5, 0.75] {
                         let x = share * piece.length;
                         let at = from.after(piece.start + x).expect("within the sample");
                         worst = worst.at_least(check(at, piece.key.at(x)));
                     }
-                    covered += piece.length;
                 }
                 let count = f64::from(u32::try_from(walked.len()).expect("few"));
                 assert!((covered - 1.0).abs() <= 8.0 * U * count, "{covered}");
@@ -983,6 +1123,7 @@ fn pitch_keys_follow_their_signals() {
                 Instant::at(n),
                 voice.sample_rate,
             );
+            voice.touch(&mut random, Instant::at(n));
         }
     }
     println!(
@@ -1032,6 +1173,8 @@ fn a_span_walks_the_lfo_cells_within_it() {
         sensitivity: pitch_sensitivity(7.0),
         depth: 99.0,
         controllers: controllers(&[]),
+        moving: None,
+        tremolo: None,
         sample_rate: rate,
     };
     let mut parts = Parts::new(256).expect("memory");
@@ -1073,6 +1216,8 @@ fn a_pitch_holds_still_over_a_span_of_one_piece_without_a_slope() {
             sensitivity: pitch_sensitivity(7.0),
             depth,
             controllers: controllers(&[]),
+            moving: None,
+            tremolo: None,
             sample_rate: rate,
         }
     };
@@ -1133,6 +1278,8 @@ fn walks_meet_every_edge() {
             sensitivity: pitch_sensitivity(7.0),
             depth: 99.0,
             controllers: controllers(&[]),
+            moving: None,
+            tremolo: None,
             sample_rate: rate,
         };
         let mut parts = Parts::new(256).expect("memory");
@@ -1179,6 +1326,8 @@ fn walks_follow_the_delay() {
             sensitivity: pitch_sensitivity(7.0),
             depth: random.pick(&[60.0, 200.0]),
             controllers: controllers(&[wheel]),
+            moving: None,
+            tremolo: None,
             sample_rate: rate,
         };
         let mut parts = Parts::new(256).expect("memory");
@@ -1236,6 +1385,8 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
         sensitivity: pitch_sensitivity(7.0),
         depth: 99.0,
         controllers: controllers(&[]),
+        moving: None,
+        tremolo: None,
         sample_rate: rate,
     };
     assert!(voice.lfo.step() > 1000.0);
@@ -1269,6 +1420,8 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
         sensitivity: voice.sensitivity,
         depth: 99.0,
         controllers: controllers(&[]),
+        moving: None,
+        tremolo: None,
         sample_rate: rate,
     };
     sample(&mut parts, start, &near.signals());
@@ -1359,6 +1512,8 @@ fn periodic_voice(random: &mut Random, scenario: usize) -> (Voice, f64) {
         sensitivity: pitch_sensitivity(random.pick(&[3.0, 7.0])),
         depth: random.pick(&[40.0, 99.0]),
         controllers: controllers(&[]),
+        moving: None,
+        tremolo: None,
         sample_rate: rate,
     };
     (voice, turns)
@@ -1458,6 +1613,7 @@ fn whole_periods_integrate_as_their_spans() {
                 to,
                 voice.sample_rate,
             );
+            voice.touch(&mut random, to);
         }
     }
     println!("whole periods: {compared} samples against their spans, the worst {worst:.3} of the bound");
@@ -1473,10 +1629,11 @@ fn whole_periods_stay_below_the_highest_pitch() {
     // envelope's level with a glide that holds still, the envelope's slope b
     // over the sample and the depth A at its end, the larger: at rest at 0 and
     // at L4 = 99, rising some 0.95 octave a sample, with a glide an octave
-    // away at a speed of 0, and with A rising as the delay's fade does over
-    // the sample. All 100 periods where c lies 10⁻⁹ octave below 1023 −
-    // log₂ 100 − M, fewer 10⁻⁹ above it, or above it by half of P, b, A or
-    // the rise of A over the sample; none where a glide moves.
+    // away at a speed of 0, with A rising as the delay's fade does over
+    // the sample, and with a bend on its way, whose slide is a part of M. All 100 periods
+    // where c lies 10⁻⁹ octave below 1023 −
+    // log₂ 100 − M, fewer 10⁻⁹ above it, or above it by half of P, b, A,
+    // the rise of A over the sample or the slide; none where a glide moves.
     let rate = 48_000.0;
     let start = Instant::at(0);
     let from = Instant::at(2);
@@ -1491,13 +1648,14 @@ fn whole_periods_stay_below_the_highest_pitch() {
     }
     let mut parts = Parts::new(256).expect("memory");
     let largest = |parts: &Parts| parts.iter().map(|part| part.periods()).fold(0.0, f64::at_least);
-    for (rates, levels, keyed, held, delay) in [
-        ([99.0; 4], [50.0; 4], false, 0.0, 0.0),
-        ([99.0; 4], [99.0; 4], false, 0.0, 0.0),
-        ([1e6, 99.0, 99.0, 99.0], [99.0, 99.0, 99.0, 50.0], true, 0.0, 0.0),
-        ([99.0; 4], [50.0; 4], false, -1.0, 0.0),
+    for (rates, levels, keyed, held, delay, bent) in [
+        ([99.0; 4], [50.0; 4], false, 0.0, 0.0, false),
+        ([99.0; 4], [99.0; 4], false, 0.0, 0.0, false),
+        ([1e6, 99.0, 99.0, 99.0], [99.0, 99.0, 99.0, 50.0], true, 0.0, 0.0, false),
+        ([99.0; 4], [50.0; 4], false, -1.0, 0.0, false),
         // A delay that waits some 1.8 samples and rises over as many.
-        ([99.0; 4], [50.0; 4], false, 0.0, 0.001),
+        ([99.0; 4], [50.0; 4], false, 0.0, 0.001, false),
+        ([99.0; 4], [50.0; 4], false, 0.0, 0.0, true),
     ] {
         let parameters = peg::Parameters { rates, levels };
         let mut envelope = PitchEnvelope::new(&parameters, start);
@@ -1508,6 +1666,15 @@ fn whole_periods_stay_below_the_highest_pitch() {
         if delay > 0.0 {
             lfo.key_on(start, true, delay, rate);
         }
+        // From two octaves below where it goes, over so many samples that it all but holds.
+        let hand = bent.then(|| {
+            let length = 1e14;
+            let mut hand = Hand::drawn(&mut common::Random(1), [0.0; 4], length);
+            (hand.function.bend_range, hand.function.bend_step) = (12.0, 0.0);
+            (hand.bend, hand.per_note) = (Way::still(-1.0), Way::still(0.0));
+            hand.bend.turn(start, 1.0, length);
+            hand
+        });
         let voice = Voice {
             envelope,
             parameters,
@@ -1521,8 +1688,12 @@ fn whole_periods_stay_below_the_highest_pitch() {
             sensitivity: pitch_sensitivity(7.0),
             depth: 99.0,
             controllers: controllers(&[]),
+            moving: hand,
+            tremolo: None,
             sample_rate: rate,
         };
+        let slide = voice.given(from, from).slide.abs();
+        assert_eq!(slide > 1.9, bent, "{slide}");
         let level = (envelope.level(from) + held).abs();
         let slope = if envelope.corner().is_some_and(|corner| corner > from) {
             envelope.slope().abs()
@@ -1540,9 +1711,9 @@ fn whole_periods_stay_below_the_highest_pitch() {
         // M bounds |λ| over the sample, and is the walk's own at its start,
         // which the walk's sums and the fade's own law round within 10⁻¹² of
         // the test's.
-        let magnitude = (level + slope) + depth;
+        let magnitude = (level + slope) + (depth + slide);
         let limit = 1023.0 - log2(100.0) - magnitude;
-        let beyond = [2e-9, level, slope, depth, rise]
+        let beyond = [2e-9, level, slope, depth, rise, slide]
             .into_iter()
             .filter(|term| *term > 0.0)
             .map(|term| (limit + term / 2.0, false));
@@ -1559,7 +1730,7 @@ fn whole_periods_stay_below_the_highest_pitch() {
             }
             assert_eq!(largest(&parts) >= 100.0, all, "the highest constant {highest}");
         }
-        if !keyed && held == 0.0 && delay == 0.0 {
+        if !keyed && held == 0.0 && delay == 0.0 && !bent {
             let mut gliding = voice.clone();
             let kappa = portamento::speed(99.0).expect("a glide");
             gliding.portamento = Portamento::Glide(Glide::new(start, 1.0, kappa, Unit::Octaves, rate));
@@ -1659,6 +1830,14 @@ struct Sided {
     /// The fade w at the instant and its slope on the side, 1 over the rise's
     /// length while it rises there.
     fade: [f64; 2],
+    /// What the controllers give at the instant, on the side.
+    lines: Lines,
+    /// Whether the depth of the amplitude modulation lies past its room on the side, none
+    /// where it lies within a rounding of it.
+    past: Option<bool>,
+    /// The bounds of the differences between a piece's depths and slide and these, and of
+    /// their slopes': 64u of their terms, of magnitudes within 8 and over a way's length.
+    line_bounds: [f64; 2],
 }
 
 impl Voice {
@@ -1694,53 +1873,31 @@ impl Voice {
         } else {
             0.0
         };
-        let (porta, rate, glide_slope, glide_bend, heard) = match portamento {
-            Portamento::Still => (0.0, 0.0, 0.0, 0.0, 0.0),
-            Portamento::Glide(glide) => {
-                let unit = if glide.unit() == Unit::Keys { 12.0 } else { 1.0 };
-                let offset = glide.offset(at) / unit;
-                let there = glide.offset(side);
-                let rate = glide.rate();
-                let distance = offset.abs() + 0.25;
-                if there == 0.0 {
-                    (offset, rate, 0.0, 0.0, 0.0)
-                } else {
-                    (
-                        offset,
-                        rate,
-                        -(rate * distance).copysign(there),
-                        rate * rate * distance,
-                        0.0,
-                    )
-                }
-            }
-            Portamento::Glissando(glissando) => {
-                let heard = glissando.offset_at(side);
-                (heard / 12.0, 0.0, 0.0, 0.0, heard)
-            }
-        };
+        let (porta, rate, glide_slope, glide_bend, heard) = glide_sided(&portamento, at, side);
         let fading = self.lfo.fading(side);
         let rising = fading.rise.is_none() && fading.full.is_some();
         let fade_slope = if rising { 1.0 / fading.length } else { 0.0 };
-        let limited = modulation(self.depth, self.lfo.fade(at), self.controllers);
-        let below = saturating_fade(self.depth, self.controllers).is_none_or(|fade| fading.depth < fade);
-        let saturated = !below || modulation(self.depth, fading.depth, self.controllers).on_scale >= 255.0 / 256.0;
-        let depth_slope = if saturated {
-            depth(self.depth) - depth(self.depth.clamp(0.0, 99.0))
-        } else {
-            depth(self.depth)
-        };
-        let amplitude = self.sensitivity * limited.value;
-        let amplitude_slope = self.sensitivity * depth_slope * fade_slope;
+        let Swung {
+            depth: [amplitude, amplitude_slope],
+            lines,
+            past,
+            ..
+        } = self.swung(at, side, fade_slope);
         let (cell, [wave, wave_slope, wave_curvature], moving) = self.wave_sided(at, side);
         let between = at.samples_since(side);
-        let lfo = amplitude * wave;
+        let lfo = amplitude * wave + lines.slide;
         let lfo_terms = [amplitude_slope * wave, amplitude * wave_slope];
-        let fixed_slope = lfo_terms[0] + lfo_terms[1];
+        let fixed_slope = lfo_terms[0] + lfo_terms[1] + lines.slide_slope;
         let carrying = 8.0 * U * amplitude.abs() * (1.0 + (moving * between).abs());
-        let magnitude = level.abs() + porta.abs() + 0.25 + amplitude.abs() * 8.0;
+        let given = if self.moving.is_some() {
+            8.0 * self.sensitivity + 2.0
+        } else {
+            0.0
+        };
+        let magnitude = level.abs() + porta.abs() + 0.25 + amplitude.abs() * 8.0 + lines.slide.abs() + given;
+        let turns = self.sensitivity * lines.slopes.pitch.value.abs() + lines.slide_slope.abs();
         let speeds =
-            pitch_slope.abs() + rate * (porta.abs() + 0.25) + core::f64::consts::TAU * amplitude.abs() * moving;
+            pitch_slope.abs() + rate * (porta.abs() + 0.25) + core::f64::consts::TAU * amplitude.abs() * moving + turns;
         let value_bound = 64.0 * U * magnitude + 8.0 * U * (elapsed(at) + 1.0) * speeds + carrying;
         let omega = core::f64::consts::TAU * moving;
         let bending = if self.wave == Wave::Sine {
@@ -1748,7 +1905,7 @@ impl Voice {
         } else {
             0.0
         };
-        let terms = pitch_slope.abs() + glide_slope.abs() + lfo_terms[0].abs() + lfo_terms[1].abs();
+        let terms = pitch_slope.abs() + glide_slope.abs() + lfo_terms[0].abs() + lfo_terms[1].abs() + 4.0 * turns;
         let bend = glide_bend + bending + 2.0 * (amplitude_slope * wave_slope).abs();
         let slope_bound = 64.0 * U * terms
             + 8.0 * U * (elapsed(at) + 1.0) * bend
@@ -1785,8 +1942,15 @@ impl Voice {
             wave: [wave, wave_slope, wave_curvature],
             wave_bounds,
             fade: [self.lfo.fade(at), fade_slope],
+            lines,
+            past,
+            line_bounds: self
+                .moving
+                .as_ref()
+                .map_or([0.0; 2], |hand| [512.0 * U, 512.0 * U / hand.length]),
         }
     }
+
     /// The LFO's cell on the side of an instant where another instant lies,
     /// and ℓ, ℓ′ and ℓ″ by the law of that cell at the phase there carried to
     /// the instant, with the step that moves the phase, 0 where it stands
@@ -1830,8 +1994,11 @@ impl Voice {
 struct Counted {
     /// Those checked on either side.
     checked: usize,
-    /// Those of them at which λ jumps.
+    /// Those of them at which λ jumps, and those where the bend steps.
     jumps: usize,
+    slides: usize,
+    /// Those at which the amplitude modulation's depth meets its room.
+    rooms: usize,
     /// Those beside a piece too short to tell its side apart, 10⁻⁶ samples.
     short: usize,
     /// The worst difference over its bound.
@@ -1853,6 +2020,66 @@ fn piece_past(from: Instant, offset: f64, signals: &Signals<'_>, sliver: f64) ->
         start += piece.length;
     }
     None
+}
+
+/// A portamento at an instant by its law on the side where another instant lies: its offset
+/// in octaves, its rate, its slope and its curvature, and the key heard of a glissando.
+fn glide_sided(portamento: &Portamento, at: Instant, side: Instant) -> (f64, f64, f64, f64, f64) {
+    match portamento {
+        Portamento::Still => (0.0, 0.0, 0.0, 0.0, 0.0),
+        Portamento::Glide(glide) => {
+            let unit = if glide.unit() == Unit::Keys { 12.0 } else { 1.0 };
+            let offset = glide.offset(at) / unit;
+            let there = glide.offset(side);
+            let rate = glide.rate();
+            let distance = offset.abs() + 0.25;
+            if there == 0.0 {
+                (offset, rate, 0.0, 0.0, 0.0)
+            } else {
+                (
+                    offset,
+                    rate,
+                    -(rate * distance).copysign(there),
+                    rate * rate * distance,
+                    0.0,
+                )
+            }
+        }
+        Portamento::Glissando(glissando) => {
+            let heard = glissando.offset_at(side);
+            (heard / 12.0, 0.0, 0.0, 0.0, heard)
+        }
+    }
+}
+
+/// Asserts what the controllers give on one side of a discontinuity, with its slopes, and
+/// whether the amplitude's depth has met its room, against the signals' laws there; the worst
+/// difference over its bound.
+fn compared_lines(moving: &Moving, side: &Sided, what: &str) -> f64 {
+    let past = side.past.is_none_or(|past| past == moving.past);
+    assert!(past, "the room of the amplitude's depth {what}");
+    let numbers = |lines: &Lines| {
+        [(lines.depths, lines.slide), (lines.slopes, lines.slide_slope)].map(|(depths, slide)| {
+            let Depths { pitch, amplitude, bias } = depths;
+            let [pitch, amplitude, bias] = [pitch, amplitude, bias].map(|limited| [limited.value, limited.on_scale]);
+            [pitch, amplitude, bias, [slide; 2]].concat()
+        })
+    };
+    let mut worst = 0.0_f64;
+    let both = numbers(&moving.lines).into_iter().zip(numbers(&side.lines));
+    for ((got, expected), bound) in both.zip(side.line_bounds) {
+        for (got, expected) in got.iter().zip(expected) {
+            let error = (got - expected).abs();
+            assert!(
+                error <= bound,
+                "what the controllers give {what}: {got:e} against {expected:e}"
+            );
+            if bound > 0.0 {
+                worst = worst.at_least(error / bound);
+            }
+        }
+    }
+    worst
 }
 
 /// Asserts a discontinuity's λ and slopes on either side against the signals'
@@ -1938,6 +2165,10 @@ fn compared(discontinuity: &Discontinuity, [left, right]: [&Sided; 2], at: Insta
             worst = worst.at_least(error / bound);
         }
     }
+    for (name, moving, side) in [("before", ending, left), ("after", starting, right)] {
+        let what = format!("{name} {at:?}, {discontinuity:?}");
+        worst = worst.at_least(compared_lines(&moving, side, &what));
+    }
     worst
 }
 
@@ -1955,15 +2186,17 @@ fn checked_discontinuities(voice: &Voice, from: Instant, found: &[Discontinuity]
     // Where the walk from an instant inside the sample puts a split, against
     // the walk from its start: an LFO's cell's start from the phase at each,
     // each within 3u turns and the count's u(Δ + 1) of its law, over the
-    // step, and the fade's stages within u of their lengths.
+    // step, the fade's stages within u of their lengths, and a corner of what the
+    // controllers give within some u of its terms over their slopes.
     let fading = voice.lfo.fading(from);
+    let ways = voice.moving.as_ref().map_or(0.0, |hand| 256.0 * U * hand.length);
     let apart = |at: Instant| {
         let cells = if step > 0.0 && step < 9_007_199_254_740_992.0 {
             8.0 * U / step
         } else {
             0.0
         };
-        cells + 4.0 * U * (elapsed(at) + 2.0) + 4.0 * U * fading.length
+        cells + 4.0 * U * (elapsed(at) + 2.0) + 4.0 * U * fading.length + ways
     };
     let mut previous = 0.0;
     for discontinuity in found {
@@ -2017,9 +2250,18 @@ fn checked_discontinuities(voice: &Voice, from: Instant, found: &[Discontinuity]
             !discontinuity.split.step || gliding,
             "a step without a glissando at {at:?}"
         );
+        assert_eq!(
+            discontinuity.split.slide,
+            (left.lines.slide - right.lines.slide).abs() > 1e-9,
+            "the slides {} and {} at {at:?}",
+            left.lines.slide,
+            right.lines.slide
+        );
         counted.worst = counted.worst.at_least(compared(discontinuity, [&left, &right], at));
         counted.checked += 1;
-        counted.jumps += usize::from(discontinuity.split.edge || discontinuity.split.step);
+        counted.jumps += usize::from(discontinuity.split.jumps());
+        counted.slides += usize::from(discontinuity.split.slide);
+        counted.rooms += usize::from(ending.past != starting.past);
     }
     // Nothing splits the rest of the sample.
     let rest = from.after(previous).expect("an instant within the sample");
@@ -2035,6 +2277,56 @@ fn checked_discontinuities(voice: &Voice, from: Instant, found: &[Discontinuity]
 }
 
 #[test]
+fn a_step_of_the_bend_at_another_corner_s_instant_is_found() {
+    // Ways that start together meet corners at instants of one share of their length, which
+    // round to one instant or to either order: a bend of STEP 12 steps two thirds of its way,
+    // where the wheel's position and the note's own sum to 1. The slide jumps once, by the
+    // step, wherever the corner rounds.
+    let mut random = Random(0x0073_7465_7070_6564);
+    let mut checked = 0;
+    for _ in 0..4000 {
+        let length = random.uniform(1.2, 40.0);
+        let mut hand = Hand::drawn(&mut common::Random(1), [99.0, 0.0, 0.0, 0.0], length);
+        (hand.function.bend_step, hand.function.bend_range) = (12.0, 2.0);
+        let way = |from: f64, to: f64| {
+            let mut way = Way::still(from);
+            way.turn(Instant::at(0), to, length);
+            way
+        };
+        hand.part = [way(0.0, 1.0), way(0.0, 0.0), way(0.0, 0.0), way(0.0, 0.0)];
+        hand.own = [way(0.0, 0.5), way(0.0, 0.0), way(0.0, 0.0), way(0.0, 0.0)];
+        (hand.bend, hand.per_note) = (way(0.0, 1.0), way(0.0, 0.0));
+        let mut voice = voice(&mut random, 48_000.0);
+        (voice.wave, voice.controllers) = (Wave::Triangle, hand.depths().pitch);
+        voice.lfo = Lfo::new(Instant::at(0), 35.0, 48_000.0, 7, 0);
+        voice.moving = Some(hand);
+        let corner = length * 2.0 / 3.0;
+        let from = Instant::at(whole(corner.floor()));
+        let mut found = Vec::new();
+        let walked = discontinuities(from, &voice.signals(), 256, |discontinuity| found.push(discontinuity));
+        assert!(walked, "past the budget");
+        let near = |discontinuity: &&Discontinuity| (elapsed(from) + discontinuity.samples - corner).abs() < 1e-9;
+        let steps: Vec<_> = found.iter().filter(near).collect();
+        if corner.fract() < 1e-9 || corner.fract() > 1.0 - 1e-9 {
+            continue;
+        }
+        let jumps: Vec<f64> = steps
+            .iter()
+            .filter(|discontinuity| discontinuity.split.slide)
+            .map(|discontinuity| discontinuity.after.lines.slide - discontinuity.before.lines.slide)
+            .collect();
+        assert!(
+            matches!(jumps[..], [jump] if (jump - 1.0).abs() < 1e-9),
+            "a way of {length}: {steps:?}"
+        );
+        let moved: f64 = steps.iter().map(|at| at.after.fixed - at.before.fixed).sum();
+        assert!((moved - 1.0).abs() < 1e-9, "a way of {length}: {moved}");
+        checked += 1;
+    }
+    assert!(checked > 3900, "{checked}");
+}
+
+#[test]
 fn a_sample_s_discontinuities_take_the_signals_on_either_side() {
     // The discontinuities of λ inside the samples of the walk's voices (MATH
     // §10.10): each after its sample's start and at most at its end, the walk
@@ -2042,7 +2334,9 @@ fn a_sample_s_discontinuities_take_the_signals_on_either_side() {
     // its slope on either side as the signals' own laws give them there, each
     // signal's state taken from the middle of the piece on that side; its
     // value the same on both sides but at an edge of the LFO's wave, where the
-    // LFO's cell changes, and at a glissando's step, where its key heard does.
+    // LFO's cell changes, at a glissando's step, where its key heard does, and at a step
+    // of the bend on its way; with what the controllers give on either side, and on which
+    // side of its room the amplitude modulation's depth lies.
     let mut random = Random(0x0064_6973_636f);
     let mut counted = Counted::default();
     let (mut samples, mut fallbacks) = (0, 0);
@@ -2071,6 +2365,7 @@ fn a_sample_s_discontinuities_take_the_signals_on_either_side() {
                 to,
                 voice.sample_rate,
             );
+            voice.touch(&mut random, to);
             if n == length / 4 {
                 // A change of the levels re-anchors the envelope where it is,
                 // a hold among the places, which moves toward its new level
@@ -2085,9 +2380,15 @@ fn a_sample_s_discontinuities_take_the_signals_on_either_side() {
         }
     }
     println!(
-        "{samples} samples, {} discontinuities on either side, {} of them jumps, {} beside a short piece, {fallbacks} \
-         past the budget, the worst {:.3} of the bound",
-        counted.checked, counted.jumps, counted.short, counted.worst
+        "{samples} samples, {} discontinuities on either side, {} of them jumps, {} of the bend, {} at the room of \
+         the amplitude's depth, {} beside a short piece, {fallbacks} past the budget, the worst {:.3} of the bound",
+        counted.checked, counted.jumps, counted.slides, counted.rooms, counted.short, counted.worst
+    );
+    assert!(
+        counted.slides > 50 && counted.rooms > 20,
+        "{}, {}",
+        counted.slides,
+        counted.rooms
     );
     assert!(
         counted.checked > 2000 && counted.jumps > 500 && fallbacks > 0,
@@ -2121,6 +2422,8 @@ fn turning(wave: Wave, share: f64, key_on: Instant) -> Voice {
         sensitivity: pitch_sensitivity(7.0),
         depth: 99.0,
         controllers: controllers(&[]),
+        moving: None,
+        tremolo: None,
         sample_rate: rate,
     }
 }
@@ -2202,6 +2505,8 @@ fn a_depth_beyond_binary64_past_a_sample_s_end_leaves_its_discontinuities() {
         sensitivity: 1e308,
         depth: 99.0,
         controllers: controllers(&[]),
+        moving: None,
+        tremolo: None,
         sample_rate: rate,
     };
     let signals = voice.signals();
@@ -2316,6 +2621,8 @@ fn a_depth_whose_slope_binary64_does_not_hold_takes_the_rule_on_equal_parts() {
             sensitivity,
             depth: 99.0,
             controllers: controllers(&[]),
+            moving: None,
+            tremolo: None,
             sample_rate: rate,
         };
         let mut parts = Parts::new(16).expect("memory");
@@ -2447,6 +2754,7 @@ fn a_span_up_to_a_piece_s_start_takes_the_sample_s_parts_before_it() {
                 to,
                 voice.sample_rate,
             );
+            voice.touch(&mut random, to);
             if n == 60 {
                 voice.envelope.key_off(to, &voice.parameters, voice.sample_rate);
             }

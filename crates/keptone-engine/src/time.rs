@@ -78,6 +78,11 @@ impl Instant {
         whole + (self.fraction - earlier.fraction)
     }
 
+    /// The instant of the sample so many samples after this one's.
+    pub(crate) fn later(self, samples: usize) -> Self {
+        Self::at(self.sample.saturating_add(u64::try_from(samples).unwrap_or(u64::MAX)))
+    }
+
     /// The instant a count of samples of 0 or more after this one, or none where
     /// it lies beyond the last sample that a u64 counts, or the count is not
     /// finite: a law that never ends there has no instant of its end.

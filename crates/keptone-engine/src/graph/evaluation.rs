@@ -54,6 +54,8 @@ use crate::configuration::{Feedback, FeedbackModel};
 use crate::feedback::{self, Band, Fed, Relaxed};
 use crate::jet::Jet;
 use crate::pieces::copied;
+use crate::positions::{Side, Way};
+use crate::time::Instant;
 
 pub use run::{Matrix, Rows, Substep};
 
@@ -78,7 +80,9 @@ pub struct Lag {
 /// stage's instants in turn and its operators in its order at each.
 #[derive(Debug, Clone, Copy)]
 pub struct Sampled<'a> {
-    /// θ and g at the sample's start, the instant before.
+    /// The sample's start.
+    pub from: Instant,
+    /// θ and g there, the instant before the sample's own.
     pub start: &'a [(f64, f64)],
     /// At its end, its own instant, before its events.
     pub end: &'a [(f64, f64)],
@@ -544,7 +548,8 @@ enum Solving {
 /// A feedback stage: its operators in their order of evaluation, a run of the
 /// plan's members, each after its modulators but the feedback edge's, the
 /// operator that the edge enters, which indexes the stage's memory, the one
-/// that it leaves, whose output yᵇ feeds back, and the edge's κ.
+/// that it leaves, whose output yᵇ feeds back, and the edge's κ, in a plan the one to
+/// which it goes and in a stage at an instant ([`Plan::stage_at`]) the one there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Loop {
     /// The stage's operators in their order of evaluation.
@@ -583,6 +588,11 @@ pub struct Plan {
     gives: Vec<Taken>,
     /// The kernel of MATH §10 under which it was planned.
     kernel: Kernel,
+    /// The way of each feedback edge's κ, by the operator that it enters (MATH §9.1): at rest
+    /// but where a change of its patch gave a voice's plan another ([`Plan::succeed`]).
+    ways: Vec<Way>,
+    /// The length of the ways in samples.
+    length: f64,
 }
 
 impl Clone for Plan {
@@ -597,6 +607,8 @@ impl Clone for Plan {
             takes: copied(&self.takes, self.takes.capacity()),
             gives: copied(&self.gives, self.gives.capacity()),
             kernel: self.kernel,
+            ways: copied(&self.ways, self.ways.capacity()),
+            length: self.length,
         }
     }
 }
@@ -709,6 +721,14 @@ impl Plan {
             });
         }
         let (evaluations, takes, gives) = evaluated(graph, components, kernel, need(operators.max(count), kernel));
+        let mut ways = vec![Way::still(0.0); count];
+        for stage in &stages {
+            if let Stage::Feedback(stage) = stage
+                && let Some(way) = ways.get_mut(stage.to)
+            {
+                *way = Way::still(stage.kappa);
+            }
+        }
         Self {
             stages,
             members,
@@ -719,6 +739,8 @@ impl Plan {
             takes,
             gives,
             kernel,
+            ways,
+            length: 0.0,
         }
     }
 
@@ -741,6 +763,7 @@ impl Plan {
         plan.evaluations = empty(operators.checked_mul(2)?)?;
         plan.takes = empty(edges.checked_mul(2)?)?;
         plan.gives = empty(operators)?;
+        plan.ways = empty(operators)?;
         Some(plan)
     }
 
@@ -756,6 +779,8 @@ impl Plan {
             takes: Vec::new(),
             gives: Vec::new(),
             kernel: POINT,
+            ways: Vec::new(),
+            length: 0.0,
         }
     }
 
@@ -771,6 +796,7 @@ impl Plan {
             && other.evaluations.len() <= self.evaluations.capacity()
             && other.takes.len() <= self.takes.capacity()
             && other.gives.len() <= self.gives.capacity()
+            && other.ways.len() <= self.ways.capacity()
     }
 
     /// Takes it back to [`Plan::room`]'s: no graph, its room kept.
@@ -785,6 +811,8 @@ impl Plan {
             takes,
             gives,
             kernel,
+            ways,
+            length,
         } = self;
         stages.clear();
         members.clear();
@@ -795,6 +823,8 @@ impl Plan {
         takes.clear();
         gives.clear();
         *kernel = POINT;
+        ways.clear();
+        *length = 0.0;
     }
 
     /// Copies another plan into its own room, neither allocating nor freeing
@@ -803,43 +833,118 @@ impl Plan {
     pub fn copy_from(&mut self, other: &Self) -> bool {
         let fits = self.has_room_for(other);
         if fits {
-            self.stages.clear();
-            self.stages.extend_from_slice(&other.stages);
-            self.members.clear();
-            self.members.extend_from_slice(&other.members);
-            self.modulators.clear();
-            self.modulators.extend_from_slice(&other.modulators);
-            self.runs.clear();
-            self.runs.extend_from_slice(&other.runs);
-            self.carriers.clear();
-            self.carriers.extend_from_slice(&other.carriers);
-            self.evaluations.clear();
-            self.evaluations.extend_from_slice(&other.evaluations);
-            self.takes.clear();
-            self.takes.extend_from_slice(&other.takes);
-            self.gives.clear();
-            self.gives.extend_from_slice(&other.gives);
-            self.kernel = other.kernel;
+            self.copy_graph(other);
+            self.copy_ways(other);
         }
         fits
     }
 
-    /// Gives every feedback stage's edge a κ (MATH §9.1, §9.7).
-    pub(crate) fn set_kappa(&mut self, kappa: f64) {
+    /// Copies another plan's graph into its own room, which holds it.
+    fn copy_graph(&mut self, other: &Self) {
+        self.stages.clear();
+        self.stages.extend_from_slice(&other.stages);
+        self.members.clear();
+        self.members.extend_from_slice(&other.members);
+        self.modulators.clear();
+        self.modulators.extend_from_slice(&other.modulators);
+        self.runs.clear();
+        self.runs.extend_from_slice(&other.runs);
+        self.carriers.clear();
+        self.carriers.extend_from_slice(&other.carriers);
+        self.evaluations.clear();
+        self.evaluations.extend_from_slice(&other.evaluations);
+        self.takes.clear();
+        self.takes.extend_from_slice(&other.takes);
+        self.gives.clear();
+        self.gives.extend_from_slice(&other.gives);
+        self.kernel = other.kernel;
+    }
+
+    /// Copies the ways of another plan's κ into its own room, which holds them.
+    pub(crate) fn copy_ways(&mut self, other: &Self) {
+        self.ways.clear();
+        self.ways.extend_from_slice(&other.ways);
+        self.length = other.length;
+    }
+
+    /// Takes a new graph in the place of an old one at an instant, neither allocating nor
+    /// freeing memory: its ways being those of the old graph's κ, the κ of a feedback edge
+    /// whose component the new graph keeps ([`Plan::changed`]) goes from where it is there to
+    /// the new graph's in a straight line over so many samples (MATH §7.1, §9.1), and every
+    /// other is the new graph's at once. False, and nothing taken, where its room does not
+    /// hold the new graph.
+    pub fn succeed(&mut self, (old, new): (&Self, &Self), at: Instant, length: f64) -> bool {
+        let fits = self.has_room_for(new);
+        if fits {
+            self.copy_graph(new);
+            self.length = length;
+            self.ways.truncate(new.ways.len());
+            for (k, way) in new.ways.iter().enumerate() {
+                let goes =
+                    |stage: &Stage| matches!(stage, Stage::Feedback(stage) if stage.to == k && kept(old, new, stage));
+                match self.ways.get_mut(k) {
+                    Some(own) if new.stages.iter().any(goes) => own.turn(at, way.target(), length),
+                    Some(own) => *own = *way,
+                    None => self.ways.push(*way),
+                }
+            }
+        }
+        fits
+    }
+
+    /// Gives every feedback stage's edge a κ (MATH §9.1, §9.7), at once.
+    pub fn set_kappa(&mut self, kappa: f64) {
         for stage in &mut self.stages {
             if let Stage::Feedback(stage) = stage {
                 stage.kappa = kappa;
+                if let Some(way) = self.ways.get_mut(stage.to) {
+                    *way = Way::still(kappa);
+                }
             }
         }
     }
 
-    /// The feedback edges that its stages solve and their κ, in the stages' order.
-    pub fn feedback_edges(&self) -> impl Iterator<Item = FeedbackEdge> + '_ {
-        self.stages.iter().filter_map(|stage| match stage {
+    /// A feedback stage as it is at an instant, its κ the one there.
+    fn stage_at(&self, stage: &Loop, at: Instant) -> Loop {
+        Loop {
+            kappa: self.way(stage).at(at, self.length),
+            ..*stage
+        }
+    }
+
+    /// A stage's κ at the i-th of a sample's m substeps' instants from the sample's start.
+    fn kappa_within(&self, stage: &Loop, from: Instant, (index, steps): (u64, u64)) -> f64 {
+        let at = from.after(count_f64(index) / count_f64(steps));
+        self.stage_at(stage, at.unwrap_or(from)).kappa
+    }
+
+    /// The way of a stage's κ.
+    fn way(&self, stage: &Loop) -> Way {
+        self.ways.get(stage.to).copied().unwrap_or(Way::still(stage.kappa))
+    }
+
+    /// The ends of the ways of its κ after an instant, each where one comes to rest there.
+    fn ends(&self, from: Instant) -> impl Iterator<Item = Instant> + '_ {
+        let ends = self.ways.iter().filter_map(|way| way.end(self.length));
+        ends.filter(move |&end| end > from)
+    }
+
+    /// The first instant after another at which one of its κ comes to rest, none where none
+    /// moves then.
+    #[must_use]
+    pub fn next_end(&self, from: Instant) -> Option<Instant> {
+        self.ends(from)
+            .reduce(|first, end| if end < first { end } else { first })
+    }
+
+    /// The feedback edges that its stages solve and the κ that each has at an instant, in the
+    /// stages' order.
+    pub fn feedback_edges(&self, at: Instant) -> impl Iterator<Item = FeedbackEdge> + '_ {
+        self.stages.iter().filter_map(move |stage| match stage {
             Stage::Feedback(stage) => Some(FeedbackEdge {
                 from: stage.from,
                 to: stage.to,
-                kappa: stage.kappa,
+                kappa: self.stage_at(stage, at).kappa,
             }),
             Stage::Operator(_) | Stage::Silent(_) => None,
         })
@@ -929,15 +1034,15 @@ impl Plan {
     }
 
     /// The operators whose frequency the band-limited form of a self-loop can
-    /// take at an instant (MATH §9.5), with the self-loop's κ: each
+    /// take at an instant (MATH §9.5), with the κ to which the self-loop's goes: each
     /// self-loop's, where nothing else modulates its operator and its κ is not
-    /// 0, in the stages' order. The form takes the frequency where the loop
+    /// 0, nor goes there from 0, in the stages' order. The form takes the frequency where the loop
     /// gain, at most `feedback.beta_clamp` in magnitude under `clamp`, lies
     /// below `feedback.series_beta_max` in magnitude.
     pub fn series_operators(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
         self.stages.iter().filter_map(|stage| match stage {
             Stage::Feedback(stage)
-                if stage.kappa != 0.0 && self.order(stage).len() == 1 && self.unmodulated(stage.to) =>
+                if !self.way(stage).is_zero() && self.order(stage).len() == 1 && self.unmodulated(stage.to) =>
             {
                 Some((stage.to, stage.kappa))
             }
@@ -964,7 +1069,7 @@ impl Plan {
         }
     }
 
-    /// The lag of each feedback stage over an engine sample whose operators'
+    /// The lag of each feedback stage over the engine sample from an instant whose operators'
     /// θ and g at its two ends are `start` and `end`, by their indices (MATH
     /// §9.6, §9.7), into `lags` in the order of [`Plan::feedback_stages`], as
     /// many as it has room for: τ at the larger of the stage's loop gain's
@@ -976,8 +1081,8 @@ impl Plan {
     /// than the plan.
     pub fn lags(
         &self,
-        start: &[(f64, f64)],
-        end: &[(f64, f64)],
+        from: Instant,
+        [start, end]: [&[(f64, f64)]; 2],
         settings: &Feedback,
         sample_rate: f64,
         lags: &mut [Lag],
@@ -990,24 +1095,17 @@ impl Plan {
             Stage::Operator(_) | Stage::Silent(_) => None,
         });
         for (stage, lag) in stages.zip(lags.iter_mut()) {
-            *lag = self.lag(stage, start, end, settings, sample_rate);
+            let to = from.after(1.0).unwrap_or(from);
+            let ends = [from, to].map(|at| self.stage_at(stage, at));
+            *lag = self.lag(&ends, [start, end], settings, sample_rate);
         }
     }
 
-    /// A feedback stage's lag over an engine sample ([`Plan::lags`]).
-    fn lag(
-        &self,
-        stage: &Loop,
-        start: &[(f64, f64)],
-        end: &[(f64, f64)],
-        settings: &Feedback,
-        sample_rate: f64,
-    ) -> Lag {
-        lag_between(
-            [start, end].map(|at| self.gain(stage, |k| at[k].1).abs()),
-            settings,
-            sample_rate,
-        )
+    /// A feedback stage's lag over an engine sample ([`Plan::lags`]) from what it is at the
+    /// sample's two ends and its operators' θ and g there.
+    fn lag(&self, ends: &[Loop; 2], values: [&[(f64, f64)]; 2], settings: &Feedback, sample_rate: f64) -> Lag {
+        let [start, end] = [0, 1].map(|n| self.gain(&ends[n], |k| values[n][k].1).abs());
+        lag_between([start, end], settings, sample_rate)
     }
 
     /// The lags of the relaxation over an engine sample (MATH §9.6, §9.7),
@@ -1065,7 +1163,7 @@ impl Plan {
                 lag,
                 [sampled.start, sampled.end],
                 before,
-                (settings, sample_rate),
+                (sampled.from, settings, sample_rate),
                 |_, _, out| {
                     if let Some(instant) = instants.next() {
                         out[..instant.len()].copy_from_slice(instant);
@@ -1075,8 +1173,8 @@ impl Plan {
         }
     }
 
-    /// A feedback stage's Y taken over an engine sample ([`Plan::integrate`]) from
-    /// the operators' θ and g at its two ends and their outputs at its start, by its
+    /// A feedback stage's Y taken over the engine sample from an instant
+    /// ([`Plan::integrate`]) from the operators' θ and g at its two ends and their outputs at its start, by its
     /// lag there; its operators' θ and g at the i-th of its substeps' instants, i
     /// from 1 on, given in their order by `within`.
     #[expect(
@@ -1090,7 +1188,7 @@ impl Plan {
         Lag { tau, steps }: Lag,
         [start, end]: [&[(f64, f64)]; 2],
         before: &[f64],
-        (settings, sample_rate): (&Feedback, f64),
+        (start_at, settings, sample_rate): (Instant, &Feedback, f64),
         mut within: impl FnMut(u64, &[usize], &mut [(f64, f64)]),
     ) {
         let count = self.operators();
@@ -1117,7 +1215,12 @@ impl Plan {
         let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
         scratch[..count].copy_from_slice(&before[..count]);
         from[..count].copy_from_slice(&start[..count]);
-        let mut value = self.standing(stage, lagged[entered], from, scratch, slopes);
+        // The stage at the j-th substep's end.
+        let there = |j: u64| Loop {
+            kappa: self.kappa_within(stage, start_at, (j, steps)),
+            ..*stage
+        };
+        let mut value = self.standing(&there(0), lagged[entered], from, scratch, slopes);
         for j in 1..=steps {
             if j >= steps {
                 to[..count].copy_from_slice(&end[..count]);
@@ -1128,7 +1231,7 @@ impl Plan {
                     to[k] = value;
                 }
             }
-            value = self.relaxed(stage, (value, a), to, settings, scratch, slopes);
+            value = self.relaxed(&there(j), (value, a), to, settings, scratch, slopes);
             core::mem::swap(from, to);
         }
         lagged[entered] = value.lagged;
@@ -1240,24 +1343,29 @@ impl Plan {
             for (place, &k) in order.iter().enumerate() {
                 from[k] = at(step, place, k);
             }
-            let mut value = self.standing(stage, value, from, scratch, slopes);
+            let stage_after = |gone: f64| {
+                let at = sampled.from.after(gone).unwrap_or(sampled.from);
+                self.stage_at(stage, at)
+            };
+            let gone = |step: u64| count_f64(step) / count_f64(steps);
+            let mut value = self.standing(&stage_after(gone(step)), value, from, scratch, slopes);
             let a = finite(1.0 / (2.0 * tau * sample_rate * count_f64(steps)));
             while step < steps && count_f64(step + 1) <= elapsed * count_f64(steps) {
                 step += 1;
                 for (place, &k) in order.iter().enumerate() {
                     to[k] = at(step, place, k);
                 }
-                value = self.relaxed(stage, (value, a), to, settings, scratch, slopes);
+                value = self.relaxed(&stage_after(gone(step)), (value, a), to, settings, scratch, slopes);
                 core::mem::swap(from, to);
             }
             reached[stage.to] = (step, value.lagged);
-            let left = elapsed - count_f64(step) / count_f64(steps);
+            let left = elapsed - gone(step);
             if left > 0.0 {
                 for &k in order {
                     to[k] = there(k);
                 }
                 let a = finite(left / (2.0 * tau * sample_rate));
-                value = self.relaxed(stage, (value, a), to, settings, scratch, slopes);
+                value = self.relaxed(&stage_after(elapsed), (value, a), to, settings, scratch, slopes);
             }
             inside[stage.to] = Some(value.lagged);
         }
@@ -1265,7 +1373,7 @@ impl Plan {
 
     /// The operators' outputs at an engine sample's instant, written into
     /// `outputs` by their indices, and the carriers' sum (MATH §1, §8.2):
-    /// `at(k)` gives operator k's θ in turns and its gain g there, after the
+    /// `values(k)` gives operator k's θ in turns and its gain g there, after the
     /// sample's events. Each operator on no loop is g·sin2pi(θ + μ); a
     /// feedback stage is its model's:
     ///
@@ -1295,7 +1403,7 @@ impl Plan {
     pub fn output(
         &self,
         memory: &mut Memory,
-        at: impl Fn(usize) -> (f64, f64),
+        (at, values): (Instant, impl Fn(usize) -> (f64, f64)),
         settings: &Feedback,
         mut series: Option<Series<'_>>,
         outputs: &mut [f64],
@@ -1307,7 +1415,7 @@ impl Plan {
         for stage in &self.stages {
             match stage {
                 Stage::Operator(k) => {
-                    let (phase, gain) = at(*k);
+                    let (phase, gain) = values(*k);
                     let turns = phase + self.modulation(*k, outputs, 0.0, 0.0);
                     outputs[*k] = finite(gain * sin2pi(turns));
                 }
@@ -1317,7 +1425,8 @@ impl Plan {
                     }
                 }
                 Stage::Feedback(stage) => {
-                    self.feedback(stage, memory, &at, settings, &mut series, outputs, &[]);
+                    let stage = self.stage_at(stage, at);
+                    self.feedback(&stage, memory, &values, settings, &mut series, outputs, &[]);
                 }
             }
         }
@@ -1327,7 +1436,7 @@ impl Plan {
     }
 
     /// The operators' outputs and the carriers' sum at an instant as jets, on
-    /// one side of it (MATH §10.10), each operator's θ and g as jets by `at`:
+    /// one side of it (MATH §10.10), each operator's θ and g as jets by `values`:
     /// y = g·sin 2π(θ + μ), μ the sum of its modulators' outputs, into
     /// `outputs` by the operators' indices, the components in their order;
     /// a silent component's operators 0, and a feedback component's as its loop
@@ -1337,11 +1446,11 @@ impl Plan {
     /// (§9.5), `room` the working room of its solution. The sum takes each carrier's
     /// sine as one within a band moves, in cycles a sample ([`Jet::sines`]), and
     /// `outputs` as it is.
-    /// None where `returned` gives none for a loop or `at` for an operator, or where
+    /// None where `returned` gives none for a loop or `values` for an operator, or where
     /// `outputs` or the room holds fewer operators than the plan.
     pub fn jets(
         &self,
-        at: impl Fn(usize) -> Option<(Jet, Jet)>,
+        ((instant, side), at): ((Instant, Side), impl Fn(usize) -> Option<(Jet, Jet)>),
         returned: impl Fn(usize) -> Option<Returned>,
         (settings, sample_rate, band): (&Feedback, f64, f64),
         mut series: Option<Kapteyn<'_>>,
@@ -1363,12 +1472,18 @@ impl Plan {
                     }
                 }
                 Stage::Feedback(stage) => {
-                    let taken = self.looped(stage, &at, &returned, (settings, sample_rate, band), room, outputs)?;
+                    let moving = self.way(stage).jet(instant, side, self.length);
+                    let stage = &Loop {
+                        kappa: moving.value,
+                        ..*stage
+                    };
+                    let edge = (stage, moving);
+                    let taken = self.looped(edge, &at, &returned, (settings, sample_rate, band), room, outputs)?;
                     let form = series.as_mut().filter(|_| self.unmodulated(stage.to));
                     if let (Solving::Solution(law), Some(series)) = (taken, form) {
                         let (phase, gain) = at(stage.to)?;
                         let clamp = (settings.model == FeedbackModel::Clamp).then_some(settings.beta_clamp);
-                        let kappa = self.scaled_kappa(stage, &at, self.gain(stage, |_| gain.value), clamp)?;
+                        let kappa = self.scaled_kappa(edge, &at, self.gain(stage, |_| gain.value), clamp)?;
                         let beta = Jet {
                             value: looped_beta(stage.kappa, gain.value, clamp),
                             ..kappa * gain * TAU
@@ -1434,7 +1549,7 @@ impl Plan {
     /// says.
     fn looped(
         &self,
-        stage: &Loop,
+        (stage, moving): (&Loop, Jet),
         at: &impl Fn(usize) -> Option<(Jet, Jet)>,
         returned: &impl Fn(usize) -> Option<Returned>,
         (settings, sample_rate, band): (&Feedback, f64, f64),
@@ -1446,7 +1561,7 @@ impl Plan {
         for &k in order {
             at(k)?;
         }
-        if stage.kappa == 0.0 {
+        if moving == Jet::ZERO {
             for &k in order {
                 (outputs[k], room.carried[k]) = self.jet(k, at(k)?, outputs, (Jet::ZERO, band));
             }
@@ -1464,7 +1579,7 @@ impl Plan {
         let value = |k: usize| at(k).map_or((0.0, 0.0), |(phase, gain)| (phase.value, gain.value));
         let loop_gain = self.gain(stage, |k| value(k).1);
         let clamp = (settings.model == FeedbackModel::Clamp).then_some(settings.beta_clamp);
-        let kappa = self.scaled_kappa(stage, at, loop_gain, clamp)?;
+        let kappa = self.scaled_kappa((stage, moving), at, loop_gain, clamp)?;
         let lag = feedback::lag(loop_gain, settings.relaxation_onset, settings.tau_s);
         let samples = finite(lag * sample_rate);
         let law = match settings.model {
@@ -1537,19 +1652,20 @@ impl Plan {
         })
     }
 
-    /// A feedback stage's κ as a jet: its edge's, or where its loop gain passes a
+    /// A feedback stage's κ as a jet: its edge's, `moving`, or where its loop gain passes a
     /// clamp, that times the clamp over the loop gain, which moves with its
-    /// operators' gains. None where an operator's jets are none.
+    /// operators' gains alone, whatever its edge's does. None where an operator's jets are
+    /// none.
     fn scaled_kappa(
         &self,
-        stage: &Loop,
+        (stage, moving): (&Loop, Jet),
         at: &impl Fn(usize) -> Option<(Jet, Jet)>,
         loop_gain: f64,
         clamp: Option<f64>,
     ) -> Option<Jet> {
         let magnitude = loop_gain.abs();
         let Some(clamp) = clamp.filter(|&clamp| magnitude > clamp) else {
-            return Some(Jet::constant(stage.kappa));
+            return Some(moving);
         };
         // The loop gain over its value there.
         let mut share = Jet::constant(1.0);
@@ -1574,7 +1690,7 @@ impl Plan {
     /// its value g sin 2πx at its instant, which the operators of its component
     /// and, under `adaa.modulators = false`, those that it modulates take.
     /// `recorded(k, j)` gives what the voice recorded of operator k at the
-    /// j-th engine sample after the output's instant, 0 for the output's own,
+    /// j-th engine sample after the output's instant, `at`, 0 for the output's own,
     /// as far as [`Plan::reach`] goes. An operator on no path to the output,
     /// which no evaluation takes, gives 0. Where the memory or `outputs` holds
     /// fewer operators than the plan, nothing is written and the sum is 0.
@@ -1619,7 +1735,7 @@ impl Plan {
     pub fn averaged<'j>(
         &self,
         memory: &mut Memory,
-        recorded: impl Fn(usize, u64) -> Recorded,
+        (output_at, recorded): (Instant, impl Fn(usize, u64) -> Recorded),
         jumps: impl Fn(usize, u64) -> &'j [Jump],
         settings: &Feedback,
         mut series: Option<Kapteyn<'_>>,
@@ -1639,12 +1755,16 @@ impl Plan {
             let lead = evaluation.lead;
             match stage {
                 Stage::Operator(k) => self.average(*k, evaluation, memory, (&recorded, &jumps), outputs, None, None),
-                Stage::Feedback(stage) if stage.kappa == 0.0 => {
+                Stage::Feedback(stage) if self.way(stage).is_zero() => {
                     for &k in self.order(stage) {
                         self.average(k, evaluation, memory, (&recorded, &jumps), outputs, None, None);
                     }
                 }
                 Stage::Feedback(stage) => {
+                    // The stage at its evaluation's instant, its κ held there over the
+                    // sample after it.
+                    let instant = output_at.after(count_f64(lead) / 2.0).unwrap_or(output_at);
+                    let stage = &self.stage_at(stage, instant);
                     let at = |k: usize| {
                         let values = recorded(k, lead.div_ceil(2));
                         if lead.is_multiple_of(2) {
@@ -3106,7 +3226,7 @@ mod tests {
 
     impl Plan {
         /// Where each of its vectors lies in memory, and its room.
-        pub(crate) fn places(&self) -> [(usize, usize); 8] {
+        pub(crate) fn places(&self) -> [(usize, usize); 9] {
             [
                 (self.stages.as_ptr().addr(), self.stages.capacity()),
                 (self.members.as_ptr().addr(), self.members.capacity()),
@@ -3116,6 +3236,7 @@ mod tests {
                 (self.evaluations.as_ptr().addr(), self.evaluations.capacity()),
                 (self.takes.as_ptr().addr(), self.takes.capacity()),
                 (self.gives.as_ptr().addr(), self.gives.capacity()),
+                (self.ways.as_ptr().addr(), self.ways.capacity()),
             ]
         }
     }

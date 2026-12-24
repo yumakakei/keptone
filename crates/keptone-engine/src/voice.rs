@@ -57,7 +57,7 @@ use crate::configuration::{
     AlgorithmScope, Configuration, Feedback, FeedbackModel, FreePhaseStart, LfoScope, Modulation, Normalization,
     RateKey, ScalingKey,
 };
-use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation, trembles};
+use crate::control::{kept, lowering, lowering_jet, modulation, trembles};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, SILENT, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Returned, Room, Sampled, Series};
@@ -69,14 +69,15 @@ use crate::pieces::{self, Discontinuity, KeyPiece, Keys, Moving, Parts, Portamen
 use crate::pitch::phase::Phase;
 use crate::pitch::{detune, frequency, transposed_key};
 use crate::portamento::{Glide, Glissando, Unit};
+use crate::positions::{Depths, Hands, Side, Way, Ways, movement};
 use crate::random::{self, Streams};
 use crate::slide::{self, Slide, Slides};
 use crate::time::Instant;
 use crate::tuning::{Place, Tuning};
 
 mod steady;
+use steady::Steady;
 pub(crate) use steady::{Bench, RUN};
-use steady::{Steady, later};
 
 /// A phase's increment a sample from which it is a whole number of turns at
 /// binary64's precision, 2⁵², at which a phase stands still (MATH §2.2).
@@ -112,7 +113,8 @@ pub struct Note {
 /// What a voice takes from its part over a sample and at its instant (MATH
 /// §13.5): the part's compiled patch, the engine's configuration and tuning,
 /// the part's LFO (§6.5), its note shift, the controllers' depths and bias
-/// (§7.1), the bend in keys (§2.4), the master tune in octaves and the part's
+/// (§7.1), the bend in keys (§2.4), what moves these toward them (§7.1), the master
+/// tune in octaves and the part's
 /// random streams (§6.3). Each is the value that held over the sample while
 /// the voice integrates it, and the value after the events at its instant
 /// from then on.
@@ -137,18 +139,47 @@ pub struct Context<'a> {
     pub lfo: &'a Lfo,
     /// The part's note shift s (MATH §2.1).
     pub note_shift: f64,
-    /// The depth of the controllers assigned to the pitch (MATH §7.1).
-    pub pitch_controllers: Limited,
-    /// The depth of those assigned to the amplitude.
-    pub amplitude_controllers: Limited,
-    /// The EG bias of those assigned to it.
-    pub bias: Limited,
-    /// The bend in keys (MATH §2.4).
+    /// What the controllers give, the depths of those assigned to the pitch and to the
+    /// amplitude and the EG bias of those assigned to it (MATH §7.1), where they rest, or
+    /// go to while something moves them.
+    pub depths: Depths,
+    /// The bend in keys (MATH §2.4), where it rests or goes to.
     pub bend: f64,
+    /// The ways of the controllers, of the bend and of the note's per-note pitch, by which
+    /// the voice takes how far each lies from where it goes (MATH §7.1).
+    pub ways: Ways<'a>,
     /// The master tune in octaves (MATH §2.4).
     pub master_tune: f64,
     /// The part's random streams (MATH §6.3).
     pub streams: Streams,
+}
+
+impl<'a> Context<'a> {
+    /// What moves the controllers, none where each has come to rest.
+    fn hands(&self) -> Option<Hands<'a>> {
+        let configuration = self.configuration;
+        self.ways.moving.then(|| Hands {
+            function: &self.patch.function,
+            ways: self.ways,
+            length: movement(configuration),
+        })
+    }
+
+    /// What the controllers give at an instant, and the slide there, how far the bend and
+    /// the per-note pitch lie from where they go, in octaves (MATH §7.1, [`Hands::at`]).
+    #[must_use]
+    pub fn given(&self, at: Instant) -> (Depths, f64) {
+        self.hands().map_or((self.depths, 0.0), |hands| hands.at(at))
+    }
+
+    /// AMD, where the LFO's amplitude modulation reaches an operator, whose AMS is not 0
+    /// (MATH §7.2).
+    fn tremolo(&self) -> Option<f64> {
+        let patch = self.patch;
+        let mut sensitivities = patch.operators.iter().map(|operator| operator.amplitude_sensitivity);
+        let reaches = self.configuration.am_max_steps != 0.0 && sensitivities.any(|sensitivity| sensitivity != 0.0);
+        reaches.then_some(patch.lfo.amplitude_depth)
+    }
 }
 
 /// An operator switch's factor (MATH §8.5): it moves linearly toward 1 or 0
@@ -490,7 +521,9 @@ fn signals<'s>(motion: Motion, place: Place<'s>, lfo: &'s Lfo, context: &Context
         wave: patch.lfo.wave,
         sensitivity: patch.pitch_sensitivity,
         depth: patch.lfo.pitch_depth,
-        controllers: context.pitch_controllers,
+        tremolo: context.tremolo(),
+        controllers: context.depths,
+        hands: context.hands(),
         sample_rate: context.configuration.sample_rate,
         highest,
     }
@@ -559,6 +592,12 @@ struct Aspect {
     own: bool,
     /// Whether it is the side before.
     before: bool,
+    /// λ in the ratio mode and in the fixed mode, the LFO's wave and fade and what the
+    /// controllers give as the side takes them.
+    pitches: (f64, f64),
+    wave: f64,
+    fade: f64,
+    depths: Depths,
 }
 
 /// An operator's increment in turns over a sample's parts, or a span's (MATH
@@ -685,18 +724,22 @@ impl State {
     }
 
     /// The LFO's modulation of the pitch at an instant, σ(PMS)·D·ℓ in octaves
-    /// (MATH §2.4), as the pieces take it (`crate::pieces`).
-    fn lfo_pitch(&self, at: Instant, context: &Context<'_>) -> f64 {
+    /// (MATH §2.4), and the slide there, how far the bend and the per-note pitch lie from
+    /// where they go (§7.1): what moves the pitch in the fixed mode, as the pieces take it
+    /// (`crate::pieces`).
+    fn fixed_at(&self, at: Instant, context: &Context<'_>) -> f64 {
         let (patch, lfo) = (context.patch, self.lfo(context));
-        let depth = modulation(patch.lfo.pitch_depth, lfo.fade(at), context.pitch_controllers).value;
-        finite(finite(patch.pitch_sensitivity * depth) * lfo.wave(at, patch.lfo.wave))
+        let (depths, slide) = context.given(at);
+        let depth = modulation(patch.lfo.pitch_depth, lfo.fade(at), depths.pitch).value;
+        let modulated = finite(finite(patch.pitch_sensitivity * depth) * lfo.wave(at, patch.lfo.wave));
+        finite(modulated + slide)
     }
 
     /// The constant part c of an operator's pitch over a sample in octaves
     /// (MATH §2.2–§2.4): in the ratio mode the key's pitch with its detune, the
     /// bend, the per-note pitch and the master tune; in the fixed mode its
-    /// fixed pitch with the bend and the per-note pitch. Each sum and the
-    /// quotient by 12 round within u of themselves.
+    /// fixed pitch with the bend and the per-note pitch, the two where they rest or go to.
+    /// Each sum and the quotient by 12 round within u of themselves.
     fn constant(&self, k: usize, context: &Context<'_>) -> f64 {
         let operator = &context.patch.operators[k];
         let per_note = self.note.map_or(0.0, |note| note.per_note);
@@ -714,8 +757,8 @@ impl State {
     /// An operator's pitch in octaves at an instant (MATH §2.2–§2.5), log₂ of
     /// its frequency over its ratio in the ratio mode and of its frequency in
     /// the fixed mode: its constant c with, in the ratio mode, the pitch
-    /// envelope's level and the portamento's offset there, and the LFO's pitch
-    /// there, each sum within u of itself.
+    /// envelope's level and the portamento's offset there, and the LFO's pitch with the
+    /// slide there ([`State::fixed_at`]), each sum within u of itself.
     fn pitch(&self, k: usize, at: Instant, context: &Context<'_>) -> f64 {
         self.pitch_from(k, at, self.motion, context)
     }
@@ -723,16 +766,27 @@ impl State {
     /// An operator's pitch at an instant (see [`State::pitch`]) from a state
     /// of what moves the pitch at or before it.
     fn pitch_from(&self, k: usize, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
-        let lfo = self.lfo_pitch(at, context);
-        match context.patch.operators[k].mode {
-            Mode::Ratio => {
-                let motion = motion.at(at, context);
-                let porta = motion.portamento.octaves(at, self.place(context));
-                let moved = finite(motion.envelope.level(at) + porta);
-                finite(self.constant(k, context) + finite(moved + lfo))
-            }
-            Mode::Fixed => finite(self.constant(k, context) + lfo),
-        }
+        self.pitched(k, self.moved_at(at, motion, context), context)
+    }
+
+    /// The voice's moving part λ of the pitch at an instant by its laws, from a state of
+    /// what moves the pitch at or before it, in the ratio mode and in the fixed mode, which
+    /// each of its operators takes beside its constant.
+    fn moved_at(&self, at: Instant, motion: Motion, context: &Context<'_>) -> (f64, f64) {
+        let fixed = self.fixed_at(at, context);
+        let motion = motion.at(at, context);
+        let porta = motion.portamento.octaves(at, self.place(context));
+        let moved = finite(motion.envelope.level(at) + porta);
+        (finite(moved + fixed), fixed)
+    }
+
+    /// An operator's pitch at λ in the ratio mode and in the fixed mode.
+    fn pitched(&self, k: usize, (ratio, fixed): (f64, f64), context: &Context<'_>) -> f64 {
+        let moved = match context.patch.operators[k].mode {
+            Mode::Ratio => ratio,
+            Mode::Fixed => fixed,
+        };
+        finite(self.constant(k, context) + moved)
     }
 
     /// An operator's frequency at an instant in cycles an engine sample, its
@@ -741,13 +795,19 @@ impl State {
     /// mode, times 2 to its pitch there ([`State::pitch_from`],
     /// `crate::pitch::frequency`).
     fn frequency_from(&self, k: usize, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
+        self.frequency_of(k, self.moved_at(at, motion, context), context)
+    }
+
+    /// An operator's frequency at λ in the ratio mode and in the fixed mode
+    /// ([`State::frequency_from`]).
+    fn frequency_of(&self, k: usize, moved: (f64, f64), context: &Context<'_>) -> f64 {
         let operator = &context.patch.operators[k];
         let rate = context.configuration.sample_rate;
         let ratio = match operator.mode {
             Mode::Ratio => finite(operator.ratio / rate),
             Mode::Fixed => finite(1.0 / rate),
         };
-        frequency(ratio, self.pitch_from(k, at, motion, context)).abs()
+        frequency(ratio, self.pitched(k, moved, context)).abs()
     }
 
     /// The highest of the operators' constants c over a sample, which the walk
@@ -780,12 +840,12 @@ impl State {
     /// The scaling key kₛ at an instant under `scaling.key = pitch` (MATH
     /// §2.6), from a state of what moves the pitch at or before it: a base, k′
     /// and the per-note pitch, with twelve keys an octave of the pitch
-    /// envelope's level, the portamento's offset and the LFO's pitch, and the
-    /// bend.
+    /// envelope's level, the portamento's offset and the LFO's pitch with the slide, and
+    /// the bend.
     fn pitch_key(&self, base: f64, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
         let motion = motion.at(at, context);
         let moved = finite(motion.envelope.level(at) + motion.portamento.octaves(at, self.place(context)));
-        let octaves = finite(moved + self.lfo_pitch(at, context));
+        let octaves = finite(moved + self.fixed_at(at, context));
         finite(finite(12.0_f64.mul_add(octaves, base)) + context.bend)
     }
 
@@ -1013,40 +1073,54 @@ impl State {
     /// of `eg.end_db`, else
     /// the gain of its level lowered by the amplitude modulation and the EG
     /// bias, times its switch's factor.
-    fn gain(&self, k: usize, operator: &Operator, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
-        let level = self.level(k, operator, at, motion, context);
-        let wave = self.lfo(context).wave(at, context.patch.lfo.wave);
-        self.gain_of(k, operator, level, wave, at, context)
-    }
-
-    /// An operator's gain at an instant (see [`State::gain`]) from its level
-    /// T there, none where it is silent, and the LFO's wave ℓ there, which the
-    /// amplitude modulation takes: on either side of an edge of the wave or of
-    /// a jump of the level, the value on that side (MATH §10.9).
-    fn gain_of(
+    fn gain(
         &self,
         k: usize,
         operator: &Operator,
+        (at, kept): (Instant, f64),
+        motion: Motion,
+        context: &Context<'_>,
+    ) -> f64 {
+        let level = self.level(k, operator, at, motion, context);
+        Self::gain_of(k, operator, level, kept, at, context)
+    }
+
+    /// What the LFO's wave at a value and depths of the controllers leave an operator of its
+    /// amplitude at an instant (MATH §7.2, [`kept`]), which each of its operators takes by its
+    /// own sensitivity.
+    fn kept(&self, depths: &Depths, at: Instant, wave: f64, context: &Context<'_>) -> f64 {
+        let fade = self.lfo(context).fade(at);
+        let depth = modulation(context.patch.lfo.amplitude_depth, fade, depths.amplitude);
+        kept(depths.bias, depth, wave)
+    }
+
+    /// What the LFO and the controllers leave an operator of its amplitude at an instant.
+    fn kept_at(&self, at: Instant, context: &Context<'_>) -> f64 {
+        let wave = self.lfo(context).wave(at, context.patch.lfo.wave);
+        self.kept(&context.given(at).0, at, wave, context)
+    }
+
+    /// An operator's gain at an instant (see [`State::gain`]) from its level
+    /// T there, none where it is silent, and what the LFO and the controllers leave it there
+    /// ([`State::kept`]): on either side of an edge of the wave or of
+    /// a jump of the level, the value on that side (MATH §10.9).
+    fn gain_of(
+        k: usize,
+        operator: &Operator,
         level: Option<f64>,
-        wave: f64,
+        kept: f64,
         at: Instant,
         context: &Context<'_>,
     ) -> f64 {
         let Some(level) = level else {
             return 0.0;
         };
-        let (patch, configuration) = (context.patch, context.configuration);
+        let configuration = context.configuration;
         if level < end_level(configuration.end_db) {
             return 0.0;
         }
-        let lfo = self.lfo(context);
-        let depth = modulation(patch.lfo.amplitude_depth, lfo.fade(at), context.amplitude_controllers);
-        let kept = kept(context.bias, depth, wave);
-        let lowered = lowering(
-            configuration.am_max_steps,
-            patch.operators[k].amplitude_sensitivity,
-            kept,
-        );
+        let sensitivity = context.patch.operators[k].amplitude_sensitivity;
+        let lowered = lowering(configuration.am_max_steps, sensitivity, kept);
         finite(gain(finite(level - lowered)) * operator.switch.factor(at, glide(context)))
     }
 
@@ -1119,9 +1193,51 @@ impl State {
         }
     }
 
-    /// An operator's θ in turns and its gain g at an instant from a state of it.
-    fn value(&self, k: usize, operator: &Operator, at: Instant, motion: Motion, context: &Context<'_>) -> (f64, f64) {
-        (operator.phase.turns(), self.gain(k, operator, at, motion, context))
+    /// Its operators' θ in turns and their gains g at an instant, into `out` by their indices.
+    fn values(&self, out: &mut [(f64, f64)], at: Instant, context: &Context<'_>) {
+        let there = (at, self.kept_at(at, context));
+        for (k, (slot, operator)) in out.iter_mut().zip(&self.operators).enumerate() {
+            let gain = self.gain(k, operator, there, self.motion, context);
+            *slot = (operator.phase.turns(), gain);
+        }
+    }
+
+    /// A side of an instant ([`Aspect`]) on which the pitch moves so: with its own values, or
+    /// with those that the voice's laws give there, from a state of what moves the pitch at or
+    /// before the instant.
+    fn aspect(
+        &self,
+        (moving, own): (Moving, bool),
+        before: bool,
+        at: Instant,
+        motion: Motion,
+        context: &Context<'_>,
+    ) -> Aspect {
+        let (pitches, wave, fade, depths) = if own {
+            (
+                (moving.pitch, moving.fixed),
+                moving.wave,
+                moving.fade,
+                moving.lines.depths,
+            )
+        } else {
+            let lfo = self.lfo(context);
+            (
+                self.moved_at(at, motion, context),
+                lfo.wave(at, context.patch.lfo.wave),
+                lfo.fade(at),
+                context.given(at).0,
+            )
+        };
+        Aspect {
+            moving,
+            own,
+            before,
+            pitches,
+            wave,
+            fade,
+            depths,
+        }
     }
 
     /// The voice's moving part of the pitch λ at an instant with its slope, on
@@ -1147,10 +1263,12 @@ impl State {
     /// [`State::gain`] gives it, of the level's jet, its envelope's
     /// ([`State::envelope_jet`]) or a corner's side, lowered by the amplitude
     /// modulation's jet ([`lowering_jet`]), through the gain law and times its
-    /// switch's factor. The modulation takes the LFO's wave and fade at the
-    /// instant, as the output does, or the side's own, where the wave jumps
-    /// there, and their slopes on the side; `above` chooses the side of the
-    /// corner at which its depth meets its room, where that lies at the instant;
+    /// switch's factor. The modulation takes the LFO's wave and fade and what the
+    /// controllers give at the
+    /// instant, as the output does, or the side's own, where the pitch has a
+    /// discontinuity there, and their slopes on the side, where the pitch's law says on
+    /// which side of the corner at which its depth meets its room it lies
+    /// ([`Moving::past`]);
     /// `ending`, where the operator's switch's ramp or the ramp of its offset
     /// that a change made ends at the instant, whether this is the side before
     /// its end ([`Ramp::jet`], [`State::offset_jet`]). T's slope and curvature
@@ -1167,31 +1285,25 @@ impl State {
         operator: &Operator,
         at: Instant,
         motion: Motion,
-        (side, above, ending): (&Aspect, Option<bool>, Sides),
+        (side, ending): (&Aspect, Sides),
         context: &Context<'_>,
         level: impl FnOnce(f64) -> Option<Jet>,
     ) -> (Jet, Jet) {
         let (patch, configuration) = (context.patch, context.configuration);
         let compiled = &patch.operators[k];
-        let Aspect { moving, own, .. } = *side;
-        let (slope, ratio, moved) = match compiled.mode {
-            Mode::Ratio => (
-                moving.slope,
-                finite(compiled.ratio / configuration.sample_rate),
-                moving.pitch,
-            ),
-            Mode::Fixed => (
-                moving.fixed_slope,
-                finite(1.0 / configuration.sample_rate),
-                moving.fixed,
-            ),
+        let Aspect {
+            moving,
+            pitches,
+            wave,
+            fade,
+            depths,
+            ..
+        } = *side;
+        let (slope, ratio) = match compiled.mode {
+            Mode::Ratio => (moving.slope, finite(compiled.ratio / configuration.sample_rate)),
+            Mode::Fixed => (moving.fixed_slope, finite(1.0 / configuration.sample_rate)),
         };
-        let octaves = if own {
-            finite(self.constant(k, context) + moved)
-        } else {
-            self.pitch_from(k, at, motion, context)
-        };
-        let speed = frequency(ratio, octaves);
+        let speed = frequency(ratio, self.pitched(k, pitches, context));
         let phase = Jet {
             value: operator.phase.turns(),
             slope: speed,
@@ -1215,20 +1327,16 @@ impl State {
         let Some(level) = level.filter(sounds) else {
             return (phase, Jet::ZERO);
         };
-        let lfo = self.lfo(context);
-        let (wave, fade) = if own {
-            (moving.wave, moving.fade)
-        } else {
-            (lfo.wave(at, patch.lfo.wave), lfo.fade(at))
-        };
+        let slopes = moving.lines.slopes;
         let lowered = lowering_jet(
             (configuration.am_max_steps, compiled.amplitude_sensitivity),
-            (patch.lfo.amplitude_depth, context.amplitude_controllers, context.bias),
+            patch.lfo.amplitude_depth,
+            ([depths.amplitude, slopes.amplitude], [depths.bias, slopes.bias]),
             (
                 [wave, moving.wave_slope, moving.wave_curvature],
                 [fade, moving.fade_slope],
             ),
-            above,
+            moving.past,
         );
         let factor = operator.switch.jet(at, glide(context), ending.switch);
         (phase, (level - lowered).gain(configuration.discontinuity_band) * factor)
@@ -1261,16 +1369,22 @@ impl State {
         let rate = configuration.sample_rate;
         let from = self.from;
         let operators = out.iter_mut().zip(operators).filter(|&(_, k)| k < known);
+        let value = |state: &Self, k: usize, operator: &Operator, there: (Instant, f64), motion: Motion| {
+            let gain = state.gain(k, operator, there, motion, context);
+            (operator.phase.turns(), gain)
+        };
         if samples <= 0.0 {
+            let there = (from, self.kept_at(from, context));
             for (slot, k) in operators {
-                *slot = self.value(k, &self.saved[k], from, self.saved_motion, context);
+                *slot = value(self, k, &self.saved[k], there, self.saved_motion);
             }
             return;
         }
         let at = from.after(samples.at_most(1.0)).unwrap_or(from);
+        let there = (at, self.kept_at(at, context));
         if samples >= 1.0 {
             for (slot, k) in operators {
-                *slot = self.value(k, &self.operators[k], at, self.motion, context);
+                *slot = value(self, k, &self.operators[k], there, self.motion);
             }
             return;
         }
@@ -1295,7 +1409,7 @@ impl State {
                 |instant| self.offset_at(k, instant, start, context).unwrap_or(SILENT),
                 |_| {},
             );
-            *slot = self.value(k, &operator, at, start, context);
+            *slot = value(self, k, &operator, there, start);
         }
     }
 }
@@ -1375,7 +1489,7 @@ fn jumps_take(
             let samples = count_f64(index) / count_f64(limit);
             state.spanned(samples, 0..count, None, context, |state, k, operator, at, step| {
                 let level = state.level(k, operator, at, state.saved_motion, context);
-                let gain = state.gain_of(k, operator, level, lfo.wave(at, wave), at, context);
+                let gain = State::gain_of(k, operator, level, state.kept_at(at, context), at, context);
                 record.push(
                     k,
                     Jump {
@@ -1394,8 +1508,11 @@ fn jumps_take(
         for edge in pieces::edges(&lfo, wave, from, 1.0) {
             state.spanned(edge.samples, 0..count, None, context, |state, k, operator, at, step| {
                 let level = state.level(k, operator, at, state.saved_motion, context);
-                let before = state.gain_of(k, operator, level, edge.before, at, context);
-                let after = state.gain_of(k, operator, level, edge.after, at, context);
+                let depths = context.given(at).0;
+                let [before, after] = [edge.before, edge.after].map(|wave| {
+                    let kept = state.kept(&depths, at, wave, context);
+                    State::gain_of(k, operator, level, kept, at, context)
+                });
                 if before.to_bits() != after.to_bits() {
                     record.push(
                         k,
@@ -1415,9 +1532,9 @@ fn jumps_take(
         for end in ended.iter().flatten().filter(|end| !same_level(end)) {
             let samples = end.at.samples_since(from);
             state.spanned(samples, [k], None, context, |state, k, operator, _, step| {
-                let wave = lfo.wave(end.at, wave);
-                let before = state.gain_of(k, operator, end.before, wave, end.at, context);
-                let after = state.gain_of(k, operator, end.after, wave, end.at, context);
+                let kept = state.kept_at(end.at, context);
+                let [before, after] =
+                    [end.before, end.after].map(|level| State::gain_of(k, operator, level, kept, end.at, context));
                 if before.to_bits() != after.to_bits() {
                     record.insert(
                         k,
@@ -1447,14 +1564,12 @@ fn same_level(end: &End) -> bool {
 
 /// Whether the amplitude modulation may move a gain (MATH §7.2): some operator
 /// whose sensitivity is not 0, and an LFO's wave that has a part in what it keeps
-/// ([`trembles`]).
+/// ([`trembles`]), or controllers that move.
 fn moves_gain(context: &Context<'_>) -> bool {
-    let patch = context.patch;
-    patch
-        .operators
-        .iter()
-        .any(|operator| operator.amplitude_sensitivity != 0.0)
-        && trembles(patch.lfo.amplitude_depth, context.amplitude_controllers, context.bias)
+    let Depths { amplitude, bias, .. } = context.depths;
+    context
+        .tremolo()
+        .is_some_and(|depth| context.ways.moving || trembles(depth, amplitude, bias))
 }
 
 /// A voice's graphs in flight, from the one that its evaluation takes to the
@@ -1482,11 +1597,50 @@ fn frequencies<'a>(
     out: &mut [f64],
 ) {
     out.fill(0.0);
+    let mut moved = None;
     for plan in flight {
         for (k, _) in plan.series_operators() {
             if let Some(frequency) = out.get_mut(k) {
-                *frequency = state.frequency_from(k, at, motion, context);
+                let moved = *moved.get_or_insert_with(|| state.moved_at(at, motion, context));
+                *frequency = state.frequency_of(k, moved, context);
             }
+        }
+    }
+}
+
+/// What scales a voice's output beside its graph: its note's volume (MATH §14) and the fade of
+/// a voice that another part took (§13.2).
+#[derive(Debug, Clone, Copy)]
+struct Scale {
+    /// The note's volume, on the way that the last event gave it (MATH §7.1).
+    volume: Way,
+    /// Where its fade started, another part having taken it, none since its last note's
+    /// key-on.
+    fading: Option<Instant>,
+}
+
+impl Scale {
+    /// None: a volume of 1 and no fade.
+    const NONE: Self = Self {
+        volume: Way::still(1.0),
+        fading: None,
+    };
+
+    /// It at an instant.
+    fn at(&self, at: Instant, context: &Context<'_>) -> f64 {
+        let volume = self.volume.at(at, movement(context.configuration));
+        match self.fading {
+            Some(start) => finite(volume * faded(start, at, glide(context))),
+            None => volume,
+        }
+    }
+
+    /// It at an instant as a jet on a side of it (MATH §10.10).
+    fn jet(&self, at: Instant, side: Side, context: &Context<'_>) -> Jet {
+        let volume = self.volume.jet(at, side, movement(context.configuration));
+        match self.fading {
+            Some(start) => volume * faded_jet(start, at, side, glide(context)),
+            None => volume,
         }
     }
 }
@@ -1502,14 +1656,12 @@ pub(crate) fn faded(start: Instant, at: Instant, glide: f64) -> f64 {
     (1.0 - at.samples_since(start).at_least(0.0) / glide).at_least(0.0)
 }
 
-/// A taken voice's fade at an instant as a jet on the side after it (MATH
-/// §10.10): its slope −1/glide while it falls, 0 once it has reached 0. At
-/// the fade's end ([`fade_end`]) `before` gives the side: the slope −1/glide
-/// on the side before it and 0 on the side after, the factor's value as it is
-/// there on both.
-fn faded_jet(start: Instant, at: Instant, glide: f64, before: Option<bool>) -> Jet {
+/// A taken voice's fade at an instant as a jet on a side of it (MATH §10.10): its slope −1/glide
+/// where it falls there and 0 from its end on ([`Side::lies_before`]).
+fn faded_jet(start: Instant, at: Instant, side: Side, glide: f64) -> Jet {
     let factor = faded(start, at, glide);
-    if before.unwrap_or(factor > 0.0) {
+    let end = start.after(glide).filter(|_| glide > 0.0);
+    if end.is_some_and(|end| side.lies_before(at, end)) {
         Jet::line(factor, finite(-1.0 / glide))
     } else {
         Jet::constant(factor)
@@ -1529,23 +1681,11 @@ fn divisor(plan: &Plan, normalization: Normalization) -> f64 {
 }
 
 /// A voice's output as a jet at an instant from its carriers' sum's (MATH
-/// §10.10): divided by their count or its square root as
-/// `output.carrier_normalization` says, switched off or not, times the note's
-/// volume (§14), and times its
-/// fade's factor where another part has taken it, `ending` the side of the
-/// fade's end where it ends at the instant ([`faded_jet`]).
-fn finished(
-    sum: Jet,
-    plan: &Plan,
-    (volume, fading, ending): (f64, Option<Instant>, Option<bool>),
-    at: Instant,
-    context: &Context<'_>,
-) -> Jet {
-    let normalized = sum / divisor(plan, context.configuration.normalization) * volume;
-    match fading {
-        Some(start) => normalized * faded_jet(start, at, glide(context), ending),
-        None => normalized,
-    }
+/// §10.10) on a side of it: divided by their count or its square root as
+/// `output.carrier_normalization` says, switched off or not, and times what scales it
+/// ([`Scale::jet`]).
+fn finished(sum: Jet, plan: &Plan, scale: &Scale, (at, side): (Instant, Side), context: &Context<'_>) -> Jet {
+    sum / divisor(plan, context.configuration.normalization) * scale.jet(at, side, context)
 }
 
 /// Where the run of a voice's operators over a sample puts what it finds of
@@ -1740,10 +1880,10 @@ fn run_operators(
 /// of each of its operators' envelopes gives at most, [`CORNERS`] and
 /// `osc.max_pieces`, for the bends of each of their offsets, `osc.max_pieces`,
 /// for one at each split of its pitch's walk, `osc.max_pieces` and one at the
-/// sample's end, for the corner of its amplitude modulation's depth, for the
+/// sample's end, for the
 /// end of each operator's switch's ramp and of the ramp of its offset that a
-/// change made, and for the end of its fade, taken when it is made, which a copy
-/// keeps.
+/// change made, and for the ends of its volume's way and of its fade, taken when it is
+/// made, which a copy keeps.
 #[derive(Debug)]
 struct Discontinuities {
     /// Whether any was looked for since they were last let go of, as in no sample
@@ -1769,17 +1909,14 @@ struct Discontinuities {
     /// and then as its bends up to an instant say; none where they are not found,
     /// where the key itself decides.
     grades: Vec<Option<Grade>>,
-    /// The discontinuities of its pitch inside the sample, each at its instant
-    /// ([`pieces::discontinuities`]).
+    /// The discontinuities of its pitch inside the sample, and of the depth of its
+    /// amplitude modulation, each at its instant ([`pieces::discontinuities`]).
     pitches: Vec<(Instant, Discontinuity)>,
     /// Its operators' θ and g as jets on either side of an instant inside it.
     sides: Vec<[Option<(Jet, Jet)>; 2]>,
     /// Each operator's increment over the sample's parts up to the last
     /// instant at which a piece of its walk started.
     sums: Vec<f64>,
-    /// The instant inside the sample at which the amplitude modulation's
-    /// depth meets the room that the EG bias leaves it.
-    amplitude: Option<Instant>,
     /// The ends of the operators' switches' ramps inside the sample, each
     /// with its operator's index, in the order of their instants.
     switches: Vec<(usize, Instant)>,
@@ -1787,8 +1924,12 @@ struct Discontinuities {
     /// inside the sample, each with its operator's index, in the order of
     /// their instants.
     levels: Vec<(usize, Instant)>,
+    /// The end of its volume's way inside the sample.
+    volume: Option<Instant>,
     /// The end of the fade of another part's taking inside the sample.
     fade: Option<Instant>,
+    /// The end of the way of its graph's κ inside the sample.
+    kappa: Option<Instant>,
     /// The jumps of its output there, at their instants in their order.
     found: Vec<(Instant, Jet)>,
 }
@@ -1812,16 +1953,17 @@ impl Discontinuities {
             pitches: empty(pitches)?,
             sides: filled(operators, [None; 2])?,
             sums: filled(operators, 0.0)?,
-            amplitude: None,
             switches: empty(operators)?,
             levels: empty(operators)?,
+            volume: None,
             fade: None,
+            kappa: None,
             found: empty(
                 corners
                     .checked_add(bends)?
                     .checked_add(pitches)?
                     .checked_add(operators.checked_mul(2)?)?
-                    .checked_add(2)?,
+                    .checked_add(3)?,
             )?,
         })
     }
@@ -1840,26 +1982,28 @@ impl Discontinuities {
         self.bends.clear();
         self.grades.fill(None);
         self.pitches.clear();
-        self.amplitude = None;
         self.switches.clear();
         self.levels.clear();
+        self.volume = None;
         self.fade = None;
+        self.kappa = None;
     }
 
     /// Finds a voice's inside the sample from an instant but its envelopes'
     /// corners, which its run finds (MATH §10.10), the signals of its pitch
-    /// there and the LFO that it takes given: the discontinuities of its pitch
+    /// there given: the discontinuities of its pitch and of the depth of its amplitude
+    /// modulation
     /// where the walk took the sample's pieces one by one, not its fallback or
     /// whole periods, a walk that gives way finding none
-    /// ([`pieces::discontinuities`]); the corner of its amplitude
-    /// modulation's depth ([`amplitude_corner`]); the ends of its operators'
+    /// ([`pieces::discontinuities`]); the ends of its operators'
     /// switches' ramps ([`ramp_ends`]) and of the ramps of their offsets that
-    /// changes made ([`level_ends`]); and the end of its fade, where `fading`
-    /// gives the instant at which another part took it ([`fade_end`]).
+    /// changes made ([`level_ends`]); and the ends of its volume's way, of its fade
+    /// ([`fade_end`]) and of its graph's κ's way ([`Plan::next_end`]).
     fn find(
         &mut self,
         parts: &Parts,
-        (from, moving, lfo, fading): (Instant, &Signals<'_>, &Lfo, Option<Instant>),
+        (from, moving): (Instant, &Signals<'_>),
+        (scale, plan): (&Scale, &Plan),
         operators: &[Operator],
         context: &Context<'_>,
     ) {
@@ -1873,10 +2017,12 @@ impl Discontinuities {
                 }
             });
         }
-        self.amplitude = amplitude_corner(lfo, from, context);
         ramp_ends(operators, from, context, &mut self.switches);
         level_ends(operators, from, context, &mut self.levels);
-        self.fade = fading.and_then(|start| fade_end(start, from, glide(context)));
+        let end = scale.volume.end(movement(context.configuration));
+        self.volume = end.filter(|&end| inside(end, from));
+        self.fade = scale.fading.and_then(|start| fade_end(start, from, glide(context)));
+        self.kappa = plan.next_end(from).filter(|&end| inside(end, from));
     }
 
     /// Where the run of a voice's operators over the sample from an instant puts
@@ -1910,7 +2056,7 @@ impl Discontinuities {
             jumps: self
                 .pitches
                 .last()
-                .is_some_and(|(_, last)| last.samples >= 1.0 && (last.split.edge || last.split.step)),
+                .is_some_and(|(_, last)| last.samples >= 1.0 && last.split.jumps()),
             slides: &mut self.slides,
             bends: &mut self.bends,
             grades: &mut self.grades,
@@ -1922,10 +2068,11 @@ impl Discontinuities {
         !self.corners.is_empty()
             || !self.bends.is_empty()
             || !self.pitches.is_empty()
-            || self.amplitude.is_some()
             || !self.switches.is_empty()
             || !self.levels.is_empty()
+            || self.volume.is_some()
             || self.fade.is_some()
+            || self.kappa.is_some()
     }
 }
 
@@ -1965,10 +2112,11 @@ impl Clone for Discontinuities {
             pitches: copied(&self.pitches, self.pitches.capacity()),
             sides: self.sides.clone(),
             sums: self.sums.clone(),
-            amplitude: self.amplitude,
             switches: copied(&self.switches, self.switches.capacity()),
             levels: copied(&self.levels, self.levels.capacity()),
+            volume: self.volume,
             fade: self.fade,
+            kappa: self.kappa,
             found: copied(&self.found, self.found.capacity()),
         }
     }
@@ -1976,10 +2124,10 @@ impl Clone for Discontinuities {
 
 /// The jumps of a voice's output at the discontinuities inside the sample that
 /// its state has just run (MATH §10.10), the corners of its operators'
-/// envelopes and offsets, those of its pitch, the corner of its amplitude modulation's
-/// depth, the ends of its operators' ramps and of its fade, into `found` in the
-/// order of their instants, the sample's parts, its graph and the fade of
-/// another part's taking given: at each instant at which one or more lie, the
+/// envelopes and offsets, those of its pitch and of its amplitude modulation's
+/// depth, the ends of its operators' ramps, of its volume's way, of its fade and of its
+/// graph's κ's way, into `found` in the order of their instants, the sample's parts, its graph and what scales its
+/// output given: at each instant at which one or more lie, the
 /// voice's state there from a span of the sample up to it
 /// ([`State::spanned`]); its operators' θ and g as jets there on either side
 /// ([`State::jets_with`]), each operator with a corner there taking T just
@@ -2021,7 +2169,7 @@ fn discontinuities_take(
     plan: &Plan,
     found: &mut Discontinuities,
     jets: &mut [Jet],
-    (volume, fading): (f64, Option<Instant>),
+    scale: &Scale,
     mut returning: Returning<'_>,
     context: &Context<'_>,
 ) {
@@ -2034,14 +2182,15 @@ fn discontinuities_take(
         pitches,
         sides,
         sums,
-        amplitude,
         switches,
         levels,
+        volume,
         fade,
+        kappa,
         found,
         ..
     } = found;
-    let mut pending = Pending::sorted(corners, bends, pitches, (*amplitude, *fade), switches, levels);
+    let mut pending = Pending::sorted(corners, bends, pitches, [*volume, *fade, *kappa], switches, levels);
     let count = context
         .patch
         .operators
@@ -2073,27 +2222,15 @@ fn discontinuities_take(
             [moving, moving]
         };
         let own = pitch.is_some();
-        let aspects = [(sided[0], true), (sided[1], false)].map(|(moving, before)| Aspect { moving, own, before });
-        // The corner of the amplitude modulation's depth at the instant: its
-        // slope below the room on the side before and at it after.
-        let above = if here.met {
-            [Some(false), Some(true)]
-        } else {
-            [None, None]
-        };
-        // The end of the fade: its slope on the side before and none after.
-        let falling = if here.faded {
-            [Some(true), Some(false)]
-        } else {
-            [None, None]
-        };
+        let aspects = [(sided[0], true), (sided[1], false)]
+            .map(|(moving, before)| state.aspect((moving, own), before, at, motion, context));
         let samples = at.samples_since(from);
         let increments = carried(state, parts, samples, (&mut sums[..count], &mut reached), context);
         sides_at(
             state,
             (samples, increments),
             (count, here.lying, sounds, grades),
-            (aspects, above),
+            &aspects,
             motion,
             sides,
             context,
@@ -2104,10 +2241,11 @@ fn discontinuities_take(
             }
         }
         returning.come(plan, samples, sides, context);
-        let [before, after] = [0, 1].map(|side| returning.jets(plan, sides, side, jets, context));
+        let [before, after] =
+            [Side::Before, Side::After].map(|side| returning.jets(plan, (at, side), sides, jets, context));
         if let (Some(before), Some(after)) = (before, after) {
-            let jump = finished(after, plan, (volume, fading, falling[1]), at, context)
-                - finished(before, plan, (volume, fading, falling[0]), at, context);
+            let jump = finished(after, plan, scale, (at, Side::After), context)
+                - finished(before, plan, scale, (at, Side::Before), context);
             if jump != Jet::ZERO && found.len() < found.capacity() {
                 found.push((at, jump));
             }
@@ -2131,8 +2269,8 @@ fn relaxation_takes(state: &mut State, record: &mut Record, plan: &Plan, context
 fn substeps_take(state: &mut State, record: &mut Record, plan: &Plan, context: &Context<'_>) {
     let configuration = context.configuration;
     plan.lags(
-        &record.start,
-        &record.end,
+        state.from,
+        [&record.start, &record.end],
         &configuration.feedback,
         configuration.sample_rate,
         &mut record.lags,
@@ -2204,16 +2342,23 @@ impl Returning<'_> {
     fn jets(
         &mut self,
         plan: &Plan,
+        (at, side): (Instant, Side),
         sides: &[[Option<(Jet, Jet)>; 2]],
-        side: usize,
         jets: &mut [Jet],
         context: &Context<'_>,
     ) -> Option<Jet> {
         let configuration = context.configuration;
         let feedback = &configuration.feedback;
         let returned = |to: usize| self.memory.inside(to, feedback.model).filter(|_| self.known);
+        let values = |k: usize| {
+            let [before, after] = *sides.get(k)?;
+            match side {
+                Side::Before => before,
+                Side::After => after,
+            }
+        };
         plan.jets(
-            |k| sides.get(k).and_then(|sides| sides[side]),
+            ((at, side), values),
             returned,
             (feedback, configuration.sample_rate, configuration.discontinuity_band),
             context.series.map(|table| Kapteyn {
@@ -2235,14 +2380,12 @@ struct Pending<'a> {
     bends: &'a [(usize, Bend)],
     /// The discontinuities of its pitch.
     pitches: &'a [(Instant, Discontinuity)],
-    /// The corner of its amplitude modulation's depth.
-    amplitude: Option<Instant>,
     /// The ends of its switches' ramps.
     switches: &'a [(usize, Instant)],
     /// The ends of the ramps of its offsets that changes made.
     levels: &'a [(usize, Instant)],
-    /// The end of its fade.
-    fade: Option<Instant>,
+    /// The ends of its volume's way, of its fade and of its κ's way.
+    ends: [Option<Instant>; 3],
 }
 
 /// What lies at an instant of [`Pending`]'s.
@@ -2252,10 +2395,6 @@ struct Here<'a> {
     at: Instant,
     /// The discontinuity of the pitch there.
     pitch: Option<Discontinuity>,
-    /// Whether the amplitude modulation's depth meets its room there.
-    met: bool,
-    /// Whether the fade ends there.
-    faded: bool,
     /// What lies there for each operator.
     lying: Lying<'a>,
 }
@@ -2288,7 +2427,7 @@ impl<'a> Pending<'a> {
         corners: &'a mut [(usize, Corner)],
         bends: &'a mut [(usize, Bend)],
         pitches: &'a [(Instant, Discontinuity)],
-        (amplitude, fade): (Option<Instant>, Option<Instant>),
+        ends: [Option<Instant>; 3],
         switches: &'a mut [(usize, Instant)],
         levels: &'a mut [(usize, Instant)],
     ) -> Self {
@@ -2305,10 +2444,9 @@ impl<'a> Pending<'a> {
             corners,
             bends,
             pitches,
-            amplitude,
             switches,
             levels,
-            fade,
+            ends,
         }
     }
 
@@ -2319,12 +2457,11 @@ impl<'a> Pending<'a> {
             self.corners.first().map(|&(_, corner)| corner.at),
             self.bends.first().map(|&(_, bend)| bend.at),
             self.pitches.first().map(|&(at, _)| at),
-            self.amplitude,
             self.switches.first().map(|&(_, end)| end),
             self.levels.first().map(|&(_, end)| end),
-            self.fade,
         ]
         .into_iter()
+        .chain(self.ends)
         .flatten()
         .reduce(|one, other| if other < one { other } else { one })?;
         let there = self.corners.iter().take_while(|(_, corner)| corner.at == at).count();
@@ -2348,28 +2485,16 @@ impl<'a> Pending<'a> {
             }
             _ => None,
         };
-        let met = self.amplitude == Some(at);
-        if met {
-            self.amplitude = None;
-        }
-        let faded = self.fade == Some(at);
-        if faded {
-            self.fade = None;
-        }
+        let ends = self.ends.contains(&Some(at));
+        self.ends = self.ends.map(|end| end.filter(|&end| end != at));
         let lying = Lying {
             corners,
             bends,
             ramps,
             levels,
         };
-        let any = pitch.is_some() || met || faded || lying.any();
-        any.then_some(Here {
-            at,
-            pitch,
-            met,
-            faded,
-            lying,
-        })
+        let any = pitch.is_some() || ends || lying.any();
+        any.then_some(Here { at, pitch, lying })
     }
 }
 
@@ -2385,8 +2510,8 @@ impl<'a> Pending<'a> {
 /// alone taking on the side after what the key there says; each
 /// operator whose switch's ramp or the ramp of its offset that a change made
 /// ends there, one of `lying`'s, the ramp's slope on the side before and none
-/// after; `laws` the pitch's and the LFO's laws on each side ([`Aspect`]), and
-/// `above` the sides of the modulation's corner ([`State::jets_with`]). An
+/// after; `laws` the laws of the pitch, the LFO and the controllers on each side
+/// ([`Aspect`]). An
 /// envelope whose corners were found takes its speed on either side of an
 /// instant within the sample from the side after, as wherever its speed or its
 /// speed's slope changes there one of its corners lies; at the sample's end,
@@ -2396,7 +2521,7 @@ fn sides_at(
     state: &mut State,
     (samples, increments): (f64, Option<&[f64]>),
     (count, lying, sounds, grades): (usize, Lying<'_>, &[Option<bool>], &[Option<Grade>]),
-    (laws, above): ([Aspect; 2], [Option<bool>; 2]),
+    laws: &[Aspect; 2],
     motion: Motion,
     sides: &mut [[Option<(Jet, Jet)>; 2]],
     context: &Context<'_>,
@@ -2438,7 +2563,7 @@ fn sides_at(
             operator,
             at,
             motion,
-            (&laws[0], above[0], ending(true)),
+            (&laws[0], ending(true)),
             context,
             |offset| match first {
                 Some(corner) => corner.before,
@@ -2450,7 +2575,7 @@ fn sides_at(
             operator,
             at,
             motion,
-            (&laws[1], above[1], ending(false)),
+            (&laws[1], ending(false)),
             context,
             |offset| match last {
                 Some(corner) => corner.after,
@@ -2463,6 +2588,13 @@ fn sides_at(
     });
 }
 
+/// Whether an instant at which a law ends lies inside the sample from another, at the
+/// sample's start excluded and at its end included, as a corner of the walk is found.
+fn inside(end: Instant, from: Instant) -> bool {
+    let samples = end.samples_since(from);
+    samples > 0.0 && samples <= 1.0
+}
+
 /// The ends of a voice's operators' switches' ramps inside the sample from an
 /// instant (MATH §8.5, §10.10), at the sample's start excluded and at its end
 /// included, as a corner of the walk is found, each with its operator's index,
@@ -2473,8 +2605,7 @@ fn ramp_ends(operators: &[Operator], from: Instant, context: &Context<'_>, ends:
         let Some(end) = operator.switch.end(glide) else {
             continue;
         };
-        let samples = end.samples_since(from);
-        if samples > 0.0 && samples <= 1.0 && ends.len() < ends.capacity() {
+        if inside(end, from) && ends.len() < ends.capacity() {
             ends.push((k, end));
         }
     }
@@ -2490,8 +2621,7 @@ fn level_ends(operators: &[Operator], from: Instant, context: &Context<'_>, ends
         let Some(end) = operator.ramp.and_then(|ramp| ramp.end(glide)) else {
             continue;
         };
-        let samples = end.samples_since(from);
-        if samples > 0.0 && samples <= 1.0 && ends.len() < ends.capacity() {
+        if inside(end, from) && ends.len() < ends.capacity() {
             ends.push((k, end));
         }
     }
@@ -2507,30 +2637,7 @@ fn fade_end(start: Instant, from: Instant, glide: f64) -> Option<Instant> {
     if glide <= 0.0 {
         return None;
     }
-    let end = start.after(glide)?;
-    let samples = end.samples_since(from);
-    (samples > 0.0 && samples <= 1.0).then_some(end)
-}
-
-/// The instant inside the sample from an instant at which the amplitude
-/// modulation's depth meets the room that the EG bias leaves it as the LFO's
-/// fade rises (MATH §7.2, §10.10), where an operator takes the modulation:
-/// [`meeting_fade`]'s fade, which the fade reaches at its instant
-/// ([`pieces::reaching`]); none where no fade of the sample reaches it, at its
-/// start excluded and at its end included, as a corner of the walk is found.
-fn amplitude_corner(lfo: &Lfo, from: Instant, context: &Context<'_>) -> Option<Instant> {
-    let (patch, configuration) = (context.patch, context.configuration);
-    let modulated = configuration.am_max_steps != 0.0
-        && patch
-            .operators
-            .iter()
-            .any(|operator| operator.amplitude_sensitivity != 0.0);
-    if !modulated {
-        return None;
-    }
-    let fade = meeting_fade(patch.lfo.amplitude_depth, context.amplitude_controllers, context.bias)?;
-    let samples = pieces::reaching(lfo, from, fade)?;
-    (samples > 0.0 && samples <= 1.0).then(|| from.after(samples).unwrap_or(from))
+    start.after(glide).filter(|&end| inside(end, from))
 }
 
 /// Each of a voice's operators' increments over the sample's parts before so
@@ -2595,7 +2702,7 @@ fn averaged(
     }
     let recorded = |k: usize, j: u64| record_at(j).map_or_default(|record| record.of(k));
     let jumps = |k: usize, j: u64| record_at(j).map_or(&[][..], |record| record.jumps_of(k));
-    plan.averaged(memory, recorded, jumps, feedback, series, outputs)
+    plan.averaged(memory, (at, recorded), jumps, feedback, series, outputs)
 }
 
 /// What a voice records of an engine sample for its evaluation (MATH §9.6,
@@ -2640,11 +2747,9 @@ struct Record {
     /// The graph that the events give the evaluation, by its index among the
     /// voice's.
     plan: Option<usize>,
-    /// The note's volume at its instant (MATH §14).
-    volume: f64,
-    /// Where the fade of a voice that another part took started, at its
-    /// instant (MATH §13.2), none for a voice that no part has taken.
-    fading: Option<Instant>,
+    /// What scales the voice's output at its instant, its note's volume (MATH §14) and the
+    /// fade of a voice that another part took (§13.2).
+    scale: f64,
     /// Each operator's phase increment over the sample.
     step: Vec<f64>,
     /// Under ADAA-1, each operator's θ and g at the sample's middle.
@@ -2664,9 +2769,10 @@ struct Record {
 }
 
 impl Record {
-    /// What the relaxation takes of its sample.
-    fn sampled(&self) -> Sampled<'_> {
+    /// What the relaxation takes of its sample, from an instant.
+    fn sampled(&self, from: Instant) -> Sampled<'_> {
         Sampled {
+            from,
             start: &self.start,
             end: &self.end,
             lags: &self.lags,
@@ -2695,8 +2801,7 @@ impl Record {
             renewed: filled(operators, false)?,
             fresh: false,
             plan: None,
-            volume: 1.0,
-            fading: None,
+            scale: 1.0,
             step: filled(operators, 0.0)?,
             middle: filled(operators, (0.0, 0.0))?,
             first: filled(operators, 0.0)?,
@@ -2753,8 +2858,7 @@ impl Record {
         self.renewed.fill(false);
         self.fresh = false;
         self.plan = None;
-        self.volume = 1.0;
-        self.fading = None;
+        self.scale = 1.0;
     }
 
     /// The jumps of operator k's gain inside its sample, in their order, none
@@ -2841,11 +2945,8 @@ pub struct Voice {
     /// The samples, up to its last evaluated, at which every operator's gain
     /// has been 0 since the last at which one was not (MATH §13.4).
     silent: f64,
-    /// Its note's volume (MATH §14).
-    volume: f64,
-    /// Where its fade started, another part having taken it (MATH §13.2),
-    /// none since its last note's key-on.
-    fading: Option<Instant>,
+    /// What scales its output beside its graph.
+    scale: Scale,
     /// The sample of its last record and of its last evaluation, none before
     /// the first.
     recorded: Option<u64>,
@@ -2906,8 +3007,7 @@ impl Voice {
             keys: Keys::new(max_pieces)?,
             ends: filled(operators, [None; ENDS])?,
             silent: 0.0,
-            volume: 1.0,
-            fading: None,
+            scale: Scale::NONE,
             recorded: None,
             evaluated: None,
             jets: filled(operators, Jet::ZERO)?,
@@ -2930,8 +3030,7 @@ impl Voice {
             outputs,
             sounding,
             silent,
-            volume,
-            fading,
+            scale,
             recorded,
             evaluated,
             discontinuities,
@@ -2978,8 +3077,7 @@ impl Voice {
         outputs.fill(0.0);
         *sounding = false;
         *silent = 0.0;
-        *volume = 1.0;
-        *fading = None;
+        *scale = Scale::NONE;
         *recorded = None;
         *evaluated = None;
         discontinuities.clear();
@@ -3118,7 +3216,7 @@ impl Voice {
         let motion = state.motion.at(at, context);
         Some(Probe {
             phase: operator.phase.turns(),
-            gain: state.gain(k, operator, at, motion, context),
+            gain: state.gain(k, operator, (at, state.kept_at(at, context)), motion, context),
             level: state.level(k, operator, at, motion, context),
             pitch: state.pitch(k, at, context),
             stage: operator.envelope.stage(),
@@ -3172,7 +3270,7 @@ impl Voice {
             ScalingKey::OnsetPitch | ScalingKey::Pitch => finite(state.place(context).measured() + note.per_note),
         };
         state.note = Some(note);
-        self.fading = None;
+        self.scale.fading = None;
         state.held = true;
         state.motion.envelope.key_on(at, &patch.pitch_envelope, rate);
         state.motion.portamento = portamento;
@@ -3463,11 +3561,16 @@ impl Voice {
             && self.plans[0].has_room_for(&new.patch.plan)
         {
             // The new graph, which the evaluation takes at the change's
-            // instant, the feedback of each stage that it alters anew.
+            // instant, the feedback of each stage that it alters anew, and the κ of the
+            // others on their way.
             let (index, slot) = (self.slot(at), self.plan_at(at));
             let record = &mut self.records[index];
             new.patch.plan.changed(&old.patch.plan, &mut record.renewed);
-            self.plans[slot].copy_from(&new.patch.plan);
+            if let Ok([next, latest]) = self.plans.get_disjoint_mut([slot, self.latest]) {
+                next.copy_ways(latest);
+            }
+            let graphs = (&old.patch.plan, &new.patch.plan);
+            self.plans[slot].succeed(graphs, at, movement(configuration));
             self.latest = slot;
             record.plan = Some(slot);
         }
@@ -3475,11 +3578,9 @@ impl Voice {
 
     /// The graph that it plays (MATH §8.3): its own under
     /// `graph.algorithm_scope = voice`, its part's under `patch`.
-    fn plan<'s>(&'s self, context: &Context<'s>) -> &'s Plan {
-        match context.configuration.algorithm_scope {
-            AlgorithmScope::Voice => &self.plans[self.latest],
-            AlgorithmScope::Patch => &context.patch.plan,
-        }
+    #[must_use]
+    pub fn graph(&self) -> &Plan {
+        &self.plans[self.latest]
     }
 
     /// The level T at an instant of its loudest carrier, its offset O included
@@ -3492,7 +3593,7 @@ impl Voice {
         if !state.sounds(context) {
             return f64::NEG_INFINITY;
         }
-        self.plan(context)
+        self.graph()
             .carriers()
             .iter()
             .filter_map(|&carrier| {
@@ -3537,11 +3638,17 @@ impl Voice {
         }
         self.walk(from, context);
         // Under a kernel each sample records more than its end's values, and a
-        // fade ends within a sample.
+        // fade ends within a sample, as the ways of the volume and of κ do.
         let to = from.after(1.0).unwrap_or(from);
-        if context.configuration.kernel.order == 0 && self.fading.is_none() && self.state.sounds(context) {
+        let configuration = context.configuration;
+        if configuration.kernel.order == 0 && self.scale.fading.is_none() && self.state.sounds(context) {
             self.steady
                 .settle(&self.state, &mut self.parts, &mut self.keys, to, context);
+            let volume = self.scale.volume.end(movement(configuration));
+            let ends = [volume, self.graph().next_end(to)];
+            for end in ends.into_iter().flatten().filter(|&end| end > to) {
+                self.steady.stop_before(end);
+            }
         }
     }
 
@@ -3572,14 +3679,11 @@ impl Voice {
         if let Some(values) = self.steady.values(to, context) {
             record.end[..count].copy_from_slice(&values[..count]);
         }
-        let plan = match configuration.algorithm_scope {
-            AlgorithmScope::Voice => &self.plans[self.latest],
-            AlgorithmScope::Patch => &context.patch.plan,
-        };
+        let plan = &self.plans[self.latest];
         let rate = configuration.sample_rate;
         substeps_take(&mut self.state, record, plan, context);
         if self.evaluated == Some(from.sample()) {
-            plan.integrate(&mut self.memory, &record.sampled(), &self.outputs, feedback, rate);
+            plan.integrate(&mut self.memory, &record.sampled(from), &self.outputs, feedback, rate);
             record.sounded = false;
         }
     }
@@ -3635,7 +3739,7 @@ impl Voice {
         plan.run(
             &mut self.memory,
             rows,
-            count,
+            (from, count),
             (
                 &configuration.feedback,
                 configuration.sample_rate,
@@ -3651,14 +3755,14 @@ impl Voice {
             },
         );
         let divisor = divisor(plan, configuration.normalization);
-        for (out, sum) in out.iter_mut().zip(&rows.sums[1..=count]) {
-            *out = finite(sum / divisor * self.volume);
+        for (j, (out, sum)) in out.iter_mut().zip(&rows.sums[1..=count]).enumerate() {
+            *out = finite(sum / divisor * self.scale.at(from.later(j + 1), context));
         }
         for (k, output) in self.outputs.iter_mut().enumerate().take(operators) {
             *output = rows.outputs.row(k)[count];
         }
         self.sounding = true;
-        self.record(later(from, count), context);
+        self.record(from.later(count), context);
         self.evaluated = self.recorded;
         count
     }
@@ -3683,7 +3787,7 @@ impl Voice {
             for (j, frequency) in frequencies.iter_mut().enumerate() {
                 *frequency = self
                     .state
-                    .frequency_from(k, later(from, j + 1), self.state.motion, context);
+                    .frequency_from(k, from.later(j + 1), self.state.motion, context);
             }
         }
     }
@@ -3714,8 +3818,9 @@ impl Voice {
         let correcting = configuration.reach > 0 && configuration.kernel.order == 0;
         if correcting {
             let operators = &state.operators;
+            let factors = (&self.scale, &self.plans[self.latest]);
             self.discontinuities
-                .find(&self.parts, (from, &moving, lfo, self.fading), operators, context);
+                .find(&self.parts, (from, &moving), factors, operators, context);
         }
         rates_keys(&mut self.keys, state.scaling, from, 1.0, &moving, context);
         let finding = correcting.then(|| {
@@ -3724,10 +3829,7 @@ impl Voice {
         });
         run_operators(state, &self.parts, &self.keys, &mut self.ends, finding, from, context);
         state.motion = start.at(to, context);
-        let plan = match configuration.algorithm_scope {
-            AlgorithmScope::Voice => &self.plans[self.latest],
-            AlgorithmScope::Patch => &patch.plan,
-        };
+        let plan = &self.plans[self.latest];
         let feedback = &configuration.feedback;
         let order = configuration.kernel.order;
         let relaxation = feedback.model == FeedbackModel::Relaxation;
@@ -3746,7 +3848,7 @@ impl Voice {
                 memory: &mut self.memory,
                 room: &mut self.loops,
                 terms: &mut self.room,
-                sampled: (relaxation && known).then(|| record.sampled()),
+                sampled: (relaxation && known).then(|| record.sampled(from)),
                 outputs: &self.outputs,
                 known,
             };
@@ -3756,7 +3858,7 @@ impl Voice {
                 plan,
                 &mut self.discontinuities,
                 &mut self.jets,
-                (self.volume, self.fading),
+                &self.scale,
                 returning,
                 context,
             );
@@ -3768,7 +3870,7 @@ impl Voice {
         } else if relaxation && known {
             // Its lags over the sample at once, so that the events at its end find
             // them taken.
-            plan.integrate(&mut self.memory, &record.sampled(), &self.outputs, feedback, rate);
+            plan.integrate(&mut self.memory, &record.sampled(from), &self.outputs, feedback, rate);
             record.sounded = false;
         }
     }
@@ -3785,11 +3887,18 @@ impl Voice {
         }
     }
 
-    /// Its note's volume from the instant of the events that act now on, a factor of its
-    /// output (MATH §14).
+    /// The volume with which its note starts, or with which a mono part goes on to it, a
+    /// factor of its output that is there at once (MATH §14).
     pub const fn set_volume(&mut self, volume: f64) {
         self.steady.end();
-        self.volume = volume;
+        self.scale.volume = Way::still(volume);
+    }
+
+    /// Gives its note another volume at an instant, to which it goes in a straight line over
+    /// so many samples (MATH §7.1, §14).
+    pub fn move_volume(&mut self, at: Instant, volume: f64, length: f64) {
+        self.steady.end();
+        self.scale.volume.turn(at, volume, length);
     }
 
     /// Ends what it has kept from one sample to the next, its context having changed where
@@ -3803,7 +3912,7 @@ impl Voice {
     /// fade, until its next note's key-on.
     pub fn fade(&mut self, at: Instant) {
         self.steady.end();
-        self.fading = Some(at);
+        self.scale.fading = Some(at);
     }
 
     /// Records what its evaluation takes of an instant after the events there
@@ -3816,11 +3925,10 @@ impl Voice {
         let state = &self.state;
         let record = &mut self.records[index];
         record.sounds = state.sounds(context);
-        record.volume = self.volume;
-        record.fading = self.fading;
         if !record.sounds {
             return;
         }
+        record.scale = self.scale.at(at, context);
         let count = context.patch.operators.len();
         // In a stretch that no event has ended, what its last sample left, and the
         // frequencies of the sample before where the pitch holds still, its record
@@ -3829,9 +3937,7 @@ impl Voice {
         if let Some(values) = steady {
             record.values[..count].copy_from_slice(&values[..count]);
         } else {
-            for k in 0..count {
-                record.values[k] = state.value(k, &state.operators[k], at, state.motion, context);
-            }
+            state.values(&mut record.values[..count], at, context);
         }
         if context.series.is_some() && (steady.is_none() || self.steady.moves()) {
             let flight = in_flight(&self.plans, self.evaluating, self.latest);
@@ -3859,7 +3965,8 @@ impl Voice {
         self.evaluated = Some(at.sample());
         let record = &self.records[self.slot(at)];
         if record.sounded {
-            self.plans[self.evaluating].integrate(&mut self.memory, &record.sampled(), &self.outputs, feedback, rate);
+            let sampled = record.sampled(Instant::at(at.sample().saturating_sub(1)));
+            self.plans[self.evaluating].integrate(&mut self.memory, &sampled, &self.outputs, feedback, rate);
         }
         self.memory.renew_operators(&record.renewed);
         if record.fresh {
@@ -3902,7 +4009,7 @@ impl Voice {
             });
             plan.output(
                 &mut self.memory,
-                |k| record.values[k],
+                (at, |k| record.values[k]),
                 feedback,
                 series,
                 &mut self.outputs,
@@ -3917,11 +4024,7 @@ impl Voice {
         } else {
             self.silent = 0.0;
         }
-        let sum = finite(sum / divisor(plan, configuration.normalization) * record.volume);
-        match record.fading {
-            Some(start) => finite(sum * faded(start, at, glide(context))),
-            None => sum,
-        }
+        finite(sum / divisor(plan, configuration.normalization) * record.scale)
     }
 
     /// Its output at an instant as a jet on the side after the instant, from
@@ -3942,30 +4045,24 @@ impl Voice {
         if !state.sounds(context) {
             return Some(Jet::ZERO);
         }
-        let plan = match context.configuration.algorithm_scope {
-            AlgorithmScope::Voice => &self.plans[self.latest],
-            AlgorithmScope::Patch => &context.patch.plan,
-        };
+        let plan = &self.plans[self.latest];
         let configuration = context.configuration;
         let feedback = &configuration.feedback;
-        let side = Aspect {
-            moving: state.moving(at, state.motion, context)?,
-            own: false,
-            before: false,
-        };
+        let moving = state.moving(at, state.motion, context)?;
+        let side = state.aspect((moving, false), false, at, state.motion, context);
         let sum = plan.jets(
-            |k| {
+            ((at, Side::After), |k| {
                 let operator = state.operators.get(k)?;
                 Some(state.jets_with(
                     k,
                     operator,
                     at,
                     state.motion,
-                    (&side, None, Sides::default()),
+                    (&side, Sides::default()),
                     context,
                     |offset| state.envelope_jet((k, operator), (at, offset), state.motion, &side, context),
                 ))
-            },
+            }),
             |to| {
                 let follows = self
                     .evaluated
@@ -3989,16 +4086,16 @@ impl Voice {
             &mut self.loops,
             &mut self.jets,
         )?;
-        Some(finished(sum, plan, (self.volume, self.fading, None), at, context))
+        Some(finished(sum, plan, &self.scale, (at, Side::After), context))
     }
 
     /// The jumps of its output at the discontinuities inside the last sample
     /// that it integrated, at their instants in their order (MATH §10.10): the
     /// corners of its operators' envelopes there, where the engine's reach R is
     /// above 0 under no kernel and each one's run finds them all
-    /// ([`Envelope::run_with_corners`]), the discontinuities of its pitch there
-    /// ([`Voice::pitch_discontinuities`]), the corner of its amplitude
-    /// modulation's depth ([`Voice::amplitude_corner`]), and the ends of its
+    /// ([`Envelope::run_with_corners`]), the discontinuities of its pitch and of the depth
+    /// of its amplitude modulation there
+    /// ([`Voice::pitch_discontinuities`]), and the ends of its
     /// switches' ramps, of the ramps of its offsets that changes made and of
     /// its fade there ([`Voice::ramp_ends`], [`Voice::level_ends`],
     /// [`Voice::fade_end`]). The engine adds their
@@ -4009,7 +4106,8 @@ impl Voice {
         &self.discontinuities.found
     }
 
-    /// The discontinuities of its pitch inside the last sample that it
+    /// The discontinuities of its pitch and of the depth of its amplitude modulation
+    /// (MATH §7.2) inside the last sample that it
     /// integrated, each at its instant, in their order (MATH §10.10,
     /// [`pieces::discontinuities`]): where the engine's reach R is above 0
     /// under no kernel and the walk of the sample's pitch took its pieces one
@@ -4029,15 +4127,6 @@ impl Voice {
     /// pieces one by one; none elsewhere.
     pub fn bends(&self) -> impl Iterator<Item = (usize, Instant)> {
         self.discontinuities.bends.iter().map(|&(k, bend)| (k, bend.at))
-    }
-
-    /// The instant inside the last sample that it integrated at which its
-    /// amplitude modulation's depth met the room that the EG bias leaves it
-    /// as the LFO's fade rose (MATH §7.2, §10.10), where the engine's reach R
-    /// is above 0 under no kernel; none elsewhere.
-    #[must_use]
-    pub const fn amplitude_corner(&self) -> Option<Instant> {
-        self.discontinuities.amplitude
     }
 
     /// The ends of its operators' switches' ramps inside the last sample that
@@ -4150,7 +4239,7 @@ impl Voice {
         }
         let end = end_level(context.configuration.end_db);
         let glide = glide(context);
-        self.plan(context).carriers().iter().all(|&carrier| {
+        self.graph().carriers().iter().all(|&carrier| {
             let Some(operator) = state.operators.get(carrier) else {
                 return true;
             };

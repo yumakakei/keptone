@@ -34,6 +34,7 @@ use keptone_engine::level;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
+use keptone_engine::positions::{Depths, Ways};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::{Place, Tuning};
@@ -205,9 +206,11 @@ fn a_note_plays_as_its_voice_driven_apart() {
             series: None,
             lfo: &lfo,
             note_shift: 0.0,
-            pitch_controllers: control::controllers(&[wheel]),
-            amplitude_controllers: control::controllers(&[]),
-            bias: control::bias(&[]),
+            depths: Depths {
+                pitch: control::controllers(&[wheel]),
+                ..Depths::NONE
+            },
+            ways: Ways::STILL,
             bend: 0.0,
             master_tune: 0.0,
             streams,
@@ -809,14 +812,14 @@ fn controllers_the_bend_and_the_tune_reach_the_voices() {
         (a.value - b.value).abs() <= 8.0 * f64::EPSILON && (a.on_scale - b.on_scale).abs() <= 8.0 * f64::EPSILON
     };
     assert!(near(
-        context.pitch_controllers,
+        context.depths.pitch,
         control::controllers(&[source(0.5, 80.0), source(0.75, 40.0)])
     ));
     assert!(near(
-        context.amplitude_controllers,
+        context.depths.amplitude,
         control::controllers(&[source(0.5, 80.0), source(1.0, 50.0)])
     ));
-    assert!(near(context.bias, control::bias(&[source(0.25, 60.0)])));
+    assert!(near(context.depths.bias, control::bias(&[source(0.25, 60.0)])));
     assert!((context.bend - control::bend(0.3, 7.0, 0.0)).abs() <= KEYS);
     assert!((context.master_tune - 30.0 / 1200.0).abs() <= OCTAVES);
     assert_eq!(
@@ -2050,9 +2053,11 @@ fn context_of<'a>(
         series: None,
         lfo,
         note_shift: part.note_shift,
-        pitch_controllers: control::controllers(&[wheel]),
-        amplitude_controllers: control::controllers(&[]),
-        bias: control::bias(&[]),
+        depths: Depths {
+            pitch: control::controllers(&[wheel]),
+            ..Depths::NONE
+        },
+        ways: Ways::STILL,
         bend: 0.0,
         master_tune: 0.0,
         streams: Streams::of(configuration.lfo_seed, 0),
@@ -2373,7 +2378,8 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
     // stays below 1; under clamp, whose self-loops keep
     // no state, the next note, in a voice that has had none, plays the new
     // graph as a part that had it from the start; under patch the note takes
-    // the new graph at once.
+    // the new graph at once, and the κ of the self-loop that it keeps where
+    // `control.glide_s` is 0.
     let events = [
         (10, on(0, 60, 100.0)),
         (1000, patch(0, 0)),
@@ -2391,6 +2397,7 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
             ("feedback.model", Value::Choice(model)),
             ("graph.algorithm_scope", Value::Choice(scope)),
             ("output.carrier_normalization", Value::Choice(1)),
+            ("control.glide_s", Value::Number(0.0)),
         ];
         let mut engine = prepared(&changes, &[audible(1, fb)]);
         let mut patches = [compiled(&engine, &audible(algorithm, 4.0))];
@@ -2457,8 +2464,12 @@ fn a_change_of_fb_from_0_keeps_the_feedback_state() {
     // self-loop on OP6 stays in the graph at κ 0 (MATH §8.1), changed at sample
     // 1000 to FB 7, which alters no component (§8.3): its state, the two
     // outputs before, goes on, so that its first output there feeds them back,
+    // κ being there at once at `control.glide_s` 0,
     // where a state started anew would feed back 0, as FB 0 does.
-    let changes = [("feedback.model", Value::Choice(1))];
+    let changes = [
+        ("feedback.model", Value::Choice(1)),
+        ("control.glide_s", Value::Number(0.0)),
+    ];
     let events = [(10, on(0, 60, 100.0)), (1000, patch(0, 0))];
     let mut raised = prepared(&changes, &[audible(1, 0.0)]);
     let mut patches = [compiled(&raised, &audible(1, 7.0))];

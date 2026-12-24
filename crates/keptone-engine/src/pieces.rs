@@ -28,9 +28,13 @@
 //! the detune, the bend, the per-note pitch and the master tune in the ratio
 //! mode (MATH §2.2, §2.4), the fixed pitch with the bend and the per-note pitch
 //! in the fixed mode (§2.3), all of which change only at the events of a
-//! sample's instant (§0.3); λ is the voice's, the pitch envelope, the
-//! portamento and the LFO's pitch in the ratio mode, and the LFO's pitch alone
-//! in the fixed mode. The bend, the per-note pitch and the portamento move the
+//! sample's instant (§0.3), the bend and the per-note pitch as they are where
+//! they go; λ is the voice's, the pitch envelope, the portamento and the LFO's
+//! pitch in the ratio mode, and the LFO's pitch alone in the fixed mode, and in
+//! both the slide, how far the bend and the per-note pitch lie from where they
+//! go while an event's line takes them there (§7.1, `crate::positions`), as it
+//! takes the controllers' depth of the LFO's pitch. The bend, the per-note pitch
+//! and the portamento move the
 //! pitch in octaves; a glissando, which moves in keys, moves it by the intervals that
 //! the tuning puts between them (`crate::tuning::Place`), a twelfth of an octave a key
 //! under 12-TET, where a glide in keys does so too and `tuning.modulation`'s two modes
@@ -69,17 +73,19 @@ use keptone_math::{MinMax, cos2pi, exp2, exp2m1, lanes, log2, sin2pi};
 use keptone_model::voice::Wave;
 
 use crate::binary64::{count_f64, finite, floor_count};
-use crate::control::{Limited, modulation, modulation_slope, saturating_fade};
+use crate::control::{Limited, SATURATION, modulation, swell};
 use crate::eg::progress::{Key, Swing};
 use crate::lfo::{Fading, Lfo, shape};
 use crate::peg::{self, PitchEnvelope};
 use crate::pitch::HIGHEST_PITCH;
 use crate::pitch::phase::{gauss_increment, gauss_instants, linear_increment};
 use crate::portamento::{Glide, Glissando, Unit};
+use crate::positions::{Course, Depths, Hands, Lines, Stretch, crossing, steps};
 use crate::time::Instant;
 use crate::tuning::Place;
 
 pub(crate) use path::Path;
+use path::Starts;
 
 /// 2⁻⁶⁰, the share of a part's integral below which the rule's truncation on
 /// it stays (MATH §2.5): the n-point rule's truncation on a part of length h is
@@ -162,12 +168,13 @@ pub enum Shape {
 }
 
 /// The voice's moving part of the pitch on a piece of a sample, in octaves, τ
-/// the samples since its start: λ(τ) = P + bτ + G(τ) + A(τ)ℓ(τ) in the ratio
-/// mode and A(τ)ℓ(τ) in the fixed mode, P the pitch envelope's level with the
+/// the samples since its start: λ(τ) = P + bτ + G(τ) + A(τ)ℓ(τ) + S(τ) in the ratio
+/// mode and A(τ)ℓ(τ) + S(τ) in the fixed mode, P the pitch envelope's level with the
 /// glissando's key heard, b the pitch envelope's slope, G the glide's offset
 /// from its target, d + (d + sgn(d)/4)·(e^(−ρτ) − 1) from its offset d at the
 /// start (MATH §7.3), A = σ(PMS)·D the depth of the LFO's pitch, linear in τ,
-/// and ℓ the LFO's wave (§2.4). A piece with a glide ends at or before the
+/// ℓ the LFO's wave (§2.4), and S the slide of the bend and the per-note pitch,
+/// linear in τ (§7.1). A piece with a glide ends at or before the
 /// glide reaches its target, ln(1 + 4|d|)/ρ samples on, as the walk ends it
 /// there: its law past that instant is not the glide's. A piece of the first
 /// of N whole periods of the LFO ([`Periods`]) stands for all N of them.
@@ -189,7 +196,8 @@ pub struct Piece {
     /// A's slope a sample on it, the line through the depths at its two ends,
     /// which its parts take.
     pub depth_slope: f64,
-    /// A's slope a sample by its law, σ·D′(w)·w′ (MATH §0.7, §6.4), which its
+    /// A's slope a sample by its law, σ times that of D, the fade's and the
+    /// controllers' (MATH §0.7, §6.4, §7.1), which its
     /// jets take ([`Piece::jet`]): the line through the depths at its ends lies
     /// within 2u(|A(0)| + |A(L)|)/L of it, beside the depths' own errors, more
     /// than its own rounding on a short piece, such as the walk's first piece
@@ -201,6 +209,13 @@ pub struct Piece {
     /// w's slope a sample on it: 1 over the rise's length within the rise, and
     /// 0 outside it.
     pub fade_slope: f64,
+    /// What the controllers give, from its start on: the slide S, and the depths
+    /// and the bias that the amplitude modulation takes (MATH §7.1, §7.2).
+    pub lines: Lines,
+    /// Whether the depth of the amplitude modulation lies past the room that the
+    /// EG bias leaves it on the piece, by its second evaluation (MATH §7.2),
+    /// where the signals have one ([`Signals::tremolo`]).
+    pub past: bool,
     /// ℓ.
     pub shape: Shape,
     /// The LFO's whole periods that it stands for, none where it stands for
@@ -213,8 +228,9 @@ pub struct Piece {
 /// in octaves and octaves a sample, the ratio mode's with its curvature, by
 /// which the scaling key moves under `scaling.key = pitch` (§2.6); the pitch
 /// envelope's level with the portamento's offset apart, which the rates' key
-/// follows under `scaling.rate_key = frequency`; and the LFO's wave ℓ and its
-/// fade w there with their slopes, which the amplitude modulation takes (§7.2).
+/// follows under `scaling.rate_key = frequency`; the LFO's wave ℓ and its
+/// fade w there with their slopes, and what the controllers give, which the
+/// amplitude modulation takes (§7.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moving {
     /// λ in the ratio mode.
@@ -223,7 +239,7 @@ pub struct Moving {
     pub slope: f64,
     /// Its curvature, a sample squared.
     pub curvature: f64,
-    /// λ in the fixed mode, the LFO's pitch.
+    /// λ in the fixed mode, the LFO's pitch with the slide.
     pub fixed: f64,
     /// Its slope.
     pub fixed_slope: f64,
@@ -241,13 +257,18 @@ pub struct Moving {
     pub fade: f64,
     /// Its slope a sample.
     pub fade_slope: f64,
+    /// What the controllers give from there on.
+    pub lines: Lines,
+    /// Whether the amplitude modulation's depth lies past its room on the side
+    /// ([`Piece::past`]).
+    pub past: bool,
 }
 
 /// The LFO's whole periods that a piece stands for (MATH §2.5): the piece lies
 /// within the first of N whole periods of a stretch of the sample on which no
 /// signal but the LFO's wave has a corner or a jump and no glide moves, so
-/// that from one period to the next λ goes on by T(b + A′ℓ), T the period, at
-/// the same place of each; its pitch is then λ + log₂ S(T(b + A′ℓ)), S(z)
+/// that from one period to the next λ goes on by T(b + S′ + A′ℓ), T the period, at
+/// the same place of each; its pitch is then λ + log₂ S(T(b + S′ + A′ℓ)), S(z)
 /// = Σ 2^(jz) over j from 0 to N − 1, the geometric series of the N periods,
 /// and its integral theirs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -638,18 +659,20 @@ pub(crate) fn turns_after(turns: f64, step: f64, samples: f64) -> f64 {
 
 impl Piece {
     /// A piece of so many samples that stands for itself.
-    fn of(moved: Moved, depths: Depths, shape: Shape, length: f64) -> Self {
+    fn of(moved: Moved, swelling: Swelling, lines: Lines, shape: Shape, length: f64) -> Self {
         Self {
             length,
             pitch: moved.pitch,
             slope: moved.slope,
             glide: moved.glide,
             rate: moved.rate,
-            depth: depths.depth,
-            depth_slope: depths.slope,
-            depth_rate: depths.rate,
-            fade: depths.fade,
-            fade_slope: depths.fade_slope,
+            depth: swelling.depth,
+            depth_slope: swelling.slope,
+            depth_rate: swelling.rate,
+            fade: swelling.fade,
+            fade_slope: swelling.fade_slope,
+            lines,
+            past: swelling.past,
             shape,
             periods: None,
         }
@@ -668,8 +691,9 @@ impl Piece {
     ///
     /// A glide that does not move, ρ being 0, adds its offset. The LFO's pitch
     /// A·ℓ at the start and its slope, A′ℓ or Aℓ′, round within u each, and
-    /// their sums with P and b within u each: λ(0) within u(|A₀ℓ₀| + |λ(0)|),
-    /// and the slope within u(|A′ℓ₀| + |Aℓ′| + |λ′|).
+    /// their sums with the slide's and with P's and b's within u each: λ(0) within
+    /// u(|A₀ℓ₀| + |A₀ℓ₀ + S| + |λ(0)|),
+    /// and the slope within u(|A′ℓ₀| + |Aℓ′| + |A′ℓ₀ + Aℓ′ + S′| + |λ′|).
     ///
     /// For whole periods ([`Periods`]) the line takes their shift
     /// ([`Piece::shifts`]), which holds still with the wave or, where the wave
@@ -689,23 +713,26 @@ impl Piece {
             Shape::Linear { .. } | Shape::Sine { .. } => 0.0,
         };
         let (shift, fixed_shift) = self.shifts(held);
+        let Lines { slide, slide_slope, .. } = self.lines;
+        let (fixed, fixed_slope) = (finite(lfo + slide), finite(lfo_slope + slide_slope));
         Some([
-            finite(finite(pitch + lfo) + shift),
-            finite(self.slope + lfo_slope),
-            finite(lfo + fixed_shift),
-            lfo_slope,
+            finite(finite(pitch + fixed) + shift),
+            finite(self.slope + fixed_slope),
+            finite(fixed + fixed_shift),
+            fixed_slope,
         ])
     }
 
     /// The shifts of the pitch that whole periods take at a value ℓ of the
-    /// wave, in the ratio mode and in the fixed mode: log₂ S(z) at z = (b +
-    /// A′ℓ)/s and at z = A′ℓ/s ([`log2_periods`]), each z within 3u of itself;
+    /// wave, in the ratio mode and in the fixed mode: log₂ S(z) at z = (b + S′ +
+    /// A′ℓ)/s and at z = (S′ + A′ℓ)/s ([`log2_periods`]), each z within 4u of the
+    /// magnitudes that it sums;
     /// 0 where the piece stands for itself.
     fn shifts(&self, wave: f64) -> (f64, f64) {
         let Some(periods) = self.periods else {
             return (0.0, 0.0);
         };
-        let moved = finite(self.depth_slope * wave);
+        let moved = finite(finite(self.depth_slope * wave) + self.lines.slide_slope);
         let ratio = finite(finite(self.slope + moved) / periods.step);
         let fixed = finite(moved / periods.step);
         (log2_periods(periods.count, ratio), log2_periods(periods.count, fixed))
@@ -733,7 +760,7 @@ impl Piece {
 
     /// The rates' key on the piece where it is the level's under `scaling.key
     /// = pitch` (MATH §2.6), in keys: a base, the scaling key's base, plus 12
-    /// keys an octave of the ratio mode's λ, plus the bend, as the voice's
+    /// keys an octave of the ratio mode's λ, plus the bend where it goes, as the voice's
     /// scaling key takes them. The glide's offset, d in octaves, is 12d keys,
     /// its law's quarter of an octave 3 keys; the LFO's pitch joins the line
     /// where it is linear on the piece ([`Piece::lfo_line`]) and is the key's
@@ -759,11 +786,12 @@ impl Piece {
         } else {
             0.0
         };
-        let octaves = finite(finite(self.pitch + held) + lfo);
+        let Lines { slide, slide_slope, .. } = self.lines;
+        let octaves = finite(finite(self.pitch + held) + finite(lfo + slide));
         let moving = self.glide != 0.0 && self.rate > 0.0;
         Key {
             key: finite(finite(12.0_f64.mul_add(octaves, base)) + bend),
-            slope: finite(12.0 * finite(self.slope + lfo_slope)),
+            slope: finite(12.0 * finite(self.slope + finite(lfo_slope + slide_slope))),
             glide: if moving { finite(12.0 * self.glide) } else { 0.0 },
             rate: if moving { self.rate } else { 0.0 },
             swing,
@@ -772,7 +800,8 @@ impl Piece {
 
     /// Bounds a₁ … aₘ of the first m derivatives of λ ln 2 on the piece, m
     /// from 1 to 32, the rest 0, in the ratio mode, which bound the fixed
-    /// mode's too: |b| for the pitch envelope; (|d| + 1/4)ρᵏ for the glide;
+    /// mode's too: |b| for the pitch envelope and |S′| for the slide; (|d| + 1/4)ρᵏ
+    /// for the glide;
     /// for the LFO's pitch A·ℓ, with Aₘ and ℓₘ the largest |A| and |ℓ| at the
     /// piece's ends, |A′ℓ| for a constant wave, |A′|ℓₘ + Aₘ|ℓ′| and 2|A′ℓ′| for
     /// a linear one, and Aₘωᵏ + k|A′|ωᵏ⁻¹ for a sine, ω = 2πs (Leibniz); each
@@ -781,7 +810,7 @@ impl Piece {
     fn bounds(&self, orders: usize) -> [f64; ORDERS] {
         let orders = orders.min(ORDERS);
         let mut bounds = [0.0; ORDERS];
-        bounds[0] = self.slope.abs();
+        bounds[0] = finite(self.slope.abs() + self.lines.slide_slope.abs());
         if self.glide != 0.0 && self.rate > 0.0 {
             let mut term = self.glide.abs() + 0.25;
             for bound in bounds.iter_mut().take(orders) {
@@ -820,7 +849,7 @@ impl Piece {
     }
 
     /// Bounds of the first m derivatives of ln S(t(σ)) on the piece, the
-    /// periods' shift in nepers, t = T ln 2·(b + A′ℓ): by Faà di Bruno, the
+    /// periods' shift in nepers, t = T ln 2·(b + S′ + A′ℓ): by Faà di Bruno, the
     /// k-th derivative is Σₘ K⁽ᵐ⁾(t)·Bₖ,ₘ(t′, t″, …), K = ln S as a function of
     /// t, whose m-th derivative is the m-th cumulant of the periods' index j
     /// from 0 to L = N − 1 weighed by e^(jt): its mean, from 0 to L, for m = 1,
@@ -950,10 +979,10 @@ impl Piece {
     /// (`crate::portamento`), 4.35u(|d| + 1/4) at most; A within u|A|; ℓ is
     /// exact where it holds still, within u where it is linear, and within 21u
     /// where it is a sine, its phase within 3u turns and sin2pi within 1.46u
-    /// of itself; A·ℓ within u|Aℓ|; and the two sums within u of themselves
-    /// each: λ within u(|P + bτ| + 4.35(|d| + 1/4) + |P + bτ + G| + |λ| +
-    /// |A|(2 + e)), e = 0, 1 or 21 the wave's, and the fixed mode's within
-    /// u|A|(2 + e), |ℓ| being at most 1.
+    /// of itself; A·ℓ within u|Aℓ|; S within u|S|; and the three sums within u of
+    /// themselves each: the fixed mode's λ, Aℓ + S, within u(|A|(2 + e) + |S| +
+    /// |Aℓ + S|), e = 0, 1 or 21 the wave's and |ℓ| at most 1, and the ratio mode's
+    /// within u(|P + bτ| + 4.35(|d| + 1/4) + |P + bτ + G| + |λ|) more.
     #[must_use]
     pub fn at(&self, samples: f64) -> (f64, f64) {
         let motion = self.motion(samples);
@@ -963,24 +992,25 @@ impl Piece {
             Shape::Linear { value, slope } => slope.mul_add(samples, value),
             Shape::Sine { turns, step } => -sin2pi(turns_after(turns, step, samples)),
         };
-        let lfo = finite(depth * wave);
-        let pitch = finite(motion + lfo);
+        let fixed = finite(finite(depth * wave) + self.lines.slide_at(samples));
+        let pitch = finite(motion + fixed);
         if self.periods.is_none() {
-            return (pitch, lfo);
+            return (pitch, fixed);
         }
         let (shift, fixed_shift) = self.shifts(wave);
-        (finite(pitch + shift), finite(lfo + fixed_shift))
+        (finite(pitch + shift), finite(fixed + fixed_shift))
     }
 
     /// The voice's λ at τ samples into the piece, as [`Piece::at`] gives it, bit
     /// for bit, with its slope a sample there (MATH §10.10): in the ratio mode
-    /// λ′ = b + G′ + A′ℓ + Aℓ′, and A′ℓ + Aℓ′ in the fixed mode, and P + G with
+    /// λ′ = b + G′ + A′ℓ + Aℓ′ + S′, and A′ℓ + Aℓ′ + S′ in the fixed mode, and P + G with
     /// its slope b + G′ apart, the glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its
     /// target, the depth's A′ by its law ([`Piece::depth_rate`]) and the wave's
     /// slope ℓ′, a sine's being −2πs·cos 2π(φ₀ + sτ); the ratio mode's curvature
     /// λ″ = −ρG′ + 2A′ℓ′ + Aℓ″, A being a line; and the wave ℓ with its
     /// slope and curvature, a sine's ℓ″ being (2πs)²·sin 2π(φ₀ + sτ) and a
-    /// line's 0, and the fade w with its slope, w + w′τ. A piece that stands for
+    /// line's 0, the fade w with its slope, w + w′τ, and what the controllers give
+    /// from there on. A piece that stands for
     /// whole periods gives its first period's λ with their shift, as its parts
     /// take it, which is no instant's own.
     ///
@@ -1009,15 +1039,16 @@ impl Piece {
             }
         };
         let lfo = finite(finite(self.depth_rate * wave) + finite(depth * wave_slope));
+        let fixed_slope = finite(lfo + self.lines.slide_slope);
         let moved = finite(self.slope + glide);
         let turning = 2.0 * finite(self.depth_rate * wave_slope);
         let turning = finite(turning + finite(depth * wave_curvature));
         Moving {
             pitch,
-            slope: finite(moved + lfo),
+            slope: finite(moved + fixed_slope),
             curvature: finite(turning - finite(self.rate * glide)),
             fixed,
-            fixed_slope: lfo,
+            fixed_slope,
             motion: self.motion(samples),
             moved,
             wave,
@@ -1025,37 +1056,53 @@ impl Piece {
             wave_curvature,
             fade: finite(self.fade_slope.mul_add(samples, self.fade)),
             fade_slope: self.fade_slope,
+            lines: self.lines.on(samples),
+            past: self.past,
         }
     }
 
-    /// λ in either mode at τ samples into pieces that are this one but for P, the
-    /// glide's offset and the LFO's phase at their starts, as [`Piece::at`] gives it, of
-    /// an LFO whose depth holds still: `line` the wave's line in its phase on the pieces'
-    /// cell ([`line_of`]), where it is one.
+    /// λ in either mode at τ samples into pieces that are this one but for what
+    /// [`Starts`] holds, as [`Piece::at`] gives it:
+    /// `line` the wave's line in its phase on the pieces' cell ([`line_of`]), where it is
+    /// one.
     fn over(
         &self,
         samples: f64,
         line: Option<(f64, f64)>,
-        (levels, glides, turns): (&[f64], &[f64], &[f64]),
+        starts: Starts<'_>,
         (ratio, fixed): (&mut [f64], &mut [f64]),
     ) {
+        let Starts {
+            levels,
+            glides,
+            turns,
+            depths,
+            slides,
+        } = starts;
+        // ℓ, and then A·ℓ.
         match (self.shape, line) {
-            _ if self.depth == 0.0 => fixed.fill(0.0),
+            _ if self.depth == 0.0 && self.depth_rate == 0.0 => fixed.fill(0.0),
             (Shape::Linear { slope, .. }, Some((rise, start))) => {
                 for (fixed, &turns) in fixed.iter_mut().zip(turns) {
-                    *fixed = finite(self.depth * slope.mul_add(samples, rise.mul_add(turns, start)));
+                    *fixed = slope.mul_add(samples, rise.mul_add(turns, start));
                 }
             }
-            (Shape::Constant(value) | Shape::Linear { value, .. }, _) => fixed.fill(finite(self.depth * value)),
+            (Shape::Constant(value) | Shape::Linear { value, .. }, _) => fixed.fill(value),
             (Shape::Sine { step, .. }, _) => {
                 for (fixed, &turns) in fixed.iter_mut().zip(turns) {
                     *fixed = turns_after(turns, step, samples);
                 }
                 lanes::sin2pi(fixed);
                 for fixed in fixed.iter_mut() {
-                    *fixed = finite(self.depth * -*fixed);
+                    *fixed = -*fixed;
                 }
             }
+        }
+        for (fixed, &depth) in fixed.iter_mut().zip(depths) {
+            *fixed = finite(finite(self.depth_rate.mul_add(samples, depth)) * *fixed);
+        }
+        for (fixed, &slide) in fixed.iter_mut().zip(slides.unwrap_or_default()) {
+            *fixed = finite(*fixed + finite(self.lines.slide_slope.mul_add(samples, slide)));
         }
         // The glides fall by one factor, from wherever they are.
         let falling = self.falling(samples);
@@ -1502,8 +1549,14 @@ pub struct Signals<'a> {
     pub sensitivity: f64,
     /// PMD, the depth of the LFO's pitch modulation.
     pub depth: f64,
-    /// The controllers' depth of the pitch (`crate::control::controllers`).
-    pub controllers: Limited,
+    /// AMD, the depth of the LFO's amplitude modulation, where an operator takes it:
+    /// the walk then splits where the modulation's depth meets the room that the EG
+    /// bias leaves it (MATH §7.2, §10.10).
+    pub tremolo: Option<f64>,
+    /// What the controllers give where they rest, or go to while `hands` move them.
+    pub controllers: Depths,
+    /// What moves the controllers, none where each has come to rest (MATH §7.1).
+    pub hands: Option<Hands<'a>>,
     /// The engine's rate fₑ.
     pub sample_rate: f64,
     /// The highest of the voice's operators' constants c, in octaves (MATH
@@ -1514,26 +1567,73 @@ pub struct Signals<'a> {
 }
 
 impl Signals<'_> {
-    /// A = σ(PMS)·D at a fade, D the depth of the LFO's pitch modulation, the
-    /// first evaluation of `crate::control::modulation`'s: within u|A| of σ
-    /// times D as it rounds.
-    fn depth_at(&self, fade: f64) -> f64 {
-        finite(self.sensitivity * modulation(self.depth, fade, self.controllers).value)
+    /// A = σ(PMS)·D at a fade and a depth of the controllers, D the depth of the LFO's
+    /// pitch modulation, the first evaluation of `crate::control::modulation`'s: within
+    /// u|A| of σ times D as it rounds.
+    fn depth_at(&self, fade: f64, controllers: Limited) -> f64 {
+        finite(self.sensitivity * modulation(self.depth, fade, controllers).value)
     }
 
-    /// A's slope a sample by its law on a piece whose middle lies τ samples on
-    /// (MATH §6.4, §0.7): σ·D′(w)·w′, w′ the fade's 1/L₂ where the middle lies
-    /// within its rise and 0 elsewhere, and D′ the slope of the depth in the
-    /// fade there (`crate::control::modulation_slope`), on either side of the
-    /// saturation's corner, at which the walk splits. The product and the
-    /// quotient round within u each: within 2u of itself relatively, beside
-    /// D′'s error and the rise's length's.
-    fn depth_rate(&self, fade: &Fade, middle: f64) -> f64 {
-        if middle < fade.rise || middle >= fade.full || fade.length <= 0.0 {
-            return 0.0;
+    /// λ's part that the LFO and the slide give at an instant by their own laws, the fixed
+    /// mode's λ, as the fallbacks take it.
+    fn fixed_at(&self, at: Instant) -> f64 {
+        let (depths, slide) = self.hands.map_or((self.controllers, 0.0), |hands| hands.at(at));
+        let depth = self.depth_at(self.lfo.fade(at), depths.pitch);
+        finite(finite(depth * self.lfo.wave(at, self.wave)) + slide)
+    }
+
+    /// What moves the controllers from an instant on, in the samples from there.
+    fn course(&self, from: Instant) -> Option<Course> {
+        self.hands.map(|hands| hands.course(from))
+    }
+
+    /// What the controllers give from τ samples into a walk on, up to an end at the latest
+    /// before which the LFO's fade keeps to one stage: up to where one of their laws changes
+    /// ([`Course::stretch`]), the second evaluation of the depth of the LFO's pitch meets
+    /// its limit (MATH §0.7), or that of its amplitude the room that the EG bias leaves
+    /// it, 255/256 − b₂ (§7.2), where an operator takes it.
+    ///
+    /// Each corner lies where a line of a few terms of magnitude 1 at most on the scales
+    /// meets 255/256: within a few u of those over the line's slope. The depths are
+    /// continuous there, so that a part of the pitch split near one errs by the second order
+    /// of the distance.
+    fn stretch(&self, course: Option<&Course>, fade: &Fade, samples: f64, end: f64) -> Stretch {
+        let still = || Stretch {
+            lines: Lines::still(self.controllers),
+            end,
+            stairs: 0.0,
+        };
+        let mut stretch = course.map_or_else(still, |course| course.stretch(samples, end));
+        let middle = middle(samples, stretch.end);
+        let fades = [fade.at(samples, middle), fade.slope(middle)];
+        let Lines { depths, slopes, .. } = stretch.lines;
+        // A second evaluation at τ and its slope, with a bias of its own.
+        let length = stretch.end - samples;
+        let meeting = |parameter: f64, controllers: [Limited; 2], bias: [f64; 2]| {
+            let [value, slope] = [0, 1].map(|n| swell(parameter, fades[n], controllers[n]).on_scale + bias[n]);
+            crossing((value, slope), SATURATION, 2.0 + value.abs() + bias[0].abs(), length)
+        };
+        let saturates = meeting(self.depth, [depths.pitch, slopes.pitch], [0.0; 2]);
+        let meets = self.tremolo.and_then(|tremolo| {
+            let bias = [depths.bias.on_scale, slopes.bias.on_scale];
+            meeting(tremolo, [depths.amplitude, slopes.amplitude], bias)
+        });
+        for corner in [saturates, meets].into_iter().flatten() {
+            let corner = samples + corner;
+            if corner > samples && corner < stretch.end {
+                stretch.end = corner;
+            }
         }
-        let slope = modulation_slope(self.depth, fade.at(middle, middle), self.controllers);
-        finite(finite(self.sensitivity * slope) / fade.length)
+        stretch
+    }
+}
+
+/// The middle of a stretch between two instants, or an instant in it where it has no end.
+fn middle(samples: f64, end: f64) -> f64 {
+    if end.is_finite() {
+        samples + (end - samples) / 2.0
+    } else {
+        samples + 1.0
     }
 }
 
@@ -1801,28 +1901,6 @@ impl Fade {
             finite(1.0 / self.length)
         }
     }
-
-    /// Whether w holds still from its instant on until the walk splits, as it does where
-    /// w begins to rise: it is full, or has not begun to.
-    fn still(&self) -> bool {
-        self.full <= 0.0 || self.rise > 0.0
-    }
-
-    /// The samples to where w reaches a fade within its rise, none where it
-    /// does not.
-    fn reaching(&self, fade: f64) -> Option<f64> {
-        (fade > self.from && self.length > 0.0)
-            .then(|| (fade - self.from).mul_add(self.length, self.rise))
-            .filter(|samples| *samples < self.full)
-    }
-}
-
-/// The samples from an instant to where the LFO's fade w reaches a value within
-/// its rise, as the walk from that instant takes the fade, none where the fade
-/// does not rise to it there (MATH §6.4).
-#[must_use]
-pub fn reaching(lfo: &Lfo, from: Instant, fade: f64) -> Option<f64> {
-    Fade::new(lfo.fading(from)).reaching(fade)
 }
 
 /// What moves the pitch but the LFO at an instant, as a piece from there takes it: the
@@ -1859,10 +1937,11 @@ fn moving_at(envelope: &PitchEnvelope, portamento: &Portamento, place: Place<'_>
     }
 }
 
-/// The LFO's depth over a piece: at its start, the slope of the line through its ends
-/// and the slope by its law, and its fade there with its slope.
+/// The LFO's depths over a piece: the pitch's at its start, the slope of the line through
+/// its ends and the slope by its law; its fade there with its slope; and whether the
+/// amplitude's lies past its room.
 #[derive(Debug, Clone, Copy)]
-struct Depths {
+struct Swelling {
     /// A.
     depth: f64,
     /// A's line's slope a sample, which may lie beyond binary64.
@@ -1873,36 +1952,52 @@ struct Depths {
     fade: f64,
     /// w's slope a sample.
     fade_slope: f64,
+    /// Whether the second evaluation of the amplitude modulation's depth lies past the room
+    /// that the EG bias leaves it.
+    past: bool,
 }
 
-impl Depths {
+impl Swelling {
     /// Those over a piece between two instants of a sample, so many samples from its
-    /// start, in the stage of the fade that holds the piece's middle.
-    fn over(signals: &Signals<'_>, fade: &Fade, samples: f64, next: f64) -> Self {
+    /// start, in the stage of the fade that holds the piece's middle, the controllers as
+    /// `lines` give them from its start on. A's slope by its law is σ·(d₁w′ + c₁′) where the
+    /// middle's depth lies below its limit, and σ times what the two evaluations' slopes
+    /// differ by past it (MATH §0.7, [`Limited::slope`]).
+    fn over(signals: &Signals<'_>, fade: &Fade, lines: &Lines, samples: f64, next: f64) -> Self {
         let length = next - samples;
-        let middle = samples + length / 2.0;
-        let depth = signals.depth_at(fade.at(samples, middle));
-        let depth_end = signals.depth_at(fade.at(next, middle));
+        let half = length / 2.0;
+        let middle = samples + half;
+        let (start, slope) = (fade.at(samples, middle), fade.slope(middle));
+        let depth = signals.depth_at(start, lines.depths.pitch);
+        let depth_end = signals.depth_at(fade.at(next, middle), lines.depths_at(length).pitch);
+        // On which side of their limits the depths lie, by their second evaluations there.
+        let (there, depths) = (fade.at(middle, middle), lines.depths_at(half));
+        let saturated = swell(signals.depth, there, depths.pitch).on_scale > SATURATION;
+        let past = signals.tremolo.is_some_and(|tremolo| {
+            swell(tremolo, there, depths.amplitude).on_scale + depths.bias.on_scale > SATURATION
+        });
+        let rate = swell(signals.depth, slope, lines.slopes.pitch).slope(0.0, saturated);
         Self {
             depth,
             slope: (depth_end - depth) / length,
-            rate: signals.depth_rate(fade, middle),
-            fade: fade.at(samples, middle),
-            fade_slope: fade.slope(middle),
+            rate: finite(signals.sensitivity * rate),
+            fade: start,
+            fade_slope: slope,
+            past,
         }
     }
 }
 
-/// The samples from an instant to where a walk from there splits next, whatever
+/// What the controllers give from an instant to where a walk from there splits next, whatever
 /// the split moves: at a corner of the pitch envelope, a change of the portamento,
-/// a corner or an edge of the LFO's wave, a stage of its fade or the fade at which
-/// its depth saturates (MATH §2.5); infinity where it never does.
-pub(crate) fn until_split(from: Instant, signals: &Signals<'_>) -> f64 {
+/// a corner or an edge of the LFO's wave, a stage of its fade, or a corner of what the
+/// controllers give or of its depths ([`Signals::stretch`], MATH §2.5); its end infinity where
+/// it never does.
+pub(crate) fn until_split(from: Instant, signals: &Signals<'_>) -> Stretch {
     let grid = Grid::new(signals.lfo, signals.wave, from);
     let fade = Fade::new(signals.lfo.fading(from));
-    let corner = saturating_fade(signals.depth, signals.controllers).and_then(|fade_at| fade.reaching(fade_at));
     let since = |instant: Option<Instant>| instant.map(|instant| instant.samples_since(from));
-    earliest(
+    let window = earliest(
         0.0,
         f64::INFINITY,
         [
@@ -1911,9 +2006,9 @@ pub(crate) fn until_split(from: Instant, signals: &Signals<'_>) -> f64 {
             grid.next(grid.cell(0.0)),
             Some(fade.rise),
             Some(fade.full),
-            corner,
         ],
-    )
+    );
+    signals.stretch(signals.course(from).as_ref(), &fade, 0.0, window)
 }
 
 /// The parts of the sample that runs one engine sample from an instant, as the
@@ -2003,7 +2098,7 @@ fn landing(from: Instant, samples: f64, changes: [Option<Instant>; 2]) -> Instan
 }
 
 /// The least of the changes after τ, and of the span's end.
-fn earliest(samples: f64, end: f64, changes: [Option<f64>; 6]) -> f64 {
+fn earliest<const N: usize>(samples: f64, end: f64, changes: [Option<f64>; N]) -> f64 {
     changes
         .into_iter()
         .flatten()
@@ -2075,13 +2170,14 @@ fn pieces_of(
     let mut envelope = signals.pitch_envelope;
     let mut portamento = signals.portamento;
     let fade = Fade::new(signals.lfo.fading(from));
-    let corner = saturating_fade(signals.depth, signals.controllers).and_then(|fade_at| fade.reaching(fade_at));
+    let course = signals.course(from);
     let mut samples = 0.0;
     // The first of N whole periods, while the walk is within it: where it
     // ends, where the walk goes on after the N, and the periods.
     let mut whole: Option<(f64, f64, Periods)> = None;
-    // What λ does where the piece about to start begins.
+    // What λ does where the piece about to start begins, and the bend's staircase before it.
     let mut split = Split::default();
+    let mut climbed: Option<f64> = None;
     let edged = matches!(
         signals.wave,
         Wave::Square | Wave::SawDown | Wave::SawUp | Wave::SampleAndHold
@@ -2103,47 +2199,56 @@ fn pieces_of(
             [
                 since(envelope.corner()),
                 since(portamento.end()),
-                None,
                 Some(fade.rise),
                 Some(fade.full),
-                corner,
             ],
         );
+        let Stretch {
+            lines: given,
+            end: window,
+            stairs,
+        } = signals.stretch(course.as_ref(), &fade, samples, window);
+        split.slide = climbed.replace(stairs).is_some_and(|before| steps(before, stairs));
         let moved = moving_at(&envelope, &portamento, signals.place, at);
         if summable && whole.is_none() && moved.rate <= 0.0 {
             // λ's largest magnitude over the window: its pitch with a glide
-            // that holds still and its line at the start, and the depth at the
-            // ends, between which it is linear.
+            // that holds still and its line at the start, and the depth and the
+            // slide at the ends, between which they are linear.
             let span = window - samples;
-            let depths = [samples, window].map(|end| signals.depth_at(fade.at(end, samples + span / 2.0)).abs());
+            let largest = [0.0, span].map(|gone| {
+                let fade = fade.at(samples + gone, samples + span / 2.0);
+                let depth = signals.depth_at(fade, given.depths_at(gone).pitch);
+                finite(depth.abs() + given.slide_at(gone).abs())
+            });
             let line = finite(finite(moved.pitch + moved.glide).abs() + finite(moved.slope.abs() * span));
-            let largest = finite(line + depths[0].at_least(depths[1]));
+            let largest = finite(line + largest[0].at_least(largest[1]));
             whole = whole_periods(samples, window, grid.step, finite(signals.highest + largest));
         }
         let end = whole.map_or(window, |(end, _, _)| end);
-        let next = earliest(samples, end, [grid.next(cell), None, None, None, None, None]);
-        let mut depths = Depths::over(signals, &fade, samples, next);
-        if !depths.slope.is_finite() {
+        let next = earliest(samples, end, [grid.next(cell)]);
+        let mut swelling = Swelling::over(signals, &fade, &given, samples, next);
+        if !swelling.slope.is_finite() {
             if lines {
                 return false;
             }
-            depths.slope = finite(depths.slope);
+            swelling.slope = finite(swelling.slope);
         }
         let shape = grid.shape(signals.lfo, signals.wave, cell, samples);
         let piece = Piece {
             periods: whole.map(|(_, _, periods)| periods),
-            ..Piece::of(moved, depths, shape, next - samples)
+            ..Piece::of(moved, swelling, given, shape, next - samples)
         };
         if !visit(samples, &piece, split) {
             return false;
         }
-        // The piece ends where the LFO's cell does or the glissando steps
-        // where that lies after its start and at or before its end, the end
-        // being the least of the changes after the start.
+        // The piece ends where the LFO's cell does or the glissando steps where that lies
+        // after its start and at or before its end, the end being the least of the changes
+        // after the start; the bend has stepped where the next stretch's staircase is another.
         let ends = |change: f64| change > samples && change <= next;
         split = Split {
             edge: edged && grid.next(cell).is_some_and(ends),
             step: matches!(portamento, Portamento::Glissando(_)) && since(portamento.end()).is_some_and(ends),
+            slide: false,
         };
         samples = next;
         if let Some((end, after, _)) = whole
@@ -2158,14 +2263,25 @@ fn pieces_of(
 
 /// What λ does at the start of a piece of the walk (MATH §10.10): its value
 /// jumps there where it is an edge of the LFO's square, saws or sample and
-/// hold, or a glissando's step, and is continuous at every other split; the
-/// fixed mode's, which no glissando moves, jumps at an edge alone.
+/// hold, a glissando's step, or a step of the bend on its way (§2.4, §7.1), and is
+/// continuous at every other split; the fixed mode's, which no glissando moves, jumps at an
+/// edge and at a bend's step alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Split {
     /// An edge of the LFO's wave.
     pub edge: bool,
     /// A glissando's step.
     pub step: bool,
+    /// A step of the bend.
+    pub slide: bool,
+}
+
+impl Split {
+    /// Whether the ratio mode's λ jumps there.
+    #[must_use]
+    pub const fn jumps(self) -> bool {
+        self.edge || self.step || self.slide
+    }
 }
 
 /// A discontinuity of the voice's pitch inside a sample (MATH §10.10): the
@@ -2191,13 +2307,15 @@ const BEYOND: f64 = 1.0 / 1024.0;
 /// engine sample from an instant, in their order (MATH §10.10), calling
 /// `visit` with each: the walk's splits after the sample's start and up to its
 /// end, where a signal's law changes, at the pitch envelope's corners, a
-/// glide's arrival, a glissando's steps, the LFO's corners and edges and the
-/// corners of its fade and of its depth; λ and its slope on either side, the
+/// glide's arrival, a glissando's steps, the LFO's corners and edges, the
+/// corners of its fade and of its depths, and those of what the controllers give on their
+/// way; λ and its slope on either side, the
 /// law of the piece before at its end and the law of the piece after at its
 /// start ([`Piece::jet`]), the value of the side after on both sides where λ
 /// does not jump there ([`Split`]), P + G's where no glissando steps there, and
 /// the LFO's wave and fade likewise, the wave's value the side after's but at an
-/// edge, and the fade's everywhere. The walk goes on 1/1024 of a sample past the
+/// edge, and the fade's and the depths' that the controllers give everywhere. The walk goes
+/// on 1/1024 of a sample past the
 /// sample's end, so that a discontinuity at its end is found as the others are,
 /// whole periods not taken together. It takes no depth's line, which its jets
 /// do not take, so that a line beyond binary64 within the sample or past its
@@ -2224,17 +2342,20 @@ pub fn discontinuities(from: Instant, signals: &Signals<'_>, limit: u64, mut vis
             if let Some(left) = before {
                 let after = piece.jet(0.0);
                 let mut ending = left.jet(left.length);
-                if !(split.edge || split.step) {
+                if !split.jumps() {
                     ending.pitch = after.pitch;
                 }
                 if !split.step {
                     ending.motion = after.motion;
                 }
-                if !split.edge {
+                if !(split.edge || split.slide) {
                     ending.fixed = after.fixed;
+                }
+                if !split.edge {
                     ending.wave = after.wave;
                 }
                 ending.fade = after.fade;
+                ending.lines.depths = after.lines.depths;
                 visit(Discontinuity {
                     samples,
                     split,
@@ -2302,9 +2423,8 @@ fn fallback(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
                 at,
                 signals.sample_rate,
             );
-            let lfo = finite(signals.depth_at(signals.lfo.fade(at)) * signals.lfo.wave(at, signals.wave));
-            *pitch = finite(finite(envelope.level(at) + portamento.octaves(at, signals.place)) + lfo);
-            *fixed = lfo;
+            *fixed = signals.fixed_at(at);
+            *pitch = finite(finite(envelope.level(at) + portamento.octaves(at, signals.place)) + *fixed);
         }
         parts.push(&Part::Rule {
             length,
@@ -2635,7 +2755,7 @@ impl Keys {
                     start,
                     length: piece.length,
                     key: piece.key(base, bend),
-                    jumps: split.edge || split.step,
+                    jumps: split.jumps(),
                 });
                 true
             },
@@ -2682,8 +2802,8 @@ impl Keys {
                     at,
                     signals.sample_rate,
                 );
-                let lfo = finite(signals.depth_at(signals.lfo.fade(at)) * signals.lfo.wave(at, signals.wave));
-                let octaves = finite(finite(envelope.level(at) + portamento.octaves(at, signals.place)) + lfo);
+                let motion = finite(envelope.level(at) + portamento.octaves(at, signals.place));
+                let octaves = finite(motion + signals.fixed_at(at));
                 *node = finite(finite(12.0_f64.mul_add(octaves, base)) + bend);
             }
             if self.nodes.len() < self.nodes.capacity() {

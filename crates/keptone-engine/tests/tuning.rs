@@ -124,10 +124,11 @@ fn prepared(changes: &[(&str, Value)], parts: &[Part]) -> Engine {
     prepared_at(RATE, changes, parts)
 }
 
-/// An engine for some changes of its settings at a host's rate.
+/// An engine whose positions are there at once, for some changes of its settings at a host's
+/// rate.
 fn prepared_at(rate: f64, changes: &[(&str, Value)], parts: &[Part]) -> Engine {
     let mut settings = Settings::new();
-    for &(name, value) in changes {
+    for &(name, value) in [("control.glide_s", Value::Number(0.0))].iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
             "{name}"

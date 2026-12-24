@@ -17,7 +17,6 @@ mod common;
 
 use common::Random;
 use common::roundings::between_renders;
-use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Engine, Event, Key, Kind, Notes, To};
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
@@ -196,8 +195,7 @@ fn the_output_s_gain_goes_along_its_lines() {
 fn a_part_s_volume_and_expression_scale_its_output() {
     // Two parts, each on a channel of its own, whose volumes and expressions are moved by
     // their channels and by the parts' own indices, against each part's output alone at a
-    // volume of 1, scaled by the square of the product of its two. The lines' length is
-    // the configuration's, which the engine refuses above 0 until every controller moves so.
+    // volume of 1, scaled by the square of the product of its two.
     let parts = [0, 1].map(|channel| {
         let mut part = Part::initial(true);
         (part.omni, part.channel) = (false, Index::new(channel).expect("a channel"));
@@ -206,9 +204,12 @@ fn a_part_s_volume_and_expression_scale_its_output() {
     let mut random = Random(0x6C65_7665_6C73);
     let windowed = [("resample.filter", Value::Choice(1))];
     for (changes, glide) in [(&[][..], 0.0), (&[], 0.0101), (&windowed, 0.002)] {
-        let mut configuration = Configuration::new(&settings_with(changes), RATE).expect("a configuration");
-        configuration.control_glide_s = glide;
-        let mut engine = Engine::prepared(configuration, &parts).expect("an engine");
+        let mut given = settings_with(changes);
+        assert!(given.set(
+            settings::number_of("control.glide_s").expect("a setting"),
+            Value::Number(glide)
+        ));
+        let mut engine = Engine::new(&given, RATE, &parts).expect("an engine");
         let samples = 9000;
         let notes = [0, 1].map(|channel| (100 + 700 * u64::from(channel), on_channel(channel, 60 + 7 * channel)));
         let alone = [0, 1].map(|part| render(&mut engine.clone(), &notes[part..=part], samples, &mut random));

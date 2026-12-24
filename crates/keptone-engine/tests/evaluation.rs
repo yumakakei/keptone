@@ -28,6 +28,7 @@ use keptone_engine::configuration::{Feedback, FeedbackModel};
 use keptone_engine::feedback::{Band, beta, lag, substeps};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Kapteyn, Lag, Memory, Plan, Rows, Sampled, Series, Substep};
+use keptone_engine::time::Instant;
 use keptone_math::kapteyn::Table;
 use keptone_math::{MinMax, sin2pi};
 use keptone_model::graph::{Edge, Graph, Kind};
@@ -164,14 +165,14 @@ impl Case {
     }
 }
 
-/// Integrates a sample as a voice does (MATH §9.6), from what it records of
+/// Integrates the sample from an instant as a voice does (MATH §9.6), from what it records of
 /// the sample through `values(τ, out)`, every operator's θ and g at τ samples
 /// into it: its two ends, each feedback stage's lag as [`Plan::lags`] counts
 /// it, and the stages' operators' values at their substeps' instants.
 fn integrate_sample(
     plan: &Plan,
     memory: &mut Memory,
-    mut values: impl FnMut(f64, &mut [(f64, f64)]),
+    (from, mut values): (Instant, impl FnMut(f64, &mut [(f64, f64)])),
     before: &[f64],
     settings: &Feedback,
     rate: f64,
@@ -185,7 +186,7 @@ fn integrate_sample(
     values(0.0, &mut start);
     values(1.0, &mut end);
     let mut lags = vec![Lag::default(); count];
-    plan.lags(&start, &end, settings, rate, &mut lags);
+    plan.lags(from, [&start, &end], settings, rate, &mut lags);
     let mut substeps = Vec::new();
     for (order, lag) in plan.feedback_stages().zip(&lags) {
         for j in 1..lag.steps {
@@ -194,6 +195,7 @@ fn integrate_sample(
         }
     }
     let sampled = Sampled {
+        from,
         start: &start,
         end: &end,
         lags: &lags,
@@ -267,15 +269,30 @@ impl<'a> Exact<'a> {
     }
 }
 
+/// A plan like another, its feedback edges' κ on their way to the other's from sample 0 on, each
+/// from one κ, over so many samples.
+fn under_way(plan: &Plan, kappa: f64, length: f64) -> Plan {
+    let mut own = plan.clone();
+    own.set_kappa(kappa);
+    let mut taken = own.clone();
+    assert!(taken.succeed((&own, plan), Instant::at(0), length), "room");
+    taken
+}
+
 /// Each case of the references with its samples.
 fn each_case(mut take: impl FnMut(&Case, &[Exact<'_>])) {
     let lines = references();
     let mut index = 0;
-    let mut models = [0; 3];
+    let (mut models, mut ways) = ([0; 3], 0);
     while index < lines.len() {
         let (kind, head) = &lines[index];
         assert_eq!(kind, "case");
-        let case = Case::of(head);
+        let mut case = Case::of(head);
+        if let Some((_, way)) = lines.get(index + 1).filter(|(kind, _)| kind == "way") {
+            case.plan = under_way(&case.plan, way[0], way[1]);
+            ways += 1;
+            index += 1;
+        }
         let count = lines[index + 1..]
             .iter()
             .take_while(|(kind, _)| kind == "sample")
@@ -292,10 +309,18 @@ fn each_case(mut take: impl FnMut(&Case, &[Exact<'_>])) {
         }] += 1;
         index += count + 1;
     }
-    assert!(models.iter().all(|&count| count > 100), "{models:?}");
+    assert!(
+        models.iter().all(|&count| count > 100) && ways > 60,
+        "{models:?}, {ways}"
+    );
 }
 
 impl Case {
+    /// The instant of a sample.
+    fn instant(n: f64) -> Instant {
+        Instant::at(0).after(n).expect("a sample")
+    }
+
     /// A sample taken by itself: the lags over it but where it is the first, then the
     /// outputs, which it leaves in place of the last ones; the carriers' sum.
     fn one(&self, memory: &mut Memory, n: f64, outputs: &mut [f64]) -> f64 {
@@ -305,10 +330,16 @@ impl Case {
                     *slot = law.at((n - 1.0) + s, n - 1.0);
                 }
             };
+            let within = (Self::instant(n - 1.0), within);
             integrate_sample(&self.plan, memory, within, outputs, &self.settings, self.rate);
         }
-        self.plan
-            .output(memory, |k| self.laws[k].at(n, n), &self.settings, None, outputs)
+        self.plan.output(
+            memory,
+            (Self::instant(n), |k| self.laws[k].at(n, n)),
+            &self.settings,
+            None,
+            outputs,
+        )
     }
 }
 
@@ -359,7 +390,7 @@ fn runs_within_their_bound() {
             case.plan.run(
                 &mut memory,
                 &mut rows,
-                count,
+                (Case::instant(first), count),
                 (&case.settings, case.rate, 0.0),
                 None,
                 &mut |substep: Substep, order, out| {
@@ -463,6 +494,11 @@ impl Course {
     }
 }
 
+/// A sample's instant.
+fn sample(n: usize) -> Instant {
+    Instant::at(u64::try_from(n).expect("a sample"))
+}
+
 /// The rate of the drawn runs.
 const RATE: f64 = 48_000.0;
 
@@ -481,7 +517,9 @@ struct DrawnRun {
 
 impl DrawnRun {
     /// A graph, a model, its loops' gains below 1 and of either sign at the operators'
-    /// largest gains, 2, and up to 24 samples.
+    /// largest gains, 2, in half of them on their way there from smaller ones of either sign,
+    /// some of them from the opposite one, through 0 at a sample's instant, and up to 24
+    /// samples.
     fn new(random: &mut Random, band: Band) -> Self {
         let graph = drawn(random);
         let models = [
@@ -494,7 +532,7 @@ impl DrawnRun {
             tau_s: 1.5 / 49_096.0,
             beta_clamp: 0.999,
             max_iterations: 16,
-            relaxation_onset: 0.9,
+            relaxation_onset: [0.9, 0.6][random.index(2)],
             max_substeps: 64,
             substep_factor: 2,
             series_epsilon: f64::EPSILON / 2.0,
@@ -527,8 +565,27 @@ impl DrawnRun {
         let count = 1 + random.index(24);
         // At their largest gains the loops of the largest loop gain lag.
         let full = random.one_in(3);
+        let plan = Plan::new(&graph, &components(&graph), &feedback);
+        let least = feedback.iter().map(|edge| edge.kappa.abs()).reduce(f64::at_most);
+        let plan = if random.one_in(2) {
+            // From anywhere below, or from near enough that a loop that lags there lags on.
+            let share = if random.one_in(2) {
+                2.0 * random.unit() - 1.0
+            } else {
+                1.0 - 0.04 * random.unit()
+            };
+            let through = 1 + random.index(count);
+            let (share, length) = if random.one_in(3) {
+                (-1.0, 2.0 * f64::from(u32::try_from(through).expect("a few samples")))
+            } else {
+                (share, 0.5 + 30.0 * random.unit())
+            };
+            under_way(&plan, least.unwrap_or(0.0) * share, length)
+        } else {
+            plan
+        };
         Self {
-            plan: Plan::new(&graph, &components(&graph), &feedback),
+            plan,
             settings,
             courses: (0..operators).map(|_| Course::drawn(random, count, full)).collect(),
             idle: (0..=count).map(|_| random.one_in(8)).collect(),
@@ -569,7 +626,7 @@ impl DrawnRun {
         self.plan.run(
             memory,
             rows,
-            count,
+            (sample(from), count),
             law,
             Some(series),
             &mut |substep: Substep, order, out| {
@@ -592,7 +649,8 @@ impl DrawnRun {
                 );
             }
         };
-        integrate_sample(&self.plan, memory, within, outputs, &self.settings, RATE);
+        let [from, to] = [j - 1, j].map(sample);
+        integrate_sample(&self.plan, memory, (from, within), outputs, &self.settings, RATE);
         let frequency = |k: usize| self.courses[k].steps[j - 1];
         let series = Series {
             table,
@@ -600,7 +658,9 @@ impl DrawnRun {
             frequency: &frequency,
         };
         let end = |k: usize| (self.courses[k].turns[j], self.courses[k].gains[j]);
-        let sum = self.plan.output(memory, end, &self.settings, Some(series), outputs);
+        let sum = self
+            .plan
+            .output(memory, (to, end), &self.settings, Some(series), outputs);
         if self.idle[j] {
             memory.zero();
         }
@@ -661,9 +721,13 @@ fn drawn_graphs_agree_in_runs_and_one_sample_at_a_time() {
         let mut memory = Memory::new(operators, 1).expect("memory");
         let mut outputs = vec![0.0; operators];
         let first = |k: usize| (drawn.courses[k].turns[0], drawn.courses[k].gains[0]);
-        drawn
-            .plan
-            .output(&mut memory, first, &drawn.settings, None, &mut outputs);
+        drawn.plan.output(
+            &mut memory,
+            (Instant::at(0), first),
+            &drawn.settings,
+            None,
+            &mut outputs,
+        );
         let mut run = memory.clone();
         let mut last = outputs.clone();
         let mut rows = Rows::new(operators, drawn.count()).expect("rows");
@@ -740,17 +804,35 @@ fn a_loop_that_no_model_solves_gives_nothing() {
     };
     let mut memory = Memory::new(3, 1).expect("memory");
     let mut outputs = [1.0; 3];
-    let sum = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut outputs);
+    let sum = plan.output(
+        &mut memory,
+        (Instant::at(0), |_| (0.125, 1.5)),
+        &settings,
+        None,
+        &mut outputs,
+    );
     let bits = |values: &[f64]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&outputs[..2]), [0, 0]);
     assert!(near(sum, outputs[2], 2.0));
     assert!(near(sum, 1.5 * core::f64::consts::FRAC_1_SQRT_2, 8.0));
     // Outputs or a memory that hold fewer operators than the plan give nothing.
     let mut short = [7.0; 2];
-    let given = plan.output(&mut memory, |_| (0.125, 1.5), &settings, None, &mut short);
+    let given = plan.output(
+        &mut memory,
+        (Instant::at(0), |_| (0.125, 1.5)),
+        &settings,
+        None,
+        &mut short,
+    );
     assert_eq!((given.to_bits(), bits(&short)), (0, bits(&[7.0; 2])));
     let mut small = Memory::new(2, 1).expect("memory");
-    let given = plan.output(&mut small, |_| (0.125, 1.5), &settings, None, &mut outputs);
+    let given = plan.output(
+        &mut small,
+        (Instant::at(0), |_| (0.125, 1.5)),
+        &settings,
+        None,
+        &mut outputs,
+    );
     assert_eq!(given.to_bits(), 0);
 }
 
@@ -792,7 +874,13 @@ fn the_feedback_stages_take_their_lags_from_the_sample_s_ends() {
     assert_eq!(stages, [vec![3, 4, 5]]);
     for (gain, lagging) in [(0.01, false), (0.4, true)] {
         let mut lags = [Lag::default(); 6];
-        looped.lags(&[(0.0, gain); 6], &[(0.25, gain); 6], &settings, rate, &mut lags);
+        looped.lags(
+            Instant::at(0),
+            [&[(0.0, gain); 6], &[(0.25, gain); 6]],
+            &settings,
+            rate,
+            &mut lags,
+        );
         assert_eq!(lags[0].tau > 0.0, lagging, "gain {gain}");
         assert_eq!(lags[0].steps > 0, lagging, "gain {gain}");
     }
@@ -808,7 +896,7 @@ fn the_feedback_stages_take_their_lags_from_the_sample_s_ends() {
     for (low, high) in [(0.1, 0.2), (0.2, 0.4), (5.0, 0.1), (-3.0, 0.2)] {
         let (start, end) = ([(0.0, low); 6], [(0.25, high); 6]);
         let mut lags = [Lag::default(); 6];
-        plan.lags(&start, &end, &settings, rate, &mut lags);
+        plan.lags(Instant::at(0), [&start, &end], &settings, rate, &mut lags);
         let largest = beta(0.5, low).abs().at_least(beta(0.5, high).abs());
         let tau = lag(largest, settings.relaxation_onset, settings.tau_s);
         let steps = if tau > 0.0 {
@@ -820,7 +908,7 @@ fn the_feedback_stages_take_their_lags_from_the_sample_s_ends() {
         assert_eq!(lags[1], Lag::default(), "one stage alone");
         // Ends that hold fewer operators than the plan give nothing.
         let mut untouched = [Lag::default(); 6];
-        plan.lags(&start[..5], &end, &settings, rate, &mut untouched);
+        plan.lags(Instant::at(0), [&start[..5], &end], &settings, rate, &mut untouched);
         assert_eq!(untouched, [Lag::default(); 6]);
     }
 }
@@ -838,7 +926,7 @@ fn an_integration_takes_nothing_from_a_short_record() {
     let start = [(0.1, 5.0); 6];
     let end = [(0.15, 5.0); 6];
     let mut lags = [Lag::default(); 6];
-    plan.lags(&start, &end, &settings, rate, &mut lags);
+    plan.lags(Instant::at(0), [&start, &end], &settings, rate, &mut lags);
     let steps = lags[0].steps;
     assert!(steps > 2, "{steps} substeps");
     let values: Vec<(f64, f64)> = (1..steps)
@@ -847,12 +935,19 @@ fn an_integration_takes_nothing_from_a_short_record() {
     let primed = || {
         let mut memory = Memory::new(6, 1).expect("memory");
         let mut outputs = [0.0; 6];
-        plan.output(&mut memory, |k| start[k], &settings, None, &mut outputs);
+        plan.output(
+            &mut memory,
+            (Instant::at(0), |k| start[k]),
+            &settings,
+            None,
+            &mut outputs,
+        );
         memory
     };
     let sample = |lags: &[Lag], substeps: &[(f64, f64)]| {
         let mut memory = primed();
         let sampled = Sampled {
+            from: Instant::at(0),
             start: &start,
             end: &end,
             lags,
@@ -893,8 +988,8 @@ fn two_feedback_stages_integrate_from_one_record_as_each_alone() {
     };
     let mut lags = [Lag::default(); 2];
     both.lags(
-        &[law(0, 0.0), law(1, 0.0)],
-        &[law(0, 1.0), law(1, 1.0)],
+        Instant::at(0),
+        [&[law(0, 0.0), law(1, 0.0)], &[law(0, 1.0), law(1, 1.0)]],
         &settings,
         rate,
         &mut lags,
@@ -910,17 +1005,23 @@ fn two_feedback_stages_integrate_from_one_record_as_each_alone() {
                 integrate_sample(
                     plan,
                     &mut memory,
-                    |s, out: &mut [(f64, f64)]| {
+                    (Instant::at(0), |s, out: &mut [(f64, f64)]| {
                         for (k, slot) in out.iter_mut().enumerate() {
                             *slot = law(k, (n - 1.0) + s);
                         }
-                    },
+                    }),
                     &before,
                     &settings,
                     rate,
                 );
             }
-            plan.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
+            plan.output(
+                &mut memory,
+                (Instant::at(0), |k| law(k, n)),
+                &settings,
+                None,
+                &mut outputs,
+            );
             before = outputs;
         }
         memory.states().collect()
@@ -963,16 +1064,17 @@ fn a_self_loop_that_an_operator_modulates_is_one_at_the_phase_that_it_gives() {
             let mut outputs = vec![0.0; count];
             (0..48_u32)
                 .map(|n| {
-                    let n = f64::from(n);
-                    if n > 0.0 {
+                    let (at, t) = (Instant::at(u64::from(n)), f64::from(n));
+                    if n > 0 {
                         let within = |s: f64, out: &mut [(f64, f64)]| {
                             for (k, slot) in out.iter_mut().enumerate() {
-                                *slot = law(k, (n - 1.0) + s);
+                                *slot = law(k, (t - 1.0) + s);
                             }
                         };
-                        integrate_sample(&plan, &mut memory, within, &outputs, &settings, 48_000.0);
+                        let from = Instant::at(u64::from(n - 1));
+                        integrate_sample(&plan, &mut memory, (from, within), &outputs, &settings, 48_000.0);
                     }
-                    plan.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs)
+                    plan.output(&mut memory, (at, |k| law(k, t)), &settings, None, &mut outputs)
                 })
                 .collect()
         };
@@ -995,7 +1097,7 @@ fn a_memory_is_renewed_where_its_component_changes() {
     let at = |k: usize| (0.1 + 0.07 * f64::from(u32::try_from(k).expect("small")), 1.25);
     let run = |plan: &Plan, memory: &mut Memory| {
         let mut outputs = [0.0; 6];
-        plan.output(memory, at, &settings, None, &mut outputs);
+        plan.output(memory, (Instant::at(0), at), &settings, None, &mut outputs);
         outputs
     };
     // An operator's output with no operator before it but itself, within some u.
@@ -1039,17 +1141,17 @@ fn a_memory_is_renewed_where_its_component_changes() {
             integrate_sample(
                 plan,
                 memory,
-                |_, out: &mut [(f64, f64)]| {
+                (Instant::at(0), |_, out: &mut [(f64, f64)]| {
                     for (k, slot) in out.iter_mut().enumerate() {
                         *slot = at(k);
                     }
-                },
+                }),
                 &[0.0; 6],
                 &relaxation,
                 48_000.0,
             );
         }
-        plan.output(memory, at, &relaxation, None, &mut outputs);
+        plan.output(memory, (Instant::at(0), at), &relaxation, None, &mut outputs);
         outputs
     };
     let started = lagging(&one, &mut Memory::new(6, 1).expect("memory"), false);
@@ -1064,8 +1166,8 @@ fn a_memory_is_renewed_where_its_component_changes() {
     let mut tiny = Memory::new(6, 1).expect("memory");
     let quiet = |_: usize| (0.25, 1e-200);
     let mut outputs = [0.0; 6];
-    one.output(&mut tiny, quiet, &settings, None, &mut outputs);
-    one.output(&mut tiny, quiet, &settings, None, &mut outputs);
+    one.output(&mut tiny, (Instant::at(0), quiet), &settings, None, &mut outputs);
+    one.output(&mut tiny, (Instant::at(0), quiet), &settings, None, &mut outputs);
     let mut flushed = tiny.clone();
     flushed.flush(f64::from_bits(0x20b0_0000_0000_0000));
     assert_ne!(flushed, tiny);
@@ -1073,12 +1175,93 @@ fn a_memory_is_renewed_where_its_component_changes() {
     none.flush(0.0);
     assert_eq!(none, tiny);
     let mut loud = Memory::new(6, 1).expect("memory");
-    one.output(&mut loud, at, &settings, None, &mut outputs);
+    one.output(&mut loud, (Instant::at(0), at), &settings, None, &mut outputs);
     let mut unchanged = loud.clone();
     unchanged.flush(f64::from_bits(0x20b0_0000_0000_0000));
     assert_eq!(unchanged, loud);
     unchanged.flush(f64::MAX);
     assert_ne!(unchanged, loud);
+}
+
+#[test]
+fn a_change_of_the_graph_leads_the_kappa_of_the_edges_that_it_keeps() {
+    // Algorithm 5's feedback edge is its OP6's to itself, as algorithm 1's is, though the
+    // others' edges differ; algorithm 2's is OP2's, which neither has (MATH §8.3, §9.1).
+    let graph = |number: u8| Graph::of_algorithm(Algorithm::new(number).expect("an algorithm"), true);
+    let of = |number: u8, kappa: f64| plan_of(&graph(number), kappa);
+    let mut plan = Plan::room(6).expect("room");
+    let kappa = |plan: &Plan, at: Instant| plan.feedback_edges(at).next().expect("a feedback edge").kappa;
+    let instant = |n: u64, fraction: f64| Instant::new(n, fraction).expect("an instant");
+    assert!(plan.copy_from(&of(1, 0.25)));
+    assert_eq!(plan.next_end(Instant::at(0)), None);
+    // From 1/4 to 1/2 over 10 samples from sample 100 on.
+    assert!(plan.succeed((&of(1, 0.25), &of(5, 0.5)), Instant::at(100), 10.0));
+    let taken = [100, 102, 105, 110, 200].map(|n| kappa(&plan, Instant::at(n)));
+    let expected = [0.25, 0.3, 0.375, 0.5, 0.5];
+    for (taken, expected) in taken.into_iter().zip(expected) {
+        assert!((taken - expected).abs() <= f64::EPSILON, "{taken} against {expected}");
+    }
+    assert_eq!(plan.next_end(Instant::at(100)), Some(Instant::at(110)));
+    assert_eq!(plan.next_end(Instant::at(110)), None);
+    assert_eq!(plan.carriers(), of(5, 0.5).carriers(), "the new graph's carriers");
+    // Halfway, back to where it was: from where it is, over as many samples.
+    assert!(plan.succeed((&of(5, 0.5), &of(5, 0.25)), Instant::at(105), 10.0));
+    assert!((kappa(&plan, instant(110, 0.0)) - 0.3125).abs() <= f64::EPSILON);
+    assert_eq!(plan.next_end(Instant::at(105)), Some(Instant::at(115)));
+    // The same κ again leaves it on its way.
+    assert!(plan.succeed((&of(5, 0.25), &of(1, 0.25)), Instant::at(107), 10.0));
+    assert_eq!(plan.next_end(Instant::at(107)), Some(Instant::at(115)));
+    // A component that the new graph alters has its κ at once.
+    assert!(plan.succeed((&of(1, 0.25), &of(2, 0.75)), Instant::at(108), 10.0));
+    assert_eq!(kappa(&plan, Instant::at(108)).to_bits(), 0.75_f64.to_bits());
+    assert_eq!(plan.next_end(Instant::at(108)), None);
+    // A way of no length is over at once, and a plan without the room takes nothing.
+    assert!(plan.succeed((&of(2, 0.75), &of(2, 0.5)), Instant::at(109), 0.0));
+    assert_eq!(kappa(&plan, Instant::at(109)).to_bits(), 0.5_f64.to_bits());
+    let mut small = Plan::room(2).expect("room");
+    assert!(!small.succeed((&of(1, 0.25), &of(1, 0.5)), Instant::at(0), 10.0));
+    assert_eq!(small.operators(), 0);
+}
+
+#[test]
+fn the_kappas_of_two_loops_come_to_rest_each_at_its_end() {
+    // Two operators that each modulate themselves: the κ of the one goes on its way at sample
+    // 100 and the other's at 104, in either order, each over 10 samples, so that the first to
+    // rest is the first that left, whichever stage it lies in (MATH §7.1, §9.1).
+    let edges = [0, 1].map(|k| Edge {
+        from: k,
+        to: k,
+        kind: Kind::Feedback,
+    });
+    let graph = Graph::new(2, edges, [0, 1]).expect("a graph");
+    let of = |kappas: [f64; 2]| {
+        let feedback = [0, 1].map(|k| FeedbackEdge {
+            from: k,
+            to: k,
+            kappa: kappas[k],
+        });
+        Plan::new(&graph, &components(&graph), &feedback)
+    };
+    for first in [0, 1] {
+        let mut plan = Plan::room(2).expect("room");
+        let [mut middle, both] = [[0.25; 2], [0.5; 2]];
+        middle[first] = 0.5;
+        assert!(plan.copy_from(&of([0.25; 2])));
+        assert!(plan.succeed((&of([0.25; 2]), &of(middle)), Instant::at(100), 10.0));
+        assert!(plan.succeed((&of(middle), &of(both)), Instant::at(104), 10.0));
+        let ends = [104, 109, 110, 114].map(|n| plan.next_end(Instant::at(n)));
+        let expected = [Some(110), Some(110), Some(114), None].map(|n| n.map(Instant::at));
+        assert_eq!(ends, expected, "OP{} first", first + 1);
+        for edge in plan.feedback_edges(Instant::at(108)) {
+            let kappa = if edge.to == first { 0.45 } else { 0.35 };
+            assert!(
+                (edge.kappa - kappa).abs() <= f64::EPSILON,
+                "OP{}: {}",
+                edge.to + 1,
+                edge.kappa
+            );
+        }
+    }
 }
 
 #[test]
@@ -1116,17 +1299,23 @@ fn the_relaxation_of_a_loop_converges_at_order_two() {
                     integrate_sample(
                         &plan,
                         &mut memory,
-                        |s, out: &mut [(f64, f64)]| {
+                        (Instant::at(0), |s, out: &mut [(f64, f64)]| {
                             for (k, slot) in out.iter_mut().enumerate() {
                                 *slot = law(k, ((n - 1.0) + s) / rate);
                             }
-                        },
+                        }),
                         &before,
                         &settings,
                         rate,
                     );
                 }
-                plan.output(&mut memory, |k| law(k, n / rate), &settings, None, &mut outputs);
+                plan.output(
+                    &mut memory,
+                    (Instant::at(0), |k| law(k, n / rate)),
+                    &settings,
+                    None,
+                    &mut outputs,
+                );
                 before = outputs;
             }
             let leaving = if algorithm == 4 { 3 } else { 4 };
@@ -1179,18 +1368,30 @@ fn a_feedback_edge_at_kappa_0_gives_the_plain_outputs() {
                     integrate_sample(
                         &with,
                         &mut memory,
-                        |s, out: &mut [(f64, f64)]| {
+                        (Instant::at(0), |s, out: &mut [(f64, f64)]| {
                             for (k, slot) in out.iter_mut().enumerate() {
                                 *slot = law(k, (n - 1.0) + s);
                             }
-                        },
+                        }),
                         &before,
                         &settings,
                         48_000.0,
                     );
                 }
-                let sum = with.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
-                let plain_sum = without.output(&mut plain, |k| law(k, n), &settings, None, &mut expected);
+                let sum = with.output(
+                    &mut memory,
+                    (Instant::at(0), |k| law(k, n)),
+                    &settings,
+                    None,
+                    &mut outputs,
+                );
+                let plain_sum = without.output(
+                    &mut plain,
+                    (Instant::at(0), |k| law(k, n)),
+                    &settings,
+                    None,
+                    &mut expected,
+                );
                 let each = outputs.iter().zip(&expected).chain([(&sum, &plain_sum)]);
                 let apart = each.map(|(a, b)| (a - b).abs()).fold(0.0, f64::at_least);
                 assert!(apart <= 1e-9, "{algorithm:?}, {model:?}, sample {n}: {apart:e}");
@@ -1230,17 +1431,23 @@ fn loops_stay_within_binary64_at_their_edge() {
                             integrate_sample(
                                 &plan,
                                 &mut memory,
-                                |s, out: &mut [(f64, f64)]| {
+                                (Instant::at(0), |s, out: &mut [(f64, f64)]| {
                                     for (k, slot) in out.iter_mut().enumerate() {
                                         *slot = law(k, (n - 1.0) + s);
                                     }
-                                },
+                                }),
                                 &before,
                                 &settings,
                                 48_000.0,
                             );
                         }
-                        plan.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
+                        plan.output(
+                            &mut memory,
+                            (Instant::at(0), |k| law(k, n)),
+                            &settings,
+                            None,
+                            &mut outputs,
+                        );
                         assert!(
                             outputs.iter().all(|y| y.is_finite() && y.abs() <= gain),
                             "algorithm {algorithm}, {model:?}, g {gain:e}, κ {kappa:e}, sample {n}: {outputs:?}"
@@ -1286,7 +1493,13 @@ fn a_loop_s_fixed_point_solves_its_equation_at_binary64_s_edge() {
             let mut outputs = [0.0; 6];
             for n in 0..32_u32 {
                 let n = f64::from(n);
-                plan.output(&mut memory, |k| law(k, n), &settings, None, &mut outputs);
+                plan.output(
+                    &mut memory,
+                    (Instant::at(0), |k| law(k, n)),
+                    &settings,
+                    None,
+                    &mut outputs,
+                );
                 let ((theta5, _), (theta6, _)) = (law(4, n), law(5, n));
                 let sixth = outputs[5] - sin2pi(kappa.mul_add(outputs[4], theta6));
                 let fifth = 0.25 * outputs[4] - (0.25 * gain) * sin2pi(theta5 + outputs[5]);

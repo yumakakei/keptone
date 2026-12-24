@@ -41,7 +41,6 @@ use std::sync::OnceLock;
 use common::{near, on_circle};
 use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::Configuration;
-use keptone_engine::control::Limited;
 use keptone_engine::feedback::{Band, band_limited};
 use keptone_engine::graph::alignment::{Alignment, Input, Kernel, need};
 use keptone_engine::graph::components;
@@ -49,6 +48,7 @@ use keptone_engine::graph::evaluation::{Jump, Plan, Recorded};
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
 use keptone_engine::pitch::frequency;
+use keptone_engine::positions::{Depths, Ways};
 use keptone_engine::random::Streams;
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Tuning;
@@ -70,12 +70,6 @@ const U: f64 = f64::EPSILON / 2.0;
 /// 2π.
 const TAU: f64 = std::f64::consts::TAU;
 
-/// No controller.
-const NONE: Limited = Limited {
-    value: 0.0,
-    on_scale: 0.0,
-};
-
 /// The table of the band-limited form at the defaults,
 /// `feedback.series_beta_max` 0.8 and `feedback.series_epsilon` 2⁻⁵³, which the
 /// engine builds from them too (MATH §9.5), built once for the tests that
@@ -88,7 +82,7 @@ fn table() -> &'static Table {
 /// The series at its default, which the settings here leave out.
 const SERIES: (&str, Value) = ("feedback.series_beta_max", Value::Number(0.8));
 
-/// Settings that the configuration takes, changed as given.
+/// Settings that the configuration takes, their positions there at once, changed as given.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     let plain = [
@@ -96,6 +90,7 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
         ("adaa.order", Value::Choice(0)),
         ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
+        ("control.glide_s", Value::Number(0.0)),
     ];
     for &(name, value) in plain.iter().chain(changes) {
         assert!(
@@ -133,7 +128,7 @@ impl Rig {
         let streams = Streams::of(configuration.lfo_seed, 0);
         let graph = Graph::of_algorithm(patch.voice.algorithm, true);
         let patch = CompiledPatch::new(patch, &Function::initial(), &configuration);
-        let feedback = patch.plan.feedback_edges().collect();
+        let feedback = patch.plan.feedback_edges(Instant::at(0)).collect();
         let lfo = Lfo::new(Instant::at(0), patch.lfo.speed, RATE, streams.part, 0);
         let series = (configuration.feedback.band.beta_max > 0.0).then(table);
         Self {
@@ -158,9 +153,8 @@ impl Rig {
             series: self.series,
             lfo: &self.lfo,
             note_shift: 0.0,
-            pitch_controllers: NONE,
-            amplitude_controllers: NONE,
-            bias: NONE,
+            depths: Depths::NONE,
+            ways: Ways::STILL,
             bend: 0.0,
             master_tune: 0.0,
             streams: self.streams,

@@ -15,12 +15,13 @@
 //! (§4.7), which the suites of the envelope's corners and of a voice's jets
 //! move beside the engine's. [`roundings`] says how far apart two renders of one
 //! signal may lie, [`beside`] holds two engines of one input to it, [`scales`] draws
-//! such input on the instruments' scales, and [`scenario`] reads that of the exact
-//! values.
+//! such input on the instruments' scales, [`scenario`] reads that of the exact
+//! values, and [`hand`] moves a voice's controllers.
 
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
 
 pub mod beside;
+pub mod hand;
 pub mod roundings;
 pub mod scales;
 pub mod scenario;

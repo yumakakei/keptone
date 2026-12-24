@@ -24,6 +24,7 @@ use super::{Kapteyn, Lag, Loop, Memory, Plan, Series, Stage, filled, lag_between
 use crate::binary64::{count_f64, finite, same};
 use crate::configuration::{Feedback, FeedbackModel};
 use crate::feedback::{self, Relaxed};
+use crate::time::Instant;
 
 /// A row of numbers for each operator, whose length is a run's most samples and one more.
 #[derive(Debug, Clone)]
@@ -87,7 +88,9 @@ pub struct Rows {
     pub idle: Vec<bool>,
     /// The carriers' sum, which the evaluation writes.
     pub sums: Vec<f64>,
-    /// A stage's θ + μ, its solution, its β and β's magnitude.
+    /// A stage's κ.
+    kappas: Vec<f64>,
+    /// Its θ + μ, its solution, its β and β's magnitude.
     phases: Vec<f64>,
     solved: Vec<f64>,
     betas: Vec<f64>,
@@ -114,6 +117,7 @@ impl Rows {
             frequencies: table()?,
             idle: filled(width, false)?,
             sums: filled(width, 0.0)?,
+            kappas: filled(width, 0.0)?,
             phases: filled(width, 0.0)?,
             solved: filled(width, 0.0)?,
             betas: filled(width, 0.0)?,
@@ -140,7 +144,7 @@ fn kept(state: f64, idle: bool, below: f64) -> f64 {
 }
 
 impl Plan {
-    /// Evaluates the graph at the instants of a run of `count` samples whose θ, g and
+    /// Evaluates the graph at the instants of a run of `count` samples from an instant whose θ, g and
     /// frequencies the rows hold, and what the operators gave at the instant before:
     /// the relaxation's lags over each sample from its two ends and from what `within`
     /// gives at the substeps' instants (MATH §9.6), the operators' outputs and the
@@ -152,7 +156,7 @@ impl Plan {
         &self,
         memory: &mut Memory,
         rows: &mut Rows,
-        count: usize,
+        (from, count): (Instant, usize),
         law: Law<'_>,
         mut series: Option<Kapteyn<'_>>,
         within: Within<'_>,
@@ -168,26 +172,27 @@ impl Plan {
                 }
                 Stage::Feedback(stage) => {
                     let alone = stage.order.len == 1;
-                    let below_onset = |gain: &f64| {
-                        let beta = feedback::beta(stage.kappa, *gain);
-                        beta.abs() <= settings.relaxation_onset
-                    };
+                    for (kappa, gone) in rows.kappas[..=count].iter_mut().zip(0..) {
+                        let at = Instant::at(from.sample().saturating_add(gone));
+                        *kappa = self.stage_at(stage, at).kappa;
+                    }
+                    let below_onset =
+                        |(&gain, &kappa): (&f64, &f64)| feedback::beta(kappa, gain).abs() <= settings.relaxation_onset;
+                    let mut taken = rows.gains.row(stage.to)[..=count].iter().zip(&rows.kappas);
                     match settings.model {
                         FeedbackModel::Clamp if alone => {
                             let clamp = Some(settings.beta_clamp);
                             self.delayless(stage, memory, rows, count, (law, clamp), &mut series);
                         }
-                        FeedbackModel::Relaxation
-                            if alone && rows.gains.row(stage.to)[..=count].iter().all(below_onset) =>
-                        {
+                        FeedbackModel::Relaxation if alone && taken.all(below_onset) => {
                             memory.lagging[stage.to] = false;
                             self.delayless(stage, memory, rows, count, (law, None), &mut series);
                         }
                         FeedbackModel::Relaxation if alone && self.unmodulated(stage.to) => {
-                            self.lagging(stage, memory, rows, count, law, &mut series, within);
+                            self.lagging(stage, memory, rows, (from, count), law, &mut series, within);
                         }
                         FeedbackModel::Relaxation | FeedbackModel::Dx7Discrete | FeedbackModel::Clamp => {
-                            self.sequential(stage, memory, rows, count, law, &mut series, within);
+                            self.sequential(stage, memory, rows, (from, count), law, &mut series, within);
                         }
                     }
                 }
@@ -241,7 +246,7 @@ impl Plan {
         series: &mut Option<Kapteyn<'_>>,
     ) {
         let to = stage.to;
-        if stage.kappa == 0.0 {
+        if rows.kappas[1..=count].iter().all(|&kappa| kappa == 0.0) {
             self.plain(to, rows, count);
             memory.lagged[to] = kept(rows.outputs.row(to)[count], rows.idle[count], below);
             return;
@@ -252,8 +257,8 @@ impl Plan {
         let (phases, solved) = (&rows.phases[1..=count], &mut rows.solved[1..=count]);
         // The solution at a negative β is the one at |β| half a turn away, its sine
         // turned over (MATH §9.4, `feedback::solved`).
-        for (j, &gain) in gains.iter().enumerate() {
-            let beta = looped_beta(stage.kappa, gain, clamp);
+        for (j, (&gain, &kappa)) in gains.iter().zip(&rows.kappas[1..]).enumerate() {
+            let beta = looped_beta(kappa, gain, clamp);
             betas[j] = beta;
             magnitudes[j] = if beta < 0.0 { -beta } else { beta };
             solved[j] = if beta < 0.0 { phases[j] - 0.5 } else { phases[j] };
@@ -327,28 +332,30 @@ impl Plan {
         stage: &Loop,
         memory: &mut Memory,
         rows: &mut Rows,
-        count: usize,
+        (from, count): (Instant, usize),
         (settings, sample_rate, below): Law<'_>,
         series: &mut Option<Kapteyn<'_>>,
         within: Within<'_>,
     ) {
-        let (to, kappa) = (stage.to, stage.kappa);
+        let to = stage.to;
         let mut value = memory.lagged[to];
         // Where a lag has left the loop at the sample's start.
         let mut left: Option<Relaxed> = None;
         let mut start = (rows.turns.row(to)[0], rows.gains.row(to)[0]);
-        // The lag between the last two gains.
-        let mut known: Option<(f64, f64, Lag)> = None;
+        // The lag between the last two loop gains.
+        let mut known: Option<([f64; 2], Lag)> = None;
         for j in 1..=count {
             let end = (rows.turns.row(to)[j], rows.gains.row(to)[j]);
+            let kappas = [rows.kappas[j - 1], rows.kappas[j]];
+            let ends = [
+                feedback::beta(kappas[0], start.1).abs(),
+                feedback::beta(kappas[1], end.1).abs(),
+            ];
             let lag = match known {
-                Some((first, last, lag)) if same(first, start.1) && same(last, end.1) => lag,
-                _ => {
-                    let ends = [start.1, end.1].map(|gain| self.gain(stage, |_| gain).abs());
-                    lag_between(ends, settings, sample_rate)
-                }
+                Some((last, lag)) if same(last[0], ends[0]) && same(last[1], ends[1]) => lag,
+                _ => lag_between(ends, settings, sample_rate),
             };
-            known = Some((start.1, end.1, lag));
+            known = Some((ends, lag));
             memory.lagging[to] = lag.tau > 0.0;
             if lag.tau > 0.0 {
                 let a = finite(1.0 / (2.0 * lag.tau * sample_rate * count_f64(lag.steps)));
@@ -356,12 +363,13 @@ impl Plan {
                     let (phase, gain) = start;
                     Relaxed {
                         lagged: value,
-                        output: finite(gain * sin2pi(finite(kappa.mul_add(value, phase)))),
+                        output: finite(gain * sin2pi(finite(kappas[0].mul_add(value, phase)))),
                     }
                 });
                 for index in 1..=lag.steps {
-                    let mut next = [end];
+                    let (mut next, mut kappa) = ([end], kappas[1]);
                     if index < lag.steps {
+                        kappa = self.kappa_within(stage, from.later(j - 1), (index, lag.steps));
                         let substep = Substep {
                             sample: j,
                             index,
@@ -382,6 +390,10 @@ impl Plan {
                     room: &mut *series.room,
                     frequency: &frequency,
                 });
+                let stage = &Loop {
+                    kappa: kappas[1],
+                    ..*stage
+                };
                 (value, _) = self.kepler(stage, &|_| end, settings, None, &mut form, &[], &mut rows.now);
                 rows.outputs.row_mut(to)[j] = rows.now[to];
                 left = None;
@@ -405,7 +417,7 @@ impl Plan {
         stage: &Loop,
         memory: &mut Memory,
         rows: &mut Rows,
-        count: usize,
+        (from, count): (Instant, usize),
         (settings, sample_rate, below): Law<'_>,
         series: &mut Option<Kapteyn<'_>>,
         within: Within<'_>,
@@ -420,6 +432,7 @@ impl Plan {
                 rows.end[k] = (rows.turns.row(k)[j], rows.gains.row(k)[j]);
                 rows.now[k] = rows.outputs.row(k)[j];
             }
+            let ends = [rows.kappas[j - 1], rows.kappas[j]].map(|kappa| Loop { kappa, ..*stage });
             let Rows {
                 frequencies,
                 start,
@@ -429,14 +442,14 @@ impl Plan {
                 ..
             } = rows;
             if settings.model == FeedbackModel::Relaxation {
-                let lag = self.lag(stage, start, end, settings, sample_rate);
+                let lag = self.lag(&ends, [start, end], settings, sample_rate);
                 self.integrate_stage(
                     stage,
                     memory,
                     lag,
                     [start, end],
                     before,
-                    (settings, sample_rate),
+                    (from.later(j - 1), settings, sample_rate),
                     |index, order, out| {
                         let substep = Substep {
                             sample: j,
@@ -453,7 +466,7 @@ impl Plan {
                 room: &mut *series.room,
                 frequency: &frequency,
             });
-            self.feedback(stage, memory, &|k| end[k], settings, &mut form, now, &[]);
+            self.feedback(&ends[1], memory, &|k| end[k], settings, &mut form, now, &[]);
             for &k in self.order(stage) {
                 rows.outputs.row_mut(k)[j] = rows.now[k];
             }
