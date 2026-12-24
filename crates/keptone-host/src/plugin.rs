@@ -1,0 +1,777 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! Keptone as a format's plugin holds it (docs/DESIGN.md §5): the main thread's half, with the
+//! state, its names and its texts, the audio thread's, with the engine and the values that sound,
+//! and what goes between them.
+//!
+//! A [`Plugin`] is called from any thread. Each half lies in a `Mutex` of its own, which a call
+//! takes by `try_lock` alone: a host that calls one half from two threads at once, which no
+//! format allows, has the second call refused, and none waits. While the plugin is not active
+//! there is no audio half, and the main one owns everything.
+//!
+//! What the main thread gives acts at the first sample of the block in which the audio thread
+//! finds it, and goes back to be freed; the values come back at the end of a block that changed
+//! them, the latest alone, with the number of the state from which they went on, so that the main
+//! thread knows which of its own they are older than; and the system-exclusive messages come as
+//! they came. Nothing on the audio thread's way allocates, frees, waits or calls the system.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::num::NonZeroUsize;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+
+use keptone_engine::configuration::Refusal;
+use keptone_engine::tuning::Tuning;
+use keptone_model::settings::{self, Settings, Value};
+use keptone_model::state::{self, Finding, Place, ScalaFile, State, Stored};
+use keptone_model::syx::{self, Request, Sysex};
+use keptone_rt::{Reader, Receiver, Sender, Writer, mailbox, ring};
+
+use crate::answers::answer;
+use crate::io::{Input, Message, Output};
+use crate::parameters::Parameter;
+use crate::processor::Processor;
+use crate::sysex::options;
+use crate::values::{Naming, Values};
+
+/// How many states and messages lie between the threads at most; those after them wait with the
+/// main one.
+const BETWEEN: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
+/// How many bytes of a system-exclusive message one slot of their ring holds.
+const BYTES: usize = 60;
+
+/// Why a call did nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Error {
+    /// Another thread is in the half that it calls.
+    Busy,
+    /// The plugin is active already.
+    Active,
+    /// The engine cannot be prepared.
+    Refused(Refusal),
+    /// The state does not read: where, and why.
+    State(state::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => write!(formatter, "another thread is calling it"),
+            Self::Active => write!(formatter, "it is active already"),
+            Self::Refused(refusal) => write!(formatter, "{refusal}"),
+            Self::State(error) => write!(formatter, "the state does not read: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// What the host is to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// To ask for the values of the parameters, which are others than it was told.
+    Values,
+    /// To know that the state has changed where no parameter tells it.
+    Changed,
+    /// To deactivate the plugin and to activate it again, since its settings are others than
+    /// those with which it is active.
+    Restart,
+    /// To call the audio thread's half, a block or a flush, for which something waits.
+    Process,
+}
+
+/// What the main thread is to tell the host.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Attention {
+    /// What it is to do, each once.
+    pub asks: Vec<Ask>,
+    /// What there is to report, a line each.
+    pub reports: Vec<String>,
+}
+
+impl Attention {
+    /// Has the host asked for something.
+    fn ask(&mut self, ask: Ask) {
+        if !self.asks.contains(&ask) {
+            self.asks.push(ask);
+        }
+    }
+}
+
+/// What a host sees of a plugin that no block changes: while it is active it is that of its
+/// activation, and else that of the state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shape {
+    /// How many parts it has, by which its parameters are counted.
+    pub parts: u16,
+    /// The channels of its output, one or two.
+    pub channels: u8,
+    /// How many voices sound at once at most.
+    pub voices: u64,
+    /// Whether each voice has an LFO of its own, whose numbers its note then modulates
+    /// ([`Parameter::is_modulated_by_notes`]).
+    pub lfo_per_voice: bool,
+    /// Which parts have patches with a supplement, whose parameters are hidden in the others.
+    pub supplements: Vec<bool>,
+}
+
+/// How the audio thread's half is after a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    /// Its output gives 0 until a message comes.
+    pub quiet: bool,
+    /// The main thread has something to do ([`Plugin::attend`]).
+    pub attend: bool,
+}
+
+/// A state's values, in the place of those that sound, and its tuning, with its number.
+#[derive(Debug)]
+struct Sounding {
+    number: u64,
+    values: Values,
+    tuning: Option<Tuning>,
+}
+
+/// What the main thread gives the audio thread, and the audio thread gives back.
+#[derive(Debug)]
+enum Given {
+    /// Another state.
+    State(Box<Sounding>),
+    /// A system-exclusive message for the host.
+    Message { group: u8, bytes: Vec<u8> },
+}
+
+/// What the audio thread leaves of its values at the end of a block.
+#[derive(Debug, Clone)]
+struct Shown {
+    values: Values,
+    /// The number of the state from which they went on.
+    number: u64,
+    /// How many times messages changed what no parameter names ([`Processor::renewals`]).
+    renewals: u64,
+    /// How many messages were not sent to the main thread, for want of room.
+    lost: u64,
+}
+
+/// A piece of a system-exclusive message, on its way to the main thread.
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    group: u8,
+    /// How many bytes it holds, and whether they are the message's last.
+    length: usize,
+    last: bool,
+    bytes: [u8; BYTES],
+}
+
+/// A half's content, for the call that takes it, none where another thread has it. What a panic
+/// left in it, as a test's may, is its content still.
+fn open<T>(half: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match half.try_lock() {
+        Ok(content) => Some(content),
+        Err(TryLockError::Poisoned(content)) => Some(content.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Keptone, as a format's plugin holds it.
+#[derive(Debug)]
+pub struct Plugin {
+    main: Mutex<Main>,
+    audio: Mutex<Option<Audio>>,
+}
+
+impl Default for Plugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin {
+    /// One in the state in which Keptone starts, not active.
+    #[must_use]
+    pub fn new() -> Self {
+        let state = State::new();
+        let plugin = Self {
+            main: Mutex::new(Main {
+                values: Values::of(&state),
+                state,
+                active: None,
+                told: Attention::default(),
+            }),
+            audio: Mutex::new(None),
+        };
+        // A system's `Mutex` may take what it needs at its first use, which is here.
+        drop(open(&plugin.audio));
+        plugin
+    }
+
+    /// Prepares the engine at a host's rate, for the audio thread's half, which there is from
+    /// then on: on the main thread.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Busy`], [`Error::Active`], and [`Error::Refused`] for settings that the engine
+    /// does not take, which leaves the plugin as it was.
+    pub fn activate(&self, host_rate: f64) -> Result<(), Error> {
+        let (Some(mut main), Some(mut audio)) = (open(&self.main), open(&self.audio)) else {
+            return Err(Error::Busy);
+        };
+        if audio.is_some() {
+            return Err(Error::Active);
+        }
+        *audio = Some(main.activate(host_rate).map_err(Error::Refused)?);
+        Ok(())
+    }
+
+    /// Takes the values back from the audio thread's half, which there is no longer: on the main
+    /// thread, once no other call is in it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Busy`].
+    pub fn deactivate(&self) -> Result<(), Error> {
+        let (Some(mut main), Some(mut audio)) = (open(&self.main), open(&self.audio)) else {
+            return Err(Error::Busy);
+        };
+        if let Some(audio) = audio.take() {
+            main.deactivate(&audio);
+        }
+        Ok(())
+    }
+
+    /// The state as it is now, in the text of docs/STATE-FORMAT.md: on the main thread. None
+    /// where another thread is in its half.
+    #[must_use]
+    pub fn save(&self) -> Option<String> {
+        let mut main = open(&self.main)?;
+        main.look();
+        Some(state::write(&main.saved()))
+    }
+
+    /// Takes a state from its text, whose values sound from the next block on, and whose
+    /// settings hold once the plugin is activated again where they are others: on the main
+    /// thread.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Busy`], and [`Error::State`] for a text that is no state's, which leaves the
+    /// plugin as it was.
+    pub fn load(&self, text: &[u8]) -> Result<(), Error> {
+        let mut main = open(&self.main).ok_or(Error::Busy)?;
+        main.load(text).map_err(Error::State)
+    }
+
+    /// The value of a parameter, none where nothing has it: on the main thread.
+    #[must_use]
+    pub fn value(&self, parameter: Parameter) -> Option<f64> {
+        let mut main = open(&self.main)?;
+        main.look();
+        main.values.value(parameter)
+    }
+
+    /// What a host sees of it: on the main thread.
+    #[must_use]
+    pub fn shape(&self) -> Option<Shape> {
+        let mut main = open(&self.main)?;
+        main.look();
+        let settings = main
+            .active
+            .as_ref()
+            .map_or(main.state.settings(), |active| &active.settings);
+        let choice = |name| settings::number_of(name).and_then(|number| settings.get(number));
+        let parts = u16::try_from(count(settings, "part.count")).unwrap_or(u16::MAX);
+        let supplements = main.values.parts.iter().take(usize::from(parts));
+        Some(Shape {
+            parts,
+            channels: if choice("output.channels") == Some(Value::Choice(1)) {
+                1
+            } else {
+                2
+            },
+            voices: count(settings, "voice.count"),
+            lfo_per_voice: choice("lfo.scope") == Some(Value::Choice(1)),
+            supplements: supplements.map(|part| part.patch.supplement.is_some()).collect(),
+        })
+    }
+
+    /// The samples by which the output comes late (docs/MATH.md §10.5), 0 while the plugin is not
+    /// active: on the main thread.
+    #[must_use]
+    pub fn latency(&self) -> Option<u64> {
+        open(&self.main).map(|main| main.active.as_ref().map_or(0, |active| active.latency))
+    }
+
+    /// Does what waits for the main thread, and says what it is to tell the host: on the main
+    /// thread, after a block whose status asks for it ([`Status::attend`]), and after a load.
+    pub fn attend(&self) -> Option<Attention> {
+        open(&self.main).map(|mut main| main.attend())
+    }
+
+    /// Renders a block ([`Processor::process`]): on the audio thread. None where the plugin is
+    /// not active, or another thread is in its half; the channels are as they were then.
+    pub fn process(&self, input: &dyn Input, output: &mut dyn Output, channels: &mut [&mut [f64]]) -> Option<Status> {
+        Some(open(&self.audio)?.as_mut()?.process(input, output, channels))
+    }
+
+    /// Takes the values that messages set where no sample is rendered: on the audio thread while
+    /// the plugin is active, and else on the main one. None where another thread is in the half
+    /// that it calls.
+    pub fn flush(&self, input: &dyn Input) -> Option<Status> {
+        if let Some(audio) = open(&self.audio)?.as_mut() {
+            return Some(audio.flush(input));
+        }
+        let mut main = open(&self.main)?;
+        for place in 0..input.count() {
+            if let Some(Message::Set { parameter, value }) = input.message(place).1 {
+                main.values.set(parameter, value);
+            }
+        }
+        Some(Status {
+            quiet: true,
+            attend: false,
+        })
+    }
+
+    /// Takes the audio thread's half back to where the preparation left it, but for its values
+    /// ([`Processor::reset`]): on the audio thread. None where there is none, or where another
+    /// thread is in it.
+    pub fn reset(&self) -> Option<()> {
+        open(&self.audio)?.as_mut()?.processor.reset();
+        Some(())
+    }
+}
+
+/// The main thread's half.
+#[derive(Debug)]
+struct Main {
+    /// The state as it was given last, whose settings, texts and names hold, and whose values
+    /// were the first of those below.
+    state: State,
+    /// The values as the main thread has heard of them last.
+    values: Values,
+    /// What it shares with the audio thread's half, while there is one.
+    active: Option<Active>,
+    /// What it has yet to tell the host.
+    told: Attention,
+}
+
+/// What the main thread's half has while the plugin is active.
+#[derive(Debug)]
+struct Active {
+    /// The settings with which the engine was prepared.
+    settings: Settings,
+    latency: u64,
+    /// What it gives, those that wait for room, and what comes back.
+    given: Sender<Given>,
+    waiting: VecDeque<Given>,
+    returned: Receiver<Given>,
+    shown: Reader<Shown>,
+    pieces: Receiver<Piece>,
+    /// The message whose pieces are coming.
+    message: Vec<u8>,
+    /// The number of the state given last, and the counts of the values seen last.
+    number: u64,
+    renewals: u64,
+    lost: u64,
+}
+
+impl Active {
+    /// Sends what waits, as far as there is room.
+    fn send(&mut self) {
+        while let Some(given) = self.waiting.pop_front() {
+            if let Err(given) = self.given.send(given) {
+                self.waiting.push_front(given);
+                return;
+            }
+        }
+    }
+}
+
+impl Main {
+    /// Prepares the audio thread's half.
+    fn activate(&mut self, host_rate: f64) -> Result<Audio, Refusal> {
+        let settings = self.state.settings().clone();
+        let processor = Processor::new(&settings, host_rate, self.values.clone(), self.tuning(&settings))?;
+        let shown = Shown {
+            values: processor.values().clone(),
+            number: 0,
+            renewals: 0,
+            lost: 0,
+        };
+        let bytes = usize::try_from(count(&settings, "syx.report_bytes")).unwrap_or(usize::MAX);
+        let slots = NonZeroUsize::new(bytes.div_ceil(BYTES)).unwrap_or(NonZeroUsize::MIN);
+        let (given, taken) = ring(BETWEEN).ok_or(Refusal::Memory)?;
+        let (returns, returned) = ring(BETWEEN).ok_or(Refusal::Memory)?;
+        let (sends, pieces) = ring(slots).ok_or(Refusal::Memory)?;
+        let (leaves, shown) = mailbox([shown.clone(), shown.clone(), shown]);
+        self.active = Some(Active {
+            settings,
+            latency: processor.engine().latency(),
+            given,
+            waiting: VecDeque::new(),
+            returned,
+            shown,
+            pieces,
+            message: Vec::new(),
+            number: 0,
+            renewals: 0,
+            lost: 0,
+        });
+        Ok(Audio {
+            processor,
+            given: taken,
+            held: None,
+            returns,
+            leaves,
+            pieces: sends,
+            number: 0,
+            lost: 0,
+            left: [0; 3],
+        })
+    }
+
+    /// Takes the values from the audio thread's half, as it is no more.
+    fn deactivate(&mut self, audio: &Audio) {
+        self.attend_messages();
+        if let Some(active) = self.active.take()
+            && active.number == audio.number
+        {
+            self.values.set_from(audio.processor.values());
+        }
+    }
+
+    /// The tuning of the state's files, none where the settings ask for 12-TET.
+    fn tuning(&self, settings: &Settings) -> Option<Tuning> {
+        let source = settings::number_of("tuning.source").and_then(|number| settings.get(number));
+        let files = &self.state.tuning;
+        (source == Some(Value::Choice(1))).then(|| {
+            Tuning::scala(
+                files.scale.as_ref().map(ScalaFile::value),
+                files.keyboard_mapping.as_ref().map(ScalaFile::value),
+                self.values.a4_hz,
+            )
+        })
+    }
+
+    /// Takes the values that the audio thread left last, but where they are older than a state
+    /// that it has yet to take.
+    fn look(&mut self) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let (values, number) = (&mut self.values, active.number);
+        let seen = active.shown.read(|shown| {
+            if shown.number == number {
+                values.set_from(&shown.values);
+            }
+            (shown.renewals, shown.lost)
+        });
+        let Some((renewals, lost)) = seen else {
+            return;
+        };
+        if renewals != active.renewals {
+            active.renewals = renewals;
+            self.told.ask(Ask::Values);
+            self.told.ask(Ask::Changed);
+        }
+        if lost != active.lost {
+            self.told.reports.push(format!(
+                "{} system-exclusive messages passed by unread: more than `syx.report_bytes` came at once",
+                lost.wrapping_sub(active.lost)
+            ));
+            active.lost = lost;
+        }
+    }
+
+    /// The state with the values, and the names, that it has now.
+    fn saved(&self) -> State {
+        let Self { state, values, .. } = self;
+        let named = |naming: &Naming| {
+            naming.name(|place| match place {
+                Place::Part(part) => state.parts().get(part).map(|part| &part.patch.voice.name),
+                Place::Memory(place) => state.memory.get(place).map(|stored| &stored.patch().voice.name),
+            })
+        };
+        let mut saved = state.clone();
+        for (number, value) in [(settings::OUTPUT_GAIN, values.gain), (settings::A4_HZ, values.a4_hz)] {
+            saved.set_setting(number, Value::Number(value));
+        }
+        saved.system = values.system;
+        for (index, part) in values.parts.iter().enumerate() {
+            let (Some(naming), Some(held)) = (values.name(index), saved.parts_mut().get_mut(index)) else {
+                continue;
+            };
+            held.set_from(part);
+            held.patch.voice.name = named(naming);
+            if naming.from() != Some(Place::Part(index)) {
+                // Another patch, to which nothing belongs that a later version read with the
+                // one before it.
+                let patch = held.patch.clone();
+                saved.set_patch(index, patch);
+            }
+        }
+        if values.memory.changes() > 0 {
+            for (place, (patch, naming)) in values.memory.voices().iter().zip(values.memory.names()).enumerate() {
+                let mut patch = patch.clone();
+                patch.voice.name = named(naming);
+                match saved.memory.get_mut(place) {
+                    Some(stored) if *stored.patch() == patch => {}
+                    Some(stored) => *stored = Stored::new(patch),
+                    None => saved.memory.push(Stored::new(patch)),
+                }
+            }
+        }
+        saved
+    }
+
+    /// Takes a state from its text.
+    fn load(&mut self, text: &[u8]) -> Result<(), state::Error> {
+        let depth = usize::try_from(count(self.state.settings(), "json.max_depth")).unwrap_or(usize::MAX);
+        let (state, findings) = state::read(text, depth)?;
+        self.told
+            .reports
+            .extend(findings.iter().map(|Finding::Digest { place, .. }| {
+                let whose = match place {
+                    Place::Part(part) => format!("part {}", part + 1),
+                    Place::Memory(place) => format!("voice {} of the memory", place + 1),
+                };
+                format!("the state gives the patch of {whose} a digest that is not that of its values")
+            }));
+        self.values = Values::of(&state);
+        self.state = state;
+        self.told.ask(Ask::Values);
+        self.give_state();
+        Ok(())
+    }
+
+    /// Gives the audio thread the state's values, where there is one, in the place of any that
+    /// still wait.
+    fn give_state(&mut self) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let tuning = self.tuning(&active.settings);
+        let mut values = self.values.clone();
+        values.resize(usize::try_from(count(&active.settings, "part.count")).unwrap_or(usize::MAX));
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        active.number = active.number.wrapping_add(1);
+        active.waiting.retain(|given| !matches!(given, Given::State(_)));
+        active.waiting.push_back(Given::State(Box::new(Sounding {
+            number: active.number,
+            values,
+            tuning,
+        })));
+        active.send();
+        self.told.ask(Ask::Process);
+        if differ(&active.settings, self.state.settings()) {
+            self.told.ask(Ask::Restart);
+        }
+    }
+
+    /// Does what waits, and gives what is to be told.
+    fn attend(&mut self) -> Attention {
+        if let Some(active) = &mut self.active {
+            // What comes back is freed here.
+            while active.returned.receive().is_some() {}
+            active.send();
+        }
+        self.attend_messages();
+        core::mem::take(&mut self.told)
+    }
+
+    /// Reads the messages that came: those that ask for something are answered, and what the
+    /// reader finds in the others is reported.
+    fn attend_messages(&mut self) {
+        self.look();
+        loop {
+            let Some(active) = &mut self.active else {
+                return;
+            };
+            let Some(piece) = active.pieces.receive() else {
+                return;
+            };
+            active.message.extend(piece.bytes.iter().take(piece.length));
+            if !piece.last {
+                continue;
+            }
+            let message = core::mem::take(&mut active.message);
+            let reports = &mut self.told.reports;
+            match syx::decode(&message, options(&active.settings)) {
+                Ok(Sysex::Request(request)) => self.answer(piece.group, &request),
+                Ok(Sysex::Dump(dump)) => {
+                    reports.extend(
+                        dump.findings
+                            .iter()
+                            .map(|finding| format!("a dump that came: {finding}")),
+                    );
+                }
+                Ok(Sysex::Change(change)) => {
+                    let finding = change.finding;
+                    reports.extend(finding.map(|finding| format!("a parameter change that came: {finding}")));
+                }
+                Err(error @ (syx::Error::Length | syx::Error::Refused(_))) => {
+                    reports.push(format!("a system-exclusive message that came: {error}"));
+                }
+                // Another maker's, or none that Keptone reads.
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Gives the audio thread the answer to a dump request that came to a group, from the values
+    /// that it had left when it sent the request, or later ones.
+    fn answer(&mut self, group: u8, request: &Request) {
+        self.look();
+        let answer = answer(request, group, &self.saved());
+        if let (Some((bytes, lost)), Some(active)) = (answer, &mut self.active) {
+            self.told.reports.extend(lost);
+            active.waiting.push_back(Given::Message { group, bytes });
+            active.send();
+            self.told.ask(Ask::Process);
+        }
+    }
+}
+
+/// The audio thread's half.
+#[derive(Debug)]
+struct Audio {
+    processor: Processor,
+    given: Receiver<Given>,
+    /// A message for the host that came where none could be sent.
+    held: Option<Given>,
+    returns: Sender<Given>,
+    leaves: Writer<Shown>,
+    pieces: Sender<Piece>,
+    /// The number of the state from which its values went on.
+    number: u64,
+    /// How many messages were lost.
+    lost: u64,
+    /// The processor's counts of changes and of renewals, and the messages lost, at the values
+    /// left last.
+    left: [u64; 3],
+}
+
+impl Audio {
+    /// Renders a block, whose first sample takes what the main thread gave.
+    fn process(&mut self, input: &dyn Input, output: &mut dyn Output, channels: &mut [&mut [f64]]) -> Status {
+        let returned = self.take(Some(output));
+        self.processor.process(input, output, channels);
+        self.finish(input, returned)
+    }
+
+    /// Takes the values that messages set where no sample is rendered, and those of a state that
+    /// the main thread gave.
+    fn flush(&mut self, input: &dyn Input) -> Status {
+        let returned = self.take(None);
+        self.processor.flush(input);
+        self.finish(input, returned)
+    }
+
+    /// Takes what the main thread gave, as far as there is room to give back what it leaves; a
+    /// message for the host only where there is an output for it. Whether something goes back.
+    fn take(&mut self, mut output: Option<&mut dyn Output>) -> bool {
+        let mut returned = false;
+        while self.returns.room() > 0 {
+            let Some(mut given) = self.held.take().or_else(|| self.given.receive()) else {
+                break;
+            };
+            match (&mut given, &mut output) {
+                (Given::State(state), _) => {
+                    if self.processor.exchange(&mut state.values, state.tuning.take()) {
+                        self.number = state.number;
+                    }
+                }
+                (Given::Message { group, bytes }, Some(output)) => output.sysex(0, *group, bytes),
+                (Given::Message { .. }, None) => {
+                    self.held = Some(given);
+                    break;
+                }
+            }
+            // There is room for it.
+            returned = self.returns.send(given).is_ok();
+        }
+        returned
+    }
+
+    /// Leaves the values, and then sends the block's system-exclusive messages, so that who
+    /// reads one finds the values of its block.
+    fn finish(&mut self, input: &dyn Input, returned: bool) -> Status {
+        let mut attend = self.leave() || returned;
+        for place in 0..input.count() {
+            if let Some(Message::Sysex { group, bytes }) = input.message(place).1 {
+                self.send(group, bytes);
+                attend = true;
+            }
+        }
+        // Where one was lost, the values left say so.
+        self.leave();
+        Status {
+            quiet: self.processor.engine().quiet(),
+            attend,
+        }
+    }
+
+    /// Leaves the values for the main thread where they have changed since the last left, and
+    /// says whether the main thread has to tell the host of it.
+    fn leave(&mut self) -> bool {
+        let left = [self.processor.changes(), self.processor.renewals(), self.lost];
+        let before = core::mem::replace(&mut self.left, left);
+        if left == before {
+            return false;
+        }
+        let (processor, number) = (&self.processor, self.number);
+        self.leaves.write(|shown| {
+            shown.values.set_from(processor.values());
+            [_, shown.renewals, shown.lost] = left;
+            shown.number = number;
+        });
+        left[1..] != before[1..]
+    }
+
+    /// Sends a system-exclusive message to the main thread, or counts it as lost where there is
+    /// no room for the whole of it.
+    fn send(&mut self, group: u8, message: &[u8]) {
+        if message.len().div_ceil(BYTES) > self.pieces.room() {
+            self.lost = self.lost.wrapping_add(1);
+            return;
+        }
+        let mut chunks = message.chunks(BYTES).peekable();
+        while let Some(chunk) = chunks.next() {
+            let mut bytes = [0; BYTES];
+            bytes[..chunk.len()].copy_from_slice(chunk);
+            // There is room for it.
+            let _ = self.pieces.send(Piece {
+                group,
+                length: chunk.len(),
+                last: chunks.peek().is_none(),
+                bytes,
+            });
+        }
+    }
+}
+
+/// The value of a setting that is a count.
+fn count(settings: &Settings, name: &str) -> u64 {
+    match settings::number_of(name).and_then(|number| settings.get(number)) {
+        Some(Value::Integer(count)) => count,
+        _ => 0,
+    }
+}
+
+/// Whether two settings differ in one that an activation fixes: in any but the two that have
+/// parameters of the host's (docs/DESIGN.md §7.4).
+fn differ(one: &Settings, other: &Settings) -> bool {
+    let live = [settings::OUTPUT_GAIN, settings::A4_HZ];
+    (0..settings::SPECS.len())
+        .filter_map(|number| u16::try_from(number).ok())
+        .any(|number| !live.contains(&number) && one.get(number) != other.get(number))
+}

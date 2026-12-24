@@ -70,7 +70,8 @@
     "expression.expression": "breath-controller",
     "midi.mpe_lower": 0,
     "midi.mpe_upper": 0,
-    "expression.notes": 256
+    "expression.notes": 256,
+    "syx.report_bytes": 262144
   },
   "tuning": {
     "scale": null,

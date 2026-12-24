@@ -23,12 +23,14 @@ use keptone_host::parameters::Parameter;
 use keptone_host::processor::Processor;
 use keptone_host::values::{Memory, Values};
 use keptone_model::id::PartParameter;
-use keptone_model::part::Part;
+use keptone_model::part::{Part, Position};
 use keptone_model::patch::Patch;
+use keptone_model::scala::parse_kbm;
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::system::System;
+use keptone_model::state::State;
+use keptone_model::system::MasterTune;
 use keptone_model::syx::{self, Channel, Export};
-use keptone_model::voice::Voice;
+use keptone_model::voice::{Value as Level, Voice};
 
 /// The host's rate.
 const RATE: f64 = 48_000.0;
@@ -61,17 +63,22 @@ impl Output for Said {
     fn renewed(&mut self, sample: u32, part: usize) {
         self.renewed.push((self.from + sample, part));
     }
+
+    fn sysex(&mut self, _: u32, _: u8, _: &[u8]) {
+        panic!("a processor sends none");
+    }
 }
 
 /// The values of parts, with everything else as Keptone starts.
 fn values(parts: Vec<Part>) -> Values {
-    Values {
-        gain: Parameter::Gain.initial(),
-        a4_hz: Parameter::A4.initial(),
-        parts,
-        system: System::initial(),
-        memory: Memory::new(Vec::new()),
+    let mut state = State::new();
+    let count = u64::try_from(parts.len()).expect("a few");
+    let number = settings::number_of("part.count").expect("a setting");
+    assert!(state.set_setting(number, Value::Integer(count)));
+    for (held, part) in state.parts_mut().iter_mut().zip(parts) {
+        *held = part;
     }
+    Values::of(&state)
 }
 
 /// The settings with changes.
@@ -1206,16 +1213,89 @@ fn a_reset_forgets_all_but_the_values() {
 
 #[test]
 fn a_tuning_comes_with_the_first_sample() {
+    // An octave below 12-TET by its files, whatever A4 it was made with.
     let part = pair();
+    let lower = parse_kbm(b"0\n0\n127\n60\n69\n220.0\n0\n").expect("a mapping");
+    let lower = Tuning::scala(None, Some(&lower), 500.0);
+    let mut processor =
+        Processor::new(&Settings::new(), RATE, values(vec![part.clone()]), Some(lower)).expect("a processor");
+    let (given, _) = render(&mut processor, &[(0, on(60, None))], 2000, 200);
+    let equal = engine(&part, &[(0, starts(60))], &[], 2000);
+    let octave = Kind::PerNote {
+        notes: Notes::ALL,
+        keys: -12.0,
+    };
+    assert_one(&given, &engine(&part, &[(0, starts(60)), (0, octave)], &[], 2000));
+    assert!(differ(&given, &equal));
+    // A reset keeps it, and so do new values that come without one; another takes its place.
+    processor.reset();
+    let (again, _) = render(&mut processor, &[(0, on(60, None))], 2000, 200);
+    assert_one(&again, &given);
+    let mut others = processor.values().clone();
+    for (tuning, expected) in [(None, &given), (Some(Tuning::equal(500.0)), &equal)] {
+        assert!(processor.exchange(&mut others, tuning));
+        processor.reset();
+        let (other, _) = render(&mut processor, &[(0, on(60, None))], 2000, 200);
+        assert_one(&other, expected);
+    }
+}
+
+#[test]
+fn other_values_sound_from_the_next_sample_on() {
+    // A louder part, with its wheel up, its pedal down and another master tune, in the place of
+    // one that plays, whose note goes on; the values that it had come back.
+    let part = pair();
+    let mut other = pair();
+    other.patch.voice.operators[0].output_level = Level::new(80.0).expect("a level");
+    other.controllers.modulation_wheel = Position::new(0.7).expect("a position");
+    other.controllers.sustain = true;
+    let mut sounding = values(vec![part.clone()]);
+    sounding.system.master_tune = MasterTune::new(30.0).expect("a tune");
+    let mut given = values(vec![other.clone()]);
+    given.system.master_tune = MasterTune::new(-20.0).expect("a tune");
+    let expected = given.clone();
     let mut processor = Processor::new(
-        &Settings::new(),
+        &settings(&[("part.count", Value::Integer(1))]),
         RATE,
-        values(vec![part.clone()]),
-        Some(Tuning::equal(220.0)),
+        sounding.clone(),
+        None,
     )
     .expect("a processor");
-    let (given, _) = render(&mut processor, &[(0, on(60, None))], 2000, 200);
-    assert!(differ(&given, &engine(&part, &[(0, starts(60))], &[], 2000)));
+    let changes = processor.changes();
+    let (first, _) = render(&mut processor, &[(0, on(60, None))], 500, 100);
+    assert!(processor.exchange(&mut given, None));
+    assert_eq!((&given, &processor.values().parts), (&sounding, &expected.parts));
+    assert_ne!(processor.changes(), changes);
+    let released = Message::NoteOff(Notes::on(0, key(60)));
+    let (second, _) = render(&mut processor, &[(100, released)], 1500, 100);
+    let to = To::Part(0);
+    let events = [
+        (0, Kind::MasterTune { cents: 30.0 }),
+        (0, starts(60)),
+        (500, Kind::Patch { part: 0, index: 0 }),
+        (
+            500,
+            Kind::Controller {
+                to,
+                controller: Controller::Wheel,
+                position: 0.7,
+            },
+        ),
+        (500, Kind::Sustain { to, on: true }),
+        (500, Kind::MasterTune { cents: -20.0 }),
+        (
+            600,
+            Kind::NoteOff {
+                notes: Notes::on(0, key(60)),
+            },
+        ),
+    ];
+    let whole = engine(&part, &events, &[&other], 2000);
+    assert_one(&[first, second].concat(), &whole);
+    // Others of another count of parts are not taken.
+    let before = processor.values().clone();
+    assert!(!processor.exchange(&mut values(vec![Part::initial(true); 2]), None));
+    assert_eq!(*processor.values(), before);
 }
 
 #[test]
@@ -1223,7 +1303,7 @@ fn what_the_engine_refuses_is_refused() {
     let refused = Processor::new(
         &settings(&[("graph.operators", Value::Integer(7))]),
         RATE,
-        values(Vec::new()),
+        values(vec![Part::initial(true)]),
         None,
     );
     assert!(matches!(
@@ -1233,10 +1313,11 @@ fn what_the_engine_refuses_is_refused() {
             ..
         })
     ));
-    let refused = Processor::new(&Settings::new(), f64::NAN, values(Vec::new()), None);
+    let refused = Processor::new(&Settings::new(), f64::NAN, values(vec![Part::initial(true)]), None);
     assert!(matches!(refused, Err(Refusal::HostRate(_))));
     // As many parts as `part.count` says, the first on.
-    let processor = Processor::new(&Settings::new(), RATE, values(Vec::new()), None).expect("a processor");
+    let processor =
+        Processor::new(&Settings::new(), RATE, values(vec![Part::initial(true)]), None).expect("a processor");
     let on: Vec<bool> = processor.values().parts.iter().map(|part| part.on).collect();
     assert_eq!(on, [true, false]);
     assert_eq!(processor.values().parts[0].patch.voice, Voice::init());

@@ -406,16 +406,7 @@ impl fmt::Display for Error {
             Self::Single(voice) => write!(formatter, "--voice {voice}: the dump holds one voice"),
             Self::State(error) => write!(formatter, "the state does not read: {error}"),
             Self::Setting(name) => write!(formatter, "{name} does not take its value"),
-            Self::Refused(Refusal::Setting { name, value }) => {
-                write!(formatter, "the engine does not take {name} at {value:?}")
-            }
-            Self::Refused(Refusal::HostRate(rate)) => write!(formatter, "the engine does not take the rate {rate}"),
-            Self::Refused(Refusal::Memory) => write!(formatter, "the memory for the voices cannot be had"),
-            Self::Refused(Refusal::Decimators) => write!(formatter, "the decimators cannot be made"),
-            Self::Refused(Refusal::Equaliser) => write!(formatter, "the equaliser cannot be designed"),
-            Self::Refused(Refusal::Series) => {
-                write!(formatter, "the table of the feedback's Kapteyn series cannot be made")
-            }
+            Self::Refused(refusal) => write!(formatter, "{refusal}"),
             Self::Wav(wav::Error::Channels) => write!(formatter, "the samples make no whole frames"),
             Self::Wav(wav::Error::Size) => write!(formatter, "the render does not fit a WAV file's 32-bit sizes"),
             Self::Wav(wav::Error::Rate) => write!(

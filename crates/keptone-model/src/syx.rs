@@ -296,6 +296,9 @@ const NAME: usize = 145;
 /// The bytes of one voice of a 32-voice dump.
 const PACKED_BYTES: usize = 128;
 
+/// Where the ten bytes of the name begin in them.
+const PACKED_NAME: usize = 118;
+
 /// The bytes of a 32-voice dump's data: 32 voices of 128.
 const BANK_BYTES: usize = 32 * PACKED_BYTES;
 

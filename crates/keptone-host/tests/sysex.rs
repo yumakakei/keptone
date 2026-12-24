@@ -13,20 +13,21 @@
 use std::path::Path;
 
 use keptone_host::sysex::{Changed, Sysex};
-use keptone_host::values::{BANK, Memory, Values};
+use keptone_host::values::{BANK, Memory, Naming, Values};
 use keptone_model::dx7ii::{Index, ScalingParameter};
 use keptone_model::function::FunctionParameter;
 use keptone_model::id::PartParameter;
 use keptone_model::part::Part;
 use keptone_model::patch::Patch;
 use keptone_model::performance::DxPerformanceParameter;
+use keptone_model::settings::{self, Value};
+use keptone_model::state::{Place, State};
 use keptone_model::supplement::SupplementParameter;
-use keptone_model::system::System;
 use keptone_model::syx::{
     self, Change, Channel, Content, Export, FunctionStep, Options, OutOfRange, PerformanceStep, ScalingStep,
     SupplementStep, VoiceStep,
 };
-use keptone_model::voice::{Parameter, Rounding, Voice};
+use keptone_model::voice::{Name, Parameter, Rounding, Voice};
 
 /// The first dump of a seed of the fuzz target of the messages, of the content that `of` finds.
 fn seed<T>(name: &str, of: impl Fn(Content) -> Option<T>) -> T {
@@ -47,15 +48,26 @@ fn channel(number: u8) -> Channel {
     Channel::new(number).expect("a channel")
 }
 
-/// So many parts, every one on and receiving every channel.
+/// So many parts, every one on and receiving every channel, each patch with a name of its own.
 fn values(parts: usize) -> Values {
-    Values {
-        gain: 1.0,
-        a4_hz: 440.0,
-        parts: vec![Part::initial(true); parts],
-        system: System::initial(),
-        memory: Memory::new(Vec::new()),
+    let mut state = State::new();
+    let count = settings::number_of("part.count").expect("a setting");
+    let parts = u64::try_from(parts).expect("a few");
+    assert!(state.set_setting(count, Value::Integer(parts)));
+    for part in state.parts_mut() {
+        *part = Part::initial(true);
     }
+    Values::of(&state)
+}
+
+/// What a part's patch is called, where each place's was named after it.
+fn called(naming: &Naming) -> String {
+    let given = |place| match place {
+        Place::Part(part) => Name::new(format!("the patch of part {part}")),
+        Place::Memory(place) => Name::new(format!("voice {place}")),
+    };
+    let was = naming.from().map(given);
+    naming.name(|_| was.as_ref()).as_str().to_owned()
 }
 
 /// What a message of the first group changes.
@@ -189,7 +201,9 @@ fn a_voice_keeps_what_came_just_before_it() {
         patch,
         ..
     } = &dumps;
-    let cases: [(&[&Vec<u8>], bool, bool); 8] = [
+    // A character of the voice's name.
+    let letter = vec![0xf0, 0x43, 0x10, 0x01, 0x11, b'A', 0xf7];
+    let cases: [(&[&Vec<u8>], bool, bool); 9] = [
         (&[voice], false, false),
         (&[supplement, voice], true, false),
         (&[scaling, voice], false, true),
@@ -198,6 +212,7 @@ fn a_voice_keeps_what_came_just_before_it() {
         // Those of the voice before, and those that something else follows.
         (&[scaling, supplement, voice, voice], false, false),
         (&[supplement, &change, voice], false, false),
+        (&[supplement, &letter, voice], false, false),
         // The memory's are not the part's.
         (&[&dumps.supplements, &dumps.scalings, voice], false, false),
     ];
@@ -212,7 +227,7 @@ fn a_voice_keeps_what_came_just_before_it() {
         let expected = with(patch, with_supplement, with_scaling);
         assert!(alike(&values.parts[0].patch, &expected), "case {place}");
     }
-    // Each goes to the part at once, and a voice's name is not touched.
+    // Each goes to the part at once, and the text of a voice's name is not touched.
     let mut values = values(1);
     let mut sysex = Sysex::new(1, Options::default());
     let changed = take(&mut sysex, &mut values, supplement);
@@ -250,10 +265,8 @@ fn a_bank_fills_the_memory() {
     // Supplements that come by themselves are the voices' at once; voices that do have none.
     let mut others = dumps.patches.clone();
     others.rotate_left(1);
-    let mut bare = Values {
-        memory: Memory::new(others[..5].iter().map(|patch| with(patch, false, false)).collect()),
-        ..values.clone()
-    };
+    let mut bare = values.clone();
+    bare.memory = Memory::new(others[..5].iter().map(|patch| with(patch, false, false)).collect());
     take(&mut sysex, &mut bare, &dumps.supplements);
     assert_eq!(bare.memory.voices().len(), 5);
     for ((patch, other), dumped) in bare.memory.voices().iter().zip(&others).zip(&dumps.patches) {
@@ -264,10 +277,8 @@ fn a_bank_fills_the_memory() {
     assert_eq!(bare.memory.voices().len(), BANK);
     assert!(bare.memory.voices().iter().all(|patch| patch.supplement.is_none()));
     // A longer memory keeps what lies beyond the first 32.
-    let mut long = Values {
-        memory: Memory::new([&dumps.patches[..], &others].concat()),
-        ..values.clone()
-    };
+    let mut long = values.clone();
+    long.memory = Memory::new([&dumps.patches[..], &others].concat());
     take(&mut sysex, &mut long, &dumps.voices);
     assert_eq!(long.memory.voices().len(), 2 * BANK);
     assert_eq!(long.memory.voices()[BANK..], others);
@@ -332,6 +343,58 @@ fn changes(part: &mut Values, change: Change) -> Vec<(String, f64)> {
 }
 
 #[test]
+fn a_name_follows_its_patch() {
+    let dumps = dumps(0);
+    let mut sysex = Sysex::new(2, Options::default());
+    let mut values = values(2);
+    values.memory = Memory::new(dumps.patches[..3].to_vec());
+    let part = |values: &Values| called(values.name(0).expect("a name"));
+    assert_eq!(part(&values), "the patch of part 0");
+    // A program brings the name of the memory's voice, which messages then write in.
+    assert_eq!(values.program(0, 2), Some(0));
+    assert_eq!(part(&values), "voice 2");
+    let mut write = |values: &mut Values, place: u8, code: u8| {
+        let parameter = Parameter::new(145 + place).expect("a parameter");
+        let change = Change::Voice(VoiceStep::new(parameter, code).expect("a step"));
+        assert_eq!(
+            take(&mut sysex, values, &syx::write_change(channel(0), change)),
+            [Changed::Name]
+        );
+    };
+    write(&mut values, 0, b'V');
+    assert_eq!(part(&values), "Voice 2");
+    write(&mut values, 9, b'!');
+    assert_eq!(part(&values), "Voice 2  !");
+    assert_eq!(called(&values.memory.names()[2]), "voice 2");
+    assert_eq!(called(values.name(1).expect("a name")), "the patch of part 1");
+    // Another keeps up with them.
+    let mut other = self::values(2);
+    other.memory = Memory::new(dumps.patches[..3].to_vec());
+    other.set_from(&values);
+    assert_eq!(part(&other), "Voice 2  !");
+    // The dump of a voice brings a whole name, that of what belongs to it none.
+    take(&mut sysex, &mut values, &dumps.voice);
+    assert_eq!(part(&values), dumps.patch.voice.name.as_str());
+    take(&mut sysex, &mut values, &dumps.supplement);
+    assert_eq!(part(&values), dumps.patch.voice.name.as_str());
+    // And that of 32 theirs.
+    take(&mut sysex, &mut values, &dumps.supplements);
+    assert_eq!(called(&values.memory.names()[1]), "voice 1");
+    take(&mut sysex, &mut values, &dumps.voices);
+    for (naming, patch) in values.memory.names().iter().zip(&dumps.patches) {
+        assert_eq!(called(naming), patch.voice.name.as_str());
+    }
+    assert_eq!(values.program(0, 31), Some(0));
+    assert_eq!(part(&values), dumps.patches[31].voice.name.as_str());
+    other.set_from(&values);
+    assert_eq!(other.memory.names(), values.memory.names());
+    for (patch, expected) in other.memory.voices().iter().zip(values.memory.voices()) {
+        assert!(alike(patch, expected));
+    }
+    assert_eq!(part(&other), part(&values));
+}
+
+#[test]
 fn a_change_sets_the_parameters_that_it_names() {
     let dumps = dumps(0);
     let mut values = values(1);
@@ -353,13 +416,16 @@ fn a_change_sets_the_parameters_that_it_names() {
         let parameter = Parameter::new(number).expect("a parameter");
         Change::Voice(VoiceStep::new(parameter, step).expect("a step"))
     };
-    // The switches of all the operators, in one; and the name, which is not the values'.
+    // The switches of all the operators, in one; and the name, which is no parameter's.
     let off = [1.0, 0.0].map(|value| ("voice.op2.on".to_owned(), value));
     assert_eq!(changes(&mut values, voice(155, 0b10_1111)), [off[1].clone()]);
     assert_eq!(changes(&mut values, voice(155, 0b11_1111)), [off[0].clone()]);
     for number in 145..155 {
-        assert_eq!(changes(&mut values, voice(number, 65)), []);
+        let message = syx::write_change(channel(0), voice(number, 65));
+        let changed = take(&mut Sysex::new(1, Options::default()), &mut values, &message);
+        assert_eq!(changed, [Changed::Name]);
     }
+    assert_eq!(called(values.name(0).expect("a name")), "AAAAAAAAAA");
     // The function data: an assignment is three switches.
     let function = |number: u8, step: u8| {
         let parameter = FunctionParameter::new(number).expect("a parameter");

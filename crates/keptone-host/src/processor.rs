@@ -25,14 +25,12 @@ use keptone_engine::tuning::Tuning;
 use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::system::MasterTune;
-use keptone_model::syx::{Options, OutOfRange};
 
 use crate::io::{Expression, Input, Message, Output};
 use crate::living::{Living, moves};
 use crate::midi::{Act, Expressions, MOST_ACTS, Midi};
 use crate::parameters::Parameter;
-use crate::sysex::{Changed, Sysex};
+use crate::sysex::{Changed, Sysex, options};
 use crate::values::Values;
 
 /// The processor's audio half.
@@ -61,11 +59,7 @@ impl Processor {
         // The output starts at the values' gain, to which it would move as the engine is told of
         // it before its first sample; what else it is told then it takes at once.
         configuration.output_gain = values.gain;
-        let parts = configuration.part_count;
-        values.parts.truncate(parts);
-        while values.parts.len() < parts {
-            values.parts.push(Part::initial(values.parts.is_empty()));
-        }
+        values.resize(configuration.part_count);
         let hands = Hands::new(settings, &configuration, values, tuning).ok_or(Refusal::Memory)?;
         let engine = Engine::prepared(configuration, &hands.values.parts)?;
         Ok(Self { engine, hands })
@@ -81,6 +75,39 @@ impl Processor {
     #[must_use]
     pub const fn values(&self) -> &Values {
         &self.hands.values
+    }
+
+    /// How many times they have changed.
+    #[must_use]
+    pub const fn changes(&self) -> u64 {
+        self.hands.changes
+    }
+
+    /// How many times messages have changed what no parameter names, a patch's name or its
+    /// fractional scaling or the memory, or a whole patch.
+    #[must_use]
+    pub const fn renewals(&self) -> u64 {
+        self.hands.renewals
+    }
+
+    /// Exchanges its values for others, of as many parts, and its tuning for another where one
+    /// is given, both of which the engine takes at the next sample's start; what a note has of
+    /// its own stays, and so do the amounts by which the host modulates the parts. Nothing where
+    /// they have another count of parts, and it says whether it did.
+    pub fn exchange(&mut self, values: &mut Values, tuning: Option<Tuning>) -> bool {
+        if values.parts.len() != self.hands.values.parts.len() {
+            return false;
+        }
+        core::mem::swap(&mut self.hands.values, values);
+        self.hands.values.memory.follow(&values.memory);
+        self.hands.changed.fill(true);
+        self.hands.sysex.reset();
+        if tuning.is_some() {
+            (self.hands.tuning, self.hands.untuned) = (tuning, true);
+        }
+        self.hands.fresh = true;
+        self.hands.changes = self.hands.changes.wrapping_add(1);
+        true
     }
 
     /// Takes everything back to where the preparation left it, but the values and what modulates
@@ -188,15 +215,21 @@ struct Hands {
     /// What a message of MIDI's does, what a system-exclusive one changes, and the events that
     /// one message of the host's makes, of which the engine has taken so many.
     acts: Vec<Act>,
-    changes: Vec<Changed>,
+    changed_by: Vec<Changed>,
     queue: Vec<Kind>,
     taken: usize,
     /// How many notes the engine has been given since its first sample, by which it counts them.
     given: u64,
     /// Whether the engine has yet to be told where the controllers stand.
     fresh: bool,
-    /// The tuning that it has yet to be given.
+    /// The tuning that it is given, or that it gave back for it, and whether it has yet to be
+    /// given it.
     tuning: Option<Tuning>,
+    untuned: bool,
+    /// How many times the values have changed, and how many of these changed what no parameter
+    /// names or a whole patch.
+    changes: u64,
+    renewals: u64,
 }
 
 impl Hands {
@@ -217,16 +250,6 @@ impl Hands {
             3 => Some(Controller::Breath),
             4 => Some(Controller::Aftertouch),
             _ => None,
-        };
-        let options = Options {
-            accept_bad_checksum: settings::number_of("syx.accept_bad_checksum")
-                .and_then(|number| settings.get(number))
-                .is_none_or(|value| value == Value::Switch(true)),
-            out_of_range: match choice("syx.out_of_range") {
-                0 => OutOfRange::Clamp,
-                1 => OutOfRange::Reject,
-                _ => OutOfRange::Keep,
-            },
         };
         let movers =
             ["pressure", "brightness", "vibrato", "expression"].map(|name| mover(&format!("expression.{name}")));
@@ -251,16 +274,19 @@ impl Hands {
                 Expressions { pressure, brightness },
                 [count("midi.mpe_lower"), count("midi.mpe_upper")],
             ),
-            sysex: Sysex::new(parts, options),
+            sysex: Sysex::new(parts, options(settings)),
             living: Living::new(notes, parts)?,
             movers,
             acts: empty(MOST_ACTS)?,
-            changes: empty(PartParameter::COUNT)?,
+            changed_by: empty(PartParameter::COUNT)?,
             queue: empty(most)?,
             taken: 0,
             given: 0,
             fresh: true,
+            untuned: tuning.is_some(),
             tuning,
+            changes: 0,
+            renewals: 0,
             values,
         })
     }
@@ -296,37 +322,12 @@ impl Hands {
         kind
     }
 
-    /// A parameter's value, none where nothing has it.
-    fn value(&self, parameter: Parameter) -> Option<f64> {
-        match parameter {
-            Parameter::Gain => Some(self.values.gain),
-            Parameter::A4 => Some(self.values.a4_hz),
-            Parameter::MasterTune => Some(self.values.system.master_tune.cents()),
-            Parameter::Part(part, parameter) => self.values.parts.get(usize::from(part))?.value(parameter),
-        }
-    }
-
     /// A value that the host sets.
     fn set(&mut self, parameter: Parameter, given: f64) {
-        let Some(value) = self.value(parameter).and_then(|value| parameter.taken(value, given)) else {
-            return;
-        };
-        match parameter {
-            Parameter::Gain => self.values.gain = value,
-            Parameter::A4 if value > 0.0 => self.values.a4_hz = value,
-            Parameter::A4 => return,
-            Parameter::MasterTune => match MasterTune::new(value) {
-                Some(tune) => self.values.system.master_tune = tune,
-                None => return,
-            },
-            Parameter::Part(part, of) => {
-                let part = self.values.parts.get_mut(usize::from(part));
-                if !part.is_some_and(|part| part.set_value(of, value)) {
-                    return;
-                }
-            }
+        if self.values.set(parameter, given) {
+            self.changes = self.changes.wrapping_add(1);
+            self.moved(parameter);
         }
-        self.moved(parameter);
     }
 
     /// The amount by which the host modulates a parameter as a whole.
@@ -427,11 +428,12 @@ impl Hands {
                 }
             }
         }
+        // A4 after the tuning that goes by it.
+        if core::mem::take(&mut self.untuned) {
+            self.push(Kind::Tuning);
+        }
         for parameter in [Parameter::Gain, Parameter::A4, Parameter::MasterTune] {
             self.moved(parameter);
-        }
-        if self.tuning.is_some() {
-            self.push(Kind::Tuning);
         }
     }
 
@@ -621,12 +623,14 @@ impl Playing<'_> {
                         };
                         let before = taken.value(parameter);
                         if reached && taken.set_value(parameter, value) && taken.value(parameter) != before {
+                            self.hands.changes = self.hands.changes.wrapping_add(1);
                             self.tell(part, parameter, value);
                         }
                     }
                 }
                 Act::Program { channel, place } => {
                     if let Some(part) = self.hands.values.program(channel, place) {
+                        self.hands.changes = self.hands.changes.wrapping_add(1);
                         self.renew(part);
                     }
                 }
@@ -637,19 +641,23 @@ impl Playing<'_> {
     /// Takes a system-exclusive message.
     fn take_sysex(&mut self, group: u8, bytes: &[u8]) {
         let Hands {
-            sysex, values, changes, ..
+            sysex,
+            values,
+            changed_by,
+            ..
         } = &mut *self.hands;
-        changes.clear();
+        changed_by.clear();
         sysex.take(group, bytes, values, &mut |changed| {
-            if changes.len() < changes.capacity() {
-                changes.push(changed);
+            if changed_by.len() < changed_by.capacity() {
+                changed_by.push(changed);
             }
         });
-        for index in 0..self.hands.changes.len() {
-            match self.hands.changes[index] {
+        for index in 0..self.hands.changed_by.len() {
+            self.hands.changes = self.hands.changes.wrapping_add(1);
+            match self.hands.changed_by[index] {
                 Changed::Value { part, parameter, value } => self.tell(part, parameter, value),
                 Changed::Patch { part } => self.renew(part),
-                Changed::Memory => {}
+                Changed::Name | Changed::Memory => self.hands.renewals = self.hands.renewals.wrapping_add(1),
                 Changed::MasterTune => {
                     let cents = self.hands.values.system.master_tune.cents();
                     self.output.set(self.from, Parameter::MasterTune, cents);
@@ -671,6 +679,7 @@ impl Playing<'_> {
 
     /// Another patch of a part's, for the engine and the host.
     fn renew(&mut self, part: usize) {
+        self.hands.renewals = self.hands.renewals.wrapping_add(1);
         self.hands.changed[part] = true;
         self.output.renewed(self.from, part);
     }

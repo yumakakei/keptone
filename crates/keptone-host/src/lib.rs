@@ -17,7 +17,10 @@
 //!   the parts' parameters;
 //! - [`parameters`]: the parameters that a host sees, their identifiers, names, ranges and
 //!   texts, and what a value beyond its scale is to a host;
-//! - [`processor`]: the audio half, which renders what a host sends in a block;
+//! - [`plugin`]: the two halves that a format's plugin holds, the main thread's and the audio
+//!   thread's, and what goes between them;
+//! - [`processor`]: the engine and the values as the audio half has them, which renders what a
+//!   host sends in a block;
 //! - [`sysex`]: what a system-exclusive message of the DX7's family does to the values;
 //! - [`text`]: the numbers and the keys of those texts, written and read;
 //! - [`values`]: what the audio thread owns, as values: the parts, the system set-up and the
@@ -27,10 +30,12 @@
 //! panics (docs/DESIGN.md §9).
 #![forbid(unsafe_code)]
 
+mod answers;
 pub mod io;
 mod living;
 pub mod midi;
 pub mod parameters;
+pub mod plugin;
 pub mod processor;
 pub mod sysex;
 pub mod text;

@@ -14,6 +14,7 @@ use core::num::NonZeroUsize;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use keptone_rt::{Receiver, Sender, ring};
 
@@ -83,6 +84,19 @@ fn a_ring_drops_what_no_one_takes_once() {
     assert_eq!(Arc::strong_count(&value), 1);
 }
 
+/// What a try gives once it gives something. After a minute of nothing it fails, so that a
+/// thread whose other one has failed ends too, and the test with it.
+fn patiently<T>(mut attempt: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = attempt() {
+            return value;
+        }
+        assert!(start.elapsed() < Duration::from_mins(1), "the other thread is gone");
+        thread::yield_now();
+    }
+}
+
 #[test]
 fn threads_pass_each_value_once_and_in_order() {
     // Numbers go over in boxes and come back in the same ones by a second ring, as the
@@ -94,32 +108,26 @@ fn threads_pass_each_value_once_and_in_order() {
         thread::scope(|scope| {
             scope.spawn(move || {
                 for number in 0..count {
-                    let mut value = loop {
-                        if let Some(value) = arrivals.receive() {
-                            break value;
-                        }
-                        thread::yield_now();
-                    };
+                    let mut value = patiently(|| arrivals.receive());
                     assert_eq!(*value, number);
                     *value = !number;
-                    while let Err(kept) = back.send(value) {
-                        value = kept;
-                        thread::yield_now();
-                    }
+                    let mut kept = Some(value);
+                    patiently(|| {
+                        kept = back.send(kept.take()?).err();
+                        kept.is_none().then_some(())
+                    });
                 }
                 assert!(arrivals.receive().is_none());
             });
             let (mut sent, mut returned) = (0, 0);
             while returned < count {
-                if sent < count && there.send(Box::new(sent)).is_ok() {
+                // As many as there is room for, and then one that comes back.
+                while sent < count && there.send(Box::new(sent)).is_ok() {
                     sent += 1;
-                } else {
-                    thread::yield_now();
                 }
-                while let Some(value) = returns.receive() {
-                    assert_eq!(*value, !returned);
-                    returned += 1;
-                }
+                let value = patiently(|| returns.receive());
+                assert_eq!(*value, !returned);
+                returned += 1;
             }
         });
     }

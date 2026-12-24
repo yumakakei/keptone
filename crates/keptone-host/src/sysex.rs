@@ -12,17 +12,49 @@
 //! and of the master tune.
 //!
 //! Nothing here allocates, and a message takes a time in proportion to its length. What it says
-//! besides, a voice's name, a dump request and what the reader reports, the main thread makes of
-//! the message itself, which it is sent as it came (§5); and a message of any other kind changes
-//! nothing here.
+//! besides, a dump request and what the reader reports, the main thread makes of the message
+//! itself, which it is sent as it came (§5); and a message of any other kind changes nothing
+//! here.
 
 use keptone_model::id::PartParameter;
 use keptone_model::part::Part;
 use keptone_model::performance::DxPerformanceParameter;
+use keptone_model::settings::{self, Settings, Value};
 use keptone_model::system::MasterTune;
-use keptone_model::syx::{Change, Layer, Options, Overlay, ParameterChange};
+use keptone_model::syx::{Change, Export, ExportOutOfRange, Layer, Options, OutOfRange, Overlay, ParameterChange};
+use keptone_model::voice::Rounding;
 
-use crate::values::Values;
+use crate::values::{Naming, Values};
+
+/// How the settings have messages read.
+#[must_use]
+pub fn options(settings: &Settings) -> Options {
+    let get = |name| settings::number_of(name).and_then(|number| settings.get(number));
+    Options {
+        accept_bad_checksum: get("syx.accept_bad_checksum") != Some(Value::Switch(false)),
+        out_of_range: match get("syx.out_of_range") {
+            Some(Value::Choice(0)) => OutOfRange::Clamp,
+            Some(Value::Choice(1)) => OutOfRange::Reject,
+            _ => OutOfRange::Keep,
+        },
+    }
+}
+
+/// How the settings have messages written.
+#[must_use]
+pub fn export(settings: &Settings) -> Export {
+    let get = |name| settings::number_of(name).and_then(|number| settings.get(number));
+    Export {
+        rounding: match get("syx.export_rounding") {
+            Some(Value::Choice(1)) => Rounding::Floor,
+            _ => Rounding::Nearest,
+        },
+        out_of_range: match get("syx.export_out_of_range") {
+            Some(Value::Choice(1)) => ExportOutOfRange::Clamp,
+            _ => ExportOutOfRange::Keep,
+        },
+    }
+}
 
 /// What a message has changed.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,6 +74,8 @@ pub enum Changed {
         /// The part.
         part: usize,
     },
+    /// The patch of a part has another name.
+    Name,
     /// Voices of the memory, or what goes with them.
     Memory,
     /// The master tune.
@@ -114,6 +148,9 @@ impl Sysex {
         if overlay.layer() == Layer::Voice {
             before.keep(&mut patch.supplement, &mut patch.fractional_scaling);
         }
+        if let Some(codes) = overlay.name(0) {
+            values.rename(part, codes);
+        }
         changed(Changed::Patch { part });
     }
 
@@ -124,8 +161,11 @@ impl Sysex {
         }
         let voices = overlay.layer() == Layer::Voice;
         let before = self.memory.follow(overlay.layer());
-        values.memory.lay(overlay.count(), voices, |place, patch| {
+        values.memory.lay(overlay.count(), voices, |place, patch, name| {
             overlay.lay(place, patch);
+            if let Some(codes) = overlay.name(place) {
+                *name = Naming::of(codes);
+            }
             if voices {
                 before.keep(&mut patch.supplement, &mut patch.fractional_scaling);
             }
@@ -145,6 +185,12 @@ impl Sysex {
         let (Some(companions), Some(taken)) = (self.parts.get_mut(part), values.parts.get_mut(part)) else {
             return;
         };
+        if let Some((place, code)) = change.character() {
+            *companions = Companions::default();
+            values.write_name(part, place, code);
+            changed(Changed::Name);
+            return;
+        }
         let before = numbers(taken);
         if !change.lay(taken) {
             return;

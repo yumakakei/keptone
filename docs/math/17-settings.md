@@ -85,5 +85,6 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `midi.mpe_lower` | 0 | ≥ 0 | DESIGN §7.5 |
 | `midi.mpe_upper` | 0 | ≥ 0 | DESIGN §7.5 |
 | `expression.notes` | 256 | ≥ 0 | DESIGN §7.3 |
+| `syx.report_bytes` | 262144 | ≥ 0 | DESIGN §5 |
 
 Previous: [16. Tests and tolerances](16-tests.md)

@@ -124,4 +124,7 @@ pub trait Output {
     /// A part has another patch, many of whose parameters have other values, which the host has
     /// to ask for.
     fn renewed(&mut self, sample: u32, part: usize);
+
+    /// A system-exclusive message that Keptone sends, from 0xF0 to 0xF7, to a group.
+    fn sysex(&mut self, sample: u32, group: u8, bytes: &[u8]);
 }

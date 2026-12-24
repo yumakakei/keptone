@@ -106,6 +106,7 @@ Keptone writes the members of each object in the order this document gives them,
 | 66 | `midi.mpe_lower` | an integer of at least 0 |
 | 67 | `midi.mpe_upper` | an integer of at least 0 |
 | 68 | `expression.notes` | an integer of at least 0 |
+| 69 | `syx.report_bytes` | an integer of at least 0 |
 
 ## 4. Tuning
 

@@ -14,6 +14,7 @@
 //! differs silently from MATH (DESIGN §16).
 
 use core::f64::consts::LOG2_10;
+use core::fmt;
 
 use keptone_math::{MinMax, exp2};
 use keptone_model::settings::{self, Settings, Value};
@@ -127,6 +128,21 @@ pub enum Refusal {
     /// designed: its memory cannot be had.
     Equaliser,
 }
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Setting { name, value } => write!(formatter, "the engine does not take {name} at {value:?}"),
+            Self::HostRate(rate) => write!(formatter, "the engine does not take the rate {rate}"),
+            Self::Memory => write!(formatter, "the memory for the voices cannot be had"),
+            Self::Decimators => write!(formatter, "the decimators cannot be made"),
+            Self::Equaliser => write!(formatter, "the equaliser cannot be designed"),
+            Self::Series => write!(formatter, "the table of the feedback's Kapteyn series cannot be made"),
+        }
+    }
+}
+
+impl core::error::Error for Refusal {}
 
 /// Where a voice's oscillators start when OSC KEY SYNC is off (MATH §2.5):
 /// `osc.free_phase_start`.

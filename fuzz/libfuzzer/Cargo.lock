@@ -77,6 +77,7 @@ version = "0.1.0"
 dependencies = [
  "keptone-engine",
  "keptone-model",
+ "keptone-rt",
 ]
 
 [[package]]
@@ -85,6 +86,10 @@ version = "0.1.0"
 
 [[package]]
 name = "keptone-model"
+version = "0.1.0"
+
+[[package]]
+name = "keptone-rt"
 version = "0.1.0"
 
 [[package]]

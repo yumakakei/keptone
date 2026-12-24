@@ -11,10 +11,10 @@
 
 use super::{
     BANK_BYTES, BANK_COUNT, BANK_FORMAT, CHANGE, Change, Channel, DUMP, Error, Findings, Group, NAME, Options,
-    PACKED_BYTES, PACKED_SUPPLEMENT_BYTES, ParameterChange, SCALING_BYTES, SUPPLEMENT_BYTES, SUPPLEMENT_COUNT,
-    SUPPLEMENT_FORMAT, SUPPLEMENTS_BYTES, SUPPLEMENTS_COUNT, SUPPLEMENTS_FORMAT, UNIVERSAL_FORMAT, UniversalKind,
-    VOICE_BYTES, VOICE_COUNT, VOICE_FORMAT, change_of, checksum_of, group_of, lay_scaling, lay_supplement, lay_voice,
-    opened, universal_kind, unpack, unpack_supplement,
+    PACKED_BYTES, PACKED_NAME, PACKED_SUPPLEMENT_BYTES, ParameterChange, SCALING_BYTES, SUPPLEMENT_BYTES,
+    SUPPLEMENT_COUNT, SUPPLEMENT_FORMAT, SUPPLEMENTS_BYTES, SUPPLEMENTS_COUNT, SUPPLEMENTS_FORMAT, UNIVERSAL_FORMAT,
+    UniversalKind, VOICE_BYTES, VOICE_COUNT, VOICE_FORMAT, change_of, checksum_of, group_of, lay_scaling,
+    lay_supplement, lay_voice, opened, universal_kind, unpack, unpack_supplement,
 };
 use crate::dx7ii::FractionalScaling;
 use crate::part::Part;
@@ -38,7 +38,8 @@ pub enum Layer {
 /// already: which allocates nothing, and takes a time in proportion to the message
 /// (docs/DESIGN.md §5).
 ///
-/// It has none of a voice's name, which is a text of its own, nor of what the reader reports.
+/// Laid over a patch, it leaves the voice its name, which is a text of its own
+/// ([`Overlay::name`]), and it says nothing of what the reader reports.
 #[derive(Debug, Clone, Copy)]
 pub struct Overlay<'a> {
     /// The channel that the message names.
@@ -174,6 +175,17 @@ impl<'a> Overlay<'a> {
         let _ = self.over(place, patch);
     }
 
+    /// The ten codes of the name of the voice at a place, from 0; none where it holds none there.
+    #[must_use]
+    pub fn name(&self, place: usize) -> Option<[u8; 10]> {
+        let codes = match self.data {
+            Data::Voice(steps) if place == 0 => steps.get(NAME..),
+            Data::Bank(data) => data.as_chunks::<PACKED_BYTES>().0.get(place)?.get(PACKED_NAME..),
+            _ => None,
+        };
+        codes?.try_into().ok()
+    }
+
     /// Lays the one at a place over a patch's, or says why the options refuse it.
     fn over(&self, place: usize, patch: &mut Patch) -> Result<(), Error> {
         let options = self.options;
@@ -226,18 +238,29 @@ impl ParameterChange {
 }
 
 impl Change {
+    /// The place of the voice's name whose character the change sets, from 0, with the
+    /// character's code; none for a change of anything else.
+    #[must_use]
+    pub fn character(self) -> Option<(usize, u8)> {
+        let Self::Voice(change) = self else {
+            return None;
+        };
+        let number = usize::from(change.parameter.number());
+        let place = number.checked_sub(NAME).filter(|_| number < VOICE_BYTES)?;
+        Some((place, change.step))
+    }
+
     /// Sets in a part what the change names of its voice, of its supplement or its fractional
     /// scaling, where it has them, or of its function data, which allocates nothing; and says
-    /// whether it did. A character of the voice's name it leaves, as [`Overlay::lay`] does.
+    /// whether it did. A character of the voice's name it leaves ([`Change::character`]).
     pub fn lay(self, part: &mut Part) -> bool {
         match self {
             Self::Voice(change) => {
-                let number = usize::from(change.parameter.number());
-                let named = (NAME..VOICE_BYTES).contains(&number);
-                if !named {
+                let names = self.character().is_some();
+                if !names {
                     part.patch.voice.keep_step(change.parameter, change.step);
                 }
-                !named
+                !names
             }
             Self::Function(change) => {
                 part.function.keep_step(change.parameter, change.step);
