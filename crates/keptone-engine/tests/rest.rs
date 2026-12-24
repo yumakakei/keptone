@@ -440,6 +440,39 @@ fn silence_without_filters_is_as_if_it_had_been_computed() {
 }
 
 #[test]
+fn an_engine_that_has_fallen_quiet_stays_so_until_a_note_comes() {
+    // Notes that end while they sound without a jump, since their operators are switched
+    // off, under an output that comes some samples after its voices without a filter to ring
+    // on: silences of every length up to more than twice those samples, which the engine
+    // passes over, leave nothing of the notes in the sums that it holds.
+    let plain = [("engine.oversampling", Value::Integer(1))];
+    let mut part = running(0);
+    for operator in &mut part.patch.voice.operators {
+        operator.on = false;
+    }
+    let mut settings = Settings::new();
+    for (name, value) in plain {
+        assert!(settings.set(settings::number_of(name).expect("a setting"), value));
+    }
+    let mut engine = Engine::new(&settings, RATE, core::slice::from_ref(&part)).expect("an engine");
+    let mut from = 0;
+    for length in 1..60 {
+        let notes = [(from + 3, on(0, 60)), (from + 20, off(0, 60))];
+        render(&mut engine, (&notes, &mut []), (from, from + 21), 21, false);
+        from += 21;
+        // Its output has yet to come to the note's end.
+        assert!(!engine.quiet(), "sample {from}");
+        render(&mut engine, (&[], &mut []), (from, from + 40), 40, false);
+        from += 40;
+        for _ in 0..20 {
+            assert!(engine.quiet(), "blocks of {length}, sample {from}");
+            render(&mut engine, (&[], &mut []), (from, from + length), length, false);
+            from += length;
+        }
+    }
+}
+
+#[test]
 fn silence_under_a_kernel_is_as_if_it_had_been_computed() {
     // The voices are evaluated some samples after they record, so that a slot
     // is awake until its evaluation has come to its end, which an end level at which a

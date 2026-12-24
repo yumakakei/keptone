@@ -1309,21 +1309,15 @@ impl PartState {
     /// decimators, which are set to 0 once it has been silent there for ⌈`engine.idle_s`·fₑ⌉
     /// samples, `idle`, at least one (§13.4).
     fn give(&mut self, now: Sum, at: Instant, delay: u64, idle: f64) -> Option<f64> {
-        let Self {
-            output,
-            sums,
-            residuals,
-            ..
-        } = self;
-        let evaluated = at.sample().checked_sub(delay);
         let mut now = now;
-        if let Some(slot) = place(sums.len(), at.sample()).and_then(|index| sums.get_mut(index)) {
-            *slot = now;
+        if self.hold(at.sample(), now) {
+            let evaluated = at.sample().checked_sub(delay);
             now = evaluated
-                .and_then(|sample| sums.get(place(sums.len(), sample)?))
+                .and_then(|sample| self.sum(sample))
                 .copied()
                 .unwrap_or(Sum::NONE);
         }
+        let Self { output, residuals, .. } = self;
         let sum = finite(now.value + residuals.take(at.sample()));
         let silent = now.silent && !residuals.pending(at.sample());
         output.silent = if silent { output.silent + 1.0 } else { 0.0 };
@@ -1333,6 +1327,13 @@ impl PartState {
             output.decimators.zero();
         }
         given
+    }
+
+    /// Puts its voices' sum at an engine sample among those that it holds, in the place
+    /// of the oldest; whether it holds any.
+    fn hold(&mut self, sample: u64, sum: Sum) -> bool {
+        let held = place(self.sums.len(), sample).and_then(|index| self.sums.get_mut(index));
+        held.map(|held| *held = sum).is_some()
     }
 
     /// Its voices' sum at one of the last instants that it holds, none where it
@@ -1955,8 +1956,13 @@ impl Engine {
     /// count of its samples ([`Engine::rests`]): M engine samples for each, after
     /// which its decimators' next input is the one that it was. Its parts' counts
     /// of silent samples stay where they are: what they would set to 0 holds 0
-    /// already.
+    /// already. Of the sums that its parts hold, only the oldest may be of voices that
+    /// sounded, whose place the first of these samples takes, as the output has come to
+    /// it.
     fn pass(&mut self, samples: usize) {
+        for part in &mut self.parts {
+            part.hold(self.sample, Sum::NONE);
+        }
         let samples = u64::try_from(samples).unwrap_or(u64::MAX);
         let factor = 1_u64.checked_shl(self.configuration.stages).unwrap_or(u64::MAX);
         self.host = self.host.saturating_add(samples);
