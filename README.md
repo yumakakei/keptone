@@ -29,7 +29,7 @@ English | [日本語](README.ja.md)
 
 ## Where it stands
 
-Milestones M0 to M4 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are done. The engine renders a patch's notes offline, through `keptone-tools render` (DESIGN §11.5); the plugin comes with M5.
+Milestones M0 to M5a of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are done. Keptone builds as a CLAP plugin ([below](#building-and-testing)), without an editor of its own so far, and `keptone-tools render` renders a patch's notes offline (DESIGN §11.5).
 
 - **M0**, the workspace: thirteen crates under the project's lints, the toolchains, the CI on Windows, Ubuntu and macOS, and the specification.
 - **M1**, `keptone-math`: the sine and cosine of a phase in turns, the exponential of base 2, sinc and its derivative, antiderivative antialiasing of the first and second orders, the solver of Kepler's equation and the tables of its Kapteyn series, tested against CORE-MATH's correctly rounded functions and against mpmath.
@@ -37,7 +37,9 @@ Milestones M0 to M4 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are done
 - **M3**, `keptone-engine`: the laws of pitch and phase, level, the operator and pitch envelopes, the LFO, the controllers, the portamento and feedback; voices; and the parts that take notes into them, poly or mono, and new patches while they play. Each law is tested against its exact value, and the voices' control values and output likewise at four sample rates, on each of the CI's systems.
 - **M4**, antialiasing: the engine runs at twice the host's rate by default, or at any power of two of it, and decimates each part's output; it band-limits every jump of a voice's output, of its slope or of its curvature that it finds; and an operator that only modulates itself takes a form free of aliasing where its loop gain allows. `keptone-tools alias` measures a render against a reference at 64 times the host's rate or more, and the CI checks every day that the metric of none of 56 renders of conformance patches has risen by more than 0.01 dB over its baseline, and that each patch's spectra at four sample rates agree within their bounds. Antiderivative antialiasing is written and tested as well, but the engine refuses it for now: it leaves a note further from the ideal than point samples wherever a modulator bends an operator's phase within a sample (DESIGN §15).
 
-M5 is under way: the plugin, a processor that knows no plugin format and its CLAP plugin, with the engine made real-time (DESIGN §16).
+- **M5a**, `keptone-host` and `keptone-clap`: a CLAP plugin that plays, and the processor behind it, which knows no plugin format. It takes notes by their identifiers, note expressions, MIDI 1.0, MIDI 2.0 and MPE, and the system-exclusive messages of voices; its parameters move by automation and by modulation, for a part or for a single note; and its state holds a memory of voices, from which program changes select. What it runs on the audio thread allocates nothing and waits for nothing: on every push the CI watches that with LLVM's RealtimeSanitizer, and has clap-validator validate the plugin on the three systems.
+
+M5b is under way: the performances and the system set-ups of the DX7's family, which become Keptone's parts and come back byte for byte (DESIGN §11.7).
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |
