@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Keptone. The SPDX lines name its copyright holder and its
+# license, in the machine-readable form of the REUSE specification: the GNU
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
+#
+# What libFuzzer may put into the inputs of the `midi` target (-dict): messages
+# of four bytes, a group's number and the message's three, of a manager's
+# channels and of a member's: a note, its release, a bend, a pressure and
+# controller 74 [MPE]; a registered parameter's selection, the bend's range's and
+# a zone's configuration's, with its data [MIDI-1.0]; a controller's second byte;
+# a program and its bank; the pedals; and the modes.
+
+note="\x00\x91\x3C\x40"
+release="\x00\x81\x3C\x40"
+bend="\x00\xE1\x00\x60"
+pressure="\x00\xD1\x50\x00"
+brightness="\x00\xB1\x4A\x30"
+key_pressure="\x00\xA0\x3C\x20"
+lower_registered="\x00\xB0\x65\x00"
+lower_range="\x00\xB0\x64\x00"
+lower_zone="\x00\xB0\x64\x06"
+lower_members="\x00\xB0\x06\x07"
+upper_registered="\x00\xBF\x65\x00"
+upper_zone="\x00\xBF\x64\x06"
+upper_members="\x00\xBF\x06\x0B"
+member_registered="\x00\xB1\x65\x00"
+member_range="\x00\xB1\x64\x00"
+member_semitones="\x00\xB1\x06\x18"
+member_hundredths="\x00\xB1\x26\x32"
+not_registered="\x00\xB0\x63\x00"
+wheel="\x00\xB0\x01\x40"
+wheel_second="\x00\xB0\x21\x40"
+bank="\x00\xB0\x00\x01"
+program="\x00\xC0\x05\x00"
+sustain="\x00\xB0\x40\x7F"
+choke="\x00\xB1\x78\x00"
+rest="\x00\xB1\x79\x00"
+notes_off="\x00\xB0\x7B\x00"
+mono="\x00\xB0\x7E\x01"

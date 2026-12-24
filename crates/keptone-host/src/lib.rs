@@ -12,6 +12,8 @@
 //! terms that belong to no format, over the engine. So far, in milestone M5 (docs/DESIGN.md
 //! §16):
 //!
+//! - [`midi`]: MIDI 1.0's messages and MPE's zones, as events of the engine's and changes of
+//!   the parts' parameters;
 //! - [`parameters`]: the parameters that a host sees, their identifiers, names, ranges and
 //!   texts, and what a value beyond its scale is to a host;
 //! - [`text`]: the numbers and the keys of those texts, written and read.
@@ -20,5 +22,6 @@
 //! panics (docs/DESIGN.md §9).
 #![forbid(unsafe_code)]
 
+pub mod midi;
 pub mod parameters;
 pub mod text;

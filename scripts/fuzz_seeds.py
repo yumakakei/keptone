@@ -34,7 +34,8 @@ cents, just intonation in ratios, ratios whose parts pass 64 bits, the three end
 mapping, keys left unmapped and a mapping's integers past 64 bits.
 fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and docs/MATH.md §17 alone:
 the state that Keptone starts in, a state of random values in three parts and a memory of three voices, and a state of
-one part (state_seeds). The script writes the same bytes every time.
+one part (state_seeds). fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number and the message's
+three, after four that say how the decoder starts (midi_seeds). The script writes the same bytes every time.
 """
 
 import sys
@@ -210,6 +211,7 @@ def main() -> int:
     write(SEEDS / "scl", scl_seeds())
     write(SEEDS / "kbm", kbm_seeds())
     write(SEEDS / "state", state_seeds())
+    write(SEEDS / "midi", midi_seeds())
     return 0
 
 
@@ -628,6 +630,36 @@ def state_seeds() -> dict[str, bytes]:
         "random.json": native_state.write(random_state(splitmix64(5))),
         "single.json": native_state.write(single),
     }
+
+
+def midi_seeds() -> dict[str, bytes]:
+    """The seeds of the midi target. Four bytes start each: the controllers that pressure and brightness move, 4 the
+    aftertouch and 2 the foot controller, and the member channels of the zones that the first group starts with; and
+    then four a message, its group and its three bytes. One has a channel's messages of every kind that Keptone reads:
+    notes, pressures, the controllers with their second bytes, the bend and its range, programs of banks, and the modes;
+    the other the zones that the examples of [MPE] configure, its example of a note's setup, and the note's
+    movements."""
+
+    def seed(members: tuple[int, int], group: int, messages: list[tuple[int, ...]]) -> bytes:
+        body = [byte for message in messages for byte in (group, *message, 0)[:4]]
+        return bytes((4, 2, *members, *body))
+
+    def registered(channel: int, number: int, *values: int) -> list[tuple[int, ...]]:
+        status = 0xB0 | channel
+        data = zip((6, 38), values, strict=False)
+        return [(status, 101, 0), (status, 100, number), *((status, control, value) for control, value in data)]
+
+    channel = [(0x92, 60, 100), (0xA2, 60, 40), (0xD2, 70), (0xE2, 1, 96)]
+    channel += [(0xB2, number, 90) for number in (1, 33, 2, 34, 4, 36, 5, 37, 7, 39, 11, 43, 64, 65)]
+    channel += [*registered(2, 0, 7, 50), (0xB2, 0, 1), (0xB2, 32, 3), (0xC2, 5)]
+    channel += [(0x82, 60, 64), (0x92, 61, 1), (0x92, 61, 0), *((0xB2, mode, 0) for mode in range(120, 128))]
+    zones: list[tuple[int, ...]] = []
+    for examples in ([(0, 15)], [(0, 7), (15, 0)], [(0, 7), (15, 7)], [(15, 15)], [(0, 7), (15, 11)], [(15, 14)]):
+        for manager, members in examples:
+            zones += registered(manager, 6, members)
+        zones += [(0xE2, 0x2B, 0x41), (0xB2, 0x4A, 0x40), (0xD2, 0x00), (0x92, 0x3C, 0x38), (0xD2, 90), (0xE2, 0, 80)]
+        zones += [*registered(2, 0, 24), (0xE0, 0, 0), (0x82, 0x3C, 0x00), (0xEF, 1, 1), (0xB2, 121, 0)]
+    return {"channel.bin": seed((0, 0), 1, channel), "zones.bin": seed((3, 0), 0, zones)}
 
 
 def random_state(numbers: Iterator[int]) -> dict:

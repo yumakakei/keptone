@@ -67,7 +67,9 @@
     "expression.pressure": "aftertouch",
     "expression.brightness": "foot-controller",
     "expression.vibrato": "modulation-wheel",
-    "expression.expression": "breath-controller"
+    "expression.expression": "breath-controller",
+    "midi.mpe_lower": 0,
+    "midi.mpe_upper": 0
   },
   "tuning": {
     "scale": null,

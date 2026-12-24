@@ -82,5 +82,7 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `expression.brightness` | foot-controller | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
 | `expression.vibrato` | modulation-wheel | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
 | `expression.expression` | breath-controller | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
+| `midi.mpe_lower` | 0 | ≥ 0 | DESIGN §7.5 |
+| `midi.mpe_upper` | 0 | ≥ 0 | DESIGN §7.5 |
 
 Previous: [16. Tests and tolerances](16-tests.md)

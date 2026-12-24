@@ -54,12 +54,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "keptone-engine"
+version = "0.1.0"
+dependencies = [
+ "keptone-math",
+ "keptone-model",
+]
+
+[[package]]
 name = "keptone-fuzz"
 version = "0.1.0"
 dependencies = [
+ "keptone-engine",
+ "keptone-host",
  "keptone-model",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "keptone-host"
+version = "0.1.0"
+dependencies = [
+ "keptone-engine",
+ "keptone-model",
+]
+
+[[package]]
+name = "keptone-math"
+version = "0.1.0"
 
 [[package]]
 name = "keptone-model"

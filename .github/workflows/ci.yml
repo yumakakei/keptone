@@ -28,10 +28,11 @@
 # checks with reuse lint, from Ubuntu's reuse package, that every file names its
 # copyright holder and license (REUSE.toml, LICENSES/).
 #
-# The fuzz job fuzzes each parser of keptone-model with libFuzzer for a minute,
-# on Ubuntu, from its seed inputs and the inputs that once made it fail
-# (ci/fuzz.sh): the targets, outside the workspace (fuzz/libfuzzer), are built
-# by a pinned nightly toolchain and cargo-fuzz with the address sanitizer. An
+# The fuzz job fuzzes each parser of keptone-model and each decoder of
+# keptone-host with libFuzzer for a minute, on Ubuntu, from its seed inputs and
+# the inputs that once made it fail (ci/fuzz.sh): the targets, outside the
+# workspace (fuzz/libfuzzer), are built by a pinned nightly toolchain and
+# cargo-fuzz with the address sanitizer. An
 # input that fails is kept as an artifact of the run. The long fuzzing, once a
 # day, is a workflow of its own (fuzz.yml).
 #

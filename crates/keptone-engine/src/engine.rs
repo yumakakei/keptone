@@ -92,7 +92,8 @@ pub enum Controller {
 
 impl Controller {
     /// Its index in the function data's order.
-    const fn index(self) -> usize {
+    #[must_use]
+    pub const fn index(self) -> usize {
         match self {
             Self::Wheel => 0,
             Self::Foot => 1,

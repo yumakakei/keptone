@@ -219,6 +219,27 @@ fn every_name_and_number() {
 }
 
 #[test]
+fn the_parameters_that_messages_set_have_their_names() {
+    for (parameter, name) in [
+        (PartParameter::POLYPHONY, "function.polyphony"),
+        (PartParameter::PITCH_BEND_RANGE, "function.pitch_bend_range"),
+        (PartParameter::PORTAMENTO_TIME, "function.portamento_time"),
+        (PartParameter::OMNI, "part.omni"),
+        (PartParameter::MODULATION_WHEEL, "controller.modulation_wheel"),
+        (PartParameter::FOOT_CONTROLLER, "controller.foot_controller"),
+        (PartParameter::BREATH_CONTROLLER, "controller.breath_controller"),
+        (PartParameter::AFTERTOUCH, "controller.aftertouch"),
+        (PartParameter::BEND, "controller.bend"),
+        (PartParameter::SUSTAIN, "controller.sustain"),
+        (PartParameter::PORTAMENTO, "controller.portamento"),
+        (PartParameter::VOLUME, "controller.volume"),
+        (PartParameter::EXPRESSION, "controller.expression"),
+    ] {
+        assert_eq!(parameter.name(), name);
+    }
+}
+
+#[test]
 fn the_layout_of_an_id() {
     let areas = [
         (Area::Setting, "setting"),

@@ -208,6 +208,65 @@ impl PartParameter {
     /// data, 50 of the supplement, 10 of its own and 9 of its controllers.
     pub const COUNT: usize = 242;
 
+    /// `function.polyphony`, which MIDI's mode messages set (docs/DESIGN.md §7.5), as
+    /// others set those below.
+    pub const POLYPHONY: Self = Self::of_function(0);
+
+    /// `function.pitch_bend_range`.
+    pub const PITCH_BEND_RANGE: Self = Self::of_function(1);
+
+    /// `function.portamento_time`.
+    pub const PORTAMENTO_TIME: Self = Self::of_function(5);
+
+    /// `part.omni`.
+    pub const OMNI: Self = Self {
+        area: Area::Part,
+        number: 1,
+    };
+
+    /// `controller.modulation_wheel`.
+    pub const MODULATION_WHEEL: Self = Self::of_controllers(0);
+
+    /// `controller.foot_controller`.
+    pub const FOOT_CONTROLLER: Self = Self::of_controllers(1);
+
+    /// `controller.breath_controller`.
+    pub const BREATH_CONTROLLER: Self = Self::of_controllers(2);
+
+    /// `controller.aftertouch`.
+    pub const AFTERTOUCH: Self = Self::of_controllers(3);
+
+    /// `controller.bend`.
+    pub const BEND: Self = Self::of_controllers(4);
+
+    /// `controller.sustain`.
+    pub const SUSTAIN: Self = Self::of_controllers(5);
+
+    /// `controller.portamento`.
+    pub const PORTAMENTO: Self = Self::of_controllers(6);
+
+    /// `controller.volume`.
+    pub const VOLUME: Self = Self::of_controllers(7);
+
+    /// `controller.expression`.
+    pub const EXPRESSION: Self = Self::of_controllers(8);
+
+    /// The function data's parameter of a number.
+    const fn of_function(number: u16) -> Self {
+        Self {
+            area: Area::Function,
+            number,
+        }
+    }
+
+    /// The parameter of a number of the controllers'.
+    const fn of_controllers(number: u16) -> Self {
+        Self {
+            area: Area::Controller,
+            number,
+        }
+    }
+
     /// The parameter of a number in an area, if the number names one.
     #[must_use]
     pub fn new(area: Area, number: u16) -> Option<Self> {

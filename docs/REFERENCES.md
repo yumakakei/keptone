@@ -139,11 +139,13 @@ Status tags:
 | RUST-ASM | The Rust Reference, *Inline assembly*. https://doc.rust-lang.org/reference/inline-assembly.html ; *Stabilizing naked functions* (Rust 1.88). https://blog.rust-lang.org/2025/07/03/stabilizing-naked-functions | spec | The assembly policy (DESIGN §10). |
 | CARGO-FUZZ | *Rust Fuzz Book* / cargo-fuzz (libFuzzer; nightly toolchain). https://rust-fuzz.github.io/book/ | method | Coverage-guided fuzzing of the parsers and the processor, in a crate outside the workspace. |
 
-## 6b. MIDI (MATH §7.1, §14)
+## 6b. MIDI (MATH §7.1, §14, DESIGN §7.5)
 
 | Key | Source | Status | What is taken |
 | --- | --- | --- | --- |
-| MIDI-CC-PROFILE | Association of Musical Electronics Industry and The MIDI Association, *MIDI-CI Profile: Default Control Change Mapping*, M2-113-UM, version 1.0 (26 November 2020). https://amei-music.github.io/midi2.0-docs/amei-pdf/M2-113-UM_1-0_Default_Control_Change_Mapping_Profile.pdf | spec | The recommended response to channel volume and expression, controllers 7 and 11: a gain of 40 log₁₀ of each one's share of 127, in decibels, the two added (its Appendix B.3 and B.5). |
+| MIDI-1.0 | MIDI Manufacturers Association, *MIDI 1.0 Detailed Specification*, document version 4.2.1 (revised February 1996), in *The Complete MIDI 1.0 Detailed Specification*, 96.1. https://midi.org/midi-1-0-detailed-specification | spec | The channel messages; the controllers of two bytes, the first of which sets the second to 0; the switches, on from 64; the channel mode messages; the bank and its programs; and the registered parameters. |
+| MPE | The MIDI Association, *MIDI Polyphonic Expression*, M1-100-UM, version 1.1 (14 April 2022). https://midi.org/mpe-midi-polyphonic-expression | spec | The zones, their configuration by registered parameter 6 and what becomes of the notes of the channels that they move, the bend's ranges, and what a member channel's messages do to its notes and until when. The examples of its appendix B are tests. |
+| MIDI-CC-PROFILE | Association of Musical Electronics Industry and The MIDI Association, *MIDI-CI Profile: Default Control Change Mapping*, M2-113-UM, version 1.0 (26 November 2020). https://amei-music.github.io/midi2.0-docs/amei-pdf/M2-113-UM_1-0_Default_Control_Change_Mapping_Profile.pdf | spec | The recommended response to channel volume and expression, controllers 7 and 11: a gain of 40 log₁₀ of each one's share of 127, in decibels, the two added (its Appendix B.3 and B.5); and what controller 121 sets each controller to (its Appendix A). |
 
 ## 6a. Rendering, GPU and editor design (DESIGN §8, UI.md)
 

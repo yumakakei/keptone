@@ -411,8 +411,8 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
                 }
             }
             // The series', the equaliser's, the flush's, the export's, the
-            // discontinuities', the positions' and the expressions' at their
-            // defaults, drawing nothing.
+            // discontinuities', the positions', the expressions' and MIDI's at
+            // their defaults, drawing nothing.
             "feedback.series_taper"
             | "feedback.series_blend"
             | "adaa.droop_eq_max_db"
@@ -425,7 +425,9 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             | "expression.pressure"
             | "expression.brightness"
             | "expression.vibrato"
-            | "expression.expression" => continue,
+            | "expression.expression"
+            | "midi.mpe_lower"
+            | "midi.mpe_upper" => continue,
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),

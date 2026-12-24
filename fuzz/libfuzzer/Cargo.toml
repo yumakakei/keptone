@@ -14,9 +14,10 @@
 # each crate here is taken. Cargo.lock pins each of them, and ci/fuzz.sh checks
 # that it is up to date.
 #
-# A target is one of the parsers of keptone-model, given what libFuzzer makes
-# up, and held to the property of that parser that the crate's mutation tests
-# check (crates/keptone-model/tests/properties/). The lints are the workspace's.
+# A target is one of the parsers of keptone-model or of the decoders of
+# keptone-host, given what libFuzzer makes up, and held to the property of it
+# that its crate's mutation tests check (tests/properties/ of each). The lints
+# are the workspace's.
 
 [package]
 name = "keptone-fuzz"
@@ -34,6 +35,8 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
+keptone-engine = { path = "../../crates/keptone-engine" }
+keptone-host = { path = "../../crates/keptone-host" }
 keptone-model = { path = "../../crates/keptone-model" }
 libfuzzer-sys = "=0.4.13"
 
@@ -47,6 +50,13 @@ bench = false
 [[bin]]
 name = "kbm"
 path = "fuzz_targets/kbm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "midi"
+path = "fuzz_targets/midi.rs"
 test = false
 doc = false
 bench = false

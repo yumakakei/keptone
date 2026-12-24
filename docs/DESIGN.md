@@ -236,7 +236,7 @@ LV2: not planned (CLAP and VST3 cover the Linux hosts in use). AAX: no. AUv3: on
 
 - Each of the four settings names the controller that its expression moves, one of the four or `none`; the positions that two of them give the same controller add.
 - Per-note pitch is a real number of semitones added to a note's pitch, or of keys added to its note before the tuning, as `tuning.modulation` says (MATH §2.1).
-- A part that receives an MPE zone takes the notes of all of its channels (§6.4).
+- A part that receives an MPE zone takes the notes of all of its channels (§6.4, §7.5).
 
 ### 7.4 Parameters
 
@@ -248,6 +248,34 @@ LV2: not planned (CLAP and VST3 cover the Linux hosts in use). AAX: no. AUv3: on
 - **What else changes a value**, MIDI, a system-exclusive message or the editor, the host is told: of one value, by an event at its sample, marked as not to be recorded where a message made it, since the host records the message already; of the many that a dump or a state brings, all at once, from the main thread.
 - Every parameter that is a number takes any finite binary64 (`keptone_model::voice::Value`, MATH §0.5): a value on the instrument's scale, between its steps, or beyond its ends, held as itself. The enumerations (the algorithm, the curves of keyboard scaling, the oscillator mode, the LFO's wave) and the switches take only the DX7's steps. The display shows the DX7 grid, and the scale is the range that the editor's controls and the host's parameters show. Exporting to `.syx` rounds by `syx.export_rounding = nearest | floor`, default `nearest` (a value halfway between two steps to the even one), and writes a number beyond its scale by `syx.export_out_of_range = keep | clamp`, default `keep`: under `keep` as far as the message's field holds it, which holds the scale and may hold more, as a byte of seven bits holds 0 to 127 of a rate's 0 to 99 and a packed voice's four bits 0 to 15 of the detune's 0 to 14, and beyond that as the largest step the field holds, so that a number read under `syx.out_of_range = keep` is written back as it was read (§11.2); under `clamp` as the scale's nearer end, so that a message holds only the steps of the instrument's scales, as an instrument that is sent it takes them. A value below 0 is written as 0 either way. The export warns when that loses information, as it does for an operator switched off, which no dump holds.
 - Parameter IDs are stable from Keptone's first release on (`keptone_model::id::ParameterId`). An ID is 32 bits: an area in bits 31 to 28 (the settings 0, the voice 1, the function data 2, the supplement 3, the part's own 4, the system set-up's 5, its controllers' 6), a part's index in bits 27 to 12, 0 where it belongs to none, and a number within the area in bits 11 to 0, so that a part's parameters keep their IDs whatever `part.count` is. The voice's numbers are the DX7's, 0 to 144 [DEXED-SYSEX], with the operators' switches at 155 to 160; the other areas number their parameters in the order of the model's fields, and the settings in the order of MATH §17. Each parameter has a name that never changes either, by which the native state writes it (§11.1): its area's and its place in the model, as `voice.op6.eg.rate.1`, `function.modulation_wheel.assign.pitch`, `part.lowest_key`, `controller.bend` and `system.master_tune`, and a setting's its own. From that release on, a number or a name once given is never given to another parameter. The host sees those of `part.count` parts, and rescans them after the restart that changing the count asks for (§5). They are documented in `docs/STATE-FORMAT.md`.
+
+### 7.5 MIDI
+
+`keptone_host::midi` decodes the messages of MIDI 1.0 [MIDI-1.0], and MPE's zones among its channels [MPE], on the audio thread, at their own sample, allocating nothing (§5). A message of a channel reaches the parts that receive it (§6.4). One that sets a parameter does what the host's own change of it does, and the host is told (§7.4).
+
+- **Resolution.** A value is taken with all that the standard gives it. A controller that a second one refines, 0 to 31 by 32 to 63, stands at $`\mathrm{min}(1, (m + l/128)/127)`$ for its two bytes $`m`$ and $`l`$, the second 0 again whenever the first comes [MIDI-1.0]: 127 is the far end from a sender of seven bits as from one of fourteen. The bend has 14 bits (MATH §2.4).
+- **What a message does:**
+
+| Message | What it does |
+| --- | --- |
+| note on, note off | starts a note, and releases the notes of the key; a velocity of 0 releases, and a release's own velocity says nothing, as on the DX7 |
+| a key's pressure | moves the own position of the key's notes that `expression.pressure` names (§7.3) |
+| the channel's pressure | moves the aftertouch of the parts |
+| the bend | moves the parts' bend |
+| controllers 1, 2 and 4 | the modulation wheel, the breath controller and the foot controller of the parts |
+| controller 5 | the function data's portamento time, 99 at the far end |
+| controllers 7 and 11 | the parts' volume and expression (MATH §14) |
+| controllers 64 and 65 | the sustain pedal and the portamento's foot switch, down from 64 on [MIDI-1.0] |
+| controllers 0 and 32, and a program change | the bank, which changes nothing by itself, and a program of it from the memory of voices, for the first part that is on and receives the channel (§11.2) |
+| controller 120 | chokes the channel's notes (MATH §13.3) |
+| controller 121 | puts to rest what the channel's messages move while it plays: the four controllers and the notes' own pressures, the bend, both pedals and the expression, but not the volume, the bank or the numbers of the function data [MIDI-CC-PROFILE] |
+| controllers 123 to 127 | release the channel's notes, which the sustain pedal holds as it holds any key; and 124 and 125 have a part take its own channel alone or every one, 126 and 127 have it play mono or poly, in the parts alone whose own channel it is |
+| registered parameter 0 | the function data's pitch bend range, in semitones and hundredths |
+| registered parameter 6 | an MPE zone |
+
+- **MPE.** Registered parameter 6 on the first channel or on the last makes a zone of the channels beside it, as many as it says, and takes them from the other zone where that has them; none ends the zone. The channel is the zone's manager, and what comes on it reaches the parts as on any other. A note of a member channel is one of the manager's channel, and what comes on the member channel moves its own notes alone: the bend, over a range of 48 semitones until registered parameter 0 on a member gives them all another, the pressure and controller 74, through `expression.pressure` and `expression.brightness`. A note takes what its channel has as it begins, and keeps what it had as its key comes up. The manager's and the member's bends add, and so do their positions of a controller (MATH §7.1). On the manager's channel, controller 74 moves the parts' position of the controller that `expression.brightness` names. Of the modes, a zone has 123 and 124, on its manager's channel for all of its notes and on a member's for that channel's own, and 120 on a member's: the standard has the others say nothing there. The channels that enter a zone or leave one have their notes choked and their controllers put to rest, and the zone's bend ranges are 2 and 48 semitones again.
+- **The zones that Keptone starts with** are the first group's, `midi.mpe_lower` and `midi.mpe_upper` member channels, none by default: a host that sends MPE without saying so needs them set.
+- **What is passed over**: the pan and the fine and coarse tuning of a channel until a part has laws for them (M9b), and every other controller, registered or not, which names nothing that Keptone has.
 
 ## 8. Editor (GUI) and rendering
 
