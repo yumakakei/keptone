@@ -11,11 +11,11 @@
 //!
 //! A [`Part`] holds what a part has of its own: whether it is on, the channels
 //! and the keys it takes, its note shift, its note limit and whether it
-//! alternates, its function data and its patch. Every value is typed, as a
-//! voice's are ([`crate::voice`]), and [`crate::id`] numbers and names
-//! the parameters. What else a part is to have, its detune, volume and pan
-//! among it, comes with the milestones that write its laws (docs/DESIGN.md
-//! §16).
+//! alternates, where its controllers stand, its function data and its patch.
+//! Every value is typed, as a voice's are ([`crate::voice`]), and
+//! [`crate::id`] numbers and names the parameters. What else a part is to
+//! have, its detune, volume and pan among it, comes with the milestones that
+//! write its laws (docs/DESIGN.md §16).
 
 use std::num::NonZeroU64;
 
@@ -65,7 +65,7 @@ impl KeyFilter {
 ///
 /// A shift may lie between the semitones, as a host's automation leaves it,
 /// and beyond the scale's ends. It is never NaN, never infinite and never −0,
-/// which [`NoteShift::new`] takes as 0, so that equal shifts have equal bits.
+/// which [`NoteShift::new`] takes as 0, so that equal shifts are written alike.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct NoteShift(f64);
 
@@ -85,6 +85,77 @@ impl NoteShift {
     pub const fn get(self) -> f64 {
         self.0
     }
+}
+
+/// Where a controller stands (docs/MATH.md §7.1, §14): from 0 at rest to 1 at its
+/// far end, the bend from −1 to 1 about its centre, or anywhere beyond, any finite
+/// binary64 (§0.5).
+///
+/// It is never NaN, never infinite and never −0, which [`Position::new`] takes as
+/// 0, so that equal positions are written alike.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Position(f64);
+
+impl Position {
+    /// A controller's at rest, and the bend's centre.
+    pub const REST: Self = Self(0.0);
+
+    /// A controller's far end.
+    pub const FULL: Self = Self(1.0);
+
+    /// The position, if it is a finite number.
+    #[must_use]
+    pub fn new(position: f64) -> Option<Self> {
+        // Adding +0 takes −0 to +0 and leaves every other number as it is.
+        position.is_finite().then_some(Self(position + 0.0))
+    }
+
+    /// The position.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// Where a part's controllers stand: what the messages of the channel that it receives
+/// move, and what a host moves as the part's own parameters (docs/DESIGN.md §7.4). The
+/// function data say what the four of the DX7 do to the sound (docs/MATH.md §7.1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Controllers {
+    /// The modulation wheel.
+    pub modulation_wheel: Position,
+    /// The foot controller.
+    pub foot_controller: Position,
+    /// The breath controller.
+    pub breath_controller: Position,
+    /// The aftertouch.
+    pub aftertouch: Position,
+    /// The bend, −1 at its lower end and 1 at its upper (docs/MATH.md §2.4).
+    pub bend: Position,
+    /// Whether the sustain pedal is down (§13.3).
+    pub sustain: bool,
+    /// Whether the portamento's foot switch is down (§7.3).
+    pub portamento: bool,
+    /// The channel's volume (§14), 1 its full one.
+    pub volume: Position,
+    /// The expression, which scales the volume (§14), 1 its full one.
+    pub expression: Position,
+}
+
+impl Controllers {
+    /// Every controller at rest: the pedals up, the bend at its centre, and the volume and
+    /// the expression, which rest at their far ends, there.
+    pub const REST: Self = Self {
+        modulation_wheel: Position::REST,
+        foot_controller: Position::REST,
+        breath_controller: Position::REST,
+        aftertouch: Position::REST,
+        bend: Position::REST,
+        sustain: false,
+        portamento: false,
+        volume: Position::FULL,
+        expression: Position::FULL,
+    };
 }
 
 /// A part's note limit, at most how many voices it holds (MATH §13.5): a whole
@@ -181,6 +252,8 @@ pub struct Part {
     /// Whether it takes its channel's notes in turn with the parts beside it
     /// that alternate as well (MATH §13.5) \[TX802-MANUAL\].
     pub alternate: bool,
+    /// Where its controllers stand.
+    pub controllers: Controllers,
     /// Its function data, whose place its patch's supplement takes where it
     /// has one and `part.function_source` says so (MATH §13.5).
     pub function: Function,
@@ -191,8 +264,9 @@ pub struct Part {
 impl Part {
     /// A part as it starts (MATH §13.5), on or off as `on` says: it receives
     /// every channel, takes every key without a shift, a filter or a note
-    /// limit, alternates with none, and plays the DX7's VOICE INIT
-    /// ([`Patch::init`]) with the function data of [`Function::initial`].
+    /// limit, alternates with none, has its controllers at rest, and plays the
+    /// DX7's VOICE INIT ([`Patch::init`]) with the function data of
+    /// [`Function::initial`].
     #[must_use]
     pub fn initial(on: bool) -> Self {
         Self {
@@ -206,6 +280,7 @@ impl Part {
             note_shift: NoteShift::NONE,
             note_limit: None,
             alternate: false,
+            controllers: Controllers::REST,
             function: Function::initial(),
             patch: Patch::init(),
         }

@@ -298,7 +298,7 @@ impl Settings {
 
     /// Sets the setting of a number to a value, if one has the number and it
     /// takes the value, and says whether it did; a number setting takes −0
-    /// as 0, so that equal values have equal bits.
+    /// as 0, so that equal values are written alike.
     pub fn set(&mut self, number: u16, value: Value) -> bool {
         let place = usize::from(number);
         let takes = SPECS.get(place).is_some_and(|spec| spec.takes(value));

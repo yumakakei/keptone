@@ -9,7 +9,7 @@
 
 //! SHA-256, as FIPS 180-4 gives it \[FIPS-180-4\]: the digest that the native
 //! state carries of each patch, of its members in the canonical form of RFC 8785
-//! (docs/STATE-FORMAT.md §7).
+//! (docs/STATE-FORMAT.md §9).
 //!
 //! The message is taken a block of 64 bytes at a time, each block's sixteen
 //! words big-endian, expanded to the 64 of its schedule and mixed into the

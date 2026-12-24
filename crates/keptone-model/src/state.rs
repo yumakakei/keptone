@@ -9,8 +9,9 @@
 //! The native state (docs/STATE-FORMAT.md): what Keptone saves of itself and
 //! reads back, a text in the subset of JSON that [`crate::json`] reads.
 //!
-//! A [`State`] holds every setting, the Scala files of the tuning, and the
-//! parts, as many as `part.count` says, each with its patch. [`write`](fn@write) writes
+//! A [`State`] holds every setting, the Scala files of the tuning, the system
+//! set-up, the parts, as many as `part.count` says, each with its patch, and the
+//! memory of voices from which program changes select. [`write`](fn@write) writes
 //! one as text, and [`read`] makes one of a text, or refuses the text whole
 //! and says where in it and why (docs/DESIGN.md §11.1). A state holds each
 //! value exactly, every number a binary64 written as the shortest text that
@@ -18,27 +19,30 @@
 //! that the state's version has and the text lacks, a value of another kind
 //! than its member's or one that its member does not take, as a number that
 //! is not finite, is refused, the text's line and column given. A number is
-//! taken beyond its instrument's scale as well (docs/MATH.md §0.5). What a later version adds, which this one does not know, is
-//! kept as it was read and written back after what it knows, at every level,
-//! so that a state passes through an older Keptone whole.
+//! taken beyond its instrument's scale as well (docs/MATH.md §0.5). What a
+//! later version adds, which this one does not know, is kept as it was read and
+//! written back after what it knows, at every level, so that a state passes
+//! through an older Keptone whole.
 //!
-//! Each part's patch carries the SHA-256 of its members, written in the
-//! canonical form of RFC 8785 \[RFC8785\]: those of the voice, the supplement
-//! and the fractional scaling, a later version's among them. A digest that is
-//! not theirs is reported as a [`Finding`], the state is read all the same,
-//! and it is written with theirs.
+//! Each patch, a part's or the memory's, carries the SHA-256 of its members,
+//! written in the canonical form of RFC 8785 \[RFC8785\]: those of the voice, the
+//! supplement and the fractional scaling, a later version's among them. A digest
+//! that is not theirs is reported as a [`Finding`], the state is read all the
+//! same, and it is written with theirs.
 
 use std::collections::HashSet;
 use std::fmt;
 
 use crate::dx7ii::{FractionalScaling, Offset};
-use crate::id::{Area, Kind, PartParameter};
+use crate::id::{Area, Kind, PartParameter, SystemParameter};
 use crate::json::{self, Number, Object, Value};
 use crate::part::Part;
+use crate::patch::Patch;
 use crate::scala::{self, Mapping, Scale};
 use crate::settings::{self, SPECS, Settings, Spec};
 use crate::sha256;
 use crate::supplement::Supplement;
+use crate::system::System;
 use crate::voice::{self, Name};
 
 /// The format's name, which a state gives as its member `format`.
@@ -52,14 +56,16 @@ pub const VERSION: u64 = 1;
 /// formula takes for the default.
 const AUTOMATIC: &str = "auto";
 
-/// The member of a part that holds its patch's digest.
+/// The member of a part, and of a voice of the memory, that holds its patch's
+/// digest.
 const DIGEST: &str = "patch.sha256";
 
-/// The member of a part that holds its voice's name.
+/// The member of a part, and of a voice of the memory, that holds the voice's
+/// name.
 const NAME: &str = "voice.name";
 
-/// How the names of a part's members that belong to its patch begin, in this
-/// version and in those to come: every such member is in the patch's digest,
+/// How the names of the members that belong to a patch begin, in this version
+/// and in those to come: every such member is in the patch's digest,
 /// but the digest itself.
 const OF_PATCH: [&str; 4] = ["voice.", "supplement.", "fractional_scaling.", "patch."];
 
@@ -67,7 +73,7 @@ const OF_PATCH: [&str; 4] = ["voice.", "supplement.", "fractional_scaling.", "pa
 const GROUPS: usize = 40;
 
 /// The members of a state that this build knows, in the order it writes them.
-const STATE_MEMBERS: [&str; 5] = ["format", "version", "settings", "tuning", "parts"];
+const STATE_MEMBERS: [&str; 7] = ["format", "version", "settings", "tuning", "system", "parts", "memory"];
 
 /// U+FEFF in UTF-8, the byte order mark, which [`write`](fn@write) never writes
 /// and [`read`] passes over at a text's start.
@@ -132,16 +138,48 @@ pub struct Tuning {
     pub keyboard_mapping: Option<ScalaFile<Mapping>>,
 }
 
-/// A state: every setting, the tuning's Scala files and the parts, as many as
-/// `part.count` says, and the members of a later version's it was read with.
+/// A voice of the memory, from which program changes select (docs/DESIGN.md
+/// §11.2): its patch, and the members of a later version's it was read with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stored {
+    /// The patch.
+    patch: Patch,
+    /// The members it was read with that this build does not know.
+    kept: Object,
+}
+
+impl Stored {
+    /// A patch, stored.
+    #[must_use]
+    pub fn new(patch: Patch) -> Self {
+        Self {
+            patch,
+            kept: Object::new(),
+        }
+    }
+
+    /// The patch.
+    #[must_use]
+    pub const fn patch(&self) -> &Patch {
+        &self.patch
+    }
+}
+
+/// A state: every setting, the tuning's Scala files, the system set-up, the
+/// parts, as many as `part.count` says, the memory of voices, and the members of
+/// a later version's it was read with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     /// Every setting.
     settings: Settings,
     /// The tuning's Scala files.
     pub tuning: Tuning,
+    /// The system set-up.
+    pub system: System,
     /// The parts.
     parts: Vec<Part>,
+    /// The memory of voices, as many as the user has put there.
+    pub memory: Vec<Stored>,
     /// The members it was read with that this build does not know.
     kept: Kept,
 }
@@ -157,14 +195,17 @@ struct Kept {
     settings: Object,
     /// The tuning's.
     tuning: Object,
+    /// The system set-up's.
+    system: Object,
     /// Each part's, one for each part.
     parts: Vec<Object>,
 }
 
 impl State {
     /// The state that Keptone starts in: every setting at its default, no
-    /// Scala file, and as many parts as `part.count` says, as they start, the
-    /// first on and the others off (docs/MATH.md §13.5).
+    /// Scala file, the system set-up as it starts, as many parts as `part.count`
+    /// says, as they start, the first on and the others off (docs/MATH.md §13.5),
+    /// and a memory of no voice.
     #[must_use]
     pub fn new() -> Self {
         let settings = Settings::new();
@@ -172,7 +213,9 @@ impl State {
         Self {
             settings,
             tuning: Tuning::default(),
+            system: System::initial(),
             parts: (0..count).map(|index| Part::initial(index == 0)).collect(),
+            memory: Vec::new(),
             kept: Kept {
                 parts: vec![Object::new(); count],
                 ..Kept::default()
@@ -220,6 +263,17 @@ impl State {
     pub fn parts_mut(&mut self) -> &mut [Part] {
         &mut self.parts
     }
+
+    /// Gives the part of an index another patch, if there is the part, and says whether
+    /// there is: what a later version's the patch before it was read with goes with it.
+    pub fn set_patch(&mut self, index: usize, patch: Patch) -> bool {
+        let (Some(part), Some(kept)) = (self.parts.get_mut(index), self.kept.parts.get_mut(index)) else {
+            return false;
+        };
+        part.patch = patch;
+        *kept = kept_of(kept, of_patch);
+        true
+    }
 }
 
 impl Default for State {
@@ -228,15 +282,24 @@ impl Default for State {
     }
 }
 
+/// Whose patch a finding is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// A part's, by its index, 0 for the first.
+    Part(usize),
+    /// The memory's, by its place there, 0 for the first.
+    Memory(usize),
+}
+
 /// What reading a state found that it read all the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finding {
-    /// A part's patch gave a digest that its members do not have. The state
-    /// is written with the one they have.
+    /// A patch gave a digest that its members do not have. The state is written
+    /// with the one they have.
     Digest {
-        /// The part's index, 0 for the first.
-        part: usize,
-        /// What the part gave.
+        /// Whose patch it is.
+        place: Place,
+        /// What it gave.
         found: String,
         /// The digest its patch's members have.
         computed: String,
@@ -323,6 +386,7 @@ pub fn read(bytes: &[u8], max_depth: usize) -> Result<(State, Vec<Finding>), Err
     }
     let (settings, kept_settings) = read_settings(&reader, &reader.member(state, "", "settings")?)?;
     let (tuning, kept_tuning) = read_tuning(&reader, &reader.member(state, "", "tuning")?)?;
+    let (system, kept_system) = read_system(&reader, &reader.member(state, "", "system")?)?;
     let names = Names::new();
     let parts = read_parts(
         &reader,
@@ -330,28 +394,34 @@ pub fn read(bytes: &[u8], max_depth: usize) -> Result<(State, Vec<Finding>), Err
         part_count(&settings),
         &names,
     )?;
+    let mut findings = parts.findings;
+    let memory = read_memory(&reader, &reader.member(state, "", "memory")?, &names, &mut findings)?;
     let kept = Kept {
         state: kept_of(state, |name| STATE_MEMBERS.contains(&name)),
         settings: kept_settings,
         tuning: kept_tuning,
+        system: kept_system,
         parts: parts.kept,
     };
     Ok((
         State {
             settings,
             tuning,
+            system,
             parts: parts.parts,
+            memory,
             kept,
         },
-        parts.findings,
+        findings,
     ))
 }
 
 /// A state as text (docs/STATE-FORMAT.md): an object of its format, its
-/// version, its settings, its tuning and its parts, each object's members as
-/// this build knows them and then those of a later version's, a member to a
-/// line; every number as [`json::Number::from_f64`] writes it, and each part's
-/// patch with the digest of its members.
+/// version, its settings, its tuning, its system set-up, its parts and its memory
+/// of voices, each object's members as this build knows them and then those of a
+/// later version's, a member to a line; every number as
+/// [`json::Number::from_f64`] writes it, and each patch with the digest of its
+/// members.
 #[must_use]
 pub fn write(state: &State) -> String {
     let names = Names::new();
@@ -381,23 +451,47 @@ pub fn write(state: &State) -> String {
             .map_or(Value::Null, |file| text(file.text())),
     );
     extend(&mut tuning, &state.kept.tuning);
+    let mut system = Object::new();
+    for parameter in SystemParameter::all() {
+        system.push(
+            parameter.name(),
+            parameter_value(parameter.kind(), state.system.value(parameter)),
+        );
+    }
+    extend(&mut system, &state.kept.system);
     let parts = state
         .parts
         .iter()
         .zip(&state.kept.parts)
         .map(|(part, kept)| Value::Object(part_object(part, kept, &names)))
         .collect();
+    let memory = state
+        .memory
+        .iter()
+        .map(|stored| {
+            let part = Part {
+                patch: stored.patch.clone(),
+                ..Part::initial(false)
+            };
+            let mut object = Object::new();
+            push_patch(&mut object, &part, &stored.kept, &names);
+            Value::Object(object)
+        })
+        .collect();
     let mut object = Object::new();
     object.push(STATE_MEMBERS[0], text(FORMAT));
     object.push(STATE_MEMBERS[1], Value::Number(Number::from_u64(VERSION)));
     object.push(STATE_MEMBERS[2], Value::Object(settings));
     object.push(STATE_MEMBERS[3], Value::Object(tuning));
-    object.push(STATE_MEMBERS[4], Value::Array(parts));
+    object.push(STATE_MEMBERS[4], Value::Object(system));
+    object.push(STATE_MEMBERS[5], Value::Array(parts));
+    object.push(STATE_MEMBERS[6], Value::Array(memory));
     extend(&mut object, &state.kept.state);
     json::write(&Value::Object(object))
 }
 
-/// The names of a part's members that this build knows.
+/// The names of a part's members, a voice of the memory's among them, that this
+/// build knows.
 struct Names {
     /// Each parameter's, in the order of their IDs.
     parameters: Vec<(PartParameter, String)>,
@@ -441,7 +535,18 @@ impl Names {
             .iter()
             .filter(move |(parameter, _)| parameter.area() == area)
     }
+
+    /// Whether this build knows a member of a voice of the memory by its name.
+    fn of_a_patch(&self, name: &str) -> bool {
+        self.known.contains(name) && (name == DIGEST || of_patch(name))
+    }
 }
+
+/// What is wrong with a number out of its parameter's kind.
+const NOT_TAKEN: &str = "a number that the parameter does not take";
+
+/// What is wrong with a value in the place of an array.
+const NOT_AN_ARRAY: &str = "a value that is not an array";
 
 /// What reads a state's text: the text, for the lines and columns of what it
 /// refuses.
@@ -525,6 +630,21 @@ fn read_tuning(reader: &Reader<'_>, member: &Member<'_>) -> Result<(Tuning, Obje
     Ok((tuning, kept_of(object, |name| TUNING_MEMBERS.contains(&name))))
 }
 
+/// The system set-up of its member, and what of the member's it does not know.
+fn read_system(reader: &Reader<'_>, member: &Member<'_>) -> Result<(System, Object), Error> {
+    let object = reader.object(member)?;
+    let mut system = System::initial();
+    for parameter in SystemParameter::all() {
+        let value = reader.member(object, &member.pointer, &parameter.name())?;
+        let number = parameter_of(parameter.kind(), value.value).map_err(|message| reader.refuse(&value, message))?;
+        if !system.set_value(parameter, number) {
+            return Err(reader.refuse(&value, NOT_TAKEN));
+        }
+    }
+    let kept = kept_of(object, |name| SystemParameter::of_name(name).is_some());
+    Ok((system, kept))
+}
+
 /// The Scala file of a member, its text read as `read` reads it, or none
 /// where the member is null.
 fn scala_file<T>(
@@ -544,6 +664,29 @@ fn scala_file<T>(
     }
 }
 
+/// An object of the state whose members a reader reads, and its place there.
+#[derive(Clone, Copy)]
+struct Held<'a> {
+    /// What reads the text.
+    reader: &'a Reader<'a>,
+    /// The object.
+    object: &'a Object,
+    /// Its place in the state, as a JSON Pointer.
+    at: &'a str,
+}
+
+impl<'a> Held<'a> {
+    /// A member of the object, which it must have.
+    fn member(&self, name: &str) -> Result<Member<'a>, Error> {
+        self.reader.member(self.object, self.at, name)
+    }
+
+    /// Whether the object has a member of a name.
+    fn has(&self, name: &str) -> bool {
+        self.object.get(name).is_some()
+    }
+}
+
 /// What the parts of a state read as: the parts, what of each part's members
 /// this build does not know, and what was found.
 struct PartsRead {
@@ -560,7 +703,7 @@ fn read_parts(reader: &Reader<'_>, member: &Member<'_>, count: usize, names: &Na
     let values = member
         .value
         .as_array()
-        .ok_or_else(|| reader.refuse(member, "a value that is not an array"))?;
+        .ok_or_else(|| reader.refuse(member, NOT_AN_ARRAY))?;
     if values.len() != count {
         return Err(reader.refuse(member, "a count of parts other than part.count"));
     }
@@ -574,101 +717,128 @@ fn read_parts(reader: &Reader<'_>, member: &Member<'_>, count: usize, names: &Na
         let object = value
             .as_object()
             .ok_or_else(|| reader.error(member.offset, at.clone(), "a part that is not an object"))?;
-        let (part, digest) = read_part(reader, object, &at, names)?;
-        if let Some((found, computed)) = digest {
-            read.findings.push(Finding::Digest {
-                part: index,
-                found,
-                computed,
-            });
+        let held = Held {
+            reader,
+            object,
+            at: &at,
+        };
+        let mut part = Part::initial(false);
+        for area in [Area::Part, Area::Controller, Area::Function] {
+            for (parameter, name) in names.of(area) {
+                read_parameter(held, &mut part, *parameter, name)?;
+            }
         }
+        let digest = read_patch(held, &mut part, names)?;
+        read.findings.extend(finding(Place::Part(index), digest));
         read.parts.push(part);
         read.kept.push(kept_of(object, |name| names.known.contains(name)));
     }
     Ok(read)
 }
 
-/// A part of its object at a place in the state, and the digest it gave and
-/// the one its patch's members have, where the two differ.
-fn read_part(
+/// The memory of voices of its member, what was found added to the findings.
+fn read_memory(
     reader: &Reader<'_>,
-    object: &Object,
-    at: &str,
+    member: &Member<'_>,
     names: &Names,
-) -> Result<(Part, Option<(String, String)>), Error> {
-    let mut part = Part::initial(false);
-    for area in [Area::Part, Area::Function, Area::Voice] {
-        for (parameter, name) in names.of(area) {
-            read_parameter(reader, object, at, &mut part, *parameter, name)?;
-        }
+    findings: &mut Vec<Finding>,
+) -> Result<Vec<Stored>, Error> {
+    let values = member
+        .value
+        .as_array()
+        .ok_or_else(|| reader.refuse(member, NOT_AN_ARRAY))?;
+    let mut memory = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        let at = format!("{}/{index}", member.pointer);
+        let object = value
+            .as_object()
+            .ok_or_else(|| reader.error(member.offset, at.clone(), "a voice that is not an object"))?;
+        let held = Held {
+            reader,
+            object,
+            at: &at,
+        };
+        // Its members are a part's of the same names.
+        let mut part = Part::initial(false);
+        let digest = read_patch(held, &mut part, names)?;
+        findings.extend(finding(Place::Memory(index), digest));
+        memory.push(Stored {
+            patch: part.patch,
+            kept: kept_of(object, |name| names.of_a_patch(name)),
+        });
     }
-    let name = reader.member(object, at, NAME)?;
+    Ok(memory)
+}
+
+/// What there is to say of a patch's digest, of the one that it gave and the one that its
+/// members have where the two differ.
+fn finding(place: Place, digest: Option<(String, String)>) -> Option<Finding> {
+    digest.map(|(found, computed)| Finding::Digest { place, found, computed })
+}
+
+/// Reads the patch of an object into a part, and gives the digest that it gave and the one
+/// that its members have, where the two differ.
+fn read_patch(held: Held<'_>, part: &mut Part, names: &Names) -> Result<Option<(String, String)>, Error> {
+    for (parameter, name) in names.of(Area::Voice) {
+        read_parameter(held, part, *parameter, name)?;
+    }
+    let name = held.member(NAME)?;
     part.patch.voice.name = name
         .value
         .as_str()
         .map(|text| Name::new(text.to_owned()))
-        .ok_or_else(|| reader.refuse(&name, "a name that is not a string"))?;
+        .ok_or_else(|| held.reader.refuse(&name, "a name that is not a string"))?;
     // A supplement or a fractional scaling is there where any of its members
     // is, and then each of them must be.
-    if names.of(Area::Supplement).any(|(_, name)| object.get(name).is_some()) {
+    if names.of(Area::Supplement).any(|(_, name)| held.has(name)) {
         part.patch.supplement = Some(Supplement::zero());
         for (parameter, name) in names.of(Area::Supplement) {
-            read_parameter(reader, object, at, &mut part, *parameter, name)?;
+            read_parameter(held, part, *parameter, name)?;
         }
     }
-    let scaling = names
-        .scalings
-        .iter()
-        .any(|(offset, levels)| object.get(offset).is_some() || object.get(levels).is_some());
-    if scaling {
-        part.patch.fractional_scaling = Some(read_scaling(reader, object, at, names)?);
+    let mut scalings = names.scalings.iter();
+    if scalings.any(|(offset, levels)| held.has(offset) || held.has(levels)) {
+        part.patch.fractional_scaling = Some(read_scaling(held, names)?);
     }
-    let digest = reader.member(object, at, DIGEST)?;
+    let digest = held.member(DIGEST)?;
     let found = digest
         .value
         .as_str()
-        .ok_or_else(|| reader.refuse(&digest, "a digest that is not a string"))?;
-    let computed = digest_of(object.iter());
-    Ok((part, (found != computed).then(|| (found.to_owned(), computed))))
+        .ok_or_else(|| held.reader.refuse(&digest, "a digest that is not a string"))?;
+    let computed = digest_of(held.object.iter());
+    Ok((found != computed).then(|| (found.to_owned(), computed)))
 }
 
 /// Sets a parameter of a part to its member's value.
-fn read_parameter(
-    reader: &Reader<'_>,
-    object: &Object,
-    at: &str,
-    part: &mut Part,
-    parameter: PartParameter,
-    name: &str,
-) -> Result<(), Error> {
-    let member = reader.member(object, at, name)?;
-    let value = parameter_of(parameter.kind(), member.value).map_err(|message| reader.refuse(&member, message))?;
+fn read_parameter(held: Held<'_>, part: &mut Part, parameter: PartParameter, name: &str) -> Result<(), Error> {
+    let member = held.member(name)?;
+    let value = parameter_of(parameter.kind(), member.value).map_err(|message| held.reader.refuse(&member, message))?;
     if part.set_value(parameter, value) {
         Ok(())
     } else {
-        Err(reader.refuse(&member, "a number that the parameter does not take"))
+        Err(held.reader.refuse(&member, NOT_TAKEN))
     }
 }
 
-/// The fractional scaling of a part's members.
-fn read_scaling(reader: &Reader<'_>, object: &Object, at: &str, names: &Names) -> Result<FractionalScaling, Error> {
+/// The fractional scaling of a patch's members.
+fn read_scaling(held: Held<'_>, names: &Names) -> Result<FractionalScaling, Error> {
     let mut scaling = FractionalScaling::zero();
     for (operator, (offset_name, levels_name)) in scaling.operators.iter_mut().zip(&names.scalings) {
-        let offset = reader.member(object, at, offset_name)?;
+        let offset = held.member(offset_name)?;
         operator.offset = offset
             .value
             .as_f64()
             .and_then(Offset::new)
-            .ok_or_else(|| reader.refuse(&offset, "an offset that is not a finite number"))?;
-        let levels = reader.member(object, at, levels_name)?;
+            .ok_or_else(|| held.reader.refuse(&offset, "an offset that is not a finite number"))?;
+        let levels = held.member(levels_name)?;
         let values = levels
             .value
             .as_array()
             .filter(|values| values.len() == GROUPS)
-            .ok_or_else(|| reader.refuse(&levels, "a value that is not an array of 40 levels"))?;
+            .ok_or_else(|| held.reader.refuse(&levels, "a value that is not an array of 40 levels"))?;
         for ((level, value), group) in operator.levels.iter_mut().zip(values).zip(0_usize..) {
             *level = value.as_f64().and_then(voice::Value::new).ok_or_else(|| {
-                reader.error(
+                held.reader.error(
                     levels.offset,
                     format!("{}/{group}", levels.pointer),
                     "a level that is not a finite number",
@@ -696,23 +866,35 @@ fn extend(object: &mut Object, kept: &Object) {
     }
 }
 
-/// A part as an object: what it has of its own, its function data, its
-/// patch's voice, the voice's name, its supplement and its fractional
-/// scaling where it has them, the patch's digest, and then what of a later
-/// version's it was read with.
+/// A part as an object: what it has of its own, where its controllers stand, its
+/// function data, its patch ([`push_patch`]), and then what of a later version's it
+/// was read with.
 fn part_object(part: &Part, kept: &Object, names: &Names) -> Object {
     let mut object = Object::new();
-    for area in [Area::Part, Area::Function, Area::Voice, Area::Supplement] {
-        for (parameter, name) in names.of(area) {
-            // A supplement's parameters have values where the patch has one.
-            if let Some(value) = part.value(*parameter) {
-                object.push(name.clone(), parameter_value(parameter.kind(), value));
-            }
-        }
-        if area == Area::Voice {
-            object.push(NAME, Value::String(part.patch.voice.name.as_str().to_owned()));
+    for area in [Area::Part, Area::Controller, Area::Function] {
+        push_parameters(&mut object, part, area, names);
+    }
+    push_patch(&mut object, part, kept, names);
+    object
+}
+
+/// Adds a part's parameters of an area to an object, the supplement's where its
+/// patch has one.
+fn push_parameters(object: &mut Object, part: &Part, area: Area, names: &Names) {
+    for (parameter, name) in names.of(area) {
+        if let Some(value) = part.value(*parameter) {
+            object.push(name.clone(), parameter_value(parameter.kind(), value));
         }
     }
+}
+
+/// Adds a part's patch to an object: its voice, the voice's name, its supplement and
+/// its fractional scaling where it has them, its digest, and then the members of a
+/// later version's that are kept.
+fn push_patch(object: &mut Object, part: &Part, kept: &Object, names: &Names) {
+    push_parameters(object, part, Area::Voice, names);
+    object.push(NAME, Value::String(part.patch.voice.name.as_str().to_owned()));
+    push_parameters(object, part, Area::Supplement, names);
     if let Some(scaling) = &part.patch.fractional_scaling {
         for (operator, (offset, levels)) in scaling.operators.iter().zip(&names.scalings) {
             object.push(offset.clone(), number(operator.offset.get()));
@@ -722,11 +904,10 @@ fn part_object(part: &Part, kept: &Object, names: &Names) -> Object {
     }
     let digest = digest_of(object.iter().chain(kept.iter()));
     object.push(DIGEST, Value::String(digest));
-    extend(&mut object, kept);
-    object
+    extend(object, kept);
 }
 
-/// The digest of a patch whose part has these members: the SHA-256, in
+/// The digest of a patch of an object that has these members: the SHA-256, in
 /// lowercase hexadecimal, of an object of the members that belong to the
 /// patch, written in RFC 8785's canonical form ([`json::write_canonical`]).
 fn digest_of<'a>(members: impl Iterator<Item = (&'a str, &'a Value)>) -> String {
@@ -738,7 +919,7 @@ fn digest_of<'a>(members: impl Iterator<Item = (&'a str, &'a Value)>) -> String 
     sha256::hex(&sha256::digest(canonical.as_bytes()))
 }
 
-/// Whether a member of a part belongs to its patch, and so to its digest.
+/// Whether a member belongs to its object's patch, and so to the patch's digest.
 fn of_patch(name: &str) -> bool {
     name != DIGEST && OF_PATCH.iter().any(|beginning| name.starts_with(beginning))
 }

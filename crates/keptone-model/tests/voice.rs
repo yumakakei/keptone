@@ -69,7 +69,7 @@ fn values_are_any_finite_numbers() {
         let bits = Value::<99>::new(value).map(|value| value.get().to_bits());
         assert_eq!(bits, Some(value.to_bits()), "{value}");
     }
-    // −0 is taken as +0, so that equal values have equal bits.
+    // −0 is taken as +0, so that equal values are written alike.
     assert_eq!(Value::<99>::new(-0.0).map(|value| value.get().to_bits()), Some(0));
     for not_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(Value::<99>::new(not_finite).is_none(), "{not_finite}");

@@ -37,8 +37,8 @@ use std::fmt;
 /// It may lie beyond the scale's ends as well, below 0 or above `MAX`, where
 /// the user takes it, whatever it means there; a dump holds it as the step
 /// that [`Value::step`] gives. A value is never NaN and never infinite. Nor is
-/// it ever −0, which [`Value::new`] takes as 0, so that equal values have
-/// equal bits.
+/// it ever −0, which [`Value::new`] takes as 0, so that equal values are
+/// written alike.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct Value<const MAX: u8>(f64);
 

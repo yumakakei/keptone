@@ -5,19 +5,21 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # The native state
 
-This document specifies the native state: what Keptone saves of itself, in a host's project or in a file, and reads back (DESIGN §11.1). `keptone_model::state` reads and writes it. It is Keptone's own format, binary64 throughout; the data of the DX7's family are formats of compatibility (DESIGN §11.2). The names of its members and the numbers of its parameters, which their IDs hold (§6), are fixed from Keptone's first release on: from then, none is given to another parameter or taken back, and what comes later takes names and numbers not yet given.
+This document specifies the native state: what Keptone saves of itself, in a host's project or in a file, and reads back (DESIGN §11.1). `keptone_model::state` reads and writes it. It is Keptone's own format, binary64 throughout; the data of the DX7's family are formats of compatibility (DESIGN §11.2). The names of its members and the numbers of its parameters, which their IDs hold (§8), are fixed from Keptone's first release on: from then, none is given to another parameter or taken back, and what comes later takes names and numbers not yet given.
 
 ## 1. The text
 
-A state is a JSON text [RFC8259] in UTF-8, which a writer writes without a byte order mark and in which a reader passes over one at the text's start, as RFC 8259 §8.1 lets it, counting lines and columns from after it; it is of the subset that `keptone_model::json` reads: no name given twice in an object, and arrays and objects nested no deeper than `json.max_depth` (MATH §17), 64 by default; a state nests four deep. It is an object of five members:
+A state is a JSON text [RFC8259] in UTF-8, which a writer writes without a byte order mark and in which a reader passes over one at the text's start, as RFC 8259 §8.1 lets it, counting lines and columns from after it; it is of the subset that `keptone_model::json` reads: no name given twice in an object, and arrays and objects nested no deeper than `json.max_depth` (MATH §17), 64 by default; a state nests four deep. It is an object of seven members:
 
 | Member | Value |
 | --- | --- |
 | `format` | `"keptone-state"` |
-| `version` | the version of the format, an integer above 0; this document's is 1 (§8) |
+| `version` | the version of the format, an integer above 0; this document's is 1 (§10) |
 | `settings` | an object of every setting (§3) |
 | `tuning` | an object of the tuning's Scala files (§4) |
+| `system` | an object of the system set-up (§6) |
 | `parts` | an array of the parts, as many as `part.count` says (§5) |
+| `memory` | an array of the memory's voices, as many as the user has put there (§7) |
 
 Keptone writes the members of each object in the order this document gives them, each on a line of its own and indented two spaces a level; an array that holds nothing but numbers, strings, `true`, `false` and `null` on one line, a comma and a space between its values; and a line feed at the end. A reader takes the members in any order, with any white space that JSON allows.
 
@@ -31,7 +33,7 @@ Keptone writes the members of each object in the order this document gives them,
 
 ## 3. Settings
 
-`settings` holds every setting of MATH §17 by its name, in the order of MATH's table, which gives each one's default. A setting's number is its place in that table, and its ID's (§6). `output.passband_hz` holds `"auto"` for its default, which MATH gives as a formula of the host's rate.
+`settings` holds every setting of MATH §17 by its name, in the order of MATH's table, which gives each one's default. A setting's number is its place in that table, and its ID's (§8). `output.passband_hz` holds `"auto"` for its default, which MATH gives as a formula of the host's rate.
 
 | Number | Name | Written as |
 | --- | --- | --- |
@@ -108,7 +110,7 @@ Keptone writes the members of each object in the order this document gives them,
 
 ## 5. Parts
 
-Each part (MATH §13.5) is an object of its members in this order: what the part has of its own (§5.5), its function data (§5.2), its patch's voice and the voice's name (§5.1), the patch's supplement (§5.3) and its fractional scaling (§5.4) where it has them, and the patch's digest (§7). A part has every member below, but the supplement's and the fractional scaling's where its patch has none. "As a part starts" gives the member's value in the state that Keptone starts in (MATH §13.5), where the first part is on and the others are off. A parameter's number is its number in its area, and its ID's (§6).
+Each part (MATH §13.5) is an object of its members in this order: what the part has of its own (§5.5), where its controllers stand (§5.6), its function data (§5.2), its patch's voice and the voice's name (§5.1), the patch's supplement (§5.3) and its fractional scaling (§5.4) where it has them, and the patch's digest (§9). A part has every member below, but the supplement's and the fractional scaling's where its patch has none. "As a part starts" gives the member's value in the state that Keptone starts in (MATH §13.5), where the first part is on and the others are off. A parameter's number is its number in its area, and its ID's (§8).
 
 ### 5.1 The voice
 
@@ -277,19 +279,49 @@ The area of what a part has of its own is 4. `part.note_limit` is a count of voi
 | 8 | `part.note_limit` | integers 0 to 18446744073709549568 that binary64 holds | 0 |
 | 9 | `part.alternate` | `true`, `false` | `false` |
 
-## 6. IDs
+### 5.6 Where a part's controllers stand
 
-A host knows each parameter by an ID of 32 bits (DESIGN §7.4, `keptone_model::id::ParameterId`): its area in bits 31 to 28, the index of its part in bits 27 to 12, 0 for the first part and for what belongs to none, and its number in bits 11 to 0. The settings' area is 0, the voice's 1, the function data's 2, the supplement's 3, that of what a part has of its own 4 and the system set-up's 5. So `tuning.a4_hz` is `0x00000000`, and `voice.op6.eg.rate.1` of the second part `0x10001000`.
+The area of the controllers is 6. They are what the messages of the part's channel move while it plays, and a host as the part's parameters (DESIGN §7.4): the four of the DX7, whose effect the function data say (MATH §7.1), and the aftertouch among them, from 0 at rest to 1 at the far end; the bend, about its centre (MATH §2.4); the pedals; and the channel's volume and its expression, 1 the full one (MATH §14).
 
-## 7. The patch's digest
+| Number | Name | Values | As a part starts |
+| --- | --- | --- | --- |
+| 0 | `controller.modulation_wheel` | 0 to 1 | 0 |
+| 1 | `controller.foot_controller` | 0 to 1 | 0 |
+| 2 | `controller.breath_controller` | 0 to 1 | 0 |
+| 3 | `controller.aftertouch` | 0 to 1 | 0 |
+| 4 | `controller.bend` | −1 to 1 | 0 |
+| 5 | `controller.sustain` | `true`, `false` | `false` |
+| 6 | `controller.portamento` | `true`, `false` | `false` |
+| 7 | `controller.volume` | 0 to 1 | 1 |
+| 8 | `controller.expression` | 0 to 1 | 1 |
 
-`patch.sha256` is the SHA-256 [FIPS-180-4] of the patch, in 64 hexadecimal digits in small letters: of an object of the part's members whose names begin `voice.`, `supplement.`, `fractional_scaling.` or `patch.`, but `patch.sha256` itself, those of a later version among them (§8), written in the canonical form of RFC 8785 [RFC8785]: without white space, the members in the order of their names' UTF-16 code units, and each number and string as §2 writes them. Every member that a later version adds to the patch begins so, and no other member does. The digest identifies the patch whatever order its members are in and however its numbers are written: the VOICE INIT's, the patch a part starts with, is `a4c71bc06d4cc4139834b78878df821a6e32fac8073b233bfe9ec2336892efaf`. A reader that finds another digest than its patch's members have reports it and reads the state all the same, and Keptone writes the state with theirs.
+## 6. The system set-up
 
-## 8. Versions
+`system` holds what belongs to the whole of Keptone rather than to a part (DESIGN §6.4), in the order below. Its area is 5. The master tune is in cents (MATH §2.4). While `system.memory_protect` is `true` the memory of voices takes no dump, and while `system.program_change` is `false` no program change selects from it (DESIGN §11.2).
 
-A later version of the format adds members, and changes no member's name, number, kind or meaning. A reader takes a state of any version: it requires the members of the earlier of the two versions, its own and the state's, and takes those of a later version that it knows wherever they are there. A member that a reader does not know, at any level, is kept as it was read, the text of its numbers and all, and written back after the members that it knows, in the order read, so that a state passes through an older Keptone whole; a part that a smaller `part.count` takes away goes with what it kept. Keptone writes the version that it knows, 1.
+| Number | Name | Values | As Keptone starts |
+| --- | --- | --- | --- |
+| 0 | `system.master_tune` | −100 to 100 | 0 |
+| 1 | `system.memory_protect` | `true`, `false` | `false` |
+| 2 | `system.program_change` | `true`, `false` | `true` |
 
-## 9. What is refused
+## 7. The memory of voices
+
+`memory` holds the voices from which program changes select, the first program's first (DESIGN §11.2), none as Keptone starts. Each is an object of the members that belong to a part's patch, in a part's order: the voice and its name (§5.1), its supplement (§5.3) and its fractional scaling (§5.4) where it has them, and its digest (§9).
+
+## 8. IDs
+
+A host knows each parameter by an ID of 32 bits (DESIGN §7.4, `keptone_model::id::ParameterId`): its area in bits 31 to 28, the index of its part in bits 27 to 12, 0 for the first part and for what belongs to none, and its number in bits 11 to 0. The settings' area is 0, the voice's 1, the function data's 2, the supplement's 3, that of what a part has of its own 4, the system set-up's 5 and that of a part's controllers 6. So `tuning.a4_hz` is `0x00000000`, and `voice.op6.eg.rate.1` of the second part `0x10001000`.
+
+## 9. The patch's digest
+
+`patch.sha256` is the SHA-256 [FIPS-180-4] of the patch, a part's or the memory's, in 64 hexadecimal digits in small letters: of an object of the members beside it whose names begin `voice.`, `supplement.`, `fractional_scaling.` or `patch.`, but `patch.sha256` itself, those of a later version among them (§10), written in the canonical form of RFC 8785 [RFC8785]: without white space, the members in the order of their names' UTF-16 code units, and each number and string as §2 writes them. Every member that a later version adds to the patch begins so, and no other member does. The digest identifies the patch whatever order its members are in and however its numbers are written: the VOICE INIT's, the patch a part starts with, is `a4c71bc06d4cc4139834b78878df821a6e32fac8073b233bfe9ec2336892efaf`. A reader that finds another digest than its patch's members have reports it and reads the state all the same, and Keptone writes the state with theirs.
+
+## 10. Versions
+
+A later version of the format adds members, and changes no member's name, number, kind or meaning. A reader takes a state of any version: it requires the members of the earlier of the two versions, its own and the state's, and takes those of a later version that it knows wherever they are there. A member that a reader does not know, at any level, is kept as it was read, the text of its numbers and all, and written back after the members that it knows, in the order read, so that a state passes through an older Keptone whole; a part that a smaller `part.count` takes away goes with what it kept, and so does a patch that another takes the place of. Keptone writes the version that it knows, 1.
+
+## 11. What is refused
 
 A state is read whole or not at all; where it is refused, the plugin is left unchanged and the refusal reported (DESIGN §11.1). A text is refused where it is not JSON of §1's subset, or where:
 

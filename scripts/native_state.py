@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# The members of a part's patch begin so, its digest's own aside (STATE-FORMAT.md §7).
+# The members of a patch begin so, its digest's own aside (STATE-FORMAT.md §9).
 OF_PATCH = ("voice.", "supplement.", "fractional_scaling.", "patch.")
 DIGEST = "patch.sha256"
 
@@ -143,7 +143,7 @@ def canonical(value: object) -> str:
 
 
 def digest(part: dict) -> str:
-    """The digest of a part's patch (STATE-FORMAT.md §7)."""
+    """The digest of the patch among an object's members (STATE-FORMAT.md §9)."""
     patch = {name: value for name, value in part.items() if name != DIGEST and name.startswith(OF_PATCH)}
     return hashlib.sha256(canonical(patch).encode()).hexdigest()
 
@@ -194,7 +194,7 @@ def starts(cell: str) -> tuple[object, object]:
 
 def part_members() -> list[Member]:
     """Every parameter of a part as STATE-FORMAT.md §5 lists them, in the order of their IDs within each area: the
-    voice's, the function data's, the supplement's and the part's own."""
+    voice's, the function data's, the supplement's, the part's own and its controllers'."""
     rows = tables(ROOT / "docs" / "STATE-FORMAT.md")
     voice = []
     for operator in range(6, 0, -1):
@@ -227,11 +227,21 @@ def part_members() -> list[Member]:
         (int(number), Member(name[1:-1], kind(values), *starts(start)))
         for number, name, values, start in rows["5.2 The function data"]
     ]
-    own = [
-        (int(number), Member(name[1:-1], kind(values), *starts(start)))
-        for number, name, values, start in rows["5.5 What a part has of its own"]
-    ]
-    return [member for area in (voice, function, supplement, own) for _, member in sorted(area, key=lambda row: row[0])]
+    own, controllers = (
+        [
+            (int(number), Member(name[1:-1], kind(values), *starts(start)))
+            for number, name, values, start in rows[heading]
+        ]
+        for heading in ("5.5 What a part has of its own", "5.6 Where a part's controllers stand")
+    )
+    areas = (voice, function, supplement, own, controllers)
+    return [member for area in areas for _, member in sorted(area, key=lambda row: row[0])]
+
+
+def system_members() -> list[Member]:
+    """Every parameter of the system set-up as STATE-FORMAT.md §6 lists them, in the order of their IDs."""
+    rows = tables(ROOT / "docs" / "STATE-FORMAT.md")["6. The system set-up"]
+    return [Member(name[1:-1], kind(values), *starts(start)) for _, name, values, start in rows]
 
 
 def settings() -> list[tuple[str, str, object]]:
@@ -273,14 +283,20 @@ def initial_part(members: list[Member], *, first: bool) -> dict:
 def part(values: dict, later: dict) -> dict:
     """A part of its members' values, in the order of STATE-FORMAT.md §5, with the digest of its patch and the members
     of a later version after it."""
-    order = ("part.", "function.", "voice.", "supplement.", "fractional_scaling.")
+    order = ("part.", "controller.", "function.", "voice.", "supplement.", "fractional_scaling.")
     known = {name: value for beginning in order for name, value in values.items() if name.startswith(beginning)}
     known[DIGEST] = digest(known | later)
     return known | later
 
 
+def patch(values: dict, later: dict) -> dict:
+    """A voice of the memory: a part's members' values but for those that are not its patch's (STATE-FORMAT.md §7)."""
+    return part({name: value for name, value in values.items() if name.startswith(OF_PATCH)}, later)
+
+
 def initial_state() -> dict:
-    """The state that Keptone starts in: every setting at its default, no Scala file, and two parts, the first on."""
+    """The state that Keptone starts in: every setting at its default, no Scala file, the system set-up as it starts,
+    two parts, the first on, and a memory of no voice."""
     members = part_members()
     every = {name: value for name, _, value in settings()}
     return {
@@ -288,7 +304,9 @@ def initial_state() -> dict:
         "version": 1,
         "settings": every,
         "tuning": {"scale": None, "keyboard_mapping": None},
+        "system": {member.name: member.first for member in system_members()},
         "parts": [initial_part(members, first=index == 0) for index in range(every["part.count"])],
+        "memory": [],
     }
 
 

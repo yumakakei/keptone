@@ -11,7 +11,7 @@
 //! \[AJXS-ROM\], Keptone's own function data, and what a part takes.
 
 use keptone_model::function::{Assign, Controller, Function, Polyphony, PortamentoMode};
-use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
+use keptone_model::part::{Controllers, KeyFilter, NoteLimit, NoteShift, Part, Position};
 use keptone_model::patch::Patch;
 use keptone_model::voice::{Parameter, Value, Voice};
 
@@ -111,6 +111,7 @@ fn a_part_as_it_starts() {
             (part.key_filter, part.note_shift, part.note_limit),
             (KeyFilter::All, NoteShift::NONE, None)
         );
+        assert_eq!(part.controllers, Controllers::REST);
         assert_eq!(part.function, Function::initial());
         assert_eq!(part.patch, Patch::init());
         assert_eq!(
@@ -118,6 +119,33 @@ fn a_part_as_it_starts() {
             (None, None)
         );
     }
+}
+
+#[test]
+fn controllers_at_rest() {
+    let Controllers {
+        modulation_wheel,
+        foot_controller,
+        breath_controller,
+        aftertouch,
+        bend,
+        sustain,
+        portamento,
+        volume,
+        expression,
+    } = Controllers::REST;
+    let still = [modulation_wheel, foot_controller, breath_controller, aftertouch, bend];
+    assert_eq!(still.map(Position::get), [0.0; 5]);
+    assert_eq!([volume, expression].map(Position::get), [1.0; 2]);
+    assert!(!sustain && !portamento);
+    // Anywhere between a position's ends and beyond them (docs/MATH.md §0.5).
+    for position in [-1.0, -0.5, 0.0, 0.3, 1.0, 1.5, -1e300, f64::MAX] {
+        assert_eq!(Position::new(position).map(Position::get), Some(position));
+    }
+    for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(Position::new(position), None);
+    }
+    assert!(Position::new(-0.0).expect("a position").get().is_sign_positive());
 }
 
 #[test]

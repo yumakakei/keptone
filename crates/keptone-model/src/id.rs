@@ -11,14 +11,14 @@
 //!
 //! A [`ParameterId`] holds an [`Area`] in its bits 31 to 28, a part's index in
 //! bits 27 to 12 and a number within the area in bits 11 to 0, so that a
-//! part's parameters keep their IDs whatever `part.count` is. The settings'
-//! area belongs to no part, its index always 0, and its numbers are the
-//! places of [`crate::settings::SPECS`]. Each parameter has a name as well: a
-//! part's is its area's and its place in the model, as `voice.op6.eg.rate.1`,
-//! `function.modulation_wheel.assign.pitch` and `part.lowest_key`; a
-//! setting's is its name in docs/MATH.md §17. A number or a name once given is
-//! never given to another parameter, nor taken back: what comes later takes
-//! numbers not yet given.
+//! part's parameters keep their IDs whatever `part.count` is. The areas of the
+//! settings and of the system set-up belong to no part, their index always 0,
+//! and the settings' numbers are the places of [`crate::settings::SPECS`]. Each
+//! parameter has a name as well: its area's and its place in the model, as
+//! `voice.op6.eg.rate.1`, `function.modulation_wheel.assign.pitch`,
+//! `part.lowest_key` and `system.master_tune`; a setting's is its name in
+//! docs/MATH.md §17. A number or a name once given is never given to another
+//! parameter, nor taken back: what comes later takes numbers not yet given.
 //!
 //! The voice's numbers are the DX7's, 0 to 144, as its single-voice dump and
 //! its parameter changes give them \[DEXED-SYSEX\], but for the algorithm's
@@ -28,14 +28,17 @@
 //! parameter here: the name is data, as a fractional scaling is. The other
 //! areas number their parameters in the order of the model's fields.
 //! [`PartParameter`] is a parameter of a part, and [`Part::value`] and
-//! [`Part::set_value`] read and set it as a binary64 of its [`Kind`].
+//! [`Part::set_value`] read and set it as a binary64 of its [`Kind`];
+//! [`SystemParameter`] is one of the system set-up, which [`System::value`] and
+//! [`System::set_value`] read and set.
 
 use std::fmt;
 
 use crate::dx7ii::Index;
 use crate::function::{Function, Polyphony, PortamentoMode};
-use crate::part::{KeyFilter, NoteLimit, NoteShift, Part};
+use crate::part::{KeyFilter, NoteLimit, NoteShift, Part, Position};
 use crate::supplement::{BendMode, LfoTrigger, PitchEgRange, ScalingMode, Supplement};
+use crate::system::{MasterTune, System};
 use crate::voice::{self, Algorithm, Parameter, Value, Voice};
 
 /// What of Keptone's a parameter belongs to.
@@ -51,6 +54,10 @@ pub enum Area {
     Supplement,
     /// What a part has of its own: 4.
     Part,
+    /// The system set-up, which belongs to no part (docs/DESIGN.md §6.4): 5.
+    System,
+    /// Where a part's controllers stand: 6.
+    Controller,
 }
 
 impl Area {
@@ -63,6 +70,8 @@ impl Area {
             Self::Function => 2,
             Self::Supplement => 3,
             Self::Part => 4,
+            Self::System => 5,
+            Self::Controller => 6,
         }
     }
 
@@ -75,11 +84,13 @@ impl Area {
             2 => Some(Self::Function),
             3 => Some(Self::Supplement),
             4 => Some(Self::Part),
+            5 => Some(Self::System),
+            6 => Some(Self::Controller),
             _ => None,
         }
     }
 
-    /// Its name, which begins the names of a part's parameters in it.
+    /// Its name, which begins the names of its parameters but the settings'.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -88,7 +99,15 @@ impl Area {
             Self::Function => "function",
             Self::Supplement => "supplement",
             Self::Part => "part",
+            Self::System => "system",
+            Self::Controller => "controller",
         }
+    }
+
+    /// Whether its parameters belong to a part.
+    #[must_use]
+    pub const fn of_a_part(self) -> bool {
+        !matches!(self, Self::Setting | Self::System)
     }
 }
 
@@ -101,10 +120,10 @@ impl ParameterId {
     pub const NUMBERS: u16 = 1 << 12;
 
     /// The ID of a number of an area in a part, if the number is below 2¹²
-    /// and the part is 0 where the area is the settings'.
+    /// and the part is 0 where the area belongs to none.
     #[must_use]
     pub fn new(area: Area, part: u16, number: u16) -> Option<Self> {
-        (number < Self::NUMBERS && (area != Area::Setting || part == 0))
+        (number < Self::NUMBERS && (area.of_a_part() || part == 0))
             .then(|| Self(u32::from(area.number()) << 28 | u32::from(part) << 12 | u32::from(number)))
     }
 
@@ -133,7 +152,7 @@ impl ParameterId {
             .unwrap_or(Area::Part)
     }
 
-    /// The index of its part, 0 for the first, and for a setting.
+    /// The index of its part, 0 for the first, and for what belongs to none.
     #[must_use]
     pub fn part(self) -> u16 {
         u16::try_from(self.0 >> 12 & 0xffff).unwrap_or_default()
@@ -174,8 +193,8 @@ pub enum Kind {
     Count,
 }
 
-/// A parameter of a part: an area other than the settings', and a number in
-/// it that names one.
+/// A parameter of a part: an area that belongs to one, and a number in it that
+/// names one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PartParameter {
     /// Its area.
@@ -186,18 +205,19 @@ pub struct PartParameter {
 
 impl PartParameter {
     /// How many parameters a part has: 151 of the voice, 22 of the function
-    /// data, 50 of the supplement and 10 of its own.
-    pub const COUNT: usize = 233;
+    /// data, 50 of the supplement, 10 of its own and 9 of its controllers.
+    pub const COUNT: usize = 242;
 
     /// The parameter of a number in an area, if the number names one.
     #[must_use]
     pub fn new(area: Area, number: u16) -> Option<Self> {
         let names = match area {
-            Area::Setting => false,
+            Area::Setting | Area::System => false,
             Area::Voice => number <= LAST_OF_VOICE || (FIRST_SWITCH..FIRST_SWITCH + 6).contains(&number),
             Area::Function => usize::from(number) < FUNCTION.len(),
             Area::Supplement => usize::from(number) < OPERATOR_SUPPLEMENT + SUPPLEMENT.len(),
             Area::Part => usize::from(number) < PART.len(),
+            Area::Controller => usize::from(number) < CONTROLLER.len(),
         };
         names.then_some(Self { area, number })
     }
@@ -210,6 +230,7 @@ impl PartParameter {
             .chain(of(Area::Function, 0..length(FUNCTION.len())))
             .chain(of(Area::Supplement, 0..length(OPERATOR_SUPPLEMENT + SUPPLEMENT.len())))
             .chain(of(Area::Part, 0..length(PART.len())))
+            .chain(of(Area::Controller, 0..length(CONTROLLER.len())))
     }
 
     /// The parameter of a name, if one has it.
@@ -247,7 +268,9 @@ impl PartParameter {
                 format!("supplement.op{}.{}", n / 2 + 1, OPERATOR_SUPPLEMENT_NAMES[n % 2])
             }
             Area::Supplement => format!("supplement.{}", SUPPLEMENT[n - OPERATOR_SUPPLEMENT].name),
-            Area::Part | Area::Setting => format!("part.{}", PART[n].name),
+            Area::Controller => format!("controller.{}", CONTROLLER[n].name),
+            // Only `new` and `all` make one, never of an area that belongs to none.
+            Area::Part | Area::Setting | Area::System => format!("part.{}", PART[n].name),
         }
     }
 
@@ -260,7 +283,8 @@ impl PartParameter {
             Area::Function => FUNCTION[n].kind,
             Area::Supplement if n < OPERATOR_SUPPLEMENT => OPERATOR_SUPPLEMENT_KINDS[n % 2],
             Area::Supplement => SUPPLEMENT[n - OPERATOR_SUPPLEMENT].kind,
-            Area::Part | Area::Setting => PART[n].kind,
+            Area::Controller => CONTROLLER[n].kind,
+            Area::Part | Area::Setting | Area::System => PART[n].kind,
         }
     }
 }
@@ -285,7 +309,8 @@ impl Part {
                 .supplement
                 .as_ref()
                 .map(|supplement| supplement_value(supplement, n)),
-            Area::Part | Area::Setting => Some((PART[n].get)(self)),
+            Area::Controller => Some((CONTROLLER[n].get)(self)),
+            Area::Part | Area::Setting | Area::System => Some((PART[n].get)(self)),
         }
     }
 
@@ -303,8 +328,79 @@ impl Part {
                 .supplement
                 .as_mut()
                 .is_some_and(|supplement| set_supplement_value(supplement, n, value)),
-            Area::Part | Area::Setting => (PART[n].set)(self, value),
+            Area::Controller => (CONTROLLER[n].set)(self, value),
+            Area::Part | Area::Setting | Area::System => (PART[n].set)(self, value),
         }
+    }
+}
+
+/// A parameter of the system set-up: a number in its area that names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SystemParameter(u16);
+
+impl SystemParameter {
+    /// The master tune's.
+    pub const MASTER_TUNE: Self = Self(0);
+
+    /// The parameter of a number, if the number names one.
+    #[must_use]
+    pub fn new(number: u16) -> Option<Self> {
+        (usize::from(number) < SYSTEM.len()).then_some(Self(number))
+    }
+
+    /// Every parameter of the system set-up, in the order of their IDs.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..length(SYSTEM.len())).map(Self)
+    }
+
+    /// The parameter of a name, if one has it.
+    #[must_use]
+    pub fn of_name(name: &str) -> Option<Self> {
+        Self::all().find(|parameter| parameter.name() == name)
+    }
+
+    /// Its number in its area.
+    #[must_use]
+    pub const fn number(self) -> u16 {
+        self.0
+    }
+
+    /// Its ID.
+    #[must_use]
+    pub fn id(self) -> ParameterId {
+        ParameterId(u32::from(Area::System.number()) << 28 | u32::from(self.0))
+    }
+
+    /// Its name, which never changes.
+    #[must_use]
+    pub fn name(self) -> String {
+        format!("system.{}", SYSTEM[usize::from(self.0)].name)
+    }
+
+    /// What values it takes.
+    #[must_use]
+    pub fn kind(self) -> Kind {
+        SYSTEM[usize::from(self.0)].kind
+    }
+}
+
+impl fmt::Display for SystemParameter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.name())
+    }
+}
+
+impl System {
+    /// A parameter's value.
+    #[must_use]
+    pub fn value(&self, parameter: SystemParameter) -> f64 {
+        (SYSTEM[usize::from(parameter.0)].get)(self)
+    }
+
+    /// Sets a parameter to a value, if the value is one it takes, and says whether it
+    /// did; a value out of the parameter's [`Kind`] leaves the set-up as it was.
+    pub fn set_value(&mut self, parameter: SystemParameter, value: f64) -> bool {
+        (SYSTEM[usize::from(parameter.0)].set)(self, value)
     }
 }
 
@@ -493,6 +589,18 @@ macro_rules! index {
     };
 }
 
+/// An accessor of a field that is a [`Position`].
+macro_rules! position {
+    ($name:literal, $kind:expr, $($field:ident).+) => {
+        Accessor {
+            name: $name,
+            kind: $kind,
+            get: |t| t.$($field).+.get(),
+            set: |t, value| Position::new(value).map(|position| t.$($field).+ = position).is_some(),
+        }
+    };
+}
+
 /// The names of polyphony's choices.
 const POLYPHONY: &[&str] = &["poly", "mono"];
 
@@ -652,6 +760,31 @@ const PART: [Accessor<Part>; 10] = [
         },
     },
     switch!("alternate", alternate),
+];
+
+/// Where a part's controllers stand, after `controller.`.
+const CONTROLLER: [Accessor<Part>; 9] = [
+    position!("modulation_wheel", Kind::Number(1.0), controllers.modulation_wheel),
+    position!("foot_controller", Kind::Number(1.0), controllers.foot_controller),
+    position!("breath_controller", Kind::Number(1.0), controllers.breath_controller),
+    position!("aftertouch", Kind::Number(1.0), controllers.aftertouch),
+    position!("bend", Kind::Signed(1.0), controllers.bend),
+    switch!("sustain", controllers.sustain),
+    switch!("portamento", controllers.portamento),
+    position!("volume", Kind::Number(1.0), controllers.volume),
+    position!("expression", Kind::Number(1.0), controllers.expression),
+];
+
+/// The system set-up's parameters, after `system.`.
+const SYSTEM: [Accessor<System>; 3] = [
+    Accessor {
+        name: "master_tune",
+        kind: Kind::Signed(100.0),
+        get: |system| system.master_tune.cents(),
+        set: |system, value| MasterTune::new(value).map(|tune| system.master_tune = tune).is_some(),
+    },
+    switch!("memory_protect", memory_protect),
+    switch!("program_change", program_change),
 ];
 
 /// Sets a value of a scale to a number, if the number is on the scale, and

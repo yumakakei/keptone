@@ -1004,7 +1004,7 @@ impl MicroTuning {
 /// binary64 (docs/MATH.md §0.5), which may lie between the integers, as the
 /// levels beside it may, and beyond the scale's ends (docs/DESIGN.md §11.2). It
 /// is never NaN and never −0, which [`Offset::new`] takes as 0, so that equal
-/// offsets have equal bits.
+/// offsets are written alike.
 ///
 /// The dumps and the parameter change send it as a byte, any of 0 to 255,
 /// which holds it in two's complement, as the manuals do not say: dumps of

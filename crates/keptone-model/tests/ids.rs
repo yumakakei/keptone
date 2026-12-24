@@ -7,7 +7,8 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The parameters' IDs and names (docs/DESIGN.md §7.4), which never change, so
-//! that this file lists every one of a part's again by itself: an ID is the
+//! that this file lists every one of a part's and of the system set-up's again
+//! by itself: an ID is the
 //! area in bits 31 to 28, the part in 27 to 12 and the number in 11 to 0; the
 //! voice's numbers are the DX7's \[DEXED-SYSEX\] with the operators' switches
 //! at 155 to 160; and each parameter is read and set as a binary64 of its
@@ -16,8 +17,9 @@
 mod common;
 
 use common::dump;
-use keptone_model::id::{Area, Kind, ParameterId, PartParameter};
+use keptone_model::id::{Area, Kind, ParameterId, PartParameter, SystemParameter};
 use keptone_model::part::Part;
+use keptone_model::system::System;
 use keptone_model::syx::{self, Content, Options, Sysex};
 
 /// The names of an operator's parameters after `voice.opN.`, in the order of
@@ -127,6 +129,19 @@ const PART: [&str; 10] = [
     "alternate",
 ];
 
+/// The names of a part's controllers, after `controller.`.
+const CONTROLLER: [&str; 9] = [
+    "modulation_wheel",
+    "foot_controller",
+    "breath_controller",
+    "aftertouch",
+    "bend",
+    "sustain",
+    "portamento",
+    "volume",
+    "expression",
+];
+
 /// Every parameter of a part, its area, its number and its name, in the order
 /// of their IDs.
 fn every_parameter() -> Vec<(Area, u16, String)> {
@@ -169,6 +184,9 @@ fn every_parameter() -> Vec<(Area, u16, String)> {
     for (number, name) in (0..).zip(PART) {
         parameters.push((Area::Part, number, format!("part.{name}")));
     }
+    for (number, name) in (0..).zip(CONTROLLER) {
+        parameters.push((Area::Controller, number, format!("controller.{name}")));
+    }
     parameters
 }
 
@@ -186,33 +204,48 @@ fn every_name_and_number() {
         assert_eq!(parameter.to_string(), name);
     }
     // The bytes of the name, the DX7's 155 itself and every number beyond an
-    // area's last name no parameter; nor does any number of the settings'.
+    // area's last name no parameter; nor does any number of the settings' or of the
+    // system set-up's.
     for number in (145..=154).chain([161, 4095]) {
         assert_eq!(PartParameter::new(Area::Voice, number), None, "{number}");
     }
     assert_eq!(PartParameter::new(Area::Function, 22), None);
     assert_eq!(PartParameter::new(Area::Supplement, 50), None);
     assert_eq!(PartParameter::new(Area::Part, 10), None);
+    assert_eq!(PartParameter::new(Area::Controller, 9), None);
     assert_eq!(PartParameter::new(Area::Setting, 0), None);
+    assert_eq!(PartParameter::new(Area::System, 0), None);
     assert_eq!(PartParameter::of_name("voice.name"), None);
 }
 
 #[test]
 fn the_layout_of_an_id() {
-    let areas = [Area::Setting, Area::Voice, Area::Function, Area::Supplement, Area::Part];
-    for (bits, area) in (0..).zip(areas) {
+    let areas = [
+        (Area::Setting, "setting"),
+        (Area::Voice, "voice"),
+        (Area::Function, "function"),
+        (Area::Supplement, "supplement"),
+        (Area::Part, "part"),
+        (Area::System, "system"),
+        (Area::Controller, "controller"),
+    ];
+    for (bits, (area, name)) in (0..).zip(areas) {
         assert_eq!((area.number(), Area::of_number(bits)), (bits, Some(area)));
+        assert_eq!(area.name(), name);
+        assert_eq!(area.of_a_part(), !["setting", "system"].contains(&name));
     }
-    assert_eq!(Area::of_number(5), None);
+    assert_eq!(Area::of_number(7), None);
     let id = ParameterId::new(Area::Supplement, 0xbeef, 0xabc).expect("an ID");
     assert_eq!(id.bits(), 0x3bee_fabc);
     assert_eq!((id.area(), id.part(), id.number()), (Area::Supplement, 0xbeef, 0xabc));
     assert_eq!(id.to_string(), "0x3beefabc");
     assert_eq!(ParameterId::from_bits(0x3bee_fabc), Some(id));
-    // A number of 2¹², a part of a setting, and the areas no one has.
+    // A number of 2¹², a part of a setting and of the system set-up, and the areas no one
+    // has.
     assert_eq!(ParameterId::new(Area::Voice, 0, 0x1000), None);
     assert_eq!(ParameterId::new(Area::Setting, 1, 0), None);
-    for bits in [0x0000_1000, 0x5000_0000, 0xf000_0000] {
+    assert_eq!(ParameterId::new(Area::System, 1, 0), None);
+    for bits in [0x0000_1000, 0x5000_1000, 0x7000_0000, 0xf000_0000] {
         assert_eq!(ParameterId::from_bits(bits), None, "{bits:#x}");
     }
     for parameter in PartParameter::all() {
@@ -229,6 +262,52 @@ fn the_layout_of_an_id() {
         PartParameter::of_name("voice.op6.eg.rate.1").map(|parameter| parameter.id(1).bits()),
         Some(0x1000_1000)
     );
+}
+
+#[test]
+fn the_system_set_up_s_parameters() {
+    let expected = [
+        ("system.master_tune", Kind::Signed(100.0), 0.0),
+        ("system.memory_protect", Kind::Switch, 0.0),
+        ("system.program_change", Kind::Switch, 1.0),
+    ];
+    assert_eq!(SystemParameter::all().count(), expected.len());
+    for (number, (name, kind, start)) in (0..).zip(expected) {
+        let parameter = SystemParameter::new(number).expect("a parameter");
+        assert_eq!(SystemParameter::of_name(name), Some(parameter));
+        assert_eq!((parameter.number(), parameter.name()), (number, name.to_owned()));
+        assert_eq!((parameter.to_string(), parameter.kind()), (name.to_owned(), kind));
+        assert_eq!(parameter.id().bits(), 0x5000_0000 | u32::from(number));
+        assert_eq!(ParameterId::from_bits(parameter.id().bits()), Some(parameter.id()));
+        assert_eq!(System::initial().value(parameter), start, "{name}");
+        // Each takes what its kind says and no other, and sets its own field alone.
+        let (takes, refuses) = values_of(kind);
+        for value in takes {
+            let mut system = System::initial();
+            assert!(system.set_value(parameter, value), "{name} = {value}");
+            assert_eq!(system.value(parameter), value, "{name}");
+            for other in SystemParameter::all().filter(|&other| other != parameter) {
+                assert_eq!(
+                    system.value(other),
+                    System::initial().value(other),
+                    "{name} moved {other}"
+                );
+            }
+        }
+        for value in refuses {
+            let mut system = System::initial();
+            assert!(!system.set_value(parameter, value), "{name} = {value}");
+            assert_eq!(system, System::initial());
+        }
+    }
+    assert_eq!(
+        SystemParameter::MASTER_TUNE,
+        SystemParameter::new(0).expect("the master tune")
+    );
+    assert_eq!(SystemParameter::new(3), None);
+    let mut system = System::initial();
+    assert!(system.set_value(SystemParameter::MASTER_TUNE, -0.0));
+    assert!(system.master_tune.cents().is_sign_positive());
 }
 
 /// A part whose patch has a supplement, every step of it 0.
@@ -312,7 +391,7 @@ fn every_parameter_takes_its_values_and_no_other() {
             assert!(!part.set_value(parameter, value), "{parameter} = {value}");
             assert_eq!(part, before, "{parameter} = {value}");
         }
-        // −0 is taken as +0, so that equal values have equal bits.
+        // −0 is taken as +0, so that equal values are written alike.
         let mut part = part_with_supplement();
         if part.set_value(parameter, -0.0) {
             assert!(part.value(parameter).is_some_and(f64::is_sign_positive), "{parameter}");

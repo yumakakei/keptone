@@ -22,10 +22,11 @@ use std::path::Path;
 
 use common::SplitMix64;
 use keptone_model::dx7ii::Offset;
-use keptone_model::id::{Area, Kind, PartParameter};
+use keptone_model::id::{Area, Kind, PartParameter, SystemParameter};
 use keptone_model::json::{self, DEFAULT_MAX_DEPTH};
+use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Bounds, SPECS};
-use keptone_model::state::{self, Finding, ScalaFile, State, Tuning};
+use keptone_model::state::{self, Finding, Place, ScalaFile, State, Stored, Tuning};
 use keptone_model::voice::{Name, Value};
 
 /// A seed of the state target, which `scripts/native_state.py` wrote.
@@ -202,9 +203,10 @@ fn random_character(random: &mut SplitMix64) -> char {
     char::from_u32(code).expect("no surrogate")
 }
 
-/// A state of random values: every setting, one to four parts, patches with
-/// and without the supplements and the fractional scalings of `template`'s,
-/// names of any characters and of up to 29, and Scala files or none.
+/// A state of random values: every setting, the system set-up, one to four parts
+/// and as many voices of the memory or none, patches with and without the
+/// supplements and the fractional scalings of `template`'s, names of any
+/// characters and of up to 29, and Scala files or none.
 fn random_state(random: &mut SplitMix64, template: &State) -> State {
     let mut state = State::new();
     for (number, spec) in (0_u16..).zip(SPECS.iter()) {
@@ -234,6 +236,14 @@ fn random_state(random: &mut SplitMix64, template: &State) -> State {
             }
         }
     }
+    for parameter in SystemParameter::all() {
+        let value = random_value(random, parameter.kind());
+        assert!(state.system.set_value(parameter, value), "{parameter} {value}");
+    }
+    if random.below(2) == 0 {
+        let patches = state.parts().iter().map(|part| part.patch.clone());
+        state.memory = patches.map(Stored::new).collect();
+    }
     state.tuning.scale =
         (random.below(2) == 0).then(|| ScalaFile::scale("! a scale\nOne step\n1\n2/1\n".to_owned()).expect("a scale"));
     state.tuning.keyboard_mapping = (random.below(2) == 0)
@@ -257,7 +267,7 @@ fn random_states_come_back_as_they_were() {
 
 /// Changes of the initial state's text that a reader refuses: the text
 /// changed, what it becomes, and the place and the message of the refusal.
-const REFUSED: [(&str, &str, &str, &str); 28] = [
+const REFUSED: [(&str, &str, &str, &str); 38] = [
     (
         "\"keptone-state\"",
         "\"keptone\"",
@@ -366,6 +376,61 @@ const REFUSED: [(&str, &str, &str, &str); 28] = [
         "/parts",
         "a value that is not an array",
     ),
+    ("\"system\": {", "\"x\": {", "/system", "a member that the state lacks"),
+    (
+        "\"system\": {",
+        "\"system\": [], \"x\": {",
+        "/system",
+        "a value that is not an object",
+    ),
+    (
+        "\"system.master_tune\": 0",
+        "\"system.master_tune\": 1e400",
+        "/system/system.master_tune",
+        "a number that the parameter does not take",
+    ),
+    (
+        "\"system.memory_protect\": false",
+        "\"system.memory_protect\": 0",
+        "/system/system.memory_protect",
+        "a value that is neither true nor false",
+    ),
+    (
+        "\"memory\": []",
+        "\"x\": []",
+        "/memory",
+        "a member that the state lacks",
+    ),
+    (
+        "\"memory\": []",
+        "\"memory\": {}",
+        "/memory",
+        "a value that is not an array",
+    ),
+    (
+        "\"memory\": []",
+        "\"memory\": [1]",
+        "/memory/0",
+        "a voice that is not an object",
+    ),
+    (
+        "\"memory\": []",
+        "\"memory\": [{\"part.on\": true}]",
+        "/memory/0/voice.op6.eg.rate.1",
+        "a member that the state lacks",
+    ),
+    (
+        "\"controller.bend\": 0",
+        "\"controller.bend\": \"0\"",
+        "/parts/0/controller.bend",
+        "a value that is not a number",
+    ),
+    (
+        "\"controller.sustain\": false",
+        "\"controller.sustain\": \"up\"",
+        "/parts/0/controller.sustain",
+        "a value that is neither true nor false",
+    ),
     (
         "\"voice.op6.eg.rate.1\": 99",
         "\"voice.op6.eg.rate.1\": 99.5e400",
@@ -468,10 +533,10 @@ fn a_refusal_says_where() {
         "\"voice.op6.eg.rate.1\": 99",
         "\"voice.op6.eg.rate.1\": 1e400",
     ));
-    assert_eq!((error.line, error.column), (110, 7));
+    assert_eq!((error.line, error.column), (124, 7));
     assert_eq!(
         error.to_string(),
-        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 110, column 7"
+        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 124, column 7"
     );
     // The opening brace of the object that lacks a member.
     let error = refusal(&initial_with("    \"lfo.seed\": 0,\n", ""));
@@ -483,7 +548,7 @@ fn a_refusal_says_where() {
     let error = refusal(&initial_with("      \"part.on\": false,\n", ""));
     assert_eq!(
         (error.pointer.as_str(), error.line, error.column),
-        ("/parts/1/part.on", 264, 5)
+        ("/parts/1/part.on", 278, 5)
     );
     // The text itself, where it is not JSON, or not an object.
     let error = refusal("{\"format\": }");
@@ -545,7 +610,13 @@ fn a_supplement_and_a_fractional_scaling_are_there_whole_or_not() {
         DEFAULT_MAX_DEPTH,
     )
     .expect("a state");
-    assert!(matches!(findings.as_slice(), [Finding::Digest { part: 0, .. }]));
+    assert!(matches!(
+        findings.as_slice(),
+        [Finding::Digest {
+            place: Place::Part(0),
+            ..
+        }]
+    ));
     let offsets: Vec<u64> = state.parts()[0]
         .patch
         .fractional_scaling
@@ -630,7 +701,7 @@ fn a_fractional_scaling_s_members_are_refused_where_wrong() {
 #[test]
 fn a_digest_identifies_the_patch_whatever_its_text() {
     let initial = String::from_utf8(seed("initial.json")).expect("UTF-8");
-    // STATE-FORMAT.md §7 gives the VOICE INIT's digest.
+    // STATE-FORMAT.md §9 gives the VOICE INIT's digest.
     let document = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/STATE-FORMAT.md"))
         .expect("docs/STATE-FORMAT.md");
     let start = document.find("the patch a part starts with, is `").expect("the digest") + 34;
@@ -658,7 +729,7 @@ fn a_digest_identifies_the_patch_whatever_its_text() {
     assert_eq!(
         findings,
         [Finding::Digest {
-            part: 0,
+            place: Place::Part(0),
             found: "not a digest".to_owned(),
             computed: digest.to_owned(),
         }]
@@ -667,11 +738,50 @@ fn a_digest_identifies_the_patch_whatever_its_text() {
     // A patch changed has another digest.
     let changed = initial.replacen("\"voice.feedback\": 0", "\"voice.feedback\": 7", 1);
     let (_, findings) = state::read(changed.as_bytes(), DEFAULT_MAX_DEPTH).expect("a state");
-    assert!(matches!(findings.as_slice(), [Finding::Digest { part: 0, .. }]));
-    // What a part has of its own, and its function data, are not the patch's.
+    assert!(matches!(
+        findings.as_slice(),
+        [Finding::Digest {
+            place: Place::Part(0),
+            ..
+        }]
+    ));
+    // What a part has of its own, where its controllers stand and its function data are
+    // not the patch's.
     let own = initial.replacen("\"part.omni\": true", "\"part.omni\": false", 1);
     let own = own.replacen("\"function.glissando\": false", "\"function.glissando\": true", 1);
+    let own = own.replacen("\"controller.volume\": 1", "\"controller.volume\": 0.5", 1);
     assert_eq!(state::read(own.as_bytes(), DEFAULT_MAX_DEPTH).expect("a state").1, []);
+}
+
+#[test]
+fn the_memory_holds_patches_as_the_parts_do() {
+    let mut state = State::new();
+    let mut second = Patch::init();
+    second.voice.name = Name::new("Second".to_owned());
+    second.voice.feedback = Value::new(5.5).expect("a number");
+    state.memory = vec![Stored::new(Patch::init()), Stored::new(second.clone())];
+    let written = state::write(&state);
+    // A voice's members are a part's of the same patch, from its first on.
+    let (_, part) = written
+        .split_once("      \"voice.op6.eg.rate.1\"")
+        .expect("a part's patch");
+    let (patch, _) = part.split_once("\n    }").expect("the part's end");
+    let (_, memory) = written.split_once("  \"memory\": [\n    {\n").expect("the memory");
+    assert!(memory.starts_with(&format!("      \"voice.op6.eg.rate.1\"{patch}\n    }},\n    {{\n")));
+    let again = read(written.as_bytes());
+    assert_eq!(again, state);
+    assert_eq!(again.memory[1].patch(), &second);
+    // A digest that is not a voice's own is reported with its place.
+    let wrong = written.replacen("\"voice.feedback\": 5.5", "\"voice.feedback\": 6", 1);
+    let (read, findings) = state::read(wrong.as_bytes(), DEFAULT_MAX_DEPTH).expect("a state");
+    assert_eq!(read.memory[1].patch().voice.feedback.get(), 6.0);
+    assert!(matches!(
+        findings.as_slice(),
+        [Finding::Digest {
+            place: Place::Memory(1),
+            ..
+        }]
+    ));
 }
 
 #[test]
@@ -688,13 +798,18 @@ fn what_a_reader_does_not_know_it_keeps() {
             "      \"part.on\": false",
             "      \"part.later\": {},\n      \"part.on\": false",
             1,
+        )
+        .replacen(
+            "    \"system.master_tune\"",
+            "    \"system.later\": 1E2,\n    \"system.master_tune\"",
+            1,
         );
     let state = read(text.as_bytes());
     let written = state::write(&state);
     // Each object's are written after what the reader knows, as they were
     // read, and the version is the writer's.
     assert!(written.starts_with("{\n  \"format\": \"keptone-state\",\n  \"version\": 1,\n"));
-    assert!(written.ends_with("  ],\n  \"later\": {\n    \"b\": [1E2, -0]\n  }\n}\n"));
+    assert!(written.ends_with("  \"memory\": [],\n  \"later\": {\n    \"b\": [1E2, -0]\n  }\n}\n"));
     // The settings' after the last setting, whichever it is.
     let last = format!("    \"{}\": ", SPECS.last().expect("a setting").name);
     let (_, after) = written.split_once(&last).expect("the last setting");
@@ -704,6 +819,7 @@ fn what_a_reader_does_not_know_it_keeps() {
             .is_some_and(|(_, next)| next.starts_with("    \"settings.later\": \"x\"\n  },"))
     );
     assert!(written.contains("    \"keyboard_mapping\": null,\n    \"tuning.later\": null\n  },"));
+    assert!(written.contains("\"system.program_change\": true,\n    \"system.later\": 1E2\n  },"));
     assert!(written.contains("\",\n      \"part.later\": {}\n    }\n  ],"));
     assert_eq!(read(written.as_bytes()), state);
     // A member of a patch that the reader does not know is in its digest.
@@ -712,7 +828,13 @@ fn what_a_reader_does_not_know_it_keeps() {
         "      \"voice.later\": 1,\n      \"patch.sha256\"",
     );
     let (_, findings) = state::read(later.as_bytes(), DEFAULT_MAX_DEPTH).expect("a state");
-    assert!(matches!(findings.as_slice(), [Finding::Digest { part: 0, .. }]));
+    assert!(matches!(
+        findings.as_slice(),
+        [Finding::Digest {
+            place: Place::Part(0),
+            ..
+        }]
+    ));
     // A part taken away goes with what it kept; one added has nothing kept.
     let mut fewer = state.clone();
     assert!(fewer.set_setting(setting("part.count"), settings::Value::Integer(1)));
@@ -720,6 +842,37 @@ fn what_a_reader_does_not_know_it_keeps() {
     assert!(fewer.set_setting(setting("part.count"), settings::Value::Integer(2)));
     assert_eq!(fewer.parts(), State::new().parts());
     assert!(!state::write(&fewer).contains("part.later"));
+}
+
+#[test]
+fn a_patch_goes_with_what_it_was_read_with() {
+    // A part and a voice of the memory with members of a later version's, the patch's and
+    // others.
+    let digest = "      \"patch.sha256\"";
+    let mut text = initial_with(
+        digest,
+        &format!("      \"part.later\": 1,\n      \"voice.later\": 2,\n{digest}"),
+    );
+    let start = text.find("      \"voice.op6.eg.rate.1\"").expect("a patch");
+    let end = start + text[start..].find("\n    }").expect("the part's end");
+    let voice = format!("\"memory\": [{{\"part.on\": true, {}}}]", text[start..end].trim());
+    text = text.replacen("\"memory\": []", &voice, 1);
+    let (mut state, _) = state::read(text.as_bytes(), DEFAULT_MAX_DEPTH).expect("a state");
+    // What a voice has that is not a patch's, this build does not know there, and keeps.
+    let written = state::write(&state);
+    assert_eq!(written.matches("\"voice.later\": 2").count(), 2);
+    let (parts, memory) = written.split_once("  \"memory\": [").expect("the memory");
+    assert_eq!(parts.matches("\"part.on\"").count(), 2);
+    assert!(memory.contains("\"part.on\": true,\n") && memory.contains("\"part.later\": 1"));
+    // Another patch takes the place of the part's, and what it was read with goes; what the
+    // part was read with stays.
+    assert!(state.set_patch(0, Patch::init()));
+    state.memory[0] = Stored::new(Patch::init());
+    assert!(!state.set_patch(2, Patch::init()));
+    let written = state::write(&state);
+    assert!(!written.contains("voice.later"));
+    assert_eq!(written.matches("part.later").count(), 1);
+    assert_eq!(read(written.as_bytes()), state);
 }
 
 #[test]
@@ -816,6 +969,7 @@ fn the_document_lists_every_member_by_its_name_and_number() {
         .chain([
             (Area::Function, &of("5.2 The function data")[..]),
             (Area::Part, &of("5.5 What a part has of its own")[..]),
+            (Area::Controller, &of("5.6 Where a part's controllers stand")[..]),
         ])
     {
         for cells in cells {
@@ -838,6 +992,18 @@ fn the_document_lists_every_member_by_its_name_and_number() {
         })
         .collect();
     assert_eq!(listed, every);
+    // The system set-up's.
+    let system: Vec<(u16, String, String)> = of("6. The system set-up")
+        .iter()
+        .map(|cells| {
+            let number = cells[0].parse().expect("a number");
+            (number, cells[1].trim_matches('`').to_owned(), cells[2].clone())
+        })
+        .collect();
+    let parameters: Vec<(u16, String, String)> = SystemParameter::all()
+        .map(|parameter| (parameter.number(), parameter.name(), values_of(parameter.kind())))
+        .collect();
+    assert_eq!(system, parameters);
     // The settings, in MATH §17's order, as each is written.
     let settings: Vec<(String, String)> = of("3. Settings")
         .iter()

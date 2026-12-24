@@ -33,8 +33,8 @@ binary64's range. fuzz/seeds/scl/ and fuzz/seeds/kbm/ hold scales and keyboard m
 cents, just intonation in ratios, ratios whose parts pass 64 bits, the three ends of a line, ISO 8859-1, a linear
 mapping, keys left unmapped and a mapping's integers past 64 bits.
 fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and docs/MATH.md §17 alone:
-the state that Keptone starts in, a state of random values in three parts, and a state of one part (state_seeds). The
-script writes the same bytes every time.
+the state that Keptone starts in, a state of random values in three parts and a memory of three voices, and a state of
+one part (state_seeds). The script writes the same bytes every time.
 """
 
 import sys
@@ -615,10 +615,10 @@ def json_seeds() -> dict[str, bytes]:
 
 def state_seeds() -> dict[str, bytes]:
     """The seeds of the state target: the state that Keptone starts in; a state of random values in three parts, the
-    first with a supplement, the second with a fractional scaling and the third with both, with the Scala files of a
-    scale and a keyboard mapping, voices' names of quotation marks, backslashes and control characters, and members of a
-    later version at every level, among them numbers written as no writer of Keptone writes them and members of a patch,
-    which its digest takes in; and a state of one part, on."""
+    first with a supplement, the second with a fractional scaling and the third with both, the voices of the memory as
+    well, with the Scala files of a scale and a keyboard mapping, voices' names of quotation marks, backslashes and
+    control characters, and members of a later version at every level, among them numbers written as no writer of
+    Keptone writes them and members of a patch, which its digest takes in; and a state of one part, on."""
     initial = native_state.initial_state()
     single = native_state.initial_state()
     single["settings"]["part.count"] = 1
@@ -637,7 +637,8 @@ def random_state(numbers: Iterator[int]) -> dict:
     settings["part.count"] = 3
     settings["later.setting"] = Raw("1.50E+1")
     parts = []
-    for index in range(3):
+    memory = []
+    for index in [0, 1, 2, 0, 1, 2]:
         values = {
             member.name: native_state.random_value(numbers, member.kind)
             for member in members
@@ -651,7 +652,11 @@ def random_state(numbers: Iterator[int]) -> dict:
                 levels = [native_state.random_value(numbers, ("number", 0.0, 255.0)) for _ in range(40)]
                 values[f"fractional_scaling.op{operator}.levels"] = levels
         later = {"part.later": [], "voice.later": Raw("-0"), "patch.later": {"b": Raw("1E2"), "a": [True, None]}}
-        parts.append(native_state.part(values, later if index == 2 else {}))
+        if len(parts) < 3:
+            parts.append(native_state.part(values, later if index == 2 else {}))
+        else:
+            memory.append(native_state.patch(values, later if index == 2 else {}))
+    system = {member.name: native_state.random_value(numbers, member.kind) for member in native_state.system_members()}
     return {
         "format": "keptone-state",
         "version": 1,
@@ -661,7 +666,9 @@ def random_state(numbers: Iterator[int]) -> dict:
             "keyboard_mapping": kbm_seeds()["twelve.kbm"].decode(),
             "later.tuning": "kept",
         },
+        "system": system | {"system.later": Raw("0.10")},
         "parts": parts,
+        "memory": memory,
         "later": {"kept": [Raw("1E2"), True, None, Raw("-0.0")], "nested": {"\u00e9": {}}},
     }
 
