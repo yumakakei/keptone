@@ -28,7 +28,7 @@ use common::roundings::{assert_renders, between_renders, differ};
 use common::{Drawn, Random, drawn, near, scales, state};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
 use keptone_engine::graph::alignment::Kernel;
 use keptone_math::MinMax;
 use keptone_model::function::Polyphony;
@@ -62,9 +62,7 @@ fn on(channel: u8, number: u8) -> Kind {
 /// A note's release on a channel.
 fn off(channel: u8, number: u8) -> Kind {
     Kind::NoteOff {
-        channel,
-        key: key(number),
-        id: None,
+        notes: Notes::on(channel, key(number)),
     }
 }
 
@@ -302,9 +300,7 @@ fn out_of_silences() -> (Vec<(u64, Kind)>, Vec<u64>, u64) {
             events.push((
                 quiet + 3600,
                 Kind::PerNote {
-                    channel: 0,
-                    key: key(number),
-                    id: None,
+                    notes: Notes::on(0, key(number)),
                     keys: 1.0,
                 },
             ));

@@ -24,7 +24,7 @@ use common::roundings::{assert_renders, between_renders, between_voices, differ}
 use common::{Random, drawn_events, drawn_part, drawn_settings};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
-use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
 use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::resample::Design;
 use keptone_engine::voice::Voice;
@@ -66,9 +66,7 @@ fn note(key: u8, on: bool) -> Kind {
         }
     } else {
         Kind::NoteOff {
-            channel: 0,
-            key,
-            id: None,
+            notes: Notes::on(0, key),
         }
     }
 }

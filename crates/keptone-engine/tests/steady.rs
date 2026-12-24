@@ -30,7 +30,7 @@ use common::roundings::between_voices;
 use common::scenario::value;
 use common::{Random, scales};
 use keptone_engine::compile::CompiledPart;
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
 use keptone_engine::lfo::frequency;
 use keptone_engine::time::Instant;
 use keptone_engine::{peg, portamento};
@@ -154,9 +154,7 @@ fn beside(
             now.push(Event {
                 offset: 0,
                 kind: Kind::NoteOff {
-                    channel: 0,
-                    key: key(127),
-                    id: None,
+                    notes: Notes::on(0, key(127)),
                 },
             });
         }
@@ -892,9 +890,10 @@ fn an_event_ends_the_stretches_of_the_voices_that_it_changes_alone() {
         position,
     };
     let per_note = |id: Option<u64>| Kind::PerNote {
-        channel: 0,
-        key: key(64),
-        id,
+        notes: Notes {
+            id,
+            ..Notes::on(0, key(64))
+        },
         keys: 0.5,
     };
     for (kind, expected) in [
@@ -902,9 +901,7 @@ fn an_event_ends_the_stretches_of_the_voices_that_it_changes_alone() {
         (per_note(None), [true, false, true]),
         (
             Kind::NoteOff {
-                channel: 0,
-                key: key(60),
-                id: None,
+                notes: Notes::on(0, key(60)),
             },
             [false, true, true],
         ),

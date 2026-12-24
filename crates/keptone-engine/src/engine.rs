@@ -117,15 +117,16 @@ pub enum Kind {
         /// Its identifier, where the host gives one.
         id: Option<u64>,
     },
-    /// A note's release, which goes to the voices that its note-on started.
+    /// The release of notes, which goes to the voices that their note-ons started.
     NoteOff {
-        /// Its channel.
-        channel: u8,
-        /// Its key.
-        key: Key,
-        /// Its identifier, where the host gives one; none names every note of
-        /// the channel and the key.
-        id: Option<u64>,
+        /// The notes.
+        notes: Notes,
+    },
+    /// The choke of notes, which stops them at once, each of their voices fading out
+    /// (§13.3).
+    Choke {
+        /// The notes.
+        notes: Notes,
     },
     /// A controller's position, from 0 at rest to 1 at its far end (§7.1).
     Controller {
@@ -158,14 +159,10 @@ pub enum Kind {
         /// Whether it is pressed.
         on: bool,
     },
-    /// A note's per-note pitch kₙₒₜₑ in keys (DESIGN §7.3).
+    /// The per-note pitch kₙₒₜₑ of notes in keys (DESIGN §7.3).
     PerNote {
-        /// Its channel.
-        channel: u8,
-        /// Its key.
-        key: Key,
-        /// Its identifier, where the host gives one.
-        id: Option<u64>,
+        /// The notes.
+        notes: Notes,
         /// The pitch, in keys.
         keys: f64,
     },
@@ -198,25 +195,86 @@ pub struct Event {
     pub kind: Kind,
 }
 
-/// What a note is known by (MATH §13.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Identity {
-    /// Its channel.
-    channel: u8,
-    /// Its key, before the note shift.
-    key: u8,
-    /// Its identifier, where the host gave one.
-    id: Option<u64>,
+/// The notes that an event names (MATH §13.2): those of a channel, of a key and of an
+/// identifier, each where it gives one; every note where it gives none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Notes {
+    /// Their channel.
+    pub channel: Option<u8>,
+    /// Their key, before the note shift.
+    pub key: Option<Key>,
+    /// Their identifier.
+    pub id: Option<u64>,
 }
 
-impl Identity {
-    /// Whether an event names this note: by its identifier where the event
-    /// gives one, and otherwise by its channel and its key.
-    fn named(self, channel: u8, key: u8, id: Option<u64>) -> bool {
-        match id {
-            Some(id) => self.id == Some(id),
-            None => self.channel == channel && self.key == key,
+impl Notes {
+    /// Every note.
+    pub const ALL: Self = Self {
+        channel: None,
+        key: None,
+        id: None,
+    };
+
+    /// Those of a channel and a key, as MIDI names a note.
+    #[must_use]
+    pub const fn on(channel: u8, key: Key) -> Self {
+        Self {
+            channel: Some(channel),
+            key: Some(key),
+            id: None,
         }
+    }
+}
+
+/// A note's end (MATH §13.3): once each voice that it started, one in each part that
+/// took it, has ended or plays another note, and no mono part holds its key; at its start
+/// where no part takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ended {
+    /// The sample of the block at which it ends, in host samples from the block's start.
+    pub offset: u32,
+    /// The note.
+    pub note: Played,
+}
+
+/// Whom the engine renders a block for ([`Engine::render_notes`]): the sample of the
+/// block that it has come to, and what takes the ends of notes.
+struct Caller<'a> {
+    /// The sample.
+    offset: u32,
+    /// What takes them.
+    ended: &'a mut dyn FnMut(Ended),
+}
+
+/// A note that the engine has been given (MATH §13.2): what it is known by, as it came
+/// with it, and its place among the notes given, by which it is told from another of the
+/// same address and the voices that it started in several parts are one note's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Played {
+    /// Its channel.
+    pub channel: u8,
+    /// Its key, before the note shift.
+    pub key: Key,
+    /// Its identifier, where the host gave one.
+    pub id: Option<u64>,
+    /// Its place, from 0 for the engine's first note, or its first after a reset.
+    pub place: u64,
+}
+
+impl Played {
+    /// Whether an event names this note: whether it has all of what the event gives.
+    #[must_use]
+    pub fn named(&self, notes: &Notes) -> bool {
+        notes.channel.is_none_or(|channel| channel == self.channel)
+            && notes.key.is_none_or(|key| key == self.key)
+            && (notes.id.is_none() || notes.id == self.id)
+    }
+
+    /// Whether two notes are one key pressed again: those of one channel and one key,
+    /// unless each has an identifier and the two differ.
+    fn again(&self, other: &Self) -> bool {
+        let layered = self.id.is_some() && other.id.is_some() && self.id != other.id;
+        self.channel == other.channel && self.key == other.key && !layered
     }
 }
 
@@ -259,8 +317,8 @@ impl Ahead {
 struct Slot {
     /// Its voice.
     voice: Voice,
-    /// What the voice's note is known by.
-    identity: Option<Identity>,
+    /// The voice's note, until it has ended or the voice plays another.
+    note: Option<Played>,
     /// Whether the note's key is down.
     down: bool,
     /// Whether the sustain pedal holds the note after its key's release.
@@ -280,7 +338,7 @@ impl Slot {
     fn new(voice: Voice) -> Result<Self, Refusal> {
         Ok(Self {
             voice,
-            identity: None,
+            note: None,
             down: false,
             sustained: false,
             started: 0,
@@ -294,7 +352,7 @@ impl Slot {
     fn reset(&mut self, at: Instant) {
         let Self {
             voice,
-            identity,
+            note,
             down,
             sustained,
             started,
@@ -303,7 +361,7 @@ impl Slot {
             ahead,
         } = self;
         voice.reset(at);
-        *identity = None;
+        *note = None;
         *down = false;
         *sustained = false;
         *started = 0;
@@ -352,17 +410,24 @@ impl Slot {
     }
 
     /// Ends its voice at an engine sample where the voice's note has ended there or
-    /// its fade has reached 0 (MATH §13.3); whether the pool counted it.
-    fn end(&mut self, at: Instant, glide: f64, context: &Context<'_>) -> bool {
+    /// its fade has reached 0 (MATH §13.3); whether the pool counted it, none where the
+    /// voice goes on.
+    fn end(&mut self, at: Instant, glide: f64, context: &Context<'_>) -> Option<bool> {
         let taken = self.fading;
         let over = taken.is_some_and(|start| faded(start, at, glide) <= 0.0);
         if !(taken.is_some() || self.playing()) || !(over || self.voice.ended(at, context)) {
-            return false;
+            return None;
         }
         self.voice.end(at);
         self.fading = None;
         self.sustained = false;
-        taken.is_none()
+        Some(taken.is_none())
+    }
+
+    /// Whether its voice plays a note, until it ends and no other part takes it, that an
+    /// event names.
+    fn named(&self, notes: &Notes) -> bool {
+        self.playing() && self.note.is_some_and(|note| note.named(notes))
     }
 
     /// Its voice's feedback states below a threshold set to 0 after a sample's output
@@ -642,8 +707,8 @@ impl Controls {
 /// A key that a mono part holds (MATH §7.3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct HeldKey {
-    /// What its note is known by.
-    identity: Identity,
+    /// Its note.
+    note: Played,
     /// Its velocity.
     velocity: f64,
     /// Its per-note pitch in keys.
@@ -653,15 +718,16 @@ struct HeldKey {
 /// What a mono part keeps of the keys that it holds (MATH §7.3).
 #[derive(Debug)]
 struct Mono {
-    /// The keys it holds, in the order in which they were pressed, every one
-    /// of each channel and key at most once, its memory taken when the engine
-    /// is prepared.
+    /// The keys it holds, in the order in which they were pressed, each channel
+    /// and key once, or once for each of the notes there that have identifiers of
+    /// their own; its memory taken when the engine is prepared, a key beyond it not
+    /// held.
     keys: Vec<HeldKey>,
     /// The legato's direction, up or down, once a second key has set it.
     up: Option<bool>,
     /// The key that sounds, while one does: its voice then plays in the
     /// part's first slot with its key down.
-    sounding: Option<Identity>,
+    sounding: Option<Played>,
 }
 
 impl Clone for Mono {
@@ -681,7 +747,7 @@ impl Mono {
     /// keys, as the firmware's comparisons, at or above and below, take its
     /// keys in order; the last pressed where no direction is set.
     fn after_release(&self) -> Option<HeldKey> {
-        let key = |held: &&HeldKey| held.identity.key;
+        let key = |held: &&HeldKey| held.note.key;
         match self.up {
             Some(true) => self.keys.iter().max_by_key(key).copied(),
             Some(false) => self.keys.iter().min_by_key(key).copied(),
@@ -1090,6 +1156,8 @@ pub struct Engine {
     /// The order of the notes that have started and the keys that have been
     /// released, which the stealing policies compare.
     order: u64,
+    /// How many notes it has been given ([`Played`]).
+    given: u64,
     /// Room for the 2R windowed residuals of a discontinuity (MATH §10.10),
     /// none where R is 0 or a kernel takes the jumps.
     entries: Vec<[f64; 3]>,
@@ -1191,6 +1259,7 @@ impl Engine {
             master_tune: 0.0,
             pool: 0,
             order: 0,
+            given: 0,
             entries,
             bench,
         })
@@ -1210,6 +1279,7 @@ impl Engine {
             host,
             pool,
             order,
+            given,
             shared: _,
             latency: _,
             delay: _,
@@ -1226,6 +1296,7 @@ impl Engine {
         *host = 0;
         *pool = 0;
         *order = 0;
+        *given = 0;
     }
 
     /// Its configuration.
@@ -1370,6 +1441,20 @@ impl Engine {
     /// nothing sounds and the output holds nothing are 0, which computing each
     /// of them would give (§13.4), and are passed over together.
     pub fn render(&mut self, events: &[Event], patches: &mut [CompiledPart], outputs: &mut [&mut [f64]]) {
+        self.render_notes(events, patches, outputs, &mut |_| {});
+    }
+
+    /// Renders a block as [`Engine::render`] does, and reports the end of each note to
+    /// `ended` at the host sample where it ends (MATH §13.3), in the order in which they
+    /// end.
+    pub fn render_notes(
+        &mut self,
+        events: &[Event],
+        patches: &mut [CompiledPart],
+        outputs: &mut [&mut [f64]],
+        ended: &mut dyn FnMut(Ended),
+    ) {
+        let mut caller = Caller { offset: 0, ended };
         let length = outputs.iter().map(|channel| channel.len()).min().unwrap_or(0);
         let factor = 1_u64.checked_shl(self.configuration.stages).unwrap_or(u64::MAX);
         let channels = match self.configuration.channels {
@@ -1379,6 +1464,7 @@ impl Engine {
         let mut next = 0;
         let mut index = 0;
         while index < length {
+            caller.offset = u32::try_from(index).unwrap_or(u32::MAX);
             let last = index + 1 == length;
             // The host sample at which the next event acts, the block's last
             // where it lies beyond the block, and the block's end where none
@@ -1405,7 +1491,7 @@ impl Engine {
             let value = loop {
                 let at = Instant::at(self.sample);
                 if self.sample > 0 && self.sample <= end {
-                    let given = self.quietly(at, end);
+                    let given = self.quietly(at, end, &mut caller);
                     self.sample = self.sample.saturating_add(1);
                     if let Some(value) = given {
                         break value;
@@ -1415,7 +1501,7 @@ impl Engine {
                 if let Some(from) = self.sample.checked_sub(1) {
                     self.advance(Instant::at(from));
                 }
-                self.end(at);
+                self.end(at, &mut caller);
                 if self.sample == target {
                     while let Some(event) = events.get(next)
                         && (last || usize::try_from(event.offset).is_ok_and(|offset| offset <= index))
@@ -1424,7 +1510,7 @@ impl Engine {
                         if correcting {
                             self.jets_before(at);
                         }
-                        self.act(&event.kind, at, patches);
+                        self.act(&event.kind, at, patches, &mut caller);
                         for part in &mut self.parts {
                             part.controls.compare();
                         }
@@ -1556,7 +1642,7 @@ impl Engine {
 
     /// An event acting at an instant, the compiled parts that come with its
     /// block given.
-    fn act(&mut self, kind: &Kind, at: Instant, patches: &mut [CompiledPart]) {
+    fn act(&mut self, kind: &Kind, at: Instant, patches: &mut [CompiledPart], caller: &mut Caller<'_>) {
         match *kind {
             Kind::NoteOn {
                 channel,
@@ -1564,34 +1650,17 @@ impl Engine {
                 velocity,
                 id,
             } => {
-                let identity = Identity {
+                let note = Played {
                     channel,
-                    key: key.get(),
+                    key,
                     id,
+                    place: self.given,
                 };
-                for part in 0..self.parts.len() {
-                    if self.parts[part].controls.compiled.takes(channel, key.get()) {
-                        self.note_on(part, identity, velocity, at);
-                    }
-                }
+                self.given = self.given.saturating_add(1);
+                self.start_note(note, velocity, at, caller);
             }
-            Kind::NoteOff { channel, key, id } => {
-                for part in 0..self.parts.len() {
-                    if self.parts[part].controls.compiled.patch.function.mono {
-                        self.mono_off(part, channel, key.get(), id, at);
-                        continue;
-                    }
-                    for slot in 0..self.parts[part].slots.len() {
-                        let held = &self.parts[part].slots[slot];
-                        if held.playing()
-                            && held.down
-                            && held.identity.is_some_and(|note| note.named(channel, key.get(), id))
-                        {
-                            self.release(part, slot, at);
-                        }
-                    }
-                }
-            }
+            Kind::NoteOff { ref notes } => self.release_notes(notes, at, caller),
+            Kind::Choke { ref notes } => self.choke_notes(notes, at, caller),
             Kind::Controller {
                 channel,
                 controller,
@@ -1628,34 +1697,81 @@ impl Engine {
                     }
                 }
             }
-            Kind::PerNote { channel, key, id, keys } => {
-                let Self {
-                    configuration,
-                    shared,
-                    parts,
-                    master_tune,
-                    ..
-                } = self;
-                for part in parts.iter_mut() {
-                    let PartState {
-                        controls, slots, mono, ..
-                    } = part;
-                    let context = controls.context(configuration, shared, *master_tune);
-                    // A slot that plays is awake.
-                    slots.each(|_, slot| {
-                        if slot.playing() && slot.identity.is_some_and(|note| note.named(channel, key.get(), id)) {
-                            slot.voice.set_per_note(keys, &context);
-                        }
-                    });
-                    for held in &mut mono.keys {
-                        if held.identity.named(channel, key.get(), id) {
-                            held.per_note = keys;
-                        }
-                    }
+            Kind::PerNote { ref notes, keys } => self.pitch_notes(notes, keys),
+            Kind::MasterTune { cents } => self.tune(cents),
+            Kind::Patch { part, index } => self.exchange(part, index, patches, at, caller),
+        }
+    }
+
+    /// A note's start at an instant in each part that takes it (MATH §13.2, §13.5), in the
+    /// order of the parts; one that none has taken ends there.
+    fn start_note(&mut self, note: Played, velocity: f64, at: Instant, caller: &mut Caller<'_>) {
+        for part in 0..self.parts.len() {
+            if self.parts[part].controls.compiled.takes(note.channel, note.key.get()) {
+                self.note_on(part, note, velocity, at, caller);
+            }
+        }
+        self.over(note, caller);
+    }
+
+    /// The release of the notes that an event names (MATH §4.5, §7.3), those of them whose
+    /// keys are down.
+    fn release_notes(&mut self, notes: &Notes, at: Instant, caller: &mut Caller<'_>) {
+        for part in 0..self.parts.len() {
+            if self.parts[part].controls.compiled.patch.function.mono {
+                self.mono_off(part, notes, false, at, caller);
+                continue;
+            }
+            for slot in 0..self.parts[part].slots.len() {
+                let held = &self.parts[part].slots[slot];
+                if held.down && held.named(notes) {
+                    self.release(part, slot, at);
                 }
             }
-            Kind::MasterTune { cents } => self.tune(cents),
-            Kind::Patch { part, index } => self.exchange(part, index, patches, at),
+        }
+    }
+
+    /// The choke of the notes that an event names (MATH §13.3): each of their voices fades
+    /// out, but for a mono part's that goes on to another key that the part holds.
+    fn choke_notes(&mut self, notes: &Notes, at: Instant, caller: &mut Caller<'_>) {
+        for part in 0..self.parts.len() {
+            if self.parts[part].controls.compiled.patch.function.mono {
+                self.mono_off(part, notes, true, at, caller);
+            }
+            for slot in 0..self.parts[part].slots.len() {
+                if self.parts[part].slots[slot].named(notes) {
+                    self.fade(part, slot, at);
+                }
+            }
+        }
+    }
+
+    /// The per-note pitch, in keys, of the notes that an event names (MATH §2.4), of the
+    /// voices that play them and of the keys that a mono part holds.
+    fn pitch_notes(&mut self, notes: &Notes, keys: f64) {
+        let Self {
+            configuration,
+            shared,
+            parts,
+            master_tune,
+            ..
+        } = self;
+        for part in parts.iter_mut() {
+            let PartState {
+                controls, slots, mono, ..
+            } = part;
+            let context = controls.context(configuration, shared, *master_tune);
+            // A slot that plays is awake.
+            slots.each(|_, slot| {
+                if slot.named(notes) {
+                    slot.voice.set_per_note(keys, &context);
+                }
+            });
+            for held in &mut mono.keys {
+                if held.note.named(notes) {
+                    held.per_note = keys;
+                }
+            }
         }
     }
 
@@ -1675,7 +1791,14 @@ impl Engine {
     /// and mono, its voices released as their keys' releases would release
     /// them and its held keys and legato's direction forgotten. Nothing where
     /// the part or the index lies beyond those there are.
-    fn exchange(&mut self, part: usize, index: usize, patches: &mut [CompiledPart], at: Instant) {
+    fn exchange(
+        &mut self,
+        part: usize,
+        index: usize,
+        patches: &mut [CompiledPart],
+        at: Instant,
+        caller: &mut Caller<'_>,
+    ) {
         let (Some(state), Some(given)) = (self.parts.get_mut(part), patches.get_mut(index)) else {
             return;
         };
@@ -1719,32 +1842,27 @@ impl Engine {
                     self.release(part, slot, at);
                 }
             }
-            let mono = &mut self.parts[part].mono;
-            mono.keys.clear();
-            mono.sounding = None;
+            self.parts[part].mono.sounding = None;
+            while let Some(held) = self.parts[part].mono.keys.pop() {
+                self.over(held.note, caller);
+            }
         }
     }
 
     /// A note's start in a part at an instant (MATH §13.2): a key pressed
-    /// again while its voice sounds, of the same channel, whatever identifiers
-    /// the host gives, restarts that voice under `voice.retrigger =
-    /// same-voice`, the one that started last where there are several, and
-    /// under `new-voice` releases it if its key was still down and takes a
-    /// voice as any note does.
-    fn note_on(&mut self, part: usize, identity: Identity, velocity: f64, at: Instant) {
+    /// again while its voice sounds ([`Played::again`]) restarts that voice
+    /// under `voice.retrigger = same-voice`, the one that started last where
+    /// there are several, and under `new-voice` releases it if its key was still
+    /// down and takes a voice as any note does.
+    fn note_on(&mut self, part: usize, note: Played, velocity: f64, at: Instant, caller: &mut Caller<'_>) {
         if self.parts[part].controls.compiled.patch.function.mono {
-            self.mono_on(part, identity, velocity, at);
+            self.mono_on(part, note, velocity, at, caller);
             return;
         }
         let again = {
             let slots = &self.parts[part].slots;
             (0..slots.len())
-                .filter(|&k| {
-                    slots[k].playing()
-                        && slots[k]
-                            .identity
-                            .is_some_and(|note| note.channel == identity.channel && note.key == identity.key)
-                })
+                .filter(|&k| slots[k].playing() && slots[k].note.is_some_and(|played| played.again(&note)))
                 .max_by_key(|&k| slots[k].started)
         };
         let slot = match again {
@@ -1758,8 +1876,8 @@ impl Engine {
             None => self.take(part, at),
         };
         if let Some(slot) = slot {
-            let portamento = self.poly_glide(part, slot, identity.key, at);
-            self.start(part, slot, identity, velocity, at, portamento);
+            let portamento = self.poly_glide(part, slot, note.key.get(), at);
+            self.start(part, slot, note, velocity, at, portamento, caller);
         }
     }
 
@@ -1810,13 +1928,12 @@ impl Engine {
     /// sounds; a further key sounds where it lies at or above the sounding one
     /// while the legato goes up, and below it while it goes down; each change
     /// of the sounding key while keys are held a legato, without a key event.
-    fn mono_on(&mut self, part: usize, identity: Identity, velocity: f64, at: Instant) {
+    fn mono_on(&mut self, part: usize, note: Played, velocity: f64, at: Instant, caller: &mut Caller<'_>) {
+        self.mono_let_go(part, |held| held.again(&note), caller);
         let mono = &mut self.parts[part].mono;
-        mono.keys
-            .retain(|held| !(held.identity.channel == identity.channel && held.identity.key == identity.key));
         if mono.keys.len() < mono.keys.capacity() {
             mono.keys.push(HeldKey {
-                identity,
+                note,
                 velocity,
                 per_note: 0.0,
             });
@@ -1827,42 +1944,58 @@ impl Engine {
                 true
             }
             2 => {
-                let first = mono.keys[0].identity.key;
-                mono.up = Some(identity.key >= first);
+                let first = mono.keys[0].note.key;
+                mono.up = Some(note.key >= first);
                 true
             }
             _ => mono.sounding.is_none_or(|sounding| match mono.up {
-                Some(true) => identity.key >= sounding.key,
-                Some(false) => identity.key < sounding.key,
+                Some(true) => note.key >= sounding.key,
+                Some(false) => note.key < sounding.key,
                 None => true,
             }),
         };
         if sounds {
-            self.mono_sound(part, identity, at);
+            self.mono_sound(part, note, at, caller);
         }
     }
 
-    /// A key released in a mono part at an instant (MATH §7.3): the keys that
-    /// the release names leave; with none held the voice is released, or held
-    /// by the sustain pedal; with others held the highest of them sounds where
-    /// the legato goes up and the lowest where it goes down.
-    fn mono_off(&mut self, part: usize, channel: u8, key: u8, id: Option<u64>, at: Instant) {
-        let mono = &mut self.parts[part].mono;
-        let before = mono.keys.len();
-        mono.keys.retain(|held| !held.identity.named(channel, key, id));
-        if mono.keys.len() == before {
-            return;
+    /// Lets go of the keys of a mono part whose notes `goes` picks; whether there were
+    /// any. The voice that plays one of them keeps its note until it plays another or
+    /// ends.
+    fn mono_let_go(&mut self, part: usize, goes: impl Fn(&Played) -> bool, caller: &mut Caller<'_>) -> bool {
+        let mut gone = false;
+        let mut place = 0;
+        while let Some(held) = self.parts[part].mono.keys.get(place) {
+            if goes(&held.note) {
+                let held = self.parts[part].mono.keys.remove(place);
+                self.over(held.note, caller);
+                gone = true;
+            } else {
+                place += 1;
+            }
         }
+        gone
+    }
+
+    /// Notes released, or choked, in a mono part at an instant (MATH §7.3, §13.3): the
+    /// keys that the event names leave; with others held the highest of them sounds where
+    /// the legato goes up and the lowest where it goes down, in the voice that then plays
+    /// it; with none held the voice is released, or held by the sustain pedal, but for a
+    /// choke, which leaves it to [`Engine::choke_notes`].
+    fn mono_off(&mut self, part: usize, notes: &Notes, choked: bool, at: Instant, caller: &mut Caller<'_>) {
+        let gone = self.mono_let_go(part, |held| held.named(notes), caller);
+        let mono = &mut self.parts[part].mono;
         if mono.keys.is_empty() {
-            if mono.sounding.take().is_some() {
+            if !choked && gone && mono.sounding.take().is_some() {
                 self.release(part, 0, at);
             }
             return;
         }
-        if let Some(next) = mono.after_release()
-            && mono.sounding != Some(next.identity)
+        if gone
+            && let Some(next) = mono.after_release()
+            && mono.sounding != Some(next.note)
         {
-            self.mono_sound(part, next.identity, at);
+            self.mono_sound(part, next.note, at, caller);
         }
     }
 
@@ -1871,12 +2004,12 @@ impl Engine {
     /// under fingered whatever the foot switch and under full time while it is
     /// on; where it does not, a key-on in the part's first slot, gliding under
     /// full time from the voice's last pitch while the foot switch is on.
-    fn mono_sound(&mut self, part: usize, identity: Identity, at: Instant) {
+    fn mono_sound(&mut self, part: usize, note: Played, at: Instant, caller: &mut Caller<'_>) {
         let Some(held) = self.parts[part]
             .mono
             .keys
             .iter()
-            .find(|held| held.identity == identity)
+            .find(|held| held.note == note)
             .copied()
         else {
             return;
@@ -1885,8 +2018,8 @@ impl Engine {
             let Some(slot) = self.mono_slot(part, at) else {
                 return;
             };
-            let portamento = self.mono_glide(part, identity.key, true, at);
-            self.start(part, slot, identity, held.velocity, at, portamento);
+            let portamento = self.mono_glide(part, note.key.get(), true, at);
+            self.start(part, slot, note, held.velocity, at, portamento, caller);
             let state = &mut self.parts[part];
             let context = state
                 .controls
@@ -1895,7 +2028,8 @@ impl Engine {
                 slot.voice.set_per_note(held.per_note, &context);
             }
         } else {
-            let portamento = self.mono_glide(part, identity.key, false, at);
+            let key = note.key.get();
+            let portamento = self.mono_glide(part, key, false, at);
             let Self {
                 configuration,
                 shared,
@@ -1905,14 +2039,18 @@ impl Engine {
             } = self;
             let PartState { controls, slots, .. } = &mut parts[part];
             let context = controls.context(configuration, shared, *master_tune);
+            let mut before = None;
             if let Some(first) = slots.wake(0, at) {
                 first
                     .voice
-                    .retarget(at, f64::from(identity.key), Some(held.per_note), portamento, &context);
-                first.identity = Some(identity);
+                    .retarget(at, f64::from(key), Some(held.per_note), portamento, &context);
+                before = first.note.replace(note);
+            }
+            if let Some(before) = before {
+                self.over(before, caller);
             }
         }
-        self.parts[part].mono.sounding = Some(identity);
+        self.parts[part].mono.sounding = Some(note);
     }
 
     /// The glide with which a mono part's key sounds at an instant (MATH §7.3):
@@ -1965,14 +2103,16 @@ impl Engine {
     /// part's LFO restarted under `lfo.scope = part`, and the voice keyed on as
     /// the part's next note, a voice taken while it sounds going on from where
     /// it is.
+    #[expect(clippy::too_many_arguments, reason = "a note's start takes all that it depends on")]
     fn start(
         &mut self,
         part: usize,
         slot: usize,
-        identity: Identity,
+        played: Played,
         velocity: f64,
         at: Instant,
         portamento: Portamento,
+        caller: &mut Caller<'_>,
     ) {
         let fresh = !self.parts[part].slots[slot].playing();
         let Self {
@@ -1996,12 +2136,12 @@ impl Engine {
             return;
         };
         let note = Note {
-            key: f64::from(identity.key),
+            key: f64::from(played.key.get()),
             velocity,
             per_note: 0.0,
         };
         held.voice.key_on(at, note, portamento, nth, &context);
-        held.identity = Some(identity);
+        let before = held.note.replace(played);
         held.down = true;
         held.sustained = false;
         held.started = *order;
@@ -2012,6 +2152,9 @@ impl Engine {
         controls.previous = Some(held.voice.transposed());
         if fresh {
             *pool = pool.saturating_add(1);
+        }
+        if let Some(before) = before {
+            self.over(before, caller);
         }
     }
 
@@ -2046,15 +2189,18 @@ impl Engine {
     }
 
     /// The voice in a part's slot that another part's note takes at an instant
-    /// (MATH §13.2): it fades out, counted by the pool no longer and no longer
-    /// its note's, so that a mono part has then no key that sounds.
+    /// (MATH §13.2), or that a choke stops (§13.3): it fades out, counted by the pool no
+    /// longer, and no event of its part reaches it, so that a mono part, which plays in
+    /// its first slot, has then no key that sounds.
     fn fade(&mut self, part: usize, slot: usize, at: Instant) {
         let state = &mut self.parts[part];
         if let Some(held) = state.slots.wake(slot, at) {
             held.fading = Some(at);
             held.voice.fade(at);
         }
-        state.mono.sounding = None;
+        if slot == 0 {
+            state.mono.sounding = None;
+        }
         self.pool = self.pool.saturating_sub(1);
     }
 
@@ -2218,7 +2364,7 @@ impl Engine {
     /// nothing of its laws changes is taken as many samples ahead at once as it can be,
     /// up to `last` ([`Slot::ahead`]), the last sample before the next event's or the
     /// last that the engine is asked for.
-    fn quietly(&mut self, at: Instant, last: u64) -> Option<f64> {
+    fn quietly(&mut self, at: Instant, last: u64, caller: &mut Caller<'_>) -> Option<f64> {
         let Self {
             configuration,
             shared,
@@ -2233,7 +2379,7 @@ impl Engine {
         } = self;
         let from = Instant::at(at.sample().saturating_sub(1));
         let glide = finite(configuration.level_glide_s * configuration.sample_rate);
-        let mut output = None;
+        let (mut output, mut ended) = (None, false);
         for part in parts.iter_mut() {
             let evaluated = part.evaluated(at, *delay);
             let PartState {
@@ -2250,13 +2396,19 @@ impl Engine {
                     return false;
                 }
                 slot.advance(from, residuals, entries, &context);
-                *pool = pool.saturating_sub(usize::from(slot.end(at, glide, &context)));
+                if let Some(counted) = slot.end(at, glide, &context) {
+                    *pool = pool.saturating_sub(usize::from(counted));
+                    ended = true;
+                }
                 now.add(slot.give(at, evaluated, &context));
                 slot.rest(configuration.flush_below)
             });
             if let Some(given) = part.give(now, at, *delay, *idle) {
                 output = Some(mixed(output, configuration.output_gain, given));
             }
+        }
+        if ended {
+            self.leave(caller);
         }
         output
     }
@@ -2265,7 +2417,7 @@ impl Engine {
     /// whose fade has reached 0 there (MATH §13.3), tested before the sample's
     /// events act, so that a note at an instant that several rates share finds
     /// the same voices free at each.
-    fn end(&mut self, at: Instant) {
+    fn end(&mut self, at: Instant, caller: &mut Caller<'_>) {
         let Self {
             configuration,
             shared,
@@ -2275,11 +2427,43 @@ impl Engine {
             ..
         } = self;
         let glide = finite(configuration.level_glide_s * configuration.sample_rate);
+        let mut ended = false;
         for part in parts.iter_mut() {
             let PartState { controls, slots, .. } = part;
             let context = controls.context(configuration, shared, *master_tune);
             slots.each(|_, slot| {
-                *pool = pool.saturating_sub(usize::from(slot.end(at, glide, &context)));
+                if let Some(counted) = slot.end(at, glide, &context) {
+                    *pool = pool.saturating_sub(usize::from(counted));
+                    ended = true;
+                }
+            });
+        }
+        if ended {
+            self.leave(caller);
+        }
+    }
+
+    /// Lets go of the notes whose voices have ended, and reports those that are over.
+    fn leave(&mut self, caller: &mut Caller<'_>) {
+        for part in 0..self.parts.len() {
+            while let Some(note) = self.parts[part].slots.let_go() {
+                self.over(note, caller);
+            }
+        }
+    }
+
+    /// Reports the end of a note that a voice or a mono part's keys have let go of, or
+    /// that no part has taken, where no voice plays it, one that fades out among them, and
+    /// no mono part holds its key (MATH §13.3).
+    fn over(&self, note: Played, caller: &mut Caller<'_>) {
+        let holds = |part: &PartState| {
+            (0..part.slots.len()).any(|slot| part.slots[slot].note == Some(note))
+                || part.mono.keys.iter().any(|held| held.note == note)
+        };
+        if !self.parts.iter().any(holds) {
+            (caller.ended)(Ended {
+                offset: caller.offset,
+                note,
             });
         }
     }

@@ -28,7 +28,7 @@ use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Refusal;
 use keptone_engine::control::{self, Limited, Source};
 use keptone_engine::eg::envelope::Stage;
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
 use keptone_engine::level;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
@@ -97,9 +97,7 @@ fn on(channel: u8, number: u8, velocity: f64) -> Kind {
 /// A note's release on a channel.
 fn off(channel: u8, number: u8) -> Kind {
     Kind::NoteOff {
-        channel,
-        key: key(number),
-        id: None,
+        notes: Notes::on(channel, key(number)),
     }
 }
 
@@ -394,11 +392,11 @@ fn oldest_takes_the_note_that_started_first_wherever_it_lies() {
 
 #[test]
 fn notes_are_known_by_their_identifiers_where_the_host_gives_them() {
-    // Two notes of one key, with identifiers 7 and 8: under same-voice the
-    // second restarts the first's voice, whatever its identifier. Under
-    // new-voice the second takes a voice of its own; the per-note pitch of 8
-    // reaches its voice alone, the note-off of 7 releases its own voice alone,
-    // and a note-off without an identifier releases every note of the key.
+    // Two notes of one key, with identifiers 7 and 8, are two notes: under
+    // same-voice and new-voice alike each takes a voice of its own and neither
+    // releases the other. The per-note pitch of 8 reaches its voice alone, the
+    // note-off of 7 releases its own voice alone, and a note-off without an
+    // identifier releases every note of the key.
     let note = |id, offset: u64| {
         (
             offset,
@@ -412,28 +410,31 @@ fn notes_are_known_by_their_identifiers_where_the_host_gives_them() {
     };
     let mut engine = prepared(&[("voice.retrigger", Value::Choice(0))], &[]);
     render(&mut engine, &[note(7, 0), note(8, 10)], 11);
-    assert!(sounds(&engine, 0, 0) && !sounds(&engine, 0, 1));
+    assert!(sounds(&engine, 0, 0) && sounds(&engine, 0, 1));
     let mut engine = prepared(&[], &[]);
     let pitch = Kind::PerNote {
-        channel: 0,
-        key: key(60),
-        id: Some(8),
+        notes: Notes {
+            id: Some(8),
+            ..Notes::on(0, key(60))
+        },
         keys: 1.5,
     };
     let release = |id| Kind::NoteOff {
-        channel: 0,
-        key: key(60),
-        id,
+        notes: Notes {
+            id,
+            ..Notes::on(0, key(60))
+        },
     };
     let held = |engine: &Engine, slot| engine.voice(0, slot).is_some_and(Voice::held);
     render(&mut engine, &[note(7, 0), note(8, 10), (20, pitch)], 21);
     let per_note = |engine: &Engine, slot| engine.voice(0, slot).and_then(Voice::note).map(|note| note.per_note);
     assert_eq!((per_note(&engine, 0), per_note(&engine, 1)), (Some(0.0), Some(1.5)));
-    assert!(!held(&engine, 0) && held(&engine, 1));
+    assert!(held(&engine, 0) && held(&engine, 1));
+    let mut both = engine.clone();
     render(&mut engine, &[(21, release(Some(7)))], 1);
-    assert!(held(&engine, 1));
-    render(&mut engine, &[(22, release(None))], 1);
-    assert!(!held(&engine, 1));
+    assert!(!held(&engine, 0) && held(&engine, 1));
+    render(&mut both, &[(21, release(None))], 1);
+    assert!(!held(&both, 0) && !held(&both, 1));
     // A note-off of an identifier releases the note of that identifier alone.
     let mut engine = prepared(&[], &[]);
     let other = |id, offset: u64, number| {
@@ -448,9 +449,10 @@ fn notes_are_known_by_their_identifiers_where_the_host_gives_them() {
         )
     };
     let named = Kind::NoteOff {
-        channel: 0,
-        key: key(64),
-        id: Some(3),
+        notes: Notes {
+            id: Some(3),
+            ..Notes::ALL
+        },
     };
     render(&mut engine, &[other(3, 0, 62), other(4, 1, 64), (2, named)], 3);
     assert!(!held(&engine, 0) && held(&engine, 1));
@@ -790,9 +792,7 @@ fn controllers_the_bend_and_the_tune_reach_the_voices() {
         (
             2,
             Kind::PerNote {
-                channel: 0,
-                key: key(60),
-                id: None,
+                notes: Notes::on(0, key(60)),
                 keys: 0.5,
             },
         ),
@@ -1054,9 +1054,7 @@ fn random_events(random: &mut Random, samples: u64) -> Vec<(u64, Kind)> {
             8 if !held.is_empty() => {
                 let (channel, number) = held[index(random.below(u64::try_from(held.len()).expect("a short test")))];
                 Kind::PerNote {
-                    channel,
-                    key: key(number),
-                    id: None,
+                    notes: Notes::on(channel, key(number)),
                     keys: 4.0 * random.unit() - 2.0,
                 }
             }
@@ -1340,9 +1338,7 @@ fn under_follow_the_voices_whose_keys_are_up_glide_to_each_new_note() {
     // per-note pitch.
     let mut engine = prepared(&[], &[gliding(true, false, false)]);
     let pitch = Kind::PerNote {
-        channel: 0,
-        key: key(55),
-        id: None,
+        notes: Notes::on(0, key(55)),
         keys: 0.5,
     };
     let events = [
@@ -1496,9 +1492,7 @@ fn a_mono_part_keeps_its_lfo_its_pedal_and_its_per_note_pitches() {
     assert_eq!(turns(&engine, 1234), 0.0);
     assert!(turns(&engine, 2345) != 0.0);
     let pitch = Kind::PerNote {
-        channel: 0,
-        key: key(60),
-        id: None,
+        notes: Notes::on(0, key(60)),
         keys: 0.5,
     };
     let sustain = |on| Kind::Sustain { channel: 0, on };
@@ -1586,9 +1580,7 @@ fn a_mono_part_s_legato_takes_the_new_key_s_note() {
     let mut part = gliding(false, false, true);
     part.function.portamento_time = value(0.0);
     let pitch = Kind::PerNote {
-        channel: 0,
-        key: key(72),
-        id: None,
+        notes: Notes::on(0, key(72)),
         keys: 0.25,
     };
     let mut engine = prepared(&[], &[part.clone()]);
@@ -1650,8 +1642,9 @@ fn a_mono_part_s_legato_takes_the_new_key_s_note() {
 
 #[test]
 fn a_mono_part_holds_each_key_once_and_takes_a_voice_when_none_is_spare() {
-    // A key pressed again with another identifier is held once, as the last
-    // pressed, so that its release releases the voice.
+    // A key pressed again is held once, as the last pressed, so that its release
+    // releases the voice; pressed with another identifier it is held twice, so
+    // that the release of one leaves the other.
     let mut engine = prepared(&[], &[gliding(false, false, true)]);
     let note = |id, at| {
         (
@@ -1660,17 +1653,21 @@ fn a_mono_part_holds_each_key_once_and_takes_a_voice_when_none_is_spare() {
                 channel: 0,
                 key: key(60),
                 velocity: 100.0,
-                id: Some(id),
+                id,
             },
         )
     };
     let release = Kind::NoteOff {
-        channel: 0,
-        key: key(60),
-        id: Some(2),
+        notes: Notes {
+            id: Some(2),
+            ..Notes::on(0, key(60))
+        },
     };
-    render(&mut engine, &[note(1, 0), note(2, 10), (20, release)], 21);
+    let mut layered = engine.clone();
+    render(&mut engine, &[note(None, 0), note(Some(2), 10), (20, release)], 21);
     assert!(!engine.voice(0, 0).expect("a voice").held());
+    render(&mut layered, &[note(Some(1), 0), note(Some(2), 10), (20, release)], 21);
+    assert!(layered.voice(0, 0).expect("a voice").held());
     // With one voice held by the first part, a mono part's key takes it, the
     // first part's voice fading out.
     let [first, mut second] = two_parts();
@@ -1851,9 +1848,7 @@ fn a_mono_part_s_equal_keys_follow_the_dx7_s_comparisons() {
     // 55 is released the earlier of the two 60s sounds (MATH §7.3).
     let mut engine = prepared(&[], &[gliding(false, false, true)]);
     let per_note = |channel, number, keys| Kind::PerNote {
-        channel,
-        key: key(number),
-        id: None,
+        notes: Notes::on(channel, key(number)),
         keys,
     };
     let note = |engine: &Engine| {
@@ -1905,9 +1900,7 @@ fn a_mono_part_whose_voice_another_part_takes_has_no_key_sounding() {
     second.function.polyphony = Polyphony::Mono;
     let changes = [("voice.count", Value::Integer(1)), ("voice.steal", Value::Choice(1))];
     let pitch = Kind::PerNote {
-        channel: 1,
-        key: key(64),
-        id: None,
+        notes: Notes::on(1, key(64)),
         keys: 0.5,
     };
     let events = [
@@ -2536,7 +2529,18 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                     velocity,
                     id,
                 },
-                Kind::NoteOff { key, id, .. } => Kind::NoteOff { channel, key, id },
+                Kind::Choke { notes } => Kind::Choke {
+                    notes: Notes {
+                        channel: Some(channel),
+                        ..notes
+                    },
+                },
+                Kind::NoteOff { notes } => Kind::NoteOff {
+                    notes: Notes {
+                        channel: Some(channel),
+                        ..notes
+                    },
+                },
                 Kind::Controller {
                     controller, position, ..
                 } => Kind::Controller {
@@ -2547,7 +2551,13 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                 Kind::Bend { position, .. } => Kind::Bend { channel, position },
                 Kind::Portamento { on, .. } => Kind::Portamento { channel, on },
                 Kind::Sustain { on, .. } => Kind::Sustain { channel, on },
-                Kind::PerNote { key, id, keys, .. } => Kind::PerNote { channel, key, id, keys },
+                Kind::PerNote { notes, keys } => Kind::PerNote {
+                    notes: Notes {
+                        channel: Some(channel),
+                        ..notes
+                    },
+                    keys,
+                },
                 Kind::Patch { index, .. } if patches => Kind::Patch { part, index },
                 Kind::Patch { .. } | Kind::MasterTune { .. } => return None,
             };

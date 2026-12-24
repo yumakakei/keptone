@@ -23,7 +23,7 @@ use std::ffi::OsString;
 use std::fmt;
 
 use keptone_engine::configuration::{Channels, Configuration, Refusal};
-use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
 use keptone_engine::random;
 use keptone_engine::resample::Design;
 use keptone_model::part::Part;
@@ -609,9 +609,7 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
             events.push(Event {
                 offset: at(release),
                 kind: Kind::NoteOff {
-                    channel: options.channel,
-                    key: options.note,
-                    id: None,
+                    notes: Notes::on(options.channel, options.note),
                 },
             });
         }

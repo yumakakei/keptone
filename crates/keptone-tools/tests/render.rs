@@ -15,7 +15,7 @@
 
 use std::ffi::OsString;
 
-use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
 use keptone_model::dx7ii::Index;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
@@ -151,9 +151,7 @@ fn everything(parts: &[Part], options: &Options, samples: u64) -> (Vec<f64>, usi
         Event {
             offset: hold_samples(options),
             kind: Kind::NoteOff {
-                channel: 0,
-                key,
-                id: None,
+                notes: Notes::on(0, key),
             },
         },
     ];

@@ -37,7 +37,7 @@ use common::{Random, jets_near, near};
 
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::configuration::{Feedback, FeedbackModel, Refusal};
-use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
 use keptone_engine::feedback::{Band, band_limited, band_limited_jet, beta, blend, kappa, point, taper};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Memory, Plan, Series};
@@ -981,9 +981,7 @@ fn a_self_loop_takes_the_form_at_each_sample() {
             id: None,
         };
         let off = Kind::NoteOff {
-            channel: 0,
-            key: Key::new(key).expect("a key"),
-            id: None,
+            notes: Notes::on(0, Key::new(key).expect("a key")),
         };
         let mut room = vec![0.0; table().len()];
         let (mut forms, mut blended, mut points) = (0_u32, 0_u32, 0_u32);

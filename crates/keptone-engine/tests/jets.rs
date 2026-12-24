@@ -43,7 +43,7 @@ use keptone_engine::configuration::{Configuration, Normalization, RateKey, Scali
 use keptone_engine::control::{Limited, Source, bias, controllers, lowering_jet};
 use keptone_engine::eg::envelope::{self, Corner, Cut, Envelope, Stage};
 use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
 use keptone_engine::feedback::{beta, kappa, lag, substeps};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Plan, Room};
@@ -3906,9 +3906,7 @@ fn on(number: u8, velocity: f64) -> Kind {
 /// A note's key-off on channel 0.
 fn off(number: u8) -> Kind {
     Kind::NoteOff {
-        channel: 0,
-        key: key(number),
-        id: None,
+        notes: Notes::on(0, key(number)),
     }
 }
 
@@ -4020,9 +4018,7 @@ fn an_engine_adds_the_residuals_of_the_events_that_move_the_pitch() {
         (
             1150,
             Kind::PerNote {
-                channel: 0,
-                key: key(67),
-                id: None,
+                notes: Notes::on(0, key(67)),
                 keys: 0.5,
             },
         ),

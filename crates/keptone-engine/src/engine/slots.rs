@@ -19,7 +19,7 @@
 
 use core::ops::Deref;
 
-use super::{Slot, zeros};
+use super::{Played, Slot, zeros};
 use crate::configuration::Refusal;
 use crate::time::Instant;
 
@@ -77,6 +77,16 @@ impl Slots {
         let items = &mut self.items;
         self.awake
             .retain(|&slot| items.get_mut(slot).is_some_and(|slot| !rests(slot)));
+    }
+
+    /// Lets go of the note of the first slot whose voice has ended, at rest or awake, and
+    /// gives it; none where each has let go of its own.
+    pub(super) fn let_go(&mut self) -> Option<Played> {
+        self.items
+            .iter_mut()
+            .find(|slot| slot.note.is_some() && slot.free())?
+            .note
+            .take()
     }
 
     /// Takes each slot back to one whose voice has had no note, from an instant

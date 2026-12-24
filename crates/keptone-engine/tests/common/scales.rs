@@ -11,7 +11,7 @@
 
 use core::ops::RangeInclusive;
 
-use keptone_engine::engine::{Controller, Key, Kind};
+use keptone_engine::engine::{Controller, Key, Kind, Notes};
 use keptone_math::MinMax;
 use keptone_model::part::Part;
 use keptone_model::settings::{self as model, Settings, Value};
@@ -214,9 +214,7 @@ pub fn events(random: &mut Random, samples: u64, patches: usize) -> Vec<(u64, Ki
         let kind = match random.below(12) {
             0..=3 => on(random),
             4..=6 => Kind::NoteOff {
-                channel: 0,
-                key: one_of_six(random),
-                id: None,
+                notes: Notes::on(0, one_of_six(random)),
             },
             7 => Kind::Controller {
                 channel: 0,

@@ -27,7 +27,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::eg::envelope::{Cut, OffsetRamp};
-use keptone_engine::engine::{Controller, Engine, Key, Kind};
+use keptone_engine::engine::{Controller, Engine, Key, Kind, Notes};
 use keptone_engine::jet::Jet;
 use keptone_engine::peg;
 use keptone_engine::time::Instant;
@@ -400,9 +400,7 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
                 id: None,
             },
             3 | 4 => Kind::NoteOff {
-                channel,
-                key: key(random),
-                id: None,
+                notes: Notes::on(channel, key(random)),
             },
             5 => Kind::Controller {
                 channel,
@@ -418,9 +416,7 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
                 on: random.one_in(2),
             },
             8 => Kind::PerNote {
-                channel,
-                key: key(random),
-                id: None,
+                notes: Notes::on(channel, key(random)),
                 keys: random.wild(12.0),
             },
             9 => Kind::Portamento {

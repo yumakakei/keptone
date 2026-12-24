@@ -23,7 +23,7 @@ mod common;
 
 use common::{Drawn, drawn};
 use keptone_engine::compile::CompiledPart;
-use keptone_engine::engine::{Engine, Event, Key, Kind};
+use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
 use keptone_model::part::Part;
@@ -88,9 +88,7 @@ fn note(on: bool) -> Kind {
         }
     } else {
         Kind::NoteOff {
-            channel: 0,
-            key,
-            id: None,
+            notes: Notes::on(0, key),
         }
     }
 }
