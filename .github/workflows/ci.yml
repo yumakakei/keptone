@@ -15,9 +15,8 @@
 # documentation with every warning of rustdoc an error, and the tests in the dev
 # and the release profile. The x86-64 builds are for x86-64-v3, the macOS ones
 # for Apple silicon, macOS 26.0 and later. ci/setup.sh, before it, installs the
-# pinned LLVM and checks that its Clang contracts floating-point operations as
-# the project needs, and ci/core-math.sh fetches the files of CORE-MATH that the
-# tests of keptone-math compile with that Clang, to compare its functions with
+# pinned LLVM, and ci/core-math.sh fetches the files of CORE-MATH that the tests
+# of keptone-math compile with its Clang, to compare their functions with
 # CORE-MATH's correctly rounded ones.
 #
 # The targets job builds the workspace for x86-64-v4, with vectors of 512 bits,

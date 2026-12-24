@@ -9,7 +9,7 @@ Affero General Public License, version 3 or any later version
 -->
 
 # Keptone
-A six-operator FM synthesizer plugin in the making. It asks what the DX series would be, made today as a plugin with none of its hardware's constraints: it imitates no hardware and is not limited to the DX7, yet it never strays from the clean sound of the DX series. It plays and edits Yamaha DX7 patches and computes them as an *ideal DX7*: the continuous-time signal that a patch's parameters describe, computed in binary64 at the host's sample rate, antialiased, and without the quantisation and noise of the 1983 hardware. CLAP natively; VST3, AUv2 and a standalone program through [clap-wrapper](https://github.com/free-audio/clap-wrapper). Linux, Windows and macOS.
+A six-operator FM synthesizer plugin in the making. It asks what the DX series would be, made today as a plugin with none of its hardware's constraints: it imitates no hardware and is not limited to the DX7, yet it never strays from the clean sound of the DX series. It plays and edits Yamaha DX7 patches and computes them as an *ideal DX7*: the continuous-time signal that a patch's parameters describe, computed in binary64 at the host's sample rate, antialiased, and without the quantisation and noise of the 1983 hardware. CLAP, VST3 and AUv2, each written in Rust to the format's own ABI. Linux, Windows and macOS.
 
 English | [日本語](README.ja.md)
 
@@ -54,7 +54,7 @@ M4, antialiasing, is under way: internal oversampling runs in the engine, each p
 | `keptone-render` | The editor's scene, and its renderers: CPU (the reference), Direct3D 11, Metal, Vulkan | M8a |
 | `keptone-ui` | The editor | M8b |
 
-The VST3, AUv2 and standalone builds through clap-wrapper come in M6.
+The VST3 and AUv2 plugins come in M6, in crates of their own, `keptone-vst3` and `keptone-auv2`, written in Rust as the CLAP plugin is. A standalone program comes after them.
 
 ## The specification
 

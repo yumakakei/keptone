@@ -34,7 +34,7 @@ It is to offer, in time, the features of the DX7's family as well: two voices la
    - One build, kernel selection, settings and input give the same output bit for bit, whatever the block sizes and the thread timing.
    - `engine.kernels = portable` extends that to every supported processor (MATH §0.2–0.3).
    - Vector forms are free to reorder within their contracts, so optimisation is not tied to the reference's operation order.
-7. **Portable**: Linux, Windows and macOS. CLAP, VST3, AUv2 and standalone. Linux is the primary platform.
+7. **Portable**: Linux, Windows and macOS. CLAP, VST3 and AUv2, and a standalone program after them (§7.2). Linux is the primary platform.
 8. **Family-wide**: the features the DX7's family adds to the DX7 (§6.4) are Keptone's own, at the family's level, all of them together if the user wishes. An instrument's data becomes Keptone's, and Keptone's becomes the instrument's again as far as its data can hold it.
 
 ### Non-goals
@@ -62,7 +62,6 @@ The project's analysis of Dexed 1.1.0 and AV Dexed found these classes of defect
 
 ```
 Cargo.toml  Cargo.lock  rust-toolchain.toml  rustfmt.toml  clippy.toml  ruff.toml  .cargo/config.toml
-CMakeLists.txt  CMakePresets.json        # only the C++ wrappers and the C layout tests
 REUSE.toml  LICENSE  LICENSES/  README.md  README.ja.md  .gitignore  .gitattributes  .gitmodules
 .github/workflows/ci.yml  fuzz.yml  conformance.yml  # the CI jobs of §13.2 (fuzz.yml the daily fuzzing, conformance.yml the daily alias metric), each running a script of ci/
 crates/
@@ -73,23 +72,21 @@ crates/
   keptone-engine/     voices, envelopes, LFO, graph, feedback, oversampling, mixing
   keptone-rt/         wait-free queues and mailboxes (the only lock-free code; Miri/loom-tested)
   keptone-host/       format-neutral processor: parameter table, event decoding, threads, state
-  keptone-clap/       the CLAP ABI declared by hand, and the plugin entry (cdylib + staticlib)
+  keptone-clap/       the CLAP plugin: the ABI declared by hand, the entry and the extensions (§7.1)
+  keptone-vst3/       the VST 3 plugin, written in the same way (§7.2)
+  keptone-auv2/       the Audio Unit, written in the same way, for macOS alone (§7.2)
   keptone-platform/   per-OS windows, input, DPI, surfaces, one file per system (§8.1)
   keptone-render/     scene renderers: cpu (reference), d3d11, metal, vulkan (§8.2)
   keptone-ui/         editor: state, layout, widgets, graph editor, text shaping (docs/UI.md)
   keptone-sys/        operating-system calls declared by hand (time, thread hints, dlopen for MTS-ESP)
   keptone-tools/      CLI: render, reference, compare, syx inspect/convert, bench, replay
-wrappers/           C++26: clap-wrapper targets for VST3, AUv2 and standalone (CMake)
-tests/
-  layout/           C23 programs that check keptone-clap's struct layouts against the CLAP headers
-  validators/       clap-validator, pluginval and auval invocations
 conformance/        patches, settings and expected metrics (MATH §16)
 fuzz/
   libfuzzer/        cargo-fuzz crate (nightly; outside the workspace)
   dict/  seeds/  regressions/<target>/
 bench/baselines.toml
 scripts/            Python (ruff-checked): mpmath references, Sollya drivers, filter design checks, fuzz seeds, conformance patches
-ci/                 setup.sh  core-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  wrappers.sh  fuzz.sh  sanitizers.sh  conformance.sh
+ci/                 setup.sh  core-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  plugins.sh  fuzz.sh  sanitizers.sh  conformance.sh
 thirdparty/         git submodules, pinned commits (§12)
 docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  DEPENDENCIES.md
   math/             MATH.md's sections, a file each
@@ -109,6 +106,8 @@ assets/themes/      the built-in themes (*.keptone-theme), embedded in keptone-u
 | keptone-rt | SPSC ring, triple-buffer mailbox, drop-queue. | yes (atomics + `UnsafeCell`), each block one operation | std |
 | keptone-host | Processor/main/worker split (§5), parameter table and smoothing, event decoding (CLAP events, MIDI 1.0, MIDI 2.0 UMP, SysEx), the parts' channels, the family's performances and system set-ups as parts (§6.4), state save/load. | forbid | engine, model, rt |
 | keptone-clap | `#[repr(C)]` declarations of the CLAP structs and function tables, written by hand from `thirdparty/clap`; the entry, factory and extensions. | yes (FFI) | host |
+| keptone-vst3 | The same for VST 3, from its C API in `thirdparty/vst3_c_api`: the factory, and one object that is the component, its processor and its controller. | yes (FFI) | host |
+| keptone-auv2 | The same for Audio Units, from AudioToolbox's C API: the component's table of functions, its properties, its parameters and its MIDI. macOS alone. | yes (FFI) | host |
 | keptone-platform | `win32.rs`, `appkit.rs`, `x11.rs`, `wayland.rs`: window creation as a child of the host's window (or floating), input, DPI, surfaces, timers. System functions are declared by hand. | yes (FFI) | sys |
 | keptone-render | The scene type and one backend per file: `cpu.rs` (reference rasteriser), `d3d11.rs`, `metal.rs`, `vulkan.rs`; shaders per backend; device sharing and fallback (§8.2–8.4). | yes, in backend files only | platform |
 | keptone-ui | Editor state, layout, widgets, the algorithm graph editor, undo, text via FreeType + HarfBuzz (C, submodules). Builds scenes; never touches a GPU API. | forbid except a `text` FFI module | render (scene type), host (read-only views) |
@@ -185,25 +184,31 @@ The DX7's family adds to the DX7 what a second voice, performances and more tone
 
 ## 7. Plugin formats
 
-### 7.1 CLAP, natively in Rust
+Every format is a crate of its own, in Rust, over one processor. `keptone-host` knows no format; each format's crate declares its ABI by hand (`#[repr(C)]`, `extern "C"`), following kiral's practice of declaring foreign functions itself, and carries what the host and the processor say to each other. One language and one toolchain build every format, and nothing stands between a host and the processor that would have to say one format in another's terms.
 
-`keptone-clap` declares the CLAP ABI by hand (`#[repr(C)]`, `extern "C"`), following kiral's practice of declaring foreign functions itself.
+A test of each of these crates keeps its declarations true to the format's own headers: it writes the size, the alignment and the offsets of every structure, as Rust lays it out, into a C23 program of `static_assert`s, which Clang compiles against those headers. The two can never drift.
 
-- `tests/layout/` compiles C23 programs against `thirdparty/clap/include` that `static_assert` every offset, size and alignment. The expected values come from a table generated from the Rust definitions. The two can never drift.
-- Extensions implemented:
-  - params (with polyphonic modulation per note id), state, note-ports (CLAP + MIDI 1.0 + MIDI 2.0 dialects), whose channels, MIDI 2.0's groups among them, reach the parts that receive them (§6.4);
-  - audio-ports with `CLAP_AUDIO_PORT_SUPPORTS_64BITS` and `CLAP_AUDIO_PORT_PREFERS_64BITS`: one output port, stereo, or mono as `output.channels` says (MATH §14);
-  - latency (the output's, $`N_{\mathrm{lat}}`$ host samples, MATH §10.5), tail, voice-info, note-name, thread-check, render (offline/realtime hint), gui (§8), timer-support/posix-fd-support where the platform layer needs them, and preset-load later.
+### 7.1 CLAP
 
-### 7.2 VST3, AUv2 and standalone via clap-wrapper
+`keptone-clap` declares the ABI of the headers in `thirdparty/clap` [CLAP]. The plugin's identifier is `jp.yumakakei.keptone`: a host keeps it in its projects to find the plugin again, so that it never changes. The extensions implemented:
 
-`wrappers/` builds them with [CLAP-WRAPPER]'s clap-first workflow, linking `keptone-clap`'s **staticlib**: one binary per format, each with the CLAP code inside. This is the only C++ in the project (C++26, Clang, LLD). The third-party sources are compiled with their own warnings and the project's own files with its strict warnings, as ADLplug-Next separates them.
+- params (with modulation per note), state, and note-ports (the dialects of CLAP, MIDI 1.0, MPE and MIDI 2.0), whose channels, MIDI 2.0's groups among them, reach the parts that receive them (§6.4);
+- audio-ports with `CLAP_AUDIO_PORT_SUPPORTS_64BITS` and `CLAP_AUDIO_PORT_PREFERS_64BITS`: one output port, stereo, or mono as `output.channels` says (MATH §14);
+- latency (the output's, $`N_{\mathrm{lat}}`$ host samples, MATH §10.5), tail, voice-info and thread-check; gui (§8), with timer-support and posix-fd-support where the platform layer needs them; and preset-load and state-context with the library (M8b).
 
-- The VST3 SDK is MIT since 3.8 [VST3-MIT], so it can be shipped.
-- AUv2 uses Apple's AudioUnitSDK (Apache-2.0).
-- Validated with clap-validator, pluginval and `auval` in CI.
+Two extensions are left out. The mode of render tells a plugin whether the host renders in real time: Keptone's output is the same either way (MATH §0.2), and the extension's header asks a plugin that the mode does not change not to implement it [CLAP]. And note-name names keys, which Keptone does not.
 
-**Alternative (not taken):** implement VST3 directly in Rust over [VST3-C-API]. That would remove the C++ but duplicate clap-wrapper's mature translation. Reconsider if clap-wrapper blocks a feature.
+### 7.2 VST3 and AUv2
+
+`keptone-vst3` takes its declarations from Steinberg's C API of VST 3 [VST3-C-API], one header that holds every interface as a table of functions, with its identifier and its structures. `keptone-auv2` takes them from AudioToolbox's C API [AUDIO-UNIT], where a plugin is a table of three functions, the last of which gives the function of each selector. Both come after the CLAP plugin (M6), over a processor that it has already put to the test.
+
+- VST 3 is under the MIT license since its version 3.8 [VST3-MIT], and the header of its C API under the terms of the BSD 3-clause license: both go with the AGPL.
+- The Audio Unit is an instrument that takes MIDI and system-exclusive messages. It is macOS's alone.
+- The CI validates them with pluginval and `auval`, as it does the CLAP plugin with clap-validator.
+
+**Alternative (not taken):** [CLAP-WRAPPER], which makes both, and a standalone program, of a CLAP plugin. It handles the particularities of many hosts already, which the two crates have to find and handle themselves. It would also bring C++, CMake and two SDKs, and pass every event, parameter and message through a translation from one format into another.
+
+A standalone program needs what a host gives a plugin, the audio and MIDI devices of each system and a window of its own, and comes later (M10).
 
 LV2: not planned (CLAP and VST3 cover the Linux hosts in use). AAX: no. AUv3: only if MUTOS or iOS needs it, and then in Swift (MUTOS's decision).
 
@@ -313,7 +318,7 @@ The audio thread: `clap_plugin.process` and everything it calls.
 
 - Arithmetic is binary64, so it cannot overflow.
 - Indexing uses `get` with explicit fallbacks, or iterators.
-- `debug_assert!` documents invariants. Release builds do not unwind: `panic = "abort"` in the profiles of `keptone-clap` and the wrappers, so a bug shows as a crash, never as unwinding through C frames.
+- `debug_assert!` documents invariants. Release builds do not unwind: `panic = "abort"` in the release profile, so a bug shows as a crash, never as unwinding through C frames.
 
 ### 9.4 Subnormals
 
@@ -426,10 +431,8 @@ Dependencies are kept to the minimum for their own sake, not banned. Each one is
 
 | Dependency | Kind | Where | License | Why |
 | --- | --- | --- | --- | --- |
-| CLAP headers | submodule | layout tests, clap-wrapper | MIT | the ABI's source of truth |
-| clap-wrapper | submodule | wrappers/ | MIT | VST3/AUv2/standalone from the CLAP |
-| VST 3 SDK ≥ 3.8 | submodule | wrappers/ | MIT | VST3 |
-| AudioUnitSDK | submodule | wrappers/ (macOS) | Apache-2.0 | AUv2 |
+| CLAP headers | submodule | keptone-clap's layout test | MIT | the ABI's source of truth |
+| VST 3 C API | submodule | keptone-vst3's layout test | BSD-3-Clause | the same for VST 3 |
 | FreeType, HarfBuzz | submodules | keptone-ui | FreeType (FTL or GPLv2), HarfBuzz (Old MIT) | text. Record which FreeType license option is taken, and why, in DEPENDENCIES.md |
 | CORE-MATH | submodule | tests only: the few files they compile, which `ci/core-math.sh` fetches | MIT | correctly rounded oracle |
 | MTS-ESP client | submodule | optional feature | 0BSD | dynamic tuning (loads the user's `libMTS`) |
@@ -452,9 +455,8 @@ As kiral and JPEG-Unround:
 - `rustfmt` with 120 columns.
 - LLD on every system: `lld-link` on Windows; Clang as the linker driver with `-fuse-ld=lld` elsewhere.
 - LLVM pinned in `ci/setup.sh` (LLVM 23.1.x as in kiral, checked by SHA-256).
-- C23 and C++26 with Clang, extensions off.
-- Floating-point contraction is **on, for speed**: `-ffp-contract=fast-honor-pragmas`. Clang fuses `a*b + c` into an FMA within an expression by default, and `fast` extends that across statements. Plain `fast` makes Clang ignore the `FP_CONTRACT` pragmas [CLANG-FP-CONTRACT]; `fast-honor-pragmas` keeps them working. The exceptions are code whose correctness depends on separate rounding: error-free transformations (TwoSum, TwoProduct), compensated sums, and expressions such as `a*a - b*b` where a fused form can change the sign of a result that should be zero. Those functions carry `#pragma clang fp contract(off)` and a comment saying why. The kernel accuracy contracts (MATH §0.2) are tested on the build as shipped, so contraction is covered by the tests. GCC is not supported: it does not implement the pragma. `ci/setup.sh` checks on every runner that the pinned Clang driver accepts `-ffp-contract=fast-honor-pragmas` directly (older drivers needed `-Xclang -ffp-contract=fast-honor-pragmas`), that it then fuses a product and a sum written as separate statements, and that it leaves them unfused under `#pragma clang fp contract(off)`. Clang 22.1.8 was seen to do the same on x86-64 (ELF and COFF) and AArch64 while that check was written, and to fuse under the pragma as well with plain `fast`.
-- Rust never contracts on its own. Rust code gets its FMAs from explicit `mul_add` and from the assembly kernels (§10).
+- C23 with Clang, extensions off, for the project's C, which only its tests compile: the oracle of CORE-MATH and the layout tests (§7). The project has no C++ of its own.
+- Every signal and every coefficient is computed in Rust, which never contracts floating-point operations on its own: its FMAs are those of explicit `mul_add`s and of the assembly kernels (§10). The tests' oracle compiles CORE-MATH's files with contraction off (`-ffp-contract=off`), one of the two settings that its README allows.
 
 ### 13.2 CI jobs
 
@@ -462,10 +464,10 @@ GitHub Actions, plain git checkout, no third-party actions:
 
 1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in dev and release, at every level the runner has, with the files of CORE-MATH that `ci/core-math.sh` fetches for them, the conformance renders' digests against `bench/baselines.toml` among them (MATH §16).
 2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**: SDE runs on a machine of one's own.
-3. **wrappers**: CMake builds of VST3, AUv2 (macOS) and standalone; then clap-validator, pluginval at strictness 10, and auval.
+3. **plugins** (`ci/plugins.sh`): each format's plugin built and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 and the AUv2 ones with pluginval at strictness 10, and the latter with auval (M6).
 4. **sanitizers**:
-   - ASan/UBSan and TSan on the C++ wrappers and `tests/layout`;
-   - RTSan on a host simulator that drives `process` with random events;
+   - RTSan on a host simulator that drives a plugin's `process` through its ABI with random events;
+   - ASan and TSan on the same simulator, which calls the plugin from the threads that a host uses;
    - Miri on `keptone-rt`, `keptone-model` and `keptone-math`.
 5. **fuzz**: on push, every libFuzzer target for a minute; daily, for thirty minutes each (`.github/workflows/fuzz.yml`), carrying on from the corpus the last daily run kept as an artifact. Earlier crashes are replayed first (ADLplug-Next's `ci/fuzz.sh` behaviour). A pinned nightly toolchain and cargo-fuzz build the targets with the address sanitizer, overflow checks and debug assertions; each target holds its parser to the same property as the parser's mutation tests.
 6. **conformance**: daily, and whenever started by hand (`.github/workflows/conformance.yml`), the alias metric of each conformance patch that `bench/baselines.toml` measures, at each of its rates, against its baseline there (MATH §16), and the patch's spectra across those rates against the bounds of MATH §16.2, on Ubuntu (`ci/conformance.sh`): a test of `keptone-tools` that the rust job leaves out for its minutes. The metric is the same number wherever its renders are the same (MATH §16.1), as the portable form makes them on every system, which the rust job's digests check: one system measures it. The independences of MATH §16, of rate, blocks and parts, are tests that the rust job runs.
@@ -527,6 +529,8 @@ These are recorded here and settled by the author (and GRØVeN where it is their
 16. **ADAA of any order** (MATH §10): the time family of kernels is defined at every order, while `adaa.order` takes 0, 1 and 2. After M4.
 17. ~~Oversampling by factors other than powers of two~~ — **decided: powers of two** (2026-12-10; MATH §11.1).
 18. **The kernels against point samples** (MATH §10.6, §16.1). Measured with `keptone-tools alias` at 48 kHz, each note held 0.2 s with `feedback.series_beta_max` at 0, the engine's refusal of `adaa.order` above 0 lifted, ADAA-1 and ADAA-2 leave a note further from the ideal than point samples at the same M wherever a modulator or the relaxation's lag bends an operator's phase within a sample, which the kernels take as linear between instants: the conformance patches `pair`, `layered`, `feedback` and `loop2` at M = 2 lie at −68.7, −56.0, −17.0 and −40.6 dB under ADAA-2, against −120.0, −118.4, −40.4 and −75.2 dB at order 0, and a self-loop at FB 6 under the relaxation's lag, OP6 alone at OL 99 on algorithm 32 at M = 1, at −28.8 dB against −74.3 dB. They leave less only where the phase is linear, in a self-loop solved without lag, which MATH §10.8's closed form averages exactly: at FB 7 under `clamp`, −52.7 dB against −38.3 dB. Under the kernels, point-sampled modulators lie 3 to 6 dB nearer the ideal than averaged ones, and ADAA-2 costs 20 to 35 % more than point samples at the same M. So the engine refuses `adaa.order` above 0, and `keptone-tools render` takes 0, until a later milestone designs the phase's interpolation between instants (`adaa.interp = cubic`, [ZB-INTERP]), the gain's average over a kernel and the lagged stages' averages, and the metric measures the kernels nearer the ideal than point samples; `adaa.modulators`' default and `adaa.interp`, which nothing reads yet, are settled with it.
+19. ~~The plugin's identifier~~ — **decided: `jp.yumakakei.keptone`** (2026-12-23; §7.1).
+20. **The standalone program** (§7.2): whether the audio and MIDI devices of each system are reached through functions declared by hand, as the other functions of the systems are, or through a library. After M9.
 
 ## 16. Milestones
 
@@ -539,11 +543,12 @@ Each milestone ends with its tests green in CI and its docs updated. An item tag
 | M2 | `keptone-model`: typed patch and function data, `.syx` codecs of the DX7's and its family's data (§11.2), parameter-change and request messages, native state format with docs/STATE-FORMAT.md, `.scl`/`.kbm`. Fuzz targets and mutation tests with regressions. | Round trips byte-identical; fuzzing clean for a CI day. |
 | M3 | `keptone-engine` headless, point-sampled (`adaa.order = 0`, M = 1): pitch, levels, EG, PEG, LFO, controllers, graph, implicit feedback, voices, parts: the notes a part takes and its note limit (MATH §13.5). `keptone-tools render`. The engine refuses at activation, by name, a setting whose value M3 does not compute, so that no render differs silently from MATH: `engine.oversampling` above 1, `adaa.order` above 0, `feedback.series_beta_max` above 0, `tuning.source` other than `12-tet`, and `graph.operators` other than 6; `keptone-tools render` sets the first three to M3's values until the engine computes theirs: M4 computes the first and the third, and the second waits for §15 item 18. | Rate and block independence; EG tests; algorithm-data test of three sources; a part's output, with voices to spare, the same whatever the other parts play. |
 | M4 | Antialiasing: ADAA-1/2 with the alignment of any graph's operators and the output's latency (MATH §10.5), the feedback operators' averages (§10.8) and kernels split where a signal jumps (§10.9), the droop's equaliser (§10.7), the Kapteyn series with its taper and blend (§9.5), oversampling with IIR/FIR halfbands (§11.2); the band-limited residuals of the output's discontinuities under point sampling, with each part's ring (§10.10); the reference renderer and the alias metric (§16.1); baselines. The engine refuses `adaa.order` above 0, whose kernels the tests take through a seam, until §15 item 18 is settled. | Alias metric baselines recorded at 44.1, 48, 96 and 192 kHz; the spectra across rates within MATH §16.2's bounds; series ≡ point where both apply; MATH §16's rows of the kernels, the feedback operators' kernels, delay alignment, the discontinuities, the equaliser and the decimators pass, and block independence and finiteness hold at M4's settings. |
-| M5 | `keptone-host` + `keptone-clap`: params with polyphonic modulation, state, notes, MIDI 1.0/2.0, SysEx, expressions, tuning, 64-bit audio, latency/tail/voice-info; the parts' channels, and the family's performances and system set-ups as parts (§6.4); RTSan. | clap-validator clean; RTSan clean on random sessions; the family's performances and system set-ups become parts and come back byte for byte. |
-| M6 | `wrappers/`: VST3, AUv2, standalone. | pluginval 10 and auval pass. |
+| M5a | `keptone-rt`, `keptone-host` and `keptone-clap`, a plugin that plays: the parameters, with modulation per note, the state, notes by their identifiers, note expressions, MIDI 1.0 and 2.0 and MPE, the system-exclusive messages of voices and function data, Scala tunings, a memory of voices from which program changes select, 64-bit audio, latency, tail and voice-info, and the parts' channels (§6.4). The engine made real-time: what it computes anew at every sample without need is kept, its results within the same bounds of error (MATH §0.2). | clap-validator clean on the three systems; RTSan clean on random sessions; block independence and reproducibility (MATH §0) through the plugin's ABI; at the defaults and 48 kHz, sixteen voices of six sounding operators take at most half the time of one performance core of an i7-1360P. |
+| M5b | The family's performances and system set-ups as parts (§6.4), and the answers to the dump requests for them (§11.2). | They become parts and come back byte for byte. |
+| M6 | `keptone-vst3` and `keptone-auv2` (§7.2). | pluginval at strictness 10 and auval pass. |
 | M7 | `keptone-kernels`: measured vector forms (§10.4), dispatch, SDE tests; CPU budget report. | Contracts met at all levels; engine-level agreement and reproducibility tests pass; measured speedups recorded. |
 | M8a | `keptone-platform` + `keptone-render`: windows on four systems; `cpu.rs`, then `d3d11.rs`, `metal.rs`, `vulkan.rs`; device sharing, loss and fallback. | Scene-equivalence tests pass against `cpu.rs`; a test editor opens in Bitwig, REAPER, Logic and Ardour (X11) and as a Wayland floating window; an idle editor draws no frames. |
 | M8b | `keptone-ui`: the editor of `docs/UI.md`, including the graph editor, user graphs (MATH §8.4) with the law of the components that MATH §9.7 leaves silent, and the front panels of the family (UI.md §2.6). | UI.md §8 tests pass; event-sequence fuzzing clean; no RTSan reports with the editor open. |
 | M9a | Voices of the family: what a voice's supplement does (amplitude modulation sensitivity 0–7, the pitch EG's range, velocity switch and rate scaling, the LFO's key trigger, unison and its detune, random pitch, the pitch bend's modes, portamento's steps, the controllers and their biases), fractional scaling and micro tuning, each a law of Keptone's own that keeps what a voice's data means (§6.4). | Every law in MATH with its source, its verify items resolved in `docs/VERIFICATION.md`. |
 | M9b | Parts at the family's level: detune, volume, pan and what moves it, EG forced damp, alternate groups, the foot switch's functions, and the tables of program and control changes. | Every law in MATH; the family's performances and system set-ups play through parts as far as Keptone's features take them. |
-| M10 | Extensions: MTS-ESP, per-voice algorithms, adaptive oversampling, cubic-interpolation ADAA. | Each behind its setting, with tests. |
+| M10 | Extensions: MTS-ESP, per-voice algorithms, adaptive oversampling, cubic-interpolation ADAA, the standalone program (§7.2). | Each behind its setting, with tests. |

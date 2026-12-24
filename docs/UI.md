@@ -111,7 +111,7 @@ The docked inspector stays as well. It follows the selection, so it suits keyboa
 
 - Below 1100 px wide the inspector overlays the canvas from the right instead of sitting beside it. Closing it is one click or Esc.
 - Below 680 px tall the operator table collapses to the selected rows only, and the global strip collapses to its tabs.
-- `ui.scale` (50–400 %) multiplies all of the above on top of the system scale (DESIGN §8.4). The host is told the new size through CLAP `gui` and the wrappers.
+- `ui.scale` (50–400 %) multiplies all of the above on top of the system scale (DESIGN §8.4). The host is told the new size through CLAP's `gui` and its equivalents in the other formats.
 
 ### 2.5 Scale and the device-pixel grid
 
@@ -146,7 +146,7 @@ Mixing up logical and physical sizes between systems is the classic HiDPI plugin
 
 - the editor re-lays out at the new $`s`$;
 - it rebuilds the glyph atlas;
-- it asks the host for the new physical size (CLAP `gui.request_resize`; the wrappers' equivalents) so the logical size stays the same.
+- it asks the host for the new physical size (CLAP's `gui.request_resize` and its equivalents in the other formats) so the logical size stays the same.
 
 Nothing is cached at the old scale.
 

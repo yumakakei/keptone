@@ -11,19 +11,13 @@
 # Sets up a GitHub Actions runner to build and test Keptone: Clang, LLD and the
 # LLVM tools of one pinned version, first on PATH for the later steps, and the
 # latest stable Rust. Clang is the linker driver and LLD the linker on every
-# system (.cargo/config.toml), and the C23 and C++26 of the project will be
-# Clang's too. The runner images carry an older LLVM, or none, so the toolchain
-# is fetched every time:
+# system (.cargo/config.toml), and Clang compiles the C of the tests. The runner
+# images carry an older LLVM, or none, so the toolchain is fetched every time:
 #   - Windows and macOS: LLVM's release archives, checked by their SHA-256.
 #   - Ubuntu: the packages of apt.llvm.org, whose signing key is checked by its
 #     fingerprint. What apt.llvm.org offers for a release is a snapshot of its
 #     branch, rebuilt often, so its version can run ahead of the archives'.
 # On macOS, SDKROOT names the SDK for whatever runs Clang as a linker (cargo).
-#
-# It then checks that the Clang it set up contracts floating-point operations as
-# docs/DESIGN.md §13.1 needs: its driver takes -ffp-contract=fast-honor-pragmas
-# as it is, fuses a product and a sum written as separate statements into one
-# FMA, and leaves them apart where #pragma clang fp contract(off) is in force.
 #
 # To move to another version of LLVM, change the values below; the pin is the
 # latest release at the time it is set. GitHub lists the SHA-256 of release
@@ -109,38 +103,6 @@ setup_macos() {
   echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
 }
 
-# One function, a product and a sum in separate statements, compiled to the
-# runner's assembly as the project compiles C: once as it is, and once with the
-# pragma that turns contraction off in force. Only the first may hold an FMA
-# (vfmadd on x86-64, fmadd on AArch64, so "fmadd" in both). On x86-64 the code
-# is for x86-64-v3, the project's baseline, which has FMA.
-check_contraction() {
-  local source='
-#ifdef CONTRACTION_OFF
-#pragma clang fp contract(off)
-#endif
-double multiply_add(double a, double b, double c) {
-    double product = a * b;
-    return product + c;
-}'
-  local flags=(-x c -std=c23 -O2 -ffp-contract=fast-honor-pragmas -S -o -)
-  case "$(uname -m)" in
-    x86_64) flags+=(-march=x86-64-v3) ;;
-  esac
-  local fused separate
-  fused=$(printf '%s\n' "$source" | "$llvm_bin/clang" "${flags[@]}" -)
-  separate=$(printf '%s\n' "$source" | "$llvm_bin/clang" "${flags[@]}" -DCONTRACTION_OFF -)
-  if [[ $fused != *fmadd* ]]; then
-    echo "error: with -ffp-contract=fast-honor-pragmas, Clang did not fuse a product and a sum across statements" >&2
-    exit 1
-  fi
-  if [[ $separate == *fmadd* ]]; then
-    echo "error: Clang fused a product and a sum under #pragma clang fp contract(off)" >&2
-    exit 1
-  fi
-  echo "Clang fuses across statements with -ffp-contract=fast-honor-pragmas, and not under the pragma"
-}
-
 llvm_bin=
 case "${RUNNER_OS:-}" in
   Linux) setup_linux ;;
@@ -156,7 +118,6 @@ case "$version" in
   *"clang version $llvm_major."*) ;;
   *) echo "error: expected Clang $llvm_major" >&2; exit 1 ;;
 esac
-check_contraction
 # Rust: the latest stable, which rust-toolchain.toml names. A runner's rustup
 # holds the stable of its image, which "stable" would take as it is, older than
 # the latest; updated here, every run builds with the latest, as a developer's

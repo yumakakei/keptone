@@ -10,10 +10,9 @@
 //! and the extensions (docs/DESIGN.md §7.1).
 //!
 //! The `#[repr(C)]` structures and function tables are written from the CLAP
-//! headers, and C23 programs in `tests/layout/` check every offset, size and
-//! alignment of them against the headers. The crate builds the shared library
-//! that is the CLAP plugin, and a static library that the VST3, AUv2 and
-//! standalone wrappers link. Its unsafe code is the foreign-function interface,
+//! headers, and a test has Clang check every offset, size and alignment of them
+//! against the headers (docs/DESIGN.md §7). The crate builds the shared library
+//! that is the CLAP plugin. Its unsafe code is the foreign-function interface,
 //! each block one operation with the reason it is sound.
 //!
 //! Nothing is here yet: the crate is filled in milestone M5 (docs/DESIGN.md

@@ -17,9 +17,8 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-# The CLAP plugin is the shared library; the VST3, AUv2 and standalone wrappers
-# (wrappers/) link the static one, and Rust code and tests the rlib.
-crate-type = ["cdylib", "staticlib", "rlib"]
+# The CLAP plugin is the shared library; the tests link the rlib.
+crate-type = ["cdylib", "rlib"]
 
 [lints]
 workspace = true

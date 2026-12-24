@@ -6,9 +6,8 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 
-# Build trees: cargo's, and CMake's for the wrappers (build/)
+# Build trees
 target/
-/build/
 
 # Fuzzing: what ci/fuzz.sh grows and finds where the CI runs it (fuzz-run/), and
 # what cargo-fuzz writes by itself when it is run by hand
