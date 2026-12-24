@@ -828,6 +828,31 @@ fn a_split_takes_a_part_of_the_budget_for_each_stretch_and_each_halving() {
 }
 
 #[test]
+fn a_split_ends_where_the_key_passes_corners_in_no_time() {
+    // A key that goes further in binary64's least time than all of a law's corners lie apart,
+    // the corners a step of binary64 from one to the next: none of them leaves a stretch
+    // behind it, and each takes a part of the budget, so that the split gives way once none is
+    // left, where a law of no more corners than that leaves the last stretch whole.
+    let key = Key {
+        slope: f64::MAX,
+        ..Key::still(0.0)
+    };
+    let length = 1e-300;
+    let dense = |from: f64, to: f64| Some(from.next_up()).filter(|&key| key < to);
+    let mut budget = Budget::of(1000);
+    assert!(!split(&key, length, dense, &mut budget, |_, _| true));
+    assert_eq!(budget.evaluations(), 0);
+    let few = |from: f64, to: f64| dense(from, to).filter(|&key| key <= 7.0 * f64::from_bits(1));
+    let mut taken = Vec::new();
+    let mut budget = Budget::of(8);
+    assert!(split(&key, length, few, &mut budget, |span, _| {
+        taken.push(span);
+        true
+    }));
+    assert_eq!((taken, budget.evaluations()), (vec![(0.0, length)], 0));
+}
+
+#[test]
 fn a_swing_s_sweep_spends_its_budget() {
     // A fast sine swinging the key over a few groups at KRS 7 crosses ρ's
     // corners many times within the piece: a stretch for each, and halvings

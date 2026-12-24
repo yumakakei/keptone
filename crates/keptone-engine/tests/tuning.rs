@@ -683,6 +683,54 @@ fn a_glissando_passes_over_the_keys_that_have_no_pitch() {
 }
 
 #[test]
+fn a_glissando_finds_the_key_that_sounds_however_far_it_has_come() {
+    // Glissandos up to a key and down to it, from some keys away and from 2⁵³ to 2⁶² of them,
+    // in a tuning that has the pitches of C to E and A alone and in one that has that of the
+    // key 0 alone of MIDI's: at each key that they come to, the last before it that has a pitch
+    // sounds, up to 127 keys back, among keys that a count of the steps from where they
+    // began tells apart no more.
+    let lone: Vec<String> = (0..128_u8)
+        .map(|key| if key == 0 { key.to_string() } else { "x".to_owned() })
+        .collect();
+    let lone = mapping(&format!("128 0 127 0 0 8.175798915643707 12 {}", lone.join(" ")));
+    let (mut unheard, mut far, mut most) = (0, 0, 0.0_f64);
+    for tuning in [alone(LOWS), Tuning::scala(None, Some(&lone), 440.0)] {
+        for (key, from, rate) in [0.0, 64.0, 127.0].into_iter().flat_map(|key| {
+            let afar = (53..=62).flat_map(|power| [-1.0, 1.0].map(|side| side * keptone_math::exp2(f64::from(power))));
+            let near = [(key, -40.0, 1.0), (key, 50.0, 1.0)];
+            near.into_iter().chain(afar.map(move |from| (key, from, 0.0)))
+        }) {
+            let place = Place::new(key, &tuning);
+            // Its speed: a key a sample, or all of its way in 1000 samples.
+            let keys = if rate > 0.0 { rate } else { f64::abs(from) / 1000.0 };
+            let mut glissando = Glissando::new(Instant::at(0), from, keys * RATE / 36.0, RATE);
+            let way = f64::abs(from) / keys;
+            for before in (1..=60_u32).rev().map(f64::from) {
+                // Before its end by so many keys, as near as an instant tells them.
+                let at = Instant::at(0).after(way - before / keys).expect("an instant");
+                if at < Instant::at(0) {
+                    continue;
+                }
+                glissando.advance(at);
+                let heard = glissando.offset();
+                let mut expected = heard;
+                while !near(heard, 0.0, 0.0) && !near(expected, from, 0.0) && !tuning.sounds(key + expected) {
+                    expected += from.signum();
+                }
+                let sounding = glissando.sounding(place);
+                assert_eq!(sounding.to_bits(), expected.to_bits(), "{heard} from {from:e} to {key}");
+                let passed = !near(heard, expected, 0.0);
+                unheard += u32::from(passed);
+                far += u32::from(passed && f64::abs(from) > 1e15);
+                most = most.at_least((heard - expected).abs());
+            }
+        }
+    }
+    println!("{unheard} keys passed over, {far} of them from afar, {most} at once at the most");
+    assert!(unheard > 200 && far > 100 && most > 120.0, "{unheard}, {far}, {most}");
+}
+
+#[test]
 fn a_new_tuning_leaves_a_glissando_the_key_that_it_has_come_to() {
     // The tuning loses the black keys, or those above E, and has them again on the way, at
     // speeds that change too: the one that sounds when it loses them goes on to the next

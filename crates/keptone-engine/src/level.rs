@@ -662,25 +662,27 @@ impl OffsetLaw {
             return None;
         }
         let between = |key: f64, stop: f64| (key > start && key < stop) || (key < start && key > stop);
+        let at = |key: f64| {
+            let scaling = keyboard_scaling(distance(key, self.break_point), self.left, self.right);
+            Lambda::new(self.output_level, scaling)
+        };
+        let one = at(start);
         // The nearest key at which the line through a number's values at the two
-        // keys meets one of some levels, on either side of which they lie.
-        let nearest = |(one, other): (f64, f64), stop: f64, levels: &[f64]| {
+        // keys meets one of some levels, on either side of which they lie. One at
+        // which the number is still what it is at the first key lies within its
+        // roundings of that key, and is taken as that key: from it on the next would
+        // lie as near again, and a search from each to the next would not end.
+        let nearest = |number: fn(&Lambda) -> f64, other: &Lambda, stop: f64, levels: &[f64]| {
+            let (one, other) = (number(&one), number(other));
             levels.iter().fold(None, |found: Option<f64>, level| {
                 let (first, last) = (finite(one - level), finite(other - level));
                 if (first >= 0.0) == (last >= 0.0) {
                     return found;
                 }
                 let key = start + (stop - start) * (first / finite(first - last));
-                if between(key, found.unwrap_or(stop)) {
-                    Some(key)
-                } else {
-                    found
-                }
+                let beyond = between(key, found.unwrap_or(stop)) && number(&at(key)).to_bits() != one.to_bits();
+                if beyond { Some(key) } else { found }
             })
-        };
-        let at = |key: f64| {
-            let scaling = keyboard_scaling(distance(key, self.break_point), self.left, self.right);
-            Lambda::new(self.output_level, scaling)
         };
         let (mut found, mut stop) = (None, stop);
         // The key at which the distance, which rises by 1 from one whole key to
@@ -690,13 +692,13 @@ impl OffsetLaw {
         if between(met, stop) {
             (found, stop) = (Some(met), met);
         }
-        let (one, mut other) = (at(start), at(stop));
+        let mut other = at(stop);
         let velocity = velocity_offset(self.sensitivity.clamp(0.0, 7.0), self.velocity);
         let ceiling = (finite(HIGHEST_OFFSET - velocity) / 32.0).at_most(127.0);
-        if let Some(key) = nearest((one.unlimited, other.unlimited), stop, &[0.0, ceiling, 127.0]) {
+        if let Some(key) = nearest(|lambda| lambda.unlimited, &other, stop, &[0.0, ceiling, 127.0]) {
             (found, stop, other) = (Some(key), key, at(key));
         }
-        nearest((one.value, other.value), stop, &[1.0, 0.0]).or(found)
+        nearest(|lambda| lambda.value, &other, stop, &[1.0, 0.0]).or(found)
     }
 }
 

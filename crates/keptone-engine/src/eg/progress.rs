@@ -20,9 +20,10 @@
 //! piece. Such a piece is halved until each stretch either holds no corner of
 //! ρ within kᴿ's range there or has kᴿ monotone (MATH §4.7). Between two of ρ's
 //! corners a piece's stretch is a part of the budget of `osc.max_pieces`, and
-//! so is each halving; under the exponential law with a glide or the LFO each
-//! part of §2.5's n-point rule on a stretch takes n/3 of it, the rule's order
-//! chosen as a piece's is (`crate::pieces`).
+//! so are each halving and each corner that kᴿ passes in no time; under the
+//! exponential law with a glide or the LFO each part of §2.5's n-point rule on
+//! a stretch takes n/3 of it, the rule's order chosen as a piece's is
+//! (`crate::pieces`).
 //!
 //! The stretches that a walk takes can be shown as it takes them
 //! ([`advance_by`], [`Stretch`]), for what depends on the progress within a
@@ -1265,12 +1266,16 @@ trait Walker<'a> {
     /// corner, the key there from `key_start` to `key_stop`.
     fn take(&mut self, span: (f64, f64), keys: (f64, f64)) -> Taken;
 
-    /// Takes a part of the budget for a halving, false where none is left.
-    fn halve(&mut self) -> bool;
+    /// Takes a part of the budget for what is no stretch, a halving or a corner that the key
+    /// passes in no time, false where none is left.
+    fn spend(&mut self) -> bool;
 
     /// The stretch [a, b] of the piece, on which the key is monotone, split at
     /// the keys where the law has a corner (MATH §4.7) and each part taken
-    /// ([`Walker::take`]).
+    /// ([`Walker::take`]). Where the key arrives at a corner, or at the end, as soon as at
+    /// the corner before, no stretch lies between the two, and it takes a part of the budget
+    /// by itself ([`Walker::spend`]), so that the walk ends whatever the key and the law's
+    /// corners are.
     fn through(&mut self, a: f64, b: f64) -> Taken {
         let key = self.key();
         let (mut start, mut key_start) = (a, key.at(a));
@@ -1286,6 +1291,8 @@ trait Walker<'a> {
                 if taken != Taken::On {
                     return taken;
                 }
+            } else if !self.spend() {
+                return Taken::Spent;
             }
             if corner.is_none() {
                 return Taken::On;
@@ -1327,7 +1334,7 @@ trait Walker<'a> {
             } else if depth >= HALVINGS || key.derivative(f64::midpoint(a, b)).abs() > finite(curvature * span) {
                 self.through(a, b)
             } else {
-                if !self.halve() {
+                if !self.spend() {
                     return Taken::Spent;
                 }
                 ends[depth] = b;
@@ -1400,7 +1407,7 @@ impl<'a> Walker<'a> for Walk<'a, '_> {
         knot(self.law.rates, from, to)
     }
 
-    fn halve(&mut self) -> bool {
+    fn spend(&mut self) -> bool {
         self.budget.take_part()
     }
 
@@ -1463,9 +1470,9 @@ impl<'a> Walker<'a> for Walk<'a, '_> {
 /// piece, or, given a target, the progress left in the segment, the instant
 /// at which the progress reaches it, where the segment ends; none where the
 /// piece would take more parts than the budget leaves, which it spends, each
-/// stretch between two of ρ's corners one, each halving one, and under the
-/// exponential law with a glide or a swing each of the n-point rule's parts on
-/// it n/3.
+/// stretch between two of ρ's corners one, each halving and each corner passed
+/// in no time one, and under the exponential law with a glide or a swing each of
+/// the n-point rule's parts on it n/3.
 ///
 /// The piece is split at the instant at which a glide turns kᴿ ([`Key`]),
 /// and each monotone stretch at the keys where ρ has a corner (MATH §4.7):
@@ -1561,7 +1568,7 @@ impl<'a, C: Fn(f64, f64) -> Option<f64>, V: FnMut((f64, f64), (f64, f64)) -> boo
         (self.corner)(from, to)
     }
 
-    fn halve(&mut self) -> bool {
+    fn spend(&mut self) -> bool {
         self.budget.take_part()
     }
 
@@ -1580,8 +1587,8 @@ impl<'a, C: Fn(f64, f64) -> Option<f64>, V: FnMut((f64, f64), (f64, f64)) -> boo
 /// segment's at the corners of ρ (MATH §4.7, §10.10): `visit` takes each stretch
 /// between two of them, in samples from the piece's start, with the key at its
 /// ends, a corner's own key where one lies there. False where the piece would
-/// take more parts than the budget leaves, each stretch one and each halving one,
-/// or where `visit` does not take a stretch.
+/// take more parts than the budget leaves, each stretch one, each halving one and
+/// each corner passed in no time one, or where `visit` does not take a stretch.
 pub fn split(
     key: &Key,
     length: f64,

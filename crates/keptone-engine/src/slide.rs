@@ -139,11 +139,11 @@ impl<'a> Slides<'a> {
 /// Splits a sample, or a span of one of so many samples, into the slides of an
 /// operator's offset (MATH §10.10), into `slides`, emptied first and within its
 /// room: the key's pieces there, each split where the key crosses a corner of the
-/// law ([`OffsetLaw::corner`], [`split`]), each stretch and each halving a part of
-/// a budget of `osc.max_pieces` parts; two of one piece whose grades are the same
-/// are one, and one so short that the key at its two ends rounds to the same
-/// number, which may be a corner, goes by the grade on the side from which the key
-/// comes. False where the budget or the room does not hold them.
+/// law ([`OffsetLaw::corner`], [`split`]), each stretch, each halving and each corner
+/// passed in no time a part of a budget of `osc.max_pieces` parts; two of one piece
+/// whose grades are the same are one, and one so short that the key at its two ends
+/// rounds to the same number, which may be a corner, goes by the grade on the side from
+/// which the key comes. False where the budget or the room does not hold them.
 #[must_use]
 pub fn slides(pieces: &[KeyPiece], length: f64, law: &OffsetLaw, limit: u64, slides: &mut Vec<Slide>) -> bool {
     slides.clear();

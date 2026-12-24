@@ -363,21 +363,21 @@ impl Glissando {
     /// change to its next (MATH §7.3): the key heard's, or, where the tuning gives it no
     /// pitch, the last's before it that has one, back to the one that sounded at the anchor.
     /// `target` is the target's key in its tuning, which sounds whether it has a pitch or
-    /// not. Only MIDI's 128 keys can have none, so that it looks at 129 keys at most.
+    /// not. Only MIDI's 128 keys can have none, so that it looks at 129 keys at most, from
+    /// the key heard back one by one: each lies between the anchor's key and the target, so
+    /// that its offset is exact, as a count of steps less one is not beyond 2⁵³.
     #[must_use]
     pub fn sounding(&self, target: Place<'_>) -> f64 {
+        let heard = self.offset();
         if target.full() || (self.glide == 0.0 && self.heard == 0.0) {
-            return self.offset();
+            return heard;
         }
-        let mut steps = self.steps;
-        while steps >= 1.0 {
-            let offset = self.stepped(steps);
-            if target.sounds(offset) {
-                return offset;
-            }
-            steps -= 1.0;
-        }
-        self.sounded
+        (0..=128_u8)
+            .map(f64::from)
+            .take_while(|&back| back < self.steps)
+            .map(|back| finite(self.direction().mul_add(-back, heard)))
+            .find(|&offset| target.sounds(offset))
+            .unwrap_or(self.sounded)
     }
 
     /// The glide's offset from the target at an instant at or after its

@@ -15,8 +15,11 @@
 //! them; and the limits of the instrument, which the parameters beyond their
 //! scales pass continuously (MATH §0.7).
 
+mod common;
+
 use core::f64::consts::LN_2;
 
+use common::Random;
 use keptone_engine::jet::Jet;
 use keptone_engine::level::{
     FULL_SCALE, Grade, HIGHEST_OFFSET, OffsetLaw, Scaling, Side, curve, distance, envelope, gain, gains, group,
@@ -701,6 +704,45 @@ fn the_offset_s_law_has_its_corners_and_no_other() {
     }
     println!("{count} corners, the worst {worst:.3} of its bound, and {others} others");
     assert!(count > 5000, "{count} corners");
+}
+
+#[test]
+fn the_corners_of_any_law_come_to_an_end() {
+    // Laws whose numbers are of any magnitude, between keys of any: from each corner to the
+    // next, a few for each of the 205 whole keys about the break point at which the law can
+    // have any, also where a level lies so near a limit that the key at which it meets it is
+    // lost in the key's distance from the break point, and the next would lie as near.
+    let mut random = Random(0x0063_6f72_6e65);
+    let laws = if cfg!(debug_assertions) { 20_000 } else { 400_000 };
+    let (mut most, mut corners) = (0, 0_u64);
+    for drawn in 0..laws {
+        let mut x = [99.0, 3.0, 99.0, 3.0, 99.0, 99.0, 7.0, 127.0].map(|end| random.wild(end));
+        for place in [1, 3] {
+            x[place] = f64::from(u32::try_from(random.below(4)).expect("a curve"));
+        }
+        let law = law(&x);
+        let place = |random: &mut Random| match random.below(4) {
+            0 => 0.0,
+            1 => random.wild(127.0),
+            2 => x[0] + 20.0 + random.wild(100.0) / 3.0,
+            _ => f64::from(u32::try_from(random.below(128)).expect("a key")),
+        };
+        let [mut from, to] = [place(&mut random), place(&mut random)];
+        let mut count = 0;
+        while let Some(key) = law.corner(from, to) {
+            assert!((key > from) == (to > from) && (key < to) == (to > from), "law {drawn}");
+            from = key;
+            count += 1;
+            assert!(
+                count < 5000,
+                "law {drawn}, {law:?}: a corner at {key:e} and one after it, on and on to {to:e}"
+            );
+        }
+        corners += u64::from(count > 0);
+        most = most.max(count);
+    }
+    println!("{corners} of {laws} laws have corners between their keys, {most} at the most");
+    assert!(corners > laws / 10, "{corners} of {laws}");
 }
 
 #[test]
