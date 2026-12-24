@@ -190,16 +190,15 @@ impl Ramp {
     }
 
     /// The factor at an instant as a jet on the side after it (MATH §10.10):
-    /// its slope ±1/glide while it moves toward 1 or 0, and 0 once it is there
-    /// or where it acts at once. At the ramp's end ([`Ramp::end`]) `before`
-    /// gives the side: the slope ±1/glide on the side before it and 0 on the
-    /// side after, the factor's value as it is there on both.
+    /// its slope ±1/glide while it moves toward 1 or 0, up to its ramp's end
+    /// ([`Ramp::end`]), and 0 from there on or where it acts at once. The end's
+    /// instant says which, as the factor may round to 1 or 0 just before it.
+    /// At the end itself `before` gives the side: the slope ±1/glide on the
+    /// side before it and 0 on the side after, the factor's value as it is
+    /// there on both.
     fn jet(&self, at: Instant, glide: f64, before: Option<bool>) -> Jet {
         let factor = self.factor(at, glide);
-        let moving = match before {
-            Some(side) => side,
-            None => glide > 0.0 && if self.on { factor < 1.0 } else { factor > 0.0 },
-        };
+        let moving = before.unwrap_or_else(|| self.end(glide).is_some_and(|end| at < end));
         if !moving {
             return Jet::constant(factor);
         }
@@ -4180,8 +4179,36 @@ impl Voice {
 
 #[cfg(test)]
 mod tests {
-    use super::{Corner, Instant, sort_found};
+    use super::{Corner, Instant, Ramp, sort_found};
     use crate::jet::Jet;
+
+    /// A switch's factor moves up to its ramp's end and holds from there on, also where it
+    /// rounds to 1 or 0 a step of binary64 before that instant, at which another operator may
+    /// fall silent as its own ramp takes it to the end level.
+    #[test]
+    fn a_switch_s_factor_moves_up_to_its_ramp_s_end() {
+        let mut rounded = 0;
+        for k in 1..=1000_u16 {
+            let glide = 9.0 + f64::from(k) / 1009.0;
+            for on in [true, false] {
+                let ramp = Ramp {
+                    from: if on { 0.0 } else { 1.0 },
+                    on,
+                    start: Instant::at(71),
+                };
+                let end = ramp.end(glide).expect("an end");
+                let before = Instant::new(end.sample(), end.fraction().next_down()).expect("a fraction");
+                let slope = if on { 1.0 / glide } else { -1.0 / glide };
+                let settled = if on { 1.0 } else { 0.0 };
+                let there = ramp.jet(before, glide, None);
+                assert_eq!(there, Jet::line(there.value, slope), "{on} over {glide}");
+                assert_eq!(ramp.jet(end, glide, None), Jet::constant(settled), "{on} over {glide}");
+                assert_eq!(ramp.jet(end, glide, Some(true)), Jet::line(settled, slope));
+                rounded += u32::from(there.value.to_bits() == f64::to_bits(settled));
+            }
+        }
+        assert!(rounded > 500, "{rounded}");
+    }
 
     /// Corners are taken by their instants and then by their operators, an
     /// operator's at one instant in the order in which they were found, however
