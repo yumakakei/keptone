@@ -17,17 +17,19 @@
 
 use keptone_math::room;
 use keptone_model::arrangement::Arrangement;
+use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::Part;
 use keptone_model::patch::Patch;
 use keptone_model::performance::SensitivityScale;
 use keptone_model::settings;
 use keptone_model::state::{Performed, Place, State};
 use keptone_model::system::{Block, MasterTune, ProgramSelect, System};
-use keptone_model::syx::{KeptDump, KeptPerformance, KeptSetup, PerformanceForm};
+use keptone_model::syx::{Instrument, KeptDump, KeptPerformance, KeptSetup, PerformanceForm};
 use keptone_model::voice::Name;
 use keptone_sys::memory;
 
 use crate::parameters::Parameter;
+use crate::sysex::{Changed, Rules};
 
 /// How many voices a dump brings to the memory at once.
 pub const BANK: usize = Block::PLACES;
@@ -133,8 +135,8 @@ pub struct Values {
     pub memory: Memory,
     /// The memory of performances.
     pub performances: Performances,
-    /// The performance that the parts were given last, if they were given one, and how many they
-    /// were given.
+    /// The performance that the parts were given last, if they were given one; and how many they
+    /// were given, and how many voices a change of one meant that the memory did not hold.
     performance: Option<Performed>,
     performed: u64,
     /// The system set-up that an instrument sent last, if one has.
@@ -271,13 +273,80 @@ impl Values {
         self.performed = self.performed.wrapping_add(1);
     }
 
+    /// The performance and the system set-up of an instrument that the parts and Keptone's own set-up
+    /// are held against: those that are kept, where they are the instrument's, and otherwise its
+    /// initial performance.
+    #[must_use]
+    pub fn arrangement(&self, instrument: Instrument) -> Arrangement {
+        let kept = self.performance;
+        let (performance, place) = kept
+            .filter(|kept| kept.performance.form().instrument() == instrument)
+            .map_or_else(
+                || (KeptPerformance::initial(instrument.form()), None),
+                |kept| (kept.performance, kept.place),
+            );
+        Arrangement::new(performance, place, self.setup)
+    }
+
+    /// Changes the performance of an instrument, or its system set-up, `of`, as `change` writes
+    /// them, in what the parts and Keptone's own set-up give back at this moment
+    /// (docs/DESIGN.md §11.7): they take what that says otherwise, and `changed` is given it; and
+    /// the performance, or the set-up, is the one that is kept from then on. Nothing where the data
+    /// have no place for the change.
+    pub(crate) fn rearrange(
+        &mut self,
+        (instrument, of): (Instrument, Of),
+        rules: Rules,
+        change: impl Fn(&mut Arrangement) -> bool,
+        changed: &mut dyn FnMut(Changed),
+    ) {
+        let arrangement = self.arrangement(instrument);
+        let Some((after, difference)) =
+            arrangement.change(&self.parts, &self.system, rules.scale, rules.export, change)
+        else {
+            return;
+        };
+        // What a difference can move, but a voice.
+        let moved = || PartParameter::all().filter(|parameter| matches!(parameter.area(), Area::Part | Area::Function));
+        let parts = self.parts.iter_mut().enumerate();
+        for (number, part) in parts.filter(|&(number, _)| difference.reaches(number)) {
+            let before = numbers(part, moved());
+            let voice = difference.lay(number, part);
+            if voice.is_some_and(|place| self.memory.give(place, part, &mut self.names[number])) {
+                changed(Changed::Patch { part: number });
+                continue;
+            }
+            if voice.is_some() {
+                self.performed = self.performed.wrapping_add(1);
+            }
+            tell_numbers((number, part), moved(), &before, changed);
+        }
+        let tune = self.system.master_tune;
+        difference.lay_system(&mut self.system);
+        if self.system.master_tune != tune {
+            changed(Changed::MasterTune);
+        }
+        match of {
+            Of::Performance => {
+                self.performance = Some(Performed {
+                    performance: *after.performance(),
+                    place: after.place(),
+                });
+            }
+            Of::Setup => self.setup = after.setup().copied(),
+        }
+        changed(Changed::Kept);
+    }
+
     /// The performance that the parts were given last, if they were given one.
     #[must_use]
     pub const fn performance(&self) -> Option<&Performed> {
         self.performance.as_ref()
     }
 
-    /// How many performances the parts have been given.
+    /// How many performances the parts have been given, and how many times a change of one has
+    /// meant a voice that the memory did not hold: whoever has seen another count reports what the
+    /// parts have not.
     #[must_use]
     pub const fn performed(&self) -> u64 {
         self.performed
@@ -324,6 +393,41 @@ impl Values {
         self.memory.set_from(memory);
         self.performances.set_from(performances);
         (self.performance, self.performed, self.setup) = (*performance, *performed, *setup);
+    }
+}
+
+/// Which of an instrument's data a change is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Of {
+    /// The performance.
+    Performance,
+    /// The system set-up.
+    Setup,
+}
+
+/// The values of some of a part's parameters, 0 for a supplement's where it has none, and after the
+/// last.
+pub(crate) fn numbers(part: &Part, of: impl Iterator<Item = PartParameter>) -> [f64; PartParameter::COUNT] {
+    let mut numbers = [0.0; PartParameter::COUNT];
+    for (number, parameter) in numbers.iter_mut().zip(of) {
+        *number = part.value(parameter).unwrap_or(0.0);
+    }
+    numbers
+}
+
+/// Tells of each of these parameters of a part, whose number is given with it, that has another
+/// value than before.
+pub(crate) fn tell_numbers(
+    (part, now): (usize, &Part),
+    of: impl Iterator<Item = PartParameter>,
+    before: &[f64; PartParameter::COUNT],
+    changed: &mut dyn FnMut(Changed),
+) {
+    for (parameter, before) in of.zip(before) {
+        let value = now.value(parameter).unwrap_or(0.0);
+        if before.to_bits() != value.to_bits() {
+            changed(Changed::Value { part, parameter, value });
+        }
     }
 }
 

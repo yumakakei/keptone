@@ -33,7 +33,7 @@ use crate::living::{Live, Living};
 use crate::midi::{Act, Expressions, MOST_ACTS, MOST_EXPRESSIONS, Midi};
 use crate::packets::Gather;
 use crate::parameters::Parameter;
-use crate::sysex::{Changed, Sysex, options, scale};
+use crate::sysex::{Changed, Rules, Sysex};
 use crate::values::{Selected, Values};
 
 /// The processor's audio half.
@@ -294,12 +294,14 @@ impl Hands {
                 [count("midi.mpe_lower"), count("midi.mpe_upper")],
             )?,
             gather: Gather::new(usize::try_from(count("syx.report_bytes")).ok()?)?,
-            sysex: Sysex::new(parts, options(settings), scale(settings)),
+            sysex: Sysex::new(parts, Rules::of(settings)),
             living: Living::new(notes, parts)?,
             starts: None,
             movers,
             acts: empty(MOST_ACTS)?,
-            changed_by: empty(PartParameter::COUNT)?,
+            // As many as a change of a performance's makes of the parts' own and of their function
+            // data, or as a part has.
+            changed_by: empty(parts.checked_mul(PartParameter::COUNT)?.checked_add(2)?)?,
             queue: empty(most)?,
             taken: 0,
             given: 0,
@@ -696,7 +698,7 @@ impl Playing<'_> {
                     }
                 }
                 Act::Program { channel, place } => {
-                    let scale = self.hands.sysex.scale();
+                    let scale = self.hands.sysex.rules().scale;
                     let Some(selected) = self.hands.values.program(channel, place, scale) else {
                         continue;
                     };
@@ -730,7 +732,9 @@ impl Playing<'_> {
                 Changed::Value { part, parameter, value } => self.tell(part, parameter, value),
                 Changed::Patch { part } => self.renew(part),
                 Changed::Parts => self.renew_all(),
-                Changed::Name | Changed::Memory => self.hands.renewals = self.hands.renewals.wrapping_add(1),
+                Changed::Name | Changed::Memory | Changed::Kept => {
+                    self.hands.renewals = self.hands.renewals.wrapping_add(1);
+                }
                 Changed::MasterTune => {
                     let cents = self.hands.values.system.master_tune.cents();
                     self.output.set(self.from, Parameter::MasterTune, cents);

@@ -20,6 +20,7 @@ use crate::dx7ii::{self, Index, PlayMode};
 use crate::function::{Function, FunctionParameter};
 use crate::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use crate::performance::{self, KeyAssign, PackedKeys, SensitivityScale, SingleKeys, VoiceSelect};
+use crate::system::{Block, MasterTune, ProgramSelect, System};
 use crate::syx::{
     Export, FamilyPerformance, FamilySetup, Instrument, KeptPerformance, KeptSetup, PerformanceForm, SetupForm,
 };
@@ -68,6 +69,9 @@ mod dx7ii_place {
     pub(super) const RECEIVE_CHANNEL_B: u16 = 3;
     pub(super) const OMNI: u16 = 4;
     pub(super) const KEY_FILTER: u16 = 9;
+    pub(super) const TRANSMIT_BLOCK: u16 = 12;
+    pub(super) const RECEIVE_BLOCK: u16 = 13;
+    pub(super) const MASTER_TUNE: u16 = 37;
 }
 
 /// The numbers of the TX802's performance parameters that are written, the first tone
@@ -79,7 +83,11 @@ mod tx802_place {
     pub(super) const HIGHEST_KEY: u8 = 56;
     pub(super) const NOTE_SHIFT: u8 = 64;
     pub(super) const KEY_ASSIGN_GROUP: u8 = 80;
+    pub(super) const PERFORMANCE_CHANNEL: u16 = 0;
+    pub(super) const VOICE_BLOCK: u16 = 2;
+    pub(super) const PROGRAM_CHANGES: u16 = 3;
     pub(super) const NOTES: u16 = 6;
+    pub(super) const MASTER_TUNE: u16 = 11;
 }
 
 /// The places of the voices that the parts have, by the parts' numbers, as far as a performance
@@ -123,7 +131,72 @@ pub struct Given {
     pub voice: usize,
 }
 
-/// Something that a part has, and that a performance and a system set-up do not say of it.
+/// What a system set-up says of Keptone's own (docs/DESIGN.md §11.7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GivenSystem {
+    master_tune: MasterTune,
+    /// The block of the memory of voices that receives a dump, and the one that is sent, none
+    /// where the instrument sends but one.
+    receive_block: Block,
+    transmit_block: Option<Block>,
+    /// Whether program changes select anything, and which of them select performances; none where
+    /// the set-up says nothing of them.
+    programs: Option<(bool, PerformanceChannel)>,
+}
+
+/// The channel whose program changes select performances, as the TX802 has it: none, one of the
+/// first group's, or every one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PerformanceChannel {
+    None,
+    On(Index<15>),
+    Every,
+}
+
+impl PerformanceChannel {
+    /// That of the TX802's step, 0 to 17.
+    fn from_step(step: u8) -> Self {
+        match step.checked_sub(1) {
+            None => Self::None,
+            Some(channel @ 0..CHANNELS) => Self::On(Index::saturating(channel)),
+            Some(_) => Self::Every,
+        }
+    }
+
+    /// The TX802's step.
+    fn step(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::On(channel) => 1 + channel.get(),
+            Self::Every => 1 + CHANNELS,
+        }
+    }
+
+    /// That of Keptone's own set-up, a channel of another group as the one of the first.
+    fn of(system: &System) -> Self {
+        match (system.program_select, system.performance_channel) {
+            (ProgramSelect::Voice, _) => Self::None,
+            (ProgramSelect::Performance, Some(channel)) => Self::On(Index::saturating(channel % CHANNELS)),
+            (ProgramSelect::Performance, None) => Self::Every,
+        }
+    }
+
+    /// Has Keptone's own set-up select so.
+    fn lay(self, system: &mut System) {
+        system.program_select = match self {
+            Self::None => ProgramSelect::Voice,
+            Self::On(_) | Self::Every => ProgramSelect::Performance,
+        };
+        match self {
+            Self::None => {}
+            Self::On(channel) => system.performance_channel = Some(channel.get()),
+            Self::Every => system.performance_channel = None,
+        }
+    }
+}
+
+/// Something that a part has, or Keptone's own system set-up, and that a performance and a system
+/// set-up do not say of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lost {
     /// That it is on, or that it is off.
@@ -144,6 +217,26 @@ pub enum Lost {
     Voice,
     /// One of its function data.
     Function(FunctionParameter),
+    /// Keptone's master tune.
+    MasterTune,
+    /// The block of the memory of voices that receives a dump.
+    ReceiveBlock,
+    /// The block that is sent.
+    TransmitBlock,
+    /// The channel whose program changes select performances.
+    PerformanceChannel,
+}
+
+/// What the parts and Keptone's own system set-up take of a change: what one reading of the data
+/// says otherwise than another ([`Arrangement::change`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Difference {
+    /// What the data give each part, without the change and with it.
+    given: [[Option<Given>; MOST]; 2],
+    /// The key filter of the system set-up, which is every part's, those of no performance too.
+    key_filter: [KeyFilter; 2],
+    /// What the system set-up says of Keptone's own, where there is one.
+    system: [Option<GivenSystem>; 2],
 }
 
 impl Arrangement {
@@ -191,6 +284,16 @@ impl Arrangement {
             Instrument::Tx802 => SetupForm::Tx802,
         };
         Some(self.setup.get_or_insert_with(|| KeptSetup::initial(form)))
+    }
+
+    /// Puts another system set-up in the place of the one that there is, or of none, and says
+    /// whether it is of the performance's instrument, without which it changes nothing.
+    pub fn replace_setup(&mut self, setup: KeptSetup) -> bool {
+        let same = setup.form().instrument() == self.performance.form().instrument();
+        if same {
+            self.setup = Some(setup);
+        }
+        same
     }
 
     /// What it gives each of `count` parts, from the first on, as many as it has.
@@ -343,13 +446,25 @@ impl Arrangement {
     /// nothing else touched. A part's voice is the one that has been selected last for it, and
     /// where none has the one that the data say.
     ///
-    /// `lost` is told of what the parts have and the result does not say: a part's number, from
-    /// 0, and what of it. Of a part that is off it is told no more than that it is.
+    /// What Keptone's own set-up, `system`, has otherwise is written into the instrument's in the
+    /// same way.
+    ///
+    /// `lost` is told of what the parts and the set-up have and the result does not say: a part's
+    /// number, from 0, or none for the set-up, and what of it. Of a part that is off it is told no
+    /// more than that it is.
     #[must_use]
-    pub fn back(&self, parts: &[Part], scale: SensitivityScale, export: Export, lost: impl FnMut(usize, Lost)) -> Self {
+    pub fn back(
+        &self,
+        parts: &[Part],
+        system: &System,
+        scale: SensitivityScale,
+        export: Export,
+        mut lost: impl FnMut(Option<usize>, Lost),
+    ) -> Self {
         let voices = self.voices(parts, scale);
-        let back = self.written(parts, &voices, scale, export);
-        back.tell_lost(parts, &voices, scale, lost);
+        let back = self.written(parts, &voices, system, scale, export);
+        back.tell_lost(parts, &voices, scale, |part, what| lost(Some(part), what));
+        back.tell_lost_system(system, |what| lost(None, what));
         back
     }
 
@@ -362,8 +477,16 @@ impl Arrangement {
         })
     }
 
-    /// The same data with what the parts have otherwise written in its place.
-    fn written(&self, parts: &[Part], voices: &Voices, scale: SensitivityScale, export: Export) -> Self {
+    /// The same data with what the parts and Keptone's own set-up have otherwise written in its
+    /// place.
+    fn written(
+        &self,
+        parts: &[Part],
+        voices: &Voices,
+        system: &System,
+        scale: SensitivityScale,
+        export: Export,
+    ) -> Self {
         let mut written = *self;
         written.write(parts, voices, scale, export);
         if self.is_of_the_tx7() && !written.is_of_the_tx7() {
@@ -371,6 +494,7 @@ impl Arrangement {
             written = self.for_the_dx1();
             written.write(parts, voices, scale, export);
         }
+        written.write_system(system, export);
         written
     }
 
@@ -614,22 +738,22 @@ impl Arrangement {
         }
     }
 
-    /// Changes the performance or the system set-up as `change` writes them, in what the parts
-    /// give back at this moment ([`Arrangement::back`], whose arguments these are): the parts take
-    /// what the data say otherwise with the change than without it, and keep everything else. The
-    /// result is the data with the change; none, and nothing has changed, where `change` finds no
-    /// place to write to, and says so by false. `voice` is given the parts to which the change
-    /// gives another voice, as [`Arrangement::lay`] gives them.
+    /// Changes the performance or the system set-up as `change` writes them, in what the parts and
+    /// Keptone's own set-up give back at this moment ([`Arrangement::back`], whose arguments these
+    /// are): the data with the change, and what they say otherwise with it than without it, which
+    /// the parts and the set-up are to take, and nothing else. None where `change` finds no place
+    /// to write to, and says so by false.
+    #[must_use]
     pub fn change(
         &self,
-        parts: &mut [Part],
+        parts: &[Part],
+        system: &System,
         scale: SensitivityScale,
         export: Export,
         change: impl Fn(&mut Self) -> bool,
-        voice: impl FnMut(&mut Part, usize, usize),
-    ) -> Option<Self> {
+    ) -> Option<(Self, Difference)> {
         let voices = self.voices(parts, scale);
-        let mut before = self.written(parts, &voices, scale, export);
+        let mut before = self.written(parts, &voices, system, scale, export);
         let mut after = before;
         if !change(&mut after) {
             return None;
@@ -640,8 +764,115 @@ impl Arrangement {
             after = before;
             change(&mut after);
         }
-        before.lay_difference(&after, parts, scale, voice);
-        Some(after)
+        let given = [&before, &after].map(|data| data.given(parts.len(), scale));
+        let difference = Difference {
+            given,
+            key_filter: [&before, &after].map(Self::key_filter),
+            system: [&before, &after].map(Self::given_system),
+        };
+        Some((after, difference))
+    }
+
+    /// The part that the DX1's sides are for, of so many: none for one beyond them, and where the
+    /// performance is of another instrument.
+    #[must_use]
+    pub fn side(&self, part: usize, count: usize) -> Option<VoiceSelect> {
+        match self.performance.read() {
+            FamilyPerformance::Dx1(performance) => sides(&performance, count).nth(part),
+            FamilyPerformance::Dx7ii(_) | FamilyPerformance::Tx802(_) => None,
+        }
+    }
+
+    /// What the system set-up, or the initial one where there is none, says of Keptone's own; none
+    /// for a performance of the DX1's format.
+    fn given_system(&self) -> Option<GivenSystem> {
+        let mut data = *self;
+        Some(match data.setup_mut()?.read() {
+            FamilySetup::Dx7ii(setup) => GivenSystem {
+                master_tune: MasterTune::of_value(setup.master_tune.get()),
+                receive_block: block_of(setup.receive_block),
+                transmit_block: Some(block_of(setup.transmit_block)),
+                programs: None,
+            },
+            FamilySetup::Tx802(setup) => GivenSystem {
+                master_tune: MasterTune::of_value(setup.master_tune.get()),
+                receive_block: block_of(setup.voice_block),
+                transmit_block: None,
+                programs: Some((
+                    setup.program_changes.get() != 0,
+                    PerformanceChannel::from_step(setup.performance_channel.get()),
+                )),
+            },
+        })
+    }
+
+    /// Writes into the system set-up what Keptone's own has otherwise than it says: of a block
+    /// beyond the instrument's two the second, and of a channel of another group the one of the
+    /// first.
+    fn write_system(&mut self, system: &System, export: Export) {
+        let Some(given) = self.given_system() else { return };
+        let (tune, receive) = match given.programs {
+            None => (dx7ii_place::MASTER_TUNE, dx7ii_place::RECEIVE_BLOCK),
+            Some(_) => (tx802_place::MASTER_TUNE, tx802_place::VOICE_BLOCK),
+        };
+        let second = |block: Block| u8::from(block != Block::FIRST);
+        let transmit = given.transmit_block.filter(|&block| block != system.transmit_block);
+        let selected = PerformanceChannel::of(system);
+        let steps = [
+            (
+                receive,
+                (system.receive_block != given.receive_block).then(|| second(system.receive_block)),
+            ),
+            (
+                dx7ii_place::TRANSMIT_BLOCK,
+                transmit.map(|_| second(system.transmit_block)),
+            ),
+            (
+                tx802_place::PROGRAM_CHANGES,
+                given
+                    .programs
+                    .filter(|&(on, _)| on != system.program_change)
+                    .map(|(on, _)| u8::from(!on)),
+            ),
+            (
+                tx802_place::PERFORMANCE_CHANNEL,
+                given
+                    .programs
+                    .filter(|&(_, channel)| channel != selected)
+                    .map(|_| selected.step()),
+            ),
+        ];
+        let tuned = system.master_tune != given.master_tune;
+        if !tuned && steps.iter().all(|(_, step)| step.is_none()) {
+            return;
+        }
+        let Some(setup) = self.setup_mut() else { return };
+        for (byte, step) in steps {
+            if let Some(step) = step {
+                setup.put(byte, step);
+            }
+        }
+        if tuned {
+            setup.put_value(tune, system.master_tune.value(), export);
+        }
+    }
+
+    /// Tells of what Keptone's own set-up has and the system set-up does not say.
+    fn tell_lost_system(&self, system: &System, mut lost: impl FnMut(Lost)) {
+        let Some(given) = self.given_system() else { return };
+        let sent = given.transmit_block.unwrap_or(system.transmit_block);
+        // Of another group than the first, whose channel of the same number is written.
+        let beyond = system.program_select == ProgramSelect::Performance
+            && system.performance_channel.is_some_and(|channel| channel >= CHANNELS);
+        let otherwise = [
+            (system.master_tune != given.master_tune, Lost::MasterTune),
+            (system.receive_block != given.receive_block, Lost::ReceiveBlock),
+            (system.transmit_block != sent, Lost::TransmitBlock),
+            (given.programs.is_some() && beyond, Lost::PerformanceChannel),
+        ];
+        for (_, what) in otherwise.into_iter().filter(|&(otherwise, _)| otherwise) {
+            lost(what);
+        }
     }
 
     /// Whether the performance is one of the TX7's.
@@ -672,38 +903,59 @@ impl Arrangement {
             }
         }
     }
+}
 
-    /// Gives the parts what other data say otherwise than these.
-    fn lay_difference(
-        &self,
-        other: &Self,
-        parts: &mut [Part],
-        scale: SensitivityScale,
-        mut voice: impl FnMut(&mut Part, usize, usize),
-    ) {
-        let (before, after) = (self.given(parts.len(), scale), other.given(parts.len(), scale));
-        for (number, part) in parts.iter_mut().enumerate() {
-            match (of_part(&before, number), of_part(&after, number)) {
-                (Some(before), Some(after)) => {
-                    after.lay_difference(before, part);
-                    if after.voice != before.voice {
-                        part.program = None;
-                        voice(part, number, after.voice);
-                    }
+impl Difference {
+    /// Whether it may have something for the part of a number, from 0: for those that a performance
+    /// gives, and for every one where the set-up's key filter is another.
+    #[must_use]
+    pub fn reaches(&self, number: usize) -> bool {
+        number < MOST || self.key_filter[0] != self.key_filter[1]
+    }
+
+    /// Gives the part of a number, from 0, what the data say otherwise of it with the change, and
+    /// the place of its voice where that is another, as [`Arrangement::lay`] gives it to `voice`:
+    /// for the caller to give it the voice there, until when none is said to have been selected.
+    #[must_use]
+    pub fn lay(&self, number: usize, part: &mut Part) -> Option<usize> {
+        let [before, after] = self.given.each_ref().map(|given| of_part(given, number));
+        let voice = match (before, after) {
+            (Some(before), Some(after)) => {
+                after.lay_difference(before, part);
+                let voice = (after.voice != before.voice).then_some(after.voice);
+                if voice.is_some() {
+                    part.program = None;
                 }
-                (None, Some(after)) => {
-                    after.lay(part);
-                    voice(part, number, after.voice);
-                }
-                (Some(_), None) => part.on = false,
-                (None, None) => {}
+                voice
             }
+            (None, Some(after)) => {
+                after.lay(part);
+                Some(after.voice)
+            }
+            (Some(_), None) => {
+                part.on = false;
+                None
+            }
+            (None, None) => None,
+        };
+        take(&mut part.key_filter, self.key_filter[0], self.key_filter[1]);
+        voice
+    }
+
+    /// Gives Keptone's own system set-up what the instrument's says otherwise with the change.
+    pub fn lay_system(&self, system: &mut System) {
+        let [Some(before), Some(after)] = self.system else {
+            return;
+        };
+        take(&mut system.master_tune, before.master_tune, after.master_tune);
+        take(&mut system.receive_block, before.receive_block, after.receive_block);
+        if let (Some(before), Some(after)) = (before.transmit_block, after.transmit_block) {
+            take(&mut system.transmit_block, before, after);
         }
-        // A system set-up's key filter is every part's, those of no performance too.
-        let filter = other.key_filter();
-        if filter != self.key_filter() {
-            for part in parts {
-                part.key_filter = filter;
+        if let (Some(before), Some(after)) = (before.programs, after.programs) {
+            take(&mut system.program_change, before.0, after.0);
+            if after.1 != before.1 {
+                after.1.lay(system);
             }
         }
     }
@@ -813,6 +1065,11 @@ fn take<T: PartialEq + Copy>(to: &mut T, before: T, after: T) {
 /// What the part of a number is given, if it is given anything.
 fn of_part(given: &[Option<Given>; MOST], number: usize) -> Option<&Given> {
     given.get(number)?.as_ref()
+}
+
+/// The first or the second of the two blocks of voices that the instruments have.
+const fn block_of(second: bool) -> Block {
+    if second { Block::SECOND } else { Block::FIRST }
 }
 
 /// The parts that are given something, with what they are given.

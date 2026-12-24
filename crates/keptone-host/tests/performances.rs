@@ -16,21 +16,24 @@ use keptone_host::io::{Message, Output};
 use keptone_host::parameters::Parameter;
 use keptone_host::plugin::{Ask, Plugin};
 use keptone_host::processor::Processor;
-use keptone_host::sysex::{Changed, Sysex};
+use keptone_host::sysex::{Changed, Rules, Sysex};
 use keptone_host::values::{BANK, Naming, ROOM, Selected, Values};
 use keptone_math::room;
 use keptone_model::arrangement::Arrangement;
-use keptone_model::dx7ii::Index;
+use keptone_model::dx7ii::{self, Index};
 use keptone_model::id::PartParameter;
-use keptone_model::part::Part;
+use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::patch::Patch;
-use keptone_model::performance::SensitivityScale;
+use keptone_model::performance::{DxPerformanceParameter, SensitivityScale, VoiceSelect};
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{self, Performed, Place, State, Stored};
-use keptone_model::system::{Block, ProgramSelect};
+use keptone_model::system::{Block, MasterTune, ProgramSelect};
 use keptone_model::syx::{
-    self, Channel, Content, Export, KeptPerformance, Options, PerformanceForm, Requested, Sysex as Read,
+    self, Change, Channel, Content, Dx7iiPerformanceStep, Export, FamilyPerformance, Instrument, KeptPerformance,
+    KeptSetup, Options, PerformanceForm, PerformanceStep, Requested, SetupForm, Sysex as Read, SystemStep,
+    Tx802PerformanceStep, TxFunctionParameter, TxStep,
 };
+use keptone_model::tx802;
 use keptone_model::voice::{Name, Parameter as Of, Voice};
 
 /// The host's rate.
@@ -57,6 +60,33 @@ impl Random {
         let data: Vec<u8> = (0..form.length()).map(|_| self.up_to(form.largest())).collect();
         KeptPerformance::new(form, &data).expect("data of the form")
     }
+
+    /// A system set-up of any data, or none.
+    fn setup(&mut self) -> Option<KeptSetup> {
+        let form = *SetupForm::ALL.get(usize::from(self.up_to(3)))?;
+        let data: Vec<u8> = (0..form.length()).map(|_| self.up_to(0x7f)).collect();
+        KeptSetup::new(form, &data)
+    }
+}
+
+/// The dump of a system set-up, on a channel.
+fn setup_dump(channel: u8, setup: &KeptSetup) -> Vec<u8> {
+    let names: &[u8] = match setup.form() {
+        SetupForm::Dx7ii | SetupForm::Dx7s => b"LM  8973S ",
+        SetupForm::Tx802 => b"LM  8952S ",
+    };
+    let counted = [names, setup.data()].concat();
+    let half = |half: usize| u8::try_from(half).expect("seven bits");
+    let sum = counted.iter().fold(0_u8, |sum, &byte| sum.wrapping_add(byte));
+    let head = [
+        0xf0,
+        0x43,
+        channel,
+        0x7e,
+        half(counted.len() >> 7),
+        half(counted.len() & 0x7f),
+    ];
+    [&head[..], &counted, &[sum.wrapping_neg() & 0x7f, 0xf7]].concat()
 }
 
 /// The dump of one performance, or that of a memory's, on a channel.
@@ -167,7 +197,7 @@ fn named(values: &Values, state: &State) -> Vec<Part> {
 
 /// What a message of the first group changes.
 fn take(values: &mut Values, message: &[u8]) -> Vec<Changed> {
-    let mut sysex = Sysex::new(values.parts.len(), Options::default(), LINEAR);
+    let mut sysex = Sysex::new(values.parts.len(), Rules::default());
     let mut all = Vec::new();
     sysex.take(0, message, values, &mut |changed| all.push(changed));
     all
@@ -221,14 +251,18 @@ fn a_performance_parts_a_voice_from_what_came_before_it() {
     let channel = Channel::new(supplement[2] & 0x0f).expect("a channel");
     let voice = syx::write_voice(&Voice::init(), channel, Export::default()).0;
     let performance = dump(0, &[KeptPerformance::initial(PerformanceForm::Dx7ii)]);
+    let parameter = dx7ii::SystemParameter::new(0).expect("a parameter");
+    let step = SystemStep::new(parameter, 1).expect("a step");
+    let change = syx::write_change(channel, Change::System(step));
     for (messages, whole) in [
         (vec![&supplement, &voice], true),
         (vec![&supplement, &performance, &voice], false),
+        (vec![&supplement, &change, &voice], false),
         (vec![&performance, &supplement, &voice], true),
     ] {
         let mut values = Values::of(&State::new());
         values.parts[0] = Part::initial(true);
-        let mut sysex = Sysex::new(values.parts.len(), Options::default(), LINEAR);
+        let mut sysex = Sysex::new(values.parts.len(), Rules::default());
         for message in messages {
             sysex.take(0, message, &mut values, &mut |_| ());
         }
@@ -437,6 +471,336 @@ fn a_block_has_the_room_that_there_is() {
     assert_eq!(taken, values);
 }
 
+/// Where a change writes: a parameter of a performance's, or a byte of a set-up's.
+#[derive(Debug, Clone, Copy)]
+enum Item {
+    Performance(u8),
+    Setup(u16),
+}
+
+/// Every change of one parameter that the instruments have of a performance or of a system set-up,
+/// each to a step drawn within its scale, with the instrument and where it writes, a side's into
+/// the side A.
+fn changes(random: &mut Random) -> Vec<(Instrument, Item, Change)> {
+    let mut changes = Vec::new();
+    for parameter in DxPerformanceParameter::all() {
+        let step = PerformanceStep::new(parameter, random.up_to(parameter.largest())).expect("a step");
+        if let Some(of) = parameter.of(VoiceSelect::A) {
+            let item = Item::Performance(of.number());
+            changes.push((Instrument::Dx1, item, Change::Performance(step)));
+        }
+    }
+    for parameter in dx7ii::PerformanceParameter::all() {
+        let step = Dx7iiPerformanceStep::new(parameter, random.up_to(parameter.largest())).expect("a step");
+        let item = Item::Performance(parameter.number());
+        changes.push((Instrument::Dx7ii, item, Change::Dx7iiPerformance(step)));
+    }
+    for parameter in dx7ii::SystemParameter::all().filter(|parameter| parameter.byte() < 20) {
+        let step = SystemStep::new(parameter, random.up_to(parameter.largest())).expect("a step");
+        let item = Item::Setup(u16::from(parameter.byte()));
+        changes.push((Instrument::Dx7ii, item, Change::System(step)));
+    }
+    for parameter in tx802::PerformanceParameter::all() {
+        // Of two bytes of data, or of one.
+        let largest = parameter.largest().min(if parameter.is_wide() { 0xff } else { 0x7f });
+        let step = Tx802PerformanceStep::new(parameter, random.up_to(largest)).expect("a step");
+        let item = Item::Performance(parameter.number());
+        changes.push((Instrument::Tx802, item, Change::Tx802Performance(step)));
+    }
+    changes
+}
+
+/// Values whose parts and system set-up have been changed at random, some of them by what no
+/// instrument has, on channels of their own, 0, 1, 2 …, and what is kept with them.
+fn rearranged(random: &mut Random, voices: &[Patch]) -> (State, Values) {
+    let count = [1, 2, 2, 3, 8][usize::from(random.up_to(4))];
+    let mut state = furnished(count, voices);
+    for part in state.parts_mut() {
+        part.on = random.up_to(4) > 0;
+        part.key_filter = KeyFilter::from_step(random.up_to(8) / 3).expect("a filter");
+        part.note_shift = NoteShift::new(f64::from(random.up_to(96)) / 2.0 - 24.0).expect("a shift");
+        part.lowest_key = Index::new(random.up_to(60)).expect("a key");
+        part.highest_key = Index::new(127 - random.up_to(60)).expect("a key");
+        part.program = Some(usize::from(random.up_to(40))).filter(|place| place % 3 > 0);
+    }
+    if random.up_to(3) > 0 {
+        let form = PerformanceForm::ALL[usize::from(random.up_to(4))];
+        let place = Some(usize::from(random.up_to(40))).filter(|place| place % 2 > 0);
+        state.performance = Some(Stored::new(Performed {
+            performance: random.performance(form),
+            place,
+        }));
+    }
+    state.setup = random.setup().map(Stored::new);
+    state.system.receive_block = block_of(f64::from(random.up_to(2)));
+    state.system.master_tune = MasterTune::new(f64::from(random.up_to(200)) / 2.0 - 50.0).expect("a tune");
+    let values = Values::of(&state);
+    (state, values)
+}
+
+/// What the parts of values are told of where they differ from those of others, a part of `patches`
+/// as another patch's.
+fn told(before: &Values, after: &Values, patches: &[usize]) -> Vec<Changed> {
+    let mut told = Vec::new();
+    for (part, (before, after)) in before.parts.iter().zip(&after.parts).enumerate() {
+        if patches.contains(&part) {
+            told.push(Changed::Patch { part });
+            continue;
+        }
+        for parameter in PartParameter::all() {
+            let [was, value] = [before, after].map(|part| part.value(parameter));
+            if let Some(value) = value.filter(|_| value != was) {
+                told.push(Changed::Value { part, parameter, value });
+            }
+        }
+    }
+    if after.system.master_tune != before.system.master_tune {
+        told.push(Changed::MasterTune);
+    }
+    told
+}
+
+/// The values after a change of an instrument's data, by keptone-model's arrangement, and what is
+/// told of it; none where the data have no place for it.
+fn after(
+    values: &Values,
+    instrument: Instrument,
+    change: impl Fn(&mut Arrangement) -> bool,
+) -> Option<(Arrangement, Values, Vec<Changed>)> {
+    let kept = values.performance();
+    let kept = kept.filter(|kept| kept.performance.form().instrument() == instrument);
+    let arrangement = match kept {
+        Some(&Performed { performance, place }) => Arrangement::new(performance, place, values.setup),
+        None => Arrangement::new(KeptPerformance::initial(instrument.form()), None, values.setup),
+    };
+    let export = Export::default();
+    let (arrangement, difference) = arrangement.change(&values.parts, &values.system, LINEAR, export, change)?;
+    let mut after = values.clone();
+    let mut patches = Vec::new();
+    for (number, part) in after.parts.iter_mut().enumerate() {
+        if let Some(place) = difference.lay(number, part)
+            && let Some(patch) = values.memory.voices().get(place)
+        {
+            part.patch.set_from(patch);
+            part.program = Some(place);
+            patches.push(number);
+        }
+    }
+    difference.lay_system(&mut after.system);
+    let told = told(values, &after, &patches);
+    Some((arrangement, after, told))
+}
+
+#[test]
+fn a_change_of_one_parameter_is_one_of_what_the_parts_give_back() {
+    let mut random = Random(0x6368_616e);
+    let voices = voices(30);
+    let (mut patches, mut numbers, mut nothing) = (0, 0, 0);
+    let draws = if cfg!(debug_assertions) { 6 } else { 60 };
+    for _ in 0..draws {
+        for (instrument, item, change) in changes(&mut random) {
+            let (state, values) = rearranged(&mut random, &voices);
+            // Of a side's, that of the part that takes it; every other whatever channel it names.
+            let channel = random.up_to(3);
+            let part = values.first(channel);
+            let item = match (item, change) {
+                (Item::Performance(_), Change::Performance(step)) if step.parameter().is_of_a_side() => {
+                    let arrangement = values.arrangement(Instrument::Dx1);
+                    let side = part.and_then(|part| arrangement.side(part, values.parts.len()));
+                    let parameter = side.and_then(|side| step.parameter().of(side));
+                    parameter.map(|parameter| Item::Performance(parameter.number()))
+                }
+                _ => Some(item),
+            };
+            let message = syx::write_change(Channel::new(channel).expect("a channel"), change);
+            let step = message[message.len() - 2]
+                | if matches!(change, Change::Tx802Performance(step) if step.parameter().is_wide()) {
+                    message[message.len() - 3] << 7
+                } else {
+                    0
+                };
+            let expected = item.and_then(|item| {
+                after(&values, instrument, |arrangement| match item {
+                    Item::Performance(number) => arrangement.performance_mut().put(number, step),
+                    Item::Setup(byte) => arrangement.setup_mut().is_some_and(|setup| setup.put(byte, step)),
+                })
+            });
+            let mut taken = values.clone();
+            let changed = take(&mut taken, &message);
+            let label = format!("{change:?} on {channel}");
+            let Some((arrangement, mut expected, mut told)) = expected else {
+                assert_eq!((changed, taken), (vec![], values), "{label}");
+                nothing += 1;
+                continue;
+            };
+            patches += told.iter().filter(|told| matches!(told, Changed::Patch { .. })).count();
+            numbers += told.iter().filter(|told| matches!(told, Changed::Value { .. })).count();
+            told.push(Changed::Kept);
+            assert_eq!(changed, told, "{label}");
+            assert_eq!(named(&taken, &state), with_names(&expected, &state), "{label}");
+            // What it is of is kept from then on, and the other of the two as it was.
+            let kept = Performed {
+                performance: *arrangement.performance(),
+                place: arrangement.place(),
+            };
+            match item.expect("a place") {
+                Item::Performance(_) => {
+                    assert_eq!(
+                        (taken.performance(), taken.setup),
+                        (Some(&kept), values.setup),
+                        "{label}"
+                    );
+                }
+                Item::Setup(byte) => {
+                    assert_eq!(taken.performance(), values.performance(), "{label}");
+                    assert_eq!(taken.setup.as_ref(), arrangement.setup(), "{label}");
+                    // The protect comes by its change alone.
+                    if byte == 19 {
+                        expected.system.memory_protect = step & 1 == 1;
+                    }
+                }
+            }
+            assert_eq!(taken.system, expected.system, "{label}");
+        }
+    }
+    assert!(
+        patches > 0 && numbers > 100 && nothing > 10,
+        "{patches} {numbers} {nothing}"
+    );
+}
+
+/// The parts of values that hold the patches of others, with these patches' names.
+fn with_names(values: &Values, state: &State) -> Vec<Part> {
+    let mut parts = values.parts.clone();
+    for (at, part) in parts.iter_mut().enumerate() {
+        let was = &state.parts()[at];
+        let of = part.program.filter(|_| part.program != was.program);
+        part.patch.voice.name = match of.and_then(|place| state.memory.get(place)) {
+            Some(stored) => stored.value().voice.name.clone(),
+            None => was.patch.voice.name.clone(),
+        };
+    }
+    parts
+}
+
+#[test]
+fn a_system_set_up_that_comes_is_a_change_of_all_of_it() {
+    let mut random = Random(0x7365_7475);
+    let voices = voices(5);
+    let mut tuned = 0;
+    for _ in 0..200 {
+        let (state, values) = rearranged(&mut random, &voices);
+        let setup = std::iter::repeat_with(|| random.setup())
+            .flatten()
+            .next()
+            .expect("a set-up");
+        let message = setup_dump(random.up_to(15), &setup);
+        let (_, expected, mut told) = after(&values, setup.form().instrument(), |arrangement| {
+            arrangement.replace_setup(setup)
+        })
+        .expect("a change");
+        let mut taken = values.clone();
+        // A protected one takes none.
+        taken.system.memory_protect = true;
+        let protected = taken.clone();
+        assert_eq!(take(&mut taken, &message), []);
+        assert_eq!(taken, protected);
+        taken.system.memory_protect = false;
+        tuned += u32::from(told.contains(&Changed::MasterTune));
+        told.push(Changed::Kept);
+        assert_eq!(take(&mut taken, &message), told, "{:?}", setup.form());
+        assert_eq!(named(&taken, &state), with_names(&expected, &state));
+        // It protects nothing by itself.
+        assert_eq!(taken.system, expected.system);
+        assert_eq!((taken.performance(), taken.setup), (values.performance(), Some(setup)));
+    }
+    assert!(tuned > 100, "{tuned}");
+}
+
+#[test]
+fn a_change_leaves_what_it_does_not_name_as_it_is() {
+    let channel = |number| Channel::new(number).expect("a channel");
+    let voices = voices(4);
+    let mut state = furnished(2, &voices);
+    // What the DX7II has no step for, and what it has no name for.
+    state.parts_mut()[0].note_shift = NoteShift::new(0.25).expect("a shift");
+    state.parts_mut()[1].note_limit = NoteLimit::new(5);
+    let mut values = Values::of(&state);
+    // Two parts on channels of their own are a split of the DX7II's; one point for both comes with
+    // the dual mode, in which both receive the first's channel.
+    let of = |number, step| {
+        let parameter = dx7ii::PerformanceParameter::new(number).expect("a parameter");
+        let step = Dx7iiPerformanceStep::new(parameter, step).expect("a step");
+        syx::write_change(channel(11), Change::Dx7iiPerformance(step))
+    };
+    let named = |name: &str| PartParameter::of_name(name).expect("a parameter");
+    let value = |part, name: &str, value| Changed::Value {
+        part,
+        parameter: named(name),
+        value,
+    };
+    assert_eq!(
+        take(&mut values, &of(0, 1)),
+        [value(1, "part.channel", 0.0), Changed::Kept]
+    );
+    assert_eq!(
+        take(&mut values, &of(0, 2)),
+        [
+            value(0, "part.highest_key", 60.0),
+            value(1, "part.lowest_key", 61.0),
+            Changed::Kept
+        ]
+    );
+    assert_eq!(
+        take(&mut values, &of(7, 71)),
+        [
+            value(0, "part.highest_key", 71.0),
+            value(1, "part.lowest_key", 72.0),
+            Changed::Kept
+        ]
+    );
+    // The voice of A, which the memory holds, and one of B that it does not.
+    assert_eq!(
+        take(&mut values, &of(1, 3)),
+        [Changed::Patch { part: 0 }, Changed::Kept]
+    );
+    let before = values.performed();
+    assert_eq!(take(&mut values, &of(2, 100)), [Changed::Kept]);
+    assert_ne!(values.performed(), before);
+    // Its name, which no part has.
+    assert_eq!(take(&mut values, &of(31, b'K')), [Changed::Kept]);
+    let kept = values.performance().expect("a performance").performance;
+    let (FamilyPerformance::Dx7ii(read), form) = (kept.read(), kept.form()) else {
+        panic!("a performance of the DX7II's");
+    };
+    assert_eq!((form, read.name.bytes()[0]), (PerformanceForm::Dx7ii, b'K'));
+    assert_eq!(
+        (read.voice_a.get(), read.voice_b.get(), read.split_point.get()),
+        (3, 100, 71)
+    );
+    let [a, b] = [0, 1].map(|part| &values.parts[part]);
+    assert_eq!((a.note_shift.get(), a.program, b.program), (0.25, Some(3), None));
+    assert_eq!(b.note_limit, NoteLimit::new(5));
+    assert!(values.setup.is_none(), "no instrument has sent one");
+    // The TX7's note limits, of the part that receives the channel.
+    let limit = |on, number, key| {
+        let step = TxStep::new(TxFunctionParameter::new(number).expect("a parameter"), key).expect("a step");
+        syx::write_change(channel(on), Change::Tx(step))
+    };
+    let mut values = Values::of(&state);
+    assert_eq!(take(&mut values, &limit(1, 5, 30)), [value(1, "part.lowest_key", 30.0)]);
+    assert_eq!(
+        take(&mut values, &limit(0, 6, 99)),
+        [value(0, "part.highest_key", 99.0)]
+    );
+    assert_eq!(take(&mut values, &limit(0, 6, 99)), []);
+    assert_eq!(take(&mut values, &limit(9, 6, 5)), []);
+    for number in [0, 1, 2, 3, 4, 7, 11] {
+        assert_eq!(take(&mut values, &limit(0, number, 0)), [], "{number}");
+    }
+    assert_eq!(values.performance(), None);
+}
+
 /// A key's start on a channel.
 fn on(channel: u8, key: u8) -> Message<'static> {
     Message::NoteOn {
@@ -463,6 +827,7 @@ const fn program(channel: u8, place: u8) -> Message<'static> {
 /// What a plugin sends its host.
 #[derive(Debug, Default)]
 struct Sent {
+    set: Vec<(u32, String, f64)>,
     renewed: Vec<(u32, usize)>,
     messages: Vec<Vec<u8>>,
 }
@@ -470,7 +835,9 @@ struct Sent {
 impl Output for Sent {
     fn ended(&mut self, _: u32, _: &Played) {}
 
-    fn set(&mut self, _: u32, _: Parameter, _: f64) {}
+    fn set(&mut self, sample: u32, parameter: Parameter, value: f64) {
+        self.set.push((sample, parameter.name(), value));
+    }
 
     fn renewed(&mut self, sample: u32, part: usize) {
         self.renewed.push((sample, part));
@@ -626,6 +993,127 @@ fn what_is_kept_is_saved() {
     assert_eq!(saved(&plugin), state);
     plugin.deactivate().expect("no one else calls it");
     assert_eq!(saved(&plugin), state);
+}
+
+#[test]
+fn what_changes_make_is_told_to_the_host_and_saved() {
+    let channel = Channel::new(7).expect("a channel");
+    let of = |number, step| {
+        let parameter = dx7ii::PerformanceParameter::new(number).expect("a parameter");
+        let step = Dx7iiPerformanceStep::new(parameter, step).expect("a step");
+        syx::write_change(channel, Change::Dx7iiPerformance(step))
+    };
+    let mut state = furnished(2, &voices(3));
+    let plugin = active(&state);
+    // Both on one channel, then side by side, then voice B's another, which the memory lacks.
+    let sent = block(
+        &plugin,
+        &[sysex(&of(0, 1)), sysex(&of(0, 2)), sysex(&of(1, 2)), sysex(&of(2, 77))],
+    );
+    let told = |sample, part: usize, name: &str, value| {
+        let parameter = PartParameter::of_name(name).expect("a parameter");
+        let part = u16::try_from(part).expect("a part");
+        (sample, Parameter::Part(part, parameter).name(), value)
+    };
+    assert_eq!(
+        sent.set,
+        [
+            told(0, 1, "part.channel", 0.0),
+            told(1, 0, "part.highest_key", 60.0),
+            told(1, 1, "part.lowest_key", 61.0),
+        ]
+    );
+    assert_eq!(sent.renewed, [(2, 0)]);
+    let attention = plugin.attend().expect("a word");
+    assert_eq!(attention.asks, [Ask::Values, Ask::Changed]);
+    let lacks = "a performance has voice 78 for part 2, which keeps its own, as the memory holds none there";
+    assert_eq!(attention.reports, [lacks]);
+    let [a, b] = state.parts_mut() else {
+        panic!("two parts");
+    };
+    (a.highest_key, b.lowest_key) = (Index::new(60).expect("a key"), Index::new(61).expect("a key"));
+    b.channel = Index::default();
+    let patch = state.memory[2].value().clone();
+    assert!(state.set_patch(0, patch));
+    state.parts_mut()[0].program = Some(2);
+    let mut performance = KeptPerformance::initial(PerformanceForm::Dx7ii);
+    for (number, step) in [(0, 2), (1, 2), (2, 77), (7, 60)] {
+        assert!(performance.put(number, step));
+    }
+    state.performance = Some(Stored::new(Performed {
+        performance,
+        place: None,
+    }));
+    assert_eq!(saved(&plugin), state);
+    // A set-up of a TX802's, whose master tune is a parameter of the host's.
+    let mut setup = KeptSetup::initial(SetupForm::Tx802);
+    for (byte, step) in [(0, 17), (2, 1), (3, 0), (6, 1), (11, 80)] {
+        assert!(setup.put(byte, step));
+    }
+    let sent = block(&plugin, &[sysex(&setup_dump(0, &setup))]);
+    let filter = |part| told(0, part, "part.key_filter", 1.0);
+    assert_eq!(
+        sent.set,
+        [filter(0), filter(1), (0, Parameter::MasterTune.name(), 18.75)]
+    );
+    for part in state.parts_mut() {
+        part.key_filter = KeyFilter::Odd;
+    }
+    state.system.master_tune = MasterTune::new(18.75).expect("a tune");
+    state.system.receive_block = Block::SECOND;
+    state.system.program_change = false;
+    state.system.program_select = ProgramSelect::Performance;
+    state.setup = Some(Stored::new(setup));
+    assert_eq!(saved(&plugin), state);
+    assert_eq!(plugin.attend().expect("a word").reports, Vec::<String>::new());
+    // What sounds nothing is told all the same, as it is to be saved.
+    block(&plugin, &[sysex(&of(32, b'e'))]);
+    assert_eq!(plugin.attend().expect("a word").asks, [Ask::Values, Ask::Changed]);
+    plugin.deactivate().expect("no one else calls it");
+    assert_ne!(saved(&plugin), state);
+}
+
+#[test]
+fn a_change_of_every_part_is_told_of_each() {
+    // More parts than one of them has parameters.
+    let mut state = State::new();
+    assert!(state.set_setting(number("part.count"), Value::Integer(250)));
+    assert!(state.set_setting(number("voice.count"), Value::Integer(1)));
+    let plugin = active(&state);
+    let mut setup = KeptSetup::initial(SetupForm::Dx7ii);
+    assert!(setup.put(9, 2));
+    let sent = block(&plugin, &[sysex(&setup_dump(0, &setup))]);
+    assert_eq!(sent.set.len(), 250);
+    let filters = saved(&plugin)
+        .parts()
+        .iter()
+        .filter(|part| part.key_filter == KeyFilter::Even)
+        .count();
+    assert_eq!(filters, 250);
+}
+
+#[test]
+fn what_the_parts_give_back_is_written_as_the_settings_say() {
+    let parameter = dx7ii::PerformanceParameter::new(31).expect("a parameter");
+    let step = Dx7iiPerformanceStep::new(parameter, b'x').expect("a step");
+    let message = syx::write_change(Channel::new(0).expect("a channel"), Change::Dx7iiPerformance(step));
+    // How far the two shift, between two steps and beyond the DX7II's 48.
+    for (rounding, beyond, shifts) in [(0, 0, [26, 90]), (1, 0, [25, 90]), (0, 1, [26, 48])] {
+        let mut state = furnished(2, &voices(1));
+        for (part, shift) in state.parts_mut().iter_mut().zip([1.75, 66.0]) {
+            part.note_shift = NoteShift::new(shift).expect("a shift");
+        }
+        assert!(state.set_setting(number("syx.export_rounding"), Value::Choice(rounding)));
+        assert!(state.set_setting(number("syx.export_out_of_range"), Value::Choice(beyond)));
+        let plugin = active(&state);
+        block(&plugin, &[sysex(&message)]);
+        let after = saved(&plugin);
+        let kept = after.performance.as_ref().expect("a performance").value().performance;
+        assert_eq!(kept.data()[13..15], shifts, "{rounding} {beyond}");
+        // The parts have what they had.
+        let had = after.parts().iter().map(|part| part.note_shift.get());
+        assert!(had.eq([1.75, 66.0]));
+    }
 }
 
 #[test]
@@ -794,8 +1282,9 @@ fn a_dump_that_a_memory_does_not_take_is_reported() {
         assert_eq!(reports(&state, message), Vec::<String>::new());
     }
     state.system.memory_protect = true;
-    for message in [&voices, &performances] {
-        let protected = "a dump that came was not taken: the memories are protected";
+    let setup = setup_dump(0, &KeptSetup::initial(SetupForm::Dx7s));
+    for message in [&voices, &performances, &setup] {
+        let protected = "a dump that came was not taken: the memories and the system set-up are protected";
         assert_eq!(reports(&state, message), [protected]);
     }
     for message in [&single, &voice] {

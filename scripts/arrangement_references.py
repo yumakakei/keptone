@@ -46,6 +46,12 @@ HEADER = """\
 # change | <arrangement> | <edits> | <what> | <writes> | <the set-up's writes> | <place> | <parts>:
 # the same with a change in what the parts give back, and what the parts have otherwise after it.
 #
+# system | <arrangement> | <how> | <system> | <the set-up's writes> | <lost>: what Keptone's own
+# system set-up gives back into the instrument's, and what it has that this does not say.
+#
+# tuned | <arrangement> | <system> | <what> | <the set-up's writes> | <system>: a change of the
+# instrument's set-up in what Keptone's own gives back, and this after it.
+#
 # An arrangement is its form, its data in hexadecimal digits, its system set-up's form with the
 # bytes that are not 0, its place in the memory of performances, the number of parts, and the scale
 # of the sensitivities. A part is its switch, channel (* for every one), lowest and highest key,
@@ -54,7 +60,9 @@ HEADER = """\
 # otherwise. A change is of a parameter of the performance, p, of a byte of the DX7II's or the
 # TX802's set-up, s, or a whole set-up, @; one that the form has no room for changes nothing, none.
 # Writes are bytes and what they are then, of a set-up that was not there against the initial one. A
-# dash stands for none.
+# system is its master tune in cents, whether program changes select anything, whether they select
+# performances, the channel of those that do (* for every one), and the blocks that receive and that
+# are sent. A dash stands for none.
 """
 
 MASK = (1 << 64) - 1
@@ -623,6 +631,143 @@ def changed(kept: Arrangement, parts: list[Part], what: Change) -> tuple[Arrange
     return after, changes
 
 
+@dataclass
+class System:
+    """Keptone's own system set-up."""
+
+    tune: float = 0.0
+    on: int = 1
+    performances: int = 0
+    channel: int | None = None
+    receive: int = 0
+    transmit: int = 0
+
+    def text(self) -> str:
+        """As a line has it."""
+        channel = "*" if self.channel is None else str(self.channel)
+        return f"{self.tune!r},{self.on},{self.performances},{channel},{self.receive},{self.transmit}"
+
+    def selects(self) -> int:
+        """The channel that selects performances, as the TX802 numbers it, of the first group."""
+        return 0 if not self.performances else 17 if self.channel is None else self.channel % 16 + 1
+
+    def take(self, name: str, value: float) -> None:
+        """Takes what a set-up says of a name."""
+        if name != "selects":
+            setattr(self, name, value)
+            return
+        self.performances = int(value > 0)
+        if value > 0:
+            self.channel = None if value == ALL else int(value) - 1
+
+
+# The step of the TX802's for every channel; and the bytes of Keptone's own in the two set-ups.
+ALL = 17
+OWN = {
+    "DX7II": {"tune": 37, "receive": 13, "transmit": 12},
+    "TX802": {"tune": 11, "receive": 2, "on": 3, "selects": 0},
+}
+
+
+def own_of(kept: Arrangement) -> dict[str, float]:
+    """What the instrument's set-up, or the initial one, says of Keptone's own."""
+    if kept.setup is None:
+        kept = copy.deepcopy(kept)
+        kept.put_setup(9, kept_initial(kept)[9])
+    said = {name: kept.setup_byte(byte) for name, byte in OWN[INSTRUMENTS[kept.form]].items()}
+    said["tune"] = (said["tune"] - 64) * 75 / 64
+    tops = {"receive": 1, "transmit": 1, "on": 1, "selects": ALL}
+    return said | {name: min(said[name], top) for name, top in tops.items() if name in said}
+
+
+def kept_initial(kept: Arrangement) -> list[int]:
+    """The data of the initial set-up that goes with a performance."""
+    return initial_setup({"DX7II": "Dx7ii", "TX802": "Tx802"}[INSTRUMENTS[kept.form]])
+
+
+def write_system(kept: Arrangement, system: System, how: str) -> None:
+    """Writes what Keptone's own set-up has otherwise into the instrument's."""
+    said, bytes_of = own_of(kept), OWN[INSTRUMENTS[kept.form]]
+    for name, byte in bytes_of.items():
+        has = system.selects() if name == "selects" else getattr(system, name)
+        if has == said[name]:
+            continue
+        if name == "tune":
+            value = min(max(has * 64 / 75 + 64, 0.0), 127.0)
+            has = round(value) if how.startswith("nearest") else int(value)
+        kept.put_setup(byte, has if name in ("tune", "selects") else int(has > 0))
+
+
+def lost_of(kept: Arrangement, system: System) -> list[str]:
+    """What Keptone's own set-up has and the instrument's does not say."""
+    said = own_of(kept)
+    names = [name for name in ("tune", "receive", "transmit") if name in said and said[name] != getattr(system, name)]
+    another = system.performances and system.channel is not None and system.channel > 15
+    return [*names, *(["selects"] if "selects" in said and another else [])]
+
+
+def drawn_system(random: SplitMix64) -> System:
+    """A system set-up of Keptone's, of what the instruments' hold and of what they do not."""
+    return System(
+        tune=random.of([0.0, 0.0, 75 / 64 * (random.below(128) - 64), random.below(2000) / 8 - 125, -500.0, 1000.25]),
+        on=random.below(2),
+        performances=random.below(2),
+        channel=random.of([None, random.below(16), random.below(256)]),
+        receive=random.of([0, 0, 1, 2, 70]),
+        transmit=random.of([0, 0, 1, 3]),
+    )
+
+
+def drawn_own(form: str, random: SplitMix64) -> list[int]:
+    """A set-up of a form whose bytes of Keptone's own are any, on their scales more often."""
+    data = [0] * SETUP_LENGTHS[form]
+    for name, byte in OWN["TX802" if form == "Tx802" else "DX7II"].items():
+        tops = {"tune": 127, "selects": ALL, "on": ALL}
+        place = byte - 17 if form == "Dx7s" and byte > 20 else byte
+        data[place] = random.below((tops.get(name, 1) if random.below(5) else 127) + 1)
+    return data
+
+
+def of_the_system(random: SplitMix64) -> list[str]:
+    """The lines of Keptone's own set-up."""
+    out = []
+    for performance, form in (
+        ("Dx7ii", None),
+        ("Dx7ii", "Dx7ii"),
+        ("Dx7ii", "Dx7s"),
+        ("Tx802", None),
+        ("Tx802", "Tx802"),
+    ):
+        for _ in range(60):
+            kept = Arrangement(performance, initial(performance), form and (form, drawn_own(form, random)))
+            how, system = random.of(["nearest-keep", "floor-keep"]), drawn_system(random)
+            after = copy.deepcopy(kept)
+            write_system(after, system, how)
+            what = " ".join(lost_of(after, system)) or "-"
+            writes = written_text(kept, after).split(" | ")[1]
+            out.append(f"system | {text_of(kept, 2)} | {how} | {system.text()} | {writes} | {what}")
+        for _ in range(60):
+            kept = Arrangement(performance, initial(performance), form and (form, drawn_own(form, random)))
+            system = drawn_system(random)
+            before = copy.deepcopy(kept)
+            write_system(before, system, "nearest-keep")
+            after = copy.deepcopy(before)
+            if random.below(3):
+                byte = random.of([*OWN[INSTRUMENTS[performance]].values()])
+                what = Change("s", byte, random.below(128 if byte in (37, 11) else 18 if byte == 0 else 3))
+            else:
+                whole = random.of(["Dx7ii", "Dx7s"]) if performance == "Dx7ii" else "Tx802"
+                what = Change("@", setup=(whole, drawn_own(whole, random)))
+            what.apply(after)
+            line = f"tuned | {text_of(kept, 2)} | {system.text()} | {what.text()}"
+            was, now = own_of(before), own_of(after)
+            for name in now:
+                if now[name] != was[name]:
+                    system.take(name, now[name])
+            out.append(f"{line} | {written_text(kept, after).split(' | ')[1]} | {system.text()}")
+    return out
+
+
 def setup_text(setup: tuple[str, list[int]] | None) -> str:
     """A system set-up as a line has it: its form, and the bytes that are not 0."""
     if setup is None:
@@ -889,7 +1034,7 @@ def lines(random: SplitMix64) -> list[str]:
     out = [f"initial | {form} | {bytes(initial(form)).hex()}" for form in LENGTHS]
     out += [f"initial | {form}Setup | {bytes(initial_setup(form)).hex()}" for form in SETUP_LENGTHS]
     out += [f"tx7 | {form} | {bytes(bits_of_the_tx7(form)).hex()}" for form in ("Dx1", "Dx1Packed")]
-    out += [*splits(), *links()]
+    out += [*splits(), *links(), *of_the_system(SplitMix64(0x7379_7374_656D_0000))]
     for form in LENGTHS:
         for _ in range(30):
             kept, count = drawn_performance(form, random), random.of([1, 2, 2, 3, 8])

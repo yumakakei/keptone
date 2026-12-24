@@ -594,6 +594,9 @@ impl Main {
         if saved.performance.as_ref().map(Stored::value) != values.performance() {
             saved.performance = values.performance().copied().map(Stored::new);
         }
+        if saved.setup.as_ref().map(Stored::value) != values.setup.as_ref() {
+            saved.setup = values.setup.map(Stored::new);
+        }
         saved
     }
 

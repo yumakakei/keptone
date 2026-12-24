@@ -36,7 +36,19 @@ impl MasterTune {
     /// concert pitch.
     #[must_use]
     pub fn of_step(step: u8) -> Self {
-        Self(1.171_875 * (f64::from(step) - 64.0))
+        Self::of_value(f64::from(step))
+    }
+
+    /// The tune of such a value.
+    pub(crate) fn of_value(value: f64) -> Self {
+        Self::new(1.171_875 * (value - 64.0)).unwrap_or(Self::NONE)
+    }
+
+    /// The value that stands for the tune in these data, a step of theirs where it is a whole
+    /// number from 0 to 127.
+    #[must_use]
+    pub fn value(self) -> f64 {
+        self.0 / 1.171_875 + 64.0
     }
 
     /// The tune, in cents.
@@ -90,6 +102,9 @@ impl Block {
 
     /// The first block.
     pub const FIRST: Self = Self(0);
+
+    /// The second, the last that the DX7II and the TX802 have.
+    pub const SECOND: Self = Self(1);
 
     /// The block of a number, if it is a whole number of [0, 2⁶⁴).
     #[must_use]

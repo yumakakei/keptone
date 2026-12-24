@@ -19,7 +19,8 @@ use keptone_model::arrangement::{Arrangement, Given, Lost};
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Function, FunctionParameter};
 use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
-use keptone_model::performance::SensitivityScale;
+use keptone_model::performance::{SensitivityScale, VoiceSelect};
+use keptone_model::system::{Block, MasterTune, ProgramSelect, System};
 use keptone_model::syx::{Export, ExportOutOfRange, KeptPerformance, KeptSetup, PerformanceForm, SetupForm};
 use keptone_model::voice::{Rounding, Value};
 
@@ -113,6 +114,20 @@ impl Case {
             voices.push((number, place));
         });
         (parts, voices)
+    }
+
+    /// Keptone's own system set-up, which has what the instrument's says of it.
+    fn system(&self) -> System {
+        let mut system = System::initial();
+        let bare = Arrangement::new(*self.arrangement.performance(), None, None);
+        let whole = |arrangement: &mut Arrangement| {
+            *arrangement = self.arrangement;
+            true
+        };
+        let changed = bare.change(&[], &system, self.scale, Export::default(), whole);
+        let (_, difference) = changed.expect("a change");
+        difference.lay_system(&mut system);
+        system
     }
 
     /// The same arrangement after the writes of a line: into its performance, into its set-up, or
@@ -229,8 +244,8 @@ fn text_of(given: &Given) -> String {
     text
 }
 
-/// What is lost of a part, as a line has it.
-fn lost_text(number: usize, lost: Lost) -> String {
+/// What is lost of a part, or of Keptone's own set-up, as a line has it.
+fn lost_text(number: Option<usize>, lost: Lost) -> String {
     let what = match lost {
         Lost::On => "on".to_owned(),
         Lost::Channel => "channel".to_owned(),
@@ -241,8 +256,12 @@ fn lost_text(number: usize, lost: Lost) -> String {
         Lost::Alternate => "alternate".to_owned(),
         Lost::Voice => "voice".to_owned(),
         Lost::Function(parameter) => format!("f{}", parameter.number()),
+        Lost::MasterTune => "tune".to_owned(),
+        Lost::ReceiveBlock => "receive".to_owned(),
+        Lost::TransmitBlock => "transmit".to_owned(),
+        Lost::PerformanceChannel => "selects".to_owned(),
     };
-    format!("{number}.{what}")
+    number.map_or(what.clone(), |number| format!("{number}.{what}"))
 }
 
 /// How the writers write, by a line's two words.
@@ -360,7 +379,7 @@ fn the_parts_give_back_what_the_references_say() {
         let mut lost = Vec::new();
         let back = case
             .arrangement
-            .back(&parts, case.scale, export_of(how), |number, what| {
+            .back(&parts, &case.system(), case.scale, export_of(how), |number, what| {
                 lost.push(lost_text(number, what));
             });
         let message = format!("{arrangement}\n{edits}");
@@ -406,26 +425,28 @@ fn a_change_gives_the_parts_what_the_references_say_and_nothing_else() {
         let (mut parts, _) = case.parts();
         edit(&mut parts, edits);
         let before = parts.clone();
-        let mut voices = Vec::new();
-        let after = case.arrangement.change(
-            &mut parts,
-            case.scale,
-            Export::default(),
-            |arrangement| change(arrangement, what),
-            |part, number, place| {
-                assert_eq!(part.program, None, "{what}");
-                part.program = Some(place);
-                voices.push((number, place));
-            },
-        );
+        let system = case.system();
+        let changed = case
+            .arrangement
+            .change(&parts, &system, case.scale, Export::default(), |arrangement| {
+                change(arrangement, what)
+            });
         let message = format!("{}\n{edits}\n{what}", fields[0]);
         let mut expected = before;
         if let [_, _, _, writes, setup, place, changes] = fields[..] {
-            assert_eq!(after, Some(case.written(writes, setup, place)), "{message}");
+            let (after, difference) = changed.expect("a change");
+            assert_eq!(after, case.written(writes, setup, place), "{message}");
+            let mut voices = Vec::new();
+            for (number, part) in parts.iter_mut().enumerate() {
+                if let Some(place) = difference.lay(number, part) {
+                    assert_eq!(part.program, None, "{message}");
+                    part.program = Some(place);
+                    voices.push((number, place));
+                }
+            }
             assert_eq!(voices, edit(&mut expected, changes), "{message}");
         } else {
-            assert_eq!((after, fields[3]), (None, "none"), "{message}");
-            assert_eq!(voices, [], "{message}");
+            assert_eq!((changed, fields[3]), (None, "none"), "{message}");
             nothing += 1;
         }
         assert_eq!(parts, expected, "{message}");
@@ -433,6 +454,116 @@ fn a_change_gives_the_parts_what_the_references_say_and_nothing_else() {
     }
     assert_eq!(count, 504);
     assert!(nothing > 0, "no change that the form has no room for");
+}
+
+/// Keptone's own system set-up of a line's text.
+fn system_of(text: &str) -> System {
+    let [tune, on, performances, channel, receive, transmit] = text.split(',').collect::<Vec<_>>()[..] else {
+        panic!("a system set-up: {text}");
+    };
+    let block = |number: &str| Block::new(number.parse().expect("a number")).expect("a block");
+    System {
+        master_tune: MasterTune::new(tune.parse().expect("cents")).expect("a tune"),
+        program_change: on == "1",
+        program_select: if performances == "1" {
+            ProgramSelect::Performance
+        } else {
+            ProgramSelect::Voice
+        },
+        performance_channel: channel.parse().ok(),
+        receive_block: block(receive),
+        transmit_block: block(transmit),
+        ..System::initial()
+    }
+}
+
+#[test]
+fn keptone_s_own_set_up_gives_back_what_the_references_say() {
+    let mut count = 0;
+    for fields in lines("system") {
+        let [arrangement, how, system, writes, expected] = fields[..] else {
+            panic!("a line of what is given back: {fields:?}");
+        };
+        let case = Case::of(arrangement);
+        let (parts, _) = case.parts();
+        let mut lost = Vec::new();
+        let back = case.arrangement.back(
+            &parts,
+            &system_of(system),
+            case.scale,
+            export_of(how),
+            |number, what| lost.push(lost_text(number, what)),
+        );
+        let place = case
+            .arrangement
+            .place()
+            .map_or("-".to_owned(), |place| place.to_string());
+        assert_eq!(back, case.written("-", writes, &place), "{fields:?}");
+        let lost = if lost.is_empty() {
+            "-".to_owned()
+        } else {
+            lost.join(" ")
+        };
+        assert_eq!(lost, expected, "{fields:?}");
+        count += 1;
+    }
+    assert_eq!(count, 300);
+}
+
+#[test]
+fn a_change_gives_keptone_s_own_set_up_what_the_references_say() {
+    let mut count = 0;
+    for fields in lines("tuned") {
+        let [arrangement, system, what, writes, expected] = fields[..] else {
+            panic!("a line of a change: {fields:?}");
+        };
+        let case = Case::of(arrangement);
+        let (parts, _) = case.parts();
+        for protect in [false, true] {
+            // Which nothing that is read changes.
+            let [mut system, expected] = [system, expected].map(|text| System {
+                memory_protect: protect,
+                ..system_of(text)
+            });
+            let changed = case
+                .arrangement
+                .change(&parts, &system, case.scale, Export::default(), |arrangement| {
+                    change(arrangement, what)
+                });
+            let (after, difference) = changed.expect("a change");
+            assert_eq!(after, case.written("-", writes, "-"), "{fields:?}");
+            difference.lay_system(&mut system);
+            assert_eq!(system, expected, "{fields:?}");
+        }
+        count += 1;
+    }
+    assert_eq!(count, 300);
+}
+
+#[test]
+fn the_sides_of_a_dx1_s_performance_are_the_parts() {
+    let mut performance = KeptPerformance::initial(PerformanceForm::Dx1);
+    let mut sides = |mode: u8, select: u8, count: usize| {
+        assert!(performance.put(60, mode) && performance.put(61, select));
+        let arrangement = Arrangement::new(performance, None, None);
+        [0, 1, 2].map(|part| arrangement.side(part, count))
+    };
+    let (a, b) = (Some(VoiceSelect::A), Some(VoiceSelect::B));
+    // One part is the side that the TX7 would play; of more the first two are the two sides.
+    for (mode, select, one) in [(0, 0, a), (0, 1, b), (1, 0, a), (1, 1, a), (2, 1, a)] {
+        assert_eq!(sides(mode, select, 1), [one, None, None], "{mode} {select}");
+        for count in [2, 3, 9] {
+            assert_eq!(sides(mode, select, count), [a, b, None], "{mode} {select} {count}");
+        }
+    }
+    for form in [
+        PerformanceForm::Dx7ii,
+        PerformanceForm::Tx802,
+        PerformanceForm::Tx802Packed,
+    ] {
+        let arrangement = Arrangement::new(KeptPerformance::initial(form), None, None);
+        assert_eq!([0, 1].map(|part| arrangement.side(part, 2)), [None; 2]);
+    }
 }
 
 #[test]
@@ -459,9 +590,10 @@ fn what_nothing_has_changed_comes_back_as_it_came() {
             };
             let (parts, _) = case.parts();
             let mut lost = Vec::new();
+            let system = case.system();
             let back = case
                 .arrangement
-                .back(&parts, case.scale, Export::default(), |number, what| {
+                .back(&parts, &system, case.scale, Export::default(), |number, what| {
                     lost.push((number, what));
                 });
             assert_eq!((back, lost), (case.arrangement, Vec::new()), "{form:?}");
@@ -478,6 +610,9 @@ fn a_set_up_of_another_instrument_is_none_of_a_performance_s() {
             let same = initial_form(form) == setup || (form, setup) == (PerformanceForm::Dx7ii, SetupForm::Dx7s);
             let has = !matches!(form, PerformanceForm::Dx1 | PerformanceForm::Dx1Packed);
             assert_eq!(arrangement.setup().is_some(), same && has, "{form:?} {setup:?}");
+            let mut other = Arrangement::new(KeptPerformance::initial(form), None, None);
+            assert_eq!(other.replace_setup(KeptSetup::initial(setup)), same && has);
+            assert_eq!(other, arrangement, "{form:?} {setup:?}");
             assert_eq!(arrangement.setup_mut().is_some(), has, "{form:?} {setup:?}");
             assert_eq!(
                 arrangement.setup().map(KeptSetup::form).is_some(),

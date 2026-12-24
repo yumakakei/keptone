@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use keptone_host::sysex::{Changed, Sysex};
+use keptone_host::sysex::{Changed, Rules, Sysex};
 use keptone_host::values::{BANK, Memory, Naming, Selected, Values};
 use keptone_model::dx7ii::{Index, ScalingParameter};
 use keptone_model::function::FunctionParameter;
@@ -25,8 +25,8 @@ use keptone_model::state::{Place, State};
 use keptone_model::supplement::SupplementParameter;
 use keptone_model::system::MasterTune;
 use keptone_model::syx::{
-    self, Change, Channel, Content, Export, FunctionStep, KeptDump, Options, OutOfRange, PerformanceStep, ScalingStep,
-    SupplementStep, VoiceStep,
+    self, Change, Channel, Content, Export, FunctionStep, KeptDump, Options, OutOfRange, ParameterChange,
+    PerformanceStep, ScalingStep, SupplementStep, VoiceStep,
 };
 use keptone_model::voice::{Name, Parameter, Rounding, Voice};
 
@@ -168,7 +168,7 @@ fn a_message_reaches_the_first_part_that_receives_its_channel() {
     values.parts[0].on = false;
     on(&mut values, 1, 0, 3);
     on(&mut values, 3, 1, 5);
-    let mut sysex = Sysex::new(4, Options::default(), LINEAR);
+    let mut sysex = Sysex::new(4, Rules::default());
     let mut reached = |values: &mut Values, group: u8, of: u8| {
         let mut parts = Vec::new();
         let before = values.clone();
@@ -204,7 +204,7 @@ fn what_is_for_the_whole_of_keptone_is_taken_on_every_channel() {
     let tune = PerformanceStep::new(DxPerformanceParameter::MASTER_TUNE, 100).expect("a step");
     for (values, group, of) in [(&own, 0, 0), (&own, 1, 3), (&own, 15, 15), (&off, 0, 3)] {
         let (dumps, mut taken) = (dumps(of), values.clone());
-        let mut sysex = Sysex::new(2, Options::default(), LINEAR);
+        let mut sysex = Sysex::new(2, Rules::default());
         let mut take = |taken: &mut Values, message: &[u8]| {
             let mut all = Vec::new();
             sysex.take(group, message, taken, &mut |changed| all.push(changed));
@@ -265,7 +265,7 @@ fn a_voice_keeps_what_came_just_before_it() {
         let mut values = values(1);
         // A part that has both already.
         values.parts[0].patch = dumps.patches[9].clone();
-        let mut sysex = Sysex::new(1, Options::default(), LINEAR);
+        let mut sysex = Sysex::new(1, Rules::default());
         for message in messages {
             take(&mut sysex, &mut values, message);
         }
@@ -274,7 +274,7 @@ fn a_voice_keeps_what_came_just_before_it() {
     }
     // Each goes to the part at once, and the text of a voice's name is not touched.
     let mut values = values(1);
-    let mut sysex = Sysex::new(1, Options::default(), LINEAR);
+    let mut sysex = Sysex::new(1, Rules::default());
     let changed = take(&mut sysex, &mut values, supplement);
     assert_eq!(changed, [Changed::Patch { part: 0 }]);
     let part = &values.parts[0];
@@ -295,7 +295,7 @@ fn a_voice_keeps_what_came_just_before_it() {
 fn a_bank_fills_the_memory() {
     let dumps = dumps(0);
     let mut values = values(2);
-    let mut sysex = Sysex::new(2, Options::default(), LINEAR);
+    let mut sysex = Sysex::new(2, Rules::default());
     assert_eq!(values.program(0, 0, LINEAR), None);
     for message in [&dumps.scalings, &dumps.supplements] {
         assert_eq!(take(&mut sysex, &mut values, message), [Changed::Memory]);
@@ -365,7 +365,7 @@ fn a_program_gives_a_part_a_voice_of_the_memory() {
 
 /// The names and values of the parameters that a change of a part changes, in order.
 fn changes(part: &mut Values, change: Change) -> Vec<(String, f64)> {
-    let mut sysex = Sysex::new(1, Options::default(), LINEAR);
+    let mut sysex = Sysex::new(1, Rules::default());
     let before = part.parts[0].clone();
     let changed = take(&mut sysex, part, &syx::write_change(channel(0), change));
     let named: Vec<(String, f64)> = changed
@@ -391,7 +391,7 @@ fn changes(part: &mut Values, change: Change) -> Vec<(String, f64)> {
 #[test]
 fn a_name_follows_its_patch() {
     let dumps = dumps(0);
-    let mut sysex = Sysex::new(2, Options::default(), LINEAR);
+    let mut sysex = Sysex::new(2, Rules::default());
     let mut values = values(2);
     values.memory = Memory::new(dumps.patches[..3].to_vec());
     let part = |values: &Values| called(values.name(0).expect("a name"));
@@ -468,7 +468,7 @@ fn a_change_sets_the_parameters_that_it_names() {
     assert_eq!(changes(&mut values, voice(155, 0b11_1111)), [off[0].clone()]);
     for number in 145..155 {
         let message = syx::write_change(channel(0), voice(number, 65));
-        let changed = take(&mut Sysex::new(1, Options::default(), LINEAR), &mut values, &message);
+        let changed = take(&mut Sysex::new(1, Rules::default()), &mut values, &message);
         assert_eq!(changed, [Changed::Name]);
     }
     assert_eq!(called(values.name(0).expect("a name")), "AAAAAAAAAA");
@@ -505,7 +505,7 @@ fn a_fractional_scaling_changes_a_patch() {
     let dumps = dumps(0);
     let parameter = ScalingParameter::new(45).expect("a parameter");
     let message = syx::write_change(channel(0), Change::FractionalScaling(ScalingStep::new(parameter, 200)));
-    let mut sysex = Sysex::new(1, Options::default(), LINEAR);
+    let mut sysex = Sysex::new(1, Rules::default());
     let mut bare = values(1);
     assert_eq!(take(&mut sysex, &mut bare, &message), []);
     bare.parts[0].patch = dumps.patch;
@@ -517,7 +517,7 @@ fn a_fractional_scaling_changes_a_patch() {
 #[test]
 fn the_master_tune_is_keptone_s() {
     let mut values = values(2);
-    let mut sysex = Sysex::new(2, Options::default(), LINEAR);
+    let mut sysex = Sysex::new(2, Rules::default());
     // MATH §2.4: 1200/1024 of a cent a step about 64, the DX7's ±75 cents.
     for (step, cents) in [(0, -75.0), (64, 0.0), (65, 1.171_875), (127, 73.828_125)] {
         let step = PerformanceStep::new(DxPerformanceParameter::MASTER_TUNE, step).expect("a step");
@@ -529,7 +529,8 @@ fn the_master_tune_is_keptone_s() {
     for parameter in DxPerformanceParameter::all().filter(|&other| other != DxPerformanceParameter::MASTER_TUNE) {
         let step = PerformanceStep::new(parameter, 1).expect("a step");
         let message = syx::write_change(channel(9), Change::Performance(step));
-        assert_eq!(take(&mut sysex, &mut values, &message), [], "{parameter:?}");
+        let changed = take(&mut sysex, &mut values, &message);
+        assert!(!changed.contains(&Changed::MasterTune), "{parameter:?}");
         assert_eq!(values.system.master_tune.cents(), 73.828_125);
     }
 }
@@ -554,11 +555,24 @@ fn other_messages_and_those_refused_change_nothing() {
         ("unused.syx", strict),
     ] {
         let bytes = std::fs::read(seeds.join(name)).expect("a seed");
-        let mut sysex = Sysex::new(2, options, LINEAR);
+        let rules = Rules {
+            options,
+            ..Rules::default()
+        };
+        let mut sysex = Sysex::new(2, rules);
         for message in syx::read(&bytes, options) {
             let message = &bytes[message.offset..message.offset + message.length];
-            // What the performances' dumps do, `performances.rs` says.
-            if KeptDump::of(message, options).is_none_or(|dump| dump.count() == 0) {
+            // What those of performances and of set-ups do, `performances.rs` says.
+            let arranges = ParameterChange::of(message, options).is_some_and(|change| {
+                matches!(
+                    change.change,
+                    Change::Performance(_)
+                        | Change::Dx7iiPerformance(_)
+                        | Change::System(_)
+                        | Change::Tx802Performance(_)
+                )
+            });
+            if KeptDump::of(message, options).is_none() && !arranges {
                 let changed = take(&mut sysex, &mut values, message);
                 assert_eq!(changed, [], "{name}");
             }
@@ -570,7 +584,7 @@ fn other_messages_and_those_refused_change_nothing() {
     let group = &one[4..one.len() - 1];
     let two = [&one[..4], group, group, &[0xf7]].concat();
     assert!(syx::decode(&two, Options::default()).is_err());
-    let mut sysex = Sysex::new(2, Options::default(), LINEAR);
+    let mut sysex = Sysex::new(2, Rules::default());
     for message in [
         &two[..],
         &[],

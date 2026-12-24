@@ -51,6 +51,18 @@ pub enum Instrument {
     Tx802,
 }
 
+impl Instrument {
+    /// The form of the dump of one of its performances.
+    #[must_use]
+    pub const fn form(self) -> PerformanceForm {
+        match self {
+            Self::Dx1 => PerformanceForm::Dx1,
+            Self::Dx7ii => PerformanceForm::Dx7ii,
+            Self::Tx802 => PerformanceForm::Tx802,
+        }
+    }
+}
+
 /// The initial performance of the DX7II \[DX7II-MANUAL\] p. Add-10, whose balance of 0 is the middle
 /// of its scale from −50 to 50.
 const DX7II_INITIAL: [u8; 31] = [
@@ -497,6 +509,22 @@ impl KeptSetup {
         };
         let length = self.form.length();
         place.is_some_and(|place| put_byte(&mut self.bytes[..length], place, step, DATA_FIELD))
+    }
+
+    /// Writes a number where the data have the parameter of a byte, as
+    /// [`KeptPerformance::put_value`] writes a performance's.
+    pub fn put_value(&mut self, byte: u16, value: f64, export: Export) {
+        let largest = match self.form.instrument() {
+            Instrument::Dx1 | Instrument::Dx7ii => {
+                let parameter = SystemParameter::all().find(|parameter| u16::from(parameter.byte()) == byte);
+                parameter.map(SystemParameter::largest)
+            }
+            Instrument::Tx802 => tx802::SystemParameter::new(byte).map(tx802::SystemParameter::largest),
+        };
+        if let Some(largest) = largest {
+            let (step, _) = number_step(value, largest, DATA_FIELD, export);
+            self.put(byte, step);
+        }
     }
 
     /// The set-up as `syx.out_of_range = clamp` takes it.
