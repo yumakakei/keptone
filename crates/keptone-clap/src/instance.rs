@@ -456,14 +456,17 @@ unsafe extern "C" fn deactivate(plugin: *const abi::Plugin) {
 }
 
 /// Audio thread: there is nothing to do before the first block.
+#[cfg_attr(keptone_rtsan, sanitize(realtime = "nonblocking"))]
 unsafe extern "C" fn start_processing(_: *const abi::Plugin) -> bool {
     true
 }
 
 /// Audio thread: nor after the last.
+#[cfg_attr(keptone_rtsan, sanitize(realtime = "nonblocking"))]
 unsafe extern "C" fn stop_processing(_: *const abi::Plugin) {}
 
 /// Audio thread: forgets what sounds.
+#[cfg_attr(keptone_rtsan, sanitize(realtime = "nonblocking"))]
 unsafe extern "C" fn reset(plugin: *const abi::Plugin) {
     // SAFETY: the host gives back what it was given.
     if let Some(instance) = unsafe { Instance::of(plugin) } {
@@ -473,6 +476,7 @@ unsafe extern "C" fn reset(plugin: *const abi::Plugin) {
 }
 
 /// Audio thread: renders a block.
+#[cfg_attr(keptone_rtsan, sanitize(realtime = "nonblocking"))]
 unsafe extern "C" fn process(plugin: *const abi::Plugin, block: *const abi::Process) -> i32 {
     // SAFETY: the host gives back what it was given.
     let instance = unsafe { Instance::of(plugin) };

@@ -216,6 +216,7 @@ unsafe extern "C" fn params_text_to_value(
 
 /// Audio thread while the plugin is active, and else the main one: the parameters' events, where
 /// no block is rendered. What they change is no one else's, so that nothing is sent back.
+#[cfg_attr(keptone_rtsan, sanitize(realtime = "nonblocking"))]
 unsafe extern "C" fn params_flush(
     plugin: *const abi::Plugin,
     events: *const abi::InputEvents,

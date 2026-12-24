@@ -22,6 +22,11 @@
 //!
 //! What a host says is put to `keptone-host`, which knows no format, and what that says to a
 //! host is said in CLAP's terms (docs/DESIGN.md §5, §7.4).
+//!
+//! The functions of the audio thread are marked as such for LLVM's sanitizer of real-time
+//! contexts, by an attribute of rustc's that is unstable, which the build for it alone has
+//! (`ci/sanitizers.sh`, docs/DESIGN.md §9.2).
+#![cfg_attr(keptone_rtsan, feature(sanitize))]
 
 pub mod abi;
 mod events;

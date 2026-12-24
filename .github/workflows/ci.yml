@@ -37,6 +37,10 @@
 # input that fails is kept as an artifact of the run. The long fuzzing, once a
 # day, is a workflow of its own (fuzz.yml).
 #
+# The sanitizers job drives the CLAP plugin through its binary interface, as its
+# tests do, under LLVM's sanitizers of real-time contexts, of addresses and of
+# threads, on Ubuntu, by the same nightly toolchain (ci/sanitizers.sh).
+#
 # The conformance job is a workflow of its own as well (conformance.yml): once
 # a day it measures the alias metric of the conformance patches against their
 # baselines, the test that the rust job leaves out for its minutes.
@@ -184,6 +188,30 @@ jobs:
 
       - name: Check the licensing of every file
         run: reuse lint
+
+  sanitizers:
+    name: sanitizers (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out
+        run: |
+          git config --global core.autocrlf false
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='%H %s'
+
+      - name: Set up the toolchain
+        run: bash ci/setup.sh
+
+      - name: Set up the sanitizers
+        run: bash ci/sanitizers.sh setup
+
+      - name: Watch the plugin
+        run: bash ci/sanitizers.sh
 
   fuzz:
     name: fuzz (ubuntu-26.04)

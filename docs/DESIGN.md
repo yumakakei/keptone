@@ -385,7 +385,7 @@ The audio thread: a format's `process` and everything it calls.
 
 ### 9.2 Checking it
 
-- RealtimeSanitizer [RTSAN] watches random sessions of a host simulator, which drives the plugin through its ABI. `process` is marked as a real-time context by rustc's `#[sanitize(realtime = "nonblocking")]`, an unstable attribute, which only the builds for the sanitizer have, by the pinned nightly toolchain.
+- RealtimeSanitizer [RTSAN] watches random sessions of a host simulator, which drives the plugin through its ABI. The functions of the audio thread, `process` among them, are marked as real-time contexts by rustc's `#[sanitize(realtime = "nonblocking")]`, an unstable attribute, which only the build for the sanitizer has (`cfg(keptone_rtsan)`, `ci/sanitizers.sh`), by the pinned nightly toolchain.
 - An allocator of the tests' own passes every call on to the system's, and aborts where the audio thread allocates or frees. The simulator always runs with it, and so do the fuzz targets that reach `process`, on every system, Windows, which has no RealtimeSanitizer, among them.
 - A canary that allocates inside `process` must be reported by each of the two, as ADLplug-Next's `tests/sanitizers/realtime_canary.cc` is, so that the silence of the real run means something.
 
@@ -557,7 +557,7 @@ GitHub Actions, plain git checkout, no third-party actions:
 1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in the dev profile, which checks arithmetic for overflow and holds the debug assertions at the first level of optimization, and in the release's, at every level the runner has, with the files of CORE-MATH and the headers of CLAP that `ci/core-math.sh` and `ci/clap.sh` fetch for them, and in the release's the zipper noise of every destination against its baselines in `bench/baselines.toml` (MATH §16.3).
 2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**: SDE runs on a machine of one's own.
 3. **plugins** (`ci/plugins.sh`): each format's plugin built and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 and the AUv2 ones with pluginval at strictness 10, and the latter with auval (M6).
-4. **sanitizers**:
+4. **sanitizers** (`ci/sanitizers.sh`), by the pinned nightly toolchain, on Ubuntu:
    - RTSan on a host simulator that drives a plugin's `process` through its ABI with random events;
    - ASan and TSan on the same simulator, which calls the plugin from the threads that a host uses;
    - Miri on the simulator over short sessions, for the `unsafe` of `keptone-clap`, at settings that make no table.

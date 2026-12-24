@@ -23,7 +23,7 @@ use keptone_host::parameters::Parameter;
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{self, State};
 use keptone_model::syx::{self, Options};
-use simulator::{Block, Event, Format, Role, Simulator, audio, header};
+use simulator::{Block, Event, Format, Role, Simulator, clumsily, header};
 
 /// The outputs of a `SplitMix64` generator, one after another.
 struct Random(u64);
@@ -417,10 +417,15 @@ fn two_threads_drive_one_plugin() {
 /// The variable by which the canary's process knows itself.
 const CANARY: &str = "KEPTONE_CANARY";
 
+/// An allocation inside the plugin's `process` ends the process, by the tests' allocator, or by the
+/// sanitizer of real-time contexts where they are built for it, so that the silence of the
+/// sessions says that there is none.
 #[test]
 fn an_allocation_on_the_audio_thread_ends_the_test() {
     if std::env::var_os(CANARY).is_some() {
-        audio(|| drop(vec![0_u8; 100]));
+        let host = Simulator::new();
+        assert!(host.activate(48_000.0));
+        clumsily(|| host.block(&[], 64));
         return;
     }
     let own = std::env::current_exe().expect("a test");
@@ -435,5 +440,10 @@ fn an_allocation_on_the_audio_thread_ends_the_test() {
         .expect("the canary runs");
     assert!(!ran.status.success(), "the canary went unseen");
     let said = String::from_utf8_lossy(&ran.stderr);
-    assert!(said.contains("the audio thread allocates"), "{said}");
+    let report = if cfg!(keptone_rtsan) {
+        "RealtimeSanitizer: unsafe-library-call"
+    } else {
+        "the audio thread allocates"
+    };
+    assert!(said.contains(report), "{said}");
 }

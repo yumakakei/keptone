@@ -11,7 +11,10 @@
 //! called for, events in lists of the interface's own, and buffers of 32 bits and of 64.
 //!
 //! The test's allocator passes every call on to the system's, and ends the process where one
-//! comes from the audio thread, whose calls the host makes inside [`audio`].
+//! comes from the audio thread, whose calls the host makes inside [`audio`]. Where the tests are
+//! built for LLVM's sanitizer of real-time contexts (`ci/sanitizers.sh`), that watches the
+//! plugin's functions of the audio thread beside it. The host's own functions are outside both,
+//! but in a canary ([`clumsily`]).
 
 #![allow(
     dead_code,
@@ -21,6 +24,7 @@
 
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::ffi::{CStr, c_char, c_void};
+use core::hint::black_box;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -44,6 +48,8 @@ thread_local! {
     static ROLE: Cell<Role> = const { Cell::new(Role::Main) };
     /// Whether it is in the plugin's hands as the audio thread, and may not allocate.
     static WATCHED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the host allocates as it is asked how many events there are ([`clumsily`]).
+    static CLUMSY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The system's allocator, but for the audio thread, which may not call it; it counts the bytes
@@ -84,8 +90,12 @@ fn counted_in(bytes: usize, freed: usize) -> bool {
 #[global_allocator]
 static ALLOCATOR: Watch = Watch;
 
-/// Ends the process, and says where, if the thread may not call an allocator.
+/// Ends the process, and says where, if the thread may not call an allocator; but leaves the
+/// canary to the sanitizer, where the tests are built for it.
 fn watch(call: &str) {
+    if CLUMSY.get() && cfg!(keptone_rtsan) {
+        return;
+    }
     if WATCHED.replace(false) {
         let trace = Backtrace::force_capture();
         eprintln!("the audio thread {call}:\n{trace}");
@@ -149,10 +159,48 @@ pub fn elsewhere<R>(call: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Has the host allocate inside the plugin's functions, as it is asked how many events there are:
+/// what the watchers of the audio thread are to find.
+pub fn clumsily<R>(call: impl FnOnce() -> R) -> R {
+    CLUMSY.set(true);
+    let result = call();
+    CLUMSY.set(false);
+    result
+}
+
+/// The sanitizer's switch for a thread, as its runtime has it (`rtsan_interface.h`).
+#[cfg(keptone_rtsan)]
+mod sanitizer {
+    unsafe extern "C" {
+        #[link_name = "__rtsan_disable"]
+        fn disable();
+        #[link_name = "__rtsan_enable"]
+        fn enable();
+    }
+
+    /// Runs what it is not to watch.
+    pub fn unwatched<R>(call: impl FnOnce() -> R) -> R {
+        // SAFETY: a function without arguments, which counts itself until the one below.
+        unsafe { disable() };
+        let result = call();
+        // SAFETY: as above.
+        unsafe { enable() };
+        result
+    }
+}
+
+#[cfg(not(keptone_rtsan))]
+mod sanitizer {
+    /// Runs what there is no sanitizer to watch.
+    pub fn unwatched<R>(call: impl FnOnce() -> R) -> R {
+        call()
+    }
+}
+
 /// What a function of the host's does, which may allocate whoever calls it.
 fn hosted<R>(call: impl FnOnce() -> R) -> R {
     let watched = WATCHED.replace(false);
-    let result = call();
+    let result = sanitizer::unwatched(call);
     WATCHED.set(watched);
     result
 }
@@ -362,6 +410,9 @@ unsafe fn listed<'a>(list: *const abi::InputEvents) -> &'a [Event] {
 unsafe extern "C" fn size(list: *const abi::InputEvents) -> u32 {
     // SAFETY: the plugin gives back the list that it was given.
     let events = unsafe { listed(list) };
+    if CLUMSY.get() {
+        drop(black_box(vec![0_u8; 100]));
+    }
     u32::try_from(events.len()).expect("a short list")
 }
 
