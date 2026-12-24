@@ -226,7 +226,7 @@ fn furnished(voices: &[Voice]) -> State {
     let mut state = State::new();
     for (place, voice) in voices.iter().enumerate() {
         let mut stored = Stored::new(Patch::init());
-        let mut patch = stored.patch().clone();
+        let mut patch = stored.value().clone();
         patch.voice = voice.clone();
         patch.voice.name = Name::new(format!("音色 {place}, a longer name"));
         stored = Stored::new(patch);
@@ -262,10 +262,11 @@ fn what_messages_change_is_saved_with_its_names() {
     ];
     let (_, sent, status) = block(&plugin, &messages, 64);
     assert!(status.attend && sent.renewed == 1);
-    let mut patch = state.memory[2].patch().clone();
+    let mut patch = state.memory[2].value().clone();
     patch.voice.name.set_code(0, b'A');
     assert!(state.set_patch(0, patch));
     let part = &mut state.parts_mut()[0];
+    part.program = Some(2);
     for (name, value) in [
         ("voice.feedback", 5.0),
         ("controller.modulation_wheel", 64.0 / 127.0),
@@ -286,7 +287,8 @@ fn what_messages_change_is_saved_with_its_names() {
     assert_eq!(plugin.value(Parameter::Gain), Some(0.5));
     assert_eq!(plugin.attend().expect("a word").asks, []);
     assert!(state.set_setting(settings::OUTPUT_GAIN, Value::Number(0.5)));
-    // A dump for the part and one for the memory, which brings ten characters a name.
+    // A dump for the part and one for the memory, which brings ten characters a name; the part's
+    // voice is the one that was selected last all the same.
     let (all, read) = bank(&voices);
     let (one, _) = syx::write_voice(&voices[7], channel(0), Export::default());
     block(&plugin, &[(0, sysex(&all)), (1, sysex(&one))], 64);
@@ -299,8 +301,9 @@ fn what_messages_change_is_saved_with_its_names() {
     plugin.activate(44_100.0).expect("an active plugin");
     let (.., status) = block(&plugin, &[(0, midi([0xc0, 9, 0]))], 16);
     assert!(status.attend, "a program that no message of another kind comes with");
-    let patch = state.memory[9].patch().clone();
+    let patch = state.memory[9].value().clone();
     assert!(state.set_patch(0, patch));
+    state.parts_mut()[0].program = Some(9);
     // Changed since the last look, which the values taken back hold.
     plugin.deactivate().expect("no one else calls it");
     assert_eq!(saved(&plugin), state);
@@ -334,6 +337,7 @@ fn what_a_later_version_put_beside_a_patch_goes_with_it() {
     // A program's patch in the place of the part's.
     block(&plugin, &[(0, midi([0xc0, 2, 0]))], 16);
     assert!(state.set_patch(0, of_a_dump(&read[2])));
+    state.parts_mut()[0].program = Some(2);
     assert_eq!((saved(&plugin), known(&state)), (state, parts));
 }
 
@@ -709,7 +713,7 @@ fn dump_requests_are_answered() {
     block(&plugin, &[(0, midi([0xc0, 1, 0])), (1, sysex(&request))], 32);
     let attention = plugin.attend().expect("a word");
     assert!(attention.asks.contains(&Ask::Process));
-    let expected = syx::write_voice(&state.memory[1].patch().voice, channel(3), export).0;
+    let expected = syx::write_voice(&state.memory[1].value().voice, channel(3), export).0;
     let (_, sent, _) = block(&plugin, &[], 32);
     assert_eq!(sent.messages, [(0, 0, expected.clone())]);
     assert_eq!(
@@ -728,7 +732,7 @@ fn dump_requests_are_answered() {
         state
             .memory
             .get(place)
-            .map_or_else(Voice::init, |stored| stored.patch().voice.clone())
+            .map_or_else(Voice::init, |stored| stored.value().voice.clone())
     });
     let (dump, reports) = answered(&plugin, 2, Requested::Bank);
     assert_eq!(dump, Some(syx::write_bank(&bank, channel(3), export).0));

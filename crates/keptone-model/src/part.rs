@@ -202,7 +202,7 @@ impl NoteLimit {
 }
 
 /// 2⁶⁴.
-const TWO_TO_64: f64 = 18_446_744_073_709_551_616.0;
+pub(crate) const TWO_TO_64: f64 = 18_446_744_073_709_551_616.0;
 
 /// A count as the binary64 nearest it, ties to even.
 #[expect(
@@ -210,7 +210,7 @@ const TWO_TO_64: f64 = 18_446_744_073_709_551_616.0;
     clippy::cast_precision_loss,
     reason = "the nearest binary64 of a count, which `NoteLimit::new` asks to be exact"
 )]
-fn binary64(count: u64) -> f64 {
+pub(crate) fn binary64(count: u64) -> f64 {
     count as f64
 }
 
@@ -221,7 +221,7 @@ fn binary64(count: u64) -> f64 {
     clippy::cast_sign_loss,
     reason = "a whole binary64 of [0, 2⁶⁴) converts exactly"
 )]
-fn whole(value: f64) -> u64 {
+pub(crate) fn whole(value: f64) -> u64 {
     value as u64
 }
 
@@ -252,6 +252,10 @@ pub struct Part {
     /// Whether it belongs to the alternate group of the part before it, whose
     /// parts take their channel's notes in turn (MATH §13.5) \[TX802-MANUAL\].
     pub alternate: bool,
+    /// The place in the memory of voices, from 0, that a program change or a performance has
+    /// selected last for its patch, if one has (docs/DESIGN.md §11.7): the patch may have been
+    /// edited since, and so may the memory.
+    pub program: Option<usize>,
     /// Where its controllers stand.
     pub controllers: Controllers,
     /// Its function data, whose place its patch's supplement takes where it
@@ -265,8 +269,8 @@ impl Part {
     /// A part as it starts (MATH §13.5), on or off as `on` says: it receives
     /// every channel, takes every key without a shift, a filter or a note
     /// limit, alternates with none, has its controllers at rest, and plays the
-    /// DX7's VOICE INIT ([`Patch::init`]) with the function data of
-    /// [`Function::initial`].
+    /// DX7's VOICE INIT ([`Patch::init`]), which no program change has selected,
+    /// with the function data of [`Function::initial`].
     #[must_use]
     pub fn initial(on: bool) -> Self {
         Self {
@@ -280,6 +284,7 @@ impl Part {
             note_shift: NoteShift::NONE,
             note_limit: None,
             alternate: false,
+            program: None,
             controllers: Controllers::REST,
             function: Function::initial(),
             patch: Patch::init(),
@@ -299,6 +304,7 @@ impl Part {
             note_shift,
             note_limit,
             alternate,
+            program,
             controllers,
             function,
             patch,
@@ -313,6 +319,7 @@ impl Part {
         self.note_shift = *note_shift;
         self.note_limit = *note_limit;
         self.alternate = *alternate;
+        self.program = *program;
         self.controllers = *controllers;
         self.function.clone_from(function);
         self.patch.set_from(patch);

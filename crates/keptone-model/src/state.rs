@@ -10,9 +10,10 @@
 //! reads back, a text in the subset of JSON that [`crate::json`] reads.
 //!
 //! A [`State`] holds every setting, the Scala files of the tuning, the system
-//! set-up, the parts, as many as `part.count` says, each with its patch, and the
-//! memory of voices from which program changes select. [`write`](fn@write) writes
-//! one as text, and [`read`] makes one of a text, or refuses the text whole
+//! set-up, the parts, as many as `part.count` says, each with its patch, the
+//! memories of voices and of performances from which program changes select, and
+//! the performance and the system set-up of an instrument that are kept
+//! (docs/DESIGN.md §11.7). [`write`](fn@write) writes one as text, and [`read`] makes one of a text, or refuses the text whole
 //! and says where in it and why (docs/DESIGN.md §11.1). A state holds each
 //! value exactly, every number a binary64 written as the shortest text that
 //! reads back as it, and a reader takes nothing it cannot hold so: a member
@@ -43,6 +44,7 @@ use crate::settings::{self, SPECS, Settings, Spec};
 use crate::sha256;
 use crate::supplement::Supplement;
 use crate::system::System;
+use crate::syx::{KeptPerformance, KeptSetup, PerformanceForm, SetupForm};
 use crate::voice::{self, Name};
 
 /// The format's name, which a state gives as its member `format`.
@@ -64,6 +66,10 @@ const DIGEST: &str = "patch.sha256";
 /// name.
 const NAME: &str = "voice.name";
 
+/// The member of a part that holds the place in the memory of voices that was
+/// selected last for it.
+const PROGRAM: &str = "part.program";
+
 /// How the names of the members that belong to a patch begin, in this version
 /// and in those to come: every such member is in the patch's digest,
 /// but the digest itself.
@@ -73,7 +79,39 @@ const OF_PATCH: [&str; 4] = ["voice.", "supplement.", "fractional_scaling.", "pa
 const GROUPS: usize = 40;
 
 /// The members of a state that this build knows, in the order it writes them.
-const STATE_MEMBERS: [&str; 7] = ["format", "version", "settings", "tuning", "system", "parts", "memory"];
+const STATE_MEMBERS: [&str; 10] = [
+    "format",
+    "version",
+    "settings",
+    "tuning",
+    "system",
+    "parts",
+    "memory",
+    "performances",
+    "performance",
+    "setup",
+];
+
+/// The members of a performance and of an instrument's system set-up, in the
+/// order it writes them; the last the performance's that the parts were given
+/// last alone has.
+const DATA_MEMBERS: [&str; 3] = ["format", "data", "place"];
+
+/// The names of the forms in which a performance's data are.
+const PERFORMANCE_FORMATS: [(&str, PerformanceForm); 5] = [
+    ("dx1", PerformanceForm::Dx1),
+    ("dx1-packed", PerformanceForm::Dx1Packed),
+    ("dx7ii", PerformanceForm::Dx7ii),
+    ("tx802", PerformanceForm::Tx802),
+    ("tx802-packed", PerformanceForm::Tx802Packed),
+];
+
+/// The names of the forms in which a system set-up's data are.
+const SETUP_FORMATS: [(&str, SetupForm); 3] = [
+    ("dx7ii", SetupForm::Dx7ii),
+    ("dx7s", SetupForm::Dx7s),
+    ("tx802", SetupForm::Tx802),
+];
 
 /// U+FEFF in UTF-8, the byte order mark, which [`write`](fn@write) never writes
 /// and [`read`] passes over at a text's start.
@@ -138,36 +176,48 @@ pub struct Tuning {
     pub keyboard_mapping: Option<ScalaFile<Mapping>>,
 }
 
-/// A voice of the memory, from which program changes select (docs/DESIGN.md
-/// §11.2): its patch, and the members of a later version's it was read with.
+/// What a state holds beside its parts, a voice of the memory, a performance or
+/// an instrument's system set-up, and the members of a later version's it was
+/// read with, which go with it where another takes its place.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Stored {
-    /// The patch.
-    patch: Patch,
+pub struct Stored<T> {
+    /// What it is.
+    value: T,
     /// The members it was read with that this build does not know.
     kept: Object,
 }
 
-impl Stored {
-    /// A patch, stored.
+impl<T> Stored<T> {
+    /// Something, stored.
     #[must_use]
-    pub fn new(patch: Patch) -> Self {
+    pub fn new(value: T) -> Self {
         Self {
-            patch,
+            value,
             kept: Object::new(),
         }
     }
 
-    /// The patch.
+    /// What it is.
     #[must_use]
-    pub const fn patch(&self) -> &Patch {
-        &self.patch
+    pub const fn value(&self) -> &T {
+        &self.value
     }
 }
 
+/// The performance that the parts were given last (docs/DESIGN.md §11.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Performed {
+    /// Its data, as they came.
+    pub performance: KeptPerformance,
+    /// The place in the memory of performances, from 0, from which a program
+    /// change gave it, if one did.
+    pub place: Option<usize>,
+}
+
 /// A state: every setting, the tuning's Scala files, the system set-up, the
-/// parts, as many as `part.count` says, the memory of voices, and the members of
-/// a later version's it was read with.
+/// parts, as many as `part.count` says, the memories of voices and of
+/// performances, the performance and the system set-up of an instrument that are
+/// kept, and the members of a later version's it was read with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     /// Every setting.
@@ -179,7 +229,13 @@ pub struct State {
     /// The parts.
     parts: Vec<Part>,
     /// The memory of voices, as many as the user has put there.
-    pub memory: Vec<Stored>,
+    pub memory: Vec<Stored<Patch>>,
+    /// The memory of performances, as many as the user has put there.
+    pub performances: Vec<Stored<KeptPerformance>>,
+    /// The performance that the parts were given last, if they were given one.
+    pub performance: Option<Stored<Performed>>,
+    /// The system set-up that an instrument sent last, if one has.
+    pub setup: Option<Stored<KeptSetup>>,
     /// The members it was read with that this build does not know.
     kept: Kept,
 }
@@ -205,7 +261,7 @@ impl State {
     /// The state that Keptone starts in: every setting at its default, no
     /// Scala file, the system set-up as it starts, as many parts as `part.count`
     /// says, as they start, the first on and the others off (docs/MATH.md §13.5),
-    /// and a memory of no voice.
+    /// memories of no voice and no performance, and nothing kept of an instrument.
     #[must_use]
     pub fn new() -> Self {
         let settings = Settings::new();
@@ -216,6 +272,9 @@ impl State {
             system: System::initial(),
             parts: (0..count).map(|index| Part::initial(index == 0)).collect(),
             memory: Vec::new(),
+            performances: Vec::new(),
+            performance: None,
+            setup: None,
             kept: Kept {
                 parts: vec![Object::new(); count],
                 ..Kept::default()
@@ -396,6 +455,9 @@ pub fn read(bytes: &[u8], max_depth: usize) -> Result<(State, Vec<Finding>), Err
     )?;
     let mut findings = parts.findings;
     let memory = read_memory(&reader, &reader.member(state, "", "memory")?, &names, &mut findings)?;
+    let performances = read_performances(&reader, &reader.member(state, "", "performances")?)?;
+    let performance = read_performance(&reader, &reader.member(state, "", "performance")?)?;
+    let setup = read_setup(&reader, &reader.member(state, "", "setup")?)?;
     let kept = Kept {
         state: kept_of(state, |name| STATE_MEMBERS.contains(&name)),
         settings: kept_settings,
@@ -410,6 +472,9 @@ pub fn read(bytes: &[u8], max_depth: usize) -> Result<(State, Vec<Finding>), Err
             system,
             parts: parts.parts,
             memory,
+            performances,
+            performance,
+            setup,
             kept,
         },
         findings,
@@ -417,8 +482,9 @@ pub fn read(bytes: &[u8], max_depth: usize) -> Result<(State, Vec<Finding>), Err
 }
 
 /// A state as text (docs/STATE-FORMAT.md): an object of its format, its
-/// version, its settings, its tuning, its system set-up, its parts and its memory
-/// of voices, each object's members as this build knows them and then those of a
+/// version, its settings, its tuning, its system set-up, its parts, its memories
+/// of voices and of performances, and the performance and the system set-up of an
+/// instrument that are kept, each object's members as this build knows them and then those of a
 /// later version's, a member to a line; every number as
 /// [`json::Number::from_f64`] writes it, and each patch with the digest of its
 /// members.
@@ -470,7 +536,7 @@ pub fn write(state: &State) -> String {
         .iter()
         .map(|stored| {
             let part = Part {
-                patch: stored.patch.clone(),
+                patch: stored.value.clone(),
                 ..Part::initial(false)
             };
             let mut object = Object::new();
@@ -478,6 +544,36 @@ pub fn write(state: &State) -> String {
             Value::Object(object)
         })
         .collect();
+    let performances = state.performances.iter().map(|stored| {
+        let performance = &stored.value;
+        data_object(
+            &PERFORMANCE_FORMATS,
+            performance.form(),
+            performance.data(),
+            None,
+            &stored.kept,
+        )
+    });
+    let performance = state.performance.as_ref().map_or(Value::Null, |stored| {
+        let Performed { performance, place } = &stored.value;
+        let place = Some(place_value(*place));
+        data_object(
+            &PERFORMANCE_FORMATS,
+            performance.form(),
+            performance.data(),
+            place,
+            &stored.kept,
+        )
+    });
+    let setup = state.setup.as_ref().map_or(Value::Null, |stored| {
+        data_object(
+            &SETUP_FORMATS,
+            stored.value.form(),
+            stored.value.data(),
+            None,
+            &stored.kept,
+        )
+    });
     let mut object = Object::new();
     object.push(STATE_MEMBERS[0], text(FORMAT));
     object.push(STATE_MEMBERS[1], Value::Number(Number::from_u64(VERSION)));
@@ -486,6 +582,9 @@ pub fn write(state: &State) -> String {
     object.push(STATE_MEMBERS[4], Value::Object(system));
     object.push(STATE_MEMBERS[5], Value::Array(parts));
     object.push(STATE_MEMBERS[6], Value::Array(memory));
+    object.push(STATE_MEMBERS[7], Value::Array(performances.collect()));
+    object.push(STATE_MEMBERS[8], performance);
+    object.push(STATE_MEMBERS[9], setup);
     extend(&mut object, &state.kept.state);
     json::write(&Value::Object(object))
 }
@@ -520,7 +619,7 @@ impl Names {
                     .iter()
                     .flat_map(|(offset, levels)| [offset.clone(), levels.clone()]),
             )
-            .chain([NAME.to_owned(), DIGEST.to_owned()])
+            .chain([PROGRAM.to_owned(), NAME.to_owned(), DIGEST.to_owned()])
             .collect();
         Self {
             parameters,
@@ -544,6 +643,9 @@ impl Names {
 
 /// What is wrong with a number out of its parameter's kind.
 const NOT_TAKEN: &str = "a number that the parameter does not take";
+
+/// What is wrong with a value in the place of a place in a memory.
+const NOT_A_PLACE: &str = "a value that is neither a place in the memory, an integer of at least 0, nor null";
 
 /// What is wrong with a value in the place of an array.
 const NOT_AN_ARRAY: &str = "a value that is not an array";
@@ -676,6 +778,22 @@ struct Held<'a> {
 }
 
 impl<'a> Held<'a> {
+    /// The object of a member, or none where the member is null.
+    fn or_null(reader: &'a Reader<'a>, member: &'a Member<'a>) -> Result<Option<Self>, Error> {
+        if *member.value == Value::Null {
+            return Ok(None);
+        }
+        let object = member
+            .value
+            .as_object()
+            .ok_or_else(|| reader.refuse(member, "a value that is neither an object nor null"))?;
+        Ok(Some(Self {
+            reader,
+            object,
+            at: &member.pointer,
+        }))
+    }
+
     /// A member of the object, which it must have.
     fn member(&self, name: &str) -> Result<Member<'a>, Error> {
         self.reader.member(self.object, self.at, name)
@@ -728,6 +846,7 @@ fn read_parts(reader: &Reader<'_>, member: &Member<'_>, count: usize, names: &Na
                 read_parameter(held, &mut part, *parameter, name)?;
             }
         }
+        part.program = read_place(held, PROGRAM)?;
         let digest = read_patch(held, &mut part, names)?;
         read.findings.extend(finding(Place::Part(index), digest));
         read.parts.push(part);
@@ -742,7 +861,7 @@ fn read_memory(
     member: &Member<'_>,
     names: &Names,
     findings: &mut Vec<Finding>,
-) -> Result<Vec<Stored>, Error> {
+) -> Result<Vec<Stored<Patch>>, Error> {
     let values = member
         .value
         .as_array()
@@ -763,11 +882,108 @@ fn read_memory(
         let digest = read_patch(held, &mut part, names)?;
         findings.extend(finding(Place::Memory(index), digest));
         memory.push(Stored {
-            patch: part.patch,
+            value: part.patch,
             kept: kept_of(object, |name| names.of_a_patch(name)),
         });
     }
     Ok(memory)
+}
+
+/// The memory of performances of its member.
+fn read_performances(reader: &Reader<'_>, member: &Member<'_>) -> Result<Vec<Stored<KeptPerformance>>, Error> {
+    let values = member
+        .value
+        .as_array()
+        .ok_or_else(|| reader.refuse(member, NOT_AN_ARRAY))?;
+    let mut performances = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        let at = format!("{}/{index}", member.pointer);
+        let object = value
+            .as_object()
+            .ok_or_else(|| reader.error(member.offset, at.clone(), "a performance that is not an object"))?;
+        let held = Held {
+            reader,
+            object,
+            at: &at,
+        };
+        performances.push(Stored {
+            value: read_data(held, &PERFORMANCE_FORMATS, KeptPerformance::new)?,
+            kept: kept_of(object, |name| DATA_MEMBERS[..2].contains(&name)),
+        });
+    }
+    Ok(performances)
+}
+
+/// The performance that the parts were given last of its member, or none where
+/// the member is null.
+fn read_performance(reader: &Reader<'_>, member: &Member<'_>) -> Result<Option<Stored<Performed>>, Error> {
+    let Some(held) = Held::or_null(reader, member)? else {
+        return Ok(None);
+    };
+    Ok(Some(Stored {
+        value: Performed {
+            performance: read_data(held, &PERFORMANCE_FORMATS, KeptPerformance::new)?,
+            place: read_place(held, DATA_MEMBERS[2])?,
+        },
+        kept: kept_of(held.object, |name| DATA_MEMBERS.contains(&name)),
+    }))
+}
+
+/// The system set-up of an instrument of its member, or none where the member is
+/// null.
+fn read_setup(reader: &Reader<'_>, member: &Member<'_>) -> Result<Option<Stored<KeptSetup>>, Error> {
+    let Some(held) = Held::or_null(reader, member)? else {
+        return Ok(None);
+    };
+    Ok(Some(Stored {
+        value: read_data(held, &SETUP_FORMATS, KeptSetup::new)?,
+        kept: kept_of(held.object, |name| DATA_MEMBERS[..2].contains(&name)),
+    }))
+}
+
+/// What an object holds of an instrument's, by its format's name, one of
+/// `formats`, and its bytes, which `of` takes.
+fn read_data<F: Copy, T>(
+    held: Held<'_>,
+    formats: &[(&str, F)],
+    of: impl Fn(F, &[u8]) -> Option<T>,
+) -> Result<T, Error> {
+    let format = held.member(DATA_MEMBERS[0])?;
+    let named = |name: &str| formats.iter().find(|(known, _)| *known == name);
+    let (_, form) = format
+        .value
+        .as_str()
+        .and_then(named)
+        .ok_or_else(|| held.reader.refuse(&format, "a format that this version does not know"))?;
+    let data = held.member(DATA_MEMBERS[1])?;
+    data.value
+        .as_str()
+        .and_then(bytes_of)
+        .and_then(|bytes| of(*form, &bytes))
+        .ok_or_else(|| {
+            held.reader.refuse(
+                &data,
+                "data that are not the format's bytes, two hexadecimal digits each",
+            )
+        })
+}
+
+/// A place in a memory of an object's member, or none where the member is null.
+fn read_place(held: Held<'_>, name: &str) -> Result<Option<usize>, Error> {
+    let member = held.member(name)?;
+    if *member.value == Value::Null {
+        return Ok(None);
+    }
+    let place = member.value.as_u64().and_then(|place| usize::try_from(place).ok());
+    place.map(Some).ok_or_else(|| held.reader.refuse(&member, NOT_A_PLACE))
+}
+
+/// The bytes that hexadecimal digits write, two each, small letters or capitals.
+fn bytes_of(digits: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = digits.as_bytes().as_chunks::<2>();
+    let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
+    let bytes = pairs.iter().map(|&[high, low]| Some(digit(high)? << 4 | digit(low)?));
+    rest.is_empty().then(|| bytes.collect()).flatten()
 }
 
 /// What there is to say of a patch's digest, of the one that it gave and the one that its
@@ -866,16 +1082,46 @@ fn extend(object: &mut Object, kept: &Object) {
     }
 }
 
-/// A part as an object: what it has of its own, where its controllers stand, its
-/// function data, its patch ([`push_patch`]), and then what of a later version's it
+/// A part as an object: what it has of its own, the place selected last for its
+/// voice, where its controllers stand, its function data, its patch ([`push_patch`]), and then what of a later version's it
 /// was read with.
 fn part_object(part: &Part, kept: &Object, names: &Names) -> Object {
     let mut object = Object::new();
-    for area in [Area::Part, Area::Controller, Area::Function] {
+    push_parameters(&mut object, part, Area::Part, names);
+    object.push(PROGRAM, place_value(part.program));
+    for area in [Area::Controller, Area::Function] {
         push_parameters(&mut object, part, area, names);
     }
     push_patch(&mut object, part, kept, names);
     object
+}
+
+/// What an instrument's data are as an object: the name of their form, one of
+/// `formats`, their bytes, two hexadecimal digits each, the place in the memory
+/// that they came from where one is given, and then what of a later version's
+/// they were read with.
+fn data_object<F: Copy + PartialEq>(
+    formats: &[(&str, F)],
+    form: F,
+    data: &[u8],
+    place: Option<Value>,
+    kept: &Object,
+) -> Value {
+    let mut object = Object::new();
+    let name = formats.iter().find(|(_, known)| *known == form).map(|(name, _)| *name);
+    object.push(DATA_MEMBERS[0], Value::String(name.unwrap_or_default().to_owned()));
+    object.push(DATA_MEMBERS[1], Value::String(sha256::hex(data)));
+    if let Some(place) = place {
+        object.push(DATA_MEMBERS[2], place);
+    }
+    extend(&mut object, kept);
+    Value::Object(object)
+}
+
+/// A place in a memory as JSON, or null for none.
+fn place_value(place: Option<usize>) -> Value {
+    let place = place.and_then(|place| u64::try_from(place).ok());
+    place.map_or(Value::Null, |place| Value::Number(Number::from_u64(place)))
 }
 
 /// Adds a part's parameters of an area to an object, the supplement's where its

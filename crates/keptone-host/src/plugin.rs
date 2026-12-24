@@ -512,7 +512,7 @@ impl Main {
         let named = |naming: &Naming| {
             naming.name(|place| match place {
                 Place::Part(part) => state.parts().get(part).map(|part| &part.patch.voice.name),
-                Place::Memory(place) => state.memory.get(place).map(|stored| &stored.patch().voice.name),
+                Place::Memory(place) => state.memory.get(place).map(|stored| &stored.value().voice.name),
             })
         };
         let mut saved = state.clone();
@@ -538,7 +538,7 @@ impl Main {
                 let mut patch = patch.clone();
                 patch.voice.name = named(naming);
                 match saved.memory.get_mut(place) {
-                    Some(stored) if *stored.patch() == patch => {}
+                    Some(stored) if *stored.value() == patch => {}
                     Some(stored) => *stored = Stored::new(patch),
                     None => saved.memory.push(Stored::new(patch)),
                 }

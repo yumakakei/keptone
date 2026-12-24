@@ -80,7 +80,11 @@
   "system": {
     "system.master_tune": 0,
     "system.memory_protect": false,
-    "system.program_change": true
+    "system.program_change": true,
+    "system.program_select": "voice",
+    "system.performance_channel": 0,
+    "system.receive_block": 0,
+    "system.transmit_block": 0
   },
   "parts": [
     {
@@ -94,6 +98,7 @@
       "part.note_shift": 0,
       "part.note_limit": 0,
       "part.alternate": false,
+      "part.program": null,
       "controller.modulation_wheel": 0,
       "controller.foot_controller": 0,
       "controller.breath_controller": 0,
@@ -280,5 +285,8 @@
       "patch.sha256": "a4c71bc06d4cc4139834b78878df821a6e32fac8073b233bfe9ec2336892efaf"
     }
   ],
-  "memory": []
+  "memory": [],
+  "performances": [],
+  "performance": null,
+  "setup": null
 }

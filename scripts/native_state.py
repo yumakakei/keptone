@@ -157,7 +157,7 @@ def tables(path: Path) -> dict[str, list[list[str]]]:
             heading = line.lstrip("#").strip()
         elif line.startswith("| ") and not line.startswith("| ---"):
             cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
-            if cells[0] not in {"Number", "Place", "Name", "Member", "Setting"}:
+            if cells[0] not in {"Number", "Place", "Name", "Member", "Setting", "Format"}:
                 rows.setdefault(heading, []).append(cells)
     return rows
 
@@ -244,6 +244,22 @@ def system_members() -> list[Member]:
     return [Member(name[1:-1], kind(values), *starts(start)) for _, name, values, start in rows]
 
 
+def formats(heading: str) -> dict[str, int]:
+    """How many bytes the data of each format have that a section of STATE-FORMAT.md §7 names, by the format's name."""
+    rows = tables(ROOT / "docs" / "STATE-FORMAT.md")[heading]
+    return {literal(name): int(count) for name, count, _ in rows}
+
+
+def performance_formats() -> dict[str, int]:
+    """Those of performances."""
+    return formats("7.2 Performances")
+
+
+def setup_formats() -> dict[str, int]:
+    """Those of an instrument's system set-up."""
+    return formats("7.3 What is kept")
+
+
 def settings() -> list[tuple[str, str, object]]:
     """Every setting, in the order of STATE-FORMAT.md §3: its name, what it is written as, and its default as MATH §17
     gives it."""
@@ -276,6 +292,7 @@ def default(written: str, cell: str) -> object:
 def initial_part(members: list[Member], *, first: bool) -> dict:
     """A part as it starts: its own members, its function data, the VOICE INIT and its digest."""
     values = {member.name: member.first if first else member.others for member in members if member.first is not None}
+    values["part.program"] = None
     values["voice.name"] = "INIT VOICE"
     return part(values, {})
 
@@ -290,13 +307,13 @@ def part(values: dict, later: dict) -> dict:
 
 
 def patch(values: dict, later: dict) -> dict:
-    """A voice of the memory: a part's members' values but for those that are not its patch's (STATE-FORMAT.md §7)."""
+    """A voice of the memory: a part's members' values but for those that are not its patch's (STATE-FORMAT.md §7.1)."""
     return part({name: value for name, value in values.items() if name.startswith(OF_PATCH)}, later)
 
 
 def initial_state() -> dict:
     """The state that Keptone starts in: every setting at its default, no Scala file, the system set-up as it starts,
-    two parts, the first on, and a memory of no voice."""
+    two parts, the first on, memories of nothing, and nothing kept of an instrument."""
     members = part_members()
     every = {name: value for name, _, value in settings()}
     return {
@@ -307,6 +324,9 @@ def initial_state() -> dict:
         "system": {member.name: member.first for member in system_members()},
         "parts": [initial_part(members, first=index == 0) for index in range(every["part.count"])],
         "memory": [],
+        "performances": [],
+        "performance": None,
+        "setup": None,
     }
 
 

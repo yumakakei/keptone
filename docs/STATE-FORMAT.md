@@ -9,7 +9,7 @@ This document specifies the native state: what Keptone saves of itself, in a hos
 
 ## 1. The text
 
-A state is a JSON text [RFC8259] in UTF-8, which a writer writes without a byte order mark and in which a reader passes over one at the text's start, as RFC 8259 §8.1 lets it, counting lines and columns from after it; it is of the subset that `keptone_model::json` reads: no name given twice in an object, and arrays and objects nested no deeper than `json.max_depth` (MATH §17), 64 by default; a state nests four deep. It is an object of seven members:
+A state is a JSON text [RFC8259] in UTF-8, which a writer writes without a byte order mark and in which a reader passes over one at the text's start, as RFC 8259 §8.1 lets it, counting lines and columns from after it; it is of the subset that `keptone_model::json` reads: no name given twice in an object, and arrays and objects nested no deeper than `json.max_depth` (MATH §17), 64 by default; a state nests four deep. It is an object of ten members:
 
 | Member | Value |
 | --- | --- |
@@ -19,7 +19,10 @@ A state is a JSON text [RFC8259] in UTF-8, which a writer writes without a byte 
 | `tuning` | an object of the tuning's Scala files (§4) |
 | `system` | an object of the system set-up (§6) |
 | `parts` | an array of the parts, as many as `part.count` says (§5) |
-| `memory` | an array of the memory's voices, as many as the user has put there (§7) |
+| `memory` | an array of the memory of voices, as many as the user has put there (§7.1) |
+| `performances` | an array of the memory of performances, as many as the user has put there (§7.2) |
+| `performance` | an object of the performance that the parts were given last, or `null` (§7.3) |
+| `setup` | an object of the system set-up that an instrument sent last, or `null` (§7.3) |
 
 Keptone writes the members of each object in the order this document gives them, each on a line of its own and indented two spaces a level; an array that holds nothing but numbers, strings, `true`, `false` and `null` on one line, a comma and a space between its values; and a line feed at the end. A reader takes the members in any order, with any white space that JSON allows.
 
@@ -283,6 +286,8 @@ The area of what a part has of its own is 4. `part.note_limit` is a count of voi
 | 8 | `part.note_limit` | integers 0 to 18446744073709549568 that binary64 holds | 0 |
 | 9 | `part.alternate` | `true`, `false` | `false` |
 
+After them stands `part.program`, which is no parameter and has no ID: the place in the memory of voices (§7.1), from 0, that a program change or a performance has selected last for the part's patch (DESIGN §11.7), an integer in digits alone, or `null` where none has, as a part starts.
+
 ### 5.6 Where a part's controllers stand
 
 The area of the controllers is 6. They are what the messages of the part's channel move while it plays, and a host as the part's parameters (DESIGN §7.4): the four of the DX7, whose effect the function data say (MATH §7.1), and the aftertouch among them, from 0 at rest to 1 at the far end; the bend, about its centre (MATH §2.4); the pedals; and the channel's volume and its expression, 1 the full one (MATH §14).
@@ -301,17 +306,47 @@ The area of the controllers is 6. They are what the messages of the part's chann
 
 ## 6. The system set-up
 
-`system` holds what belongs to the whole of Keptone rather than to a part (DESIGN §6.4), in the order below. Its area is 5. The master tune is in cents (MATH §2.4). While `system.memory_protect` is `true` the memory of voices takes no dump, and while `system.program_change` is `false` no program change selects from it (DESIGN §11.2).
+`system` holds what belongs to the whole of Keptone rather than to a part (DESIGN §6.4), in the order below. Its area is 5. The master tune is in cents (MATH §2.4). While `system.memory_protect` is `true` the memories and the system set-up take no dump, and while `system.program_change` is `false` no program change selects anything (DESIGN §11.2, §11.7). `system.program_select` says whether one selects a voice for a part or a performance for all of them, and `system.performance_channel` on which channel it selects a performance: 0 for every channel, or 1 to 256, 16 to each group of MIDI 2.0. A block is 32 places of the memory of voices, by its number from 0: the one to which a dump of 32 voices gives them, and the one with which a request for 32 is answered.
 
 | Number | Name | Values | As Keptone starts |
 | --- | --- | --- | --- |
 | 0 | `system.master_tune` | −100 to 100 | 0 |
 | 1 | `system.memory_protect` | `true`, `false` | `false` |
 | 2 | `system.program_change` | `true`, `false` | `true` |
+| 3 | `system.program_select` | `"voice"`, `"performance"` | `"voice"` |
+| 4 | `system.performance_channel` | integers 0 to 256 | 0 |
+| 5 | `system.receive_block` | integers 0 to 18446744073709549568 that binary64 holds | 0 |
+| 6 | `system.transmit_block` | integers 0 to 18446744073709549568 that binary64 holds | 0 |
 
-## 7. The memory of voices
+## 7. The memories, and what is kept of an instrument
+
+### 7.1 Voices
 
 `memory` holds the voices from which program changes select, the first program's first (DESIGN §11.2), none as Keptone starts. Each is an object of the members that belong to a part's patch, in a part's order: the voice and its name (§5.1), its supplement (§5.3) and its fractional scaling (§5.4) where it has them, and its digest (§9).
+
+### 7.2 Performances
+
+`performances` holds the performances from which program changes select, the first program's first (DESIGN §11.7), none as Keptone starts. Each is an object of two members: `format`, the name of the form in which its data are, and then `data`, its bytes as they came from the instrument, each as two hexadecimal digits, the high one first, which Keptone writes in small letters and a reader takes in capitals as well.
+
+| Format | Bytes | Whose data they are |
+| --- | --- | --- |
+| `"dx1"` | 94 | the DX1's, the DX5's or the TX7's dump of one performance |
+| `"dx1-packed"` | 64 | one performance of their dump of 64 |
+| `"dx7ii"` | 51 | the DX7II's or the DX7s's performance, `8973PE`, or one of the DX7II's 32, `8973PM` |
+| `"tx802"` | 116 | the TX802's performance, `8952PE`, as the bytes that the dump's digits write |
+| `"tx802-packed"` | 84 | one performance of the TX802's memory, `8952PM`, likewise |
+
+A byte is 0 to 127, as a message holds it, and in the TX802's two formats 0 to 255.
+
+### 7.3 What is kept
+
+`performance` holds the performance that the parts were given last, and `setup` the system set-up that an instrument sent last (DESIGN §11.7), each `null` where there is none, as Keptone starts. The performance is an object as one of `performances` is, with a third member, `place`: the place in the memory of performances, from 0, from which a program change gave it, an integer in digits alone, or `null`. The system set-up is an object of `format` and `data` alone, each byte 0 to 127, in one of these formats:
+
+| Format | Bytes | Whose data they are |
+| --- | --- | --- |
+| `"dx7ii"` | 102 | the DX7II's, `8973S ` |
+| `"dx7s"` | 85 | the DX7s's, `8973S ` as well |
+| `"tx802"` | 263 | the TX802's, `8952S ` |
 
 ## 8. IDs
 
@@ -323,7 +358,7 @@ A host knows each parameter by an ID of 32 bits (DESIGN §7.4, `keptone_model::i
 
 ## 10. Versions
 
-A later version of the format adds members, and changes no member's name, number, kind or meaning. A reader takes a state of any version: it requires the members of the earlier of the two versions, its own and the state's, and takes those of a later version that it knows wherever they are there. A member that a reader does not know, at any level, is kept as it was read, the text of its numbers and all, and written back after the members that it knows, in the order read, so that a state passes through an older Keptone whole; a part that a smaller `part.count` takes away goes with what it kept, and so does a patch that another takes the place of. Keptone writes the version that it knows, 1.
+A later version of the format adds members, and changes no member's name, number, kind or meaning. A reader takes a state of any version: it requires the members of the earlier of the two versions, its own and the state's, and takes those of a later version that it knows wherever they are there. A member that a reader does not know, at any level, is kept as it was read, the text of its numbers and all, and written back after the members that it knows, in the order read, so that a state passes through an older Keptone whole; a part that a smaller `part.count` takes away goes with what it kept, and so does a patch, a performance or a system set-up that another takes the place of. Keptone writes the version that it knows, 1.
 
 ## 11. What is refused
 
@@ -333,6 +368,7 @@ A state is read whole or not at all; where it is refused, the plugin is left unc
 - a member that the state's version has is not there, among them a member of a supplement or a fractional scaling where another of its members is;
 - a value is of another kind than its member's, or one that its member does not take: a number that is not finite, a setting's value beyond its bounds, or an integer beyond its range or with a fraction;
 - `parts` holds another count of parts than `part.count` says;
-- a Scala file is not one that `keptone_model::scala` reads.
+- a Scala file is not one that `keptone_model::scala` reads;
+- the format of a performance or of an instrument's system set-up is not one of §7's, or its data are not as many bytes as the format has, or a byte of them is beyond those that it takes.
 
 The refusal gives the line and the column of the name of the member that it refuses, or of the opening brace of the object that lacks one, and the member's place as a JSON Pointer [RFC6901], as `/settings/lfo.seed` and `/parts/0/voice.op6.eg.rate.1`.

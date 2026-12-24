@@ -639,9 +639,10 @@ def json_seeds() -> dict[str, bytes]:
 def state_seeds() -> dict[str, bytes]:
     """The seeds of the state target: the state that Keptone starts in; a state of random values in three parts, the
     first with a supplement, the second with a fractional scaling and the third with both, the voices of the memory as
-    well, with the Scala files of a scale and a keyboard mapping, voices' names of quotation marks, backslashes and
-    control characters, and members of a later version at every level, among them numbers written as no writer of
-    Keptone writes them and members of a patch, which its digest takes in; and a state of one part, on."""
+    well, performances of every format and an instrument's system set-up, with the Scala files of a scale and a keyboard
+    mapping, voices' names of quotation marks, backslashes and control characters, and members of a later version at
+    every level, among them numbers written as no writer of Keptone writes them and members of a patch, which its digest
+    takes in; and a state of one part, on."""
     initial = native_state.initial_state()
     single = native_state.initial_state()
     single["settings"]["part.count"] = 1
@@ -780,6 +781,8 @@ def random_state(numbers: Iterator[int]) -> dict:
     settings = {name: native_state.random_setting(numbers, written) for name, written, _ in native_state.settings()}
     settings["part.count"] = 3
     settings["later.setting"] = Raw("1.50E+1")
+    # What a program change selected last for each part, from draws of its own.
+    programs = splitmix64(6)
     parts = []
     memory = []
     for index in [0, 1, 2, 0, 1, 2]:
@@ -788,6 +791,7 @@ def random_state(numbers: Iterator[int]) -> dict:
             for member in members
             if index != 1 or not member.name.startswith("supplement.")
         }
+        values["part.program"] = [None, next(programs), next(programs) % 128][len(parts) % 3]
         values["voice.name"] = "".join(chr(next(numbers) % 128) for _ in range(7)) + '"\\\x7f'
         if index > 0:
             for operator in range(1, 7):
@@ -801,6 +805,14 @@ def random_state(numbers: Iterator[int]) -> dict:
         else:
             memory.append(native_state.patch(values, later if index == 2 else {}))
     system = {member.name: native_state.random_value(numbers, member.kind) for member in native_state.system_members()}
+
+    def data(name: str, count: int) -> dict:
+        largest = 256 if name.startswith("tx802") and count != 263 else 128
+        return {"format": name, "data": bytes(next(numbers) % largest for _ in range(count)).hex()}
+
+    performances = [data(name, count) for name, count in native_state.performance_formats().items()]
+    performance = data("tx802", native_state.performance_formats()["tx802"]) | {"place": next(programs) % 64}
+    setup = data("dx7s", native_state.setup_formats()["dx7s"])
     return {
         "format": "keptone-state",
         "version": 1,
@@ -813,6 +825,9 @@ def random_state(numbers: Iterator[int]) -> dict:
         "system": system | {"system.later": Raw("0.10")},
         "parts": parts,
         "memory": memory,
+        "performances": [*performances[1:], performances[0] | {"later.data": Raw("1E2")}],
+        "performance": performance | {"later.place": {}},
+        "setup": setup | {"later.setup": [Raw("-0")]},
         "later": {"kept": [Raw("1E2"), True, None, Raw("-0.0")], "nested": {"\u00e9": {}}},
     }
 

@@ -34,7 +34,7 @@ pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec
         let part = parts.find(|part| part.receives((group & 15) << 4 | channel.get()));
         part.map(|part| &part.patch)
     };
-    let memory = || state.memory.iter().map(Stored::patch);
+    let memory = || state.memory.iter().map(Stored::value);
     let (bytes, rounded, rest) = match request.requested {
         Requested::Voice => {
             let (bytes, loss) = syx::write_voice(&patch()?.voice, channel, export);

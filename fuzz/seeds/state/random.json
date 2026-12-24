@@ -83,6 +83,10 @@
     "system.master_tune": -100,
     "system.memory_protect": true,
     "system.program_change": true,
+    "system.program_select": "voice",
+    "system.performance_channel": 136,
+    "system.receive_block": 3558804476761644500,
+    "system.transmit_block": 7141041710180071000,
     "system.later": 0.10
   },
   "parts": [
@@ -97,6 +101,7 @@
       "part.note_shift": 7.954463435996218e+187,
       "part.note_limit": 14948277626730293000,
       "part.alternate": true,
+      "part.program": null,
       "controller.modulation_wheel": 1.8552396249350118e+227,
       "controller.foot_controller": 1.689940697796167e+185,
       "controller.breath_controller": 0.9789470587094141,
@@ -343,6 +348,7 @@
       "part.note_shift": 6,
       "part.note_limit": 17505827815255515000,
       "part.alternate": true,
+      "part.program": 1039343067777871686,
       "controller.modulation_wheel": 1,
       "controller.foot_controller": -2.2425052458410555e+76,
       "controller.breath_controller": 7.528693855108606e+107,
@@ -551,6 +557,7 @@
       "part.note_shift": -13,
       "part.note_limit": 2375956287218319400,
       "part.alternate": false,
+      "part.program": 112,
       "controller.modulation_wheel": 0.8132311399338509,
       "controller.foot_controller": 0.6224989827365588,
       "controller.breath_controller": 0.22672666221546112,
@@ -1402,6 +1409,40 @@
       }
     }
   ],
+  "performances": [
+    {
+      "format": "dx1-packed",
+      "data": "2c09691122716273297766231f713a613112092056097c1517326d3e406552713c214e573d67643b1050663f7d0b1f5d1d3f502042640519262d5c037f402c0d"
+    },
+    {
+      "format": "dx7ii",
+      "data": "7f353740007c481f7275770e517336475f02063d131b435c66781f181c3128786532317010313762597c46280e2e234f4b345b"
+    },
+    {
+      "format": "tx802",
+      "data": "aa501649cdd95259cb364f55c53d8300e700b74f991d8352cd8163c62a99933e3d6290700d0a0f6a4151f39cc4cc9e998b5df0dbd9faa38eaf3af100d823752dca0c5c1da882c01fab717808f1041d5c6ea06e9e3d3539fd5954fe44339674539005fd53130fe0b3fdcb7e8866a921e899e12d5d"
+    },
+    {
+      "format": "tx802-packed",
+      "data": "0a05366cc7dbe052f900bdfece5aea046e12656f05162dc41e63c32fbbaa57f4484c31fe806da0c854b2de2e178d9a0d3a939da7fa58e26352c161f151270c6a0b31a07c0a306dbe646060404c6f8978cdd719b9"
+    },
+    {
+      "format": "dx1",
+      "data": "750d1e3a2f303c1b7c6e6a0d575d630b455b6900031818332f117406471826326e2c260e47455d4b39763a6967206922264a2c727077020b3c0b2549771d38234a494f0844763b5731181906443b2d461369606c6c3d607b045224366118",
+      "later.data": 1E2
+    }
+  ],
+  "performance": {
+    "format": "tx802",
+    "data": "16ef053cc53304ee4596275e6267ba909ae41bcd26156957083c0b2177c03ddd9e23b084203fe9721ed2fcccc2955981a1aacead1e980d1c2ef4c6e8a6585a6f2a65ca9862659a177a8f72b772f3cdd0910d9746180afd6a3c12537e6b7df05262e36281e923339b592c9d5af3ba63ed7d5e321f",
+    "place": 20,
+    "later.place": {}
+  },
+  "setup": {
+    "format": "dx7s",
+    "data": "022519113503152829516b743a66323b7a660c5654141f4b767c5f453f6d133c60797c0c070f56252c280c1657726e523f6f14190a79051f07470c014d157c490d014d1a1a7e571d35422e4449257a69276c413507",
+    "later.setup": [-0]
+  },
   "later": {
     "kept": [1E2, true, null, -0.0],
     "nested": {

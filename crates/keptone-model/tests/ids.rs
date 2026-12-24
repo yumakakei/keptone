@@ -299,6 +299,10 @@ fn the_system_set_up_s_parameters() {
         ("system.master_tune", Kind::Signed(100.0), 0.0),
         ("system.memory_protect", Kind::Switch, 0.0),
         ("system.program_change", Kind::Switch, 1.0),
+        ("system.program_select", Kind::Choice(&["voice", "performance"]), 0.0),
+        ("system.performance_channel", Kind::Integer(0, 256), 0.0),
+        ("system.receive_block", Kind::Count, 0.0),
+        ("system.transmit_block", Kind::Count, 0.0),
     ];
     assert_eq!(SystemParameter::all().count(), expected.len());
     for (number, (name, kind, start)) in (0..).zip(expected) {
@@ -333,8 +337,14 @@ fn the_system_set_up_s_parameters() {
         SystemParameter::MASTER_TUNE,
         SystemParameter::new(0).expect("the master tune")
     );
-    assert_eq!(SystemParameter::new(3), None);
+    assert_eq!(SystemParameter::new(7), None);
     let mut system = System::initial();
+    // 0 is every channel, and the others are the channels' numbers from 1.
+    let channel = SystemParameter::of_name("system.performance_channel").expect("a parameter");
+    for (value, expected) in [(1.0, Some(0)), (17.0, Some(16)), (256.0, Some(255)), (0.0, None)] {
+        assert!(system.set_value(channel, value));
+        assert_eq!(system.performance_channel, expected);
+    }
     assert!(system.set_value(SystemParameter::MASTER_TUNE, -0.0));
     assert!(system.master_tune.cents().is_sign_positive());
 }

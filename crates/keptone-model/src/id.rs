@@ -38,7 +38,7 @@ use crate::dx7ii::Index;
 use crate::function::{Function, Polyphony, PortamentoMode};
 use crate::part::{KeyFilter, NoteLimit, NoteShift, Part, Position};
 use crate::supplement::{BendMode, LfoTrigger, PitchEgRange, ScalingMode, Supplement};
-use crate::system::{MasterTune, System};
+use crate::system::{Block, MasterTune, ProgramSelect, System};
 use crate::voice::{self, Algorithm, Parameter, Value, Voice};
 
 /// What of Keptone's a parameter belongs to.
@@ -188,8 +188,8 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// 0, off, or 1, on.
     Switch,
-    /// A count, 0 for none: a whole number that binary64 holds below 2⁶⁴
-    /// ([`crate::part::NoteLimit`]).
+    /// A count, or a number counted from 0: a whole number that binary64 holds
+    /// below 2⁶⁴ ([`crate::part::NoteLimit`], [`Block`]).
     Count,
 }
 
@@ -678,6 +678,18 @@ macro_rules! position {
     };
 }
 
+/// An accessor of a field that is a [`Block`].
+macro_rules! block {
+    ($name:literal, $($field:ident).+) => {
+        Accessor {
+            name: $name,
+            kind: Kind::Count,
+            get: |t| t.$($field).+.number(),
+            set: |t, value| Block::new(value).map(|block| t.$($field).+ = block).is_some(),
+        }
+    };
+}
+
 /// The names of polyphony's choices.
 const POLYPHONY: &[&str] = &["poly", "mono"];
 
@@ -852,8 +864,11 @@ const CONTROLLER: [Accessor<Part>; 9] = [
     position!("expression", Kind::Number(1.0), controllers.expression),
 ];
 
+/// The names of what a program change selects.
+const PROGRAM_SELECTS: &[&str] = &["voice", "performance"];
+
 /// The system set-up's parameters, after `system.`.
-const SYSTEM: [Accessor<System>; 3] = [
+const SYSTEM: [Accessor<System>; 7] = [
     Accessor {
         name: "master_tune",
         kind: Kind::Signed(100.0),
@@ -862,6 +877,26 @@ const SYSTEM: [Accessor<System>; 3] = [
     },
     switch!("memory_protect", memory_protect),
     switch!("program_change", program_change),
+    choice!("program_select", PROGRAM_SELECTS, ProgramSelect, program_select),
+    Accessor {
+        name: "performance_channel",
+        kind: Kind::Integer(0, 256),
+        get: |system| {
+            system
+                .performance_channel
+                .map_or(0.0, |channel| f64::from(channel) + 1.0)
+        },
+        set: |system, value| {
+            let number = integer_of(value, 0, 256);
+            if let Some(number) = number {
+                // Of 0 none is left, and of the others a channel.
+                system.performance_channel = number.checked_sub(1).and_then(|channel| u8::try_from(channel).ok());
+            }
+            number.is_some()
+        },
+    },
+    block!("receive_block", receive_block),
+    block!("transmit_block", transmit_block),
 ];
 
 /// Sets a value of a scale to a number, if the number is on the scale, and

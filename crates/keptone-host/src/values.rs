@@ -128,7 +128,7 @@ impl Values {
                 .collect(),
             parts: state.parts().to_vec(),
             system: state.system,
-            memory: Memory::new(state.memory.iter().map(|stored| stored.patch().clone()).collect()),
+            memory: Memory::new(state.memory.iter().map(|stored| stored.value().clone()).collect()),
         }
     }
 
@@ -192,11 +192,12 @@ impl Values {
 
     /// A program change on a channel: gives the first part that is on and receives the channel
     /// the voice at a place of the memory, from 0, with its name, its supplement and its
-    /// fractional scaling. The part, where it took one: not where the memory holds none there, or
+    /// fractional scaling, and has the part say so. The part, where it took one: not where the memory holds none there, or
     /// the system set-up has program changes select nothing.
     pub fn program(&mut self, channel: u8, place: usize) -> Option<usize> {
         let part = self.first(channel).filter(|_| self.system.program_change)?;
         self.parts[part].patch.set_from(self.memory.voices().get(place)?);
+        self.parts[part].program = Some(place);
         self.names[part] = self.memory.names[place];
         Some(part)
     }

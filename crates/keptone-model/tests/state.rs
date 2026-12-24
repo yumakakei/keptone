@@ -26,7 +26,9 @@ use keptone_model::id::{Area, Kind, PartParameter, SystemParameter};
 use keptone_model::json::{self, DEFAULT_MAX_DEPTH};
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Bounds, SPECS};
-use keptone_model::state::{self, Finding, Place, ScalaFile, State, Stored, Tuning};
+use keptone_model::state::{self, Finding, Performed, Place, ScalaFile, State, Stored, Tuning};
+use keptone_model::system::Block;
+use keptone_model::syx::{KeptPerformance, KeptSetup, PerformanceForm, SetupForm};
 use keptone_model::voice::{Name, Value};
 
 /// A seed of the state target, which `scripts/native_state.py` wrote.
@@ -203,10 +205,24 @@ fn random_character(random: &mut SplitMix64) -> char {
     char::from_u32(code).expect("no surrogate")
 }
 
+/// A place in a memory, any or none.
+fn random_place(random: &mut SplitMix64) -> Option<usize> {
+    let place = random.next_u64() >> random.below(64);
+    (random.below(3) > 0).then(|| usize::try_from(place).expect("a usize of 64 bits"))
+}
+
+/// A performance of random bytes, of a form at random.
+fn random_performance(random: &mut SplitMix64) -> KeptPerformance {
+    let form = PerformanceForm::ALL[random.below(5)];
+    let data: Vec<u8> = (0..form.length()).map(|_| random.up_to(form.largest())).collect();
+    KeptPerformance::new(form, &data).expect("data of the form")
+}
+
 /// A state of random values: every setting, the system set-up, one to four parts
 /// and as many voices of the memory or none, patches with and without the
 /// supplements and the fractional scalings of `template`'s, names of any
-/// characters and of up to 29, and Scala files or none.
+/// characters and of up to 29, and Scala files or none; and performances of the
+/// memory, one that is kept, and an instrument's system set-up, or none.
 fn random_state(random: &mut SplitMix64, template: &State) -> State {
     let mut state = State::new();
     for (number, spec) in (0_u16..).zip(SPECS.iter()) {
@@ -224,6 +240,7 @@ fn random_state(random: &mut SplitMix64, template: &State) -> State {
             let has = parameter.area() != Area::Supplement || part.patch.supplement.is_some();
             assert_eq!(part.set_value(parameter, value), has, "{parameter} {value}");
         }
+        part.program = random_place(random);
         let length = random.below(30);
         part.patch.voice.name = Name::new((0..length).map(|_| random_character(random)).collect());
         if let Some(scaling) = &mut part.patch.fractional_scaling {
@@ -244,6 +261,18 @@ fn random_state(random: &mut SplitMix64, template: &State) -> State {
         let patches = state.parts().iter().map(|part| part.patch.clone());
         state.memory = patches.map(Stored::new).collect();
     }
+    state.performances = (0..random.below(4))
+        .map(|_| Stored::new(random_performance(random)))
+        .collect();
+    state.performance = (random.below(2) == 0).then(|| {
+        let (performance, place) = (random_performance(random), random_place(random));
+        Stored::new(Performed { performance, place })
+    });
+    state.setup = (random.below(2) == 0).then(|| {
+        let form = SetupForm::ALL[random.below(3)];
+        let data: Vec<u8> = (0..form.length()).map(|_| random.up_to(0x7f)).collect();
+        Stored::new(KeptSetup::new(form, &data).expect("data of the form"))
+    });
     state.tuning.scale =
         (random.below(2) == 0).then(|| ScalaFile::scale("! a scale\nOne step\n1\n2/1\n".to_owned()).expect("a scale"));
     state.tuning.keyboard_mapping = (random.below(2) == 0)
@@ -267,7 +296,7 @@ fn random_states_come_back_as_they_were() {
 
 /// Changes of the initial state's text that a reader refuses: the text
 /// changed, what it becomes, and the place and the message of the refusal.
-const REFUSED: [(&str, &str, &str, &str); 38] = [
+const REFUSED: [(&str, &str, &str, &str); 50] = [
     (
         "\"keptone-state\"",
         "\"keptone\"",
@@ -420,6 +449,78 @@ const REFUSED: [(&str, &str, &str, &str); 38] = [
         "a member that the state lacks",
     ),
     (
+        "\"performances\": []",
+        "\"x\": []",
+        "/performances",
+        "a member that the state lacks",
+    ),
+    (
+        "\"performances\": []",
+        "\"performances\": {}",
+        "/performances",
+        "a value that is not an array",
+    ),
+    (
+        "\"performances\": []",
+        "\"performances\": [1]",
+        "/performances/0",
+        "a performance that is not an object",
+    ),
+    (
+        "\"performance\": null",
+        "\"x\": null",
+        "/performance",
+        "a member that the state lacks",
+    ),
+    (
+        "\"performance\": null",
+        "\"performance\": []",
+        "/performance",
+        "a value that is neither an object nor null",
+    ),
+    (
+        "\"setup\": null",
+        "\"setup\": false",
+        "/setup",
+        "a value that is neither an object nor null",
+    ),
+    (
+        "\"part.program\": null",
+        "\"x\": null",
+        "/parts/0/part.program",
+        "a member that the state lacks",
+    ),
+    (
+        "\"part.program\": null",
+        "\"part.program\": -1",
+        "/parts/0/part.program",
+        "a value that is neither a place in the memory, an integer of at least 0, nor null",
+    ),
+    (
+        "\"part.program\": null",
+        "\"part.program\": 1.0",
+        "/parts/0/part.program",
+        "a value that is neither a place in the memory, an integer of at least 0, nor null",
+    ),
+    (
+        "\"system.program_select\": \"voice\"",
+        "\"system.program_select\": \"patch\"",
+        "/system/system.program_select",
+        "a value that is none of the parameter's names",
+    ),
+    (
+        "\"system.performance_channel\": 0",
+        "\"system.performance_channel\": 257",
+        "/system/system.performance_channel",
+        "a number that the parameter does not take",
+    ),
+    (
+        "\"system.receive_block\": 0",
+        "\"system.receive_block\": 0.5",
+        "/system/system.receive_block",
+        "a number that the parameter does not take",
+    ),
+    (
         "\"controller.bend\": 0",
         "\"controller.bend\": \"0\"",
         "/parts/0/controller.bend",
@@ -533,10 +634,10 @@ fn a_refusal_says_where() {
         "\"voice.op6.eg.rate.1\": 99",
         "\"voice.op6.eg.rate.1\": 1e400",
     ));
-    assert_eq!((error.line, error.column), (128, 7));
+    assert_eq!((error.line, error.column), (133, 7));
     assert_eq!(
         error.to_string(),
-        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 128, column 7"
+        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 133, column 7"
     );
     // The opening brace of the object that lacks a member.
     let error = refusal(&initial_with("    \"lfo.seed\": 0,\n", ""));
@@ -548,7 +649,7 @@ fn a_refusal_says_where() {
     let error = refusal(&initial_with("      \"part.on\": false,\n", ""));
     assert_eq!(
         (error.pointer.as_str(), error.line, error.column),
-        ("/parts/1/part.on", 282, 5)
+        ("/parts/1/part.on", 287, 5)
     );
     // The text itself, where it is not JSON, or not an object.
     let error = refusal("{\"format\": }");
@@ -770,11 +871,11 @@ fn the_memory_holds_patches_as_the_parts_do() {
     assert!(memory.starts_with(&format!("      \"voice.op6.eg.rate.1\"{patch}\n    }},\n    {{\n")));
     let again = read(written.as_bytes());
     assert_eq!(again, state);
-    assert_eq!(again.memory[1].patch(), &second);
+    assert_eq!(again.memory[1].value(), &second);
     // A digest that is not a voice's own is reported with its place.
     let wrong = written.replacen("\"voice.feedback\": 5.5", "\"voice.feedback\": 6", 1);
     let (read, findings) = state::read(wrong.as_bytes(), DEFAULT_MAX_DEPTH).expect("a state");
-    assert_eq!(read.memory[1].patch().voice.feedback.get(), 6.0);
+    assert_eq!(read.memory[1].value().voice.feedback.get(), 6.0);
     assert!(matches!(
         findings.as_slice(),
         [Finding::Digest {
@@ -782,6 +883,181 @@ fn the_memory_holds_patches_as_the_parts_do() {
             ..
         }]
     ));
+}
+
+/// The digits of a performance or a system set-up of so many bytes, all alike.
+fn digits(byte: &str, count: usize) -> String {
+    byte.repeat(count)
+}
+
+#[test]
+fn what_is_kept_of_an_instrument_is_in_the_formats_of_the_document() {
+    let rows = |heading: &str| -> Vec<(String, usize)> {
+        let of = |(_, cells): (String, Vec<String>)| (cells[0].trim_matches(['`', '"']).to_owned(), cells[1].clone());
+        let rows = tables().into_iter().filter(|(section, _)| section == heading).map(of);
+        rows.map(|(name, count)| (name, count.parse().expect("a count of bytes")))
+            .collect()
+    };
+    // Each performance in the memory's place and in that of the one that is kept, with its largest bytes.
+    let formats = rows("7.2 Performances");
+    let lengths: Vec<usize> = formats.iter().map(|&(_, count)| count).collect();
+    assert_eq!(lengths, PerformanceForm::ALL.map(PerformanceForm::length));
+    for ((name, count), form) in formats.iter().zip(PerformanceForm::ALL) {
+        let largest = if name.starts_with("tx802") { "ff" } else { "7f" };
+        let data = digits(largest, *count);
+        let memory = format!(
+            "\"performances\": [{{\"format\": \"{name}\", \"data\": \"{}\"}}]",
+            data.to_uppercase()
+        );
+        let kept = format!("\"performance\": {{\"place\": 7, \"data\": \"{data}\", \"format\": \"{name}\"}}");
+        let text = initial_with("\"performances\": []", &memory).replacen("\"performance\": null", &kept, 1);
+        let state = read(text.as_bytes());
+        let performance = KeptPerformance::new(form, &vec![form.largest(); *count]).expect("data of the form");
+        assert_eq!(state.performances, [Stored::new(performance)], "{name}");
+        let performed = Performed {
+            performance,
+            place: Some(7),
+        };
+        assert_eq!(
+            state.performance.as_ref().map(Stored::value),
+            Some(&performed),
+            "{name}"
+        );
+        // Written in small letters, the members in the document's order, the digits on one line.
+        let written = state::write(&state);
+        let expected = format!("\"format\": \"{name}\",\n      \"data\": \"{data}\"\n    }}\n  ],");
+        assert!(written.contains(&expected), "{name}");
+        let expected = format!("\"format\": \"{name}\",\n    \"data\": \"{data}\",\n    \"place\": 7\n  }},");
+        assert!(written.contains(&expected), "{name}");
+    }
+    let formats = rows("7.3 What is kept");
+    let lengths: Vec<usize> = formats.iter().map(|&(_, count)| count).collect();
+    assert_eq!(lengths, SetupForm::ALL.map(SetupForm::length));
+    for ((name, count), form) in formats.iter().zip(SetupForm::ALL) {
+        let data = digits("7f", *count);
+        let kept = format!("\"setup\": {{\"format\": \"{name}\", \"data\": \"{data}\"}}");
+        let state = read(initial_with("\"setup\": null", &kept).as_bytes());
+        let setup = KeptSetup::new(form, &vec![0x7f; *count]).expect("data of the form");
+        assert_eq!(state.setup, Some(Stored::new(setup)), "{name}");
+        assert_eq!(read(state::write(&state).as_bytes()), state, "{name}");
+    }
+}
+
+#[test]
+fn what_is_kept_of_an_instrument_is_refused_where_it_is_not_its_format_s() {
+    let performance = |members: &str| {
+        refusal(&initial_with(
+            "\"performances\": []",
+            &format!("\"performances\": [{{{members}}}]"),
+        ))
+    };
+    let cases = [
+        (
+            "\"format\": \"dx7s\", \"data\": \"\"".to_owned(),
+            "format",
+            "a format that this version does not know",
+        ),
+        (
+            "\"format\": 1, \"data\": \"\"".to_owned(),
+            "format",
+            "a format that this version does not know",
+        ),
+        ("\"data\": \"\"".to_owned(), "format", "a member that the state lacks"),
+        (
+            "\"format\": \"dx7ii\"".to_owned(),
+            "data",
+            "a member that the state lacks",
+        ),
+    ];
+    let wrong = "data that are not the format's bytes, two hexadecimal digits each";
+    let data = |data: String| format!("\"format\": \"dx7ii\", \"data\": {data}");
+    let of_digits = [
+        digits("00", 50),
+        digits("00", 52),
+        digits("00", 50) + "0",
+        digits("00", 51) + "0",
+        digits("00", 50) + "0g",
+        digits("00", 50) + "+1",
+        digits("00", 50) + "80",
+        digits("00", 49) + "é00",
+    ];
+    let texts = of_digits
+        .map(|digits| format!("\"{digits}\""))
+        .into_iter()
+        .chain(["null".to_owned(), "51".to_owned()]);
+    let cases = cases.into_iter().chain(texts.map(|text| (data(text), "data", wrong)));
+    for (members, name, message) in cases {
+        let error = performance(&members);
+        assert_eq!(
+            (error.pointer, error.message.as_str()),
+            (format!("/performances/0/{name}"), message),
+            "{members}"
+        );
+    }
+    // The one that is kept has its place besides, and a system set-up no performance's format.
+    let whole = digits("00", 51);
+    for (place, message) in [
+        ("", "a member that the state lacks"),
+        (
+            ", \"place\": -1",
+            "a value that is neither a place in the memory, an integer of at least 0, nor null",
+        ),
+    ] {
+        let kept = format!("\"performance\": {{\"format\": \"dx7ii\", \"data\": \"{whole}\"{place}}}");
+        let error = refusal(&initial_with("\"performance\": null", &kept));
+        assert_eq!(
+            (error.pointer.as_str(), error.message.as_str()),
+            ("/performance/place", message)
+        );
+    }
+    let kept = format!("\"setup\": {{\"format\": \"dx1\", \"data\": \"{}\"}}", digits("00", 94));
+    let error = refusal(&initial_with("\"setup\": null", &kept));
+    assert_eq!(error.pointer, "/setup/format");
+}
+
+#[test]
+fn a_performance_goes_with_what_it_was_read_with() {
+    let mut state = read(&seed("random.json"));
+    let written = state::write(&state);
+    for later in ["\"later.data\": 1E2", "\"later.place\": {}", "\"later.setup\": [-0]"] {
+        assert_eq!(written.matches(later).count(), 1, "{later}");
+    }
+    assert_eq!(state.performances.len(), 5);
+    let performance = *state.performances[4].value();
+    state.performances[4] = Stored::new(performance);
+    state.performance = Some(Stored::new(Performed {
+        performance,
+        place: None,
+    }));
+    state.setup = state.setup.map(|setup| Stored::new(*setup.value()));
+    let written = state::write(&state);
+    assert!(!written.contains("later.data") && !written.contains("later.place") && !written.contains("later.setup"));
+    assert_eq!(read(written.as_bytes()), state);
+    // One of the memory's has no place, which is a member that this version does not know there.
+    let one = format!(
+        "{{\"format\": \"dx7ii\", \"data\": \"{}\", \"place\": 7}}",
+        digits("00", 51)
+    );
+    let text = initial_with("\"performances\": []", &format!("\"performances\": [{one}]"));
+    let written = state::write(&read(text.as_bytes()));
+    assert_eq!(written.matches("\"place\": 7").count(), 1);
+}
+
+#[test]
+fn a_block_is_32_places_of_the_memory() {
+    assert_eq!(Block::default(), Block::FIRST);
+    for (number, place) in [
+        (0.0, 0),
+        (1.0, 32),
+        (7.0, 224),
+        (18_446_744_073_709_549_568.0, usize::MAX),
+    ] {
+        let block = Block::new(number).expect("a block");
+        assert_eq!((block.number(), block.first_place()), (number, place));
+    }
+    for number in [-1.0, 0.5, 18_446_744_073_709_551_616.0, f64::INFINITY, f64::NAN] {
+        assert_eq!(Block::new(number), None, "{number}");
+    }
 }
 
 #[test]
@@ -809,7 +1085,7 @@ fn what_a_reader_does_not_know_it_keeps() {
     // Each object's are written after what the reader knows, as they were
     // read, and the version is the writer's.
     assert!(written.starts_with("{\n  \"format\": \"keptone-state\",\n  \"version\": 1,\n"));
-    assert!(written.ends_with("  \"memory\": [],\n  \"later\": {\n    \"b\": [1E2, -0]\n  }\n}\n"));
+    assert!(written.ends_with("  \"setup\": null,\n  \"later\": {\n    \"b\": [1E2, -0]\n  }\n}\n"));
     // The settings' after the last setting, whichever it is.
     let last = format!("    \"{}\": ", SPECS.last().expect("a setting").name);
     let (_, after) = written.split_once(&last).expect("the last setting");
@@ -819,7 +1095,7 @@ fn what_a_reader_does_not_know_it_keeps() {
             .is_some_and(|(_, next)| next.starts_with("    \"settings.later\": \"x\"\n  },"))
     );
     assert!(written.contains("    \"keyboard_mapping\": null,\n    \"tuning.later\": null\n  },"));
-    assert!(written.contains("\"system.program_change\": true,\n    \"system.later\": 1E2\n  },"));
+    assert!(written.contains("\"system.transmit_block\": 0,\n    \"system.later\": 1E2\n  },"));
     assert!(written.contains("\",\n      \"part.later\": {}\n    }\n  ],"));
     assert_eq!(read(written.as_bytes()), state);
     // A member of a patch that the reader does not know is in its digest.
@@ -912,7 +1188,7 @@ fn tables() -> Vec<(String, Vec<String>)> {
                 .split(" | ")
                 .map(|cell| cell.trim().to_owned())
                 .collect();
-            if !["Number", "Place", "Name", "Member"].contains(&cells[0].as_str()) {
+            if !["Number", "Place", "Name", "Member", "Format"].contains(&cells[0].as_str()) {
                 rows.push((heading.clone(), cells));
             }
         }

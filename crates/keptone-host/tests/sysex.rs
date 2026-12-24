@@ -351,6 +351,7 @@ fn a_program_gives_a_part_a_voice_of_the_memory() {
     let part = &values.parts[1];
     assert!(alike(&part.patch, &dumps.patches[30]));
     assert_eq!((&part.patch.voice.name, &part.function), (&name, &function));
+    assert_eq!(part.program, Some(30));
     assert_eq!(values.parts[2], Part::initial(true));
     let before = values.clone();
     assert_eq!(values.program(4, BANK), None);

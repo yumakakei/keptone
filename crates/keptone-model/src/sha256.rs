@@ -41,12 +41,13 @@ pub fn digest(bytes: &[u8]) -> [u8; 32] {
     digest
 }
 
-/// A digest in lowercase hexadecimal, as `sha256sum` writes it.
+/// Bytes in lowercase hexadecimal, two digits each, as `sha256sum` writes a
+/// digest.
 #[must_use]
-pub fn hex(digest: &[u8; 32]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(64);
-    for byte in digest {
+    let mut text = String::with_capacity(2 * bytes.len());
+    for byte in bytes {
         text.push(char::from(DIGITS[usize::from(byte >> 4)]));
         text.push(char::from(DIGITS[usize::from(byte & 0xf)]));
     }
