@@ -89,10 +89,12 @@
 //! fractional scalings for whoever may not allocate: it checks them as
 //! [`decode`] does, and lays them over values that are there already.
 
+mod kept;
 mod overlay;
 
 use std::fmt;
 
+pub use kept::{FamilyPerformance, FamilySetup, KeptDump, KeptPerformance, KeptSetup, PerformanceForm, SetupForm};
 pub use overlay::{Layer, Overlay};
 
 use crate::dx7ii::{
@@ -2864,7 +2866,7 @@ fn content_of(kind: DumpKind, data: &[u8], options: Options, findings: &mut Find
             let Ok(steps) = <&[u8; PERFORMANCE_BYTES]>::try_from(data) else {
                 return Err(Error::Length);
             };
-            Content::Performance(Box::new(performance_of(steps, options, findings)?))
+            Content::Performance(Box::new(performance_of(steps, 0, options, findings)?))
         }
         DumpKind::Performances => {
             let Ok(data) = <&[u8; PERFORMANCES_BYTES]>::try_from(data) else {
@@ -4084,12 +4086,13 @@ fn put(
 /// performance has it.
 fn performance_of(
     steps: &[u8; PERFORMANCE_BYTES],
+    place: u8,
     options: Options,
     findings: &mut Findings,
 ) -> Result<Performance, Error> {
     let mut performance = Performance::initial();
     for (parameter, &step) in PerformanceParameter::all().zip(steps) {
-        put(&mut performance, parameter, step, 0, options, findings)?;
+        put(&mut performance, parameter, step, place, options, findings)?;
     }
     Ok(performance)
 }

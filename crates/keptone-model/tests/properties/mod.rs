@@ -25,8 +25,9 @@ use keptone_model::scala::{self, Mapping, Pitch, Scale};
 use keptone_model::state;
 use keptone_model::supplement::Supplement;
 use keptone_model::syx::{
-    self, Change, Content, Dump, Export, ExportOutOfRange, Finding, FunctionStep, Layer, Loss, Options, OutOfRange,
-    Overlay, ParameterChange, PerformanceLoss, ScalingStep, SupplementStep, Sysex, VoiceStep,
+    self, Change, Content, Dump, Export, ExportOutOfRange, FamilyPerformance, FamilySetup, Finding, FunctionStep,
+    KeptDump, KeptPerformance, KeptSetup, Layer, Loss, Options, OutOfRange, Overlay, ParameterChange, PerformanceLoss,
+    ScalingStep, SetupForm, SupplementStep, Sysex, VoiceStep,
 };
 use keptone_model::voice::{Rounding, Voice};
 
@@ -56,7 +57,9 @@ const CLAMP: Export = Export {
 /// beyond their scales or clamp them. And under `keep` every message reads as
 /// under `clamp` but for the numbers beyond their scales, which the writers
 /// write back as they were read. Whatever the options, a dump that a patch takes
-/// is laid over one as it is decoded, and so is a parameter change.
+/// is laid over one as it is decoded, and so is a parameter change; and a dump of
+/// performances or of a system set-up, kept as its bytes came, says what is
+/// decoded.
 pub fn read_syx(input: &[u8]) {
     let strict = Options {
         accept_bad_checksum: false,
@@ -78,6 +81,7 @@ pub fn read_syx(input: &[u8]) {
                 let (read, _) = from.split_at(message.length);
                 laid_over(read, options, &message.result);
                 laid_on(read, options, &message.result);
+                kept_whole(read, options, &message.result);
                 let Ok(sysex) = message.result else {
                     continue;
                 };
@@ -138,6 +142,7 @@ fn kept_as_clamped(input: &[u8], accept_bad_checksum: bool) {
         let read = &input[kept.offset..kept.offset + kept.length];
         laid_over(read, options(OutOfRange::Keep), &kept.result);
         laid_on(read, options(OutOfRange::Keep), &kept.result);
+        kept_whole(read, options(OutOfRange::Keep), &kept.result);
         match (kept.result, clamped.result) {
             (Ok(Sysex::Dump(kept)), Ok(Sysex::Dump(clamped))) => {
                 assert_eq!((kept.channel, &kept.findings), (clamped.channel, &clamped.findings));
@@ -216,6 +221,53 @@ fn laid_over(message: &[u8], options: Options, result: &Result<Sysex, syx::Error
         (overlay.channel(), overlay.layer(), overlay.is_bank(), patches)
     });
     assert_eq!(laid, expected);
+}
+
+/// A message read without allocating, its performances or its system set-up to
+/// be kept ([`KeptDump`]), against the same decoded: it is a dump of them where
+/// that was read as one, of the same channel; and what is kept of each says what
+/// is decoded, and is data of its form.
+fn kept_whole(message: &[u8], options: Options, result: &Result<Sysex, syx::Error>) {
+    let content = match result {
+        Ok(Sysex::Dump(dump)) => Some((dump.channel, &dump.content)),
+        _ => None,
+    };
+    let expected = content.and_then(|(channel, content)| {
+        let one = |performance| (false, vec![performance], None);
+        let setup = |form, setup| (false, Vec::new(), Some((form, setup)));
+        let (is_memory, performances, setup) = match content.clone() {
+            Content::Performance(performance) => one(FamilyPerformance::Dx1(*performance)),
+            Content::Performances(all) => (true, all.iter().cloned().map(FamilyPerformance::Dx1).collect(), None),
+            Content::Dx7iiPerformance(performance) => one(FamilyPerformance::Dx7ii(*performance)),
+            Content::Dx7iiPerformances(all) => {
+                (true, all.iter().cloned().map(FamilyPerformance::Dx7ii).collect(), None)
+            }
+            Content::Tx802Performance(performance) => one(FamilyPerformance::Tx802(*performance)),
+            Content::Tx802Performances(all) => (true, all.into_iter().map(FamilyPerformance::Tx802).collect(), None),
+            Content::SystemSetup(all) => setup(SetupForm::Dx7ii, FamilySetup::Dx7ii(*all)),
+            Content::Dx7sSystemSetup(all) => setup(SetupForm::Dx7s, FamilySetup::Dx7ii(*all)),
+            Content::Tx802SystemSetup(all) => setup(SetupForm::Tx802, FamilySetup::Tx802(*all)),
+            _ => return None,
+        };
+        Some((channel, is_memory, performances, setup))
+    });
+    let kept = KeptDump::of(message, options).map(|dump| {
+        assert_eq!(dump.performance(dump.count()), None);
+        let performances = (0..dump.count())
+            .filter_map(|place| dump.performance(place))
+            .map(|performance| {
+                let again = KeptPerformance::new(performance.form(), performance.data());
+                assert_eq!(again, Some(performance));
+                performance.read()
+            })
+            .collect();
+        let setup = dump.setup().map(|setup| {
+            assert_eq!(KeptSetup::new(setup.form(), setup.data()), Some(setup));
+            (setup.form(), setup.read())
+        });
+        (dump.channel(), dump.is_memory(), performances, setup)
+    });
+    assert_eq!(kept, expected);
 }
 
 /// A message read without allocating as a parameter change
