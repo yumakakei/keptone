@@ -14,6 +14,8 @@ specification: the GNU Affero General Public License, version 3 or any later ver
 
 All are portable Rust (the reference) with optional vector forms (DESIGN §10). The engine and the tools compute every elementary function with these, never with the system's libm, whose results differ between systems and versions (§0.2). Their tests compare against [CORE-MATH]'s correctly rounded functions, and sinc, sinc′, the discrete Fourier transforms of §12.6 and §12.7 and the residuals of §12.8, which CORE-MATH does not have, against references computed with mpmath (§16).
 
+The engine takes the sine, $`2^z`$ and §9.4's solutions of Kepler's equation at many values at once as well (`keptone_math::lanes`), side by side in the processor's vectors: both sides of each choice are computed and one of them taken, by the kernels of the functions of one value. Each value's result meets the contract of the function of one value, wherever it lies and whatever lies beside it.
+
 ### 12.1 sin and cos of turns
 
 $`\mathrm{sin2pi}(x) = \sin\,2\pi x`$.

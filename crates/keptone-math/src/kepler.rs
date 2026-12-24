@@ -49,16 +49,16 @@ use crate::coefficients::{
     KEPLER_18, KEPLER_20,
 };
 use crate::eft::{two_product, two_sum};
-use crate::trig::{cos2pi, sin2pi};
+use crate::trig::{past_a_quarter, sin_kernel};
 
 /// The default of `feedback.max_iterations` (MATH §17).
 pub const DEFAULT_MAX_ITERATIONS: u64 = 16;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
-const U: f64 = f64::EPSILON / 2.0;
+pub(crate) const U: f64 = f64::EPSILON / 2.0;
 
 /// 1/(2π): where |Θ| = 1 in turns, below which the stopping rule is absolute.
-const ONE_RADIAN: f64 = 1.0 / TAU;
+pub(crate) const ONE_RADIAN: f64 = 1.0 / TAU;
 
 /// 2⁶⁰⁰ and 2⁻²⁰⁰, which scale the starter's cube root at the cusp.
 const TWO_TO_600: f64 = f64::from_bits(0x6570_0000_0000_0000);
@@ -162,10 +162,24 @@ fn solve_reduced(r: f64, beta: f64, max_iterations: u64) -> Solution {
 /// in the form that does not cancel there (the module's documentation).
 fn residual(tau: f64, reduced: f64, beta: f64, epsilon: f64, complement: f64) -> (f64, f64) {
     if tau >= CUSP_BELOW {
-        let (gap, gap_lo) = two_sum(tau, -reduced);
-        let value = (-epsilon).mul_add(sin2pi(tau), gap) + gap_lo;
-        return (value, (-beta).mul_add(cos2pi(tau), 1.0));
+        residual_past(tau, reduced, beta, epsilon)
+    } else {
+        residual_below(tau, reduced, beta, epsilon, complement)
     }
+}
+
+/// [`residual`] for τ in [1/4, 1/2].
+#[inline]
+pub(crate) fn residual_past(tau: f64, reduced: f64, beta: f64, epsilon: f64) -> (f64, f64) {
+    let (sine, cosine) = past_a_quarter(tau);
+    let (gap, gap_lo) = two_sum(tau, -reduced);
+    let value = (-epsilon).mul_add(sine, gap) + gap_lo;
+    (value, (-beta).mul_add(cosine, 1.0))
+}
+
+/// [`residual`] for τ in [0, 1/4).
+#[inline]
+pub(crate) fn residual_below(tau: f64, reduced: f64, beta: f64, epsilon: f64, complement: f64) -> (f64, f64) {
     // 2πτ − sin 2πτ = τ³Q(τ²), Q's constant term a double-double; τ³, τ³Q and
     // ετ³Q as double-doubles, then (1 − β)τ − r + ετ³Q summed exactly but for
     // the low parts, which are a few hundredths of the result at most.
@@ -181,7 +195,8 @@ fn residual(tau: f64, reduced: f64, beta: f64, epsilon: f64, complement: f64) ->
     let (gap, gap_lo) = two_sum(linear, -reduced);
     let (sum, sum_lo) = two_sum(gap, lift);
     let value = sum + (sum_lo + (gap_lo + (linear_lo + lift_lo)));
-    let half = sin2pi(0.5 * tau);
+    // τ/2 lies below 1/8, where sin2pi takes its kernel as it is.
+    let half = sin_kernel(0.5 * tau);
     (value, (2.0 * beta * half).mul_add(half, complement))
 }
 
@@ -189,6 +204,7 @@ fn residual(tau: f64, reduced: f64, beta: f64, epsilon: f64, complement: f64) ->
 /// the terms of the polynomial Q(τ²) of (2πτ − sin 2πτ)/τ³ after its
 /// constant, by Horner's rule, and the constant's low part `KEPLER_0_LO`,
 /// added in the last step, as [`residual`] and [`excess_over_cube`] take them.
+#[inline]
 fn cusp_tail(square: f64) -> f64 {
     let mut tail = KEPLER_20;
     for c in [
@@ -222,24 +238,35 @@ pub(crate) fn excess_over_cube(tau: f64) -> f64 {
 /// lies that small at e = 1 alone: below 1, 1 − e is 2⁻⁵³ at least, and q at
 /// least 2αd(1 − e) − M², above 10⁻¹⁴.
 fn markley(mean: f64, eccentricity: f64) -> f64 {
+    let (start, vanishes) = cubic_starter(mean, eccentricity);
+    if vanishes {
+        cube_root(6.0 * (mean * TWO_TO_600)) * TWO_TO_MINUS_200
+    } else {
+        start
+    }
+}
+
+/// [`markley`]'s starter from his cubic, and whether |q| falls below binary64's
+/// normal numbers, where the cubic gives none.
+#[inline]
+pub(crate) fn cubic_starter(mean: f64, eccentricity: f64) -> (f64, bool) {
     let e = eccentricity;
     let pi_squared = PI * PI;
     let alpha = (3.0 * pi_squared + 1.6 * PI * (PI - mean) / (1.0 + e)) / (pi_squared - 6.0);
     let d = 3.0 * (1.0 - e) + alpha * e;
     let q = 2.0 * alpha * d * (1.0 - e) - mean * mean;
-    if q.abs() < f64::MIN_POSITIVE {
-        return cube_root(6.0 * (mean * TWO_TO_600)) * TWO_TO_MINUS_200;
-    }
     let cubic = 3.0 * alpha * d * (d - 1.0 + e) * mean + mean * mean * mean;
     let root = cube_root(cubic.abs() + (q * q * q + cubic * cubic).sqrt());
     let w = root * root;
-    (2.0 * cubic * w / (w * w + w * q + q * q) + mean) / d
+    let start = (2.0 * cubic * w / (w * w + w * q + q * q) + mean) / d;
+    (start, q.abs() < f64::MIN_POSITIVE)
 }
 
 /// ∛x for x > 0 from basic operations alone, so that the starter is the same on
 /// every system, which the system's cbrt need not be: a first guess from a third
 /// of the bits, about 3 % off, and four Newton steps, each squaring the relative
 /// error, to well below what a starter needs.
+#[inline]
 fn cube_root(x: f64) -> f64 {
     let mut y = f64::from_bits(x.to_bits() / 3 + 0x2a9f_7893_782d_a1ce);
     for _ in 0..4 {

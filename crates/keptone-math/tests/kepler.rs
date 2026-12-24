@@ -13,46 +13,64 @@
 //! computed in double-double, with a sine of its own (`common::sin2pi_dd`),
 //! so that its own error, about 10⁻³⁰, does not count. The same holds beyond
 //! the grid, nearer the cusp, up to β = 1 − 2⁻⁵² and at β = 1, and at its
-//! smallest phases, binary64's least number among them.
+//! smallest phases, binary64's least number among them. The solver at many phases at
+//! once ([`keptone_math::lanes::kepler`]), given no more than 8 iterations, meets the
+//! same bound at the same points.
 
 mod common;
 
-use common::{Dd, SplitMix64, TWO_PI, sin2pi_dd};
-use keptone_math::kepler::{DEFAULT_MAX_ITERATIONS, Solution, solve};
-use keptone_math::{MinMax, sin2pi};
+use common::{Dd, SplitMix64, residual_ratio, sin2pi_dd};
+use keptone_math::kepler::{DEFAULT_MAX_ITERATIONS, solve};
+use keptone_math::{MinMax, lanes, sin2pi};
 
-/// u = 2⁻⁵³.
-const U: f64 = f64::EPSILON / 2.0;
-
-/// |Θ − β sin Θ − Φ| for Θ = 2πτ and Φ = 2πr, r the phase reduced, in
-/// double-double, against 4u max(1, |Φ|): the ratio of the two.
-fn residual_ratio(phase: f64, beta: f64, solution: Solution) -> f64 {
-    let r = phase - phase.round_ties_even();
-    let gap = Dd(solution.turns, 0.0).add(Dd(-r, 0.0));
-    let value = TWO_PI.mul(gap).add(Dd(beta, 0.0).mul(sin2pi_dd(solution.turns)).neg());
-    let bound = 4.0 * U * (core::f64::consts::TAU * r.abs()).at_least(1.0);
-    value.value().abs() / bound
-}
-
-/// The largest residual ratio and iteration count found, and a histogram of
-/// the counts.
+/// The largest residual ratio and iteration count found, a histogram of the counts, and
+/// the largest residual ratio of the solver at many phases at once.
 #[derive(Debug, Default)]
 struct Record {
     ratio: f64,
     at: (f64, f64),
     iterations: u64,
     counts: [u64; 17],
+    at_once: f64,
 }
 
 impl Record {
-    fn take(&mut self, phase: f64, beta: f64, solution: Solution) {
-        let ratio = residual_ratio(phase, beta, solution);
-        if ratio > self.ratio {
-            (self.ratio, self.at) = (ratio, (phase, beta));
+    /// Solves the equation at each of some phases with one β, one at a time and all at
+    /// once.
+    fn take(&mut self, phases: &[f64], beta: f64) {
+        for &phase in phases {
+            let solution = solve(phase, beta, DEFAULT_MAX_ITERATIONS);
+            let ratio = residual_ratio(phase, beta, solution.turns);
+            assert!(ratio.is_finite(), "{solution:?} at a phase of {phase:e} and {beta}");
+            if ratio > self.ratio {
+                (self.ratio, self.at) = (ratio, (phase, beta));
+            }
+            self.iterations = self.iterations.max(solution.iterations);
+            let index = usize::try_from(solution.iterations.min(16)).expect("at most 16");
+            self.counts[index] += 1;
         }
-        self.iterations = self.iterations.max(solution.iterations);
-        let index = usize::try_from(solution.iterations.min(16)).expect("at most 16");
-        self.counts[index] += 1;
+        let mut turns = phases.to_vec();
+        lanes::kepler(&mut turns, &vec![beta; phases.len()], 8);
+        for (&phase, &turns) in phases.iter().zip(&turns) {
+            let ratio = residual_ratio(phase, beta, turns);
+            assert!(ratio.is_finite(), "{turns:e} at a phase of {phase:e} and {beta}");
+            self.at_once = self.at_once.at_least(ratio);
+        }
+    }
+
+    /// Says what it found, and asserts that it lies within the bounds.
+    fn assert(&self, what: &str) {
+        println!(
+            "{what}: worst residual {:.3} of the bound at (phase, beta) = {:?}, {:.3} at many phases at once; \
+             iterations at most {}, counts {:?}",
+            self.ratio,
+            self.at,
+            self.at_once,
+            self.iterations,
+            &self.counts[..=usize::try_from(self.iterations).expect("small")]
+        );
+        assert!(self.ratio <= 1.0 && self.at_once <= 1.0, "{self:?}");
+        assert!(self.iterations <= 8, "{self:?}");
     }
 }
 
@@ -80,23 +98,11 @@ fn grid_within_the_bound_and_8_iterations() {
     // 10⁶ points in the release profile, as MATH §16 asks; fewer in the dev one.
     let n: u32 = if cfg!(debug_assertions) { 200 } else { 1000 };
     let mut record = Record::default();
+    let phases: Vec<f64> = (0..n).map(|j| -0.5 + f64::from(j) / f64::from(n)).collect();
     for i in 0..n {
-        let beta = 0.999 * f64::from(i) / f64::from(n - 1);
-        for j in 0..n {
-            let phase = -0.5 + f64::from(j) / f64::from(n);
-            record.take(phase, beta, solve(phase, beta, DEFAULT_MAX_ITERATIONS));
-        }
+        record.take(&phases, 0.999 * f64::from(i) / f64::from(n - 1));
     }
-    println!(
-        "grid of {}: worst residual {:.3} of the bound at (phase, beta) = {:?}; iterations at most {}, counts {:?}",
-        n * n,
-        record.ratio,
-        record.at,
-        record.iterations,
-        &record.counts[..=usize::try_from(record.iterations).expect("small")]
-    );
-    assert!(record.ratio <= 1.0, "{record:?}");
-    assert!(record.iterations <= 8, "{record:?}");
+    record.assert(&format!("grid of {}", n * n));
 }
 
 #[test]
@@ -117,18 +123,9 @@ fn near_the_cusp_within_the_bound_and_8_iterations() {
         1.0 - 2.0_f64.powi(-52),
         1.0,
     ] {
-        for &phase in &phases {
-            record.take(phase, beta, solve(phase, beta, DEFAULT_MAX_ITERATIONS));
-            record.take(-phase, beta, solve(-phase, beta, DEFAULT_MAX_ITERATIONS));
-        }
+        let negative: Vec<f64> = phases.iter().map(|phase| -phase).collect();
+        record.take(&phases, beta);
+        record.take(&negative, beta);
     }
-    println!(
-        "near the cusp: worst residual {:.3} of the bound at {:?}; iterations at most {}, counts {:?}",
-        record.ratio,
-        record.at,
-        record.iterations,
-        &record.counts[..=usize::try_from(record.iterations).expect("small")]
-    );
-    assert!(record.ratio <= 1.0, "{record:?}");
-    assert!(record.iterations <= 8, "{record:?}");
+    record.assert("near the cusp");
 }

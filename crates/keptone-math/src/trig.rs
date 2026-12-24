@@ -64,6 +64,30 @@ pub fn cos2pi(x: f64) -> f64 {
     if is_zero(value) { 0.0 } else { value }
 }
 
+/// sin 2πx and cos 2πx, x in turns, each within 1 ulp of the correctly rounded result,
+/// as [`sin2pi`] and [`cos2pi`], from one reduction and both kernels, which the quarter
+/// turn exchanges and signs without a branch.
+#[inline]
+#[must_use]
+pub fn sin_cos2pi(x: f64) -> (f64, f64) {
+    let r = x - x.round_ties_even();
+    let q = (4.0 * r).round_ties_even();
+    let t = r - 0.25 * q;
+    let (even, odd) = (sin_kernel(t), cos_kernel(t));
+    // q is −2, −1, 0, 1 or 2 quarter turns, ±2 one half turn.
+    let turned = q.abs() > 0.5 && q.abs() < 1.5;
+    let (sine, cosine) = if turned { (odd, even) } else { (even, odd) };
+    let sine = if q < -0.5 || q > 1.5 { -sine } else { sine };
+    let cosine = if q > 0.5 || q < -1.5 { -cosine } else { cosine };
+    let sine = if sine == 0.0 { 0.0_f64.copysign(x) } else { sine };
+    // Adding 0 takes −0 to 0 and leaves every other number as it is.
+    if x.is_finite() {
+        (sine, cosine + 0.0)
+    } else {
+        (f64::NAN, f64::NAN)
+    }
+}
+
 /// The quarter turn nearest to r = x − round(x), which takes q/4 with q in
 /// {−2, …, 2}; ±1/2 are one half turn.
 enum Quarter {
@@ -91,6 +115,16 @@ fn reduce(x: f64) -> (Quarter, f64) {
     (quarter, t)
 }
 
+/// sin 2πx and cos 2πx for x in [1/4, 1/2], as [`sin2pi`] and [`cos2pi`] give
+/// them but for the sign of a zero: x lies about a quarter turn or about a half.
+#[inline]
+pub(crate) fn past_a_quarter(x: f64) -> (f64, f64) {
+    let q = (4.0 * x).round_ties_even();
+    let t = x - 0.25 * q;
+    let (sine, cosine) = (sin_kernel(t), cos_kernel(t));
+    if q < 1.5 { (cosine, -sine) } else { (-sine, -cosine) }
+}
+
 /// Whether v is +0 or −0.
 fn is_zero(v: f64) -> bool {
     v.to_bits() << 1 == 0
@@ -107,7 +141,7 @@ fn is_zero(v: f64) -> bool {
 /// and the relative error is below 1.46u; the polynomial's own bound, 7.05 ·
 /// 10⁻²⁰ relative, is below 0.001u.
 #[inline]
-fn sin_kernel(t: f64) -> f64 {
+pub(crate) fn sin_kernel(t: f64) -> f64 {
     let t2 = t * t;
     let mut tail = SIN_2PI_15;
     for c in [SIN_2PI_13, SIN_2PI_11, SIN_2PI_9, SIN_2PI_7, SIN_2PI_5, SIN_2PI_3] {
@@ -129,7 +163,7 @@ fn sin_kernel(t: f64) -> f64 {
 /// relative error below 0.85u; the polynomial's own bound is 5.09 · 10⁻²⁰
 /// relative to cos 2πt − 1.
 #[inline]
-fn cos_kernel(t: f64) -> f64 {
+pub(crate) fn cos_kernel(t: f64) -> f64 {
     let (t2, t2_lo) = two_product(t, t);
     let mut tail = COS_2PI_16;
     for c in [COS_2PI_14, COS_2PI_12, COS_2PI_10, COS_2PI_8, COS_2PI_6, COS_2PI_4] {

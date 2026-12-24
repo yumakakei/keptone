@@ -120,7 +120,7 @@ fn power_of_two(k: i64) -> f64 {
 /// on: error ≤ 0.86 ulp; the polynomial's own bound, 9.31 · 10⁻²⁰ absolute, is
 /// below 0.001u.
 #[inline]
-fn exp2_kernel(r: f64) -> f64 {
+pub(crate) fn exp2_kernel(r: f64) -> f64 {
     let mut tail = EXP2_12;
     for c in [
         EXP2_11, EXP2_10, EXP2_9, EXP2_8, EXP2_7, EXP2_6, EXP2_5, EXP2_4, EXP2_3, EXP2_2,

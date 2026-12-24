@@ -14,7 +14,8 @@
 //! engine and the tools take in place of the system's libm:
 //!
 //! - [`sin2pi`] and [`cos2pi`], the sine and cosine of a phase in turns, within
-//!   1 ulp of the correctly rounded result;
+//!   1 ulp of the correctly rounded result, and [`sin_cos2pi`], both from one
+//!   reduction;
 //! - [`sinc`], within 2 ulp, and its derivative [`sinc_prime`], within 2 ulp
 //!   where |u| < 1/2 and within an absolute 9 · 2⁻⁵³ elsewhere;
 //! - [`exp2`], the exponential of base 2, and [`exp2m1`], 2^z − 1 without the
@@ -48,7 +49,9 @@
 //! bounds of their rounding and of those left out, its design and its response,
 //! and the rule by which `auto` takes it, in [`droop`]; the band-limited
 //! residuals of a discontinuity, alone and under Hann's window at every sample
-//! within a reach of it (MATH §10.10, §12.8), in [`bandlimited`]; and the
+//! within a reach of it (MATH §10.10, §12.8), in [`bandlimited`]; the sine, the
+//! exponential and the solver of Kepler's equation at many values at once, within the
+//! bounds of the functions of one value (§12), in [`lanes`]; and the
 //! lesser and the greater of two numbers with −0 below +0, which every crate
 //! takes in place of `f64::min` and `f64::max`, in [`MinMax`].
 //!
@@ -79,6 +82,7 @@ pub mod halfband;
 pub mod kaiser;
 pub mod kapteyn;
 pub mod kepler;
+pub mod lanes;
 mod logarithm;
 pub mod minmax;
 mod products;
@@ -90,4 +94,4 @@ pub use exponential::{exp2, exp2m1};
 pub use logarithm::{log2, log2p1};
 pub use minmax::MinMax;
 pub use sinc::{sinc, sinc_prime};
-pub use trig::{cos2pi, sin2pi};
+pub use trig::{cos2pi, sin_cos2pi, sin2pi};

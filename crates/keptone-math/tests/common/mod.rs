@@ -6,8 +6,8 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! What the tests of keptone-math share: a random source and the measure of an
-//! error in ulp.
+//! What the tests of keptone-math share: a random source, the measure of an error in
+//! ulp, and that of a solution of Kepler's equation by its residual.
 
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
 
@@ -128,6 +128,17 @@ pub fn sin2pi_dd(x: f64) -> Dd {
     } else {
         series(theta, 1)
     }
+}
+
+/// |Θ − β sin Θ − Φ| for Θ = 2πτ and Φ = 2πr, r the phase reduced, in
+/// double-double, against 4u max(1, |Φ|), u = 2⁻⁵³: the ratio of the two.
+pub fn residual_ratio(phase: f64, beta: f64, turns: f64) -> f64 {
+    let r = phase - phase.round_ties_even();
+    let gap = Dd(turns, 0.0).add(Dd(-r, 0.0));
+    let value = TWO_PI.mul(gap).add(Dd(beta, 0.0).mul(sin2pi_dd(turns)).neg());
+    let mean = core::f64::consts::TAU * r.abs();
+    let bound = 2.0 * f64::EPSILON * if mean > 1.0 { mean } else { 1.0 };
+    value.value().abs() / bound
 }
 
 /// Σ (−1)ᵏ θ^(2k+first)/(2k+first)!: the cosine for first = 0, the sine for 1.

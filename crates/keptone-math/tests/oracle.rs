@@ -9,7 +9,9 @@
 //! sin2pi, cos2pi, exp2, exp2m1, log2 and log2p1 against CORE-MATH's correctly
 //! rounded `cr_sinpi`, `cr_cospi`, `cr_exp2`, `cr_exp2m1`, `cr_log2` and
 //! `cr_log2p1` (docs/MATH.md §16: within 1 ulp, on 10⁸ random inputs and the
-//! special points).
+//! special points), in every form that computes them: at one value, both of the
+//! sine and the cosine from one reduction, and at many values at once
+//! ([`keptone_math::lanes`]), on slices of every length up to 100.
 //!
 //! The oracle is a C program, `tests/oracle/core_math_oracle.c`, that the test
 //! compiles with Clang (`KEPTONE_CLANG`, else `clang` on PATH) and the six
@@ -33,13 +35,20 @@ use std::thread;
 use common::{SplitMix64, ulp_error};
 use core::f64::consts::SQRT_2;
 
-use keptone_math::{cos2pi, exp2, exp2m1, log2, log2p1, sin2pi};
+use keptone_math::{cos2pi, exp2, exp2m1, lanes, log2, log2p1, sin_cos2pi, sin2pi};
 
-/// What one comparison takes: the oracle's function, ours, the argument the
-/// oracle is given for an input, the random inputs and the special points.
+/// A form of a function of ours: at one value, or at each value of a slice in its place.
+#[derive(Debug, Clone, Copy)]
+enum Form {
+    One(fn(f64) -> f64),
+    Many(fn(&mut [f64])),
+}
+
+/// What one comparison takes: the oracle's function, our forms of it by their names, the
+/// argument the oracle is given for an input, the random inputs and the special points.
 struct Case {
     oracle: &'static str,
-    ours: fn(f64) -> f64,
+    ours: &'static [(&'static str, Form)],
     argument: fn(f64) -> f64,
     random: fn(&mut SplitMix64) -> f64,
     specials: fn() -> Vec<f64>,
@@ -57,80 +66,80 @@ struct Worst {
 
 #[test]
 fn sin2pi_against_core_math() {
-    let worst = compare(&Case {
+    compare(&Case {
         oracle: "sinpi",
-        ours: sin2pi,
+        ours: &[
+            ("sin2pi", Form::One(sin2pi)),
+            ("lanes::sin2pi", Form::Many(lanes::sin2pi)),
+        ],
         argument: |x| 2.0 * x,
         random: turns,
         specials: turn_specials,
         seed: 0x5149_6e32_7069,
     });
-    assert!(worst.ulp <= 1.0, "sin2pi: {worst:?}");
 }
 
 #[test]
 fn cos2pi_against_core_math() {
-    let worst = compare(&Case {
+    compare(&Case {
         oracle: "cospi",
-        ours: cos2pi,
+        ours: &[
+            ("cos2pi", Form::One(cos2pi)),
+            ("sin_cos2pi", Form::One(|x| sin_cos2pi(x).1)),
+        ],
         argument: |x| 2.0 * x,
         random: turns,
         specials: turn_specials,
         seed: 0x636f_7332_7069,
     });
-    assert!(worst.ulp <= 1.0, "cos2pi: {worst:?}");
 }
 
 #[test]
 fn exp2_against_core_math() {
-    let worst = compare(&Case {
+    compare(&Case {
         oracle: "exp2",
-        ours: exp2,
+        ours: &[("exp2", Form::One(exp2)), ("lanes::exp2", Form::Many(lanes::exp2))],
         argument: |z| z,
         random: exponents,
         specials: exponent_specials,
         seed: 0x6578_7032,
     });
-    assert!(worst.ulp <= 1.0, "exp2: {worst:?}");
 }
 
 #[test]
 fn exp2m1_against_core_math() {
-    let worst = compare(&Case {
+    compare(&Case {
         oracle: "exp2m1",
-        ours: exp2m1,
+        ours: &[("exp2m1", Form::One(exp2m1))],
         argument: |z| z,
         random: exponents_minus_one,
         specials: exponent_minus_one_specials,
         seed: 0x6578_7032_6d31,
     });
-    assert!(worst.ulp <= 1.0, "exp2m1: {worst:?}");
 }
 
 #[test]
 fn log2_against_core_math() {
-    let worst = compare(&Case {
+    compare(&Case {
         oracle: "log2",
-        ours: log2,
+        ours: &[("log2", Form::One(log2))],
         argument: |x| x,
         random: positives,
         specials: logarithm_specials,
         seed: 0x6c6f_6732,
     });
-    assert!(worst.ulp <= 1.0, "log2: {worst:?}");
 }
 
 #[test]
 fn log2p1_against_core_math() {
-    let worst = compare(&Case {
+    compare(&Case {
         oracle: "log2p1",
-        ours: log2p1,
+        ours: &[("log2p1", Form::One(log2p1))],
         argument: |x| x,
         random: above_minus_one,
         specials: log2p1_specials,
         seed: 0x6c6f_6732_7031,
     });
-    assert!(worst.ulp <= 1.0, "log2p1: {worst:?}");
 }
 
 /// Random phases in turns: a half of them uniform on (−1, 1); a quarter
@@ -363,9 +372,11 @@ fn inputs(case: &Case) -> impl Iterator<Item = f64> + use<> {
         .chain((0..count()).map(move |_| random(&mut rng)))
 }
 
-/// Every input through ours and the oracle, the worst error kept; a
-/// difference in a zero's sign, an infinity or a NaN fails at once.
-fn compare(case: &Case) -> Worst {
+/// Every input through our forms and the oracle, each form's worst error at most 1 ulp; a
+/// difference in a zero's sign, an infinity or a NaN fails at once. The inputs come in
+/// slices of random lengths, up to 100, so that a form at many values has each kind of
+/// value at every place of its vectors.
+fn compare(case: &Case) {
     let mut child = Command::new(oracle())
         .arg(case.oracle)
         .stdin(Stdio::piped())
@@ -382,40 +393,66 @@ fn compare(case: &Case) -> Worst {
         }
     });
     let mut results = BufReader::with_capacity(1 << 20, child.stdout.take().expect("its output"));
-    let mut worst = Worst::default();
-    let mut buffer = [0_u8; 8];
-    for x in inputs(case) {
-        results.read_exact(&mut buffer).expect("the oracle answers");
-        let reference = f64::from_ne_bytes(buffer);
-        let ours = (case.ours)(x);
-        if reference.is_nan() || ours.is_nan() || reference.is_infinite() || reference == 0.0 {
-            assert!(
-                ours.to_bits() == reference.to_bits() || (ours.is_nan() && reference.is_nan()),
-                "{}({x:e}) = {ours:e}, correctly rounded {reference:e}",
-                case.oracle
-            );
-            continue;
+    let mut worst: Vec<Worst> = case.ours.iter().map(|_| Worst::default()).collect();
+    let mut lengths = SplitMix64(!case.seed);
+    let mut left = inputs(case);
+    let (mut given, mut references, mut ours) = (Vec::new(), Vec::new(), Vec::new());
+    loop {
+        given.clear();
+        let length = usize::try_from(1 + lengths.below(100)).expect("a short slice");
+        given.extend(left.by_ref().take(length));
+        if given.is_empty() {
+            break;
         }
-        let error = ulp_error(ours, reference);
-        if error > 0.0 {
-            worst.not_correctly_rounded += 1;
+        references.clear();
+        for _ in &given {
+            let mut buffer = [0_u8; 8];
+            results.read_exact(&mut buffer).expect("the oracle answers");
+            references.push(f64::from_ne_bytes(buffer));
         }
-        if error > worst.ulp {
-            worst.ulp = error;
-            worst.input = x;
+        for ((name, form), worst) in case.ours.iter().zip(&mut worst) {
+            ours.clone_from(&given);
+            match form {
+                Form::One(function) => ours.iter_mut().for_each(|x| *x = function(*x)),
+                Form::Many(function) => function(&mut ours),
+            }
+            for ((&x, &ours), &reference) in given.iter().zip(&ours).zip(&references) {
+                worst.take(name, x, ours, reference);
+            }
         }
     }
     writer.join().expect("the writer finishes");
     assert!(child.wait().expect("the oracle ends").success(), "the oracle failed");
-    println!(
-        "{}: worst {:.4} ulp at {:e}; {} of {} random inputs and the special points not correctly rounded",
-        case.oracle,
-        worst.ulp,
-        worst.input,
-        worst.not_correctly_rounded,
-        count()
-    );
-    worst
+    for ((name, _), worst) in case.ours.iter().zip(&worst) {
+        println!(
+            "{name}: worst {:.4} ulp at {:e}; {} of {} random inputs and the special points not correctly rounded",
+            worst.ulp,
+            worst.input,
+            worst.not_correctly_rounded,
+            count()
+        );
+        assert!(worst.ulp <= 1.0, "{name}: {worst:?}");
+    }
+}
+
+impl Worst {
+    /// Takes a result of ours at an input beside the correctly rounded one.
+    fn take(&mut self, name: &str, x: f64, ours: f64, reference: f64) {
+        if reference.is_nan() || ours.is_nan() || reference.is_infinite() || reference == 0.0 {
+            assert!(
+                ours.to_bits() == reference.to_bits() || (ours.is_nan() && reference.is_nan()),
+                "{name}({x:e}) = {ours:e}, correctly rounded {reference:e}"
+            );
+            return;
+        }
+        let error = ulp_error(ours, reference);
+        if error > 0.0 {
+            self.not_correctly_rounded += 1;
+        }
+        if error > self.ulp {
+            (self.ulp, self.input) = (error, x);
+        }
+    }
 }
 
 /// The oracle, compiled once for the test process: the filter as the project's

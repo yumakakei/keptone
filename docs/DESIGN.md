@@ -359,7 +359,7 @@ The floating-point environment is never changed (MATH §0.2). Subnormals are avo
 
 ### 10.2 Forms
 
-Every kernel has a **portable form** in plain Rust: the reference, written so the compiler can vectorise it (fixed chunks, lanes as independent sums). A form in assembly is added only with a measurement showing the portable form is slower, recorded in the kernel's comment (rates, processor, clock), as kiral does. It is held to the kernel's contract against the high-precision references that the portable form is held to (MATH §0.2), at every level of the processor, and under Intel SDE for levels no runner has (`ci/emulated.sh`).
+Every kernel has a **portable form** in plain Rust: the reference, written so the compiler can vectorise it (fixed chunks, lanes as independent sums). The functions that the engine takes at many values at once have theirs in `keptone_math::lanes`, without a branch on a value, each held to the contract of the function of one value (MATH §12). A form in assembly is added only with a measurement showing the portable form is slower, recorded in the kernel's comment (rates, processor, clock), as kiral does. It is held to the kernel's contract against the high-precision references that the portable form is held to (MATH §0.2), at every level of the processor, and under Intel SDE for levels no runner has (`ci/emulated.sh`).
 
 ### 10.3 How assembly is written
 
