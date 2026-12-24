@@ -37,7 +37,7 @@ Milestones M0 to M4 of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are done
 - **M3**, `keptone-engine`: the laws of pitch and phase, level, the operator and pitch envelopes, the LFO, the controllers, the portamento and feedback; voices; and the parts that take notes into them, poly or mono, and new patches while they play. Each law is tested against its exact value, and the voices' control values and output likewise at four sample rates, on each of the CI's systems.
 - **M4**, antialiasing: the engine runs at twice the host's rate by default, or at any power of two of it, and decimates each part's output; it band-limits every jump of a voice's output, of its slope or of its curvature that it finds; and an operator that only modulates itself takes a form free of aliasing where its loop gain allows. `keptone-tools alias` measures a render against a reference at 64 times the host's rate or more, and the CI checks every day that the metric of none of 56 renders of conformance patches has risen by more than 0.01 dB over its baseline, and that each patch's spectra at four sample rates agree within their bounds. Antiderivative antialiasing is written and tested as well, but the engine refuses it for now: it leaves a note further from the ideal than point samples wherever a modulator bends an operator's phase within a sample (DESIGN §15).
 
-M5 comes next: the plugin, a processor that knows no plugin format and its CLAP plugin, with the engine made real-time (DESIGN §16).
+M5 is under way: the plugin, a processor that knows no plugin format and its CLAP plugin, with the engine made real-time (DESIGN §16).
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |

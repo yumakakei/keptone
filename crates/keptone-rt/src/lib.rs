@@ -6,16 +6,44 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The queues between the audio thread and the main thread.
+//! The queues between the audio thread and the main thread (docs/DESIGN.md §5).
 //!
-//! A bounded ring of one producer and one consumer, which carries commands,
-//! prepared objects, messages and the objects that go back to be freed, and a
-//! mailbox in which the latest value wins (docs/DESIGN.md §5). Ownership only
-//! moves through them; nothing is shared and mutable. Their slots are `Mutex`es
-//! allocated beforehand, and atomics say which slots are whose, so that the two
-//! sides never reach for the same one: `try_lock`, by which alone the audio
-//! thread takes a slot, never fails, waits or calls the system.
+//! [`ring`] makes a bounded ring of one producer and one consumer, which carries
+//! commands, prepared objects, messages and the objects that go back to be freed, each
+//! value in the order in which it was sent; and [`mailbox`] a mailbox that keeps the latest
+//! of what its writer leaves in it alone, so that nothing is lost where its reader seldom
+//! looks. Ownership only moves through them; nothing is shared and mutable.
 //!
-//! Nothing is here yet: the crate is filled in milestone M5 (docs/DESIGN.md
-//! §16).
+//! They need no `unsafe`. Their slots are `Mutex`es, allocated beforehand, and atomics say
+//! which slots are whose, so that the two sides never reach for the same one: `try_lock`,
+//! by which alone either side takes a slot, never fails, waits or calls the system. Were it
+//! to fail, a ring's slot would count as full, or as empty, and a mailbox would stay as it
+//! is. Each slot is locked once as a queue is made, on the thread that makes it, since a
+//! system's `Mutex` may take what it needs from the system at its first use.
 #![forbid(unsafe_code)]
+
+use std::sync::{Mutex, MutexGuard, TryLockError};
+
+mod mailbox;
+mod ring;
+
+pub use mailbox::{Reader, Writer, mailbox};
+pub use ring::{Receiver, Sender, ring};
+
+/// A slot's content, for the side whose slot it is: none where the other side holds it,
+/// which the queues' counts leave no way to. What a panic left in it, as a test's may, is its
+/// content still.
+fn open<T>(slot: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match slot.try_lock() {
+        Ok(content) => Some(content),
+        Err(TryLockError::Poisoned(content)) => Some(content.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Has each slot take from the system what a `Mutex` takes at its first use.
+fn settle<T>(slots: &[Mutex<T>]) {
+    for slot in slots {
+        drop(open(slot));
+    }
+}
