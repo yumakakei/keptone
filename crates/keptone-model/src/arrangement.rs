@@ -21,7 +21,7 @@ use core::fmt;
 use crate::dx7ii::{self, Index, PlayMode};
 use crate::function::{Function, FunctionParameter};
 use crate::part::{KeyFilter, NoteLimit, NoteShift, Part};
-use crate::performance::{self, KeyAssign, PackedKeys, SensitivityScale, SingleKeys, VoiceSelect};
+use crate::performance::{self, KeyAssign, PackedKeys, SingleKeys, VoiceSelect};
 use crate::system::{Block, MasterTune, ProgramSelect, System};
 use crate::syx::{
     Export, FamilyPerformance, FamilySetup, Instrument, KeptPerformance, KeptSetup, PerformanceForm, SetupForm,
@@ -320,13 +320,13 @@ impl Arrangement {
 
     /// What it gives each of `count` parts, from the first on, as many as it has.
     #[must_use]
-    pub fn given(&self, count: usize, scale: SensitivityScale) -> [Option<Given>; MOST] {
+    pub fn given(&self, count: usize) -> [Option<Given>; MOST] {
         let mut given = [const { None }; MOST];
         let parts = given.iter_mut().take(count);
         match self.performance.read() {
             FamilyPerformance::Dx1(performance) => {
                 for (given, side) in parts.zip(sides(&performance, count)) {
-                    *given = Some(self.of_side(&performance, side, scale));
+                    *given = Some(self.of_side(&performance, side));
                 }
             }
             FamilyPerformance::Dx7ii(performance) => {
@@ -344,7 +344,7 @@ impl Arrangement {
     }
 
     /// What a side of a performance of the DX1's format gives a part.
-    fn of_side(&self, performance: &performance::Performance, side: VoiceSelect, scale: SensitivityScale) -> Given {
+    fn of_side(&self, performance: &performance::Performance, side: VoiceSelect) -> Given {
         let of_the_tx7 = is_of_the_tx7(self.performance.form(), performance);
         let from = &performance.sides[usize::from(side.step())];
         let split = LOWEST_SPLIT + performance.split_point.get();
@@ -366,7 +366,7 @@ impl Arrangement {
             },
             note_limit: None,
             alternate: false,
-            function: Some(from.function(scale)),
+            function: Some(from.function()),
             voice: self
                 .place
                 .filter(|_| of_the_tx7)
@@ -450,8 +450,8 @@ impl Arrangement {
     /// is given each part of the performance's, with its number, from 0, and the place of its
     /// voice in the memory of voices: where the memory has one there, its patch is to be the
     /// part's, and the place its `program`, which is none until then.
-    pub fn lay(&self, parts: &mut [Part], scale: SensitivityScale, mut voice: impl FnMut(&mut Part, usize, usize)) {
-        let given = self.given(parts.len(), scale);
+    pub fn lay(&self, parts: &mut [Part], mut voice: impl FnMut(&mut Part, usize, usize)) {
+        let given = self.given(parts.len());
         for (number, part) in parts.iter_mut().enumerate() {
             match of_part(&given, number) {
                 Some(given) => {
@@ -479,20 +479,19 @@ impl Arrangement {
         &self,
         parts: &[Part],
         system: &System,
-        scale: SensitivityScale,
         export: Export,
         mut lost: impl FnMut(Option<usize>, Lost),
     ) -> Self {
-        let voices = self.voices(parts, scale);
-        let back = self.written(parts, &voices, system, scale, export);
-        back.tell_lost(parts, &voices, scale, |part, what| lost(Some(part), what));
+        let voices = self.voices(parts);
+        let back = self.written(parts, &voices, system, export);
+        back.tell_lost(parts, &voices, |part, what| lost(Some(part), what));
         back.tell_lost_system(system, |what| lost(None, what));
         back
     }
 
     /// The places of the voices that the parts have.
-    fn voices(&self, parts: &[Part], scale: SensitivityScale) -> Voices {
-        let given = self.given(parts.len(), scale);
+    fn voices(&self, parts: &[Part]) -> Voices {
+        let given = self.given(parts.len());
         std::array::from_fn(|number| {
             let selected = parts.get(number)?.program;
             selected.or_else(|| of_part(&given, number).map(|given| given.voice))
@@ -501,28 +500,21 @@ impl Arrangement {
 
     /// The same data with what the parts and Keptone's own set-up have otherwise written in its
     /// place.
-    fn written(
-        &self,
-        parts: &[Part],
-        voices: &Voices,
-        system: &System,
-        scale: SensitivityScale,
-        export: Export,
-    ) -> Self {
+    fn written(&self, parts: &[Part], voices: &Voices, system: &System, export: Export) -> Self {
         let mut written = *self;
-        written.write(parts, voices, scale, export);
+        written.write(parts, voices, export);
         if self.is_of_the_tx7() && !written.is_of_the_tx7() {
             // The TX7 has no name for something that has been written.
             written = self.for_the_dx1();
-            written.write(parts, voices, scale, export);
+            written.write(parts, voices, export);
         }
         written.write_system(system, export);
         written
     }
 
     /// Writes what the parts have otherwise than they are given it.
-    fn write(&mut self, parts: &[Part], voices: &Voices, scale: SensitivityScale, export: Export) {
-        let given = self.given(parts.len(), scale);
+    fn write(&mut self, parts: &[Part], voices: &Voices, export: Export) {
+        let given = self.given(parts.len());
         match self.performance.read() {
             FamilyPerformance::Dx1(performance) => self.write_sides(&performance, parts, &given, voices, export),
             FamilyPerformance::Dx7ii(performance) => {
@@ -531,7 +523,7 @@ impl Arrangement {
                     self.write_voice(pair, voice, numbers, export);
                 }
                 let mode = self.write_mode(performance.play_mode, parts, &given);
-                self.write_channels(mode, parts, &self.given(parts.len(), scale));
+                self.write_channels(mode, parts, &self.given(parts.len()));
             }
             FamilyPerformance::Tx802(performance) => {
                 self.write_instruments(&performance, parts, &given, voices, export);
@@ -728,8 +720,8 @@ impl Arrangement {
     }
 
     /// Tells of what the parts have and these data do not say.
-    fn tell_lost(&self, parts: &[Part], voices: &Voices, scale: SensitivityScale, mut lost: impl FnMut(usize, Lost)) {
-        let given = self.given(parts.len(), scale);
+    fn tell_lost(&self, parts: &[Part], voices: &Voices, mut lost: impl FnMut(usize, Lost)) {
+        let given = self.given(parts.len());
         for (number, part) in parts.iter().enumerate() {
             let given = of_part(&given, number);
             if part.on != given.is_some_and(|given| given.on) {
@@ -770,12 +762,11 @@ impl Arrangement {
         &self,
         parts: &[Part],
         system: &System,
-        scale: SensitivityScale,
         export: Export,
         change: impl Fn(&mut Self) -> bool,
     ) -> Option<(Self, Difference)> {
-        let voices = self.voices(parts, scale);
-        let mut before = self.written(parts, &voices, system, scale, export);
+        let voices = self.voices(parts);
+        let mut before = self.written(parts, &voices, system, export);
         let mut after = before;
         if !change(&mut after) {
             return None;
@@ -786,7 +777,7 @@ impl Arrangement {
             after = before;
             change(&mut after);
         }
-        let given = [&before, &after].map(|data| data.given(parts.len(), scale));
+        let given = [&before, &after].map(|data| data.given(parts.len()));
         let difference = Difference {
             given,
             key_filter: [&before, &after].map(Self::key_filter),

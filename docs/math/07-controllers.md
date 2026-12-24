@@ -78,12 +78,12 @@ so that $`d(t) = ((1 + 4d_0)\,\mathrm{e}^{-4\kappa t} - 1)/4`$: the glide slows 
 
 ### 7.4 Performances of the DX1 and the TX7
 
-A performance of the DX1 or the TX7 gives each side, A and B, the function data of §7.1 and §7.3, but with each controller's sensitivity $`s`$ from 0 to 15 where the DX7's range $`r`$ runs from 0 to 99 [TX7-MANUAL] (DESIGN §11.2). With `syx.performance_sensitivity = linear`, the default, the range is in proportion:
+A performance of the DX1 or the TX7 gives each side, A and B, the function data of §7.1 and §7.3, but with each controller's sensitivity $`s`$ from 0 to 15 where the DX7's range $`r`$ runs from 0 to 99 [TX7-MANUAL] (DESIGN §11.2). The range is in proportion:
 
 ```math
 r = \frac{99s}{15}
 ```
 
-so that 15 gives 99 and the steps between give values between the range's steps. With `firmware`, it is $`r = \lfloor 53s/8\rfloor`$, as the DX7's firmware computes it, the high byte of $`8 \cdot 212s`$: 0, 6, 13, 19, 26, 33, 39, 46, 53, 59, 66, 72, 79, 86, 92, 99 [AJXS-ROM]. A range written as a sensitivity is $`15r/99`$, which a dump rounds to a step as `syx.export_rounding` says; under either scale, a range given by a step comes back to that step when rounded to the nearest; rounded down, ten of the firmware's sixteen do not, those of 1, 2, 3, 4, 6, 7, 9, 11, 12 and 14.
+so that 15 gives 99 and the steps between give values between the range's steps, where the DX7's firmware takes $`\lfloor 53s/8\rfloor`$, up to 0.8 below it [AJXS-ROM]. A range written as a sensitivity is $`15r/99`$, which a dump rounds to the nearest step, so that a range that a step gave comes back to it.
 
 Previous: [6. LFO](06-lfo.md) · Next: [8. Operators and algorithms](08-algorithms.md)

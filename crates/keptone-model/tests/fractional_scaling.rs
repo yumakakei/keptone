@@ -21,14 +21,12 @@
 
 mod common;
 
-use common::{
-    SplitMix64, checksum, clamping, keeping, random_scaling_bytes, scaling_bytes, universal, universal_groups,
-};
+use common::{SplitMix64, checksum, random_scaling_bytes, scaling_bytes, universal, universal_groups};
 use keptone_model::dx7ii::{FractionalScaling, Offset, ScalingParameter};
 use keptone_model::syx::{
-    self, Change, Channel, Content, Error, Finding, Options, OutOfRange, ParameterChange, ScalingStep, Sysex,
+    self, Change, Channel, Content, Error, Export, Finding, Options, OutOfRange, ParameterChange, ScalingStep, Sysex,
 };
-use keptone_model::voice::{Rounding, Value};
+use keptone_model::voice::Value;
 
 /// The options that refuse whatever a valid dump does not hold.
 const STRICT: Options = Options {
@@ -85,7 +83,7 @@ fn scalings_of(message: &[u8], options: Options) -> (Vec<FractionalScaling>, Vec
 /// The 246 bytes of a fractional scaling, in the order of its dump.
 fn bytes_of(scaling: &FractionalScaling) -> Vec<u8> {
     ScalingParameter::all()
-        .map(|parameter| scaling.step(parameter, Rounding::Nearest))
+        .map(|parameter| scaling.step(parameter))
         .collect()
 }
 
@@ -114,7 +112,7 @@ fn each_byte_lands_in_its_place() {
     );
     assert_eq!(bytes_of(&scaling), bytes);
     // OP4's offset, at 82, and its 18th group, at 100.
-    assert_eq!(scaling.operators[3].offset.byte(Rounding::Nearest), bytes[82]);
+    assert_eq!(scaling.operators[3].offset.byte(), bytes[82]);
     assert_eq!(scaling.operators[3].levels[17].get(), f64::from(bytes[100]));
 }
 
@@ -128,7 +126,7 @@ fn dumps_come_back_byte_for_byte() {
         let (scaling, findings) = scaling_of(&message, STRICT);
         assert_eq!(findings, []);
         assert_eq!(bytes_of(&scaling), bytes);
-        let written = syx::write_fractional_scaling(&scaling, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_fractional_scaling(&scaling, channel(on));
         assert_eq!(written, (message, Vec::new()));
     }
     // A cartridge's of 32, the DX7II's, of 64, as many as the DX7s's holds,
@@ -143,7 +141,7 @@ fn dumps_come_back_byte_for_byte() {
         for (scaling, bytes) in scalings.iter().zip(&bytes) {
             assert_eq!(bytes_of(scaling), *bytes);
         }
-        let written = syx::write_fractional_scalings(&scalings, channel(count % 16), keeping(Rounding::Nearest));
+        let written = syx::write_fractional_scalings(&scalings, channel(count % 16));
         assert_eq!(written, (message, Vec::new()));
     }
 }
@@ -162,10 +160,7 @@ fn offsets_in_twos_complement() {
     for (byte, offset) in offsets {
         assert_eq!(Offset::of_byte(byte).get(), offset);
         let offset = Offset::new(offset).expect("an offset");
-        assert_eq!(
-            (offset.byte(Rounding::Nearest), offset.byte(Rounding::Floor)),
-            (byte, byte)
-        );
+        assert_eq!(offset.byte(), byte);
     }
     // OP6's offset at 0xFF and OP1's at 0x80, in a dump.
     let mut bytes = [0; 246];
@@ -185,25 +180,20 @@ fn offsets_between_the_integers() {
     }
     assert!(Offset::new(f64::NAN).is_none() && Offset::new(f64::INFINITY).is_none());
     assert_eq!(Offset::new(-0.0).map(|offset| offset.get().to_bits()), Some(0));
-    // Rounded to a byte as syx.export_rounding says, halfway to the even:
-    // −0.5 to 0 or down to −1, −1.5 to −2 either way, +126.5 to +126.
-    // Beyond the scale, its nearer end.
-    for (value, nearest, floor) in [
-        (-0.5, 0x00, 0xff),
-        (-1.5, 0xfe, 0xfe),
-        (126.5, 0x7e, 0x7e),
-        (-127.25, 0x81, 0x80),
-        (127.5, 0x7f, 0x7f),
-        (1e300, 0x7f, 0x7f),
-        (-128.5, 0x80, 0x80),
-        (-f64::MAX, 0x80, 0x80),
+    // Written as the nearest integer, halfway to the even one: −0.5 as 0, −1.5
+    // as −2, +126.5 as +126. Beyond the scale, its nearer end.
+    for (value, nearest) in [
+        (-0.5, 0x00),
+        (-1.5, 0xfe),
+        (126.5, 0x7e),
+        (-127.25, 0x81),
+        (127.5, 0x7f),
+        (1e300, 0x7f),
+        (-128.5, 0x80),
+        (-f64::MAX, 0x80),
     ] {
         let offset = Offset::new(value).expect("an offset");
-        assert_eq!(
-            (offset.byte(Rounding::Nearest), offset.byte(Rounding::Floor)),
-            (nearest, floor),
-            "{value}"
-        );
+        assert_eq!(offset.byte(), nearest, "{value}");
     }
     // In a dump, rounded and reported, as a level is.
     let mut scaling = scaling_of(&universal(0, EDIT, &scaling_bytes(&[0; 246])), STRICT).0;
@@ -213,11 +203,9 @@ fn offsets_between_the_integers() {
     scaling.operators[1].offset = Offset::new(128.0).expect("an offset");
     assert!(!scaling.is_step(parameter(164)));
     scaling.operators[1].offset = Offset::ZERO;
-    for (rounding, halves) in [(Rounding::Nearest, [0x30, 0x30]), (Rounding::Floor, [0x3f, 0x3f])] {
-        let (written, rounded) = syx::write_fractional_scaling(&scaling, channel(0), keeping(rounding));
-        assert_eq!(rounded, [parameter(205)]);
-        assert_eq!(written[16 + 410..16 + 412], halves);
-    }
+    let (written, rounded) = syx::write_fractional_scaling(&scaling, channel(0));
+    assert_eq!(rounded, [parameter(205)]);
+    assert_eq!(written[16 + 410..16 + 412], [0x30, 0x30]);
 }
 
 #[test]
@@ -277,7 +265,7 @@ fn names_groups_and_lengths() {
     ] {
         assert_eq!(syx::decode(&message, CLAMP), Err(Error::Length));
     }
-    let (written, _) = syx::write_fractional_scalings(&[], channel(0), keeping(Rounding::Nearest));
+    let (written, _) = syx::write_fractional_scalings(&[], channel(0));
     assert_eq!(written, [0xf0, 0x43, 0x00, 0x7e, 0xf7]);
 }
 
@@ -319,7 +307,7 @@ fn a_cartridge_of_any_number_is_read_whole_and_written_64_to_a_message() {
     let (mut scalings, _) = scalings_of(&universal_groups(1, CARTRIDGE, &groups), STRICT);
     let between = scalings[300].operators[2].levels[7].get() + 0.25;
     scalings[300].operators[2].levels[7] = Value::new(between).expect("a level");
-    let (written, rounded) = syx::write_fractional_scalings(&scalings, channel(1), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_fractional_scalings(&scalings, channel(1));
     let [(300, parameter)] = rounded[..] else {
         panic!("rounded: {rounded:?}");
     };
@@ -404,15 +392,10 @@ fn parameters_and_values_between_steps() {
         STRICT,
     );
     scaling.operators[0].levels[39] = Value::new(100.5).expect("a level");
-    for (rounding, step) in [(Rounding::Nearest, 100), (Rounding::Floor, 100)] {
-        let (written, rounded) = syx::write_fractional_scaling(&scaling, channel(0), keeping(rounding));
-        assert_eq!(rounded, [parameter(245)]);
-        assert_eq!(written[16 + 490..16 + 492], [0x36, 0x34]);
-        assert_eq!(
-            ScalingStep::of(&scaling, parameter(245), keeping(rounding)).step(),
-            step
-        );
-    }
+    let (written, rounded) = syx::write_fractional_scaling(&scaling, channel(0));
+    assert_eq!(rounded, [parameter(245)]);
+    assert_eq!(written[16 + 490..16 + 492], [0x36, 0x34]);
+    assert_eq!(ScalingStep::of(&scaling, parameter(245), Export::Keep).step(), 100);
     assert!(scaling.is_step(parameter(0)) && !scaling.is_step(parameter(245)));
 }
 
@@ -426,30 +409,25 @@ fn levels_beyond_their_scale() {
     scaling.operators[2].levels[0] = Value::new(1e300).expect("a level");
     scaling.operators[2].levels[1] = Value::new(-f64::MAX).expect("a level");
     // OP3's groups 1 and 2 are parameters 124 and 125.
-    for rounding in [Rounding::Nearest, Rounding::Floor] {
-        for (export, above) in [(keeping(rounding), 16383), (clamping(rounding), 255)] {
-            let (written, rounded) = syx::write_fractional_scaling(&scaling, channel(0), export);
-            assert!(matches!(written.as_slice(), [0xf0, data @ .., 0xf7] if data.iter().all(|&byte| byte < 0x80)));
-            assert_eq!(rounded, [parameter(124), parameter(125)]);
-            let back = scaling_of(&written, STRICT).0;
-            assert_eq!(bytes_of(&back)[123..126], [7, 255, 0]);
-            // A parameter change carries the level in fourteen bits, as far as
-            // they hold it where the writers keep it.
-            assert_eq!(ScalingStep::of(&scaling, parameter(124), export).step(), above);
-            assert_eq!(ScalingStep::of(&scaling, parameter(125), export).step(), 0);
-        }
+    for (export, above) in [(Export::Keep, 16383), (Export::Clamp, 255)] {
+        let (written, rounded) = syx::write_fractional_scaling(&scaling, channel(0));
+        assert!(matches!(written.as_slice(), [0xf0, data @ .., 0xf7] if data.iter().all(|&byte| byte < 0x80)));
+        assert_eq!(rounded, [parameter(124), parameter(125)]);
+        let back = scaling_of(&written, STRICT).0;
+        assert_eq!(bytes_of(&back)[123..126], [7, 255, 0]);
+        // A parameter change carries the level in fourteen bits, as far as
+        // they hold it where the writers keep it.
+        assert_eq!(ScalingStep::of(&scaling, parameter(124), export).step(), above);
+        assert_eq!(ScalingStep::of(&scaling, parameter(125), export).step(), 0);
     }
     // A level of 300 is carried as it is, and the offset, whose scale fills
     // its byte, as its end.
     scaling.operators[2].levels[0] = Value::new(300.0).expect("a level");
-    let step = ScalingStep::of(&scaling, parameter(124), keeping(Rounding::Nearest));
+    let step = ScalingStep::of(&scaling, parameter(124), Export::Keep);
     assert_eq!(step.step(), 300);
-    assert_eq!(
-        ScalingStep::of(&scaling, parameter(124), clamping(Rounding::Nearest)).step(),
-        255
-    );
+    assert_eq!(ScalingStep::of(&scaling, parameter(124), Export::Clamp).step(), 255);
     scaling.operators[2].offset = Offset::new(1e300).expect("an offset");
-    for export in [keeping(Rounding::Nearest), clamping(Rounding::Nearest)] {
+    for export in [Export::Keep, Export::Clamp] {
         assert_eq!(ScalingStep::of(&scaling, parameter(123), export).step(), 0x7f);
     }
 }

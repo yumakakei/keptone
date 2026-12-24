@@ -166,7 +166,7 @@ const fn expression(name: &'static str, default: u8) -> Spec {
 const FLUSH_BELOW: f64 = f64::from_bits(0x20b0_0000_0000_0000);
 
 /// How many settings there are.
-pub const COUNT: usize = 61;
+pub const COUNT: usize = 58;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -205,7 +205,6 @@ pub const SPECS: [Spec; COUNT] = [
         kind: Kind::PowerOfTwo,
         default: Value::Integer(2),
     },
-    choice("engine.kernels", &["auto", "portable"]),
     choice("resample.filter", &["iir", "fir"]),
     number("resample.stopband_db", Bounds::Positive, 150.0),
     count("voice.count", 1, 16),
@@ -229,8 +228,6 @@ pub const SPECS: [Spec; COUNT] = [
         kind: Kind::Choice(&["clamp", "reject", "keep"]),
         default: Value::Choice(2),
     },
-    choice("syx.export_rounding", &["nearest", "floor"]),
-    choice("syx.performance_sensitivity", &["linear", "firmware"]),
     count("json.max_depth", 0, 64),
     choice("tuning.transpose_octave", &["keys", "period"]),
     choice("scaling.key", &["key", "onset-pitch", "pitch"]),
@@ -261,7 +258,7 @@ pub const SPECS: [Spec; COUNT] = [
 pub const A4_HZ: u16 = 0;
 
 /// The number of `output.gain`, which a host has among its parameters as well.
-pub const OUTPUT_GAIN: u16 = 30;
+pub const OUTPUT_GAIN: u16 = 29;
 
 /// The number of a setting of a name, if one has it.
 #[must_use]

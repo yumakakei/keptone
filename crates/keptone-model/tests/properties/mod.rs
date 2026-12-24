@@ -25,25 +25,19 @@ use keptone_model::scala::{self, Mapping, Pitch, Scale};
 use keptone_model::state;
 use keptone_model::supplement::Supplement;
 use keptone_model::syx::{
-    self, Change, Content, Dump, Export, ExportOutOfRange, FamilyPerformance, FamilySetup, Finding, FunctionStep,
-    KeptDump, KeptPerformance, KeptSetup, Layer, Loss, Options, OutOfRange, Overlay, ParameterChange, PerformanceLoss,
+    self, Change, Content, Dump, Export, FamilyPerformance, FamilySetup, Finding, FunctionStep, KeptDump,
+    KeptPerformance, KeptSetup, Layer, Loss, Options, OutOfRange, Overlay, ParameterChange, PerformanceLoss,
     ScalingStep, SetupForm, SupplementStep, Sysex, VoiceStep,
 };
-use keptone_model::voice::{Rounding, Voice};
+use keptone_model::voice::Voice;
 
 /// How the writers write by default: `syx.export_out_of_range = keep`, a number
 /// beyond its scale as far as its field holds it.
-const KEEP: Export = Export {
-    rounding: Rounding::Nearest,
-    out_of_range: ExportOutOfRange::Keep,
-};
+const KEEP: Export = Export::Keep;
 
 /// How the writers write under `syx.export_out_of_range = clamp`, a number
 /// beyond its scale as its scale's nearer end.
-const CLAMP: Export = Export {
-    rounding: Rounding::Nearest,
-    out_of_range: ExportOutOfRange::Clamp,
-};
+const CLAMP: Export = Export::Clamp;
 
 /// A file read with every choice of the options. The messages lie in the file
 /// one after another, and every message read, written again, is read back with
@@ -446,11 +440,11 @@ fn written(dump: &Dump, export: Export) -> (Vec<u8>, bool) {
             (written, rounded.is_empty())
         }
         Content::SystemSetup(setup) => {
-            let (written, rounded) = syx::write_system_setup(setup, channel, export);
+            let (written, rounded) = syx::write_system_setup(setup, channel);
             (written, rounded.is_empty())
         }
         Content::Dx7sSystemSetup(setup) => {
-            let (written, lost) = syx::write_dx7s_system_setup(setup, channel, export);
+            let (written, lost) = syx::write_dx7s_system_setup(setup, channel);
             (written, lost.is_empty())
         }
         Content::MicroTuning(tuning) => {
@@ -466,11 +460,11 @@ fn written(dump: &Dump, export: Export) -> (Vec<u8>, bool) {
             (written, rounded.is_empty())
         }
         Content::FractionalScaling(scaling) => {
-            let (written, rounded) = syx::write_fractional_scaling(scaling, channel, export);
+            let (written, rounded) = syx::write_fractional_scaling(scaling, channel);
             (written, rounded.is_empty())
         }
         Content::FractionalScalings(scalings) => {
-            let (written, rounded) = syx::write_fractional_scalings(scalings, channel, export);
+            let (written, rounded) = syx::write_fractional_scalings(scalings, channel);
             (written, rounded.is_empty())
         }
         Content::Tx802Performance(performance) => {
@@ -482,7 +476,7 @@ fn written(dump: &Dump, export: Export) -> (Vec<u8>, bool) {
             (written, rounded.is_empty())
         }
         Content::Tx802SystemSetup(setup) => {
-            let (written, rounded) = syx::write_tx802_system_setup(setup, channel, export);
+            let (written, rounded) = syx::write_tx802_system_setup(setup, channel);
             (written, rounded.is_empty())
         }
     }

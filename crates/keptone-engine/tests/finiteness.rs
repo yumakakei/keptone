@@ -108,12 +108,12 @@ fn the_renders_at_binary64_s_edges_are_finite() {
 fn the_edges_draw_what_they_were_found_with() {
     let digests = [
         0x0252_032a_9c26_6e37,
-        0x42b6_9518_10ef_29ff,
-        0xc000_edbc_b964_2687,
+        0x2b75_45ed_0daa_672e,
+        0xc251_a1d5_7688_69f2,
         0x3de5_ec44_9ae6_e495,
-        0xb443_2d5c_a8e0_151b,
-        0x4364_9f79_2f54_c514,
-        0xcab3_1104_d54b_c706,
+        0xcb5f_4679_0c98_1fda,
+        0xe747_2600_884c_a547,
+        0xe0cd_6fc5_e078_5940,
     ];
     // What each seed draws, by which a setting added or taken away is told from a draw that
     // has moved.

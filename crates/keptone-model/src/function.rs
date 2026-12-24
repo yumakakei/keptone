@@ -20,7 +20,7 @@
 
 use std::fmt;
 
-use crate::voice::{self, Rounding, Value};
+use crate::voice::{self, Value};
 
 /// Whether keys play one voice at a time or several: function parameter 64,
 /// by its step.
@@ -227,11 +227,11 @@ impl Function {
     }
 
     /// The step of a parameter on its scale, as a parameter change carries it
-    /// under `syx.export_out_of_range = clamp`: its value rounded by
-    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
+    /// under `syx.export_out_of_range = clamp`: its value rounded to the nearest
+    /// step, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
-    pub fn step(&self, parameter: FunctionParameter, rounding: Rounding) -> u8 {
-        rounding.apply(self.value(parameter)).min(parameter.largest())
+    pub fn step(&self, parameter: FunctionParameter) -> u8 {
+        voice::nearest(self.value(parameter)).min(parameter.largest())
     }
 
     /// Whether a parameter's value is a step, which a parameter change carries

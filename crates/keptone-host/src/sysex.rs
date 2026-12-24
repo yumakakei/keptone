@@ -20,14 +20,13 @@
 use keptone_model::arrangement::Arrangement;
 use keptone_model::dx7ii::Index;
 use keptone_model::id::{Area, PartParameter};
-use keptone_model::performance::{DxPerformanceParameter, SensitivityScale, VoiceSelect};
+use keptone_model::performance::{DxPerformanceParameter, VoiceSelect};
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::system::{Block, MasterTune};
 use keptone_model::syx::{
-    Change, Export, ExportOutOfRange, FamilySetup, Instrument, KeptDump, KeptSetup, Layer, Options, OutOfRange,
-    Overlay, ParameterChange, TxStep,
+    Change, Export, FamilySetup, Instrument, KeptDump, KeptSetup, Layer, Options, OutOfRange, Overlay, ParameterChange,
+    TxStep,
 };
-use keptone_model::voice::Rounding;
 
 use crate::values::{self, Naming, Of, Values};
 
@@ -50,8 +49,6 @@ pub fn options(settings: &Settings) -> Options {
 pub struct Rules {
     /// How what a message holds that is not as its format has it is taken.
     pub options: Options,
-    /// How the sensitivities of a DX1's performance are.
-    pub scale: SensitivityScale,
     /// How a number is written.
     pub export: Export,
 }
@@ -62,20 +59,8 @@ impl Rules {
     pub fn of(settings: &Settings) -> Self {
         Self {
             options: options(settings),
-            scale: scale(settings),
             export: export(settings),
         }
-    }
-}
-
-/// How the settings have the sensitivities of a DX1's performance taken as ranges
-/// (docs/MATH.md §7.4).
-#[must_use]
-pub fn scale(settings: &Settings) -> SensitivityScale {
-    let number = settings::number_of("syx.performance_sensitivity");
-    match number.and_then(|number| settings.get(number)) {
-        Some(Value::Choice(1)) => SensitivityScale::Firmware,
-        _ => SensitivityScale::Linear,
     }
 }
 
@@ -100,16 +85,10 @@ pub fn refused(message: &[u8], options: Options, values: &Values) -> Option<&'st
 /// How the settings have messages written.
 #[must_use]
 pub fn export(settings: &Settings) -> Export {
-    let get = |name| settings::number_of(name).and_then(|number| settings.get(number));
-    Export {
-        rounding: match get("syx.export_rounding") {
-            Some(Value::Choice(1)) => Rounding::Floor,
-            _ => Rounding::Nearest,
-        },
-        out_of_range: match get("syx.export_out_of_range") {
-            Some(Value::Choice(1)) => ExportOutOfRange::Clamp,
-            _ => ExportOutOfRange::Keep,
-        },
+    let number = settings::number_of("syx.export_out_of_range");
+    match number.and_then(|number| settings.get(number)) {
+        Some(Value::Choice(1)) => Export::Clamp,
+        _ => Export::Keep,
     }
 }
 
@@ -241,7 +220,7 @@ impl Sysex {
                 changed(Changed::Memory);
             }
         } else if let Some(performance) = dump.performance(0) {
-            values.perform(performance, None, self.rules.scale);
+            values.perform(performance, None);
             // The voices of the memory that the parts have now came without those.
             self.parts.fill(Companions::default());
             changed(Changed::Parts);

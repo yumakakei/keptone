@@ -30,7 +30,7 @@
 use std::fmt;
 
 use crate::function::{Polyphony, PortamentoMode};
-use crate::voice::{self, Rounding, Value};
+use crate::voice::{self, Value};
 
 /// How an operator's output level follows the keys: the DX7's keyboard level
 /// scaling, or the DX7II's fractional scaling, by its step.
@@ -114,26 +114,20 @@ impl PitchEgRange {
         self.0
     }
 
-    /// The step that a dump holds the range as, one of the four as `rounding`
-    /// says: the nearest, and of two as near the even step; or the widest at
-    /// or below the range, and half an octave for a range below it.
+    /// The step that a dump holds the range as, the nearest of the four, and of
+    /// two as near the even step.
     #[must_use]
-    pub fn step(self, rounding: Rounding) -> u8 {
-        // A range beyond the steps' has the nearer end's step whichever the
-        // rounding, and taken to that end it has its distances to the steps
-        // exactly, however far beyond it was.
+    pub fn step(self) -> u8 {
+        // A range beyond the steps' has the nearer end's step, and taken to that
+        // end it has its distances to the steps exactly, however far beyond it was.
         let octaves = self.0.clamp(0.5, 8.0);
-        let mut steps = (0_u8..).zip(Self::STEPS);
-        match rounding {
-            // The steps go down from 8: the first at or below is the widest.
-            Rounding::Floor => steps.find(|&(_, step)| step <= octaves).map_or(3, |(step, _)| step),
-            Rounding::Nearest => steps
-                .min_by(|&(one, first), &(other, second)| {
-                    let (near, far) = ((octaves - first).abs(), (octaves - second).abs());
-                    near.total_cmp(&far).then((one % 2).cmp(&(other % 2)))
-                })
-                .map_or(0, |(step, _)| step),
-        }
+        (0_u8..)
+            .zip(Self::STEPS)
+            .min_by(|&(one, first), &(other, second)| {
+                let (near, far) = ((octaves - first).abs(), (octaves - second).abs());
+                near.total_cmp(&far).then((one % 2).cmp(&(other % 2)))
+            })
+            .map_or(0, |(step, _)| step)
     }
 
     /// Whether the range is one of the four that a dump holds exactly.
@@ -374,13 +368,13 @@ impl Supplement {
     }
 
     /// The step of a parameter on its scale, as a dump or a parameter change
-    /// carries it under `syx.export_out_of_range = clamp`: its value rounded by
-    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
+    /// carries it under `syx.export_out_of_range = clamp`: its value rounded to the nearest
+    /// step, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
-    pub fn step(&self, parameter: SupplementParameter, rounding: Rounding) -> u8 {
+    pub fn step(&self, parameter: SupplementParameter) -> u8 {
         match parameter.field() {
-            Field::PitchEgRange => self.pitch_eg_range.step(rounding),
-            _ => rounding.apply(self.value(parameter)).min(parameter.largest()),
+            Field::PitchEgRange => self.pitch_eg_range.step(),
+            _ => voice::nearest(self.value(parameter)).min(parameter.largest()),
         }
     }
 

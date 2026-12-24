@@ -10,12 +10,11 @@
 //! against \[DEXED-SYSEX\], which `common` and this file state again by
 //! themselves: the range of every parameter, and the order of the steps of each
 //! enumeration. A value
-//! is a number of its range and nothing else, and rounds to a step as
-//! `syx.export_rounding` says (docs/MATH.md §17).
+//! is a number of its range and nothing else, and rounds to the nearest step.
 
 mod common;
 
-use keptone_model::voice::{Algorithm, Curve, Mode, Name, Parameter, Rounding, Value, Voice, Wave};
+use keptone_model::voice::{Algorithm, Curve, Mode, Name, Parameter, Value, Voice, Wave};
 
 #[test]
 fn every_parameter_has_its_range() {
@@ -85,33 +84,31 @@ fn values_round_to_steps() {
     // The value, its nearest step (a value halfway to the even one), and the
     // step at or below it.
     let cases = [
-        (0.0, 0, 0),
-        (0.25, 0, 0),
-        (0.5, 0, 0),
-        (1.5, 2, 1),
-        (2.5, 2, 2),
-        (3.5, 4, 3),
-        (41.75, 42, 41),
-        (98.5, 98, 98),
-        (98.500_000_000_000_01, 99, 98),
-        (98.999_999_999_999_99, 99, 98),
-        (99.0, 99, 99),
+        (0.0, 0),
+        (0.25, 0),
+        (0.5, 0),
+        (1.5, 2),
+        (2.5, 2),
+        (3.5, 4),
+        (41.75, 42),
+        (98.5, 98),
+        (98.500_000_000_000_01, 99),
+        (98.999_999_999_999_99, 99),
+        (99.0, 99),
         // Beyond the scale, its nearer end.
-        (99.25, 99, 99),
-        (99.5, 99, 99),
-        (150.0, 99, 99),
-        (1e300, 99, 99),
-        (f64::MAX, 99, 99),
-        (-0.25, 0, 0),
-        (-3.5, 0, 0),
-        (-f64::MAX, 0, 0),
+        (99.25, 99),
+        (99.5, 99),
+        (150.0, 99),
+        (1e300, 99),
+        (f64::MAX, 99),
+        (-0.25, 0),
+        (-3.5, 0),
+        (-f64::MAX, 0),
     ];
-    for (value, nearest, floor) in cases {
+    for (value, nearest) in cases {
         let value = Value::<99>::new(value).expect("a value");
-        assert_eq!(value.step(Rounding::Nearest), nearest, "{value:?}");
-        assert_eq!(value.step(Rounding::Floor), floor, "{value:?}");
+        assert_eq!(value.step(), nearest, "{value:?}");
     }
-    assert_eq!(Rounding::default(), Rounding::Nearest);
 }
 
 #[test]
@@ -203,9 +200,7 @@ fn names_are_any_text_and_a_dump_holds_ten_codes_of_seven_bits() {
     let byte = |place: u8| Parameter::new(145 + place).expect("a byte of the name");
     let mut voice = Voice::init();
     voice.name = Name::new("Ünïcode, more than ten".to_owned());
-    let codes: Vec<u8> = (0..10)
-        .map(|place| voice.step(byte(place), Rounding::Nearest))
-        .collect();
+    let codes: Vec<u8> = (0..10).map(|place| voice.step(byte(place))).collect();
     assert_eq!(codes, *b"?n?code, m");
     assert!((0..10).all(|place| voice.is_step(byte(place))));
     assert!(voice.set_step(byte(0), b'U'));

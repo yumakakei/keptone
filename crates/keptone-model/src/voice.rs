@@ -92,50 +92,27 @@ impl<const MAX: u8> Value<MAX> {
         self.0
     }
 
-    /// The step the value rounds to by `rounding`, from 0 to `MAX`: a value
-    /// beyond the scale as its nearer end.
+    /// The step nearest to the value, from 0 to `MAX`, and of two as near the
+    /// even one: a value beyond the scale as its nearer end.
     #[must_use]
-    pub fn step(self, rounding: Rounding) -> u8 {
-        rounding.apply(self.0).min(MAX)
+    pub fn step(self) -> u8 {
+        nearest(self.0).min(MAX)
     }
 }
 
-/// How a value between steps becomes a step where only steps can be written,
-/// as in a dump: the setting `syx.export_rounding` (docs/MATH.md §17). How far
-/// beyond its scale a number is written is the setting
-/// `syx.export_out_of_range`'s ([`crate::syx::Export`]); a value beyond the
-/// steps written becomes the nearer of them, whichever the rounding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Rounding {
-    /// To the nearest step, and a value halfway between two steps to the even
-    /// one: binary64's own rounding, which favours neither direction. The
-    /// default.
-    #[default]
-    Nearest,
-    /// Down, to the step at or below the value.
-    Floor,
+/// The step from 0 to 255 nearest to a value, and of two as near the even one,
+/// binary64's own rounding, which favours neither direction: how a value between
+/// steps becomes a step where only steps can be written, as in a dump. A value
+/// below 0 is taken as 0 and one above 255 as 255; how far beyond its scale a
+/// number is written is the setting `syx.export_out_of_range`'s
+/// ([`crate::syx::Export`]).
+pub(crate) fn nearest(value: f64) -> u8 {
+    small_integer(value.clamp(0.0, 255.0).round_ties_even())
 }
 
-impl Rounding {
-    /// The step from 0 to 255 that a value rounds to, a value below 0 taken
-    /// as 0 and one above 255 as 255.
-    pub(crate) fn apply(self, value: f64) -> u8 {
-        small_integer(self.integer(value.clamp(0.0, 255.0)))
-    }
-
-    /// The step from 0 to 65535 that a value rounds to, a value below 0 taken
-    /// as 0 and one above 65535 as 65535.
-    pub(crate) fn apply_wide(self, value: f64) -> u16 {
-        wide_integer(self.integer(value.clamp(0.0, 65535.0)))
-    }
-
-    /// The integer that a value rounds to.
-    fn integer(self, value: f64) -> f64 {
-        match self {
-            Self::Nearest => value.round_ties_even(),
-            Self::Floor => value.floor(),
-        }
-    }
+/// [`nearest`] for a step from 0 to 65535.
+pub(crate) fn nearest_wide(value: f64) -> u16 {
+    wide_integer(value.clamp(0.0, 65535.0).round_ties_even())
 }
 
 /// An integer of [0, 255] as a byte.
@@ -706,11 +683,11 @@ impl Voice {
     }
 
     /// The step of a parameter on its scale, as a dump or a parameter change
-    /// carries it under `syx.export_out_of_range = clamp`: its value rounded by
-    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
+    /// carries it under `syx.export_out_of_range = clamp`: its value rounded to the nearest
+    /// step, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
-    pub fn step(&self, parameter: Parameter, rounding: Rounding) -> u8 {
-        rounding.apply(self.value(parameter)).min(parameter.largest())
+    pub fn step(&self, parameter: Parameter) -> u8 {
+        nearest(self.value(parameter)).min(parameter.largest())
     }
 
     /// Whether a parameter's value is a step, an integer on its scale, which a

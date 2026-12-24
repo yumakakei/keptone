@@ -41,7 +41,7 @@ use crate::io::{Input, Message, Output};
 use crate::packets::Gather;
 use crate::parameters::Parameter;
 use crate::processor::Processor;
-use crate::sysex::{options, refused, scale};
+use crate::sysex::{options, refused};
 use crate::values::{Naming, Values};
 
 /// How many states and messages lie between the threads at most; those after them wait with the
@@ -519,14 +519,12 @@ impl Main {
     /// (docs/DESIGN.md §11.7): the parts of it beyond theirs, and the voices that the memory did
     /// not hold.
     fn report_performance(&mut self) {
-        let Self {
-            state, values, told, ..
-        } = self;
+        let Self { values, told, .. } = self;
         let Some(&Performed { performance, place }) = values.performance() else {
             return;
         };
         let arrangement = Arrangement::new(performance, place, values.setup);
-        let given = |parts| arrangement.given(parts, scale(state.settings()));
+        let given = |parts| arrangement.given(parts);
         let sounding = |parts| given(parts).iter().flatten().filter(|given| given.on).count();
         let parts = values.parts.len();
         let beyond = sounding(MOST).saturating_sub(sounding(parts));

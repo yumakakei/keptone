@@ -19,10 +19,10 @@ use keptone_model::arrangement::{Arrangement, Given, Lost};
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Function, FunctionParameter};
 use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
-use keptone_model::performance::{SensitivityScale, VoiceSelect};
+use keptone_model::performance::VoiceSelect;
 use keptone_model::system::{Block, MasterTune, ProgramSelect, System};
-use keptone_model::syx::{Export, ExportOutOfRange, KeptPerformance, KeptSetup, PerformanceForm, SetupForm};
-use keptone_model::voice::{Rounding, Value};
+use keptone_model::syx::{Export, KeptPerformance, KeptSetup, PerformanceForm, SetupForm};
+use keptone_model::voice::Value;
 
 /// The references.
 const REFERENCES: &str = include_str!("data/arrangement.txt");
@@ -75,28 +75,23 @@ fn setup_of(text: &str) -> Option<KeptSetup> {
 /// The place in the memory of voices that a part had before a performance came.
 const BEFORE: usize = 301;
 
-/// An arrangement of the references, for as many parts, with the scale of its sensitivities.
+/// An arrangement of the references, for as many parts.
 #[derive(Debug, Clone, Copy)]
 struct Case {
     arrangement: Arrangement,
     count: usize,
-    scale: SensitivityScale,
 }
 
 impl Case {
     /// The case of a line's field.
     fn of(text: &str) -> Self {
-        let [form, data, setup, place, count, scale] = text.split(' ').collect::<Vec<_>>()[..] else {
+        let [form, data, setup, place, count] = text.split(' ').collect::<Vec<_>>()[..] else {
             panic!("an arrangement: {text}");
         };
         let performance = KeptPerformance::new(form_of(form), &bytes_of(data)).expect("data of the form");
         Self {
             arrangement: Arrangement::new(performance, place.parse().ok(), setup_of(setup)),
             count: count.parse().expect("a number of parts"),
-            scale: match scale {
-                "firmware" => SensitivityScale::Firmware,
-                _ => SensitivityScale::Linear,
-            },
         }
     }
 
@@ -108,7 +103,7 @@ impl Case {
             part.program = Some(BEFORE);
         }
         let mut voices = Vec::new();
-        self.arrangement.lay(&mut parts, self.scale, |part, number, place| {
+        self.arrangement.lay(&mut parts, |part, number, place| {
             assert_eq!(part.program, None);
             part.program = Some(place).filter(|place| place % 2 == 0);
             voices.push((number, place));
@@ -124,7 +119,7 @@ impl Case {
             *arrangement = self.arrangement;
             true
         };
-        let changed = bare.change(&[], &system, self.scale, Export::default(), whole);
+        let changed = bare.change(&[], &system, Export::default(), whole);
         let (_, difference) = changed.expect("a change");
         difference.lay_system(&mut system);
         system
@@ -264,20 +259,9 @@ fn lost_text(number: Option<usize>, lost: Lost) -> String {
     number.map_or(what.clone(), |number| format!("{number}.{what}"))
 }
 
-/// How the writers write, by a line's two words.
+/// How the writers write, by a line's word.
 fn export_of(how: &str) -> Export {
-    let (rounding, beyond) = how.split_once('-').expect("two words");
-    Export {
-        rounding: if rounding == "floor" {
-            Rounding::Floor
-        } else {
-            Rounding::Nearest
-        },
-        out_of_range: match beyond {
-            "clamp" => ExportOutOfRange::Clamp,
-            _ => ExportOutOfRange::Keep,
-        },
-    }
+    if how == "clamp" { Export::Clamp } else { Export::Keep }
 }
 
 #[test]
@@ -305,7 +289,7 @@ fn a_performance_gives_the_parts_what_the_references_say() {
             panic!("an arrangement and its parts")
         };
         let case = Case::of(arrangement);
-        let given = case.arrangement.given(case.count, case.scale);
+        let given = case.arrangement.given(case.count);
         let text: Vec<String> = given.iter().flatten().map(text_of).collect();
         let text = if text.is_empty() {
             "-".to_owned()
@@ -353,7 +337,7 @@ fn a_performance_of_the_tx7_s_is_one_without_what_its_manual_leaves_unnamed() {
                 let mut data = vec![0; form.length()];
                 data[place] = 1 << bit;
                 let performance = KeptPerformance::new(form, &data).expect("data of the form");
-                let given = Arrangement::new(performance, Some(200), None).given(1, SensitivityScale::Linear);
+                let given = Arrangement::new(performance, Some(200), None).given(1);
                 let given = given[0].as_ref().expect("a part");
                 // One of the TX7's gives no shift, and means the voice of its place.
                 let taken = (given.note_shift == NoteShift::NONE, given.voice == 200);
@@ -379,7 +363,7 @@ fn the_parts_give_back_what_the_references_say() {
         let mut lost = Vec::new();
         let back = case
             .arrangement
-            .back(&parts, &case.system(), case.scale, export_of(how), |number, what| {
+            .back(&parts, &case.system(), export_of(how), |number, what| {
                 lost.push(lost_text(number, what));
             });
         let message = format!("{arrangement}\n{edits}");
@@ -428,7 +412,7 @@ fn a_change_gives_the_parts_what_the_references_say_and_nothing_else() {
         let system = case.system();
         let changed = case
             .arrangement
-            .change(&parts, &system, case.scale, Export::default(), |arrangement| {
+            .change(&parts, &system, Export::default(), |arrangement| {
                 change(arrangement, what)
             });
         let message = format!("{}\n{edits}\n{what}", fields[0]);
@@ -481,19 +465,17 @@ fn system_of(text: &str) -> System {
 fn keptone_s_own_set_up_gives_back_what_the_references_say() {
     let mut count = 0;
     for fields in lines("system") {
-        let [arrangement, how, system, writes, expected] = fields[..] else {
+        let [arrangement, system, writes, expected] = fields[..] else {
             panic!("a line of what is given back: {fields:?}");
         };
         let case = Case::of(arrangement);
         let (parts, _) = case.parts();
         let mut lost = Vec::new();
-        let back = case.arrangement.back(
-            &parts,
-            &system_of(system),
-            case.scale,
-            export_of(how),
-            |number, what| lost.push(lost_text(number, what)),
-        );
+        let back = case
+            .arrangement
+            .back(&parts, &system_of(system), Export::default(), |number, what| {
+                lost.push(lost_text(number, what));
+            });
         let place = case
             .arrangement
             .place()
@@ -527,7 +509,7 @@ fn a_change_gives_keptone_s_own_set_up_what_the_references_say() {
             });
             let changed = case
                 .arrangement
-                .change(&parts, &system, case.scale, Export::default(), |arrangement| {
+                .change(&parts, &system, Export::default(), |arrangement| {
                     change(arrangement, what)
                 });
             let (after, difference) = changed.expect("a change");
@@ -586,14 +568,13 @@ fn what_nothing_has_changed_comes_back_as_it_came() {
             let case = Case {
                 arrangement: Arrangement::new(performance, place, setup),
                 count: 1 + random.below(9),
-                scale: SensitivityScale::Linear,
             };
             let (parts, _) = case.parts();
             let mut lost = Vec::new();
             let system = case.system();
             let back = case
                 .arrangement
-                .back(&parts, &system, case.scale, Export::default(), |number, what| {
+                .back(&parts, &system, Export::default(), |number, what| {
                     lost.push((number, what));
                 });
             assert_eq!((back, lost), (case.arrangement, Vec::new()), "{form:?}");

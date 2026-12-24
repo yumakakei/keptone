@@ -12,8 +12,8 @@
 //! set: the portable form, which is the reference, and forms for AVX2 with FMA,
 //! AVX-512 and NEON. The form in effect is the most preferred one that the
 //! processor has and the environment allows. `KEPTONE_ISA=<level>` caps the
-//! level, and `KEPTONE_KERNELS=portable` forces the portable form, as
-//! `engine.kernels = portable` does (docs/MATH.md §0.2, docs/DESIGN.md §10).
+//! level, and `KEPTONE_KERNELS=portable` forces the portable form
+//! (docs/MATH.md §0.2, docs/DESIGN.md §10).
 //! Each form meets the kernel's contract of accuracy, and the choice is made once.
 //!
 //! Nothing is here yet: the crate is filled with the first vector form, in

@@ -346,7 +346,7 @@ fn a_dump_after_a_longer_one_leaves_what_that_one_brought() {
     // Both in one block, whose end the main thread sees alone.
     let (all, read) = bank(&voices());
     let (_, scaling) = companions();
-    let (three, _) = syx::write_fractional_scalings(&vec![scaling.clone(); 3], channel(0), Export::default());
+    let (three, _) = syx::write_fractional_scalings(&vec![scaling.clone(); 3], channel(0));
     let plugin = Plugin::new();
     plugin.activate(RATE).expect("an active plugin");
     block(&plugin, &[(0, sysex(&all)), (1, sysex(&three))], 16);
@@ -760,9 +760,9 @@ fn dump_requests_are_answered() {
     let (first, second) = (channel(3), export);
     let expected = [
         syx::write_supplement(&supplement, first, second).0,
-        syx::write_fractional_scaling(&fractional, first, second).0,
+        syx::write_fractional_scaling(&fractional, first).0,
         syx::write_supplements(&std::array::from_fn(|_| supplement.clone()), first, second).0,
-        syx::write_fractional_scalings(&vec![fractional; 32], first, second).0,
+        syx::write_fractional_scalings(&vec![fractional; 32], first).0,
     ];
     for (requested, expected) in asked.into_iter().zip(expected) {
         assert_eq!(answered(&plugin, 0, requested).0, Some(expected), "{requested:?}");
@@ -815,12 +815,12 @@ fn a_request_for_the_memory_is_answered_on_every_channel() {
         (
             universal(*b"FKSYE "),
             false,
-            syx::write_fractional_scaling(&fractional, on, export).0,
+            syx::write_fractional_scaling(&fractional, on).0,
         ),
         (
             universal(*b"FKSYC "),
             true,
-            syx::write_fractional_scalings(&scalings, on, export).0,
+            syx::write_fractional_scalings(&scalings, on).0,
         ),
     ];
     for group in [0, 7] {
@@ -839,14 +839,8 @@ fn a_request_for_the_memory_is_answered_on_every_channel() {
 fn an_answer_is_written_as_the_settings_say() {
     let request = syx::write_request(channel(0), Requested::Voice);
     // A level between two steps of its scale, and a rate beyond its own.
-    for (rounding, beyond, expected) in [
-        (0, 0, [41.0, 120.0]),
-        (1, 0, [40.0, 120.0]),
-        (0, 1, [41.0, 99.0]),
-        (1, 1, [40.0, 99.0]),
-    ] {
+    for (beyond, expected) in [(0, [41.0, 120.0]), (1, [41.0, 99.0])] {
         let mut state = State::new();
-        assert!(state.set_setting(number("syx.export_rounding"), Value::Choice(rounding)));
         assert!(state.set_setting(number("syx.export_out_of_range"), Value::Choice(beyond)));
         for (name, value) in [("voice.op1.output_level", 40.7), ("voice.op1.eg.rate.1", 120.0)] {
             let parameter = PartParameter::of_name(name).expect("a parameter");

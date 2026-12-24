@@ -757,23 +757,3 @@ pub fn random_tx802_system(random: &mut SplitMix64) -> Vec<u8> {
         })
         .collect()
 }
-
-/// How the writers write under `syx.export_out_of_range = keep`, the default:
-/// values rounded by `rounding`, and numbers beyond their scales as far as
-/// their fields hold them.
-pub const fn keeping(rounding: keptone_model::voice::Rounding) -> keptone_model::syx::Export {
-    keptone_model::syx::Export {
-        rounding,
-        out_of_range: keptone_model::syx::ExportOutOfRange::Keep,
-    }
-}
-
-/// How the writers write under `syx.export_out_of_range = clamp`: values
-/// rounded by `rounding`, and numbers beyond their scales as their scales'
-/// ends.
-pub const fn clamping(rounding: keptone_model::voice::Rounding) -> keptone_model::syx::Export {
-    keptone_model::syx::Export {
-        rounding,
-        out_of_range: keptone_model::syx::ExportOutOfRange::Clamp,
-    }
-}

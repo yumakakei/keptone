@@ -698,8 +698,7 @@ impl Playing<'_> {
                     }
                 }
                 Act::Program { channel, place } => {
-                    let scale = self.hands.sysex.rules().scale;
-                    let Some(selected) = self.hands.values.program(channel, place, scale) else {
+                    let Some(selected) = self.hands.values.program(channel, place) else {
                         continue;
                     };
                     self.hands.changes = self.hands.changes.wrapping_add(1);

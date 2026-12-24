@@ -68,9 +68,9 @@
 //! [`write_micro_tunings`], [`write_fractional_scaling`],
 //! [`write_fractional_scalings`], [`write_tx802_performance`],
 //! [`write_tx802_performances`], [`write_tx802_system_setup`], [`write_change`]
-//! and [`write_request`] write the messages as [`Export`] says, each value
-//! rounded to a step as `syx.export_rounding` says, and a number beyond its
-//! scale, as `syx.export_out_of_range` says, as far as the message's field
+//! and [`write_request`] write the messages, each value between steps as the
+//! nearest one, and a number beyond its
+//! scale, as `syx.export_out_of_range` says ([`Export`]), as far as the message's field
 //! holds it or as the scale's nearer end; the dumps say what they could not
 //! hold of what they were written from. A message that is valid -- its
 //! checksum right, every byte in range, no unused bit set, every digit a
@@ -107,7 +107,7 @@ use crate::function::{Function, FunctionParameter};
 use crate::performance::{DxPerformanceParameter, PackedKeys, Performance, PerformanceParameter};
 use crate::supplement::{Supplement, SupplementParameter};
 use crate::tx802;
-use crate::voice::{self, Name, Parameter, Rounding, Voice};
+use crate::voice::{self, Name, Parameter, Voice};
 
 /// The byte that starts a system-exclusive message.
 const START: u8 = 0xf0;
@@ -620,32 +620,12 @@ pub enum OutOfRange {
     Keep,
 }
 
-/// How messages are written: two of the settings of docs/MATH.md §17.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Export {
-    /// `syx.export_rounding`: how a value between steps becomes a step.
-    pub rounding: Rounding,
-    /// `syx.export_out_of_range`: how a number beyond its scale is written.
-    pub out_of_range: ExportOutOfRange,
-}
-
-impl Export {
-    /// The largest step written of a number whose scale ends at `largest`, in
-    /// a field that holds steps up to `field`, which is no less: `field` under
-    /// `keep`, and `largest` under `clamp`.
-    const fn most(self, largest: u8, field: u8) -> u8 {
-        match self.out_of_range {
-            ExportOutOfRange::Keep => field,
-            ExportOutOfRange::Clamp => largest,
-        }
-    }
-}
-
 /// How a number beyond its scale is written: the setting
-/// `syx.export_out_of_range`. Either way, a value below 0 is written as 0,
-/// and what does not come back as it was is reported.
+/// `syx.export_out_of_range`. Either way, a value between steps is written as
+/// the nearest one, a value below 0 as 0, and what does not come back as it was
+/// is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ExportOutOfRange {
+pub enum Export {
     /// As the step it rounds to, beyond the scale too, as far as the message's
     /// field holds it, and beyond that as the largest step the field holds, so
     /// that a number read under `syx.out_of_range = keep` is written back as it
@@ -656,6 +636,18 @@ pub enum ExportOutOfRange {
     /// As the scale's nearer end, so that a message holds only the steps of the
     /// instrument's scales.
     Clamp,
+}
+
+impl Export {
+    /// The largest step written of a number whose scale ends at `largest`, in
+    /// a field that holds steps up to `field`, which is no less: `field` under
+    /// `keep`, and `largest` under `clamp`.
+    const fn most(self, largest: u8, field: u8) -> u8 {
+        match self {
+            Self::Keep => field,
+            Self::Clamp => largest,
+        }
+    }
 }
 
 /// Something a message held that was not as its format has it.
@@ -1546,7 +1538,7 @@ impl VoiceStep {
         let step = if parameter.is_number() {
             number_step(voice.value(parameter), parameter.largest(), DATA_FIELD, export).0
         } else {
-            voice.step(parameter, export.rounding)
+            voice.step(parameter)
         };
         Self { parameter, step }
     }
@@ -1703,7 +1695,7 @@ impl ScalingStep {
     #[must_use]
     pub fn of(scaling: &FractionalScaling, parameter: ScalingParameter, export: Export) -> Self {
         let step = if parameter.group() == 0 {
-            u16::from(scaling.step(parameter, export.rounding))
+            u16::from(scaling.step(parameter))
         } else {
             wide_number_step(scaling.value(parameter), 0xff, WIDE_FIELD, export).0
         };
@@ -1760,7 +1752,7 @@ impl Tx802PerformanceStep {
             } else {
                 DATA_FIELD
             };
-            performance.step(parameter, export.rounding).min(most)
+            performance.step(parameter).min(most)
         };
         Self { parameter, step }
     }
@@ -1826,7 +1818,7 @@ impl SupplementStep {
         let step = if parameter.is_number() {
             number_step(supplement.value(parameter), parameter.largest(), DATA_FIELD, export).0
         } else {
-            supplement.step(parameter, export.rounding)
+            supplement.step(parameter)
         };
         Self { parameter, step }
     }
@@ -1872,7 +1864,7 @@ impl FunctionStep {
         let step = if parameter.is_number() {
             number_step(function.value(parameter), parameter.largest(), DATA_FIELD, export).0
         } else {
-            function.step(parameter, export.rounding)
+            function.step(parameter)
         };
         Self { parameter, step }
     }
@@ -3301,14 +3293,12 @@ pub fn write_dx7ii_performances(
 }
 
 /// The DX7II's universal bulk dump of its system set-up, on a channel: a
-/// message of 120 bytes. Each value is rounded to a step as `export` says, the
+/// message of 120 bytes. Each value is written as the nearest step, the
 /// master tune's scale filling its byte, and the parameters whose values lay
 /// between steps or beyond them are given beside it.
 #[must_use]
-pub fn write_system_setup(setup: &SystemSetup, channel: Channel, export: Export) -> (Vec<u8>, Vec<SystemParameter>) {
-    let steps: Vec<u8> = SystemParameter::all()
-        .map(|parameter| setup.step(parameter, export.rounding))
-        .collect();
+pub fn write_system_setup(setup: &SystemSetup, channel: Channel) -> (Vec<u8>, Vec<SystemParameter>) {
+    let steps: Vec<u8> = SystemParameter::all().map(|parameter| setup.step(parameter)).collect();
     let rounded = SystemParameter::all()
         .filter(|&parameter| !setup.is_step(parameter))
         .collect();
@@ -3317,18 +3307,14 @@ pub fn write_system_setup(setup: &SystemSetup, channel: Channel, export: Export)
 
 /// The DX7s's universal bulk dump of its system set-up, on a channel: a
 /// message of 103 bytes, which has no place for the bytes that have no name.
-/// Each value is rounded to a step as `export` says, the master tune's scale
+/// Each value is written as the nearest step, the master tune's scale
 /// filling its byte, and the parameters whose values lay between steps or
 /// beyond them, and those of the bytes that have no name that are not 0, are
 /// given beside it.
 #[must_use]
-pub fn write_dx7s_system_setup(
-    setup: &SystemSetup,
-    channel: Channel,
-    export: Export,
-) -> (Vec<u8>, Vec<SystemParameter>) {
+pub fn write_dx7s_system_setup(setup: &SystemSetup, channel: Channel) -> (Vec<u8>, Vec<SystemParameter>) {
     let steps: Vec<u8> = SystemParameter::in_dx7s_dump()
-        .map(|parameter| setup.step(parameter, export.rounding))
+        .map(|parameter| setup.step(parameter))
         .collect();
     let lost = SystemParameter::all()
         .filter(|&parameter| match parameter.byte() {
@@ -3408,24 +3394,20 @@ fn data_of_micro_tuning(tuning: &MicroTuning, export: Export) -> (Vec<u8>, Vec<I
 }
 
 /// The DX7II's universal bulk dump of its fractional scaling edit buffer, on a
-/// channel: a message of 510 bytes. Each value is rounded to a step as `export`
-/// says, the scales of the levels and the offset filling their bytes, and the
+/// channel: a message of 510 bytes. Each value is written as the nearest step,
+/// the scales of the levels and the offset filling their bytes, and the
 /// parameters whose values lay between steps or beyond them are given beside
 /// it.
 #[must_use]
-pub fn write_fractional_scaling(
-    scaling: &FractionalScaling,
-    channel: Channel,
-    export: Export,
-) -> (Vec<u8>, Vec<ScalingParameter>) {
-    let (data, rounded) = data_of_scaling(scaling, export.rounding);
+pub fn write_fractional_scaling(scaling: &FractionalScaling, channel: Channel) -> (Vec<u8>, Vec<ScalingParameter>) {
+    let (data, rounded) = data_of_scaling(scaling);
     (universal_message(channel, SCALING_EDIT, [&data[..]]), rounded)
 }
 
 /// The universal bulk dump of a cartridge's fractional scalings, on a channel:
 /// a group of 505 bytes for each, 64 to a message, the messages one after
-/// another, each of 5 bytes more than its groups. Each value is rounded to a
-/// step as `export` says, the scales of the levels and the offset filling their
+/// another, each of 5 bytes more than its groups. Each value is written as the
+/// nearest step, the scales of the levels and the offset filling their
 /// bytes, and the parameters whose values lay between steps or beyond them are
 /// given beside it, by the place of their fractional scaling. Of no fractional
 /// scaling, the one message has no group, and [`decode`] does not take it.
@@ -3433,12 +3415,11 @@ pub fn write_fractional_scaling(
 pub fn write_fractional_scalings(
     scalings: &[FractionalScaling],
     channel: Channel,
-    export: Export,
 ) -> (Vec<u8>, Vec<(usize, ScalingParameter)>) {
     let mut rounded = Vec::new();
     let mut groups = Vec::with_capacity(scalings.len());
     for (place, scaling) in scalings.iter().enumerate() {
-        let (data, parameters) = data_of_scaling(scaling, export.rounding);
+        let (data, parameters) = data_of_scaling(scaling);
         rounded.extend(parameters.into_iter().map(|parameter| (place, parameter)));
         groups.push(data);
     }
@@ -3495,17 +3476,16 @@ pub fn write_tx802_performances(
 }
 
 /// The TX802's universal bulk dump of its system set-up, on a channel: a
-/// message of 281 bytes. The master tune is rounded to a step as `export`
-/// says, its scale filling its byte, and given beside it if it lay between
+/// message of 281 bytes. The master tune is written as the nearest step,
+/// its scale filling its byte, and given beside it if it lay between
 /// steps or beyond them.
 #[must_use]
 pub fn write_tx802_system_setup(
     setup: &tx802::SystemSetup,
     channel: Channel,
-    export: Export,
 ) -> (Vec<u8>, Vec<tx802::SystemParameter>) {
     let steps: Vec<u8> = tx802::SystemParameter::all()
-        .map(|parameter| setup.step(parameter, export.rounding))
+        .map(|parameter| setup.step(parameter))
         .collect();
     let rounded = tx802::SystemParameter::all()
         .filter(|&parameter| !setup.is_step(parameter))
@@ -3528,10 +3508,7 @@ fn steps_of_tx802(
         (*step, exact) = if parameter.is_number() {
             number_step(performance.value(parameter), parameter.largest(), field, export)
         } else {
-            (
-                performance.step(parameter, export.rounding),
-                performance.is_step(parameter),
-            )
+            (performance.step(parameter), performance.is_step(parameter))
         };
         if !exact {
             rounded(parameter);
@@ -3553,11 +3530,11 @@ fn digits_of(bytes: &[u8]) -> Vec<u8> {
 /// The 492 bytes of a fractional scaling, each step's high four bits and then
 /// its low four, each as the byte 0x30 above them, each level rounded to a step
 /// by `rounding`; and the parameters whose values lay between steps.
-fn data_of_scaling(scaling: &FractionalScaling, rounding: Rounding) -> (Vec<u8>, Vec<ScalingParameter>) {
+fn data_of_scaling(scaling: &FractionalScaling) -> (Vec<u8>, Vec<ScalingParameter>) {
     let mut data = Vec::with_capacity(SCALING_BYTES);
     let mut rounded = Vec::new();
     for parameter in ScalingParameter::all() {
-        let step = scaling.step(parameter, rounding);
+        let step = scaling.step(parameter);
         data.extend_from_slice(&[NIBBLE_ZERO + (step >> 4), NIBBLE_ZERO + (step & 0x0f)]);
         if !scaling.is_step(parameter) {
             rounded.push(parameter);
@@ -3580,10 +3557,7 @@ fn steps_of_dx7ii_performance(
         (*step, exact) = if parameter.is_number() {
             number_step(performance.value(parameter), parameter.largest(), DATA_FIELD, export)
         } else {
-            (
-                performance.step(parameter, export.rounding),
-                performance.is_step(parameter),
-            )
+            (performance.step(parameter), performance.is_step(parameter))
         };
         if !exact {
             rounded.push((place, parameter));
@@ -3845,18 +3819,18 @@ const fn carried(step: u8, largest: u8, keep: bool) -> u8 {
 /// `syx.export_out_of_range = keep` and `largest` under `clamp`, as that step.
 fn number_step(value: f64, largest: u8, field: u8, export: Export) -> (u8, bool) {
     let most = export.most(largest, field);
-    (export.rounding.apply(value).min(most), voice::is_step_of(value, most))
+    (voice::nearest(value).min(most), voice::is_step_of(value, most))
 }
 
 /// [`number_step`] for a field of two bytes, of a micro tuning's key or of a
 /// fractional scaling's level in a parameter change.
 fn wide_number_step(value: f64, largest: u16, field: u16, export: Export) -> (u16, bool) {
-    let most = match export.out_of_range {
-        ExportOutOfRange::Keep => field,
-        ExportOutOfRange::Clamp => largest,
+    let most = match export {
+        Export::Keep => field,
+        Export::Clamp => largest,
     };
     let exact = value.fract() == 0.0 && (0.0..=f64::from(most)).contains(&value);
-    (export.rounding.apply_wide(value).min(most), exact)
+    (voice::nearest_wide(value).min(most), exact)
 }
 
 /// The low seven bits of a number of a message's data, which holds no more.
@@ -3967,10 +3941,7 @@ fn steps_of_supplement(
         (*step, exact) = if parameter.is_number() {
             number_step(supplement.value(parameter), parameter.largest(), field, export)
         } else {
-            (
-                supplement.step(parameter, export.rounding),
-                supplement.is_step(parameter),
-            )
+            (supplement.step(parameter), supplement.is_step(parameter))
         };
         if !exact {
             rounded.push((place, parameter));
@@ -4122,7 +4093,7 @@ fn steps_of_performance(
             (*step, exact) = number_step(performance.value(parameter), parameter.largest(), field, export);
             exact
         } else {
-            let whole = performance.step(parameter, export.rounding);
+            let whole = performance.step(parameter);
             *step = if whole > field { 0 } else { whole };
             whole <= field
         };
@@ -4344,7 +4315,7 @@ fn steps_of(
         (*step, exact) = if parameter.is_number() {
             number_step(voice.value(parameter), parameter.largest(), field, export)
         } else {
-            (voice.step(parameter, export.rounding), voice.is_step(parameter))
+            (voice.step(parameter), voice.is_step(parameter))
         };
         if !exact {
             loss.rounded.push((place, parameter));

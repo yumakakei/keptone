@@ -11,18 +11,18 @@
 //! it names, and a voice is the same in a single-voice dump and in a bank.
 //! Random valid dumps, of one voice and of 32, come back byte for byte when
 //! they are read and written again (docs/MATH.md §16). Values between steps
-//! are rounded as `syx.export_rounding` says, and what a dump cannot hold is
+//! are written as the nearest one, and what a dump cannot hold is
 //! reported; wrong checksums and bytes out of range are reported and taken as
 //! `syx.accept_bad_checksum` and `syx.out_of_range` say; and a file is scanned
 //! for every message in it, whatever lies around them.
 
 mod common;
 
-use common::{SplitMix64, clamping, dump, keeping, pack, random_bank, random_steps, random_voice};
+use common::{SplitMix64, dump, pack, random_bank, random_steps, random_voice};
 use keptone_model::syx::{
-    self, Change, Channel, Content, Dump, Error, Export, ExportOutOfRange, Finding, Loss, Options, OutOfRange, Sysex,
+    self, Change, Channel, Content, Dump, Error, Export, Finding, Loss, Options, OutOfRange, Sysex,
 };
-use keptone_model::voice::{Curve, Name, Parameter, Rounding, Value, Voice, Wave};
+use keptone_model::voice::{Curve, Name, Parameter, Value, Voice, Wave};
 
 /// The options that refuse whatever a valid dump does not hold.
 const STRICT: Options = Options {
@@ -80,7 +80,7 @@ fn bank_of(dump: Dump) -> Box<[Voice; 32]> {
 fn steps_of(voice: &Voice) -> Vec<u8> {
     Parameter::all()
         .take(155)
-        .map(|parameter| voice.step(parameter, Rounding::Nearest))
+        .map(|parameter| voice.step(parameter))
         .collect()
 }
 
@@ -144,11 +144,9 @@ fn single_voice_dumps_come_back_byte_for_byte() {
         assert_eq!(dump.channel.get(), channel);
         let voice = voice_of(dump);
         let channel = Channel::new(channel).expect("a channel");
-        for rounding in [Rounding::Nearest, Rounding::Floor] {
-            let (written, loss) = syx::write_voice(&voice, channel, keeping(rounding));
-            assert_eq!(written, message);
-            assert_eq!(loss, Loss::default());
-        }
+        let (written, loss) = syx::write_voice(&voice, channel, Export::Keep);
+        assert_eq!(written, message);
+        assert_eq!(loss, Loss::default());
     }
 }
 
@@ -167,7 +165,7 @@ fn bank_dumps_come_back_byte_for_byte() {
         for (voice, steps) in voices.iter().zip(&steps) {
             assert_eq!(&steps_of(voice), steps);
         }
-        let (written, loss) = syx::write_bank(&voices, channel, keeping(Rounding::Nearest));
+        let (written, loss) = syx::write_bank(&voices, channel, Export::Keep);
         assert_eq!(written, message);
         assert_eq!(loss, Loss::default());
     }
@@ -198,18 +196,17 @@ fn values_between_steps_are_rounded_and_reported() {
     voice.operators[0].envelope.rates[0] = Value::new(2.5).expect("a rate");
     voice.feedback = Value::new(6.75).expect("a feedback");
     voice.transpose = Value::new(23.25).expect("a transposition");
-    for (rounding, expected) in [(Rounding::Nearest, [4, 2, 7, 23]), (Rounding::Floor, [3, 2, 6, 23])] {
-        let (message, loss) = syx::write_voice(&voice, Channel::default(), keeping(rounding));
-        let data = &message[6..161];
-        assert_eq!([data[16], data[105], data[135], data[144]], expected);
-        let rounded: Vec<(u8, Parameter)> = [16, 105, 135, 144].map(|number| (0, parameter(number))).into();
-        assert_eq!(loss.rounded, rounded);
-        assert_eq!(loss.switched_off, []);
-        // Read back, the voice holds the steps.
-        let back = voice_of(dump_in(syx::decode(&message, STRICT).expect("a valid dump")));
-        assert_eq!(back.operators[5].output_level, value(expected[0]));
-        assert_eq!(back.transpose, value(expected[3]));
-    }
+    let expected = [4, 2, 7, 23];
+    let (message, loss) = syx::write_voice(&voice, Channel::default(), Export::Keep);
+    let data = &message[6..161];
+    assert_eq!([data[16], data[105], data[135], data[144]], expected);
+    let rounded: Vec<(u8, Parameter)> = [16, 105, 135, 144].map(|number| (0, parameter(number))).into();
+    assert_eq!(loss.rounded, rounded);
+    assert_eq!(loss.switched_off, []);
+    // Read back, the voice holds the steps.
+    let back = voice_of(dump_in(syx::decode(&message, STRICT).expect("a valid dump")));
+    assert_eq!(back.operators[5].output_level, value(expected[0]));
+    assert_eq!(back.transpose, value(expected[3]));
 }
 
 #[test]
@@ -218,15 +215,11 @@ fn switches_are_reported_lost() {
     let (_, message) = random_bank(&mut random, 0);
     let mut voices = bank_of(dump_in(syx::decode(&message, STRICT).expect("a valid dump")));
     let switches = parameter(155);
-    assert!(
-        voices
-            .iter()
-            .all(|voice| voice.step(switches, Rounding::Nearest) == 0x3f)
-    );
+    assert!(voices.iter().all(|voice| voice.step(switches) == 0x3f));
     // OP3 off in voice 4: OP1's switch is bit 5, OP3's bit 3.
     voices[4].operators[2].on = false;
-    assert_eq!(voices[4].step(switches, Rounding::Nearest), 0b11_0111);
-    let (written, loss) = syx::write_bank(&voices, Channel::default(), keeping(Rounding::Nearest));
+    assert_eq!(voices[4].step(switches), 0b11_0111);
+    let (written, loss) = syx::write_bank(&voices, Channel::default(), Export::Keep);
     assert_eq!(loss.switched_off, [4]);
     assert_eq!(loss.rounded, []);
     assert_eq!(written, message);
@@ -251,7 +244,7 @@ fn names_that_a_dump_does_not_hold_are_reported() {
     // holds of it and reported, and read back so.
     voices[7].name = Name::new("Glöckchen im Schnee".to_owned());
     voices[30].name = Name::new("Bell".to_owned());
-    let (written, loss) = syx::write_bank(&voices, Channel::default(), keeping(Rounding::Nearest));
+    let (written, loss) = syx::write_bank(&voices, Channel::default(), Export::Keep);
     assert_eq!(
         (loss.renamed, loss.rounded, loss.switched_off),
         (vec![7, 30], vec![], vec![])
@@ -268,9 +261,9 @@ fn names_that_a_dump_does_not_hold_are_reported() {
     }
     // A single-voice dump says so as well, and of a name of ten characters
     // below U+0080 nothing.
-    let (_, loss) = syx::write_voice(&voices[7], Channel::default(), keeping(Rounding::Nearest));
+    let (_, loss) = syx::write_voice(&voices[7], Channel::default(), Export::Keep);
     assert_eq!((loss.is_empty(), loss.renamed), (false, vec![0]));
-    let (_, loss) = syx::write_voice(&read[7], Channel::default(), keeping(Rounding::Nearest));
+    let (_, loss) = syx::write_voice(&read[7], Channel::default(), Export::Keep);
     assert!(loss.is_empty());
 }
 
@@ -301,8 +294,8 @@ fn wrong_checksums_are_reported() {
         // Written again, the dump has its right checksum.
         let channel = dump.channel;
         let (written, _) = match dump.content {
-            Content::Voice(voice) => syx::write_voice(&voice, channel, keeping(Rounding::Nearest)),
-            Content::Bank(voices) => syx::write_bank(&voices, channel, keeping(Rounding::Nearest)),
+            Content::Voice(voice) => syx::write_voice(&voice, channel, Export::Keep),
+            Content::Bank(voices) => syx::write_bank(&voices, channel, Export::Keep),
             other => panic!("neither a voice nor a bank: {other:?}"),
         };
         message[at] = right;
@@ -344,7 +337,7 @@ fn steps_out_of_range_are_clamped_or_refused() {
     };
     assert_eq!(syx::decode(&message, rejecting), Err(Error::Refused(findings[0])));
     // Written again, the dump is valid.
-    let (written, _) = syx::write_voice(&voice, Channel::default(), keeping(Rounding::Nearest));
+    let (written, _) = syx::write_voice(&voice, Channel::default(), Export::Keep);
     let again = dump_in(syx::decode(&written, STRICT).expect("a valid dump"));
     assert_eq!(voice_of(again), voice);
 }
@@ -360,8 +353,7 @@ fn numbers_beyond_their_scales_are_kept_by_default() {
     ));
     assert_eq!(read.operators[5].envelope.rates[0].get().to_bits(), 100.0_f64.to_bits());
     // And the writers write it back as it was by default.
-    assert_eq!(ExportOutOfRange::default(), ExportOutOfRange::Keep);
-    assert_eq!(Export::default(), keeping(Rounding::Nearest));
+    assert_eq!(Export::default(), Export::Keep);
     let (written, loss) = syx::write_voice(&read, Channel::default(), Export::default());
     assert_eq!((written, loss), (dump(0, 0, &steps), Loss::default()));
 }
@@ -396,7 +388,7 @@ fn numbers_beyond_their_scales_are_kept() {
     // Written as the writers write by default, each number comes back as it
     // was read, and the message too, but for the curve, the algorithm and the
     // wave, which keep took as clamp does.
-    let (written, loss) = syx::write_voice(&kept, Channel::default(), keeping(Rounding::Nearest));
+    let (written, loss) = syx::write_voice(&kept, Channel::default(), Export::Keep);
     assert_eq!(loss, Loss::default());
     let mut expected = steps.clone();
     for (number, step) in [(11, 3), (134, 31), (142, 5)] {
@@ -405,11 +397,8 @@ fn numbers_beyond_their_scales_are_kept() {
     assert_eq!(written, dump(0, 0, &expected));
     // Written under clamp, each number lies at its scale's end, reported: the
     // bytes of the voice as clamp read it.
-    let (written, loss) = syx::write_voice(&kept, Channel::default(), clamping(Rounding::Nearest));
-    assert_eq!(
-        written,
-        syx::write_voice(&clamped, Channel::default(), keeping(Rounding::Nearest)).0
-    );
+    let (written, loss) = syx::write_voice(&kept, Channel::default(), Export::Clamp);
+    assert_eq!(written, syx::write_voice(&clamped, Channel::default(), Export::Keep).0);
     assert_eq!(
         loss.rounded,
         [(0, parameter(0)), (0, parameter(20)), (0, parameter(144))]
@@ -443,15 +432,11 @@ fn a_bank_read_under_keep_is_written_back_as_it_was_read() {
     );
     let voices = bank_of(kept);
     assert_eq!(voices[7].operators[5].detune.get().to_bits(), 15.0_f64.to_bits());
-    let (written, loss) = syx::write_bank(&voices, Channel::new(3).expect("a channel"), keeping(Rounding::Nearest));
+    let (written, loss) = syx::write_bank(&voices, Channel::new(3).expect("a channel"), Export::Keep);
     assert_eq!(loss, Loss::default());
     assert_eq!(written, message);
     // Under clamp, each lies at its scale's end, reported.
-    let (written, loss) = syx::write_bank(
-        &voices,
-        Channel::new(3).expect("a channel"),
-        clamping(Rounding::Nearest),
-    );
+    let (written, loss) = syx::write_bank(&voices, Channel::new(3).expect("a channel"), Export::Clamp);
     assert_eq!(
         loss.rounded,
         [
@@ -523,7 +508,7 @@ fn packed_bytes_out_of_range_are_clamped_or_refused() {
     };
     assert_eq!(syx::decode(&message, rejecting), Err(Error::Refused(expected[0])));
     // Written again, the bank is valid, and holds the same voices.
-    let (written, _) = syx::write_bank(&voices, Channel::default(), keeping(Rounding::Nearest));
+    let (written, _) = syx::write_bank(&voices, Channel::default(), Export::Keep);
     assert_eq!(
         bank_of(dump_in(syx::decode(&written, STRICT).expect("a valid dump"))),
         voices
@@ -653,7 +638,7 @@ fn every_step_at_its_largest() {
     let voice = voice_of(dump_in(syx::decode(&dump(0, 0, &steps), STRICT).expect("a valid dump")));
     assert_eq!(steps_of(&voice), steps);
     let voices: [Voice; 32] = std::array::from_fn(|_| voice.clone());
-    let (written, loss) = syx::write_bank(&voices, Channel::default(), keeping(Rounding::Nearest));
+    let (written, loss) = syx::write_bank(&voices, Channel::default(), Export::Keep);
     assert_eq!(loss, Loss::default());
     assert_eq!(&written[6..134], pack(&steps).as_slice());
     assert_eq!(
@@ -701,46 +686,44 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
     // step that its field holds, a byte's 127 in a single-voice dump and in a
     // bank the packed field's, and clamped, as its scale's end. Every one is
     // reported, and read back under keep, as the step written.
-    for rounding in [Rounding::Nearest, Rounding::Floor] {
-        let exports: [(Export, Largest, Largest); 2] = [
-            (keeping(rounding), byte_largest, common::packed_largest),
-            (clamping(rounding), common::largest, common::largest),
-        ];
-        for (export, single, packed) in exports {
-            let end = |parameter: Parameter, above: bool, field: fn(usize) -> u8| {
-                if above {
-                    f64::from(field(usize::from(parameter.number())))
-                } else {
-                    0.0
-                }
-            };
-            let (message, loss) = syx::write_voice(&voice, Channel::default(), export);
-            assert!(is_sysex(&message));
-            assert_eq!(loss.rounded, rounded);
-            let back = voice_of(dump_in(syx::decode(&message, KEEP).expect("a dump")));
-            for &(parameter, above) in &beyond {
-                let expected = end(parameter, above, single);
-                assert_eq!(back.value(parameter).to_bits(), expected.to_bits(), "{parameter}");
+    let exports: [(Export, Largest, Largest); 2] = [
+        (Export::Keep, byte_largest, common::packed_largest),
+        (Export::Clamp, common::largest, common::largest),
+    ];
+    for (export, single, packed) in exports {
+        let end = |parameter: Parameter, above: bool, field: fn(usize) -> u8| {
+            if above {
+                f64::from(field(usize::from(parameter.number())))
+            } else {
+                0.0
             }
-            // Packed in a bank, no field spilling into another.
-            let voices: [Voice; 32] = std::array::from_fn(|_| voice.clone());
-            let (message, loss) = syx::write_bank(&voices, Channel::default(), export);
-            assert!(is_sysex(&message));
-            assert_eq!(loss.rounded.len(), 32 * beyond.len());
-            let dumped = dump_in(syx::decode(&message, KEEP).expect("a dump"));
-            assert!(dumped.findings.iter().all(|finding| matches!(
-                finding,
-                Finding::OutOfRange { parameter, .. } if parameter.is_number()
-            )));
-            for read in &*bank_of(dumped) {
-                for &(parameter, above) in &beyond {
-                    let expected = end(parameter, above, packed);
-                    assert_eq!(read.value(parameter).to_bits(), expected.to_bits(), "{parameter}");
-                }
-                for parameter in Parameter::all().take(155) {
-                    if !parameter.is_number() {
-                        assert_eq!(read.value(parameter).to_bits(), voice.value(parameter).to_bits());
-                    }
+        };
+        let (message, loss) = syx::write_voice(&voice, Channel::default(), export);
+        assert!(is_sysex(&message));
+        assert_eq!(loss.rounded, rounded);
+        let back = voice_of(dump_in(syx::decode(&message, KEEP).expect("a dump")));
+        for &(parameter, above) in &beyond {
+            let expected = end(parameter, above, single);
+            assert_eq!(back.value(parameter).to_bits(), expected.to_bits(), "{parameter}");
+        }
+        // Packed in a bank, no field spilling into another.
+        let voices: [Voice; 32] = std::array::from_fn(|_| voice.clone());
+        let (message, loss) = syx::write_bank(&voices, Channel::default(), export);
+        assert!(is_sysex(&message));
+        assert_eq!(loss.rounded.len(), 32 * beyond.len());
+        let dumped = dump_in(syx::decode(&message, KEEP).expect("a dump"));
+        assert!(dumped.findings.iter().all(|finding| matches!(
+            finding,
+            Finding::OutOfRange { parameter, .. } if parameter.is_number()
+        )));
+        for read in &*bank_of(dumped) {
+            for &(parameter, above) in &beyond {
+                let expected = end(parameter, above, packed);
+                assert_eq!(read.value(parameter).to_bits(), expected.to_bits(), "{parameter}");
+            }
+            for parameter in Parameter::all().take(155) {
+                if !parameter.is_number() {
+                    assert_eq!(read.value(parameter).to_bits(), voice.value(parameter).to_bits());
                 }
             }
         }

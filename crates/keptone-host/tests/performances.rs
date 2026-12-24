@@ -24,7 +24,7 @@ use keptone_model::dx7ii::{self, Index};
 use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::patch::Patch;
-use keptone_model::performance::{DxPerformanceParameter, SensitivityScale, VoiceSelect};
+use keptone_model::performance::{DxPerformanceParameter, VoiceSelect};
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{self, Performed, Place, State, Stored};
 use keptone_model::system::{Block, MasterTune, ProgramSelect};
@@ -38,9 +38,6 @@ use keptone_model::voice::{Name, Parameter as Of, Voice};
 
 /// The host's rate.
 const RATE: f64 = 48_000.0;
-
-/// How the sensitivities of a performance's are taken here.
-const LINEAR: SensitivityScale = SensitivityScale::Linear;
 
 /// `SplitMix64`.
 struct Random(u64);
@@ -173,7 +170,7 @@ fn furnished(parts: u8, voices: &[Patch]) -> State {
 fn performed(state: &State, performance: KeptPerformance, place: Option<usize>) -> Vec<Part> {
     let mut parts = state.parts().to_vec();
     let setup = state.setup.as_ref().map(|stored| *stored.value());
-    Arrangement::new(performance, place, setup).lay(&mut parts, LINEAR, |part, _, place| {
+    Arrangement::new(performance, place, setup).lay(&mut parts, |part, _, place| {
         if let Some(stored) = state.memory.get(place) {
             (part.patch, part.program) = (stored.value().clone(), Some(place));
         }
@@ -338,7 +335,7 @@ fn a_program_change_selects_what_the_set_up_says() {
         state.system.program_change = on;
         for place in 0..4 {
             let mut values = Values::of(&state);
-            assert_eq!(values.program(2, place, LINEAR), selected, "{select:?} {channel:?}");
+            assert_eq!(values.program(2, place), selected, "{select:?} {channel:?}");
             let held = *state.performances[place].value();
             let mut expected = state.parts().to_vec();
             match selected {
@@ -359,17 +356,17 @@ fn a_program_change_selects_what_the_set_up_says() {
         }
         // Nothing where the memory holds nothing.
         let (mut values, place) = (Values::of(&state), if selected == cases[2].3 { 4 } else { 20 });
-        assert_eq!(values.program(2, place, LINEAR), None);
+        assert_eq!(values.program(2, place), None);
         assert_eq!(values, Values::of(&state));
     }
     // On a channel that no part receives, a performance all the same.
     let mut values = Values::of(&state);
     values.system.program_change = true;
-    assert_eq!(values.program(200, 3, LINEAR), Some(Selected::Performance));
+    assert_eq!(values.program(200, 3), Some(Selected::Performance));
     assert_eq!(values.parts[0].program, Some(3), "the voice of its own place");
     let mut values = Values::of(&state);
     (values.system.program_change, values.system.program_select) = (true, voice);
-    assert_eq!(values.program(200, 3, LINEAR), None);
+    assert_eq!(values.program(200, 3), None);
 }
 
 #[test]
@@ -574,7 +571,7 @@ fn after(
         None => Arrangement::new(KeptPerformance::initial(instrument.form()), None, values.setup),
     };
     let export = Export::default();
-    let (arrangement, difference) = arrangement.change(&values.parts, &values.system, LINEAR, export, change)?;
+    let (arrangement, difference) = arrangement.change(&values.parts, &values.system, export, change)?;
     let mut after = values.clone();
     let mut patches = Vec::new();
     for (number, part) in after.parts.iter_mut().enumerate() {
@@ -925,22 +922,19 @@ fn block(plugin: &Plugin, messages: &[Message<'_>]) -> Sent {
 }
 
 #[test]
-fn the_sensitivities_of_a_performance_are_taken_as_the_settings_say() {
+fn the_sensitivities_of_a_performance_are_taken_in_proportion() {
     let mut performance = KeptPerformance::initial(PerformanceForm::Dx1);
     let range = PartParameter::of_name("function.modulation_wheel.range").expect("a parameter");
-    // The side A's modulation wheel's, 7 of 15 (MATH §7.4): 99/15 a step, or ⌊53s/8⌋.
+    // The side A's modulation wheel's, 7 of 15 (MATH §7.4): 99/15 a step.
     assert!(performance.put(9, 7));
     let mut state = furnished(1, &voices(1));
     state.performances = vec![Stored::new(performance)];
     state.system.program_select = ProgramSelect::Performance;
-    for (scale, expected) in [(0, 46.2), (1, 46.0)] {
-        assert!(state.set_setting(number("syx.performance_sensitivity"), Value::Choice(scale)));
-        for message in [sysex(&dump(0, &[performance])), program(0, 0)] {
-            let plugin = active(&state);
-            block(&plugin, &[message]);
-            let value = plugin.value(Parameter::Part(0, range)).expect("a value");
-            assert!((value - expected).abs() < 1e-12, "{value} for {expected}");
-        }
+    for message in [sysex(&dump(0, &[performance])), program(0, 0)] {
+        let plugin = active(&state);
+        block(&plugin, &[message]);
+        let value = plugin.value(Parameter::Part(0, range)).expect("a value");
+        assert!((value - 46.2).abs() < 1e-12, "{value}");
     }
 }
 
@@ -1098,18 +1092,17 @@ fn what_the_parts_give_back_is_written_as_the_settings_say() {
     let step = Dx7iiPerformanceStep::new(parameter, b'x').expect("a step");
     let message = syx::write_change(Channel::new(0).expect("a channel"), Change::Dx7iiPerformance(step));
     // How far the two shift, between two steps and beyond the DX7II's 48.
-    for (rounding, beyond, shifts) in [(0, 0, [26, 90]), (1, 0, [25, 90]), (0, 1, [26, 48])] {
+    for (beyond, shifts) in [(0, [26, 90]), (1, [26, 48])] {
         let mut state = furnished(2, &voices(1));
         for (part, shift) in state.parts_mut().iter_mut().zip([1.75, 66.0]) {
             part.note_shift = NoteShift::new(shift).expect("a shift");
         }
-        assert!(state.set_setting(number("syx.export_rounding"), Value::Choice(rounding)));
         assert!(state.set_setting(number("syx.export_out_of_range"), Value::Choice(beyond)));
         let plugin = active(&state);
         block(&plugin, &[sysex(&message)]);
         let after = saved(&plugin);
         let kept = after.performance.as_ref().expect("a performance").value().performance;
-        assert_eq!(kept.data()[13..15], shifts, "{rounding} {beyond}");
+        assert_eq!(kept.data()[13..15], shifts, "{beyond}");
         // The parts have what they had.
         let had = after.parts().iter().map(|part| part.note_shift.get());
         assert!(had.eq([1.75, 66.0]));

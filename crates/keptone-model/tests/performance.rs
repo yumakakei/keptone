@@ -15,26 +15,23 @@
 //! dumps come back byte for byte, a performance is the same in both dumps, what
 //! one of them has no place for is as the initial performance has it, what is out
 //! of range is reported and taken as `syx.out_of_range` says, what a dump cannot
-//! hold is reported, and a side's sensitivities become the DX7's ranges as
-//! `syx.performance_sensitivity` says (docs/MATH.md §7.4).
+//! hold is reported, and a side's sensitivities become the DX7's ranges in
+//! proportion (docs/MATH.md §7.4).
 
 mod common;
 
-use common::{
-    Packed, SINGLE_KEYS, SplitMix64, clamping, dump, keeping, pack_performance, random_performance_steps,
-    random_performances,
-};
+use common::{Packed, SINGLE_KEYS, SplitMix64, dump, pack_performance, random_performance_steps, random_performances};
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Assign, Polyphony, PortamentoMode};
 use keptone_model::performance::{
-    DxPerformanceParameter, Effect, KeyAssign, PackedKeys, Performance, PerformanceParameter, SensitivityScale, Side,
-    SingleKeys, VoiceSelect,
+    DxPerformanceParameter, Effect, KeyAssign, PackedKeys, Performance, PerformanceParameter, Side, SingleKeys,
+    VoiceSelect,
 };
 use keptone_model::syx::{
-    self, Byte, Channel, Condition, ConditionFlags, Content, Error, Finding, Options, OutOfRange, PerformanceLoss,
-    Sysex, UniversalName,
+    self, Byte, Channel, Condition, ConditionFlags, Content, Error, Export, Finding, Options, OutOfRange,
+    PerformanceLoss, Sysex, UniversalName,
 };
-use keptone_model::voice::{Rounding, Value};
+use keptone_model::voice::Value;
 
 /// The options that refuse whatever a valid dump does not hold.
 const STRICT: Options = Options {
@@ -196,7 +193,7 @@ fn each_byte_lands_in_its_field() {
     assert_eq!(performance, expected);
     assert_eq!(performance.name.bytes(), name);
     for (parameter, &step) in PerformanceParameter::all().zip(&steps) {
-        assert_eq!(performance.step(parameter, Rounding::Nearest), step, "{parameter}");
+        assert_eq!(performance.step(parameter), step, "{parameter}");
     }
     // The same of the dump of 64, but for what it has no place for.
     let keys = [[1, 2, 3, 4, 5, 6, 0], [7, 8, 9, 10, 11, 12, 1]];
@@ -233,7 +230,7 @@ fn the_initial_performance() {
     let initial = Performance::initial();
     for (parameter, &step) in PerformanceParameter::all().zip(&steps) {
         assert!(initial.is_step(parameter));
-        assert_eq!(initial.step(parameter, Rounding::Nearest), step, "{parameter}");
+        assert_eq!(initial.step(parameter), step, "{parameter}");
     }
     assert_eq!(performance_of(&dump(0, 1, &steps), STRICT), (initial, vec![]));
 }
@@ -246,7 +243,7 @@ fn performances_come_back_byte_for_byte() {
         let message = dump(on, 1, &random_performance_steps(&mut random));
         let (performance, findings) = performance_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_performance(&performance, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_performance(&performance, channel(on), Export::Keep);
         assert_eq!(written, (message, PerformanceLoss::default()));
     }
     for round in 0..20_u8 {
@@ -254,7 +251,7 @@ fn performances_come_back_byte_for_byte() {
         let (_, message) = random_performances(&mut random, on);
         let (performances, findings) = performances_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_performances(&performances, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_performances(&performances, channel(on), Export::Keep);
         assert_eq!(written, (message, PerformanceLoss::default()));
     }
 }
@@ -290,7 +287,7 @@ fn one_performance_under_format_two() {
         assert_eq!(under_two, under_one);
         assert_eq!(findings, [Finding::PerformanceFormat]);
     }
-    let (written, _) = syx::write_performance(&under_one, channel(5), keeping(Rounding::Nearest));
+    let (written, _) = syx::write_performance(&under_one, channel(5), Export::Keep);
     assert_eq!(written, dump(5, 1, &steps));
 }
 
@@ -350,7 +347,7 @@ fn every_bit_of_a_packed_performance_has_its_place() {
             let message = dump(0, 2, &data);
             let (performances, findings) = performances_of(&message, STRICT);
             assert_eq!(findings, []);
-            let written = syx::write_performances(&performances, channel(0), keeping(Rounding::Nearest));
+            let written = syx::write_performances(&performances, channel(0), Export::Keep);
             assert_eq!(written, (message, PerformanceLoss::default()), "byte {byte}, bit {bit}");
             assert_ne!(performances[0], performances[1], "byte {byte}, bit {bit}");
         }
@@ -371,7 +368,7 @@ fn what_a_dump_cannot_hold() {
     // sensitivities to single keys.
     let (packed, message) = random_performances(&mut random, 0);
     let (performances, _) = performances_of(&message, STRICT);
-    let (written, loss) = syx::write_performance(&performances[5], channel(0), keeping(Rounding::Nearest));
+    let (written, loss) = syx::write_performance(&performances[5], channel(0), Export::Keep);
     assert_eq!(written, dump(0, 1, &packed[5].0));
     assert_eq!((&loss.rounded[..], &loss.packed_keys[..]), (&[][..], &[0][..]));
     assert!(!loss.is_empty());
@@ -392,7 +389,7 @@ fn what_a_dump_cannot_hold() {
     let (performance, _) = performance_of(&dump(0, 1, &steps), STRICT);
     let mut performances = performances;
     performances[7] = performance.clone();
-    let (written, loss) = syx::write_performances(&performances, channel(0), keeping(Rounding::Nearest));
+    let (written, loss) = syx::write_performances(&performances, channel(0), Export::Keep);
     let left_out = [1, 17, 24, 53, 55].map(|number| (7, parameter(number)));
     assert_eq!((&loss.rounded[..], &loss.packed_keys[..]), (&left_out[..], &[][..]));
     assert!(!loss.is_empty());
@@ -401,23 +398,18 @@ fn what_a_dump_cannot_hold() {
     steps[1] = 0;
     let (back, _) = performances_of(&written, STRICT);
     assert_eq!(back[7], performance_of(&dump(0, 1, &steps), STRICT).0);
-    // Values between steps are rounded as `syx.export_rounding` says, and
+    // Values between steps are written as the nearest, halfway to the even one, and
     // reported.
     let mut between = performance;
     between.sides[0].modulation_wheel.sensitivity = Value::new(7.25).expect("a sensitivity");
     between.sides[1].portamento_time = Value::new(41.5).expect("a time");
     between.dual_detune = Value::new(2.5).expect("a detune");
-    for (rounding, sensitivity, time, detune) in [(Rounding::Nearest, 7, 42, 2), (Rounding::Floor, 7, 41, 2)] {
-        let (written, loss) = syx::write_performance(&between, channel(0), keeping(rounding));
-        assert_eq!(
-            loss.rounded,
-            [(0, parameter(9)), (0, parameter(35)), (0, parameter(62))]
-        );
-        assert_eq!(
-            (written[6 + 9], written[6 + 35], written[6 + 62]),
-            (sensitivity, time, detune)
-        );
-    }
+    let (written, loss) = syx::write_performance(&between, channel(0), Export::Keep);
+    assert_eq!(
+        loss.rounded,
+        [(0, parameter(9)), (0, parameter(35)), (0, parameter(62))]
+    );
+    assert_eq!((written[6 + 9], written[6 + 35], written[6 + 62]), (7, 42, 2));
 }
 
 #[test]
@@ -441,59 +433,36 @@ fn numbers_beyond_their_scales_are_kept() {
     assert_eq!(kept.voice_select, clamped.voice_select);
     // Written as the writers write by default, each number as it was read, and
     // the voice memory select at its largest, as clamp took it.
-    let (written, loss) = syx::write_performance(&kept, channel(0), keeping(Rounding::Nearest));
+    let (written, loss) = syx::write_performance(&kept, channel(0), Export::Keep);
     assert!(loss.is_empty());
     steps[61] = 1;
     assert_eq!(written, dump(0, 1, &steps));
     // Written under clamp, the bytes of the performance as clamp read it.
-    let (written, loss) = syx::write_performance(&kept, channel(0), clamping(Rounding::Nearest));
-    assert_eq!(
-        written,
-        syx::write_performance(&clamped, channel(0), keeping(Rounding::Nearest)).0
-    );
+    let (written, loss) = syx::write_performance(&kept, channel(0), Export::Clamp);
+    assert_eq!(written, syx::write_performance(&clamped, channel(0), Export::Keep).0);
     assert_eq!(loss.rounded, [(0, parameter(3)), (0, parameter(39))]);
 }
 
 #[test]
 fn sensitivities_become_ranges() {
+    // 99s/15, and a range taken back as 15r/99 and rounded to the nearest is its
+    // sensitivity again (docs/MATH.md §7.4).
     for s in 0..=15 {
-        let linear = SensitivityScale::Linear.range(value(s)).get();
-        assert_eq!(linear, 99.0 * f64::from(s) / 15.0);
-    }
-    let exact: Vec<f64> = [0, 5, 10, 15]
-        .map(|s| SensitivityScale::Linear.range(value(s)).get())
-        .to_vec();
-    assert_eq!(exact, [0.0, 33.0, 66.0, 99.0]);
-    // ⌊53s/8⌋, which the DX7's firmware computes as the high byte of 212s
-    // shifted left by 3 \[AJXS-ROM\].
-    let firmware: Vec<f64> = (0..=15)
-        .map(|s| SensitivityScale::Firmware.range(value(s)).get())
-        .collect();
-    assert_eq!(
-        firmware,
-        [
-            0.0, 6.0, 13.0, 19.0, 26.0, 33.0, 39.0, 46.0, 53.0, 59.0, 66.0, 72.0, 79.0, 86.0, 92.0, 99.0
-        ]
-    );
-    assert_eq!(SensitivityScale::default(), SensitivityScale::Linear);
-    // A range of either scale, taken back as 15r/99 and rounded to the nearest,
-    // is its sensitivity again.
-    for scale in [SensitivityScale::Linear, SensitivityScale::Firmware] {
-        for s in 0..=15 {
-            let side = Side {
-                aftertouch: effect(s, false, false, false),
-                ..sides_of_the_steps()[0]
-            };
-            let again = side.with_function(&side.function(scale));
-            assert_eq!(again.aftertouch.sensitivity.step(Rounding::Nearest), s, "{scale:?}");
-        }
+        let side = Side {
+            aftertouch: effect(s, false, false, false),
+            ..sides_of_the_steps()[0]
+        };
+        let function = side.function();
+        assert_eq!(function.aftertouch.range.get(), 99.0 * f64::from(s) / 15.0);
+        let again = side.with_function(&function);
+        assert_eq!(again.aftertouch.sensitivity.step(), s);
     }
 }
 
 #[test]
 fn a_side_gives_the_dx7_its_function_data() {
     let [a, _] = sides_of_the_steps();
-    let function = a.function(SensitivityScale::Linear);
+    let function = a.function();
     assert_eq!(function.polyphony, Polyphony::Mono);
     assert_eq!(
         (function.pitch_bend_range, function.pitch_bend_step),
@@ -523,10 +492,10 @@ fn a_side_gives_the_dx7_its_function_data() {
         (again.aftertouch, 9),
         (again.breath_controller, 5),
     ] {
-        assert_eq!(back.sensitivity.step(Rounding::Nearest), sensitivity);
+        assert_eq!(back.sensitivity.step(), sensitivity);
     }
-    assert_eq!(again.function(SensitivityScale::Linear), function);
-    assert_eq!(again.with_function(&b.function(SensitivityScale::Linear)), b);
+    assert_eq!(again.function(), function);
+    assert_eq!(again.with_function(&b.function()), b);
 }
 
 #[test]
@@ -737,36 +706,30 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
         }
     }
     assert_eq!(clamped.sides[0].pitch_bend_range, end(true));
-    for rounding in [Rounding::Nearest, Rounding::Floor] {
-        for (export, one, many) in [
-            (keeping(rounding), &byte, &packed),
-            (clamping(rounding), &clamped, &clamped),
-        ] {
-            let (message, loss) = syx::write_performance(&performance, channel(0), export);
-            assert!(is_sysex(&message));
-            assert_eq!(loss.rounded.len(), 2 * 9 + 1);
-            let (back, _) = performance_of(&message, KEEP);
-            assert_eq!(&back, one);
-            let performances: [Performance; 64] = std::array::from_fn(|_| performance.clone());
-            let (message, loss) = syx::write_performances(&performances, channel(0), export);
-            assert!(is_sysex(&message));
-            assert_eq!(loss.rounded.len(), 64 * (2 * 9 + 1));
-            let (backs, findings) = performances_of(&message, KEEP);
-            assert!(
-                findings
-                    .iter()
-                    .all(|finding| matches!(finding, Finding::PerformanceOutOfRange { .. }))
-            );
-            assert!(backs.iter().all(|back| back == many));
-        }
+    for (export, one, many) in [(Export::Keep, &byte, &packed), (Export::Clamp, &clamped, &clamped)] {
+        let (message, loss) = syx::write_performance(&performance, channel(0), export);
+        assert!(is_sysex(&message));
+        assert_eq!(loss.rounded.len(), 2 * 9 + 1);
+        let (back, _) = performance_of(&message, KEEP);
+        assert_eq!(&back, one);
+        let performances: [Performance; 64] = std::array::from_fn(|_| performance.clone());
+        let (message, loss) = syx::write_performances(&performances, channel(0), export);
+        assert!(is_sysex(&message));
+        assert_eq!(loss.rounded.len(), 64 * (2 * 9 + 1));
+        let (backs, findings) = performances_of(&message, KEEP);
+        assert!(
+            findings
+                .iter()
+                .all(|finding| matches!(finding, Finding::PerformanceOutOfRange { .. }))
+        );
+        assert!(backs.iter().all(|back| back == many));
     }
     // A conversion between scales that overflows binary64 gives its largest
     // finite number, never an infinity.
-    let most = Value::<15>::new(f64::MAX).expect("a sensitivity");
-    for scale in [SensitivityScale::Linear, SensitivityScale::Firmware] {
-        assert_eq!(scale.range(most).get().to_bits(), f64::MAX.to_bits());
-    }
-    let mut function = performance.sides[0].function(SensitivityScale::Linear);
+    performance.sides[0].aftertouch.sensitivity = Value::new(f64::MAX).expect("a sensitivity");
+    let range = performance.sides[0].function().aftertouch.range;
+    assert_eq!(range.get().to_bits(), f64::MAX.to_bits());
+    let mut function = performance.sides[0].function();
     function.modulation_wheel.range = Value::new(f64::MAX).expect("a range");
     let side = performance.sides[1].with_function(&function);
     assert_eq!(side.modulation_wheel.sensitivity.get().to_bits(), f64::MAX.to_bits());

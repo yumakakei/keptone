@@ -37,7 +37,7 @@
 
 use std::fmt;
 
-use crate::voice::{self, Envelope, Rounding, Value};
+use crate::voice::{self, Envelope, Value};
 
 /// A whole number from 0 to `MAX` that names a thing, a voice, a key, a
 /// channel or a controller, which no value between two of them would mean.
@@ -343,11 +343,11 @@ impl Performance {
     }
 
     /// The step of a parameter on its scale, as a dump or a parameter change
-    /// carries it under `syx.export_out_of_range = clamp`: its value rounded by
-    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
+    /// carries it under `syx.export_out_of_range = clamp`: its value rounded to the nearest
+    /// step, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
-    pub fn step(&self, parameter: PerformanceParameter, rounding: Rounding) -> u8 {
-        rounding.apply(self.value(parameter)).min(parameter.largest())
+    pub fn step(&self, parameter: PerformanceParameter) -> u8 {
+        voice::nearest(self.value(parameter)).min(parameter.largest())
     }
 
     /// Whether a parameter's value is a step, an integer on its scale, which a
@@ -722,11 +722,11 @@ impl SystemSetup {
     }
 
     /// The step of a parameter, as a dump or a parameter change carries it: its
-    /// value rounded by `rounding`, a value beyond the parameter's scale taken
+    /// value rounded to the nearest step, a value beyond the parameter's scale taken
     /// as its nearer end.
     #[must_use]
-    pub fn step(&self, parameter: SystemParameter, rounding: Rounding) -> u8 {
-        rounding.apply(self.value(parameter)).min(parameter.largest())
+    pub fn step(&self, parameter: SystemParameter) -> u8 {
+        voice::nearest(self.value(parameter)).min(parameter.largest())
     }
 
     /// Whether a parameter's value is a step, an integer on its scale, which a
@@ -951,11 +951,11 @@ impl KeyPitch {
         self.0
     }
 
-    /// The step the value rounds to by `rounding`, from 0 to 10794: a value
+    /// The step nearest to the value, from 0 to 10794: a value
     /// beyond the scale as its nearer end.
     #[must_use]
-    pub fn step(self, rounding: Rounding) -> u16 {
-        rounding.apply_wide(self.0).min(Self::LARGEST)
+    pub fn step(self) -> u16 {
+        voice::nearest_wide(self.0).min(Self::LARGEST)
     }
 
     /// Whether the value is a step, an integer on the scale, which a dump holds
@@ -1013,8 +1013,8 @@ impl MicroTuning {
 /// DX7II banks hold 0x00 in the offset of every operator in fractional mode
 /// \[DX7II-DUMPS\], which two's complement reads as no offset. A byte read gives
 /// an integer, which is written back as the same byte, so that a dump comes
-/// back byte for byte; an offset between the integers is written as the one
-/// that `syx.export_rounding` rounds it to, and one beyond the scale as its
+/// back byte for byte; an offset between the integers is written as the nearest
+/// one, and one beyond the scale as its
 /// nearer end. What the offset does to the sound is for the engine to say
 /// (docs/DESIGN.md §6.4).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
@@ -1043,14 +1043,14 @@ impl Offset {
         self.0
     }
 
-    /// The byte that holds the offset rounded by `rounding`, in two's
+    /// The byte that holds the integer nearest to the offset, in two's
     /// complement: an offset beyond the scale as its nearer end.
     #[must_use]
-    pub fn byte(self, rounding: Rounding) -> u8 {
+    pub fn byte(self) -> u8 {
         // 128 above the offset, taken into 0 to 255, rounds as the offset
         // does, 128 being even; the byte is it with its highest bit flipped:
         // −128 is 0x80, −1 0xFF, 0 0x00 and +127 0x7F.
-        rounding.apply(self.0 + 128.0) ^ 0x80
+        voice::nearest(self.0 + 128.0) ^ 0x80
     }
 
     /// Whether the offset is a step, an integer from −128 to +127, which a
@@ -1108,15 +1108,15 @@ impl FractionalScaling {
     }
 
     /// The step of a parameter, as a dump carries it, and a parameter change
-    /// under `syx.export_out_of_range = clamp`: its value rounded by
-    /// `rounding`, the offset's in two's complement, and a value beyond its
+    /// under `syx.export_out_of_range = clamp`: its value rounded to the nearest
+    /// step, the offset's in two's complement, and a value beyond its
     /// scale taken as the scale's nearer end.
     #[must_use]
-    pub fn step(&self, parameter: ScalingParameter, rounding: Rounding) -> u8 {
+    pub fn step(&self, parameter: ScalingParameter) -> u8 {
         let scaling = &self.operators[parameter.place()];
         match parameter.group() {
-            0 => scaling.offset.byte(rounding),
-            group => rounding.apply(scaling.levels[usize::from(group - 1)].get()),
+            0 => scaling.offset.byte(),
+            group => voice::nearest(scaling.levels[usize::from(group - 1)].get()),
         }
     }
 

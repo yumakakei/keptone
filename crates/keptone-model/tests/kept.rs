@@ -23,7 +23,6 @@ use keptone_model::syx::{
     PerformanceForm, SetupForm, Sysex,
 };
 use keptone_model::tx802;
-use keptone_model::voice::Rounding;
 
 /// How many times each test draws anew.
 const DRAWS: usize = 200;
@@ -404,20 +403,15 @@ fn clamp_takes_what_lies_beyond_its_range_as_its_largest_and_leaves_the_rest_as_
 /// The dump that a message of a system set-up is decoded as under `syx.out_of_range = clamp`, by
 /// the byte that each of its parameters has: its step.
 fn clamped_steps(message: &[u8]) -> Vec<u8> {
-    let nearest = Rounding::Nearest;
     let Ok(Sysex::Dump(dump)) = syx::decode(message, options(OutOfRange::Clamp)) else {
         panic!("a dump");
     };
     match dump.content {
-        Content::SystemSetup(setup) => dx7ii::SystemParameter::all()
-            .map(|byte| setup.step(byte, nearest))
-            .collect(),
+        Content::SystemSetup(setup) => dx7ii::SystemParameter::all().map(|byte| setup.step(byte)).collect(),
         Content::Dx7sSystemSetup(setup) => dx7ii::SystemParameter::in_dx7s_dump()
-            .map(|byte| setup.step(byte, nearest))
+            .map(|byte| setup.step(byte))
             .collect(),
-        Content::Tx802SystemSetup(setup) => tx802::SystemParameter::all()
-            .map(|byte| setup.step(byte, nearest))
-            .collect(),
+        Content::Tx802SystemSetup(setup) => tx802::SystemParameter::all().map(|byte| setup.step(byte)).collect(),
         _ => panic!("a system set-up"),
     }
 }

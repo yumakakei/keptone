@@ -24,7 +24,7 @@
 //! the side that the voice memory select names, into the function memory of its
 //! voice; each of the three keeps 64 performances, and dumps them packed into 64
 //! bytes each. [`Side::function`] gives a side's function data, its
-//! sensitivities taken to ranges as `syx.performance_sensitivity` says
+//! sensitivities taken to ranges in proportion
 //! (docs/MATH.md §7.4), and [`Side::with_function`] the side with function data
 //! in the place of its own.
 //!
@@ -39,7 +39,7 @@ use std::fmt;
 
 use crate::dx7ii::Index;
 use crate::function::{Assign, Controller, Function, Polyphony, PortamentoMode};
-use crate::voice::{self, Rounding, Value};
+use crate::voice::{self, Value};
 
 /// A controller of a side: its sensitivity and what it is assigned to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -182,12 +182,15 @@ impl Side {
     }
 
     /// The DX7's function data of the side: each field as it is, and each
-    /// controller's range its sensitivity taken to the scale of 0 to 99 by
-    /// `scale` (docs/MATH.md §7.4). The rest of the side is not function data.
+    /// controller's range its sensitivity s taken to the scale of 0 to 99 in
+    /// proportion, as 99s/15, 15 giving 99 and the steps between giving values
+    /// between the range's steps (docs/MATH.md §7.4). The rest of the side is not
+    /// function data.
     #[must_use]
-    pub fn function(&self, scale: SensitivityScale) -> Function {
+    pub fn function(&self) -> Function {
         let controller = |effect: Effect| Controller {
-            range: scale.range(effect.sensitivity),
+            // 99s is exact for every step, and the division by 15 correctly rounded.
+            range: Value::finite(99.0 * effect.sensitivity.get() / 15.0),
             assign: effect.assign,
         };
         Function {
@@ -206,8 +209,7 @@ impl Side {
 
     /// The side with function data in the place of its own: each field as it is,
     /// and each controller's sensitivity its range taken to the scale of 0 to 15
-    /// as 15r/99, which a dump rounds to a step as `syx.export_rounding` says
-    /// (docs/MATH.md §7.4).
+    /// as 15r/99, which a dump rounds to the nearest step (docs/MATH.md §7.4).
     #[must_use]
     pub fn with_function(self, function: &Function) -> Self {
         let effect = |controller: Controller| Effect {
@@ -303,34 +305,6 @@ impl Side {
             2 => &mut self.aftertouch,
             _ => &mut self.breath_controller,
         }
-    }
-}
-
-/// How a sensitivity of 0 to 15 becomes a range of 0 to 99: the setting
-/// `syx.performance_sensitivity` (docs/MATH.md §7.4, §17).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SensitivityScale {
-    /// In proportion, 99s/15, 15 giving 99 and the steps between giving
-    /// values between the range's steps: the default.
-    #[default]
-    Linear,
-    /// As the DX7's firmware takes it, ⌊53s/8⌋: 0, 6, 13, 19, …, 92, 99
-    /// \[AJXS-ROM\].
-    Firmware,
-}
-
-impl SensitivityScale {
-    /// The range of a sensitivity.
-    #[must_use]
-    pub fn range(self, sensitivity: Value<15>) -> Value<99> {
-        let s = sensitivity.get();
-        // 99s and 53s are exact for every step, and so is the division by 8;
-        // the division by 15 is correctly rounded, and 15 gives 99 exactly.
-        let range = match self {
-            Self::Linear => 99.0 * s / 15.0,
-            Self::Firmware => (53.0 * s / 8.0).floor(),
-        };
-        Value::finite(range)
     }
 }
 
@@ -540,11 +514,11 @@ impl Performance {
     }
 
     /// The step of a parameter on its scale, as a dump carries it under
-    /// `syx.export_out_of_range = clamp`: its value rounded by `rounding`, a
+    /// `syx.export_out_of_range = clamp`: its value rounded to the nearest step, a
     /// value beyond the parameter's scale taken as its nearer end.
     #[must_use]
-    pub fn step(&self, parameter: PerformanceParameter, rounding: Rounding) -> u8 {
-        rounding.apply(self.value(parameter)).min(parameter.largest())
+    pub fn step(&self, parameter: PerformanceParameter) -> u8 {
+        voice::nearest(self.value(parameter)).min(parameter.largest())
     }
 
     /// Whether a parameter's value is a step, an integer on its scale, which a

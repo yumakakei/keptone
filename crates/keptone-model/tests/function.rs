@@ -13,14 +13,14 @@
 //! aftertouch, an assignment's bits 0, 1 and 2 the pitch, the amplitude and
 //! the EG bias. Each step lands in its field and is read back from it alone; a
 //! step beyond its parameter's range is taken as the largest and reported; and
-//! a value between steps is rounded as `syx.export_rounding` says.
+//! a value between steps is written as the nearest one.
 
 mod common;
 
-use common::{FUNCTION_LARGEST, clamping, keeping};
+use common::FUNCTION_LARGEST;
 use keptone_model::function::{Assign, Controller, Function, FunctionParameter, Polyphony, PortamentoMode};
-use keptone_model::syx::FunctionStep;
-use keptone_model::voice::{Rounding, Value};
+use keptone_model::syx::{Export, FunctionStep};
+use keptone_model::voice::Value;
 
 /// The value of a step within its range.
 fn value<const MAX: u8>(step: u8) -> Value<MAX> {
@@ -131,8 +131,7 @@ fn every_step_and_beyond() {
             assert!(function.set_step(parameter, step));
             assert_eq!(function.value(parameter), f64::from(step));
             assert!(function.is_step(parameter));
-            assert_eq!(function.step(parameter, Rounding::Nearest), step);
-            assert_eq!(function.step(parameter, Rounding::Floor), step);
+            assert_eq!(function.step(parameter), step);
             for other in FunctionParameter::all().filter(|&other| other != parameter) {
                 assert_eq!(function.value(other), 0.0, "{parameter} at {step} moved {other}");
             }
@@ -140,7 +139,7 @@ fn every_step_and_beyond() {
         for step in largest + 1..=u8::MAX {
             let mut function = zero();
             assert!(!function.set_step(parameter, step), "{parameter} at {step}");
-            assert_eq!(function.step(parameter, Rounding::Nearest), largest);
+            assert_eq!(function.step(parameter), largest);
         }
     }
 }
@@ -155,18 +154,12 @@ fn values_between_steps() {
     assert_eq!(function.value(range), 2.5);
     assert!(!function.is_step(range) && !function.is_step(time) && !function.is_step(foot));
     assert!(function.is_step(parameter(66)));
-    // Halfway to the even step, and down.
-    let steps = |parameter| {
-        (
-            function.step(parameter, Rounding::Nearest),
-            function.step(parameter, Rounding::Floor),
-        )
-    };
-    assert_eq!(steps(range), (2, 2));
-    assert_eq!(steps(time), (4, 3));
-    assert_eq!(steps(foot), (99, 98));
-    assert_eq!(FunctionStep::of(&function, time, keeping(Rounding::Nearest)).step(), 4);
-    assert_eq!(FunctionStep::of(&function, time, keeping(Rounding::Floor)).step(), 3);
+    // To the nearest step, halfway to the even one.
+    assert_eq!(
+        [range, time, foot].map(|parameter| function.step(parameter)),
+        [2, 4, 99]
+    );
+    assert_eq!(FunctionStep::of(&function, time, Export::Keep).step(), 4);
 }
 
 #[test]
@@ -198,7 +191,7 @@ fn the_steps_a_parameter_change_carries() {
     let steps = [1, 12, 0, 1, 0, 50, 99, 7, 0, 1, 20, 2, 99, 4];
     let function = function_of(steps);
     for (parameter, step) in FunctionParameter::all().zip(steps) {
-        let of = FunctionStep::of(&function, parameter, keeping(Rounding::Nearest));
+        let of = FunctionStep::of(&function, parameter, Export::Keep);
         assert_eq!((of.parameter(), of.step()), (parameter, step));
         assert_eq!(FunctionStep::new(parameter, step), Some(of));
     }
@@ -215,39 +208,23 @@ fn values_beyond_their_scales() {
     let mut function = Function::initial();
     function.pitch_bend_range = Value::new(1e300).expect("a range");
     function.portamento_time = Value::new(-f64::MAX).expect("a time");
-    for rounding in [Rounding::Nearest, Rounding::Floor] {
-        assert_eq!(
-            (
-                function.step(parameter(65), rounding),
-                function.step(parameter(69), rounding)
-            ),
-            (12, 0)
-        );
-    }
+    assert_eq!((function.step(parameter(65)), function.step(parameter(69))), (12, 0));
     assert!(!function.is_step(parameter(65)) && !function.is_step(parameter(69)));
     // A parameter change carries a number beyond its scale as far as its byte
     // holds it, to 127, where the writers keep it, and as the scale's end where
     // they clamp it; below the scale, as 0.
-    for rounding in [Rounding::Nearest, Rounding::Floor] {
-        for (export, above) in [(keeping(rounding), 127), (clamping(rounding), 12)] {
-            assert_eq!(FunctionStep::of(&function, parameter(65), export).step(), above);
-            assert_eq!(FunctionStep::of(&function, parameter(69), export).step(), 0);
-        }
+    for (export, above) in [(Export::Keep, 127), (Export::Clamp, 12)] {
+        assert_eq!(FunctionStep::of(&function, parameter(65), export).step(), above);
+        assert_eq!(FunctionStep::of(&function, parameter(69), export).step(), 0);
     }
     // An integer beyond the scale is no step either, and kept, the step it is.
     function.pitch_bend_range = Value::new(13.0).expect("a range");
     assert!(!function.is_step(parameter(65)));
-    assert_eq!(function.step(parameter(65), Rounding::Floor), 12);
-    let step = FunctionStep::of(&function, parameter(65), keeping(Rounding::Floor));
+    assert_eq!(function.step(parameter(65)), 12);
+    let step = FunctionStep::of(&function, parameter(65), Export::Keep);
     assert_eq!(step.step(), 13);
-    assert_eq!(
-        FunctionStep::of(&function, parameter(65), clamping(Rounding::Floor)).step(),
-        12
-    );
+    assert_eq!(FunctionStep::of(&function, parameter(65), Export::Clamp).step(), 12);
     // Neither glissando, a switch, nor an assignment goes beyond its range.
     function.foot_controller.assign = Assign::from_step(7).expect("an assignment");
-    assert_eq!(
-        FunctionStep::of(&function, parameter(73), keeping(Rounding::Nearest)).step(),
-        7
-    );
+    assert_eq!(FunctionStep::of(&function, parameter(73), Export::Keep).step(), 7);
 }

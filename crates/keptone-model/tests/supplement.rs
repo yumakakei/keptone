@@ -13,20 +13,20 @@
 //! its field, random valid dumps come back byte for byte, a supplement is the
 //! same in both dumps, what is out of range or unused is reported and taken as
 //! `syx.out_of_range` says, and values between steps and beyond their scales
-//! are rounded as `syx.export_rounding` says, the pitch envelope's range among
+//! are written as the nearest step, the pitch envelope's range among
 //! them, held in octaves.
 
 mod common;
 
-use common::{SplitMix64, clamping, dump, keeping, random_supplement_steps, random_supplements};
+use common::{SplitMix64, dump, random_supplement_steps, random_supplements};
 use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::id::{Area, Kind, PartParameter};
 use keptone_model::part::Part;
 use keptone_model::supplement::{
     BendMode, LfoTrigger, Modulation, OperatorSupplement, PitchEgRange, ScalingMode, Supplement, SupplementParameter,
 };
-use keptone_model::syx::{self, Channel, Content, Error, Finding, Options, OutOfRange, SupplementStep, Sysex};
-use keptone_model::voice::{Rounding, Value};
+use keptone_model::syx::{self, Channel, Content, Error, Export, Finding, Options, OutOfRange, SupplementStep, Sysex};
+use keptone_model::voice::Value;
 
 /// The options that refuse whatever a valid dump does not hold.
 const STRICT: Options = Options {
@@ -183,7 +183,7 @@ fn each_step_lands_in_its_field() {
     };
     assert_eq!(supplement, expected);
     for (parameter, &step) in SupplementParameter::all().zip(&steps) {
-        assert_eq!(supplement.step(parameter, Rounding::Nearest), step, "{parameter}");
+        assert_eq!(supplement.step(parameter), step, "{parameter}");
     }
 }
 
@@ -195,7 +195,7 @@ fn supplements_come_back_byte_for_byte() {
         let message = dump(on, 5, &random_supplement_steps(&mut random));
         let (supplement, findings) = supplement_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_supplement(&supplement, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_supplement(&supplement, channel(on), Export::Keep);
         assert_eq!(written, (message, Vec::new()));
     }
     for round in 0..20_u8 {
@@ -203,7 +203,7 @@ fn supplements_come_back_byte_for_byte() {
         let (_, message) = random_supplements(&mut random, on);
         let (supplements, findings) = supplements_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_supplements(&supplements, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_supplements(&supplements, channel(on), Export::Keep);
         assert_eq!(written, (message, Vec::new()));
     }
 }
@@ -298,14 +298,14 @@ fn numbers_beyond_their_scales_are_kept() {
     assert_eq!(as_clamped, clamped);
     // Written as the writers write by default, each number as it was read, and
     // the pitch bend's mode at its largest, as clamp took it.
-    let (written, rounded) = syx::write_supplement(&kept, Channel::default(), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_supplement(&kept, Channel::default(), Export::Keep);
     steps[18] = 3;
     assert_eq!((written, rounded), (dump(0, 5, &steps), Vec::new()));
     // Written under clamp, the bytes of the supplement as clamp read it.
-    let (written, rounded) = syx::write_supplement(&kept, Channel::default(), clamping(Rounding::Nearest));
+    let (written, rounded) = syx::write_supplement(&kept, Channel::default(), Export::Clamp);
     assert_eq!(
         written,
-        syx::write_supplement(&clamped, Channel::default(), keeping(Rounding::Nearest)).0
+        syx::write_supplement(&clamped, Channel::default(), Export::Keep).0
     );
     assert_eq!(rounded, [(0, parameter(16)), (0, parameter(33))]);
     // In the dump of 32, the last supplement's pitch bend's range at 15, its
@@ -325,7 +325,7 @@ fn numbers_beyond_their_scales_are_kept() {
     ];
     assert_eq!(numbers.map(f64::to_bits), [15.0_f64, 13.0, 13.0].map(f64::to_bits));
     // Written as the writers write by default, the message as it was read.
-    let (written, rounded) = syx::write_supplements(&kept, Channel::default(), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_supplements(&kept, Channel::default(), Export::Keep);
     assert_eq!((written, rounded), (message, Vec::new()));
 }
 
@@ -343,10 +343,10 @@ fn mono_and_unison() {
     ] {
         assert!(supplement.set_step(both, step));
         assert_eq!((supplement.polyphony, supplement.unison), (polyphony, unison));
-        assert_eq!(supplement.step(both, Rounding::Nearest), step);
+        assert_eq!(supplement.step(both), step);
     }
     assert!(!supplement.set_step(both, 4));
-    assert_eq!(supplement.step(both, Rounding::Nearest), 3);
+    assert_eq!(supplement.step(both), 3);
 }
 
 #[test]
@@ -356,11 +356,9 @@ fn values_between_steps() {
     supplement.operators[0].amplitude_sensitivity = Value::new(4.5).expect("a sensitivity");
     supplement.aftertouch_pitch_bias = Value::new(49.75).expect("a bias");
     // OP1's sensitivity is parameter 11, the aftertouch's pitch bias 37.
-    for (rounding, sensitivity, bias) in [(Rounding::Nearest, 4, 50), (Rounding::Floor, 4, 49)] {
-        let (written, rounded) = syx::write_supplement(&supplement, channel(0), keeping(rounding));
-        assert_eq!(rounded, [(0, parameter(11)), (0, parameter(37))]);
-        assert_eq!((written[6 + 11], written[6 + 37]), (sensitivity, bias));
-    }
+    let (written, rounded) = syx::write_supplement(&supplement, channel(0), Export::Keep);
+    assert_eq!(rounded, [(0, parameter(11)), (0, parameter(37))]);
+    assert_eq!((written[6 + 11], written[6 + 37]), (4, 50));
     // A number beyond its scale, carried by a parameter change as far as its
     // byte holds it where the writers keep it, and as its scale's end where
     // they clamp it: the pitch bend's range, parameter 16, far above, and the
@@ -369,7 +367,7 @@ fn values_between_steps() {
     supplement.aftertouch_pitch_bias = Value::new(110.0).expect("a bias");
     for (number, kept, clamped) in [(16, 127, 12), (37, 110, 100)] {
         let step = |export| SupplementStep::of(&supplement, parameter(number), export).step();
-        let steps = (step(keeping(Rounding::Nearest)), step(clamping(Rounding::Nearest)));
+        let steps = (step(Export::Keep), step(Export::Clamp));
         assert_eq!(steps, (kept, clamped));
     }
 }
@@ -418,30 +416,26 @@ fn the_pitch_eg_range_in_octaves() {
     assert_eq!(PitchEgRange::new(-0.0).map(|range| range.get().to_bits()), Some(0));
     // The nearest step, of two as near the even one; or the widest at or
     // below, and half an octave for a range below it.
-    for (octaves, nearest, floor) in [
-        (8.0, 0, 0),
-        (1e300, 0, 0),
-        (6.5, 0, 1),
-        (6.0, 0, 1),
-        (5.0, 1, 1),
-        (4.0, 1, 1),
-        (3.0, 1, 2),
-        (2.5, 2, 2),
-        (2.0, 2, 2),
-        (1.0, 2, 2),
-        (0.75, 2, 3),
-        (0.6, 3, 3),
-        (0.5, 3, 3),
-        (0.0, 3, 3),
-        (-5.0, 3, 3),
-        (-f64::MAX, 3, 3),
+    for (octaves, nearest) in [
+        (8.0, 0),
+        (1e300, 0),
+        (6.5, 0),
+        (6.0, 0),
+        (5.0, 1),
+        (4.0, 1),
+        (3.0, 1),
+        (2.5, 2),
+        (2.0, 2),
+        (1.0, 2),
+        (0.75, 2),
+        (0.6, 3),
+        (0.5, 3),
+        (0.0, 3),
+        (-5.0, 3),
+        (-f64::MAX, 3),
     ] {
         let range = PitchEgRange::new(octaves).expect("a range");
-        assert_eq!(
-            (range.step(Rounding::Nearest), range.step(Rounding::Floor)),
-            (nearest, floor),
-            "{octaves}"
-        );
+        assert_eq!(range.step(), nearest, "{octaves}");
         let is_step = [8.0, 4.0, 1.0, 0.5]
             .iter()
             .any(|step: &f64| step.to_bits() == octaves.to_bits());
@@ -517,21 +511,19 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
         }
     };
     let supplement = part.patch.supplement.clone().expect("a supplement");
-    for rounding in [Rounding::Nearest, Rounding::Floor] {
-        for (export, kept) in [(keeping(rounding), true), (clamping(rounding), false)] {
-            let (message, rounded) = syx::write_supplement(&supplement, channel(0), export);
-            assert!(is_sysex(&message));
-            assert_eq!(rounded.len(), beyond.len());
-            let (back, _) = supplement_of(&message, KEEP);
-            check(&back, kept.then_some(false));
-            let supplements: [Supplement; 32] = std::array::from_fn(|_| supplement.clone());
-            let (message, rounded) = syx::write_supplements(&supplements, channel(0), export);
-            assert!(is_sysex(&message));
-            assert_eq!(rounded.len(), 32 * beyond.len());
-            let (backs, _) = supplements_of(&message, KEEP);
-            for back in &*backs {
-                check(back, kept.then_some(true));
-            }
+    for (export, kept) in [(Export::Keep, true), (Export::Clamp, false)] {
+        let (message, rounded) = syx::write_supplement(&supplement, channel(0), export);
+        assert!(is_sysex(&message));
+        assert_eq!(rounded.len(), beyond.len());
+        let (back, _) = supplement_of(&message, KEEP);
+        check(&back, kept.then_some(false));
+        let supplements: [Supplement; 32] = std::array::from_fn(|_| supplement.clone());
+        let (message, rounded) = syx::write_supplements(&supplements, channel(0), export);
+        assert!(is_sysex(&message));
+        assert_eq!(rounded.len(), 32 * beyond.len());
+        let (backs, _) = supplements_of(&message, KEEP);
+        for back in &*backs {
+            check(back, kept.then_some(true));
         }
     }
 }

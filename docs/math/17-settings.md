@@ -37,7 +37,6 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `alias.epsilon` | −180 dB | any | 9.5 |
 | `output.passband_hz` | min(20000, 0.45 $`f_{\mathrm{s}}`$) | > 0 | 11.2 |
 | `engine.oversampling` | 2 | 1, 2, 4, … | 11 |
-| `engine.kernels` | auto | auto / portable | 0.2 |
 | `resample.filter` | iir | iir / fir | 11.2 |
 | `resample.stopband_db` | 150 | > 0 | 11.2 |
 | `voice.count` | 16 | ≥ 1 | 13.1 |
@@ -51,8 +50,6 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `output.channels` | stereo | stereo / mono | 14 |
 | `syx.accept_bad_checksum` | true | bool | DESIGN §11.2 |
 | `syx.out_of_range` | keep | clamp / reject / keep | DESIGN §11.2 |
-| `syx.export_rounding` | nearest | nearest / floor | DESIGN §7.4 |
-| `syx.performance_sensitivity` | linear | linear / firmware | 7.4 |
 | `json.max_depth` | 64 | ≥ 0 | DESIGN §11.1 |
 | `tuning.transpose_octave` | keys | keys / period | 2.1 |
 | `scaling.key` | key | key / onset-pitch / pitch | 2.6 |

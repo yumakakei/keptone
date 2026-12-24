@@ -470,7 +470,7 @@ enum Gone {
 
 /// The draws of the settings that are gone, each by the setting that follows its
 /// place.
-const GONE: [(&str, &[Gone]); 3] = [
+const GONE: [(&str, &[Gone]); 5] = [
     ("feedback.tau_s", &[Gone::Choice(3)]),
     ("feedback.series_beta_max", &[Gone::Number(Drawing::Open), Gone::Count]),
     (
@@ -483,6 +483,8 @@ const GONE: [(&str, &[Gone]); 3] = [
             Gone::Choice(3),
         ],
     ),
+    ("resample.filter", &[Gone::Choice(2)]),
+    ("json.max_depth", &[Gone::Choice(2), Gone::Choice(2)]),
 ];
 
 /// Makes the draws of the settings that stood before one, each left at its default

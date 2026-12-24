@@ -23,18 +23,16 @@
 
 mod common;
 
-use common::{
-    SplitMix64, clamping, keeping, random_dx7ii_performance, random_dx7s_system_setup, random_system_setup, universal,
-};
+use common::{SplitMix64, random_dx7ii_performance, random_dx7s_system_setup, random_system_setup, universal};
 use keptone_model::dx7ii::{
     Channels, FootSwitchAssign, Index, KeyFilter, PanAssign, PanMode, Performance, PerformanceParameter, PlayMode,
     ProgramChangeMode, Protect, SliderSwitches, SystemParameter, SystemSetup,
 };
 use keptone_model::syx::{
-    self, Byte, Change, Channel, Content, Dx7iiPerformanceStep, Error, Finding, Options, OutOfRange, ParameterChange,
-    Sysex, SystemStep,
+    self, Byte, Change, Channel, Content, Dx7iiPerformanceStep, Error, Export, Finding, Options, OutOfRange,
+    ParameterChange, Sysex, SystemStep,
 };
-use keptone_model::voice::{Rounding, Value};
+use keptone_model::voice::Value;
 
 /// The options that refuse whatever a valid dump does not hold.
 const STRICT: Options = Options {
@@ -223,7 +221,7 @@ fn the_dx7s_system_setup() {
             panic!("not the DX7s's system set-up");
         };
         assert_eq!(findings, []);
-        let written = syx::write_dx7s_system_setup(&setup, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_dx7s_system_setup(&setup, channel(on));
         assert_eq!(written, (message, Vec::new()));
     }
     // Written from the DX7II's, it reports the bytes without a name that are
@@ -234,7 +232,7 @@ fn the_dx7s_system_setup() {
     steps[36] = 1;
     let (mut setup, _) = setup_of(&universal(0, SYSTEM, &steps), STRICT);
     setup.master_tune = Value::new(63.5).expect("a tune");
-    let (written, lost) = syx::write_dx7s_system_setup(&setup, channel(0), keeping(Rounding::Nearest));
+    let (written, lost) = syx::write_dx7s_system_setup(&setup, channel(0));
     let parameter = |byte| SystemParameter::new(byte).expect("a parameter");
     assert_eq!(lost, [parameter(20), parameter(36), parameter(37)]);
     assert_eq!(written.len(), 103);
@@ -251,12 +249,12 @@ fn dumps_come_back_byte_for_byte() {
         let message = universal(on, EDIT, &random_dx7ii_performance(&mut random));
         let (performance, findings) = performance_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_dx7ii_performance(&performance, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_dx7ii_performance(&performance, channel(on), Export::Keep);
         assert_eq!(written, (message, Vec::new()));
         let message = universal(on, SYSTEM, &random_system_setup(&mut random));
         let (setup, findings) = setup_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_system_setup(&setup, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_system_setup(&setup, channel(on));
         assert_eq!(written, (message, Vec::new()));
     }
     for round in 0..20_u8 {
@@ -271,7 +269,7 @@ fn dumps_come_back_byte_for_byte() {
         for (steps, performance) in steps.iter().zip(performances.iter()) {
             assert_eq!(performance_of(&universal(on, EDIT, steps), STRICT).0, *performance);
         }
-        let written = syx::write_dx7ii_performances(&performances, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_dx7ii_performances(&performances, channel(on), Export::Keep);
         assert_eq!(written, (message, Vec::new()));
     }
 }
@@ -346,14 +344,14 @@ fn numbers_beyond_their_scales_are_kept() {
     assert_eq!(kept.play_mode, clamped.play_mode);
     // Written as the writers write by default, each number as it was read,
     // and the play mode at its largest, as clamp took it.
-    let (written, rounded) = syx::write_dx7ii_performance(&kept, Channel::default(), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_dx7ii_performance(&kept, Channel::default(), Export::Keep);
     steps[0] = 2;
     assert_eq!((written, rounded), (universal(0, EDIT, &steps), Vec::new()));
     // Written under clamp, the bytes of the performance as clamp read it.
-    let (written, rounded) = syx::write_dx7ii_performance(&kept, Channel::default(), clamping(Rounding::Nearest));
+    let (written, rounded) = syx::write_dx7ii_performance(&kept, Channel::default(), Export::Clamp);
     assert_eq!(
         written,
-        syx::write_dx7ii_performance(&clamped, Channel::default(), keeping(Rounding::Nearest)).0
+        syx::write_dx7ii_performance(&clamped, Channel::default(), Export::Keep).0
     );
     let parameters = [6, 13, 16, 27].map(|number| (0, PerformanceParameter::new(number).expect("a parameter")));
     assert_eq!(rounded, parameters);
@@ -504,13 +502,13 @@ fn names_and_values_between_steps() {
     let mut random = SplitMix64(54);
     let (mut performance, _) = performance_of(&universal(0, EDIT, &random_dx7ii_performance(&mut random)), STRICT);
     performance.total_volume = Value::new(80.5).expect("a volume");
-    let (written, rounded) = syx::write_dx7ii_performance(&performance, channel(0), keeping(Rounding::Floor));
+    let (written, rounded) = syx::write_dx7ii_performance(&performance, channel(0), Export::Keep);
     let volume = PerformanceParameter::new(16).expect("a parameter");
     assert_eq!(rounded, [(0, volume)]);
     assert_eq!(written[16 + 16], 80);
     let (mut setup, _) = setup_of(&universal(0, SYSTEM, &random_system_setup(&mut random)), STRICT);
     setup.master_tune = Value::new(63.5).expect("a tune");
-    let (written, rounded) = syx::write_system_setup(&setup, channel(0), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_system_setup(&setup, channel(0));
     assert_eq!(rounded, [SystemParameter::new(37).expect("a parameter")]);
     assert_eq!(written[16 + 37], 64);
 }
@@ -573,23 +571,21 @@ fn values_beyond_their_scales_are_written_as_far_as_their_bytes_hold_them() {
         performance.pan_envelope.levels[place] = far(false);
     }
     let (mut setup, _) = setup_of(&universal(0, SYSTEM, &random_system_setup(&mut random)), STRICT);
-    for rounding in [Rounding::Nearest, Rounding::Floor] {
-        for (export, expected) in [(keeping(rounding), &kept), (clamping(rounding), &clamped)] {
-            let (message, rounded) = syx::write_dx7ii_performance(&performance, channel(0), export);
+    for (export, expected) in [(Export::Keep, &kept), (Export::Clamp, &clamped)] {
+        let (message, rounded) = syx::write_dx7ii_performance(&performance, channel(0), export);
+        assert!(is_sysex(&message));
+        assert_eq!(rounded.len(), 15);
+        let (back, _) = performance_of(&message, KEEP);
+        assert_eq!(&back, expected);
+        // The master tune's scale, 0 to 127, fills its byte, which holds
+        // no more.
+        for above in [true, false] {
+            setup.master_tune = far(above);
+            let (message, rounded) = syx::write_system_setup(&setup, channel(0));
             assert!(is_sysex(&message));
-            assert_eq!(rounded.len(), 15);
-            let (back, _) = performance_of(&message, KEEP);
-            assert_eq!(&back, expected);
-            // The master tune's scale, 0 to 127, fills its byte, which holds
-            // no more.
-            for above in [true, false] {
-                setup.master_tune = far(above);
-                let (message, rounded) = syx::write_system_setup(&setup, channel(0), export);
-                assert!(is_sysex(&message));
-                assert_eq!(rounded, [SystemParameter::new(37).expect("the master tune")]);
-                let (back, findings) = setup_of(&message, STRICT);
-                assert_eq!((back.master_tune, findings), (end(above), Vec::new()));
-            }
+            assert_eq!(rounded, [SystemParameter::new(37).expect("the master tune")]);
+            let (back, findings) = setup_of(&message, STRICT);
+            assert_eq!((back.master_tune, findings), (end(above), Vec::new()));
         }
     }
 }

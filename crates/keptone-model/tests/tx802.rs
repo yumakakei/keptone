@@ -22,16 +22,16 @@
 mod common;
 
 use common::{
-    SplitMix64, TX802_CONTROLS, checksum, clamping, hex_digits, keeping, pack_tx802, random_tx802_performance,
-    random_tx802_system, tx802_performance_largest, tx802_system_takes, tx802_universal, universal,
+    SplitMix64, TX802_CONTROLS, checksum, hex_digits, pack_tx802, random_tx802_performance, random_tx802_system,
+    tx802_performance_largest, tx802_system_takes, tx802_universal, universal,
 };
 use keptone_model::dx7ii::Index;
 use keptone_model::syx::{
-    self, Byte, Change, Channel, Content, Error, Finding, Options, OutOfRange, ParameterChange, Sysex,
+    self, Byte, Change, Channel, Content, Error, Export, Finding, Options, OutOfRange, ParameterChange, Sysex,
     Tx802PerformanceStep, Tx802Switch,
 };
 use keptone_model::tx802::{ControlAssign, Output, Performance, PerformanceParameter, SystemParameter, SystemSetup};
-use keptone_model::voice::{Rounding, Value};
+use keptone_model::voice::Value;
 
 /// The options that refuse whatever a valid dump does not hold.
 const STRICT: Options = Options {
@@ -191,12 +191,12 @@ fn dumps_come_back_byte_for_byte() {
         let (performance, findings) = edit_of(&message, STRICT);
         assert_eq!(findings, []);
         assert_eq!(steps_of(&performance), steps.map(f64::from));
-        let written = syx::write_tx802_performance(&performance, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_tx802_performance(&performance, channel(on), Export::Keep);
         assert_eq!(written, (message, Vec::new()));
         let message = universal(on, SYSTEM, &random_tx802_system(&mut random));
         let (setup, findings) = setup_of(&message, STRICT);
         assert_eq!(findings, []);
-        let written = syx::write_tx802_system_setup(&setup, channel(on), keeping(Rounding::Nearest));
+        let written = syx::write_tx802_system_setup(&setup, channel(on));
         assert_eq!(written, (message, Vec::new()));
     }
     // The memory's 64, and a dump of one.
@@ -208,7 +208,7 @@ fn dumps_come_back_byte_for_byte() {
         for (performance, steps) in performances.iter().zip(&steps) {
             assert_eq!(steps_of(performance), steps.map(f64::from));
         }
-        let written = syx::write_tx802_performances(&performances, channel(count % 16), keeping(Rounding::Nearest));
+        let written = syx::write_tx802_performances(&performances, channel(count % 16), Export::Keep);
         assert_eq!(written, (message, Vec::new()));
     }
 }
@@ -299,15 +299,15 @@ fn numbers_beyond_their_scales_are_kept() {
     );
     // Written as the writers write by default, each number as it was read, and
     // the indices at their largest, as clamp took them.
-    let (written, rounded) = syx::write_tx802_performance(&kept, channel(0), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_tx802_performance(&kept, channel(0), Export::Keep);
     steps[8] = 16;
     steps[91] = 254;
     assert_eq!((written, rounded), (edit_message(0, &steps), Vec::new()));
     // Written under clamp, the bytes of the performance as clamp read it.
-    let (written, rounded) = syx::write_tx802_performance(&kept, channel(0), clamping(Rounding::Nearest));
+    let (written, rounded) = syx::write_tx802_performance(&kept, channel(0), Export::Clamp);
     assert_eq!(
         written,
-        syx::write_tx802_performance(&clamped, channel(0), keeping(Rounding::Nearest)).0
+        syx::write_tx802_performance(&clamped, channel(0), Export::Keep).0
     );
     assert_eq!(rounded, [parameter(25), parameter(34)]);
     // In the memory, the note shift at 63, written back as it was read.
@@ -319,7 +319,7 @@ fn numbers_beyond_their_scales_are_kept() {
         kept[0].tone_generators[0].note_shift.get().to_bits(),
         63.0_f64.to_bits()
     );
-    let (written, rounded) = syx::write_tx802_performances(&kept, channel(0), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_tx802_performances(&kept, channel(0), Export::Keep);
     assert_eq!((written, rounded), (message, Vec::new()));
 }
 
@@ -457,7 +457,7 @@ fn a_memory_of_any_number_is_read_whole_and_written_64_to_a_message() {
     let (mut performances, _) = memory_of(&tx802_universal(1, MEMORY, &groups), STRICT);
     let volume = &mut performances[300].tone_generators[0].volume;
     *volume = Value::new(volume.get() + 0.25).expect("a volume");
-    let (written, rounded) = syx::write_tx802_performances(&performances, channel(1), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_tx802_performances(&performances, channel(1), Export::Keep);
     assert_eq!(rounded, [(300, parameter(32))]);
     let messages: Vec<u8> = groups
         .chunks(64)
@@ -638,10 +638,10 @@ fn names_and_values_between_steps() {
     let mut random = SplitMix64(83);
     let (mut performance, _) = edit_of(&edit_message(0, &random_tx802_performance(&mut random)), STRICT);
     performance.tone_generators[2].volume = Value::new(80.5).expect("a volume");
-    let (written, rounded) = syx::write_tx802_performance(&performance, channel(0), keeping(Rounding::Floor));
+    let (written, rounded) = syx::write_tx802_performance(&performance, channel(0), Export::Keep);
     assert_eq!(rounded, [parameter(34)]);
     assert_eq!(written[16 + 2 * 34..16 + 2 * 35], *b"50");
-    let step = Tx802PerformanceStep::of(&performance, parameter(34), keeping(Rounding::Nearest));
+    let step = Tx802PerformanceStep::of(&performance, parameter(34), Export::Keep);
     assert_eq!(step.step(), 80);
     // A number beyond its scale, carried by a parameter change as far as its
     // byte holds it where the writers keep it, and as its scale's end where
@@ -650,12 +650,12 @@ fn names_and_values_between_steps() {
     performance.tone_generators[3].detune = Value::new(20.0).expect("a detune");
     for (number, kept, clamped) in [(34, 127, 99), (27, 20, 14)] {
         let step = |export| Tx802PerformanceStep::of(&performance, parameter(number), export).step();
-        let steps = (step(keeping(Rounding::Nearest)), step(clamping(Rounding::Nearest)));
+        let steps = (step(Export::Keep), step(Export::Clamp));
         assert_eq!(steps, (kept, clamped));
     }
     let (mut setup, _) = setup_of(&universal(0, SYSTEM, &random_tx802_system(&mut random)), STRICT);
     setup.master_tune = Value::new(63.5).expect("a tune");
-    let (written, rounded) = syx::write_tx802_system_setup(&setup, channel(0), keeping(Rounding::Nearest));
+    let (written, rounded) = syx::write_tx802_system_setup(&setup, channel(0));
     assert_eq!(rounded, [SystemParameter::new(11).expect("a parameter")]);
     assert_eq!(written[16 + 11], 64);
 }
@@ -695,15 +695,12 @@ fn a_packed_field_holds_less_than_two_digits() {
     generator.detune = Value::new(20.0).expect("a detune");
     generator.volume = Value::new(200.0).expect("a volume");
     generator.note_shift = Value::new(100.0).expect("a note shift");
-    let (message, rounded) = syx::write_tx802_performance(&performance, channel(0), keeping(Rounding::Nearest));
+    let (message, rounded) = syx::write_tx802_performance(&performance, channel(0), Export::Keep);
     assert_eq!(rounded, []);
     let (back, _) = edit_of(&message, KEEP);
     assert_eq!(back, performance);
-    let (message, rounded) = syx::write_tx802_performances(
-        std::slice::from_ref(&performance),
-        channel(0),
-        keeping(Rounding::Nearest),
-    );
+    let (message, rounded) =
+        syx::write_tx802_performances(std::slice::from_ref(&performance), channel(0), Export::Keep);
     assert_eq!(rounded, [29, 37, 69].map(|number| (0, parameter(number))));
     let (backs, _) = memory_of(&message, KEEP);
     let read = &backs[0].tone_generators[5];
@@ -742,31 +739,25 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
     }
     assert_eq!(clamped.tone_generators[0].detune, end(true));
     let (mut setup, _) = setup_of(&universal(0, SYSTEM, &random_tx802_system(&mut random)), STRICT);
-    for rounding in [Rounding::Nearest, Rounding::Floor] {
-        for (export, edit, memory) in [
-            (keeping(rounding), &digits, &packed),
-            (clamping(rounding), &clamped, &clamped),
-        ] {
-            let (message, rounded) = syx::write_tx802_performance(&performance, channel(0), export);
+    for (export, edit, memory) in [(Export::Keep, &digits, &packed), (Export::Clamp, &clamped, &clamped)] {
+        let (message, rounded) = syx::write_tx802_performance(&performance, channel(0), export);
+        assert!(is_sysex(&message));
+        assert_eq!(rounded.len(), 8 * 3);
+        let (back, _) = edit_of(&message, KEEP);
+        assert_eq!(&back, edit);
+        let (message, rounded) = syx::write_tx802_performances(std::slice::from_ref(&performance), channel(0), export);
+        assert!(is_sysex(&message));
+        assert_eq!(rounded.len(), 8 * 3);
+        let (backs, _) = memory_of(&message, KEEP);
+        assert_eq!(backs, std::slice::from_ref(memory));
+        // The master tune's scale, 0 to 127, fills its byte.
+        for above in [true, false] {
+            setup.master_tune = far(above);
+            let (message, rounded) = syx::write_tx802_system_setup(&setup, channel(0));
             assert!(is_sysex(&message));
-            assert_eq!(rounded.len(), 8 * 3);
-            let (back, _) = edit_of(&message, KEEP);
-            assert_eq!(&back, edit);
-            let (message, rounded) =
-                syx::write_tx802_performances(std::slice::from_ref(&performance), channel(0), export);
-            assert!(is_sysex(&message));
-            assert_eq!(rounded.len(), 8 * 3);
-            let (backs, _) = memory_of(&message, KEEP);
-            assert_eq!(backs, std::slice::from_ref(memory));
-            // The master tune's scale, 0 to 127, fills its byte.
-            for above in [true, false] {
-                setup.master_tune = far(above);
-                let (message, rounded) = syx::write_tx802_system_setup(&setup, channel(0), export);
-                assert!(is_sysex(&message));
-                assert_eq!(rounded, [SystemParameter::new(11).expect("the master tune")]);
-                let (back, findings) = setup_of(&message, STRICT);
-                assert_eq!((back.master_tune, findings), (end(above), Vec::new()));
-            }
+            assert_eq!(rounded, [SystemParameter::new(11).expect("the master tune")]);
+            let (back, findings) = setup_of(&message, STRICT);
+            assert_eq!((back.master_tune, findings), (end(above), Vec::new()));
         }
     }
 }

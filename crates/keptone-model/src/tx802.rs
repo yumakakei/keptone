@@ -31,7 +31,7 @@
 use std::fmt;
 
 use crate::dx7ii::Index;
-use crate::voice::{self, Rounding, Value};
+use crate::voice::{self, Value};
 
 /// Where a tone generator's sound goes, by its step: the TX802's two outputs,
 /// I and II.
@@ -171,11 +171,11 @@ impl Performance {
     }
 
     /// The step of a parameter on its scale, as a dump or a parameter change
-    /// carries it under `syx.export_out_of_range = clamp`: its value rounded by
-    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
+    /// carries it under `syx.export_out_of_range = clamp`: its value rounded to the nearest
+    /// step, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
-    pub fn step(&self, parameter: PerformanceParameter, rounding: Rounding) -> u8 {
-        rounding.apply(self.value(parameter)).min(parameter.largest())
+    pub fn step(&self, parameter: PerformanceParameter) -> u8 {
+        voice::nearest(self.value(parameter)).min(parameter.largest())
     }
 
     /// Whether a parameter's value is a step, an integer on its scale, which a
@@ -471,11 +471,11 @@ impl SystemSetup {
         }
     }
 
-    /// The step of a parameter, as a dump carries it: its value rounded by
-    /// `rounding`, a value beyond the parameter's scale taken as its nearer end.
+    /// The step of a parameter, as a dump carries it: its value rounded to the nearest
+    /// step, a value beyond the parameter's scale taken as its nearer end.
     #[must_use]
-    pub fn step(&self, parameter: SystemParameter, rounding: Rounding) -> u8 {
-        rounding.apply(self.value(parameter)).min(parameter.largest())
+    pub fn step(&self, parameter: SystemParameter) -> u8 {
+        voice::nearest(self.value(parameter)).min(parameter.largest())
     }
 
     /// Whether a parameter's value is a step, an integer on its scale, which a

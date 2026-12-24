@@ -24,7 +24,6 @@ use super::{
 use crate::dx7ii::{self, SystemParameter};
 use crate::performance::{self, PackedKeys};
 use crate::tx802;
-use crate::voice::Rounding;
 
 /// How many parameters a performance of the TX802 has, a byte each in its dump of one, and how
 /// many bytes they are packed into in that of its memory.
@@ -194,7 +193,7 @@ impl KeptPerformance {
                 let performance = performance::Performance::initial();
                 let mut steps = [0; PERFORMANCE_BYTES];
                 for (step, parameter) in steps.iter_mut().zip(performance::PerformanceParameter::all()) {
-                    *step = performance.step(parameter, Rounding::Nearest);
+                    *step = performance.step(parameter);
                 }
                 if form == PerformanceForm::Dx1 {
                     Self::of(form, &steps)
@@ -342,21 +341,20 @@ impl KeptPerformance {
     /// The performance as `syx.out_of_range = clamp` takes it: whatever lies beyond its
     /// parameter's range as its largest step, and the bits that no parameter has as they came.
     fn clamped(mut self) -> Self {
-        let nearest = Rounding::Nearest;
         match self.read() {
             FamilyPerformance::Dx1(performance) => {
                 for parameter in performance::PerformanceParameter::all() {
-                    self.put(parameter.number(), performance.step(parameter, nearest));
+                    self.put(parameter.number(), performance.step(parameter));
                 }
             }
             FamilyPerformance::Dx7ii(performance) => {
                 for parameter in dx7ii::PerformanceParameter::all() {
-                    self.put(parameter.number(), performance.step(parameter, nearest));
+                    self.put(parameter.number(), performance.step(parameter));
                 }
             }
             FamilyPerformance::Tx802(performance) => {
                 for parameter in tx802::PerformanceParameter::all() {
-                    self.put(parameter.number(), performance.step(parameter, nearest));
+                    self.put(parameter.number(), performance.step(parameter));
                 }
             }
         }
@@ -576,16 +574,15 @@ impl KeptSetup {
     /// The set-up as `syx.out_of_range = clamp` takes it.
     fn clamped(&self) -> Self {
         let mut clamped = *self;
-        let nearest = Rounding::Nearest;
         match self.read() {
             FamilySetup::Dx7ii(setup) => {
                 for parameter in SystemParameter::all() {
-                    clamped.put(u16::from(parameter.byte()), setup.step(parameter, nearest));
+                    clamped.put(u16::from(parameter.byte()), setup.step(parameter));
                 }
             }
             FamilySetup::Tx802(setup) => {
                 for parameter in tx802::SystemParameter::all() {
-                    clamped.put(parameter.byte(), setup.step(parameter, nearest));
+                    clamped.put(parameter.byte(), setup.step(parameter));
                 }
             }
         }

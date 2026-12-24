@@ -19,7 +19,7 @@ use keptone_model::function::FunctionParameter;
 use keptone_model::id::PartParameter;
 use keptone_model::part::Part;
 use keptone_model::patch::Patch;
-use keptone_model::performance::{DxPerformanceParameter, SensitivityScale};
+use keptone_model::performance::DxPerformanceParameter;
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{Place, State};
 use keptone_model::supplement::SupplementParameter;
@@ -28,7 +28,7 @@ use keptone_model::syx::{
     self, Change, Channel, Content, Export, FunctionStep, KeptDump, Options, OutOfRange, ParameterChange,
     PerformanceStep, ScalingStep, SupplementStep, VoiceStep,
 };
-use keptone_model::voice::{Name, Parameter, Rounding, Voice};
+use keptone_model::voice::{Name, Parameter, Voice};
 
 /// The first dump of a seed of the fuzz target of the messages, of the content that `of` finds.
 fn seed<T>(name: &str, of: impl Fn(Content) -> Option<T>) -> T {
@@ -43,9 +43,6 @@ fn seed<T>(name: &str, of: impl Fn(Content) -> Option<T>) -> T {
         })
         .expect("a dump")
 }
-
-/// How the sensitivities of a performance's are taken here.
-const LINEAR: SensitivityScale = SensitivityScale::Linear;
 
 /// A channel.
 fn channel(number: u8) -> Channel {
@@ -129,10 +126,10 @@ fn dumps(on: u8) -> Dumps {
     Dumps {
         voice: syx::write_voice(&voices[3], on, export).0,
         supplement: syx::write_supplement(&supplements[3], on, export).0,
-        scaling: syx::write_fractional_scaling(&scalings[3], on, export).0,
+        scaling: syx::write_fractional_scaling(&scalings[3], on).0,
         voices: syx::write_bank(&voices, on, export).0,
         supplements: syx::write_supplements(&supplements, on, export).0,
-        scalings: syx::write_fractional_scalings(&scalings, on, export).0,
+        scalings: syx::write_fractional_scalings(&scalings, on).0,
         patch: patches[3].clone(),
         patches,
     }
@@ -296,7 +293,7 @@ fn a_bank_fills_the_memory() {
     let dumps = dumps(0);
     let mut values = values(2);
     let mut sysex = Sysex::new(2, Rules::default());
-    assert_eq!(values.program(0, 0, LINEAR), None);
+    assert_eq!(values.program(0, 0), None);
     for message in [&dumps.scalings, &dumps.supplements] {
         assert_eq!(take(&mut sysex, &mut values, message), [Changed::Memory]);
         // No voice yet, to which they belong.
@@ -350,16 +347,16 @@ fn a_program_gives_a_part_a_voice_of_the_memory() {
         values.parts[1].patch.voice.name.clone(),
         values.parts[1].function.clone(),
     );
-    assert_eq!(values.program(4, 30, LINEAR), Some(Selected::Voice(1)));
+    assert_eq!(values.program(4, 30), Some(Selected::Voice(1)));
     let part = &values.parts[1];
     assert!(alike(&part.patch, &dumps.patches[30]));
     assert_eq!((&part.patch.voice.name, &part.function), (&name, &function));
     assert_eq!(part.program, Some(30));
     assert_eq!(values.parts[2], Part::initial(true));
     let before = values.clone();
-    assert_eq!(values.program(4, BANK, LINEAR), None);
+    assert_eq!(values.program(4, BANK), None);
     values.system.program_change = false;
-    assert_eq!(values.program(4, 3, LINEAR), None);
+    assert_eq!(values.program(4, 3), None);
     assert_eq!(values.parts, before.parts);
 }
 
@@ -397,7 +394,7 @@ fn a_name_follows_its_patch() {
     let part = |values: &Values| called(values.name(0).expect("a name"));
     assert_eq!(part(&values), "the patch of part 0");
     // A program brings the name of the memory's voice, which messages then write in.
-    assert_eq!(values.program(0, 2, LINEAR), Some(Selected::Voice(0)));
+    assert_eq!(values.program(0, 2), Some(Selected::Voice(0)));
     assert_eq!(part(&values), "voice 2");
     let mut write = |values: &mut Values, place: u8, code: u8| {
         let parameter = Parameter::new(145 + place).expect("a parameter");
@@ -430,7 +427,7 @@ fn a_name_follows_its_patch() {
     for (naming, patch) in values.memory.names().iter().zip(&dumps.patches) {
         assert_eq!(called(naming), patch.voice.name.as_str());
     }
-    assert_eq!(values.program(0, 31, LINEAR), Some(Selected::Voice(0)));
+    assert_eq!(values.program(0, 31), Some(Selected::Voice(0)));
     assert_eq!(part(&values), dumps.patches[31].voice.name.as_str());
     other.set_from(&values);
     assert_eq!(other.memory.names(), values.memory.names());
@@ -493,7 +490,7 @@ fn a_change_sets_the_parameters_that_it_names() {
     // The supplement, where the part has one.
     for parameter in SupplementParameter::all() {
         let supplement = values.parts[0].patch.supplement.as_ref().expect("a supplement");
-        let step = u8::from(supplement.step(parameter, Rounding::default()) == 0);
+        let step = u8::from(supplement.step(parameter) == 0);
         let change = Change::Supplement(SupplementStep::new(parameter, step).expect("a step"));
         assert_ne!(changes(&mut values, change), [], "{parameter}");
         assert_eq!(changes(&mut self::values(1), change), []);

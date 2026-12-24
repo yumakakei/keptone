@@ -20,7 +20,6 @@ use keptone_model::arrangement::Arrangement;
 use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::Part;
 use keptone_model::patch::Patch;
-use keptone_model::performance::SensitivityScale;
 use keptone_model::settings;
 use keptone_model::state::{Performed, Place, State};
 use keptone_model::system::{Block, MasterTune, ProgramSelect, System};
@@ -231,10 +230,9 @@ impl Values {
     /// A program change on a channel, for the place in a memory that it counts, from 0
     /// (docs/DESIGN.md §11.2, §11.7), and what it has selected: nothing where the memory holds
     /// nothing there, or the system set-up has program changes select nothing. Where the set-up has
-    /// those of the channel select performances, one gives the parts the performance there, by the
-    /// scale of its sensitivities; and any other gives the first part that is on and receives the
-    /// channel the voice there.
-    pub fn program(&mut self, channel: u8, place: usize, scale: SensitivityScale) -> Option<Selected> {
+    /// those of the channel select performances, one gives the parts the performance there; and any
+    /// other gives the first part that is on and receives the channel the voice there.
+    pub fn program(&mut self, channel: u8, place: usize) -> Option<Selected> {
         let System {
             program_change,
             program_select,
@@ -246,7 +244,7 @@ impl Values {
         }
         if program_select == ProgramSelect::Performance && performance_channel.is_none_or(|own| own == channel) {
             let performance = *self.performances.held().get(place)?;
-            self.perform(performance, Some(place), scale);
+            self.perform(performance, Some(place));
             return Some(Selected::Performance);
         }
         let part = self.first(channel)?;
@@ -259,14 +257,14 @@ impl Values {
     }
 
     /// Gives the parts a performance (docs/DESIGN.md §11.7), from its place in the memory of
-    /// performances where a program change selects it, by the scale of its sensitivities: each
+    /// performances where a program change selects it: each
     /// part that it has everything that a part has of its own, and the voice that it means where
     /// the memory of voices holds one there; and switches the others off. It is kept.
-    pub fn perform(&mut self, performance: KeptPerformance, place: Option<usize>, scale: SensitivityScale) {
+    pub fn perform(&mut self, performance: KeptPerformance, place: Option<usize>) {
         let Self {
             parts, names, memory, ..
         } = self;
-        Arrangement::new(performance, place, self.setup).lay(parts, scale, |part, number, place| {
+        Arrangement::new(performance, place, self.setup).lay(parts, |part, number, place| {
             memory.give(place, part, &mut names[number]);
         });
         self.performance = Some(Performed { performance, place });
@@ -301,9 +299,7 @@ impl Values {
         changed: &mut dyn FnMut(Changed),
     ) {
         let arrangement = self.arrangement(instrument);
-        let Some((after, difference)) =
-            arrangement.change(&self.parts, &self.system, rules.scale, rules.export, change)
-        else {
+        let Some((after, difference)) = arrangement.change(&self.parts, &self.system, rules.export, change) else {
             return;
         };
         // What a difference can move, but a voice.

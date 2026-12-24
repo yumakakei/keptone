@@ -40,21 +40,21 @@ HEADER = """\
 #
 # back | <arrangement> | <how> | <edits> | <writes> | <the set-up's writes> | <place> | <lost>: the
 # parts, as the arrangement gives them but for the edits, give back its data with these bytes
-# otherwise, numbers rounded and those beyond their scales written as <how> says, and what the parts
+# otherwise, numbers beyond their scales kept or clamped as <how> says, and what the parts
 # have that these data do not say.
 #
 # change | <arrangement> | <edits> | <what> | <writes> | <the set-up's writes> | <place> | <parts>:
 # the same with a change in what the parts give back, and what the parts have otherwise after it.
 #
-# system | <arrangement> | <how> | <system> | <the set-up's writes> | <lost>: what Keptone's own
+# system | <arrangement> | <system> | <the set-up's writes> | <lost>: what Keptone's own
 # system set-up gives back into the instrument's, and what it has that this does not say.
 #
 # tuned | <arrangement> | <system> | <what> | <the set-up's writes> | <system>: a change of the
 # instrument's set-up in what Keptone's own gives back, and this after it.
 #
 # An arrangement is its form, its data in hexadecimal digits, its system set-up's form with the
-# bytes that are not 0, its place in the memory of performances, the number of parts, and the scale
-# of the sensitivities. A part is its switch, channel (* for every one), lowest and highest key,
+# bytes that are not 0, its place in the memory of performances, and the number of
+# parts. A part is its switch, channel (* for every one), lowest and highest key,
 # key filter, note shift, note limit (0 for none), alternate switch and voice, and its fourteen
 # function data where the performance gives them. An edit is a part's number and what it has
 # otherwise. A change is of a parameter of the performance, p, of a byte of the DX7II's or the
@@ -198,7 +198,6 @@ class Arrangement:
     data: list[int]
     setup: tuple[str, list[int]] | None = None
     place: int | None = None
-    firmware: bool = False
 
     def get(self, number: int) -> int:
         """The step of a parameter, as it came; none that the form has no place for is asked for."""
@@ -220,11 +219,10 @@ class Arrangement:
         return True
 
     def put_number(self, number: int, value: float, largest: int, how: str) -> None:
-        """Writes a number as the writers do, by the rounding and what lies beyond the scale."""
-        rounding, beyond = how.split("-")
-        most = self.field(number) if beyond == "keep" else largest
-        value = min(max(value, 0.0), 255.0)
-        self.put(number, min(round(value) if rounding == "nearest" else int(value), most))
+        """Writes a number as the writers do: the nearest step, halfway to the even one, and one beyond the scale kept
+        as far as the form holds it, or clamped."""
+        most = self.field(number) if how == "keep" else largest
+        self.put(number, min(round(min(max(value, 0.0), 255.0)), most))
 
     def setup_byte(self, byte: int) -> int:
         """A byte of the DX7II's set-up by its place there, or of the TX802's; 0 for one that the DX7s's leaves out."""
@@ -325,7 +323,7 @@ def function_of(kept: Arrangement, side: int) -> list[float]:
     for function, number in zip(FUNCTION_NUMBERS, SIDE_FUNCTION, strict=True):
         step = kept.get(30 * side + number)
         if number in SENSITIVITIES:
-            values.append(float(53 * step // 8) if kept.firmware else 99 * step / 15)
+            values.append(99 * step / 15)
         else:
             values.append(float(min(step, WHOLE_FUNCTIONS.get(function, step))))
     return values
@@ -611,7 +609,7 @@ class Change:
 
 def changed(kept: Arrangement, parts: list[Part], what: Change) -> tuple[Arrangement | None, list[str]]:
     """The data after a change in what the parts give back, and what the parts have otherwise by it."""
-    before = back(kept, parts, "nearest-keep")
+    before = back(kept, parts, "keep")
     after = copy.deepcopy(before)
     if not what.apply(after):
         return None, []
@@ -685,7 +683,7 @@ def kept_initial(kept: Arrangement) -> list[int]:
     return initial_setup({"DX7II": "Dx7ii", "TX802": "Tx802"}[INSTRUMENTS[kept.form]])
 
 
-def write_system(kept: Arrangement, system: System, how: str) -> None:
+def write_system(kept: Arrangement, system: System) -> None:
     """Writes what Keptone's own set-up has otherwise into the instrument's."""
     said, bytes_of = own_of(kept), OWN[INSTRUMENTS[kept.form]]
     for name, byte in bytes_of.items():
@@ -694,7 +692,7 @@ def write_system(kept: Arrangement, system: System, how: str) -> None:
             continue
         if name == "tune":
             value = min(max(has * 64 / 75 + 64, 0.0), 127.0)
-            has = round(value) if how.startswith("nearest") else int(value)
+            has = round(value)
         kept.put_setup(byte, has if name in ("tune", "selects") else int(has > 0))
 
 
@@ -740,17 +738,17 @@ def of_the_system(random: SplitMix64) -> list[str]:
     ):
         for _ in range(60):
             kept = Arrangement(performance, initial(performance), form and (form, drawn_own(form, random)))
-            how, system = random.of(["nearest-keep", "floor-keep"]), drawn_system(random)
+            system = drawn_system(random)
             after = copy.deepcopy(kept)
-            write_system(after, system, how)
+            write_system(after, system)
             what = " ".join(lost_of(after, system)) or "-"
             writes = written_text(kept, after).split(" | ")[1]
-            out.append(f"system | {text_of(kept, 2)} | {how} | {system.text()} | {writes} | {what}")
+            out.append(f"system | {text_of(kept, 2)} | {system.text()} | {writes} | {what}")
         for _ in range(60):
             kept = Arrangement(performance, initial(performance), form and (form, drawn_own(form, random)))
             system = drawn_system(random)
             before = copy.deepcopy(kept)
-            write_system(before, system, "nearest-keep")
+            write_system(before, system)
             after = copy.deepcopy(before)
             if random.below(3):
                 byte = random.of([*OWN[INSTRUMENTS[performance]].values()])
@@ -784,8 +782,7 @@ def writes(before: list[int], after: list[int]) -> str:
 def text_of(kept: Arrangement, count: int) -> str:
     """An arrangement as a line has it, for as many parts."""
     place = "-" if kept.place is None else str(kept.place)
-    scale = "firmware" if kept.firmware else "linear"
-    return f"{kept.form} {bytes(kept.data).hex()} {setup_text(kept.setup)} {place} {count} {scale}"
+    return f"{kept.form} {bytes(kept.data).hex()} {setup_text(kept.setup)} {place} {count}"
 
 
 def written_text(kept: Arrangement, after: Arrangement) -> str:
@@ -806,9 +803,7 @@ def written_text(kept: Arrangement, after: Arrangement) -> str:
 
 def drawn_performance(form: str, random: SplitMix64) -> Arrangement:
     """A performance of random steps, on their scales or beyond them, or one of the TX7's; and what goes with it."""
-    kept = Arrangement(
-        form, [0] * LENGTHS[form], place=random.of([None, 0, 5, 127, 200]), firmware=random.below(4) == 0
-    )
+    kept = Arrangement(form, [0] * LENGTHS[form], place=random.of([None, 0, 5, 127, 200]))
     instrument = INSTRUMENTS[form]
     if instrument == "DX1":
         side = [127, 16, 1, 12, 12, 99, 1, 1, 1, 15, 7, 15, 7, 15, 7, 15, 7, *[15] * 7, 99, 99, 7, 1, 1, 48]
@@ -1004,14 +999,14 @@ def splits() -> list[str]:
         kept.put(7, point)
         parts = parts_of(kept, 2)
         out.append(f"given | {text_of(kept, 2)} | {' '.join(part.text() for part in parts)}")
-        out.append(back_line(kept, parts, [], "nearest-keep"))
+        out.append(back_line(kept, parts, [], "keep"))
     kept = Arrangement("Dx7ii", initial("Dx7ii"))
     for keys in ((127, 0), (60, 59), (60, 60)):
         edits = Edits(parts_of(kept, 2), SplitMix64(0))
         edits.edit(1, "on", value=True)
         edits.edit(1, "low", keys[0])
         edits.edit(1, "high", keys[1])
-        out.append(back_line(kept, edits.parts, edits.said, "nearest-keep"))
+        out.append(back_line(kept, edits.parts, edits.said, "keep"))
     return out
 
 
@@ -1044,7 +1039,7 @@ def lines(random: SplitMix64) -> list[str]:
             kept, count = drawn_performance(form, random), random.of([1, 2, 2, 2, 3, 8])
             parts = parts_of(kept, count)
             edits = drawn_edits(parts, random)
-            how = random.of(["nearest-keep", "nearest-keep", "floor-keep", "nearest-clamp"])
+            how = random.of(["keep", "keep", "keep", "clamp"])
             out.append(back_line(kept, parts, edits, how))
         for _ in range(100):
             kept, count = drawn_performance(form, random), random.of([1, 2, 2, 2, 3, 8])

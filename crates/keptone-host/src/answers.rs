@@ -71,12 +71,12 @@ pub(crate) fn answer(request: &Request, group: u8, state: &State, values: &Value
         }
         Requested::Universal { format, .. } if format.bytes() == *SCALING[0] => {
             let scaling = patch()?.fractional_scaling.as_ref()?;
-            let (bytes, rounded) = syx::write_fractional_scaling(scaling, channel, export);
+            let (bytes, rounded) = syx::write_fractional_scaling(scaling, channel);
             (bytes, rounded.len(), [0; 2])
         }
         Requested::Universal { format, .. } if format.bytes() == *SCALING[1] => {
             let scalings: Vec<FractionalScaling> = first(memory(), |patch| patch.fractional_scaling.clone())?;
-            let (bytes, rounded) = syx::write_fractional_scalings(&scalings, channel, export);
+            let (bytes, rounded) = syx::write_fractional_scalings(&scalings, channel);
             (bytes, rounded.len(), [0; 2])
         }
         Requested::Performance | Requested::Performances | Requested::Condition | Requested::Universal { .. } => {
@@ -137,15 +137,9 @@ impl Asked {
         }
         let mut lost: Vec<(Option<usize>, Lost)> = Vec::new();
         let kept = values.arrangement(instrument);
-        let back = kept.back(
-            &values.parts,
-            &values.system,
-            rules.scale,
-            rules.export,
-            |part, what| {
-                lost.push((part, what));
-            },
-        );
+        let back = kept.back(&values.parts, &values.system, rules.export, |part, what| {
+            lost.push((part, what));
+        });
         let setup = matches!(self, Self::Setup(_));
         // Of the two that go together, what this one is to say: the DX7II's set-up has the channels,
         // and every set-up the key filter, which the DX1's format has not.
