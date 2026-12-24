@@ -21,6 +21,12 @@
 # Release builds abort on a panic rather than unwind (docs/DESIGN.md §9.3): a bug
 # shows as a crash, never as unwinding through the host's C frames. Cargo builds
 # tests to unwind whatever the profile says, as the test harness needs.
+#
+# Dev builds check their arithmetic for overflow and hold their debug assertions,
+# which release builds do not, at the first level of optimization: the suites that
+# render run some ten times as fast as without any, and the code that they run is
+# still not the release's, which takes values side by side in the processor's
+# vectors.
 
 [workspace]
 members = ["crates/*"]
@@ -46,6 +52,9 @@ undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 cast_lossless = "deny"
 as_conversions = "deny"
+
+[profile.dev]
+opt-level = 1
 
 [profile.release]
 panic = "abort"
