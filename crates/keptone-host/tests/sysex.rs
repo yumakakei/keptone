@@ -23,6 +23,7 @@ use keptone_model::performance::DxPerformanceParameter;
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{Place, State};
 use keptone_model::supplement::SupplementParameter;
+use keptone_model::system::MasterTune;
 use keptone_model::syx::{
     self, Change, Channel, Content, Export, FunctionStep, Options, OutOfRange, PerformanceStep, ScalingStep,
     SupplementStep, VoiceStep,
@@ -185,6 +186,47 @@ fn a_message_reaches_the_first_part_that_receives_its_channel() {
     assert_eq!(reached(&mut values, 1, 5), [3]);
     assert_eq!(reached(&mut values, 0, 5), []);
     assert_eq!(reached(&mut values, 1, 3), []);
+}
+
+#[test]
+fn what_is_for_the_whole_of_keptone_is_taken_on_every_channel() {
+    // Of two parts, one that receives a channel of its own, and none that is on.
+    let mut own = values(2);
+    own.parts[1].on = false;
+    let part = &mut own.parts[0];
+    (part.omni, part.channel) = (false, Index::new(3).expect("a channel"));
+    let mut off = own.clone();
+    off.parts[0].on = false;
+    let function = FunctionStep::new(FunctionParameter::new(65).expect("a parameter"), 7).expect("a step");
+    let tune = PerformanceStep::new(DxPerformanceParameter::MASTER_TUNE, 100).expect("a step");
+    for (values, group, of) in [(&own, 0, 0), (&own, 1, 3), (&own, 15, 15), (&off, 0, 3)] {
+        let (dumps, mut taken) = (dumps(of), values.clone());
+        let mut sysex = Sysex::new(2, Options::default());
+        let mut take = |taken: &mut Values, message: &[u8]| {
+            let mut all = Vec::new();
+            sysex.take(group, message, taken, &mut |changed| all.push(changed));
+            all
+        };
+        let write = |change| syx::write_change(channel(of), change);
+        // What is for a part changes nothing where none takes it.
+        let change = write(Change::Function(function));
+        for message in [&dumps.scaling, &dumps.supplement, &dumps.voice, &change] {
+            assert_eq!(take(&mut taken, message), [], "{group} {of}");
+        }
+        assert_eq!(taken, *values);
+        // The memory of voices takes all that is for it, and the system set-up its tune.
+        for message in [&dumps.scalings, &dumps.supplements, &dumps.voices] {
+            assert_eq!(take(&mut taken, message), [Changed::Memory], "{group} {of}");
+        }
+        assert_eq!(taken.memory.voices().len(), BANK);
+        for (patch, expected) in taken.memory.voices().iter().zip(&dumps.patches) {
+            assert!(alike(patch, expected));
+        }
+        let changed = take(&mut taken, &write(Change::Performance(tune)));
+        assert_eq!(changed, [Changed::MasterTune], "{group} {of}");
+        assert_eq!(taken.system.master_tune, MasterTune::of_step(100));
+        assert_eq!(taken.parts, values.parts);
+    }
 }
 
 #[test]
@@ -479,14 +521,13 @@ fn the_master_tune_is_keptone_s() {
         assert_eq!(take(&mut sysex, &mut values, &message), [Changed::MasterTune]);
         assert_eq!(values.system.master_tune.cents(), cents);
     }
-    // A message on a channel that no part receives is not Keptone's.
-    for part in &mut values.parts {
-        part.omni = false;
+    // No other parameter of a performance is it.
+    for parameter in DxPerformanceParameter::all().filter(|&other| other != DxPerformanceParameter::MASTER_TUNE) {
+        let step = PerformanceStep::new(parameter, 1).expect("a step");
+        let message = syx::write_change(channel(9), Change::Performance(step));
+        assert_eq!(take(&mut sysex, &mut values, &message), [], "{parameter:?}");
+        assert_eq!(values.system.master_tune.cents(), 73.828_125);
     }
-    let step = PerformanceStep::new(DxPerformanceParameter::MASTER_TUNE, 64).expect("a step");
-    let message = syx::write_change(channel(9), Change::Performance(step));
-    assert_eq!(take(&mut sysex, &mut values, &message), []);
-    assert_eq!(values.system.master_tune.cents(), 73.828_125);
 }
 
 #[test]

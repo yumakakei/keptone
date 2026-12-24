@@ -22,21 +22,22 @@ use crate::sysex::export;
 const SCALING: [&[u8; 6]; 2] = [b"FKSYE ", b"FKSYC "];
 
 /// The dump that answers a request that came to a group, with the data of the first part that is
-/// on and receives the channel that it names, or of the memory's first 32 voices, VOICE INIT for
-/// those that it does not hold; and what the dump does not hold of them as they are, in words.
-/// None where no part receives the channel, and where there is no such data: a supplement or a
-/// fractional scaling that the patch has not, or one of the 32.
+/// on and receives the channel that it names, or, whatever channel that is, of the memory's first
+/// 32 voices, VOICE INIT for those that it does not hold; and what the dump does not hold of them
+/// as they are, in words. None where the request is for a part's data and no part receives the
+/// channel, and where there is no such data: a supplement or a fractional scaling that the patch
+/// has not, or one of the 32.
 pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec<u8>, Option<String>)> {
-    let channel = request.channel;
-    let part = state
-        .parts()
-        .iter()
-        .find(|part| part.receives((group & 15) << 4 | channel.get()))?;
-    let (patch, export) = (&part.patch, export(state.settings()));
+    let (channel, export) = (request.channel, export(state.settings()));
+    let patch = || {
+        let mut parts = state.parts().iter();
+        let part = parts.find(|part| part.receives((group & 15) << 4 | channel.get()));
+        part.map(|part| &part.patch)
+    };
     let memory = || state.memory.iter().map(Stored::patch);
     let (bytes, rounded, rest) = match request.requested {
         Requested::Voice => {
-            let (bytes, loss) = syx::write_voice(&patch.voice, channel, export);
+            let (bytes, loss) = syx::write_voice(&patch()?.voice, channel, export);
             (bytes, loss.rounded.len(), [loss.switched_off.len(), loss.renamed.len()])
         }
         Requested::Bank => {
@@ -46,7 +47,7 @@ pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec
             (bytes, loss.rounded.len(), [loss.switched_off.len(), loss.renamed.len()])
         }
         Requested::Supplement => {
-            let (bytes, rounded) = syx::write_supplement(patch.supplement.as_ref()?, channel, export);
+            let (bytes, rounded) = syx::write_supplement(patch()?.supplement.as_ref()?, channel, export);
             (bytes, rounded.len(), [0; 2])
         }
         Requested::Supplements => {
@@ -55,7 +56,7 @@ pub(crate) fn answer(request: &Request, group: u8, state: &State) -> Option<(Vec
             (bytes, rounded.len(), [0; 2])
         }
         Requested::Universal { format, .. } if format.bytes() == *SCALING[0] => {
-            let scaling = patch.fractional_scaling.as_ref()?;
+            let scaling = patch()?.fractional_scaling.as_ref()?;
             let (bytes, rounded) = syx::write_fractional_scaling(scaling, channel, export);
             (bytes, rounded.len(), [0; 2])
         }

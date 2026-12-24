@@ -24,7 +24,7 @@ use keptone_host::parameters::Parameter;
 use keptone_host::plugin::{Ask, Error, Plugin, Shape, Status};
 use keptone_host::processor::Processor;
 use keptone_host::values::Values;
-use keptone_model::dx7ii::FractionalScaling;
+use keptone_model::dx7ii::{FractionalScaling, Index};
 use keptone_model::id::PartParameter;
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Value};
@@ -161,6 +161,32 @@ fn companions() -> (Supplement, FractionalScaling) {
 /// A setting's number.
 fn number(name: &str) -> u16 {
     settings::number_of(name).expect("a setting")
+}
+
+/// The request for a universal bulk dump of the DX7II's.
+fn universal(format: [u8; 6]) -> Requested {
+    Requested::Universal {
+        classification: UniversalName::new(*b"LM  ").expect("a name"),
+        format: UniversalName::new(format).expect("a name"),
+    }
+}
+
+/// The dump with which a request to a group, on the fourth channel, is answered in the block after
+/// the main thread has read it, if any, and what is reported of it.
+fn answered(plugin: &Plugin, group: u8, requested: Requested) -> (Option<Vec<u8>>, Vec<String>) {
+    let request = syx::write_request(channel(3), requested);
+    let message = Message::Sysex { group, bytes: &request };
+    let (_, sent, status) = block(plugin, &[(5, message)], 32);
+    assert!(status.attend && sent.messages.is_empty());
+    let attention = plugin.attend().expect("a word");
+    let (_, mut sent, _) = block(plugin, &[], 32);
+    assert_eq!(attention.asks.contains(&Ask::Process), !sent.messages.is_empty());
+    let dump = sent.messages.pop().map(|(time, to, dump)| {
+        assert_eq!((time, to), (0, group));
+        dump
+    });
+    assert_eq!(sent.messages, []);
+    (dump, attention.reports)
 }
 
 /// The state that a plugin saves.
@@ -678,17 +704,6 @@ fn dump_requests_are_answered() {
     plugin.load(state::write(&state).as_bytes()).expect("a state");
     plugin.activate(RATE).expect("an active plugin");
     let export = Export::default();
-    // What a request to a group is answered with, in the block after the main thread has read it.
-    let ask = |group: u8, requested| {
-        let request = syx::write_request(channel(3), requested);
-        let message = Message::Sysex { group, bytes: &request };
-        let (_, sent, status) = block(&plugin, &[(5, message)], 32);
-        assert!(status.attend && sent.messages.is_empty());
-        let attention = plugin.attend().expect("a word");
-        let (_, sent, _) = block(&plugin, &[], 32);
-        assert_eq!(attention.asks.contains(&Ask::Process), !sent.messages.is_empty());
-        (sent.messages, attention.reports)
-    };
     // The voice as the block of the request has it.
     let request = syx::write_request(channel(3), Requested::Voice);
     block(&plugin, &[(0, midi([0xc0, 1, 0])), (1, sysex(&request))], 32);
@@ -715,22 +730,18 @@ fn dump_requests_are_answered() {
             .get(place)
             .map_or_else(Voice::init, |stored| stored.patch().voice.clone())
     });
-    let (messages, reports) = ask(2, Requested::Bank);
-    assert_eq!(messages, [(0, 2, syx::write_bank(&bank, channel(3), export).0)]);
+    let (dump, reports) = answered(&plugin, 2, Requested::Bank);
+    assert_eq!(dump, Some(syx::write_bank(&bank, channel(3), export).0));
     assert_eq!(reports.len(), 1);
     // What the patch has not is not sent, until it has it.
-    let scaling = |format: &[u8; 6]| Requested::Universal {
-        classification: UniversalName::new(*b"LM  ").expect("a name"),
-        format: UniversalName::new(*format).expect("a name"),
-    };
     let asked = [
         Requested::Supplement,
-        scaling(b"FKSYE "),
+        universal(*b"FKSYE "),
         Requested::Supplements,
-        scaling(b"FKSYC "),
+        universal(*b"FKSYC "),
     ];
     for requested in asked {
-        assert_eq!(ask(0, requested), (Vec::new(), Vec::new()), "{requested:?}");
+        assert_eq!(answered(&plugin, 0, requested), (None, Vec::new()), "{requested:?}");
     }
     let mut patch = state.parts()[0].patch.clone();
     assert!(patch.supplement.is_none());
@@ -750,25 +761,71 @@ fn dump_requests_are_answered() {
         syx::write_fractional_scalings(&vec![fractional; 32], first, second).0,
     ];
     for (requested, expected) in asked.into_iter().zip(expected) {
-        assert_eq!(ask(0, requested).0, [(0, 0, expected)], "{requested:?}");
+        assert_eq!(answered(&plugin, 0, requested).0, Some(expected), "{requested:?}");
     }
-    // Nor is one of 32 where fewer have it, or of a channel that no part receives, or of what
-    // comes later.
-    assert_eq!(ask(0, Requested::Performance).0, []);
-    let mut fewer = full.clone();
-    fewer.memory.truncate(31);
-    plugin.load(state::write(&fewer).as_bytes()).expect("a state");
+    // Nor is one of 32 where fewer have it, or of what comes later.
+    assert_eq!(answered(&plugin, 0, Requested::Performance).0, None);
+    full.memory.truncate(31);
+    plugin.load(state::write(&full).as_bytes()).expect("a state");
     plugin.attend().expect("a word");
-    for requested in [Requested::Supplements, scaling(b"FKSYC ")] {
-        assert_eq!(ask(0, requested).0, [], "{requested:?}");
+    for requested in [Requested::Supplements, universal(*b"FKSYC ")] {
+        assert_eq!(answered(&plugin, 0, requested).0, None, "{requested:?}");
     }
-    let mut deaf = full;
-    for part in deaf.parts_mut() {
-        part.omni = false;
+}
+
+#[test]
+fn a_request_for_the_memory_is_answered_on_every_channel() {
+    let (supplement, fractional) = companions();
+    let mut patch = of_a_dump(&voices()[0]);
+    (patch.supplement, patch.fractional_scaling) = (Some(supplement.clone()), Some(fractional.clone()));
+    let mut state = State::new();
+    assert!(state.set_patch(0, patch.clone()));
+    state.memory = vec![Stored::new(patch.clone()); 32];
+    // A part that receives the first group's fourth channel alone.
+    let part = &mut state.parts_mut()[0];
+    (part.omni, part.channel) = (false, Index::new(3).expect("a channel"));
+    let plugin = Plugin::new();
+    plugin.load(state::write(&state).as_bytes()).expect("a state");
+    plugin.activate(RATE).expect("an active plugin");
+    let (on, export) = (channel(3), Export::default());
+    let bank = std::array::from_fn(|_| patch.voice.clone());
+    let supplements = std::array::from_fn(|_| supplement.clone());
+    let scalings = vec![fractional.clone(); 32];
+    // Each with whether it is for the memory's.
+    let asked = [
+        (Requested::Voice, false, syx::write_voice(&patch.voice, on, export).0),
+        (Requested::Bank, true, syx::write_bank(&bank, on, export).0),
+        (
+            Requested::Supplement,
+            false,
+            syx::write_supplement(&supplement, on, export).0,
+        ),
+        (
+            Requested::Supplements,
+            true,
+            syx::write_supplements(&supplements, on, export).0,
+        ),
+        (
+            universal(*b"FKSYE "),
+            false,
+            syx::write_fractional_scaling(&fractional, on, export).0,
+        ),
+        (
+            universal(*b"FKSYC "),
+            true,
+            syx::write_fractional_scalings(&scalings, on, export).0,
+        ),
+    ];
+    for group in [0, 7] {
+        for (requested, whole, dump) in &asked {
+            let expected = (*whole || group == 0).then(|| dump.clone());
+            assert_eq!(
+                answered(&plugin, group, *requested).0,
+                expected,
+                "{group} {requested:?}"
+            );
+        }
     }
-    plugin.load(state::write(&deaf).as_bytes()).expect("a state");
-    plugin.attend().expect("a word");
-    assert_eq!(ask(0, Requested::Voice).0, []);
 }
 
 #[test]

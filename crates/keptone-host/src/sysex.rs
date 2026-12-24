@@ -118,22 +118,24 @@ impl Sysex {
     }
 
     /// Takes a message of a group's, from its first byte, 0xF0, to its last, 0xF7, and gives
-    /// what it changed to `changed`. It reaches the first part that is on and receives the
-    /// channel that it names, and changes nothing where there is none.
+    /// what it changed to `changed`. What is for a part, the first that is on and receives the
+    /// channel that it names takes, and it changes nothing where there is none; what is for the
+    /// whole of Keptone, the memory of voices and the master tune, is taken on every channel.
     pub fn take(&mut self, group: u8, message: &[u8], values: &mut Values, changed: &mut dyn FnMut(Changed)) {
         let reached = |values: &Values, channel: u8| values.first((group & 15) << 4 | channel);
         if let Some(overlay) = Overlay::of(message, self.options) {
-            if let Some(part) = reached(values, overlay.channel().get()) {
-                if overlay.is_bank() {
-                    self.lay_memory(&overlay, values, changed);
-                } else {
-                    self.lay_part(&overlay, part, values, changed);
-                }
+            if overlay.is_bank() {
+                self.lay_memory(&overlay, values, changed);
+            } else if let Some(part) = reached(values, overlay.channel().get()) {
+                self.lay_part(&overlay, part, values, changed);
             }
-        } else if let Some(ParameterChange { channel, change, .. }) = ParameterChange::of(message, self.options)
-            && let Some(part) = reached(values, channel.get())
-        {
-            self.change(change, part, values, changed);
+        } else if let Some(ParameterChange { channel, change, .. }) = ParameterChange::of(message, self.options) {
+            if let Some(tune) = master_tune(change) {
+                values.system.master_tune = tune;
+                changed(Changed::MasterTune);
+            } else if let Some(part) = reached(values, channel.get()) {
+                self.change(change, part, values, changed);
+            }
         }
     }
 
@@ -173,15 +175,8 @@ impl Sysex {
         changed(Changed::Memory);
     }
 
-    /// Changes a parameter of a part's, or the master tune.
+    /// Changes a parameter of a part's.
     fn change(&mut self, change: Change, part: usize, values: &mut Values, changed: &mut dyn FnMut(Changed)) {
-        if let Change::Performance(change) = change
-            && change.parameter() == DxPerformanceParameter::MASTER_TUNE
-        {
-            values.system.master_tune = MasterTune::of_step(change.step());
-            changed(Changed::MasterTune);
-            return;
-        }
         let (Some(companions), Some(taken)) = (self.parts.get_mut(part), values.parts.get_mut(part)) else {
             return;
         };
@@ -233,6 +228,16 @@ impl Companions {
         if !self.fractional_scaling {
             *fractional_scaling = None;
         }
+    }
+}
+
+/// The master tune that a change gives, where it is one of it.
+fn master_tune(change: Change) -> Option<MasterTune> {
+    match change {
+        Change::Performance(change) if change.parameter() == DxPerformanceParameter::MASTER_TUNE => {
+            Some(MasterTune::of_step(change.step()))
+        }
+        _ => None,
     }
 }
 
