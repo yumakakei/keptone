@@ -463,6 +463,10 @@ pub(crate) struct Gone {
     sum: f64,
 }
 
+/// The most octaves that a speed goes through along a way under the exponential law
+/// ([`Pace::along`]), as many as a power of two of binary64 takes.
+const OCTAVES: f64 = 1000.0;
+
 /// The speed of a segment along a way of the rates' key on which ρ has no corner (MATH
 /// §4.7): there ρ is linear in the key under the dx7 law, and its logarithm under the
 /// exponential one, so that the progress from the way's start follows in closed form from
@@ -492,8 +496,10 @@ impl Pace {
     /// The pace of a segment's rates along a key, and for how many samples from the key's
     /// start on, `length` at the most, it holds: up to the key's turn, or 2⁻³⁰ of a key
     /// before the first corner of ρ. None where the LFO swings the key; where a glide
-    /// moves it under the exponential law, whose progress has no closed form; and where ρ
-    /// lies at its largest number, which holds it.
+    /// moves it under the exponential law, whose progress has no closed form; where ρ
+    /// lies at its largest number, which holds it; and under the exponential law, whose
+    /// speeds are the way's first times powers of two, where one of its ends' is no normal
+    /// number or they lie more than [`OCTAVES`] apart.
     ///
     /// The rise is that between the way's two ends, each speed within ε of itself
     /// ([`Rates::step`]): what it adds where the key has gone a part of the way lies
@@ -525,6 +531,10 @@ impl Pace {
             RateLaw::Dx7 => last - step,
             RateLaw::Exponential => (rate[1] - rate[0]) / 4.0,
         };
+        let normal = step.at_most(last) >= f64::MIN_POSITIVE;
+        if rates.law == RateLaw::Exponential && !(normal && risen.abs() <= OCTAVES) {
+            return None;
+        }
         let keys = key.gone(clear).keys;
         let rise = if keys == 0.0 { 0.0 } else { risen / keys };
         let pace = Self {
@@ -1715,6 +1725,48 @@ mod tests {
         assert!(Pace::along(&rates, &other, 64.0).is_none());
     }
 
+    /// A sensitivity far beyond its scale takes the speed through thousands of octaves
+    /// within a key. The exponential law's pace, a power of two of the way's first speed,
+    /// then begins at no speed that binary64 holds as 0 or as a subnormal number, nor goes
+    /// further than its powers do; and each way that it takes goes at the speeds of its keys.
+    #[test]
+    fn a_pace_goes_from_a_normal_speed_through_no_more_octaves_than_a_power_has() {
+        let (mut taken, mut lost, mut far) = (0, 0, 0);
+        for step in 0..400 {
+            let rates = Rates {
+                // From a first speed some 1500 octaves below one to as far above it.
+                rate: -245_000.0 + 50.0 * f64::from(step),
+                sensitivity: 100_000.0,
+                clock_hz: 49_096.0,
+                law: RateLaw::Exponential,
+                sample_rate: 48_000.0,
+            };
+            for (slope, length) in [(0.001, 60.0), (0.01, 60.0), (-0.01, 15.0)] {
+                let key = Key {
+                    slope,
+                    ..Key::still(59.25)
+                };
+                let [first, end] = [0.0, length].map(|samples| rates.step(key.at(samples)));
+                let Some((pace, clear)) = Pace::along(&rates, &key, length) else {
+                    lost += u32::from(first.at_most(end) < f64::MIN_POSITIVE);
+                    far += u32::from(first.at_most(end) >= f64::MIN_POSITIVE && end < rates.fastest());
+                    continue;
+                };
+                assert!(clear >= length && first >= f64::MIN_POSITIVE, "{rates:?}, {key:?}");
+                for part in [0.25, 0.5, 1.0] {
+                    let gone = key.gone(part * length);
+                    let (progress, speed) = pace.over(&gone);
+                    let expected = rates.step(key.at(part * length));
+                    // The speeds' logarithms lie within the roundings of q, some 4·10⁵.
+                    assert!((speed - expected).abs() <= 1.0e-9 * expected, "{speed:e}, {expected:e}");
+                    assert!(progress > 0.0 && progress <= part * length * first.at_least(end) * (1.0 + 1e-9));
+                }
+                taken += 1;
+            }
+        }
+        assert!(taken > 200 && lost > 40 && far > 40, "{taken}, {lost}, {far}");
+    }
+
     /// A key that moves along a line, a glide or both, from slower than any on the scales
     /// to a key in a few samples.
     fn key(random: &mut Random) -> Key {
@@ -1773,8 +1825,11 @@ mod tests {
                 (log2(1.0 + key.glide.abs() / 3.0) * LN_2 / key.rate - 1.0).clamp(0.0, 1024.0)
             };
             let Some((pace, clear)) = Pace::along(&rates, &key, far) else {
-                let ruled = key.glide != 0.0 && rates.law == RateLaw::Exponential;
-                assert!(ruled || rates.step(key.at(0.0)) >= rates.fastest(), "{label}");
+                let exponential = rates.law == RateLaw::Exponential;
+                let first = rates.step(key.at(0.0));
+                let lost = exponential && first < 2.0 * f64::MIN_POSITIVE;
+                let ruled = exponential && key.glide != 0.0;
+                assert!(ruled || lost || first >= rates.fastest(), "{label}");
                 continue;
             };
             assert!((0.0..=far).contains(&clear), "{label}: {clear}");

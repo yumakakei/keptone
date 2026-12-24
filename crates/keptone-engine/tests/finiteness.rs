@@ -87,11 +87,12 @@ fn drawn_render(seed: u64, samples: u64) {
 /// tests: a κ at binary64's largest number and a gain of 0 (1); a pitch's
 /// constant and its λ summed past the largest (6); the LFO's depth rising
 /// within a sample at a slope beyond it (42); a stretch of an envelope's
-/// progress so short that ρ's slope over it leaves binary64 (1266); a
+/// progress so short that ρ's slope over it leaves binary64 (1266); an envelope's
+/// speed that rises from 0 along a moving key under the exponential law (1282); a
 /// relaxation's substep at a beyond 2⁶⁴ with gains near 2⁹⁶⁰ (2292); and a
 /// glissando 4.8·10¹⁷² keys from its target whose steps within a sample pass
 /// 2⁵² (4539).
-const EDGES: [u64; 6] = [1, 6, 42, 1266, 2292, 4539];
+const EDGES: [u64; 7] = [1, 6, 42, 1266, 1282, 2292, 4539];
 
 #[test]
 fn the_renders_at_binary64_s_edges_are_finite() {
@@ -110,6 +111,7 @@ fn the_edges_draw_what_they_were_found_with() {
         0x0b1f_8d81_c677_9fff,
         0x0d01_292e_6550_3e8f,
         0x65e4_0390_70f4_6497,
+        0x37a7_cf0d_9c5f_d3db,
         0xa8ef_da2b_365f_81c1,
         0x7c83_e96c_b168_5bd2,
     ];
