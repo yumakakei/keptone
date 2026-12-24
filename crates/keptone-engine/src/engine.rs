@@ -254,14 +254,16 @@ pub enum Kind {
     Tuning,
     /// A part's new compiled patch, with the part's own parameters (§0.3,
     /// §13.5; DESIGN §5): the compiled part at an index of those that come
-    /// with the block, which the engine exchanges with the part's own, so that
-    /// the part plays the new one from the event's instant and the one that it
-    /// played goes back in its place, to be dropped off the audio thread.
-    /// Nothing where the part or the index lies beyond those there are.
+    /// with the block, or, beyond them, of those that the engine's player has
+    /// ([`Player::compiled`]), which the engine exchanges with the part's own,
+    /// so that the part plays the new one from the event's instant and the one
+    /// that it played goes back in its place, to be compiled over or dropped
+    /// off the audio thread. Nothing where the part or the index lies beyond
+    /// those there are.
     Patch {
         /// The part.
         part: usize,
-        /// The compiled part's index among those that come with the block.
+        /// The compiled part's index.
         index: usize,
     },
 }
@@ -383,6 +385,28 @@ impl Own<'_> {
 /// the note at the sample of its start, or while a mono part held its key in silence, is
 /// there from the voice's start (MATH §0.3).
 pub trait Player {
+    /// The next of the events that act at the first sample of the block, none once each has
+    /// been given. The engine asks for the first as the block begins and for each of the
+    /// others once the one before it has acted, so that whoever has them can make them as it
+    /// goes, however many there are, and keeps no list of them.
+    fn event(&mut self) -> Option<Kind> {
+        None
+    }
+
+    /// The compiled part that a [`Kind::Patch`] names by its index, beyond those that came
+    /// with the block, which the player gives away; none where there is none.
+    fn compiled(&mut self, index: usize) -> Option<CompiledPart> {
+        let _ = index;
+        None
+    }
+
+    /// Takes back, in the place of the one that it gave away, the compiled part that the
+    /// part played until then, so that another can be compiled over it and nothing is freed
+    /// on the audio thread.
+    fn replaced(&mut self, index: usize, old: CompiledPart) {
+        let _ = (index, old);
+    }
+
     /// What a note has of its own in a part. The engine asks as a voice of the part
     /// begins to play the note, a mono part's that goes on to another of its keys
     /// among them, and takes all of it; and it asks, and takes the patch alone, where a
@@ -1813,9 +1837,11 @@ impl Engine {
         self.render_notes(events, patches, outputs, &mut |_: Ended| {});
     }
 
-    /// Renders a block as [`Engine::render`] does, asking whoever gives it its events what
-    /// each note has of its own ([`Player::own`]), and telling it the end of each note
-    /// at the host sample where it ends (MATH §13.3), in the order in which they end.
+    /// Renders a block as [`Engine::render`] does, asking whoever gives it its events for
+    /// those that act at the block's first sample, after the ones given here that act there
+    /// ([`Player::event`]), and for what each note has of its own ([`Player::own`]), and
+    /// telling it the end of each note at the host sample where it ends (MATH §13.3), in the
+    /// order in which they end.
     pub fn render_notes(
         &mut self,
         events: &[Event],
@@ -1832,15 +1858,19 @@ impl Engine {
         };
         let mut next = 0;
         let mut index = 0;
+        // The player's next event, at the block's first sample.
+        let mut waiting = if length > 0 { caller.player.event() } else { None };
         while index < length {
             caller.offset = u32::try_from(index).unwrap_or(u32::MAX);
             let last = index + 1 == length;
             // The host sample at which the next event acts, the block's last
             // where it lies beyond the block, and the block's end where none
             // is left.
-            let until = events.get(next).map_or(length, |event| {
-                usize::try_from(event.offset).map_or(length - 1, |offset| offset.min(length - 1))
-            });
+            let until = match events.get(next) {
+                _ if waiting.is_some() => index,
+                Some(event) => usize::try_from(event.offset).map_or(length - 1, |offset| offset.min(length - 1)),
+                None => length,
+            };
             if until > index && self.rests() {
                 for channel in outputs.iter_mut().take(channels) {
                     if let Some(silence) = channel.get_mut(index..until) {
@@ -1875,18 +1905,12 @@ impl Engine {
                     while let Some(event) = events.get(next)
                         && (last || usize::try_from(event.offset).is_ok_and(|offset| offset <= index))
                     {
-                        let correcting = !self.entries.is_empty();
-                        if correcting {
-                            self.jets_before(&event.kind, at);
-                        }
-                        self.act(&event.kind, at, patches, &mut caller);
-                        for part in &mut self.parts {
-                            part.controls.compare();
-                        }
-                        if correcting {
-                            self.jumps_after(&event.kind, at);
-                        }
+                        self.happen(&event.kind, at, patches, &mut caller);
                         next += 1;
+                    }
+                    while let Some(kind) = waiting {
+                        self.happen(&kind, at, patches, &mut caller);
+                        waiting = caller.player.event();
                     }
                 }
                 let given = self.output(at);
@@ -1903,6 +1927,22 @@ impl Engine {
             }
             self.host = self.host.saturating_add(1);
             index += 1;
+        }
+    }
+
+    /// An event at an instant, the jumps that it makes in the voices that it changes
+    /// band-limited (MATH §10.10).
+    fn happen(&mut self, kind: &Kind, at: Instant, patches: &mut [CompiledPart], caller: &mut Caller<'_>) {
+        let correcting = !self.entries.is_empty();
+        if correcting {
+            self.jets_before(kind, at);
+        }
+        self.act(kind, at, patches, caller);
+        for part in &mut self.parts {
+            part.controls.compare();
+        }
+        if correcting {
+            self.jumps_after(kind, at);
         }
     }
 
@@ -2104,7 +2144,14 @@ impl Engine {
             Kind::A4 { hz } => self.set_a4(hz, at),
             Kind::MasterTune { cents } => self.tune(cents),
             Kind::Tuning => self.retune(at, caller),
-            Kind::Patch { part, index } => self.exchange(part, index, patches, at, caller),
+            Kind::Patch { part, index } => {
+                if let Some(given) = patches.get_mut(index) {
+                    self.exchange(part, given, at, caller);
+                } else if let Some(mut given) = caller.player.compiled(index) {
+                    self.exchange(part, &mut given, at, caller);
+                    caller.player.replaced(index, given);
+                }
+            }
         }
     }
 
@@ -2282,23 +2329,16 @@ impl Engine {
         }
     }
 
-    /// A part's new compiled patch at an instant, the compiled part at an
-    /// index of those given, exchanged with the part's own (MATH §0.3, §4.7,
+    /// A part's new compiled patch at an instant, the compiled part given
+    /// exchanged with the part's own (MATH §0.3, §4.7,
     /// §6.5, §7.3, §8.3, §13.5): the controllers' depths and the bend from the
     /// new function data, the part's LFO at a new speed or DELAY, each of its
     /// voices changed as [`Voice::change`] says, and, at a change between poly
     /// and mono, its voices released as their keys' releases would release
     /// them and its held keys and legato's direction forgotten. Nothing where
-    /// the part or the index lies beyond those there are.
-    fn exchange(
-        &mut self,
-        part: usize,
-        index: usize,
-        patches: &mut [CompiledPart],
-        at: Instant,
-        caller: &mut Caller<'_>,
-    ) {
-        let (Some(state), Some(given)) = (self.parts.get_mut(part), patches.get_mut(index)) else {
+    /// the part lies beyond those there are.
+    fn exchange(&mut self, part: usize, given: &mut CompiledPart, at: Instant, caller: &mut Caller<'_>) {
+        let Some(state) = self.parts.get_mut(part) else {
             return;
         };
         let PartState { controls, slots, .. } = state;
