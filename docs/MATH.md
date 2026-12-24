@@ -26,7 +26,7 @@ Its sections are files of their own:
 - [7. Controllers and amplitude modulation](math/07-controllers.md) (`keptone-engine::control`)
 - [8. Operators and algorithms](math/08-algorithms.md) (`keptone-model::graph`, `keptone-engine::graph`)
 - [9. Feedback](math/09-feedback.md) (`keptone-engine::feedback`, `keptone-math::kepler`)
-- [10. Antialiasing of phase modulation](math/10-antialiasing.md) (`keptone-math::adaa`, `keptone-engine::graph`)
+- [10. The sampled output](math/10-antialiasing.md) (`keptone-math::bandlimited`, `keptone-engine::engine`)
 - [11. Internal oversampling](math/11-oversampling.md) (`keptone-engine::resample`)
 - [12. Elementary functions](math/12-functions.md) (`keptone-math`)
 - [13. Voices](math/13-voices.md) (`keptone-engine::voice`)

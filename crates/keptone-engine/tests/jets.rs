@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The jets of a voice's output and the residuals of its discontinuities
-//! (docs/MATH.md §10.10): a graph's jets against `tests/data/jets.txt`, which
+//! (docs/MATH.md §10.2): a graph's jets against `tests/data/jets.txt`, which
 //! `scripts/jet_references.py` computes at 60 digits for every algorithm
 //! with the bounds of the engine's errors, a feedback edge at κ = 0 changing
 //! nothing, and no jets for a loop or for what is missing; a voice's jets,
@@ -223,7 +223,6 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     let plain = [
         ("engine.oversampling", Value::Integer(1)),
-        ("adaa.order", Value::Choice(0)),
         ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         ("output.discontinuity_band", Value::Number(1e300)),
@@ -316,7 +315,6 @@ impl Rig {
             self.configuration.max_pieces,
             0,
             self.configuration.feedback.steps(),
-            1,
             Instant::at(0),
         )
         .expect("memory")
@@ -589,7 +587,7 @@ fn transposed_sixty(rig: &Rig) -> f64 {
 }
 
 /// OP1's offset O of a voice that plays key 60 at an instant as a jet on the side
-/// after it (MATH §3.2, §10.10), none where it is silent: at its key, holding
+/// after it (MATH §3.2, §10.2), none where it is silent: at its key, holding
 /// still, or under `scaling.key = pitch` as its law in its key gives it, the
 /// scaling key moving twelve keys an octave of λ.
 fn scaled_offset(rig: &Rig, voice: &Voice, at: Instant) -> Option<Jet> {
@@ -608,7 +606,7 @@ fn scaled_offset(rig: &Rig, voice: &Voice, at: Instant) -> Option<Jet> {
 }
 
 /// The jets of a voice whose only sounding operator, OP1, is a carrier that
-/// nothing modulates (MATH §10.10): from the probe's θ, T and pitch, its
+/// nothing modulates (MATH §10.2): from the probe's θ, T and pitch, its
 /// frequency f = r·2^p/fₑ with its sign, θ″ = f·ln 2·p′, p′ the slope of the
 /// pitch's moving part as the voice's walk gives it (`Voice::moving`, which
 /// tests/pieces.rs checks against the signals' laws); its envelope's step
@@ -827,7 +825,7 @@ fn offset_of(operator: &CompiledOperator, key: f64, velocity: f64) -> Option<f64
 }
 
 /// An operator's output y = g sin 2πΘ as a jet from Θ's jet and g's (MATH
-/// §10.10), y′ = g′s + 2πgcΘ′ and y″ = g″s + 4πg′cΘ′ − 4π²gsΘ′² + 2πgcΘ″, with
+/// §10.2), y′ = g′s + 2πgcΘ′ and y″ = g″s + 4πg′cΘ′ − 4π²gsΘ′² + 2πgcΘ″, with
 /// the magnitudes of their terms, Θ's and g's own magnitudes given beside them.
 fn output_of(theta: [f64; 3], gain: [f64; 3], magnitudes: [[f64; 3]; 2]) -> ([f64; 3], [f64; 3]) {
     let (s, c) = (sin2pi(theta[0]), cos2pi(theta[0]));
@@ -850,7 +848,7 @@ fn output_of(theta: [f64; 3], gain: [f64; 3], magnitudes: [[f64; 3]; 2]) -> ([f6
     (value, magnitude)
 }
 
-/// An operator's gain g as a jet from its level T's (MATH §3.4, §10.10): 0
+/// An operator's gain g as a jet from its level T's (MATH §3.4, §10.2): 0
 /// where it does not sound, else g₀ = 2^(T/256 − 14), g′ = g·(ln 2/256)·T′ and
 /// g″ = g·((ln 2/256·T′)² + ln 2/256·T″), with their magnitudes.
 fn gain_of(level: Option<Jet>) -> ([f64; 3], [f64; 3]) {
@@ -869,7 +867,7 @@ fn gain_of(level: Option<Jet>) -> ([f64; 3], [f64; 3]) {
 type Operating = ([[f64; 3]; 2], [Option<Jet>; 2]);
 
 /// The jets of a voice's output on either side of an instant inside a sample,
-/// as the laws compose them (MATH §10.10), for VOICE INIT's graphs of the
+/// as the laws compose them (MATH §10.2), for VOICE INIT's graphs of the
 /// tests: algorithm 32, the carriers' sum, and algorithm 1, OP2 modulating OP1,
 /// the others silent, each operator given on the two sides. Each side with the
 /// magnitudes of its terms.
@@ -1455,7 +1453,7 @@ impl Driven {
 #[test]
 fn a_voice_s_jumps_where_its_rates_key_moves_follow_the_laws_that_it_composes() {
     // Voices whose rates' key moves with their pitch envelope, a glide or a
-    // glissando under `scaling.rate_key = frequency` (MATH §2.6, §4.7, §10.10):
+    // glissando under `scaling.rate_key = frequency` (MATH §2.6, §4.7, §10.2):
     // every jump that a voice finds inside its samples, at its envelopes' corners,
     // where the key takes their speed through a corner of ρ among them, and at the
     // corners and the steps of its pitch, those that lie at a sample's end among
@@ -1738,7 +1736,7 @@ fn constant(rig: &Rig, key: f64, operator: usize) -> f64 {
 }
 
 /// An operator on either side of a discontinuity of its pitch where its envelope
-/// holds still, L1 to L3 all 99 (MATH §10.10): from θ there, each side's
+/// holds still, L1 to L3 all 99 (MATH §10.2): from θ there, each side's
 /// frequency f = r·2^(c + λ)/fₑ in cycles a sample, the constant c and the side's
 /// λ given, with θ″ = f·ln 2·λ′; and its level E(99) + O − 4256, O at the key
 /// that it plays, or under `scaling.key = pitch` moving with the side's λ by its
@@ -1826,7 +1824,7 @@ fn checked_jump(
 
 /// Checks what a voice of algorithm 32 whose only audible operator, OP1, holds
 /// its envelope still found where that operator's offset bends in its scaling key
-/// and its pitch does not, against the laws (MATH §3.2, §10.10): the key there, by
+/// and its pitch does not, against the laws (MATH §3.2, §10.2): the key there, by
 /// the pitch's moving part from the voice as it was at the sample's start, `earlier`,
 /// lies on a corner of the offset's law, across which its level's slope and
 /// curvature jump by the law's in the key on either side, times the key's; each
@@ -2160,7 +2158,7 @@ fn a_lagging_loop_s_jump_takes_what_it_fed_back_just_before() {
     // OP6 feeding itself back at FB 7, held at its full level by its envelope while the
     // LFO's square moves its gain between two, whose loop gains both lag: at each edge
     // the output jumps by the gains' difference times the sine at Y, which the
-    // relaxation brings there with the gain before the edge (MATH §9.6, §10.10). And at
+    // relaxation brings there with the gain before the edge (MATH §9.6, §10.2). And at
     // another instant than the one that follows its last evaluation's a voice whose loop
     // feeds back gives no jets.
     let mut patch = tremolo(Wave::Square, 99.0, 0.0, (99.0, 0.0));
@@ -2225,7 +2223,7 @@ fn a_lagging_loop_s_jump_takes_what_it_fed_back_just_before() {
 
 /// The jets of a lone carrier's output on either side of an instant at which
 /// its amplitude modulation has a corner or an edge, its pitch and its level
-/// T holding still (MATH §7.2, §10.10): y = g·sin 2πθ, y′ = g′s + 2πgcf and
+/// T holding still (MATH §7.2, §10.2): y = g·sin 2πθ, y′ = g′s + 2πgcf and
 /// y″ = g″s + 4πg′cf − 4π²gsf², g = 2^((T − ΔT)/256 − 14), ΔT's jet on each side
 /// by its law ([`lowering_jet`]) at what the walk of the pitch says of the wave, the fade
 /// and the controllers there. The jump, the side
@@ -2640,7 +2638,7 @@ struct Underway {
 
 /// Checks the jump that a voice of two carriers found where its OP1's ramp of
 /// its offset ends inside the sample from an instant, the envelopes and the
-/// pitch holding still, against the laws (MATH §4.7, §10.10): OP1's gain
+/// pitch holding still, against the laws (MATH §4.7, §10.2): OP1's gain
 /// the same on both sides, its slope and curvature the ramp's before and 0
 /// after; or where OP1 falls silent, its gain the end level's before and 0
 /// after. Each part within 16u of the magnitudes of the terms that the jump's
@@ -2679,7 +2677,7 @@ fn level_end_within(
 
 /// Checks the jump that a voice of two carriers found where its fade ends
 /// inside the sample from an instant, its gains and pitch holding still,
-/// against the laws (MATH §13.2, §10.10): y = F·S, F 0 at the end on both
+/// against the laws (MATH §13.2, §10.2): y = F·S, F 0 at the end on both
 /// sides, its slope −1/glide before and 0 after. Each part within 16u of the
 /// magnitudes of the terms that the jump's sums take; the worst difference
 /// over its bound.
@@ -2705,7 +2703,7 @@ fn fade_end_within(
 /// holding still and no fade, then gives its output there: their value the
 /// output's, their slope and curvature the laws', OP1's T moving
 /// at the slope of its offset's ramp where one moves and still elsewhere (MATH
-/// §4.7, §10.10), each within 16u of the magnitudes of their terms; the worst
+/// §4.7, §10.2), each within 16u of the magnitudes of their terms; the worst
 /// difference over its bound.
 fn ramp_jets_within(
     voice: &mut Voice,
@@ -2969,7 +2967,7 @@ fn a_voice_takes_the_discontinuities_of_its_pitch_that_its_walk_takes() {
     // A voice finds the discontinuities of its pitch inside a sample where
     // its reach R is above 0 under no kernel, those that the walk of the
     // sample's pitch finds, where it takes the sample's pieces one by one
-    // (MATH §10.10): a triangle LFO and a pitch envelope that move it; none
+    // (MATH §10.2): a triangle LFO and a pitch envelope that move it; none
     // where the walk takes the LFO's whole periods together, as it does where
     // the LFO turns 2.5 times a sample; none where it gives way to its
     // fallback, as it does at each corner of the triangle where its budget is
@@ -3500,7 +3498,7 @@ fn checked_changes(
 fn a_voice_s_jumps_while_changes_ramp_its_offsets_follow_the_laws_that_it_composes() {
     // Every jump that a voice finds inside its samples while new patches ramp
     // its operators' offsets under envelopes that move and hold (MATH §4.7,
-    // §10.10): at the crossings of the end level, falling and rising, while a
+    // §10.2): at the crossings of the end level, falling and rising, while a
     // ramp moves the offset and while none does, at the ramps' ends, at the
     // envelopes' own corners under a ramp, and at the instants of operators that
     // one change silences together, a rounding apart; against the laws that it
@@ -3606,7 +3604,7 @@ fn the_jumps_where_a_change_silences_operators_add_up_to_the_output_s_move() {
     // lie at the end level but for roundings at the ends of the ramps to
     // silence and at the change that brings them back, so that each falls
     // silent there or at a crossing a rounding before, and sounds from there or
-    // from one a rounding after (§10.10). The jumps found within 10⁻⁷ samples of
+    // from one a rounding after (§10.2). The jumps found within 10⁻⁷ samples of
     // there add up to the output's move from 10⁻⁷ samples before to 10⁻⁷ after,
     // but for what it moves meanwhile, modulators' and carriers' jumps apart
     // together, none twice and none lost.
@@ -3717,7 +3715,7 @@ fn the_jumps_where_a_change_silences_operators_add_up_to_the_output_s_move() {
 #[test]
 fn an_engine_adds_the_residuals_where_its_operators_cross_the_end_level() {
     // Two carriers under an end level that their attacks, their segments and
-    // their releases cross inside samples (MATH §4.6, §10.10), while their
+    // their releases cross inside samples (MATH §4.6, §10.2), while their
     // offsets hold still and while new patches ramp them (§4.7), one through
     // the attack, one that silences the first and one that brings it back: the
     // engine's output the one at reach 0 with the residuals of its voices'
@@ -3877,7 +3875,7 @@ fn off(number: u8) -> Kind {
 /// Asserts that an engine at a reach R of 16 under no kernel gives the output
 /// at R = 0 with the residuals of its voices' jumps added, R samples late, within
 /// the bound of two such outputs, to the samples within R of each jump, the window
-/// being 0 at R (MATH §10.10), those before the render's first among them, which the
+/// being 0 at R (MATH §10.2), those before the render's first among them, which the
 /// output's first R samples take; and that at R = 0 its voices find no jump inside a
 /// sample; the jumps.
 fn assert_corrected(patch: &Patch, events: &[(u64, Kind)], samples: u64) -> Vec<(Instant, Jet)> {
@@ -4050,7 +4048,7 @@ fn the_latency_takes_the_reach() {
 #[test]
 fn an_engine_adds_the_residuals_where_its_rates_key_moves() {
     // Two carriers whose rates' key their pitch envelope moves under the default
-    // `scaling.rate_key = frequency` (MATH §2.6, §10.10), through ρ's corners and
+    // `scaling.rate_key = frequency` (MATH §2.6, §10.2), through ρ's corners and
     // its own, while their segments move: the engine's output the one at reach 0
     // with the residuals of its voices' jumps added, those inside samples over
     // which the key moves among them.
@@ -4083,7 +4081,7 @@ fn an_engine_adds_the_residuals_where_its_rates_key_moves() {
 #[test]
 fn an_engine_adds_the_residuals_where_its_offsets_move_with_its_pitch() {
     // Two carriers whose levels their keys scale, one of them about silence, under
-    // `scaling.key = pitch` (MATH §2.6, §3.2, §10.10), a triangle LFO taking the
+    // `scaling.key = pitch` (MATH §2.6, §3.2, §10.2), a triangle LFO taking the
     // scaling key through the corners of their offsets' laws and the second
     // through the end level: the engine's output the one at reach 0 with the
     // residuals of its voices' jumps added, more of them than where the scaling
@@ -4118,7 +4116,7 @@ fn an_engine_adds_the_residuals_where_its_offsets_move_with_its_pitch() {
 fn a_voice_finds_none_of_the_corners_of_an_envelope_past_its_budget() {
     // A glide that takes the rates' key over some 50 keys within a sample, whose
     // envelope's progress outruns a budget of 8 pieces and takes the rule on
-    // equal parts (MATH §4.7, §10.10): the voice finds none of the envelope's
+    // equal parts (MATH §4.7, §10.2): the voice finds none of the envelope's
     // corners there, those that its search came to before the budget ran out
     // among them, and with the default budget it finds them all.
     let mut patch = patch(32, one(99.0), true);
@@ -4149,7 +4147,7 @@ fn a_ramp_of_an_offset_moves_it_beside_what_its_scaling_key_moves() {
     // One carrier whose envelope holds still, its offset moved by a sine LFO under
     // `scaling.key = pitch`, given another level scaling and then one that leaves
     // it silent at its key then, each ramped over 96.37 samples (MATH §4.7,
-    // §10.10): its T moves by the new law in its key and the ramp's difference
+    // §10.2): its T moves by the new law in its key and the ramp's difference
     // over the glide while it ramps, and by the ramp alone, down to the end level,
     // where it falls silent, though its key comes to where the law sounds again
     // before the ramp's end. Each part of its output's jet lies within 64u of the
@@ -4254,7 +4252,7 @@ fn a_voice_finds_the_corners_of_all_its_operators_however_many_a_sample() {
     // Six carriers alike, whose releases fall while the pitch envelope takes
     // their rates' key down by 96 keys within a sample, through some sixty
     // corners of ρ, more in all than the corners of their segments that a
-    // sample may hold (MATH §4.7, §10.10): the voice finds each operator's, so
+    // sample may hold (MATH §4.7, §10.2): the voice finds each operator's, so
     // that its jumps are six times those of one of the carriers alone, within
     // the roundings of their sums.
     let jumps = [one(99.0), [99.0; 6]].map(|levels| {
@@ -4314,7 +4312,7 @@ fn silenced(levels: [f64; 6]) -> (Patch, [(&'static str, Value); 1]) {
 #[test]
 fn a_voice_finds_each_of_its_operators_that_fall_silent_together() {
     // Six carriers alike, whose offsets the LFO takes down to silence and back at
-    // one instant each time under `scaling.key = pitch` (MATH §3.2, §4.6, §10.10):
+    // one instant each time under `scaling.key = pitch` (MATH §3.2, §4.6, §10.2):
     // each falls silent and sounds again once, so that the jumps of their output
     // are six times those of one of them alone, however their crossings round.
     let found = [one(5.0), [5.0; 6]].map(|levels| {
@@ -4358,7 +4356,7 @@ fn a_voice_finds_the_jump_of_a_saw_that_silences_it_at_a_sample_s_end() {
     // A carrier that its key silences nine keys up, under saws that wrap at every
     // 64th sample's instant, down to where it sounds and from there to where it is
     // silent, and the other way round: its key moves through the sample that ends
-    // there and jumps at its end (MATH §3.2, §10.10), up to which it sounds, or from
+    // there and jumps at its end (MATH §3.2, §10.2), up to which it sounds, or from
     // which.
     for wave in [Wave::SawDown, Wave::SawUp] {
         let (mut patch, changes) = silenced(one(5.0));
@@ -4390,7 +4388,7 @@ fn a_voice_finds_the_jump_of_a_saw_that_silences_it_at_a_sample_s_end() {
 fn a_ramp_to_silence_gives_way_where_its_law_sounds_again() {
     // A change that silences an operator at its scaling key there, under
     // `scaling.key = pitch`, whose pitch envelope then takes that key to where the
-    // new law sounds, and rests there before the ramp ends (MATH §4.7, §10.10): its
+    // new law sounds, and rests there before the ramp ends (MATH §4.7, §10.2): its
     // offset goes along the ramp alone to the end level, and from the ramp's end,
     // inside a sample over which its key holds still, by the law, so that its
     // output jumps there from the end level's to the law's, or to 0 where the law's
@@ -4471,7 +4469,7 @@ fn a_ramp_to_silence_gives_way_where_its_law_sounds_again() {
 #[test]
 fn a_copy_of_a_voice_finds_what_the_voice_does() {
     // A copy made before any note keeps the room for what a voice finds inside its
-    // samples (MATH §10.10), the bends of its offsets and its scaling key's pieces
+    // samples (MATH §10.2), the bends of its offsets and its scaling key's pieces
     // among it.
     let (patch, changes) = silenced([99.0, 5.0, 50.0, 99.0, 5.0, 80.0]);
     let mut rig = Rig::new(&changes, &patch);
@@ -4500,7 +4498,7 @@ fn a_copy_of_a_voice_finds_what_the_voice_does() {
 fn a_voice_finds_no_bend_of_an_offset_past_its_budget() {
     // A glide that takes the scaling key over some 50 keys within a sample, through
     // two corners of an offset's law a group of three, more than a budget of 8
-    // pieces takes (MATH §2.5, §3.2, §10.10): the voice finds none of the offset's
+    // pieces takes (MATH §2.5, §3.2, §10.2): the voice finds none of the offset's
     // bends there, and with the default budget it finds them all.
     let (patch, changes) = silenced(one(99.0));
     let counts = [8, 256].map(|pieces| {
@@ -4591,7 +4589,7 @@ fn a_voice_finds_nothing_in_samples_whose_periods_of_the_lfo_are_taken_together(
     // each period, at 1.9 turns a sample, whose pieces the walk takes one by one,
     // and at 2.5, two of which it takes together (MATH §2.5): in those the voice
     // finds neither a discontinuity of its pitch nor a bend of its offset nor a
-    // corner of its envelope (§10.10).
+    // corner of its envelope (§10.2).
     for (turns, together) in [(1.9, false), (2.5, true)] {
         let (mut patch, changes) = silenced(one(5.0));
         patch.voice.lfo.speed = value(speed_turning(turns));
@@ -4650,7 +4648,7 @@ fn a_voice_finds_its_envelopes_corners_in_a_sample_in_which_its_scaling_key_move
     // it, the rates' key moving with it: a voice finds it there, and no other
     // corner of its envelope up to there, where the scaling key is the key, where
     // it moves with the pitch and no key scales the level, and where the key
-    // scales it and moves its offset as the attack goes on (MATH §2.6, §10.10).
+    // scales it and moves its offset as the attack goes on (MATH §2.6, §10.2).
     let mut plain = patch(32, one(99.0), true);
     plain.voice.operators[0].envelope.rates = [value(80.0), value(60.0), value(60.0), value(60.0)];
     let mut scaled = scaled_by_key(&plain);

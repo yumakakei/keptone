@@ -33,14 +33,12 @@
 //! - [`engine`]: the engine, its parts and their slots, the stream of timed
 //!   events that is its input, and its output, rendered an engine sample at a
 //!   time;
-//! - [`equaliser`]: each part's equaliser of the kernels' droop, its design
-//!   for a configuration and the filter that runs it;
 //! - [`feedback`]: an operator's feedback, the scale of FB and the loop gain,
 //!   the delay-free point solution and the models for a loop gain of 1 and
 //!   more: relaxation, the DX7's recurrence and clamp;
 //! - [`graph`]: the order in which a voice evaluates its operators, a graph's
-//!   strongly connected components, for any graph, and the instants at which
-//!   it evaluates them under the kernels of antialiasing;
+//!   strongly connected components, for any graph, and in
+//!   [`graph::evaluation`] their evaluation;
 //! - [`jet`]: a quantity's value, slope and curvature in time at an instant,
 //!   which the jumps of a voice's output at a discontinuity take;
 //! - [`keyed`]: a note's way through the keys of a tuning, along which its bend, its
@@ -85,7 +83,6 @@ pub mod configuration;
 pub mod control;
 pub mod eg;
 pub mod engine;
-pub mod equaliser;
 pub mod feedback;
 pub mod graph;
 pub mod jet;

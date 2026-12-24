@@ -21,7 +21,7 @@
 //! the walk's first piece from there, against those laws too, and on either
 //! side of each discontinuity of λ inside a sample, its value jumping at an
 //! edge of the LFO's wave and at a glissando's step alone, one at a sample's
-//! end found with that sample (MATH §10.10).
+//! end found with that sample (MATH §10.2).
 
 mod common;
 
@@ -643,7 +643,7 @@ impl Voice {
 
 impl Voice {
     /// λ's slope a sample on the side after an instant by the signals' own
-    /// laws (MATH §10.10), in the ratio mode and in the fixed mode, the pitch
+    /// laws (MATH §10.2), in the ratio mode and in the fixed mode, the pitch
     /// envelope taken through its ends to it as the walk takes it, with the
     /// bound of the difference between it and a piece's, and whether a corner
     /// of a signal lies so near that the side that each takes is a matter of
@@ -1996,7 +1996,7 @@ fn whole_periods_stay_below_the_highest_pitch() {
 #[test]
 fn the_side_after_an_instant_follows_the_signals() {
     // The first piece of the walk from an instant gives λ there and its slope
-    // on the side after it, as the signals' own laws give them (MATH §10.10).
+    // on the side after it, as the signals' own laws give them (MATH §10.2).
     let mut random = Random(0x0061_6674_6572);
     let (mut checked, mut near, mut none, mut worst) = (0, 0, 0, 0.0_f64);
     for _ in 0..120 {
@@ -2046,7 +2046,7 @@ fn the_side_after_an_instant_follows_the_signals() {
 }
 
 /// λ and its slope at an instant on one side of it, by the signals' own laws
-/// (MATH §10.10), with the bounds of a piece's differences from them, and what
+/// (MATH §10.2), with the bounds of a piece's differences from them, and what
 /// marks the side.
 struct Sided {
     /// λ in the ratio mode.
@@ -2097,7 +2097,7 @@ impl Voice {
     /// λ and its slope at an instant on the side of it where another instant
     /// lies, near it with no corner or edge of a signal between the two: each
     /// signal's state taken to that instant, as the walk takes it, and its law
-    /// there carried to the instant (MATH §10.10). The pitch envelope's level
+    /// there carried to the instant (MATH §10.2). The pitch envelope's level
     /// at the instant by that state's segment, and its slope while the segment
     /// moves there; a glide's offset G at the instant by its law, and its slope
     /// −ρ(|G| + 1/4) with the sign of its offset on that side, where it moves
@@ -2576,7 +2576,7 @@ fn a_step_of_the_bend_at_another_corner_s_instant_is_found() {
 #[test]
 fn a_sample_s_discontinuities_take_the_signals_on_either_side() {
     // The discontinuities of λ inside the samples of the walk's voices (MATH
-    // §10.10): each after its sample's start and at most at its end, the walk
+    // §10.2): each after its sample's start and at most at its end, the walk
     // from each meeting the next, and from the last the sample's end; λ and
     // its slope on either side as the signals' own laws give them there, each
     // signal's state taken from the middle of the piece on that side; its
@@ -2681,7 +2681,7 @@ fn a_discontinuity_at_a_sample_s_end_is_its_sample_s() {
     // An LFO an eighth of a turn a sample, its phase 0 at sample 0: the
     // square's edges and the triangle's corners lie at every fourth sample's
     // instant, the saws' and the sample and hold's at every eighth, each
-    // found once, with the sample that ends there, at its end (MATH §10.10).
+    // found once, with the sample that ends there, at its end (MATH §10.2).
     for (wave, every) in [
         (Wave::Square, 4),
         (Wave::Triangle, 4),
@@ -2732,7 +2732,7 @@ fn a_depth_beyond_binary64_past_a_sample_s_end_leaves_its_discontinuities() {
     // sample's end, within the walk that finds the sample's discontinuities,
     // the depth's line leaves binary64, which stops a walk from there; the
     // sample's own walk and the walk of its discontinuities, which takes no
-    // line, go on, and the corners within it are found (MATH §10.10).
+    // line, go on, and the corners within it are found (MATH §10.2).
     let (wait, _) = keptone_engine::lfo::stages(99.0).expect("a delay");
     let rate = (1.0 + 1.0 / 2048.0) / wait;
     let start = Instant::at(0);

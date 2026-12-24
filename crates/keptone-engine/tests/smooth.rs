@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! A voice's output between the discontinuities that it finds inside its
-//! samples (docs/MATH.md §10.10): with voices drawn so that every law moves
+//! samples (docs/MATH.md §10.2): with voices drawn so that every law moves
 //! their pitch and their gains, their envelopes, their pitch envelope, glides
 //! and glissandos, the LFO's waves and its fade in the pitch and in the
 //! amplitude, controllers, bends, per-note pitches and volumes on their way, their
@@ -229,7 +229,6 @@ impl Rig {
         let choice = |random: &mut Random, one_in: u64| Value::Choice(u8::from(random.one_in(one_in)));
         for (name, value) in [
             ("engine.oversampling", Value::Integer(1)),
-            ("adaa.order", Value::Choice(0)),
             ("output.discontinuity_reach", Value::Integer(0)),
             (
                 "feedback.series_beta_max",
@@ -721,7 +720,7 @@ impl Tally {
 /// operators' gains and phases within so many u of themselves, its loop feeding
 /// back a mean, held over the sample, where its model does; and the jets that it
 /// gave at the sample's start after its events, `ends`' first, and at its end before
-/// those there, its second, against the output beside them (MATH §10.10).
+/// those there, its second, against the output beside them (MATH §10.2).
 fn checked(
     voice: &mut Voice,
     ends: [Option<Jet>; 2],
@@ -762,7 +761,7 @@ fn checked(
             *last = *a;
         }
         // Where the loop gain gives one law of the feedback way to another its output
-        // bends, which a voice does not find (MATH §10.10).
+        // bends, which a voice does not find (MATH §10.2).
         let laws = [a + 1e-9, b - 1e-9].map(|at| law(voice, (from, at), context));
         let bends = laws[0] != laws[1] || lagged;
         tally.blended += usize::from(context.series.is_some() && laws == [1, 1]);
@@ -857,7 +856,6 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
             rig.configuration.max_pieces,
             if moves.banded { table().len() } else { 0 },
             rig.configuration.feedback.steps(),
-            1,
             Instant::at(0),
         )
         .expect("memory");
@@ -1198,7 +1196,7 @@ fn between_its_discontinuities_a_voice_that_goes_through_a_scale_s_keys_is_smoot
 fn between_its_discontinuities_a_voice_whose_loop_feeds_back_is_smooth() {
     // Every algorithm's loop at its delay-free solution, κ as it is or scaled to a
     // clamp of the loop gain, and with the recurrence's mean, which holds over each
-    // sample (MATH §9.6, §9.7, §10.10); and again with κ on its way from one patch's to the
+    // sample (MATH §9.6, §9.7, §10.2); and again with κ on its way from one patch's to the
     // next's, beside the controllers' on theirs (§7.1, §9.1).
     for (model, touched) in [
         (FeedbackModel::Clamp, false),
@@ -1229,7 +1227,7 @@ fn between_its_discontinuities_a_voice_whose_loop_feeds_back_is_smooth() {
 fn between_its_discontinuities_a_voice_whose_loop_is_band_limited_is_smooth() {
     // Self-loops at loop gains up to and past the band-limited form's largest, whose
     // harmonics' amplitudes move with the gain, some of them in the taper, and which
-    // blends into the point form (MATH §9.5, §10.10).
+    // blends into the point form (MATH §9.5, §10.2).
     let moves = Moves {
         scaled: false,
         feedback: Some(FeedbackModel::Relaxation),
@@ -1251,7 +1249,7 @@ fn between_its_discontinuities_a_voice_whose_loop_is_band_limited_is_smooth() {
 fn a_voice_whose_loop_lags_jumps_as_its_output_does() {
     // Every algorithm's loop lagging by two samples at any loop gain, its substeps
     // so short that Y's integral lies within some 10⁻⁵ of its own (MATH §9.6,
-    // §10.10): the jumps that it finds inside its samples against its output on
+    // §10.2): the jumps that it finds inside its samples against its output on
     // either side of each, Y taken over the stretches between them.
     const LAG: f64 = 2.0;
     let mut random = Random(0x6c61_6773);
@@ -1273,7 +1271,7 @@ fn a_voice_whose_loop_lags_jumps_as_its_output_does() {
             substep_factor: 512,
             ..rig.configuration.feedback
         };
-        let mut voice = Voice::new(6, 256, 0, rig.configuration.feedback.steps(), 1, Instant::at(0)).expect("memory");
+        let mut voice = Voice::new(6, 256, 0, rig.configuration.feedback.steps(), Instant::at(0)).expect("memory");
         let mut current = 0;
         let first = Act::note(&mut random, Instant::at(0));
         first.on(&mut voice, (Instant::at(0), 0), &rig, &rig.configuration, current);

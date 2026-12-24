@@ -28,7 +28,7 @@
 //! The stretches that a walk takes can be shown as it takes them
 //! ([`advance_by`], [`Stretch`]), for what depends on the progress within a
 //! piece and on the speed there: the corners of an envelope's level (MATH
-//! §10.10), at which its law bends at a progress or its speed at an instant.
+//! §10.2), at which its law bends at a progress or its speed at an instant.
 //!
 //! Each function documents its error against the law's exact value at its
 //! binary64 inputs; tests/progress.rs measures each against exact values
@@ -629,7 +629,7 @@ impl Rates {
 
     /// The progress a sample at a key, as [`Rates::step`] gives it, with its
     /// slope in time at an instant at which the key moves at a slope of so many
-    /// keys a sample (MATH §4.1, §4.7, §10.10), on the side after the instant
+    /// keys a sample (MATH §4.1, §4.7, §10.2), on the side after the instant
     /// or, where `before` is set, on the side before it: ρ's slope in q times
     /// q's in the key times the key's, over fₑ. q is linear between whole
     /// keys, and ρ under the dx7 law between multiples of 4 of q, C·2^m/4 its
@@ -1148,7 +1148,7 @@ impl Law<'_> {
 }
 
 /// A stretch of a piece of the rates' key on which ρ has no corner, as a walk
-/// of a segment's progress over the piece takes it (MATH §4.7, §10.10): from an
+/// of a segment's progress over the piece takes it (MATH §4.7, §10.2): from an
 /// instant to a later one, both in samples from the piece's start, with the
 /// progress that the segment has made over the piece by each. It ends where ρ
 /// has its next corner, where a glide turns the key, where the piece ends, or
@@ -1218,7 +1218,7 @@ impl Stretch {
 
     /// The progress a sample at an instant from its start to its end, as
     /// [`Rates::step`] gives it at kᴿ there, with its slope in time by the
-    /// stretch's own law (MATH §4.1, §10.10), as [`Rates::step_jet`] gives it
+    /// stretch's own law (MATH §4.1, §10.2), as [`Rates::step_jet`] gives it
     /// between two corners: the cell of ρ is the one that holds the key midway
     /// between those at its start and its bound, so that at either end the slope
     /// is the stretch's, whichever side of a corner the key there rounds to.
@@ -1268,7 +1268,7 @@ impl Stretch {
     }
 }
 
-/// What a walk over a piece of a key takes its stretches by (MATH §4.7, §10.10):
+/// What a walk over a piece of a key takes its stretches by (MATH §4.7, §10.2):
 /// a law in the key, at whose corners the walk splits the piece, and what is
 /// made of each stretch between two of them.
 trait Walker<'a> {
@@ -1601,7 +1601,7 @@ impl<'a, C: Fn(f64, f64) -> Option<f64>, V: FnMut((f64, f64), (f64, f64)) -> boo
 /// Splits a piece of a key, so many samples long, at the instants at which the key
 /// crosses the corners of a law in it, `corner` the first of them strictly beyond
 /// one key toward another and strictly before it, as [`advance`] splits a
-/// segment's at the corners of ρ (MATH §4.7, §10.10): `visit` takes each stretch
+/// segment's at the corners of ρ (MATH §4.7, §10.2): `visit` takes each stretch
 /// between two of them, in samples from the piece's start, with the key at its
 /// ends, a corner's own key where one lies there. False where the piece would
 /// take more parts than the budget leaves, each stretch one, each halving one and

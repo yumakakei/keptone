@@ -9,7 +9,7 @@
 //! The gains of the output (docs/MATH.md §14): `output.gain` and each part's volume and
 //! expression, which a change moves in a straight line, and the host samples of them that the
 //! output has yet to take, since a host sample of the output stands for an instant of the
-//! input Nₗₐₜ samples before it (§10.5).
+//! input Nₗₐₜ samples before it (§10.1).
 
 use std::collections::VecDeque;
 

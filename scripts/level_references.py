@@ -15,7 +15,7 @@ the level curve s(L); the operator's offset of §3.2, from the groups of the
 keys, the distance of a key's group from the break point's, the keyboard
 scaling's curves, the keyboard scaling, evaluated twice as §0.7 says, and the
 velocity's part, with the limits of the instrument; its slope and its curvature
-in the key on either side of a key (§10.10), from the operator's level and what
+in the key on either side of a key (§10.2), from the operator's level and what
 its limits take a small step to that side; the envelope's part E(L) of
 a total level, linear between the steps as a whole and interpolated in the gain
 below 1, the total level E + O - 4256 and the gain 2^(T/256 - 14). The rational
@@ -604,7 +604,7 @@ def level_of(steps: Fraction) -> float:
 
 
 def slopes(inputs: list[float]) -> tuple[Exact, Exact, float, float] | None:
-    """O's slope and its curvature in the key on a side of a key (MATH §10.10), from lambda and what the limits take at
+    """O's slope and its curvature in the key on a side of a key (MATH §10.2), from lambda and what the limits take at
     the key and a step of 2^-60 to the side, on which both are lines: 32 of lambda's slope from lambda = 1 up, and that
     of 256 log2 lambda below; with the largest magnitude of the scaling's values about it and lambda. None where the
     operator is silent at the key."""

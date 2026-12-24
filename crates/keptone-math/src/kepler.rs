@@ -203,7 +203,7 @@ pub(crate) fn residual_below(tau: f64, reduced: f64, beta: f64, epsilon: f64, co
 /// Q(τ²) less `KEPLER_0_HI` at τ² = `square`, for |τ| below [`CUSP_BELOW`]:
 /// the terms of the polynomial Q(τ²) of (2πτ − sin 2πτ)/τ³ after its
 /// constant, by Horner's rule, and the constant's low part `KEPLER_0_LO`,
-/// added in the last step, as [`residual`] and [`excess_over_cube`] take them.
+/// added in the last step, as [`residual`] takes them.
 #[inline]
 fn cusp_tail(square: f64) -> f64 {
     let mut tail = KEPLER_20;
@@ -213,15 +213,6 @@ fn cusp_tail(square: f64) -> f64 {
         tail = tail.mul_add(square, c);
     }
     tail.mul_add(square, KEPLER_0_LO)
-}
-
-/// (2πτ − sin 2πτ)/τ³ for |τ| below [`CUSP_BELOW`]: the polynomial Q(τ²)
-/// that [`residual`] takes near the cusp, as one binary64, within 2u of its
-/// value relatively. Its terms after the constant, the double-double
-/// `KEPLER_0_HI` + `KEPLER_0_LO`, sum to less than an eighth of it, so that
-/// Horner's errors in them add a fraction of u, and the last addition rounds.
-pub(crate) fn excess_over_cube(tau: f64) -> f64 {
-    KEPLER_0_HI + cusp_tail(tau * tau)
 }
 
 /// \[MARKLEY\]'s starter for E − e sin E = M, 0 < M ≤ π and 0 < e ≤ 1, in

@@ -8,7 +8,7 @@
 
 //! Jets: a quantity's value and its first two derivatives in time at an
 //! instant, on one side of it, which the jumps of a voice's output at a
-//! discontinuity take (MATH §10.10): each law gives its own jet there, an
+//! discontinuity take (MATH §10.2): each law gives its own jet there, an
 //! operator's gain and phase take them, the graph carries its operators'
 //! outputs to the voice's, and each jump is the jet of the side after less
 //! that of the side before. Time counts engine samples, so that a slope is per
@@ -33,7 +33,7 @@ const PER_STEP: f64 = LN_2 / 256.0;
 /// The most that a factor of a carrier's output is taken to move in a sample on a
 /// side of a discontinuity, over its size, by `output.discontinuity_band`, B cycles a
 /// sample: 2πB, by which a sine of that frequency does, and its curvature by at most
-/// the square (MATH §10.10).
+/// the square (MATH §10.2).
 #[must_use]
 pub fn most(band: f64) -> f64 {
     product(TAU, band)
@@ -107,7 +107,7 @@ impl Jet {
     }
 
     /// sin 2πx of this x as [`Jet::sine_and_cosine`] gives it, and as a carrier's
-    /// output takes it on a side of a discontinuity (MATH §10.10): x moving by at most
+    /// output takes it on a side of a discontinuity (MATH §10.2): x moving by at most
     /// `band` turns a sample, and the sine bending by at most (2π·`band`)², as one of
     /// that frequency does at its peaks; as it is where x and the sine move by less.
     #[must_use]
@@ -130,7 +130,7 @@ impl Jet {
     /// The gain of this level x in DX7 steps, 2^(x/256 − 14) (MATH §3.4), its
     /// value as `level::gain` gives it: g′ = g·(ln 2/256)·x′ and
     /// g″ = g·((ln 2/256·x′)² + ln 2/256·x″), its logarithm moving by at most
-    /// [`most`] of a band a sample and g″ at most its square times g (MATH §10.10).
+    /// [`most`] of a band a sample and g″ at most its square times g (MATH §10.2).
     #[must_use]
     pub fn gain(self, band: f64) -> Self {
         let value = gain(self.value);

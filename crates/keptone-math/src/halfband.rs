@@ -336,7 +336,7 @@ pub struct Cascade {
 }
 
 impl Cascade {
-    /// The delay that the output's latency takes (MATH §10.5, §11.2): the
+    /// The delay that the output's latency takes (MATH §10.1, §11.2): the
     /// cascade's delay at 0 Hz rounded to the nearest whole host sample, a tie
     /// to the even one.
     #[must_use]

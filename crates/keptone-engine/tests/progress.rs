@@ -616,7 +616,7 @@ fn swinging_keys_progress_and_reach_within_their_bounds() {
 fn a_stretch_bounds_its_speed_between_two_instants() {
     // The largest progress a sample between two instants of a stretch, and a bound
     // of its slope in time there, which the search for the crossings of an end
-    // level takes (MATH §4.7, §10.10): no less than the speed and the slope at any
+    // level takes (MATH §4.7, §10.2): no less than the speed and the slope at any
     // instant between them, on every stretch of the references' pieces, their keys
     // moved along lines and glides and swung by the LFO, and the speed's no more
     // than what the key's bend lets it pass its larger value at the two.
@@ -904,7 +904,7 @@ fn a_swing_s_sweep_spends_its_budget() {
 #[test]
 fn the_step_s_slope_follows_the_rate_law_on_either_side_of_an_instant() {
     // The step ρ/fₑ at a key and its slope in time where the key moves (MATH
-    // §4.1, §4.7, §10.10): ρ's slope in q, C·2^m/4 from 4m to 4m + 4 under the
+    // §4.1, §4.7, §10.2): ρ's slope in q, C·2^m/4 from 4m to 4m + 4 under the
     // dx7 law and ρ·ln 2/4 under the exponential, times q's slope between whole
     // keys, times the key's slope, over fₑ; at a whole key, and at a multiple
     // of 4 of q, the side toward which the key moves after the instant, and the

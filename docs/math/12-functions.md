@@ -30,7 +30,7 @@ Target: ≤ 1 ulp against `cr_sinpi(2r)` (2r is exact). `cos2pi` is analogous.
 
 - For $`\left|u\right| \ge 2^{-6}`$: $`\mathrm{sinc}(u) = \mathrm{sin2pi}(u/2)/(\pi u)`$, with $`\pi u`$ as a double-double.
 - Below: an even Taylor polynomial to degree 12, exact to < 1 ulp on that range.
-- For $`\left|u\right| \ge 1/2`$: $`\mathrm{sinc}'(u) = (\cos\,\pi u - \mathrm{sinc}\,u)/u`$. Below: an odd minimax polynomial. The formula cancels as $`u \to 0`$, and near the zeros of sinc′ ($`u \approx 1.4303, 2.4590, \ldots`$) no error bound relative to the result can hold, so from 1/2 on its bound is absolute, which is what ADAA-2 needs of it (§10.3).
+- For $`\left|u\right| \ge 1/2`$: $`\mathrm{sinc}'(u) = (\cos\,\pi u - \mathrm{sinc}\,u)/u`$. Below: an odd minimax polynomial. The formula cancels as $`u \to 0`$, and near the zeros of sinc′ ($`u \approx 1.4303, 2.4590, \ldots`$) no error bound relative to the result can hold, so from 1/2 on its bound is absolute.
 
 Targets: sinc ≤ 2 ulp; sinc′ ≤ 2 ulp for $`\left|u\right| \lt 1/2`$, and within $`9 \cdot 2^{-53}`$ absolute from 1/2 on.
 
@@ -64,7 +64,7 @@ $`\hat{A}_\infty`$ and $`\hat{B}_\infty`$ the largest $`\lvert\hat{A}_j\rvert`$ 
 
 ### 12.8 Band-limited residuals
 
-The residuals of §10.10, $`E_m(x) = P_m(x) - x_+^m/m!`$ for $`m`$ from 0 to 2, and Hann's window, in `keptone-math::bandlimited`. With $`y = \lvert x\rvert`$, $`S(y) = \mathrm{Si}(\pi y)/\pi`$, the integral of sinc from 0 to $`y`$, and $`T = 1/2 - S`$, at $`x = y`$
+The residuals of §10.2, $`E_m(x) = P_m(x) - x_+^m/m!`$ for $`m`$ from 0 to 2, and Hann's window, in `keptone-math::bandlimited`. With $`y = \lvert x\rvert`$, $`S(y) = \mathrm{Si}(\pi y)/\pi`$, the integral of sinc from 0 to $`y`$, and $`T = 1/2 - S`$, at $`x = y`$
 
 ```math
 E_0 = -T,\qquad E_1 = -yT + \frac{\cos\,\pi y}{\pi^2},\qquad E_2 = -\frac{y^2}{2}\,T + \frac{y\,\cos\,\pi y}{2\pi^2} + \frac{\sin\,\pi y}{2\pi^3}
@@ -78,7 +78,7 @@ the sample at $`x = 0`$ taking the value after the discontinuity, and $`E_0`$ an
   $`\displaystyle E_0 = -\frac{(1 - A)\cos\,z + (1 - D)\sin\,z/z}{\pi z},\qquad E_1 = \frac{zA\cos\,z - (1 - D)\sin\,z}{\pi^2 z},\qquad E_2 = \frac{zA\cos\,z + D\sin\,z}{2\pi^3}`$
 
   A and D are their asymptotic series [DLMF-6.12 (6.12.3), (6.12.4)], $`A = (2/z^2)(1 - 12/z^2 + 360/z^4 - \cdots)`$ and $`D = (6/z^2)(1 - 20/z^2 + 840/z^4 - \cdots)`$, each summed to the term before its least or before its first below $`2^{-62}`$: the remainder lies below the first term left out, at most $`0.03u`$ and $`0.51u`$ of the series' first, at $`y = 16`$. With $`w = 1/z`$, $`E_0`$ is within $`9.9uw/\pi`$, $`E_1`$ within $`9.9uw/\pi^2`$ and $`E_2`$ within $`18.3uw/(2\pi^3)`$, and each within $`2^{-1072}`$ more where it falls below binary64's normal numbers.
-- Hann's window is $`\cos^2(\pi v/2)`$, `cos2pi` of $`v/4`$ squared, within $`3.92u`$ of itself, which leaves no cancellation near $`\pm 1`$. A discontinuity's $`2R`$ windowed residuals, at the distances $`x = j + 1 - R - \varphi`$ of §10.10 as binary64 forms them, $`-(\varphi + k)`$ and $`(1 - \varphi) + k`$ for $`\varphi`$ in $`[0, 1)`$, each operation rounding once, take a walk on each side of $`t_0`$, which sums S a unit at a time and moves it to each rounded distance by sinc there, so that the work grows as R. Each entry lies within its residual's bound at $`\lvert x\rvert`$ and $`5.83u\lvert E_m(x)\rvert`$.
+- Hann's window is $`\cos^2(\pi v/2)`$, `cos2pi` of $`v/4`$ squared, within $`3.92u`$ of itself, which leaves no cancellation near $`\pm 1`$. A discontinuity's $`2R`$ windowed residuals, at the distances $`x = j + 1 - R - \varphi`$ of §10.2 as binary64 forms them, $`-(\varphi + k)`$ and $`(1 - \varphi) + k`$ for $`\varphi`$ in $`[0, 1)`$, each operation rounding once, take a walk on each side of $`t_0`$, which sums S a unit at a time and moves it to each rounded distance by sinc there, so that the work grows as R. Each entry lies within its residual's bound at $`\lvert x\rvert`$ and $`5.83u\lvert E_m(x)\rvert`$.
 
 `scripts/rounding_bounds.py` computes the bounds' constants.
 

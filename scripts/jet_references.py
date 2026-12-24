@@ -10,7 +10,7 @@
 
     python3 scripts/jet_references.py
 
-A jet is a quantity's value and its first two derivatives in time at an instant (docs/MATH.md §10.10). Through a
+A jet is a quantity's value and its first two derivatives in time at an instant (docs/MATH.md §10.2). Through a
 graph without feedback, or whose feedback edge's kappa is 0, each operator's output is y = g sin 2 pi (theta + mu), mu
 the sum of its modulators' outputs: its jet follows from the jets of theta and g by the rules of the derivatives of
 sums, products and the sine, and the output's from the carriers'. This script draws, for each of the 32 algorithms
@@ -24,7 +24,7 @@ algorithm's number, each operator's theta, theta', theta'', g, g' and g'', then 
 sum's, each value as a double-double and the bound of its error, every number as the 16 hexadecimal digits of its
 binary64.
 
-At another kappa the loop of the algorithm's feedback edge gives its own jets (MATH §9.6, §9.7, §10.10): the value fed
+At another kappa the loop of the algorithm's feedback edge gives its own jets (MATH §9.6, §9.7, §10.2): the value fed
 back is the delay-free solution, kappa as it is or scaled to a clamp of the loop gain; the relaxation's Y, which moves
 toward the loop's output by its lag; or a mean that holds still. The jets are computed as keptone-engine computes them
 (Plan::looped), with the bound of its error followed through its operations and its solvers' own, and checked against

@@ -21,7 +21,6 @@ use keptone_model::voice::{Algorithm, Mode, Value as Parameter, Wave};
 pub fn settings_of(changes: &[(&str, Value)]) -> Settings {
     let plain = [
         ("engine.oversampling", Value::Integer(1)),
-        ("adaa.order", Value::Choice(0)),
         ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         ("control.glide_s", Value::Number(0.0)),

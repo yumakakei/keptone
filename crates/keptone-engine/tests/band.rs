@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! What the band-limiting of discontinuities adds to an engine's output (docs/MATH.md
-//! §10.10) where its carriers move faster than its rate holds: operators far past the
+//! §10.2) where its carriers move faster than its rate holds: operators far past the
 //! Nyquist frequency, one that a deep modulator drives there, and a feedback at the
 //! edge of its waveform, each struck again and again while it sounds, its phase
 //! starting anew: no more than its gains on either side of a key-on give at

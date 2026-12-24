@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The band-limited residuals that each part adds about a discontinuity of
-//! its voices' output under point sampling (docs/MATH.md §10.10, §12.8): the
+//! its voices' output under point sampling (docs/MATH.md §10.2, §12.8): the
 //! truncated powers band-limited to the engine's Nyquist frequency, P₀(x) =
 //! 1/2 + S(x), P₁(x) = x/2 + xS(x) + cos(πx)/π² and P₂(x) = x²/4 + x²S(x)/2 +
 //! x cos(πx)/(2π²) + sin(πx)/(2π³), S(x) = Si(πx)/π the integral of sinc from
@@ -172,7 +172,7 @@ fn far(y: f64) -> [f64; 3] {
 }
 
 /// The residuals E₀(x) = P₀(x) − 1, or P₀(x) below 0, E₁(x) = P₁(x) − x₊ and
-/// E₂(x) = P₂(x) − x₊²/2 (MATH §10.10, §12.8), the sample at the
+/// E₂(x) = P₂(x) − x₊²/2 (MATH §10.2, §12.8), the sample at the
 /// discontinuity, x = 0 or −0, taking the value after it.
 ///
 /// Below |x| = 16, with y = |x| and ε = (21.7 + 6.4 ln(1 + y))u, u = 2⁻⁵³,
@@ -245,7 +245,7 @@ fn hann(v: f64) -> f64 {
 }
 
 /// The windowed residuals about a discontinuity at t₀ = (n + φ)h, φ = `phi`,
-/// at the 2R samples n + 1 − R … n + R, R = ⌊len/2⌋ of `out` (MATH §10.10):
+/// at the 2R samples n + 1 − R … n + R, R = ⌊len/2⌋ of `out` (MATH §10.2):
 /// entry j holds w(x/R)·Eₘ(x) for m = 0, 1, 2, w Hann's window and x the
 /// sample's distance from t₀, j + 1 − R − φ samples, as binary64 forms it:
 /// for φ in [0, 1), −(φ + (R − 1 − j)) before t₀ and ((1 − φ) + (j − R)) after

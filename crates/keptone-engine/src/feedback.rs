@@ -18,7 +18,7 @@
 //! operators (§9.7) are `crate::graph::evaluation`'s, which composes them and
 //! solves them by the substeps' and the delay-free solution's iterations here.
 //! The band-limited form also gives its slope and its curvature in time, which a
-//! discontinuity's jumps take (§10.10).
+//! discontinuity's jumps take (§10.2).
 //!
 //! Each function documents its error against the law's exact value at its
 //! binary64 inputs; tests/feedback.rs measures each against exact values
@@ -28,7 +28,7 @@ use std::f64::consts::TAU;
 
 use keptone_math::kapteyn::{self, Table, tail_bound};
 use keptone_math::kepler;
-use keptone_math::{MinMax, cos2pi, log2, sin_cos2pi, sin2pi, sinc};
+use keptone_math::{MinMax, cos2pi, log2, sin_cos2pi, sin2pi};
 
 use crate::binary64::{count_f64, finite, floor_count, scaled};
 use crate::jet::Jet;
@@ -85,41 +85,13 @@ pub fn beta(kappa: f64, gain: f64) -> f64 {
 /// g·(|cos Θ|·δΘ + 1.46u|sin Θ|) + u|y|.
 #[must_use]
 pub fn point(phase: f64, gain: f64, beta: f64, max_iterations: u64) -> f64 {
-    finite(gain * solved(phase, beta, max_iterations).sine)
-}
-
-/// A delay-free solution of Kepler's equation as a kernel takes it (MATH
-/// §10.8): Θ's offset from Φ in turns, Θ − Φ = (β/(2π)) sin Θ, which the
-/// operator's x = θ + μ takes as the term of its feedback edge, so that x is
-/// Θ in turns, and sin Θ, of which [`point`] gives g times.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Solved {
-    /// Θ − Φ in turns.
-    pub offset: f64,
-    /// sin Θ.
-    pub sine: f64,
-}
-
-/// [`point`]'s solution of Θ − β sin Θ = Φ at the phase φ = Φ/(2π) in turns
-/// and a β of magnitude 1 or less, a negative β solved half a turn away: its
-/// offset, the solver's turns less the reduced phase that it solved at, which
-/// lie on one side of 0 (`keptone_math::kepler::solve`), exact where they lie
-/// within a factor 2 of each other and within half an ulp of the larger
-/// otherwise, and sin2pi of the solver's turns, negated for a negative β, as
-/// Θ = Ψ + π gives sin Θ = −sin Ψ.
-#[must_use]
-pub fn solved(phase: f64, beta: f64, max_iterations: u64) -> Solved {
     let (solved_at, magnitude) = if beta < 0.0 {
         (phase - 0.5, -beta)
     } else {
         (phase, beta)
     };
-    let solution = kepler::solve(solved_at, magnitude, max_iterations);
-    let sine = sin2pi(solution.turns);
-    Solved {
-        offset: solution.turns - (solved_at - solved_at.round_ties_even()),
-        sine: if beta < 0.0 { -sine } else { sine },
-    }
+    let sine = sin2pi(kepler::solve(solved_at, magnitude, max_iterations).turns);
+    finite(gain * if beta < 0.0 { -sine } else { sine })
 }
 
 /// `feedback.model = clamp` (MATH §9.6): [`point`] with β's magnitude at most
@@ -211,43 +183,35 @@ pub(crate) fn points_stand(beta: f64, frequency: f64, band: &Band) -> bool {
 }
 
 /// A self-loop's output by MATH §9.5's band-limited form, at an instant at
-/// which nothing but its own output modulates it, or under a kernel of order r
-/// at its stamp (§10.8), from the form that stands for it where the series
-/// does not, its point form's output at an instant (§9.4, at β clamped where
-/// the model clamps it) and under a kernel the average of that point form,
-/// and from its phase θ in turns, its gain g, its loop gain β and its
-/// frequency ν in cycles an engine sample, whose sign it ignores, at the
-/// instant or the stamp: that form where |β| is at or above βₘₐₓ, where ν is 0
+/// which nothing but its own output modulates it, from its point form's output
+/// there (§9.4, at β clamped where the model clamps it), which stands for the
+/// form where the series does not, and from its phase θ in turns, its gain g,
+/// its loop gain β and its frequency ν in cycles an engine sample, whose sign
+/// it ignores: the point form where |β| is at or above βₘₐₓ, where ν is 0
 /// or not a number, and where the tail bound beyond the taper's start, Σ over
 /// n > Nₜ = max(⌊(1 − τ)/(2ν)⌋, 1) of |aₙ(|β|)| ([`tail_bound`]), lies below
 /// the alias amplitude, the two forms then differing by less than that times
-/// |g|; and otherwise the series g Σ aₙ(β) wₙ sₙʳ sin 2πnθ to
+/// |g|; and otherwise the series g Σ aₙ(β) wₙ sin 2πnθ to
 /// n = min(max(⌊1/(2ν)⌋, 1), N), N the table's terms, aₙ from the table, w₁ = 1
-/// and wₙ = w(nν) from n = 2 on, w the [`taper`], sₙ = sinc(nν) the response
-/// of ADAA-1's box at the harmonic, its r-th power the kernel's (1 at an
-/// instant, r = 0), and for a negative β −g Σ aₙ(|β|) wₙ sₙʳ sin 2πn(θ − 1/2),
-/// blended with the form that stands for it by the [`blend`]'s weight:
-/// point + weight·(series − point). The fundamental keeps its taper's weight
-/// of 1 at every frequency, past the Nyquist frequency too, where it aliases
-/// as the plain operator's sine does, so that the form tends to that operator,
-/// g s₁ʳ sin 2πθ, as β falls to 0, which under a kernel is the plain
-/// operator's average of a steady tone. `room` holds the coefficients, as many
-/// as it has room for.
+/// and wₙ = w(nν) from n = 2 on, w the [`taper`], and for a negative β
+/// −g Σ aₙ(|β|) wₙ sin 2πn(θ − 1/2), blended with the point form by the
+/// [`blend`]'s weight: point + weight·(series − point). The fundamental keeps
+/// its taper's weight of 1 at every frequency, past the Nyquist frequency too,
+/// where it aliases as the plain operator's sine does, so that the form tends
+/// to that operator, g sin 2πθ, as β falls to 0. `room` holds the coefficients,
+/// as many as it has room for.
 ///
-/// Each coefficient gaₙwₙsₙʳ is within 2u of itself, the taper's weight's 8u
-/// and, under a kernel, (4.46r − 1)u of sₙʳ and u of the weights' product
+/// Each coefficient gaₙwₙ is within 2u of itself and the taper's weight's 8u
 /// times the product, the table's aₙ as `keptone_math::kapteyn::Table` gives
-/// it: nν within u of itself, which moves sₙ by u at most relatively as
-/// |t sinc′(t)/sinc(t)| ≤ 1 for |t| ≤ 1/2 (the fundamental's ν being exact),
-/// and sinc within 2.46u (`keptone_math::sinc`); their sum within
-/// u(8.8A + 3.5B), A = Σ n|gaₙwₙsₙʳ| ≤ |g|/(1 − |β|) as |wₙsₙʳ| ≤ 1, and B ≤ A,
+/// it; their sum within u(8.8A + 3.5B), A = Σ n|gaₙwₙ| ≤ |g|/(1 − |β|) as
+/// |wₙ| ≤ 1, and B ≤ A,
 /// so within 12.3u|g|/(1 − |β|) (`keptone_math::kapteyn::series`); the blend's
 /// difference and fused step within u of themselves and its weight's 8u of the
 /// difference. Each operation that can overflow takes binary64's largest
 /// finite number (MATH §0.5); it allocates nothing.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the form takes the point form, the operator's state, the kernel and the table"
+    reason = "the form takes the point form, the operator's state and the table"
 )]
 #[must_use]
 pub fn band_limited(
@@ -256,7 +220,6 @@ pub fn band_limited(
     gain: f64,
     beta: f64,
     frequency: f64,
-    order: u8,
     band: &Band,
     table: &Table,
     room: &mut [f64],
@@ -284,15 +247,6 @@ pub fn band_limited(
     for (n, coefficient) in (1_u64..).zip(room.iter_mut()) {
         let harmonic = count_f64(n) * nu;
         let weight = if n == 1 { 1.0 } else { taper(harmonic, band.taper) };
-        // The kernel's response at the harmonic, sincʳ (MATH §10.8).
-        let weight = match order {
-            0 => weight,
-            1 => weight * sinc(harmonic),
-            _ => {
-                let response = sinc(harmonic);
-                weight * (response * response)
-            }
-        };
         *coefficient = finite(scale * *coefficient) * weight;
     }
     let turns = if beta < 0.0 { phase - 0.5 } else { phase };
@@ -301,7 +255,7 @@ pub fn band_limited(
 }
 
 /// The [`taper`]'s weight as a jet from the harmonic's frequency x as one (MATH
-/// §10.10), 1 or 0, still, beyond its ends and at them.
+/// §10.2), 1 or 0, still, beyond its ends and at them.
 fn taper_jet(x: Jet, taper: f64) -> Jet {
     let start = 0.5 * (1.0 - taper);
     if x.value <= start {
@@ -332,7 +286,7 @@ fn fall(x: Jet, width: f64) -> Jet {
 }
 
 /// A self-loop's output by MATH §9.5's band-limited form as a jet on a side of an
-/// instant (§10.10), from the jets there of the point form that stands for it where
+/// instant (§10.2), from the jets there of the point form that stands for it where
 /// the series does not, its phase θ in turns, its gain g, its loop gain β and its
 /// frequency ν in cycles an engine sample: `value` where [`band_limited`] gives it
 /// as the output takes it, with the slope and the curvature of the form that it

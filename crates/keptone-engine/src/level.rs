@@ -369,7 +369,7 @@ const STEPS_OF_E: f64 = 256.0 * LOG2_E;
 const FARTHEST: f64 = 102.0;
 
 /// How an operator's offset O moves in the key of its level's scaling on the keys
-/// between two corners of its law (MATH §3.2, §10.10, [`OffsetLaw::grade`]).
+/// between two corners of its law (MATH §3.2, §10.2, [`OffsetLaw::grade`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Grade {
     /// Silence, λ at or below 0.
@@ -478,7 +478,7 @@ impl OffsetLaw {
         offset(self.output_level, scaling, self.sensitivity, self.velocity)
     }
 
-    /// O as a jet in time where its key moves (MATH §10.10), from the key's jet
+    /// O as a jet in time where its key moves (MATH §10.2), from the key's jet
     /// there: O′ = Oₖ·k′ and O″ = Oₖₖ·k′² + Oₖ·k″, Oₖ and Oₖₖ its slope and
     /// its curvature in the key ([`OffsetLaw::slopes`]) on the side of the key
     /// toward which it goes after the instant or, where `before` is set, from
@@ -612,7 +612,7 @@ impl OffsetLaw {
     }
 
     /// The first key strictly beyond one toward another, and strictly before it,
-    /// at which its law has a corner (MATH §3.2, §10.10), O's slope in the key
+    /// at which its law has a corner (MATH §3.2, §10.2), O's slope in the key
     /// changing there: a whole key at which the group starts or ends its rise,
     /// where the slopes on either side differ, and on the keys of a rise the one
     /// at which the distance is whole, those at which a limit is met, the

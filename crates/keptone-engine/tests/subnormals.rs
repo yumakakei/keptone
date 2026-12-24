@@ -48,7 +48,6 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     let plain = [
         ("engine.oversampling", Value::Integer(1)),
-        ("adaa.order", Value::Choice(0)),
         ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
     ];

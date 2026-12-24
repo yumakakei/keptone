@@ -14,7 +14,7 @@
 //! A patch and its options are rendered as `keptone-tools render` renders them
 //! ([`render::frames`]), and more times as the reference: with
 //! `engine.oversampling` at 64 and at twice that, and at twice the last as
-//! long as the check below asks, `adaa.order` at 0, `resample.filter = fir`
+//! long as the check below asks, `resample.filter = fir`
 //! and `resample.stopband_db` 20 dB above the render's, every other setting as
 //! the render's. Each runs from its first output sample,
 //! its frames before the latency at the negative times that they stand for, to
@@ -28,8 +28,7 @@
 //! taken through the render's output stage, Ŷ = (H/H′)·Y′, H the render's
 //! decimators' response with the delay that the latency takes removed and H′
 //! the reference's likewise, and ρ = Σ|Y − Ŷ|²/Σ|Ŷ|² over every channel. The
-//! kernels' droop sinc^r is 1 and no equaliser runs, as `adaa.order` is 0, the
-//! only order that the engine computes yet. The reference at a factor is
+//! reference at a factor is
 //! checked against the one at twice it by ρ′, each divided by its own
 //! response: where 10 log₁₀ ρ′ lies at least 20 dB below 10 log₁₀ ρ the
 //! metric is 10 log₁₀ ρ; elsewhere the reference is taken at twice its factor,
@@ -114,13 +113,11 @@ impl core::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// The render's options with the reference's settings after its own: the
-/// oversampling given, `adaa.order` 0, `resample.filter = fir` and the
-/// stopband given.
+/// oversampling given, `resample.filter = fir` and the stopband given.
 fn referenced(options: &Options, factor: u64, stopband: f64) -> Options {
     let mut reference = options.clone();
     for (name, value) in [
         ("engine.oversampling", Value::Integer(factor)),
-        ("adaa.order", Value::Choice(0)),
         ("resample.filter", Value::Choice(1)),
         ("resample.stopband_db", Value::Number(stopband)),
     ] {

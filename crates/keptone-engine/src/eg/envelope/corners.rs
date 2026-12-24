@@ -8,7 +8,7 @@
 
 //! The corners of an operator envelope's level inside a sample, where its
 //! value, its slope or its curvature jumps, which a voice's output takes as
-//! discontinuities (docs/MATH.md §10.10): the end of each segment, where the
+//! discontinuities (docs/MATH.md §10.2): the end of each segment, where the
 //! next starts, a rise jumping (§4.3); within a piece of law, where a fall or an
 //! attack reaches its target and where an attack passes its knee; where its
 //! speed ρ/fₑ or that speed's slope in time changes, its rates' key turning,
@@ -44,7 +44,7 @@ use super::super::progress::Stretch;
 use super::{ENDS, End, Envelope, Parameters, SILENT, Settings, Side, Stage, instant_after};
 
 /// The corners of an envelope's level that its search gives within one sample
-/// (MATH §10.10), at most, beside one for each piece that its rates' key may
+/// (MATH §10.2), at most, beside one for each piece that its rates' key may
 /// take of the sample, `osc.max_pieces`: the [`ENDS`] ends of its segments; in
 /// each of the pieces of law before, between and after them the knee and the
 /// arrival, and a crossing of the end level up to where T turns, to the knee,
@@ -69,7 +69,7 @@ const HALVINGS: usize = 60;
 const MARGIN: f64 = 1.0 + 1.0 / 1_099_511_627_776.0;
 
 /// A corner of an envelope's level inside a sample, which a voice's output
-/// takes as a discontinuity (MATH §10.10): its instant, and T's jet on either
+/// takes as a discontinuity (MATH §10.2): its instant, and T's jet on either
 /// side of it at the offset there, its value with its slope and curvature in
 /// time, none where it is silent. It is the end of a segment, where the next
 /// starts, a rise jumping as §4.3 says, or where the level goes on by the
@@ -95,7 +95,7 @@ pub struct Corner {
 }
 
 /// The end level of `eg.end_db` as the corners of an operator's envelope take
-/// it over a sample (MATH §4.6, §10.10): the level below which the operator's
+/// it over a sample (MATH §4.6, §10.2): the level below which the operator's
 /// gain is 0, and what moves its offset there, the ramp that a change made and
 /// its scaling key, where that moves with the pitch.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -359,7 +359,7 @@ impl Course<'_> {
 }
 
 /// What finds the corners of an envelope's level as a run goes over a sample, in
-/// their order (MATH §10.10): the end level with the ramp of the offset, as
+/// their order (MATH §10.2): the end level with the ramp of the offset, as
 /// they hold from the last instant that it has come to, and whether the operator
 /// sounds from there on.
 pub(super) struct Finder<'a> {
@@ -916,7 +916,7 @@ fn same(one: f64, other: f64) -> bool {
 impl Envelope {
     /// The corners of its piece of law at instants after one and up to
     /// another, in their order, calling `visit` with each, T on either side at
-    /// the offset there (MATH §10.10): where an attack passes its knee before
+    /// the offset there (MATH §10.2): where an attack passes its knee before
     /// it reaches its target and where a fall or an attack reaches its target,
     /// at their progresses, a fall's T₀ − Tₜ and an attack's as
     /// [`super::super::attack_progress`] gives them, each only before its
@@ -954,7 +954,7 @@ impl Envelope {
 
     /// Ends its segment at [`Envelope::end`] and starts what follows there, as
     /// [`Envelope::next`] does, at the offset O there (MATH §4.5), giving the
-    /// corner there (MATH §10.10): T just before the end by its segment's law
+    /// corner there (MATH §10.2): T just before the end by its segment's law
     /// at the end's progress, and just after it by what starts there, the next
     /// segment's law at its start, or by the segment's own law going on at the
     /// end's progress into the hold or the rest. Nothing where it holds. A run
@@ -1016,7 +1016,7 @@ impl Envelope {
     /// does, and calls `visit` with each corner of its level inside the sample,
     /// in their order, T on either side at the offset that a segment starting at
     /// an instant within it takes, [`SILENT`] where that is none, the operator
-    /// silent there (MATH §10.10): those of each piece of law
+    /// silent there (MATH §10.2): those of each piece of law
     /// ([`Envelope::inside`]) and each segment's end's
     /// ([`Envelope::next_corner`]), and where the key moves, those at which its
     /// speed or the speed's slope in time changes while T moves; and where the

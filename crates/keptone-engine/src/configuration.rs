@@ -24,7 +24,6 @@ use crate::binary64::{finite, scaled};
 use crate::eg::RateLaw;
 use crate::eg::envelope;
 use crate::feedback::Band;
-use crate::graph::alignment::Kernel;
 use crate::pitch::{FixedDetune, TransposeOctave};
 
 /// What a setting is: on or off, a choice's index, a number or an integer.
@@ -54,14 +53,6 @@ fn envelope(settings: &Settings, sample_rate: f64) -> envelope::Settings {
         },
         attack_jump: switch(settings, "eg.attack_jump", true),
         waits: choice(settings, "eg.static_segments") == 0,
-    }
-}
-
-/// The kernel of MATH §10 that `adaa.order` and `adaa.modulators` give.
-fn kernel(settings: &Settings) -> Kernel {
-    Kernel {
-        order: choice(settings, "adaa.order"),
-        modulators: switch(settings, "adaa.modulators", true),
     }
 }
 
@@ -124,9 +115,6 @@ pub enum Refusal {
     /// pass the largest u64, as `feedback.series_beta_max` near 1 with a small
     /// `feedback.series_epsilon` asks.
     Series,
-    /// The equaliser that the settings ask for (MATH §10.7), which cannot be
-    /// designed: its memory cannot be had.
-    Equaliser,
 }
 
 impl fmt::Display for Refusal {
@@ -136,7 +124,6 @@ impl fmt::Display for Refusal {
             Self::HostRate(rate) => write!(formatter, "the engine does not take the rate {rate}"),
             Self::Memory => write!(formatter, "the memory for the voices cannot be had"),
             Self::Decimators => write!(formatter, "the decimators cannot be made"),
-            Self::Equaliser => write!(formatter, "the equaliser cannot be designed"),
             Self::Series => write!(formatter, "the table of the feedback's Kapteyn series cannot be made"),
         }
     }
@@ -271,30 +258,17 @@ fn normalization(settings: &Settings) -> Normalization {
 }
 
 /// The first setting, in MATH §17's order, whose value the engine does not
-/// compute yet (DESIGN §16): each of these three must have one of the values that
+/// compute yet (DESIGN §16): each of these two must have one of the values that
 /// it computes.
 fn refused(settings: &Settings) -> Option<Refusal> {
-    let computed: [(&'static str, &[Value]); 3] = [
+    let computed: [(&'static str, &[Value]); 2] = [
         ("tuning.source", &[Value::Choice(0), Value::Choice(1)]),
         ("graph.operators", &[Value::Integer(6)]),
-        ("adaa.order", &[Value::Choice(0)]),
     ];
     computed.into_iter().find_map(|(name, computed)| {
         let value = value(settings, name);
         (!computed.contains(&value)).then_some(Refusal::Setting { name, value })
     })
-}
-
-/// Whether each part's equaliser undoes the kernels' droop (MATH §10.7):
-/// `adaa.droop_eq`. Where `adaa.order` is 0 there is no droop, and none runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DroopEq {
-    /// Where the droop at the passband's edge exceeds the tolerance.
-    Auto,
-    /// Wherever there is a kernel.
-    On,
-    /// Never.
-    Off,
 }
 
 /// The decimators' filter (MATH §11.2): `resample.filter`.
@@ -462,15 +436,6 @@ pub struct Configuration {
     pub algorithm_scope: AlgorithmScope,
     /// `graph.operators`.
     pub operators: usize,
-    /// The kernel of MATH §10 that `adaa.order` and `adaa.modulators` give,
-    /// of order 0 while the engine refuses the orders above it.
-    pub kernel: Kernel,
-    /// `adaa.droop_eq`.
-    pub droop_eq: DroopEq,
-    /// `adaa.droop_eq_max_db`, the equaliser's cap C in decibels.
-    pub droop_eq_max_db: f64,
-    /// `adaa.droop_eq_tolerance_db`, the equaliser's tolerance τ in decibels.
-    pub droop_eq_tolerance_db: f64,
     /// The feedback's settings.
     pub feedback: Feedback,
     /// `voice.count`.
@@ -493,11 +458,11 @@ pub struct Configuration {
     /// `output.carrier_normalization`.
     pub normalization: Normalization,
     /// `output.discontinuity_reach`, R, the engine samples on either side of a
-    /// discontinuity over which a part band-limits it (MATH §10.10), none where
+    /// discontinuity over which a part band-limits it (MATH §10.2), none where
     /// it is 0.
     pub reach: usize,
     /// `output.discontinuity_band`, B, the cycles an engine sample by which a side of
-    /// a discontinuity is taken to move at the most (MATH §10.10).
+    /// a discontinuity is taken to move at the most (MATH §10.2).
     pub discontinuity_band: f64,
     /// `output.channels`.
     pub channels: Channels,
@@ -506,8 +471,8 @@ pub struct Configuration {
 impl Configuration {
     /// The configuration of a host rate and a set of settings, or the reason it
     /// is refused: a host rate that is not finite and above 0; the first in
-    /// MATH §17's order of `tuning.source = mts-esp`, `graph.operators` other than 6 and
-    /// `adaa.order` above 0, whose values the engine does not compute yet
+    /// MATH §17's order of `tuning.source = mts-esp` and `graph.operators` other than 6,
+    /// whose values the engine does not compute yet
     /// (DESIGN §16); and, where `engine.oversampling` is above 1,
     /// `output.passband_hz` at or above half the host's rate, which leaves the
     /// last decimator no transition (MATH §11.2).
@@ -580,14 +545,6 @@ impl Configuration {
                 _ => AlgorithmScope::Voice,
             },
             operators: count(settings, "graph.operators", 6),
-            kernel: kernel(settings),
-            droop_eq: match choice(settings, "adaa.droop_eq") {
-                0 => DroopEq::Auto,
-                1 => DroopEq::On,
-                _ => DroopEq::Off,
-            },
-            droop_eq_max_db: number(settings, "adaa.droop_eq_max_db", 6.0),
-            droop_eq_tolerance_db: number(settings, "adaa.droop_eq_tolerance_db", 0.01),
             feedback: Feedback::new(settings),
             voice_count: count(settings, "voice.count", 16),
             steal: match choice(settings, "voice.steal") {

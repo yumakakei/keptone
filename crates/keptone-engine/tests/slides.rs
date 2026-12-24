@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! How an operator's offset moves over a sample with the key of its level's
-//! scaling (docs/MATH.md §2.6, §3.2, §10.10): keys that a line, a glide and the
+//! scaling (docs/MATH.md §2.6, §3.2, §10.2): keys that a line, a glide and the
 //! LFO's waves move, drawn at random with laws on the scales and beyond them,
 //! split into slides on each of which the offset goes by one grade of its law,
 //! whose slopes are the law's own at any instant of it; and the crossings of an
@@ -702,7 +702,7 @@ impl Tally {
 
 #[test]
 fn an_operator_crosses_its_end_level_as_its_key_moves_its_offset() {
-    // Operators of every kind, drawn (MATH §4.6, §10.10).
+    // Operators of every kind, drawn (MATH §4.6, §10.2).
     let mut random = Random(0x6372_6f73_7365);
     let mut tally = Tally::default();
     for case in 0..900 {

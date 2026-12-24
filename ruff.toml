@@ -11,10 +11,6 @@
 line-length = 120
 target-version = "py314"
 src = ["scripts"]
-# scripts/verify_spec_math.py is the record of the numerical checks run while
-# docs/MATH.md was written, kept as it was run. Its header says that milestone M1
-# replaces it with generators of reference vectors, which these rules check.
-extend-exclude = ["scripts/verify_spec_math.py"]
 
 [lint]
 select = [

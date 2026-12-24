@@ -173,9 +173,9 @@ def sinc_derivative(c: Coefficients) -> mpmath.mpf:
     return error + mpmath.mpf(0.5)
 
 
-def sinc_and_closed_form(sine_ulp: mpmath.mpf, sine_relative: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
+def sinc_beyond(sine_ulp: mpmath.mpf, sine_relative: mpmath.mpf) -> mpmath.mpf:
     """sinc from |u| = 2^-6 on, and sinc' from 1/2 on, from the bounds of sin2pi and cos2pi; sinc's relative error
-    in u, its last rounding included, and the absolute bound of sinc' in 2^-53."""
+    in u, its last rounding included."""
     sinc_ulp = sine_relative + mpmath.mpf(0.5)
     print("sinc u, |u| >= 2^-6:")
     show("the sine's relative error, at most (u)", sine_relative)
@@ -193,122 +193,7 @@ def sinc_and_closed_form(sine_ulp: mpmath.mpf, sine_relative: mpmath.mpf) -> tup
     show("|sinc u|, at most (2/pi)", 2 / mpmath.pi)
     show("the numerator, at most (2^-53)", numerator)
     show("error, at most (2^-53)", 2 * numerator + 1)
-    return sine_relative + 1, 2 * numerator + 1
-
-
-def ulps(v: mpmath.mpf) -> mpmath.mpf:
-    """The spacing of binary64 at |v|, in u."""
-    return mpmath.mpf(2) ** (mpmath.floor(mpmath.log(abs(v), 2)) - 52) / U
-
-
-def sinc_values(v: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
-    """sinc v and sinc' v for v > 0."""
-    s0 = mpmath.sinpi(v) / (mpmath.pi * v)
-    return s0, (mpmath.cospi(v) - s0) / v
-
-
-def adaa(sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf) -> None:
-    """ADAA-1 (keptone-math's adaa), from the bounds of the functions it takes."""
-    pi = mpmath.pi
-    product = sinc_relative + sine_relative + 1
-    far = max(abs(sinc_values(v)[0]) * (product + pi * ulps(mpmath.mpf(0.5) + v / 2)) for v in grid(1, 1024))
-    print("ADAA-1, absolute:")
-    show("sinc, sin2pi and their product, at most (u)", product)
-    show("with the midpoint's rounding, |D| < 1, at most (u)", product + pi)
-    show("from |D| = 1 on, at most (u)", far)
-
-
-def triangular(
-    sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf, prime_ulp: mpmath.mpf, prime_absolute: mpmath.mpf
-) -> None:
-    """ADAA-2's triangular kernel and the parts of MATH 10.9 (keptone-math's adaa), from the bounds of the
-    functions they take: each side's box sinc(D) sin 2 pi m and slope cos 2 pi m sinc'(D), m = r + D/2 rounded
-    once, and the parts' L (w sinc d sin 2 pi m - gamma L cos 2 pi m sinc'(d)/(2 pi)) from exact inputs."""
-    pi = mpmath.pi
-    tau = 1 + abs(2 * mpmath.mpf(math.pi) - 2 * pi) / (2 * pi) / U
-    side = box_most = slope_most = mpmath.mpf(0)
-    at = mpmath.mpf(0)
-    weights = slopes = mpmath.mpf(0)
-    for v in grid(mpmath.mpf(0), mpmath.mpf(64)):
-        s0, s1 = sinc_values(v) if v > 0 else (mpmath.mpf(1), mpmath.mpf(0))
-        e1 = (prime_ulp * ulps(s1) if s1 != 0 else 0) if v < mpmath.mpf(1) / 2 else prime_absolute
-        half_m = ulps(mpmath.mpf(0.5) + v / 2) / 2
-        box = abs(s0) * (sinc_relative + sine_relative + 1) + 2 * pi * abs(s0) * half_m
-        slope = e1 + abs(s1) * (sine_relative + 1) + 2 * pi * abs(s1) * half_m
-        this = box / 2 + slope / (2 * pi)
-        if this > side:
-            side, at = this, v
-        box_most, slope_most = max(box_most, abs(s0)), max(slope_most, abs(s1))
-        weights = max(weights, abs(s0) * (sinc_relative + sine_relative + 2 + 2))
-        slopes = max(slopes, (e1 + abs(s1) * (sine_relative + 3 + tau + 2)) / (2 * pi))
-    final = box_most + (1 + tau) * 2 * slope_most / (2 * pi) + 1
-    print("ADAA-2's triangular kernel, absolute:")
-    show("each side, its midpoint's rounding included, at most (u)", side)
-    show("at |D|", at)
-    show("the sum, the difference, the division by 2 pi and the fused step, at most (u)", final)
-    show("in all, at most (u)", 2 * side + final)
-    print("A part of MATH 10.9, its inputs exact, absolute, in units of u |L|:")
-    show("the coefficient of |w|", weights)
-    show("the coefficient of |gamma L|", slopes)
-
-
-def kepler_sides(
-    sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf, prime_ulp: mpmath.mpf, prime_absolute: mpmath.mpf
-) -> None:
-    """A feedback stage's box and slope (keptone-math's kepler_side, MATH 10.8), inputs exact, trigonometric values
-    at their largest: the box s0 (sin - (beta/2) sin 2 sigma cos delta)/D, D = 1 - beta cos s0, and the slope's
-    numerator cos s1 + beta lean - (beta/2) cos 2 sigma s1(2u) - (pi/4) beta^2 s0^2 sin(pi u) (cos + cos 3 sigma/3)
-    over D^2, each error a polynomial in |beta| whose coefficients are the largest over the increment u."""
-    pi = mpmath.pi
-    pi_error = abs(mpmath.mpf(math.pi) - pi) / pi / U
-    # The box: the inner fused step sin - (beta/2) sin 2 sigma cos delta, its terms' errors and its rounding of at
-    # most 1 + |beta|/2; times s0, s0's error and the product; and D's error, which the quotient takes as |B| <= 1.
-    inner = (sine_relative + 1, (1 + 2 * sine_relative) / 2 + mpmath.mpf(1) / 2)
-    times = sinc_relative + 1
-    box_one = inner[0] + times
-    box_beta = inner[1] + times / 2
-    d_error = 1 + sine_relative + sinc_relative
-    print("A feedback stage's box and slope, absolute, inputs exact (u):")
-    show("the box: the coefficient of 1/D", box_one)
-    show("the box: the coefficient of |beta|/D", box_beta + d_error)
-    show("the box: and a constant, D's rounding and the division", 2)
-    worst = [mpmath.mpf(0)] * 3
-    lean_most = mpmath.mpf(0)
-    points = [*grid(mpmath.mpf(2) ** -20, mpmath.mpf(1)), *grid(mpmath.mpf(1), mpmath.mpf(64))]
-    points += [mpmath.mpf(1) / 4 * (1 + s * mpmath.mpf(2) ** -40) for s in (-1, 1)]
-    for v in points:
-        s0, s1 = sinc_values(v)
-        d0, d1 = sinc_values(2 * v)
-        e1 = prime_ulp * ulps(s1) if v < mpmath.mpf(1) / 2 else prime_absolute
-        e1d = prime_ulp * ulps(d1) if 2 * v < mpmath.mpf(1) / 2 else prime_absolute
-        lean = (1 - d0) / (2 * v)
-        if v < mpmath.mpf(1) / 4:
-            # u Q(u^2)/(4 pi): Q within 2u, the product, the division, and pi.
-            e_lean = abs(lean) * (2 + 1 + 1 + pi_error)
-        else:
-            # (1 - sinc 2u)/(2u): sinc's error, the subtraction and the division.
-            e_lean = (sinc_relative * abs(d0) + abs(1 - d0)) / (2 * v) + abs(lean)
-        lean_most = max(lean_most, abs(lean))
-        # (pi/4) beta^2 s0^2 sin(pi u) w, w = cos 3 sigma/3 + cos sigma: six products and pi; s0 twice, the sine;
-        # and w's own error: cos 3 sigma's, 3r's rounding (u |3r| <= 3u/2, 2 pi times it), 1/3's, cos's, its step.
-        size = pi / 4 * s0**2 * abs(mpmath.sinpi(v))
-        w_error = (sine_relative + 3 * pi) / 3 + mpmath.mpf(1) / 3 + sine_relative + mpmath.mpf(4) / 3
-        quadratic = size * mpmath.mpf(4) / 3
-        e_quadratic = size * ((6 + pi_error + 2 * sinc_relative + sine_relative) * mpmath.mpf(4) / 3 + w_error)
-        # The innermost step rounds at most (|beta|/2)|s1(2u)| + |T4|, the next |beta| |lean| more, the outer |s1|
-        # more: so |s1(2u)|/2 and |T4| round three times, |lean| twice and |s1| once.
-        zero = e1 + sine_relative * abs(s1) + abs(s1)
-        one = (sine_relative + 1) * abs(d1) / 2 + e1d / 2 + e_lean + 3 * abs(d1) / 2 + 2 * abs(lean)
-        two = e_quadratic + 3 * quadratic
-        worst = [max(w, c) for w, c in zip(worst, (zero, one, two), strict=True)]
-    # C = numerator/(D D): the product and the quotient round, and D's relative error twice, |C| <= pi/2:
-    # (pi/2)(2 u (d_error |beta|/D + 1) + 2u), the term in |beta|/D taken over D^2 as D <= 2.
-    show("|lean| = |(1 - sinc 2u)/(2u)|, at most", lean_most)
-    show("the slope: the coefficient of 1/D^2", worst[0])
-    show("the slope: the coefficient of |beta|/D^2", worst[1] + 2 * pi * d_error)
-    show("the slope: the coefficient of |beta|/D^2 without D's error", worst[1])
-    show("the slope: the coefficient of beta^2/D^2", worst[2])
-    show("the slope: and a constant", 2 * pi)
+    return sine_relative + 1
 
 
 def legendre_rule(n: int) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
@@ -328,122 +213,6 @@ def legendre_rule(n: int) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
                 break
         pairs.append(((1 - x) / 2, 1 / ((1 - x * x) * derivative * derivative)))
     return sorted(pairs)
-
-
-def cusp_factors(beta: mpmath.mpf, r: mpmath.mpf, u: mpmath.mpf, rules: dict) -> tuple[mpmath.mpf, mpmath.mpf]:
-    """The largest over the rules of 3 to 16 points of Lambda = sum w F |g|/(|u| D^2) and Lambda' = sum w delta
-    (P^2 |s| + F (P + s^2))/(|u| D^2) at a phase r, an increment u, both in turns, and beta, 0 where D >= 1/2."""
-    sigma, delta = 2 * mpmath.pi * r, mpmath.pi * abs(u)
-    d = 1 - beta * mpmath.cos(sigma) * mpmath.sinc(delta)
-    if d >= mpmath.mpf(1) / 2:
-        return mpmath.mpf(0), mpmath.mpf(0)
-    scale = abs(u) * d * d
-    most = [mpmath.mpf(0), mpmath.mpf(0)]
-    for pairs in rules.values():
-        lam, prime = mpmath.mpf(0), mpmath.mpf(0)
-        for t, w in pairs:
-            x = delta * (2 * t - 1)
-            terms = [
-                (1 - beta) * abs(x),
-                beta * abs(x - mpmath.sin(x)),
-                beta * 2 * mpmath.sin(sigma / 2) ** 2 * abs(mpmath.sin(x)),
-                2 * beta * abs(mpmath.sin(sigma) * mpmath.sin((delta + x) / 2) * mpmath.sin((delta - x) / 2)),
-            ]
-            f = sum(terms)
-            s = abs(mpmath.sin(sigma + x))
-            p = (1 - beta) + 2 * beta * mpmath.sin((sigma + x) / 2) ** 2
-            lam += w * f * s * p
-            prime += w * delta * (p * p * s + f * (p + s * s))
-        most = [max(most[0], lam / scale), max(most[1], prime / scale)]
-    return most[0], most[1]
-
-
-def kepler_cusp(sine_relative: mpmath.mpf, sinc_relative: mpmath.mpf) -> None:
-    """A feedback stage's side near the cusp, beta cos sigma >= 0 (keptone-math's kepler_side, MATH 10.8): the box
-    B = s0 sin (N/D) with D and N as sums that do not cancel, relatively; C's closed form over that D where D >= 1/2;
-    and C by the Gauss-Legendre rule where D < 1/2: each node's f and g, the rule's sum, the quotient, and the factors
-    Lambda and Lambda' by a search over beta in [1/2, 1], |r| <= 1/6 and 0 < |u| < 0.61."""
-    tau_error = abs(mpmath.mpf(2 * math.pi) - 2 * mpmath.pi) / (2 * mpmath.pi) / U
-    print("A feedback stage's side near the cusp (u):")
-    swing = 2 * sine_relative + 1
-    # 1 - sinc u: (u/2)^2 Q/(2 pi) below |u| = 1/2, the square, Q's 2u, the product, 2 pi's and the quotient; above,
-    # sinc's error times |sinc| <= 2/pi over 1 - 2/pi, and the subtraction.
-    lag = max(1 + 2 + 1 + tau_error + 1, sinc_relative * (2 / mpmath.pi) / (1 - 2 / mpmath.pi) + 1)
-    inner_d = max(sine_relative + lag, swing) + 1
-    d_error = inner_d + 1
-    inner_n = max(3 * sine_relative + 1, swing) + 1
-    n_error = inner_n + 1
-    box = (sinc_relative + sine_relative + 1) + (n_error + d_error + 1) + 1
-    show("D, relatively", d_error)
-    show("1 - beta cos sigma cos delta, relatively", n_error)
-    show("the box, relatively and so absolutely", box)
-    # C's closed form over this D, D >= 1/2: kepler_sides' numerator's coefficients, and D's error twice, the product
-    # and the quotient times |C| <= pi/2.
-    show("the slope over this D: and a constant", mpmath.pi / 2 * (2 * d_error + 2))
-    # The rule: f = rest (2 pi tau) + beta ((x - sin x) + swing sin x - sweep), each term's relative error, the
-    # fused steps' and the subtraction's roundings; g = sin(2 pi at) (rest + 2 beta lift^2).
-    first = tau_error + 1
-    gap = max(5, (tau_error * 2 * mpmath.pi * mpmath.mpf("0.31") + sine_relative) / (mpmath.pi / 2 - 1) + 1)
-    third = swing + sine_relative
-    fourth = sine_relative + (sine_relative + mpmath.mpf(1) / 2) + (sine_relative + mpmath.mpf(3) / 2) + 2
-    bend = max(max(third, gap) + 1 + 1, fourth + 1) + 1
-    f_error = max(first, bend) + 1
-    g_error = (sine_relative + 1) + (2 * (sine_relative + 1) + 1 + 1) + 1
-    product = f_error + g_error + 1
-    summed = product + 10
-    quotient = 1 + (2 * d_error + 1) + 1
-    # The nodes' places: each node within u/2 of its value, and tau = u (node - 1/2) within |u| 2^-55 and u/2 of
-    # itself, so that x = 2 pi tau lies within 2 delta u of its place; and where |at| = |r + tau| exceeds 1/4, so
-    # that |u| > 1/6 and delta > pi/6, at's rounding moves g's sine by at most pi u |at| <= pi u (1/6 + 0.305) in
-    # angle, which the term F (P + s^2) of Lambda' bounds once divided by delta.
-    place = 2 + mpmath.pi * (mpmath.mpf(1) / 6 + mpmath.mpf("0.305")) / (mpmath.pi / 6)
-    show("f, of F", f_error)
-    show("g, relatively", g_error)
-    show("the coefficient of Lambda", summed)
-    show("the coefficient of Lambda'", place)
-    show("the coefficient of |C|", quotient)
-    with mpmath.workdps(20):
-        lam, prime = cusp_search()
-    show(
-        "the slope by the rule, with |C| <= pi/2 and the truncation's u/4",
-        summed * lam + place * prime + quotient * mpmath.pi / 2 + mpmath.mpf(1) / 4,
-    )
-
-
-def cusp_search() -> tuple[mpmath.mpf, mpmath.mpf]:
-    """kepler_cusp's search of Lambda and Lambda' over the rule's region, on a grid and then by steps from its
-    largest, at 20 digits."""
-    rules = {n: legendre_rule(n) for n in range(3, 17)}
-    best = [(mpmath.mpf(0), None), (mpmath.mpf(0), None)]
-    for beta in [0.5, 0.6, 0.75, 0.9, 0.97, 0.99, 0.999, 1.0]:
-        for r in [-0.16, -0.12, -0.08, -0.05, -0.02, -0.005, 0.0, 0.005, 0.02, 0.05, 0.08, 0.12, 0.16]:
-            for e in range(-14, 1):
-                u = 0.6 * mpmath.mpf(2) ** (mpmath.mpf(e) / 2)
-                values = cusp_factors(mpmath.mpf(beta), mpmath.mpf(r), u, rules)
-                for k in (0, 1):
-                    if values[k] > best[k][0]:
-                        best[k] = (values[k], (mpmath.mpf(beta), mpmath.mpf(r), u))
-    for k, name in ((0, "Lambda"), (1, "Lambda'")):
-        value, (beta, r, u) = best[k]
-        steps = [mpmath.mpf("0.02"), mpmath.mpf("0.01"), u / 10]
-        for _ in range(40):
-            improved = False
-            for i in range(3):
-                for sign in (1, -1):
-                    trial = [beta, r, u]
-                    trial[i] += sign * steps[i]
-                    trial[0] = min(mpmath.mpf(1), max(mpmath.mpf(1) / 2, trial[0]))
-                    trial[1] = min(mpmath.mpf(1) / 6, max(-mpmath.mpf(1) / 6, trial[1]))
-                    trial[2] = min(mpmath.mpf("0.61"), max(mpmath.mpf(10) ** -12, trial[2]))
-                    candidate = cusp_factors(*trial, rules)[k]
-                    if candidate > value:
-                        value, (beta, r, u), improved = candidate, trial, True
-            if not improved:
-                steps = [s / 2 for s in steps]
-        show(f"{name}, the largest the search finds", value)
-        print(f"  at beta {float(beta):.6f}, r {float(r):.6f}, u {float(u):.6f}")
-        best[k] = (value, (beta, r, u))
-    return best[0][0], best[1][0]
 
 
 def kapteyn_series(sine_relative: mpmath.mpf) -> None:
@@ -824,135 +593,6 @@ def kaiser_response(sine_relative: mpmath.mpf) -> None:
     show("the phase and the products: the coefficient of u |H|", mpmath.pi + sine_relative + 1)
 
 
-def droop_errors() -> dict[str, mpmath.mpf]:
-    """The relative errors, in u, of the droop equaliser's constants in binary64: ln 2, log2 e, ln 10/20 as binary64
-    computes it, and K = ln(1 + e^-8) and k = e^-8/(1 + e^-8) correctly rounded."""
-    log2 = mpmath.log(2)
-    nepers = mpmath.log(10) / 20
-    soft = mpmath.log(1 + mpmath.exp(-8))
-    knee = mpmath.exp(-8) / (1 + mpmath.exp(-8))
-    return {
-        "ln2": abs(binary64("0x1.62e42fefa39efp-1") - log2) / log2 / U,
-        "log2e": abs(binary64("0x1.71547652b82fep0") - 1 / log2) * log2 / U,
-        "nepers": abs(mpmath.mpf(float.fromhex("0x1.26bb1bbb55516p1") / 20.0) - nepers) / nepers / U,
-        "K": abs(mpmath.mpf(float(soft)) - soft) / soft / U,
-        "k": abs(mpmath.mpf(float(knee)) - knee) / knee / U,
-    }
-
-
-def droop_cap_slope(rho: mpmath.mpf) -> mpmath.mpf:
-    """|dF/dC'| C'/min(b, C') at b = rho C', F the soft minimum."""
-    k = mpmath.log(1 + mpmath.exp(-8))
-    y = 8 * abs(1 - rho)
-    s = mpmath.exp(-y) / (1 + mpmath.exp(-y))
-    q = k - mpmath.log(1 + mpmath.exp(-y))
-    if rho <= 1:
-        return abs(q / 8 + s * rho) / rho
-    return abs(1 + q / 8 - s * rho)
-
-
-def droop_below(z: mpmath.mpf, errors: dict[str, mpmath.mpf]) -> mpmath.mpf:
-    """The target's local roundings below the cap, over u b, at z = b/w."""
-    e = mpmath.expm1(z)
-    a = mpmath.exp(-8) / (1 + mpmath.exp(-8)) * e
-    share = a / ((1 + a) * mpmath.log1p(a))
-    growth = z * mpmath.exp(z) / e
-    relative = 2 + share * (errors["k"] + 1 + 2 + growth * (2 + errors["log2e"])) + errors["ln2"] + 1
-    return mpmath.log1p(a) / z * relative + 1
-
-
-def droop_above(y: mpmath.mpf, errors: dict[str, mpmath.mpf]) -> mpmath.mpf:
-    """The target's local roundings above the cap, over u C', at y = (b - C')/w."""
-    k = mpmath.log(1 + mpmath.exp(-8))
-    s = mpmath.exp(-y) / (1 + mpmath.exp(-y))
-    soft = mpmath.log(1 + mpmath.exp(-y))
-    inner = s * (2 + y * (3 + errors["log2e"])) + soft * (2 + errors["ln2"]) + abs(k - soft) + errors["K"] * k
-    return inner / 8 + (1 + k / 8)
-
-
-def droop_map(y: mpmath.mpf) -> mpmath.mpf:
-    """The error of the place t' = t_p + (1/2 - t_p) s, over u in turns, at y = 1 - x, for 1/2 - t_p at most 1/2."""
-    cs = [mpmath.mpf(35) / 32, -mpmath.mpf(35) / 64, mpmath.mpf(7) / 32, -mpmath.mpf(5) / 128]
-    y2 = y * y
-    h1 = cs[2] + cs[3] * y2
-    h2 = cs[1] + h1 * y2
-    h3 = cs[0] + h2 * y2
-    v = h3 * y2
-    horner = (abs(h1) * y2 * y2 + abs(h2) * y2 + abs(h3)) * y2 + abs(v)
-    dv_dy2 = cs[0] + 2 * cs[1] * y2 + 3 * cs[2] * y2**2 + 4 * cs[3] * y2**3
-    slope_y = (35 * y - 35 * y**3 + 21 * y**5 - 5 * y**7) / 16
-    s = mpmath.mpf(93) / 128 - v
-    return (slope_y * 3 + abs(dv_dy2) * y2 + horner + abs(s) + s) / 2 + mpmath.mpf(1) / 2
-
-
-def droop() -> None:
-    """The droop equaliser's target and the function fitted (keptone-math's droop::target and droop::fitted, MATH
-    10.7), absolute, in units of u r, to first order; sinc within 1.96 ulp of its value, log2, log2p1, exp2 and
-    exp2m1 within 1 ulp, so 2u relatively, and every operation's rounding u.
-
-    The boost b = -(r ln 2) log2 sinc t: sinc t in [2/pi, 1) within 1.96u moves log2 by 1.96u/(s ln 2), log2 adds 2u
-    of itself, and ln 2's representation, the product r ln 2 and the product by the logarithm add theirs, so that b
-    is within u(1.96/s + b_max (4 + d2)) r, b at most b_max r = r ln(pi/2). The cap C' = C fl(ln 10/20) errs by
-    (dN + 1)u relatively. The soft minimum F(b, C') = min(b, C') + (C'/8)(K - ln(1 + e^-y)), y = |C' - b|/(C'/8) and
-    K = ln(1 + e^-8), has slopes dF/db in (0, 1) and |dF/dC'| at most (1 + K/8) min(b, C')/C', which the sweep
-    below confirms, so that b's error reaches F by at most itself and C''s by at most (dN + 1)(1 + K/8) b_max r.
-
-    Below the cap, with z = b/w at most 8, w = C'/8: F = b - w ln(1 + k e^z - k), k = e^-8/(1 + e^-8), from b/w
-    and the product by log2 e (2u and log2 e's representation, which reach exp2m1's result times z e^z/(e^z - 1)),
-    exp2m1 (2u), k's representation and the product by it, log2p1 (2u of itself, and its argument's error times
-    A/((1 + A) ln(1 + A))), and the product by ln 2, each relative to w ln(1 + A) <= b ln(1 + A)/z; the fused step
-    adds u|F|, at most u b. Above it, with y = (b - C')/w: F = C' + w(K - ln(1 + e^-y)), from b - C', the division
-    and the product by log2 e (3u and log2 e's, which reach exp2's result times y), exp2 (2u), log2p1 (2u of itself
-    and its argument's error times e^-y/(1 + e^-y)), ln 2's and K's representations and the fused step (u|q|), all
-    times w, and the last fused step, u|F| <= u C'(1 + K/8), C' below b. Either is at most b_max r times its sup.
-
-    The function fitted above the passband, T(t) = L(t_p + (1/2 - t_p) s(x)): x from t - t_p and 1/2 - t_p within
-    3u relatively, y = 1 - x within 3u, V(y) by Horner's fused steps in y^2 after y^2's rounding, s = 93/128 - V and
-    t' from one fused step, within the sup below of t' in turns; L's slope in t is at most 2 pi r g(pi) = 2r."""
-    errors = droop_errors()
-    k = mpmath.log(1 + mpmath.exp(-8))
-    b_max = mpmath.log(mpmath.pi / 2)
-    s_min = 2 / mpmath.pi - mpmath.mpf("1.96") * U
-    db = mpmath.mpf("1.96") / s_min + b_max * (4 + errors["ln2"])
-    steps = [mpmath.mpf(i) / 512 for i in range(1, 512 * 8 + 1)]
-    slope = max(*(droop_cap_slope(mpmath.mpf(r) / 64) for r in range(1, 64 * 8 + 1)), 1 + k / 8)
-    dc = (errors["nepers"] + 1) * slope
-    local_below = max(droop_below(z, errors) for z in steps)
-    far = [mpmath.mpf(2) ** j for j in range(4, 11)]
-    local_above = max(droop_above(y, errors) for y in [mpmath.mpf(0), *steps, *far])
-    target = db + b_max * (dc + max(local_below, local_above))
-    shift = max(droop_map(mpmath.mpf(i) / 4096) for i in range(4097))
-    print("The droop equaliser's target, absolute, in u r (MATH 10.7):")
-    show("ln 2's representation, relatively (u)", errors["ln2"])
-    show("log2 e's", errors["log2e"])
-    show("ln 10/20's", errors["nepers"])
-    show("K = ln(1 + e^-8)'s", errors["K"])
-    show("k = e^-8/(1 + e^-8)'s", errors["k"])
-    knee = mpmath.exp(-8) / (1 + mpmath.exp(-8))
-    nepers = float.fromhex("0x1.26bb1bbb55516p1") / 20.0
-    print(f"  K and k in binary64: {float(k).hex()}, {float(knee).hex()}; ln 10/20: {nepers.hex()}")
-    show("b, the coefficient of u r", db)
-    show("|dF/dC'| C'/min(b, C'), at most", slope)
-    show("the cap's error through F, over u b_max r", dc)
-    show("below the cap, the local roundings over u b", local_below)
-    show("above it, over u C'", local_above)
-    show("the target: the coefficient of u r", target)
-    show("t' in turns, at most (u)", shift)
-    show("the function fitted: the coefficient of u r", target + 2 * shift)
-
-
-def droop_taps(exponential_below: mpmath.mpf) -> None:
-    """The equaliser's first tap, e^(c_0) as keptone-math's droop::taps takes it, exp2 of c_0 log2 e, relatively, in
-    u: the product and log2 e's representation move the exponent by (1 + d_e)u of c_0 log2 e, which 2^x's slope
-    ln 2 makes (1 + d_e)u |c_0|, and exp2 adds its own error, at most its error in ulp below 1, twice that
-    relatively."""
-    log2 = mpmath.log(2)
-    de = abs(binary64("0x1.71547652b82fep0") - 1 / log2) * log2 / U
-    print("The droop equaliser's first tap, relatively (u):")
-    show("the coefficient of |c_0|", 1 + de)
-    show("exp2's own", 2 * exponential_below)
-
-
 def binary64(text: str) -> mpmath.mpf:
     """A binary64 written as a hexadecimal float, as mpmath's."""
     return mpmath.mpf(float.fromhex(text))
@@ -1044,13 +684,9 @@ def main() -> int:
     exponential_minus_one(c)
     logarithm(c)
     sinc_series(c)
-    prime_ulp = sinc_derivative(c)
+    sinc_derivative(c)
     sine_relative = max(sin_relative, cos_relative)
-    sinc_relative, prime_absolute = sinc_and_closed_form(max(sin_ulp, cos_ulp), sine_relative)
-    adaa(sine_relative, sinc_relative)
-    triangular(sine_relative, sinc_relative, prime_ulp, prime_absolute)
-    kepler_sides(sine_relative, sinc_relative, prime_ulp, prime_absolute)
-    kepler_cusp(sine_relative, sinc_relative)
+    sinc_relative = sinc_beyond(max(sin_ulp, cos_ulp), sine_relative)
     kapteyn_series(sine_relative)
     fourier(sine_relative)
     bluestein(sine_relative)
@@ -1063,8 +699,6 @@ def main() -> int:
     kaiser_taps()
     kaiser_bound(sine_relative)
     kaiser_response(sine_relative)
-    droop()
-    droop_taps(mpmath.mpf("0.8559"))
     return 0
 
 

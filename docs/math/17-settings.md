@@ -38,11 +38,7 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `feedback.series_beta_max` | 0.8 | [0, 1) | 9.5 |
 | `feedback.series_epsilon` | 2⁻⁵³ | > 0 | 9.5 |
 | `alias.epsilon` | −180 dB | any | 9.5 |
-| `adaa.order` | 0 | 0 / 1 / 2 | 10 |
-| `adaa.modulators` | true | bool | 10.6 |
-| `adaa.interp` | linear | linear / cubic | 10.6 |
-| `adaa.droop_eq` | auto | auto / on / off | 10.7 |
-| `output.passband_hz` | min(20000, 0.45 $`f_{\mathrm{s}}`$) | > 0 | 10.7, 11.2 |
+| `output.passband_hz` | min(20000, 0.45 $`f_{\mathrm{s}}`$) | > 0 | 11.2 |
 | `engine.oversampling` | 2 | 1, 2, 4, … | 11 |
 | `engine.kernels` | auto | auto / portable | 0.2 |
 | `resample.filter` | iir | iir / fir | 11.2 |
@@ -71,12 +67,10 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `feedback.substep_factor` | 2 | ≥ 1 | 9.6 |
 | `feedback.series_taper` | 0.1 | ≥ 0 | 9.5 |
 | `feedback.series_blend` | 0.05 | ≥ 0 | 9.5 |
-| `adaa.droop_eq_max_db` | 6 | > 0 | 10.7 |
-| `adaa.droop_eq_tolerance_db` | 0.01 | > 0 | 10.7 |
 | `engine.flush_below` | 2⁻⁵⁰⁰ | ≥ 0 | 13.4 |
 | `syx.export_out_of_range` | keep | keep / clamp | DESIGN §7.4 |
-| `output.discontinuity_reach` | 16 | ≥ 0 | 10.10 |
-| `output.discontinuity_band` | 0.5 | ≥ 0 | 10.10 |
+| `output.discontinuity_reach` | 16 | ≥ 0 | 10.2 |
+| `output.discontinuity_band` | 0.5 | ≥ 0 | 10.2 |
 | `control.glide_s` | 0.01 | ≥ 0 | 7.1 |
 | `expression.pressure` | aftertouch | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
 | `expression.brightness` | foot-controller | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |

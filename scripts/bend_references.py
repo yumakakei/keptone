@@ -10,7 +10,7 @@
 
     python3 scripts/bend_references.py
 
-Finds every corner of an operator envelope's level (docs/MATH.md §10.10) inside the samples of scenarios in which its
+Finds every corner of an operator envelope's level (docs/MATH.md §10.2) inside the samples of scenarios in which its
 rates' key k_R moves with the pitch envelope and a glide under scaling.rate_key = frequency (§2.6, §4.7), with mpmath
 at 50 digits, at binary64 inputs: the pitch envelope as scripts/peg_references.py runs it and the glide as
 scripts/portamento_references.py does, the key's pieces between their corners, and the segment's progress on each

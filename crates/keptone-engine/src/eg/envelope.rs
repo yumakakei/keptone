@@ -39,7 +39,7 @@
 //! events there act; and then the level is read (MATH §0.3).
 //!
 //! Its level's corners, where its value, slope or curvature jumps, which a
-//! voice's output takes as discontinuities (MATH §10.10), are found by its run
+//! voice's output takes as discontinuities (MATH §10.2), are found by its run
 //! over a sample on the way ([`Envelope::run_with_corners`], `corners`).
 
 mod corners;
@@ -84,8 +84,8 @@ enum Side {
     After,
 }
 
-/// A segment's end within a sample that an envelope ran over (MATH §4.5,
-/// §10.9): its instant, and T just before and just after it at the offset
+/// A segment's end within a sample that an envelope ran over (MATH §4.5): its
+/// instant, and T just before and just after it at the offset
 /// there, none where it is silent. After segment 0 or 1 the next segment
 /// starts there, a rise jumping as §4.3 says, so that the two differ where it
 /// does; after segment 2 and 3 the level goes on by the segment's law into
@@ -229,7 +229,7 @@ impl Law {
 
     /// The level after a progress of 0 or more, as [`Law::level`] gives it,
     /// with its slope and curvature in the progress on a side of it (MATH
-    /// §10.10): a fall's −1 and 0 before its arrival and 0 and 0 from there on;
+    /// §10.2): a fall's −1 and 0 before its arrival and 0 and 0 from there on;
     /// an attack's before its arrival by its law below its knee
     /// ([`attack_slopes_below`]) up to it and 1 and 0 from there on, and 0 and
     /// 0 from its arrival on; a still level's 0 and 0. The arrival and the knee
@@ -488,7 +488,7 @@ impl Envelope {
 
     /// T at an instant at or after its piece's start, at the offset O there, as
     /// [`Envelope::level`] gives it, with its slope and curvature in time on
-    /// the side after the instant (MATH §10.10): its law's in the progress
+    /// the side after the instant (MATH §10.2): its law's in the progress
     /// times its step and the step's square, the step holding still over its
     /// piece; none where it is silent.
     #[must_use]
@@ -500,7 +500,7 @@ impl Envelope {
     /// [`Envelope::level`] gives it, with its slope and curvature in time on
     /// the side after the instant, or where `before` is set on the side before
     /// it, at the speed of the rates' key there on that side, the key and its
-    /// slope in keys a sample given (MATH §4.7, §10.10): its law's slope and
+    /// slope in keys a sample given (MATH §4.7, §10.2): its law's slope and
     /// curvature in the progress, as [`Envelope::jet`] takes them on either
     /// side, times the progress a sample at the key and its square, and the
     /// law's slope times that progress's own slope in time beside the curvature
@@ -529,7 +529,7 @@ impl Envelope {
 
     /// T's jet at a progress of its piece of law on a side of it, at the offset
     /// O there, at a speed, its progress a sample, and that speed's slope in
-    /// time (MATH §10.10): its law's slope in the progress on that side times
+    /// time (MATH §10.2): its law's slope in the progress on that side times
     /// the speed, and the law's curvature times the speed's square beside its
     /// slope times the speed's ([`Law::jet`]); none where it is silent.
     fn jet_by(&self, progress: f64, offset: f64, side: Side, (speed, quickening): (f64, f64)) -> Option<Jet> {

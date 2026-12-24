@@ -120,11 +120,6 @@ pub struct Options {
     pub output: OsString,
 }
 
-/// The settings whose values the engine does not compute yet, at the values
-/// that it computes, which a render takes unless `--set` gives others
-/// (docs/DESIGN.md §16).
-pub const UNCOMPUTED: [(&str, Value); 1] = [("adaa.order", Value::Choice(0))];
-
 /// The value that a text gives a setting: a switch's `true` or `false`, a
 /// choice's name, a number's binary64, `auto` for a number that MATH gives as
 /// a formula, and an integer's decimal digits; none where the text gives none
@@ -353,7 +348,7 @@ pub struct Frames {
     pub design: Design,
     /// The frames before the input's first sample, the output's latency
     /// Nₗₐₜ: the output's filters respond there already, before the instant
-    /// that the latency marks (MATH §10.5, §16.1).
+    /// that the latency marks (MATH §10.1, §16.1).
     pub latency: usize,
     /// Whether it ran to its own end, every voice ended and the engine quiet
     /// once the key had been released, and not to `--max-seconds`.
@@ -417,13 +412,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Settings with the values that the engine computes of what it does not
-/// compute yet, then the changes that `--set` gives, in their order.
+/// Settings with the changes that `--set` gives, in their order.
 fn configured(mut settings: Settings, changes: &[(u16, Value)]) -> Result<Settings, Error> {
-    let fixed = UNCOMPUTED
-        .iter()
-        .filter_map(|&(name, value)| Some((settings::number_of(name)?, value)));
-    for (number, value) in fixed.chain(changes.iter().copied()) {
+    for &(number, value) in changes {
         if !settings.set(number, value) {
             let name = SPECS.get(usize::from(number)).map_or("a setting", |spec| spec.name);
             return Err(Error::Setting(name));
@@ -577,7 +568,7 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
     let stereo = engine.configuration().channels == Channels::Stereo;
     let channels: u16 = if stereo { 2 } else { 1 };
     // The output's frames from its host sample Nₗₐₜ, the first that the
-    // input's first sample reaches (MATH §10.5), as many as `--max-seconds`
+    // input's first sample reaches (MATH §10.1), as many as `--max-seconds`
     // gives at most.
     let latency = engine.latency();
     let total = sample_at(options.max_seconds, options.rate).max(1);

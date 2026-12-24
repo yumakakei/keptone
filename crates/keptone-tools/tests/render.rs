@@ -22,7 +22,7 @@ use keptone_model::settings::{self, Settings, Value};
 use keptone_model::state::{self, ScalaFile, State};
 use keptone_model::syx::{self, Channel};
 use keptone_model::voice::{Value as Parameter, Voice};
-use keptone_tools::render::{self, Blocks, Error, Options, Source, UNCOMPUTED};
+use keptone_tools::render::{self, Blocks, Error, Options, Source};
 use keptone_tools::wav::{self, Format};
 
 /// Arguments as the binary takes them.
@@ -115,8 +115,7 @@ fn read(bytes: &[u8]) -> Wav {
 }
 
 /// The engine's render of the options' note in one block of so many samples,
-/// in settings with the values that the engine computes of what it does not
-/// compute yet and those of `--set`, its parts given, both channels
+/// in settings with the values of `--set`, its parts given, both channels
 /// interleaved from the output's host sample Nₗₐₜ, and its frames at the end
 /// that are 0 in both left out.
 fn reference(parts: &[Part], options: &Options, samples: u64) -> Vec<f64> {
@@ -128,9 +127,6 @@ fn reference(parts: &[Part], options: &Options, samples: u64) -> Vec<f64> {
 /// first host sample, and its latency Nₗₐₜ.
 fn everything(parts: &[Part], options: &Options, samples: u64) -> (Vec<f64>, usize) {
     let mut settings = Settings::new();
-    for (name, value) in UNCOMPUTED {
-        assert!(settings.set(settings::number_of(name).expect("a setting"), value));
-    }
     for &(number, value) in &options.settings {
         assert!(settings.set(number, value));
     }
@@ -400,17 +396,6 @@ fn a_bank_s_voice_and_a_state_s_parts_play() {
         read(&rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"]))).channels,
         1
     );
-    // A state's `adaa.order` above 0, which the engine refuses, is taken at 0, the one value
-    // of it that the engine computes (DESIGN §11.5).
-    let mut refused = State::new();
-    refused.parts_mut()[0].patch.voice = voice();
-    let number = settings::number_of("adaa.order").expect("a setting");
-    assert!(refused.set_setting(number, Value::Choice(2)));
-    let text = state::write(&refused);
-    assert!(alike(
-        &rendered(Source::State(text.as_bytes()), &options(&["--hold", "0.2"])),
-        &of_state
-    ));
 }
 
 #[test]
@@ -455,9 +440,9 @@ fn what_cannot_render_is_refused() {
     let source = single(&voice());
     let refused = |more: &[&str]| render::render(Source::Syx(&source), &options(more)).err();
     assert!(matches!(
-        refused(&["--set", "adaa.order=1"]),
+        refused(&["--set", "graph.operators=7"]),
         Some(Error::Refused(keptone_engine::configuration::Refusal::Setting {
-            name: "adaa.order",
+            name: "graph.operators",
             ..
         }))
     ));

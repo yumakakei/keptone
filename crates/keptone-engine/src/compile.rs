@@ -195,18 +195,12 @@ impl CompiledFunction {
     }
 }
 
-/// What a voice evaluates of an algorithm (MATH §8.2) under a configuration's kernel, κ
-/// aside: its graph with a feedback edge at every FB, κ being 0 at FB 0 (§8.1, §9.1), so
-/// that FB to or from 0 changes no component (§8.3).
-fn planned(algorithm: Algorithm, configuration: &Configuration) -> Plan {
+/// What a voice evaluates of an algorithm (MATH §8.2), κ aside: its graph with a feedback
+/// edge at every FB, κ being 0 at FB 0 (§8.1, §9.1), so that FB to or from 0 changes no
+/// component (§8.3).
+fn planned(algorithm: Algorithm) -> Plan {
     let graph = Graph::of_algorithm(algorithm, true);
-    Plan::aligned(
-        &graph,
-        &components(&graph),
-        &[],
-        configuration.kernel,
-        configuration.operators,
-    )
+    Plan::new(&graph, &components(&graph), &[])
 }
 
 /// A part's compiled patch.
@@ -241,7 +235,7 @@ impl CompiledPatch {
     #[must_use]
     pub fn new(patch: &Patch, function: &Function, configuration: &Configuration) -> Self {
         let mut plan = Plan::room(configuration.operators).unwrap_or_else(Plan::empty);
-        let own = planned(patch.voice.algorithm, configuration);
+        let own = planned(patch.voice.algorithm);
         if !plan.copy_from(&own) {
             plan = own;
         }
@@ -409,10 +403,7 @@ impl Compiler {
     pub fn new(configuration: &Configuration) -> Self {
         Self {
             configuration: *configuration,
-            plans: (0..)
-                .map_while(Algorithm::from_step)
-                .map(|algorithm| planned(algorithm, configuration))
-                .collect(),
+            plans: (0..).map_while(Algorithm::from_step).map(planned).collect(),
         }
     }
 

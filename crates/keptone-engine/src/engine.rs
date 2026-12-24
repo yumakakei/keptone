@@ -11,19 +11,17 @@
 //! is its input, and its output, rendered an engine sample at a time.
 //!
 //! Each engine sample n is taken in the order of MATH §0.3. Every voice that
-//! sounds integrates the sample from n − 1 by the laws that held over it, and
-//! each records what its evaluation takes of the sample; each voice's end is
-//! tested (§13.3); the events of sample n act, in their order, where n is a
-//! host sample's, M·i for host sample i (§11.1), and each voice records the
-//! instant after them; then every voice is evaluated at the output's instant,
-//! sₒᵤₜ engine samples before (§10.5), from its record there, every part sums
-//! its voices in the order of its slots, and its sum goes through its
-//! equaliser where one runs (§10.7) and its decimators to the host's rate
+//! sounds integrates the sample from n − 1 by the laws that held over it; each
+//! voice's end is tested (§13.3); the events of sample n act, in their order,
+//! where n is a host sample's, M·i for host sample i (§11.1); then every voice
+//! gives its output there, every part sums its voices in the order of its slots,
+//! and the sum that lies sₒᵤₜ engine samples before (§10.1) goes through its
+//! decimators to the host's rate
 //! (§11.2), where the output adds the parts in the order of their indices
 //! (§14); then the tiny states of the voices' feedback are set to 0 (§13.4),
-//! as the equaliser and the decimators set theirs at each of their own
-//! samples. Under no kernel, where `output.discontinuity_reach` R is above 0,
-//! each part band-limits its voices' discontinuities (§10.10): an event that
+//! as the decimators set theirs at each of their own
+//! samples. Where `output.discontinuity_reach` R is above 0,
+//! each part band-limits its voices' discontinuities (§10.2): an event that
 //! changes a voice adds the residuals of its jumps, the voice's jets just after
 //! it less those just before, to the part's ring of the samples that its output
 //! has yet to take, and the output takes each sample's with its voices' sum.
@@ -60,7 +58,6 @@ use crate::binary64::{finite, floor_count, same};
 use crate::compile::{CompiledFunction, CompiledPart, CompiledPatch};
 use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control;
-use crate::equaliser::Equaliser;
 use crate::jet::Jet;
 use crate::lfo::Lfo;
 use crate::pieces::{Portamento, copied};
@@ -797,7 +794,7 @@ impl Slot {
 
     /// Its voice integrates the sample that runs one engine sample from an instant, and
     /// the residuals of the jumps that it finds inside it are added to its part's
-    /// (MATH §10.10), in their order.
+    /// (MATH §10.2), in their order.
     fn advance(&mut self, from: Instant, residuals: &mut Residuals, entries: &mut [[f64; 3]], context: &Context<'_>) {
         let (voice, context) = self.voiced(context);
         voice.advance(from, &context);
@@ -836,14 +833,11 @@ impl Slot {
         self.voice.rests()
     }
 
-    /// Its voice's part of its part's sum at a sample after its events, recorded there
-    /// and evaluated at the instant given, where one is.
-    fn give(&mut self, at: Instant, evaluated: Option<Instant>, context: &Context<'_>) -> Sum {
+    /// Its voice's part of its part's sum at a sample after its events.
+    fn give(&mut self, at: Instant, context: &Context<'_>) -> Sum {
         let (voice, context) = self.voiced(context);
-        voice.record(at, &context);
-        let value = evaluated.map_or(0.0, |evaluated| voice.evaluate(evaluated, &context));
         Sum {
-            value,
+            value: voice.output(at, &context),
             silent: voice.silent(),
             sounds: voice.sounded(),
         }
@@ -1145,13 +1139,10 @@ impl Mono {
     }
 }
 
-/// What a part keeps of its output (MATH §10.7, §11.2, §14): its equaliser,
-/// its decimators, and how many engine samples it has been silent at the
-/// output's instant.
+/// What a part keeps of its output (MATH §11.2, §14): its decimators, and how
+/// many engine samples it has been silent at the output's instant.
 #[derive(Debug, Clone)]
 struct Output {
-    /// Its equaliser, which gives each sample as it is where none runs.
-    equaliser: Equaliser,
     /// Its decimators.
     decimators: Decimators,
     /// How many samples it has been silent, each of its voices silent or
@@ -1159,8 +1150,8 @@ struct Output {
     silent: f64,
 }
 
-/// A part's voices at an engine sample's instant, evaluated there and held until
-/// the output's instant reaches it (MATH §10.5).
+/// A part's voices at an engine sample's instant, taken there and held until
+/// the output's instant reaches it (MATH §10.1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Sum {
     /// Their sum.
@@ -1188,8 +1179,8 @@ impl Sum {
 }
 
 /// The residuals of a part's discontinuities that its output has yet to take
-/// (MATH §10.10): a ring of sₒᵤₜ + R engine samples, from the instant that the
-/// output evaluates to R − 1 after the last instant walked, none where R is 0,
+/// (MATH §10.2): a ring of sₒᵤₜ + R engine samples, from the instant that the
+/// output takes to R − 1 after the last instant walked, none where R is 0,
 /// and the last sample that a residual has reached. Each instant is known by the
 /// engine sample at which the output takes it, sₒᵤₜ later, so that those before the
 /// engine's first, which the output takes in its first sₒᵤₜ samples, have places too.
@@ -1263,7 +1254,7 @@ fn place(length: usize, sample: u64) -> Option<usize> {
     usize::try_from(sample % length).ok()
 }
 
-/// The length of a part's ring of residuals (MATH §10.10): sₒᵤₜ + R engine
+/// The length of a part's ring of residuals (MATH §10.2): sₒᵤₜ + R engine
 /// samples, sₒᵤₜ the design's delay; none where R is 0.
 fn ring(design: &Design, reach: usize) -> Result<usize, Refusal> {
     if reach == 0 {
@@ -1289,13 +1280,12 @@ struct PartState {
     /// Its volume and its expression, which scale what they give.
     level: Level,
     /// Its voices' sums at the last sₒᵤₜ + 1 instants, each at its sample modulo
-    /// their count, under no kernel, whose voices are evaluated at each sample's
-    /// instant; none under one, whose voices are evaluated at the output's.
+    /// their count.
     sums: Vec<Sum>,
     /// The residuals of its discontinuities that its output has yet to take.
     residuals: Residuals,
     /// Its voices' jets just before the event that acts now, by their slots,
-    /// none where the engine does not compute them (MATH §10.10).
+    /// none where the engine does not compute them (MATH §10.2).
     jets: Vec<Option<Jet>>,
 }
 
@@ -1318,7 +1308,6 @@ impl PartState {
         mono.keys.clear();
         mono.up = None;
         mono.sounding = None;
-        output.equaliser.zero();
         output.decimators.reset();
         output.silent = 0.0;
         level.reset();
@@ -1328,50 +1317,34 @@ impl PartState {
         jets.fill(None);
     }
 
-    /// The instant at which its voices are evaluated at a sample, under a delay sₒᵤₜ of
-    /// the output: the sample's own where it holds their sums until the output's instant
-    /// comes to them, and the output's, sₒᵤₜ before, where they wait for the records of
-    /// a kernel, none before the engine's first sample (MATH §10.5).
-    fn evaluated(&self, at: Instant, delay: u64) -> Option<Instant> {
-        if self.sums.is_empty() {
-            at.sample().checked_sub(delay).map(Instant::at)
-        } else {
-            Some(at)
-        }
-    }
-
     /// What it gives at an engine sample, where its decimators give a host sample there
-    /// (MATH §11.2, §14): its voices' sum at the output's instant, taken from those that
-    /// it holds, where it does, after the sample's own is put among them; with the
-    /// residuals that reach that instant (§10.10), through its equaliser and its
+    /// (MATH §11.2, §14): its voices' sum at the output's instant, sₒᵤₜ samples before,
+    /// from those that it holds, the sample's own put among them in the place of the
+    /// oldest, and nothing before the engine's first sample; with the
+    /// residuals that reach that instant (§10.2), through its
     /// decimators, which are set to 0 once it has been silent there for ⌈`engine.idle_s`·fₑ⌉
     /// samples, `idle`, at least one (§13.4).
     fn give(&mut self, now: Sum, at: Instant, delay: u64, idle: f64) -> Option<f64> {
-        let mut now = now;
-        if self.hold(at.sample(), now) {
-            let evaluated = at.sample().checked_sub(delay);
-            now = evaluated
-                .and_then(|sample| self.sum(sample))
-                .copied()
-                .unwrap_or(Sum::NONE);
-        }
+        self.hold(at.sample(), now);
+        let taken = at.sample().checked_sub(delay);
+        let there = taken.and_then(|sample| self.sum(sample)).copied().unwrap_or(Sum::NONE);
         let Self { output, residuals, .. } = self;
-        let sum = finite(now.value + residuals.take(at.sample()));
-        let silent = now.silent && !residuals.pending(at.sample());
+        let sum = finite(there.value + residuals.take(at.sample()));
+        let silent = there.silent && !residuals.pending(at.sample());
         output.silent = if silent { output.silent + 1.0 } else { 0.0 };
-        let given = output.decimators.push(output.equaliser.push(sum));
+        let given = output.decimators.push(sum);
         if output.silent >= idle.at_least(1.0) {
-            output.equaliser.zero();
             output.decimators.zero();
         }
         given
     }
 
     /// Puts its voices' sum at an engine sample among those that it holds, in the place
-    /// of the oldest; whether it holds any.
-    fn hold(&mut self, sample: u64, sum: Sum) -> bool {
-        let held = place(self.sums.len(), sample).and_then(|index| self.sums.get_mut(index));
-        held.map(|held| *held = sum).is_some()
+    /// of the oldest.
+    fn hold(&mut self, sample: u64, sum: Sum) {
+        if let Some(index) = place(self.sums.len(), sample) {
+            self.sums[index] = sum;
+        }
     }
 
     /// Its voices' sum at one of the last instants that it holds, none where it
@@ -1468,20 +1441,11 @@ fn moved(
     }
 }
 
-/// The samples whose records each voice holds, and those whose sums of its voices
-/// each part does (MATH §10.5): under a kernel sₒᵤₜ + 1 records, the
-/// evaluation's and those after it, and no sum; and under none, whose evaluations
-/// wait for no record after their own, one record and sₒᵤₜ + 1 sums.
-fn rings(design: &Design, configuration: &Configuration) -> Result<(usize, usize), Refusal> {
-    let held = usize::try_from(design.delay())
-        .ok()
-        .and_then(|delay| delay.checked_add(1))
-        .ok_or(Refusal::Memory)?;
-    Ok(if configuration.kernel.order == 0 {
-        (1, held)
-    } else {
-        (held, 0)
-    })
+/// How many of the last instants' sums of its voices each part holds (MATH §10.1): the
+/// output's, sₒᵤₜ samples before the last, and those after it.
+fn held(design: &Design) -> Result<usize, Refusal> {
+    let delay = usize::try_from(design.delay()).ok();
+    delay.and_then(|delay| delay.checked_add(1)).ok_or(Refusal::Memory)
 }
 
 /// A vector of so many copies of a value, its memory taken now, or the refusal
@@ -1491,21 +1455,15 @@ fn zeros<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Refusal> {
 }
 
 /// A part's slots, `voice.count` of them, each with a voice that has had no
-/// note and its room for so many Kapteyn coefficients and substeps and the
-/// records of so many samples (MATH §10.5, §13.1), and with room for a note's own
-/// patch: [`Refusal::Memory`] where the memory cannot be had.
-fn slots(
-    configuration: &Configuration,
-    patch: &CompiledPatch,
-    (terms, steps, depth): (usize, u64, usize),
-) -> Result<Slots, Refusal> {
+/// note and its room for so many Kapteyn coefficients and substeps (MATH §13.1), and
+/// with room for a note's own patch: [`Refusal::Memory`] where the memory cannot be had.
+fn slots(configuration: &Configuration, patch: &CompiledPatch, (terms, steps): (usize, u64)) -> Result<Slots, Refusal> {
     let slots = room::each(configuration.voice_count, || {
         let voice = Voice::new(
             configuration.operators,
             configuration.max_pieces,
             terms,
             steps,
-            depth,
             Instant::at(0),
         )?;
         Slot::new(voice, patch.copied(configuration)?).ok()
@@ -1555,10 +1513,10 @@ pub struct Engine {
     sample: u64,
     /// The host sample that it gives next, from 0.
     host: u64,
-    /// Nₗₐₜ, the output's latency in host samples (MATH §10.5).
+    /// Nₗₐₜ, the output's latency in host samples (MATH §10.1).
     latency: u64,
     /// sₒᵤₜ, the engine samples by which the output's instant lies before the
-    /// sample's, at which the voices are evaluated (MATH §10.5).
+    /// sample's (MATH §10.1).
     delay: u64,
     /// ⌈`engine.idle_s`·fₑ⌉ (MATH §13.4).
     idle: f64,
@@ -1575,8 +1533,8 @@ pub struct Engine {
     order: u64,
     /// How many notes it has been given ([`Played`]).
     given: u64,
-    /// Room for the 2R windowed residuals of a discontinuity (MATH §10.10),
-    /// none where R is 0 or a kernel takes the jumps.
+    /// Room for the 2R windowed residuals of a discontinuity (MATH §10.2),
+    /// none where R is 0.
     entries: Vec<[f64; 3]>,
     /// What its voices' runs of samples are worked on.
     bench: Bench,
@@ -1597,31 +1555,25 @@ impl Engine {
     /// An engine prepared in a configuration as it is, its parts from those
     /// given in their order, those not given as they start (MATH §13.5), the
     /// first on and every other off, and those beyond `part.count` left out:
-    /// every part's `voice.count` slots and their voices, its equaliser and
-    /// its decimators, and the table of the Kapteyn coefficients where the
+    /// every part's `voice.count` slots and their voices, its
+    /// decimators, and the table of the Kapteyn coefficients where the
     /// band-limited form can apply, taken now, as the engine is prepared and
-    /// never on the audio thread (MATH §9.5, §10.7, §11.2, §13.1). It plays in 12-TET with
+    /// never on the audio thread (MATH §9.5, §11.2, §13.1). It plays in 12-TET with
     /// A4 at `tuning.a4_hz` until a [`Kind::Tuning`] gives it another tuning, as that of
     /// Scala's files under `tuning.source = scala`, which its first sample can bring.
     ///
     /// # Errors
     ///
     /// [`Refusal::Decimators`] where the decimators cannot be made,
-    /// [`Refusal::Equaliser`] where the equaliser cannot be designed,
     /// [`Refusal::Series`] where the table cannot be made, and
     /// [`Refusal::Memory`] where the memory cannot be had.
     pub fn prepared(configuration: Configuration, parts: &[part::Part]) -> Result<Self, Refusal> {
         let design = Design::new(&configuration)?;
         let series = series(&configuration)?;
         let (terms, steps) = (series.as_deref().map_or(0, Table::len), configuration.feedback.steps());
-        let (depth, held) = rings(&design, &configuration)?;
         // The residuals' ring of sₒᵤₜ + R samples and the room for a
-        // discontinuity's 2R, under no kernel (MATH §10.10).
-        let reach = if configuration.kernel.order == 0 {
-            configuration.reach
-        } else {
-            0
-        };
+        // discontinuity's 2R (MATH §10.2).
+        let (held, reach) = (held(&design)?, configuration.reach);
         let length = ring(&design, reach)?;
         let movement = finite(configuration.control_glide_s * configuration.host_rate);
         let entries = zeros(reach.checked_mul(2).ok_or(Refusal::Memory)?, [0.0; 3])?;
@@ -1632,7 +1584,7 @@ impl Engine {
                 None => CompiledPart::new(&part::Part::initial(index == 0), &configuration),
             };
             let streams = Streams::of(configuration.lfo_seed, u64::try_from(index).unwrap_or(u64::MAX));
-            let slots = slots(&configuration, &compiled.patch, (terms, steps, depth)).ok()?;
+            let slots = slots(&configuration, &compiled.patch, (terms, steps)).ok()?;
             let controls = Controls::new(compiled, streams, &configuration);
             let mono = Mono {
                 keys: room::empty(256 * 128)?,
@@ -1640,7 +1592,6 @@ impl Engine {
                 sounding: None,
             };
             let output = Output {
-                equaliser: design.equaliser()?,
                 decimators: design.decimators()?,
                 silent: 0.0,
             };
@@ -1736,7 +1687,7 @@ impl Engine {
         self.sample
     }
 
-    /// Nₗₐₜ, the output's latency in host samples (MATH §10.5), which the host
+    /// Nₗₐₜ, the output's latency in host samples (MATH §10.1), which the host
     /// is told: the output's host sample Nₗₐₜ is the first that its input's
     /// first sample reaches.
     #[must_use]
@@ -1744,33 +1695,30 @@ impl Engine {
         self.latency
     }
 
-    /// The design of its output's filters (MATH §10.7, §11.2), whose response
+    /// The design of its output's filters (MATH §11.2), whose response
     /// the alias metric takes (§16.1).
     #[must_use]
     pub const fn design(&self) -> &Design {
         &self.design
     }
 
-    /// Whether its output gives 0 until a voice sounds: no voice's record that
-    /// its evaluation has yet to take sounds, nor does one of the voices whose sum
-    /// its output has yet to take, every part's equaliser and
+    /// Whether its output gives 0 until a voice sounds: none of the voices whose sum
+    /// its output has yet to take sounds, every part's
     /// decimators hold 0, and no residual of a discontinuity reaches an
-    /// instant that the output has yet to take (MATH §10.10, §13.4, §14).
+    /// instant that the output has yet to take (MATH §10.2, §13.4, §14).
     #[must_use]
     pub fn quiet(&self) -> bool {
         let next = self.sample.checked_sub(self.delay);
         self.parts.iter().all(|part| {
-            part.output.equaliser.holds_zero()
-                && part.output.decimators.holds_zero()
-                && (part.slots.rest() || part.slots.iter().all(|slot| slot.voice.quiet()))
+            part.output.decimators.holds_zero()
                 && (next.unwrap_or(0)..self.sample).all(|sample| !part.sum(sample).is_some_and(|sum| sum.sounds))
                 && !part.residuals.pending(self.sample)
         })
     }
 
     /// How many of a part's slots are awake (MATH §13.4), as MATH §16's suites
-    /// read it: those whose voices sound or have yet to be evaluated where they
-    /// did, and those that the last sample's events changed; 0 beyond the parts.
+    /// read it: those whose voices sound, and those that the last sample's events
+    /// changed; 0 beyond the parts.
     #[must_use]
     pub fn awake(&self, part: usize) -> usize {
         self.parts.get(part).map_or(0, |part| part.slots.awake())
@@ -1968,7 +1916,7 @@ impl Engine {
     }
 
     /// An event at an instant, the jumps that it makes in the voices that it changes
-    /// band-limited (MATH §10.10).
+    /// band-limited (MATH §10.2).
     fn happen(&mut self, kind: &Kind, at: Instant, patches: &mut [CompiledPart], caller: &mut Caller<'_>) {
         let correcting = !self.entries.is_empty();
         if correcting {
@@ -2010,7 +1958,7 @@ impl Engine {
     /// Every voice that sounds, its fading ones included, integrates the
     /// sample that runs one engine sample from an instant, and its part adds
     /// the residuals of the jumps that the voice finds inside it (MATH
-    /// §10.10), slot by slot, each voice's in their order.
+    /// §10.2), slot by slot, each voice's in their order.
     fn advance(&mut self, from: Instant) {
         let Self {
             configuration,
@@ -2037,7 +1985,7 @@ impl Engine {
     }
 
     /// The jets just before an event at an instant of each voice that the event may
-    /// change, into its part's (MATH §10.10).
+    /// change, into its part's (MATH §10.2).
     fn jets_before(&mut self, kind: &Kind, at: Instant) {
         let Self {
             configuration,
@@ -2065,7 +2013,7 @@ impl Engine {
 
     /// The jumps that an event at an instant made, each voice's jets just after
     /// it less those just before it, added to its part's residuals, voice by
-    /// voice in the parts' order and their slots' (MATH §10.10): nothing for a
+    /// voice in the parts' order and their slots' (MATH §10.2): nothing for a
     /// voice whose jets the engine does not compute on either side, or that
     /// the event left as it was.
     fn jumps_after(&mut self, kind: &Kind, at: Instant) {
@@ -2997,19 +2945,17 @@ impl Engine {
         });
     }
 
-    /// The output at an engine sample's instant after its events (MATH §10.5,
-    /// §11.2, §14): each voice records the instant, and is evaluated at the
-    /// output's instant, sₒᵤₜ engine samples before, from its record there, or
-    /// under no kernel, whose voices' operators all lie at one instant, at once,
-    /// its part holding the voices' sum until the output's instant comes to it, a
-    /// fading voice's output scaled by its fade there; each part sums its voices
-    /// in the order of its slots, adds its discontinuities' residuals there
-    /// (§10.10), and takes the sum through its equaliser and its decimators; and
+    /// The output at an engine sample's instant after its events (MATH §10.1,
+    /// §11.2, §14): each voice gives its output there, a
+    /// fading voice's scaled by its fade; each part sums its voices
+    /// in the order of its slots and holds the sum until the output's instant comes to it,
+    /// sₒᵤₜ engine samples later, adds its discontinuities' residuals there
+    /// (§10.2), and takes it through its decimators; and
     /// where they give a host sample, the output is `output.gain` times each
     /// part's, added in the order of the parts' indices, each product and sum
     /// no further than binary64's largest finite number. Before the output's
     /// instant reaches the engine's first sample, the voices give nothing. A
-    /// part's equaliser and decimators are set to 0 once it has been silent at the output's
+    /// part's decimators are set to 0 once it has been silent at the output's
     /// instant for ⌈`engine.idle_s`·fₑ⌉ engine samples, at least one, each of
     /// its voices silent or ended and no residual reaching the output's instant
     /// or one after it (§13.4).
@@ -3028,11 +2974,10 @@ impl Engine {
         } = self;
         let mut output = None;
         for part in parts.iter_mut() {
-            let evaluated = part.evaluated(at, *delay);
             let PartState { controls, slots, .. } = part;
             let context = controls.context(configuration, shared, *master_tune);
             let mut now = Sum::NONE;
-            slots.each(|_, slot| now.add(slot.give(at, evaluated, &context)));
+            slots.each(|_, slot| now.add(slot.give(at, &context)));
             if let Some(given) = part.give(now, at, *delay, *idle) {
                 let instant = host.saturating_sub(*latency);
                 output = Some(mixed(output, (gain.at(instant), part.level.at(instant)), given));
@@ -3067,7 +3012,6 @@ impl Engine {
         let glide = finite(configuration.level_glide_s * configuration.sample_rate);
         let (mut output, mut ended) = (None, false);
         for part in parts.iter_mut() {
-            let evaluated = part.evaluated(at, *delay);
             let PartState {
                 controls,
                 slots,
@@ -3088,7 +3032,7 @@ impl Engine {
                     *pool = pool.saturating_sub(usize::from(counted));
                     ended = true;
                 }
-                now.add(slot.give(at, evaluated, &context));
+                now.add(slot.give(at, &context));
                 slot.rest(configuration.flush_below)
             });
             if let Some(given) = part.give(now, at, *delay, *idle) {

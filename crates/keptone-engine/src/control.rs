@@ -339,7 +339,7 @@ pub fn lowering(max_steps: f64, sensitivity: f64, kept: f64) -> f64 {
     }
 }
 
-/// ΔT of MATH §7.2 as a jet in time on a side of an instant (§10.10), in steps,
+/// ΔT of MATH §7.2 as a jet in time on a side of an instant (§10.2), in steps,
 /// steps a sample and steps a sample squared: its value as [`lowering`] gives
 /// it at the LFO's wave ℓ and fade w and at the controllers' depth c and bias b
 /// there, and its slope and curvature from theirs, `wave` ℓ, ℓ′ and ℓ″, `fade` w

@@ -26,7 +26,6 @@ use keptone_engine::configuration::{
 use keptone_engine::control::{amplitude_sensitivity, pitch_sensitivity};
 use keptone_engine::eg::RateLaw;
 use keptone_engine::feedback::kappa;
-use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::pitch::{FixedDetune, TransposeOctave, fixed_pitch, ratio};
@@ -40,17 +39,10 @@ use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
 
-/// Settings at their defaults but `engine.oversampling` at 1 and
-/// `adaa.order` at 0, the one value of it that the engine computes yet
-/// (DESIGN §16).
+/// Settings at their defaults but `engine.oversampling` at 1.
 fn settings() -> Settings {
     let mut settings = Settings::new();
-    for (name, value) in [
-        ("engine.oversampling", Value::Integer(1)),
-        ("adaa.order", Value::Choice(0)),
-    ] {
-        assert!(set(&mut settings, name, value), "{name}");
-    }
+    assert!(set(&mut settings, "engine.oversampling", Value::Integer(1)));
     settings
 }
 
@@ -79,13 +71,6 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.lfo_seed, 0);
     assert_eq!(configuration.am_max_steps, 2048.0);
     assert_eq!(configuration.operators, 6);
-    assert_eq!(
-        configuration.kernel,
-        Kernel {
-            order: 0,
-            modulators: true
-        }
-    );
     assert_eq!(configuration.feedback.tau_s, 1.5 / 49_096.0);
     assert_eq!(configuration.feedback.beta_clamp, 0.999);
     assert_eq!(configuration.feedback.max_iterations, 16);
@@ -120,7 +105,6 @@ fn the_configuration_reads_every_setting_it_takes() {
         ("param.level_glide_s", Value::Number(0.0)),
         ("lfo.seed", Value::Integer(u64::MAX)),
         ("am.max_steps", Value::Number(1000.0)),
-        ("adaa.modulators", Value::Switch(false)),
         ("feedback.tau_s", Value::Number(1e-5)),
         ("feedback.beta_clamp", Value::Number(0.5)),
         ("feedback.max_iterations", Value::Integer(3)),
@@ -150,7 +134,6 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.level_glide_s, 0.0);
     assert_eq!(configuration.lfo_seed, u64::MAX);
     assert_eq!(configuration.am_max_steps, 1000.0);
-    assert!(!configuration.kernel.modulators);
     assert_eq!(configuration.feedback.tau_s, 1e-5);
     assert_eq!(configuration.feedback.beta_clamp, 0.5);
     assert_eq!(configuration.feedback.max_iterations, 3);
@@ -323,18 +306,12 @@ fn the_configuration_reads_every_choice() {
 
 #[test]
 fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
-    // The defaults themselves are taken: point samples, `adaa.order` at 0
-    // (DESIGN §15 item 18).
-    assert_eq!(
-        Configuration::new(&Settings::new(), 48_000.0).map(|configuration| configuration.kernel.order),
-        Ok(0)
-    );
+    // The defaults themselves are taken.
+    assert!(Configuration::new(&Settings::new(), 48_000.0).is_ok());
     for (name, value) in [
         ("tuning.source", Value::Choice(2)),
         ("graph.operators", Value::Integer(4)),
         ("graph.operators", Value::Integer(7)),
-        ("adaa.order", Value::Choice(1)),
-        ("adaa.order", Value::Choice(2)),
     ] {
         let mut refused = settings();
         assert!(set(&mut refused, name, value), "{name}");
@@ -683,31 +660,26 @@ fn the_feedback_edges_and_the_loops_compile() {
 #[test]
 fn a_part_compiles_into_the_room_of_another() {
     // Parts of random patches, of every algorithm, each compiled where the one before was:
-    // as a part compiled anew, the operators at the same place in memory, under no kernel
-    // and under each of MATH §10's.
+    // as a part compiled anew, the operators at the same place in memory.
     let mut random = Random(0x696e_746f_2072_6f6f);
-    for (order, modulators) in [(0, true), (1, false), (1, true), (2, true)] {
-        let mut configuration = configured(&settings());
-        configuration.kernel = Kernel { order, modulators };
-        let compiler = Compiler::new(&configuration);
-        let mut into = CompiledPart::new(&Part::initial(false), &configuration);
-        let place = into.patch.operators.as_ptr();
-        let mut algorithms = [false; 32];
-        for _ in 0..500 {
-            let mut part = Part::initial(random.below(2) == 0);
-            (part.patch, part.function) = drawn(&mut random);
-            part.channel = Index::new(random.below(16)).expect("a channel");
-            part.lowest_key = Index::new(random.below(128)).expect("a key");
-            part.note_shift = NoteShift::new(f64::from(random.below(49)) - 24.0).expect("a number of keys");
-            algorithms[usize::from(part.patch.voice.algorithm.step())] = true;
-            assert!(compiler.compile(&part, &mut into));
-            let anew = CompiledPart::new(&part, &configuration);
-            assert_alike(&into, &anew, "a part in another's room");
-            assert_eq!(into.patch.plan.kernel(), configuration.kernel);
-            assert_eq!(into.patch.operators.as_ptr(), place);
-        }
-        assert_eq!(algorithms, [true; 32]);
+    let configuration = configured(&settings());
+    let compiler = Compiler::new(&configuration);
+    let mut into = CompiledPart::new(&Part::initial(false), &configuration);
+    let place = into.patch.operators.as_ptr();
+    let mut algorithms = [false; 32];
+    for _ in 0..2000 {
+        let mut part = Part::initial(random.below(2) == 0);
+        (part.patch, part.function) = drawn(&mut random);
+        part.channel = Index::new(random.below(16)).expect("a channel");
+        part.lowest_key = Index::new(random.below(128)).expect("a key");
+        part.note_shift = NoteShift::new(f64::from(random.below(49)) - 24.0).expect("a number of keys");
+        algorithms[usize::from(part.patch.voice.algorithm.step())] = true;
+        assert!(compiler.compile(&part, &mut into));
+        let anew = CompiledPart::new(&part, &configuration);
+        assert_alike(&into, &anew, "a part in another's room");
+        assert_eq!(into.patch.operators.as_ptr(), place);
     }
+    assert_eq!(algorithms, [true; 32]);
 }
 
 #[test]

@@ -58,7 +58,6 @@ fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     let plain = [
         ("engine.oversampling", Value::Integer(1)),
-        ("adaa.order", Value::Choice(0)),
         ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.series_beta_max", Value::Number(0.0)),
     ];
@@ -188,7 +187,6 @@ fn a_note_plays_as_its_voice_driven_apart() {
         configuration.max_pieces,
         0,
         configuration.feedback.steps(),
-        1,
         Instant::at(0),
     )
     .expect("memory");
@@ -933,8 +931,14 @@ fn events_act_at_their_samples_within_the_block() {
 
 #[test]
 fn the_engine_refuses_what_it_cannot_prepare() {
-    let refused = Engine::new(&settings(&[("adaa.order", Value::Choice(1))]), RATE, &[]);
-    assert!(matches!(refused, Err(Refusal::Setting { name: "adaa.order", .. })));
+    let refused = Engine::new(&settings(&[("graph.operators", Value::Integer(7))]), RATE, &[]);
+    assert!(matches!(
+        refused,
+        Err(Refusal::Setting {
+            name: "graph.operators",
+            ..
+        })
+    ));
     // Memory past every system's address space, 2⁵⁰ voices.
     let huge = Engine::new(&settings(&[("voice.count", Value::Integer(1 << 50))]), RATE, &[]);
     assert!(matches!(huge, Err(Refusal::Memory)));
@@ -2108,7 +2112,6 @@ fn a_note_through_a_patch_change_plays_as_its_voice_changed_apart() {
         configuration.max_pieces,
         0,
         configuration.feedback.steps(),
-        1,
         Instant::at(0),
     )
     .expect("memory");

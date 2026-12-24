@@ -8,9 +8,8 @@
 
 //! A part's slots (docs/MATH.md §13.2), and which of them are awake.
 //!
-//! A slot rests once its voice's note has ended, or it has had none, and
-//! nothing that the voice recorded is still to be evaluated: each sample would
-//! then find the voice not sounding, give 0 for it and leave it as it is (MATH
+//! A slot rests once its voice's note has ended, or while it has had none: each
+//! sample would then find the voice not sounding, give 0 for it and leave it as it is (MATH
 //! §13.4), so that the engine passes the slot over, sample after sample,
 //! whatever its number. Whatever changes a slot wakes it: a slot is given to be
 //! changed by [`Slots::wake`] alone, and the engine's own work of a sample, by

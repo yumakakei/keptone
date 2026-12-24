@@ -6,8 +6,8 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! sinc u = sin(πu)/(πu) and its derivative (docs/MATH.md §12.2), which the
-//! closed forms of antiderivative antialiasing take (MATH §10).
+//! sinc u = sin(πu)/(πu) and its derivative (docs/MATH.md §12.2), the means of
+//! a sine over a stretch of its phase.
 
 use crate::coefficients::{
     PI_0_HI, PI_0_LO, SINC_PRIME_1_HI, SINC_PRIME_1_LO, SINC_PRIME_3, SINC_PRIME_5, SINC_PRIME_7, SINC_PRIME_9,

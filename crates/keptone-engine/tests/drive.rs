@@ -946,7 +946,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     // that waits; and the fall to L3.
     keys.walk(start, 60.0, pitch, &pitch_parameters, glissando, rate);
     assert!(keys.pieces().is_none());
-    // None of the level's corners there is found (MATH §10.10).
+    // None of the level's corners there is found (MATH §10.2).
     let mut run = envelope;
     let corners = run.run_with_corners(
         start,
@@ -1101,7 +1101,7 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
     let mut envelope = Envelope::new(&parameters, offset, start);
     envelope.key_on(start, &parameters, &settings, 100.0, offset);
     // The corners that the search gives before the budget runs out are to be
-    // left, as it says (MATH §10.10).
+    // left, as it says (MATH §10.2).
     let (mut run, mut given) = (envelope, 0);
     let visits = (|_| {}, |_| given += 1);
     let still = (|_| Some(offset), None);

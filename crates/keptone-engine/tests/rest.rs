@@ -29,7 +29,6 @@ use common::{Drawn, Random, drawn, says_the_same, scales, state};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
-use keptone_engine::graph::alignment::Kernel;
 use keptone_math::MinMax;
 use keptone_model::function::Polyphony;
 use keptone_model::part::Part;
@@ -346,9 +345,9 @@ fn out_of_silences() -> (Vec<(u64, Kind)>, Vec<u64>, u64) {
 }
 
 /// An engine of two running parts on channels 0 and 1, of two voices, so that each
-/// plays note after note, in settings changed so, under a kernel of its own where
-/// one is given, with the compiled parts that its input brings in ([`brought`]).
-fn runner(changes: &[(&str, Value)], kernel: Option<Kernel>) -> (Engine, Vec<CompiledPart>) {
+/// plays note after note, in settings changed so, with the compiled parts that its input
+/// brings in ([`brought`]).
+fn runner(changes: &[(&str, Value)]) -> (Engine, Vec<CompiledPart>) {
     let mut settings = Settings::new();
     for &(name, value) in [("voice.count", Value::Integer(2))].iter().chain(changes) {
         assert!(
@@ -356,10 +355,7 @@ fn runner(changes: &[(&str, Value)], kernel: Option<Kernel>) -> (Engine, Vec<Com
             "{name}"
         );
     }
-    let mut configuration = Configuration::new(&settings, RATE).expect("a configuration");
-    if let Some(kernel) = kernel {
-        configuration.kernel = kernel;
-    }
+    let configuration = Configuration::new(&settings, RATE).expect("a configuration");
     let parts = [running(0), running(1)];
     let engine = Engine::prepared(configuration, &parts).expect("an engine");
     let patches = brought()
@@ -387,8 +383,8 @@ fn runner_s_bound(engine: &Engine, samples: u64) -> f64 {
 
 /// Asserts that a runner gives the signal of one that forgets before each of its
 /// samples, and that it rests at the end of each of its longer gaps.
-fn assert_rests(changes: &[(&str, Value)], kernel: Option<Kernel>, label: &str) {
-    let (engine, patches) = runner(changes, kernel);
+fn assert_rests(changes: &[(&str, Value)], label: &str) {
+    let (engine, patches) = runner(changes);
     let (events, ends, samples) = out_of_silences();
     let bound = runner_s_bound(&engine, samples);
     for block in [samples, 64] {
@@ -416,8 +412,8 @@ fn notes_come_out_of_silence_as_if_it_had_been_computed() {
     // At the defaults, whose elliptic decimators ring on and whose
     // discontinuities' residuals reach past a voice's end; and with
     // discontinuities of the voices' own LFOs.
-    assert_rests(&[], None, "the defaults");
-    assert_rests(&[("lfo.scope", Value::Choice(1))], None, "each voice's LFO");
+    assert_rests(&[], "the defaults");
+    assert_rests(&[("lfo.scope", Value::Choice(1))], "each voice's LFO");
 }
 
 #[test]
@@ -426,7 +422,7 @@ fn silence_after_windowed_decimators_is_as_if_it_had_been_computed() {
         ("resample.filter", Value::Choice(1)),
         ("engine.oversampling", Value::Integer(4)),
     ];
-    assert_rests(&fir, None, "four times oversampling through windowed decimators");
+    assert_rests(&fir, "four times oversampling through windowed decimators");
 }
 
 #[test]
@@ -436,7 +432,7 @@ fn silence_without_filters_is_as_if_it_had_been_computed() {
         ("output.discontinuity_reach", Value::Integer(0)),
         ("feedback.model", Value::Choice(1)),
     ];
-    assert_rests(&plain, None, "point samples");
+    assert_rests(&plain, "point samples");
 }
 
 #[test]
@@ -473,27 +469,9 @@ fn an_engine_that_has_fallen_quiet_stays_so_until_a_note_comes() {
 }
 
 #[test]
-fn silence_under_a_kernel_is_as_if_it_had_been_computed() {
-    // The voices are evaluated some samples after they record, so that a slot
-    // is awake until its evaluation has come to its end, which an end level at which a
-    // voice can still be heard shows.
-    for order in [1, 2] {
-        let kernel = Kernel {
-            order,
-            modulators: true,
-        };
-        let changes = [
-            ("engine.oversampling", Value::Integer(1)),
-            ("eg.end_db", Value::Number(-60.0)),
-        ];
-        assert_rests(&changes, Some(kernel), &format!("ADAA-{order}"));
-    }
-}
-
-#[test]
 fn silence_leaves_a_channel_that_the_output_does_not_have() {
     // In mono the second channel that a host gives stays as it was.
-    let (mut engine, mut patches) = runner(&[("output.channels", Value::Choice(1))], None);
+    let (mut engine, mut patches) = runner(&[("output.channels", Value::Choice(1))]);
     let given = render(&mut engine, (&[], &mut patches), (0, 3000), 1000, false);
     assert!(
         given
@@ -511,7 +489,7 @@ fn a_slot_is_awake_while_its_voice_has_something_to_do() {
         ("engine.oversampling", Value::Integer(1)),
         ("voice.count", Value::Integer(3)),
     ];
-    let (mut engine, mut patches) = runner(&changes, None);
+    let (mut engine, mut patches) = runner(&changes);
     let mut at = 0;
     let mut step = |engine: &mut Engine, events: &[Kind], samples: u64| {
         let events: Vec<(u64, Kind)> = events.iter().map(|&kind| (at, kind)).collect();
@@ -598,7 +576,7 @@ fn a_patch_reaches_the_voices_that_do_not_sound() {
 fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
     // Two events of a silent block of 100 samples, one of them beyond it, against
     // the same events at its last sample.
-    let (engine, _) = runner(&[], None);
+    let (engine, _) = runner(&[]);
     let event = |offset, kind| Event { offset, kind };
     let given = [(250, 251), (99, 99)].map(|(first, second)| {
         let mut engine = engine.clone();
@@ -677,25 +655,17 @@ fn a_reset_engine_s_state_is_that_of_one_just_prepared() {
         moved += u32::from(assert_state_resets(&engine, (&events, &patches), 900, &label));
     }
     assert!(moved >= 8, "{moved}");
-    // Notes that sound, are held by the pedal and have ended, a kernel's way
-    // through them among them.
-    let kernel = Kernel {
-        order: 2,
-        modulators: true,
-    };
+    // Notes that sound, are held by the pedal and have ended.
     let (events, _, samples) = out_of_silences();
-    for (changes, kernel) in [
-        (vec![], None),
-        (vec![("engine.oversampling", Value::Integer(1))], Some(kernel)),
-    ] {
-        let (engine, patches) = runner(&changes, kernel);
+    for factor in [2, 1] {
+        let (engine, patches) = runner(&[("engine.oversampling", Value::Integer(factor))]);
         let hands = under_the_hands();
         let resets = [700, 1500, samples].map(|samples| (&events, samples));
         for (events, samples) in resets
             .into_iter()
             .chain([301, 437, 444].map(|samples| (&hands, samples)))
         {
-            let label = format!("{kernel:?}, reset after {samples}");
+            let label = format!("{factor} times, reset after {samples}");
             assert!(
                 assert_state_resets(&engine, (events, &patches), samples, &label),
                 "{label}"
@@ -705,7 +675,7 @@ fn a_reset_engine_s_state_is_that_of_one_just_prepared() {
     // One voice for both parts, which the second takes from the first, whose key is
     // down: its fade is on its way.
     let changes = [("voice.count", Value::Integer(1)), ("voice.steal", Value::Choice(1))];
-    let (engine, patches) = runner(&changes, None);
+    let (engine, patches) = runner(&changes);
     let mut fading = engine.clone();
     render(
         &mut fading,
@@ -810,8 +780,8 @@ fn under_the_hands() -> Vec<(u64, Kind)> {
 
 /// Asserts that a runner reset while it plays, its parts exchanged and its tune, its A4
 /// and its gain moved, renders what one that has taken them in silence does.
-fn assert_resets(changes: &[(&str, Value)], kernel: Option<Kernel>, label: &str) {
-    let (engine, patches) = runner(changes, kernel);
+fn assert_resets(changes: &[(&str, Value)], label: &str) {
+    let (engine, patches) = runner(changes);
     let first = under_the_hands();
     let (events, _, _) = out_of_silences();
     // The other engine takes them at its first sample, and nothing sounds in either for
@@ -828,7 +798,7 @@ fn assert_resets(changes: &[(&str, Value)], kernel: Option<Kernel>, label: &str)
             }
         }
         engine.reset();
-        let (mut fresh, _) = runner(changes, kernel);
+        let (mut fresh, _) = runner(changes);
         let mut again = patches.clone();
         render(&mut fresh, (&settings, &mut again), (0, pause), 1, false);
         let shifted: Vec<(u64, Kind)> = events.iter().map(|&(at, kind)| (at + pause, kind)).collect();
@@ -845,7 +815,7 @@ fn assert_resets(changes: &[(&str, Value)], kernel: Option<Kernel>, label: &str)
 
 #[test]
 fn a_reset_engine_keeps_its_parts_its_tuning_and_its_gain() {
-    assert_resets(&[], None, "the defaults");
+    assert_resets(&[], "the defaults");
     assert_resets(
         &[
             ("resample.filter", Value::Choice(1)),
@@ -853,12 +823,7 @@ fn a_reset_engine_keeps_its_parts_its_tuning_and_its_gain() {
             ("feedback.model", Value::Choice(1)),
             ("lfo.scope", Value::Choice(1)),
         ],
-        None,
         "windowed decimators",
     );
-    let kernel = Kernel {
-        order: 2,
-        modulators: true,
-    };
-    assert_resets(&[("engine.oversampling", Value::Integer(1))], Some(kernel), "ADAA-2");
+    assert_resets(&[("engine.oversampling", Value::Integer(1))], "no decimator");
 }

@@ -23,10 +23,7 @@
 //! - [`log2`], the logarithm of base 2, and [`log2p1`], log₂(1 + x) without the
 //!   rounding of 1 + x, each within 1 ulp;
 //!
-//! the closed forms of antiderivative antialiasing of MATH §10, in [`adaa`]:
-//! [`adaa::first_order`], within 9 · 2⁻⁵³ absolute, and the triangular
-//! kernel, [`adaa::triangular`], within 13.3 · 2⁻⁵³ absolute; and the
-//! feedback operator of MATH §9: the solver of Kepler's equation,
+//! the feedback operator of MATH §9: the solver of Kepler's equation,
 //! [`kepler::solve`], whose residual is within 4u max(1, |Φ|), and
 //! the coefficients of its Fourier series, the Kapteyn series, by a DFT and in
 //! tables of Chebyshev series in β, with the bounds of their tail, and the
@@ -43,13 +40,9 @@
 //! bounds of the cascade's response and of its slope (MATH §11.2), in
 //! [`halfband`], and the taps, the stopband's bound, the design and the
 //! response of their Kaiser-windowed halfbands and their cascade, with the same
-//! bounds and one of its response's size, in [`kaiser`]; and the
-//! equaliser of the kernels' droop (MATH §10.7), its target, the function it
-//! fits, its coefficients and the check that attests them, its taps with the
-//! bounds of their rounding and of those left out, its design and its response,
-//! and the rule by which `auto` takes it, in [`droop`]; the band-limited
+//! bounds and one of its response's size, in [`kaiser`]; the band-limited
 //! residuals of a discontinuity, alone and under Hann's window at every sample
-//! within a reach of it (MATH §10.10, §12.8), in [`bandlimited`]; the sine, the
+//! within a reach of it (MATH §10.2, §12.8), in [`bandlimited`]; the sine, the
 //! exponential and the solver of Kepler's equation at many values at once, within the
 //! bounds of the functions of one value (§12), in [`lanes`]; and the
 //! lesser and the greater of two numbers with −0 below +0, which every crate
@@ -71,11 +64,9 @@
 //! computed by mpmath.
 #![forbid(unsafe_code)]
 
-pub mod adaa;
 pub mod bandlimited;
 pub mod coefficients;
 mod cosines;
-pub mod droop;
 pub mod eft;
 mod exponential;
 pub mod fft;

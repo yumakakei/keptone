@@ -197,7 +197,7 @@ fn voice(voice: &VoiceData, configuration: &Configuration, samples: u64, keys: &
 /// How far apart two renders of one signal may lie at each of so many samples, where
 /// each part given has a voice that sounds: the sum of the two renders' bounds, each
 /// twice its voices', for the residuals that band-limit an output's jumps, which take
-/// up to half of a jump's error at a sample (§10.10), and for the output's filters.
+/// up to half of a jump's error at a sample (§10.2), and for the output's filters.
 pub fn between_renders<'a>(
     parts: impl IntoIterator<Item = &'a Part>,
     configuration: &Configuration,

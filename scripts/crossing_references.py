@@ -10,7 +10,7 @@
 
     python3 scripts/crossing_references.py
 
-Finds every instant at which an operator's T crosses the end level of eg.end_db (docs/MATH.md §4.6, §10.10) while its
+Finds every instant at which an operator's T crosses the end level of eg.end_db (docs/MATH.md §4.6, §10.2) while its
 envelope runs through a few thousand samples and changes ramp its offset (§4.7), with mpmath at 400 bits, at binary64
 inputs: the envelope as scripts/envelope_references.py runs it, exactly, and the offset the target less (1 - r) times
 the ramp's difference, r the time since the change over the glide, up to the ramp's end, and the target or silence from

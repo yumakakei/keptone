@@ -146,34 +146,32 @@ fn numbers_names_and_ids() {
     }
     assert_eq!(settings.get(beyond()), None);
     // A setting added later takes the next number, whatever its section.
-    assert_eq!(settings::number_of("json.max_depth"), Some(44));
-    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(45));
-    assert_eq!(settings::number_of("scaling.key"), Some(46));
-    assert_eq!(settings::number_of("tuning.modulation"), Some(47));
-    assert_eq!(settings::number_of("feedback.max_substeps"), Some(48));
-    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(49));
-    assert_eq!(settings::number_of("scaling.rate_key"), Some(50));
-    assert_eq!(settings::number_of("osc.max_pieces"), Some(51));
-    assert_eq!(settings::number_of("feedback.substep_factor"), Some(52));
-    assert_eq!(settings::number_of("feedback.series_taper"), Some(53));
-    assert_eq!(settings::number_of("feedback.series_blend"), Some(54));
-    assert_eq!(settings::number_of("adaa.droop_eq_max_db"), Some(55));
-    assert_eq!(settings::number_of("adaa.droop_eq_tolerance_db"), Some(56));
-    assert_eq!(settings::number_of("engine.flush_below"), Some(57));
-    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(58));
-    assert_eq!(settings::number_of("output.discontinuity_reach"), Some(59));
-    assert_eq!(settings::number_of("output.discontinuity_band"), Some(60));
-    assert_eq!(settings::number_of("control.glide_s"), Some(61));
-    assert_eq!(settings::number_of("expression.pressure"), Some(62));
-    assert_eq!(settings::number_of("expression.brightness"), Some(63));
-    assert_eq!(settings::number_of("expression.vibrato"), Some(64));
-    assert_eq!(settings::number_of("expression.expression"), Some(65));
-    assert_eq!(settings::number_of("midi.mpe_lower"), Some(66));
-    assert_eq!(settings::number_of("midi.mpe_upper"), Some(67));
-    assert_eq!(settings::number_of("expression.notes"), Some(68));
-    assert_eq!(settings::number_of("syx.report_bytes"), Some(69));
+    assert_eq!(settings::number_of("json.max_depth"), Some(40));
+    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(41));
+    assert_eq!(settings::number_of("scaling.key"), Some(42));
+    assert_eq!(settings::number_of("tuning.modulation"), Some(43));
+    assert_eq!(settings::number_of("feedback.max_substeps"), Some(44));
+    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(45));
+    assert_eq!(settings::number_of("scaling.rate_key"), Some(46));
+    assert_eq!(settings::number_of("osc.max_pieces"), Some(47));
+    assert_eq!(settings::number_of("feedback.substep_factor"), Some(48));
+    assert_eq!(settings::number_of("feedback.series_taper"), Some(49));
+    assert_eq!(settings::number_of("feedback.series_blend"), Some(50));
+    assert_eq!(settings::number_of("engine.flush_below"), Some(51));
+    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(52));
+    assert_eq!(settings::number_of("output.discontinuity_reach"), Some(53));
+    assert_eq!(settings::number_of("output.discontinuity_band"), Some(54));
+    assert_eq!(settings::number_of("control.glide_s"), Some(55));
+    assert_eq!(settings::number_of("expression.pressure"), Some(56));
+    assert_eq!(settings::number_of("expression.brightness"), Some(57));
+    assert_eq!(settings::number_of("expression.vibrato"), Some(58));
+    assert_eq!(settings::number_of("expression.expression"), Some(59));
+    assert_eq!(settings::number_of("midi.mpe_lower"), Some(60));
+    assert_eq!(settings::number_of("midi.mpe_upper"), Some(61));
+    assert_eq!(settings::number_of("expression.notes"), Some(62));
+    assert_eq!(settings::number_of("syx.report_bytes"), Some(63));
     // A renamed setting keeps its place in the table.
-    assert_eq!(settings::number_of("output.passband_hz"), Some(26));
+    assert_eq!(settings::number_of("output.passband_hz"), Some(22));
 }
 
 /// The number after the last setting's.
@@ -281,10 +279,6 @@ fn each_setting_takes_its_values() {
         ("control.glide_s", Value::Number(0.01), true),
         ("control.glide_s", Value::Number(-f64::MIN_POSITIVE), false),
         ("feedback.series_blend", Value::Integer(0), false),
-        ("adaa.droop_eq_max_db", Value::Number(12.0), true),
-        ("adaa.droop_eq_max_db", Value::Number(0.0), false),
-        ("adaa.droop_eq_tolerance_db", Value::Number(1e-6), true),
-        ("adaa.droop_eq_tolerance_db", Value::Number(-0.01), false),
         ("engine.flush_below", Value::Number(0.0), true),
         ("engine.flush_below", Value::Number(f64::MAX), true),
         ("engine.flush_below", Value::Number(-f64::MIN_POSITIVE), false),

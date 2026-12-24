@@ -23,7 +23,7 @@ offset and an engine rate, and events at whole samples, from SplitMix64 with a
 fixed seed, on the scales, between their steps and beyond them. It records
 the instants at which segments end and the corners of the level within its
 pieces of law, where a fall or an attack reaches its target and where an
-attack passes its knee, with T on either side of each (§10.10), and the levels
+attack passes its knee, with T on either side of each (§10.2), and the levels
 at whole samples between them, none nearer an end or a corner than 10^-6 of a
 sample or ten times the bound of its error; it draws a scenario again where an
 end or a corner lies that near an event, or where a corner lies within the
@@ -209,7 +209,7 @@ class Law:
 
     def jet(self, progress: mpmath.mpf, error: mpmath.mpf) -> tuple[Level, Level, Level]:
         """The level after a progress, as level() gives it, with its slope and its curvature in the
-        progress on the side after it and the bounds of keptone-engine's errors (MATH §10.10): a
+        progress on the side after it and the bounds of keptone-engine's errors (MATH §10.2): a
         fall's -1 and 0 above its target and 0 and 0 at it; an attack's (T* - T)/256 and
         -(T* - T)/256^2 below the knee, the difference within u and the quotients exact, 1 and 0
         from the knee on, and 0 and 0 at its target; a still level's 0 and 0. Where the level
@@ -272,7 +272,7 @@ class Law:
 
     def side(self, progress: mpmath.mpf, error: mpmath.mpf, *, before: bool) -> tuple[Level, Level, Level]:
         """The level at a progress, as level() gives it, with its slope and its curvature in the
-        progress on a side of it and the bounds of keptone-engine's errors (MATH §10.10), the
+        progress on a side of it and the bounds of keptone-engine's errors (MATH §10.2), the
         progress that of one of the law's corners or of a segment's end: just before its arrival the
         law that leads there and just after it 0 and 0, and an attack's law below its knee up to
         it and 1 and 0 from it, each decided as keptone-engine decides it, by the progress against
@@ -358,7 +358,7 @@ class Envelope:
 
     def jet(self, at: mpmath.mpf, offset: mpmath.mpf) -> tuple[Level, Level, Level]:
         """T at an instant at an offset, as level() gives it, with its slope and its curvature in
-        time on the side after the instant and their errors (MATH §10.10)."""
+        time on the side after the instant and their errors (MATH §10.2)."""
         return self.in_time(self.law.jet(*self.progress(at)), offset)
 
     def timed(self, side: tuple[Level, Level, Level], offset: mpmath.mpf) -> list[float]:
@@ -405,7 +405,7 @@ class Envelope:
 
     def inside(self, after: mpmath.mpf, until: mpmath.mpf, offset: mpmath.mpf) -> tuple[list[tuple], bool]:
         """The corners of the piece's law at instants after one and up to another, as
-        keptone-engine finds them (MATH §10.10): where an attack from below its knee passes it
+        keptone-engine finds them (MATH §10.2): where an attack from below its knee passes it
         before it reaches its target, and where a fall or an attack reaches its target, each at a
         progress above 0 and below the segment's end's; each with its instant and its error and T
         on either side, and whether one of them lies within the errors of where keptone-engine

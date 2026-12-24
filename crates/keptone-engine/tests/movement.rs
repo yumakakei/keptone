@@ -283,7 +283,8 @@ fn a_note_whose_controllers_move_follows_its_closed_form() {
                 if n == 400 {
                     let at = Instant::at(n);
                     let voice = engine.voice(0, 0).expect("a voice");
-                    let (theta, gain) = voice.recorded(5, at).expect("a record").after;
+                    let taken = voice.taken(5).expect("a voice that sounds");
+                    let (theta, gain) = (taken.phase, taken.gain);
                     let context = engine.context_of(0, 0).expect("a slot");
                     let pitch = voice.probe(5, at, &context).expect("a probe").pitch;
                     own = Some((theta, gain / left(&lines, t, length), exp2(pitch) / rate));

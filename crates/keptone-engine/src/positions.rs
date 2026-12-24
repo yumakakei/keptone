@@ -47,7 +47,7 @@ pub(crate) fn movement(configuration: &Configuration) -> f64 {
 }
 
 /// A side of an instant, on which a law that ends there still goes, or does no more (MATH
-/// §10.10).
+/// §10.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     /// The side before it.
@@ -149,7 +149,7 @@ impl Way {
     }
 
     /// Its value at an instant and its slope a sample on the side of it that `side` says,
-    /// (x₁ − x₀)/G where it goes there and 0 from its end on (MATH §10.10).
+    /// (x₁ − x₀)/G where it goes there and 0 from its end on (MATH §10.2).
     #[must_use]
     pub fn jet(&self, at: Instant, side: Side, length: f64) -> Jet {
         let value = self.at(at, length);

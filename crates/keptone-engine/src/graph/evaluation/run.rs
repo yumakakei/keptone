@@ -311,7 +311,6 @@ impl Plan {
                     gains[j],
                     beta,
                     frequency,
-                    0,
                     &settings.band,
                     series.table,
                     series.room,
@@ -394,7 +393,7 @@ impl Plan {
                     kappa: kappas[1],
                     ..*stage
                 };
-                (value, _) = self.kepler(stage, &|_| end, settings, None, &mut form, &[], &mut rows.now);
+                value = self.kepler(stage, &|_| end, settings, None, &mut form, &[], &mut rows.now);
                 rows.outputs.row_mut(to)[j] = rows.now[to];
                 left = None;
             }
@@ -466,7 +465,7 @@ impl Plan {
                 room: &mut *series.room,
                 frequency: &frequency,
             });
-            self.feedback(&ends[1], memory, &|k| end[k], settings, &mut form, now, &[]);
+            self.feedback(&ends[1], memory, &|k| end[k], settings, &mut form, now);
             for &k in self.order(stage) {
                 rows.outputs.row_mut(k)[j] = rows.now[k];
             }

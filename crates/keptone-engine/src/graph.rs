@@ -13,10 +13,8 @@
 //!
 //! Any graph has them, whatever its operators and its loops (MATH §8.4); the
 //! DX7's algorithms are graphs like any other (`keptone_model::graph`).
-//! [`alignment`] gives the instants at which the voice evaluates them under
-//! the kernels of MATH §10, and [`evaluation`] evaluates them.
+//! [`evaluation`] evaluates them.
 
-pub mod alignment;
 pub mod evaluation;
 
 use std::collections::BinaryHeap;
@@ -27,7 +25,7 @@ use keptone_model::graph::Graph;
 /// loop, one that modulates itself, or several on loops among them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Component {
-    /// An operator on no loop, which its modulators' outputs give (MATH §10).
+    /// An operator on no loop, which its modulators' outputs give (MATH §1).
     Operator(usize),
     /// An operator that modulates itself and is on no loop with another,
     /// which MATH §9 solves.

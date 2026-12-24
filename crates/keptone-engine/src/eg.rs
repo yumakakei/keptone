@@ -184,7 +184,7 @@ pub fn climb(start: f64, progress: f64) -> f64 {
 }
 
 /// The slope dT/dΦ and the curvature d²T/dΦ² of an attack of MATH §4.3 where
-/// its level is T, on the side after it (§10.10): below the knee (T* − T)/256
+/// its level is T, on the side after it (§10.2): below the knee (T* − T)/256
 /// and −(T* − T)/256², its law's own, dT/dΦ = 2 + (3840 − T)/256, from the knee
 /// on 1 and 0, so that its slope is 1 on either side of the knee and its
 /// curvature jumps there. The difference rounds within u of itself and the
@@ -201,7 +201,7 @@ pub fn attack_slopes(level: f64) -> (f64, f64) {
 /// The slope dT/dΦ and the curvature d²T/dΦ² of an attack of MATH §4.3 by its
 /// law below the knee, where its level is T: (T* − T)/256 and −(T* − T)/256²,
 /// as [`attack_slopes`] gives them there; at the knee itself 1 and −1/256, the
-/// side before it (§10.10). The difference rounds within u of itself and the
+/// side before it (§10.2). The difference rounds within u of itself and the
 /// quotients are exact.
 #[must_use]
 pub fn attack_slopes_below(level: f64) -> (f64, f64) {

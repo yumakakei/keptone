@@ -219,9 +219,9 @@ pub fn bound(taps: &[f64], passband: f64) -> Option<Bound> {
     for i in 0..=points {
         let (high, low) = point(i, points, stop);
         let value = if low == 0.0 {
-            cosines::sum(taps, high, true, 2.0)
+            cosines::sum(taps, high, true)
         } else {
-            cosines::sum_split(taps, (high, low), true, 2.0)
+            cosines::sum_split(taps, (high, low), true)
         };
         largest = largest.at_least(value.abs());
     }
@@ -300,7 +300,7 @@ pub fn response(taps: &[f64], turns: f64) -> (f64, f64) {
     let Some(last) = taps.len().checked_sub(1) else {
         return (0.0, 0.0);
     };
-    let zero_phase = cosines::zero_phase(taps, turns, 2.0);
+    let zero_phase = cosines::zero_phase(taps, turns);
     let r = turns - turns.round_ties_even();
     let (high, low) = two_product(r, whole_f64(u128::try_from(last).unwrap_or(u128::MAX)));
     let phase = (high - high.round_ties_even()) + low;

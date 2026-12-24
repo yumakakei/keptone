@@ -169,7 +169,7 @@ const fn expression(name: &'static str, default: u8) -> Spec {
 const FLUSH_BELOW: f64 = f64::from_bits(0x20b0_0000_0000_0000);
 
 /// How many settings there are.
-pub const COUNT: usize = 70;
+pub const COUNT: usize = 64;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -201,10 +201,6 @@ pub const SPECS: [Spec; COUNT] = [
     // 2⁻⁵³, half of binary64's epsilon of 2⁻⁵².
     number("feedback.series_epsilon", Bounds::Positive, f64::EPSILON / 2.0),
     number("alias.epsilon", Bounds::Finite, -180.0),
-    choice("adaa.order", &["0", "1", "2"]),
-    switch("adaa.modulators", true),
-    choice("adaa.interp", &["linear", "cubic"]),
-    choice("adaa.droop_eq", &["auto", "on", "off"]),
     Spec {
         name: "output.passband_hz",
         kind: Kind::NumberOrAutomatic(Bounds::Positive),
@@ -252,8 +248,6 @@ pub const SPECS: [Spec; COUNT] = [
     count("feedback.substep_factor", 1, 2),
     number("feedback.series_taper", Bounds::NonNegative, 0.1),
     number("feedback.series_blend", Bounds::NonNegative, 0.05),
-    number("adaa.droop_eq_max_db", Bounds::Positive, 6.0),
-    number("adaa.droop_eq_tolerance_db", Bounds::Positive, 0.01),
     number("engine.flush_below", Bounds::NonNegative, FLUSH_BELOW),
     choice("syx.export_out_of_range", &["keep", "clamp"]),
     count("output.discontinuity_reach", 0, 16),
@@ -273,7 +267,7 @@ pub const SPECS: [Spec; COUNT] = [
 pub const A4_HZ: u16 = 0;
 
 /// The number of `output.gain`, which a host has among its parameters as well.
-pub const OUTPUT_GAIN: u16 = 37;
+pub const OUTPUT_GAIN: u16 = 33;
 
 /// The number of a setting of a name, if one has it.
 #[must_use]

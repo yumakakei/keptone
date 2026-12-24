@@ -398,12 +398,10 @@ pub fn drawing(name: &str, bounds: Bounds) -> Drawing {
 pub fn drawn_settings(random: &mut Random) -> Settings {
     let mut settings = Settings::new();
     for (number, spec) in (0_u16..).zip(&SPECS) {
-        if spec.name == "adaa.modulators" {
-            dropped(random);
-        }
+        dropped(random, spec.name);
         let value = match spec.name {
             "engine.oversampling" => Value::Integer(1),
-            "adaa.order" | "tuning.source" => Value::Choice(0),
+            "tuning.source" => Value::Choice(0),
             "feedback.series_beta_max" => Value::Number(0.0),
             "graph.operators" => Value::Integer(6),
             "voice.count" => Value::Integer(1 + random.below(8)),
@@ -427,13 +425,11 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
                     Value::Choice(1)
                 }
             }
-            // The series', the equaliser's, the flush's, the export's, the
-            // discontinuities', the positions', the expressions' and MIDI's at
-            // their defaults, drawing nothing.
+            // The series', the flush's, the export's, the discontinuities', the
+            // positions', the expressions' and MIDI's at their defaults, drawing
+            // nothing.
             "feedback.series_taper"
             | "feedback.series_blend"
-            | "adaa.droop_eq_max_db"
-            | "adaa.droop_eq_tolerance_db"
             | "engine.flush_below"
             | "syx.export_out_of_range"
             | "output.discontinuity_reach"
@@ -464,23 +460,45 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
     settings
 }
 
-/// The draws of a number above 0 and at most 1/4 and of a choice of two, each
-/// left at its default one time in three, as [`drawn_settings`] draws them,
-/// dropped before `adaa.modulators`: they keep each draw after them, of the
-/// settings, the rate, the parts and the input, the one with which the seeds
-/// of tests/finiteness.rs's edges were found.
-fn dropped(random: &mut Random) {
-    if !random.one_in(3) {
-        // `Random::within`'s: its small number, its magnitude, its coin, and a
-        // unit where the coin falls on the other side.
-        random.unit();
-        random.magnitude();
-        if !random.one_in(2) {
-            random.unit();
+/// What a setting that is gone drew.
+enum Gone {
+    /// A number, as a drawing takes it.
+    Number(Drawing),
+    /// A choice of so many, a switch's of two.
+    Choice(usize),
+}
+
+/// The draws of the settings that are gone, each by the setting that follows its
+/// place.
+const GONE: [(&str, &[Gone]); 1] = [(
+    "output.passband_hz",
+    &[
+        Gone::Number(Drawing::Positive),
+        Gone::Choice(2),
+        Gone::Choice(2),
+        Gone::Choice(2),
+        Gone::Choice(3),
+    ],
+)];
+
+/// Makes the draws of the settings that stood before one, each left at its default
+/// one time in three as [`drawn_settings`] leaves them, and drops them: they keep
+/// each draw after them, of the settings, the rate, the parts and the input, the
+/// one with which the seeds of tests/finiteness.rs's edges were found.
+fn dropped(random: &mut Random, before: &str) {
+    let gone = GONE.iter().filter(|(name, _)| *name == before);
+    for draw in gone.flat_map(|(_, draws)| draws.iter()) {
+        if random.one_in(3) {
+            continue;
         }
-    }
-    if !random.one_in(3) {
-        random.index(2);
+        match *draw {
+            Gone::Number(drawing) => {
+                random.within(drawing);
+            }
+            Gone::Choice(count) => {
+                random.index(count);
+            }
+        }
     }
 }
 
@@ -974,10 +992,22 @@ pub fn pitch_rate(keys: f64, sample_rate: f64) -> f64 {
 
 /// The rooms of an engine that it writes before it reads them, which hold what was in
 /// them last and are no part of its state: the fields of each type.
-const ROOMS: [(&str, &[&str]); 8] = [
+const ROOMS: [(&str, &[&str]); 7] = [
     ("Engine", &["entries", "bench"]),
     ("Ahead", &["outputs", "silences"]),
-    ("Voice", &["room", "parts", "keys", "ends", "jets", "loops"]),
+    (
+        "Voice",
+        &[
+            "lagged",
+            "values",
+            "frequencies",
+            "room",
+            "parts",
+            "keys",
+            "jets",
+            "loops",
+        ],
+    ),
     (
         "Steady",
         &[
@@ -993,22 +1023,6 @@ const ROOMS: [(&str, &[&str]); 8] = [
     ("State", &["span_parts", "span_keys"]),
     ("Discontinuities", &["scaling", "slides", "sides", "sums"]),
     ("Memory", &["scratch", "slopes", "from", "to", "instant"]),
-    (
-        "Record",
-        &[
-            "start",
-            "end",
-            "lags",
-            "substeps",
-            "values",
-            "frequencies",
-            "step",
-            "middle",
-            "first",
-            "middle_frequencies",
-            "jumps",
-        ],
-    ),
 ];
 
 /// The state of an engine or of a part of one, as its `Debug` gives it, line by line,

@@ -777,9 +777,8 @@ fn a_bias_beyond_its_room_gives_the_wave_a_part() {
         let (mut left, mut right) = ([0.0], [0.0]);
         walked.render(events, &mut [], &mut [&mut left, &mut right]);
         if n >= 1000 {
-            let at = Instant::at(walked.sample() - 1);
-            let taken = walked.voice(0, 0).and_then(|voice| voice.recorded(0, at));
-            let gain = taken.expect("a sample").after.1;
+            let taken = walked.voice(0, 0).and_then(|voice| voice.taken(0));
+            let gain = taken.expect("a voice that sounds").gain;
             (least, most) = (least.at_most(gain), most.at_least(gain));
         }
     }
@@ -789,7 +788,7 @@ fn a_bias_beyond_its_room_gives_the_wave_a_part() {
 /// As an LFO's fade rises, the depth of its vibrato saturates where a controller adds
 /// to it, and that of its tremolo meets the room that the EG bias leaves it (MATH §0.7,
 /// §7.2), or the rise comes to its end: a stretch ends before the sample in which any of
-/// these happens, whose walk finds the kink that it makes (§10.10).
+/// these happens, whose walk finds the kink that it makes (§10.2).
 #[test]
 fn a_rise_s_corners_are_walked() {
     let mut settings = Settings::new();

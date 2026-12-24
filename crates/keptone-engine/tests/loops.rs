@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The jets of a graph whose loops feed back, and the jumps of their voices'
-//! outputs (docs/MATH.md §9.6, §9.7, §10.10): each algorithm's loop at its
+//! outputs (docs/MATH.md §9.6, §9.7, §10.2): each algorithm's loop at its
 //! delay-free solution, κ as it is or scaled to a clamp, under the relaxation's
 //! lag and with the recurrence's mean, against exact ones that their definition
 //! checks, `scripts/jet_references.py`'s; and the relaxation's Y at instants inside a
@@ -150,7 +150,7 @@ fn small(count: u64) -> f64 {
 #[test]
 fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
     // The loops of algorithms 1, 4 and 6, of one operator, three and two, at FB 7
-    // (MATH §9.6, §9.7, §10.10): up to instants inside a sample in their order, Y is
+    // (MATH §9.6, §9.7, §10.2): up to instants inside a sample in their order, Y is
     // what it is straight from the sample's start; between two substeps' ends it
     // follows from the first of them by the trapezoidal rule's step over the time from
     // there; and at the sample's end it is what the sample's integration
@@ -179,7 +179,7 @@ fn the_relaxation_comes_to_an_instant_by_its_sample_s_substeps() {
         let order = plan.feedback_stages().next().expect("a loop").to_vec();
         let entered = order[0];
         let sample = Drawn::new(&mut random, &plan, &feedback);
-        let mut memory = Memory::new(6, 1).expect("memory");
+        let mut memory = Memory::new(6).expect("memory");
         let mut outputs = [0.0; 6];
         // A memory renewed since the sample before has no lag to take.
         memory.enter();
@@ -284,7 +284,7 @@ fn the_relaxation_takes_each_of_its_loops_alone() {
         let sample = Drawn::new(&mut random, &plan, &feedback);
         apart += usize::from(sample.lags[0].steps != sample.lags[1].steps);
         let taken = |plan: &Plan, sample: &Drawn| {
-            let mut memory = Memory::new(6, 1).expect("memory");
+            let mut memory = Memory::new(6).expect("memory");
             let mut outputs = [0.0; 6];
             plan.output(
                 &mut memory,
@@ -443,7 +443,7 @@ fn a_loop_s_jets_take_its_output_s_value() {
     let mut scaled = 0;
     for case in Looped::all().filter(|case| case.model < 2) {
         let feedback = case.feedback();
-        let mut memory = Memory::new(6, 1).expect("memory");
+        let mut memory = Memory::new(6).expect("memory");
         let mut outputs = [0.0; 6];
         let at = |k: usize| (case.at(k).0.value, case.at(k).1.value);
         let sum = case
@@ -496,7 +496,7 @@ fn a_lag_that_the_samples_do_not_resolve_is_taken_as_none_or_as_one_sample() {
 
 /// The jets of a self-loop's band-limited form, from its value and its point form's
 /// jets, whose frequency moves as its phase says and the logarithm of the frequency
-/// along a line (MATH §10.10), at a κ that holds still.
+/// along a line (MATH §10.2), at a κ that holds still.
 fn formed((value, point): (f64, Jet), (phase, gain): (Jet, Jet), feedback: &Feedback, table: &Table) -> Jet {
     let frequency = Jet {
         value: phase.slope,
@@ -522,7 +522,7 @@ fn a_self_loop_takes_its_band_limited_form_s_jets_where_its_output_takes_the_for
     // OP1 feeding back alone, and with OP2 modulating it, at β 0.6 and a frequency
     // rising from 0.1175 cycles a sample, which puts the fourth harmonic in the taper:
     // with the table at hand the first's jets are those of the form (MATH §9.5,
-    // §10.10), whose value the output takes, its frequency moving as its phase says,
+    // §10.2), whose value the output takes, its frequency moving as its phase says,
     // and the second's those of its solution, as is a lag's where the onset lies below
     // β; and where the loop comes to lag there, the form's value goes on by the lag.
     let table = Table::new(0.8, 0.5 * f64::EPSILON).expect("the defaults");
@@ -587,7 +587,7 @@ fn a_self_loop_takes_its_band_limited_form_s_jets_where_its_output_takes_the_for
     assert!((form.value - point.value).abs() > 1e-4, "{form:?} beside {point:?}");
     let mut own = vec![0.0; table.len()];
     let output = plan_of(&alone, KAPPA).output(
-        &mut Memory::new(2, 1).expect("memory"),
+        &mut Memory::new(2).expect("memory"),
         (Instant::at(0), |k| {
             at(k).map(|(phase, gain)| (phase.value, gain.value)).expect("a jet")
         }),

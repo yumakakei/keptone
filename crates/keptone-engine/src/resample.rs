@@ -21,21 +21,17 @@
 //! by default, are set to 0 at each of its own input samples, after its
 //! output (MATH §13.4).
 //!
-//! The design of a part's output filters, [`Design`], also holds the
-//! equaliser's taps where one runs (§10.7), which `crate::equaliser` runs
-//! before the decimators, and gives the output's response that the alias
-//! metric takes (§16.1), with bounds of its error and of its slope where the
-//! kernels' order is 0, which the spectra across rates take (§16.2).
+//! The design of a part's output filters, [`Design`], also gives the output's
+//! latency and its response, which the alias metric takes (§16.1), with bounds of
+//! its error and of its slope, which the spectra across rates take (§16.2).
 
 use core::f64::consts::TAU;
 
 use keptone_math::eft::two_product;
-use keptone_math::{cos2pi, droop, halfband, kaiser, room, sin2pi, sinc};
+use keptone_math::{cos2pi, halfband, kaiser, room, sin2pi};
 
-use crate::binary64::{finite, scaled};
+use crate::binary64::finite;
 use crate::configuration::{Configuration, Filter, Refusal};
-use crate::equaliser::{self, Equaliser};
-use crate::graph::alignment::need;
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -384,15 +380,12 @@ impl Decimators {
     }
 }
 
-/// The design of a configuration's output filters (MATH §10.7, §11.2, §14),
-/// which every part's filters take: the decimators' stages and the
-/// equaliser's taps where one runs, with the output's latency Nₗₐₜ in host
-/// samples and the output's offset sₒᵤₜ in engine samples (§10.5): the least
-/// whole number of engine samples, at least the kernels' need for every graph
-/// of `graph.operators` operators ([`need`]), for which sₒᵤₜ/M plus the
-/// decimators' delay is a whole number, Nₗₐₜ. The equaliser is
-/// minimum-phase and takes no part of the latency; its response is the
-/// output's.
+/// The design of a configuration's output filters (MATH §11.2, §14), which every
+/// part's take: the decimators' stages, with the output's latency Nₗₐₜ in host
+/// samples and the output's offset sₒᵤₜ in engine samples (§10.1): the least
+/// whole number of engine samples, at least the reach R of the discontinuities'
+/// residuals (§10.2), for which sₒᵤₜ/M plus the decimators' delay is a whole
+/// number, Nₗₐₜ.
 #[derive(Debug, Clone)]
 pub struct Design {
     /// The stages' coefficients or taps.
@@ -403,12 +396,6 @@ pub struct Design {
     latency: u64,
     /// sₒᵤₜ.
     delay: u64,
-    /// The equaliser's design, where one runs (MATH §10.7).
-    equaliser: Option<droop::Design>,
-    /// r, the kernels' order, whose droop sincʳ the output's response takes.
-    order: u32,
-    /// m, M = 2ᵐ.
-    stages: u32,
 }
 
 /// A design's stages.
@@ -423,90 +410,66 @@ enum Cascade {
 }
 
 impl Design {
-    /// The design of a configuration's output filters: its equaliser's, as
-    /// [`equaliser::design`] gives it, and its decimators'. With s the need in
-    /// engine samples, half of [`need`]'s half samples rounded up, or under no
-    /// kernel the reach R of the discontinuities' ring where that is more
-    /// (MATH §10.5, §10.10): under `iir`
+    /// The design of a configuration's output filters. With R the reach of the
+    /// discontinuities' residuals in engine samples (MATH §10.2): under `iir`
     /// the decimators' delay is their group delay at 0 Hz rounded to a whole
-    /// host sample, so that sₒᵤₜ = M⌈s/M⌉ and Nₗₐₜ that sample and ⌈s/M⌉;
+    /// host sample, so that sₒᵤₜ = M⌈R/M⌉ and Nₗₐₜ that sample and ⌈R/M⌉;
     /// under `fir` it is Σⱼ dⱼ/2^(m−j+1) host samples, which with
-    /// sₒᵤₜ = M⌈(s + Σⱼ dⱼ2^(j−1))/M⌉ − Σⱼ dⱼ2^(j−1), in whole numbers, makes
-    /// Nₗₐₜ that ceiling; with no stage, at M = 1, sₒᵤₜ = Nₗₐₜ = s.
+    /// sₒᵤₜ = M⌈(R + Σⱼ dⱼ2^(j−1))/M⌉ − Σⱼ dⱼ2^(j−1), in whole numbers, makes
+    /// Nₗₐₜ that ceiling; with no stage, at M = 1, sₒᵤₜ = Nₗₐₜ = R.
     ///
     /// # Errors
     ///
     /// [`Refusal::Decimators`] where the decimators cannot be made: where
     /// their memory cannot be had, where a windowed stage's length would pass
     /// 2⁶⁴ − 1 or the 7.5·10¹⁴ taps a half beyond which binary64 bounds no
-    /// stopband, or where the kernels' need passes 2⁶⁴ − 1; and
-    /// [`Refusal::Equaliser`] where the equaliser cannot be designed.
+    /// stopband, or where the latency would pass 2⁶⁴ − 1.
     pub fn new(configuration: &Configuration) -> Result<Self, Refusal> {
-        let decimated = Self::decimated(configuration).ok_or(Refusal::Decimators)?;
-        Ok(Self {
-            equaliser: equaliser::design(configuration)?,
-            ..decimated
-        })
+        Self::of(configuration).ok_or(Refusal::Decimators)
     }
 
-    /// The design of a configuration's decimators, with no equaliser; none
-    /// where it cannot be made.
-    fn decimated(configuration: &Configuration) -> Option<Self> {
+    /// [`Design::new`]'s, none where it cannot be made.
+    fn of(configuration: &Configuration) -> Option<Self> {
         let (host, stages) = (configuration.host_rate, configuration.stages);
         let (passband, attenuation) = (configuration.passband_hz, configuration.stopband_db);
-        let kernels = need(configuration.operators, configuration.kernel)?.div_ceil(2);
-        let least = if configuration.kernel.order == 0 {
-            kernels.max(u64::try_from(configuration.reach).ok()?)
-        } else {
-            kernels
-        };
-        let order = u32::from(configuration.kernel.order);
+        let (reach, below) = (u64::try_from(configuration.reach).ok()?, configuration.flush_below);
         if stages == 0 {
             return Some(Self {
                 cascade: Cascade::None,
-                below: configuration.flush_below,
-                latency: least,
-                delay: least,
-                equaliser: None,
-                order,
-                stages,
+                below,
+                latency: reach,
+                delay: reach,
             });
         }
         match configuration.filter {
             Filter::Elliptic => {
                 let cascade = halfband::cascade(host, stages, passband, attenuation)?;
                 let factor = 1_u64.checked_shl(stages)?;
-                let after = least.div_ceil(factor);
+                let after = reach.div_ceil(factor);
                 Some(Self {
                     latency: whole(cascade.whole_delay())?.checked_add(after)?,
                     cascade: Cascade::Elliptic(cascade),
-                    below: configuration.flush_below,
+                    below,
                     delay: after.checked_mul(factor)?,
-                    equaliser: None,
-                    order,
-                    stages,
                 })
             }
             Filter::Windowed => {
                 let cascade = kaiser::cascade(host, stages, passband, attenuation)?;
                 // Σⱼ dⱼ2^(j−1), the delay in engine samples, each dⱼ below 2⁵⁰,
                 // as far as a design's bound reaches (MATH §11.2), and j at
-                // most 63, so that it holds in u128 with the need.
+                // most 63, so that it holds in u128 with the reach.
                 let mut samples: u128 = 0;
                 for (j, stage) in (0_u32..).zip(&cascade.stages) {
                     let half = u128::try_from(stage.taps.len().checked_sub(1)?).ok()?;
                     samples = samples.checked_add(half.checked_shl(j)?)?;
                 }
                 let factor = 1_u128.checked_shl(stages)?;
-                let latency = samples.checked_add(u128::from(least))?.div_ceil(factor);
+                let latency = samples.checked_add(u128::from(reach))?.div_ceil(factor);
                 Some(Self {
                     cascade: Cascade::Windowed(cascade),
-                    below: configuration.flush_below,
+                    below,
                     latency: u64::try_from(latency).ok()?,
                     delay: u64::try_from(latency.checked_mul(factor)? - samples).ok()?,
-                    equaliser: None,
-                    order,
-                    stages,
                 })
             }
         }
@@ -519,7 +482,7 @@ impl Design {
     }
 
     /// sₒᵤₜ, the engine samples by which the output's instant lies before the
-    /// sample's (MATH §10.5), and by which the engine delays a part's sum
+    /// sample's (MATH §10.1), and by which the engine delays a part's sum
     /// before its decimators, so that the output's latency is Nₗₐₜ.
     #[must_use]
     pub const fn delay(&self) -> u64 {
@@ -528,39 +491,13 @@ impl Design {
 
     /// The output's response at t = `turns` cycles per host sample with the
     /// delay that the output's latency takes removed, which the alias metric
-    /// takes (MATH §16.1), as (real, imaginary) parts: the kernels' droop
-    /// sincʳ(t/M), the equaliser's response at t/M where one runs, by
-    /// `droop::response`, and the decimators' Hdec(t)·e^(2πitd), whose product
-    /// is formed in that order, each product rounded once and fused where two
-    /// are summed. At r = 0, with no droop and no equaliser, the decimators'
-    /// alone, as [`Design::decimated_response`] gives it.
-    #[must_use]
-    pub fn response(&self, turns: f64) -> (f64, f64) {
-        let decimated = self.decimated_response(turns);
-        if self.order == 0 {
-            return decimated;
-        }
-        // t/M, exact but in the subnormals.
-        let engine = scaled(turns, -f64::from(self.stages));
-        let one = sinc(engine);
-        let droop = (1..self.order).fold(one, |product, _| product * one);
-        let (re, im) = match &self.equaliser {
-            Some(design) => droop::response(&design.taps.values, engine),
-            None => (1.0, 0.0),
-        };
-        let (a, b) = (droop * re, droop * im);
-        let (c, d) = decimated;
-        (a.mul_add(c, -(b * d)), a.mul_add(d, b * c))
-    }
-
-    /// The decimators' response at t = `turns` cycles per host sample with the
-    /// delay that the output's latency takes removed, Hdec(t)·e^(2πitd), as
-    /// (real, imaginary) parts: d is the elliptic cascade's delay at 0 Hz
+    /// takes (MATH §16.1), the decimators' Hdec(t)·e^(2πitd), as (real,
+    /// imaginary) parts: d is the elliptic cascade's delay at 0 Hz
     /// rounded to a whole host sample, or the windowed cascade's delay; 1 with
     /// no stage. The phase td is taken modulo 1 exactly through a two-product
     /// and rounded once, and each part of the product is fused.
     #[must_use]
-    pub fn decimated_response(&self, turns: f64) -> (f64, f64) {
+    pub fn response(&self, turns: f64) -> (f64, f64) {
         let (h, delay) = match &self.cascade {
             Cascade::None => return (1.0, 0.0),
             Cascade::Elliptic(cascade) => (cascade.response(turns), cascade.whole_delay()),
@@ -573,20 +510,14 @@ impl Design {
     }
 
     /// A bound of the error of [`Design::response`] at t = `turns` (MATH §11.2):
-    /// at the kernels' order 0, where the response is the decimators' alone,
     /// with b the cascade's bound at t, [`halfband::Cascade::bound`] or
     /// [`kaiser::Cascade::bound`], and Ĥ its response as computed, |Ĥ| taken at
     /// most |re| + |im|, the rotation by the delay within χ = 4.61u and the
     /// fused product within p = (2 + u)u: b(1 + χ) + (|Ĥ| + b)χ + p|Ĥ|(1 + χ),
     /// raised by 2⁻⁴⁰ for the bound's own roundings; 0 with no stage, where the
-    /// response is 1 exactly. +∞ where the order is above 0: no bound of the
-    /// kernels' droop and the equaliser's response is kept here, as no render
-    /// takes them, the engine refusing `adaa.order` above 0.
+    /// response is 1 exactly.
     #[must_use]
     pub fn response_bound(&self, turns: f64) -> f64 {
-        if self.order > 0 {
-            return f64::INFINITY;
-        }
         let (h, bound) = match &self.cascade {
             Cascade::None => return 0.0,
             Cascade::Elliptic(cascade) => (cascade.response(turns), cascade.bound(turns)),
@@ -601,18 +532,14 @@ impl Design {
     /// A bound of the size of [`Design::response`]'s derivative in t, |dH/dt| a
     /// turn, at every frequency (MATH §11.2), so that the response at a
     /// frequency rounded by δ lies within δ times it of the response at the
-    /// frequency itself: at the kernels' order 0, the decimators'
+    /// frequency itself: the decimators'
     /// e^(2πitδ)·H(t), δ the delay that the latency takes, has a derivative at
     /// most |H′| + 2π|δ||H|, the cascade's slope and 2π|δ| times its peak,
     /// [`halfband::Cascade::slope`] and 1, or [`kaiser::Cascade::slope`] and
     /// [`kaiser::Cascade::peak`], raised by 2⁻⁴⁰ of itself for the three
-    /// roundings that form it; 0 with no stage, where the response is 1; and
-    /// +∞ where the order is above 0, as [`Design::response_bound`] is.
+    /// roundings that form it; 0 with no stage, where the response is 1.
     #[must_use]
     pub fn response_slope(&self) -> f64 {
-        if self.order > 0 {
-            return f64::INFINITY;
-        }
         let (slope, peak, delay) = match &self.cascade {
             Cascade::None => return 0.0,
             Cascade::Elliptic(cascade) => (cascade.slope(), 1.0, cascade.whole_delay()),
@@ -621,23 +548,6 @@ impl Design {
         let total = (TAU * delay.abs()).mul_add(peak, slope);
         let raised = total.mul_add(MARGIN, total);
         if raised.is_finite() { raised } else { f64::INFINITY }
-    }
-
-    /// The equaliser's design, where one runs (MATH §10.7).
-    #[must_use]
-    pub const fn equalisation(&self) -> Option<&droop::Design> {
-        self.equaliser.as_ref()
-    }
-
-    /// A part's equaliser of this design, at rest, the inputs that it keeps
-    /// set to 0 below `engine.flush_below`, or one that gives each sample as
-    /// it is where none runs; none where its memory cannot be had.
-    #[must_use]
-    pub fn equaliser(&self) -> Option<Equaliser> {
-        match &self.equaliser {
-            None => Some(Equaliser::none()),
-            Some(design) => Equaliser::of(&design.taps.values).map(|built| built.flushing_below(self.below)),
-        }
     }
 
     /// A part's decimators of this design, at rest, flushing their states

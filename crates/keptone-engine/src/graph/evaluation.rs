@@ -6,14 +6,11 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! A voice's operators at an engine sample (docs/MATH.md §1, §8.2, §9, §10):
+//! A voice's operators at an engine sample (docs/MATH.md §1, §8.2, §9):
 //! its graph's strongly connected components in their order of evaluation,
-//! an operator on no loop by its point sample y = g sin 2π(θ + μ) where no
-//! kernel averages it, and a self-loop and a loop through several operators by
-//! the model that `feedback.model` names (§9.6, §9.7); under a kernel of §10,
-//! each component at its own instant (§10.5) and each operator's output
-//! averaged by the kernel ([`Plan::averaged`]); and the sum of the carriers'
-//! outputs.
+//! an operator on no loop by y = g sin 2π(θ + μ), and a self-loop and a loop
+//! through several operators by the model that `feedback.model` names (§9.6,
+//! §9.7); and the sum of the carriers' outputs.
 //!
 //! A sample is evaluated in two steps. [`Plan::integrate`] takes the lags of
 //! the relaxation over the sample, by the laws that held over it, from what
@@ -40,15 +37,13 @@ mod run;
 
 use std::f64::consts::TAU;
 
-use keptone_math::adaa;
 use keptone_math::kapteyn::Table;
 use keptone_math::room::{empty, filled};
 use keptone_math::{MinMax, cos2pi, sin2pi};
 use keptone_model::graph::{Graph, Kind};
 
 use super::Component;
-use super::alignment::{Alignment, Input, Kernel, need};
-use crate::binary64::{count_f64, finite, same};
+use crate::binary64::{count_f64, finite};
 use crate::compile::FeedbackEdge;
 use crate::configuration::{Feedback, FeedbackModel};
 use crate::feedback::{self, Band, Fed, Relaxed};
@@ -92,243 +87,6 @@ pub struct Sampled<'a> {
     pub substeps: &'a [(f64, f64)],
 }
 
-/// What a voice recorded of an operator at an engine sample, as a kernel of
-/// MATH §10 takes it: θ in turns and g at the sample's instant after its
-/// events and before them, the phase's increment over the sample, and θ and g
-/// at the sample's middle with the increment over its first half, which
-/// ADAA-1 takes; and for an operator whose self-loop the band-limited form
-/// may take (§9.5, §10.8), its frequency at the instant and, under ADAA-1, at
-/// the middle. A gain and a frequency after the events are 0 where the voice
-/// does not sound there, and the values before them, the increments and the
-/// middle's are 0 where it did not sound over the sample, so that before a
-/// voice's first note its gain is 0 (§10.9).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Recorded {
-    /// θ and g at the sample's instant after its events.
-    pub after: (f64, f64),
-    /// θ and g there before its events.
-    pub before: (f64, f64),
-    /// The phase's increment over the sample, in turns.
-    pub step: f64,
-    /// θ and g at the sample's middle.
-    pub middle: (f64, f64),
-    /// The phase's increment over the sample's first half, in turns.
-    pub first: f64,
-    /// The operator's frequency at the sample's instant after its events, in
-    /// cycles an engine sample, where the voice recorded it there for the
-    /// band-limited form, its loop gain lying below `feedback.series_beta_max`
-    /// at the graph that the voice recorded it by, and 0 elsewhere.
-    pub frequency: f64,
-    /// Under ADAA-1, its frequency at the sample's middle, recorded alike.
-    pub middle_frequency: f64,
-}
-
-/// The weight that a kernel gives a part of a sample, t the samples from
-/// the sample's start (MATH §10.3, §10.9).
-#[derive(Debug, Clone, Copy)]
-enum Weight {
-    /// ADAA-1's box, 1.
-    Box,
-    /// The tent's later side, 1 − t.
-    Falling,
-    /// Its earlier side, t.
-    Rising,
-}
-
-/// A part of a sample between the jumps inside it (MATH §10.9), on which x
-/// is linear, or, of a self-loop's delay-free solution, Φ.
-#[derive(Debug, Clone, Copy)]
-struct Part {
-    /// Its place among the sample's parts: the jump before it is one less.
-    index: usize,
-    /// The samples from the sample's start to its start.
-    start: f64,
-    /// To its end.
-    end: f64,
-    /// x at its midpoint, in turns, or Θ's for a self-loop's.
-    midpoint: f64,
-    /// x's increment over it, or Θ's for a self-loop's.
-    increment: f64,
-    /// For a self-loop's delay-free solution, β over it: the mean of β at its
-    /// ends, as a sample's side takes it (§10.8). None for any other
-    /// operator.
-    beta: Option<f64>,
-}
-
-impl Part {
-    /// Its integral under a weight, ∫(α + γt) sin 2πx dt over it, from the
-    /// weight at its midpoint and its slope ([`adaa::part`]); or, a
-    /// self-loop's, ∫(α + γt) sin Θ dt, L(wB − γLC/(2π)) with §10.8's B and
-    /// C of its own two Θs ([`adaa::kepler_side`]).
-    fn integral(self, weight: Weight) -> f64 {
-        let length = self.end - self.start;
-        let middle = 0.5_f64.mul_add(length, self.start);
-        let (at, slope) = match weight {
-            Weight::Box => (1.0, 0.0),
-            Weight::Falling => (1.0 - middle, -1.0),
-            Weight::Rising => (middle, 1.0),
-        };
-        match self.beta {
-            None => adaa::part(self.midpoint, self.increment, length, at, slope),
-            Some(beta) => {
-                let (average, slopes) = adaa::kepler_side(self.midpoint, self.increment, beta);
-                finite(length * finite(at * average - slope * length * slopes / TAU))
-            }
-        }
-    }
-}
-
-/// The parts of a window of a sample that the jumps inside it split (MATH
-/// §10.9), x linear on each: the window's start and end each as the samples
-/// from the sample's start and the phase's increment from the sample's start
-/// to it, a whole sample [(0, 0), (1, its increment)]; from x at the window's
-/// start, `start`, the phase's increments to each jump and to the window's
-/// end, and μ's rate over the window, `rate`, in turns a sample, μ taken
-/// linearly in time.
-fn parts(start: f64, window: [(f64, f64); 2], rate: f64, jumps: &[Jump]) -> impl Iterator<Item = Part> + '_ {
-    let [(origin, first), end] = window;
-    (0..=jumps.len()).map(move |index| {
-        let (from, before) = index
-            .checked_sub(1)
-            .map_or((origin, first), |jump| (jumps[jump].at, jumps[jump].step));
-        let (to, after) = jumps.get(index).map_or(end, |jump| (jump.at, jump.step));
-        let increment = finite(finite(after - before) + finite((to - from) * rate));
-        let at_start = finite(finite(start + finite(before - first)) + finite((from - origin) * rate));
-        Part {
-            index,
-            start: from,
-            end: to,
-            midpoint: finite(0.5_f64.mul_add(increment, at_start)),
-            increment,
-            beta: None,
-        }
-    })
-}
-
-/// A window of a sample of a self-loop's delay-free solution as its parts take
-/// it (MATH §10.9): Θ at its start, its ends, Θ's increment from its start to
-/// its end and β at its ends, each on the window's side of a jump there, and
-/// what solves Θ at the jumps inside it.
-#[derive(Debug, Clone, Copy)]
-struct Window {
-    /// Θ at its start, in turns.
-    start: f64,
-    /// Its start and end, each as the samples from the sample's start and
-    /// the phase's increment from there.
-    bounds: [(f64, f64); 2],
-    /// Θ's increment from its start to its end.
-    increment: f64,
-    /// β at its start and at its end.
-    betas: (f64, f64),
-    /// μ at its start, with the feedback edge's term, Θ − Φ.
-    mu: f64,
-    /// μ without the term at its start, and its rate a sample over the
-    /// window, μ's other terms taken linearly in time.
-    outer: (f64, f64),
-    /// κ over the window.
-    kappa: f64,
-    /// β's clamp under `feedback.model = clamp`.
-    clamp: Option<f64>,
-    /// `feedback.max_iterations`.
-    iterations: u64,
-}
-
-/// The parts of a window of a self-loop's sample between the jumps of its
-/// gain inside it (MATH §10.9), in Θ: at each jump, Θ solved anew on either
-/// side, at Φ = θ + μ's other terms there and β = 2πκg of the gain on that
-/// side, as an instant where the gain jumps solves it; each part from Θ at its
-/// start to Θ at its end, each on the part's own side, its β the mean of β
-/// there, as a sample's side takes it (§10.8). Where nothing jumps, the window
-/// is one part.
-fn kepler_parts(window: Window, jumps: &[Jump]) -> impl Iterator<Item = Part> + '_ {
-    let [(origin, first), (end, _)] = window.bounds;
-    // Θ's increment from the window's start to a jump, and β there, on the
-    // side of a gain.
-    let side = move |jump: &Jump, gain: f64| {
-        let outer = finite(window.outer.0 + finite((jump.at - origin) * window.outer.1));
-        let beta = looped_beta(window.kappa, gain, window.clamp);
-        let offset = feedback::solved(jump.turns + outer, beta, window.iterations).offset;
-        let from = finite(finite(jump.step - first) + finite(finite(outer + offset) - window.mu));
-        (from, beta)
-    };
-    (0..=jumps.len()).map(move |index| {
-        let (from, (low, low_beta)) = index.checked_sub(1).map_or((origin, (0.0, window.betas.0)), |jump| {
-            (jumps[jump].at, side(&jumps[jump], jumps[jump].after))
-        });
-        let (to, (high, high_beta)) = jumps
-            .get(index)
-            .map_or((end, (window.increment, window.betas.1)), |jump| {
-                (jump.at, side(jump, jump.before))
-            });
-        let increment = finite(high - low);
-        Part {
-            index,
-            start: from,
-            end: to,
-            midpoint: finite(0.5_f64.mul_add(increment, finite(window.start + low))),
-            increment,
-            beta: Some(f64::midpoint(low_beta, high_beta)),
-        }
-    })
-}
-
-/// The parts of a window of a sample, a plain operator's or a self-loop's.
-enum Split<A, B> {
-    /// x linear on each ([`parts`]).
-    Plain(A),
-    /// In Θ ([`kepler_parts`]).
-    Looped(B),
-}
-
-impl<A: Iterator<Item = Part>, B: Iterator<Item = Part>> Iterator for Split<A, B> {
-    type Item = Part;
-
-    fn next(&mut self) -> Option<Part> {
-        match self {
-            Self::Plain(parts) => parts.next(),
-            Self::Looped(parts) => parts.next(),
-        }
-    }
-}
-
-/// A window's parts between the jumps inside it: a self-loop's in Θ where
-/// `looped` gives its window, another operator's from x at the window's start
-/// as [`parts`] takes them.
-fn split_parts(
-    looped: Option<Window>,
-    start: f64,
-    window: [(f64, f64); 2],
-    rate: f64,
-    jumps: &[Jump],
-) -> Split<impl Iterator<Item = Part> + '_, impl Iterator<Item = Part> + '_> {
-    match looped {
-        Some(looped) => Split::Looped(kepler_parts(looped, jumps)),
-        None => Split::Plain(parts(start, window, rate, jumps)),
-    }
-}
-
-/// A jump of an operator's gain inside an engine sample (MATH §10.9), as a
-/// voice records it, or a boundary of the equal parts into which a sample
-/// whose jumps would make more parts than `osc.max_pieces` is split, at which
-/// the gain is the same on either side: the samples from the sample's start
-/// to it, θ there in turns and the phase's increment from the sample's start
-/// to it, and g just before it and from it on.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Jump {
-    /// The samples from the sample's start to it, in (0, 1).
-    pub at: f64,
-    /// θ there, in turns.
-    pub turns: f64,
-    /// The phase's increment from the sample's start to it, in turns, as the
-    /// walk of a span gives it (MATH §2.5), not reduced: a part's increment
-    /// may pass half a turn.
-    pub step: f64,
-    /// g just before it.
-    pub before: f64,
-    /// g from it on.
-    pub after: f64,
-}
-
 /// What a self-loop's band-limited form takes at an instant (MATH §9.5): the
 /// table of the Kapteyn coefficients, room for an instant's coefficients, and
 /// an operator's frequency there in cycles an engine sample, by its index,
@@ -352,14 +110,13 @@ impl core::fmt::Debug for Series<'_> {
     }
 }
 
-/// What a self-loop's band-limited form takes under a kernel (MATH §10.8):
-/// the table of the Kapteyn coefficients and room for a sample's
-/// coefficients, the table's terms at most; the frequencies come with the
-/// voice's records ([`Recorded`]).
+/// What a self-loop's band-limited form takes for its jets (MATH §9.5, §10.2):
+/// the table of the Kapteyn coefficients and room for an instant's
+/// coefficients, the table's terms at most.
 pub struct Kapteyn<'a> {
     /// The table of the coefficients.
     pub table: &'a Table,
-    /// Room for a sample's coefficients.
+    /// Room for an instant's coefficients.
     pub room: &'a mut [f64],
 }
 
@@ -373,19 +130,15 @@ impl core::fmt::Debug for Kapteyn<'_> {
     }
 }
 
-/// A modulator of an operator: the operator whose output adds to its phase,
-/// whether the edge is its stage's feedback edge, whose term the stage's
-/// model gives, and whether it lies within the operator's component, whose
-/// operators take one another's values at their instant under a kernel (MATH
-/// §10.8).
+/// A modulator of an operator: the operator whose output adds to its phase, and
+/// whether the edge is its stage's feedback edge, whose term the stage's model
+/// gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Modulator {
     /// The operator that modulates.
     from: usize,
     /// Whether the edge is the feedback edge of the stage that it lies in.
     feedback: bool,
-    /// Whether the operator that modulates lies in the same component.
-    inner: bool,
 }
 
 /// A run of one of a plan's flat vectors: its start and its length.
@@ -407,46 +160,6 @@ impl Run {
     }
 }
 
-/// An evaluation of a component under a kernel (MATH §10.5): the component's
-/// stage, its lead, the half engine samples by which its instant follows the
-/// output's, and the inputs of its operators from outside the component, a
-/// run of the plan's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Evaluated {
-    /// The component's stage, by its index.
-    stage: usize,
-    /// Its lead.
-    lead: u64,
-    /// Its operators' inputs from outside the component.
-    inputs: Run,
-}
-
-/// An output that an operator takes from outside its component, or that the
-/// output takes from a carrier (MATH §10.5): the operator that takes it, the
-/// one that gives it, the slot of the evaluation that gives it ([`slot`]),
-/// whether it is that evaluation's average rather than its value at its
-/// instant, and the samples back at which the evaluation gave it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Taken {
-    /// The operator that takes it, the carrier itself for the output.
-    to: usize,
-    /// The operator that gives it.
-    from: usize,
-    /// The slot of the evaluation that gives it.
-    slot: usize,
-    /// Whether it is the average.
-    averaged: bool,
-    /// The samples back at which the evaluation gave it.
-    back: u64,
-}
-
-/// The slot of operator k's evaluation at a lead: 2k at a whole sample's
-/// instant and 2k + 1 at a half sample's, as an operator is evaluated once at
-/// most at each (MATH §10.5).
-fn slot(k: usize, lead: u64) -> usize {
-    2 * k + usize::from(!lead.is_multiple_of(2))
-}
-
 /// A step of a sample's evaluation: one strongly connected component.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Stage {
@@ -463,7 +176,7 @@ enum Stage {
 }
 
 /// What a loop feeds back at an instant, as its voice knows it there (MATH §9.6,
-/// §9.7, §10.10).
+/// §9.7, §10.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Returned {
     /// The relaxation's Y or the recurrence's mean there, or the value from which a
@@ -474,7 +187,7 @@ pub struct Returned {
     pub lagging: Option<bool>,
 }
 
-/// A self-loop's output as a jet by its band-limited form (MATH §9.5, §10.10), from
+/// A self-loop's output as a jet by its band-limited form (MATH §9.5, §10.2), from
 /// that by its delay-free solution, its θ, its g and its β, at the frequency that its
 /// phase moves at, whose logarithm is taken to go on along a line: the value as
 /// [`Plan::output`] takes it.
@@ -491,7 +204,6 @@ fn band_limited(solution: Jet, (phase, gain, beta): (Jet, Jet, Jet), band: &Band
         gain.value,
         beta.value,
         phase.slope,
-        0,
         band,
         series.table,
         series.room,
@@ -563,10 +275,9 @@ struct Loop {
 }
 
 /// What a voice evaluates at each engine sample (MATH §8.2): its graph's
-/// strongly connected components in their order, each operator's modulators,
-/// the carriers and the instants at which the components are evaluated under
-/// its kernel (§10.5), in flat vectors. A copy keeps the room of each vector, so
-/// that a voice's copy holds what [`Plan::room`] took.
+/// strongly connected components in their order, each operator's modulators and
+/// the carriers, in flat vectors. A copy keeps the room of each vector, so that a
+/// voice's copy holds what [`Plan::room`] took.
 #[derive(Debug, PartialEq)]
 pub struct Plan {
     /// The components, in their order of evaluation.
@@ -579,15 +290,6 @@ pub struct Plan {
     runs: Vec<Run>,
     /// The carriers, ascending.
     carriers: Vec<usize>,
-    /// The evaluations under its kernel, in their order, each after those
-    /// that give its inputs (MATH §10.5).
-    evaluations: Vec<Evaluated>,
-    /// Their operators' inputs from outside their components.
-    takes: Vec<Taken>,
-    /// The carriers' outputs that the output takes, ascending.
-    gives: Vec<Taken>,
-    /// The kernel of MATH §10 under which it was planned.
-    kernel: Kernel,
     /// The way of each feedback edge's κ, by the operator that it enters (MATH §9.1): at rest
     /// but where a change of its patch gave a voice's plan another ([`Plan::succeed`]).
     ways: Vec<Way>,
@@ -603,55 +305,21 @@ impl Clone for Plan {
             modulators: copied(&self.modulators, self.modulators.capacity()),
             runs: copied(&self.runs, self.runs.capacity()),
             carriers: copied(&self.carriers, self.carriers.capacity()),
-            evaluations: copied(&self.evaluations, self.evaluations.capacity()),
-            takes: copied(&self.takes, self.takes.capacity()),
-            gives: copied(&self.gives, self.gives.capacity()),
-            kernel: self.kernel,
             ways: copied(&self.ways, self.ways.capacity()),
             length: self.length,
         }
     }
 }
 
-/// No kernel: every operator at the output's instant.
-const POINT: Kernel = Kernel {
-    order: 0,
-    modulators: true,
-};
-
 impl Plan {
-    /// The plan of a graph without a kernel, every operator at the output's
-    /// instant: [`Plan::aligned`] at order 0.
+    /// The plan of a graph, its components in their order of evaluation
+    /// (`super::components`) and its feedback edges with their κ (MATH §9.1): a
+    /// self-loop is a stage of one operator, and a loop through several operators a
+    /// stage where one feedback edge closes it and its other edges leave no loop;
+    /// another loop is silent. A self-loop's edge that is no feedback edge, which no
+    /// algorithm has, is one of κ = 1, a modulation of unit gain.
     #[must_use]
     pub fn new(graph: &Graph, components: &[Component], feedback: &[FeedbackEdge]) -> Self {
-        Self::aligned(graph, components, feedback, POINT, graph.operators())
-    }
-
-    /// The plan of a graph under a kernel, its components in their order of
-    /// evaluation (`super::components`) and its feedback edges with their κ
-    /// (MATH §9.1), for the graphs of `operators` operators that a
-    /// configuration takes (`graph.operators`): a self-loop is a stage of one
-    /// operator, and a loop through several operators a stage where one
-    /// feedback edge closes it and its other edges leave no loop; another loop
-    /// is silent. A self-loop's edge that is no feedback edge, which no
-    /// algorithm has, is one of κ = 1, a modulation of unit gain.
-    ///
-    /// Its evaluations are the graph's alignment's ([`Alignment`]), taken with
-    /// the output at the [`need`] of every graph of that many operators, so
-    /// that a lead, the half engine samples by which an evaluation's instant
-    /// follows the output's, does not depend on sₒᵤₜ, which is at least that
-    /// need (MATH §10.5): a component is evaluated once at the latest of its
-    /// instants that lie whole samples apart and once more where it is needed
-    /// half a sample from them, and an operator that takes an output that an
-    /// evaluation gave samples before reads it from the memory's history.
-    #[must_use]
-    pub fn aligned(
-        graph: &Graph,
-        components: &[Component],
-        feedback: &[FeedbackEdge],
-        kernel: Kernel,
-        operators: usize,
-    ) -> Self {
         let kappa = |from: usize, to: usize| {
             feedback
                 .iter()
@@ -695,17 +363,7 @@ impl Plan {
                 },
             });
         }
-        // Each operator's component, whose operators take one another's values
-        // at their instant under a kernel.
         let count = graph.operators();
-        let mut component_of = vec![usize::MAX; count];
-        for (index, component) in components.iter().enumerate() {
-            for &k in component.operators() {
-                if let Some(slot) = component_of.get_mut(k) {
-                    *slot = index;
-                }
-            }
-        }
         let mut modulators = Vec::new();
         let mut runs = Vec::with_capacity(count);
         for k in 0..count {
@@ -713,14 +371,12 @@ impl Plan {
             modulators.extend(graph.edges_to(k).iter().map(|edge| Modulator {
                 from: edge.from,
                 feedback: closing.contains(&(edge.from, edge.to)),
-                inner: component_of.get(edge.from) == component_of.get(k),
             }));
             runs.push(Run {
                 start,
                 len: modulators.len() - start,
             });
         }
-        let (evaluations, takes, gives) = evaluated(graph, components, kernel, need(operators.max(count), kernel));
         let mut ways = vec![Way::still(0.0); count];
         for stage in &stages {
             if let Stage::Feedback(stage) = stage
@@ -735,10 +391,6 @@ impl Plan {
             modulators,
             runs,
             carriers: graph.carriers().to_vec(),
-            evaluations,
-            takes,
-            gives,
-            kernel,
             ways,
             length: 0.0,
         }
@@ -758,11 +410,6 @@ impl Plan {
         plan.modulators = empty(edges)?;
         plan.runs = empty(operators)?;
         plan.carriers = empty(operators)?;
-        // An alignment evaluates a component twice at most, and each takes
-        // the edges into it from outside it.
-        plan.evaluations = empty(operators.checked_mul(2)?)?;
-        plan.takes = empty(edges.checked_mul(2)?)?;
-        plan.gives = empty(operators)?;
         plan.ways = empty(operators)?;
         Some(plan)
     }
@@ -775,10 +422,6 @@ impl Plan {
             modulators: Vec::new(),
             runs: Vec::new(),
             carriers: Vec::new(),
-            evaluations: Vec::new(),
-            takes: Vec::new(),
-            gives: Vec::new(),
-            kernel: POINT,
             ways: Vec::new(),
             length: 0.0,
         }
@@ -793,9 +436,6 @@ impl Plan {
             && other.modulators.len() <= self.modulators.capacity()
             && other.runs.len() <= self.runs.capacity()
             && other.carriers.len() <= self.carriers.capacity()
-            && other.evaluations.len() <= self.evaluations.capacity()
-            && other.takes.len() <= self.takes.capacity()
-            && other.gives.len() <= self.gives.capacity()
             && other.ways.len() <= self.ways.capacity()
     }
 
@@ -807,10 +447,6 @@ impl Plan {
             modulators,
             runs,
             carriers,
-            evaluations,
-            takes,
-            gives,
-            kernel,
             ways,
             length,
         } = self;
@@ -819,10 +455,6 @@ impl Plan {
         modulators.clear();
         runs.clear();
         carriers.clear();
-        evaluations.clear();
-        takes.clear();
-        gives.clear();
-        *kernel = POINT;
         ways.clear();
         *length = 0.0;
     }
@@ -851,13 +483,6 @@ impl Plan {
         self.runs.extend_from_slice(&other.runs);
         self.carriers.clear();
         self.carriers.extend_from_slice(&other.carriers);
-        self.evaluations.clear();
-        self.evaluations.extend_from_slice(&other.evaluations);
-        self.takes.clear();
-        self.takes.extend_from_slice(&other.takes);
-        self.gives.clear();
-        self.gives.extend_from_slice(&other.gives);
-        self.kernel = other.kernel;
     }
 
     /// Copies the ways of another plan's κ into its own room, which holds them.
@@ -963,47 +588,6 @@ impl Plan {
     #[must_use]
     pub fn carriers(&self) -> &[usize] {
         &self.carriers
-    }
-
-    /// The kernel under which it was planned.
-    #[must_use]
-    pub const fn kernel(&self) -> Kernel {
-        self.kernel
-    }
-
-    /// The greatest of its evaluations' leads, the half engine samples by
-    /// which their instants follow the output's (MATH §10.5), which the
-    /// records that a voice keeps reach.
-    #[must_use]
-    pub fn reach(&self) -> u64 {
-        self.evaluations
-            .iter()
-            .map(|evaluation| evaluation.lead)
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// A stage's operators.
-    fn members_of<'s>(&'s self, stage: &'s Stage) -> &'s [usize] {
-        match stage {
-            Stage::Operator(k) => core::slice::from_ref(k),
-            Stage::Feedback(stage) => self.order(stage),
-            Stage::Silent(operators) => operators.of(&self.members),
-        }
-    }
-
-    /// The lead of operator k's evaluation in a slot's class, 0 at whole
-    /// samples' instants and 1 at half samples', none where it has none.
-    fn lead_of(&self, k: usize, class: usize) -> Option<u64> {
-        self.evaluations
-            .iter()
-            .filter(|evaluation| slot(k, evaluation.lead) == 2 * k + class)
-            .find(|evaluation| {
-                self.stages
-                    .get(evaluation.stage)
-                    .is_some_and(|stage| self.members_of(stage).contains(&k))
-            })
-            .map(|evaluation| evaluation.lead)
     }
 
     /// A feedback stage's operators in their order of evaluation.
@@ -1279,7 +863,7 @@ impl Plan {
     }
 
     /// Each feedback stage's Y at an instant inside the sample that `sampled`
-    /// records, so many samples into it, for the jets there (MATH §9.6, §10.10): by
+    /// records, so many samples into it, for the jets there (MATH §9.6, §10.2): by
     /// the substeps that [`Plan::integrate`] takes up to the last that ends at or
     /// before the instant, from the one up to which an earlier instant took them,
     /// and by one from there to the instant, at the operators' θ and g just before
@@ -1426,7 +1010,7 @@ impl Plan {
                 }
                 Stage::Feedback(stage) => {
                     let stage = self.stage_at(stage, at);
-                    self.feedback(&stage, memory, &values, settings, &mut series, outputs, &[]);
+                    self.feedback(&stage, memory, &values, settings, &mut series, outputs);
                 }
             }
         }
@@ -1436,11 +1020,11 @@ impl Plan {
     }
 
     /// The operators' outputs and the carriers' sum at an instant as jets, on
-    /// one side of it (MATH §10.10), each operator's θ and g as jets by `values`:
+    /// one side of it (MATH §10.2), each operator's θ and g as jets by `values`:
     /// y = g·sin 2π(θ + μ), μ the sum of its modulators' outputs, into
     /// `outputs` by the operators' indices, the components in their order;
     /// a silent component's operators 0, and a feedback component's as its loop
-    /// gives them (MATH §10.10) from what it feeds back there, `returned` by the
+    /// gives them (MATH §10.2) from what it feeds back there, `returned` by the
     /// operator that its feedback edge enters, under the feedback's settings
     /// at an engine rate, with the band-limited form's table where it is given
     /// (§9.5), `room` the working room of its solution. The sum takes each carrier's
@@ -1526,7 +1110,7 @@ impl Plan {
     }
 
     /// A feedback stage's operators' outputs as jets on a side of an instant
-    /// (MATH §10.10), into `outputs`, those of its modulators outside it there
+    /// (MATH §10.2), into `outputs`, those of its modulators outside it there
     /// already: its loop's value as [`Plan::output`] takes it, and its
     /// derivatives by its model there.
     ///
@@ -1681,698 +1265,9 @@ impl Plan {
         Some(falls * finite(stage.kappa * (clamp / magnitude)))
     }
 
-    /// The operators' outputs, into `outputs` by their indices, and the
-    /// carriers' sum at the output's instant under the plan's kernel of order
-    /// 1 or 2 (MATH §10): each component at its own instant, which follows the
-    /// output's by its lead (§10.5), the components in their order, each
-    /// operator's x = θ + μ there (§10.1) and its output averaged by the kernel
-    /// about the instant that the lead stamps, the carriers' the output's, and
-    /// its value g sin 2πx at its instant, which the operators of its component
-    /// and, under `adaa.modulators = false`, those that it modulates take.
-    /// `recorded(k, j)` gives what the voice recorded of operator k at the
-    /// j-th engine sample after the output's instant, `at`, 0 for the output's own,
-    /// as far as [`Plan::reach`] goes. An operator on no path to the output,
-    /// which no evaluation takes, gives 0. Where the memory or `outputs` holds
-    /// fewer operators than the plan, nothing is written and the sum is 0.
-    ///
-    /// ADAA-2 takes the tent of §10.3 from two samples' sides: the side of the
-    /// sample that ends at the operator's instant, from x at its start, the
-    /// value after the events there, with its increment, the phase's over the
-    /// sample and μ's difference (§10.1), and the side that the operator's last
-    /// evaluation took; each times the gain at the centre, the instant between
-    /// them, from its own side (§10.9), before the events there for the earlier
-    /// and after them for the later, so that a phase that a key-on resets, a
-    /// gain that it starts and a voice's first note, before which the gain is
-    /// 0, are averaged as they jump. ADAA-1 at a whole sample's instant takes
-    /// its sample's box (§10.2) times the gain at the sample's middle; at a
-    /// half sample's, the box from x at the last evaluation's instant to x at
-    /// its own: one part where nothing jumps at the sample's instant between
-    /// them, its gain the one there, and two halves where something does,
-    /// §10.9's parts, the phases on their own sides and μ linear, each times
-    /// the gain there from its own side. A sample whose gain jumps inside it,
-    /// as `jumps(k, j)` gives the voice's record of the jumps ([`Jump`]), is
-    /// split there into parts, at a whole sample's instant and at a half
-    /// sample's alike, each part times the gain at its instant nearest the
-    /// kernel's centre from its own side (§10.9), the tent's earlier side as
-    /// its sample was split when it was the later: x linear on each part, or,
-    /// of a self-loop's delay-free solution, Φ, Θ solved anew on either side of
-    /// each jump and each part's β the mean of β at its ends. A component at
-    /// κ = 0 gives its operators' plain outputs averaged (§10.8); one at
-    /// another κ is solved at its instant by its model, as [`Plan::output`]
-    /// solves it, and each of its operators averaged on its solved phase, the
-    /// solution's term in μ, a self-loop's delay-free solution in Θ by §10.8's
-    /// sides, Θ at a sample's end before its events solved anew where θ, g or
-    /// κ jump there, and β the mean of β at the sample's ends. Where `series` gives the table, such a
-    /// self-loop that nothing else modulates takes §9.5's band-limited form:
-    /// its value at its instant, where an operator takes that value, and its
-    /// average, where an operator or the output takes that, the series weighted
-    /// by the kernel's response at the stamp (MATH §10.8), the frequencies
-    /// those that the voice recorded ([`Recorded`]). An operator whose kernel
-    /// restarts ([`Memory::restart`]) takes its x held still before its
-    /// instant, so that its first average is its value there times the gain at
-    /// the centre, and an output that an evaluation takes of it from samples
-    /// before the restart is that first one (§10.9).
-    pub fn averaged<'j>(
-        &self,
-        memory: &mut Memory,
-        (output_at, recorded): (Instant, impl Fn(usize, u64) -> Recorded),
-        jumps: impl Fn(usize, u64) -> &'j [Jump],
-        settings: &Feedback,
-        mut series: Option<Kapteyn<'_>>,
-        outputs: &mut [f64],
-    ) -> f64 {
-        let count = self.operators();
-        if !memory.holds(count) || outputs.len() < count {
-            return 0.0;
-        }
-        // An operator on no path to the output has no instant and gives
-        // nothing (MATH §10.5).
-        outputs[..count].fill(0.0);
-        for evaluation in &self.evaluations {
-            let Some(stage) = self.stages.get(evaluation.stage) else {
-                continue;
-            };
-            let lead = evaluation.lead;
-            match stage {
-                Stage::Operator(k) => self.average(*k, evaluation, memory, (&recorded, &jumps), outputs, None, None),
-                Stage::Feedback(stage) if self.way(stage).is_zero() => {
-                    for &k in self.order(stage) {
-                        self.average(k, evaluation, memory, (&recorded, &jumps), outputs, None, None);
-                    }
-                }
-                Stage::Feedback(stage) => {
-                    // The stage at its evaluation's instant, its κ held there over the
-                    // sample after it.
-                    let instant = output_at.after(count_f64(lead) / 2.0).unwrap_or(output_at);
-                    let stage = &self.stage_at(stage, instant);
-                    let at = |k: usize| {
-                        let values = recorded(k, lead.div_ceil(2));
-                        if lead.is_multiple_of(2) {
-                            values.after
-                        } else {
-                            values.middle
-                        }
-                    };
-                    // A self-loop's value at its instant is §9.5's form where
-                    // an operator takes it, at the frequency recorded there.
-                    let frequency = |k: usize| {
-                        let values = recorded(k, lead.div_ceil(2));
-                        if lead.is_multiple_of(2) {
-                            values.frequency
-                        } else {
-                            values.middle_frequency
-                        }
-                    };
-                    let mut instant = series
-                        .as_mut()
-                        .filter(|_| self.taken_as(stage.to, false))
-                        .map(|kapteyn| Series {
-                            table: kapteyn.table,
-                            room: &mut *kapteyn.room,
-                            frequency: &frequency,
-                        });
-                    let inputs = evaluation.inputs.of(&self.takes);
-                    let solution = self.feedback(stage, memory, &at, settings, &mut instant, outputs, inputs);
-                    let clamp = (settings.model == FeedbackModel::Clamp).then_some(settings.beta_clamp);
-                    let single = stage.order.len == 1;
-                    for &k in self.order(stage) {
-                        let fed = Feeding {
-                            term: solution.term,
-                            point: outputs[k],
-                            looped: (single && k == stage.to).then_some(Looped {
-                                kappa: stage.kappa,
-                                band: settings.band,
-                                clamp,
-                                iterations: settings.max_iterations,
-                                delayless: solution.delayless,
-                            }),
-                        };
-                        self.average(
-                            k,
-                            evaluation,
-                            memory,
-                            (&recorded, &jumps),
-                            outputs,
-                            Some(fed),
-                            series.as_mut(),
-                        );
-                    }
-                }
-                Stage::Silent(operators) => {
-                    for &k in operators.of(&self.members) {
-                        outputs[k] = 0.0;
-                        memory.give(slot(k, lead), 0.0, 0.0);
-                    }
-                }
-            }
-        }
-        let sum = self
-            .gives
-            .iter()
-            .fold(0.0, |sum, given| finite(sum + memory.taken(given)));
-        memory.pass = memory.pass.wrapping_add(1);
-        sum
-    }
-
-    /// Operator k's average by the kernel at an evaluation, into `outputs`,
-    /// and with its value at the evaluation's instant into the memory's
-    /// history (see [`Plan::averaged`]). Its μ adds its modulators' outputs in
-    /// their ascending order: for one outside its component the output that
-    /// the evaluation takes, the average or the value that the alignment says,
-    /// given at the present sample or samples before, and for one within it
-    /// its value at the instant; its feedback edge's term is 0 at κ = 0 and
-    /// otherwise what its stage's solution gives (`fed`, MATH §10.8), so that
-    /// x = θ + μ is the stage's solved phase, and its value then the stage's
-    /// output. A self-loop's delay-free solution takes §10.8's sides in Θ,
-    /// every other operator §10.3's; and where `series` gives the table, its
-    /// average is §10.8's band-limited form where that stands ([`Plan::banded`]).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "an operator's average takes all that it depends on"
-    )]
-    fn average<'j>(
-        &self,
-        k: usize,
-        evaluation: &Evaluated,
-        memory: &mut Memory,
-        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> &'j [Jump]),
-        outputs: &mut [f64],
-        fed: Option<Feeding>,
-        series: Option<&mut Kapteyn<'_>>,
-    ) {
-        let lead = evaluation.lead;
-        let own = slot(k, lead);
-        let inputs = evaluation.inputs.of(&self.takes);
-        let class = own - 2 * k;
-        let mu = self.mu(k, inputs, memory, class, fed.map_or(0.0, |fed| fed.term));
-        let restart = core::mem::replace(&mut memory.restart[own], false);
-        let now = recorded(k, lead.div_ceil(2));
-        let values = if lead.is_multiple_of(2) { now.after } else { now.middle };
-        let turns = values.0 + mu;
-        let x = reduced(turns);
-        let point = fed.map_or_else(|| finite(values.1 * sin2pi(turns)), |fed| fed.point);
-        // A self-loop's β at the instant, its κ and μ without its feedback
-        // edge's term, which the ends of its sides solved anew take (§10.8).
-        let looped = fed.and_then(|fed| fed.looped).map(|looped| Kept {
-            looped,
-            beta: looped_beta(looped.kappa, values.1, looped.clamp),
-            outer: self.mu(k, inputs, memory, class, 0.0),
-        });
-        let taking = Taking {
-            k,
-            own,
-            class,
-            inputs,
-            mu,
-            x,
-            restart,
-            looped: looped.filter(|kept| kept.looped.delayless),
-        };
-        let averaged = if lead.is_multiple_of(2) {
-            self.whole(&taking, memory, (recorded, jumps), lead / 2)
-        } else {
-            Self::half(&taking, memory, (recorded, jumps), lead.div_ceil(2))
-        };
-        let averaged = match (series, taking.looped) {
-            (Some(kapteyn), Some(kept)) => {
-                self.banded(&taking, &kept, memory, (recorded, jumps), lead, averaged, kapteyn)
-            }
-            _ => averaged,
-        };
-        outputs[k] = averaged;
-        if restart {
-            memory.hold(own, averaged, point);
-        } else {
-            memory.give(own, averaged, point);
-        }
-        memory.start[own] = x;
-        memory.mu[own] = mu;
-        if let Some(kept) = looped {
-            // Whether nothing jumped at a whole sample's instant, the centre of
-            // the next evaluation's tent (§10.8).
-            memory.steady[own] = !restart
-                && lead.is_multiple_of(2)
-                && same(now.before.0, now.after.0)
-                && same(now.before.1, now.after.1)
-                && same(memory.kappa[own], kept.looped.kappa);
-            memory.beta[own] = kept.beta;
-            memory.kappa[own] = kept.looped.kappa;
-            memory.outer[own] = kept.outer;
-        }
-    }
-
-    /// A self-loop's average under the kernel by §10.8's band-limited form,
-    /// from the average of its point form, `averaged`, which stands for it
-    /// where another operator modulates it, where no operator nor the output
-    /// takes its average, and where the kernel's support holds a jump (MATH
-    /// §10.8): where the kernel restarts (§10.9); where θ, g or κ jump at the
-    /// stamp, Dᵣ before the instant, which is the last evaluation's instant
-    /// under ADAA-2 and the sample's instant between the box's ends at ADAA-1's
-    /// half samples, ADAA-1's box at a whole sample's instant holding no
-    /// instant of events; and where the voice recorded a jump of its gain
-    /// inside a sample of the support, `jumps(k, j)`, under ADAA-2 in either of
-    /// the tent's samples, under ADAA-1 in the box's sample or in either of its
-    /// halves. Elsewhere it is the series weighted by the kernel's response at
-    /// the stamp, [`feedback::band_limited`] from θ, g and the frequency that
-    /// the voice recorded there, ADAA-1's at a whole sample's instant at the
-    /// sample's middle, and β there from the κ that held over the sample,
-    /// blended with `averaged`, which a frequency of 0 gives.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the form takes the operator's evaluation, its memory and its records"
-    )]
-    fn banded<'j>(
-        &self,
-        taking: &Taking<'_>,
-        kept: &Kept,
-        memory: &Memory,
-        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> &'j [Jump]),
-        lead: u64,
-        averaged: f64,
-        kapteyn: &mut Kapteyn<'_>,
-    ) -> f64 {
-        let (k, own) = (taking.k, taking.own);
-        if taking.restart || !self.unmodulated(k) || !self.taken_as(k, true) {
-            return averaged;
-        }
-        let j = lead.div_ceil(2);
-        let inside = if self.kernel.order >= 2 {
-            !jumps(k, j.saturating_sub(1)).is_empty() || !jumps(k, j).is_empty()
-        } else if lead.is_multiple_of(2) {
-            !jumps(k, j).is_empty()
-        } else {
-            jumps(k, j.saturating_sub(1)).iter().any(|jump| jump.at > 0.5)
-                || jumps(k, j).iter().any(|jump| jump.at < 0.5)
-        };
-        if inside {
-            return averaged;
-        }
-        let kappa = memory.kappa[own];
-        let stamp = if self.kernel.order >= 2 {
-            memory.steady[own].then(|| {
-                let centre = recorded(k, j.saturating_sub(1));
-                (centre.after, centre.frequency)
-            })
-        } else if lead.is_multiple_of(2) {
-            let now = recorded(k, j);
-            Some((now.middle, now.middle_frequency))
-        } else {
-            let between = recorded(k, j.saturating_sub(1));
-            let still = same(between.before.0, between.after.0)
-                && same(between.before.1, between.after.1)
-                && same(kappa, kept.looped.kappa);
-            still.then_some((between.after, between.frequency))
-        };
-        let Some(((phase, gain), frequency)) = stamp else {
-            return averaged;
-        };
-        let looped = kept.looped;
-        feedback::band_limited(
-            averaged,
-            phase,
-            gain,
-            looped_beta(kappa, gain, looped.clamp),
-            frequency,
-            self.kernel.order,
-            &looped.band,
-            kapteyn.table,
-            kapteyn.room,
-        )
-    }
-
-    /// Whether an evaluation or the output takes operator k's average, or,
-    /// where `average` is false, its value at its instant (MATH §10.5).
-    fn taken_as(&self, k: usize, average: bool) -> bool {
-        self.takes
-            .iter()
-            .chain(&self.gives)
-            .any(|taken| taken.from == k && taken.averaged == average)
-    }
-
-    /// μ of operator k at an evaluation (see [`Plan::average`]), its feedback
-    /// edge's term `term`.
-    fn mu(&self, k: usize, inputs: &[Taken], memory: &Memory, class: usize, term: f64) -> f64 {
-        self.modulators_of(k).iter().fold(0.0, |sum, modulator| {
-            let term = if modulator.feedback {
-                term
-            } else if modulator.inner {
-                memory.points[2 * modulator.from + class]
-            } else {
-                inputs
-                    .iter()
-                    .find(|input| input.to == k && input.from == modulator.from)
-                    .map_or(0.0, |input| memory.taken(input))
-            };
-            finite(sum + term)
-        })
-    }
-
-    /// An operator's average at a whole sample's instant (see
-    /// [`Plan::average`]), the j-th after the output's: ADAA-2 the tent of
-    /// §10.3 from two samples' sides, the side of the sample that ends at the
-    /// instant from x at its start, the value after the events there, with its
-    /// increment, the phase's over the sample and μ's difference (§10.1), and
-    /// the side that the operator's last evaluation took, each times the gain
-    /// at the centre, the instant between them, from its own side (§10.9), so
-    /// that a phase that a key-on resets, a gain that it starts and a voice's
-    /// first note, before which the gain is 0, are averaged as they jump;
-    /// ADAA-1 its sample's box (§10.2) times the gain at the sample's middle.
-    /// A self-loop's delay-free solution takes §10.8's side of the sample, Θ at
-    /// its end before the events there, the solution at the instant's or,
-    /// where θ, g or κ jump at the instant, solved anew there, and β the mean
-    /// of β at its start and that end. A sample whose gain jumps inside it is
-    /// split there into parts (§10.9), each times the gain at its instant
-    /// nearest the kernel's centre from its own side: x linear on each, or, a
-    /// self-loop's, Φ, in Θ ([`kepler_parts`]).
-    fn whole<'j>(
-        &self,
-        taking: &Taking<'_>,
-        memory: &mut Memory,
-        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> &'j [Jump]),
-        j: u64,
-    ) -> f64 {
-        let (own, x) = (taking.own, taking.x);
-        let now = recorded(taking.k, j);
-        let (start, delta) = if taking.restart {
-            (x, 0.0)
-        } else {
-            (memory.start[own], finite(now.step + finite(taking.mu - memory.mu[own])))
-        };
-        // A self-loop's delay-free solution: the sample as a window in Θ.
-        let looped = taking
-            .looped
-            .filter(|_| !taking.restart)
-            .map(|kept| self.looped_window(taking, &kept, memory, &now, (start, delta)));
-        let side = match looped {
-            Some(window) => adaa::kepler_side(
-                0.5_f64.mul_add(window.increment, start),
-                window.increment,
-                f64::midpoint(window.betas.0, window.betas.1),
-            ),
-            None => adaa::side(0.5_f64.mul_add(delta, start), delta),
-        };
-        // A sample whose gain jumps inside it, split there (MATH §10.9); a
-        // restarted kernel's x held still is not.
-        let parted = if taking.restart { &[] } else { jumps(taking.k, j) };
-        let rise = finite(taking.mu - memory.mu[own]);
-        if self.kernel.order >= 2 {
-            let centre = recorded(taking.k, j.saturating_sub(1));
-            let earlier = if taking.restart { side } else { memory.side[own] };
-            let split = memory.split[own] && !taking.restart;
-            memory.side[own] = side;
-            let (before, after) = (centre.before.1, centre.after.1);
-            let average = if parted.is_empty() && !split {
-                if same(before, after) {
-                    finite(after * adaa::tent(side, earlier))
-                } else {
-                    let early = finite(before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU));
-                    finite(early + finite(after * 0.5_f64.mul_add(side.0, side.1 / TAU)))
-                }
-            } else {
-                // The earlier side as its sample left it, its last part times
-                // the gain at the centre before its events, and the later's
-                // parts, its first times the gain at the centre after them and
-                // each other times the gain at its jump from its own side.
-                let early = if split {
-                    finite(memory.partial[own] + finite(before * memory.last[own]))
-                } else {
-                    finite(before * 0.5_f64.mul_add(earlier.0, -earlier.1 / TAU))
-                };
-                let late = if parted.is_empty() {
-                    finite(after * 0.5_f64.mul_add(side.0, side.1 / TAU))
-                } else {
-                    split_parts(looped, start, [(0.0, 0.0), (1.0, now.step)], rise, parted).fold(0.0, |sum, part| {
-                        let gain = part.index.checked_sub(1).map_or(after, |jump| parted[jump].after);
-                        finite(sum + finite(gain * part.integral(Weight::Falling)))
-                    })
-                };
-                finite(early + late)
-            };
-            // The sample's parts as the next evaluation's earlier side, each
-            // but the last times the gain at the jump that ends it.
-            memory.split[own] = !parted.is_empty();
-            if !parted.is_empty() {
-                let (mut partial, mut last) = (0.0, 0.0);
-                for part in split_parts(looped, start, [(0.0, 0.0), (1.0, now.step)], rise, parted) {
-                    let integral = part.integral(Weight::Rising);
-                    match parted.get(part.index) {
-                        Some(jump) => partial = finite(partial + finite(jump.before * integral)),
-                        None => last = integral,
-                    }
-                }
-                memory.partial[own] = partial;
-                memory.last[own] = last;
-            }
-            average
-        } else if parted.is_empty() {
-            if looped.is_some() {
-                finite(now.middle.1 * side.0)
-            } else {
-                finite(now.middle.1 * adaa::first_order(start, delta))
-            }
-        } else {
-            // ADAA-1's box: each part times the gain at its instant nearest the
-            // sample's middle, its end's jump before it, its start's after it,
-            // or the middle's in the part that holds it.
-            split_parts(looped, start, [(0.0, 0.0), (1.0, now.step)], rise, parted).fold(0.0, |sum, part| {
-                let gain = if part.end <= 0.5 {
-                    parted[part.index].before
-                } else if part.start >= 0.5 {
-                    parted[part.index - 1].after
-                } else {
-                    now.middle.1
-                };
-                finite(sum + finite(gain * part.integral(Weight::Box)))
-            })
-        }
-    }
-
-    /// A self-loop's sample as a window in Θ (see [`Plan::whole`]): from Θ at
-    /// its start, `start`, x there, to Θ at its end before the events there,
-    /// the solution at the instant, `delta` past `start`, or, where θ, g or κ
-    /// jump at the instant, solved anew before them; β at its ends.
-    fn looped_window(
-        &self,
-        taking: &Taking<'_>,
-        kept: &Kept,
-        memory: &Memory,
-        now: &Recorded,
-        (start, delta): (f64, f64),
-    ) -> Window {
-        let own = taking.own;
-        let kappa = memory.kappa[own];
-        let still = same(now.before.0, now.after.0) && same(now.before.1, now.after.1);
-        let (increment, end) = if still && same(kappa, kept.looped.kappa) {
-            (delta, kept.beta)
-        } else {
-            let end = looped_beta(kappa, now.before.1, kept.looped.clamp);
-            let solved = feedback::solved(now.before.0 + kept.outer, end, kept.looped.iterations);
-            let mu = self.mu(taking.k, taking.inputs, memory, taking.class, solved.offset);
-            (finite(now.step + finite(mu - memory.mu[own])), end)
-        };
-        Window {
-            start,
-            bounds: [(0.0, 0.0), (1.0, now.step)],
-            increment,
-            betas: (memory.beta[own], end),
-            mu: memory.mu[own],
-            outer: (memory.outer[own], finite(kept.outer - memory.outer[own])),
-            kappa,
-            clamp: kept.looped.clamp,
-            iterations: kept.looped.iterations,
-        }
-    }
-
-    /// An operator's average at a half sample's instant, the middle of the
-    /// j-th sample after the output's instant (see [`Plan::average`]): ADAA-1's
-    /// box from x at the last evaluation's instant to x at its own, one part
-    /// where nothing jumps at the sample's instant between them, its gain the
-    /// one there, and two halves where something does, §10.9's parts, the
-    /// phases on their own sides and μ linear, each times the gain there from
-    /// its own side. A plain operator's halves are split at the jumps of its
-    /// gain inside them, the second half of the sample before and the first
-    /// of its own, as `jumps(k, j)` gives the voice's record of them, x linear
-    /// on each part and each part times the gain at its instant nearest the
-    /// sample's instant between the halves from its own side (§10.9). A
-    /// self-loop's delay-free solution takes §10.8's box in Θ, Θ at the
-    /// instant solved anew on each side of a jump there, β of each part the
-    /// mean of β at its ends, its halves split alike at the jumps inside them
-    /// ([`Plan::looped_halves`]). A restarted kernel takes x held still.
-    fn half<'j>(
-        taking: &Taking<'_>,
-        memory: &Memory,
-        (recorded, jumps): (&impl Fn(usize, u64) -> Recorded, &impl Fn(usize, u64) -> &'j [Jump]),
-        j: u64,
-    ) -> f64 {
-        let (own, x, mu) = (taking.own, taking.x, taking.mu);
-        let (now, previous) = (recorded(taking.k, j), recorded(taking.k, j.saturating_sub(1)));
-        let (before, after) = (previous.before, previous.after);
-        if taking.restart {
-            let value = sin2pi(x);
-            return if same(before.1, after.1) {
-                finite(after.1 * value)
-            } else {
-                finite(finite(0.5 * before.1 * value) + finite(0.5 * after.1 * value))
-            };
-        }
-        let start = memory.start[own];
-        // The second half of the sample before, which the box takes from x at
-        // the last evaluation's instant to the sample's.
-        let second = finite(previous.step - previous.first);
-        let increment = |step: f64| finite(step + finite(mu - memory.mu[own]));
-        let still = same(before.0, after.0) && same(before.1, after.1);
-        // The jumps inside the box: after the middle of the sample before, and
-        // before the middle of its own sample.
-        let (earlier, later) = (jumps(taking.k, j.saturating_sub(1)), jumps(taking.k, j));
-        let (early, late) = (
-            &earlier[earlier.partition_point(|jump| jump.at <= 0.5)..],
-            &later[..later.partition_point(|jump| jump.at < 0.5)],
-        );
-        let parted = !early.is_empty() || !late.is_empty();
-        // A jump at the box's end, the middle of its own sample, where a
-        // self-loop's Θ on the box's side is solved anew.
-        let ending = later.get(late.len()).filter(|jump| jump.at <= 0.5);
-        match taking.looped {
-            Some(kept) if still && same(memory.kappa[own], kept.looped.kappa) && !parted && ending.is_none() => {
-                let delta = increment(finite(second + now.first));
-                let beta = f64::midpoint(memory.beta[own], kept.beta);
-                finite(after.1 * adaa::kepler_side(0.5_f64.mul_add(delta, start), delta, beta).0)
-            }
-            Some(kept) => Self::looped_halves(taking, &kept, memory, (&previous, &now), (early, late), ending),
-            None if still && !parted => {
-                finite(after.1 * adaa::first_order(start, increment(finite(second + now.first))))
-            }
-            None if parted => {
-                // Each half's parts, each times the gain at its instant nearest
-                // the sample's instant between the halves from its own side:
-                // before it, the gain just before the jump that ends the part,
-                // or before the instant's events; after it, the gain from the
-                // jump that starts the part, or after the events.
-                let middle = f64::midpoint(memory.mu[own], mu);
-                let joined = reduced(after.0 + middle);
-                let window = [(0.5, previous.first), (1.0, previous.step)];
-                let rate = finite(2.0 * finite(middle - memory.mu[own]));
-                let a = parts(start, window, rate, early).fold(0.0, |sum, part| {
-                    let gain = early.get(part.index).map_or(before.1, |jump| jump.before);
-                    finite(sum + finite(gain * part.integral(Weight::Box)))
-                });
-                let rate = finite(2.0 * finite(mu - middle));
-                let b = parts(joined, [(0.0, 0.0), (0.5, now.first)], rate, late).fold(0.0, |sum, part| {
-                    let gain = part.index.checked_sub(1).map_or(after.1, |jump| late[jump].after);
-                    finite(sum + finite(gain * part.integral(Weight::Box)))
-                });
-                finite(a + b)
-            }
-            None => {
-                let middle = f64::midpoint(memory.mu[own], mu);
-                let early = finite(second + finite(middle - memory.mu[own]));
-                let late = finite(now.first + finite(mu - middle));
-                let joined = reduced(after.0 + middle);
-                let a = adaa::part(0.5_f64.mul_add(early, start), early, 0.5, 1.0, 0.0);
-                let b = adaa::part(0.5_f64.mul_add(late, joined), late, 0.5, 1.0, 0.0);
-                finite(finite(before.1 * a) + finite(after.1 * b))
-            }
-        }
-    }
-
-    /// A self-loop's box at a half sample's instant where something jumps at
-    /// the sample's instant between its ends, inside its halves or at its end
-    /// (see [`Plan::half`]): its two halves in Θ, Θ at the instant solved on
-    /// either side of the events there and μ's other terms linear between the
-    /// box's ends, each half in parts at the jumps of the gain inside it,
-    /// `early` and `late`, each part's β the mean of β at its ends (MATH
-    /// §10.8, §10.9); and, where the gain jumps at the box's end, `ending`, Θ
-    /// there on the box's side, solved anew with β before the jump, the
-    /// evaluation's own Θ there being after it.
-    fn looped_halves(
-        taking: &Taking<'_>,
-        kept: &Kept,
-        memory: &Memory,
-        (previous, now): (&Recorded, &Recorded),
-        (early, late): (&[Jump], &[Jump]),
-        ending: Option<&Jump>,
-    ) -> f64 {
-        let (own, mu) = (taking.own, taking.mu);
-        let (before, after) = (previous.before, previous.after);
-        let start = memory.start[own];
-        let second = finite(previous.step - previous.first);
-        let parted = !early.is_empty() || !late.is_empty();
-        let looped = kept.looped;
-        let middle = f64::midpoint(memory.outer[own], kept.outer);
-        let early_beta = looped_beta(memory.kappa[own], before.1, looped.clamp);
-        let late_beta = looped_beta(looped.kappa, after.1, looped.clamp);
-        let early_end = feedback::solved(before.0 + middle, early_beta, looped.iterations);
-        let late_start = feedback::solved(after.0 + middle, late_beta, looped.iterations);
-        let (early_mu, late_mu) = (finite(middle + early_end.offset), finite(middle + late_start.offset));
-        let (end_mu, end_beta) = ending.map_or((mu, kept.beta), |jump| {
-            let beta = looped_beta(looped.kappa, jump.before, looped.clamp);
-            let solved = feedback::solved(now.middle.0 + kept.outer, beta, looped.iterations);
-            (finite(kept.outer + solved.offset), beta)
-        });
-        let early_increment = finite(second + finite(early_mu - memory.mu[own]));
-        let late_increment = finite(now.first + finite(end_mu - late_mu));
-        let joined = reduced(after.0 + late_mu);
-        if parted {
-            // Each half's parts in Θ, each times the gain at its instant
-            // nearest the sample's instant between the halves from its own
-            // side (§10.9), as a plain operator's halves take it.
-            let a = Window {
-                start,
-                bounds: [(0.5, previous.first), (1.0, previous.step)],
-                increment: early_increment,
-                betas: (memory.beta[own], early_beta),
-                mu: memory.mu[own],
-                outer: (memory.outer[own], finite(2.0 * finite(middle - memory.outer[own]))),
-                kappa: memory.kappa[own],
-                clamp: looped.clamp,
-                iterations: looped.iterations,
-            };
-            let a = kepler_parts(a, early).fold(0.0, |sum, part| {
-                let gain = early.get(part.index).map_or(before.1, |jump| jump.before);
-                finite(sum + finite(gain * part.integral(Weight::Box)))
-            });
-            let b = Window {
-                start: joined,
-                bounds: [(0.0, 0.0), (0.5, now.first)],
-                increment: late_increment,
-                betas: (late_beta, end_beta),
-                mu: late_mu,
-                outer: (middle, finite(2.0 * finite(kept.outer - middle))),
-                kappa: looped.kappa,
-                clamp: looped.clamp,
-                iterations: looped.iterations,
-            };
-            let b = kepler_parts(b, late).fold(0.0, |sum, part| {
-                let gain = part.index.checked_sub(1).map_or(after.1, |jump| late[jump].after);
-                finite(sum + finite(gain * part.integral(Weight::Box)))
-            });
-            return finite(a + b);
-        }
-        let a = adaa::kepler_side(
-            0.5_f64.mul_add(early_increment, start),
-            early_increment,
-            f64::midpoint(memory.beta[own], early_beta),
-        );
-        let b = adaa::kepler_side(
-            0.5_f64.mul_add(late_increment, joined),
-            late_increment,
-            f64::midpoint(late_beta, end_beta),
-        );
-        finite(finite(before.1 * (0.5 * a.0)) + finite(after.1 * (0.5 * b.0)))
-    }
-
-    /// A feedback stage's outputs at the sample's instant (see
-    /// [`Plan::output`] and [`Plan::averaged`]), into `outputs`, the operators
-    /// outside it taken from the scratch, which holds `outputs` and, under a
-    /// kernel, the inputs of the stage's evaluation as the alignment takes
-    /// them (`inputs`, MATH §10.5); and what its solution gives its kernel
-    /// (§10.8): the term of its feedback edge in μ, Θ − Φ for a self-loop's
-    /// delay-free solution and κ times the fed-back value for the others, and
-    /// whether the solution is delay-free.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a stage's evaluation takes all that it depends on"
-    )]
+    /// A feedback stage's outputs at the sample's instant (see [`Plan::output`]),
+    /// into `outputs`, the operators outside it taken from the scratch, which holds
+    /// `outputs`.
     fn feedback(
         &self,
         stage: &Loop,
@@ -2381,8 +1276,7 @@ impl Plan {
         settings: &Feedback,
         series: &mut Option<Series<'_>>,
         outputs: &mut [f64],
-        inputs: &[Taken],
-    ) -> Solution {
+    ) {
         let count = self.operators();
         let Memory {
             lagged,
@@ -2391,19 +1285,13 @@ impl Plan {
             lagging,
             scratch,
             slopes,
-            history,
-            depth,
-            pass,
             ..
         } = memory;
         let to = stage.to;
         let single = stage.order.len == 1;
         let loop_gain = self.gain(stage, |k| at(k).1);
         scratch[..count].copy_from_slice(&outputs[..count]);
-        for input in inputs {
-            scratch[input.from] = taken_from(history, *depth, *pass, input);
-        }
-        let solution = match settings.model {
+        match settings.model {
             FeedbackModel::Relaxation => {
                 // A renewed memory's Y is 0 ([`Memory::renew`]).
                 if fresh[to] {
@@ -2412,15 +1300,11 @@ impl Plan {
                 }
                 if lagging[to] {
                     self.feed(stage, stage.kappa, lagged[to], at, scratch, slopes, outputs);
-                    Solution::fed(stage.kappa, lagged[to])
                 } else if single {
-                    let (point, offset) = self.kepler(stage, at, settings, None, series, scratch, outputs);
-                    lagged[to] = point;
-                    Solution::delayless(offset)
+                    lagged[to] = self.kepler(stage, at, settings, None, series, scratch, outputs);
                 } else {
                     lagged[to] = self.solve(stage, stage.kappa, lagged[to], at, settings, scratch, slopes);
                     self.feed(stage, stage.kappa, lagged[to], at, scratch, slopes, outputs);
-                    Solution::fed(stage.kappa, lagged[to])
                 }
             }
             FeedbackModel::Dx7Discrete => {
@@ -2428,14 +1312,10 @@ impl Plan {
                 self.feed(stage, stage.kappa, mean, at, scratch, slopes, outputs);
                 before[to] = lagged[to];
                 lagged[to] = outputs[stage.from];
-                Solution::fed(stage.kappa, mean)
             }
             FeedbackModel::Clamp => {
                 if single {
-                    let (point, offset) =
-                        self.kepler(stage, at, settings, Some(settings.beta_clamp), series, scratch, outputs);
-                    lagged[to] = point;
-                    Solution::delayless(offset)
+                    lagged[to] = self.kepler(stage, at, settings, Some(settings.beta_clamp), series, scratch, outputs);
                 } else {
                     let magnitude = loop_gain.abs();
                     let kappa = if magnitude > settings.beta_clamp {
@@ -2445,23 +1325,20 @@ impl Plan {
                     };
                     lagged[to] = self.solve(stage, kappa, lagged[to], at, settings, scratch, slopes);
                     self.feed(stage, kappa, lagged[to], at, scratch, slopes, outputs);
-                    Solution::fed(kappa, lagged[to])
                 }
             }
-        };
+        }
         fresh[to] = false;
-        solution
     }
 
     /// A self-loop's delay-free solution at the instant, Kepler's equation's
     /// at θ + μ, its modulators' outputs but its own in μ from the scratch,
-    /// with |β| clamped where a clamp is given, which it gives with the
-    /// solution's Θ − Φ in turns (`feedback::solved`); its output, written
-    /// into outputs, is that solution, or the band-limited form where the
-    /// series is given, nothing else modulates the operator and |β| lies below
-    /// `feedback.series_beta_max` (MATH §9.5). At κ = 0, FB 0, both are the
-    /// plain operator's output g sin 2π(θ + μ), as an operator on no loop gives
-    /// it (MATH §9.1, §10.8), and Θ − Φ is 0.
+    /// with |β| clamped where a clamp is given, which it gives
+    /// (`feedback::point`); its output, written into outputs, is that solution,
+    /// or the band-limited form where the series is given, nothing else modulates
+    /// the operator and |β| lies below `feedback.series_beta_max` (MATH §9.5). At
+    /// κ = 0, FB 0, both are the plain operator's output g sin 2π(θ + μ), as an
+    /// operator on no loop gives it (MATH §9.1).
     #[expect(
         clippy::too_many_arguments,
         reason = "a stage's evaluation takes all that it depends on"
@@ -2475,19 +1352,18 @@ impl Plan {
         series: &mut Option<Series<'_>>,
         scratch: &[f64],
         outputs: &mut [f64],
-    ) -> (f64, f64) {
+    ) -> f64 {
         let to = stage.to;
         let (phase, gain) = at(to);
         let turns = phase + self.modulation(to, scratch, 0.0, 0.0);
         if stage.kappa == 0.0 {
-            // FB 0: the plain operator's output, Θ = Φ (MATH §9.1, §10.8).
+            // FB 0: the plain operator's output (MATH §9.1).
             let plain = finite(gain * sin2pi(turns));
             outputs[to] = plain;
-            return (plain, 0.0);
+            return plain;
         }
         let beta = looped_beta(stage.kappa, gain, clamp);
-        let solved = feedback::solved(turns, beta, settings.max_iterations);
-        let point = finite(gain * solved.sine);
+        let point = feedback::point(turns, gain, beta, settings.max_iterations);
         outputs[to] = match series {
             Some(series) if beta.abs() < settings.band.beta_max && self.unmodulated(to) => feedback::band_limited(
                 point,
@@ -2495,14 +1371,13 @@ impl Plan {
                 gain,
                 beta,
                 (series.frequency)(to),
-                0,
                 &settings.band,
                 series.table,
                 series.room,
             ),
             _ => point,
         };
-        (point, solved.offset)
+        point
     }
 
     /// Whether nothing but its own feedback edge modulates an operator.
@@ -2637,64 +1512,6 @@ impl Plan {
     }
 }
 
-/// A graph's evaluations under a kernel, their inputs and the carriers'
-/// outputs (see [`Plan::aligned`]), from its alignment with the output at
-/// `output` half engine samples, none where there is no alignment.
-fn evaluated(
-    graph: &Graph,
-    components: &[Component],
-    kernel: Kernel,
-    output: Option<u64>,
-) -> (Vec<Evaluated>, Vec<Taken>, Vec<Taken>) {
-    let output = output.unwrap_or(0);
-    let (mut evaluations, mut takes, mut gives) = (Vec::new(), Vec::new(), Vec::new());
-    if let Some(alignment) = Alignment::new(graph, components, kernel, output) {
-        let lead = |offset: u64| output.saturating_sub(offset);
-        let input_of = |input: &Input| {
-            let from_lead = alignment
-                .evaluations()
-                .get(input.evaluation)
-                .map_or(0, |evaluation| lead(evaluation.offset));
-            Taken {
-                to: input.to,
-                from: input.from,
-                slot: slot(input.from, from_lead),
-                averaged: input.averaged,
-                back: input.back,
-            }
-        };
-        for evaluation in alignment.evaluations() {
-            let start = takes.len();
-            let inputs = alignment.inputs().get(evaluation.inputs.clone()).unwrap_or(&[]);
-            takes.extend(inputs.iter().map(input_of));
-            evaluations.push(Evaluated {
-                stage: evaluation.component,
-                lead: lead(evaluation.offset),
-                inputs: Run {
-                    start,
-                    len: takes.len() - start,
-                },
-            });
-        }
-        gives.extend(alignment.outputs().iter().map(input_of));
-    }
-    (evaluations, takes, gives)
-}
-
-/// x reduced to [−½, ½] by its nearest whole number of turns, exactly.
-fn reduced(x: f64) -> f64 {
-    x - x.round_ties_even()
-}
-
-/// An output that an evaluation takes from a history of `depth` samples a
-/// slot at its `pass` (see `Memory::taken`).
-fn taken_from(history: &[(f64, f64)], depth: usize, pass: u64, input: &Taken) -> f64 {
-    let ring = u64::try_from(depth).unwrap_or(u64::MAX);
-    let at = usize::try_from((pass % ring + ring - input.back % ring) % ring).unwrap_or(0);
-    let (averaged, point) = history[input.slot * depth + at];
-    if input.averaged { averaged } else { point }
-}
-
 /// A feedback stage's lag over an engine sample ([`Plan::lags`]) from the magnitudes of
 /// its loop gain at the sample's two ends.
 fn lag_between(ends: [f64; 2], settings: &Feedback, sample_rate: f64) -> Lag {
@@ -2715,98 +1532,6 @@ fn lag_between(ends: [f64; 2], settings: &Feedback, sample_rate: f64) -> Lag {
 fn looped_beta(kappa: f64, gain: f64, clamp: Option<f64>) -> f64 {
     let beta = feedback::beta(kappa, gain);
     clamp.map_or(beta, |clamp| beta.clamp(-clamp, clamp))
-}
-
-/// What a feedback stage's solution gives its kernel (MATH §10.8): the term
-/// of its feedback edge in μ, in turns, and whether the solution is a
-/// self-loop's delay-free one, whose sides are taken in Θ.
-#[derive(Debug, Clone, Copy)]
-struct Solution {
-    /// Θ − Φ for a delay-free self-loop, κ times the fed-back value
-    /// otherwise.
-    term: f64,
-    /// Whether it is a self-loop's delay-free solution.
-    delayless: bool,
-}
-
-impl Solution {
-    /// A self-loop's delay-free solution, Θ − Φ in turns.
-    const fn delayless(offset: f64) -> Self {
-        Self {
-            term: offset,
-            delayless: true,
-        }
-    }
-
-    /// A value fed back at a κ.
-    fn fed(kappa: f64, value: f64) -> Self {
-        Self {
-            term: finite(kappa * value),
-            delayless: false,
-        }
-    }
-}
-
-/// What a feedback stage gives each of its operators under a kernel (MATH
-/// §10.8): its feedback edge's term in μ, the operator's output at the
-/// instant, and, for a self-loop, what its sides take.
-#[derive(Debug, Clone, Copy)]
-struct Feeding {
-    /// The term of the stage's feedback edge in μ.
-    term: f64,
-    /// The operator's output at the instant.
-    point: f64,
-    /// For a self-loop's operator, what its kernel takes.
-    looped: Option<Looped>,
-}
-
-/// A self-loop as its kernel takes it (MATH §10.8): its κ, β's clamp under
-/// `feedback.model = clamp`, the solver's iterations, whether its solution at
-/// the instant is delay-free, and the settings of its band-limited form.
-#[derive(Debug, Clone, Copy)]
-struct Looped {
-    /// κ at the instant.
-    kappa: f64,
-    /// The settings of the band-limited form (§9.5).
-    band: Band,
-    /// The clamp of |β|.
-    clamp: Option<f64>,
-    /// `feedback.max_iterations`.
-    iterations: u64,
-    /// Whether the solution is delay-free.
-    delayless: bool,
-}
-
-/// A self-loop's operator at an evaluation: β there and μ without the
-/// feedback edge's term, which its memory keeps for the next.
-#[derive(Debug, Clone, Copy)]
-struct Kept {
-    /// The self-loop.
-    looped: Looped,
-    /// β at the instant.
-    beta: f64,
-    /// μ without the feedback edge's term.
-    outer: f64,
-}
-
-/// What an operator's kernel takes at an evaluation (see `Plan::average`).
-struct Taking<'a> {
-    /// The operator.
-    k: usize,
-    /// Its evaluation's slot.
-    own: usize,
-    /// Its class, 0 for a whole sample's instant and 1 for a half's.
-    class: usize,
-    /// The evaluation's inputs from outside its component.
-    inputs: &'a [Taken],
-    /// μ at the instant.
-    mu: f64,
-    /// x = θ + μ there, reduced.
-    x: f64,
-    /// Whether its kernel restarts.
-    restart: bool,
-    /// A self-loop's delay-free solution's.
-    looped: Option<Kept>,
 }
 
 /// The operators that a loop's operators run through, in an order in which
@@ -2875,51 +1600,13 @@ pub struct Memory {
     /// Y at the last instant inside it that they were taken for, none where the
     /// sample has no lag.
     inside: Vec<Option<f64>>,
-    /// Under a kernel (MATH §10), by the slot of each operator's evaluation,
-    /// whole or half ([`slot`]): μ at its last instant.
-    mu: Vec<f64>,
-    /// x there, after the events, reduced to [−½, ½].
-    start: Vec<f64>,
-    /// The side of the triangular kernel that it took last (§10.3).
-    side: Vec<(f64, f64)>,
-    /// Whether its kernel restarts at its next evaluation (§10.9).
-    restart: Vec<bool>,
-    /// Its value at its instant, which the operators of its component take.
-    points: Vec<f64>,
-    /// For the operator that a self-loop's edge enters, β there (§10.8).
-    beta: Vec<f64>,
-    /// κ there, which holds over the sample after it.
-    kappa: Vec<f64>,
-    /// μ there without the feedback edge's term.
-    outer: Vec<f64>,
-    /// Whether nothing jumped there, θ, g and κ the same on either side of the
-    /// events and the kernel not restarted, at a whole sample's instant.
-    steady: Vec<bool>,
-    /// Under ADAA-2, whether the gain jumped inside the sample that ends
-    /// there, which the next evaluation's tent then takes as parts (§10.9).
-    split: Vec<bool>,
-    /// Then that sample's parts but the last as the tent's earlier side, each
-    /// times the gain at its end from its own side.
-    partial: Vec<f64>,
-    /// And its last part as the earlier side, which the gain at the next
-    /// centre, before its events, multiplies.
-    last: Vec<f64>,
-    /// Its average and value at each of its last samples, a ring of `depth`
-    /// for each slot, which the outputs taken samples before read (§10.5).
-    history: Vec<(f64, f64)>,
-    /// The samples that the history holds of each slot, 1 at least.
-    depth: usize,
-    /// The samples evaluated under a kernel, which the history's ring counts.
-    pass: u64,
 }
 
 impl Memory {
-    /// A memory for a voice of so many operators, renewed, its kernels'
-    /// outputs kept for so many samples, the most that an alignment takes
-    /// back and one, 1 at least (MATH §10.5), or none where the memory cannot
-    /// be had.
+    /// A memory for a voice of so many operators, renewed, or none where the memory
+    /// cannot be had.
     #[must_use]
-    pub fn new(operators: usize, depth: usize) -> Option<Self> {
+    pub fn new(operators: usize) -> Option<Self> {
         Some(Self {
             lagged: filled(operators, 0.0)?,
             before: filled(operators, 0.0)?,
@@ -2932,26 +1619,11 @@ impl Memory {
             instant: filled(operators, (0.0, 0.0))?,
             reached: filled(operators, (0, 0.0))?,
             inside: filled(operators, None)?,
-            mu: filled(operators.checked_mul(2)?, 0.0)?,
-            start: filled(operators.checked_mul(2)?, 0.0)?,
-            side: filled(operators.checked_mul(2)?, (0.0, 0.0))?,
-            restart: filled(operators.checked_mul(2)?, false)?,
-            points: filled(operators.checked_mul(2)?, 0.0)?,
-            beta: filled(operators.checked_mul(2)?, 0.0)?,
-            kappa: filled(operators.checked_mul(2)?, 0.0)?,
-            outer: filled(operators.checked_mul(2)?, 0.0)?,
-            steady: filled(operators.checked_mul(2)?, false)?,
-            split: filled(operators.checked_mul(2)?, false)?,
-            partial: filled(operators.checked_mul(2)?, 0.0)?,
-            last: filled(operators.checked_mul(2)?, 0.0)?,
-            history: filled(operators.checked_mul(2)?.checked_mul(depth.max(1))?, (0.0, 0.0))?,
-            depth: depth.max(1),
-            pass: 0,
         })
     }
 
     /// Takes it back to where it was made, as [`Memory::new`] gives it: every
-    /// state 0, every stage fresh, and no kernel under way (MATH §0.3).
+    /// state 0 and every stage fresh (MATH §0.3).
     pub fn reset(&mut self) {
         let Self {
             lagged,
@@ -2966,104 +1638,18 @@ impl Memory {
             instant: _,
             reached,
             inside,
-            mu,
-            start,
-            side,
-            restart,
-            points,
-            beta,
-            kappa,
-            outer,
-            steady,
-            split,
-            partial,
-            last,
-            history,
-            depth: _,
-            pass,
         } = self;
-        for states in [lagged, before, mu, start, points, beta, kappa, outer, partial, last] {
-            states.fill(0.0);
-        }
-        for flags in [lagging, restart, steady, split] {
-            flags.fill(false);
-        }
+        lagged.fill(0.0);
+        before.fill(0.0);
+        lagging.fill(false);
         fresh.fill(true);
         reached.fill((0, 0.0));
         inside.fill(None);
-        side.fill((0.0, 0.0));
-        history.fill((0.0, 0.0));
-        *pass = 0;
     }
 
     /// Whether it holds so many operators.
     fn holds(&self, operators: usize) -> bool {
         self.lagged.len() >= operators
-    }
-
-    /// Marks for a restart the kernel of each evaluation of a new plan, by its
-    /// slot, to whose operator the new plan gives other modulators than an old
-    /// one, or an instant that the old plan's evaluation in that slot did not
-    /// have, or a kernel of another order, so that at its next evaluation it
-    /// takes its x held still before its instant (MATH §10.9). A voice's first
-    /// plan, after the empty one that it was given room for, restarts nothing:
-    /// before its first note its gains are 0.
-    pub fn restart(&mut self, old: &Plan, new: &Plan) {
-        if old.evaluations.is_empty() {
-            return;
-        }
-        let operators = new.operators();
-        for (index, mark) in self.restart.iter_mut().enumerate().take(2 * operators) {
-            let (k, class) = (index / 2, index % 2);
-            if let Some(lead) = new.lead_of(k, class) {
-                *mark |= old.kernel != new.kernel
-                    || old.lead_of(k, class) != Some(lead)
-                    || old.modulators_of(k) != new.modulators_of(k);
-            }
-        }
-    }
-
-    /// Gives an evaluation's average and value at the present sample, by its
-    /// slot: its value to the operators of its component, both to the history.
-    fn give(&mut self, slot: usize, averaged: f64, point: f64) {
-        self.points[slot] = point;
-        let depth = u64::try_from(self.depth).unwrap_or(u64::MAX);
-        let at = usize::try_from(self.pass % depth).unwrap_or(0);
-        self.history[slot * self.depth + at] = (averaged, point);
-    }
-
-    /// Gives a restarted evaluation's first average and value, by its slot,
-    /// as every one that its history holds: an evaluation that takes its
-    /// output from samples before the restart takes these, x being held
-    /// still before it (MATH §10.9).
-    fn hold(&mut self, slot: usize, averaged: f64, point: f64) {
-        self.points[slot] = point;
-        let start = slot * self.depth;
-        if let Some(entries) = self.history.get_mut(start..start + self.depth) {
-            entries.fill((averaged, point));
-        }
-    }
-
-    /// An output that an evaluation takes: from the history, the average or
-    /// the value that its slot gave so many samples before the present, fewer
-    /// than its depth, 0 before the first.
-    fn taken(&self, input: &Taken) -> f64 {
-        taken_from(&self.history, self.depth, self.pass, input)
-    }
-
-    /// A sample at which the voice neither sounds nor sounded at any instant
-    /// that its evaluations take: every evaluation's average and value 0 in
-    /// the history, the kernels' memory as it was but that no instant is
-    /// steady and no sample split, as none was evaluated.
-    pub fn idle(&mut self) {
-        self.steady.fill(false);
-        self.split.fill(false);
-        let depth = u64::try_from(self.depth).unwrap_or(u64::MAX);
-        let at = usize::try_from(self.pass % depth).unwrap_or(0);
-        for entry in self.history.iter_mut().skip(at).step_by(self.depth) {
-            *entry = (0.0, 0.0);
-        }
-        self.pass = self.pass.wrapping_add(1);
     }
 
     /// Renews every stage's memory, as a new voice's: its voice starts at the
@@ -3103,18 +1689,6 @@ impl Memory {
                 *fresh = true;
             }
         }
-    }
-
-    /// μ and the value of an evaluation, by its slot, 2k for operator k at a
-    /// whole sample's instant and 2k + 1 at a half sample's, at its last
-    /// instant under a kernel (MATH §10.5, §10.8), as MATH §16's suites read
-    /// them: μ with its feedback edge's term, so that θ + μ is its solved
-    /// phase, and the value that it gives the operators that take its value, a
-    /// self-loop's §9.5 form where one takes it and the table is given; none
-    /// beyond the operators it holds.
-    #[must_use]
-    pub fn evaluated(&self, slot: usize) -> Option<(f64, f64)> {
-        Some((*self.mu.get(slot)?, *self.points.get(slot)?))
     }
 
     /// Whether the relaxation lagged the feedback of the stage whose edge
@@ -3220,43 +1794,35 @@ mod tests {
     use keptone_model::graph::Graph;
     use keptone_model::voice::Algorithm;
 
-    use super::super::alignment::Kernel;
     use super::super::components;
     use super::Plan;
 
     impl Plan {
         /// Where each of its vectors lies in memory, and its room.
-        pub(crate) fn places(&self) -> [(usize, usize); 9] {
+        pub(crate) fn places(&self) -> [(usize, usize); 6] {
             [
                 (self.stages.as_ptr().addr(), self.stages.capacity()),
                 (self.members.as_ptr().addr(), self.members.capacity()),
                 (self.modulators.as_ptr().addr(), self.modulators.capacity()),
                 (self.runs.as_ptr().addr(), self.runs.capacity()),
                 (self.carriers.as_ptr().addr(), self.carriers.capacity()),
-                (self.evaluations.as_ptr().addr(), self.evaluations.capacity()),
-                (self.takes.as_ptr().addr(), self.takes.capacity()),
-                (self.gives.as_ptr().addr(), self.gives.capacity()),
                 (self.ways.as_ptr().addr(), self.ways.capacity()),
             ]
         }
     }
 
-    /// The plans of the 32 algorithms under every kernel, copied one after another into
-    /// the room of one: each as it is, every vector where it was in memory with the room
-    /// that it had.
+    /// The plans of the 32 algorithms, copied one after another into the room of one: each
+    /// as it is, every vector where it was in memory with the room that it had.
     #[test]
     fn a_plan_is_copied_into_the_room_of_another() {
         let mut room = Plan::room(6).expect("memory");
         let before = room.places();
-        for (order, modulators) in [(0, true), (1, false), (1, true), (2, false), (2, true)] {
-            let kernel = Kernel { order, modulators };
-            for algorithm in (0..).map_while(Algorithm::from_step) {
-                let graph = Graph::of_algorithm(algorithm, true);
-                let plan = Plan::aligned(&graph, &components(&graph), &[], kernel, 6);
-                assert!(room.copy_from(&plan), "{algorithm:?}, {kernel:?}");
-                assert_eq!(room, plan, "{algorithm:?}, {kernel:?}");
-                assert_eq!(room.places(), before, "{algorithm:?}, {kernel:?}");
-            }
+        for algorithm in (0..).map_while(Algorithm::from_step) {
+            let graph = Graph::of_algorithm(algorithm, true);
+            let plan = Plan::new(&graph, &components(&graph), &[]);
+            assert!(room.copy_from(&plan), "{algorithm:?}");
+            assert_eq!(room, plan, "{algorithm:?}");
+            assert_eq!(room.places(), before, "{algorithm:?}");
         }
         // One without room stays as it was.
         let mut bare = Plan::empty();

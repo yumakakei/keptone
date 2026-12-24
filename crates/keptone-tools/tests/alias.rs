@@ -243,14 +243,7 @@ fn pair(words: &[&str], factor: u64) -> ((f64, f64), (f64, f64)) {
     let referenced = |factor: u64| {
         let oversampling = format!("engine.oversampling={factor}");
         let mut more = words.to_vec();
-        more.extend([
-            "--set",
-            oversampling.as_str(),
-            "--set",
-            "adaa.order=0",
-            "--set",
-            "resample.filter=fir",
-        ]);
+        more.extend(["--set", oversampling.as_str(), "--set", "resample.filter=fir"]);
         more.extend(["--set", reference_stopband.as_str()]);
         frames(&bright(), &more)
     };
@@ -425,7 +418,7 @@ fn what_has_no_metric() {
     silent.operators[0].output_level = Parameter::new(0.0).expect("a value");
     assert_eq!(metric(&silent, &[]), Err(Error::Silent));
     assert!(matches!(
-        metric(&bright(), &["--set", "adaa.order=1"]),
+        metric(&bright(), &["--set", "graph.operators=7"]),
         Err(Error::Render(render::Error::Refused(_)))
     ));
     for error in [Error::Discrete, Error::Unended, Error::Silent, Error::Memory] {

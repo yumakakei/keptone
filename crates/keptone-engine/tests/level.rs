@@ -10,7 +10,7 @@
 //! inputs, which `scripts/level_references.py` computed with fractions and
 //! mpmath (`tests/data/level.txt`), each within the bound that its function
 //! documents, the offset's slope and curvature in its key on either side of a
-//! key among them (§10.10); the values that the laws give exactly, at every
+//! key among them (§10.2); the values that the laws give exactly, at every
 //! whole value of the keyboard level scaling's and the velocity's scales among
 //! them; and the limits of the instrument, which the parameters beyond their
 //! scales pass continuously (MATH §0.7).
@@ -582,7 +582,7 @@ fn law(x: &[f64]) -> OffsetLaw {
 #[test]
 fn the_offset_s_slopes_in_its_key_within_their_bounds() {
     // O's slope and its curvature in the key on a side of a key, at the corners
-    // of its law, where the two sides differ, and off them (MATH §3.2, §10.10):
+    // of its law, where the two sides differ, and off them (MATH §3.2, §10.2):
     // from λ = 1 up 32Λₖ, a difference of the scaling's values at two whole
     // distances, exact where the depths are whole numbers of their scales and
     // otherwise, each of the two within 9uM and taken at most seven times in the
@@ -665,7 +665,7 @@ fn corner_bound(corner: &[f64]) -> f64 {
 #[test]
 fn the_offset_s_law_has_its_corners_and_no_other() {
     // The keys between two at which O's slope in the key changes (MATH §3.2,
-    // §10.10), whole keys at which the group starts or ends its rise, whole
+    // §10.2), whole keys at which the group starts or ends its rise, whole
     // distances and the limits of λ and O, found upward and downward: each at its
     // place, once more a few steps of binary64 away where its limit rounds; and
     // where it finds another, the grades on either side give the same slopes.

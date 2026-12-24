@@ -135,12 +135,17 @@ impl Beside {
     /// Asserts what [`Beside::assert_taken`] does of the voice of one slot.
     #[track_caller]
     pub fn assert_slot(&self, part: usize, slot: usize, engines: [&Engine; 2], label: &str) {
-        let at = Instant::at(engines[0].sample().saturating_sub(1));
         self.each_operator((part, slot), engines, label, |voices, k, turns| {
-            let taken = voices.map(|voice| voice.recorded(k, at));
-            let agree = matches!(taken, [Some(a), Some(b)] if on_circle(a.after.0, b.after.0) <= turns
-                && gains_agree(a.after.1, b.after.1)
-                && near(a.frequency, b.frequency, 2.0 * OCTAVES / f64::EPSILON));
+            let taken = voices.map(|voice| voice.taken(k));
+            let agree = match taken {
+                [Some(a), Some(b)] => {
+                    on_circle(a.phase, b.phase) <= turns
+                        && gains_agree(a.gain, b.gain)
+                        && near(a.frequency, b.frequency, 2.0 * OCTAVES / f64::EPSILON)
+                }
+                [None, None] => true,
+                _ => false,
+            };
             (!agree).then(|| format!("{taken:?}, {turns:e} turns"))
         });
     }

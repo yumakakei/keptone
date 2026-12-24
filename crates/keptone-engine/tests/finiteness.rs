@@ -108,10 +108,10 @@ fn the_renders_at_binary64_s_edges_are_finite() {
 fn the_edges_draw_what_they_were_found_with() {
     let digests = [
         0xf2ea_9637_6ee6_980a,
-        0x0b1f_8d81_c677_9fff,
-        0x0d01_292e_6550_3e8f,
-        0x65e4_0390_70f4_6497,
-        0x37a7_cf0d_9c5f_d3db,
+        0x1172_208b_928d_d2be,
+        0x64e3_e63e_d431_c773,
+        0x0e88_01c3_e2cd_53ab,
+        0x6aea_fdc7_1206_c6b7,
         0xa8ef_da2b_365f_81c1,
         0x7c83_e96c_b168_5bd2,
     ];

@@ -54,7 +54,7 @@
 //!
 //! A piece gives λ with its slope at each of its instants ([`Piece::jet`]), and
 //! the first piece of the walk from an instant the signals' laws on the side
-//! after it ([`first`], [`after`]), which a voice's jets take (MATH §10.10).
+//! after it ([`first`], [`after`]), which a voice's jets take (MATH §10.2).
 //!
 //! The pieces' signals are those of `crate::peg`, `crate::portamento`,
 //! `crate::lfo` and `crate::control`, each within the error that its laws
@@ -231,7 +231,7 @@ pub struct Piece {
 }
 
 /// The voice's moving part of the pitch λ at an instant, with its slope, on a
-/// side of the instant (MATH §10.10): in the ratio mode and in the fixed mode,
+/// side of the instant (MATH §10.2): in the ratio mode and in the fixed mode,
 /// in octaves and octaves a sample, the ratio mode's with its curvature, by
 /// which the scaling key moves under `scaling.key = pitch` (§2.6); the pitch
 /// envelope's level with the portamento's offset apart, which the rates' key
@@ -1014,7 +1014,7 @@ impl Piece {
     }
 
     /// The voice's λ at τ samples into the piece, as [`Piece::at`] gives it, with
-    /// its slope a sample there (MATH §10.10): in the ratio mode
+    /// its slope a sample there (MATH §10.2): in the ratio mode
     /// λ′ = b + G′ + A′ℓ + Aℓ′ + S′, and A′ℓ + Aℓ′ + S′ in the fixed mode, and P + G with
     /// its slope b + G′ apart, the glide's G′ = −ρ(|d| + 1/4)e^(−ρτ) toward its
     /// target, the depth's A′ by its law ([`Piece::depth_rate`]) and the wave's
@@ -1590,7 +1590,7 @@ pub struct Signals<'a> {
     pub depth: f64,
     /// AMD, the depth of the LFO's amplitude modulation, where an operator takes it:
     /// the walk then splits where the modulation's depth meets the room that the EG
-    /// bias leaves it (MATH §7.2, §10.10).
+    /// bias leaves it (MATH §7.2, §10.2).
     pub tremolo: Option<f64>,
     /// What the controllers give where they rest, or go to while `hands` move them.
     pub controllers: Depths,
@@ -1946,51 +1946,6 @@ fn line_of(wave: Wave, first: f64) -> Option<(f64, f64)> {
     }
 }
 
-/// An edge of the LFO's wave inside a span of a sample (MATH §6.2, §10.9): the
-/// samples from the span's start to it, and the wave's value ℓ just before it
-/// and from it on.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Edge {
-    /// The samples from the span's start to it, above 0 and below the span's
-    /// length.
-    pub samples: f64,
-    /// ℓ just before it.
-    pub before: f64,
-    /// ℓ from it on.
-    pub after: f64,
-}
-
-/// The edges of the LFO's wave inside a span of a sample from an instant, in
-/// their order (MATH §6.2, §10.9): the square's at each half turn, a saw's and
-/// the sample and hold's at each wrap, where the walk's grid puts the start of
-/// its cell, as the walk splits a sample there; none for the triangle and the
-/// sine, whose waves have no edge, nor for a phase that stands still. ℓ on
-/// either side is the wave on the cell before the edge and on the cell after
-/// it, taken at the edge and held within its cell, as the walk takes the wave
-/// on a cell: the square's two values, a saw's ends, and the values that the
-/// sample and hold drew before the edge and at it.
-pub fn edges(lfo: &Lfo, wave: Wave, from: Instant, length: f64) -> impl Iterator<Item = Edge> + '_ {
-    let grid = Grid::new(lfo, wave, from);
-    let edged = matches!(wave, Wave::Square | Wave::SawDown | Wave::SawUp | Wave::SampleAndHold) && grid.width > 0.0;
-    let first = edged.then(|| grid.cell(0.0) + 1.0);
-    core::iter::successors(first, |cell| Some(cell + 1.0))
-        .map(move |cell| (cell, grid.start_of(cell)))
-        .take_while(move |&(_, samples)| samples < length)
-        .map(move |(cell, samples)| Edge {
-            samples,
-            before: value_of(grid.shape(lfo, wave, cell - 1.0, samples)),
-            after: value_of(grid.shape(lfo, wave, cell, samples)),
-        })
-}
-
-/// ℓ at a piece's start: its constant, its line's value, or its sine's.
-fn value_of(shape: Shape) -> f64 {
-    match shape {
-        Shape::Constant(value) | Shape::Linear { value, .. } => value,
-        Shape::Sine { turns, .. } => -sin2pi(turns),
-    }
-}
-
 /// A whole count of cells as a u64 modulo 2⁶⁴, as the random source takes its
 /// indices (MATH §6.3): a binary64 at or beyond 2⁶⁴ is a multiple of 2¹², and
 /// its remainder by 2⁶⁴, cell − 2⁶⁴⌊cell/2⁶⁴⌋, is exact, the quotient, the
@@ -2218,7 +2173,7 @@ pub fn span(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
 
 /// The first piece of the walk from an instant over a sample, the signals
 /// taken to it as the walk takes them, whole periods not taken together: the
-/// signals' laws on the side after the instant (MATH §10.10); none where the
+/// signals' laws on the side after the instant (MATH §10.2); none where the
 /// LFO's wave has as many corners and edges within a sample as `limit`, or the
 /// depth of its pitch moves at a slope beyond binary64, where the walk gives
 /// way to its fallback.
@@ -2232,7 +2187,7 @@ pub fn first(at: Instant, signals: &Signals<'_>, limit: u64) -> Option<Piece> {
     first
 }
 
-/// The voice's λ and its slope on the side after an instant (MATH §10.10): its
+/// The voice's λ and its slope on the side after an instant (MATH §10.2): its
 /// first piece's from there ([`first`]) at its start ([`Piece::jet`]).
 #[must_use]
 pub fn after(at: Instant, signals: &Signals<'_>, limit: u64) -> Option<Moving> {
@@ -2445,7 +2400,7 @@ fn pieces_of(
     true
 }
 
-/// What λ does at the start of a piece of the walk (MATH §10.10): its value
+/// What λ does at the start of a piece of the walk (MATH §10.2): its value
 /// jumps there where it is an edge of the LFO's square, saws or sample and
 /// hold, a glissando's step, or a step of the bend on its way (§2.4, §7.1), and is
 /// continuous at every other split; the fixed mode's, which no glissando moves, jumps at an
@@ -2468,7 +2423,7 @@ impl Split {
     }
 }
 
-/// A discontinuity of the voice's pitch inside a sample (MATH §10.10): the
+/// A discontinuity of the voice's pitch inside a sample (MATH §10.2): the
 /// samples from the sample's start to it, above 0 and at most 1, what λ does
 /// there, and λ with its slope on either side of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2488,7 +2443,7 @@ pub struct Discontinuity {
 const BEYOND: f64 = 1.0 / 1024.0;
 
 /// The discontinuities of the voice's pitch inside the sample that runs one
-/// engine sample from an instant, in their order (MATH §10.10), calling
+/// engine sample from an instant, in their order (MATH §10.2), calling
 /// `visit` with each: the walk's splits after the sample's start and up to its
 /// end, where a signal's law changes, at the pitch envelope's corners, a
 /// glide's arrival, a glissando's steps, the LFO's corners and edges, the

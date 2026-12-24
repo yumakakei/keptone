@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The band-limited residuals against mpmath (docs/MATH.md §10.10, §12.8,
+//! The band-limited residuals against mpmath (docs/MATH.md §10.2, §12.8,
 //! §16): the residuals of `tests/data/bandlimited.txt`, which
 //! `scripts/bandlimited_references.py` computes at 60 digits, from the least
 //! subnormal to the largest binary64 and on either side of 16, where their

@@ -13,11 +13,11 @@
 //! and its levels within the bounds of their errors that the script followed
 //! from those that the engine's functions document, and at each level its jet,
 //! its value the level itself and its slope and curvature in time on the side
-//! after the sample within the bounds that the script gives them (§10.10);
+//! after the sample within the bounds that the script gives them (§10.2);
 //! the corners of its level, each end's and those within its pieces of law up
 //! to each of these, where a fall or an attack reaches its target and where
 //! an attack passes its knee, at their instants and with T on either side
-//! within the bounds of the script (§10.10); where its level crosses an end
+//! within the bounds of the script (§10.2); where its level crosses an end
 //! level (§4.6), its offset holding still or ramped as a change ramps it
 //! (§4.7), against those that `scripts/crossing_references.py` found
 //! (`tests/data/crossing.txt`), and that each is found once however near a
@@ -27,7 +27,7 @@
 //! `scripts/bend_references.py` found (`tests/data/bend.txt`), and between them
 //! its level and its slope as the integrals of its jets, so that none is
 //! missed; the values that the envelope gives exactly; and the levels that an
-//! end gives on either side of it, which a kernel's jumps take (§10.9).
+//! end gives on either side of it.
 
 mod common;
 
@@ -572,8 +572,7 @@ fn an_offset_however_large_takes_nothing_from_the_envelope_s_own_level() {
 
 #[test]
 fn an_end_gives_the_level_on_either_side_of_it() {
-    // A segment's end gives T just before it and just after (MATH §4.5,
-    // §10.9): where the next segment rises from below 1716, the jump of §4.3
+    // A segment's end gives T just before it and just after (MATH §4.5): where the next segment rises from below 1716, the jump of §4.3
     // between them; where it falls, and where segment 2 ends into the hold,
     // the same level; and nothing while it holds.
     use keptone_engine::eg::JUMP;
@@ -622,7 +621,7 @@ fn an_end_gives_the_level_on_either_side_of_it() {
 
 #[test]
 fn corners_are_found_at_the_run_s_own_ends_whatever_the_key() {
-    // An envelope finds its corners inside a sample as it runs it (MATH §10.10):
+    // An envelope finds its corners inside a sample as it runs it (MATH §10.2):
     // in closed form where the rates' key holds still over the sample at the key
     // at which its piece's speed was taken, and driven where it holds still at
     // another; a segment's end at the instant at which a run that finds none
@@ -816,7 +815,7 @@ impl Crossed {
 #[test]
 fn crossings_of_the_end_level_lie_where_the_references_have_them() {
     // The crossings of the end level by an envelope whose offset changes ramp,
-    // up, down, turned back, to silence and from it (MATH §4.6, §4.7, §10.10),
+    // up, down, turned back, to silence and from it (MATH §4.6, §4.7, §10.2),
     // over notes of a few thousand samples: each that the references have, in
     // their order, falling or rising as they say, at its instant and with T on
     // either side within their bounds, and no other.
@@ -1005,7 +1004,7 @@ fn crossings_that_coincide_with_other_corners_are_taken_in_their_order() {
     // that every sum is exact and T meets the end level at samples' instants,
     // at segments' ends and at ramps' ends, silent or not, as often as between
     // them: whether the operator sounds goes on from each corner to the next,
-    // and at each sample's instant as its level there says (MATH §4.6, §10.10).
+    // and at each sample's instant as its level there says (MATH §4.6, §10.2).
     let settings = Settings {
         sample_rate: 48_000.0,
         clock_hz: 48_000.0,
@@ -1151,7 +1150,7 @@ fn a_corner_where_the_operator_falls_silent_sounds_before_it_alone() {
 }
 
 /// What an envelope run through two notes gives at its corners with an end
-/// level (MATH §4.6, §10.10), its offset holding still: the count of its
+/// level (MATH §4.6, §10.2), its offset holding still: the count of its
 /// crossings, falling and rising, and of those that share their sample with
 /// another corner, each crossing's T at the end level within 64u of max(|T|,
 /// 4096), its slope falling in a fall and rising in an attack. The run's offset
@@ -1409,7 +1408,7 @@ fn referred(found: &mut VecDeque<Corner>, x: &[f64], what: &str) -> (f64, u32) {
 #[test]
 fn a_driven_envelope_s_corners_lie_where_the_references_have_them() {
     // The corners of an envelope inside samples over which its rates' key moves
-    // with a pitch envelope and a glide (MATH §4.7, §10.10), its offset ramped
+    // with a pitch envelope and a glide (MATH §4.7, §10.2), its offset ramped
     // by changes: each that the references have, the ends of its segments, where
     // its level reaches its target and passes its knee, where its speed or the
     // speed's slope changes, the key turning, stopping or crossing a corner of ρ,
@@ -1589,7 +1588,7 @@ fn between_its_corners_a_driven_envelope_s_level_is_the_integral_of_its_jets() {
     // them: within each sample, from each of the corners that the search finds to
     // the next, T moves by the integral of its slope and its slope by that of its
     // curvature, as its jets there give them, by the 16-point rule, exact but for
-    // roundings where nothing jumps between the two (§10.10). A corner that the
+    // roundings where nothing jumps between the two (§10.2). A corner that the
     // search missed, whichever of the three it moves, would leave a difference.
     let mut random = Random(0x696e_7465_6772_616c);
     let (mut spans, mut corners, mut worst, mut kinks, mut fallbacks) = (0, 0, [0.0_f64; 2], [0; 3], 0);
@@ -1699,7 +1698,7 @@ fn a_sample_with_more_corners_than_the_search_may_give_gives_none() {
     // A pitch envelope that takes the rates' key up by 100 keys a sample and a
     // glissando that steps it down as fast, between 59.5 and 60.5, so that a
     // segment falls faster and slower a hundred times within a sample, while a
-    // ramp raises its offset as fast on average (MATH §4.7, §10.10): T swings up
+    // ramp raises its offset as fast on average (MATH §4.7, §10.2): T swings up
     // and down through an end level, a corner at each key 60 and at each step but
     // the last, at the sample's end, and two crossings between, 399 in all. A
     // search over 1000 pieces gives them; one over 256, in whose room of as many
@@ -1863,7 +1862,7 @@ fn a_ramp_turns_a_fall_whose_speed_changes_where_it_rises_as_fast() {
     // between two corners of its speed (MATH §4.7), so that a ramp that raises
     // its offset as fast as it falls midway between them turns T there: T crosses
     // an end level between its turn and its values at the two twice, once on
-    // either side of the turn, and lies at it at both (§10.10). Under either rate
+    // either side of the turn, and lies at it at both (§10.2). Under either rate
     // law, and in either piece of a sample in which the key turns, whose second
     // starts within the sample.
     let from = Instant::at(5);
@@ -1949,7 +1948,7 @@ fn a_ramp_turns_a_fall_whose_speed_changes_where_it_rises_as_fast() {
 #[test]
 fn a_ramp_to_silence_that_ends_where_the_speed_changes_silences_there() {
     // The end of a ramp to silence at the very instant of a corner of the
-    // envelope's speed (MATH §4.7, §10.10): the operator sounds before that
+    // envelope's speed (MATH §4.7, §10.2): the operator sounds before that
     // corner alone, and at none after it ([`Crossed::advance`]).
     let from = Instant::at(5);
     let (_, moved, bends) = falling_under(RateLaw::Dx7);
@@ -2052,7 +2051,7 @@ fn a_driven_level_at_the_end_level_at_a_sample_s_instant_sounds_there() {
     // whose rates' key moves leaves it there: the operator sounds at that instant
     // as its output there does, on the sample that ends there and on the one that
     // starts there alike ([`Crossed::advance`]), though the progress of each is
-    // the sum of many (MATH §4.7, §10.10).
+    // the sum of many (MATH §4.7, §10.2).
     let mut random = Random(0x006d_6565_7469_6e67);
     let mut met = 0;
     for _ in 0..300 {
@@ -2178,7 +2177,7 @@ fn a_knee_and_an_arrival_within_one_sample_come_in_their_order() {
 #[test]
 fn a_moving_key_gives_the_level_s_curvature_on_the_side_that_is_asked_for() {
     // The jet of a fall whose rates' key moves through a whole key at which ρ
-    // bends (MATH §4.1, §10.10): its curvature the speed's slope in time on the
+    // bends (MATH §4.1, §10.2): its curvature the speed's slope in time on the
     // side from which the key comes just before the instant, and on the side
     // toward which it goes just after it, by the rate law half a key away on
     // that side, ρ being linear up to there.
@@ -2231,7 +2230,7 @@ fn a_moving_key_gives_the_level_s_curvature_on_the_side_that_is_asked_for() {
 #[test]
 fn a_search_out_of_halvings_takes_the_rest_as_monotone() {
     // The attacks that a ramp turns within a sample, crossing an end level 0.02
-    // or 0.001 below their peak on either side of it (MATH §4.7, §10.10), the
+    // or 0.001 below their peak on either side of it (MATH §4.7, §10.2), the
     // first of the references' scenarios: their pairs of crossings are found by
     // halving the sample a few times, and left where the search has one halving
     // alone, both of a pair, so that whether the operator sounds goes on from

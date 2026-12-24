@@ -11,7 +11,7 @@
 //! Most samples of a sounding voice hold no corner of any law: no segment of an
 //! envelope ends, no level reaches its target, no ramp is under way, the LFO's wave
 //! takes no turn and no edge, and no event comes. The walk of such a sample
-//! (docs/MATH.md §2.5, §4.7, §10.10) finds nothing, gives each phase the increment
+//! (docs/MATH.md §2.5, §4.7, §10.2) finds nothing, gives each phase the increment
 //! that it gave it in the sample before, where the pitch holds still, and leaves
 //! every envelope at the piece of law that it was in, where the rates' key does. So
 //! once a sample has been walked and found so ([`Steady::settle`]), the samples up to
@@ -305,7 +305,7 @@ impl Steady {
                 return;
             };
             // A switch's ramp is over where its end lies no later, whatever its factor has
-            // rounded to: its end is found with the sample that holds it (MATH §10.10).
+            // rounded to: its end is found with the sample that holds it (MATH §10.2).
             if operator.ramp.is_some_and(|ramp| !ramp.over(at, glide))
                 || operator.switch.end(glide).is_some_and(|end| end > at)
                 || !(drives || operator.envelope.runs_at(key.at(0.0)))

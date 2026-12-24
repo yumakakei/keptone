@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! How an operator's offset moves over a sample with the key of its level's
-//! scaling, under `scaling.key = pitch` (docs/MATH.md §2.6, §3.2, §10.10): the
+//! scaling, under `scaling.key = pitch` (docs/MATH.md §2.6, §3.2, §10.2): the
 //! sample split where that key jumps or bends and where it crosses a corner of
 //! the offset's law, into stretches on each of which the offset goes by one
 //! grade of the law. Where the grade changes from one to the next the offset's
@@ -25,7 +25,7 @@ use crate::time::Instant;
 
 /// A stretch of a sample on which an operator's scaling key goes by one piece of
 /// its law in time, and its offset by one grade of its law in that key (MATH
-/// §3.2, §10.10).
+/// §3.2, §10.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Slide {
     /// Its start, in samples from the sample's start.
@@ -137,7 +137,7 @@ impl<'a> Slides<'a> {
 }
 
 /// Splits a sample, or a span of one of so many samples, into the slides of an
-/// operator's offset (MATH §10.10), into `slides`, emptied first and within its
+/// operator's offset (MATH §10.2), into `slides`, emptied first and within its
 /// room: the key's pieces there, each split where the key crosses a corner of the
 /// law ([`OffsetLaw::corner`], [`split`]), each stretch, each halving and each corner
 /// passed in no time a part of a budget of `osc.max_pieces` parts; two of one piece

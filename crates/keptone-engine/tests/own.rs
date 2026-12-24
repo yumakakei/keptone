@@ -23,7 +23,6 @@ use common::roundings::STEPS;
 use common::{CONTROLLERS, Change, Host, Random, near, says_the_same, sounding_part};
 use keptone_engine::compile::{CompiledPart, CompiledPatch};
 use keptone_engine::engine::{Controller, Engine, Key, Kind, Notes, To};
-use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
 use keptone_math::MinMax;
@@ -704,8 +703,8 @@ fn a_slot_s_next_note_starts_from_what_it_has_of_its_own() {
 
 #[test]
 fn a_wheel_that_comes_to_rest_moves_the_gains_up_to_there() {
-    // Under a kernel the edges of the LFO's square split a sample while the wheel's depth
-    // falls to 0 as they do where it falls to a number that is all but 0 (MATH §10.9).
+    // The edges of the LFO's square move the gains while the wheel's depth falls to 0 as they
+    // do where it falls to a number that is all but 0 (MATH §7.1, §7.2).
     let mut random = Random(0x6564_6765_7300_0001);
     for seed in 0..CASES {
         let [mut part] = patches(&mut random);
@@ -721,13 +720,7 @@ fn a_wheel_that_comes_to_rest_moves_the_gains_up_to_there() {
         part.function.modulation_wheel.range = value(99.0);
         part.function.modulation_wheel.assign.amplitude = true;
         part.function.modulation_wheel.assign.pitch = false;
-        let settings = [&GLIDING[..], &[("adaa.droop_eq", Value::Choice(2))]].concat();
-        let mut configuration = *prepared(&settings, core::slice::from_ref(&part)).configuration();
-        configuration.kernel = Kernel {
-            order: [1, 2][random.index(2)],
-            modulators: random.one_in(2),
-        };
-        let engine = Engine::prepared(configuration, core::slice::from_ref(&part)).expect("an engine");
+        let engine = prepared(&GLIDING, core::slice::from_ref(&part));
         let render = |last: f64| {
             let events = [
                 (50, moved(Controller::Wheel, 1.0)),
@@ -743,11 +736,7 @@ fn a_wheel_that_comes_to_rest_moves_the_gains_up_to_there() {
             .zip(&all_but)
             .map(|(a, b)| (a - b).abs())
             .fold(0.0, f64::at_least);
-        assert!(
-            peak > 1e-3 && apart <= 1e-9,
-            "seed {seed}, {:?}: {apart:e}",
-            configuration.kernel
-        );
+        assert!(peak > 1e-3 && apart <= 1e-9, "seed {seed}: {apart:e}");
     }
 }
 
@@ -885,48 +874,6 @@ fn a_volume_scales_what_the_output_s_filters_and_residuals_give() {
         let whole = render(&[(100, on(57, 1)), (2500, off(1))]);
         let label = format!("seed {seed}, {settings:?}");
         let compared = assert_scaled(&engine, &part, [&half, &whole], &[(0, 0.5)], &label);
-        told += u64::from(compared);
-    }
-    assert!(4 * told >= CASES, "{told}");
-}
-
-#[test]
-fn a_volume_acts_on_the_samples_after_it_under_a_kernel_too() {
-    // Whose evaluations follow their records by the output's delay: a sample's volume is the
-    // one that its record has, whatever the note has had since.
-    let mut random = Random(0x6B65_726E_656C_2076);
-    let mut told = 0;
-    for seed in 0..CASES {
-        let [part] = patches(&mut random);
-        let mut settings = case(&mut random, seed).to_vec();
-        settings.retain(|(name, _)| *name != "output.discontinuity_reach");
-        settings.extend([
-            ("output.discontinuity_reach", Value::Integer(0)),
-            ("engine.oversampling", Value::Integer(1)),
-            // Which would spread each change over its taps.
-            ("adaa.droop_eq", Value::Choice(2)),
-        ]);
-        let mut configuration = *prepared(&settings, core::slice::from_ref(&part)).configuration();
-        configuration.kernel = Kernel {
-            order: [1, 2][random.index(2)],
-            modulators: random.one_in(2),
-        };
-        let label = format!("seed {seed}, {:?}, {settings:?}", configuration.kernel);
-        let engine = Engine::prepared(configuration, core::slice::from_ref(&part)).expect("an engine");
-        let delay = engine.latency();
-        assert!(delay > 0, "{label}");
-        let render = |events: &[(u64, Kind)]| Host::default().render(&mut engine.clone(), (events, &[]), &mut [], 3000);
-        let notes = [(100, on(57, 1)), (2500, off(1))];
-        let volumes = [
-            (100, loud(1, 0.5)),
-            (700, loud(1, 0.0)),
-            (900, loud(1, 4.0)),
-            (2600, loud(1, 0.7)),
-        ];
-        let mut events = [&notes[..], &volumes].concat();
-        events.sort_by_key(|&(at, _)| at);
-        let factors = [(0, 0.5), (700 + delay, 0.0), (900 + delay, 4.0), (2600 + delay, 0.7)];
-        let compared = assert_scaled(&engine, &part, [&render(&events), &render(&notes)], &factors, &label);
         told += u64::from(compared);
     }
     assert!(4 * told >= CASES, "{told}");

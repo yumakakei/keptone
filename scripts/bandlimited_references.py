@@ -13,7 +13,7 @@
 The truncated powers band-limited to half the sampling rate, P_0(x) = 1/2 + S(x), P_1(x) = x/2 + x S(x) + cos(pi
 x)/pi^2 and P_2(x) = x^2/4 + x^2 S(x)/2 + x cos(pi x)/(2 pi^2) + sin(pi x)/(2 pi^3), S(x) = Si(pi x)/pi, less the
 truncated powers 1 (from x = 0 on), x_+ and x_+^2/2, are the residuals E_0, E_1 and E_2 that each part adds about a
-discontinuity of its output (docs/MATH.md §10.10, §12.8). This script computes them at 60 digits: below |x| = 64
+discontinuity of its output (docs/MATH.md §10.2, §12.8). This script computes them at 60 digits: below |x| = 64
 from mpmath's Si, through T = 1/2 - S(|x|), the forms cancelling at most four digits there, and from 64 on from A = 1
 - z f(z) and D = 1 - z^2 g(z), z = pi |x|, which leave no cancellation, by mpmath's quadrature of their Laplace
 integrals, A = int e^(-s) s^2/(z^2 + s^2) ds and D = int e^(-s) s^3/(z^2 + s^2) ds over [0, inf), checking the two
