@@ -10,13 +10,15 @@
 //! the walk takes as one piece: the pieces' lines, or their values at the rule's
 //! instants, once for every operator, and the operators' increments over the samples,
 //! side by side (`keptone_math::lanes`), within the bounds of the walk's parts
-//! ([`super::Part::increment`]).
+//! ([`super::Part::increment`]); and the operators' frequencies at the samples' ends,
+//! which their band-limited self-loops take (MATH §9.5).
 
 use keptone_math::quadrature::{HIGHEST, Rule};
 use keptone_math::room::filled;
 
-use super::{Depths, Fade, Grid, Part, Piece, Shape, Signals, line_of, moving_at};
+use super::{Depths, Fade, Grid, Part, Piece, Signals, line_of, moving_at};
 use crate::binary64::finite;
+use crate::pitch;
 use crate::pitch::phase::{self, Falls, gauss_instants};
 use crate::time::Instant;
 
@@ -42,8 +44,14 @@ pub(crate) struct Path {
     /// The lines' slopes a sample and what their falls give an increment.
     slopes: [Vec<f64>; 2],
     falls: [Falls; 2],
-    /// P and the LFO's phase at each sample's start.
+    /// λ at each sample's end in either mode, and at how many of them, 0 where the last
+    /// run was not asked for it.
+    ends: [Vec<f64>; 2],
+    ended: usize,
+    /// P, the glide's offset and the LFO's phase at each sample's start and at the last
+    /// one's end.
     levels: Vec<f64>,
+    glides: Vec<f64>,
     turns: Vec<f64>,
     /// Working room.
     work: phase::Work,
@@ -53,22 +61,28 @@ impl Path {
     /// Room for runs of so many samples, none where the memory cannot be had.
     pub(crate) fn new(samples: usize) -> Option<Self> {
         let row = |rows: usize| filled(samples.checked_mul(rows)?, 0.0);
+        let starts = || filled(samples.checked_add(1)?, 0.0);
         Some(Self {
             room: samples,
             kind: Kind::Lines,
             pitches: [row(HIGHEST)?, row(HIGHEST)?],
             slopes: [row(1)?, row(1)?],
             falls: [Falls::new(samples)?, Falls::new(samples)?],
-            levels: row(1)?,
-            turns: row(1)?,
+            ends: [row(1)?, row(1)?],
+            ended: 0,
+            levels: starts()?,
+            glides: starts()?,
+            turns: starts()?,
             work: phase::Work::new(samples)?,
         })
     }
 
     /// Takes λ over so many samples from an instant, each of which the walk takes as one
-    /// piece ([`super::until_split`]); false where their pieces go in different ways, or
-    /// take the rule on more than one part, so that each sample has to be walked.
-    pub(crate) fn take(&mut self, from: Instant, count: usize, signals: &Signals<'_>) -> bool {
+    /// piece ([`super::until_split`]), and where `ends` asks for it at each of their ends
+    /// ([`Path::frequencies`]); false where their pieces go in different ways, or take the
+    /// rule on more than one part, so that each sample has to be walked.
+    pub(crate) fn take(&mut self, from: Instant, count: usize, signals: &Signals<'_>, ends: bool) -> bool {
+        self.ended = 0;
         if count == 0 || count > self.room {
             return false;
         }
@@ -86,9 +100,12 @@ impl Path {
             return false;
         };
         self.kind = kind;
-        // Where the LFO's depth and the portamento hold still over the run, the samples'
-        // pieces differ by the wave's phase and the pitch envelope's level alone.
-        if fade.still() && first.rate <= 0.0 {
+        self.ended = if ends { count } else { 0 };
+        // Where the LFO's depth holds still over the run, the samples' pieces differ by the
+        // wave's phase, the pitch envelope's level and the glide's offset alone. As a glide
+        // nears its target, the bounds of its derivatives fall ([`Piece::sizing`]), so that
+        // the rule that the first of the pieces takes is one that each of them can.
+        if fade.still() {
             self.take_alike(from, count, &first, &grid, signals);
             return true;
         }
@@ -99,7 +116,10 @@ impl Path {
             let grid = Grid::new(signals.lfo, signals.wave, at);
             match piece_from(at, (&fade, &grid), signals) {
                 Some(piece) if kind_of(&piece) == Some(kind) => self.put(j, &piece),
-                _ => return false,
+                _ => {
+                    self.ended = 0;
+                    return false;
+                }
             }
         }
         if kind == Kind::Lines {
@@ -110,41 +130,34 @@ impl Path {
         true
     }
 
-    /// [`Path::take`] of samples whose pieces are the first's but for the LFO's phase and
-    /// the pitch envelope's level at their starts.
+    /// [`Path::take`] of samples whose pieces are the first's but for the LFO's phase, the
+    /// pitch envelope's level and the glide's offset at their starts.
     fn take_alike(&mut self, from: Instant, count: usize, first: &Piece, grid: &Grid, signals: &Signals<'_>) {
-        // P at each sample's start, with a glide or a key heard that holds still.
-        let levels = &mut self.levels[..count];
+        // P, with a key heard, and the glide's offset.
+        let (levels, glides) = (&mut self.levels[..=count], &mut self.glides[..=count]);
         levels.fill(first.pitch);
-        if first.slope != 0.0 {
-            for (sample, level) in (from.sample()..).zip(levels.iter_mut()) {
+        glides.fill(first.glide);
+        if first.slope != 0.0 || first.rate > 0.0 {
+            let starts = levels.iter_mut().zip(glides.iter_mut());
+            for (sample, (level, glide)) in (from.sample()..).zip(starts) {
                 let at = Instant::at(sample);
-                *level = moving_at(&signals.pitch_envelope, &signals.portamento, signals.place, at).pitch;
+                let moved = moving_at(&signals.pitch_envelope, &signals.portamento, signals.place, at);
+                (*level, *glide) = (moved.pitch, moved.glide);
             }
         }
-        // The wave's phase there.
-        let turns = &mut self.turns[..count];
+        // The wave's phase.
+        let turns = &mut self.turns[..=count];
         signals.lfo.turns_over(from, turns);
+        let line = line_of(signals.wave, grid.first());
+        // λ at an instant into each sample, or into the one after each.
+        let over = |samples: f64, after: usize, [ratio, fixed]: [&mut [f64]; 2]| {
+            let starts = (&levels[after..], &glides[after..], &turns[after..]);
+            first.over(samples, line, starts, (ratio, fixed));
+        };
         match self.kind {
             Kind::Lines => {
-                let glide = first.glide;
-                for level in levels.iter_mut() {
-                    *level = if glide == 0.0 { *level } else { finite(*level + glide) };
-                }
-                let [ratio, fixed] = &mut self.pitches;
-                let (ratio, fixed) = (&mut ratio[..count], &mut fixed[..count]);
+                over(0.0, 0, self.pitches.each_mut().map(|pitches| &mut pitches[..count]));
                 let slope = first.lfo_line().map_or(0.0, |(_, slope)| slope);
-                match (first.shape, line_of(signals.wave, grid.first())) {
-                    (Shape::Linear { .. }, Some((rise, start))) if first.depth != 0.0 => {
-                        for (fixed, &turns) in fixed.iter_mut().zip(turns.iter()) {
-                            *fixed = finite(first.depth * rise.mul_add(turns, start));
-                        }
-                    }
-                    _ => fixed.fill(first.lfo_line().map_or(0.0, |(value, _)| value)),
-                }
-                for ((ratio, fixed), level) in ratio.iter_mut().zip(fixed.iter()).zip(levels.iter()) {
-                    *ratio = finite(*level + *fixed);
-                }
                 self.slopes[0][..count].fill(finite(first.slope + slope));
                 self.slopes[1][..count].fill(slope);
                 for (falls, slopes) in self.falls.iter_mut().zip(&self.slopes) {
@@ -154,11 +167,16 @@ impl Path {
             Kind::Ruled(rule) => {
                 for (node, &instant) in gauss_instants(rule, 1.0).iter().enumerate().take(rule.order()) {
                     let row = node * self.room;
-                    let [ratio, fixed] = &mut self.pitches;
-                    let rows = (&mut ratio[row..row + count], &mut fixed[row..row + count]);
-                    first.over(instant, (levels, turns), rows);
+                    over(
+                        instant,
+                        0,
+                        self.pitches.each_mut().map(|pitches| &mut pitches[row..][..count]),
+                    );
                 }
             }
+        }
+        if self.ended > 0 {
+            over(0.0, 1, self.ends.each_mut().map(|ends| &mut ends[..count]));
         }
     }
 
@@ -188,6 +206,9 @@ impl Path {
                 }
             }
         }
+        if self.ended > 0 {
+            (self.ends[0][j], self.ends[1][j]) = piece.at(1.0);
+        }
     }
 
     /// An operator's increment over each of the samples taken last, into `out`: that of
@@ -205,6 +226,21 @@ impl Path {
                 phase::gauss_increments(ratio, constant, (rule, pitches, self.room), out, &mut self.work);
             }
         }
+    }
+
+    /// An operator's frequency in cycles a sample at each end of the samples taken last,
+    /// its sign dropped (MATH §9.5), into `out`: that of its frequency ratio over the
+    /// engine's rate, its pitch's constant and its mode; false where the run was refused,
+    /// or not asked for λ there.
+    pub(crate) fn frequencies(&self, ratio: f64, constant: f64, fixed: bool, out: &mut [f64]) -> bool {
+        if self.ended != out.len() {
+            return false;
+        }
+        for (out, &pitch) in out.iter_mut().zip(&self.ends[usize::from(fixed)]) {
+            *out = finite(constant + pitch);
+        }
+        pitch::frequencies(ratio.abs(), out);
+        true
     }
 }
 
@@ -233,13 +269,13 @@ mod tests {
     use keptone_math::MinMax;
     use keptone_model::voice::Wave;
 
-    use super::super::{Parts, Portamento, Signals, sample, until_split};
+    use super::super::{Parts, Portamento, Signals, moving_at, sample, until_split};
     use super::{Kind, Path};
     use crate::binary64::floor_count;
     use crate::control::{Source, controllers, pitch_sensitivity};
     use crate::lfo::Lfo;
     use crate::peg::{self, PitchEnvelope};
-    use crate::pitch::HIGHEST_PITCH;
+    use crate::pitch::{HIGHEST_PITCH, frequency};
     use crate::portamento::{self, Glide, Glissando, Unit};
     use crate::random;
     use crate::time::Instant;
@@ -329,12 +365,47 @@ mod tests {
         signals.pitch_envelope.level(at).abs() + 2.0 + signals.depth_at(signals.lfo.fade(at)).abs()
     }
 
+    /// An operator's frequency at an instant by the laws of what moves its pitch.
+    fn frequency_at(signals: &Signals<'_>, at: Instant, (ratio, constant, fixed): (f64, f64, bool)) -> f64 {
+        let moved = moving_at(&signals.pitch_envelope, &signals.portamento, signals.place, at);
+        let lfo = signals.depth_at(signals.lfo.fade(at)) * signals.lfo.wave(at, signals.wave);
+        let pitch = if fixed { lfo } else { moved.pitch + moved.glide + lfo };
+        frequency(ratio, constant + pitch).abs()
+    }
+
+    /// Asserts that a run gives an operator's frequencies at the ends of its samples as the
+    /// laws give them there.
+    #[track_caller]
+    fn assert_frequencies(
+        path: &Path,
+        (from, count): (Instant, usize),
+        signals: &Signals<'_>,
+        operator: (f64, f64, bool),
+    ) {
+        let (ratio, constant, fixed) = operator;
+        let mut out = [f64::NAN; 64];
+        assert!(path.frequencies(ratio, constant, fixed, &mut out[..count]));
+        for (j, &given) in (1_u64..).zip(&out[..count]) {
+            let at = Instant::at(from.sample() + j);
+            let expected = frequency_at(signals, at, operator);
+            let magnitude = constant.abs().at_most(4096.0) + largest(signals, at);
+            let units = 2.0 * LN_2.mul_add(8.0 * magnitude, 2.86);
+            assert!(
+                (given - expected).abs() <= units * f64::EPSILON / 2.0 * expected + f64::MIN_POSITIVE,
+                "the end of sample {j} of {count} at {operator:?}: {given:e} against {expected:e}, {:?}",
+                signals.wave
+            );
+        }
+    }
+
     /// The increments of a run lie beside those that the walk of each of its samples
-    /// gives: voices whose pitch envelope, portamento, LFO and its fade move or hold
+    /// gives, and the frequencies at its samples' ends beside those that the laws give
+    /// there: voices whose pitch envelope, portamento, LFO and its fade move or hold
     /// still, at runs of up to 64 samples in which nothing splits the walk, on the scales
-    /// and where the pitch passes what a power of 2 of binary64 takes. Either lies within
-    /// 14.25u of the exact increment along λ at its nodes, and λ and the pitch, whose
-    /// parts are each rounded a few times, within 8u of their magnitudes together.
+    /// and where the pitch passes what a power of 2 of binary64 takes. Either increment
+    /// lies within 14.25u of the exact one along λ at its nodes, a frequency within 2.86u,
+    /// and λ and the pitch, whose parts are each rounded a few times, within 8u of their
+    /// magnitudes together.
     #[test]
     fn a_run_gives_the_walk_s_increments() {
         let mut random = Random {
@@ -379,7 +450,8 @@ mod tests {
             if count == 0 {
                 continue;
             }
-            if !path.take(from, count, &signals) {
+            if !path.take(from, count, &signals, true) {
+                assert!(!path.frequencies(1.0, 0.0, false, &mut [0.0; 64][..count]));
                 left += count;
                 continue;
             }
@@ -402,6 +474,7 @@ mod tests {
                     constant = HIGHEST_PITCH - path.pitches[mode][j] - slope / 2.0;
                     passed += usize::from(slope > 0.0 && constant + path.pitches[mode][j] < HIGHEST_PITCH);
                 }
+                assert_frequencies(&path, (from, count), &signals, (ratio, constant, fixed));
                 let mut out = [f64::NAN; 64];
                 path.increments(ratio, constant, fixed, &mut out[..count]);
                 for (j, given) in (0_u64..).zip(&out[..count]) {
@@ -418,6 +491,11 @@ mod tests {
                         voice.wave
                     );
                 }
+            }
+            // Not asked for λ at its samples' ends, the run gives no frequency.
+            if drawn % 16 == 0 {
+                assert!(path.take(from, count, &signals, false));
+                assert!(!path.frequencies(1.0, 0.0, false, &mut [0.0; 64][..count]));
             }
         }
         let least = 4 * voices;

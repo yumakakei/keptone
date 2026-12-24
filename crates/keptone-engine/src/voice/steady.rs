@@ -54,7 +54,7 @@ pub(crate) struct Bench {
     /// The operators' rows.
     pub(super) rows: Rows,
     /// λ over the run's samples, where the pitch moves.
-    path: Path,
+    pub(super) path: Path,
     /// Each operator's increments over the run's samples, an operator's after
     /// another's, [`RUN`] each.
     increments: Vec<f64>,
@@ -436,14 +436,15 @@ impl Steady {
 
     /// Runs the voice's operators over `count` samples of the stretch from an instant,
     /// as [`Steady::run`] does over each of them: their θ and g into the bench's rows,
-    /// those at the instant itself at entry 0. What the state and the stretch keep is
-    /// then what the last of the samples leaves.
+    /// those at the instant itself at entry 0, and where `ends` asks for it, λ at the
+    /// samples' ends into its path ([`Path::frequencies`]). What the state and the stretch
+    /// keep is then what the last of the samples leaves.
     pub(super) fn run_over(
         &mut self,
         state: &mut State,
-        parts: &mut Parts,
-        bench: &mut Bench,
+        (parts, bench): (&mut Parts, &mut Bench),
         (from, count): (Instant, usize),
+        ends: bool,
         context: &Context<'_>,
     ) {
         let operators = context.patch.operators.len();
@@ -457,7 +458,8 @@ impl Steady {
             bench.rows.turns.row_mut(k)[0] = turns;
             bench.rows.gains.row_mut(k)[0] = gain;
         }
-        self.phases_over(state, parts, bench, (from, count), context);
+        self.increments_over(state, (parts, bench), (from, count), ends, context);
+        Self::phases_over(state, bench, count, operators);
         self.gains_over(state, bench, (from, count), context);
         self.ride(state, later(from, count), operators);
         for (k, value) in self.values.iter_mut().enumerate().take(operators) {
@@ -475,21 +477,12 @@ impl Steady {
         state.saved_motion = state.motion;
     }
 
-    /// The operators' phases over a run of samples from an instant, their θ into the
-    /// rows from entry 1 on, and the phases at each sample's start beside them.
-    fn phases_over(
-        &self,
-        state: &mut State,
-        parts: &mut Parts,
-        bench: &mut Bench,
-        (from, count): (Instant, usize),
-        context: &Context<'_>,
-    ) {
-        let count_of = context.patch.operators.len();
-        self.increments_over(state, parts, bench, (from, count), context);
+    /// The phases of so many operators over a run of samples by their increments, their θ
+    /// into the rows from entry 1 on, and the phases at each sample's start beside them.
+    fn phases_over(state: &mut State, bench: &mut Bench, count: usize, operators: usize) {
         for j in 0..count {
-            let operators = state.operators.iter_mut().zip(&mut state.saved);
-            for (k, (operator, saved)) in operators.enumerate().take(count_of) {
+            let states = state.operators.iter_mut().zip(&mut state.saved);
+            for (k, (operator, saved)) in states.enumerate().take(operators) {
                 (saved.phase, saved.step) = (operator.phase, operator.step);
                 bench.starts[k * RUN + j] = operator.phase;
                 operator.step = bench.increments[k * RUN + j];
@@ -502,13 +495,13 @@ impl Steady {
     /// The operators' increments over each of a run's samples from an instant: the
     /// stretch's where the pitch holds still, and where it moves those that each
     /// sample's one piece gives, all of them at once where they go alike
-    /// ([`Path::take`]).
+    /// ([`Path::take`]), λ at the samples' ends beside them where `ends` asks for it.
     fn increments_over(
         &self,
         state: &State,
-        parts: &mut Parts,
-        bench: &mut Bench,
+        (parts, bench): (&mut Parts, &mut Bench),
         (from, count): (Instant, usize),
+        ends: bool,
         context: &Context<'_>,
     ) {
         let Bench { path, increments, .. } = bench;
@@ -523,7 +516,7 @@ impl Steady {
         }
         let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
         let moving = signals(state.motion, state.place(context), lfo, context, self.highest);
-        if path.take(from, count, &moving) {
+        if path.take(from, count, &moving, ends) {
             for (row, (compiled, &constant)) in rows.zip(operators) {
                 let (ratio, fixed) = rated(compiled, rate);
                 path.increments(ratio, constant, fixed, &mut row[..count]);

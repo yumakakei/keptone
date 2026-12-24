@@ -60,7 +60,7 @@ use crate::configuration::{
 use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation, trembles};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, SILENT, Stage};
-use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Returned, Room, Rows, Sampled, Series};
+use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Returned, Room, Sampled, Series};
 use crate::jet::Jet;
 use crate::level::{Grade, OffsetLaw, gain};
 use crate::lfo::Lfo;
@@ -3618,10 +3618,14 @@ impl Voice {
             bench.rows.outputs.row_mut(k)[0] = output;
         }
         self.discontinuities.clear();
+        let series = context.series.is_some() && self.plans[self.evaluating].series_operators().next().is_some();
+        let rooms = (&mut self.parts, &mut *bench);
         self.steady
-            .run_over(&mut self.state, &mut self.parts, bench, (from, count), context);
+            .run_over(&mut self.state, rooms, (from, count), series, context);
+        if series {
+            self.frequencies_over(bench, (from, count), context);
+        }
         let Bench { rows, starts, .. } = bench;
-        self.frequencies_over(rows, (from, count), context);
         let limit = (configuration.idle_s * configuration.sample_rate).ceil();
         for (j, silence) in (1..=count).zip(silences.iter_mut()) {
             *silence = (0..operators).all(|k| rows.gains.row(k)[j] == 0.0);
@@ -3661,17 +3665,20 @@ impl Voice {
     }
 
     /// The frequencies over a run of samples from an instant, after which it stands, of
-    /// the self-loops that the series can take, into the rows from entry 1 on: those of
-    /// its record at the instant where the pitch holds still.
-    fn frequencies_over(&self, rows: &mut Rows, (from, count): (Instant, usize), context: &Context<'_>) {
-        if context.series.is_none() {
-            return;
-        }
+    /// the self-loops that the series can take, into the bench's rows from entry 1 on:
+    /// those of its record at the instant where the pitch holds still, and else those of λ
+    /// as the run took it.
+    fn frequencies_over(&self, bench: &mut Bench, (from, count): (Instant, usize), context: &Context<'_>) {
         let first = &self.records[self.slot(from)];
         for (k, _) in self.plans[self.evaluating].series_operators() {
-            let frequencies = &mut rows.frequencies.row_mut(k)[1..=count];
+            let frequencies = &mut bench.rows.frequencies.row_mut(k)[1..=count];
             if !self.steady.moves() {
                 frequencies.fill(first.frequencies[k]);
+                continue;
+            }
+            let (ratio, fixed) = rated(&context.patch.operators[k], context.configuration.sample_rate);
+            let constant = self.state.constant(k, context);
+            if bench.path.frequencies(ratio, constant, fixed, frequencies) {
                 continue;
             }
             for (j, frequency) in frequencies.iter_mut().enumerate() {

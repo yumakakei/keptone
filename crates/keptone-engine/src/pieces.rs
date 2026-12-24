@@ -920,14 +920,25 @@ impl Piece {
     /// The pitch envelope's level with the portamento's offset at τ samples into
     /// the piece, P + bτ + G(τ) ([`Piece::at`]).
     fn motion(&self, samples: f64) -> f64 {
-        let envelope = self.slope.mul_add(samples, self.pitch);
-        let glide = if self.glide == 0.0 {
+        self.motion_from((self.pitch, self.glide), samples, self.falling(samples))
+    }
+
+    /// What the glide's law takes from its offset by τ samples into the piece,
+    /// e^(−ρτ) − 1 of |d| + 1/4, 0 where there is no glide.
+    fn falling(&self, samples: f64) -> f64 {
+        if self.glide == 0.0 {
             0.0
         } else {
-            let from = self.glide.abs();
-            let falling = exp2m1(-(self.rate * samples) * LOG2_E);
-            (from + 0.25).mul_add(falling, from).at_least(0.0).copysign(self.glide)
-        };
+            exp2m1(-(self.rate * samples) * LOG2_E)
+        }
+    }
+
+    /// [`Piece::motion`] of a piece that is this one but for P and the glide's
+    /// offset at its start, the glide having fallen so far.
+    fn motion_from(&self, (pitch, glide): (f64, f64), samples: f64, falling: f64) -> f64 {
+        let envelope = self.slope.mul_add(samples, pitch);
+        let from = glide.abs();
+        let glide = (from + 0.25).mul_add(falling, from).at_least(0.0).copysign(glide);
         finite(envelope + glide)
     }
 
@@ -1017,22 +1028,40 @@ impl Piece {
         }
     }
 
-    /// λ in either mode at τ samples into pieces that are this one but for P and the
-    /// LFO's phase at their starts, as [`Piece::at`] gives it, of a sine whose depth holds
-    /// still.
-    fn over(&self, samples: f64, (levels, turns): (&[f64], &[f64]), (ratio, fixed): (&mut [f64], &mut [f64])) {
-        let step = match self.shape {
-            Shape::Sine { step, .. } => step,
-            Shape::Constant(_) | Shape::Linear { .. } => 0.0,
-        };
-        for (slot, &turns) in fixed.iter_mut().zip(turns) {
-            *slot = turns_after(turns, step, samples);
+    /// λ in either mode at τ samples into pieces that are this one but for P, the
+    /// glide's offset and the LFO's phase at their starts, as [`Piece::at`] gives it, of
+    /// an LFO whose depth holds still: `line` the wave's line in its phase on the pieces'
+    /// cell ([`line_of`]), where it is one.
+    fn over(
+        &self,
+        samples: f64,
+        line: Option<(f64, f64)>,
+        (levels, glides, turns): (&[f64], &[f64], &[f64]),
+        (ratio, fixed): (&mut [f64], &mut [f64]),
+    ) {
+        match (self.shape, line) {
+            _ if self.depth == 0.0 => fixed.fill(0.0),
+            (Shape::Linear { slope, .. }, Some((rise, start))) => {
+                for (fixed, &turns) in fixed.iter_mut().zip(turns) {
+                    *fixed = finite(self.depth * slope.mul_add(samples, rise.mul_add(turns, start)));
+                }
+            }
+            (Shape::Constant(value) | Shape::Linear { value, .. }, _) => fixed.fill(finite(self.depth * value)),
+            (Shape::Sine { step, .. }, _) => {
+                for (fixed, &turns) in fixed.iter_mut().zip(turns) {
+                    *fixed = turns_after(turns, step, samples);
+                }
+                lanes::sin2pi(fixed);
+                for fixed in fixed.iter_mut() {
+                    *fixed = finite(self.depth * -*fixed);
+                }
+            }
         }
-        lanes::sin2pi(fixed);
-        for ((ratio, fixed), &level) in ratio.iter_mut().zip(fixed.iter_mut()).zip(levels) {
-            let motion = Self { pitch: level, ..*self }.motion(samples);
-            *fixed = finite(self.depth * -*fixed);
-            *ratio = finite(motion + *fixed);
+        // The glides fall by one factor, from wherever they are.
+        let falling = self.falling(samples);
+        let starts = levels.iter().zip(glides);
+        for ((ratio, fixed), (&level, &glide)) in ratio.iter_mut().zip(fixed.iter()).zip(starts) {
+            *ratio = finite(self.motion_from((level, glide), samples, falling) + fixed);
         }
     }
 

@@ -22,7 +22,7 @@
 use core::f64::consts::LOG2_10;
 
 use keptone_math::eft::two_product;
-use keptone_math::{MinMax, exp2, log2};
+use keptone_math::{MinMax, exp2, lanes, log2};
 
 use crate::binary64::{finite, normalized, scaled, split};
 
@@ -317,4 +317,20 @@ pub const HIGHEST_PITCH: f64 = 1023.0;
 pub fn frequency(ratio: f64, pitch: f64) -> f64 {
     let (whole, part) = split(pitch.at_most(HIGHEST_PITCH));
     scaled(ratio * exp2(part), whole)
+}
+
+/// [`frequency`] at each of many pitches, in their places, at one ratio, side by side:
+/// within its bound, 2^p itself taken where every pitch lies within ±1000 octaves, so
+/// that no power of 2 leaves the normal numbers.
+pub(crate) fn frequencies(ratio: f64, pitches: &mut [f64]) {
+    if !pitches.iter().all(|pitch| pitch.abs() <= 1000.0) {
+        for pitch in pitches {
+            *pitch = frequency(ratio, *pitch);
+        }
+        return;
+    }
+    lanes::exp2(pitches);
+    for power in pitches {
+        *power = finite(ratio * *power);
+    }
 }
