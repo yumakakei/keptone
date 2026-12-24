@@ -153,6 +153,7 @@ fn case(random: &mut Random) -> Vec<(&'static str, Value)> {
         ("scaling.key", choice(3)),
         ("scaling.rate_key", choice(2)),
         ("tuning.transpose_octave", choice(2)),
+        ("tuning.modulation", choice(2)),
         ("feedback.series_beta_max", Value::Number(0.0)),
         ("output.discontinuity_reach", Value::Integer([0, 16][random.index(2)])),
         ("voice.count", Value::Integer([3, 16][random.index(2)])),
@@ -215,18 +216,22 @@ fn a_note_s_key_only_names_it_where_it_has_a_pitch() {
 #[test]
 fn a_pitch_that_comes_while_a_note_sounds_moves_it_there() {
     // A note at its key's pitch and one at a pitch of its own, moved to others with so many
-    // keys beside, and by keys alone.
+    // keys beside, and by keys alone; in 12-TET, and through the keys of a scale, whose
+    // pitches rise with them, to the key at which it has the pitch.
     let mut random = Random(0x006D_6F76_6564_2074);
-    let equal = Tuning::equal(440.0);
-    let mut told = 0;
-    for seed in 0..CASES {
+    let mut told = [0; 2];
+    for seed in 0..2 * CASES {
         let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
         let mut part = sounding_part(&mut random, algorithm);
         part.function.polyphony = [Polyphony::Poly, Polyphony::Mono][random.index(2)];
-        let settings = case(&mut random);
+        let mut settings = case(&mut random);
+        let through = seed % 2 == 1;
+        let equal = if through { seven_steps() } else { Tuning::equal(440.0) };
+        settings.push(("tuning.modulation", Value::Choice(u8::from(through))));
         let pitched = seed % 3 != 0;
         let first = if pitched { 9 } else { 61 };
-        let (mut events, mut others) = (vec![(100, on(first, 1))], vec![(100, on(61, 1))]);
+        let mut events = vec![(0, Kind::Tuning), (100, on(first, 1))];
+        let mut others = vec![(0, Kind::Tuning), (100, on(61, 1))];
         for n in 1..6 {
             let at = 700 * n + random.below(600);
             let [there, beside] = [(24.0, 48.0), (4.0, -2.0)].map(|(span, from)| random.unit().mul_add(span, from));
@@ -246,7 +251,7 @@ fn a_pitch_that_comes_while_a_note_sounds_moves_it_there() {
                 },
             ));
         }
-        let mut host = Host::default();
+        let [mut host, beside] = [(); 2].map(|()| Host::tuned(vec![equal.clone()]));
         host.pitches.extend(pitched.then(|| (1, equal.pitch(61.0))));
         let mut engines = [(); 2].map(|()| prepared(&settings, core::slice::from_ref(&part)));
         let mut inputs = [
@@ -256,6 +261,7 @@ fn a_pitch_that_comes_while_a_note_sounds_moves_it_there() {
                 ..Input::default()
             },
             Input {
+                host: beside,
                 events: &others,
                 ..Input::default()
             },
@@ -263,9 +269,9 @@ fn a_pitch_that_comes_while_a_note_sounds_moves_it_there() {
         let label = format!("seed {seed}, {settings:?}");
         let played = (&[&part][..], 1);
         let (compared, _) = assert_one_signal(engines.each_mut(), inputs.each_mut(), (0, 5000), played, &label);
-        told += u64::from(compared);
+        told[usize::from(through)] += u64::from(compared);
     }
-    assert!(4 * told >= CASES, "{told}");
+    assert!(told.iter().all(|told| 4 * told >= CASES), "{told:?}");
 }
 
 #[test]

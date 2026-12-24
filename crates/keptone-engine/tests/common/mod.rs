@@ -16,7 +16,7 @@
 //! move beside the engine's. [`roundings`] says how far apart two renders of one
 //! signal may lie, [`beside`] holds two engines of one input to it, [`scales`] draws
 //! such input on the instruments' scales, [`scenario`] reads that of the exact
-//! values, and [`hand`] moves a voice's controllers.
+//! values, [`hand`] moves a voice's controllers, and [`tunings`] draws the files of a tuning.
 
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
 
@@ -25,6 +25,7 @@ pub mod hand;
 pub mod roundings;
 pub mod scales;
 pub mod scenario;
+pub mod tunings;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use keptone_engine::compile::{CompiledPart, CompiledPatch};

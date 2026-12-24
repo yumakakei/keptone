@@ -69,6 +69,31 @@ enum Tuned {
     Outside,
 }
 
+/// A line on which a tuning goes between two keys next to each other, or beyond the keys that
+/// Scala's files give a pitch, where it is 12-TET's (MATH §2.1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Ramp {
+    /// A whole key on it, and its pitch in octaves.
+    pub key: f64,
+    pub pitch: f64,
+    /// The octaves of a key on it.
+    pub slope: f64,
+    /// The keys at its ends, below and above, none where it goes on.
+    pub ends: [Option<f64>; 2],
+}
+
+impl Ramp {
+    /// 12-TET's, whose every key is a twelfth of an octave, from a key's pitch.
+    pub(crate) fn equal(place: Place<'_>) -> Self {
+        Self {
+            key: place.key(),
+            pitch: 0.0,
+            slope: 1.0 / 12.0,
+            ends: [None, None],
+        }
+    }
+}
+
 /// The index of a whole key from −1 to 128 in [`Mapped::line`].
 fn place(whole: f64) -> usize {
     usize::try_from(floor_count(whole + 1.0)).unwrap_or(usize::MAX)
@@ -209,6 +234,33 @@ impl Tuning {
         match &self.mapped {
             Some(mapped) if key > -1.0 && key < 128.0 => between(key, |whole| mapped.at(whole)),
             _ => self.equal.pitch(key),
+        }
+    }
+
+    /// The line from a whole key to the next, 12-TET's below key −1 and from 128 on, and
+    /// everywhere where no scale tunes the keys. Its slope is the difference of two pitches,
+    /// within their bounds and u of itself, and 12-TET's a twelfth, correctly rounded.
+    pub(crate) fn ramp(&self, whole: f64) -> Ramp {
+        let equal = |key: f64, ends| Ramp {
+            key,
+            pitch: self.pitch(key),
+            slope: 1.0 / 12.0,
+            ends,
+        };
+        if self.mapped.is_none() {
+            equal(whole.clamp(-1.0, 128.0), [None, None])
+        } else if whole < -1.0 {
+            equal(-1.0, [None, Some(-1.0)])
+        } else if whole >= 128.0 {
+            equal(128.0, [Some(128.0), None])
+        } else {
+            let pitch = self.pitch(whole);
+            Ramp {
+                key: whole,
+                pitch,
+                slope: finite(self.pitch(whole + 1.0) - pitch),
+                ends: [Some(whole), Some(whole + 1.0)],
+            }
         }
     }
 
@@ -386,5 +438,25 @@ impl<'a> Place<'a> {
     #[must_use]
     pub fn full(&self) -> bool {
         self.tuning.is_none_or(Tuning::full)
+    }
+
+    /// Its pitch in octaves in a tuning of Scala's files, and 0 under 12-TET, from which the
+    /// octaves to another key then count.
+    pub(crate) fn pitch(&self) -> f64 {
+        self.tuning.map_or(0.0, |tuning| tuning.pitch(self.key))
+    }
+
+    /// Its tuning, none where it is 12-TET.
+    pub(crate) const fn tuning(&self) -> Option<&'a Tuning> {
+        self.tuning
+    }
+
+    /// The key that lies so many keys from it, in the same tuning.
+    #[must_use]
+    pub fn moved(&self, keys: f64) -> Self {
+        Self {
+            key: finite(self.key + keys),
+            tuning: self.tuning,
+        }
     }
 }

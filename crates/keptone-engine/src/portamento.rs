@@ -67,7 +67,7 @@ pub enum Unit {
 
 impl Unit {
     /// A quarter of an octave in the unit, which scales the glide's law.
-    const fn quarter(self) -> f64 {
+    pub(crate) const fn quarter(self) -> f64 {
         match self {
             Self::Octaves => 0.25,
             Self::Keys => 3.0,

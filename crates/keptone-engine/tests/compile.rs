@@ -344,17 +344,15 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
             "{name}"
         );
     }
-    // A tuning of Scala's files is taken where the bend and the glides move the pitch,
-    // and refused, by the name of what moves them, where they move the note value.
+    // A tuning of Scala's files is taken whether the bend and the glides move the pitch or
+    // the note value.
     let mut scala = settings();
     assert!(set(&mut scala, "tuning.source", Value::Choice(1)));
-    assert!(Configuration::new(&scala, 48_000.0).is_ok());
-    let (name, value) = ("tuning.modulation", Value::Choice(1));
-    assert!(set(&mut scala, name, value));
-    assert_eq!(
-        Configuration::new(&scala, 48_000.0),
-        Err(Refusal::Setting { name, value })
-    );
+    for modulation in [Modulation::Pitch, Modulation::Keys] {
+        let choice = u8::from(modulation == Modulation::Keys);
+        assert!(set(&mut scala, "tuning.modulation", Value::Choice(choice)));
+        assert_eq!(configured(&scala).modulation, modulation);
+    }
     // Oversampling is taken at every M, its decimators' passband below half
     // the host's rate: at or above it the last stage has no transition, and
     // the passband is refused by name, while at M = 1 there is no stage.

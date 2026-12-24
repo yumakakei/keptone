@@ -223,9 +223,10 @@ impl Swing {
 
 /// The rates' key kᴿ on a piece of a sample (MATH §2.6), τ the samples since
 /// its start: k + bτ + G(τ) + S(τ), G a glide's offset from its target in
-/// keys, d + (d + 3·sgn d)·(e^(−ρτ) − 1) from its offset d at the start, as a
-/// glide in keys moves (MATH §7.3), up to its arrival, where the piece ends,
-/// and S the LFO's part of the key, a [`Swing`], where it moves it other than
+/// keys, d + (d + q·sgn d)·(e^(−ρτ) − 1) from its offset d at the start, as a
+/// glide in keys moves (MATH §7.3), q being 3 where its keys are 12-TET's
+/// ([`Key::BEYOND`]) and as many more as the tuning puts between two of its keys
+/// elsewhere (§2.1), up to its arrival, where the piece ends, and S the LFO's part of the key, a [`Swing`], where it moves it other than
 /// along a line.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Key {
@@ -235,6 +236,8 @@ pub struct Key {
     pub slope: f64,
     /// d, the glide's offset in keys at the start; 0 where there is no glide.
     pub glide: f64,
+    /// q, by how many keys the glide's asymptote lies beyond its target.
+    pub beyond: f64,
     /// ρ = 4κ/fₑ, the rate of the glide's law a sample.
     pub rate: f64,
     /// S, none where the LFO does not move the key or moves it along a line,
@@ -243,6 +246,9 @@ pub struct Key {
 }
 
 impl Key {
+    /// q of a glide in 12-TET's keys, a quarter of an octave.
+    pub const BEYOND: f64 = 3.0;
+
     /// A key that holds still.
     #[must_use]
     pub const fn still(key: f64) -> Self {
@@ -250,6 +256,7 @@ impl Key {
             key,
             slope: 0.0,
             glide: 0.0,
+            beyond: Self::BEYOND,
             rate: 0.0,
             swing: None,
         }
@@ -266,17 +273,17 @@ impl Key {
         self.slope != 0.0 || self.glides() || self.swing.is_some()
     }
 
-    /// The glide's amplitude d + 3·sgn d, its distance from the glide's
+    /// The glide's amplitude d + q·sgn d, its distance from the glide's
     /// asymptote.
     fn amplitude(&self) -> f64 {
-        finite(self.glide + 3.0_f64.copysign(self.glide))
+        finite(self.glide + self.beyond.copysign(self.glide))
     }
 
     /// kᴿ at τ samples into the piece.
     ///
     /// k + bτ rounds within u|k + bτ|, the glide's offset within u((|d| +
-    /// 3)(2.24|m| + 3x·e^(−x)) + |G|), x = ρτ and m = e^(−x) − 1, as a glide's
-    /// offset does (`crate::portamento`), 4.35u(|d| + 3) at most, and the sum
+    /// q)(2.24|m| + 3x·e^(−x)) + |G|), x = ρτ and m = e^(−x) − 1, as a glide's
+    /// offset does (`crate::portamento`), 4.35u(|d| + q) at most, and the sum
     /// within u|kᴿ|; the swing's part as [`Swing`]'s does, u|A|(2 + e), and its
     /// sum within u|kᴿ| more.
     #[must_use]
@@ -287,7 +294,10 @@ impl Key {
         } else {
             let from = self.glide.abs();
             let falling = exp2m1(-(self.rate * samples) * LOG2_E);
-            let offset = (from + 3.0).mul_add(falling, from).at_least(0.0).copysign(self.glide);
+            let offset = (from + self.beyond)
+                .mul_add(falling, from)
+                .at_least(0.0)
+                .copysign(self.glide);
             finite(line + offset)
         };
         match self.swing {
@@ -334,12 +344,16 @@ impl Key {
         } else {
             let from = self.glide.abs();
             let falling = exp2m1(-(self.rate * samples) * LOG2_E);
-            (from + 3.0).mul_add(falling, from).at_least(0.0).copysign(self.glide)
+            (from + self.beyond)
+                .mul_add(falling, from)
+                .at_least(0.0)
+                .copysign(self.glide)
         };
         Self {
             key: self.slope.mul_add(samples, self.key),
             slope: self.slope,
             glide,
+            beyond: self.beyond,
             rate: if glide == 0.0 { 0.0 } else { self.rate },
             swing: self.swing.map(|swing| swing.later(samples)),
         }
@@ -350,7 +364,7 @@ impl Key {
     /// glide of one sign reach, b below ρg; none elsewhere. The quotient, its
     /// logarithm and the product round within a few u, and the stretches on
     /// either side of the turn take its instant as their bound.
-    fn turn(&self, length: f64) -> Option<f64> {
+    pub(crate) fn turn(&self, length: f64) -> Option<f64> {
         if !self.glides() {
             return None;
         }
@@ -395,13 +409,13 @@ impl Key {
     }
 
     /// A bound of kᴿ's own rounding at the ends of [a, b], as [`Key::at`]
-    /// documents it: u(4K + 5(|d| + 3) + 24A), K the larger |kᴿ| there, d the
+    /// documents it: u(4K + 5(|d| + q) + 24A), K the larger |kᴿ| there, d the
     /// glide's offset at the piece's start and A the swing's largest depth.
     fn tolerance(&self, key_a: f64, key_b: f64, a: f64, b: f64) -> f64 {
         let glide = if self.glide == 0.0 {
             0.0
         } else {
-            5.0 * (self.glide.abs() + 3.0)
+            5.0 * (self.glide.abs() + self.beyond)
         };
         let swing = self.swing.map_or(0.0, |swing| 24.0 * swing.largest_depth(a, b));
         finite(finite(finite(4.0 * key_a.abs().at_least(key_b.abs())) + glide) + swing) * U
@@ -412,7 +426,7 @@ impl Key {
     /// amplitude at a, as ∫G over [a, b] is L·G(a) − g(a)∫(1 − e^(−ρσ)) dσ
     /// from 0 to L, and the swing's mean ([`Swing::mean`]).
     ///
-    /// The line within u(|k + bc| + |b|c); the glide's within 19u(|d| + 3),
+    /// The line within u(|k + bc| + |b|c); the glide's within 19u(|d| + q),
     /// G(a) as [`Key::at`]'s offset, g(a) within 2u, H within 8u and the
     /// products within u each, x·H(x) being at most 1; the swing's as it
     /// documents; and the two sums within u|mean| each.
@@ -425,7 +439,10 @@ impl Key {
         } else {
             let from = self.glide.abs();
             let falling = exp2m1(-(self.rate * a) * LOG2_E);
-            let start = (from + 3.0).mul_add(falling, from).at_least(0.0).copysign(self.glide);
+            let start = (from + self.beyond)
+                .mul_add(falling, from)
+                .at_least(0.0)
+                .copysign(self.glide);
             if self.glides() {
                 let x = finite(self.rate * length);
                 finite(start - finite(finite(self.amplitude_at(a) * x) * second_mean(x)))
@@ -805,7 +822,7 @@ fn knot(rates: &Rates, from: f64, to: f64) -> Option<f64> {
 /// within u of the difference and u of the quotient; the iteration's lies
 /// within the bracket at its end, where kᴿ lies within its own error of the
 /// key.
-fn crossing(key: &Key, target: f64, a: f64, b: f64) -> f64 {
+pub(crate) fn crossing(key: &Key, target: f64, a: f64, b: f64) -> f64 {
     if !key.glides() && key.swing.is_none() {
         let offset = if key.glide == 0.0 { 0.0 } else { key.glide };
         return (finite(target - finite(key.key + offset)) / key.slope).clamp(a, b);
@@ -1679,6 +1696,7 @@ mod tests {
                 key: x[5],
                 slope: x[6],
                 glide: x[7],
+                beyond: Key::BEYOND,
                 rate: x[8],
                 swing: None,
             };

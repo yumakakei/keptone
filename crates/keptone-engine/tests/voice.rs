@@ -473,6 +473,7 @@ impl Driven {
                     pitch_parameters: &patch.pitch_envelope,
                     portamento: Portamento::Still,
                     place: Place::from(60.0),
+                    through: None,
                     lfo: &rig.lfo,
                     wave: patch.lfo.wave,
                     sensitivity: patch.pitch_sensitivity,
@@ -1043,6 +1044,7 @@ fn within_follows(
                 pitch_parameters: &patch.pitch_envelope,
                 portamento: Portamento::Still,
                 place: Place::from(60.0),
+                through: None,
                 lfo: &rig.lfo,
                 wave: patch.lfo.wave,
                 sensitivity: patch.pitch_sensitivity,
@@ -1292,6 +1294,7 @@ fn the_pitch_follows_the_lfo_that_the_voice_follows() {
                 pitch_parameters: &rig.patch.pitch_envelope,
                 portamento: Portamento::Still,
                 place: Place::from(60.0),
+                through: None,
                 lfo,
                 wave,
                 sensitivity: rig.patch.pitch_sensitivity,
@@ -1381,6 +1384,7 @@ fn whole_periods_wait_for_the_highest_constant_of_the_voice() {
             pitch_parameters: &rig.patch.pitch_envelope,
             portamento: Portamento::Still,
             place: Place::from(60.0),
+            through: None,
             lfo: &rig.lfo,
             wave: Wave::Triangle,
             sensitivity: rig.patch.pitch_sensitivity,
@@ -1785,6 +1789,71 @@ fn moves_the_key(adjusted: &[(&str, Value)]) {
         (changed - kept - moved).abs() <= ramp_bound(4400.0),
         "{changed} {kept} {moved}"
     );
+}
+
+#[test]
+fn the_scaling_keys_follow_a_note_through_its_tuning_s_keys() {
+    // Under tuning.modulation = keys in a scale whose keys differ in width, a note with a
+    // pitch of its own at its onset, whose part bends it: the level at its hold is that of
+    // the scaling key that MATH §2.6 gives, the key of 12-TET's scale at the pitch of
+    // k′ + k_note at the onset or at that of k′ + k_note + k_bend; and that of the new k′ in
+    // place of the old after a transpose, its own pitch still that of its onset.
+    let mut patch = scaled();
+    patch.voice.operators[0].rate_scaling = value(0.0);
+    patch.voice.operators[0].envelope.rates = [value(99.0); 4];
+    patch.voice.operators[0].output_level = value(60.0);
+    patch.voice.pitch_envelope.levels = [value(50.0); 4];
+    patch.voice.lfo.pitch_depth = value(0.0);
+    let mut up = patch.clone();
+    up.voice.transpose = value(patch.voice.transpose.get() + 5.0);
+    let tuning = common::tunings::uneven_steps(&mut common::Random(0x006F_6E73_6574));
+    let (own, bend) = (3.7, 1.5);
+    for choice in 0..3 {
+        let changes = [
+            ("scaling.key", Value::Choice(choice)),
+            ("tuning.modulation", Value::Choice(1)),
+        ];
+        let mut rigs = [&patch, &up].map(|patch| Rig::new(&changes, patch));
+        for rig in &mut rigs {
+            (rig.tuning, rig.bend) = (tuning.clone(), bend);
+        }
+        let mut voice = rigs[0].voice();
+        voice.key_on(
+            Instant::at(0),
+            note(80.0, VELOCITY, own),
+            Portamento::Still,
+            0,
+            &rigs[0].context(),
+        );
+        // Its own pitch goes elsewhere after the onset.
+        voice.set_per_note(own - 2.25, &rigs[0].context());
+        run(&mut voice, &rigs[0].context(), 1, 3000);
+        assert_eq!(voice.stage(0), Some(Stage::Held));
+        let expected = |rig: &Rig| {
+            let key = rig.transposed(80.0);
+            let scaling = match choice {
+                0 => key,
+                1 => tuning.measured(key + own),
+                _ => tuning.measured(key + own - 2.25 + bend),
+            };
+            rig.offset(0, scaling, VELOCITY).expect("an offset")
+        };
+        let level = |voice: &Voice, rig: &Rig, n: u64| {
+            let probe = voice.probe(0, Instant::at(n), &rig.context()).expect("a probe");
+            probe.level.expect("a level")
+        };
+        let envelope = level(&voice, &rigs[0], 3000) - expected(&rigs[0]);
+        voice.change(Instant::at(3000), &rigs[0].context(), &rigs[1].context());
+        run(&mut voice, &rigs[1].context(), 3001, 3400);
+        let moved = level(&voice, &rigs[1], 3400) - expected(&rigs[1]);
+        assert!((expected(&rigs[1]) - expected(&rigs[0])).abs() > 1.0, "{choice}");
+        // The envelope's own part of the level, the same whatever the scaling key: E of L3
+        // but for the sums' roundings.
+        for (name, part) in [("at its hold", envelope), ("after the transpose", moved)] {
+            let error = (part - keptone_engine::level::envelope(80.0).expect("a level") + 4256.0).abs();
+            assert!(error <= ramp_bound(4400.0), "{choice}, {name}: {error:e}");
+        }
+    }
 }
 
 #[test]

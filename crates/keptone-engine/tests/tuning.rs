@@ -25,6 +25,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::beside::{Beside, Input, assert_one_signal};
+use common::tunings::{audible_tuning, drawn_tuning, equal_steps, mapping, scale, uneven_steps};
 use common::{Host, Random, drawn_with, near, scales, sounding_part};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Key, Kind, Notes, Player, To};
@@ -35,23 +36,12 @@ use keptone_engine::tuning::{Place, Tuning};
 use keptone_math::MinMax;
 use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::part::{NoteShift, Part};
-use keptone_model::scala::{Mapping, Scale, parse_kbm, parse_scl};
+use keptone_model::scala::{parse_kbm, parse_scl};
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Mode, Value as Parameter};
 
 /// The host's rate.
 const RATE: f64 = 48_000.0;
-
-/// A scale of the pitches that its file writes.
-fn scale(pitches: &[&str]) -> Scale {
-    let text = format!("a scale\n{}\n{}\n", pitches.len(), pitches.join("\n"));
-    parse_scl(text.as_bytes()).expect("a scale")
-}
-
-/// A mapping of the values that its file writes.
-fn mapping(values: &str) -> Mapping {
-    parse_kbm(values.replace(' ', "\n").as_bytes()).expect("a mapping")
-}
 
 /// 12-TET five keys higher: twelve equal steps, key 64 at 440 Hz.
 fn five_higher() -> Tuning {
@@ -65,9 +55,7 @@ fn five_higher() -> Tuning {
 /// Quarter tones: twenty-four equal steps, key 69 at 440 Hz, so that the key 69 + 2j has
 /// the pitch of 12-TET's 69 + j.
 fn quarter_tones() -> Tuning {
-    let steps: Vec<String> = (1..=24).map(|step| format!("{}.0", 50 * step)).collect();
-    let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
-    Tuning::scala(Some(&scale(&steps)), None, 440.0)
+    equal_steps(24, 50)
 }
 
 /// The keys of an octave from C on, by their semitones.
@@ -354,12 +342,23 @@ fn notes(random: &mut Random, samples: u64, spread: i64) -> Vec<(u64, Kind)> {
 /// something, and those that sound; gives the tunings that the first leaves.
 fn assert_tuned(
     settings: &[(&str, Value)],
-    [part, second]: [&Part; 2],
+    parts: [&Part; 2],
+    tuned: (Tuning, &[(u64, Kind)]),
+    others: &[(u64, Kind)],
+    counted: (u64, &mut [u64; 2]),
+) -> Vec<Tuning> {
+    assert_plays_as(settings, [parts; 2], tuned, others, counted)
+}
+
+/// [`assert_tuned`], the notes in 12-TET of parts of their own.
+fn assert_plays_as(
+    settings: &[(&str, Value)],
+    [[part, second], [own, own_second]]: [[&Part; 2]; 2],
     (tuning, tuned): (Tuning, &[(u64, Kind)]),
     others: &[(u64, Kind)],
     (seed, told): (u64, &mut [u64; 2]),
 ) -> Vec<Tuning> {
-    let mut engines = [(); 2].map(|()| prepared(settings, core::slice::from_ref(part)));
+    let mut engines = [part, own].map(|part| prepared(settings, core::slice::from_ref(part)));
     let exchanged = |events: &[(u64, Kind)]| {
         let exchange = Kind::Patch { part: 0, index: 0 };
         let mut events = events.to_vec();
@@ -367,22 +366,22 @@ fn assert_tuned(
         events
     };
     let events = [exchanged(tuned), exchanged(others)];
-    let compiled = CompiledPart::new(second, engines[0].configuration());
+    let [compiled, beside] = [second, own_second].map(|part| CompiledPart::new(part, engines[0].configuration()));
     let mut inputs = [
         Input {
             host: Host::tuned(vec![tuning]),
             events: &events[0],
-            parts: vec![compiled.clone()],
+            parts: vec![compiled],
             ..Input::default()
         },
         Input {
             events: &events[1],
-            parts: vec![compiled],
+            parts: vec![beside],
             ..Input::default()
         },
     ];
     let label = format!("seed {seed}, algorithm {:?}, {settings:?}", part.patch.voice.algorithm);
-    let parts = [part, second];
+    let parts = [part, second, own, own_second];
     let (compared, peak) = assert_one_signal(engines.each_mut(), inputs.each_mut(), (0, 9000), (&parts, 16), &label);
     *told = [told[0] + u64::from(compared), told[1] + u64::from(peak > 1e-3)];
     let [Input { host, .. }, _] = inputs;
@@ -458,6 +457,97 @@ fn notes_in_quarter_tones_play_as_those_of_12_tet_at_their_pitches() {
             &settings,
             parts.each_ref(),
             (quarter_tones(), &tuned),
+            &events,
+            (seed, &mut told),
+        );
+    }
+    assert!(4 * told[0] >= CASES && 10 * told[1] > 8 * CASES, "{told:?}");
+}
+
+#[test]
+fn notes_through_the_keys_of_twelve_equal_steps_play_as_those_of_12_tet() {
+    // `tuning.modulation = keys`: the bend, the notes' own pitches and the glides go through
+    // the scale's keys one after another, and give the pitches that 12-TET gives them at
+    // once, also where they go past MIDI's keys, into 12-TET itself.
+    let mut random = Random(0x6B65_7973_3132);
+    let mut told = [0; 2];
+    for seed in 0..2 * CASES {
+        let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
+        let parts = [(); 2].map(|()| {
+            let part = sounding_part(&mut random, algorithm);
+            let mut part = gliding(&mut random, part);
+            part.function.glissando = random.one_in(3);
+            part.function.pitch_bend_range = value([7.0, 2.0, 12.0][random.index(3)]);
+            part.function.pitch_bend_step = value([0.0, 0.0, 1.0][random.index(3)]);
+            part
+        });
+        let mut settings = case(&mut random, &[0, 1, 2]);
+        settings.push(("tuning.modulation", Value::Choice(1)));
+        settings.push(("control.glide_s", Value::Number([0.0, 0.003, 0.03][random.index(3)])));
+        let spread = [1, 4][random.index(2)];
+        let mut events = notes(&mut random, 9000, spread);
+        for _ in 0..6 {
+            let far = [3.0, 40.0][random.index(2)];
+            events.push((random.below(9000), all(far * random.unit().mul_add(2.0, -1.0))));
+        }
+        events.sort_by_key(|&(at, _)| at);
+        let mut tuned = vec![(0, Kind::Tuning)];
+        tuned.extend(&events);
+        assert_tuned(
+            &settings,
+            parts.each_ref(),
+            (equal_steps(12, 100), &tuned),
+            &events,
+            (seed, &mut told),
+        );
+    }
+    println!("{told:?}");
+    assert!(4 * told[0] >= 2 * CASES && 10 * told[1] > 16 * CASES, "{told:?}");
+}
+
+#[test]
+fn notes_through_the_keys_of_whole_tones_go_twice_as_far() {
+    // `tuning.modulation = keys` in a scale of six steps an octave: a bend and a note's own
+    // pitch of so many keys are twice as many semitones, for the fixed operators too, and
+    // the keys of the scalings that take the pitch go by it.
+    let mut random = Random(0x7768_6F6C_6573);
+    let mut told = [0; 2];
+    for seed in 0..CASES {
+        let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
+        let parts = [(); 2].map(|()| {
+            let mut part = sounding_part(&mut random, algorithm);
+            let own = [-12.0, 0.0, 12.0][random.index(3)];
+            part.patch.voice.transpose = value(24.0 + own);
+            part.note_shift = NoteShift::new(0.0).expect("a shift");
+            let mut part = gliding(&mut random, part);
+            part.function.portamento_time = value(0.0);
+            part.function.pitch_bend_step = value(0.0);
+            part
+        });
+        // Twice the bend's range.
+        let further = parts.clone().map(|mut part| {
+            part.function.pitch_bend_range = value(14.0);
+            part
+        });
+        let mut settings = case(&mut random, &[1, 2]);
+        settings.push(("tuning.modulation", Value::Choice(1)));
+        settings.push(("tuning.transpose_octave", Value::Choice(1)));
+        settings.push(("control.glide_s", Value::Number([0.0, 0.003, 0.03][random.index(3)])));
+        let start = random.0;
+        let mut events = notes(&mut random, 9000, 2);
+        let mut tuned = vec![(0, Kind::Tuning)];
+        tuned.extend(notes(&mut Random(start), 9000, 1));
+        for _ in 0..6 {
+            let (at, keys) = (random.below(9000), 3.0 * random.unit().mul_add(2.0, -1.0));
+            tuned.push((at, all(keys)));
+            events.push((at, all(2.0 * keys)));
+        }
+        tuned.sort_by_key(|&(at, _)| at);
+        events.sort_by_key(|&(at, _)| at);
+        assert_plays_as(
+            &settings,
+            [parts.each_ref(), further.each_ref()],
+            (equal_steps(6, 200), &tuned),
             &events,
             (seed, &mut told),
         );
@@ -1117,59 +1207,6 @@ fn no_tuning_leaves_the_engine_s() {
     }
 }
 
-/// A tuning of drawn files: a scale of up to some thirty pitches, on a mapping of drawn
-/// keys whose pattern leaves some of them without a pitch; with `wild`, their numbers of any
-/// magnitude that a file can write, and else within some octaves.
-fn drawn_tuning(random: &mut Random, wild: bool) -> Tuning {
-    let digits = |random: &mut Random, count: u64| -> String {
-        (0..count)
-            .map(|_| char::from(b'0' + u8::try_from(random.below(10)).expect("a digit")))
-            .collect()
-    };
-    let mut pitches = Vec::new();
-    for _ in 0..random.below(30) {
-        let far = wild && random.one_in(4);
-        pitches.push(match random.below(4) {
-            0 => {
-                let count = 1 + random.below(if far { 290 } else { 2 });
-                let [above, below] = [(); 2].map(|()| format!("1{}", digits(random, count)));
-                format!("{above}/{below}")
-            }
-            1 if far => format!("{:.1}", random.wild(1200.0)),
-            1 => format!("-{}.{}", random.below(900), digits(random, 4)),
-            _ => format!("{}.{}", random.below(1400), digits(random, 6)),
-        });
-    }
-    let lines: Vec<&str> = pitches.iter().map(String::as_str).collect();
-    let scale = (!random.one_in(6)).then(|| scale(&lines));
-    // Drawn again where it leaves its reference key unmapped, which the format refuses.
-    let mapping = (!random.one_in(4)).then(|| {
-        loop {
-            let size = random.below(14);
-            let (middle, reference) = (random.below(128), random.below(128));
-            let frequency = 20 + random.below(1500);
-            let mut text = format!(
-                "{size}\n0\n127\n{middle}\n{reference}\n{frequency}.0\n{}\n",
-                random.below(20)
-            );
-            for index in 0..size {
-                let far = wild && random.one_in(8);
-                let entry = match random.below(5) {
-                    0 => "x".to_owned(),
-                    1 if far => format!("-{}", digits(random, 25)),
-                    _ => format!("{index}"),
-                };
-                text.push_str(&entry);
-                text.push('\n');
-            }
-            if let Ok(mapping) = parse_kbm(text.as_bytes()) {
-                break mapping;
-            }
-        }
-    });
-    Tuning::scala(scale.as_ref(), mapping.as_ref(), 440.0)
-}
-
 /// Three samples below a count at which another tuning comes, and one at the start.
 fn retunings(random: &mut Random, samples: u64) -> Vec<(u64, Kind)> {
     let mut events = vec![(0, Kind::Tuning)];
@@ -1186,7 +1223,7 @@ fn drawn_input_in_drawn_tunings_is_finite() {
         let mut drawn = drawn_with(seed, SAMPLES, |settings| {
             for (name, value) in [
                 ("tuning.source", Value::Choice(1)),
-                ("tuning.modulation", Value::Choice(0)),
+                ("tuning.modulation", Value::Choice(u8::from(seed % 4 < 2))),
                 ("feedback.series_beta_max", Value::Number(0.0)),
             ] {
                 assert!(settings.set(settings::number_of(name).expect("a setting"), value));
@@ -1212,7 +1249,9 @@ fn drawn_voices_in_drawn_tunings_agree_steady_and_walked() {
     let mut told = 0;
     for seed in 0..CASES {
         let mut random = Random(seed ^ 0x7761_6C6B_6564);
-        let settings = scales::settings(&mut random);
+        let mut settings = scales::settings(&mut random);
+        let modulation = settings::number_of("tuning.modulation").expect("a setting");
+        assert!(settings.set(modulation, Value::Choice(u8::from(seed % 4 < 3))));
         let mut parts: Vec<Part> = (0..3).map(|_| scales::part(&mut random)).collect();
         for part in &mut parts {
             part.function.glissando = random.one_in(2);
@@ -1229,7 +1268,7 @@ fn drawn_voices_in_drawn_tunings_agree_steady_and_walked() {
             },
         )]);
         events.extend(scales::events(&mut random, SAMPLES, 2));
-        let tunings: Vec<Tuning> = (0..4).map(|_| drawn_tuning(&mut random, false)).collect();
+        let tunings: Vec<Tuning> = (0..4).map(|_| audible_tuning(&mut random)).collect();
         let compiled = [1, 2].map(|part| CompiledPart::new(&parts[part], engine.configuration()));
         let mut inputs = [(); 2].map(|()| Input {
             host: Host::tuned(tunings.clone()),
@@ -1249,6 +1288,73 @@ fn drawn_voices_in_drawn_tunings_agree_steady_and_walked() {
         told += u64::from(compared);
     }
     assert!(6 * told >= CASES, "{told}");
+}
+
+#[test]
+fn a_bent_glide_s_rates_key_passes_the_keys_of_its_own_way() {
+    // A bend that rests between two keys, over which the rates' key does not go with the note
+    // (MATH §2.6): the two pass the keys of a glide through a scale of uneven steps at instants
+    // of their own, and an envelope whose speed follows the one goes in steady stretches as in
+    // a voice that walks every sample.
+    const SAMPLES: u64 = 6000;
+    let mut random = Random(0x6170_6172_7421);
+    let mut told = 0;
+    for seed in 0..CASES / 4 {
+        let tuning = uneven_steps(&mut random);
+        let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
+        let mut part = sounding_part(&mut random, algorithm);
+        let voice = &mut part.patch.voice;
+        voice.pitch_envelope.levels = [value(50.0); 4];
+        voice.lfo.pitch_depth = value(0.0);
+        voice.lfo.amplitude_depth = value(0.0);
+        for operator in &mut voice.operators {
+            operator.envelope.rates = [(); 4].map(|()| value(20.0 + 30.0 * random.unit()));
+            operator.rate_scaling = value(7.0);
+        }
+        part.function.pitch_bend_range = value(12.0);
+        part.function.portamento_time = value(30.0 + 40.0 * random.unit());
+        let mut engine = prepared(
+            &[BARE[0], BARE[1], ("tuning.modulation", Value::Choice(1))],
+            &[part.clone()],
+        );
+        let mut walked = engine.clone();
+        walked.walk();
+        let [from, to] = [(); 2].map(|()| 40 + u8::try_from(random.below(40)).expect("a key"));
+        let bend = (0.2 + 0.6 * random.unit()) / 12.0;
+        let events = [
+            (0, Kind::Tuning),
+            (
+                0,
+                Kind::Portamento {
+                    to: To::Channel(0),
+                    on: true,
+                },
+            ),
+            (
+                0,
+                Kind::Bend {
+                    to: To::Channel(0),
+                    position: bend,
+                },
+            ),
+            (0, on(from)),
+            (100, on(to)),
+        ];
+        let mut inputs = [(); 2].map(|()| Input {
+            host: Host::tuned(vec![tuning.clone()]),
+            events: &events,
+            ..Input::default()
+        });
+        let (compared, _) = assert_one_signal(
+            [&mut engine, &mut walked],
+            inputs.each_mut(),
+            (0, SAMPLES),
+            (&[&part], 2),
+            &format!("seed {seed}, {from} to {to}, bent by {bend}"),
+        );
+        told += u64::from(compared);
+    }
+    assert!(16 * told >= CASES, "{told}");
 }
 
 #[test]

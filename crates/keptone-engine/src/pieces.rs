@@ -38,7 +38,9 @@
 //! pitch in octaves; a glissando, which moves in keys, moves it by the intervals that
 //! the tuning puts between them (`crate::tuning::Place`), a twelfth of an octave a key
 //! under 12-TET, where a glide in keys does so too and `tuning.modulation`'s two modes
-//! are the same (§2.1).
+//! are the same (§2.1). Under `tuning.modulation = keys` in another tuning all three move
+//! the note through its keys (`crate::keyed`), and the walk splits a sample at each whole
+//! key that it passes too, the pitch being a line in the key between two.
 //!
 //! The rates' key of the operators' envelopes over a sample, [`Keys`], is
 //! split likewise where the pitch envelope reaches its target and where the
@@ -75,6 +77,7 @@ use keptone_model::voice::Wave;
 use crate::binary64::{count_f64, finite, floor_count};
 use crate::control::{Limited, SATURATION, modulation, swell};
 use crate::eg::progress::{Key, Swing};
+use crate::keyed::{Along, Bent, Through, along};
 use crate::lfo::{Fading, Lfo, shape};
 use crate::peg::{self, PitchEnvelope};
 use crate::pitch::HIGHEST_PITCH;
@@ -189,6 +192,10 @@ pub struct Piece {
     /// The glide's offset d from its target at its start, in octaves; 0 where
     /// there is no glide.
     pub glide: f64,
+    /// q, how far the glide's asymptote lies beyond its target in octaves: a quarter, or
+    /// where the glide moves the note through a tuning's keys three keys' octaves there
+    /// (MATH §2.1, §7.3).
+    pub beyond: f64,
     /// ρ = 4κ/fₑ, the rate of the glide's law a sample.
     pub rate: f64,
     /// A at its start, in octaves.
@@ -665,6 +672,7 @@ impl Piece {
             pitch: moved.pitch,
             slope: moved.slope,
             glide: moved.glide,
+            beyond: moved.beyond,
             rate: moved.rate,
             depth: swelling.depth,
             depth_slope: swelling.slope,
@@ -762,7 +770,7 @@ impl Piece {
     /// = pitch` (MATH §2.6), in keys: a base, the scaling key's base, plus 12
     /// keys an octave of the ratio mode's λ, plus the bend where it goes, as the voice's
     /// scaling key takes them. The glide's offset, d in octaves, is 12d keys,
-    /// its law's quarter of an octave 3 keys; the LFO's pitch joins the line
+    /// and its law's q likewise; the LFO's pitch joins the line
     /// where it is linear on the piece ([`Piece::lfo_line`]) and is the key's
     /// swing elsewhere, its depth 12A keys. Each product by 12 and each sum
     /// rounds within u of itself, and is held within binary64 where it would
@@ -793,6 +801,7 @@ impl Piece {
             key: finite(finite(12.0_f64.mul_add(octaves, base)) + bend),
             slope: finite(12.0 * finite(self.slope + finite(lfo_slope + slide_slope))),
             glide: if moving { finite(12.0 * self.glide) } else { 0.0 },
+            beyond: finite(12.0 * self.beyond),
             rate: if moving { self.rate } else { 0.0 },
             swing,
         }
@@ -800,7 +809,7 @@ impl Piece {
 
     /// Bounds a₁ … aₘ of the first m derivatives of λ ln 2 on the piece, m
     /// from 1 to 32, the rest 0, in the ratio mode, which bound the fixed
-    /// mode's too: |b| for the pitch envelope and |S′| for the slide; (|d| + 1/4)ρᵏ
+    /// mode's too: |b| for the pitch envelope and |S′| for the slide; (|d| + q)ρᵏ
     /// for the glide;
     /// for the LFO's pitch A·ℓ, with Aₘ and ℓₘ the largest |A| and |ℓ| at the
     /// piece's ends, |A′ℓ| for a constant wave, |A′|ℓₘ + Aₘ|ℓ′| and 2|A′ℓ′| for
@@ -812,7 +821,7 @@ impl Piece {
         let mut bounds = [0.0; ORDERS];
         bounds[0] = finite(self.slope.abs() + self.lines.slide_slope.abs());
         if self.glide != 0.0 && self.rate > 0.0 {
-            let mut term = self.glide.abs() + 0.25;
+            let mut term = self.glide.abs() + self.beyond;
             for bound in bounds.iter_mut().take(orders) {
                 term = finite(term * self.rate);
                 *bound = finite(*bound + term);
@@ -967,7 +976,10 @@ impl Piece {
     fn motion_from(&self, (pitch, glide): (f64, f64), samples: f64, falling: f64) -> f64 {
         let envelope = self.slope.mul_add(samples, pitch);
         let from = glide.abs();
-        let glide = (from + 0.25).mul_add(falling, from).at_least(0.0).copysign(glide);
+        let glide = (from + self.beyond)
+            .mul_add(falling, from)
+            .at_least(0.0)
+            .copysign(glide);
         finite(envelope + glide)
     }
 
@@ -1026,7 +1038,7 @@ impl Piece {
             0.0
         } else {
             let decay = exp2(-(self.rate * samples) * LOG2_E);
-            -finite(finite((self.glide.abs() + 0.25) * self.rate) * decay).copysign(self.glide)
+            -finite(finite((self.glide.abs() + self.beyond) * self.rate) * decay).copysign(self.glide)
         };
         let depth = finite(self.depth_slope.mul_add(samples, self.depth));
         let (wave, wave_slope, wave_curvature) = match self.shape {
@@ -1498,8 +1510,8 @@ impl Portamento {
     }
 
     /// Its offset at an instant in keys of 12-TET's scale, twelve to an octave (MATH §2.6):
-    /// a glide's as its law gives it and its rate, or that of a glissando's key that sounds,
-    /// toward the key of a place.
+    /// a glide's and its rate, that of a glide in keys being the tuning's at the key that it
+    /// has reached, or that of a glissando's key that sounds, toward the key of a place.
     fn keys(&self, at: Instant, place: Place<'_>) -> (f64, Option<f64>) {
         match self {
             Self::Still => (0.0, None),
@@ -1507,7 +1519,7 @@ impl Portamento {
                 let offset = glide.offset(at);
                 let keys = match glide.unit() {
                     Unit::Octaves => finite(12.0 * offset),
-                    Unit::Keys => offset,
+                    Unit::Keys => place.semitones(offset),
                 };
                 (keys, Some(glide.rate()))
             }
@@ -1516,14 +1528,38 @@ impl Portamento {
     }
 
     /// Its offset at an instant in octaves, once [`Portamento::advance`] has
-    /// taken it there: a glide's, or that of a glissando's key that sounds, toward the key
-    /// of a place.
+    /// taken it there: a glide's, that of a glide in keys being the tuning's at the key that
+    /// it has reached, or that of a glissando's key that sounds, toward the key of a place.
     #[must_use]
     pub fn octaves(&self, at: Instant, place: Place<'_>) -> f64 {
         match self {
             Self::Still => 0.0,
-            Self::Glide(_) => self.glide(at).map_or(0.0, |(octaves, _)| octaves),
+            Self::Glide(glide) if glide.unit() == Unit::Keys => place.octaves(glide.offset(at)),
+            Self::Glide(glide) => glide.offset(at),
             Self::Glissando(glissando) => place.octaves(glissando.sounding(place)),
+        }
+    }
+
+    /// How many keys from the key of a place it has its note at an instant, once
+    /// [`Portamento::advance`] has taken it there: those of a glide in keys and of a
+    /// glissando, and those at which the pitch of a glide in octaves lies ([`Place::keys`]).
+    #[must_use]
+    pub fn reached(&self, at: Instant, place: Place<'_>) -> f64 {
+        match self {
+            Self::Still => 0.0,
+            Self::Glide(glide) if glide.unit() == Unit::Keys => glide.offset(at),
+            Self::Glide(glide) => place.keys(glide.offset(at)),
+            Self::Glissando(glissando) => glissando.sounding(place),
+        }
+    }
+
+    /// The keys that it adds to its note at an instant where it moves the note through the
+    /// tuning's: a glissando's, which hold still, and a glide's offset with its rate.
+    fn through(&self, at: Instant, place: Place<'_>) -> (f64, (f64, f64)) {
+        match self {
+            Self::Still => (0.0, (0.0, 0.0)),
+            Self::Glide(glide) => (0.0, (self.reached(at, place), glide.rate())),
+            Self::Glissando(glissando) => (glissando.sounding(place), (0.0, 0.0)),
         }
     }
 }
@@ -1541,6 +1577,9 @@ pub struct Signals<'a> {
     /// The voice's key after transposition k′ in its tuning, toward which the portamento
     /// goes (MATH §2.1).
     pub place: Place<'a>,
+    /// The note's way through its tuning's keys, where the bend, the per-note pitch and the
+    /// portamento take it along one (MATH §2.1), none where they move its pitch.
+    pub through: Option<Through<'a>>,
     /// The LFO that the voice takes, its part's or its own (MATH §6.5).
     pub lfo: &'a Lfo,
     /// The LFO's wave.
@@ -1574,12 +1613,91 @@ impl Signals<'_> {
         finite(self.sensitivity * modulation(self.depth, fade, controllers).value)
     }
 
-    /// λ's part that the LFO and the slide give at an instant by their own laws, the fixed
-    /// mode's λ, as the fallbacks take it.
-    fn fixed_at(&self, at: Instant) -> f64 {
+    /// λ at an instant by the signals' own laws, in the ratio mode and in the fixed mode, as
+    /// the fallbacks take it, the pitch envelope and the portamento taken there.
+    fn moved_at(&self, envelope: &PitchEnvelope, portamento: &Portamento, at: Instant) -> (f64, f64) {
         let (depths, slide) = self.hands.map_or((self.controllers, 0.0), |hands| hands.at(at));
         let depth = self.depth_at(self.lfo.fade(at), depths.pitch);
-        finite(finite(depth * self.lfo.wave(at, self.wave)) + slide)
+        let lfo = finite(depth * self.lfo.wave(at, self.wave));
+        let level = envelope.level(at);
+        let (ratio, slide) = self.slid(portamento, slide, at);
+        let fixed = finite(lfo + slide);
+        (finite(finite(level + ratio) + fixed), fixed)
+    }
+
+    /// What the portamento adds to λ in the ratio mode at an instant beside the slide, and
+    /// the slide, from one in twelfths of a key: these are octaves of pitch, but where they
+    /// take the note through its tuning's keys.
+    pub(crate) fn slid(&self, portamento: &Portamento, slide: f64, at: Instant) -> (f64, f64) {
+        slid(self.place, self.through.as_ref(), portamento, slide, at)
+    }
+
+    /// What moves λ from an instant on, τ samples into a walk, the pitch envelope and the
+    /// portamento taken there: they, the slide, and up to where these hold, an end at the
+    /// latest.
+    fn moving(
+        &self,
+        (envelope, portamento): (&PitchEnvelope, &Portamento),
+        given: Lines,
+        at: Instant,
+        (samples, end): (f64, f64),
+    ) -> (Moved, Lines, f64) {
+        let Some(bent) = self.bent(portamento, &given, at, (samples, end)) else {
+            return (moving_at(envelope, portamento, self.place, at), given, end);
+        };
+        let lines = Lines {
+            slide: bent.slide,
+            slide_slope: bent.slide_slope,
+            ..given
+        };
+        let moved = self.moving_on(envelope, portamento, Some(&bent), 0.0, at);
+        (moved, lines, (samples + bent.length).at_most(end))
+    }
+
+    /// What the bend, the per-note pitch and the portamento make of the pitch from an instant
+    /// on, τ samples into a walk and up to an end at the latest, where they take the note
+    /// through its tuning's keys.
+    fn bent(&self, portamento: &Portamento, given: &Lines, at: Instant, (samples, end): (f64, f64)) -> Option<Bent> {
+        let through = self.through?;
+        let (held, glide) = portamento.through(at, self.place);
+        let keys = [given.slide, given.slide_slope].map(|slide| finite(12.0 * slide));
+        Some(through.over(keys, held, glide, (samples, end - samples)))
+    }
+
+    /// What moves the pitch but the LFO at an instant so many samples after the one from
+    /// which the note's way through its tuning's keys is given, if it takes one.
+    fn moving_on(
+        &self,
+        envelope: &PitchEnvelope,
+        portamento: &Portamento,
+        bent: Option<&Bent>,
+        gone: f64,
+        at: Instant,
+    ) -> Moved {
+        let Some(bent) = bent else {
+            return moving_at(envelope, portamento, self.place, at);
+        };
+        let (_, (offset, rate)) = portamento.through(at, self.place);
+        let glide = finite(bent.per_key * offset);
+        let slope = if envelope.moves(at) { envelope.slope() } else { 0.0 };
+        let beside = finite(bent.beside_slope.mul_add(gone, bent.beside));
+        Moved {
+            pitch: finite(envelope.level(at) + beside),
+            slope: finite(slope + bent.beside_slope),
+            glide,
+            beyond: finite(Key::BEYOND * bent.per_key.abs()),
+            rate: if glide == 0.0 { 0.0 } else { rate },
+        }
+    }
+
+    /// The samples from an instant to where the rates' key under `scaling.rate_key =
+    /// frequency` leaves the line of the tuning on which a glide has it, up to an end.
+    fn rates_leave(&self, at: Instant, end: f64) -> f64 {
+        if self.through.is_none() {
+            return end;
+        }
+        let (_, (offset, rate)) = self.portamento.through(at, self.place);
+        gliding(self.place, (offset, rate), (0.0, end)).length.at_most(end)
     }
 
     /// What moves the controllers from an instant on, in the samples from there.
@@ -1626,6 +1744,61 @@ impl Signals<'_> {
         }
         stretch
     }
+}
+
+/// What a portamento adds to λ in the ratio mode at an instant beside the slide, and the
+/// slide, one in twelfths of a key given ([`Signals::slid`]).
+pub(crate) fn slid(
+    place: Place<'_>,
+    through: Option<&Through<'_>>,
+    portamento: &Portamento,
+    slide: f64,
+    at: Instant,
+) -> (f64, f64) {
+    let Some(through) = through else {
+        return (portamento.octaves(at, place), slide);
+    };
+    let keys = finite(12.0 * slide);
+    let fixed = through.octaves(keys);
+    let ratio = through.octaves(finite(keys + portamento.reached(at, place)));
+    (finite(ratio - fixed), fixed)
+}
+
+/// The way of a note's key along its tuning that a glide has it take toward the key of a
+/// place from so many keys away at a rate, τ samples into a walk and over so many at most.
+fn gliding(place: Place<'_>, (offset, rate): (f64, f64), over: (f64, f64)) -> Along {
+    let way = Key {
+        glide: offset,
+        rate: if offset == 0.0 { 0.0 } else { rate },
+        ..Key::still(place.key())
+    };
+    along(place, &way, over)
+}
+
+/// The rates' key under `scaling.rate_key = frequency` at an instant and its slope a sample
+/// on the side after it, where the note goes through its tuning's keys (MATH §2.1, §2.6): the
+/// key of 12-TET's scale at the pitch of the key that a glide in keys has reached, and twelve
+/// keys an octave of the pitch envelope's level, the pitch envelope and the portamento taken
+/// to the instant.
+pub(crate) fn rates_from(
+    at: Instant,
+    place: Place<'_>,
+    envelope: &PitchEnvelope,
+    portamento: &Portamento,
+) -> (f64, f64) {
+    let (_, (offset, rate)) = portamento.through(at, place);
+    let way = gliding(place, (offset, rate), (0.0, 1.0));
+    let falling = if offset == 0.0 {
+        0.0
+    } else {
+        -finite(rate * finite(offset.abs() + Key::BEYOND)).copysign(offset)
+    };
+    let slope = if envelope.moves(at) { envelope.slope() } else { 0.0 };
+    let octaves = finite(envelope.level(at) + portamento.octaves(at, place));
+    (
+        finite(12.0_f64.mul_add(octaves, place.measured())),
+        finite(12.0 * finite(slope + finite(way.per_key * falling))),
+    )
 }
 
 /// The middle of a stretch between two instants, or an instant in it where it has no end.
@@ -1914,6 +2087,8 @@ struct Moved {
     slope: f64,
     /// d.
     glide: f64,
+    /// q.
+    beyond: f64,
     /// ρ.
     rate: f64,
 }
@@ -1933,6 +2108,7 @@ fn moving_at(envelope: &PitchEnvelope, portamento: &Portamento, place: Place<'_>
         pitch: finite(envelope.level(at) + held),
         slope: if envelope.moves(at) { envelope.slope() } else { 0.0 },
         glide,
+        beyond: Unit::Octaves.quarter(),
         rate,
     }
 }
@@ -1990,9 +2166,10 @@ impl Swelling {
 
 /// What the controllers give from an instant to where a walk from there splits next, whatever
 /// the split moves: at a corner of the pitch envelope, a change of the portamento,
-/// a corner or an edge of the LFO's wave, a stage of its fade, or a corner of what the
-/// controllers give or of its depths ([`Signals::stretch`], MATH §2.5); its end infinity where
-/// it never does.
+/// a corner or an edge of the LFO's wave, a stage of its fade, a corner of what the
+/// controllers give or of its depths ([`Signals::stretch`], MATH §2.5), or a key that the note
+/// passes on its way through its tuning's, and its glide without the bend, as the rates' key
+/// goes (§2.6); its end infinity where it never does.
 pub(crate) fn until_split(from: Instant, signals: &Signals<'_>) -> Stretch {
     let grid = Grid::new(signals.lfo, signals.wave, from);
     let fade = Fade::new(signals.lfo.fading(from));
@@ -2008,7 +2185,14 @@ pub(crate) fn until_split(from: Instant, signals: &Signals<'_>) -> Stretch {
             Some(fade.full),
         ],
     );
-    signals.stretch(signals.course(from).as_ref(), &fade, 0.0, window)
+    let mut stretch = signals.stretch(signals.course(from).as_ref(), &fade, 0.0, window);
+    if let Some(bent) = signals.bent(&signals.portamento, &stretch.lines, from, (0.0, stretch.end)) {
+        let end = signals.rates_leave(from, bent.length);
+        if end < stretch.end {
+            stretch.end = end;
+        }
+    }
+    stretch
 }
 
 /// The parts of the sample that runs one engine sample from an instant, as the
@@ -2209,7 +2393,7 @@ fn pieces_of(
             stairs,
         } = signals.stretch(course.as_ref(), &fade, samples, window);
         split.slide = climbed.replace(stairs).is_some_and(|before| steps(before, stairs));
-        let moved = moving_at(&envelope, &portamento, signals.place, at);
+        let (moved, given, window) = signals.moving((&envelope, &portamento), given, at, (samples, window));
         if summable && whole.is_none() && moved.rate <= 0.0 {
             // λ's largest magnitude over the window: its pitch with a glide
             // that holds still and its line at the start, and the depth and the
@@ -2345,7 +2529,9 @@ pub fn discontinuities(from: Instant, signals: &Signals<'_>, limit: u64, mut vis
                 if !split.jumps() {
                     ending.pitch = after.pitch;
                 }
-                if !split.step {
+                // A step of the bend moves what a portamento adds to a note that goes through
+                // its tuning's keys, whose intervals lie elsewhere then.
+                if !(split.step || split.slide && signals.through.is_some()) {
                     ending.motion = after.motion;
                 }
                 if !(split.edge || split.slide) {
@@ -2423,8 +2609,7 @@ fn fallback(parts: &mut Parts, from: Instant, length: f64, signals: &Signals<'_>
                 at,
                 signals.sample_rate,
             );
-            *fixed = signals.fixed_at(at);
-            *pitch = finite(finite(envelope.level(at) + portamento.octaves(at, signals.place)) + *fixed);
+            (*pitch, *fixed) = signals.moved_at(&envelope, &portamento, at);
         }
         parts.push(&Part::Rule {
             length,
@@ -2653,11 +2838,32 @@ impl Keys {
                 ],
             );
             let moving = envelope.moves(at);
-            let (offset, rate) = portamento.keys(at, key);
-            let (glide, rate, heard) = match rate {
-                Some(rate) if offset != 0.0 => (offset, rate, 0.0),
-                Some(_) => (0.0, 0.0, 0.0),
-                None => (0.0, 0.0, offset),
+            // A glide in keys goes along the tuning's lines, and leaves one where it passes a
+            // key.
+            let tuned = match portamento {
+                Portamento::Glide(glide) if glide.unit() == Unit::Keys => key.tuning().map(|_| {
+                    let offset = glide.offset(at);
+                    (
+                        offset,
+                        glide.rate(),
+                        gliding(key, (offset, glide.rate()), (samples, next - samples)),
+                    )
+                }),
+                _ => None,
+            };
+            let mut next = next;
+            let (glide, beyond, rate, heard) = if let Some((offset, rate, way)) = tuned {
+                next = (samples + way.length).at_most(next);
+                let [glide, beyond] = [offset, Key::BEYOND].map(|keys| finite(12.0 * finite(way.per_key * keys)));
+                let rate = if glide == 0.0 { 0.0 } else { rate };
+                (glide, beyond.abs(), rate, finite(12.0 * way.value))
+            } else {
+                let (offset, rate) = portamento.keys(at, key);
+                match rate {
+                    Some(rate) if offset != 0.0 => (offset, Key::BEYOND, rate, 0.0),
+                    Some(_) => (0.0, Key::BEYOND, 0.0, 0.0),
+                    None => (0.0, Key::BEYOND, 0.0, offset),
+                }
             };
             self.pieces.push(KeyPiece {
                 start: samples,
@@ -2666,6 +2872,7 @@ impl Keys {
                     key: finite(finite(12.0_f64.mul_add(envelope.level(at), measured)) + heard),
                     slope: if moving { finite(12.0 * envelope.slope()) } else { 0.0 },
                     glide,
+                    beyond,
                     rate,
                     swing: None,
                 },
@@ -2802,8 +3009,7 @@ impl Keys {
                     at,
                     signals.sample_rate,
                 );
-                let motion = finite(envelope.level(at) + portamento.octaves(at, signals.place));
-                let octaves = finite(motion + signals.fixed_at(at));
+                let (octaves, _) = signals.moved_at(&envelope, &portamento, at);
                 *node = finite(finite(12.0_f64.mul_add(octaves, base)) + bend);
             }
             if self.nodes.len() < self.nodes.capacity() {

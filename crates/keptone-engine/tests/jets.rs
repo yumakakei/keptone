@@ -1328,6 +1328,7 @@ impl Driven {
         Signals {
             portamento: self.portamento,
             place: Place::from(60.0),
+            through: None,
             ..mirrored_signals(rig, self.pitch, 20.0)
         }
     }
@@ -2935,6 +2936,7 @@ fn mirrored_signals(rig: &Rig, envelope: PitchEnvelope, highest: f64) -> Signals
         pitch_parameters: &rig.patch.pitch_envelope,
         portamento: Portamento::Still,
         place: Place::from(60.0),
+        through: None,
         lfo: &rig.lfo,
         wave: rig.patch.lfo.wave,
         sensitivity: rig.patch.pitch_sensitivity,

@@ -114,6 +114,7 @@ fn drawn_key(random: &mut Random) -> Key {
         key: between(random, 36.0, 84.0),
         slope: fast(random),
         glide,
+        beyond: Key::BEYOND,
         rate: between(random, 0.01, 0.99) * LN_2 * log2(1.0 + glide.abs() / 3.0),
         swing: random.one_in(2).then_some(swing),
     }
@@ -245,6 +246,7 @@ fn a_sample_s_slides_keep_within_their_budget() {
         key: 60.0,
         slope: 0.0,
         glide: 0.0,
+        beyond: Key::BEYOND,
         rate: 0.0,
         swing: Some(Swing {
             depth: 12.0,
@@ -487,6 +489,7 @@ fn still(key: f64) -> Key {
         key,
         slope: 0.0,
         glide: 0.0,
+        beyond: Key::BEYOND,
         rate: 0.0,
         swing: None,
     }

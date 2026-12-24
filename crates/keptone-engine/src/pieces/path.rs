@@ -16,8 +16,9 @@
 use keptone_math::quadrature::{HIGHEST, Rule};
 use keptone_math::room::filled;
 
-use super::{Fade, Grid, Piece, Signals, Swelling, line_of, moving_at};
+use super::{Fade, Grid, Piece, Signals, Swelling, line_of};
 use crate::binary64::{count_f64, finite};
+use crate::keyed::Bent;
 use crate::pitch;
 use crate::pitch::phase::{self, Falls, gauss_instants};
 use crate::positions::Lines;
@@ -112,6 +113,8 @@ impl Path {
         }
         // The run lies in one stretch of what the controllers give.
         let given = signals.stretch(signals.course(from).as_ref(), &fade, 0.0, 1.0).lines;
+        // And on one line of its tuning where its note goes through the keys of one.
+        let bent = signals.bent(&signals.portamento, &given, from, (0.0, 1.0));
         let Some(first) = piece_from(from, (&fade, &grid), given, signals) else {
             return false;
         };
@@ -134,21 +137,30 @@ impl Path {
         };
         self.kind = kind;
         self.ended = if ends { count } else { 0 };
-        self.take_alike(from, count, &first, &grid, signals);
+        self.take_alike(from, count, (&first, bent.as_ref()), &grid, signals);
         true
     }
 
-    /// [`Path::take`] of samples whose pieces are the first's but for what [`Starts`] holds.
-    fn take_alike(&mut self, from: Instant, count: usize, first: &Piece, grid: &Grid, signals: &Signals<'_>) {
+    /// [`Path::take`] of samples whose pieces are the first's but for what [`Starts`] holds,
+    /// the note's way through its tuning's keys given where it takes one.
+    fn take_alike(
+        &mut self,
+        from: Instant,
+        count: usize,
+        (first, bent): (&Piece, Option<&Bent>),
+        grid: &Grid,
+        signals: &Signals<'_>,
+    ) {
         // P, with a key heard, and the glide's offset.
         let (levels, glides) = (&mut self.levels[..=count], &mut self.glides[..=count]);
         levels.fill(first.pitch);
         glides.fill(first.glide);
         if first.slope != 0.0 || first.rate > 0.0 {
             let starts = levels.iter_mut().zip(glides.iter_mut());
-            for (sample, (level, glide)) in (from.sample()..).zip(starts) {
-                let at = Instant::at(sample);
-                let moved = moving_at(&signals.pitch_envelope, &signals.portamento, signals.place, at);
+            for (gone, (level, glide)) in (0..).zip(starts) {
+                let at = Instant::at(from.sample().saturating_add(gone));
+                let (envelope, portamento) = (&signals.pitch_envelope, &signals.portamento);
+                let moved = signals.moving_on(envelope, portamento, bent, count_f64(gone), at);
                 (*level, *glide) = (moved.pitch, moved.glide);
             }
         }
@@ -249,7 +261,7 @@ impl Path {
 fn piece_from(at: Instant, (fade, grid): (&Fade, &Grid), given: Lines, signals: &Signals<'_>) -> Option<Piece> {
     let swelling = Swelling::over(signals, fade, &given, 0.0, 1.0);
     let shape = grid.shape(signals.lfo, signals.wave, grid.cell(0.0), 0.0);
-    let moved = moving_at(&signals.pitch_envelope, &signals.portamento, signals.place, at);
+    let (moved, given, _) = signals.moving((&signals.pitch_envelope, &signals.portamento), given, at, (0.0, 1.0));
     swelling
         .slope
         .is_finite()
@@ -270,13 +282,16 @@ mod tests {
     use core::f64::consts::LN_2;
 
     use keptone_math::MinMax;
+    use keptone_model::scala::parse_scl;
     use keptone_model::voice::Wave;
 
-    use super::super::{Parts, Portamento, Signals, moving_at, sample, until_split};
+    use super::super::{Parts, Portamento, Signals, sample, until_split};
     use super::{Kind, Path};
     use crate::binary64::floor_count;
     use crate::compile::{CompiledController, CompiledFunction};
+    use crate::configuration::Modulation;
     use crate::control::{Source, controllers, pitch_sensitivity};
+    use crate::keyed::Through;
     use crate::lfo::Lfo;
     use crate::peg::{self, PitchEnvelope};
     use crate::pitch::{HIGHEST_PITCH, frequency};
@@ -284,7 +299,7 @@ mod tests {
     use crate::positions::{Depths, Hands, Way, Ways};
     use crate::random;
     use crate::time::Instant;
-    use crate::tuning::Place;
+    use crate::tuning::{Place, Tuning};
 
     /// The outputs of a `SplitMix64` generator, one after another.
     struct Random {
@@ -366,11 +381,19 @@ mod tests {
 
     /// The magnitude of λ's parts at a sample's start: the pitch envelope's level, at most
     /// the glide's two octaves, the LFO's depth, at most the pitch's sensitivity, whose wave
-    /// rounds as a sum of terms of magnitude 1 does wherever it lies, and where the controllers
-    /// move a bend of an octave either way and three keys.
+    /// rounds as a sum of terms of magnitude 1 does wherever it lies, where the controllers
+    /// move a bend of an octave either way and three keys, and where these take the note
+    /// through a tuning's keys the pitches, of 14 octaves at most, whose differences they are.
     fn largest(signals: &Signals<'_>, at: Instant) -> f64 {
         let ways = signals.hands.map_or(0.0, |_| 2.5);
-        signals.pitch_envelope.level(at).abs() + 2.0 + signals.sensitivity + ways
+        let tuned = signals.through.map_or(0.0, |_| 3.0 * 14.0);
+        signals.pitch_envelope.level(at).abs() + 2.0 + signals.sensitivity + ways + tuned
+    }
+
+    /// A scale of seven steps that differ in width, one of them falling.
+    fn seven_steps() -> Tuning {
+        let text = b"seven steps\n7\n150.0\n410.5\n400.0\n620.25\n700.0\n1010.0\n1200.0\n";
+        Tuning::scala(Some(&parse_scl(text).expect("a scale")), None, 440.0)
     }
 
     /// Ways of a wheel assigned to the pitch, of a bend and of a per-note pitch, each from one
@@ -426,9 +449,8 @@ mod tests {
 
     /// An operator's frequency at an instant by the laws of what moves its pitch.
     fn frequency_at(signals: &Signals<'_>, at: Instant, (ratio, constant, fixed): (f64, f64, bool)) -> f64 {
-        let moved = moving_at(&signals.pitch_envelope, &signals.portamento, signals.place, at);
-        let lfo = signals.fixed_at(at);
-        let pitch = if fixed { lfo } else { moved.pitch + moved.glide + lfo };
+        let (ratio_s, fixed_s) = signals.moved_at(&signals.pitch_envelope, &signals.portamento, at);
+        let pitch = if fixed { fixed_s } else { ratio_s };
         frequency(ratio, constant + pitch).abs()
     }
 
@@ -485,6 +507,39 @@ mod tests {
         }
     }
 
+    /// Asserts both of operators drawn on the scales and where the pitch passes what a power of
+    /// 2 of binary64 takes, `alike` where the walk takes the run's own rule; how many of them
+    /// pass the highest pitch inside a sample.
+    fn assert_operators(
+        random: &mut Random,
+        (path, parts): (&mut Path, &mut Parts),
+        (from, count): (Instant, usize),
+        (signals, alike): (&Signals<'_>, bool),
+    ) -> usize {
+        let mut passed = 0;
+        for operator in 0..5 {
+            let ratio = random.pick(&[1.0, 0.5, -3.0, 0.0, 1.0e300]) / signals.sample_rate;
+            let mut constant = random.pick(&[8.78, 8.78, 5.3, 0.0, 1015.0, 1022.9, -1021.0, 5000.0, -5000.0]);
+            let fixed = random.next().is_multiple_of(3);
+            let highest = constant + 2.0 * largest(signals, from) + 8.0;
+            if !alike && highest > HIGHEST_PITCH {
+                continue;
+            }
+            if operator == 4 && alike {
+                // One whose pitch passes the highest inside a sample, or meets it.
+                let j = random.pick(&[0, count / 2, count - 1]);
+                let (line, mode) = (path.kind == Kind::Lines, usize::from(fixed));
+                let slope = if line { path.slopes[mode][j] } else { 0.0 };
+                constant = HIGHEST_PITCH - path.pitches[mode][j] - slope / 2.0;
+                passed += usize::from(slope > 0.0 && constant + path.pitches[mode][j] < HIGHEST_PITCH);
+            }
+            let operator = (ratio, constant, fixed);
+            assert_frequencies(path, (from, count), signals, operator);
+            assert_increments((path, parts), (from, count), signals, operator);
+        }
+        passed
+    }
+
     /// The increments of a run lie beside those that the walk of each of its samples
     /// gives, and the frequencies at its samples' ends beside those that the laws give
     /// there: voices whose pitch envelope, portamento, LFO and its fade move or hold
@@ -509,8 +564,23 @@ mod tests {
         // The operators whose pitch passes the highest inside a sample.
         let mut passed = 0;
         let voices = if cfg!(debug_assertions) { 2000 } else { 20_000 };
+        let (tuning, mut tuned) = (seven_steps(), 0);
         for drawn in 0..voices {
             let mut voice = voice(&mut random);
+            // One in four goes through a scale's keys, its glides in keys.
+            let through = random.next().is_multiple_of(4);
+            if let Portamento::Glide(glide) = &voice.portamento
+                && glide.unit() == Unit::Octaves
+                && through
+            {
+                voice.portamento = Portamento::Still;
+            }
+            let place = if through {
+                Place::new(random.pick(&[60.0, 71.0, 58.5]), &tuning)
+            } else {
+                Place::from(60.0)
+            };
+            let rest = random.pick(&[0.0, 2.0, -3.25]);
             let from = Instant::at(1000 + random.next() % 30_000);
             while voice.envelope.end().is_some_and(|end| end <= from) {
                 voice.envelope.next(&voice.parameters, voice.rate);
@@ -527,7 +597,8 @@ mod tests {
                 pitch_envelope: voice.envelope,
                 pitch_parameters: &voice.parameters,
                 portamento: voice.portamento,
-                place: Place::from(60.0),
+                place,
+                through: Through::new(place, rest, Modulation::Keys),
                 lfo: &voice.lfo,
                 wave: voice.wave,
                 sensitivity: pitch_sensitivity(random.pick(&[0.0, 3.0, 7.0, 7.0, 900.0])),
@@ -561,30 +632,16 @@ mod tests {
             let glides = matches!(voice.portamento, Portamento::Glide(glide) if glide.end().is_some());
             moving += if fade[0] < fade[1] || glides { count } else { 0 };
             handled += if hands.is_some() { count } else { 0 };
-            for operator in 0..5 {
-                let ratio = random.pick(&[1.0, 0.5, -3.0, 0.0, 1.0e300]) / voice.rate;
-                let mut constant = random.pick(&[8.78, 8.78, 5.3, 0.0, 1015.0, 1022.9, -1021.0, 5000.0, -5000.0]);
-                let fixed = random.next().is_multiple_of(3);
-                // Where the depth moves a run takes one rule for all its samples, and the walk may
-                // take a lower one for some, which the highest pitch, a corner inside a sample,
-                // tells apart.
-                let alike = path.kind == Kind::Lines || (hands.is_none() && fade[0] >= fade[1]);
-                let highest = constant + 2.0 * largest(&signals, from) + 8.0;
-                if !alike && highest > HIGHEST_PITCH {
-                    continue;
-                }
-                if operator == 4 && alike {
-                    // One whose pitch passes the highest inside a sample, or meets it.
-                    let j = random.pick(&[0, count / 2, count - 1]);
-                    let (line, mode) = (path.kind == Kind::Lines, usize::from(fixed));
-                    let slope = if line { path.slopes[mode][j] } else { 0.0 };
-                    constant = HIGHEST_PITCH - path.pitches[mode][j] - slope / 2.0;
-                    passed += usize::from(slope > 0.0 && constant + path.pitches[mode][j] < HIGHEST_PITCH);
-                }
-                let operator = (ratio, constant, fixed);
-                assert_frequencies(&path, (from, count), &signals, operator);
-                assert_increments((&mut path, &mut parts), (from, count), &signals, operator);
-            }
+            tuned += if through && (glides || hands.is_some()) {
+                count
+            } else {
+                0
+            };
+            // Where the depth moves a run takes one rule for all its samples, and the walk may
+            // take a lower one for some, which the highest pitch, a corner inside a sample,
+            // tells apart.
+            let alike = path.kind == Kind::Lines || (hands.is_none() && fade[0] >= fade[1]);
+            passed += assert_operators(&mut random, (&mut path, &mut parts), (from, count), (&signals, alike));
             // Not asked for λ at its samples' ends, the run gives no frequency.
             if drawn % 16 == 0 {
                 assert!(path.take(from, count, &signals, false));
@@ -597,6 +654,7 @@ mod tests {
             "{lines}, {ruled}, {moving}, {handled}, {left}"
         );
         assert!(passed > voices / 20, "{passed}");
+        assert!(tuned > least / 4, "{tuned}");
         assert!(left < (lines + ruled) / 5, "{lines}, {ruled}, {moving}, {left}");
     }
 
@@ -624,6 +682,7 @@ mod tests {
                     pitch_parameters: &parameters,
                     portamento: Portamento::Still,
                     place: Place::from(60.0),
+                    through: None,
                     lfo: &lfo,
                     wave: Wave::Sine,
                     sensitivity: pitch_sensitivity(7.0),

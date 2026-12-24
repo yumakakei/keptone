@@ -272,8 +272,9 @@ impl Steady {
         }
         let (patch, configuration) = (context.patch, context.configuration);
         let (motion, lfo) = (state.motion, state.lfo(context));
-        let moving = signals(motion, state.place(context), lfo, context, state.highest(context));
-        rates_keys(keys, state.scaling, at, 1.0, &moving, context);
+        let moving = signals(motion, state.ways(context), lfo, context, state.highest(context));
+        let base = state.base((state.transposed, state.scaling), context);
+        rates_keys(keys, base, at, 1.0, &moving, context);
         let Some([piece]) = keys.pieces() else {
             return;
         };
@@ -533,7 +534,7 @@ impl Steady {
             return;
         }
         let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
-        let moving = signals(state.motion, state.place(context), lfo, context, self.highest);
+        let moving = signals(state.motion, state.ways(context), lfo, context, self.highest);
         if path.take(from, count, &moving, ends) {
             for (row, (compiled, &constant)) in rows.zip(operators) {
                 let (ratio, fixed) = rated(compiled, rate);
@@ -553,7 +554,7 @@ impl Steady {
     /// them where the pitch moves.
     fn move_on(&mut self, state: &State, parts: &mut Parts, from: Instant, context: &Context<'_>) {
         let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
-        let moving = signals(state.motion, state.place(context), lfo, context, self.highest);
+        let moving = signals(state.motion, state.ways(context), lfo, context, self.highest);
         pieces::sample(parts, from, &moving);
         let given = context.patch.operators.iter().zip(&self.constants);
         for (step, (compiled, &constant)) in self.steps.iter_mut().zip(given) {
@@ -646,7 +647,7 @@ impl Steady {
         let place = |k: usize, index: u64| k * room + usize::try_from(index).unwrap_or(0);
         if self.moves || order.iter().any(|&k| self.strided[k] != substep.count) {
             let lfo = state.lfo.as_ref().unwrap_or(context.lfo);
-            let moving = signals(state.motion, state.place(context), lfo, context, self.highest);
+            let moving = signals(state.motion, state.ways(context), lfo, context, self.highest);
             let taken = if self.moves {
                 substep.index..=substep.index
             } else {

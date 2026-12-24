@@ -43,6 +43,8 @@
 //!   it evaluates them under the kernels of antialiasing;
 //! - [`jet`]: a quantity's value, slope and curvature in time at an instant,
 //!   which the jumps of a voice's output at a discontinuity take;
+//! - [`keyed`]: a note's way through the keys of a tuning, along which its bend, its
+//!   own pitch and its portamento take it;
 //! - [`level`]: the level curve, an operator's offset from its output level,
 //!   its keyboard level scaling and the key's velocity, the envelope's part of
 //!   an operator's total level, the total level and its gain;
@@ -87,6 +89,7 @@ pub mod equaliser;
 pub mod feedback;
 pub mod graph;
 pub mod jet;
+pub mod keyed;
 pub mod level;
 pub mod lfo;
 pub mod peg;

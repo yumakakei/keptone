@@ -69,6 +69,7 @@ fn inputs(x: &[f64]) -> (Rates, Key, f64) {
         key,
         slope,
         glide,
+        beyond: Key::BEYOND,
         rate: glide_rate,
         swing: None,
     };
@@ -144,6 +145,7 @@ fn a_piece_spends_its_budget() {
         key: 10.0,
         slope: 120.0,
         glide: 0.0,
+        beyond: Key::BEYOND,
         rate: 0.0,
         swing: None,
     };
@@ -169,6 +171,7 @@ fn a_piece_spends_its_budget() {
         key: 60.0,
         slope: 0.0,
         glide: 20.0,
+        beyond: Key::BEYOND,
         rate: 2.0,
         swing: None,
     };
@@ -235,6 +238,7 @@ fn a_walk_whose_intermediates_leave_binary64_keeps_its_values() {
         key: 30.5,
         slope: 1e308,
         glide: 0.0,
+        beyond: Key::BEYOND,
         rate: 0.0,
         swing: None,
     };
@@ -325,6 +329,7 @@ fn a_walk_whose_intermediates_leave_binary64_keeps_its_values() {
         key: 62.9,
         slope: 0.0,
         glide: -0.8,
+        beyond: Key::BEYOND,
         rate: 0.5,
         swing: None,
     };
@@ -375,6 +380,7 @@ fn a_speed_beyond_binary64_is_its_largest_number_over_a_stretch() {
                 key,
                 slope,
                 glide,
+                beyond: Key::BEYOND,
                 rate: 2.0,
                 swing,
             };
@@ -402,6 +408,7 @@ fn a_speed_beyond_binary64_is_its_largest_number_over_a_stretch() {
             key: 21.5,
             slope: 100.0,
             glide: 0.0,
+            beyond: Key::BEYOND,
             rate: 0.0,
             swing: None,
         };
@@ -429,6 +436,7 @@ fn a_later_key_follows_the_same_law() {
             key: 60.0,
             slope: 0.01,
             glide: 0.0,
+            beyond: Key::BEYOND,
             rate: 0.0,
             swing: None,
         },
@@ -436,6 +444,7 @@ fn a_later_key_follows_the_same_law() {
             key: 60.0,
             slope: 0.0,
             glide: 12.0,
+            beyond: Key::BEYOND,
             rate: 0.001,
             swing: None,
         },
@@ -443,6 +452,7 @@ fn a_later_key_follows_the_same_law() {
             key: 60.0,
             slope: 0.0,
             glide: -12.0,
+            beyond: Key::BEYOND,
             rate: 0.001,
             swing: None,
         },
@@ -450,6 +460,7 @@ fn a_later_key_follows_the_same_law() {
             key: 40.0,
             slope: -0.002,
             glide: -7.5,
+            beyond: Key::BEYOND,
             rate: 0.0003,
             swing: None,
         },
@@ -457,6 +468,7 @@ fn a_later_key_follows_the_same_law() {
             key: 90.0,
             slope: 0.003,
             glide: 24.0,
+            beyond: Key::BEYOND,
             rate: 0.01,
             swing: None,
         },
@@ -693,6 +705,7 @@ fn a_later_swing_follows_the_same_law() {
             key: start,
             slope,
             glide: 0.0,
+            beyond: Key::BEYOND,
             rate: 0.0,
             swing: Some(swing),
         };
@@ -744,6 +757,7 @@ fn a_halving_takes_a_part_of_the_budget() {
         key: start,
         slope: 0.0,
         glide: 0.0,
+        beyond: Key::BEYOND,
         rate: 0.0,
         swing: Some(Swing {
             depth: 0.05,
@@ -779,6 +793,7 @@ fn a_split_takes_a_part_of_the_budget_for_each_stretch_and_each_halving() {
         key: 60.25,
         slope: 4.5,
         glide: 0.0,
+        beyond: Key::BEYOND,
         rate: 0.0,
         swing: None,
     };
@@ -868,6 +883,7 @@ fn a_swing_s_sweep_spends_its_budget() {
         key: 60.0,
         slope: 0.0,
         glide: 0.0,
+        beyond: Key::BEYOND,
         rate: 0.0,
         swing: Some(Swing {
             depth: 7.0,

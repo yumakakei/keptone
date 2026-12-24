@@ -1404,7 +1404,8 @@ fn nearest(key: f64) -> u8 {
 
 /// The glide of a part's portamento at an instant from so many keys from a note's key (MATH
 /// §7.3): with glissando of the tuning's keys; otherwise of 12-TET's scale, twelve to an
-/// octave (§2.6), in octaves under `tuning.modulation = pitch` and in keys under `keys`; at
+/// octave (§2.6), in octaves, under `tuning.modulation = pitch`, and of the tuning's under
+/// `keys`; at
 /// the speed of the function data's TIME, and none at TIME 0 or below.
 fn glide(function: &CompiledFunction, configuration: &Configuration, at: Instant, keys: f64) -> Portamento {
     let Some(speed) = function.portamento_speed else {
@@ -1421,10 +1422,10 @@ fn glide(function: &CompiledFunction, configuration: &Configuration, at: Instant
 }
 
 /// How far a glide of a part's portamento ([`glide`]) has to go from one key to another, in
-/// the tuning's keys with glissando and otherwise in those of 12-TET's scale at the two
-/// keys' pitches.
-fn apart(function: &CompiledFunction, from: Place<'_>, to: Place<'_>) -> f64 {
-    finite(if function.glissando {
+/// the tuning's keys with glissando and under `tuning.modulation = keys`, and otherwise in
+/// those of 12-TET's scale at the two keys' pitches.
+fn apart(function: &CompiledFunction, configuration: &Configuration, from: Place<'_>, to: Place<'_>) -> f64 {
+    finite(if function.glissando || configuration.modulation == Modulation::Keys {
         from.key() - to.key()
     } else {
         from.measured() - to.measured()
@@ -1454,11 +1455,15 @@ fn moved(
             Portamento::Glissando(glissando)
         }
         Some(portamento) if function.glissando => {
-            let from = finite(place.key() + place.keys(portamento.octaves(at, place)));
+            let from = finite(place.key() + portamento.reached(at, place));
             glide(function, configuration, at, finite(from - to.key()))
         }
         Some(_) => voice.heard(at, context).map_or(Portamento::Still, |from| {
-            glide(function, configuration, at, finite(from - to.measured()))
+            let to = match configuration.modulation {
+                Modulation::Pitch => to.measured(),
+                Modulation::Keys => to.key(),
+            };
+            glide(function, configuration, at, finite(from - to))
         }),
     }
 }
@@ -2278,7 +2283,10 @@ impl Engine {
                     let (voice, context) = slot.voiced(&context);
                     let from = |pitch: f64| {
                         let key = voice.note().map_or(0.0, |note| note.key);
-                        12.0 * finite(pitch - context.tuning.pitch(key))
+                        match configuration.modulation {
+                            Modulation::Pitch => 12.0 * finite(pitch - context.tuning.pitch(key)),
+                            Modulation::Keys => context.tuning.key(pitch) - key,
+                        }
                     };
                     let to = finite(pitch.map_or(0.0, from) + keys);
                     voice.set_per_note(to, &context);
@@ -2534,7 +2542,7 @@ impl Engine {
                     function,
                     configuration,
                     at,
-                    apart(function, Place::new(from, tuning), target),
+                    apart(function, configuration, Place::new(from, tuning), target),
                 )
             });
         }
