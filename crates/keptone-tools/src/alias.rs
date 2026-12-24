@@ -14,7 +14,7 @@
 //! A patch and its options are rendered as `keptone-tools render` renders them
 //! ([`render::frames`]), and more times as the reference: with
 //! `engine.oversampling` at 64 and at twice that, and at twice the last as
-//! long as the check below asks, `resample.filter = fir`
+//! long as the check below asks
 //! and `resample.stopband_db` 20 dB above the render's, every other setting as
 //! the render's. Each runs from its first output sample,
 //! its frames before the latency at the negative times that they stand for, to
@@ -108,12 +108,11 @@ impl core::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// The render's options with the reference's settings after its own: the
-/// oversampling given, `resample.filter = fir` and the stopband given.
+/// oversampling and the stopband given.
 fn referenced(options: &Options, factor: u64, stopband: f64) -> Options {
     let mut reference = options.clone();
     for (name, value) in [
         ("engine.oversampling", Value::Integer(factor)),
-        ("resample.filter", Value::Choice(1)),
         ("resample.stopband_db", Value::Number(stopband)),
     ] {
         if let Some(number) = settings::number_of(name) {

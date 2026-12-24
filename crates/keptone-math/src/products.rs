@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The bound of a product of complex numbers, each within a bound of its
-//! value, as the decimators' cascades form their responses (docs/MATH.md
+//! value, as the decimators' cascade forms its response (docs/MATH.md
 //! §11.2), and the raise of a bound computed in binary64 by its own
 //! roundings.
 
@@ -19,7 +19,7 @@ const U: f64 = f64::EPSILON / 2.0;
 pub(crate) const PRODUCT: f64 = 2.01 * U;
 
 /// A bound of the error of the product of the `factors`, each its value as
-/// computed and a bound of that value's error, formed as the cascades form
+/// computed and a bound of that value's error, formed as the cascade forms
 /// it: the first factor taken as it is, each later one multiplied in by a
 /// fused product. With Ĥⱼ a factor as computed, bⱼ its bound and
 /// Mⱼ = |Ĥⱼ| + bⱼ, at least |Ĥⱼ| and the exact factor's size, |Ĥⱼ| taken at

@@ -17,7 +17,7 @@
 //! samples at its rate f, T the least multiple of 1/300 s that holds every
 //! one of them at every rate, so that bin k lies at k/T at every rate: each
 //! rate must be a whole multiple of 300 Hz. The bins compared are those from
-//! 0 to ⌊F·T⌋, F the least of 20 kHz, every rate's `output.passband_hz` and
+//! 0 to ⌊F·T⌋, F the least of every rate's `output.passband_hz` and
 //! half every rate. Each channel's bins are [`fft::real_bins`]'s (MATH §12.7),
 //! and each bin is divided by its rate and by its frames' response at k/L
 //! cycles a host sample, `resample::Design::response`.
@@ -81,9 +81,6 @@ const ARGUMENT: f64 = 1.01 * U;
 
 /// 2⁻⁴⁰, of which a pair's bounds are raised for their own roundings.
 const MARGIN: f64 = f64::from_bits((1023 - 40) << 52);
-
-/// The highest frequency compared, 20 kHz (MATH §16.2).
-const HIGHEST: f64 = 20_000.0;
 
 /// The grid of the windows: T is a whole number of 300ths of a second.
 const GRID: u64 = 300;
@@ -202,7 +199,7 @@ pub fn compare(measured: &[&Measured]) -> Result<Comparison, Error> {
     let channels = measured.first().map_or(1, |each| each.render.channels);
     let mut steps = Vec::new();
     steps.try_reserve_exact(measured.len()).map_err(|_| Error::Memory)?;
-    let (mut periods, mut top) = (1_u64, HIGHEST);
+    let (mut periods, mut top) = (1_u64, f64::MAX);
     for each in measured {
         let configuration = &each.render.configuration;
         let step = per_grid(configuration.host_rate)?;

@@ -216,7 +216,7 @@ fn the_comparison_is_the_one_its_documentation_gives() {
     let all = every_rate();
     let comparison = compared(all).expect("a comparison");
     // T, the least multiple of 1/300 s that holds every render at every rate,
-    // and the bins up to the least of 20 kHz, the passbands and half the rates.
+    // and the bins up to the least of the passbands and half the rates.
     let steps: Vec<usize> = RATES
         .iter()
         .map(|&rate| usize::try_from(rate / 300).expect("a step"))
@@ -229,7 +229,7 @@ fn the_comparison_is_the_one_its_documentation_gives() {
                 .map(|frames| (frames.samples.len() / usize::from(frames.channels)).div_ceil(step))
         })
         .fold(1, usize::max);
-    let top = all.iter().fold(20_000.0_f64, |top, each| {
+    let top = all.iter().fold(f64::MAX, |top, each| {
         let configuration = &each.render.configuration;
         top.at_most(configuration.passband_hz)
             .at_most(0.5 * configuration.host_rate)

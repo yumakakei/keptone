@@ -243,7 +243,7 @@ fn pair(words: &[&str], factor: u64) -> ((f64, f64), (f64, f64)) {
     let referenced = |factor: u64| {
         let oversampling = format!("engine.oversampling={factor}");
         let mut more = words.to_vec();
-        more.extend(["--set", oversampling.as_str(), "--set", "resample.filter=fir"]);
+        more.extend(["--set", oversampling.as_str()]);
         more.extend(["--set", reference_stopband.as_str()]);
         frames(&bright(), &more)
     };
@@ -274,7 +274,7 @@ fn pair(words: &[&str], factor: u64) -> ((f64, f64), (f64, f64)) {
 /// otherwise. A bright FM note at M = 2 from 8 kHz, at the default stopband
 /// and at 40 dB, where the reference's own stopband, 60 dB, and its passband's
 /// ripple, 10⁻³, move ρ by far more than the bound, which the reference at 64
-/// times resolves; and at M = 64 under `fir`, which lies within the reference
+/// times resolves; and at M = 64, which lies within the reference
 /// at 64 times and is resolved only at a finer one, the pair before it not
 /// resolving it and its ρ′ above the one taken.
 #[test]
@@ -282,7 +282,7 @@ fn the_metric_is_its_definition() {
     let cases: [&[&str]; 3] = [
         &["--set", "engine.oversampling=2"],
         &["--set", "engine.oversampling=2", "--set", "resample.stopband_db=40"],
-        &["--set", "engine.oversampling=64", "--set", "resample.filter=fir"],
+        &["--set", "engine.oversampling=64"],
     ];
     for words in cases {
         let metric = metric(&bright(), words).expect("a metric");

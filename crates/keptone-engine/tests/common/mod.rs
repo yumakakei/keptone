@@ -483,7 +483,7 @@ const GONE: [(&str, &[Gone]); 5] = [
             Gone::Choice(3),
         ],
     ),
-    ("resample.filter", &[Gone::Choice(2)]),
+    ("resample.stopband_db", &[Gone::Choice(2), Gone::Choice(2)]),
     ("json.max_depth", &[Gone::Choice(2), Gone::Choice(2)]),
 ];
 

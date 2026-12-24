@@ -113,7 +113,7 @@ fn the_edges_draw_what_they_were_found_with() {
         0x3de5_ec44_9ae6_e495,
         0xcb5f_4679_0c98_1fda,
         0xe747_2600_884c_a547,
-        0xe0cd_6fc5_e078_5940,
+        0x8e54_d9b4_66a6_4029,
     ];
     // What each seed draws, by which a setting added or taken away is told from a draw that
     // has moved.
@@ -268,7 +268,7 @@ fn any_rate(random: &mut Random) -> f64 {
 }
 
 /// The decimators drawn from a stream of the seed's own: `engine.oversampling`
-/// 1, 2, 4 or 8, `resample.filter` either, the passband automatic, which every
+/// 1, 2, 4 or 8, the passband automatic, which every
 /// host rate takes (MATH §11.2), with `resample.stopband_db` at its default,
 /// so that every design stays as short as the defaults' at any host rate, a
 /// transition of a twentieth of the host rate at the least; and one time in
@@ -279,10 +279,6 @@ fn decimated(seed: u64) -> impl Fn(&mut Settings) {
         let mut random = Random(seed ^ 0xa54f_f53a_5f1d_36f1);
         for (name, value) in [
             ("engine.oversampling", Value::Integer([1, 2, 4, 8][random.index(4)])),
-            (
-                "resample.filter",
-                Value::Choice(u8::try_from(random.index(2)).expect("a choice")),
-            ),
             ("output.passband_hz", Value::Automatic),
             ("resample.stopband_db", Value::Number(150.0)),
         ] {

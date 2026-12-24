@@ -35,12 +35,10 @@
 //! [`quadrature`]; the discrete Fourier transform of the alias metric's
 //! spectra, and the first bins of a transform of any length, with a bound of
 //! their error, for the spectra across rates (MATH §12.6, §12.7, §16), in
-//! [`fft`]; and the nome, the order, the coefficients, the delay and the
-//! response of the decimators' elliptic halfbands and their cascade, with the
-//! bounds of the cascade's response and of its slope (MATH §11.2), in
-//! [`halfband`], and the taps, the stopband's bound, the design and the
-//! response of their Kaiser-windowed halfbands and their cascade, with the same
-//! bounds and one of its response's size, in [`kaiser`]; the band-limited
+//! [`fft`]; the taps, the stopband's bound, the design and the
+//! response of the decimators' Kaiser-windowed halfbands and their cascade, with
+//! the bounds of the cascade's response, of its size and of its slope (MATH §11.2),
+//! in [`kaiser`]; the band-limited
 //! residuals of a discontinuity, alone and under Hann's window at every sample
 //! within a reach of it (MATH §10.2, §12.8), in [`bandlimited`]; the sine, the
 //! exponential and the solver of Kepler's equation at many values at once, within the
@@ -71,7 +69,6 @@ pub mod eft;
 mod exponential;
 pub mod fft;
 mod gauss_legendre;
-pub mod halfband;
 pub mod kaiser;
 pub mod kapteyn;
 pub mod kepler;

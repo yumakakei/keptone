@@ -7,15 +7,14 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The decimators (docs/MATH.md §11.2): a part's cascade of ×2 halfband
-//! stages from the engine's rate down to the host's, each stage a
-//! two-path polyphase allpass under `resample.filter = iir` or a
-//! Kaiser-windowed halfband under `fir`, run a sample at a time.
+//! stages from the engine's rate down to the host's, each a
+//! Kaiser-windowed halfband, run a sample at a time.
 //!
 //! Stage j, from 1, takes its input at 2^(m−j+1) times the host's rate and
 //! gives an output at each of its even input samples, from the inputs up to
 //! that one, so that the cascade gives host sample i from the engine samples
-//! up to M·i (MATH §11.1). The designs come from `keptone-math`'s
-//! `halfband::cascade` and `kaiser::cascade`; the memory of every stage is
+//! up to M·i (MATH §11.1). The design comes from `keptone-math`'s
+//! `kaiser::cascade`; the memory of every stage is
 //! taken when the decimators are made, and running them allocates nothing.
 //! Each stage's states whose magnitude lies below `engine.flush_below`, 2⁻⁵⁰⁰
 //! by default, are set to 0 at each of its own input samples, after its
@@ -28,10 +27,10 @@
 use core::f64::consts::TAU;
 
 use keptone_math::eft::two_product;
-use keptone_math::{cos2pi, halfband, kaiser, room, sin2pi};
+use keptone_math::{cos2pi, kaiser, room, sin2pi};
 
 use crate::binary64::finite;
-use crate::configuration::{Configuration, Filter, Refusal};
+use crate::configuration::{Configuration, Refusal};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -58,124 +57,7 @@ pub(crate) fn flushed(state: f64, below: f64) -> f64 {
     if state.abs() < below { 0.0 } else { state }
 }
 
-/// One first-order allpass section (a + z⁻¹)/(1 + az⁻¹) of a path, at the
-/// path's rate, half its stage's input rate.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Section {
-    /// Its coefficient a, in (0, 1).
-    coefficient: f64,
-    /// Its last input x₁.
-    input: f64,
-    /// Its last output y₁.
-    output: f64,
-}
-
-impl Section {
-    /// Its output for an input: y = a(x − y₁) + x₁, the difference rounded
-    /// once and the rest one fused step, each no further than binary64's
-    /// largest finite number (MATH §0.5).
-    fn run(&mut self, x: f64) -> f64 {
-        let y = finite(self.coefficient.mul_add(finite(x - self.output), self.input));
-        self.input = x;
-        self.output = y;
-        y
-    }
-}
-
-/// One path of an elliptic stage: its sections in the order of their
-/// coefficients' numbers, each the input of the next.
-fn run(path: &mut [Section], x: f64) -> f64 {
-    path.iter_mut().fold(x, |x, section| section.run(x))
-}
-
-/// An elliptic halfband stage of `iir` (MATH §11.2): H(z) = (A₀(z²) +
-/// z⁻¹A₁(z²))/2, the coefficients alternating between the paths, the
-/// odd-numbered in A₀ and the even-numbered in A₁. Its input xₙ of even n = 2k
-/// goes through A₀ at half the input rate, that of odd n = 2k − 1 through A₁,
-/// and at each even n it gives yₖ = ((A₀e)ₖ + (A₁o)ₖ)/2, eₖ = x₂ₖ and oₖ =
-/// x₂ₖ₋₁, H's output at n = 2k.
-#[derive(Debug, Clone)]
-struct Elliptic {
-    /// Path 0's sections, A₀.
-    even: Vec<Section>,
-    /// Path 1's sections, A₁.
-    odd: Vec<Section>,
-    /// Path 1's output for the odd input before the next even one, 0 before
-    /// any.
-    pending: f64,
-    /// Whether its next input is an odd one.
-    odd_next: bool,
-}
-
-impl Elliptic {
-    /// The stage of these coefficients at rest; none where its memory cannot
-    /// be had.
-    fn new(coefficients: &[f64]) -> Option<Self> {
-        let section = |&coefficient: &f64| Section {
-            coefficient,
-            input: 0.0,
-            output: 0.0,
-        };
-        let mut even = room::empty(coefficients.len().div_ceil(2))?;
-        even.extend(coefficients.iter().step_by(2).map(section));
-        let mut odd = room::empty(coefficients.len() / 2)?;
-        odd.extend(coefficients.iter().skip(1).step_by(2).map(section));
-        Some(Self {
-            even,
-            odd,
-            pending: 0.0,
-            odd_next: false,
-        })
-    }
-
-    /// Takes one input sample, and gives its output where the sample is an
-    /// even one: half the paths' sum, rounded once, no further than binary64's
-    /// largest finite number. Its states below the threshold are then set to 0.
-    fn push(&mut self, x: f64, below: f64) -> Option<f64> {
-        let out = if self.odd_next {
-            self.pending = run(&mut self.odd, x);
-            None
-        } else {
-            let even = run(&mut self.even, x);
-            Some(0.5 * finite(even + self.pending))
-        };
-        self.odd_next = !self.odd_next;
-        for section in self.even.iter_mut().chain(self.odd.iter_mut()) {
-            section.input = flushed(section.input, below);
-            section.output = flushed(section.output, below);
-        }
-        self.pending = flushed(self.pending, below);
-        out
-    }
-
-    /// Sets every state to 0, its phase kept, so that it goes on giving its
-    /// outputs at the same samples.
-    fn zero(&mut self) {
-        for section in self.even.iter_mut().chain(self.odd.iter_mut()) {
-            section.input = 0.0;
-            section.output = 0.0;
-        }
-        self.pending = 0.0;
-    }
-
-    /// As [`Elliptic::new`] gives it: every state 0, and its next input even.
-    fn reset(&mut self) {
-        self.zero();
-        self.odd_next = false;
-    }
-
-    /// Whether every state holds 0.
-    fn holds_zero(&self) -> bool {
-        self.pending == 0.0
-            && self
-                .even
-                .iter()
-                .chain(&self.odd)
-                .all(|section| section.input == 0.0 && section.output == 0.0)
-    }
-}
-
-/// A Kaiser-windowed halfband stage of `fir` (MATH §11.2): of 2d + 1 taps hₘ =
+/// A Kaiser-windowed halfband stage (MATH §11.2): of 2d + 1 taps hₘ =
 /// h_|m − d|, d odd, so that at each even input n it gives Σₘ hₘxₙ₋ₘ, its
 /// delay d input samples. The taps at even distances from the middle but the
 /// middle's are 0 and take no part: the sum runs over the pairs of inputs
@@ -257,21 +139,10 @@ impl Windowed {
 #[derive(Debug, Clone)]
 pub struct Decimators {
     /// Its stages.
-    stages: Stages,
+    stages: Vec<Windowed>,
     /// The magnitude below which a stage's state is set to 0 at each of its
     /// inputs, `engine.flush_below`, 2⁻⁵⁰⁰ unless it is given another.
     below: f64,
-}
-
-/// The stages of a cascade.
-#[derive(Debug, Clone)]
-enum Stages {
-    /// No stage: the engine runs at the host's rate.
-    None,
-    /// Elliptic halfbands, `resample.filter = iir`.
-    Elliptic(Vec<Elliptic>),
-    /// Kaiser-windowed halfbands, `fir`.
-    Windowed(Vec<Windowed>),
 }
 
 impl Decimators {
@@ -279,50 +150,29 @@ impl Decimators {
     #[must_use]
     pub const fn none() -> Self {
         Self {
-            stages: Stages::None,
+            stages: Vec::new(),
             below: TINY,
         }
     }
 
-    /// Elliptic stages of these coefficients, from the engine's rate down, as
-    /// `keptone-math`'s `halfband::Cascade` holds them, at rest; none where
-    /// their memory cannot be had.
-    #[must_use]
-    pub fn elliptic(stages: &[Vec<f64>]) -> Option<Self> {
-        if stages.is_empty() {
-            return Some(Self::none());
-        }
-        let mut built = room::empty(stages.len())?;
-        for coefficients in stages {
-            built.push(Elliptic::new(coefficients)?);
-        }
-        Some(Self {
-            stages: Stages::Elliptic(built),
-            below: TINY,
-        })
-    }
-
-    /// Kaiser-windowed stages of these designs, from the engine's rate down,
+    /// The stages of these designs, from the engine's rate down,
     /// as `keptone-math`'s `kaiser::Cascade` holds them, at rest; none where
     /// their memory cannot be had or a design has no tap.
     #[must_use]
-    pub fn windowed(stages: &[kaiser::Design]) -> Option<Self> {
+    pub fn new(stages: &[kaiser::Design]) -> Option<Self> {
         Self::taps(stages.iter().map(|stage| stage.taps.as_slice()))
     }
 
-    /// Kaiser-windowed stages of these taps, each from h₀, d + 1 of them, d
+    /// The stages of these taps, each from h₀, d + 1 of them, d
     /// odd, from the engine's rate down, at rest; none where their memory
     /// cannot be had or a stage has no tap.
     pub fn taps<'a>(stages: impl ExactSizeIterator<Item = &'a [f64]>) -> Option<Self> {
-        if stages.len() == 0 {
-            return Some(Self::none());
-        }
         let mut built = room::empty(stages.len())?;
         for taps in stages {
             built.push(Windowed::new(taps)?);
         }
         Some(Self {
-            stages: Stages::Windowed(built),
+            stages: built,
             below: TINY,
         })
     }
@@ -340,43 +190,27 @@ impl Decimators {
     /// sample itself.
     pub fn push(&mut self, x: f64) -> Option<f64> {
         let below = self.below;
-        match &mut self.stages {
-            Stages::None => Some(x),
-            Stages::Elliptic(stages) => stages.iter_mut().try_fold(x, |x, stage| stage.push(x, below)),
-            Stages::Windowed(stages) => stages.iter_mut().try_fold(x, |x, stage| stage.push(x, below)),
-        }
+        self.stages.iter_mut().try_fold(x, |x, stage| stage.push(x, below))
     }
 
     /// Sets every state to 0 (MATH §13.4), each stage's phase kept, so that
     /// the cascade goes on giving its outputs at the same samples.
     pub fn zero(&mut self) {
-        match &mut self.stages {
-            Stages::None => {}
-            Stages::Elliptic(stages) => stages.iter_mut().for_each(Elliptic::zero),
-            Stages::Windowed(stages) => stages.iter_mut().for_each(Windowed::zero),
-        }
+        self.stages.iter_mut().for_each(Windowed::zero);
     }
 
     /// Takes them back to where they were made: every stage's states 0, as
     /// [`Decimators::zero`] sets them, and its next input its first, so that
     /// the next engine sample gives a host sample (MATH §0.3).
     pub fn reset(&mut self) {
-        match &mut self.stages {
-            Stages::None => {}
-            Stages::Elliptic(stages) => stages.iter_mut().for_each(Elliptic::reset),
-            Stages::Windowed(stages) => stages.iter_mut().for_each(Windowed::reset),
-        }
+        self.stages.iter_mut().for_each(Windowed::reset);
     }
 
     /// Whether every state holds 0, so that the cascade gives 0 until a sample
     /// that is not 0 comes.
     #[must_use]
     pub fn holds_zero(&self) -> bool {
-        match &self.stages {
-            Stages::None => true,
-            Stages::Elliptic(stages) => stages.iter().all(Elliptic::holds_zero),
-            Stages::Windowed(stages) => stages.iter().all(Windowed::holds_zero),
-        }
+        self.stages.iter().all(Windowed::holds_zero)
     }
 }
 
@@ -388,8 +222,8 @@ impl Decimators {
 /// number, Nₗₐₜ.
 #[derive(Debug, Clone)]
 pub struct Design {
-    /// The stages' coefficients or taps.
-    cascade: Cascade,
+    /// The stages' designs, none at M = 1.
+    cascade: kaiser::Cascade,
     /// `engine.flush_below`, which a part's filters take.
     below: f64,
     /// Nₗₐₜ.
@@ -398,30 +232,17 @@ pub struct Design {
     delay: u64,
 }
 
-/// A design's stages.
-#[derive(Debug, Clone)]
-enum Cascade {
-    /// No stage, at M = 1.
-    None,
-    /// Elliptic halfbands.
-    Elliptic(halfband::Cascade),
-    /// Kaiser-windowed halfbands.
-    Windowed(kaiser::Cascade),
-}
-
 impl Design {
     /// The design of a configuration's output filters. With R the reach of the
-    /// discontinuities' residuals in engine samples (MATH §10.2): under `iir`
-    /// the decimators' delay is their group delay at 0 Hz rounded to a whole
-    /// host sample, so that sₒᵤₜ = M⌈R/M⌉ and Nₗₐₜ that sample and ⌈R/M⌉;
-    /// under `fir` it is Σⱼ dⱼ/2^(m−j+1) host samples, which with
+    /// discontinuities' residuals in engine samples (MATH §10.2), the
+    /// decimators' delay is Σⱼ dⱼ/2^(m−j+1) host samples, which with
     /// sₒᵤₜ = M⌈(R + Σⱼ dⱼ2^(j−1))/M⌉ − Σⱼ dⱼ2^(j−1), in whole numbers, makes
     /// Nₗₐₜ that ceiling; with no stage, at M = 1, sₒᵤₜ = Nₗₐₜ = R.
     ///
     /// # Errors
     ///
     /// [`Refusal::Decimators`] where the decimators cannot be made: where
-    /// their memory cannot be had, where a windowed stage's length would pass
+    /// their memory cannot be had, where a stage's length would pass
     /// 2⁶⁴ − 1 or the 7.5·10¹⁴ taps a half beyond which binary64 bounds no
     /// stopband, or where the latency would pass 2⁶⁴ − 1.
     pub fn new(configuration: &Configuration) -> Result<Self, Refusal> {
@@ -432,47 +253,24 @@ impl Design {
     fn of(configuration: &Configuration) -> Option<Self> {
         let (host, stages) = (configuration.host_rate, configuration.stages);
         let (passband, attenuation) = (configuration.passband_hz, configuration.stopband_db);
-        let (reach, below) = (u64::try_from(configuration.reach).ok()?, configuration.flush_below);
-        if stages == 0 {
-            return Some(Self {
-                cascade: Cascade::None,
-                below,
-                latency: reach,
-                delay: reach,
-            });
+        let cascade = kaiser::cascade(host, stages, passband, attenuation)?;
+        // Σⱼ dⱼ2^(j−1), the delay in engine samples, each dⱼ below 2⁵⁰,
+        // as far as a design's bound reaches (MATH §11.2), and j at
+        // most 63, so that it holds in u128 with the reach.
+        let mut samples: u128 = 0;
+        for (j, stage) in (0_u32..).zip(&cascade.stages) {
+            let half = u128::try_from(stage.taps.len().checked_sub(1)?).ok()?;
+            samples = samples.checked_add(half.checked_shl(j)?)?;
         }
-        match configuration.filter {
-            Filter::Elliptic => {
-                let cascade = halfband::cascade(host, stages, passband, attenuation)?;
-                let factor = 1_u64.checked_shl(stages)?;
-                let after = reach.div_ceil(factor);
-                Some(Self {
-                    latency: whole(cascade.whole_delay())?.checked_add(after)?,
-                    cascade: Cascade::Elliptic(cascade),
-                    below,
-                    delay: after.checked_mul(factor)?,
-                })
-            }
-            Filter::Windowed => {
-                let cascade = kaiser::cascade(host, stages, passband, attenuation)?;
-                // Σⱼ dⱼ2^(j−1), the delay in engine samples, each dⱼ below 2⁵⁰,
-                // as far as a design's bound reaches (MATH §11.2), and j at
-                // most 63, so that it holds in u128 with the reach.
-                let mut samples: u128 = 0;
-                for (j, stage) in (0_u32..).zip(&cascade.stages) {
-                    let half = u128::try_from(stage.taps.len().checked_sub(1)?).ok()?;
-                    samples = samples.checked_add(half.checked_shl(j)?)?;
-                }
-                let factor = 1_u128.checked_shl(stages)?;
-                let latency = samples.checked_add(u128::from(reach))?.div_ceil(factor);
-                Some(Self {
-                    cascade: Cascade::Windowed(cascade),
-                    below,
-                    latency: u64::try_from(latency).ok()?,
-                    delay: u64::try_from(latency.checked_mul(factor)? - samples).ok()?,
-                })
-            }
-        }
+        let factor = 1_u128.checked_shl(stages)?;
+        let reach = u128::try_from(configuration.reach).ok()?;
+        let latency = samples.checked_add(reach)?.div_ceil(factor);
+        Some(Self {
+            cascade,
+            below: configuration.flush_below,
+            latency: u64::try_from(latency).ok()?,
+            delay: u64::try_from(latency.checked_mul(factor)? - samples).ok()?,
+        })
     }
 
     /// Nₗₐₜ, the output's latency in host samples, which the host is told.
@@ -492,37 +290,31 @@ impl Design {
     /// The output's response at t = `turns` cycles per host sample with the
     /// delay that the output's latency takes removed, which the alias metric
     /// takes (MATH §16.1), the decimators' Hdec(t)·e^(2πitd), as (real,
-    /// imaginary) parts: d is the elliptic cascade's delay at 0 Hz
-    /// rounded to a whole host sample, or the windowed cascade's delay; 1 with
+    /// imaginary) parts, d the cascade's delay in host samples: 1 with
     /// no stage. The phase td is taken modulo 1 exactly through a two-product
     /// and rounded once, and each part of the product is fused.
     #[must_use]
     pub fn response(&self, turns: f64) -> (f64, f64) {
-        let (h, delay) = match &self.cascade {
-            Cascade::None => return (1.0, 0.0),
-            Cascade::Elliptic(cascade) => (cascade.response(turns), cascade.whole_delay()),
-            Cascade::Windowed(cascade) => (cascade.response(turns), cascade.delay),
-        };
-        let (high, low) = two_product(turns, delay);
+        let h = self.cascade.response(turns);
+        let (high, low) = two_product(turns, self.cascade.delay);
         let phase = (high - high.round_ties_even()) + low;
         let (c, s) = (cos2pi(phase), sin2pi(phase));
         (h.0.mul_add(c, -(h.1 * s)), h.0.mul_add(s, h.1 * c))
     }
 
     /// A bound of the error of [`Design::response`] at t = `turns` (MATH §11.2):
-    /// with b the cascade's bound at t, [`halfband::Cascade::bound`] or
-    /// [`kaiser::Cascade::bound`], and Ĥ its response as computed, |Ĥ| taken at
+    /// with b the cascade's bound at t, [`kaiser::Cascade::bound`], and Ĥ its
+    /// response as computed, |Ĥ| taken at
     /// most |re| + |im|, the rotation by the delay within χ = 4.61u and the
     /// fused product within p = (2 + u)u: b(1 + χ) + (|Ĥ| + b)χ + p|Ĥ|(1 + χ),
     /// raised by 2⁻⁴⁰ for the bound's own roundings; 0 with no stage, where the
     /// response is 1 exactly.
     #[must_use]
     pub fn response_bound(&self, turns: f64) -> f64 {
-        let (h, bound) = match &self.cascade {
-            Cascade::None => return 0.0,
-            Cascade::Elliptic(cascade) => (cascade.response(turns), cascade.bound(turns)),
-            Cascade::Windowed(cascade) => (cascade.response(turns), cascade.bound(turns)),
-        };
+        if self.cascade.stages.is_empty() {
+            return 0.0;
+        }
+        let (h, bound) = (self.cascade.response(turns), self.cascade.bound(turns));
         let size = h.0.abs() + h.1.abs();
         let total = bound.mul_add(1.0 + ROTATION, (size + bound) * ROTATION) + PRODUCT * size * (1.0 + ROTATION);
         let raised = total.mul_add(MARGIN, total);
@@ -535,17 +327,12 @@ impl Design {
     /// frequency itself: the decimators'
     /// e^(2πitδ)·H(t), δ the delay that the latency takes, has a derivative at
     /// most |H′| + 2π|δ||H|, the cascade's slope and 2π|δ| times its peak,
-    /// [`halfband::Cascade::slope`] and 1, or [`kaiser::Cascade::slope`] and
+    /// [`kaiser::Cascade::slope`] and
     /// [`kaiser::Cascade::peak`], raised by 2⁻⁴⁰ of itself for the three
     /// roundings that form it; 0 with no stage, where the response is 1.
     #[must_use]
     pub fn response_slope(&self) -> f64 {
-        let (slope, peak, delay) = match &self.cascade {
-            Cascade::None => return 0.0,
-            Cascade::Elliptic(cascade) => (cascade.slope(), 1.0, cascade.whole_delay()),
-            Cascade::Windowed(cascade) => (cascade.slope(), cascade.peak(), cascade.delay),
-        };
-        let total = (TAU * delay.abs()).mul_add(peak, slope);
+        let total = (TAU * self.cascade.delay.abs()).mul_add(self.cascade.peak(), self.cascade.slope());
         let raised = total.mul_add(MARGIN, total);
         if raised.is_finite() { raised } else { f64::INFINITY }
     }
@@ -554,22 +341,6 @@ impl Design {
     /// below `engine.flush_below`; none where their memory cannot be had.
     #[must_use]
     pub fn decimators(&self) -> Option<Decimators> {
-        let built = match &self.cascade {
-            Cascade::None => Some(Decimators::none()),
-            Cascade::Elliptic(cascade) => Decimators::elliptic(&cascade.stages),
-            Cascade::Windowed(cascade) => Decimators::windowed(&cascade.stages),
-        };
-        built.map(|decimators| decimators.flushing_below(self.below))
+        Decimators::new(&self.cascade.stages).map(|decimators| decimators.flushing_below(self.below))
     }
-}
-
-/// A whole binary64 of [0, 2⁶⁴) as a u64, none beyond.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a whole binary64 of [0, 2⁶⁴) converts exactly, which the test before it ensures"
-)]
-fn whole(value: f64) -> Option<u64> {
-    ((0.0..18_446_744_073_709_551_616.0).contains(&value) && value.fract() == 0.0).then_some(value as u64)
 }

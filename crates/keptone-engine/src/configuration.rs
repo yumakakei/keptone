@@ -16,7 +16,7 @@
 use core::f64::consts::LOG2_10;
 use core::fmt;
 
-use keptone_math::{MinMax, exp2};
+use keptone_math::exp2;
 use keptone_model::settings::{self, Settings, Value};
 
 use crate::binary64::{finite, scaled};
@@ -246,16 +246,7 @@ fn refused(settings: &Settings) -> Option<Refusal> {
     })
 }
 
-/// The decimators' filter (MATH §11.2): `resample.filter`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Filter {
-    /// Elliptic halfbands, two-path polyphase allpasses: `iir`.
-    Elliptic,
-    /// Kaiser-windowed halfbands, linear-phase: `fir`.
-    Windowed,
-}
-
-/// fₚ, `output.passband_hz`: its value, or min(20 000, 0.45 fₛ) where it is
+/// fₚ, `output.passband_hz`: its value, or 0.45 fₛ where it is
 /// automatic; refused where there are decimators, m stages above 0, and it
 /// lies at or above half the host's rate, which leaves the last stage no
 /// transition (MATH §11.2).
@@ -263,7 +254,7 @@ fn passband(settings: &Settings, host_rate: f64, stages: u32) -> Result<f64, Ref
     let given = value(settings, "output.passband_hz");
     let hz = match given {
         Value::Number(hz) => hz,
-        _ => 20000.0_f64.at_most(0.45 * host_rate),
+        _ => 0.45 * host_rate,
     };
     if stages > 0 && hz >= 0.5 * host_rate {
         return Err(Refusal::Setting {
@@ -369,11 +360,9 @@ pub struct Configuration {
     pub sample_rate: f64,
     /// m, M = 2ᵐ: the decimators' stages (MATH §11).
     pub stages: u32,
-    /// `resample.filter`.
-    pub filter: Filter,
     /// `resample.stopband_db`, A.
     pub stopband_db: f64,
-    /// `output.passband_hz`, fₚ: its value, or min(20 000, 0.45 fₛ) where it is
+    /// `output.passband_hz`, fₚ: its value, or 0.45 fₛ where it is
     /// automatic.
     pub passband_hz: f64,
     /// `tuning.a4_hz`.
@@ -470,10 +459,6 @@ impl Configuration {
             host_rate,
             sample_rate,
             stages,
-            filter: match choice(settings, "resample.filter") {
-                0 => Filter::Elliptic,
-                _ => Filter::Windowed,
-            },
             stopband_db: number(settings, "resample.stopband_db", 150.0),
             passband_hz,
             a4_hz: number(settings, "tuning.a4_hz", 440.0),

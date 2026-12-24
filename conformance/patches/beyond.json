@@ -23,7 +23,6 @@
     "alias.epsilon": -180,
     "output.passband_hz": "auto",
     "engine.oversampling": 2,
-    "resample.filter": "iir",
     "resample.stopband_db": 150,
     "voice.count": 16,
     "voice.steal": "dx7",

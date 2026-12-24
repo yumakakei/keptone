@@ -278,7 +278,7 @@ def default(written: str, cell: str) -> object:
         return cell == "true"
     if written.startswith('`"'):
         return cell
-    if written.endswith('`"auto"`') and cell.startswith("min("):
+    if written.endswith('`"auto"`') and "f_" in cell:
         return "auto"
     if written.startswith(("an integer", "a power")):
         return int(cell)

@@ -417,12 +417,9 @@ fn notes_come_out_of_silence_as_if_it_had_been_computed() {
 }
 
 #[test]
-fn silence_after_windowed_decimators_is_as_if_it_had_been_computed() {
-    let fir = [
-        ("resample.filter", Value::Choice(1)),
-        ("engine.oversampling", Value::Integer(4)),
-    ];
-    assert_rests(&fir, "four times oversampling through windowed decimators");
+fn silence_after_two_decimators_is_as_if_it_had_been_computed() {
+    let four = [("engine.oversampling", Value::Integer(4))];
+    assert_rests(&four, "four times oversampling");
 }
 
 #[test]
@@ -817,11 +814,10 @@ fn a_reset_engine_keeps_its_parts_its_tuning_and_its_gain() {
     assert_resets(&[], "the defaults");
     assert_resets(
         &[
-            ("resample.filter", Value::Choice(1)),
             ("engine.oversampling", Value::Integer(8)),
             ("lfo.scope", Value::Choice(1)),
         ],
-        "windowed decimators",
+        "three decimators",
     );
     assert_resets(&[("engine.oversampling", Value::Integer(1))], "no decimator");
 }

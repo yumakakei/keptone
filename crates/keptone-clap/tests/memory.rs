@@ -54,10 +54,7 @@ fn a_preparation_counts_what_it_takes() {
         &[("osc.max_pieces", Value::Integer(20_000))],
         &[("feedback.max_substeps", Value::Integer(30_000))],
         &[("output.discontinuity_reach", Value::Integer(300_000))],
-        &[
-            ("resample.filter", Value::Choice(1)),
-            ("engine.oversampling", Value::Integer(64)),
-        ],
+        &[("engine.oversampling", Value::Integer(64))],
         &[("feedback.series_beta_max", Value::Number(0.0))],
     ];
     for changes in cases {

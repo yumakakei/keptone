@@ -135,7 +135,6 @@ fn drawn(random: &mut Random, samples: u64) -> Vec<(u64, f64)> {
 #[test]
 fn the_output_s_gain_goes_along_its_lines() {
     let mut random = Random(0x6C69_6E65_7320);
-    let filter = |choice: u8| ("resample.filter", Value::Choice(choice));
     let bare = [
         ("engine.oversampling", Value::Integer(1)),
         ("output.discontinuity_reach", Value::Integer(0)),
@@ -143,12 +142,11 @@ fn the_output_s_gain_goes_along_its_lines() {
     // The latency of the output's filters and of its residuals, or none; lines of 96 samples,
     // of a length that is no whole number of them, of more than the render and of none.
     for (settings, latency) in [
-        (vec![], 11),
-        (vec![filter(1)], 39),
+        (vec![], 59),
         (bare.to_vec(), 0),
-        (vec![("param.level_glide_s", Value::Number(0.0101))], 11),
-        (vec![("param.level_glide_s", Value::Number(5.0))], 11),
-        (vec![("param.level_glide_s", Value::Number(0.0)), filter(1)], 39),
+        (vec![("param.level_glide_s", Value::Number(0.0101))], 59),
+        (vec![("param.level_glide_s", Value::Number(5.0))], 59),
+        (vec![("param.level_glide_s", Value::Number(0.0))], 59),
     ] {
         let samples = 12_000;
         let notes = [(100, on(60)), (3000, off(60)), (9000, on(67))];
@@ -202,9 +200,8 @@ fn a_part_s_volume_and_expression_scale_its_output() {
         part
     });
     let mut random = Random(0x6C65_7665_6C73);
-    let windowed = [("resample.filter", Value::Choice(1))];
-    for (changes, glide) in [(&[][..], 0.0), (&[], 0.0101), (&windowed, 0.002)] {
-        let mut given = settings_with(changes);
+    for glide in [0.0, 0.0101, 0.002] {
+        let mut given = settings_with(&[]);
         assert!(given.set(
             settings::number_of("control.glide_s").expect("a setting"),
             Value::Number(glide)
@@ -250,7 +247,7 @@ fn a_part_s_volume_and_expression_scale_its_output() {
             }
             assert!(
                 (given - expected).abs() <= within,
-                "{changes:?}, {glide} s, sample {n}: {given:e}, not {expected:e}"
+                "{glide} s, sample {n}: {given:e}, not {expected:e}"
             );
         }
         assert!(alone.iter().flatten().any(|output| output.abs() > 0.1));
@@ -260,7 +257,7 @@ fn a_part_s_volume_and_expression_scale_its_output() {
         for (given, expected) in again.iter().zip(&alone[0]) {
             assert!(
                 (given - expected).abs() <= bound,
-                "{changes:?}: {given:e}, not {expected:e}"
+                "{glide} s: {given:e}, not {expected:e}"
             );
         }
     }

@@ -61,43 +61,42 @@ Keptone writes the members of each object in the order this document gives them,
 | 18 | `alias.epsilon` | any number |
 | 19 | `output.passband_hz` | a number above 0, or `"auto"` |
 | 20 | `engine.oversampling` | a power of two: 1, 2, 4 and on |
-| 21 | `resample.filter` | `"iir"`, `"fir"` |
-| 22 | `resample.stopband_db` | a number above 0 |
-| 23 | `voice.count` | an integer of at least 1 |
-| 24 | `voice.steal` | `"dx7"`, `"oldest"`, `"quietest"`, `"released-first"` |
-| 25 | `voice.retrigger` | `"same-voice"`, `"new-voice"` |
-| 26 | `engine.idle_s` | a number of at least 0 |
-| 27 | `part.count` | an integer of at least 1 |
-| 28 | `part.function_source` | `"patch"`, `"part"` |
-| 29 | `output.gain` | any number |
-| 30 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
-| 31 | `output.channels` | `"stereo"`, `"mono"` |
-| 32 | `syx.accept_bad_checksum` | `true`, `false` |
-| 33 | `syx.out_of_range` | `"clamp"`, `"reject"`, `"keep"` |
-| 34 | `json.max_depth` | an integer of at least 0 |
-| 35 | `tuning.transpose_octave` | `"keys"`, `"period"` |
-| 36 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
-| 37 | `tuning.modulation` | `"pitch"`, `"keys"` |
-| 38 | `feedback.max_substeps` | an integer of at least 1 |
-| 39 | `feedback.relaxation_onset` | a number below 1 |
-| 40 | `scaling.rate_key` | `"frequency"`, `"level"` |
-| 41 | `osc.max_pieces` | an integer of at least 1 |
-| 42 | `feedback.substep_factor` | an integer of at least 1 |
-| 43 | `feedback.series_taper` | a number of at least 0 |
-| 44 | `feedback.series_blend` | a number of at least 0 |
-| 45 | `engine.flush_below` | a number of at least 0 |
-| 46 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
-| 47 | `output.discontinuity_reach` | an integer of at least 0 |
-| 48 | `output.discontinuity_band` | a number of at least 0 |
-| 49 | `control.glide_s` | a number of at least 0 |
-| 50 | `expression.pressure` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 51 | `expression.brightness` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 52 | `expression.vibrato` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 53 | `expression.expression` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 54 | `midi.mpe_lower` | an integer of at least 0 |
-| 55 | `midi.mpe_upper` | an integer of at least 0 |
-| 56 | `expression.notes` | an integer of at least 0 |
-| 57 | `syx.report_bytes` | an integer of at least 0 |
+| 21 | `resample.stopband_db` | a number above 0 |
+| 22 | `voice.count` | an integer of at least 1 |
+| 23 | `voice.steal` | `"dx7"`, `"oldest"`, `"quietest"`, `"released-first"` |
+| 24 | `voice.retrigger` | `"same-voice"`, `"new-voice"` |
+| 25 | `engine.idle_s` | a number of at least 0 |
+| 26 | `part.count` | an integer of at least 1 |
+| 27 | `part.function_source` | `"patch"`, `"part"` |
+| 28 | `output.gain` | any number |
+| 29 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
+| 30 | `output.channels` | `"stereo"`, `"mono"` |
+| 31 | `syx.accept_bad_checksum` | `true`, `false` |
+| 32 | `syx.out_of_range` | `"clamp"`, `"reject"`, `"keep"` |
+| 33 | `json.max_depth` | an integer of at least 0 |
+| 34 | `tuning.transpose_octave` | `"keys"`, `"period"` |
+| 35 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
+| 36 | `tuning.modulation` | `"pitch"`, `"keys"` |
+| 37 | `feedback.max_substeps` | an integer of at least 1 |
+| 38 | `feedback.relaxation_onset` | a number below 1 |
+| 39 | `scaling.rate_key` | `"frequency"`, `"level"` |
+| 40 | `osc.max_pieces` | an integer of at least 1 |
+| 41 | `feedback.substep_factor` | an integer of at least 1 |
+| 42 | `feedback.series_taper` | a number of at least 0 |
+| 43 | `feedback.series_blend` | a number of at least 0 |
+| 44 | `engine.flush_below` | a number of at least 0 |
+| 45 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
+| 46 | `output.discontinuity_reach` | an integer of at least 0 |
+| 47 | `output.discontinuity_band` | a number of at least 0 |
+| 48 | `control.glide_s` | a number of at least 0 |
+| 49 | `expression.pressure` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 50 | `expression.brightness` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 51 | `expression.vibrato` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 52 | `expression.expression` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 53 | `midi.mpe_lower` | an integer of at least 0 |
+| 54 | `midi.mpe_upper` | an integer of at least 0 |
+| 55 | `expression.notes` | an integer of at least 0 |
+| 56 | `syx.report_bytes` | an integer of at least 0 |
 
 ## 4. Tuning
 

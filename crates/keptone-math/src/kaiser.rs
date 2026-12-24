@@ -6,8 +6,8 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The decimators' Kaiser-windowed halfbands (docs/MATH.md §11.2), the `fir`
-//! form of `resample.filter`: the ideal halfband's taps under a Kaiser window
+//! The decimators' Kaiser-windowed halfbands (docs/MATH.md §11.2):
+//! the ideal halfband's taps under a Kaiser window
 //! \[KAISER\], whose I₀ is summed from its power series. Here are a stage's
 //! taps, Kaiser's estimates of its window and its length, the bound of its
 //! stopband by Szegő's inequality, its design for an attenuation and its

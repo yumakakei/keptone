@@ -318,7 +318,7 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         assert_eq!(configuration.stages, factor.trailing_zeros());
         let rate = 48_000.0 * f64::from(u32::try_from(factor).expect("a factor"));
         assert!(near(configuration.sample_rate, rate, 2.0));
-        assert!(near(configuration.passband_hz, 20_000.0, 2.0));
+        assert!(near(configuration.passband_hz, 21_600.0, 2.0));
         for passband in [23_999.999_999, 24_000.0, 1e300] {
             let mut edge = taken.clone();
             assert!(set(&mut edge, "output.passband_hz", Value::Number(passband)));

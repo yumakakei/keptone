@@ -230,26 +230,20 @@ fn a_voice_renders_as_the_engine_renders_its_note() {
 
 #[test]
 fn the_frames_begin_before_the_latency() {
-    // At M = 2 under both filters: a render's frames are the engine's from its
+    // At M = 2: a render's frames are the engine's from its
     // first host sample, the first Nₗₐₜ of them before the input's first
-    // sample, where the windowed filters ring already and the elliptic ones
-    // respond, and the file holds them from Nₗₐₜ on.
-    for filter in ["iir", "fir"] {
-        let set = format!("resample.filter={filter}");
-        let options = options(&["--hold", "0.05", "--set", &set]);
-        let source = single(&voice());
-        let frames = render::frames(Source::Syx(&source), &options).expect("frames");
-        let (expected, latency) = everything(&played(&voice()), &options, 48_000);
-        assert_eq!(frames.latency, latency, "{filter}");
-        assert!(latency > 0, "{filter}");
-        assert_renders(&frames.samples, &expected, filter);
-        assert!(
-            frames.samples[..2 * latency].iter().any(|&sample| sample != 0.0),
-            "{filter}"
-        );
-        let wav = read(&rendered(Source::Syx(&source), &options));
-        assert_renders(&wav.samples, &frames.samples[2 * latency..], filter);
-    }
+    // sample, where the filters ring already, and the file holds them from
+    // Nₗₐₜ on.
+    let options = options(&["--hold", "0.05"]);
+    let source = single(&voice());
+    let frames = render::frames(Source::Syx(&source), &options).expect("frames");
+    let (expected, latency) = everything(&played(&voice()), &options, 48_000);
+    assert_eq!(frames.latency, latency);
+    assert!(latency > 0);
+    assert_renders(&frames.samples, &expected, "the frames");
+    assert!(frames.samples[..2 * latency].iter().any(|&sample| sample != 0.0));
+    let wav = read(&rendered(Source::Syx(&source), &options));
+    assert_renders(&wav.samples, &frames.samples[2 * latency..], "the file");
 }
 
 #[test]

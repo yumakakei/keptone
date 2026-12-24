@@ -435,73 +435,6 @@ def residuals_window(sine_relative: mpmath.mpf) -> None:
     show("an entry: its residual's bound and this |E_m| (u)", 2 * sine_relative + 2 + edge)
 
 
-def halfband_nome(sine_relative: mpmath.mpf) -> None:
-    """The nome of an elliptic halfband stage (keptone-math's halfband::nome, MATH 11.2), relative, in u, inputs
-    exact. tan pi p is sin2pi over cos2pi of p/2, k its square; Delta = 1/2 - 2p rounds once, which moves sin pi Delta
-    by at most u of itself (|x cot x| <= 1 below pi/2), sin2pi adds its own, the square root halves them and rounds,
-    and k' divides it by the rounded square of the cosine. Where k <= 1/sqrt 2, lambda = (k k)/2 over (1 + k')
-    (1 + sqrt k')^2: 1 + k' takes at most half of k''s error and rounds, as 1 + sqrt k' does of the root's, the
-    square doubles its error and rounds, and the product and the quotient round. Elsewhere Delta is exact, 2p lying in
-    [1/4, 1], and the complement's lambda is half of sin2pi over cos2pi of Delta/4. Jacobi's last step
-    q <- lambda (1 + 2q^4)/(1 + q^8) adds 4u, its fused steps, product and quotient rounding once each, q^4's error
-    weighing 2q^4 < 7e-6 of its sum, and the steps' residue and the terms left out below 1.5e-19 and 3.2e-22 of q.
-    log2 q' errs by q''s error over ln 2 and by its own 0.81 ulp, at most 1.62u of itself, |log2 q'| being at least
-    pi log2 e; (pi log2 e)^2, correctly rounded, and the quotient add 2u; and q = 2^(log2 q) errs by ln 2 |log2 q|
-    times that and by exp2's 0.93 ulp, 1.86u."""
-    s = sine_relative
-    tangent = 2 * s + 1
-    k = 2 * tangent + 1
-    sine = 1 + s
-    complement = sine / 2 + 1 + (2 * s + 1) + 1
-    root = complement / 2 + 1
-    denominator = (complement / 2 + 1) + (2 * (root / 2 + 1) + 1) + 1
-    lam = (2 * k + 1) + denominator + 1
-    q = mpmath.exp(-mpmath.pi)
-    fourth = 4 * (lam + 5) + 3
-    rest = 2 * q**4 * fourth + mpmath.mpf("1.5e-19") / U + mpmath.mpf("3.2e-22") / U
-    step = 4 + rest
-    complement_lambda = 2 * s + 1
-    complement_q = complement_lambda + step
-    log_absolute = complement_q / mpmath.log(2)
-    log_relative = log_absolute / (mpmath.pi / mpmath.log(2)) + mpmath.mpf("1.62")
-    exponent = log_relative + 2
-    print("The nome of an elliptic halfband stage, relative:")
-    show("k (u)", k)
-    show("k' (u)", complement)
-    show("lambda, k <= 1/sqrt 2 (u)", lam)
-    show("q, k <= 1/sqrt 2 (u)", lam + step)
-    show("the complement's lambda (u)", complement_lambda)
-    show("q' (u)", complement_q)
-    show("log2 q', absolute, beside 1.62u |log2 q'| (u)", log_absolute)
-    show("log2 q', relative, at most (u)", log_relative)
-    show("log2 q, relative (u)", exponent)
-    show("q at e^-pi, k > 1/sqrt 2 (u)", mpmath.log(2) * (mpmath.pi / mpmath.log(2)) * exponent + mpmath.mpf("1.86"))
-
-
-def halfband_response(sine_relative: mpmath.mpf) -> None:
-    """The response of an elliptic halfband stage (keptone-math's halfband::response, MATH 11.2), absolute, in u,
-    the coefficients exact and in (0, 1). A section's real part's numerator 2(1 + a^2) cos^2 - (1 - a)^2 takes
-    1 + a^2 (u), the products by cos (u and the cosine's error each), the fused step (u) and (1 - a)^2 (3u); its
-    terms are at most 2 and 1 times the denominator 4a cos^2 + (1 - a)^2, which errs by at most 4.91u of itself
-    (its two positive terms' errors and its rounding); the imaginary part's -sin 2w (1 - a)(1 + a) errs by 4u and
-    the sine's. So a section, of size 1, errs in its real part by 2 (2 + 2s) + 3 plus its size times the
-    denominator's error and the quotient's u, and in its imaginary part by its size times 4 + s, the denominator's
-    and the quotient's; sigma bounds their Euclidean sum on the unit circle. Each fused complex product of a path
-    adds sigma of its section and 2u of its own; z^-1 errs by s; the sum rounds each part once; the halving is
-    exact. So H errs by at most ((sigma + 2) n + s + 4)/2."""
-    s = sine_relative
-    denominator = max(1 + 2 * s, mpmath.mpf(3)) + 1
-    real_fixed = 2 * (2 + 2 * s) + 3
-    real_scaled = denominator + 2
-    imaginary_scaled = 4 + s + denominator + 1
-    sigma = real_fixed + max(real_scaled, imaginary_scaled)
-    print("The response of an elliptic halfband stage, absolute:")
-    show("the denominator, relatively (u)", denominator)
-    show("a section, sigma (u)", sigma)
-    show("H: the coefficient of n (u)", (sigma + 2) / 2)
-    show("H: the constant (u)", (s + 4) / 2)
-
-
 def kaiser_taps() -> None:
     """The taps of a Kaiser-windowed halfband (keptone-math's kaiser::taps, MATH 11.2), relative, in u, beta and d
     exact. A tap's q = (beta/(2d))^2 (d - n)(d + n): the quotient rounds once, 2d being exact for d below 2^52, its
@@ -694,8 +627,6 @@ def main() -> int:
     residuals_near(sine_relative, sinc_relative, errors)
     residuals_far(sine_relative, errors)
     residuals_window(sine_relative)
-    halfband_nome(sine_relative)
-    halfband_response(sine_relative)
     kaiser_taps()
     kaiser_bound(sine_relative)
     kaiser_response(sine_relative)

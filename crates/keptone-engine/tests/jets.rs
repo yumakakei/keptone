@@ -4030,12 +4030,10 @@ fn rig_gain() -> f64 {
 
 #[test]
 fn the_latency_takes_the_reach() {
-    for (oversampling, filter, reach, delay) in [(1, 0, 16, 16), (1, 0, 5, 5), (2, 0, 16, 16), (2, 0, 15, 16)] {
+    // The decimator of M = 2 delays by an odd number of engine samples, 101.
+    for (oversampling, reach, delay) in [(1, 16, 16), (1, 5, 5), (2, 16, 17), (2, 15, 15)] {
         let mut configuration = Configuration::new(
-            &settings(&[
-                ("engine.oversampling", Value::Integer(oversampling)),
-                ("resample.filter", Value::Choice(filter)),
-            ]),
+            &settings(&[("engine.oversampling", Value::Integer(oversampling))]),
             RATE,
         )
         .expect("a configuration");

@@ -104,7 +104,7 @@ fn every_setting_of_math_17() {
                     other => panic!("{name}: bounds {other}"),
                 };
                 assert_eq!(bounds, expected, "{name}");
-                if default.starts_with("min(") {
+                if default.contains("f_") {
                     assert_eq!(
                         (spec.kind, spec.default),
                         (Kind::NumberOrAutomatic(bounds), Value::Automatic)
@@ -144,30 +144,30 @@ fn numbers_names_and_ids() {
     }
     assert_eq!(settings.get(beyond()), None);
     // A setting added later takes the next number, whatever its section.
-    assert_eq!(settings::number_of("json.max_depth"), Some(34));
-    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(35));
-    assert_eq!(settings::number_of("scaling.key"), Some(36));
-    assert_eq!(settings::number_of("tuning.modulation"), Some(37));
-    assert_eq!(settings::number_of("feedback.max_substeps"), Some(38));
-    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(39));
-    assert_eq!(settings::number_of("scaling.rate_key"), Some(40));
-    assert_eq!(settings::number_of("osc.max_pieces"), Some(41));
-    assert_eq!(settings::number_of("feedback.substep_factor"), Some(42));
-    assert_eq!(settings::number_of("feedback.series_taper"), Some(43));
-    assert_eq!(settings::number_of("feedback.series_blend"), Some(44));
-    assert_eq!(settings::number_of("engine.flush_below"), Some(45));
-    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(46));
-    assert_eq!(settings::number_of("output.discontinuity_reach"), Some(47));
-    assert_eq!(settings::number_of("output.discontinuity_band"), Some(48));
-    assert_eq!(settings::number_of("control.glide_s"), Some(49));
-    assert_eq!(settings::number_of("expression.pressure"), Some(50));
-    assert_eq!(settings::number_of("expression.brightness"), Some(51));
-    assert_eq!(settings::number_of("expression.vibrato"), Some(52));
-    assert_eq!(settings::number_of("expression.expression"), Some(53));
-    assert_eq!(settings::number_of("midi.mpe_lower"), Some(54));
-    assert_eq!(settings::number_of("midi.mpe_upper"), Some(55));
-    assert_eq!(settings::number_of("expression.notes"), Some(56));
-    assert_eq!(settings::number_of("syx.report_bytes"), Some(57));
+    assert_eq!(settings::number_of("json.max_depth"), Some(33));
+    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(34));
+    assert_eq!(settings::number_of("scaling.key"), Some(35));
+    assert_eq!(settings::number_of("tuning.modulation"), Some(36));
+    assert_eq!(settings::number_of("feedback.max_substeps"), Some(37));
+    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(38));
+    assert_eq!(settings::number_of("scaling.rate_key"), Some(39));
+    assert_eq!(settings::number_of("osc.max_pieces"), Some(40));
+    assert_eq!(settings::number_of("feedback.substep_factor"), Some(41));
+    assert_eq!(settings::number_of("feedback.series_taper"), Some(42));
+    assert_eq!(settings::number_of("feedback.series_blend"), Some(43));
+    assert_eq!(settings::number_of("engine.flush_below"), Some(44));
+    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(45));
+    assert_eq!(settings::number_of("output.discontinuity_reach"), Some(46));
+    assert_eq!(settings::number_of("output.discontinuity_band"), Some(47));
+    assert_eq!(settings::number_of("control.glide_s"), Some(48));
+    assert_eq!(settings::number_of("expression.pressure"), Some(49));
+    assert_eq!(settings::number_of("expression.brightness"), Some(50));
+    assert_eq!(settings::number_of("expression.vibrato"), Some(51));
+    assert_eq!(settings::number_of("expression.expression"), Some(52));
+    assert_eq!(settings::number_of("midi.mpe_lower"), Some(53));
+    assert_eq!(settings::number_of("midi.mpe_upper"), Some(54));
+    assert_eq!(settings::number_of("expression.notes"), Some(55));
+    assert_eq!(settings::number_of("syx.report_bytes"), Some(56));
     // A renamed setting keeps its place in the table.
     assert_eq!(settings::number_of("output.passband_hz"), Some(19));
 }

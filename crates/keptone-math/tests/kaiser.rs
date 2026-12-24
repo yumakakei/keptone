@@ -475,19 +475,20 @@ fn designs_meet_their_condition_first_on_their_way() {
 
 #[test]
 fn designs_at_the_defaults() {
-    // The last stage at M = 2 from 44.1, 48, 96 and 192 kHz, the passband
-    // 0.45 fₛ up to 20 kHz (MATH §11.2).
-    for (host, attenuation, length) in [
-        (44_100.0, 152.0, 203),
-        (48_000.0, 152.0, 123),
-        (96_000.0, 152.0, 39),
-        (192_000.0, 156.0, 31),
+    // The last stage at any M and the two before it, the passband 0.45 fₛ
+    // (MATH §11.2), and last stages of passbands of 5/12, 5/24 and 5/48 of fₛ.
+    for (passband, attenuation, length) in [
+        (0.225, 152.0, 203),
+        (0.1125, 152.0, 39),
+        (0.056_25, 153.0, 31),
+        (5.0 / 24.0, 152.0, 123),
+        (5.0 / 48.0, 152.0, 39),
+        (5.0 / 96.0, 156.0, 31),
     ] {
-        let passband = f64::at_most(0.45 * host, 20_000.0) / (2.0 * host);
         let d = design(passband, 150.0).expect("a design");
-        assert_eq!(d.attenuation, attenuation, "{host} Hz");
-        assert_eq!(2 * d.taps.len() - 1, length, "{host} Hz");
-        assert!(d.bound <= 3.162_277_660_168_379e-8, "{host} Hz: {}", d.bound);
+        assert_eq!(d.attenuation, attenuation, "{passband}");
+        assert_eq!(2 * d.taps.len() - 1, length, "{passband}");
+        assert!(d.bound <= 3.162_277_660_168_379e-8, "{passband}: {}", d.bound);
     }
 }
 
@@ -543,11 +544,12 @@ fn responses_within_their_bound() {
 
 #[test]
 fn cascades_at_the_defaults() {
-    // The decimators' delays at M = 2, in host samples (MATH §11.2).
-    for (host, delay) in [(44_100.0, 50.5), (48_000.0, 30.5), (96_000.0, 9.5), (192_000.0, 7.5)] {
-        let passband = f64::at_most(0.45 * host, 20_000.0);
+    // The decimator's delay at M = 2, in host samples, the same at every rate
+    // (MATH §11.2).
+    for host in [44_100.0, 48_000.0, 96_000.0, 192_000.0, 768_000.0] {
+        let passband = 0.45 * host;
         let Cascade { stages, delay: got } = cascade(host, 1, passband, 150.0).expect("a cascade");
-        assert_eq!(got, delay, "{host} Hz");
+        assert_eq!(got, 50.5, "{host} Hz");
         let expected = design(passband / (2.0 * host), 150.0).expect("a design");
         assert!(stages.len() == 1 && same(&stages[0], &expected), "{host} Hz");
     }

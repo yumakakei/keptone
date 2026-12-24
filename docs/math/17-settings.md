@@ -35,9 +35,8 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `feedback.series_beta_max` | 0.8 | [0, 1) | 9.5 |
 | `feedback.series_epsilon` | 2⁻⁵³ | > 0 | 9.5 |
 | `alias.epsilon` | −180 dB | any | 9.5 |
-| `output.passband_hz` | min(20000, 0.45 $`f_{\mathrm{s}}`$) | > 0 | 11.2 |
+| `output.passband_hz` | 0.45 $`f_{\mathrm{s}}`$ | > 0 | 11.2 |
 | `engine.oversampling` | 2 | 1, 2, 4, … | 11 |
-| `resample.filter` | iir | iir / fir | 11.2 |
 | `resample.stopband_db` | 150 | > 0 | 11.2 |
 | `voice.count` | 16 | ≥ 1 | 13.1 |
 | `voice.steal` | dx7 | dx7 / oldest / quietest / released-first | 13.2 |
