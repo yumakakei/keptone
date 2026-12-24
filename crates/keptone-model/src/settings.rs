@@ -265,6 +265,12 @@ pub const SPECS: [Spec; COUNT] = [
     expression("expression.expression", 3),
 ];
 
+/// The number of `tuning.a4_hz`, which a host has among its parameters (docs/DESIGN.md §7.4).
+pub const A4_HZ: u16 = 0;
+
+/// The number of `output.gain`, which a host has among its parameters as well.
+pub const OUTPUT_GAIN: u16 = 37;
+
 /// The number of a setting of a name, if one has it.
 #[must_use]
 pub fn number_of(name: &str) -> Option<u16> {

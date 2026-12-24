@@ -21,6 +21,9 @@ dependencies = [
 [[package]]
 name = "keptone-host"
 version = "0.1.0"
+dependencies = [
+ "keptone-model",
+]
 
 [[package]]
 name = "keptone-kernels"

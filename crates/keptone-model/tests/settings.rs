@@ -66,6 +66,12 @@ fn number_of(text: &str) -> f64 {
 }
 
 #[test]
+fn the_settings_that_a_host_sees_have_their_numbers() {
+    assert_eq!(settings::number_of("tuning.a4_hz"), Some(settings::A4_HZ));
+    assert_eq!(settings::number_of("output.gain"), Some(settings::OUTPUT_GAIN));
+}
+
+#[test]
 fn every_setting_of_math_17() {
     let table = table();
     assert_eq!(table.len(), SPECS.len());
