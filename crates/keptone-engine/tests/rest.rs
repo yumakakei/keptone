@@ -25,7 +25,7 @@ mod common;
 
 use common::beside::Beside;
 use common::roundings::{assert_renders, between_renders, differ};
-use common::{Drawn, Random, drawn, near, scales, state};
+use common::{Drawn, Random, drawn, says_the_same, scales, state};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
@@ -560,22 +560,6 @@ fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
         "the block's last sample",
     );
     assert!(given[0].iter().any(|value| value.abs() > 0.01));
-}
-
-/// Whether two lines of a state say the same: the same words, and numbers that lie
-/// within a few units of each other.
-fn says_the_same(a: &str, b: &str) -> bool {
-    let words = |line: &str| {
-        line.split([' ', ',', '(', ')', '[', ']'])
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    let (a, b) = (words(a), words(b));
-    let alike = |a: &str, b: &str| {
-        let numbers = (a.parse::<f64>(), b.parse::<f64>());
-        a == b || matches!(numbers, (Ok(a), Ok(b)) if near(a, b, 4.0))
-    };
-    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| alike(a, b))
 }
 
 /// Asserts that an engine reset after so many host samples of its input, but for the

@@ -734,3 +734,33 @@ pub fn state_but(of: &impl core::fmt::Debug, left_out: &[(&str, &str)]) -> Vec<S
     }
     kept
 }
+
+/// Whether two lines of a state say the same: the same words, and numbers that lie
+/// within a few units of each other.
+pub fn says_the_same(a: &str, b: &str) -> bool {
+    let words = |line: &str| {
+        line.split([' ', ',', '(', ')', '[', ']'])
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (words(a), words(b));
+    let alike = |a: &str, b: &str| {
+        let numbers = (a.parse::<f64>(), b.parse::<f64>());
+        a == b || matches!(numbers, (Ok(a), Ok(b)) if near(a, b, 4.0))
+    };
+    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| alike(a, b))
+}
+
+/// Asserts that two values say the same in their `Debug`, line by line: the same words,
+/// and numbers within a few units of each other.
+#[track_caller]
+pub fn assert_alike(given: &impl core::fmt::Debug, expected: &impl core::fmt::Debug, label: &str) {
+    let [given, expected] = [format!("{given:#?}"), format!("{expected:#?}")];
+    for (n, (given, expected)) in given.lines().zip(expected.lines()).enumerate() {
+        assert!(
+            says_the_same(given, expected),
+            "{label}, line {n}: {given}, not {expected}"
+        );
+    }
+    assert_eq!(given.lines().count(), expected.lines().count(), "{label}");
+}

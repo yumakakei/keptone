@@ -18,17 +18,17 @@
 //! and not heard until their laws are written (MATH §13.5, DESIGN §16).
 
 use keptone_model::function::{Controller, Function, Polyphony, PortamentoMode};
-use keptone_model::graph::{Graph, Kind};
+use keptone_model::graph::Graph;
 use keptone_model::part::{KeyFilter, NoteLimit, Part};
 use keptone_model::patch::Patch;
-use keptone_model::voice::{Mode, Operator, Voice, Wave};
+use keptone_model::voice::{Algorithm, Mode, Operator, Voice, Wave};
 
 use crate::configuration::Configuration;
 use crate::control::{amplitude_sensitivity, pitch_sensitivity};
 use crate::eg::envelope;
 use crate::feedback::kappa;
+use crate::graph::components;
 use crate::graph::evaluation::Plan;
-use crate::graph::{Component, components};
 use crate::level::Side;
 use crate::peg;
 use crate::pitch::{fixed_pitch, ratio};
@@ -194,20 +194,27 @@ impl CompiledFunction {
     }
 }
 
+/// What a voice evaluates of an algorithm (MATH §8.2) under a configuration's kernel, κ
+/// aside: its graph with a feedback edge at every FB, κ being 0 at FB 0 (§8.1, §9.1), so
+/// that FB to or from 0 changes no component (§8.3).
+fn planned(algorithm: Algorithm, configuration: &Configuration) -> Plan {
+    let graph = Graph::of_algorithm(algorithm, true);
+    Plan::aligned(
+        &graph,
+        &components(&graph),
+        &[],
+        configuration.kernel,
+        configuration.operators,
+    )
+}
+
 /// A part's compiled patch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledPatch {
     /// The operators, OP1 first, by their indices in the graph.
     pub operators: Vec<CompiledOperator>,
-    /// The graph: the algorithm's, with its feedback edge where FB is not 0
-    /// (MATH §8.1).
-    pub graph: Graph,
-    /// Its strongly connected components in their order of evaluation (MATH
-    /// §8.2).
-    pub components: Vec<Component>,
-    /// Its feedback edges and their κ.
-    pub feedback: Vec<FeedbackEdge>,
-    /// What a voice evaluates at each engine sample (MATH §8.2, §9).
+    /// What a voice evaluates at each engine sample (MATH §8.2, §9): the algorithm's
+    /// graph, with its feedback edge at every FB (§8.1).
     pub plan: Plan,
     /// The pitch envelope's rates and levels (MATH §5).
     pub pitch_envelope: peg::Parameters,
@@ -232,38 +239,33 @@ impl CompiledPatch {
     /// written, whatever `part.function_source` says (MATH §13.5).
     #[must_use]
     pub fn new(patch: &Patch, function: &Function, configuration: &Configuration) -> Self {
+        let mut plan = Plan::room(configuration.operators).unwrap_or_else(Plan::empty);
+        let own = planned(patch.voice.algorithm, configuration);
+        if !plan.copy_from(&own) {
+            plan = own;
+        }
+        Self::compiled(patch, function, configuration, (Vec::new(), plan))
+    }
+
+    /// A patch and its function data compiled about its algorithm's plan, in the room of
+    /// `operators`.
+    fn compiled(
+        patch: &Patch,
+        function: &Function,
+        configuration: &Configuration,
+        (mut operators, mut plan): (Vec<CompiledOperator>, Plan),
+    ) -> Self {
         let voice: &Voice = &patch.voice;
-        let fb = voice.feedback.get();
-        // A feedback edge at every FB, its κ 0 at FB 0 (MATH §8.1, §9.1), so
-        // that FB to or from 0 changes no component (§8.3).
-        let graph = Graph::of_algorithm(voice.algorithm, true);
-        let feedback: Vec<FeedbackEdge> = graph
-            .edges()
-            .iter()
-            .filter(|edge| edge.kind == Kind::Feedback)
-            .map(|edge| FeedbackEdge {
-                from: edge.from,
-                to: edge.to,
-                kappa: kappa(fb),
-            })
-            .collect();
-        let components = components(&graph);
-        let plan = Plan::aligned(
-            &graph,
-            &components,
-            &feedback,
-            configuration.kernel,
-            configuration.operators,
-        );
-        Self {
-            operators: voice
+        operators.clear();
+        operators.extend(
+            voice
                 .operators
                 .iter()
-                .map(|operator| CompiledOperator::new(operator, configuration))
-                .collect(),
-            components,
-            graph,
-            feedback,
+                .map(|operator| CompiledOperator::new(operator, configuration)),
+        );
+        plan.set_kappa(kappa(voice.feedback.get()));
+        Self {
+            operators,
             plan,
             pitch_envelope: peg::Parameters {
                 rates: voice.pitch_envelope.rates.map(keptone_model::voice::Value::get),
@@ -317,6 +319,12 @@ impl CompiledPart {
     /// laws are written, the part plays its own function data (MATH §13.5).
     #[must_use]
     pub fn new(part: &Part, configuration: &Configuration) -> Self {
+        let patch = CompiledPatch::new(&part.patch, &part.function, configuration);
+        Self::about(part, patch)
+    }
+
+    /// A part about its compiled patch.
+    fn about(part: &Part, patch: CompiledPatch) -> Self {
         Self {
             on: part.on,
             omni: part.omni,
@@ -326,7 +334,7 @@ impl CompiledPart {
             key_filter: part.key_filter,
             note_shift: part.note_shift.get(),
             note_limit: part.note_limit,
-            patch: CompiledPatch::new(&part.patch, &part.function, configuration),
+            patch,
         }
     }
 
@@ -348,5 +356,87 @@ impl CompiledPart {
             KeyFilter::Even => key.is_multiple_of(2),
         };
         self.receives(channel) && self.lowest_key <= key && key <= self.highest_key && filtered
+    }
+}
+
+/// What compiles a part where a change arrives, on the audio thread (docs/DESIGN.md §5,
+/// §6.1): the plans of the 32 algorithms in a configuration, made as the engine is
+/// prepared, so that compiling a part computes its numbers and copies a plan, whatever
+/// has changed, and neither allocates nor frees.
+#[derive(Debug, Clone)]
+pub struct Compiler {
+    configuration: Configuration,
+    /// Each algorithm's plan, by its step.
+    plans: Vec<Plan>,
+}
+
+impl Compiler {
+    /// What compiles parts in a configuration.
+    #[must_use]
+    pub fn new(configuration: &Configuration) -> Self {
+        Self {
+            configuration: *configuration,
+            plans: (0..)
+                .map_while(Algorithm::from_step)
+                .map(|algorithm| planned(algorithm, configuration))
+                .collect(),
+        }
+    }
+
+    /// A part compiled as [`CompiledPart::new`] compiles it, into the room of one compiled
+    /// before in the same configuration; false, and the other as it was, where that has no
+    /// room for the part's plan or its operators, as every part that
+    /// [`CompiledPart::new`] gave has.
+    #[must_use]
+    pub fn compile(&self, part: &Part, into: &mut CompiledPart) -> bool {
+        let voice = &part.patch.voice;
+        let room = &mut into.patch;
+        let Some(plan) = self.plans.get(usize::from(voice.algorithm.step())) else {
+            return false;
+        };
+        if room.operators.capacity() < voice.operators.len() || !room.plan.copy_from(plan) {
+            return false;
+        }
+        let rooms = (
+            core::mem::take(&mut room.operators),
+            core::mem::replace(&mut room.plan, Plan::empty()),
+        );
+        let patch = CompiledPatch::compiled(&part.patch, &part.function, &self.configuration, rooms);
+        *into = CompiledPart::about(part, patch);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keptone_model::part::Part;
+    use keptone_model::settings::Settings;
+    use keptone_model::voice::Algorithm;
+
+    use super::{CompiledPart, Compiler};
+    use crate::configuration::Configuration;
+
+    /// A part of each algorithm, compiled one after another into the same room, leaves
+    /// each of its vectors where it was in memory, with the room that it had.
+    #[test]
+    fn compiling_a_part_takes_no_memory() {
+        let configuration = Configuration::new(&Settings::new(), 48_000.0).expect("a configuration");
+        let compiler = Compiler::new(&configuration);
+        let mut part = Part::initial(true);
+        let mut into = CompiledPart::new(&part, &configuration);
+        let places = |part: &CompiledPart| {
+            let operators = &part.patch.operators;
+            (
+                part.patch.plan.places(),
+                operators.as_ptr().addr(),
+                operators.capacity(),
+            )
+        };
+        let before = places(&into);
+        for algorithm in (0..).map_while(Algorithm::from_step) {
+            part.patch.voice.algorithm = algorithm;
+            assert!(compiler.compile(&part, &mut into), "{algorithm:?}");
+            assert_eq!(places(&into), before, "{algorithm:?}");
+        }
     }
 }

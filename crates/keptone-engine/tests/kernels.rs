@@ -117,6 +117,9 @@ struct Rig {
     tuning: TwelveTet,
     lfo: Lfo,
     patch: CompiledPatch,
+    /// The graph that the patch plays, with its feedback edges and their κ.
+    graph: Graph,
+    feedback: Vec<FeedbackEdge>,
     streams: Streams,
     series: Option<&'static Table>,
 }
@@ -127,7 +130,9 @@ impl Rig {
         let mut configuration = Configuration::new(&settings(changes), RATE).expect("a configuration");
         configuration.kernel = kernel;
         let streams = Streams::of(configuration.lfo_seed, 0);
+        let graph = Graph::of_algorithm(patch.voice.algorithm, true);
         let patch = CompiledPatch::new(patch, &Function::initial(), &configuration);
+        let feedback = patch.plan.feedback_edges().collect();
         let lfo = Lfo::new(Instant::at(0), patch.lfo.speed, RATE, streams.part, 0);
         let series = (configuration.feedback.band.beta_max > 0.0).then(table);
         Self {
@@ -135,6 +140,8 @@ impl Rig {
             configuration,
             lfo,
             patch,
+            graph,
+            feedback,
             streams,
             series,
         }
@@ -400,8 +407,7 @@ fn a_voice_records_its_values_at_each_instant() {
     let looped: Vec<usize> = rigs
         .iter()
         .map(|rig| {
-            rig.patch
-                .feedback
+            rig.feedback
                 .iter()
                 .find(|edge| edge.from == edge.to)
                 .expect("a self-loop")
@@ -779,8 +785,8 @@ impl Reference {
     /// the kernel of each evaluation whose operator takes other modulators or
     /// an instant that the old graph did not evaluate it at restarts, but at
     /// the voice's first graph (MATH §10.9).
-    fn take(&mut self, patch: &CompiledPatch) {
-        let graph = &patch.graph;
+    fn take(&mut self, rig: &Rig) {
+        let graph = &rig.graph;
         let found = components(graph);
         let count = graph.operators();
         let mut component_of = vec![0; count];
@@ -849,7 +855,7 @@ impl Reference {
             }
         }
         self.kappas = vec![0.0; count];
-        for edge in &patch.feedback {
+        for edge in &rig.feedback {
             if closing.contains(&(edge.from, edge.to)) {
                 self.kappas[edge.to] = edge.kappa;
             }
@@ -1546,7 +1552,7 @@ fn mirror(kernel: Kernel, rigs: &[Rig; 2], (scope, model): (u8, u8), label: &str
             continue;
         };
         if let Some(&(_, index)) = given.iter().find(|&&(instant, _)| instant == out) {
-            reference.take(&rigs[index].patch);
+            reference.take(&rigs[index]);
         }
         let output = voice.evaluate(Instant::at(out), &context);
         let averaged = reference.evaluate(&voice, out);
@@ -1870,9 +1876,8 @@ fn graph_rig(changes: &[(&str, Value)], kernel: Kernel, graph: &Graph, patch: &P
         })
         .collect();
     rig.patch.plan = Plan::aligned(graph, &found, &feedback, kernel, 6);
-    rig.patch.graph = graph.clone();
-    rig.patch.components = found;
-    rig.patch.feedback = feedback;
+    rig.graph = graph.clone();
+    rig.feedback = feedback;
     rig
 }
 

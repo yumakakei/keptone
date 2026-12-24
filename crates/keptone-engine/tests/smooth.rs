@@ -23,7 +23,7 @@ use core::f64::consts::TAU;
 use std::sync::OnceLock;
 
 use common::Random;
-use keptone_engine::compile::CompiledPatch;
+use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
 use keptone_engine::configuration::{Configuration, Feedback, FeedbackModel};
 use keptone_engine::control::Limited;
 use keptone_engine::graph::evaluation::{Kapteyn, Returned, Room};
@@ -38,7 +38,6 @@ use keptone_engine::voice::{Context, Note, Voice};
 use keptone_math::kapteyn::Table;
 use keptone_math::{MinMax, cos2pi, exp2};
 use keptone_model::function::Function;
-use keptone_model::graph::Kind;
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Curve, Value as Parameter, Wave};
@@ -470,19 +469,23 @@ fn tail(series: &[f64; POINTS]) -> f64 {
 /// four times that where a loop feeds back, whose solution takes its equation's
 /// error over 1 − [`CLAMP`]. An algorithm's modulators have the higher indices.
 fn magnified(values: &[(f64, f64); 6], context: &Context<'_>) -> f64 {
-    let graph = &context.patch.graph;
+    let plan = &context.patch.plan;
     let mut errors = [0.0; 6];
     for k in (0..6).rev() {
-        let modulators = graph.edges_to(k).iter().filter(|edge| edge.kind == Kind::Modulation);
-        let error: f64 = modulators.map(|edge| errors[edge.from]).sum();
+        let error: f64 = plan.modulators(k).map(|from| errors[from]).sum();
         errors[k] = values[k].1 * (1.0 + TAU * error);
     }
-    let size: f64 = graph.carriers().iter().map(|&carrier| errors[carrier]).sum();
-    if context.patch.feedback.iter().any(|edge| edge.kappa != 0.0) {
+    let size: f64 = plan.carriers().iter().map(|&carrier| errors[carrier]).sum();
+    if plan.feedback_edges().any(|edge| edge.kappa != 0.0) {
         4.0 * size
     } else {
         size
     }
+}
+
+/// The feedback edge of a compiled patch's algorithm.
+fn feedback(patch: &CompiledPatch) -> FeedbackEdge {
+    patch.plan.feedback_edges().next().expect("a feedback edge")
 }
 
 /// Which law the loop gain of a voice's feedback gives it so many samples into the
@@ -502,17 +505,12 @@ fn law(voice: &mut Voice, samples: f64, context: &Context<'_>) -> usize {
     };
     let mut values = [(0.0, 0.0); 6];
     voice.within(samples, &mut values, context);
-    let graph = &context.patch.graph;
-    let gains = context.patch.feedback.iter().map(|edge| {
+    let plan = &context.patch.plan;
+    let gains = plan.feedback_edges().map(|edge| {
         // From the operator that the edge enters to the one that it leaves.
         let (mut k, mut gain) = (edge.to, TAU * edge.kappa * values[edge.to].1);
         while k != edge.from {
-            let next = (0..6).find(|&next| {
-                let modulated = graph.edges_to(next).iter();
-                modulated
-                    .filter(|edge| edge.kind == Kind::Modulation)
-                    .any(|edge| edge.from == k)
-            });
+            let next = (0..6).find(|&next| plan.modulators(next).any(|from| from == k));
             k = next.expect("the loop goes on");
             gain *= TAU * values[k].1;
         }
@@ -758,7 +756,7 @@ fn run(seed: u64, moves: Moves, voices: usize, within: f64) -> Tally {
         }
         // The output of the operator that the feedback leaves, at the last two
         // samples.
-        let edge = rig.patches[0].feedback.first().map_or(0, |edge| edge.from);
+        let edge = feedback(&rig.patches[0]).from;
         let leaving = |voice: &Voice| voice.outputs()[edge];
         let mut last = [leaving(&pair[0]), 0.0];
         // Its jets at the sample's start after its events, before its evaluation.
@@ -859,7 +857,7 @@ fn through(values: &[(f64, f64); 6], fed: f64, context: &Context<'_>) -> (f64, f
         .patch
         .plan
         .jets(still, returned, (&held, RATE, f64::MAX), None, &mut room, &mut jets);
-    let leaving = context.patch.feedback[0].from;
+    let leaving = feedback(context.patch).from;
     (sum.expect("a graph's output").value, jets[leaving].value)
 }
 
@@ -997,13 +995,13 @@ fn checked_lags(
         tally.stretches += usize::from(smooth);
         before = smooth.then_some((last, size, length));
     }
-    let entered = context.patch.feedback[0].to;
+    let entered = feedback(context.patch).to;
     let own = voice.memory().states().nth(entered).expect("Y");
     // A substep across a jump of the loop's output takes it as a line.
     let reach = [0.0, 1.0].map(|at| {
         let mut values = [(0.0, 0.0); 6];
         voice.within(at, &mut values, context);
-        values[context.patch.feedback[0].from].1
+        values[feedback(context.patch).from].1
     });
     let error = (own - fed).abs() / reach[0].at_least(reach[1]).at_least(start.abs()).at_least(1e-3);
     assert!(error <= within, "{what}: Y {own} against {fed}, {found:?}");
@@ -1097,7 +1095,7 @@ fn a_voice_whose_loop_lags_jumps_as_its_output_does() {
         let mut ahead = None;
         for n in 1..=60_u64 {
             let (from, at) = (Instant::at(n - 1), Instant::at(n));
-            let entered = rig.patches[current].feedback[0].to;
+            let entered = feedback(&rig.patches[current]).to;
             let start = voice.memory().states().nth(entered).expect("Y");
             let context = rig.context(&rig.configuration, current);
             voice.advance(from, &context);

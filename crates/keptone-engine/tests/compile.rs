@@ -12,12 +12,13 @@
 //! order, and a host rate that is no rate refused; and a compiled patch's
 //! every value the law's at the patch's parameters: the DX7's VOICE INIT,
 //! patches drawn at random on the scales and beyond them, every algorithm
-//! with and without its feedback edge, and the loops of algorithms 4 and 6.
+//! with its feedback edge, and the loops of algorithms 4 and 6; and parts
+//! compiled one after another into the same room, as each is compiled anew.
 
 mod common;
 
-use common::near;
-use keptone_engine::compile::CompiledPatch;
+use common::{assert_alike, near};
+use keptone_engine::compile::{CompiledPart, CompiledPatch, Compiler, FeedbackEdge};
 use keptone_engine::configuration::{
     AlgorithmScope, Channels, Configuration, FeedbackModel, FreePhaseStart, FunctionSource, LfoScope, Modulation,
     Normalization, RateKey, Refusal, Retrigger, ScalingKey, Steal,
@@ -26,11 +27,14 @@ use keptone_engine::control::{amplitude_sensitivity, pitch_sensitivity};
 use keptone_engine::eg::RateLaw;
 use keptone_engine::feedback::kappa;
 use keptone_engine::graph::alignment::Kernel;
-use keptone_engine::graph::{Component, components};
+use keptone_engine::graph::components;
+use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::pitch::{FixedDetune, TransposeOctave, fixed_pitch, ratio};
 use keptone_engine::portamento;
+use keptone_model::dx7ii::Index;
 use keptone_model::function::Function;
 use keptone_model::graph::{Graph, Kind};
+use keptone_model::part::{NoteShift, Part};
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
@@ -411,10 +415,12 @@ fn the_voice_init_compiles_as_the_laws_take_it() {
         assert!(operator.on);
     }
     // Algorithm 1 with FB 0: its self-loop on OP6 at κ 0 (MATH §8.1, §9.1).
-    assert_eq!(compiled.graph, Graph::of_algorithm(Algorithm::new(1).expect("1"), true));
-    assert_eq!(compiled.feedback.len(), 1);
-    assert_eq!(compiled.feedback[0].kappa, 0.0);
-    assert_eq!(compiled.components, components(&compiled.graph));
+    let own = FeedbackEdge {
+        from: 5,
+        to: 5,
+        kappa: 0.0,
+    };
+    assert_eq!(compiled.plan.feedback_edges().collect::<Vec<_>>(), [own]);
     assert_eq!(compiled.pitch_envelope.rates, [99.0; 4]);
     assert_eq!(compiled.pitch_envelope.levels, [50.0; 4]);
     assert_eq!(compiled.lfo.speed, 35.0);
@@ -449,6 +455,11 @@ impl Random {
         let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
+    }
+
+    /// A whole number below `count`.
+    fn below(&mut self, count: u8) -> u8 {
+        u8::try_from(self.next() % u64::from(count)).expect("a small number")
     }
 
     /// A value of a scale of 0 to `end`: whole, between the steps, or beyond.
@@ -555,19 +566,27 @@ fn checked(compiled: &CompiledPatch, patch: &Patch, function: &Function) {
         assert_eq!(compiled.envelope.rates[1], operator.envelope.rates[1].get());
         assert_eq!(compiled.envelope.rate_scaling, operator.rate_scaling.get());
     }
-    let fb = voice.feedback.get();
-    assert_eq!(compiled.graph, Graph::of_algorithm(voice.algorithm, true));
-    assert_eq!(compiled.components, components(&compiled.graph));
-    let feedback_edges = compiled
-        .graph
+    // The algorithm's graph, with its one feedback edge at every FB (MATH §8.1).
+    let graph = Graph::of_algorithm(voice.algorithm, true);
+    let feedback: Vec<FeedbackEdge> = graph
         .edges()
         .iter()
         .filter(|edge| edge.kind == Kind::Feedback)
-        .count();
-    assert_eq!(compiled.feedback.len(), feedback_edges);
-    assert_eq!(feedback_edges, 1, "a feedback edge at every FB");
-    for edge in &compiled.feedback {
-        assert!(near(edge.kappa, kappa(fb), 8.0));
+        .map(|edge| FeedbackEdge {
+            from: edge.from,
+            to: edge.to,
+            kappa: kappa(voice.feedback.get()),
+        })
+        .collect();
+    assert_eq!(feedback.len(), 1);
+    assert_alike(
+        &compiled.plan,
+        &Plan::new(&graph, &components(&graph), &feedback),
+        "a plan",
+    );
+    for k in 0..6 {
+        let modulators = graph.edges_to(k).iter().filter(|edge| edge.kind == Kind::Modulation);
+        assert!(compiled.plan.modulators(k).eq(modulators.map(|edge| edge.from)));
     }
     let sigma = pitch_sensitivity(voice.pitch_sensitivity.get());
     assert!(near(compiled.pitch_sensitivity, sigma, 8.0));
@@ -620,29 +639,84 @@ fn the_feedback_edges_and_the_loops_compile() {
             patch.voice.feedback = value(fb);
             let compiled = CompiledPatch::new(&patch, &Function::initial(), &configuration);
             // A feedback edge at every FB, κ 0 at FB 0 (MATH §8.1).
-            assert_eq!(compiled.feedback.len(), 1, "algorithm {number}, FB {fb}");
-            let loops = compiled
-                .components
-                .iter()
-                .filter(|component| matches!(component, Component::Loop(_)))
-                .count();
+            let feedback: Vec<FeedbackEdge> = compiled.plan.feedback_edges().collect();
+            let [edge] = feedback[..] else {
+                panic!("algorithm {number}, FB {fb}: {feedback:?}");
+            };
             // The edges from OP4 and from OP5 to OP6 close the loops of
             // algorithms 4 and 6 at every FB; every other has a self-loop.
-            let expected = usize::from(number == 4 || number == 6);
-            assert_eq!(loops, expected, "algorithm {number}, FB {fb}");
-            if let Some(edge) = compiled.feedback.first() {
-                let (from, to) = match number {
-                    4 => (3, 5),
-                    6 => (4, 5),
-                    _ => (edge.from, edge.from),
-                };
-                assert_eq!((edge.from, edge.to), (from, to), "algorithm {number}");
-                assert_eq!(edge.kappa, kappa(fb));
-            }
+            let (from, to) = match number {
+                4 => (3, 5),
+                6 => (4, 5),
+                _ => (edge.from, edge.from),
+            };
+            assert_eq!((edge.from, edge.to), (from, to), "algorithm {number}");
+            assert!(near(edge.kappa, kappa(fb), 8.0));
+            // The loop's operators, or the one of the self-loop.
+            let stages: Vec<usize> = compiled.plan.feedback_stages().map(<[usize]>::len).collect();
+            let expected = match number {
+                4 => 3,
+                6 => 2,
+                _ => 1,
+            };
+            assert_eq!(stages, [expected], "algorithm {number}, FB {fb}");
         }
     }
     // A negative FB inverts the feedback (MATH §9.1).
     patch.voice.feedback = value(-1.0);
     let compiled = CompiledPatch::new(&patch, &Function::initial(), &configuration);
-    assert_eq!(compiled.feedback[0].kappa, -1.0 / 128.0);
+    let kappas: Vec<f64> = compiled.plan.feedback_edges().map(|edge| edge.kappa).collect();
+    assert_eq!(kappas, [-1.0 / 128.0]);
+}
+
+#[test]
+fn a_part_compiles_into_the_room_of_another() {
+    // Parts of random patches, of every algorithm, each compiled where the one before was:
+    // as a part compiled anew, the operators at the same place in memory, under no kernel
+    // and under each of MATH §10's.
+    let mut random = Random(0x696e_746f_2072_6f6f);
+    for (order, modulators) in [(0, true), (1, false), (1, true), (2, true)] {
+        let mut configuration = configured(&settings());
+        configuration.kernel = Kernel { order, modulators };
+        let compiler = Compiler::new(&configuration);
+        let mut into = CompiledPart::new(&Part::initial(false), &configuration);
+        let place = into.patch.operators.as_ptr();
+        let mut algorithms = [false; 32];
+        for _ in 0..500 {
+            let mut part = Part::initial(random.below(2) == 0);
+            (part.patch, part.function) = drawn(&mut random);
+            part.channel = Index::new(random.below(16)).expect("a channel");
+            part.lowest_key = Index::new(random.below(128)).expect("a key");
+            part.note_shift = NoteShift::new(f64::from(random.below(49)) - 24.0).expect("a number of keys");
+            algorithms[usize::from(part.patch.voice.algorithm.step())] = true;
+            assert!(compiler.compile(&part, &mut into));
+            let anew = CompiledPart::new(&part, &configuration);
+            assert_alike(&into, &anew, "a part in another's room");
+            assert_eq!(into.patch.plan.kernel(), configuration.kernel);
+            assert_eq!(into.patch.operators.as_ptr(), place);
+        }
+        assert_eq!(algorithms, [true; 32]);
+    }
+}
+
+#[test]
+fn a_part_without_the_room_stays_as_it_was() {
+    // A plan of an algorithm of one modulator has no room for one of four.
+    let configuration = configured(&settings());
+    let compiler = Compiler::new(&configuration);
+    let mut part = Part::initial(true);
+    part.patch.voice.algorithm = Algorithm::new(31).expect("31");
+    let mut small = CompiledPart::new(&part, &configuration);
+    let graph = Graph::of_algorithm(part.patch.voice.algorithm, true);
+    small.patch.plan = Plan::new(&graph, &components(&graph), &[]);
+    let mut into = small.clone();
+    part.patch.voice.algorithm = Algorithm::new(1).expect("1");
+    assert!(!compiler.compile(&part, &mut into));
+    assert_eq!(into, small);
+    // Nor has a part whose operators' room is gone.
+    let mut bare = CompiledPart::new(&part, &configuration);
+    bare.patch.operators = Vec::new();
+    let mut into = bare.clone();
+    assert!(!compiler.compile(&part, &mut into));
+    assert_eq!(into, bare);
 }

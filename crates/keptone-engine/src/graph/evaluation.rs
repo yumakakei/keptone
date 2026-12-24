@@ -728,17 +728,7 @@ impl Plan {
     /// of its operators, a self-loop's among them (MATH §8.4).
     #[must_use]
     pub fn room(operators: usize) -> Option<Self> {
-        let mut plan = Self {
-            stages: Vec::new(),
-            members: Vec::new(),
-            modulators: Vec::new(),
-            runs: Vec::new(),
-            carriers: Vec::new(),
-            evaluations: Vec::new(),
-            takes: Vec::new(),
-            gives: Vec::new(),
-            kernel: POINT,
-        };
+        let mut plan = Self::empty();
         plan.stages.try_reserve_exact(operators).ok()?;
         plan.members.try_reserve_exact(operators).ok()?;
         plan.modulators
@@ -754,6 +744,21 @@ impl Plan {
             .ok()?;
         plan.gives.try_reserve_exact(operators).ok()?;
         Some(plan)
+    }
+
+    /// The plan of no operators, which takes no memory.
+    pub(crate) const fn empty() -> Self {
+        Self {
+            stages: Vec::new(),
+            members: Vec::new(),
+            modulators: Vec::new(),
+            runs: Vec::new(),
+            carriers: Vec::new(),
+            evaluations: Vec::new(),
+            takes: Vec::new(),
+            gives: Vec::new(),
+            kernel: POINT,
+        }
     }
 
     /// Whether its room holds another plan: no vector of the other longer than
@@ -819,6 +824,36 @@ impl Plan {
             self.kernel = other.kernel;
         }
         fits
+    }
+
+    /// Gives every feedback stage's edge a κ (MATH §9.1, §9.7).
+    pub(crate) fn set_kappa(&mut self, kappa: f64) {
+        for stage in &mut self.stages {
+            if let Stage::Feedback(stage) = stage {
+                stage.kappa = kappa;
+            }
+        }
+    }
+
+    /// The feedback edges that its stages solve and their κ, in the stages' order.
+    pub fn feedback_edges(&self) -> impl Iterator<Item = FeedbackEdge> + '_ {
+        self.stages.iter().filter_map(|stage| match stage {
+            Stage::Feedback(stage) => Some(FeedbackEdge {
+                from: stage.from,
+                to: stage.to,
+                kappa: stage.kappa,
+            }),
+            Stage::Operator(_) | Stage::Silent(_) => None,
+        })
+    }
+
+    /// The operators that modulate an operator, ascending, but for the one whose output a
+    /// feedback stage feeds back to it.
+    pub fn modulators(&self, operator: usize) -> impl Iterator<Item = usize> + '_ {
+        self.modulators_of(operator)
+            .iter()
+            .filter(|modulator| !modulator.feedback)
+            .map(|modulator| modulator.from)
     }
 
     /// Its carriers, ascending, whose outputs the voice's output sums.
@@ -3053,4 +3088,53 @@ fn kept(old: &Plan, new: &Plan, stage: &Loop) -> bool {
 /// Whether two stages' orders hold the same operators.
 fn same_operators(a: &[usize], b: &[usize]) -> bool {
     a.len() == b.len() && a.iter().all(|k| b.contains(k))
+}
+
+#[cfg(test)]
+mod tests {
+    use keptone_model::graph::Graph;
+    use keptone_model::voice::Algorithm;
+
+    use super::super::alignment::Kernel;
+    use super::super::components;
+    use super::Plan;
+
+    impl Plan {
+        /// Where each of its vectors lies in memory, and its room.
+        pub(crate) fn places(&self) -> [(usize, usize); 8] {
+            [
+                (self.stages.as_ptr().addr(), self.stages.capacity()),
+                (self.members.as_ptr().addr(), self.members.capacity()),
+                (self.modulators.as_ptr().addr(), self.modulators.capacity()),
+                (self.runs.as_ptr().addr(), self.runs.capacity()),
+                (self.carriers.as_ptr().addr(), self.carriers.capacity()),
+                (self.evaluations.as_ptr().addr(), self.evaluations.capacity()),
+                (self.takes.as_ptr().addr(), self.takes.capacity()),
+                (self.gives.as_ptr().addr(), self.gives.capacity()),
+            ]
+        }
+    }
+
+    /// The plans of the 32 algorithms under every kernel, copied one after another into
+    /// the room of one: each as it is, every vector where it was in memory with the room
+    /// that it had.
+    #[test]
+    fn a_plan_is_copied_into_the_room_of_another() {
+        let mut room = Plan::room(6).expect("memory");
+        let before = room.places();
+        for (order, modulators) in [(0, true), (1, false), (1, true), (2, false), (2, true)] {
+            let kernel = Kernel { order, modulators };
+            for algorithm in (0..).map_while(Algorithm::from_step) {
+                let graph = Graph::of_algorithm(algorithm, true);
+                let plan = Plan::aligned(&graph, &components(&graph), &[], kernel, 6);
+                assert!(room.copy_from(&plan), "{algorithm:?}, {kernel:?}");
+                assert_eq!(room, plan, "{algorithm:?}, {kernel:?}");
+                assert_eq!(room.places(), before, "{algorithm:?}, {kernel:?}");
+            }
+        }
+        // One without room stays as it was.
+        let mut bare = Plan::empty();
+        assert!(!bare.copy_from(&room));
+        assert_eq!(bare, Plan::empty());
+    }
 }
