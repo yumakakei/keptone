@@ -361,7 +361,7 @@ impl CompiledPart {
         Self {
             on: part.on,
             omni: part.omni,
-            channel: part.group.get().saturating_mul(16).saturating_add(part.channel.get()),
+            channel: part.own_channel(),
             lowest_key: part.lowest_key.get(),
             highest_key: part.highest_key.get(),
             key_filter: part.key_filter,

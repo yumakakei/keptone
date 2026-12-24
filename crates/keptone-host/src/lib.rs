@@ -16,7 +16,10 @@
 //!   the parts' parameters;
 //! - [`parameters`]: the parameters that a host sees, their identifiers, names, ranges and
 //!   texts, and what a value beyond its scale is to a host;
-//! - [`text`]: the numbers and the keys of those texts, written and read.
+//! - [`sysex`]: what a system-exclusive message of the DX7's family does to the values;
+//! - [`text`]: the numbers and the keys of those texts, written and read;
+//! - [`values`]: what the audio thread owns, as values: the parts, the system set-up and the
+//!   memory of voices.
 //!
 //! Nothing that the audio thread can reach allocates, frees, locks, makes a system call or
 //! panics (docs/DESIGN.md §9).
@@ -24,4 +27,6 @@
 
 pub mod midi;
 pub mod parameters;
+pub mod sysex;
 pub mod text;
+pub mod values;

@@ -246,14 +246,28 @@ impl Function {
     /// result is true; if it is more, the parameter takes its largest and the
     /// result is false.
     pub fn set_step(&mut self, parameter: FunctionParameter, step: u8) -> bool {
+        self.put_step(parameter, step, false)
+    }
+
+    /// Sets a parameter to a step as a change read under `syx.out_of_range =
+    /// keep` carries it (docs/DESIGN.md §11.2): a number takes the step as its
+    /// value, beyond its scale too, and anything else takes it as
+    /// [`Function::set_step`] sets it. The result says whether the step lies
+    /// within the parameter's range.
+    pub fn keep_step(&mut self, parameter: FunctionParameter, step: u8) -> bool {
+        self.put_step(parameter, step, true)
+    }
+
+    /// Sets a parameter to a step, a number's beyond its scale too where `keep`.
+    fn put_step(&mut self, parameter: FunctionParameter, step: u8, keep: bool) -> bool {
         match parameter.field() {
             Field::Polyphony => self.polyphony = Polyphony::saturating(step),
-            Field::PitchBendRange => self.pitch_bend_range = Value::saturating(step),
-            Field::PitchBendStep => self.pitch_bend_step = Value::saturating(step),
+            Field::PitchBendRange => self.pitch_bend_range = Value::of_step(step, keep),
+            Field::PitchBendStep => self.pitch_bend_step = Value::of_step(step, keep),
             Field::PortamentoMode => self.portamento_mode = PortamentoMode::saturating(step),
             Field::Glissando => self.glissando = step != 0,
-            Field::PortamentoTime => self.portamento_time = Value::saturating(step),
-            Field::Range(controller) => self.controller_mut(controller).range = Value::saturating(step),
+            Field::PortamentoTime => self.portamento_time = Value::of_step(step, keep),
+            Field::Range(controller) => self.controller_mut(controller).range = Value::of_step(step, keep),
             Field::Assign(controller) => self.controller_mut(controller).assign = Assign::saturating(step),
         }
         step <= parameter.largest()

@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! What a system-exclusive message of the DX7's family does to the values (docs/DESIGN.md §11.2),
+//! on the audio thread, at the sample at which it comes: the dumps of voices, of supplements and
+//! of fractional scalings, for a part or for the memory, and the changes of a part's parameters
+//! and of the master tune.
+//!
+//! Nothing here allocates, and a message takes a time in proportion to its length. What it says
+//! besides, a voice's name, a dump request and what the reader reports, the main thread makes of
+//! the message itself, which it is sent as it came (§5); and a message of any other kind changes
+//! nothing here.
+
+use keptone_model::id::PartParameter;
+use keptone_model::part::Part;
+use keptone_model::performance::DxPerformanceParameter;
+use keptone_model::system::MasterTune;
+use keptone_model::syx::{Change, Layer, Options, Overlay, ParameterChange};
+
+use crate::values::Values;
+
+/// What a message has changed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Changed {
+    /// A parameter of a part has this value.
+    Value {
+        /// The part.
+        part: usize,
+        /// The parameter.
+        parameter: PartParameter,
+        /// The value.
+        value: f64,
+    },
+    /// A part has another patch, or another fractional scaling in the one that it has, which no
+    /// parameter names.
+    Patch {
+        /// The part.
+        part: usize,
+    },
+    /// Voices of the memory, or what goes with them.
+    Memory,
+    /// The master tune.
+    MasterTune,
+}
+
+/// Which dumps came just before the one of a voice, or of 32, and belong to it: a voice has
+/// those alone, since one that comes without them is a DX7's.
+#[derive(Debug, Clone, Copy, Default)]
+struct Companions {
+    supplement: bool,
+    fractional_scaling: bool,
+}
+
+/// The reader of the messages, which keeps what came just before.
+#[derive(Debug, Clone)]
+pub struct Sysex {
+    /// How it takes what a message holds that is not as its format has it.
+    options: Options,
+    /// For each part, and for the memory.
+    parts: Vec<Companions>,
+    memory: Companions,
+}
+
+impl Sysex {
+    /// One for so many parts, that reads the messages as the `syx` settings say.
+    #[must_use]
+    pub fn new(parts: usize, options: Options) -> Self {
+        Self {
+            options,
+            parts: vec![Companions::default(); parts],
+            memory: Companions::default(),
+        }
+    }
+
+    /// Forgets what came before.
+    pub fn reset(&mut self) {
+        self.parts.fill(Companions::default());
+        self.memory = Companions::default();
+    }
+
+    /// Takes a message of a group's, from its first byte, 0xF0, to its last, 0xF7, and gives
+    /// what it changed to `changed`. It reaches the first part that is on and receives the
+    /// channel that it names, and changes nothing where there is none.
+    pub fn take(&mut self, group: u8, message: &[u8], values: &mut Values, changed: &mut dyn FnMut(Changed)) {
+        let reached = |values: &Values, channel: u8| values.first((group & 15) << 4 | channel);
+        if let Some(overlay) = Overlay::of(message, self.options) {
+            if let Some(part) = reached(values, overlay.channel().get()) {
+                if overlay.is_bank() {
+                    self.lay_memory(&overlay, values, changed);
+                } else {
+                    self.lay_part(&overlay, part, values, changed);
+                }
+            }
+        } else if let Some(ParameterChange { channel, change, .. }) = ParameterChange::of(message, self.options)
+            && let Some(part) = reached(values, channel.get())
+        {
+            self.change(change, part, values, changed);
+        }
+    }
+
+    /// Gives a part a voice, a supplement or a fractional scaling.
+    fn lay_part(&mut self, overlay: &Overlay<'_>, part: usize, values: &mut Values, changed: &mut dyn FnMut(Changed)) {
+        let (Some(companions), Some(taken)) = (self.parts.get_mut(part), values.parts.get_mut(part)) else {
+            return;
+        };
+        let patch = &mut taken.patch;
+        overlay.lay(0, patch);
+        let before = companions.follow(overlay.layer());
+        if overlay.layer() == Layer::Voice {
+            before.keep(&mut patch.supplement, &mut patch.fractional_scaling);
+        }
+        changed(Changed::Patch { part });
+    }
+
+    /// Gives the memory voices, supplements or fractional scalings, unless it is protected.
+    fn lay_memory(&mut self, overlay: &Overlay<'_>, values: &mut Values, changed: &mut dyn FnMut(Changed)) {
+        if values.system.memory_protect {
+            return;
+        }
+        let voices = overlay.layer() == Layer::Voice;
+        let before = self.memory.follow(overlay.layer());
+        values.memory.lay(overlay.count(), voices, |place, patch| {
+            overlay.lay(place, patch);
+            if voices {
+                before.keep(&mut patch.supplement, &mut patch.fractional_scaling);
+            }
+        });
+        changed(Changed::Memory);
+    }
+
+    /// Changes a parameter of a part's, or the master tune.
+    fn change(&mut self, change: Change, part: usize, values: &mut Values, changed: &mut dyn FnMut(Changed)) {
+        if let Change::Performance(change) = change
+            && change.parameter() == DxPerformanceParameter::MASTER_TUNE
+        {
+            values.system.master_tune = MasterTune::of_step(change.step());
+            changed(Changed::MasterTune);
+            return;
+        }
+        let (Some(companions), Some(taken)) = (self.parts.get_mut(part), values.parts.get_mut(part)) else {
+            return;
+        };
+        let before = numbers(taken);
+        if !change.lay(taken) {
+            return;
+        }
+        *companions = Companions::default();
+        if matches!(change, Change::FractionalScaling(_)) {
+            changed(Changed::Patch { part });
+            return;
+        }
+        for ((parameter, before), after) in PartParameter::all().zip(before).zip(numbers(taken)) {
+            if before.to_bits() != after.to_bits() {
+                changed(Changed::Value {
+                    part,
+                    parameter,
+                    value: after,
+                });
+            }
+        }
+    }
+}
+
+impl Companions {
+    /// What came just before a dump, after which it stands: nothing before what comes after a
+    /// voice, and a supplement or a fractional scaling beside what came before it.
+    fn follow(&mut self, layer: Layer) -> Self {
+        let before = *self;
+        match layer {
+            Layer::Voice => *self = Self::default(),
+            Layer::Supplement => self.supplement = true,
+            Layer::FractionalScaling => self.fractional_scaling = true,
+        }
+        before
+    }
+
+    /// Leaves a voice what came just before it alone.
+    fn keep<S, F>(self, supplement: &mut Option<S>, fractional_scaling: &mut Option<F>) {
+        if !self.supplement {
+            *supplement = None;
+        }
+        if !self.fractional_scaling {
+            *fractional_scaling = None;
+        }
+    }
+}
+
+/// The value of each of a part's parameters, 0 for a supplement's where it has none.
+fn numbers(part: &Part) -> [f64; PartParameter::COUNT] {
+    let mut numbers = [0.0; PartParameter::COUNT];
+    for (number, parameter) in numbers.iter_mut().zip(PartParameter::all()) {
+        *number = part.value(parameter).unwrap_or(0.0);
+    }
+    numbers
+}

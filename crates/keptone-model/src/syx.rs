@@ -84,9 +84,15 @@
 //! ten times the bytes of its message, 1056 for each voice, 280 for each
 //! performance, 344 for each supplement, 1024 for each micro tuning, 1968
 //! for each fractional scaling and 344 for each of the TX802's performances on
-//! a 64-bit system.
+//! a 64-bit system. [`Overlay`] reads the dumps of voices, of supplements and of
+//! fractional scalings for whoever may not allocate: it checks them as
+//! [`decode`] does, and lays them over values that are there already.
+
+mod overlay;
 
 use std::fmt;
+
+pub use overlay::{Layer, Overlay};
 
 use crate::dx7ii::{
     self, FractionalScaling, Index, KeyPitch, MicroTuning, ScalingParameter, SystemParameter, SystemSetup,
@@ -95,7 +101,7 @@ use crate::function::{Function, FunctionParameter};
 use crate::performance::{DxPerformanceParameter, KeyAssign, Performance, PerformanceParameter, Unnamed};
 use crate::supplement::{Supplement, SupplementParameter};
 use crate::tx802;
-use crate::voice::{self, Parameter, Rounding, Voice};
+use crate::voice::{self, Name, Parameter, Rounding, Voice};
 
 /// The byte that starts a system-exclusive message.
 const START: u8 = 0xf0;
@@ -283,6 +289,9 @@ const VOICE_BYTES: usize = 155;
 /// The bytes of a single-voice dump's data that the operators' parameters
 /// take: 6 · 21.
 const OPERATOR_STEPS: usize = 126;
+
+/// Where the ten bytes of the name begin in a single-voice dump's data.
+const NAME: usize = 145;
 
 /// The bytes of one voice of a 32-voice dump.
 const PACKED_BYTES: usize = 128;
@@ -2155,6 +2164,17 @@ pub fn read(bytes: &[u8], options: Options) -> Messages<'_> {
 /// take, [`Error::Length`] where its byte count or length is not its kind's,
 /// and [`Error::Refused`] where the options refuse what it holds.
 pub fn decode(message: &[u8], options: Options) -> Result<Sysex, Error> {
+    let (channel, kind, rest) = opened(message)?;
+    match kind {
+        DUMP => dump_of(channel, rest, options).map(Sysex::Dump),
+        CHANGE => change_of(channel, rest, options).map(Sysex::Change),
+        REQUEST => request_of(channel, rest).map(Sysex::Request),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+/// A message's channel, its sub-status and the bytes after them.
+fn opened(message: &[u8]) -> Result<(Channel, u8, &[u8]), Error> {
     let [START, inner @ .., END] = message else {
         return Err(Error::NotSysEx);
     };
@@ -2165,13 +2185,7 @@ pub fn decode(message: &[u8], options: Options) -> Result<Sysex, Error> {
     let &[YAMAHA, status, ref rest @ ..] = inner else {
         return Err(Error::Unsupported);
     };
-    let channel = Channel(status & 0x0f);
-    match status >> 4 {
-        DUMP => dump_of(channel, rest, options).map(Sysex::Dump),
-        CHANGE => change_of(channel, rest, options).map(Sysex::Change),
-        REQUEST => request_of(channel, rest).map(Sysex::Request),
-        _ => Err(Error::Unsupported),
-    }
+    Ok((Channel(status & 0x0f), status >> 4, rest))
 }
 
 /// What a dump holds, by its format number and its byte count.
@@ -2213,7 +2227,7 @@ fn dump_of(channel: Channel, rest: &[u8], options: Options) -> Result<Dump, Erro
     let Some((&checksum, data)) = rest.split_last() else {
         return Err(Error::Length);
     };
-    let mut findings = Vec::new();
+    let mut findings = Findings::kept();
     let kind = match (format, [high, low]) {
         (VOICE_FORMAT, VOICE_COUNT) => DumpKind::Voice,
         (BANK_FORMAT, BANK_COUNT) => DumpKind::Bank,
@@ -2245,7 +2259,7 @@ fn dump_of(channel: Channel, rest: &[u8], options: Options) -> Result<Dump, Erro
     Ok(Dump {
         channel,
         content,
-        findings,
+        findings: findings.into_list(),
     })
 }
 
@@ -2271,32 +2285,40 @@ struct Group<'a> {
 fn groups_of(mut rest: &[u8]) -> Result<Vec<Group<'_>>, Error> {
     let mut groups = Vec::new();
     while !rest.is_empty() {
-        let &[high, low, ref after @ ..] = rest else {
-            return Err(Error::Length);
-        };
-        let count = usize::from(high) << 7 | usize::from(low);
-        let counted_length = match after.first_chunk::<10>() {
-            Some(&names) if counts_data_alone(names) => count + 10,
-            _ => count,
-        };
-        let (Some(counted), Some((&checksum, after))) = (
-            after.get(..counted_length),
-            after.get(counted_length..).and_then(<[u8]>::split_first),
-        ) else {
-            return Err(Error::Length);
-        };
-        let Some((&names, data)) = counted.split_first_chunk::<10>() else {
-            return Err(Error::Length);
-        };
-        groups.push(Group {
-            names,
-            counted,
-            data,
-            checksum,
-        });
+        let (group, after) = group_of(rest)?;
+        groups.push(group);
         rest = after;
     }
     Ok(groups)
+}
+
+/// The first group of the bytes of a universal bulk dump's groups, and those
+/// after it.
+fn group_of(rest: &[u8]) -> Result<(Group<'_>, &[u8]), Error> {
+    let &[high, low, ref after @ ..] = rest else {
+        return Err(Error::Length);
+    };
+    let count = usize::from(high) << 7 | usize::from(low);
+    let counted_length = match after.first_chunk::<10>() {
+        Some(&names) if counts_data_alone(names) => count + 10,
+        _ => count,
+    };
+    let (Some(counted), Some((&checksum, after))) = (
+        after.get(..counted_length),
+        after.get(counted_length..).and_then(<[u8]>::split_first),
+    ) else {
+        return Err(Error::Length);
+    };
+    let Some((&names, data)) = counted.split_first_chunk::<10>() else {
+        return Err(Error::Length);
+    };
+    let group = Group {
+        names,
+        counted,
+        data,
+        checksum,
+    };
+    Ok((group, after))
 }
 
 /// Whether a universal bulk dump's group of these names counts its data alone:
@@ -2331,7 +2353,7 @@ fn universal_of(channel: Channel, rest: &[u8], options: Options) -> Result<Dump,
     if groups.len() > most || groups.iter().any(|group| group.names != first.names) {
         return Err(Error::Unsupported);
     }
-    let mut findings = Vec::new();
+    let mut findings = Findings::kept();
     for (place, group) in (0..).zip(&groups) {
         let expected = checksum_of(group.counted);
         if group.checksum != expected {
@@ -2350,7 +2372,7 @@ fn universal_of(channel: Channel, rest: &[u8], options: Options) -> Result<Dump,
     Ok(Dump {
         channel,
         content,
-        findings,
+        findings: findings.into_list(),
     })
 }
 
@@ -2402,7 +2424,7 @@ fn universal_content(
     data: &[u8],
     groups: &[Group<'_>],
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<Content, Error> {
     Ok(match kind {
         UniversalKind::Performance => {
@@ -2472,7 +2494,7 @@ fn universal_content(
 
 /// The TX802's performance of its edit buffer's data, two hexadecimal digits
 /// for each of its 116 parameters, each step checked against its range.
-fn tx802_edit_of(data: &[u8], options: Options, findings: &mut Vec<Finding>) -> Result<tx802::Performance, Error> {
+fn tx802_edit_of(data: &[u8], options: Options, findings: &mut Findings) -> Result<tx802::Performance, Error> {
     if data.len() != TX802_PERFORMANCE_BYTES {
         return Err(Error::Length);
     }
@@ -2486,7 +2508,7 @@ fn tx802_packed_of(
     data: &[u8],
     place: usize,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<tx802::Performance, Error> {
     if data.len() != TX802_PACKED_BYTES {
         return Err(Error::Length);
@@ -2502,7 +2524,7 @@ fn tx802_performance_of(
     steps: &[u8; 116],
     place: usize,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<tx802::Performance, Error> {
     let mut performance = tx802::Performance::zero();
     for (parameter, &step) in tx802::PerformanceParameter::all().zip(steps) {
@@ -2525,7 +2547,7 @@ fn tx802_performance_of(
 
 /// The TX802's system set-up of its 263 bytes, each checked against the
 /// steps its parameter takes.
-fn tx802_system_of(data: &[u8], options: Options, findings: &mut Vec<Finding>) -> Result<tx802::SystemSetup, Error> {
+fn tx802_system_of(data: &[u8], options: Options, findings: &mut Findings) -> Result<tx802::SystemSetup, Error> {
     if data.len() != TX802_SYSTEM_BYTES {
         return Err(Error::Length);
     }
@@ -2549,7 +2571,7 @@ fn bytes_of_digits<const N: usize>(
     digits: &[u8],
     place: usize,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<[u8; N], Error> {
     let mut bytes = [0; N];
     let (pairs, _) = digits.as_chunks::<2>();
@@ -2566,7 +2588,7 @@ fn bytes_of_digits<const N: usize>(
 /// stands for, ':' to '?' and 'a' to 'f' as 10 to 15, as the fractional
 /// scaling's dump and small letters would write them, a byte below '0' as 0
 /// and any other as 15.
-fn digit_of(byte: u8, place: usize, value: u8, options: Options, findings: &mut Vec<Finding>) -> Result<u8, Error> {
+fn digit_of(byte: u8, place: usize, value: u8, options: Options, findings: &mut Findings) -> Result<u8, Error> {
     let digit = match byte {
         b'0'..=b'9' => return Ok(byte - b'0'),
         b'A'..=b'F' => return Ok(byte - b'A' + 10),
@@ -2597,7 +2619,7 @@ fn unpack_tx802(
     packed: &[u8; 84],
     place: usize,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<[u8; 116], Error> {
     for (byte, &value) in (24..64).zip(&packed[24..64]) {
         if value & 0x80 != 0 {
@@ -2653,12 +2675,7 @@ fn pack_tx802(steps: &[u8; 116]) -> [u8; 84] {
 
 /// The micro tuning of a group's data, two bytes for each key, the step's high
 /// seven bits and its low seven, each step checked against its range.
-fn micro_tuning_of(
-    data: &[u8],
-    place: usize,
-    options: Options,
-    findings: &mut Vec<Finding>,
-) -> Result<MicroTuning, Error> {
+fn micro_tuning_of(data: &[u8], place: usize, options: Options, findings: &mut Findings) -> Result<MicroTuning, Error> {
     let Ok(data) = <&[u8; MICRO_TUNING_BYTES]>::try_from(data) else {
         return Err(Error::Length);
     };
@@ -2683,26 +2700,38 @@ fn micro_tuning_of(
     Ok(tuning)
 }
 
-/// The fractional scaling of a group's data, two bytes for each parameter,
-/// the step's high four bits and then its low four, each sent as the byte 0x30
-/// above them, which is checked.
+/// The fractional scaling of a group's data ([`lay_scaling`]).
 fn scaling_of(
     data: &[u8],
     place: usize,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<FractionalScaling, Error> {
-    let Ok(data) = <&[u8; SCALING_BYTES]>::try_from(data) else {
+    let Ok(data) = data.try_into() else {
         return Err(Error::Length);
     };
-    let (pairs, _) = data.as_chunks::<2>();
     let mut scaling = FractionalScaling::zero();
+    lay_scaling(&mut scaling, data, place, options, findings)?;
+    Ok(scaling)
+}
+
+/// Lays a group's data over a fractional scaling, two bytes for each parameter,
+/// the step's high four bits and then its low four, each sent as the byte 0x30
+/// above them, which is checked; a refusal leaves the scaling half laid over.
+fn lay_scaling(
+    scaling: &mut FractionalScaling,
+    data: &[u8; SCALING_BYTES],
+    place: usize,
+    options: Options,
+    findings: &mut Findings,
+) -> Result<(), Error> {
+    let (pairs, _) = data.as_chunks::<2>();
     for (parameter, &[high, low]) in ScalingParameter::all().zip(pairs) {
         let high = nibble_of(high, place, parameter, options, findings)?;
         let low = nibble_of(low, place, parameter, options, findings)?;
         scaling.set_step(parameter, high << 4 | low);
     }
-    Ok(scaling)
+    Ok(())
 }
 
 /// The four bits that a byte of a fractional scaling's dump sends, 0x30 above
@@ -2713,7 +2742,7 @@ fn nibble_of(
     place: usize,
     parameter: ScalingParameter,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<u8, Error> {
     if !(NIBBLE_ZERO..=NIBBLE_ZERO + 0x0f).contains(&byte) {
         let finding = Finding::ScalingByte {
@@ -2732,7 +2761,7 @@ fn dx7ii_performance_of(
     steps: &[u8; DX7II_PERFORMANCE_BYTES],
     place: u8,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<dx7ii::Performance, Error> {
     let mut performance = dx7ii::Performance::zero();
     for (parameter, &step) in dx7ii::PerformanceParameter::all().zip(steps) {
@@ -2760,7 +2789,7 @@ fn system_setup_of(
     steps: &[u8],
     parameters: impl Iterator<Item = SystemParameter>,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<SystemSetup, Error> {
     let mut setup = SystemSetup::zero();
     for (parameter, &step) in parameters.zip(steps) {
@@ -2826,7 +2855,7 @@ fn seven_bits(number: u16) -> [u8; 2] {
 
 /// What a dump of a kind holds, of its data, each byte checked as the options
 /// say.
-fn content_of(kind: DumpKind, data: &[u8], options: Options, findings: &mut Vec<Finding>) -> Result<Content, Error> {
+fn content_of(kind: DumpKind, data: &[u8], options: Options, findings: &mut Findings) -> Result<Content, Error> {
     Ok(match kind {
         DumpKind::Voice => {
             let Ok(steps) = <&[u8; VOICE_BYTES]>::try_from(data) else {
@@ -3854,9 +3883,39 @@ fn keeps(options: Options) -> bool {
     options.out_of_range == OutOfRange::Keep
 }
 
+/// What a message holds that is not as its format has it, in the order found:
+/// kept for whoever reads the message, or passed over where nobody asks for it
+/// ([`Overlay`]), which allocates nothing.
+#[derive(Debug)]
+struct Findings(Option<Vec<Finding>>);
+
+impl Findings {
+    /// None yet, those to come kept.
+    const fn kept() -> Self {
+        Self(Some(Vec::new()))
+    }
+
+    /// Those to come passed over.
+    const fn passed_over() -> Self {
+        Self(None)
+    }
+
+    /// Takes one more.
+    fn push(&mut self, finding: Finding) {
+        if let Some(list) = &mut self.0 {
+            list.push(finding);
+        }
+    }
+
+    /// Those that were kept.
+    fn into_list(self) -> Vec<Finding> {
+        self.0.unwrap_or_default()
+    }
+}
+
 /// A finding taken as the options say: reported, or the message refused if
 /// `syx.out_of_range` is `reject`.
-fn note(finding: Finding, options: Options, findings: &mut Vec<Finding>) -> Result<(), Error> {
+fn note(finding: Finding, options: Options, findings: &mut Findings) -> Result<(), Error> {
     if options.out_of_range == OutOfRange::Reject {
         return Err(Error::Refused(finding));
     }
@@ -3864,16 +3923,29 @@ fn note(finding: Finding, options: Options, findings: &mut Vec<Finding>) -> Resu
     Ok(())
 }
 
-/// The supplement of the 49 bytes of the dump of one, in the order of its
-/// parameters' numbers, each checked against its parameter's range: a step
-/// beyond it is a finding, and either the largest step or the dump's refusal.
+/// The supplement of the 49 bytes of the dump of one ([`lay_supplement`]).
 fn supplement_of(
     steps: &[u8; SUPPLEMENT_BYTES],
     place: u8,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<Supplement, Error> {
     let mut supplement = Supplement::zero();
+    lay_supplement(&mut supplement, steps, place, options, findings)?;
+    Ok(supplement)
+}
+
+/// Lays the 49 bytes of the dump of one supplement over a supplement, in the
+/// order of its parameters' numbers, each checked against its parameter's
+/// range: a step beyond it is a finding, and either the largest step or the
+/// dump's refusal, which leaves the supplement half laid over.
+fn lay_supplement(
+    supplement: &mut Supplement,
+    steps: &[u8; SUPPLEMENT_BYTES],
+    place: u8,
+    options: Options,
+    findings: &mut Findings,
+) -> Result<(), Error> {
     for (parameter, &step) in SupplementParameter::all().zip(steps) {
         let within = if keeps(options) {
             supplement.keep_step(parameter, step)
@@ -3889,7 +3961,7 @@ fn supplement_of(
             note(finding, options, findings)?;
         }
     }
-    Ok(supplement)
+    Ok(())
 }
 
 /// The steps of a supplement's parameters, as the dump of one holds them, each
@@ -3955,7 +4027,7 @@ fn unpack_supplement(
     packed: &[u8; PACKED_SUPPLEMENT_BYTES],
     place: u8,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<[u8; SUPPLEMENT_BYTES], Error> {
     for (byte, (&value, &used)) in (0..).zip(packed.iter().zip(&SUPPLEMENT_USED)) {
         let bits = value & !used;
@@ -4004,7 +4076,7 @@ fn put(
     step: u8,
     place: u8,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<(), Error> {
     let within = if keeps(options) {
         performance.keep_step(parameter, step)
@@ -4030,7 +4102,7 @@ fn put(
 fn performance_of(
     steps: &[u8; PERFORMANCE_BYTES],
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<Performance, Error> {
     let mut performance = Performance::zero();
     for (parameter, &step) in PerformanceParameter::all().zip(steps) {
@@ -4103,7 +4175,7 @@ fn unpack_performance(
     packed: &[u8; PACKED_PERFORMANCE_BYTES],
     place: u8,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<Performance, Error> {
     for (byte, (&value, &used)) in (0..).zip(packed.iter().zip(&PERFORMANCE_USED)) {
         let bits = value & !used;
@@ -4179,11 +4251,7 @@ fn unpack_performance(
 /// The condition acknowledge of its 16 bytes: the classification and the
 /// model names, the version and the revision, the flags, the receive channel,
 /// the battery's voltage and the fourth condition data byte \[TX7-MANUAL\].
-fn condition_of(
-    data: &[u8; CONDITION_BYTES],
-    options: Options,
-    findings: &mut Vec<Finding>,
-) -> Result<Condition, Error> {
+fn condition_of(data: &[u8; CONDITION_BYTES], options: Options, findings: &mut Findings) -> Result<Condition, Error> {
     let [
         c0,
         c1,
@@ -4224,17 +4292,31 @@ fn condition_of(
     })
 }
 
-/// The voice of the 155 bytes of a single-voice dump, each checked against
-/// its parameter's range: a step beyond it is a finding, and either the
-/// largest step or the dump's refusal.
-fn voice_of(
+/// The voice of the 155 bytes of a single-voice dump ([`lay_voice`]), with its
+/// name.
+fn voice_of(steps: &[u8; VOICE_BYTES], place: u8, options: Options, findings: &mut Findings) -> Result<Voice, Error> {
+    let mut voice = Voice::zero();
+    lay_voice(&mut voice, steps, place, options, findings)?;
+    let [.., n0, n1, n2, n3, n4, n5, n6, n7, n8, n9] = *steps;
+    voice.name = Name::of_codes([n0, n1, n2, n3, n4, n5, n6, n7, n8, n9]).unwrap_or_default();
+    Ok(voice)
+}
+
+/// Lays the 155 bytes of a single-voice dump over a voice, all but its name,
+/// its operators switched on: each checked against its parameter's range, a
+/// step beyond it a finding, and either the largest step or the dump's refusal,
+/// which leaves the voice half laid over.
+fn lay_voice(
+    voice: &mut Voice,
     steps: &[u8; VOICE_BYTES],
     place: u8,
     options: Options,
-    findings: &mut Vec<Finding>,
-) -> Result<Voice, Error> {
-    let mut voice = Voice::zero();
-    for (parameter, &step) in Parameter::in_dump().zip(steps) {
+    findings: &mut Findings,
+) -> Result<(), Error> {
+    for operator in &mut voice.operators {
+        operator.on = true;
+    }
+    for (parameter, &step) in Parameter::in_dump().zip(&steps[..NAME]) {
         let within = if keeps(options) {
             voice.keep_step(parameter, step)
         } else {
@@ -4246,13 +4328,10 @@ fn voice_of(
                 parameter,
                 step,
             };
-            if options.out_of_range == OutOfRange::Reject {
-                return Err(Error::Refused(finding));
-            }
-            findings.push(finding);
+            note(finding, options, findings)?;
         }
     }
-    Ok(voice)
+    Ok(())
 }
 
 /// The steps of a voice's parameters, as a single-voice dump holds them, each
@@ -4332,7 +4411,7 @@ fn unpack(
     packed: &[u8; PACKED_BYTES],
     place: u8,
     options: Options,
-    findings: &mut Vec<Finding>,
+    findings: &mut Findings,
 ) -> Result<[u8; VOICE_BYTES], Error> {
     for (byte, (&value, &used)) in (0..).zip(packed.iter().zip(&USED)) {
         let bits = value & !used;
@@ -4380,7 +4459,7 @@ fn unpack(
 #[cfg(test)]
 mod tests {
     use super::{
-        BANK_BYTES, DATA_FIELD, DIGITS_FIELD, KeyAssign, OPERATOR_STEPS, Options, PACKED_BYTES,
+        BANK_BYTES, DATA_FIELD, DIGITS_FIELD, Findings, KeyAssign, OPERATOR_STEPS, Options, PACKED_BYTES,
         PACKED_PERFORMANCE_FIELDS, PACKED_SUPPLEMENT_FIELDS, PACKED_TX802_FIELDS, PACKED_VOICE_FIELDS,
         PERFORMANCE_BYTES, PERFORMANCE_USED, PerformanceParameter, SUPPLEMENT_BYTES, SUPPLEMENT_USED,
         SupplementParameter, USED, VOICE_BYTES, checksum_of, pack, pack_performance, pack_supplement, pack_tx802,
@@ -4407,13 +4486,13 @@ mod tests {
             steps[place] = field;
             let packed = pack(&steps);
             assert!(!spills(&packed, &USED), "{place}");
-            let mut findings = Vec::new();
+            let mut findings = Findings::kept();
             assert_eq!(
                 unpack(&packed, 0, Options::default(), &mut findings),
                 Ok(steps),
                 "{place}"
             );
-            assert_eq!(findings, []);
+            assert_eq!(findings.0, Some(Vec::new()));
             if field < DATA_FIELD {
                 steps[place] = field + 1;
                 let packed = pack(&steps);
@@ -4432,10 +4511,10 @@ mod tests {
             steps[place] = field;
             let packed = pack_supplement(&steps);
             assert!(!spills(&packed, &SUPPLEMENT_USED), "{place}");
-            let mut findings = Vec::new();
+            let mut findings = Findings::kept();
             let back = unpack_supplement(&packed, 0, Options::default(), &mut findings);
             assert_eq!(back, Ok(steps), "{place}");
-            assert_eq!(findings, []);
+            assert_eq!(findings.0, Some(Vec::new()));
             if field < DATA_FIELD {
                 steps[place] = field + 1;
                 let packed = pack_supplement(&steps);
@@ -4461,7 +4540,7 @@ mod tests {
             steps[place] = field;
             let packed = pack_performance(&steps, KeyAssign::Single);
             assert!(!spills(&packed, &PERFORMANCE_USED), "{place}");
-            let mut findings = Vec::new();
+            let mut findings = Findings::kept();
             let back = unpack_performance(&packed, 0, Options::default(), &mut findings).expect("a performance");
             assert_eq!(back.value(parameter).to_bits(), f64::from(field).to_bits(), "{place}");
             if field < DATA_FIELD {
@@ -4486,13 +4565,13 @@ mod tests {
             steps[place] = field;
             let packed = pack_tx802(&steps);
             assert!(!spills(&packed, &used), "{place}");
-            let mut findings = Vec::new();
+            let mut findings = Findings::kept();
             assert_eq!(
                 unpack_tx802(&packed, 0, Options::default(), &mut findings),
                 Ok(steps),
                 "{place}"
             );
-            assert_eq!(findings, []);
+            assert_eq!(findings.0, Some(Vec::new()));
             if field < DIGITS_FIELD {
                 steps[place] = field + 1;
                 let packed = pack_tx802(&steps);

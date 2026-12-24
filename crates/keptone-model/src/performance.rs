@@ -643,6 +643,9 @@ impl DxPerformanceParameter {
     /// The number of the master tuning.
     const MASTER_TUNING: u8 = 64;
 
+    /// The master tuning, which is no side's.
+    pub const MASTER_TUNE: Self = Self(Self::MASTER_TUNING);
+
     /// The parameter of a number, if the number names one: 1 to 7, 9 to 16,
     /// 26 or 64.
     #[must_use]

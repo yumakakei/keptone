@@ -285,4 +285,19 @@ impl Part {
             patch: Patch::init(),
         }
     }
+
+    /// The channel of its own, by its number across the groups of MIDI 2.0, sixteen in
+    /// each.
+    #[must_use]
+    pub const fn own_channel(&self) -> u8 {
+        // Either lies below 16.
+        (self.group.get() << 4) | self.channel.get()
+    }
+
+    /// Whether it receives a channel's messages: it is on, and receives that channel or
+    /// every channel (docs/MATH.md §13.5).
+    #[must_use]
+    pub const fn receives(&self, channel: u8) -> bool {
+        self.on && (self.omni || self.own_channel() == channel)
+    }
 }

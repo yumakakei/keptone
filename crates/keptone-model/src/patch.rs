@@ -40,4 +40,15 @@ impl Patch {
             fractional_scaling: None,
         }
     }
+    /// Takes every value of another patch but its voice's name, which allocates nothing.
+    pub fn set_from(&mut self, other: &Self) {
+        let Self {
+            voice,
+            supplement,
+            fractional_scaling,
+        } = other;
+        self.voice.set_from(voice);
+        self.supplement.clone_from(supplement);
+        self.fractional_scaling.clone_from(fractional_scaling);
+    }
 }

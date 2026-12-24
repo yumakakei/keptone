@@ -1137,6 +1137,17 @@ impl FractionalScaling {
             group => scaling.levels[usize::from(group - 1)] = Value::saturating(step),
         }
     }
+
+    /// Sets a parameter to a step as a parameter change carries it, a level's
+    /// beyond a byte's too, as one read under `syx.out_of_range = keep` may
+    /// (docs/DESIGN.md §11.2); an offset's is a byte's.
+    pub fn keep_step(&mut self, parameter: ScalingParameter, step: u16) {
+        let scaling = &mut self.operators[parameter.place()];
+        match (parameter.group(), u8::try_from(step)) {
+            (0, step) => scaling.offset = Offset::of_byte(step.unwrap_or(u8::MAX)),
+            (group, _) => scaling.levels[usize::from(group - 1)] = Value::finite(f64::from(step)),
+        }
+    }
 }
 
 /// A parameter of a fractional scaling, by its place in the dumps, 0 to 245

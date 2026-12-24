@@ -29,6 +29,14 @@ impl MasterTune {
         cents.is_finite().then_some(Self(cents + 0.0))
     }
 
+    /// The tune of the value that the data of the TX7, the DX7II and the TX802
+    /// carry, 0 to 127 (docs/MATH.md §2.4): 1200/1024 of a cent a step, 64 at
+    /// concert pitch.
+    #[must_use]
+    pub fn of_step(step: u8) -> Self {
+        Self(1.171_875 * (f64::from(step) - 64.0))
+    }
+
     /// The tune, in cents.
     #[must_use]
     pub const fn cents(self) -> f64 {

@@ -610,6 +610,29 @@ impl Voice {
         }
     }
 
+    /// Takes every value of another voice but its name, which allocates nothing.
+    pub fn set_from(&mut self, other: &Self) {
+        let Self {
+            operators,
+            pitch_envelope,
+            algorithm,
+            feedback,
+            oscillator_sync,
+            lfo,
+            pitch_sensitivity,
+            transpose,
+            name: _,
+        } = other;
+        self.operators = *operators;
+        self.pitch_envelope = *pitch_envelope;
+        self.algorithm = *algorithm;
+        self.feedback = *feedback;
+        self.oscillator_sync = *oscillator_sync;
+        self.lfo = *lfo;
+        self.pitch_sensitivity = *pitch_sensitivity;
+        self.transpose = *transpose;
+    }
+
     /// The voice a part starts with (MATH §13.5): the DX7's VOICE INIT, the
     /// voice its firmware 1.8 sets up for one to be made \[AJXS-ROM\]. OP1
     /// alone is heard, at output level 99, as a sine at the key's pitch: every
