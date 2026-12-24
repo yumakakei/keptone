@@ -175,6 +175,36 @@ fn a_value_s_text_reads_back_as_a_value_of_the_same_text() {
 }
 
 #[test]
+fn a_value_that_a_parameter_does_not_take_has_the_text_of_the_one_it_is_taken_for() {
+    let whole = all().filter(|parameter| !parameter.is_number() && !matches!(parameter, Parameter::Part(1.., _)));
+    for parameter in whole {
+        let (least, most) = parameter.range();
+        for value in values(parameter) {
+            // The integer part, but the next where only a rounding keeps the number from it.
+            for (apart, taken) in [
+                (-0.6, value - 1.0),
+                (-0.002, value - 1.0),
+                (-0.0005, value),
+                (0.25, value),
+                (0.998, value),
+                (0.9999, value + 1.0),
+            ] {
+                let between = value + apart;
+                if parameter.kind() == Kind::Count && between > most {
+                    continue;
+                }
+                let taken = taken.clamp(least, most);
+                let text = parameter.text(between);
+                assert_eq!(text, parameter.text(taken), "{parameter:?}, {between}");
+                assert_eq!(parameter.value_of(&text), Some(taken), "{parameter:?}, {between}");
+                let from = if taken > least { least } else { most };
+                assert_eq!(parameter.taken(from, between), Some(taken), "{parameter:?}, {between}");
+            }
+        }
+    }
+}
+
+#[test]
 fn texts_show_what_the_instruments_show_beside_the_number() {
     for (parameter, value, text) in [
         (of(0, "voice.op1.break_point"), 39.0, "39 (C3)"),
@@ -193,6 +223,16 @@ fn texts_show_what_the_instruments_show_beside_the_number() {
         (of(0, "voice.lfo.wave"), 5.0, "sample-hold"),
         (of(0, "part.on"), 1.0, "on"),
         (of(0, "voice.op6.on"), 0.0, "off"),
+        // Of what takes whole values alone, the one that the number is taken for.
+        (of(0, "voice.op6.left_curve"), 0.375, "-lin"),
+        (of(0, "voice.algorithm"), 12.75, "12"),
+        (of(0, "voice.algorithm"), 12.999_99, "13"),
+        (of(0, "voice.algorithm"), 40.0, "32"),
+        (of(0, "part.highest_key"), 60.5, "60 (C3)"),
+        (of(0, "part.on"), 0.75, "off"),
+        (of(0, "part.note_limit"), 0.25, "0 (none)"),
+        (of(0, "part.note_limit"), -3.0, "0 (none)"),
+        (of(0, "part.note_limit"), 1000.5, "1000"),
         (Parameter::A4, 442.0, "442 Hz"),
         (Parameter::MasterTune, -12.5, "-12.5 cents"),
         (Parameter::Gain, 0.5, "0.5"),
@@ -231,11 +271,11 @@ fn a_host_is_shown_the_nearer_end_and_giving_it_back_changes_nothing() {
             let shown = parameter.shown(value);
             assert!((least..=most).contains(&shown), "{parameter:?}, {value}");
             assert_eq!(parameter.taken(value, shown), None, "{parameter:?}, {value}");
-            // Any other value is taken, a whole parameter's as the nearest that it takes, its
-            // end beyond it.
+            // Any other value is taken, a whole parameter's as its integer part, its end
+            // beyond it.
             let middle = f64::midpoint(least, most) + 0.01;
             for given in [least, most, middle, least - 1.0, most + 1.0] {
-                let whole = parameter.shown(given.round());
+                let whole = parameter.shown(given.trunc());
                 let expected = if parameter.is_number() { given } else { whole };
                 let taken = ((given - shown).abs() > 0.0 && (expected - value).abs() > 0.0).then_some(expected);
                 assert_eq!(parameter.taken(value, given), taken, "{parameter:?}, {value}, {given}");

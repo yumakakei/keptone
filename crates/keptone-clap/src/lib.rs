@@ -15,5 +15,19 @@
 //! that is the CLAP plugin. Its unsafe code is the foreign-function interface,
 //! each block one operation with the reason it is sound.
 //!
-//! Nothing is here yet: the crate is filled in milestone M5 (docs/DESIGN.md
-//! §16).
+//! - [`abi`]: the declarations;
+//! - [`clap_entry`]: what a host looks for in the library, with the factory of its plugin;
+//! - the plugin's instance, its extensions, the host as it calls it, and the events, which are
+//!   the crate's own.
+//!
+//! What a host says is put to `keptone-host`, which knows no format, and what that says to a
+//! host is said in CLAP's terms (docs/DESIGN.md §5, §7.4).
+
+pub mod abi;
+mod events;
+mod extensions;
+mod factory;
+mod host;
+mod instance;
+
+pub use factory::clap_entry;

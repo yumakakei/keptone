@@ -6,12 +6,18 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
-# CORE-MATH, under the MIT license (its LICENSE), serves the tests alone: they
-# compare keptone-math with its correctly rounded functions
-# (docs/DEPENDENCIES.md). ci/core-math.sh fetches from the URL here, at the
-# commit that the submodule records, the three files that the tests compile and
-# the license, and nothing else.
+# Both serve the tests alone, which take a few of their files
+# (docs/DEPENDENCIES.md): ci/submodule.sh fetches those, from the URLs here and
+# at the commits that the submodules record, and nothing else.
 
+# CORE-MATH, under the MIT license (its LICENSE): the tests compare keptone-math
+# with its correctly rounded functions (ci/core-math.sh).
 [submodule "thirdparty/core-math"]
 	path = thirdparty/core-math
 	url = https://gitlab.inria.fr/core-math/core-math.git
+
+# CLAP, under the MIT license (its LICENSE): a test holds the declarations of its
+# interface that keptone-clap has against its headers (ci/clap.sh).
+[submodule "thirdparty/clap"]
+	path = thirdparty/clap
+	url = https://github.com/free-audio/clap.git

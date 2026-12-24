@@ -76,13 +76,14 @@ cargo build --release --locked
 
 ```bash
 bash ci/core-math.sh
+bash ci/clap.sh
 ```
 
 ```bash
 bash ci/rust.sh
 ```
 
-`ci/core-math.sh` fetches the files of CORE-MATH that the tests of `keptone-math` compile with Clang and compare with, at the commit that the submodule `thirdparty/core-math` records; `git submodule update --init` fetches all of CORE-MATH instead. `ci/rust.sh` checks the layout, clippy with every warning an error, and the documentation, and runs the tests in the dev and the release profile. `bash ci/targets.sh test` builds the workspace for x86-64-v4 with vectors of 512 bits, and tests it where the processor has AVX-512. `bash ci/emulated.sh <sde64>` runs the tests under [Intel SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) as Haswell, Alder Lake, Arrow Lake, Skylake-SP, Ice Lake-SP and Sapphire Rapids. `bash ci/python.sh` checks `scripts/` with ruff, and `reuse lint` the licensing of every file. `bash ci/fuzz.sh setup` installs the nightly toolchain and the cargo-fuzz that the fuzzing pins, and `bash ci/fuzz.sh <seconds> <corpora> <crashes>` fuzzes each parser of `keptone-model` with libFuzzer for that many seconds, on x86-64 Linux, as the CI does for a minute on every push and for half an hour every day. `bash ci/conformance.sh` measures the alias metric of the conformance patches against their baselines in `bench/baselines.toml`: a test that `ci/rust.sh` leaves out for its minutes, and that the CI runs every day.
+`ci/core-math.sh` fetches the files of CORE-MATH that the tests of `keptone-math` compile with Clang and compare with, and `ci/clap.sh` the headers of CLAP against which a test of `keptone-clap` holds its declarations, each at the commit that its submodule in `thirdparty/` records; `git submodule update --init` fetches all of both instead. `ci/rust.sh` checks the layout, clippy with every warning an error, and the documentation, and runs the tests in the dev and the release profile. `bash ci/targets.sh test` builds the workspace for x86-64-v4 with vectors of 512 bits, and tests it where the processor has AVX-512. `bash ci/emulated.sh <sde64>` runs the tests under [Intel SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) as Haswell, Alder Lake, Arrow Lake, Skylake-SP, Ice Lake-SP and Sapphire Rapids. `bash ci/python.sh` checks `scripts/` with ruff, and `reuse lint` the licensing of every file. `bash ci/fuzz.sh setup` installs the nightly toolchain and the cargo-fuzz that the fuzzing pins, and `bash ci/fuzz.sh <seconds> <corpora> <crashes>` fuzzes each parser of `keptone-model` with libFuzzer for that many seconds, on x86-64 Linux, as the CI does for a minute on every push and for half an hour every day. `bash ci/conformance.sh` measures the alias metric of the conformance patches against their baselines in `bench/baselines.toml`: a test that `ci/rust.sh` leaves out for its minutes, and that the CI runs every day.
 
 ## License
 

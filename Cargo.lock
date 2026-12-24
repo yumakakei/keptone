@@ -5,6 +5,12 @@ version = 4
 [[package]]
 name = "keptone-clap"
 version = "0.1.0"
+dependencies = [
+ "keptone-engine",
+ "keptone-host",
+ "keptone-math",
+ "keptone-model",
+]
 
 [[package]]
 name = "keptone-cpu"

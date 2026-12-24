@@ -20,5 +20,13 @@ publish.workspace = true
 # The CLAP plugin is the shared library; the tests link the rlib.
 crate-type = ["cdylib", "rlib"]
 
+[dependencies]
+keptone-engine = { path = "../keptone-engine" }
+keptone-host = { path = "../keptone-host" }
+keptone-model = { path = "../keptone-model" }
+
+[dev-dependencies]
+keptone-math = { path = "../keptone-math" }
+
 [lints]
 workspace = true

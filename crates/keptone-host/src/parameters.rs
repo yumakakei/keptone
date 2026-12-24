@@ -167,8 +167,9 @@ impl Parameter {
     /// What a value that a host gives changes one to, none where it changes nothing: where it is
     /// not finite, where it is the one that it has already, and where it is the end of the
     /// range that the host was shown for one beyond it, which some hosts write back as they
-    /// were given it. Of a parameter that takes whole values alone it is the nearest that it
-    /// takes, of two as near the even one.
+    /// were given it. Of a parameter that takes whole values alone it is the number's integer
+    /// part, as CLAP defines a stepped parameter's value, or the next one where the number falls
+    /// 2⁻¹⁰ short of it at most, by a host's roundings; and within the range.
     #[must_use]
     pub fn taken(self, value: f64, given: f64) -> Option<f64> {
         if !given.is_finite() || same(given, self.shown(value)) {
@@ -177,7 +178,7 @@ impl Parameter {
         let given = if self.is_number() {
             given
         } else {
-            self.shown(given.round_ties_even())
+            self.shown(whole(given))
         };
         (!same(given, value)).then_some(given)
     }
@@ -211,9 +212,17 @@ impl Parameter {
 
     /// A value's text: a number in the steps of its scale, with three decimals at most, and
     /// beside it what the instruments' displays show in its place, where they do; or a name.
-    /// It reads back ([`Parameter::value_of`]) as a value of the same text.
+    /// One that the parameter does not take, between two whole ones or past its ends, has the
+    /// text of the one that it is taken for ([`Parameter::taken`]). It reads back
+    /// ([`Parameter::value_of`]) as a value of the same text.
     #[must_use]
     pub fn text(self, value: f64) -> String {
+        let value = match self.kind() {
+            Kind::Number(_) | Kind::Signed(_) => value,
+            // A limit beyond what a control reaches is a limit all the same.
+            Kind::Count => whole(value).clamp(0.0, f64::INFINITY),
+            _ => self.shown(whole(value)),
+        };
         let number = text::number(value);
         // What stands beside the number is what the number, as it is written, shows.
         let value = text::leading_number(&number).unwrap_or(value);
@@ -332,6 +341,17 @@ fn setting(number: u16) -> ParameterId {
 )]
 fn same(a: f64, b: f64) -> bool {
     a == b
+}
+
+/// By how much a number that a host means to be whole may fall short of it by the host's own
+/// roundings, as where it keeps a parameter's place in its range in 32 bits.
+const SHORT: f64 = 1.0 / 1024.0;
+
+/// The whole value that a number stands for where a parameter takes no other: its integer part,
+/// as CLAP defines a stepped parameter's value, but the next one out where it falls [`SHORT`] of
+/// that at most.
+fn whole(value: f64) -> f64 {
+    (value + SHORT.copysign(value)).trunc()
 }
 
 /// A whole value from 0 on as an index.

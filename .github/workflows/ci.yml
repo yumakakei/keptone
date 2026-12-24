@@ -15,9 +15,10 @@
 # documentation with every warning of rustdoc an error, and the tests in the dev
 # and the release profile. The x86-64 builds are for x86-64-v3, the macOS ones
 # for Apple silicon, macOS 26.0 and later. ci/setup.sh, before it, installs the
-# pinned LLVM, and ci/core-math.sh fetches the files of CORE-MATH that the tests
-# of keptone-math compile with its Clang, to compare their functions with
-# CORE-MATH's correctly rounded ones.
+# pinned LLVM, and two scripts fetch what tests compile with its Clang:
+# ci/core-math.sh the files of CORE-MATH, to whose correctly rounded functions
+# those of keptone-math are compared, and ci/clap.sh the headers of CLAP,
+# against which the declarations of keptone-clap are held.
 #
 # The targets job builds the workspace for x86-64-v4, with vectors of 512 bits,
 # and tests the build where the runner has AVX-512 (ci/targets.sh). The levels no
@@ -40,7 +41,7 @@
 # a day it measures the alias metric of the conformance patches against their
 # baselines, the test that the rust job leaves out for its minutes.
 #
-# The checkout is plain git, CORE-MATH's files included (ci/core-math.sh), and
+# The checkout is plain git, the submodules' files included (ci/submodule.sh), and
 # ci/setup.sh installs a pinned LLVM toolchain, as in kiral, JPEG-Unround and
 # ADLplug-Next. Each repository that a job makes names its two formats, whose
 # defaults Git 3.0 is to change (Git's Documentation/BreakingChanges.adoc). Its
@@ -99,6 +100,9 @@ jobs:
       - name: Fetch CORE-MATH for the tests
         run: bash ci/core-math.sh
 
+      - name: Fetch CLAP's headers for the tests
+        run: bash ci/clap.sh
+
       - name: Check and test
         run: bash ci/rust.sh
 
@@ -126,6 +130,9 @@ jobs:
 
       - name: Fetch CORE-MATH for the tests
         run: bash ci/core-math.sh
+
+      - name: Fetch CLAP's headers for the tests
+        run: bash ci/clap.sh
 
       - name: Build for x86-64-v4, and test where the runner has it
         run: bash ci/targets.sh test

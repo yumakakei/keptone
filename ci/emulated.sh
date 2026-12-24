@@ -30,7 +30,8 @@
 #
 # The tests of keptone-math against CORE-MATH take 10⁸ random inputs for each
 # function in the release profile, and 10⁶ here, unless KEPTONE_ORACLE_INPUTS
-# says otherwise; they need CORE-MATH's files (ci/core-math.sh).
+# says otherwise. They need CORE-MATH's files (ci/core-math.sh), and one of
+# keptone-clap needs CLAP's headers (ci/clap.sh).
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
