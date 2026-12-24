@@ -437,6 +437,9 @@ pub struct Configuration {
     pub end_db: f64,
     /// `param.level_glide_s`.
     pub level_glide_s: f64,
+    /// `control.glide_s`, 0 until the engine moves every controller's position in lines
+    /// ([`Configuration::new`]).
+    pub control_glide_s: f64,
     /// `scaling.key`.
     pub scaling_key: ScalingKey,
     /// `scaling.rate_key`.
@@ -549,6 +552,7 @@ impl Configuration {
             envelope: envelope(settings, sample_rate),
             end_db: number(settings, "eg.end_db", -200.0),
             level_glide_s: number(settings, "param.level_glide_s", 0.002),
+            control_glide_s: number(settings, "control.glide_s", 0.0),
             scaling_key: match choice(settings, "scaling.key") {
                 0 => ScalingKey::Key,
                 1 => ScalingKey::OnsetPitch,

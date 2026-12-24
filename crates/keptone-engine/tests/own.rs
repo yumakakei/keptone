@@ -22,7 +22,7 @@ use common::beside::{self, Beside, Input};
 use common::roundings::STEPS;
 use common::{CONTROLLERS, Change, Host, Random, near, says_the_same, sounding_part};
 use keptone_engine::compile::{CompiledPart, CompiledPatch};
-use keptone_engine::engine::{Controller, Engine, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Engine, Key, Kind, Notes, To};
 use keptone_engine::graph::alignment::Kernel;
 use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
@@ -201,7 +201,7 @@ fn a_note_with_a_patch_of_its_own_plays_as_in_a_part_that_has_it() {
         // Released by its key, or by the pedal that holds it past its key.
         let mut events = vec![(100, on(57, 7)), (2500, off(7))];
         if seed % 2 == 1 {
-            let pedal = |on| Kind::Sustain { channel: 0, on };
+            let pedal = |on| Kind::Sustain { to: To::Channel(0), on };
             events.extend([(2000, pedal(true)), (3000, pedal(false))]);
         }
         told += u64::from(compare(
@@ -272,7 +272,7 @@ fn a_part_s_new_patch_asks_for_its_notes_own_anew() {
         let (own, then) = (with(&own, &part), with(&then, &next));
         let at = 700 + random.below(1000);
         let bend = Kind::Bend {
-            channel: 0,
+            to: To::Channel(0),
             position: 0.4,
         };
         let events = [(100, on(57, 7)), (400, bend), (at, exchange(0)), (2500, off(7))];
@@ -398,7 +398,7 @@ fn a_mono_part_s_keys_sound_with_their_own_patches() {
 /// The part's position of a controller.
 const fn moved(controller: Controller, position: f64) -> Kind {
     Kind::Controller {
-        channel: 0,
+        to: To::Channel(0),
         controller,
         position,
     }
@@ -891,7 +891,13 @@ fn a_note_glides_between_the_keys_that_the_notes_own_patches_transpose() {
         part.patch.voice.transpose = value(transpose);
         patch(engine, &part)
     };
-    let pedal = (0, Kind::Portamento { channel: 0, on: true });
+    let pedal = (
+        0,
+        Kind::Portamento {
+            to: To::Channel(0),
+            on: true,
+        },
+    );
     // The key heard in a slot at the engine's last sample, and the one that it goes to.
     let assert_heard = |engine: &Engine, slot: usize, heard: f64, goal: f64| {
         let at = Instant::at(engine.sample() - 1);

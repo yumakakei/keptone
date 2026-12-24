@@ -29,7 +29,7 @@ use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Refusal;
 use keptone_engine::control::{self, Limited, Source};
 use keptone_engine::eg::envelope::Stage;
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::level;
 use keptone_engine::lfo::Lfo;
 use keptone_engine::pieces::Portamento;
@@ -507,11 +507,14 @@ fn a_note_limit_caps_a_part_s_voices() {
 
 #[test]
 fn the_sustain_pedal_holds_the_notes_that_it_catches() {
-    let sustain = |on| Kind::Sustain { channel: 0, on };
+    let sustain = |on| Kind::Sustain { to: To::Channel(0), on };
     let mut part = sensitive();
     part.omni = false;
     let mut engine = prepared(&[("voice.count", Value::Integer(2))], &[part]);
-    let elsewhere = Kind::Sustain { channel: 1, on: false };
+    let elsewhere = Kind::Sustain {
+        to: To::Channel(1),
+        on: false,
+    };
     render(
         &mut engine,
         &[
@@ -764,7 +767,7 @@ fn controllers_the_bend_and_the_tune_reach_the_voices() {
     function.aftertouch.assign.pitch = true;
     let mut engine = prepared(&[], &[part]);
     let controller = |channel, controller, position| Kind::Controller {
-        channel,
+        to: To::Channel(channel),
         controller,
         position,
     };
@@ -777,14 +780,14 @@ fn controllers_the_bend_and_the_tune_reach_the_voices() {
         (
             0,
             Kind::Bend {
-                channel: 0,
+                to: To::Channel(0),
                 position: 0.3,
             },
         ),
         (
             0,
             Kind::Bend {
-                channel: 3,
+                to: To::Channel(3),
                 position: -1.0,
             },
         ),
@@ -1040,16 +1043,16 @@ fn random_events(random: &mut Random, samples: u64) -> Vec<(u64, Kind)> {
                 off(channel, number)
             }
             5 => Kind::Controller {
-                channel,
+                to: To::Channel(channel),
                 controller: controllers[index(random.below(4))],
                 position: random.unit(),
             },
             6 => Kind::Bend {
-                channel,
+                to: To::Channel(channel),
                 position: 2.0 * random.unit() - 1.0,
             },
             7 => Kind::Sustain {
-                channel,
+                to: To::Channel(channel),
                 on: random.below(2) == 0,
             },
             8 if !held.is_empty() => {
@@ -1283,7 +1286,10 @@ fn glides(engine: &mut Engine, slot: usize, (from, to): (f64, f64), start: u64, 
 
 /// The portamento's foot switch on a channel.
 const fn foot(channel: u8, on: bool) -> Kind {
-    Kind::Portamento { channel, on }
+    Kind::Portamento {
+        to: To::Channel(channel),
+        on,
+    }
 }
 
 #[test]
@@ -1360,7 +1366,13 @@ fn under_follow_the_voices_whose_keys_are_up_glide_to_each_new_note() {
     };
     let events = [
         (0, foot(0, true)),
-        (1, Kind::Sustain { channel: 0, on: true }),
+        (
+            1,
+            Kind::Sustain {
+                to: To::Channel(0),
+                on: true,
+            },
+        ),
         (10, on(0, 55, 100.0)),
         (15, pitch),
         (20, off(0, 55)),
@@ -1432,7 +1444,13 @@ fn a_mono_part_plays_its_keys_in_its_first_slot_by_the_legato_s_direction() {
     // in the same slot.
     let mut engine = prepared(&[], &[gliding(false, false, true)]);
     let events = [
-        (0, Kind::Sustain { channel: 0, on: true }),
+        (
+            0,
+            Kind::Sustain {
+                to: To::Channel(0),
+                on: true,
+            },
+        ),
         (10, on(0, 60, 100.0)),
         (100, off(0, 60)),
         (5000, on(0, 64, 100.0)),
@@ -1516,7 +1534,7 @@ fn a_mono_part_keeps_its_lfo_its_pedal_and_its_per_note_pitches() {
         notes: Notes::on(0, key(60)),
         keys: 0.5,
     };
-    let sustain = |on| Kind::Sustain { channel: 0, on };
+    let sustain = |on| Kind::Sustain { to: To::Channel(0), on };
     let events = [
         (2400, pitch),
         (2500, sustain(true)),
@@ -2194,7 +2212,7 @@ fn a_patch_change_carries_the_part_s_parameters_and_function_data() {
     part.patch.voice.lfo.delay = value(30.0);
     let mut patches = [compiled(&engine, &part)];
     let bend = Kind::Bend {
-        channel: 0,
+        to: To::Channel(0),
         position: 1.0,
     };
     let events = [(10, on(0, 60, 100.0)), (20, bend), (1000, patch(0, 0))];
@@ -2568,13 +2586,30 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                 Kind::Controller {
                     controller, position, ..
                 } => Kind::Controller {
-                    channel,
+                    to: To::Channel(channel),
                     controller,
                     position,
                 },
-                Kind::Bend { position, .. } => Kind::Bend { channel, position },
-                Kind::Portamento { on, .. } => Kind::Portamento { channel, on },
-                Kind::Sustain { on, .. } => Kind::Sustain { channel, on },
+                Kind::Bend { position, .. } => Kind::Bend {
+                    to: To::Channel(channel),
+                    position,
+                },
+                Kind::PartVolume { position, .. } => Kind::PartVolume {
+                    to: To::Channel(channel),
+                    position,
+                },
+                Kind::Expression { position, .. } => Kind::Expression {
+                    to: To::Channel(channel),
+                    position,
+                },
+                Kind::Portamento { on, .. } => Kind::Portamento {
+                    to: To::Channel(channel),
+                    on,
+                },
+                Kind::Sustain { on, .. } => Kind::Sustain {
+                    to: To::Channel(channel),
+                    on,
+                },
                 Kind::PerNote { notes, keys } => Kind::PerNote {
                     notes: Notes {
                         channel: Some(channel),

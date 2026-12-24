@@ -71,7 +71,7 @@ use crate::voice::{Bench, Context, Note, RUN, Voice, faded};
 
 mod gain;
 mod slots;
-use gain::OutputGain;
+use gain::{Level, Lines};
 use slots::Slots;
 
 /// One of MIDI's 128 keys.
@@ -98,6 +98,25 @@ impl Controller {
             Self::Foot => 1,
             Self::Breath => 2,
             Self::Aftertouch => 3,
+        }
+    }
+}
+
+/// The parts that an event of a controller reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum To {
+    /// Those that receive a channel, as MIDI's messages do (MATH §13.5).
+    Channel(u8),
+    /// The part of an index, whatever it receives, as a host's parameters do (DESIGN §7.4).
+    Part(usize),
+}
+
+impl To {
+    /// Whether it reaches a part of an index.
+    fn reaches(self, part: usize, compiled: &CompiledPart) -> bool {
+        match self {
+            Self::Channel(channel) => compiled.receives(channel),
+            Self::Part(index) => index == part,
         }
     }
 }
@@ -133,8 +152,8 @@ pub enum Kind {
     },
     /// A controller's position, from 0 at rest to 1 at its far end (§7.1).
     Controller {
-        /// Its channel.
-        channel: u8,
+        /// The parts whose controller it is.
+        to: To,
         /// The controller.
         controller: Controller,
         /// Its position.
@@ -142,23 +161,39 @@ pub enum Kind {
     },
     /// The bend's position, from −1 to 1, 0 at its centre (§2.4).
     Bend {
-        /// Its channel.
-        channel: u8,
+        /// The parts whose bend it is.
+        to: To,
+        /// Its position.
+        position: f64,
+    },
+    /// The volume of parts, from 0 to 1, MIDI's controller 7, whose square scales their
+    /// output (§14).
+    PartVolume {
+        /// The parts.
+        to: To,
+        /// Its position.
+        position: f64,
+    },
+    /// The expression of parts, from 0 to 1, MIDI's controller 11, whose square scales
+    /// their output beside the volume's (§14).
+    Expression {
+        /// The parts.
+        to: To,
         /// Its position.
         position: f64,
     },
     /// The portamento's foot switch pressed or released, MIDI's controller 65
     /// (§7.3), which acts at the key events that come after it.
     Portamento {
-        /// Its channel.
-        channel: u8,
+        /// The parts whose switch it is.
+        to: To,
         /// Whether it is pressed.
         on: bool,
     },
     /// The sustain pedal pressed or released (§4.5).
     Sustain {
-        /// Its channel.
-        channel: u8,
+        /// The parts whose pedal it is.
+        to: To,
         /// Whether it is pressed.
         on: bool,
     },
@@ -240,8 +275,9 @@ impl Kind {
                 slot.named(notes)
             }
             Self::Modulation { part: of, notes } => *of == part && slot.named(notes),
-            Self::Controller { channel, .. } | Self::Bend { channel, .. } => compiled.receives(*channel),
-            Self::Portamento { .. } | Self::Gain { .. } => false,
+            Self::Controller { to, .. } | Self::Bend { to, .. } => to.reaches(part, compiled),
+            // The gains act after the filters, where no residual reaches.
+            Self::Portamento { .. } | Self::Gain { .. } | Self::PartVolume { .. } | Self::Expression { .. } => false,
             Self::NoteOn { .. }
             | Self::NoteOff { .. }
             | Self::Choke { .. }
@@ -265,7 +301,8 @@ pub struct Event {
 }
 
 /// The notes that an event names (MATH §13.2): those of a channel, of a key and of an
-/// identifier, each where it gives one; every note where it gives none.
+/// identifier, each where it gives one; every note where it gives none; or of these those
+/// alone whose keys are down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Notes {
     /// Their channel.
@@ -274,6 +311,10 @@ pub struct Notes {
     pub key: Option<Key>,
     /// Their identifier.
     pub id: Option<u64>,
+    /// Whether they are those alone whose keys are down, as a message of an MPE zone's
+    /// member channel means them (DESIGN §7.5): not one that has been released, though the
+    /// pedal holds it or its release sounds.
+    pub down: bool,
 }
 
 impl Notes {
@@ -282,6 +323,7 @@ impl Notes {
         channel: None,
         key: None,
         id: None,
+        down: false,
     };
 
     /// Those of a channel and a key, as MIDI names a note.
@@ -290,7 +332,7 @@ impl Notes {
         Self {
             channel: Some(channel),
             key: Some(key),
-            id: None,
+            ..Self::ALL
         }
     }
 }
@@ -394,7 +436,8 @@ pub struct Played {
 }
 
 impl Played {
-    /// Whether an event names this note: whether it has all of what the event gives.
+    /// Whether an event names this note, its key down or not: whether it has all of what the
+    /// event gives.
     #[must_use]
     pub fn named(&self, notes: &Notes) -> bool {
         notes.channel.is_none_or(|channel| channel == self.channel)
@@ -754,7 +797,7 @@ impl Slot {
     /// Whether its voice plays a note, until it ends and no other part takes it, that an
     /// event names.
     fn named(&self, notes: &Notes) -> bool {
-        self.playing() && self.note.is_some_and(|note| note.named(notes))
+        self.playing() && (self.down || !notes.down) && self.note.is_some_and(|note| note.named(notes))
     }
 
     /// Its voice's feedback states below a threshold set to 0 after a sample's output
@@ -1142,9 +1185,10 @@ impl Residuals {
     }
 }
 
-/// The output with a part's host sample added at `output.gain` (MATH §14).
-fn mixed(output: Option<f64>, gain: f64, part: f64) -> f64 {
-    finite(output.unwrap_or(0.0) + finite(gain * part))
+/// The output with a part's host sample added at `output.gain` and at the part's own level
+/// (MATH §14).
+fn mixed(output: Option<f64>, (gain, level): (f64, f64), part: f64) -> f64 {
+    finite(output.unwrap_or(0.0) + finite(finite(gain * part) * level))
 }
 
 /// The place of a sample in a ring of so many, none in one of none.
@@ -1176,6 +1220,8 @@ struct PartState {
     mono: Mono,
     /// Its output's filters.
     output: Output,
+    /// Its volume and its expression, which scale what they give.
+    level: Level,
     /// Its voices' sums at the last sₒᵤₜ + 1 instants, each at its sample modulo
     /// their count, under no kernel, whose voices are evaluated at each sample's
     /// instant; none under one, whose voices are evaluated at the output's.
@@ -1196,6 +1242,7 @@ impl PartState {
             slots,
             mono,
             output,
+            level,
             sums,
             residuals,
             jets,
@@ -1208,6 +1255,7 @@ impl PartState {
         output.equaliser.zero();
         output.decimators.reset();
         output.silent = 0.0;
+        level.reset();
         sums.fill(Sum::NONE);
         residuals.values.fill(0.0);
         residuals.until = None;
@@ -1452,7 +1500,7 @@ pub struct Engine {
     /// The master tune in octaves (MATH §2.4).
     master_tune: f64,
     /// The output's gain (MATH §14).
-    gain: OutputGain,
+    gain: Lines,
     /// How many voices sound, as the pool of MATH §13.1 counts them.
     pool: usize,
     /// The order of the notes that have started and the keys that have been
@@ -1508,6 +1556,7 @@ impl Engine {
             0
         };
         let length = ring(&design, reach)?;
+        let movement = finite(configuration.control_glide_s * configuration.host_rate);
         let entries = zeros(reach.checked_mul(2).ok_or(Refusal::Memory)?, [0.0; 3])?;
         let mut built = Vec::new();
         built
@@ -1538,6 +1587,7 @@ impl Engine {
                 slots,
                 mono,
                 output,
+                level: Level::new(movement, design.latency()).ok_or(Refusal::Memory)?,
                 sums: zeros(held, Sum::NONE)?,
                 residuals: Residuals {
                     values: zeros(length, 0.0)?,
@@ -1548,7 +1598,7 @@ impl Engine {
         }
         let bench = Bench::new(configuration.operators).ok_or(Refusal::Memory)?;
         let glide = finite(configuration.level_glide_s * configuration.host_rate);
-        let gain = OutputGain::new(configuration.output_gain, glide, design.latency()).ok_or(Refusal::Memory)?;
+        let gain = Lines::new(configuration.output_gain, glide, design.latency()).ok_or(Refusal::Memory)?;
         Ok(Self {
             shared: Shared {
                 tuning: Tuning::equal(configuration.a4_hz),
@@ -1987,13 +2037,13 @@ impl Engine {
             Kind::NoteOff { ref notes } => self.release_notes(notes, at, caller),
             Kind::Choke { ref notes } => self.choke_notes(notes, at, caller),
             Kind::Controller {
-                channel,
+                to,
                 controller,
                 position,
             } => {
-                for part in &mut self.parts {
+                for (index, part) in self.parts.iter_mut().enumerate() {
                     let PartState { controls, slots, .. } = part;
-                    if controls.compiled.receives(channel)
+                    if to.reaches(index, &controls.compiled)
                         && let Some(held) = controls.positions.get_mut(controller.index())
                     {
                         *held = position;
@@ -2002,24 +2052,32 @@ impl Engine {
                     }
                 }
             }
-            Kind::Bend { channel, position } => {
-                for part in &mut self.parts {
-                    if part.controls.compiled.receives(channel) {
-                        part.controls.position = position;
-                        part.controls.settle();
-                    }
+            Kind::Bend { to, position } => {
+                for part in self.reached(to) {
+                    part.controls.position = position;
+                    part.controls.settle();
                 }
             }
-            Kind::Portamento { channel, on } => {
-                for part in &mut self.parts {
-                    if part.controls.compiled.receives(channel) {
-                        part.controls.foot = on;
-                    }
+            Kind::PartVolume { to, position } => {
+                let host = self.host;
+                for part in self.reached(to) {
+                    part.level.volume.set(host, position);
                 }
             }
-            Kind::Sustain { channel, on } => {
+            Kind::Expression { to, position } => {
+                let host = self.host;
+                for part in self.reached(to) {
+                    part.level.expression.set(host, position);
+                }
+            }
+            Kind::Portamento { to, on } => {
+                for part in self.reached(to) {
+                    part.controls.foot = on;
+                }
+            }
+            Kind::Sustain { to, on } => {
                 for part in 0..self.parts.len() {
-                    if self.parts[part].controls.compiled.receives(channel) {
+                    if to.reaches(part, &self.parts[part].controls.compiled) {
                         self.sustain(part, on, at);
                     }
                 }
@@ -2047,6 +2105,15 @@ impl Engine {
             Kind::Tuning => self.retune(at, caller),
             Kind::Patch { part, index } => self.exchange(part, index, patches, at, caller),
         }
+    }
+
+    /// The parts that an event of a controller reaches.
+    fn reached(&mut self, to: To) -> impl Iterator<Item = &mut PartState> {
+        self.parts
+            .iter_mut()
+            .enumerate()
+            .filter(move |(index, part)| to.reaches(*index, &part.controls.compiled))
+            .map(|(_, part)| part)
     }
 
     /// A note's start at an instant in each part that takes it (MATH §13.2, §13.5) and in
@@ -2824,7 +2891,8 @@ impl Engine {
             let mut now = Sum::NONE;
             slots.each(|_, slot| now.add(slot.give(at, evaluated, &context)));
             if let Some(given) = part.give(now, at, *delay, *idle) {
-                output = Some(mixed(output, gain.at(host.saturating_sub(*latency)), given));
+                let instant = host.saturating_sub(*latency);
+                output = Some(mixed(output, (gain.at(instant), part.level.at(instant)), given));
             }
         }
         output
@@ -2879,7 +2947,8 @@ impl Engine {
                 slot.rest(configuration.flush_below)
             });
             if let Some(given) = part.give(now, at, *delay, *idle) {
-                output = Some(mixed(output, gain.at(host.saturating_sub(*latency)), given));
+                let instant = host.saturating_sub(*latency);
+                output = Some(mixed(output, (gain.at(instant), part.level.at(instant)), given));
             }
         }
         if ended {

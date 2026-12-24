@@ -139,6 +139,12 @@ Status tags:
 | RUST-ASM | The Rust Reference, *Inline assembly*. https://doc.rust-lang.org/reference/inline-assembly.html ; *Stabilizing naked functions* (Rust 1.88). https://blog.rust-lang.org/2025/07/03/stabilizing-naked-functions | spec | The assembly policy (DESIGN §10). |
 | CARGO-FUZZ | *Rust Fuzz Book* / cargo-fuzz (libFuzzer; nightly toolchain). https://rust-fuzz.github.io/book/ | method | Coverage-guided fuzzing of the parsers and the processor, in a crate outside the workspace. |
 
+## 6b. MIDI (MATH §7.1, §14)
+
+| Key | Source | Status | What is taken |
+| --- | --- | --- | --- |
+| MIDI-CC-PROFILE | Association of Musical Electronics Industry and The MIDI Association, *MIDI-CI Profile: Default Control Change Mapping*, M2-113-UM, version 1.0 (26 November 2020). https://amei-music.github.io/midi2.0-docs/amei-pdf/M2-113-UM_1-0_Default_Control_Change_Mapping_Profile.pdf | spec | The recommended response to channel volume and expression, controllers 7 and 11: a gain of 40 log₁₀ of each one's share of 127, in decibels, the two added (its Appendix B.3 and B.5). |
+
 ## 6a. Rendering, GPU and editor design (DESIGN §8, UI.md)
 
 | Key | Source | Status | What is taken |

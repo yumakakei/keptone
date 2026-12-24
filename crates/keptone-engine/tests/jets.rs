@@ -43,7 +43,7 @@ use keptone_engine::configuration::{Configuration, Normalization, RateKey, Scali
 use keptone_engine::control::{Limited, Source, bias, controllers, lowering_jet};
 use keptone_engine::eg::envelope::{self, Corner, Cut, Envelope, Stage};
 use keptone_engine::eg::{KNEE, attack_slopes, end_level, rate, speed};
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::feedback::{beta, kappa, lag, substeps};
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::{Plan, Room};
@@ -4007,14 +4007,14 @@ fn an_engine_adds_the_residuals_of_the_events_that_move_the_pitch() {
         (
             900,
             Kind::Bend {
-                channel: 0,
+                to: To::Channel(0),
                 position: 0.3,
             },
         ),
         (
             1000,
             Kind::Controller {
-                channel: 0,
+                to: To::Channel(0),
                 controller: Controller::Wheel,
                 position: 0.1,
             },

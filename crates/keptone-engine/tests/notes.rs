@@ -17,7 +17,7 @@
 mod common;
 
 use common::Random;
-use keptone_engine::engine::{Ended, Engine, Event, Key, Kind, Notes, Played};
+use keptone_engine::engine::{Ended, Engine, Event, Key, Kind, Notes, Played, To};
 use keptone_engine::voice::Voice;
 use keptone_model::function::Polyphony;
 use keptone_model::part::{NoteLimit, Part};
@@ -167,6 +167,7 @@ fn an_event_reaches_the_notes_that_have_all_that_it_names() {
                         channel,
                         key: number.map(key),
                         id,
+                        down: false,
                     };
                     let events = [
                         Kind::NoteOff { notes: named },
@@ -201,12 +202,56 @@ fn an_event_reaches_the_notes_that_have_all_that_it_names() {
 }
 
 #[test]
+fn an_event_of_the_keys_that_are_down_passes_over_the_others() {
+    // Three notes of one channel and key, which their identifiers tell apart: one that is
+    // held, one whose key has come up under the pedal and one that is released.
+    let to = To::Channel(0);
+    let mut engine = prepared(&[], &[part(40.0)]);
+    let released = |id| Kind::NoteOff {
+        notes: Notes {
+            id: Some(id),
+            ..Notes::ALL
+        },
+    };
+    let events = [
+        (0, on(0, 60, 100.0, Some(1))),
+        (0, on(0, 60, 100.0, Some(2))),
+        (0, on(0, 60, 100.0, Some(3))),
+        (10, released(3)),
+        (20, Kind::Sustain { to, on: true }),
+        (30, released(2)),
+    ];
+    play(&mut engine, &events, 40, || 7);
+    assert!((0..3).all(|slot| plays(&engine, slot)));
+    assert!([0, 1].iter().all(|&slot| voice(&engine, slot).held()) && !voice(&engine, 2).held());
+    for (down, reached) in [(false, [true; 3]), (true, [true, false, false])] {
+        let notes = Notes {
+            channel: Some(0),
+            down,
+            ..Notes::ALL
+        };
+        let mut pitched = engine.clone();
+        play(&mut pitched, &[(40, Kind::PerNote { notes, keys: 2.0 })], 1, || 1);
+        let mut choked = engine.clone();
+        play(&mut choked, &[(40, Kind::Choke { notes })], 1, || 1);
+        for (slot, reached) in reached.into_iter().enumerate() {
+            let per_note = voice(&pitched, slot).note().map(|note| note.per_note);
+            assert_eq!(per_note, Some(if reached { 2.0 } else { 0.0 }), "{down}, {slot}");
+            assert_eq!(choked.fading(0, slot), reached, "{down}, {slot}");
+        }
+    }
+}
+
+#[test]
 fn a_choked_note_fades_out_and_ends() {
     // Its voice's output, whatever its key does, times a factor that falls linearly to 0
     // over `param.level_glide_s`, 100 samples here, from the choke on; the pool counts it
     // no longer from there, and its end is reported where the factor is 0.
     let glide = 100.0 / RATE;
-    let pedal = Kind::Sustain { channel: 0, on: true };
+    let pedal = Kind::Sustain {
+        to: To::Channel(0),
+        on: true,
+    };
     let ways = [
         ("held", vec![]),
         ("released", vec![(300, off(60))]),
@@ -517,6 +562,7 @@ fn every_note_of_random_input_ends_once_where_its_voices_leave_it() {
                 channel: (random.below(3) > 0).then_some(channel),
                 key: (random.below(3) > 0).then(|| key(number)),
                 id,
+                ..Notes::ALL
             };
             events.push((
                 at,
@@ -530,7 +576,7 @@ fn every_note_of_random_input_ends_once_where_its_voices_leave_it() {
                     6 | 7 => Kind::NoteOff { notes: named },
                     8 => Kind::Choke { notes: named },
                     _ => Kind::Sustain {
-                        channel,
+                        to: To::Channel(channel),
                         on: random.below(2) == 0,
                     },
                 },
@@ -717,6 +763,7 @@ fn every_note_of_a_mono_part_ends_once_as_the_model_has_it() {
                     channel: (random.below(4) > 0).then_some(channel),
                     key: (random.below(4) > 0).then(|| key(number)),
                     id: id.filter(|_| random.below(2) == 0),
+                    ..Notes::ALL
                 };
                 now.push((
                     n,

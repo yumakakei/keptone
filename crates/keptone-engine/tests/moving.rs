@@ -6,26 +6,29 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The output's gain while the output sounds (docs/MATH.md §14, §17): `output.gain`, which a
-//! change moves in a line over `param.level_glide_s`, each host sample of the output taking the
-//! gain of the instant that it stands for, against that line times the output at a gain of 1,
-//! at every latency, however the changes and the blocks fall, through a silence and after a
-//! reset.
+//! The gains of the output while it sounds (docs/MATH.md §14, §17): `output.gain`, which a
+//! change moves in a line over `param.level_glide_s`, and each part's volume and expression,
+//! which move as its other controllers do (§7.1), each host sample of the output taking the
+//! gains of the instant that it stands for, against those lines times the outputs at a gain
+//! of 1, at every latency, however the changes and the blocks fall, through a silence and
+//! after a reset.
 
 mod common;
 
 use common::Random;
 use common::roundings::between_renders;
-use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
+use keptone_engine::configuration::Configuration;
+use keptone_engine::engine::{Engine, Event, Key, Kind, Notes, To};
 use keptone_math::MinMax;
+use keptone_model::dx7ii::Index;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 
 /// The host's rate.
 const RATE: f64 = 48_000.0;
 
-/// An engine of VOICE INIT for some changes of its settings.
-fn prepared(changes: &[(&str, Value)]) -> Engine {
+/// The settings with some changes.
+fn settings_with(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
     for &(name, value) in changes {
         assert!(
@@ -33,13 +36,23 @@ fn prepared(changes: &[(&str, Value)]) -> Engine {
             "{name}"
         );
     }
-    Engine::new(&settings, RATE, &[Part::initial(true)]).expect("an engine")
+    settings
+}
+
+/// An engine of VOICE INIT for some changes of its settings.
+fn prepared(changes: &[(&str, Value)]) -> Engine {
+    Engine::new(&settings_with(changes), RATE, &[Part::initial(true)]).expect("an engine")
 }
 
 /// A note's start.
 fn on(number: u8) -> Kind {
+    on_channel(0, number)
+}
+
+/// A note's start on a channel.
+fn on_channel(channel: u8, number: u8) -> Kind {
     Kind::NoteOn {
-        channel: 0,
+        channel,
         key: Key::new(number).expect("a key"),
         velocity: 100.0,
         id: None,
@@ -175,6 +188,79 @@ fn the_output_s_gain_goes_along_its_lines() {
         for (given, one) in again.into_iter().zip(ones) {
             let within = f64::EPSILON * one.abs() + bound * last.abs().at_least(1.0);
             assert!((given - last * one).abs() <= within, "{settings:?}: {given:e}, {one:e}");
+        }
+    }
+}
+
+#[test]
+fn a_part_s_volume_and_expression_scale_its_output() {
+    // Two parts, each on a channel of its own, whose volumes and expressions are moved by
+    // their channels and by the parts' own indices, against each part's output alone at a
+    // volume of 1, scaled by the square of the product of its two. The lines' length is
+    // the configuration's, which the engine refuses above 0 until every controller moves so.
+    let parts = [0, 1].map(|channel| {
+        let mut part = Part::initial(true);
+        (part.omni, part.channel) = (false, Index::new(channel).expect("a channel"));
+        part
+    });
+    let mut random = Random(0x6C65_7665_6C73);
+    let windowed = [("resample.filter", Value::Choice(1))];
+    for (changes, glide) in [(&[][..], 0.0), (&[], 0.0101), (&windowed, 0.002)] {
+        let mut configuration = Configuration::new(&settings_with(changes), RATE).expect("a configuration");
+        configuration.control_glide_s = glide;
+        let mut engine = Engine::prepared(configuration, &parts).expect("an engine");
+        let samples = 9000;
+        let notes = [0, 1].map(|channel| (100 + 700 * u64::from(channel), on_channel(channel, 60 + 7 * channel)));
+        let alone = [0, 1].map(|part| render(&mut engine.clone(), &notes[part..=part], samples, &mut random));
+        // Each part's volume, then its expression.
+        let moves = [(); 2].map(|()| [(); 2].map(|()| drawn(&mut random, samples)));
+        let mut events: Vec<(u64, Kind)> = notes.to_vec();
+        for (part, moves) in moves.iter().enumerate() {
+            for (which, moves) in moves.iter().enumerate() {
+                events.extend(moves.iter().map(|&(at, position)| {
+                    let to = if at % 2 == 0 {
+                        To::Part(part)
+                    } else {
+                        To::Channel(u8::try_from(part).expect("a channel"))
+                    };
+                    let kind = if which == 0 {
+                        Kind::PartVolume { to, position }
+                    } else {
+                        Kind::Expression { to, position }
+                    };
+                    (at, kind)
+                }));
+            }
+        }
+        events.sort_by_key(|&(at, _)| at);
+        let latency = engine.latency();
+        let bound = between_renders(&parts, engine.configuration(), samples);
+        let positions = moves.map(|moves| moves.map(|moves| lines(1.0, &moves, glide * RATE, samples)));
+        let given = render(&mut engine, &events, samples, &mut random);
+        for (n, &given) in (0..samples).zip(&given) {
+            let instant = usize::try_from(n.saturating_sub(latency)).expect("a short render");
+            let n = usize::try_from(n).expect("a short render");
+            let (mut expected, mut within) = (0.0, 0.0);
+            for ([volumes, expressions], alone) in positions.iter().zip(&alone) {
+                let position = volumes[instant] * expressions[instant];
+                let level = position * position;
+                expected += level * alone[n];
+                within += 16.0 * f64::EPSILON * 16.0 * alone[n].abs() + bound * level.at_least(1.0);
+            }
+            assert!(
+                (given - expected).abs() <= within,
+                "{changes:?}, {glide} s, sample {n}: {given:e}, not {expected:e}"
+            );
+        }
+        assert!(alone.iter().flatten().any(|output| output.abs() > 0.1));
+        // A reset puts both back at 1, as it does every controller.
+        engine.reset();
+        let again = render(&mut engine, &notes[..1], 1000, &mut random);
+        for (given, expected) in again.iter().zip(&alone[0]) {
+            assert!(
+                (given - expected).abs() <= bound,
+                "{changes:?}: {given:e}, not {expected:e}"
+            );
         }
     }
 }

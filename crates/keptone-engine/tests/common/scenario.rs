@@ -10,7 +10,7 @@
 //! scripts write (docs/MATH.md §16): the numbers, the events and the parts that their
 //! lines give, and the settings of point samples.
 
-use keptone_engine::engine::{Controller, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Key, Kind, Notes, To};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Mode, Value as Parameter, Wave};
@@ -57,7 +57,7 @@ pub fn kind(name: &str, x: &[f64]) -> Kind {
             notes: Notes::on(0, key_of(x[0])),
         },
         "wheel" | "breath" | "aftertouch" => Kind::Controller {
-            channel: 0,
+            to: To::Channel(0),
             controller: match name {
                 "wheel" => Controller::Wheel,
                 "breath" => Controller::Breath,
@@ -66,7 +66,7 @@ pub fn kind(name: &str, x: &[f64]) -> Kind {
             position: x[0],
         },
         "bend" => Kind::Bend {
-            channel: 0,
+            to: To::Channel(0),
             position: x[0],
         },
         "per-note" => Kind::PerNote {
@@ -75,7 +75,7 @@ pub fn kind(name: &str, x: &[f64]) -> Kind {
         },
         "tune" => Kind::MasterTune { cents: x[0] },
         "foot" => Kind::Portamento {
-            channel: 0,
+            to: To::Channel(0),
             on: x[0] != 0.0,
         },
         _ => panic!("an event of no kind: {name}"),

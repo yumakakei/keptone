@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use common::beside::{Beside, Input, assert_one_signal};
 use common::{Host, Random, drawn_with, near, scales, sounding_part};
 use keptone_engine::compile::CompiledPart;
-use keptone_engine::engine::{Engine, Event, Key, Kind, Notes, Player};
+use keptone_engine::engine::{Engine, Event, Key, Kind, Notes, Player, To};
 use keptone_engine::pieces::Portamento;
 use keptone_engine::portamento::{Glissando, speed};
 use keptone_engine::time::Instant;
@@ -310,7 +310,13 @@ fn gliding(random: &mut Random, mut part: Part) -> Part {
 /// releases, the bend, the pedals and the notes' own pitches, whose offset by `keys` each
 /// of them takes from its start.
 fn notes(random: &mut Random, samples: u64, spread: i64) -> Vec<(u64, Kind)> {
-    let mut events = vec![(0, Kind::Portamento { channel: 0, on: true })];
+    let mut events = vec![(
+        0,
+        Kind::Portamento {
+            to: To::Channel(0),
+            on: true,
+        },
+    )];
     let mut at = 50;
     let mut held: Vec<u8> = Vec::new();
     while at < samples {
@@ -323,15 +329,15 @@ fn notes(random: &mut Random, samples: u64, spread: i64) -> Vec<(u64, Kind)> {
             }
             5 | 6 if !held.is_empty() => off(held.swap_remove(random.index(held.len()))),
             7 => Kind::Bend {
-                channel: 0,
+                to: To::Channel(0),
                 position: random.unit().mul_add(2.0, -1.0),
             },
             8 => Kind::Sustain {
-                channel: 0,
+                to: To::Channel(0),
                 on: random.one_in(2),
             },
             _ => Kind::Portamento {
-                channel: 0,
+                to: To::Channel(0),
                 on: random.one_in(4),
             },
         };
@@ -772,7 +778,13 @@ impl Steps {
             [&self.part, other].map(|part| prepared_at(self.rate, &settings, core::slice::from_ref(part)));
         let tuned = [
             (0, Kind::Tuning),
-            (0, Kind::Portamento { channel: 0, on: true }),
+            (
+                0,
+                Kind::Portamento {
+                    to: To::Channel(0),
+                    on: true,
+                },
+            ),
             (0, on(self.keys[0])),
             (Self::START, on(self.keys[1])),
         ];
@@ -893,7 +905,13 @@ fn a_glissando_turned_off_and_on_goes_on_from_the_pitch_that_sounds() {
         let mut host = Host::tuned(vec![tuning]);
         let start = [
             (0, Kind::Tuning),
-            (0, Kind::Portamento { channel: 0, on: true }),
+            (
+                0,
+                Kind::Portamento {
+                    to: To::Channel(0),
+                    on: true,
+                },
+            ),
             (0, on(from)),
             (100, on(to)),
         ];
@@ -1154,7 +1172,13 @@ fn drawn_voices_in_drawn_tunings_agree_steady_and_walked() {
         let mut walked = engine.clone();
         walked.walk();
         let mut events = retunings(&mut random, SAMPLES);
-        events.extend([(0, Kind::Portamento { channel: 0, on: true })]);
+        events.extend([(
+            0,
+            Kind::Portamento {
+                to: To::Channel(0),
+                on: true,
+            },
+        )]);
         events.extend(scales::events(&mut random, SAMPLES, 2));
         let tunings: Vec<Tuning> = (0..4).map(|_| drawn_tuning(&mut random, false)).collect();
         let compiled = [1, 2].map(|part| CompiledPart::new(&parts[part], engine.configuration()));

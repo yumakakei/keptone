@@ -30,7 +30,7 @@ use common::roundings::between_voices;
 use common::scenario::value;
 use common::{Random, scales};
 use keptone_engine::compile::CompiledPart;
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::lfo::frequency;
 use keptone_engine::time::Instant;
 use keptone_engine::{peg, portamento};
@@ -458,7 +458,10 @@ fn a_glissando_may_step_at_a_sample_s_instant() {
         operator.envelope.rates = [value(60.0), value(25.0), value(20.0), value(50.0)];
         operator.envelope.levels = [value(99.0), value(40.0), value(20.0), value(0.0)];
     }
-    let pedal = Kind::Portamento { channel: 0, on: true };
+    let pedal = Kind::Portamento {
+        to: To::Channel(0),
+        on: true,
+    };
     let settings = [("engine.oversampling", Value::Integer(1))];
     for (samples, from, to) in [(512.0, 40, 52), (1024.0, 76, 70)] {
         let events = [(0, pedal), struck(0, from), struck(300, to)];
@@ -515,7 +518,10 @@ fn a_stretch_follows_the_rates_key() {
                 let mut part = moving(rates, feedback);
                 part.function.portamento_time = value(70.0);
                 part.function.glissando = glissando;
-                let pedal = Kind::Portamento { channel: 0, on: true };
+                let pedal = Kind::Portamento {
+                    to: To::Channel(0),
+                    on: true,
+                };
                 let events = [(0, pedal), struck(0, 40), struck(500, 76)];
                 let total = played(&settings, 48_000.0, &part, &events, long(5000));
                 // Under the exponential law a glide is walked.
@@ -701,7 +707,7 @@ fn a_bias_beyond_its_room_gives_the_wave_a_part() {
     let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), 6000, 1);
     let first = [
         Kind::Controller {
-            channel: 0,
+            to: To::Channel(0),
             controller: Controller::Breath,
             position: -0.5,
         },
@@ -794,7 +800,7 @@ fn a_rise_s_corners_are_walked() {
         let samples = 5000;
         let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), samples, 1);
         let controller = |controller: Controller, position: f64| Kind::Controller {
-            channel: 0,
+            to: To::Channel(0),
             controller,
             position,
         };
@@ -883,9 +889,12 @@ fn an_event_ends_the_stretches_of_the_voices_that_it_changes_alone() {
         render(&mut engine, &[kind]);
         steady(&engine)
     };
-    let bend = |channel: u8, position: f64| Kind::Bend { channel, position };
+    let bend = |channel: u8, position: f64| Kind::Bend {
+        to: To::Channel(channel),
+        position,
+    };
     let wheel = |channel: u8, position: f64| Kind::Controller {
-        channel,
+        to: To::Channel(channel),
         controller: Controller::Wheel,
         position,
     };
@@ -901,6 +910,7 @@ fn an_event_ends_the_stretches_of_the_voices_that_it_changes_alone() {
         controller,
         position: 0.5,
     };
+    let to = To::Channel(0);
     for (kind, expected) in [
         // What changes one voice.
         (per_note(None), [true, false, true]),
@@ -926,13 +936,16 @@ fn an_event_ends_the_stretches_of_the_voices_that_it_changes_alone() {
         (Kind::MasterTune { cents: 10.0 }, [false; 3]),
         // What changes none: a channel that no part receives, a position that a
         // controller has already, one of a controller that is assigned to nothing, a
-        // pedal and a foot switch, and a note that no voice plays.
+        // pedal and a foot switch, what scales a part's output, and a note that no voice
+        // plays.
         (own(Controller::Breath), [true; 3]),
         (bend(5, 0.5), [true; 3]),
         (bend(0, 0.0), [true; 3]),
         (wheel(0, 0.0), [true; 3]),
-        (Kind::Sustain { channel: 0, on: true }, [true; 3]),
-        (Kind::Portamento { channel: 0, on: true }, [true; 3]),
+        (Kind::Sustain { to, on: true }, [true; 3]),
+        (Kind::Portamento { to, on: true }, [true; 3]),
+        (Kind::PartVolume { to, position: 0.5 }, [true; 3]),
+        (Kind::Expression { to, position: 0.5 }, [true; 3]),
         (per_note(Some(3)), [true; 3]),
     ] {
         assert_eq!(left(kind), expected, "{kind:?}");

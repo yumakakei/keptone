@@ -28,7 +28,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use keptone_engine::compile::{CompiledPart, CompiledPatch};
 use keptone_engine::eg::envelope::{Cut, OffsetRamp};
-use keptone_engine::engine::{Controller, Ended, Engine, Event, Key, Kind, Notes, Own, Played, Player};
+use keptone_engine::engine::{Controller, Ended, Engine, Event, Key, Kind, Notes, Own, Played, Player, To};
 use keptone_engine::jet::Jet;
 use keptone_engine::peg;
 use keptone_engine::time::Instant;
@@ -562,7 +562,8 @@ pub fn key(random: &mut Random) -> Key {
 /// draws them: notes on two channels and their releases, the four
 /// controllers, the bend, the sustain pedal, the portamento's foot switch,
 /// per-note pitches, the master tune and new compiled patches, about one
-/// event every 30 samples.
+/// event every 30 samples; and now and then what notes have of their own, the
+/// output's gain, A4, and a part's volume and expression.
 pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: usize) -> Vec<(u64, Kind)> {
     let mut events = Vec::new();
     for at in 0..samples {
@@ -581,16 +582,16 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
                 notes: Notes::on(channel, key(random)),
             },
             5 => Kind::Controller {
-                channel,
+                to: To::Channel(channel),
                 controller: CONTROLLERS[random.index(4)],
                 position: random.wild(1.0),
             },
             6 => Kind::Bend {
-                channel,
+                to: To::Channel(channel),
                 position: random.wild(1.0),
             },
             7 => Kind::Sustain {
-                channel,
+                to: To::Channel(channel),
                 on: random.one_in(2),
             },
             8 => Kind::PerNote {
@@ -598,7 +599,7 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
                 keys: random.wild(12.0),
             },
             9 => Kind::Portamento {
-                channel,
+                to: To::Channel(channel),
                 on: random.one_in(2),
             },
             10 | 11 => Kind::Patch {
@@ -611,9 +612,17 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
         };
         events.push((at, kind));
     }
-    // What the notes have of their own, from a stream of its own, which leaves what the
-    // others draw as it is.
-    let mut own = Random(random.0 ^ 0x006E_6F74_6573_206F);
+    // From streams of their own, which leave what the others draw as it is.
+    events.extend(drawn_touches(Random(random.0 ^ 0x006E_6F74_6573_206F), samples));
+    events.extend(drawn_gains(Random(random.0 ^ 0x0073_6574_7469_6E67), samples, parts));
+    events.sort_by_key(|&(at, _)| at);
+    events
+}
+
+/// What notes have of their own over so many samples, a position of a controller or a
+/// volume about every 60 samples.
+fn drawn_touches(mut own: Random, samples: u64) -> Vec<(u64, Kind)> {
+    let mut events = Vec::new();
     for at in 0..samples {
         if !own.one_in(60) {
             continue;
@@ -622,6 +631,7 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
             channel: own.one_in(2).then(|| u8::from(own.one_in(2))),
             key: own.one_in(3).then(|| key(&mut own)),
             id: None,
+            ..Notes::ALL
         };
         let kind = if own.one_in(3) {
             Kind::Volume {
@@ -637,8 +647,13 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
         };
         events.push((at, kind));
     }
-    // And the settings that move while notes sound.
-    let mut moving = Random(random.0 ^ 0x0073_6574_7469_6E67);
+    events
+}
+
+/// What moves the whole output or a part's while notes sound, over so many samples: the
+/// output's gain, A4, and a part's volume and expression, by its channel or its index.
+fn drawn_gains(mut moving: Random, samples: u64, parts: usize) -> Vec<(u64, Kind)> {
+    let mut events = Vec::new();
     for at in 0..samples {
         if moving.one_in(400) {
             events.push((
@@ -650,8 +665,23 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
                 },
             ));
         }
+        if moving.one_in(400) {
+            let to = if moving.one_in(2) {
+                To::Channel(u8::from(moving.one_in(2)))
+            } else {
+                To::Part(moving.index(parts))
+            };
+            let position = moving.wild(1.0);
+            events.push((
+                at,
+                if moving.one_in(2) {
+                    Kind::PartVolume { to, position }
+                } else {
+                    Kind::Expression { to, position }
+                },
+            ));
+        }
     }
-    events.sort_by_key(|&(at, _)| at);
     events
 }
 

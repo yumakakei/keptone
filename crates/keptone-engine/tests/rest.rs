@@ -28,7 +28,7 @@ use common::roundings::{assert_renders, between_renders, differ};
 use common::{Drawn, Random, drawn, says_the_same, scales, state};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
-use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::graph::alignment::Kernel;
 use keptone_math::MinMax;
 use keptone_model::function::Polyphony;
@@ -276,24 +276,36 @@ fn out_of_silences() -> (Vec<(u64, Kind)>, Vec<u64>, u64) {
             events.push((
                 quiet + 3000,
                 Kind::Bend {
-                    channel: 0,
+                    to: To::Channel(0),
                     position: 0.3,
                 },
             ));
             events.push((
                 quiet + 3500,
                 Kind::Controller {
-                    channel: 0,
+                    to: To::Channel(0),
                     controller: Controller::Wheel,
                     position: 0.4,
                 },
             ));
-            events.push((quiet + 3501, Kind::Sustain { channel: 0, on: true }));
-            events.push((quiet + 3502, Kind::Sustain { channel: 0, on: false }));
+            events.push((
+                quiet + 3501,
+                Kind::Sustain {
+                    to: To::Channel(0),
+                    on: true,
+                },
+            ));
+            events.push((
+                quiet + 3502,
+                Kind::Sustain {
+                    to: To::Channel(0),
+                    on: false,
+                },
+            ));
             events.push((
                 quiet + 3503,
                 Kind::Portamento {
-                    channel: 0,
+                    to: To::Channel(0),
                     on: gap < 20_000,
                 },
             ));
@@ -482,12 +494,12 @@ fn a_slot_is_awake_while_its_voice_has_something_to_do() {
     assert_eq!(step(&mut engine, &[on(0, 64), on(1, 67)], 1).0, [2, 1, 0]);
     let moves = [
         Kind::Bend {
-            channel: 0,
+            to: To::Channel(0),
             position: 0.5,
         },
         Kind::MasterTune { cents: 5.0 },
         Kind::Controller {
-            channel: 1,
+            to: To::Channel(1),
             controller: Controller::Wheel,
             position: 1.0,
         },
@@ -723,20 +735,32 @@ fn under_the_hands() -> Vec<(u64, Kind)> {
     vec![
         (2, on(0, 50)),
         (40, on(1, 60)),
-        (90, Kind::Portamento { channel: 0, on: true }),
-        (100, Kind::Sustain { channel: 0, on: true }),
+        (
+            90,
+            Kind::Portamento {
+                to: To::Channel(0),
+                on: true,
+            },
+        ),
+        (
+            100,
+            Kind::Sustain {
+                to: To::Channel(0),
+                on: true,
+            },
+        ),
         (120, off(0, 50)),
         (
             150,
             Kind::Bend {
-                channel: 0,
+                to: To::Channel(0),
                 position: -0.7,
             },
         ),
         (
             160,
             Kind::Controller {
-                channel: 1,
+                to: To::Channel(1),
                 controller: Controller::Wheel,
                 position: 0.9,
             },

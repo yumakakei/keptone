@@ -33,6 +33,7 @@ specification: the GNU Affero General Public License, version 3 or any later ver
 - The attack's integer multiplier, which changes its speed in bands of 256 steps [LEVIEN-EG].
 - The floor at which the DX7 holds an operator's level, 90 dB below full scale, until its voice is stolen, and the least offset, 224, that the firmware's largest attenuation gives, which lies beneath it: the level falls on below both, and the envelope keeps the floor's timing (§3.2, §4.6).
 - The bend's 7 bits and the dead zone at its centre [AJXS-ROM `PITCH_BEND_PARSE`].
+- The eight steps in which the firmware takes MIDI's volume, the three highest bits of controller 7, for the analog volume behind the converter [AJXS-ROM `MIDI_LOAD_VOLUME`].
 - The operator switches' reaching a sounding note at its next key-on alone [AJXS-ROM `VOICE_ADD_LOAD_OPERATOR_DATA_TO_EGS`] (§8.5).
 - The block-rate control and the 1024-point sine table of MSFA-based emulators.
 

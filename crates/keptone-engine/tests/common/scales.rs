@@ -11,7 +11,7 @@
 
 use core::ops::RangeInclusive;
 
-use keptone_engine::engine::{Controller, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Key, Kind, Notes, To};
 use keptone_math::MinMax;
 use keptone_model::part::Part;
 use keptone_model::settings::{self as model, Settings, Value};
@@ -215,26 +215,28 @@ pub fn events(random: &mut Random, samples: u64, patches: usize) -> Vec<(u64, Ki
         if at >= samples {
             return events;
         }
+        // The one part, by its channel or by its index.
+        let to = if at % 2 == 0 { To::Channel(0) } else { To::Part(0) };
         let kind = match random.below(14) {
             0..=3 => on(random),
             4..=6 => Kind::NoteOff {
                 notes: Notes::on(0, one_of_six(random)),
             },
             7 => Kind::Controller {
-                channel: 0,
+                to,
                 controller: controllers[random.index(3)],
                 position: [0.0, 0.25, 1.0][random.index(3)],
             },
             8 => Kind::Bend {
-                channel: 0,
+                to,
                 position: [0.0, 0.5, -1.0][random.index(3)],
             },
             9 => Kind::Sustain {
-                channel: 0,
+                to,
                 on: random.one_in(2),
             },
             10 => Kind::Portamento {
-                channel: 0,
+                to,
                 on: random.one_in(2),
             },
             11 => Kind::NoteController {
