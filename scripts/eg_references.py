@@ -74,7 +74,7 @@ HEADER = """\
 #   rate rate sensitivity key, then the largest magnitude of its values at whole
 #     inputs and the slack of their floors
 #   speed rate clock law (0 dx7, 1 exponential)
-#   attack start progress | attack_progress start target
+#   climb start progress | attack_progress start target
 """
 
 type Line = list[str | float]
@@ -189,14 +189,14 @@ def to_knee(start: mpmath.mpf) -> mpmath.mpf:
     return 256 * mpmath.log((ASYMPTOTE - start) / 256)
 
 
-def attack(start: float, progress: float) -> Exact:
-    """The level of an attack after a progress, saturated as keptone-engine saturates it."""
+def climb(start: float, progress: float) -> Exact:
+    """How far an attack has risen after a progress, saturated as keptone-engine saturates it."""
     if start >= KNEE:
-        return saturated(Fraction(start) + Fraction(progress))
+        return Fraction(progress)
     knee = to_knee(mpmath.mpf(start))
     if progress >= knee:
-        return saturated(KNEE + (mpmath.mpf(progress) - knee))
-    return ASYMPTOTE - (ASYMPTOTE - mpmath.mpf(start)) * mpmath.exp(-mpmath.mpf(progress) / 256)
+        return saturated(KNEE - mpmath.mpf(start) + (mpmath.mpf(progress) - knee))
+    return (ASYMPTOTE - mpmath.mpf(start)) * -mpmath.expm1(-mpmath.mpf(progress) / 256)
 
 
 def attack_progress(start: float, target: float) -> Exact:
@@ -292,7 +292,7 @@ def speeds(randoms: Iterator[int]) -> Iterator[Line]:
 
 
 def attacks(randoms: Iterator[int]) -> Iterator[Line]:
-    """The attack's level and its progress to a target, at the knee and around it, and at
+    """How far the attack rises and its progress to a target, at the knee and around it, and at
     random starts, progresses and targets on the scales and beyond them."""
     starts = [-5000.0, -1.0, 0.0, 16.0, 1716.0, 3840.0, 4000.0, *neighbours(float(KNEE), 2), 4352.0, 5000.0]
     pairs = []
@@ -318,7 +318,7 @@ def attacks(randoms: Iterator[int]) -> Iterator[Line]:
         )
         pairs.append((start, progress))
     for start, progress in pairs:
-        yield ["attack", start, progress, *double_double(attack(start, progress))]
+        yield ["climb", start, progress, *double_double(climb(start, progress))]
     targets = [
         (start, t)
         for start in starts

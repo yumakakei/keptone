@@ -1932,7 +1932,7 @@ fn pieces_of(
                 corner,
             ],
         );
-        let moving = envelope.corner().is_some_and(|corner| corner > at);
+        let moving = envelope.moves(at);
         let glide = portamento.glide(at).filter(|(offset, _)| *offset != 0.0);
         let held = match portamento {
             Portamento::Glissando(glissando) => glissando.offset() / 12.0,
@@ -2377,7 +2377,7 @@ impl Keys {
                     None,
                 ],
             );
-            let moving = envelope.corner().is_some_and(|corner| corner > at);
+            let moving = envelope.moves(at);
             let (offset, rate) = portamento.keys(at);
             let (glide, rate, heard) = match rate {
                 Some(rate) if offset != 0.0 => (offset, rate, 0.0),

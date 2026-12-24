@@ -830,7 +830,7 @@ fn a_span_whose_progress_outruns_the_budget_takes_the_rule_on_its_parts() {
     let step = |rate: f64, key: f64| rates(rate).step(key);
     let target =
         |level: f64| keptone_engine::level::total(keptone_engine::level::envelope(level).expect("a level"), offset);
-    let first = keptone_engine::eg::attack_progress(keptone_engine::eg::jump(16.0, target(99.0)), target(99.0));
+    let first = keptone_engine::eg::attack_progress(keptone_engine::eg::JUMP, target(99.0));
     let moved = target(99.0) - target(98.0);
     let second = moved.at_least(keptone_engine::eg::wait(false, moved));
     // Segments 0 and 1 end within its first part; segment 2 falls on from the
@@ -945,7 +945,7 @@ fn a_sample_past_the_budget_takes_the_rule_on_equal_parts() {
     let mut found = Vec::new();
     envelope.run(start, &keys, &parameters, &settings, |_| offset, |at| found.push(at.at));
     assert_eq!(run, envelope);
-    let first = keptone_engine::eg::attack_progress(keptone_engine::eg::jump(16.0, target(99.0)), target(99.0));
+    let first = keptone_engine::eg::attack_progress(keptone_engine::eg::JUMP, target(99.0));
     let fall = |from: f64, to: f64| {
         let moved = from - to;
         moved.at_least(keptone_engine::eg::wait(false, moved))
@@ -1072,7 +1072,7 @@ fn a_sample_whose_progress_outruns_the_budget_takes_the_rule_from_its_start() {
     };
     let target =
         |level: f64| keptone_engine::level::total(keptone_engine::level::envelope(level).expect("a level"), offset);
-    let first = keptone_engine::eg::attack_progress(keptone_engine::eg::jump(16.0, target(99.0)), target(99.0));
+    let first = keptone_engine::eg::attack_progress(keptone_engine::eg::JUMP, target(99.0));
     let moved = target(99.0) - target(98.0);
     let second = moved.at_least(keptone_engine::eg::wait(false, moved));
     let part = whole(300.0, 0);

@@ -55,7 +55,7 @@ use crate::configuration::{
     AlgorithmScope, Configuration, Feedback, FeedbackModel, FreePhaseStart, LfoScope, Modulation, Normalization,
     RateKey, ScalingKey,
 };
-use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation};
+use crate::control::{Limited, kept, lowering, lowering_jet, meeting_fade, modulation, trembles};
 use crate::eg::end_level;
 use crate::eg::envelope::{self, CORNERS, Corner, Cut, ENDS, End, Envelope, OffsetRamp, SILENT, Stage};
 use crate::graph::evaluation::{Jump, Kapteyn, Lag, Memory, Plan, Recorded, Returned, Room, Sampled, Series};
@@ -1423,15 +1423,15 @@ fn same_level(end: &End) -> bool {
 }
 
 /// Whether the amplitude modulation may move a gain (MATH §7.2): some operator
-/// whose sensitivity is not 0, and a depth that the patch or the controllers
-/// give.
+/// whose sensitivity is not 0, and an LFO's wave that has a part in what it keeps
+/// ([`trembles`]).
 fn moves_gain(context: &Context<'_>) -> bool {
     let patch = context.patch;
     patch
         .operators
         .iter()
         .any(|operator| operator.amplitude_sensitivity != 0.0)
-        && (patch.lfo.amplitude_depth != 0.0 || context.amplitude_controllers.value != 0.0)
+        && trembles(patch.lfo.amplitude_depth, context.amplitude_controllers, context.bias)
 }
 
 /// A voice's graphs in flight, from the one that its evaluation takes to the

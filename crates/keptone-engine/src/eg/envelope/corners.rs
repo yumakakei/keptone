@@ -781,14 +781,8 @@ impl Finder<'_> {
             let rising = law.map_or(0.0, |(_, rising, _)| rising);
             let moving = finite(finite(rising * course.speed(envelope, at).0) + cut.slope(at));
             next = samples - gap / moving;
-            let made_of = [
-                gap,
-                cut.level,
-                cut.level,
-                there.unwrap_or(SILENT),
-                envelope.offset,
-                cut.grain(at),
-            ];
+            let there = there.unwrap_or(SILENT);
+            let made_of = [gap, cut.level, cut.level, there, there, cut.grain(at)];
             let rounding = LEAST * made_of.iter().fold(0.0, |sum, part| finite(sum + part.abs()));
             if gap.abs() <= rounding {
                 break if next > low && next < high { next } else { samples };

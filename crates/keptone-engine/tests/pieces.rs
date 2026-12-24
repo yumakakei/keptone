@@ -855,6 +855,50 @@ fn a_swinging_key_never_holds_still() {
 }
 
 #[test]
+fn a_pitch_envelope_that_never_arrives_moves_the_pitch_and_the_rates_key() {
+    // Toward a level so far beyond the scale that no instant counts the samples to it: over
+    // each sample its pitch is a line at its slope, as are the keys that follow it.
+    let (from, rate) = (Instant::at(1000), 48_000.0);
+    for target in [1e300, -1e300] {
+        let parameters = peg::Parameters {
+            rates: [70.0, 99.0, 99.0, 99.0],
+            levels: [target, 50.0, 50.0, 50.0],
+        };
+        let mut voice = Voice {
+            envelope: PitchEnvelope::new(&parameters, Instant::at(0)),
+            parameters,
+            portamento: Portamento::Still,
+            lfo: Lfo::new(Instant::at(0), 0.0, rate, 7, 0),
+            wave: Wave::Sine,
+            sensitivity: 0.0,
+            depth: 0.0,
+            controllers: controllers(&[]),
+            sample_rate: rate,
+        };
+        voice.envelope.key_on(Instant::at(0), &parameters, rate);
+        let (slope, start) = (voice.envelope.slope(), voice.envelope.level(from));
+        assert!(slope.abs() > 1e-6 && voice.envelope.corner().is_none());
+        let mut parts = Parts::new(256).expect("memory");
+        sample(&mut parts, from, &voice.signals());
+        assert_eq!(parts.len(), 1);
+        assert_eq!(checked(&parts, from, &voice), 1);
+        assert!(!parts.still());
+        let Some(Part::Linear { pitch, slope: line, .. }) = parts.get(0) else {
+            panic!("a line")
+        };
+        assert_eq!((pitch.to_bits(), line.to_bits()), (start.to_bits(), slope.to_bits()));
+        let mut keys = Keys::new(8).expect("memory");
+        keys.walk(from, 60.0, voice.envelope, &parameters, Portamento::Still, rate);
+        assert_eq!(keys.still(), None);
+        let pieces = keys.pieces().expect("the walk's pieces");
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].key.slope.to_bits(), (12.0 * slope).to_bits());
+        keys.pitch_walk(from, 60.0, 0.0, &voice.signals());
+        assert_eq!(keys.still(), None);
+    }
+}
+
+#[test]
 fn pitch_keys_follow_their_signals() {
     // The level's key under `scaling.key = pitch` over samples of random
     // voices (MATH §2.6): a base plus twelve keys an octave of the pitch that

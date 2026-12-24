@@ -148,20 +148,6 @@ const HALVING: f64 = f64::from_bits(0x4066_2e42_fefa_39ef);
 /// 1/(256 ln 2), correctly rounded.
 const PER_HALVING: f64 = f64::from_bits(0x3f77_1547_652b_82fe);
 
-/// The level from which a segment that rises starts (MATH §4.3): a start below
-/// [`JUMP`] jumps to it, or to the target where that lies below it, which it
-/// then takes at once. A start at or above [`JUMP`], or not below its target, is
-/// kept; so is every start under `eg.attack_jump = false`, which does not call
-/// this. Exact.
-#[must_use]
-pub fn jump(start: f64, target: f64) -> f64 {
-    if start < JUMP && start < target {
-        target.at_most(JUMP)
-    } else {
-        start
-    }
-}
-
 /// The progress from a start T₀ below the knee to it, 256 ln((T* − T₀)/256) =
 /// 256 ln 2·log₂(1 + (KNEE − T₀)/256): KNEE − T₀ within u of itself, its 256th
 /// exact, log₂p1 within 0.81 ulp, 1.62u, of itself and its argument's error
@@ -171,32 +157,29 @@ fn progress_to_knee(start: f64) -> f64 {
     HALVING * log2p1(finite(KNEE - start) / 256.0)
 }
 
-/// The level of an attack of MATH §4.3 from a start T₀ after a progress Φ of 0
-/// or more: below the knee T* − (T* − T₀)e^(−Φ/256), the solution of dT/dΦ =
-/// 2 + (3840 − T)/256, and from the knee on rising as Φ does, the multiplier
-/// being 1 there: the continuous law that the DX7's integer multiplier steps
-/// in bands of 256 steps (§15). The level goes on past every target: a segment
-/// ends at its own ([`attack_progress`]).
+/// How far an attack of MATH §4.3 from a start T₀ has risen after a progress Φ of 0 or
+/// more, T − T₀: below the knee (T* − T₀)(1 − e^(−Φ/256)), T the solution of dT/dΦ = 2 +
+/// (3840 − T)/256, and from the knee on rising as Φ does, the multiplier being 1 there:
+/// the continuous law that the DX7's integer multiplier steps in bands of 256 steps
+/// (§15). It goes on past every target: a segment ends at its own ([`attack_progress`]).
 ///
-/// Below the knee, T = T₀ + (T₀ − T*)·(2^(−Φ/(256 ln 2)) − 1) by exp2m1, which
-/// keeps its accuracy where Φ is small: the exponent within 2u of itself, so
-/// that 2^z − 1, within 0.62 ulp of itself, is within 3.24u, T₀ − T* within u,
-/// and the fused step within u of the result: within u|T| + 4.24u|T − T₀|.
-/// From the knee on, KNEE + (Φ − Φₖ), Φₖ the progress to the knee within
-/// 4.62u of itself: within u(|T| + |Φ − Φₖ|) + 4.62uΦₖ. The law's slope is
-/// 1 on either side of the knee, so that taking one side for the other near it
-/// costs a term of the second order. From a start at or above the knee, T₀ + Φ
-/// within u|T|.
+/// Below the knee, (T₀ − T*)·(2^(−Φ/(256 ln 2)) − 1) by exp2m1, which keeps its accuracy
+/// where Φ is small: the exponent within 2u of itself, so that 2^z − 1, within 0.62 ulp
+/// of itself, is within 3.24u, T₀ − T* within u and the product within u: within 5.24u of
+/// itself. From the knee on, (KNEE − T₀) + (Φ − Φₖ), Φₖ the progress to the knee within
+/// 4.62u of itself: within 2u of itself and 4.62uΦₖ. The law's slope is 1 on either side
+/// of the knee, so that taking one side for the other near it costs a term of the second
+/// order. From a start at or above the knee Φ itself.
 #[must_use]
-pub fn attack(start: f64, progress: f64) -> f64 {
+pub fn climb(start: f64, progress: f64) -> f64 {
     if start >= KNEE {
-        return finite(start + progress);
+        return progress;
     }
     let to_knee = progress_to_knee(start);
     if progress >= to_knee {
-        finite(KNEE + (progress - to_knee))
+        finite(finite(KNEE - start) + (progress - to_knee))
     } else {
-        (start - ASYMPTOTE).mul_add(exp2m1(-progress * PER_HALVING), start)
+        finite((start - ASYMPTOTE) * exp2m1(-progress * PER_HALVING))
     }
 }
 
@@ -242,12 +225,18 @@ pub fn attack_slopes_below(level: f64) -> (f64, f64) {
 /// u(|Φ*| + |Tₜ − KNEE|) + 4.62uΦₖ. From the knee, within u|Φ*|.
 #[must_use]
 pub fn attack_progress(start: f64, target: f64) -> f64 {
-    if target <= start {
+    attack_progress_over(start, target, finite(target - start))
+}
+
+/// The progress of [`attack_progress`] over a distance Tₜ − T₀ that is given, as an
+/// envelope knows it from its own parts of the two (MATH §4.7).
+pub(crate) fn attack_progress_over(start: f64, target: f64, distance: f64) -> f64 {
+    if distance <= 0.0 {
         0.0
     } else if start >= KNEE {
-        finite(target - start)
+        distance
     } else if target <= KNEE {
-        HALVING * log2p1(finite(target - start) / (ASYMPTOTE - target))
+        HALVING * log2p1(distance / (ASYMPTOTE - target))
     } else {
         finite(progress_to_knee(start) + (target - KNEE))
     }

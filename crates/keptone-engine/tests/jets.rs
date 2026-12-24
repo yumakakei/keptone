@@ -3180,8 +3180,7 @@ fn moving_scenarios() -> Vec<Changing> {
 /// corner: a carrier whose segment 1 falls so fast to a level just below the end
 /// level that the crossing comes at the instant of the segment's end, where the
 /// next jumps above it; and one far beyond its scale silenced and brought back
-/// at one level after another, whose T, as it falls to the end level, rounds
-/// below it so near its ramp's end that the ramp's r has rounded to 1.
+/// at one level after another, whose T falls to the end level at its ramp's end.
 fn rounding_scenarios() -> Vec<Changing> {
     let mut landing = patch(32, one(99.0), true);
     let envelope = &mut landing.voice.operators[0].envelope;
@@ -3366,14 +3365,12 @@ fn key_mirrors(
 
 /// What the test of the changes counts: the jumps checked at crossings of the
 /// end level while a ramp moves the offset, at those while none does, at the
-/// ends of ramps, and elsewhere; those at two corners of an operator at once,
-/// and those at which a ramp's r has rounded to 1 before its end; and the worst
-/// difference over its bound.
+/// ends of ramps, and elsewhere; those at two corners of an operator at once; and
+/// the worst difference over its bound.
 #[derive(Default)]
 struct Checked {
     crossings: [usize; 2],
     twice: usize,
-    rounded: usize,
     ends: usize,
     others: usize,
     worst: f64,
@@ -3438,7 +3435,6 @@ fn checked_changes(
                     .collect();
                 let operator = &context.patch.operators[k];
                 checked.twice += usize::from(own.len() > 1);
-                checked.rounded += usize::from(!own.is_empty() && mirrors[k].offset.rounded(at));
                 let levels = mirrors[k].levels((from, at), &own, sounds[k], (operator, configuration));
                 for corner in &own {
                     if let Some([before, after]) = corner.sounds {
@@ -3552,20 +3548,18 @@ fn a_voice_s_jumps_while_changes_ramp_its_offsets_follow_the_laws_that_it_compos
     let Checked {
         crossings,
         twice,
-        rounded,
         ends,
         others,
         worst,
     } = checked;
     println!(
         "{} jumps at crossings of the end level under a ramp, {} at others, {ends} at ramps' ends and {others} \
-         elsewhere, {twice} at two corners at once and {rounded} where r has rounded to 1, the worst difference \
-         {worst:.3} of its bound",
+         elsewhere, {twice} at two corners at once, the worst difference {worst:.3} of its bound",
         crossings[0], crossings[1]
     );
     assert!(
-        crossings[0] > 6 && crossings[1] > 3 && twice > 0 && rounded > 0 && ends > 10 && others > 8,
-        "crossings {crossings:?}, {twice} twice, {rounded} rounded, {ends} ends, {others} others"
+        crossings[0] > 6 && crossings[1] > 3 && twice > 0 && ends > 10 && others > 8,
+        "crossings {crossings:?}, {twice} twice, {ends} ends, {others} others"
     );
 }
 

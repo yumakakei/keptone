@@ -170,21 +170,18 @@ class Run:
 
     def value(self, at: mpmath.mpf, *, before: bool = False) -> Bounded | None:
         """T at an instant, or just before it, with the bound of keptone-engine's error, None where it is silent: the
-        envelope's, those of the offset there and of its segments' starts (started()), and the roundings of the offset's
-        move since the segment's start and of its target."""
+        envelope's and those of the offset there and of its segments' starts (started())."""
         if self.offset.silent(at) and not (before and self.offset.ramp is not None and at == self.offset.ramp.end()):
             return None
         offset, error = self.offset.before(at) if before else self.offset.at(at)
         level, level_error = self.envelope.level(at, offset)
-        rounding = ulps() * (abs(offset - self.envelope.offset) + abs(self.envelope.offset))
-        return None if level is None else (level, level_error + error + self.carried + rounding)
+        return None if level is None else (level, level_error + error + self.carried)
 
     def started(self, error: mpmath.mpf) -> None:
-        """Takes the error of the offset at the start of a segment that has just started. It moves the level at which
-        the segment starts and its target as it does the offset from which the move since is counted, so that a fall's
-        or a still level's T keeps none of it; an attack, whose asymptote it does not move, or that starts at the jump's
-        level, keeps a share of it, all at most, but for one that starts at its target within the arithmetic's own
-        roundings."""
+        """Takes the error of the offset at the start of a segment that has just started. The envelope's own part of its
+        level goes on without it, so that a fall's or a still level's T keeps none of it; an attack, which climbs by T
+        there, or that starts at the jump's level, keeps a share of it, all at most, but for one that starts at its
+        target within the arithmetic's own roundings."""
         law = self.envelope.law
         if law.kind == "rise" and law.to[0] - law.start[0] > mpmath.mpf(10) ** -60:
             self.carried += error
@@ -303,9 +300,8 @@ class Run:
         for before in (True, False):
             side = envelope.law.side(progress, error + envelope.step[0] * bound, before=before)
             line = envelope.timed(side, offset)
-            rounding = ulps() * (abs(offset - envelope.offset) + abs(envelope.offset))
             moved = abs(ramp.slope()) * bound if ramp is not None else 0
-            line[3] = float(line[3] + offset_error + self.carried + rounding + moved)
+            line[3] = float(line[3] + offset_error + self.carried + moved)
             numbers += line
         return numbers
 

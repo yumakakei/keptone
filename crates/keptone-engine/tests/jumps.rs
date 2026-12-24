@@ -305,6 +305,44 @@ fn the_amplitude_modulation_s_edges_are_jumps() {
 }
 
 #[test]
+fn a_bias_that_leaves_the_tremolo_no_room_jumps_with_the_wave() {
+    // AMD 0 and no controller of the amplitude, and an EG bias above 255/256, as a
+    // controller below its rest makes it: the square's edges move the gain (§7.2).
+    let mut patch = holding();
+    patch.voice.operators[0].amplitude_sensitivity = value(3.0);
+    patch.voice.lfo.speed = value(400.0);
+    patch.voice.lfo.wave = Wave::Square;
+    let edges = |tilt: f64| {
+        let rig = Rig::new(&[], &patch);
+        let mut context = rig.context();
+        context.bias = Limited {
+            value: tilt,
+            on_scale: tilt,
+        };
+        let mut voice = rig.voice();
+        let note = Note {
+            key: 64.0,
+            velocity: 100.0,
+            per_note: 0.0,
+        };
+        voice.key_on(Instant::at(0), note, Portamento::Still, 0, &context);
+        voice.record(Instant::at(0), &context);
+        let mut jumps = 0;
+        for n in 1..2000 {
+            let at = Instant::at(n);
+            voice.advance(Instant::at(n - 1), &context);
+            voice.record(at, &context);
+            jumps += voice
+                .jumps(0, at)
+                .map_or(0, |jumps| jumps.iter().filter(|jump| jump.at > 0.0).count());
+        }
+        jumps
+    };
+    assert_eq!(edges(0.5), 0);
+    assert!(edges(1.2) > 4, "{} edges", edges(1.2));
+}
+
+#[test]
 fn an_envelope_s_rise_inside_a_sample_jumps() {
     // OP1 falls to L2 = 20, below 1716, and rises again toward L3 = 99: where
     // segment 1 ends inside a sample, its gain jumps from the level at L2's to

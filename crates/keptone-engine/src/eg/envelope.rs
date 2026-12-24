@@ -19,10 +19,12 @@
 //! rises as the DX7 takes it starts it from max(T, 16). So max(T, 16) is the
 //! DX7's level at every instant.
 //!
-//! Its levels are total levels T at the offset O that its segment started
-//! with, which the laws that depend on T take (MATH §4.7); the level that it
-//! gives at an instant adds the offset's change since, so that a change of O
-//! moves T and every target and leaves the segments where they were. A piece
+//! Its levels are its own part of the total level, E − 4256, which T = E + O −
+//! 4256 leaves of T without the offset O (MATH §3.3, §4.7); the level that it
+//! gives at an instant adds the offset there, so that a change of O moves T and
+//! every target and leaves the segments where they were. The laws that depend on
+//! T, the attack's, the jump and the floor, take it at the offset that its segment
+//! started with. A piece
 //! of law counts its progress ∫ρ dt from an instant at its speed, which holds
 //! still within it: a change of a rate, a level, the rate scaling or the key
 //! of the rates starts a new piece there (§4.7). Where the key of the rates
@@ -54,7 +56,9 @@ use crate::pitch::phase::gauss_instants;
 use crate::time::Instant;
 
 use super::progress::{Rates, Reach, advance, advance_by};
-use super::{FLOOR, KNEE, RateLaw, attack, attack_progress, attack_slopes_below, jump, rate, speed, wait};
+use super::{
+    FLOOR, JUMP, KNEE, RateLaw, attack_progress, attack_progress_over, attack_slopes_below, climb, rate, speed, wait,
+};
 
 pub use corners::{CORNERS, Corner, Cut, OffsetRamp};
 use corners::{Course, Finder, Reached};
@@ -140,20 +144,22 @@ pub enum Stage {
     Resting,
 }
 
-/// The law of a piece: the level as a function of its progress.
+/// The law of a piece: the envelope's own part of the level, T less the offset, as a
+/// function of its progress.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Law {
     /// A level that holds still, or silence, none being −∞.
     Still(Option<f64>),
     /// A fall at the speed from a level to a target, or on toward −∞.
     Fall { from: f64, to: Option<f64> },
-    /// An attack from a level to a target (§4.3).
-    Rise { from: f64, to: f64 },
+    /// An attack from a level to a target (§4.3), whose T is theirs at the offset at its
+    /// segment's start.
+    Rise { from: f64, to: f64, offset: f64 },
 }
 
 impl Law {
-    /// The level after a progress of 0 or more: a fall's T₀ − Φ, and an attack,
-    /// each stopping at its target.
+    /// The level after a progress of 0 or more: a fall's start less Φ, and an attack's
+    /// more what it has climbed ([`climb`]), each stopping at its target.
     fn level(self, progress: f64) -> Option<f64> {
         match self {
             Self::Still(level) => level,
@@ -161,32 +167,49 @@ impl Law {
                 let fallen = finite(from - progress);
                 Some(to.map_or(fallen, |to| fallen.at_least(to)))
             }
-            Self::Rise { from, to } => Some(attack(from, progress).at_most(to)),
+            Self::Rise { from, to, offset } => Some(finite(from + climb(finite(from + offset), progress)).at_most(to)),
+        }
+    }
+
+    /// The level after a progress as what follows it there takes it: its target itself
+    /// from its arrival on, which the rounding of [`Law::level`] may leave a few steps of
+    /// binary64 off, so that a segment toward the same level does not move.
+    fn settled(self, progress: f64) -> Option<f64> {
+        match self {
+            Self::Fall { to: Some(to), .. } | Self::Rise { to, .. }
+                if self.arrival().is_some_and(|arrival| progress >= arrival) =>
+            {
+                Some(to)
+            }
+            _ => self.level(progress),
         }
     }
 
     /// The progress at which it reaches its target, A, none where it holds
-    /// still or falls on toward −∞: a fall's T₀ − Tₜ within u of itself beside
-    /// its levels' errors, and an attack's as [`attack_progress`] gives it, the
+    /// still or falls on toward −∞: a fall's start less its target, within u of itself
+    /// beside their errors, and an attack's as [`attack_progress`] gives it, the
     /// progress at which its segment's own move ends (MATH §4.2, §4.3).
     fn arrival(self) -> Option<f64> {
         match self {
             Self::Still(_) | Self::Fall { to: None, .. } => None,
             Self::Fall { from, to: Some(to) } => Some(finite(from - to)),
-            Self::Rise { from, to } => Some(attack_progress(from, to)),
+            Self::Rise { from, to, offset } => {
+                let [start, target] = [from, to].map(|level| finite(level + offset));
+                Some(attack_progress_over(start, target, finite(to - from)))
+            }
         }
     }
 
     /// The progress at which an attack passes its knee before it reaches its
     /// target (MATH §4.3), as [`attack_progress`] gives it, the progress at
-    /// which [`attack`] takes its law from the knee on; none for a fall, a still
+    /// which [`climb`] takes its law from the knee on; none for a fall, a still
     /// level, or an attack from the knee or above, or that reaches its target
     /// no later.
     fn knee(self) -> Option<f64> {
         match self {
-            Self::Rise { from, to } if from < KNEE && KNEE < to => {
-                let knee = attack_progress(from, KNEE);
-                (knee < attack_progress(from, to)).then_some(knee)
+            Self::Rise { from, to, offset } if from + offset < KNEE && KNEE < to + offset => {
+                let knee = attack_progress(finite(from + offset), KNEE);
+                self.arrival().is_some_and(|arrival| knee < arrival).then_some(knee)
             }
             Self::Still(_) | Self::Fall { .. } | Self::Rise { .. } => None,
         }
@@ -213,9 +236,10 @@ impl Law {
         Some(match self {
             Self::Still(_) => (level, 0.0, 0.0),
             Self::Fall { .. } => (level, -1.0, 0.0),
-            Self::Rise { from, .. } => {
-                if from < KNEE && !reached(attack_progress(from, KNEE)) {
-                    let (slope, curvature) = attack_slopes_below(level);
+            Self::Rise { from, offset, .. } => {
+                let start = finite(from + offset);
+                if start < KNEE && !reached(attack_progress(start, KNEE)) {
+                    let (slope, curvature) = attack_slopes_below(finite(level + offset));
                     (level, slope, curvature)
                 } else {
                     (level, 1.0, 0.0)
@@ -247,15 +271,18 @@ struct Piece {
     end: Option<f64>,
 }
 
-/// The level of a target L, at an offset: T(L) = E(L) + O − 4256, none for an
+/// The level of a target L, the envelope's own part of T(L), E(L) − 4256; none for an
 /// L at or below 0, whose target is −∞ (MATH §3.3, §4.6).
-fn target(level: f64, offset: f64) -> Option<f64> {
-    envelope_level(level).map(|envelope| total(envelope, offset))
+fn target(level: f64) -> Option<f64> {
+    envelope_level(level).map(|envelope| total(envelope, 0.0))
 }
 
-/// A level as the DX7 takes it, no lower than its floor, −∞ at the floor.
-fn shown(level: Option<f64>) -> f64 {
-    level.map_or(FLOOR, |level| level.at_least(FLOOR))
+/// The level from which a segment that rises to a target starts where it jumps (MATH
+/// §4.3): from below [`JUMP`] at the offset at its start, there, or at the target where
+/// that lies below it.
+fn jumped(from: f64, to: f64, offset: f64) -> f64 {
+    let jump = finite(JUMP - offset);
+    if from < jump { to.at_most(jump) } else { from }
 }
 
 /// The law of a segment that the DX7 does not see rise, its own level going
@@ -263,7 +290,7 @@ fn shown(level: Option<f64>) -> f64 {
 /// that jumps as at a segment's start, there being one below the floor, or a
 /// level that holds. From −∞, a rise takes its target at once where it jumps
 /// and never leaves −∞ where it does not.
-fn own_law(from: Option<f64>, to: Option<f64>, jumps: bool) -> Law {
+fn own_law(from: Option<f64>, to: Option<f64>, jumps: bool, offset: f64) -> Law {
     match (from, to) {
         (None, Some(to)) if jumps => Law::Still(Some(to)),
         (None, _) => Law::Still(None),
@@ -273,8 +300,9 @@ fn own_law(from: Option<f64>, to: Option<f64>, jumps: bool) -> Law {
             to: Some(to),
         },
         (Some(level), Some(to)) if to > level => Law::Rise {
-            from: if jumps { jump(level, to) } else { level },
+            from: if jumps { jumped(level, to, offset) } else { level },
             to,
+            offset,
         },
         (Some(level), Some(_)) => Law::Still(Some(level)),
     }
@@ -296,11 +324,11 @@ fn own_law(from: Option<f64>, to: Option<f64>, jumps: bool) -> Law {
 /// parameters' binary64 values, ε the step's relative error, and a step more
 /// for each sample of its start's error. A law passes the progress's error on
 /// by its slope, 1 for a fall and max(1, 2 + (3840 − T₀)/256) for an attack
-/// from T₀, beside its own ([`attack`]); a piece starts from a target, which
-/// carries the errors of E(L) and of the total level ([`envelope_level`],
-/// [`total`]), or from where the piece before it was, whose error its law
-/// passes on; and an end lies within its start's error, and its progress's and
-/// the step's over the step, of the exact instant.
+/// from T₀, beside its own ([`climb`]) and its sum's rounding; a piece starts from a
+/// target, which carries the errors of E(L) ([`envelope_level`]) and of E − 4256, or
+/// from where the piece before it was, whose error its law passes on; and an end lies
+/// within its start's error, and its progress's and the step's over the step, of the
+/// exact instant. T is the level and the offset there, rounded once more.
 /// `scripts/envelope_references.py` follows these through every piece of the
 /// scenarios that tests/envelope.rs runs, and `scripts/drive_references.py`
 /// through the driven samples of those that tests/drive.rs runs.
@@ -327,7 +355,7 @@ impl Envelope {
     /// a key-on takes it.
     #[must_use]
     pub fn new(parameters: &Parameters, offset: f64, at: Instant) -> Self {
-        let law = Law::Still(target(parameters.levels[3], offset));
+        let law = Law::Still(target(parameters.levels[3]));
         Self {
             stage: Stage::Resting,
             piece: Piece {
@@ -376,8 +404,7 @@ impl Envelope {
     /// [`super::end_level`]'s level has gain 0 besides.
     #[must_use]
     pub fn level(&self, at: Instant, offset: f64) -> Option<f64> {
-        let level = self.piece.law.level(self.progress(at));
-        level.map(|level| finite(level + (offset - self.offset)))
+        self.value(self.progress(at), offset)
     }
 
     /// T at an instant at or after its piece's start, at the offset O there, as
@@ -418,7 +445,7 @@ impl Envelope {
     /// silent.
     fn value(&self, progress: f64, offset: f64) -> Option<f64> {
         let level = self.piece.law.level(progress)?;
-        Some(finite(level + (offset - self.offset)))
+        Some(finite(level + offset))
     }
 
     /// T's jet at a progress of its piece of law on a side of it, at the offset
@@ -429,7 +456,7 @@ impl Envelope {
     fn jet_by(&self, progress: f64, offset: f64, side: Side, (speed, quickening): (f64, f64)) -> Option<Jet> {
         let (level, rising, bending) = self.piece.law.jet(progress, side)?;
         Some(Jet {
-            value: finite(level + (offset - self.offset)),
+            value: finite(level + offset),
             slope: finite(rising * speed),
             curvature: finite(finite(bending * finite(speed * speed)) + finite(rising * quickening)),
         })
@@ -516,14 +543,10 @@ impl Envelope {
         offset: f64,
     ) -> Option<End> {
         let progress = self.piece.end?;
-        let level = self
-            .piece
-            .law
-            .level(progress)
-            .map(|level| finite(level + (offset - self.offset)));
+        let level = self.value(progress, offset);
         let after = match self.stage {
             Stage::Segment(segment @ 0..=1) => {
-                self.begin(segment + 1, at, level, parameters, settings, key, offset);
+                self.begin(segment + 1, at, progress, parameters, settings, key, offset);
                 self.level(at, offset)
             }
             Stage::Segment(2) => {
@@ -551,8 +574,7 @@ impl Envelope {
     /// (MATH §4.5): segment 0 from the level there, as the DX7's firmware has
     /// the EGS start it.
     pub fn key_on(&mut self, at: Instant, parameters: &Parameters, settings: &Settings, key: f64, offset: f64) {
-        let level = self.level(at, offset);
-        self.begin(0, at, level, parameters, settings, key, offset);
+        self.begin(0, at, self.progress(at), parameters, settings, key, offset);
     }
 
     /// A key-off at an instant, once neither the key nor the pedal holds the note
@@ -563,8 +585,7 @@ impl Envelope {
         if matches!(self.stage, Stage::Segment(3) | Stage::Resting) {
             return;
         }
-        let level = self.level(at, offset);
-        self.begin(3, at, level, parameters, settings, key, offset);
+        self.begin(3, at, self.progress(at), parameters, settings, key, offset);
     }
 
     /// A change at an instant to its rates or levels, its rate scaling or the key
@@ -574,7 +595,7 @@ impl Envelope {
     /// A change of the offset alone needs none: [`Envelope::level`] takes it.
     pub fn change(&mut self, at: Instant, parameters: &Parameters, settings: &Settings, key: f64) {
         let progress = self.progress(at);
-        let level = self.piece.law.level(progress);
+        let level = self.piece.law.settled(progress);
         if matches!(self.stage, Stage::Segment(_)) {
             self.counted = finite(self.counted + progress);
         }
@@ -865,7 +886,8 @@ impl Envelope {
         self.settle(instant_after(from, span), last, parameters, settings);
     }
 
-    /// Starts a segment at an instant from a level, at an offset.
+    /// Starts a segment at an instant from the level at a progress of its piece of law, at
+    /// an offset.
     #[expect(
         clippy::too_many_arguments,
         reason = "a segment's start takes all that it depends on"
@@ -874,12 +896,13 @@ impl Envelope {
         &mut self,
         segment: u8,
         at: Instant,
-        from: Option<f64>,
+        progress: f64,
         parameters: &Parameters,
         settings: &Settings,
         key: f64,
         offset: f64,
     ) {
+        let from = self.piece.law.settled(progress);
         self.stage = Stage::Segment(segment);
         self.offset = offset;
         self.counted = 0.0;
@@ -897,34 +920,24 @@ impl Envelope {
             Stage::Held => 2,
             Stage::Resting => 3,
         };
-        let to = target(parameters.levels[index], self.offset);
+        let to = target(parameters.levels[index]);
         let rho = speed(
             rate(parameters.rates[index], parameters.rate_scaling, key),
             settings.clock_hz,
             settings.rate_law,
         );
-        let (shown_from, shown_to) = (shown(from), shown(to));
-        let (moved, law) = if shown_to > shown_from {
-            let start = if settings.attack_jump {
-                jump(shown_from, shown_to)
-            } else {
-                shown_from
-            };
-            (
-                attack_progress(start, shown_to),
-                Law::Rise {
-                    from: start,
-                    to: shown_to,
-                },
-            )
+        // The two as the DX7 takes them, no lower than its floor, −∞ at the floor.
+        let (offset, jumps) = (self.offset, settings.attack_jump);
+        let floor = finite(FLOOR - offset);
+        let [shown_from, shown_to] = [from, to].map(|level| level.map_or(floor, |level| level.at_least(floor)));
+        let rise = finite(shown_to - shown_from);
+        let (moved, law) = if rise > 0.0 {
+            let law = own_law(Some(shown_from), Some(shown_to), jumps, offset);
+            (law.arrival().unwrap_or(0.0), law)
         } else {
-            (shown_from - shown_to, own_law(from, to, settings.attack_jump))
+            (-rise, own_law(from, to, jumps, offset))
         };
-        let waited = if settings.waits {
-            wait(index == 0, shown_to - shown_from)
-        } else {
-            0.0
-        };
+        let waited = if settings.waits { wait(index == 0, rise) } else { 0.0 };
         let end = matches!(self.stage, Stage::Segment(_)).then(|| moved.at_least(waited - self.counted));
         self.anchored = at;
         self.piece = Piece {

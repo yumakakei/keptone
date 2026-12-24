@@ -332,6 +332,19 @@ pub fn kept(bias: Limited, depth: Limited, wave: f64) -> f64 {
     finite((-modulation).mul_add((1.0 - wave) / 2.0, 1.0 - bias.value))
 }
 
+/// Whether the LFO's wave may have a part in what an operator keeps ([`kept`]) of a depth
+/// parameter, the controllers' depth and the EG bias: where either evaluation of the
+/// depth may be other than 0, or where the bias leaves it no room, its second evaluation
+/// above 255/256, as a controller's position below 0 makes it, and the room itself, below 0,
+/// is what the wave scales (MATH §7.2).
+#[must_use]
+pub fn trembles(depth_parameter: f64, controllers: Limited, bias: Limited) -> bool {
+    depth(depth_parameter) != 0.0
+        || controllers.value != 0.0
+        || controllers.on_scale != 0.0
+        || bias.on_scale > SATURATION
+}
+
 /// ΔT of MATH §7.2, the level in steps by which the amplitude modulation and
 /// the EG bias lower an operator's level: (Aₘₐₓ/8)·α(AMS)·log₂(1/r), for
 /// `am.max_steps` Aₘₐₓ, the AMS ([`amplitude_sensitivity`]) and the part r of

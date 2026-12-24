@@ -16,7 +16,7 @@
 //! scales pass continuously (MATH §0.7); and the values that VERIFICATION
 //! keeps provisional, pinned.
 
-use keptone_engine::eg::{JUMP, KNEE, RateLaw, WAIT, attack, attack_progress, jump, rate, speed, wait};
+use keptone_engine::eg::{JUMP, KNEE, RateLaw, WAIT, attack_progress, climb, rate, speed, wait};
 use keptone_math::MinMax;
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
@@ -182,17 +182,17 @@ fn to_knee(start: f64) -> f64 {
 #[test]
 fn the_attack_within_its_bound() {
     check(
-        "attack",
+        "climb",
         2,
-        |x| attack(x[0], x[1]),
-        |x, level| {
+        |x| climb(x[0], x[1]),
+        |x, risen| {
             let (start, progress) = (x[0], x[1]);
-            let below = U * level.abs() + 4.24 * U * (level - start).abs();
+            let below = 5.24 * U * risen;
             if start >= KNEE {
-                return U * level.abs() * SECOND_ORDER;
+                return 0.0;
             }
             let knee = to_knee(start);
-            let above = U * (level.abs() + (progress - knee).abs()) + 4.62 * U * knee;
+            let above = 2.0 * U * risen + 4.62 * U * knee;
             let bound = if progress < knee * (1.0 - 16.0 * U) {
                 below
             } else if progress > knee * (1.0 + 16.0 * U) {
@@ -229,29 +229,22 @@ fn the_attacks_progress_within_its_bound() {
 
 #[test]
 fn the_segments_laws_give_these_exactly() {
-    // The attack starts where it is, and from the knee on rises as its
-    // progress does; its progress to a target that does not lie above it is
+    // The attack has risen by nothing where it starts, and from the knee on by as
+    // much as its progress; its progress to a target that does not lie above it is
     // none.
     for start in [-5000.0, 0.0, 16.0, JUMP, 3840.0, KNEE, 5000.0] {
-        assert_eq!(attack(start, 0.0), start);
+        assert_eq!(climb(start, 0.0), 0.0);
         assert_eq!(attack_progress(start, start), 0.0);
         assert_eq!(attack_progress(start, start - 1.0), 0.0);
     }
-    assert_eq!(attack(KNEE, 100.0), KNEE + 100.0);
+    assert_eq!(climb(KNEE, 100.0), 100.0);
     assert_eq!(attack_progress(KNEE, KNEE + 100.0), 100.0);
     // From 3840, T* − T₀ = 512: the knee, 256 below the asymptote, at 256 ln 2.
     let knee_from_full_scale = to_knee(3840.0);
     assert!((knee_from_full_scale - 256.0 * std::f64::consts::LN_2).abs() <= 8.0 * U * knee_from_full_scale);
-    // The jump: a start below 1716 jumps to it, or to a target below it; a
-    // start at or above it, or not below its target, is kept. The knee lies
-    // 256 steps above full scale.
+    // The jump's level, and the knee, 256 steps above full scale.
     assert_eq!(JUMP, 1716.0);
     assert_eq!(KNEE, 4096.0);
-    assert_eq!(jump(0.0, 3000.0), JUMP);
-    assert_eq!(jump(16.0, 1000.0), 1000.0);
-    assert_eq!(jump(-300.0, JUMP), JUMP);
-    assert_eq!(jump(2000.0, 3000.0), 2000.0);
-    assert_eq!(jump(100.0, 50.0), 100.0);
     // The wait: W for a segment that does not move, less as it moves up to a
     // step, none from a step on, and a twentieth in segment 0.
     assert_eq!(wait(false, 0.0), WAIT);
@@ -273,7 +266,7 @@ fn the_attack_reaches_its_targets_where_its_progress_says() {
                 continue;
             }
             let progress = attack_progress(start, target);
-            let level = attack(start, progress);
+            let level = start + climb(start, progress);
             let tolerance = 64.0 * U * (target.abs() + start.abs() + 17.0 * progress);
             assert!((level - target).abs() <= tolerance, "{start} to {target}: {level}");
         }

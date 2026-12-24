@@ -336,6 +336,83 @@ fn a_walk_whose_intermediates_leave_binary64_keeps_its_values() {
 }
 
 #[test]
+fn a_speed_beyond_binary64_is_its_largest_number_over_a_stretch() {
+    // At KRS 10⁴⁰ ρ lies beyond binary64 at the keys of the last groups, and is binary64's
+    // largest finite number there (MATH §0.5, §4.1): a key that moves among them, on a line, and
+    // under the dx7 law by a glide or with the LFO too, makes the progress of that speed over a
+    // stretch, whatever the octaves that q passes, and reaches a target at its share of it. And
+    // where ρ comes to that number inside the stretch, no more.
+    let u = f64::EPSILON / 2.0;
+    let fastest = f64::MAX / 48_000.0;
+    let swing = Swing {
+        depth: 0.2,
+        depth_slope: 0.0,
+        shape: Shape::Sine { turns: 0.1, step: 0.3 },
+    };
+    for law in [RateLaw::Dx7, RateLaw::Exponential] {
+        let rates = Rates {
+            rate: 50.0,
+            sensitivity: 1e40,
+            clock_hz: 49_096.0,
+            law,
+            sample_rate: 48_000.0,
+        };
+        for (key, slope, glide, swing) in [
+            (110.2, 0.3, 0.0, None),
+            (110.8, -0.3, 0.0, None),
+            (110.5, 0.0, 0.3, None),
+            (110.5, 0.0, 0.0, Some(swing)),
+        ] {
+            if law == RateLaw::Exponential && (glide != 0.0 || swing.is_some()) {
+                // Its rule would take more parts than any budget.
+                continue;
+            }
+            let key = Key {
+                key,
+                slope,
+                glide,
+                rate: 2.0,
+                swing,
+            };
+            assert!((rates.step(key.at(0.0)) - fastest).abs() <= u * fastest);
+            for length in [1.0, 0.25] {
+                let mut budget = Budget::of(1_000_000);
+                let Some(Reach::Beyond(progress)) = advance(&rates, &key, length, None, &mut budget) else {
+                    panic!("{law:?}, {key:?}: within the budget")
+                };
+                let exact = fastest * length;
+                assert!(
+                    (progress - exact).abs() <= 8.0 * u * exact,
+                    "{law:?}, {key:?}: {progress:e}, not {exact:e}"
+                );
+                let mut budget = Budget::of(1_000_000);
+                let reached = advance(&rates, &key, length, Some(0.5 * exact), &mut budget);
+                let Some(Reach::Within(at)) = reached else {
+                    panic!("{law:?}, {key:?}: {reached:?}")
+                };
+                assert!((at - 0.5 * length).abs() <= 32.0 * u * length, "{law:?}, {key:?}: {at}");
+            }
+        }
+        // A key that comes to the last group from below, where ρ is 0.
+        let rising = Key {
+            key: 21.5,
+            slope: 100.0,
+            glide: 0.0,
+            rate: 0.0,
+            swing: None,
+        };
+        let mut budget = Budget::of(1_000_000);
+        let Some(Reach::Beyond(progress)) = advance(&rates, &rising, 1.0, None, &mut budget) else {
+            panic!("{law:?}: within the budget")
+        };
+        assert!(
+            progress > 0.9 * fastest && progress <= fastest * (1.0 + 8.0 * u),
+            "{law:?}: {progress:e}"
+        );
+    }
+}
+
+#[test]
 fn a_later_key_follows_the_same_law() {
     // From any instant of a piece on, the key's law is the same: a piece that
     // starts τ samples in takes kᴿ(τ) at its start, bit for bit, and kᴿ(τ + σ)

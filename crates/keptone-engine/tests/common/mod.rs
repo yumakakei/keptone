@@ -512,12 +512,6 @@ impl Offset {
         }
     }
 
-    /// Whether its ramp's r has rounded to 1 at an instant before the ramp's end.
-    pub fn rounded(&self, at: Instant) -> bool {
-        self.ramp
-            .is_some_and(|ramp| at >= ramp.start && at < ramp.end() && at.samples_since(ramp.start) / ramp.glide >= 1.0)
-    }
-
     /// Whether a ramp moves it at an instant, its ends included.
     pub fn moving(&self, at: Instant) -> bool {
         self.ramp.is_some_and(|ramp| at >= ramp.start && at <= ramp.end())

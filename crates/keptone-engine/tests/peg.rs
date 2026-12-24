@@ -266,3 +266,48 @@ fn the_pitch_envelope_gives_these_exactly() {
     assert_eq!(envelope.stage(), Stage::Resting);
     assert_eq!(envelope.level(end), 0.0);
 }
+
+/// A count of samples, exact below 2⁵³.
+fn whole(count: u64) -> f64 {
+    let [high, low] = [count >> 32, count & 0xFFFF_FFFF].map(|part| f64::from(u32::try_from(part).expect("32 bits")));
+    high.mul_add(4_294_967_296.0, low)
+}
+
+#[test]
+fn a_pitch_envelope_moves_until_it_is_at_its_target() {
+    // From L4, 50, toward L1 at R1: on the scale up to its end there; toward a level so far
+    // beyond it that no instant counts the samples to there, as long as an instant counts;
+    // and at a rate so far below it that its speed is 0, or toward the level where it is,
+    // not at all.
+    let start = Instant::at(100);
+    let begun = |rate: f64, target: f64| {
+        let parameters = Parameters {
+            rates: [rate, 99.0, 99.0, 99.0],
+            levels: [target, 50.0, 50.0, 50.0],
+        };
+        let mut envelope = PitchEnvelope::new(&parameters, Instant::at(0));
+        assert!(!envelope.moves(start), "at rest");
+        envelope.key_on(start, &parameters, 48_000.0);
+        envelope
+    };
+    let envelope = begun(60.0, 80.0);
+    let end = envelope.end().expect("it arrives");
+    assert!(envelope.moves(start) && envelope.moves(Instant::at(end.sample())));
+    assert!(!envelope.moves(end) && !envelope.moves(Instant::at(end.sample() + 1)));
+    for (target, sign) in [(1e300, 1.0), (-1e300, -1.0), (f64::MAX, 1.0)] {
+        let envelope = begun(60.0, target);
+        assert_eq!((envelope.end(), envelope.corner()), (None, None));
+        for sample in [100, 101, 5000, 1 << 40] {
+            let at = Instant::at(sample);
+            assert!(envelope.moves(at), "toward {target}, {at:?}");
+            let level = sign * speed(60.0) / 48_000.0 * whole(sample - 100);
+            assert!(
+                (envelope.level(at) - level).abs() <= 8.0 * U * level.abs(),
+                "toward {target}, {at:?}: {}, not {level}",
+                envelope.level(at)
+            );
+        }
+    }
+    assert!(!begun(-1e9, 80.0).moves(start), "no speed");
+    assert!(!begun(60.0, 50.0).moves(start), "at its target");
+}

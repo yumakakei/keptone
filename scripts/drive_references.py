@@ -33,7 +33,7 @@ import mpmath
 
 import peg_references
 from binary64 import splitmix64, to_bits, uniform
-from envelope_references import KNEE, WAIT, Law, attack_progress, exact, jump, own_law, shown, target, ulps
+from envelope_references import WAIT, Law, exact, own_law, shown, target, total, ulps
 from progress_references import HIGHEST, LOWEST, Key, Rates, reach, stretch_error, stretch_progress, stretches
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,7 +70,7 @@ class Driven:
         self.offset = exact(offset)
         self.stage, self.resting, self.held = 3, True, False
         to = target(parameters["levels"][3], self.offset)
-        self.law = Law("still", to, (None, mpmath.mpf(0)))
+        self.law = Law("still", to, (None, mpmath.mpf(0)), self.offset)
         self.end_progress: tuple[mpmath.mpf, mpmath.mpf] | None = None
         self.counted = (mpmath.mpf(0), mpmath.mpf(0))
         self.progress = (mpmath.mpf(0), mpmath.mpf(0))
@@ -86,20 +86,24 @@ class Driven:
             self.settings["rate"],
         )
 
-    def level(self) -> Level:
-        """T at its piece's progress, with its error."""
+    def own(self) -> Level:
+        """T at its piece's progress, with the error of its own part."""
         value, error = self.progress
         return self.law.level(value, error + ulps() * abs(value))
 
+    def level(self) -> Level:
+        """T at its piece's progress, with its error."""
+        return total(self.own(), mpmath.mpf(0))
+
     def key_on(self) -> None:
         """A key-on: segment 0 from the level there."""
-        self.begin(0, self.level())
+        self.begin(0, self.own())
 
     def key_off(self) -> None:
         """A key-off: segment 3 from the level there, but where segment 3 has begun."""
         if self.stage == 3:
             return
-        self.begin(3, self.level())
+        self.begin(3, self.own())
 
     def begin(self, segment: int, start: Level) -> None:
         """Starts a segment from a level."""
@@ -112,17 +116,14 @@ class Driven:
         u = ulps()
         index = 2 if self.held else self.stage
         to = target(self.parameters["levels"][index], self.offset)
-        shown_start, shown_to = shown(start), shown(to)
+        shown_start, shown_to = shown(start, self.offset), shown(to, self.offset)
         if shown_to[0] > shown_start[0]:
-            first = jump(shown_start, shown_to) if self.settings["jump"] else shown_start
-            moved_value = attack_progress(first[0], shown_to[0])
-            beyond = u * abs(shown_to[0] - KNEE) if shown_to[0] > KNEE else 0
-            moved = (moved_value, 6.62 * u * moved_value + beyond + first[1] + shown_to[1])
-            self.law = Law("rise", first, shown_to)
+            self.law = own_law(shown_start, shown_to, self.offset, jumps=bool(self.settings["jump"]))
+            moved = self.law.arrival()
         else:
             moved_value = shown_start[0] - shown_to[0]
             moved = (moved_value, shown_start[1] + shown_to[1] + u * moved_value)
-            self.law = own_law(start, to, jumps=bool(self.settings["jump"]))
+            self.law = own_law(start, to, self.offset, jumps=bool(self.settings["jump"]))
         distance = abs(shown_to[0] - shown_start[0])
         if self.settings["waits"] and distance < 1:
             waited_value = WAIT * (1 - distance) / (20 if index == 0 else 1)

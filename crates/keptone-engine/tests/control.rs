@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use keptone_engine::control::{
     Limited, Source, amplitude_sensitivity, attenuation, bend, bend_position, bias, controllers, depth, kept,
-    lfo_pitch, lowering_jet, meeting_fade, modulation, pitch_sensitivity,
+    lfo_pitch, lowering_jet, meeting_fade, modulation, pitch_sensitivity, trembles,
 };
 use keptone_math::MinMax;
 use keptone_model::settings::{self, SPECS};
@@ -396,4 +396,47 @@ fn the_depth_meets_its_room_where_its_second_evaluation_does() {
         None,
         "the controllers alone at the room"
     );
+}
+
+#[test]
+fn the_wave_has_a_part_in_what_an_operator_keeps_where_it_trembles() {
+    // Where it does not, what the operator keeps is the same bits at every wave and fade;
+    // where it does, some two of them differ, but for a depth so small that they round to
+    // one number. The bias of a controller below its rest passes 255/256, and leaves the
+    // depth no room, which the wave then scales, whatever the depth (§7.2).
+    let mut state = 0x0074_7265_6D62_6C65_u64;
+    let mut unit = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        f64::from_bits(0x3ff0_0000_0000_0000 | ((z ^ (z >> 31)) >> 12)) - 1.0
+    };
+    let mut counts = [0; 2];
+    for case in 0..4000 {
+        // Each at 0 in half of the cases, and the positions from −1 to 1.
+        let mut source = |position: f64| Source {
+            position: 2.0 * unit() - 1.0,
+            range: if unit() < 0.5 { 0.0 } else { 99.0 * position },
+        };
+        let (pitch, tilted) = (source(0.7), source(1.0));
+        let given = controllers(&[pitch]);
+        let tilt = bias(&[tilted]);
+        let amd = if unit() < 0.5 { 0.0 } else { 99.0 * unit() };
+        let kept_at = |fade: f64, wave: f64| kept(tilt, modulation(amd, fade, given), wave);
+        let values: Vec<u64> = [0.0, 0.5, 1.0]
+            .iter()
+            .flat_map(|&fade| [-1.0, -0.3, 0.4, 1.0].map(|wave| kept_at(fade, wave).to_bits()))
+            .collect();
+        let alike = values.iter().all(|&value| value == values[0]);
+        let moves = trembles(amd, given, tilt);
+        assert_eq!(moves, !alike, "case {case}: {amd}, {given:?}, {tilt:?}");
+        counts[usize::from(moves)] += 1;
+    }
+    assert!(counts.iter().all(|&count| count > 300), "{counts:?}");
+    let below = bias(&[Source {
+        position: -0.5,
+        range: 99.0,
+    }]);
+    assert!(below.on_scale > 1.0 && trembles(0.0, controllers(&[]), below));
+    assert!(!trembles(0.0, controllers(&[]), bias(&[])));
 }

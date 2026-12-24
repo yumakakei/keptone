@@ -472,13 +472,106 @@ fn the_envelope_gives_these_exactly() {
     assert!(later < -100_000.0, "{later}");
 }
 
+/// The envelope's own part of T, E − 4256, `samples` after a level at which it moves so far
+/// a sample toward another.
+fn toward(from: f64, to: f64, step: f64, samples: f64) -> f64 {
+    let moved = step * samples;
+    if to > from {
+        (from + moved).at_most(to)
+    } else {
+        (from - moved).at_least(to)
+    }
+}
+
+/// An offset, the envelope's own level there by the samples since its key-on, and the samples
+/// at which its segments end, the last's since its key-off.
+type Case<'a> = (f64, &'a dyn Fn(f64) -> f64, [f64; 4]);
+
+#[test]
+fn an_offset_however_large_takes_nothing_from_the_envelope_s_own_level() {
+    // Segments that start at an offset far beyond the scales, and T at an ordinary one, as a
+    // change of the output level back to its scale leaves it (MATH §4.7): the envelope's own
+    // part of T and its ends are those that its laws give, whatever the offset was. The
+    // rates' speeds are 1 and 1/16 of a step a sample.
+    let settings = Settings {
+        sample_rate: 65_536.0,
+        clock_hz: 65_536.0,
+        rate_law: RateLaw::Dx7,
+        attack_jump: true,
+        waits: true,
+    };
+    let parameters = Parameters {
+        rates: [75.0, 50.0, 75.0, 50.0],
+        levels: [99.0, 60.0, 80.0, 50.0],
+        rate_scaling: 0.0,
+    };
+    let (slow, released) = (1.0 / 16.0, 30_000_u64);
+    // E(L) − 4256 of the levels 99, 60, 80 and 50.
+    let [first, second, third, last] = [4032.0, 2816.0, 3456.0, 2496.0].map(|level| level - 4256.0);
+    for magnitude in [70_000.0, 1e6, 1e12, 1e18, 1e40, 1e300] {
+        // Far above the knee an attack climbs as its progress does. Far below the floor the DX7
+        // sees no level move: each segment waits 480 steps, a twentieth of that in segment 0,
+        // while the level itself takes a target above it at once and falls to one below it.
+        let above = |samples: f64| match samples {
+            n if n < 1536.0 => toward(last, first, 1.0, n),
+            n if n < 20_992.0 => toward(first, second, slow, n - 1536.0),
+            n => toward(second, third, 1.0, n - 20_992.0),
+        };
+        let below = |samples: f64| match samples {
+            n if n < 24.0 => first,
+            n if n < 7704.0 => toward(first, second, slow, n - 24.0),
+            n => toward(first - 480.0, third, 1.0, n - 7704.0),
+        };
+        let cases: [Case; 2] = [
+            (magnitude, &above, [1536.0, 20_992.0, 21_632.0, 15_360.0]),
+            (-magnitude, &below, [24.0, 7704.0, 8184.0, 7680.0]),
+        ];
+        for (offset, own, ends) in cases {
+            let mut envelope = Envelope::new(&parameters, offset, Instant::at(0));
+            envelope.key_on(Instant::at(0), &parameters, &settings, 60.0, offset);
+            let mut ended = Vec::new();
+            for n in (0..50_000)
+                .step_by(97)
+                .chain([released])
+                .collect::<std::collections::BTreeSet<u64>>()
+            {
+                let at = Instant::at(n);
+                while let Some(end) = envelope.end().filter(|&end| end <= at) {
+                    envelope.next(&parameters, &settings, 60.0, offset);
+                    ended.push(time(end));
+                }
+                if n == released {
+                    envelope.key_off(at, &parameters, &settings, 60.0, offset);
+                }
+                let expected = if n < released {
+                    own(count(n))
+                } else {
+                    toward(third, last, slow, count(n - released))
+                };
+                let level = envelope.level(at, 3000.5).expect("a level");
+                let bound = 4.0 * f64::EPSILON * (expected.abs() + 3000.5);
+                assert!(
+                    (level - (expected + 3000.5)).abs() <= bound,
+                    "{offset:e}, sample {n}: {level}, not {}",
+                    expected + 3000.5
+                );
+            }
+            let ends = [ends[0], ends[1], ends[2], count(released) + ends[3]];
+            assert_eq!(ended.len(), 4, "{offset:e}: {ended:?}");
+            for (got, expected) in ended.iter().zip(ends) {
+                assert!((got - expected).abs() <= 1e-9, "{offset:e}: {ended:?}, not {ends:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_end_gives_the_level_on_either_side_of_it() {
     // A segment's end gives T just before it and just after (MATH §4.5,
     // §10.9): where the next segment rises from below 1716, the jump of §4.3
     // between them; where it falls, and where segment 2 ends into the hold,
     // the same level; and nothing while it holds.
-    use keptone_engine::eg::{JUMP, jump};
+    use keptone_engine::eg::JUMP;
     use keptone_engine::level::{envelope as envelope_level, total};
     let settings = Settings {
         sample_rate: 48_000.0,
@@ -510,7 +603,6 @@ fn an_end_gives_the_level_on_either_side_of_it() {
     let low = target(20.0).expect("a level");
     assert!(low < JUMP, "{low}");
     assert_eq!(second.before, Some(low));
-    assert_eq!(second.after, Some(jump(low, target(99.0).expect("a level"))));
     assert_eq!(second.after, Some(JUMP));
     assert_eq!(envelope.level(second.at, offset), Some(JUMP));
     // Segment 2 ends into the hold, where the level goes on as it was.

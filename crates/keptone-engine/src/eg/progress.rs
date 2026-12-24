@@ -539,6 +539,12 @@ impl Rates {
         finite(finite(speed_slope * moving) / self.sample_rate)
     }
 
+    /// The progress a sample at the fastest speed, binary64's largest finite number, at
+    /// which one beyond it is taken (MATH §4.1, §0.5).
+    fn fastest(&self) -> f64 {
+        finite(f64::MAX / self.sample_rate)
+    }
+
     /// The progress a sample at a q.
     fn step_of(&self, q: f64) -> f64 {
         finite(speed(q, self.clock_hz, self.law) / self.sample_rate)
@@ -805,14 +811,19 @@ impl Law<'_> {
     /// is affine in kᴿ. Under the exponential law it is
     /// ρ₀∫2^((q₁ − q₀)τ/(4(b − a))) dτ where kᴿ is a line, in closed form
     /// (`linear_increment`), and with a glide or the LFO the rule on its parts
-    /// at q′(kᴿ − kᴿ(a))/4 octaves of ρ.
+    /// at q′(kᴿ − kᴿ(a))/4 octaves of ρ; and no more than at the fastest speed that ρ takes.
     fn integral(&self, a: f64, b: f64, key_a: f64, key_b: f64, sized: Option<(Sizing, f64)>) -> f64 {
         let length = b - a;
         let (rho_a, q_a) = {
             let q = self.rates.q(key_a);
             (self.rates.step_of(q), q)
         };
-        match self.rates.law {
+        let fastest = self.rates.fastest();
+        if rho_a >= fastest && self.rates.step(key_b) >= fastest {
+            // At the fastest speed at both ends, and so between them.
+            return finite(fastest * length);
+        }
+        let progress = match self.rates.law {
             RateLaw::Dx7 if self.key.swing.is_some() => finite(self.rates.step(self.key.mean(a, b)) * length),
             RateLaw::Dx7 => {
                 let rho_b = self.rates.step(key_b);
@@ -837,7 +848,9 @@ impl Law<'_> {
                 let (sizing, q_slope) = sized.unwrap_or_else(|| self.sizing(a, b, key_a, key_b));
                 self.rule(a, b, key_a, q_slope, sizing)
             }
-        }
+        };
+        // The forms go on beyond the fastest speed where ρ comes to it (MATH §0.5).
+        progress.at_most(finite(fastest * length))
     }
 
     /// The rule's sizing on the stretch [a, b] and q′ there, where its
@@ -922,7 +935,13 @@ impl Law<'_> {
                     }
                 }
                 RateLaw::Exponential => {
-                    let c = finite(self.rates.q(key_b) - self.rates.q(key_a)) / 4.0 / length;
+                    let fastest = self.rates.fastest();
+                    let c = if rho_a >= fastest && self.rates.step(key_b) >= fastest {
+                        // ρ held at both ends, and so between them.
+                        0.0
+                    } else {
+                        finite(self.rates.q(key_b) - self.rates.q(key_a)) / 4.0 / length
+                    };
                     let y = finite(target * c * LN_2) / rho_a;
                     let share = if y.abs() < SMALL {
                         (-0.5_f64).mul_add(y, 1.0)

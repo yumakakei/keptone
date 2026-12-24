@@ -358,8 +358,7 @@ class Run:
         if level is None:
             return None
         moved = offset - self.driven.offset
-        rounding = ulps() * (abs(moved) + abs(self.driven.offset) + abs(level + moved))
-        return level + moved, level_error + error + self.carried + rounding
+        return level + moved, level_error + error + self.carried + ulps() * abs(level + moved)
 
     def side(self, progress: Bounded, speed: Speed, at: mpmath.mpf, *, before: bool) -> list[float]:
         """T on a side of a corner where the envelope has made a progress, as a line's ten numbers: the law's level,
@@ -522,7 +521,7 @@ class Run:
 
     def finish(self, stretch: Stretch, t: mpmath.mpf, after: Speed, at: Bounded, error: mpmath.mpf) -> None:
         """Ends the segment at an instant of a stretch, and gives the corner there."""
-        driven, u = self.driven, ulps()
+        driven = self.driven
         progress = (driven.end_progress[0], error)
         silent = self.offset.silent(at[0])
         first = self.side(progress, stretch.speed(t, at[1]), at[0], before=True)
@@ -531,8 +530,7 @@ class Run:
         if driven.stage < 2:
             level = driven.law.level(*driven.end_progress)
             if level[0] is not None:
-                moved = level[0] + (offset - driven.offset)
-                level = (moved, level[1] + u * (abs(moved) + abs(offset - driven.offset)))
+                level = (level[0] + (offset - driven.offset), level[1])
             driven.offset = offset
             driven.begin(driven.stage + 1, level)
             self.carried += offset_error + (abs(ramp.slope()) * at[1] if ramp is not None else 0)
@@ -638,10 +636,9 @@ def play(scenario: dict, end: float) -> Iterator[tuple[int, Run, list[Line]]]:
             run.signals.pitch.key_off(mpmath.mpf(sample))
             driven = run.driven
             if driven.stage != 3:
-                level = driven.level()
+                level = driven.own()
                 if level[0] is not None:
-                    moved = level[0] + (offset - driven.offset)
-                    level = (moved, level[1] + ulps() * (abs(moved) + abs(offset - driven.offset)))
+                    level = (level[0] + (offset - driven.offset), level[1])
                 driven.offset = offset
                 driven.begin(3, level)
                 run.carried += error

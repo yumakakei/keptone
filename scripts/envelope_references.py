@@ -34,7 +34,10 @@ Beside each value it gives a bound on keptone-engine's error, first order in
 u = 2^-53: it follows the errors that keptone-engine's functions document, of
 a target, a rate, a speed, the progress, each law, the jump, the wait, a
 segment's end and its instant, through every piece of law of the scenario, as
-keptone-engine computes each from the one before. It writes
+keptone-engine computes each from the one before. A level is given as T at its
+segment's offset, with the bound of the error of the envelope's own part of
+it, T less that offset, which is what keptone-engine keeps; T at an offset is
+that part and the offset, rounded once (total()). It writes
 crates/keptone-engine/tests/data/envelope.txt, every number as the 16
 hexadecimal digits of its binary64, so that the file is the same every time.
 """
@@ -108,17 +111,23 @@ def ulps() -> mpmath.mpf:
     return mpmath.mpf(2) ** -53
 
 
+def total(level: Level, moved: mpmath.mpf) -> Level:
+    """T where the offset has moved since a level's segment began, with the bound of its error: the
+    level's own part and the offset, rounded once."""
+    value, error = level
+    return (None, mpmath.mpf(0)) if value is None else (value + moved, error + ulps() * abs(value + moved))
+
+
 def target(level: float, offset: mpmath.mpf) -> Level:
-    """T(L) = E(L) + O - 4256 with the bound of its error, (None, 0) for L at or below 0: E(L)
-    within u of itself, and 415u|log2 L| more below 1, and the two sums within u each."""
+    """T(L) = E(L) + O - 4256 with the bound of the error of its own part E(L) - 4256, (None, 0) for L at
+    or below 0: E(L) within u of itself, and 415u|log2 L| more below 1, and the difference within u."""
     part = level_envelope(level)
     if part is None:
         return None, mpmath.mpf(0)
     part = exact(part) if isinstance(part, Fraction) else part
     u = ulps()
     error = u * abs(part) + (415 * u * abs(mpmath.log(exact(level), 2)) if level < 1 else 0)
-    total = part + offset - 4256
-    return total, error + u * abs(part + offset) + u * abs(total)
+    return part + offset - 4256, error + u * abs(part - 4256)
 
 
 def speed(rate: Fraction, clock: float, law: int) -> mpmath.mpf:
@@ -151,46 +160,49 @@ def attack_progress(start: mpmath.mpf, target_level: mpmath.mpf) -> mpmath.mpf:
     return to_knee(start) + (target_level - KNEE)
 
 
-def jump(start: Level, to: Level) -> Level:
-    """The level from which a rising segment starts, with its error, that of the level it is."""
+def jump(start: Level, to: Level, offset: mpmath.mpf) -> Level:
+    """The level from which a rising segment starts at an offset, with its error, that of the level it
+    is, the jump's less the offset within u."""
     if start[0] < JUMP and start[0] < to[0]:
-        return (mpmath.mpf(JUMP), mpmath.mpf(0)) if to[0] > JUMP else to
+        return (mpmath.mpf(JUMP), ulps() * abs(JUMP - offset)) if to[0] > JUMP else to
     return start
 
 
-def shown(level: Level) -> Level:
-    """A level as the DX7 takes it, no lower than its floor, with its error."""
+def shown(level: Level, offset: mpmath.mpf) -> Level:
+    """A level as the DX7 takes it at an offset, no lower than its floor, with its error, the floor
+    less the offset within u."""
     if level[0] is None or level[0] < FLOOR:
-        return mpmath.mpf(FLOOR), (mpmath.mpf(0) if level[0] is None else level[1])
+        return mpmath.mpf(FLOOR), ulps() * abs(FLOOR - offset) + (mpmath.mpf(0) if level[0] is None else level[1])
     return level
 
 
 class Law:
     """A piece's law, its level a function of its progress: still, a fall or a rise."""
 
-    def __init__(self, kind: str, start: Level, to: Level) -> None:
-        """The law of its kind from a level to a target, with their errors."""
-        self.kind, self.start, self.to = kind, start, to
+    def __init__(self, kind: str, start: Level, to: Level, offset: mpmath.mpf) -> None:
+        """The law of its kind from a level to a target, with their errors, at its segment's offset."""
+        self.kind, self.start, self.to, self.offset = kind, start, to, offset
 
     def level(self, progress: mpmath.mpf, error: mpmath.mpf) -> Level:
-        """The level after a progress, with the bound of the error that keptone-engine's makes
-        from the progress's error: a fall within u of its level beside its start's and the
-        progress's errors, an attack within u|T| + 4.62u(|T - T0| + Phi) beside its start's
-        and the progress's times its slope at its start, each stopping at its target, within
-        the larger error there."""
+        """The level after a progress, with the bound of the error that keptone-engine's own part
+        makes from the progress's error: a fall within u of that part beside its start's and the
+        progress's errors, an attack within u of it, 5.24u of what it has climbed and 4.62uPhi
+        beside its start's, the progress's times its slope at its start and the rounding of T at its
+        start, by which it climbs, each stopping at its target, within the larger error there."""
         u = ulps()
         if self.kind == "still":
             return self.start
         value, start_error = self.start
         if self.kind == "fall":
             fallen = value - progress
-            moved = (fallen, start_error + error + u * abs(fallen))
+            moved = (fallen, start_error + error + u * abs(fallen - self.offset))
             if self.to[0] is not None and fallen <= self.to[0]:
                 return self.to[0], max(moved[1], self.to[1])
             return moved
         risen = attack(value, progress)
         slope = max(1, (ASYMPTOTE - value) / 256)
-        moved_error = start_error + slope * error + u * abs(risen) + 4.62 * u * (abs(risen - value) + progress)
+        climbed = 5.24 * u * abs(risen - value) + 4.62 * u * progress + u * abs(value)
+        moved_error = start_error + slope * error + u * abs(risen - self.offset) + climbed
         if risen >= self.to[0]:
             return self.to[0], max(moved_error, self.to[1])
         return risen, moved_error
@@ -202,7 +214,7 @@ class Law:
         -(T* - T)/256^2 below the knee, the difference within u and the quotients exact, 1 and 0
         from the knee on, and 0 and 0 at its target; a still level's 0 and 0. Where the level
         lies within its error of the target or of the knee, where the slope or the curvature
-        changes, the bound takes either side."""
+        changes, the bound takes either side. The slope takes T at the segment's offset, rounded once."""
         u = ulps()
         zero = (mpmath.mpf(0), mpmath.mpf(0))
         level = self.level(progress, error)
@@ -217,7 +229,7 @@ class Law:
             return level, (slope, mpmath.mpf(1) if near else mpmath.mpf(0)), zero
         risen = attack(self.start[0], progress)
         below = (ASYMPTOTE - risen) / 256
-        below_error = spread / 256 + u * abs(below)
+        below_error = (spread + u * abs(risen)) / 256 + u * abs(below)
         if risen >= self.to[0]:
             slope, curvature = zero, zero
         elif risen >= KNEE:
@@ -235,7 +247,8 @@ class Law:
         """The progress at which the law reaches its target, with the bound of keptone-engine's
         error, None where it holds still or falls on toward -inf: a fall's T0 - Tt within u of
         itself beside its levels' errors, an attack's within 6.62u of itself, the knee's 4.62u
-        beyond the knee, and its levels' errors, its slopes in them at most 1."""
+        beyond the knee, and its levels' errors and the roundings of T at the two, its slopes in
+        them at most 1."""
         u = ulps()
         if self.kind == "still" or self.to[0] is None:
             return None
@@ -245,16 +258,17 @@ class Law:
             return arrival, error + self.to[1] + u * abs(arrival)
         arrival = attack_progress(value, self.to[0])
         beyond = u * abs(self.to[0] - KNEE) + 4.62 * u * to_knee(value) if self.to[0] > KNEE else 0
-        return arrival, 6.62 * u * arrival + beyond + error + self.to[1]
+        roundings = u * (abs(value) + abs(self.to[0]))
+        return arrival, 6.62 * u * arrival + beyond + error + self.to[1] + roundings
 
     def knee(self) -> tuple[mpmath.mpf, mpmath.mpf] | None:
         """The progress at which an attack from below its knee passes it, with the bound of
-        keptone-engine's error, 4.62u of itself and its start's error, its slope in it at most 1;
+        keptone-engine's error, 4.62u of itself and its start's error, T there rounded, its slope in it at most 1;
         None for a fall, a still level and an attack from the knee or above."""
         if self.kind != "rise" or self.start[0] >= KNEE:
             return None
         knee = to_knee(self.start[0])
-        return knee, 4.62 * ulps() * knee + self.start[1]
+        return knee, 4.62 * ulps() * knee + self.start[1] + ulps() * abs(self.start[0])
 
     def side(self, progress: mpmath.mpf, error: mpmath.mpf, *, before: bool) -> tuple[Level, Level, Level]:
         """The level at a progress, as level() gives it, with its slope and its curvature in the
@@ -281,7 +295,7 @@ class Law:
             slope = (mpmath.mpf(0) if arrived else mpmath.mpf(-1), mpmath.mpf(1) if near_arrival else mpmath.mpf(0))
             return level, slope, zero
         below = (ASYMPTOTE - level[0]) / 256
-        below_error = level[1] / 256 + u * abs(below)
+        below_error = (level[1] + u * abs(level[0])) / 256 + u * abs(below)
         past_knee, near_knee = reached(self.knee())
         if arrived:
             slope, curvature = zero, zero
@@ -297,16 +311,16 @@ class Law:
         return level, slope, curvature
 
 
-def own_law(start: Level, to: Level, *, jumps: bool) -> Law:
+def own_law(start: Level, to: Level, offset: mpmath.mpf, *, jumps: bool) -> Law:
     """The law of a segment that the DX7 does not see rise: its own level's, toward its own target."""
     none = (None, mpmath.mpf(0))
     if start[0] is None:
-        return Law("still", to if jumps and to[0] is not None else none, none)
+        return Law("still", to if jumps and to[0] is not None else none, none, offset)
     if to[0] is None or to[0] < start[0]:
-        return Law("fall", start, to)
+        return Law("fall", start, to, offset)
     if to[0] > start[0]:
-        return Law("rise", jump(start, to) if jumps else start, to)
-    return Law("still", start, none)
+        return Law("rise", jump(start, to, offset) if jumps else start, to, offset)
+    return Law("still", start, none, offset)
 
 
 class Envelope:
@@ -322,7 +336,7 @@ class Envelope:
         self.resting = True
         self.held = False
         to = target(parameters["levels"][3], self.offset)
-        self.law = Law("still", to, (None, mpmath.mpf(0)))
+        self.law = Law("still", to, (None, mpmath.mpf(0)), self.offset)
         self.start = (mpmath.mpf(0), mpmath.mpf(0))
         self.step = (mpmath.mpf(0), mpmath.mpf(0))
         self.end_progress = None
@@ -340,13 +354,7 @@ class Envelope:
 
     def level(self, at: mpmath.mpf, offset: mpmath.mpf) -> Level:
         """T at an instant at an offset, with its error."""
-        value, error = self.law.level(*self.progress(at))
-        if value is None:
-            return None, mpmath.mpf(0)
-        if offset == self.offset:
-            return value, error
-        moved = value + (offset - self.offset)
-        return moved, error + ulps() * abs(moved)
+        return total(self.law.level(*self.progress(at)), offset - self.offset)
 
     def jet(self, at: mpmath.mpf, offset: mpmath.mpf) -> tuple[Level, Level, Level]:
         """T at an instant at an offset, as level() gives it, with its slope and its curvature in
@@ -381,9 +389,7 @@ class Envelope:
         zero = (mpmath.mpf(0), mpmath.mpf(0))
         if level[0] is None:
             return level, zero, zero
-        if offset != self.offset:
-            moved = level[0] + (offset - self.offset)
-            level = (moved, level[1] + u * abs(moved))
+        level = total(level, offset - self.offset)
         step, step_error = self.step
         in_time = slope[0] * step
         slope_error = slope[1] * step + abs(in_time) * (step_error + u)
@@ -445,11 +451,7 @@ class Envelope:
         if end is None:
             return
         if self.stage < 2:
-            level = self.law.level(*self.end_progress)
-            if level[0] is not None and offset != self.offset:
-                moved = level[0] + (offset - self.offset)
-                level = (moved, level[1] + ulps() * abs(moved))
-            self.begin(self.stage + 1, end, level, offset)
+            self.begin(self.stage + 1, end, self.end_progress, offset)
         elif self.stage == 2:
             self.held, self.end_progress = True, None
         else:
@@ -457,13 +459,13 @@ class Envelope:
 
     def key_on(self, at: mpmath.mpf, offset: mpmath.mpf) -> None:
         """A key-on: segment 0 from the level there."""
-        self.begin(0, (at, mpmath.mpf(0)), self.level(at, offset), offset)
+        self.begin(0, (at, mpmath.mpf(0)), self.progress(at), offset)
 
     def key_off(self, at: mpmath.mpf, offset: mpmath.mpf) -> None:
         """A key-off: segment 3 from the level there, but where segment 3 has begun."""
         if self.stage == 3:
             return
-        self.begin(3, (at, mpmath.mpf(0)), self.level(at, offset), offset)
+        self.begin(3, (at, mpmath.mpf(0)), self.progress(at), offset)
 
     def change(self, at: mpmath.mpf, parameters: dict, key: float) -> None:
         """A change of the parameters or the key: the law re-anchored, the wait keeping its count."""
@@ -474,8 +476,16 @@ class Envelope:
         self.parameters, self.key = parameters, key
         self.anchor((at, mpmath.mpf(0)), level)
 
-    def begin(self, segment: int, at: tuple[mpmath.mpf, mpmath.mpf], start: Level, offset: mpmath.mpf) -> None:
-        """Starts a segment at an instant from a level, at an offset."""
+    def begin(
+        self,
+        segment: int,
+        at: tuple[mpmath.mpf, mpmath.mpf],
+        progress: tuple[mpmath.mpf, mpmath.mpf],
+        offset: mpmath.mpf,
+    ) -> None:
+        """Starts a segment at an instant from the level at a progress, at an offset: from the own part of it."""
+        value, error = self.law.level(*progress)
+        start = (None if value is None else value + (offset - self.offset), error)
         self.stage, self.held, self.resting = segment, False, False
         self.offset = offset
         self.counted = (mpmath.mpf(0), mpmath.mpf(0))
@@ -494,17 +504,14 @@ class Envelope:
         rho = speed(q, self.settings["clock"], self.settings["law"])
         speed_error = (mpmath.mpf("2.86") if self.settings["law"] else mpmath.mpf("2.5")) * u + rate_error / 4
         self.step = (rho / exact(self.settings["rate"]), speed_error + u)
-        shown_start, shown_to = shown(start), shown(to)
+        shown_start, shown_to = shown(start, self.offset), shown(to, self.offset)
         if shown_to[0] > shown_start[0]:
-            first = jump(shown_start, shown_to) if self.settings["jump"] else shown_start
-            moved_value = attack_progress(first[0], shown_to[0])
-            beyond = u * abs(shown_to[0] - KNEE) if shown_to[0] > KNEE else 0
-            moved = (moved_value, 6.62 * u * moved_value + beyond + first[1] + shown_to[1])
-            self.law = Law("rise", first, shown_to)
+            self.law = own_law(shown_start, shown_to, self.offset, jumps=bool(self.settings["jump"]))
+            moved = self.law.arrival()
         else:
             moved_value = shown_start[0] - shown_to[0]
             moved = (moved_value, shown_start[1] + shown_to[1] + u * moved_value)
-            self.law = own_law(start, to, jumps=bool(self.settings["jump"]))
+            self.law = own_law(start, to, self.offset, jumps=bool(self.settings["jump"]))
         distance = abs(shown_to[0] - shown_start[0])
         if self.settings["waits"] and distance < 1:
             waited_value = WAIT * (1 - distance) / (20 if index == 0 else 1)
