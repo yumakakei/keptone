@@ -258,7 +258,7 @@ pub const SPECS: [Spec; COUNT] = [
     choice("syx.export_out_of_range", &["keep", "clamp"]),
     count("output.discontinuity_reach", 0, 16),
     number("output.discontinuity_band", Bounds::NonNegative, 0.5),
-    number("control.glide_s", Bounds::NonNegative, 0.0),
+    number("control.glide_s", Bounds::NonNegative, 0.01),
     expression("expression.pressure", 4),
     expression("expression.brightness", 2),
     expression("expression.vibrato", 1),

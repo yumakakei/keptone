@@ -18,6 +18,11 @@
 # baseline failing it, and prints those as far below theirs, to lower the
 # baselines to. `envelope.json` is not measured: its note does not end within
 # the four seconds that the others take.
+#
+# Each [zipper.NAME] is the zipper noise of MATH §16.3 at 48 kHz of a controller's
+# steps so many milliseconds apart that move its destination: `decibels` at the
+# default of `control.glide_s`, −200 at the least, and `steps` at 0, held to their
+# baselines alike.
 
 [alias.beyond-44100]
 state = "beyond.json"
@@ -298,3 +303,129 @@ decibels = -159.3907858646233
 state = "swing.json"
 arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
 decibels = -172.3614508806763
+
+[zipper.carrier-amplitude-4]
+destination = "carrier-amplitude"
+milliseconds = 4
+decibels = -200
+steps = -48.15870752747183
+
+[zipper.carrier-amplitude-8]
+destination = "carrier-amplitude"
+milliseconds = 8
+decibels = -200
+steps = -48.14692087826702
+
+[zipper.carrier-amplitude-16]
+destination = "carrier-amplitude"
+milliseconds = 16
+decibels = -56.682937567724245
+steps = -48.13999405517467
+
+[zipper.modulator-amplitude-4]
+destination = "modulator-amplitude"
+milliseconds = 4
+decibels = -200
+steps = -46.21286170410405
+
+[zipper.modulator-amplitude-8]
+destination = "modulator-amplitude"
+milliseconds = 8
+decibels = -200
+steps = -46.193049909075846
+
+[zipper.modulator-amplitude-16]
+destination = "modulator-amplitude"
+milliseconds = 16
+decibels = -54.685773973201066
+steps = -46.18398757572277
+
+[zipper.carrier-bias-4]
+destination = "carrier-bias"
+milliseconds = 4
+decibels = -200
+steps = -48.16790294386924
+
+[zipper.carrier-bias-8]
+destination = "carrier-bias"
+milliseconds = 8
+decibels = -200
+steps = -48.14744300342278
+
+[zipper.carrier-bias-16]
+destination = "carrier-bias"
+milliseconds = 16
+decibels = -56.61824343249586
+steps = -48.13941668645527
+
+[zipper.modulator-bias-4]
+destination = "modulator-bias"
+milliseconds = 4
+decibels = -200
+steps = -46.19428374479632
+
+[zipper.modulator-bias-8]
+destination = "modulator-bias"
+milliseconds = 8
+decibels = -200
+steps = -46.19673562549701
+
+[zipper.modulator-bias-16]
+destination = "modulator-bias"
+milliseconds = 16
+decibels = -54.70521059658103
+steps = -46.18461521636716
+
+[zipper.vibrato-4]
+destination = "vibrato"
+milliseconds = 4
+decibels = -200
+steps = -72.35861086607012
+
+[zipper.vibrato-8]
+destination = "vibrato"
+milliseconds = 8
+decibels = -200
+steps = -65.84407230304096
+
+[zipper.vibrato-16]
+destination = "vibrato"
+milliseconds = 16
+decibels = -65.46314781135476
+steps = -59.07489615061607
+
+[zipper.bend-4]
+destination = "bend"
+milliseconds = 4
+decibels = -200
+steps = -71.072056878888
+
+[zipper.bend-8]
+destination = "bend"
+milliseconds = 8
+decibels = -200
+steps = -65.04094624129853
+
+[zipper.bend-16]
+destination = "bend"
+milliseconds = 16
+decibels = -64.15308964285487
+steps = -59.013230941897774
+
+[zipper.feedback-4]
+destination = "feedback"
+milliseconds = 4
+decibels = -200
+steps = -26.30544446521994
+
+[zipper.feedback-8]
+destination = "feedback"
+milliseconds = 8
+decibels = -200
+steps = -26.153800776384657
+
+[zipper.feedback-16]
+destination = "feedback"
+milliseconds = 16
+decibels = -34.1961486966265
+steps = -26.13223971157496

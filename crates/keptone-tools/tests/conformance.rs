@@ -12,7 +12,8 @@
 //! each patch that they measure, at the four rates of MATH §16 with the same
 //! arguments but its rate; and, in the conformance job (docs/DESIGN.md §13.2), for
 //! its minutes, each metric no more than its tolerance above its baseline, and each
-//! patch's spectra at its four rates within the bounds of MATH §16.2.
+//! patch's spectra at its four rates within the bounds of MATH §16.2. And the zipper noise
+//! of every destination of a controller's steps (MATH §16.3), held to its baselines alike.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -22,9 +23,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use keptone_model::settings::{self, Settings, Value};
 use keptone_tools::alias;
 use keptone_tools::render::{self, Options, Source};
 use keptone_tools::spectra::{self, Comparison, Pair, Rated};
+use keptone_tools::zipper::{self, DESTINATIONS, Destination};
 
 /// An alias metric that bench/baselines.toml records.
 #[derive(Debug)]
@@ -39,6 +42,22 @@ struct Baseline {
     /// no render may lie unless MATH changes a law that sets it (MATH §16.1).
     decibels: f64,
 }
+
+/// The zipper noise of a destination's steps that bench/baselines.toml records.
+#[derive(Debug)]
+struct Zipper {
+    /// Its name, after `zipper.`.
+    name: String,
+    /// What the controller moves, by its name in [`DESTINATIONS`].
+    destination: String,
+    /// The milliseconds between two steps.
+    apart: f64,
+    /// Its baselines in decibels, at `control.glide_s`'s default and at 0.
+    decibels: [f64; 2],
+}
+
+/// The seconds between a controller's steps at which its zipper noise is measured (MATH §16).
+const APART: [f64; 3] = [4.0, 8.0, 16.0];
 
 /// How far above its baseline a metric may lie, in decibels (MATH §16.1): 0.12 %
 /// of the residual's amplitude, more than another order of a render's roundings
@@ -83,11 +102,12 @@ fn strings(value: &str, line: usize) -> Vec<String> {
 /// The alias metrics of bench/baselines.toml, read in the subset of TOML that it is
 /// written in: comments, and `[alias.NAME]` tables, each with a `state` string, an
 /// `arguments` array of strings on one line and a `decibels` number, each string without
-/// escapes; anything else is refused.
+/// escapes, up to its first `[zipper.NAME]` table; anything else is refused.
 fn baselines() -> Vec<Baseline> {
     let text = std::fs::read_to_string(root().join("bench/baselines.toml")).expect("the baselines");
     let mut baselines: Vec<Baseline> = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    let alias = |line: &str| !line.starts_with("[zipper.");
+    for (index, line) in text.lines().take_while(|line| alias(line)).enumerate() {
         let (number, line) = (index + 1, line.trim());
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -131,6 +151,47 @@ fn baselines() -> Vec<Baseline> {
         );
     }
     baselines
+}
+
+/// The zipper noises of bench/baselines.toml, its `[zipper.NAME]` tables after the alias
+/// metrics', each with a `destination` string and the numbers `milliseconds`, `decibels` and
+/// `steps`, the last the measure at `control.glide_s` 0; anything else is refused.
+fn zippers() -> Vec<Zipper> {
+    let text = std::fs::read_to_string(root().join("bench/baselines.toml")).expect("the baselines");
+    let mut zippers: Vec<Zipper> = Vec::new();
+    let first = |(_, line): &(usize, &str)| !line.starts_with("[zipper.");
+    for (index, line) in text.lines().enumerate().skip_while(first) {
+        let (number, line) = (index + 1, line.trim());
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("[zipper.").and_then(|rest| rest.strip_suffix(']')) {
+            zippers.push(Zipper {
+                name: name.to_owned(),
+                destination: String::new(),
+                apart: f64::NAN,
+                decibels: [f64::NAN; 2],
+            });
+            continue;
+        }
+        let (key, value) = line
+            .split_once(" = ")
+            .unwrap_or_else(|| panic!("line {number}: a key and a value wanted"));
+        let zipper = zippers.last_mut().expect("a table");
+        let real = || {
+            value
+                .parse()
+                .unwrap_or_else(|_| panic!("line {number}: a number wanted, {value}"))
+        };
+        match key {
+            "destination" => zipper.destination = string(value, number),
+            "milliseconds" => zipper.apart = real(),
+            "decibels" => zipper.decibels[0] = real(),
+            "steps" => zipper.decibels[1] = real(),
+            _ => panic!("line {number}: no key {key}"),
+        }
+    }
+    zippers
 }
 
 /// A baseline's options, as `keptone-tools alias` reads them from its state
@@ -235,6 +296,32 @@ fn every_metric_measures_a_patch_at_the_four_rates() {
                 other.name
             );
         }
+    }
+}
+
+#[test]
+fn every_destination_s_zipper_noise_has_its_baselines() {
+    // Each destination at each distance of its steps, once, by a name of both, and numbers at
+    // `control.glide_s`'s default and at 0, the second no lower than the first.
+    let zippers = zippers();
+    let mut expected: Vec<(String, f64)> = Vec::new();
+    for (destination, _) in DESTINATIONS {
+        for apart in APART {
+            expected.push((destination.to_owned(), apart));
+        }
+    }
+    let given: Vec<(String, f64)> = zippers
+        .iter()
+        .map(|zipper| (zipper.destination.clone(), zipper.apart))
+        .collect();
+    assert_eq!(given, expected);
+    for zipper in &zippers {
+        assert_eq!(zipper.name, format!("{}-{}", zipper.destination, zipper.apart));
+        let [default, steps] = zipper.decibels;
+        assert!(
+            zipper::LEAST <= default && default <= steps && steps < 0.0,
+            "{zipper:?}"
+        );
     }
 }
 
@@ -457,4 +544,69 @@ fn every_metric_holds_to_its_baseline() {
     println!("spectra across rates (MATH §16.2):\n{report}");
     assert!(above.is_empty(), "metrics above their baselines:\n{above}");
     assert!(failed.is_empty(), "spectra beyond their bounds:\n{failed}");
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "seconds in release alone")]
+fn every_zipper_noise_holds_to_its_baselines() {
+    // As the metrics': a measure more than the tolerance above its baseline fails, and one as
+    // far below it is printed.
+    let zippers = zippers();
+    let settings = |glide: Option<f64>| {
+        let mut settings = Settings::new();
+        if let Some(glide) = glide {
+            let number = settings::number_of("control.glide_s").expect("a setting");
+            assert!(settings.set(number, Value::Number(glide)));
+        }
+        settings
+    };
+    let settings = [settings(None), settings(Some(0.0))];
+    let of = |name: &str| -> Destination {
+        let (_, destination) = DESTINATIONS
+            .into_iter()
+            .find(|&(other, _)| other == name)
+            .unwrap_or_else(|| panic!("no destination {name}"));
+        destination
+    };
+    let workers = std::thread::available_parallelism().map_or(1, NonZero::get).min(8);
+    let next = AtomicUsize::new(0);
+    let measured: Mutex<Vec<(usize, Result<f64, String>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(zipper) = zippers.get(index / 2) else {
+                        break;
+                    };
+                    let (destination, apart) = (of(&zipper.destination), zipper.apart / 1000.0);
+                    let decibels = zipper::measured(destination, &settings[index % 2], 48_000.0, apart)
+                        .map(|measured| measured.decibels)
+                        .map_err(|error| error.to_string());
+                    measured.lock().expect("the measures").push((index, decibels));
+                }
+            });
+        }
+    });
+    let mut measured = measured.into_inner().expect("the measures");
+    measured.sort_by_key(|&(index, _)| index);
+    let (mut above, mut below) = (String::new(), String::new());
+    for (index, given) in measured {
+        let zipper = &zippers[index / 2];
+        let (key, baseline) = (["decibels", "steps"][index % 2], zipper.decibels[index % 2]);
+        match given {
+            Ok(given) if given > baseline + TOLERANCE => {
+                writeln!(above, "[zipper.{}] {key}: {given} dB above {baseline} dB", zipper.name).expect("a string");
+            }
+            Ok(given) if given < baseline - TOLERANCE => {
+                writeln!(below, "[zipper.{}] {key} = {given}", zipper.name).expect("a string");
+            }
+            Ok(_) => {}
+            Err(error) => writeln!(above, "[zipper.{}] {key}: {error}", zipper.name).expect("a string"),
+        }
+    }
+    if !below.is_empty() {
+        println!("zipper noises below their baselines, which may be lowered to them:\n{below}");
+    }
+    assert!(above.is_empty(), "zipper noises above their baselines:\n{above}");
 }

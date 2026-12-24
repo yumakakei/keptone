@@ -63,7 +63,7 @@
     "syx.export_out_of_range": "keep",
     "output.discontinuity_reach": 16,
     "output.discontinuity_band": 0.5,
-    "control.glide_s": 0,
+    "control.glide_s": 0.01,
     "expression.pressure": "aftertouch",
     "expression.brightness": "foot-controller",
     "expression.vibrato": "modulation-wheel",

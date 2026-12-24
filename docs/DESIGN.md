@@ -553,7 +553,7 @@ As kiral and JPEG-Unround:
 
 GitHub Actions, plain git checkout, no third-party actions:
 
-1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in the dev profile, which checks arithmetic for overflow and holds the debug assertions at the first level of optimization, and in the release's, at every level the runner has, with the files of CORE-MATH that `ci/core-math.sh` fetches for them (MATH §16).
+1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in the dev profile, which checks arithmetic for overflow and holds the debug assertions at the first level of optimization, and in the release's, at every level the runner has, with the files of CORE-MATH that `ci/core-math.sh` fetches for them, and in the release's the zipper noise of every destination against its baselines in `bench/baselines.toml` (MATH §16.3).
 2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**: SDE runs on a machine of one's own.
 3. **plugins** (`ci/plugins.sh`): each format's plugin built and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 and the AUv2 ones with pluginval at strictness 10, and the latter with auval (M6).
 4. **sanitizers**:

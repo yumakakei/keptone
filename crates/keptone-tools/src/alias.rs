@@ -145,7 +145,7 @@ pub(crate) fn quotient(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 }
 
 /// |a|².
-fn norm(a: (f64, f64)) -> f64 {
+pub(crate) fn norm(a: (f64, f64)) -> f64 {
     a.0.mul_add(a.0, a.1 * a.1)
 }
 
@@ -228,12 +228,12 @@ fn measure(
     clippy::cast_precision_loss,
     reason = "an index's binary64, exact below 2⁵³ and rounded once beyond"
 )]
-fn bin(index: usize) -> f64 {
+pub(crate) fn bin(index: usize) -> f64 {
     index as f64
 }
 
 /// 10 log₁₀ x.
-fn decibels(x: f64) -> f64 {
+pub(crate) fn decibels(x: f64) -> f64 {
     10.0 * LOG10_2 * log2(x)
 }
 
