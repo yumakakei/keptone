@@ -1,0 +1,762 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! Notes that play a compiled patch of their own in the place of their part's, as what
+//! modulates one note gives it (docs/DESIGN.md §7.4): from their start and from later
+//! instants, through their part's new patches, taken while they sound, and in a mono part
+//! as its keys come and go, each beside the same notes in a part that has the patch, one
+//! signal within the bounds of both renders' roundings ([`common::beside`]); the other
+//! notes of their part as they were; and which notes the engine asks for, and when.
+
+mod common;
+
+use common::beside::Beside;
+use common::roundings::STEPS;
+use common::{Change, Host, Random, near, says_the_same};
+use keptone_engine::compile::{CompiledPart, CompiledPatch};
+use keptone_engine::engine::{Engine, Key, Kind, Notes};
+use keptone_engine::time::Instant;
+use keptone_engine::voice::Voice;
+use keptone_math::MinMax;
+use keptone_model::function::{Polyphony, PortamentoMode};
+use keptone_model::part::{NoteShift, Part};
+use keptone_model::settings::{self, Settings, Value};
+use keptone_model::voice::{Algorithm, Curve, Value as Parameter, Wave};
+
+/// The host's rate.
+const RATE: f64 = 48_000.0;
+
+/// A parameter of a scale.
+fn value<const MAX: u8>(value: f64) -> Parameter<MAX> {
+    Parameter::new(value).expect("a finite value")
+}
+
+/// A key.
+fn key(number: u8) -> Key {
+    Key::new(number).expect("a key")
+}
+
+/// An engine for some changes of its settings.
+fn prepared(changes: &[(&str, Value)], parts: &[Part]) -> Engine {
+    let mut settings = Settings::new();
+    for &(name, value) in changes {
+        assert!(
+            settings.set(settings::number_of(name).expect("a setting"), value),
+            "{name}"
+        );
+    }
+    Engine::new(&settings, RATE, parts).expect("an engine")
+}
+
+/// A note's start on the first channel, with an identifier.
+fn on(number: u8, id: u64) -> Kind {
+    Kind::NoteOn {
+        channel: 0,
+        key: key(number),
+        velocity: 90.0,
+        id: Some(id),
+    }
+}
+
+/// The notes of an identifier.
+const fn of(id: u64) -> Notes {
+    Notes {
+        id: Some(id),
+        ..Notes::ALL
+    }
+}
+
+/// The release of the notes of an identifier.
+const fn off(id: u64) -> Kind {
+    Kind::NoteOff { notes: of(id) }
+}
+
+/// A patch of a part of an algorithm, its numbers drawn on their scales, one in four
+/// between their steps, sounding at every carrier: what modulates a note moves the
+/// numbers alone, so that the wave, the curves and the switches are the algorithm's.
+fn drawn(random: &mut Random, algorithm: u8) -> Part {
+    let mut part = Part::initial(true);
+    let mut number = |low: f64, high: f64| {
+        let drawn = random.unit().mul_add(high - low, low);
+        if random.next().is_multiple_of(4) {
+            drawn
+        } else {
+            drawn.round()
+        }
+    };
+    let voice = &mut part.patch.voice;
+    voice.algorithm = Algorithm::new(algorithm).expect("an algorithm");
+    let waves = [Wave::Triangle, Wave::Sine, Wave::Square, Wave::SampleAndHold];
+    voice.lfo.wave = waves[usize::from(algorithm) % 4];
+    voice.oscillator_sync = algorithm.is_multiple_of(2);
+    for (k, operator) in voice.operators.iter_mut().enumerate() {
+        operator.envelope.rates = [(); 4].map(|()| value(number(40.0, 99.0)));
+        operator.envelope.levels = [(); 4].map(|()| value(number(60.0, 99.0)));
+        operator.envelope.levels[3] = value(0.0);
+        operator.output_level = value(number(70.0, 99.0));
+        operator.rate_scaling = value(number(0.0, 7.0));
+        operator.velocity_sensitivity = value(number(0.0, 7.0));
+        operator.amplitude_sensitivity = value(number(0.0, 3.0));
+        operator.break_point = value(number(20.0, 60.0));
+        operator.left_depth = value(number(0.0, 50.0));
+        operator.right_depth = value(number(0.0, 50.0));
+        operator.left_curve = [Curve::NegativeLinear, Curve::PositiveExponential][k % 2];
+        operator.coarse = value(number(0.0, 5.0));
+        operator.fine = value(number(0.0, 30.0));
+        operator.detune = value(number(0.0, 14.0));
+    }
+    // Half the loops make less of a rounding than it is.
+    let highest = if algorithm.is_multiple_of(2) { 3.0 } else { 7.0 };
+    voice.feedback = value(number(0.0, highest));
+    voice.pitch_envelope.rates = [(); 4].map(|()| value(number(60.0, 99.0)));
+    voice.pitch_envelope.levels = [(); 4].map(|()| value(number(40.0, 60.0)));
+    voice.lfo.speed = value(number(20.0, 99.0));
+    voice.lfo.delay = value(number(0.0, 30.0));
+    voice.lfo.pitch_depth = value(number(0.0, 50.0));
+    voice.lfo.amplitude_depth = value(number(0.0, 60.0));
+    voice.pitch_sensitivity = value(number(0.0, 7.0));
+    voice.transpose = value(number(12.0, 36.0));
+    part
+}
+
+/// The same part with another's LFO speed and delay, which every note of a part shares
+/// under `lfo.scope = part`.
+fn sharing(mut part: Part, other: &Part) -> Part {
+    part.patch.voice.lfo.speed = other.patch.voice.lfo.speed;
+    part.patch.voice.lfo.delay = other.patch.voice.lfo.delay;
+    part
+}
+
+/// The settings of a case: where a voice takes its LFO, its graph and its scaling key
+/// from, and what restarts it, at a reach at which its discontinuities are band-limited
+/// or none, and in one case of eight with the band-limited form of the self-loops.
+fn case(random: &mut Random, seed: u64) -> [(&'static str, Value); 7] {
+    let mut choice = |count: u64| Value::Choice(u8::try_from(random.below(count)).expect("a choice"));
+    [
+        ("lfo.scope", choice(2)),
+        ("graph.algorithm_scope", choice(2)),
+        ("scaling.key", choice(3)),
+        ("scaling.rate_key", choice(2)),
+        ("voice.retrigger", choice(2)),
+        ("output.discontinuity_reach", Value::Integer([0, 16][random.index(2)])),
+        (
+            "feedback.series_beta_max",
+            Value::Number(if seed.is_multiple_of(8) { 0.8 } else { 0.0 }),
+        ),
+    ]
+}
+
+/// A part's compiled patch in an engine's configuration.
+fn patch(engine: &Engine, part: &Part) -> CompiledPatch {
+    CompiledPatch::new(&part.patch, &part.function, engine.configuration())
+}
+
+/// What an engine is given: its events, what its notes have of their own and the parts
+/// that its events bring in.
+struct Input<'a> {
+    events: &'a [(u64, Kind)],
+    changes: &'a [Change],
+    parts: Vec<CompiledPart>,
+}
+
+/// Renders so many samples of two engines' inputs that give one signal from a sample on,
+/// and holds the two to their bounds as they go ([`Beside`]), given the patches that their
+/// voices play, a few notes at once at most: the outputs, and after every 50 samples what
+/// the voices took and go on from. Something sounds. Gives whether the outputs' bound told
+/// something.
+fn assert_one_signal(
+    engines: [&mut Engine; 2],
+    inputs: [Input<'_>; 2],
+    (from, samples): (u64, u64),
+    (patches, notes): (&[&Part], usize),
+    label: &str,
+) -> bool {
+    let [engine, other] = engines;
+    let [mut own, mut others] = inputs;
+    let voices: Vec<_> = patches.iter().map(|part| &part.patch.voice).collect();
+    let bounds = Beside::anywhere(&voices, engine.configuration(), samples, notes);
+    let mut hosts = [Host::default(), Host::default()];
+    let mut peak = 0.0_f64;
+    for start in (0..samples).step_by(50) {
+        let given = hosts[0].render(engine, (own.events, own.changes), &mut own.parts, 50);
+        let expected = hosts[1].render(other, (others.events, others.changes), &mut others.parts, 50);
+        if start < from {
+            continue;
+        }
+        let label = format!("{label}, from sample {start}");
+        for (&given, &expected) in given.iter().zip(&expected) {
+            bounds.assert_outputs([given, expected], &label);
+            peak = peak.at_least(expected.abs());
+        }
+        bounds.assert_taken(0, [engine, other], &label);
+        bounds.assert_states(0, [engine, other], &label);
+        bounds.assert_found(0, [engine, other], &label);
+    }
+    assert!(peak > 1e-3, "{label}: nothing sounds");
+    bounds.output().is_some()
+}
+
+/// How many cases a test draws.
+const CASES: u64 = if cfg!(debug_assertions) { 12 } else { 40 };
+
+/// Patches of one algorithm whose LFOs agree, as a note's own agree with its part's under
+/// `lfo.scope = part`.
+fn patches<const N: usize>(random: &mut Random) -> [Part; N] {
+    let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
+    let first = drawn(random, algorithm);
+    core::array::from_fn(|index| {
+        if index == 0 {
+            first.clone()
+        } else {
+            sharing(drawn(random, algorithm), &first)
+        }
+    })
+}
+
+/// The changes of what notes have of their own, compiled in an engine's configuration.
+type Changes<'a> = &'a dyn Fn(&Engine) -> Vec<Change>;
+
+/// An event that exchanges the first part's patch with one of those of its render.
+const fn exchange(index: usize) -> Kind {
+    Kind::Patch { part: 0, index }
+}
+
+/// Renders the same notes by two engines: one whose notes play patches of their own as
+/// `changes` give them, and one whose part takes the patches of `parts` as its events
+/// say; `own` are those that the notes play; asserts that both give one signal, and gives
+/// whether the outputs' bound told something.
+fn compare(
+    settings: &[(&str, Value)],
+    first: &Part,
+    (events, changes, own): (&[(u64, Kind)], Changes<'_>, &[&Part]),
+    (start, others, parts): (&Part, &[(u64, Kind)], &[&Part]),
+    label: &str,
+) -> bool {
+    let mut engine = prepared(settings, core::slice::from_ref(first));
+    let changes = changes(&engine);
+    let mut other = prepared(settings, core::slice::from_ref(start));
+    let compiled = parts
+        .iter()
+        .map(|part| CompiledPart::new(part, other.configuration()))
+        .collect();
+    let inputs = [
+        Input {
+            events,
+            changes: &changes,
+            parts: Vec::new(),
+        },
+        Input {
+            events: others,
+            changes: &[],
+            parts: compiled,
+        },
+    ];
+    assert_one_signal(
+        [&mut engine, &mut other],
+        inputs,
+        (0, 5000),
+        (own, 1),
+        &format!("{label}, {settings:?}"),
+    )
+}
+
+#[test]
+fn a_note_with_a_patch_of_its_own_plays_as_in_a_part_that_has_it() {
+    let mut random = Random(0x006F_776E_2070_6174);
+    let mut told = 0;
+    for seed in 0..CASES {
+        let [part, own] = patches(&mut random);
+        // Released by its key, or by the pedal that holds it past its key.
+        let mut events = vec![(100, on(57, 7)), (2500, off(7))];
+        if seed % 2 == 1 {
+            let pedal = |on| Kind::Sustain { channel: 0, on };
+            events.extend([(2000, pedal(true)), (3000, pedal(false))]);
+        }
+        told += u64::from(compare(
+            &case(&mut random, seed),
+            &part,
+            (
+                &events,
+                &|engine| vec![(100, 0, of(7), Some(patch(engine, &own)))],
+                &[&own],
+            ),
+            (&own, &events, &[]),
+            &format!("seed {seed}"),
+        ));
+    }
+    assert!(4 * told >= CASES, "{told}");
+}
+
+#[test]
+fn a_modulation_changes_a_note_as_a_new_patch_of_its_part_does() {
+    // Twice while the note is held, and back to the part's while it is released.
+    let mut random = Random(0x6D6F_6475_6C61_7465);
+    for seed in 0..CASES {
+        let [part, second, third] = patches(&mut random);
+        let at = [300, 1100, 2600].map(|at| at + random.below(700));
+        let events = [(100, on(57, 7)), (2500, off(7))];
+        // What the part had before goes back in the place of each new one.
+        let others = [
+            events[0],
+            (at[0], exchange(0)),
+            (at[1], exchange(1)),
+            events[1],
+            (at[2], exchange(0)),
+        ];
+        compare(
+            &case(&mut random, seed),
+            &part,
+            (
+                &events,
+                &|engine| {
+                    vec![
+                        (at[0], 0, of(7), Some(patch(engine, &second))),
+                        (at[1], 0, of(7), Some(patch(engine, &third))),
+                        (at[2], 0, of(7), None),
+                    ]
+                },
+                &[&part, &second, &third],
+            ),
+            (&part, &others, &[&second, &third]),
+            &format!("seed {seed}, {at:?}"),
+        );
+    }
+}
+
+#[test]
+fn a_part_s_new_patch_asks_for_its_notes_own_anew() {
+    // The part's note shift, bend range and TIME change with its patch, and the note's own
+    // patch with them.
+    let mut random = Random(0x616E_6577);
+    for seed in 0..CASES {
+        let [part, mut next, own, then] = patches(&mut random);
+        next.note_shift = NoteShift::new(3.0).expect("a shift");
+        next.function.pitch_bend_range = value(7.0);
+        let with = |patch: &Part, of: &Part| {
+            let mut part = of.clone();
+            part.patch = patch.patch.clone();
+            part
+        };
+        let (own, then) = (with(&own, &part), with(&then, &next));
+        let at = 700 + random.below(1000);
+        let bend = Kind::Bend {
+            channel: 0,
+            position: 0.4,
+        };
+        let events = [(100, on(57, 7)), (400, bend), (at, exchange(0)), (2500, off(7))];
+        let settings = case(&mut random, seed);
+        // The note's own once more, or no more.
+        for after in [Some(&then), None] {
+            let mut engine = prepared(&settings, core::slice::from_ref(&part));
+            let changes = [
+                (100, 0, of(7), Some(patch(&engine, &own))),
+                (at, 0, of(7), after.map(|then| patch(&engine, then))),
+            ];
+            let mut other = prepared(&settings, core::slice::from_ref(&own));
+            let last = after.unwrap_or(&next);
+            let inputs = [
+                Input {
+                    events: &events,
+                    changes: &changes,
+                    parts: vec![CompiledPart::new(&next, engine.configuration())],
+                },
+                Input {
+                    events: &events,
+                    changes: &[],
+                    parts: vec![CompiledPart::new(last, engine.configuration())],
+                },
+            ];
+            assert_one_signal(
+                [&mut engine, &mut other],
+                inputs,
+                (0, 5000),
+                (&[&own, last], 1),
+                &format!("seed {seed}, {at}, own: {}, {settings:?}", after.is_some()),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_voice_taken_while_it_sounds_goes_on_under_the_new_note_s_patch() {
+    // One voice, which a note takes from the one before while it sounds: from a note with a
+    // patch of its own to another's, and to one without.
+    let mut random = Random(0x7461_6B65_6E21);
+    for seed in 0..CASES {
+        let [part, first, second] = patches(&mut random);
+        let mut settings = case(&mut random, seed).to_vec();
+        settings.extend([("voice.count", Value::Integer(1)), ("voice.steal", Value::Choice(1))]);
+        let events = [(100, on(57, 1)), (1300, on(64, 2)), (2400, on(52, 3)), (3500, off(3))];
+        let others = [
+            events[0],
+            (1300, exchange(0)),
+            events[1],
+            (2400, exchange(1)),
+            events[2],
+            events[3],
+        ];
+        compare(
+            &settings,
+            &part,
+            (
+                &events,
+                &|engine| {
+                    vec![
+                        (100, 0, of(1), Some(patch(engine, &first))),
+                        (1300, 0, of(2), Some(patch(engine, &second))),
+                    ]
+                },
+                &[&part, &first, &second],
+            ),
+            (&first, &others, &[&second, &part]),
+            &format!("seed {seed}"),
+        );
+    }
+}
+
+#[test]
+fn a_mono_part_s_keys_sound_with_their_own_patches() {
+    // A key with a patch of its own; one without beside it, by a legato; the first changed
+    // while it is silent, and sounding again with the change as the second is released;
+    // and changed once more. The patches transpose alike, so that the part's patches that
+    // stand for them move no glide.
+    let mut random = Random(0x6D6F_6E6F_6B65_7973);
+    for seed in 0..CASES {
+        let mut parts: [Part; 4] = patches(&mut random);
+        let transpose = parts[0].patch.voice.transpose;
+        for part in &mut parts {
+            part.function.polyphony = Polyphony::Mono;
+            part.function.portamento_time = value(if seed % 2 == 0 { 0.0 } else { 40.0 });
+            part.function.glissando = seed % 4 == 1;
+            part.patch.voice.transpose = transpose;
+        }
+        let [part, first, silent, last] = &parts;
+        let events = [(100, on(57, 1)), (1100, on(64, 2)), (2100, off(2)), (4000, off(1))];
+        let others = [
+            events[0],
+            (1100, exchange(0)),
+            events[1],
+            (2100, exchange(1)),
+            events[2],
+            (3000, exchange(2)),
+            events[3],
+        ];
+        compare(
+            &case(&mut random, seed),
+            part,
+            (
+                &events,
+                &|engine| {
+                    vec![
+                        (100, 0, of(1), Some(patch(engine, first))),
+                        (1600, 0, of(1), Some(patch(engine, silent))),
+                        (3000, 0, of(1), Some(patch(engine, last))),
+                    ]
+                },
+                &[part, first, silent, last],
+            ),
+            (first, &others, &[part, silent, last]),
+            &format!("seed {seed}"),
+        );
+    }
+}
+
+#[test]
+fn the_other_notes_of_a_part_stay_as_they_were() {
+    // Four notes, the second of which takes patches of its own at its start and twice
+    // later: the voices of the others give at every sample what they give without.
+    let mut random = Random(0x6F74_6865_7273);
+    for seed in 0..CASES {
+        let [part, second, third] = patches(&mut random);
+        let settings = case(&mut random, seed);
+        let events = [
+            (10, on(50, 1)),
+            (20, on(57, 2)),
+            (30, on(64, 3)),
+            (900, on(45, 4)),
+            (1500, off(2)),
+        ];
+        let mut engines = [(); 2].map(|()| prepared(&settings, core::slice::from_ref(&part)));
+        let changes = [
+            (20, 0, of(2), Some(patch(&engines[0], &second))),
+            (700, 0, of(2), Some(patch(&engines[0], &third))),
+            (1700, 0, of(2), None),
+        ];
+        let patches = [&part, &second, &third].map(|part| &part.patch.voice);
+        let bounds = Beside::anywhere(&patches, engines[0].configuration(), 2500, 1);
+        let mut hosts = [Host::default(), Host::default()];
+        let mut apart = 0.0_f64;
+        for n in 0..2500 {
+            let ([one, other], [host, plain]) = (&mut engines, &mut hosts);
+            host.render(one, (&events, &changes), &mut [], 1);
+            plain.render(other, (&events, &[]), &mut [], 1);
+            let label = format!("seed {seed}, sample {n}, {settings:?}");
+            for slot in [0, 2, 3] {
+                bounds.assert_slot(0, slot, [&*one, &*other], &label);
+                let outputs = [&*one, &*other].map(|engine| engine.voice(0, slot).expect("a voice").outputs());
+                for (&given, &expected) in outputs[0].iter().zip(outputs[1]) {
+                    bounds.assert_outputs([given, expected], &label);
+                }
+            }
+            let outputs = [&*one, &*other].map(|engine| engine.voice(0, 1).expect("a voice").outputs()[0]);
+            apart = apart.at_least((outputs[0] - outputs[1]).abs());
+        }
+        assert!(apart > 1e-3, "seed {seed}: {apart:e}");
+    }
+}
+
+#[test]
+fn the_engine_asks_for_the_notes_that_begin_to_sound_and_that_change() {
+    // Two parts, the second of which takes the upper keys.
+    let mut parts = [Part::initial(true), Part::initial(true)];
+    parts[1].lowest_key = Key::new(60).expect("a key");
+    let mut engine = prepared(&[], &parts);
+    let mut host = Host::default();
+    let own = patch(&engine, &parts[0]);
+    let mut given = [CompiledPart::new(&parts[0], engine.configuration())];
+    let mut asks = |host: &mut Host, events: &[(u64, Kind)], changes: &[Change]| {
+        host.asked.clear();
+        host.render(&mut engine, (events, changes), &mut given, 10);
+        host.asked.clone()
+    };
+    // Each part that takes a note, in their order, and no other.
+    assert_eq!(
+        asks(&mut host, &[(0, on(50, 1)), (5, on(70, 2))], &[]),
+        [(0, 0), (0, 1), (1, 1)]
+    );
+    // A part's new patch asks for nothing while its notes have nothing of their own.
+    assert_eq!(asks(&mut host, &[(10, exchange(0))], &[]), []);
+    // A change in one part, of one note or of all, asks for the voices that play them.
+    let change = |at, part, notes| [(at, part, notes, Some(own.clone()))];
+    assert_eq!(asks(&mut host, &[], &change(20, 1, of(2))), [(1, 1)]);
+    assert_eq!(asks(&mut host, &[], &change(30, 0, Notes::ALL)), [(0, 0), (0, 1)]);
+    assert_eq!(asks(&mut host, &[], &change(40, 1, of(1))), []);
+    assert_eq!(asks(&mut host, &[], &change(50, 2, Notes::ALL)), []);
+    // And now the part's new patch does.
+    assert_eq!(asks(&mut host, &[(60, exchange(0))], &[]), [(0, 0), (0, 1)]);
+    // A voice that fades out is asked for no more.
+    let choke = Kind::Choke { notes: of(1) };
+    assert_eq!(asks(&mut host, &[(70, choke)], &change(71, 0, Notes::ALL)), [(0, 1)]);
+}
+
+#[test]
+fn what_comes_at_a_note_s_own_sample_belongs_to_its_start() {
+    // Under `scaling.key = onset-pitch` the keyboard scalings take the pitch at the note's
+    // onset: that of a note an octave below its per-note pitch is a note's of that pitch,
+    // where the per-note pitch comes at the note's sample, and its own where it comes a
+    // sample later.
+    let mut part = Part::initial(true);
+    let operator = &mut part.patch.voice.operators[0];
+    operator.output_level = value(60.0);
+    operator.break_point = value(20.0);
+    operator.right_depth = value(80.0);
+    operator.right_curve = Curve::NegativeExponential;
+    let settings = [("scaling.key", Value::Choice(1))];
+    let level = |events: &[(u64, Kind)]| {
+        let mut engine = prepared(&settings, core::slice::from_ref(&part));
+        Host::default().render(&mut engine, (events, &[]), &mut [], 200);
+        let at = Instant::at(engine.sample() - 1);
+        let context = engine.context_of(0, 0).expect("a slot");
+        let probe = engine.voice(0, 0).expect("a voice").probe(0, at, &context);
+        probe.and_then(|probe| probe.level).expect("a level")
+    };
+    let raised = |at| {
+        (
+            at,
+            Kind::PerNote {
+                notes: of(1),
+                keys: 12.0,
+            },
+        )
+    };
+    let [low, high] = [60, 72].map(|key| level(&[(10, on(key, 1))]));
+    assert!((low - high).abs() > 1.0, "{low}, {high}");
+    for (at, expected) in [(10, high), (11, low)] {
+        let given = level(&[(10, on(60, 1)), raised(at)]);
+        assert!((given - expected).abs() <= STEPS, "{at}: {given}, not {expected}");
+    }
+}
+
+#[test]
+fn a_note_glides_between_the_keys_that_the_notes_own_patches_transpose() {
+    // TRANSPOSE at 24, 36 and 12, none and an octave up and down.
+    let gliding = |mono: bool, follow: bool| {
+        let mut part = Part::initial(true);
+        part.function.portamento_time = value(60.0);
+        part.function.portamento_mode = if follow {
+            PortamentoMode::Follow
+        } else {
+            PortamentoMode::Retain
+        };
+        part.function.polyphony = if mono { Polyphony::Mono } else { Polyphony::Poly };
+        part
+    };
+    let transposed = |engine: &Engine, part: &Part, transpose: f64| {
+        let mut part = part.clone();
+        part.patch.voice.transpose = value(transpose);
+        patch(engine, &part)
+    };
+    let pedal = (0, Kind::Portamento { channel: 0, on: true });
+    // The key heard in a slot at the engine's last sample, and the one that it goes to.
+    let assert_heard = |engine: &Engine, slot: usize, heard: f64, goal: f64| {
+        let at = Instant::at(engine.sample() - 1);
+        let context = engine.context_of(0, slot).expect("a slot");
+        let voice = engine.voice(0, slot).expect("a voice");
+        let given = (voice.heard(at, &context).expect("a key"), voice.transposed());
+        assert!(
+            near(given.0, heard, 8.0) && near(given.1, goal, 8.0),
+            "{given:?}, not {heard}, {goal}"
+        );
+    };
+    let settings = [("engine.oversampling", Value::Integer(1))];
+    // Under retain from the key of the part's note before.
+    let part = gliding(false, false);
+    let mut engine = prepared(&settings, core::slice::from_ref(&part));
+    let changes = [
+        (10, 0, of(1), Some(transposed(&engine, &part, 36.0))),
+        (100, 0, of(2), Some(transposed(&engine, &part, 12.0))),
+    ];
+    let events = [pedal, (10, on(60, 1)), (100, on(64, 2))];
+    Host::default().render(&mut engine, (&events, &changes), &mut [], 101);
+    assert_heard(&engine, 1, 72.0, 52.0);
+    // Under follow a voice whose key is up goes to the new note's key by its own patch.
+    let part = gliding(false, true);
+    let mut engine = prepared(&settings, core::slice::from_ref(&part));
+    let changes = [(10, 0, of(1), Some(transposed(&engine, &part, 36.0)))];
+    let events = [pedal, (10, on(60, 1)), (20, off(1)), (100, on(64, 2))];
+    Host::default().render(&mut engine, (&events, &changes), &mut [], 101);
+    assert_heard(&engine, 0, 72.0, 76.0);
+    // A mono part's legato, from the key heard to the next, there and back.
+    let part = gliding(true, false);
+    let mut engine = prepared(&settings, core::slice::from_ref(&part));
+    let changes = [(10, 0, of(1), Some(transposed(&engine, &part, 36.0)))];
+    let events = [(10, on(60, 1)), (100, on(64, 2)), (60_000, off(2))];
+    let mut host = Host::default();
+    host.render(&mut engine, (&events, &changes), &mut [], 101);
+    assert_heard(&engine, 0, 72.0, 64.0);
+    host.render(&mut engine, (&events, &changes), &mut [], 59_900);
+    assert_heard(&engine, 0, 64.0, 72.0);
+}
+
+#[test]
+fn a_render_with_notes_own_patches_keeps_to_its_signal_in_other_blocks() {
+    // The engine alone: the same events and patches with 50 samples in a block or in blocks
+    // of their own.
+    let mut random = Random(0x626C_6F63_6B73);
+    for seed in 0..CASES {
+        let [part, own] = patches(&mut random);
+        let settings = case(&mut random, seed);
+        let mut engine = prepared(&settings, core::slice::from_ref(&part));
+        let mut single = engine.clone();
+        let changes = [(100, 0, of(7), Some(patch(&engine, &own)))];
+        let events = [(100, on(57, 7)), (900, off(7))];
+        let bounds = Beside::anywhere(&[&own.patch.voice], engine.configuration(), 2000, 1);
+        let mut hosts = [Host::default(), Host::default()];
+        for start in (0..2000).step_by(50) {
+            let label = format!("seed {seed}, from sample {start}, {settings:?}");
+            let whole = hosts[0].render(&mut engine, (&events, &changes), &mut [], 50);
+            for expected in whole {
+                let given = hosts[1].render(&mut single, (&events, &changes), &mut [], 1);
+                bounds.assert_outputs([given[0], expected], &label);
+            }
+            bounds.assert_taken(0, [&engine, &single], &label);
+            bounds.assert_states(0, [&engine, &single], &label);
+            bounds.assert_found(0, [&engine, &single], &label);
+        }
+    }
+}
+
+#[test]
+fn a_reset_engine_forgets_the_notes_own_patches() {
+    let mut random = Random(0x7265_7365_7421);
+    let [part, own] = patches(&mut random);
+    let mut engine = prepared(&case(&mut random, 1), core::slice::from_ref(&part));
+    let fresh = common::state(&engine);
+    let changes = [(10, 0, of(1), Some(patch(&engine, &own)))];
+    Host::default().render(&mut engine, (&[(10, on(57, 1))], &changes), &mut [], 300);
+    assert_ne!(common::state(&engine), fresh);
+    engine.reset();
+    let reset = common::state(&engine);
+    assert_eq!(reset.len(), fresh.len());
+    for (given, expected) in reset.iter().zip(&fresh) {
+        assert!(says_the_same(given, expected), "{given}, not {expected}");
+    }
+}
+
+#[test]
+fn the_quietest_voice_is_told_by_its_note_s_own_patch() {
+    // Two voices held on one key, under `scaling.key = pitch`, where an operator's level is
+    // its patch's at every instant. The second note's own patch falls quiet, or the
+    // first's; the third note takes the quieter.
+    let mut part = Part::initial(true);
+    part.patch.voice.operators[0].output_level = value(90.0);
+    let mut quiet = part.clone();
+    quiet.patch.voice.operators[0].output_level = value(60.0);
+    let settings = [
+        ("voice.count", Value::Integer(2)),
+        ("voice.steal", Value::Choice(2)),
+        ("scaling.key", Value::Choice(2)),
+        ("param.level_glide_s", Value::Number(0.0)),
+    ];
+    for (id, slot) in [(1, 0), (2, 1)] {
+        let mut engine = prepared(&settings, core::slice::from_ref(&part));
+        let changes = [(500, 0, of(id), Some(patch(&engine, &quiet)))];
+        let events = [(0, on(60, 1)), (10, on(60, 2)), (1000, on(72, 3))];
+        Host::default().render(&mut engine, (&events, &changes), &mut [], 1001);
+        let keys = [0, 1].map(|slot| engine.voice(0, slot).and_then(Voice::note).map(|note| note.key));
+        let mut expected = [Some(60.0); 2];
+        expected[slot] = Some(72.0);
+        assert_eq!(keys, expected, "{id}");
+    }
+}
+
+#[test]
+fn a_slot_s_next_note_plays_the_part_s_patch_again() {
+    // One slot, whose first note has a patch of its own and ends; an engine that has had no
+    // note plays the next as this one does, from the same instant.
+    let mut random = Random(0x6E65_7874);
+    let [mut part, mut own] = patches(&mut random);
+    for part in [&mut part, &mut own] {
+        for operator in &mut part.patch.voice.operators {
+            operator.envelope.rates[3] = value(99.0);
+        }
+    }
+    let settings = [
+        ("voice.count", Value::Integer(1)),
+        ("feedback.series_beta_max", Value::Number(0.0)),
+        ("osc.free_phase_start", Value::Choice(1)),
+        ("lfo.scope", Value::Choice(1)),
+    ];
+    let mut engine = prepared(&settings, core::slice::from_ref(&part));
+    let mut other = engine.clone();
+    let changes = [(100, 0, of(1), Some(patch(&engine, &own)))];
+    let events = [(100, on(57, 1)), (200, off(1)), (20_000, on(57, 2))];
+    let inputs = [
+        Input {
+            events: &events,
+            changes: &changes,
+            parts: Vec::new(),
+        },
+        Input {
+            events: &events[2..],
+            changes: &[],
+            parts: Vec::new(),
+        },
+    ];
+    assert_one_signal(
+        [&mut engine, &mut other],
+        inputs,
+        (20_000, 24_000),
+        (&[&part], 1),
+        "the next note",
+    );
+    assert_eq!(
+        engine.voice(0, 0).and_then(Voice::note).map(|note| note.key),
+        Some(57.0)
+    );
+}

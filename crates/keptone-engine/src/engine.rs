@@ -54,7 +54,7 @@ use keptone_model::part;
 use keptone_model::settings::Settings;
 
 use crate::binary64::{finite, same};
-use crate::compile::{CompiledFunction, CompiledPart};
+use crate::compile::{CompiledFunction, CompiledPart, CompiledPatch};
 use crate::configuration::{Channels, Configuration, FeedbackModel, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control::{self, Limited, Source};
 use crate::equaliser::Equaliser;
@@ -166,6 +166,14 @@ pub enum Kind {
         /// The pitch, in keys.
         keys: f64,
     },
+    /// A change of what modulates notes in a part (DESIGN §7.4): the part's voices that
+    /// play them ask for their patches anew ([`Player::own`]).
+    Modulation {
+        /// The part.
+        part: usize,
+        /// The notes.
+        notes: Notes,
+    },
     /// The master tune in cents (§2.4), the same for every part.
     MasterTune {
         /// The cents.
@@ -183,6 +191,26 @@ pub enum Kind {
         /// The compiled part's index among those that come with the block.
         index: usize,
     },
+}
+
+impl Kind {
+    /// Whether an event may change the voice in a part's slot: false where it is sure not
+    /// to, as an event that names notes changes no voice that plays another and one of a
+    /// channel none of a part that does not receive it.
+    fn reaches(&self, part: usize, compiled: &CompiledPart, slot: &Slot) -> bool {
+        match self {
+            Self::PerNote { notes, .. } => slot.named(notes),
+            Self::Modulation { part: of, notes } => *of == part && slot.named(notes),
+            Self::Controller { channel, .. } | Self::Bend { channel, .. } => compiled.receives(*channel),
+            Self::Portamento { .. } => false,
+            Self::NoteOn { .. }
+            | Self::NoteOff { .. }
+            | Self::Choke { .. }
+            | Self::Sustain { .. }
+            | Self::MasterTune { .. }
+            | Self::Patch { .. } => true,
+        }
+    }
 }
 
 /// An event of the engine's input (MATH §0.3), at a sample of the block that
@@ -237,13 +265,59 @@ pub struct Ended {
     pub note: Played,
 }
 
-/// Whom the engine renders a block for ([`Engine::render_notes`]): the sample of the
-/// block that it has come to, and what takes the ends of notes.
+/// What a note has of its own beside what its part gives all of its notes (DESIGN §7.3,
+/// §7.4).
+#[derive(Debug, Clone, Copy)]
+pub struct Own<'a> {
+    /// Its per-note pitch kₙₒₜₑ, in keys.
+    pub keys: f64,
+    /// The compiled patch that it plays in the place of its part's, where something
+    /// modulates the note: one of the engine's configuration, with the part's function
+    /// data.
+    pub patch: Option<&'a CompiledPatch>,
+}
+
+impl Own<'_> {
+    /// Nothing: no per-note pitch, and the part's patch.
+    pub const NONE: Self = Self { keys: 0.0, patch: None };
+}
+
+/// Whoever gives the engine its events, as the engine calls it while it renders
+/// ([`Engine::render_notes`]). The engine keeps nothing of a note that no voice plays: it
+/// asks for what a note has of its own as a voice begins to play it, so that what came to
+/// the note at the sample of its start, or while a mono part held its key in silence, is
+/// there from the voice's start (MATH §0.3).
+pub trait Player {
+    /// What a note has of its own in a part. The engine asks as a voice of the part
+    /// begins to play the note, a mono part's that goes on to another of its keys
+    /// among them, and takes all of it; and it asks, and takes the patch alone, where a
+    /// [`Kind::Modulation`] names the note, and where the part takes a new patch while the
+    /// note plays one of its own.
+    fn own(&mut self, part: usize, note: &Played) -> Own<'_> {
+        let _ = (part, note);
+        Own::NONE
+    }
+
+    /// The end of a note (MATH §13.3).
+    fn ended(&mut self, ended: Ended) {
+        let _ = ended;
+    }
+}
+
+/// One that takes the ends of notes, none of which has anything of its own.
+impl<F: FnMut(Ended)> Player for F {
+    fn ended(&mut self, ended: Ended) {
+        self(ended);
+    }
+}
+
+/// Whom the engine renders a block for ([`Engine::render_notes`]), and the sample of the
+/// block that it has come to.
 struct Caller<'a> {
     /// The sample.
     offset: u32,
-    /// What takes them.
-    ended: &'a mut dyn FnMut(Ended),
+    /// Whom.
+    player: &'a mut dyn Player,
 }
 
 /// A note that the engine has been given (MATH §13.2): what it is known by, as it came
@@ -311,12 +385,48 @@ impl Ahead {
     }
 }
 
+/// Room for the compiled patch that a slot's note plays in the place of its part's
+/// ([`Own::patch`]), and whether it plays one.
+#[derive(Clone)]
+struct Modulated {
+    /// The patch, where it does.
+    patch: CompiledPatch,
+    /// Whether it does.
+    plays: bool,
+}
+
+impl Modulated {
+    /// What the slot's voice takes from its part.
+    fn context<'c>(&'c self, part: &Context<'c>) -> Context<'c> {
+        Context {
+            patch: if self.plays { &self.patch } else { part.patch },
+            ..*part
+        }
+    }
+
+    /// Takes the patch that a note has of its own, or none, the part's then being the one
+    /// that it plays, as where the room does not hold the patch, which every patch of the
+    /// engine's configuration finds.
+    fn take(&mut self, patch: Option<&CompiledPatch>) {
+        self.plays = patch.is_some_and(|patch| self.patch.copy_from(patch));
+    }
+}
+
+/// The patch where the note plays it, and nothing of what the room held before.
+impl core::fmt::Debug for Modulated {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.plays.then_some(&self.patch).fmt(formatter)
+    }
+}
+
 /// A part's slot (MATH §13.2): its voice, and what the part keeps of the note
 /// that the voice plays.
 #[derive(Debug, Clone)]
 struct Slot {
     /// Its voice.
     voice: Voice,
+    /// The note's own patch.
+    modulated: Modulated,
     /// The voice's note, until it has ended or the voice plays another.
     note: Option<Played>,
     /// Whether the note's key is down.
@@ -334,10 +444,12 @@ struct Slot {
 }
 
 impl Slot {
-    /// A slot whose voice has had no note, or [`Refusal::Memory`].
-    fn new(voice: Voice) -> Result<Self, Refusal> {
+    /// A slot whose voice has had no note, with room for its notes' patches, or
+    /// [`Refusal::Memory`].
+    fn new(voice: Voice, patch: CompiledPatch) -> Result<Self, Refusal> {
         Ok(Self {
             voice,
+            modulated: Modulated { patch, plays: false },
             note: None,
             down: false,
             sustained: false,
@@ -352,6 +464,7 @@ impl Slot {
     fn reset(&mut self, at: Instant) {
         let Self {
             voice,
+            modulated,
             note,
             down,
             sustained,
@@ -361,6 +474,7 @@ impl Slot {
             ahead,
         } = self;
         voice.reset(at);
+        modulated.plays = false;
         *note = None;
         *down = false;
         *sustained = false;
@@ -369,6 +483,23 @@ impl Slot {
         *fading = None;
         ahead.first = 0;
         ahead.count = 0;
+    }
+
+    /// Its voice and what it takes from its part.
+    fn voiced<'c>(&'c mut self, part: &Context<'c>) -> (&'c mut Voice, Context<'c>) {
+        (&mut self.voice, self.modulated.context(part))
+    }
+
+    /// Changes its voice's patch to its note's own, or to its part's with none, at an
+    /// instant at which its part gives it `new` where it gave it `old` before
+    /// ([`Voice::change`]).
+    fn change(&mut self, at: Instant, patch: Option<&CompiledPatch>, old: &Context<'_>, new: &Context<'_>) {
+        let given = Context {
+            patch: patch.unwrap_or(new.patch),
+            ..*new
+        };
+        self.voice.change(at, &self.modulated.context(old), &given);
+        self.modulated.take(patch);
     }
 
     /// Its voice's part of its part's sum at a sample, taken from what it gives ahead
@@ -386,10 +517,11 @@ impl Slot {
             let room = usize::try_from(last.checked_sub(sample)?.saturating_add(1)).unwrap_or(usize::MAX);
             let room = room.min(outputs.len());
             let from = Instant::at(sample.checked_sub(1)?);
+            let context = self.modulated.context(context);
             *first = sample;
             *count = self
                 .voice
-                .run(from, bench, context, (&mut outputs[..room], &mut silences[..room]));
+                .run(from, bench, &context, (&mut outputs[..room], &mut silences[..room]));
         }
         let (value, silent) = self.ahead.at(sample)?;
         Some(Sum {
@@ -403,8 +535,9 @@ impl Slot {
     /// the residuals of the jumps that it finds inside it are added to its part's
     /// (MATH §10.10), in their order.
     fn advance(&mut self, from: Instant, residuals: &mut Residuals, entries: &mut [[f64; 3]], context: &Context<'_>) {
-        self.voice.advance(from, context);
-        for &(at, jumps) in self.voice.found() {
+        let (voice, context) = self.voiced(context);
+        voice.advance(from, &context);
+        for &(at, jumps) in voice.found() {
             residuals.add(at, jumps, entries);
         }
     }
@@ -415,7 +548,8 @@ impl Slot {
     fn end(&mut self, at: Instant, glide: f64, context: &Context<'_>) -> Option<bool> {
         let taken = self.fading;
         let over = taken.is_some_and(|start| faded(start, at, glide) <= 0.0);
-        if !(taken.is_some() || self.playing()) || !(over || self.voice.ended(at, context)) {
+        let ended = || self.voice.ended(at, &self.modulated.context(context));
+        if !(taken.is_some() || self.playing()) || !(over || ended()) {
             return None;
         }
         self.voice.end(at);
@@ -441,12 +575,13 @@ impl Slot {
     /// Its voice's part of its part's sum at a sample after its events, recorded there
     /// and evaluated at the instant given, where one is.
     fn give(&mut self, at: Instant, evaluated: Option<Instant>, context: &Context<'_>) -> Sum {
-        self.voice.record(at, context);
-        let value = evaluated.map_or(0.0, |evaluated| self.voice.evaluate(evaluated, context));
+        let (voice, context) = self.voiced(context);
+        voice.record(at, &context);
+        let value = evaluated.map_or(0.0, |evaluated| voice.evaluate(evaluated, &context));
         Sum {
             value,
-            silent: self.voice.silent(),
-            sounds: self.voice.sounded(),
+            silent: voice.silent(),
+            sounds: voice.sounded(),
         }
     }
 
@@ -641,10 +776,10 @@ impl Controls {
 
     /// A key after the patch's transposition and the part's note shift (MATH
     /// §2.1), as its voices take it.
-    fn transposed(&self, key: u8, configuration: &Configuration) -> f64 {
+    fn transposed(&self, key: u8, transpose: f64, configuration: &Configuration) -> f64 {
         transposed_key(
             f64::from(key),
-            self.compiled.patch.transpose,
+            transpose,
             self.compiled.note_shift,
             configuration.transpose_octave,
             TwelveTet::PERIOD,
@@ -711,8 +846,6 @@ struct HeldKey {
     note: Played,
     /// Its velocity.
     velocity: f64,
-    /// Its per-note pitch in keys.
-    per_note: f64,
 }
 
 /// What a mono part keeps of the keys that it holds (MATH §7.3).
@@ -1077,9 +1210,13 @@ fn zeros<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Refusal> {
 
 /// A part's slots, `voice.count` of them, each with a voice that has had no
 /// note and its room for so many Kapteyn coefficients and substeps and the
-/// records of so many samples (MATH §10.5, §13.1): [`Refusal::Memory`] where
-/// the memory cannot be had.
-fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) -> Result<Slots, Refusal> {
+/// records of so many samples (MATH §10.5, §13.1), and with room for a note's own
+/// patch: [`Refusal::Memory`] where the memory cannot be had.
+fn slots(
+    configuration: &Configuration,
+    patch: &CompiledPatch,
+    (terms, steps, depth): (usize, u64, usize),
+) -> Result<Slots, Refusal> {
     let mut slots = Vec::new();
     slots
         .try_reserve_exact(configuration.voice_count)
@@ -1094,7 +1231,8 @@ fn slots(configuration: &Configuration, terms: usize, steps: u64, depth: usize) 
             Instant::at(0),
         )
         .ok_or(Refusal::Memory)?;
-        slots.push(Slot::new(voice)?);
+        let patch = patch.copied(configuration).ok_or(Refusal::Memory)?;
+        slots.push(Slot::new(voice, patch)?);
     }
     Slots::new(slots)
 }
@@ -1215,7 +1353,7 @@ impl Engine {
                 None => CompiledPart::new(&part::Part::initial(index == 0), &configuration),
             };
             let streams = Streams::of(configuration.lfo_seed, u64::try_from(index).unwrap_or(u64::MAX));
-            let slots = slots(&configuration, terms, steps, depth)?;
+            let slots = slots(&configuration, &compiled.patch, (terms, steps, depth))?;
             let controls = Controls::new(compiled, streams, &configuration);
             let mut keys = Vec::new();
             keys.try_reserve_exact(256 * 128).map_err(|_| Refusal::Memory)?;
@@ -1420,6 +1558,14 @@ impl Engine {
         )
     }
 
+    /// What the voice in a part's slot takes from the part now, its note's own patch in
+    /// the place of the part's where it plays one; none beyond them.
+    #[must_use]
+    pub fn context_of(&self, part: usize, slot: usize) -> Option<Context<'_>> {
+        let slot = self.parts.get(part)?.slots.get(slot)?;
+        Some(slot.modulated.context(&self.context(part)?))
+    }
+
     /// Renders a block of host samples into the output's channels, the events
     /// that come with it acting each at its sample, in their order (MATH
     /// §0.3): under `output.channels = stereo` each part's sum at the centre
@@ -1441,20 +1587,20 @@ impl Engine {
     /// nothing sounds and the output holds nothing are 0, which computing each
     /// of them would give (§13.4), and are passed over together.
     pub fn render(&mut self, events: &[Event], patches: &mut [CompiledPart], outputs: &mut [&mut [f64]]) {
-        self.render_notes(events, patches, outputs, &mut |_| {});
+        self.render_notes(events, patches, outputs, &mut |_: Ended| {});
     }
 
-    /// Renders a block as [`Engine::render`] does, and reports the end of each note to
-    /// `ended` at the host sample where it ends (MATH §13.3), in the order in which they
-    /// end.
+    /// Renders a block as [`Engine::render`] does, asking whoever gives it its events what
+    /// each note has of its own ([`Player::own`]), and telling it the end of each note
+    /// at the host sample where it ends (MATH §13.3), in the order in which they end.
     pub fn render_notes(
         &mut self,
         events: &[Event],
         patches: &mut [CompiledPart],
         outputs: &mut [&mut [f64]],
-        ended: &mut dyn FnMut(Ended),
+        player: &mut dyn Player,
     ) {
-        let mut caller = Caller { offset: 0, ended };
+        let mut caller = Caller { offset: 0, player };
         let length = outputs.iter().map(|channel| channel.len()).min().unwrap_or(0);
         let factor = 1_u64.checked_shl(self.configuration.stages).unwrap_or(u64::MAX);
         let channels = match self.configuration.channels {
@@ -1508,14 +1654,14 @@ impl Engine {
                     {
                         let correcting = !self.entries.is_empty();
                         if correcting {
-                            self.jets_before(at);
+                            self.jets_before(&event.kind, at);
                         }
                         self.act(&event.kind, at, patches, &mut caller);
                         for part in &mut self.parts {
                             part.controls.compare();
                         }
                         if correcting {
-                            self.jumps_after(at);
+                            self.jumps_after(&event.kind, at);
                         }
                         next += 1;
                     }
@@ -1581,9 +1727,9 @@ impl Engine {
         }
     }
 
-    /// Every voice's jets just before an event at an instant, into its part's
-    /// (MATH §10.10).
-    fn jets_before(&mut self, at: Instant) {
+    /// The jets just before an event at an instant of each voice that the event may
+    /// change, into its part's (MATH §10.10).
+    fn jets_before(&mut self, kind: &Kind, at: Instant) {
         let Self {
             configuration,
             shared,
@@ -1591,15 +1737,18 @@ impl Engine {
             master_tune,
             ..
         } = self;
-        for part in parts.iter_mut() {
+        for (part, state) in parts.iter_mut().enumerate() {
             let PartState {
                 controls, slots, jets, ..
-            } = part;
+            } = state;
             let context = controls.context(configuration, shared, *master_tune);
             jets.fill(Some(Jet::ZERO));
             slots.each(|index, slot| {
-                if let Some(jet) = jets.get_mut(index) {
-                    *jet = slot.voice.jets(at, &context);
+                if kind.reaches(part, &controls.compiled, slot)
+                    && let Some(jet) = jets.get_mut(index)
+                {
+                    let (voice, context) = slot.voiced(&context);
+                    *jet = voice.jets(at, &context);
                 }
             });
         }
@@ -1610,7 +1759,7 @@ impl Engine {
     /// voice in the parts' order and their slots' (MATH §10.10): nothing for a
     /// voice whose jets the engine does not compute on either side, or that
     /// the event left as it was.
-    fn jumps_after(&mut self, at: Instant) {
+    fn jumps_after(&mut self, kind: &Kind, at: Instant) {
         let Self {
             configuration,
             shared,
@@ -1619,18 +1768,22 @@ impl Engine {
             entries,
             ..
         } = self;
-        for part in parts.iter_mut() {
+        for (part, state) in parts.iter_mut().enumerate() {
             let PartState {
                 controls,
                 slots,
                 residuals,
                 jets,
                 ..
-            } = part;
+            } = state;
             let context = controls.context(configuration, shared, *master_tune);
             slots.each(|index, slot| {
+                if !kind.reaches(part, &controls.compiled, slot) {
+                    return;
+                }
                 let before = jets.get(index).copied().flatten();
-                if let (Some(before), Some(after)) = (before, slot.voice.jets(at, &context)) {
+                let (voice, context) = slot.voiced(&context);
+                if let (Some(before), Some(after)) = (before, voice.jets(at, &context)) {
                     let jumps = after - before;
                     if jumps != Jet::ZERO {
                         residuals.add(at, jumps, entries);
@@ -1698,6 +1851,7 @@ impl Engine {
                 }
             }
             Kind::PerNote { ref notes, keys } => self.pitch_notes(notes, keys),
+            Kind::Modulation { part, ref notes } => self.modulate(part, notes, at, caller),
             Kind::MasterTune { cents } => self.tune(cents),
             Kind::Patch { part, index } => self.exchange(part, index, patches, at, caller),
         }
@@ -1747,7 +1901,7 @@ impl Engine {
     }
 
     /// The per-note pitch, in keys, of the notes that an event names (MATH §2.4), of the
-    /// voices that play them and of the keys that a mono part holds.
+    /// voices that play them.
     fn pitch_notes(&mut self, notes: &Notes, keys: f64) {
         let Self {
             configuration,
@@ -1757,22 +1911,39 @@ impl Engine {
             ..
         } = self;
         for part in parts.iter_mut() {
-            let PartState {
-                controls, slots, mono, ..
-            } = part;
+            let PartState { controls, slots, .. } = part;
             let context = controls.context(configuration, shared, *master_tune);
             // A slot that plays is awake.
             slots.each(|_, slot| {
                 if slot.named(notes) {
-                    slot.voice.set_per_note(keys, &context);
+                    let (voice, context) = slot.voiced(&context);
+                    voice.set_per_note(keys, &context);
                 }
             });
-            for held in &mut mono.keys {
-                if held.note.named(notes) {
-                    held.per_note = keys;
-                }
-            }
         }
+    }
+
+    /// The patches of the notes that an event names in a part, at an instant from which
+    /// their voices play them ([`Voice::change`]).
+    fn modulate(&mut self, part: usize, notes: &Notes, at: Instant, caller: &mut Caller<'_>) {
+        let Self {
+            configuration,
+            shared,
+            parts,
+            master_tune,
+            ..
+        } = self;
+        let Some(PartState { controls, slots, .. }) = parts.get_mut(part) else {
+            return;
+        };
+        let context = controls.context(configuration, shared, *master_tune);
+        slots.each(|_, slot| {
+            if slot.named(notes)
+                && let Some(note) = slot.note
+            {
+                slot.change(at, caller.player.own(part, &note).patch, &context, &context);
+            }
+        });
     }
 
     /// The master tune, in cents, from here on, which every part gives its voices.
@@ -1827,12 +1998,19 @@ impl Engine {
             bend: before.3,
             ..new
         };
-        // A voice that has had no note takes nothing of it.
+        // A voice that has had no note takes nothing of it, and one that plays a patch of
+        // its note's own takes that anew.
         for index in 0..slots.len() {
             if slots[index].voice.note().is_some()
                 && let Some(slot) = slots.wake(index, at)
             {
-                slot.voice.change(at, &previous, &new);
+                let asked = slot.note.filter(|_| slot.modulated.plays && slot.playing());
+                if let Some(note) = asked {
+                    slot.change(at, caller.player.own(part, &note).patch, &previous, &new);
+                } else {
+                    let Slot { voice, modulated, .. } = slot;
+                    voice.change(at, &modulated.context(&previous), &modulated.context(&new));
+                }
             }
         }
         if switched {
@@ -1876,9 +2054,18 @@ impl Engine {
             None => self.take(part, at),
         };
         if let Some(slot) = slot {
-            let portamento = self.poly_glide(part, slot, note.key.get(), at);
-            self.start(part, slot, note, velocity, at, portamento, caller);
+            let own = caller.player.own(part, &note);
+            let portamento = self.poly_glide(part, slot, note.key.get(), self.transpose(part, &own), at);
+            let before = self.start(part, slot, note, velocity, at, portamento, &own);
+            if let Some(before) = before {
+                self.over(before, caller);
+            }
         }
+    }
+
+    /// The TRANSPOSE that a note plays in a part: its own patch's, or the part's.
+    fn transpose(&self, part: usize, own: &Own<'_>) -> f64 {
+        own.patch.unwrap_or(&self.parts[part].controls.compiled.patch).transpose
     }
 
     /// The glide with which a poly part's note starts in a slot at an instant
@@ -1889,7 +2076,7 @@ impl Engine {
     /// whether the pedal holds it, it releases or it is silent, gliding from
     /// where it is to the note's pitch. None otherwise, nor from a part or a
     /// slot that has had no note.
-    fn poly_glide(&mut self, part: usize, slot: usize, key: u8, at: Instant) -> Portamento {
+    fn poly_glide(&mut self, part: usize, slot: usize, key: u8, transpose: f64, at: Instant) -> Portamento {
         let Self {
             configuration,
             shared,
@@ -1902,7 +2089,7 @@ impl Engine {
         if !controls.foot || function.portamento_speed.is_none() {
             return Portamento::Still;
         }
-        let target = controls.transposed(key, configuration);
+        let target = controls.transposed(key, transpose, configuration);
         if !function.follow {
             return controls.previous.map_or(Portamento::Still, |from| {
                 glide(function, configuration, at, from, target)
@@ -1913,11 +2100,15 @@ impl Engine {
             let held = &slots[other];
             let up = held.voice.note().is_some() && held.fading.is_none() && !(held.playing() && held.down);
             if up && let Some(held) = slots.wake(other, at) {
-                let portamento = moved(function, configuration, at, &held.voice, &context, target);
-                held.voice.retarget(at, f64::from(key), None, portamento, &context);
+                let (voice, context) = held.voiced(&context);
+                let target = controls.transposed(key, context.patch.transpose, configuration);
+                let portamento = moved(function, configuration, at, voice, &context, target);
+                voice.retarget(at, f64::from(key), None, portamento, &context);
             }
         }
-        moved(function, configuration, at, &slots[slot].voice, &context, target)
+        let slot = &slots[slot];
+        let context = slot.modulated.context(&context);
+        moved(function, configuration, at, &slot.voice, &context, target)
     }
 
     /// A key pressed in a mono part at an instant (MATH §7.3): held, a key
@@ -1932,11 +2123,7 @@ impl Engine {
         self.mono_let_go(part, |held| held.again(&note), caller);
         let mono = &mut self.parts[part].mono;
         if mono.keys.len() < mono.keys.capacity() {
-            mono.keys.push(HeldKey {
-                note,
-                velocity,
-                per_note: 0.0,
-            });
+            mono.keys.push(HeldKey { note, velocity });
         }
         let sounds = match mono.keys.len() {
             0 | 1 => {
@@ -2018,18 +2205,16 @@ impl Engine {
             let Some(slot) = self.mono_slot(part, at) else {
                 return;
             };
-            let portamento = self.mono_glide(part, note.key.get(), true, at);
-            self.start(part, slot, note, held.velocity, at, portamento, caller);
-            let state = &mut self.parts[part];
-            let context = state
-                .controls
-                .context(&self.configuration, &self.shared, self.master_tune);
-            if let Some(slot) = state.slots.wake(slot, at) {
-                slot.voice.set_per_note(held.per_note, &context);
+            let own = caller.player.own(part, &note);
+            let portamento = self.mono_glide(part, note.key.get(), self.transpose(part, &own), true, at);
+            let before = self.start(part, slot, note, held.velocity, at, portamento, &own);
+            if let Some(before) = before {
+                self.over(before, caller);
             }
         } else {
             let key = note.key.get();
-            let portamento = self.mono_glide(part, key, false, at);
+            let own = caller.player.own(part, &note);
+            let portamento = self.mono_glide(part, key, self.transpose(part, &own), false, at);
             let Self {
                 configuration,
                 shared,
@@ -2041,9 +2226,11 @@ impl Engine {
             let context = controls.context(configuration, shared, *master_tune);
             let mut before = None;
             if let Some(first) = slots.wake(0, at) {
-                first
-                    .voice
-                    .retarget(at, f64::from(key), Some(held.per_note), portamento, &context);
+                if first.modulated.plays || own.patch.is_some() {
+                    first.change(at, own.patch, &context, &context);
+                }
+                let (voice, context) = first.voiced(&context);
+                voice.retarget(at, f64::from(key), Some(own.keys), portamento, &context);
                 before = first.note.replace(note);
             }
             if let Some(before) = before {
@@ -2058,7 +2245,7 @@ impl Engine {
     /// last pitch, while the foot switch is on; a legato glides under fingered
     /// whatever the foot switch, and under full time while it is on. None at
     /// TIME 0 or below, nor from a voice that has had no note.
-    fn mono_glide(&self, part: usize, key: u8, first: bool, at: Instant) -> Portamento {
+    fn mono_glide(&self, part: usize, key: u8, transpose: f64, first: bool, at: Instant) -> Portamento {
         let state = &self.parts[part];
         let controls = &state.controls;
         let function = &controls.compiled.patch.function;
@@ -2066,16 +2253,11 @@ impl Engine {
         if !glides {
             return Portamento::Still;
         }
+        let slot = &state.slots[0];
         let context = controls.context(&self.configuration, &self.shared, self.master_tune);
-        let target = controls.transposed(key, &self.configuration);
-        moved(
-            function,
-            &self.configuration,
-            at,
-            &state.slots[0].voice,
-            &context,
-            target,
-        )
+        let context = slot.modulated.context(&context);
+        let target = controls.transposed(key, transpose, &self.configuration);
+        moved(function, &self.configuration, at, &slot.voice, &context, target)
     }
 
     /// The slot in which a mono part's key sounds with a key event at an
@@ -2101,8 +2283,9 @@ impl Engine {
 
     /// Starts a note in a part's slot at an instant (MATH §4.5, §6.5): the
     /// part's LFO restarted under `lfo.scope = part`, and the voice keyed on as
-    /// the part's next note, a voice taken while it sounds going on from where
-    /// it is.
+    /// the part's next note with what the note has of its own, a voice taken
+    /// while it sounds going on from where it is. Gives the note that the voice
+    /// played before.
     #[expect(clippy::too_many_arguments, reason = "a note's start takes all that it depends on")]
     fn start(
         &mut self,
@@ -2112,8 +2295,8 @@ impl Engine {
         velocity: f64,
         at: Instant,
         portamento: Portamento,
-        caller: &mut Caller<'_>,
-    ) {
+        own: &Own<'_>,
+    ) -> Option<Played> {
         let fresh = !self.parts[part].slots[slot].playing();
         let Self {
             configuration,
@@ -2132,15 +2315,22 @@ impl Engine {
         }
         let nth = controls.notes;
         let context = controls.context(configuration, shared, *master_tune);
-        let Some(held) = slots.wake(slot, at) else {
-            return;
-        };
+        let held = slots.wake(slot, at)?;
+        // A voice that sounds goes on under the patch that it plays from here on.
+        if held.modulated.plays || own.patch.is_some() {
+            if fresh {
+                held.modulated.take(own.patch);
+            } else {
+                held.change(at, own.patch, &context, &context);
+            }
+        }
         let note = Note {
             key: f64::from(played.key.get()),
             velocity,
-            per_note: 0.0,
+            per_note: own.keys,
         };
-        held.voice.key_on(at, note, portamento, nth, &context);
+        let (voice, context) = held.voiced(&context);
+        voice.key_on(at, note, portamento, nth, &context);
         let before = held.note.replace(played);
         held.down = true;
         held.sustained = false;
@@ -2153,9 +2343,7 @@ impl Engine {
         if fresh {
             *pool = pool.saturating_add(1);
         }
-        if let Some(before) = before {
-            self.over(before, caller);
-        }
+        before
     }
 
     /// The slot that a part's note takes at an instant (MATH §13.2, §13.5):
@@ -2211,7 +2399,8 @@ impl Engine {
         let context = state
             .controls
             .context(&self.configuration, &self.shared, self.master_tune);
-        state.slots[slot].voice.loudest(at, &context)
+        let slot = &state.slots[slot];
+        slot.voice.loudest(at, &slot.modulated.context(&context))
     }
 
     /// The candidate of a set of slots that a stealing policy picks at an
@@ -2289,7 +2478,8 @@ impl Engine {
             held.sustained = true;
         } else {
             let context = controls.context(configuration, shared, *master_tune);
-            held.voice.key_off(at, &context);
+            let (voice, context) = held.voiced(&context);
+            voice.key_off(at, &context);
         }
     }
 
@@ -2313,7 +2503,8 @@ impl Engine {
         slots.each(|_, held| {
             if held.sustained {
                 held.sustained = false;
-                held.voice.key_off(at, &context);
+                let (voice, context) = held.voiced(&context);
+                voice.key_off(at, &context);
             }
         });
     }
@@ -2461,7 +2652,7 @@ impl Engine {
                 || part.mono.keys.iter().any(|held| held.note == note)
         };
         if !self.parts.iter().any(holds) {
-            (caller.ended)(Ended {
+            caller.player.ended(Ended {
                 offset: caller.offset,
                 note,
             });

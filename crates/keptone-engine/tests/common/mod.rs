@@ -6,7 +6,8 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! What the tests of keptone-engine share: a random source; parts,
+//! What the tests of keptone-engine share: a random source; whoever gives an
+//! engine its events, as far as its notes' own pitches and patches go; parts,
 //! settings and input whose every number is drawn on its scale, between its
 //! steps, beyond its ends or of any magnitude up to binary64's largest finite
 //! number, of either sign, as the suites of finiteness and of subnormals
@@ -25,9 +26,9 @@ pub mod scales;
 pub mod scenario;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use keptone_engine::compile::CompiledPart;
+use keptone_engine::compile::{CompiledPart, CompiledPatch};
 use keptone_engine::eg::envelope::{Cut, OffsetRamp};
-use keptone_engine::engine::{Controller, Engine, Key, Kind, Notes};
+use keptone_engine::engine::{Controller, Ended, Engine, Event, Key, Kind, Notes, Own, Played, Player};
 use keptone_engine::jet::Jet;
 use keptone_engine::peg;
 use keptone_engine::time::Instant;
@@ -75,6 +76,129 @@ pub fn jets_near(a: Jet, b: Jet, within: f64) -> bool {
 pub fn changes() -> u64 {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     COUNT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whoever gives an engine its events and answers for what its notes have of their own
+/// ([`Player`]): it knows each note from its start to its end, keeps the per-note pitch
+/// that the events give the note, whether a voice plays it or not, and the patches of its
+/// own that a test gives it, a part's each, and splits a render at the samples of its
+/// events, so that what comes at a note's sample belongs to its start (docs/MATH.md §0.3).
+#[derive(Default, Clone)]
+pub struct Host {
+    /// The notes that have not ended.
+    notes: Vec<Kept>,
+    /// How many have started.
+    given: u64,
+    /// The parts and the places of the notes that the engine has asked for.
+    pub asked: Vec<(usize, u64)>,
+}
+
+/// A note as a [`Host`] keeps it.
+#[derive(Clone)]
+struct Kept {
+    /// The note.
+    note: Played,
+    /// Its per-note pitch.
+    keys: f64,
+    /// Its own patches, each with its part.
+    patches: Vec<(usize, CompiledPatch)>,
+}
+
+/// A change of what modulates notes at a sample of a render: a part, the notes, and
+/// their own patch in it from there on, none for the part's again.
+pub type Change = (u64, usize, Notes, Option<CompiledPatch>);
+
+impl Player for Host {
+    fn own(&mut self, part: usize, note: &Played) -> Own<'_> {
+        self.asked.push((part, note.place));
+        let kept = self.notes.iter().find(|kept| kept.note == *note).expect("a note");
+        Own {
+            keys: kept.keys,
+            patch: kept.patches.iter().find(|(of, _)| *of == part).map(|(_, patch)| patch),
+        }
+    }
+
+    fn ended(&mut self, ended: Ended) {
+        self.notes.retain(|kept| kept.note != ended.note);
+    }
+}
+
+impl Host {
+    /// Renders so many samples from the engine's next, the events and the changes at
+    /// samples counted from the engine's first, each of which lies in the render or is
+    /// passed over; gives the left channel.
+    pub fn render(
+        &mut self,
+        engine: &mut Engine,
+        (events, changes): (&[(u64, Kind)], &[Change]),
+        patches: &mut [CompiledPart],
+        samples: u64,
+    ) -> Vec<f64> {
+        let factor = 1_u64 << engine.configuration().stages;
+        let start = engine.sample().div_ceil(factor);
+        let end = start + samples;
+        let mut cuts: Vec<u64> = events
+            .iter()
+            .map(|&(at, _)| at)
+            .chain(changes.iter().map(|&(at, ..)| at))
+            .chain([start, end])
+            .filter(|at| (start..=end).contains(at))
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut output = Vec::new();
+        for pair in cuts.windows(2) {
+            let mut kinds: Vec<Kind> = events
+                .iter()
+                .filter(|&&(at, _)| at == pair[0])
+                .map(|&(_, kind)| kind)
+                .collect();
+            for kind in &kinds {
+                self.take(kind);
+            }
+            for (_, part, notes, patch) in changes.iter().filter(|&&(at, ..)| at == pair[0]) {
+                for kept in self.notes.iter_mut().filter(|kept| kept.note.named(notes)) {
+                    kept.patches.retain(|(of, _)| of != part);
+                    kept.patches.extend(patch.clone().map(|patch| (*part, patch)));
+                }
+                kinds.push(Kind::Modulation {
+                    part: *part,
+                    notes: *notes,
+                });
+            }
+            let now: Vec<Event> = kinds.into_iter().map(|kind| Event { offset: 0, kind }).collect();
+            let length = usize::try_from(pair[1] - pair[0]).expect("a short render");
+            let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
+            engine.render_notes(&now, patches, &mut [&mut left, &mut right], self);
+            output.extend(left);
+        }
+        output
+    }
+
+    /// What an event does to the notes that it keeps.
+    fn take(&mut self, kind: &Kind) {
+        match *kind {
+            Kind::NoteOn { channel, key, id, .. } => {
+                self.notes.push(Kept {
+                    note: Played {
+                        channel,
+                        key,
+                        id,
+                        place: self.given,
+                    },
+                    keys: 0.0,
+                    patches: Vec::new(),
+                });
+                self.given += 1;
+            }
+            Kind::PerNote { ref notes, keys } => {
+                for kept in self.notes.iter_mut().filter(|kept| kept.note.named(notes)) {
+                    kept.keys = keys;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `SplitMix64`, the tests' random source.

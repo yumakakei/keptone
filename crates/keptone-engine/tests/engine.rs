@@ -24,6 +24,7 @@
 
 mod common;
 
+use common::Host;
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Refusal;
 use keptone_engine::control::{self, Limited, Source};
@@ -1488,6 +1489,10 @@ fn a_mono_part_keeps_its_lfo_its_pedal_and_its_per_note_pitches() {
     part.patch.voice.lfo.wave = Wave::Sine;
     let mut engine = prepared(&[], &[part]);
     let turns = |engine: &Engine, at| engine.context(0).expect("a part").lfo.turns(Instant::at(at));
+    let mut host = Host::default();
+    let mut render = |engine: &mut Engine, events: &[(u64, Kind)], samples| {
+        host.render(engine, (events, &[]), &mut [], samples);
+    };
     render(&mut engine, &[(1234, on(0, 60, 100.0)), (2345, on(0, 64, 100.0))], 2346);
     assert_eq!(turns(&engine, 1234), 0.0);
     assert!(turns(&engine, 2345) != 0.0);
@@ -1855,6 +1860,7 @@ fn a_mono_part_s_equal_keys_follow_the_dx7_s_comparisons() {
         let voice = engine.voice(0, 0).expect("a voice");
         (voice.transposed(), voice.note().map(|note| note.per_note))
     };
+    let mut host = Host::default();
     let steps = [
         (on(0, 60, 100.0), (60.0, Some(0.0))),
         (per_note(0, 60, 0.25), (60.0, Some(0.25))),
@@ -1868,10 +1874,11 @@ fn a_mono_part_s_equal_keys_follow_the_dx7_s_comparisons() {
         (off(1, 61), (60.0, Some(0.5))),
     ];
     for (step, &(kind, expected)) in (0_u64..).zip(&steps) {
-        render(&mut engine, &[(10 * step, kind)], 10);
+        host.render(&mut engine, (&[(10 * step, kind)], &[]), &mut [], 10);
         assert_eq!(note(&engine), expected, "step {step}");
     }
     let mut engine = prepared(&[], &[gliding(false, false, true)]);
+    let mut host = Host::default();
     let steps = [
         (on(0, 64, 100.0), (64.0, Some(0.0))),
         (on(0, 60, 100.0), (60.0, Some(0.0))),
@@ -1883,7 +1890,7 @@ fn a_mono_part_s_equal_keys_follow_the_dx7_s_comparisons() {
         (off(0, 60), (60.0, Some(0.5))),
     ];
     for (step, &(kind, expected)) in (0_u64..).zip(&steps) {
-        render(&mut engine, &[(10 * step, kind)], 10);
+        host.render(&mut engine, (&[(10 * step, kind)], &[]), &mut [], 10);
         assert_eq!(note(&engine), expected, "step {step}");
     }
 }
@@ -1912,14 +1919,15 @@ fn a_mono_part_whose_voice_another_part_takes_has_no_key_sounding() {
         (300, off(1, 72)),
     ];
     let mut engine = prepared(&changes, &[first.clone(), second.clone()]);
-    render(&mut engine, &events, 301);
+    let mut host = Host::default();
+    host.render(&mut engine, (&events, &[]), &mut [], 301);
     assert!(sounds(&engine, 0, 0) && !engine.fading(0, 0));
     assert!(!sounds(&engine, 1, 0) && engine.sounding() == 1);
     let mut again = engine.clone();
     render(&mut engine, &[(301, on(1, 62, 100.0))], 1);
     assert_eq!(keyed(&engine, 1, 0), Some(62.0));
     assert!(sounds(&engine, 1, 0) && engine.fading(0, 0) && engine.sounding() == 1);
-    render(&mut again, &[(301, off(1, 67))], 1);
+    host.render(&mut again, (&[(301, off(1, 67))], &[]), &mut [], 1);
     let voice = again.voice(1, 0).expect("a voice");
     assert_eq!(voice.note().map(|note| (note.key, note.per_note)), Some((64.0, 0.5)));
     assert!(sounds(&again, 1, 0) && again.fading(0, 0));
@@ -2557,6 +2565,13 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                         ..notes
                     },
                     keys,
+                },
+                Kind::Modulation { notes, .. } => Kind::Modulation {
+                    part,
+                    notes: Notes {
+                        channel: Some(channel),
+                        ..notes
+                    },
                 },
                 Kind::Patch { index, .. } if patches => Kind::Patch { part, index },
                 Kind::Patch { .. } | Kind::MasterTune { .. } => return None,

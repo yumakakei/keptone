@@ -247,6 +247,39 @@ impl CompiledPatch {
         Self::compiled(patch, function, configuration, (Vec::new(), plan))
     }
 
+    /// A copy with room for every patch of its configuration, or none where the memory
+    /// cannot be had.
+    pub(crate) fn copied(&self, configuration: &Configuration) -> Option<Self> {
+        let mut operators = Vec::new();
+        operators.try_reserve_exact(configuration.operators).ok()?;
+        operators.extend_from_slice(&self.operators);
+        let mut plan = Plan::room(configuration.operators)?;
+        plan.copy_from(&self.plan).then_some(Self {
+            operators,
+            plan,
+            ..*self
+        })
+    }
+
+    /// Copies another patch into its own room, neither allocating nor freeing memory;
+    /// false, and as it was, where that does not hold the other, as the room of every
+    /// patch of a configuration holds every other of it.
+    pub(crate) fn copy_from(&mut self, other: &Self) -> bool {
+        if self.operators.capacity() < other.operators.len() || !self.plan.copy_from(&other.plan) {
+            return false;
+        }
+        let mut operators = core::mem::take(&mut self.operators);
+        operators.clear();
+        operators.extend_from_slice(&other.operators);
+        let plan = core::mem::replace(&mut self.plan, Plan::empty());
+        *self = Self {
+            operators,
+            plan,
+            ..*other
+        };
+        true
+    }
+
     /// A patch and its function data compiled about its algorithm's plan, in the room of
     /// `operators`.
     fn compiled(
@@ -413,30 +446,42 @@ mod tests {
     use keptone_model::settings::Settings;
     use keptone_model::voice::Algorithm;
 
-    use super::{CompiledPart, Compiler};
+    use super::{CompiledPart, CompiledPatch, Compiler};
     use crate::configuration::Configuration;
+    use crate::graph::evaluation::Plan;
 
     /// A part of each algorithm, compiled one after another into the same room, leaves
-    /// each of its vectors where it was in memory, with the room that it had.
+    /// each of its vectors where it was in memory, with the room that it had, and so does
+    /// its patch, copied into the room that a copy of another took.
     #[test]
     fn compiling_a_part_takes_no_memory() {
         let configuration = Configuration::new(&Settings::new(), 48_000.0).expect("a configuration");
         let compiler = Compiler::new(&configuration);
         let mut part = Part::initial(true);
+        // The algorithm of the fewest modulators.
+        part.patch.voice.algorithm = Algorithm::new(32).expect("32");
         let mut into = CompiledPart::new(&part, &configuration);
-        let places = |part: &CompiledPart| {
-            let operators = &part.patch.operators;
-            (
-                part.patch.plan.places(),
-                operators.as_ptr().addr(),
-                operators.capacity(),
-            )
+        let places = |patch: &CompiledPatch| {
+            let operators = &patch.operators;
+            (patch.plan.places(), operators.as_ptr().addr(), operators.capacity())
         };
-        let before = places(&into);
+        let mut copy = into.patch.copied(&configuration).expect("memory");
+        assert_eq!(copy, into.patch);
+        let before = [&into.patch, &copy].map(places);
         for algorithm in (0..).map_while(Algorithm::from_step) {
             part.patch.voice.algorithm = algorithm;
+            part.patch.voice.oscillator_sync ^= true;
             assert!(compiler.compile(&part, &mut into), "{algorithm:?}");
-            assert_eq!(places(&into), before, "{algorithm:?}");
+            assert!(copy.copy_from(&into.patch), "{algorithm:?}");
+            assert_eq!(copy, into.patch, "{algorithm:?}");
+            assert_eq!([&into.patch, &copy].map(places), before, "{algorithm:?}");
         }
+        // One without room stays as it was.
+        let mut bare = CompiledPatch {
+            operators: Vec::new(),
+            plan: Plan::empty(),
+            ..into.patch
+        };
+        assert!(!bare.copy_from(&copy) && bare.operators.is_empty() && bare.plan == Plan::empty());
     }
 }

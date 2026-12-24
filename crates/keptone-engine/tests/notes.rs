@@ -115,7 +115,7 @@ fn play(
             .collect();
         let count = usize::try_from(length).expect("a short block");
         let (mut left, mut right) = (vec![0.0; count], vec![0.0; count]);
-        engine.render_notes(&now, &mut [], &mut [&mut left, &mut right], &mut |ended| {
+        engine.render_notes(&now, &mut [], &mut [&mut left, &mut right], &mut |ended: Ended| {
             assert!(u64::from(ended.offset) < length, "{ended:?} in a block of {length}");
             ends.push((first + u64::from(ended.offset), ended));
         });
@@ -451,9 +451,14 @@ fn a_mono_part_s_notes_end_as_their_keys_and_its_voice_leave_them() {
     }];
     let (mut left, mut right) = ([0.0], [0.0]);
     let mut ends = Vec::new();
-    engine.render_notes(&change, &mut patches, &mut [&mut left, &mut right], &mut |ended| {
-        ends.push(ended.note.id);
-    });
+    engine.render_notes(
+        &change,
+        &mut patches,
+        &mut [&mut left, &mut right],
+        &mut |ended: Ended| {
+            ends.push(ended.note.id);
+        },
+    );
     assert_eq!(ends, [Some(3), Some(1)]);
     let (_, ends) = play(&mut engine, &[], 48_000, || 100);
     assert_eq!(

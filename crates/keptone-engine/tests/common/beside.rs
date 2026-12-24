@@ -19,6 +19,8 @@
 //! belongs to either side of the jump where that lies within its rounding of a sample's
 //! instant: a render in which that happens is to be drawn anew.
 
+use core::ops::RangeInclusive;
+
 use keptone_engine::configuration::{Configuration, ScalingKey};
 use keptone_engine::engine::Engine;
 use keptone_engine::jet::Jet;
@@ -57,8 +59,26 @@ pub struct Beside {
 }
 
 impl Beside {
-    /// The bounds after so many host samples of a part's patches, for so many voices.
+    /// The bounds after so many host samples of a part's patches, for so many voices that
+    /// play the notes of [`super::scales`].
     pub fn new(patches: &[&VoiceData], configuration: &Configuration, samples: u64, voices: usize) -> Self {
+        Self::at(&KEYS, patches, configuration, samples, voices)
+    }
+
+    /// The bounds as [`Beside::new`] has them, for notes whose keys a transposition or a
+    /// part takes anywhere.
+    pub fn anywhere(patches: &[&VoiceData], configuration: &Configuration, samples: u64, voices: usize) -> Self {
+        Self::at(&ANY_KEY, patches, configuration, samples, voices)
+    }
+
+    /// The bounds for notes whose keys after their transposition lie in a range.
+    fn at(
+        notes: &RangeInclusive<i16>,
+        patches: &[&VoiceData],
+        configuration: &Configuration,
+        samples: u64,
+        voices: usize,
+    ) -> Self {
         let mut widest = Vec::new();
         for patch in patches {
             let turns = turns(patch, configuration, samples);
@@ -70,7 +90,7 @@ impl Beside {
         // Each slot plays any of the patches; the residuals and the filters of the
         // output twice the voices' bound, as `between_renders` has it.
         let keys = match configuration.scaling_key {
-            ScalingKey::Key => KEYS,
+            ScalingKey::Key => notes.clone(),
             ScalingKey::OnsetPitch | ScalingKey::Pitch => ANY_KEY,
         };
         let one = patches
@@ -105,8 +125,16 @@ impl Beside {
     /// agrees.
     #[track_caller]
     pub fn assert_taken(&self, part: usize, engines: [&Engine; 2], label: &str) {
+        for slot in 0..engines[0].configuration().voice_count {
+            self.assert_slot(part, slot, engines, label);
+        }
+    }
+
+    /// Asserts what [`Beside::assert_taken`] does of the voice of one slot.
+    #[track_caller]
+    pub fn assert_slot(&self, part: usize, slot: usize, engines: [&Engine; 2], label: &str) {
         let at = Instant::at(engines[0].sample().saturating_sub(1));
-        self.each_operator(part, engines, label, |voices, k, turns| {
+        self.each_operator((part, slot), engines, label, |voices, k, turns| {
             let taken = voices.map(|voice| voice.recorded(k, at));
             let agree = matches!(taken, [Some(a), Some(b)] if on_circle(a.after.0, b.after.0) <= turns
                 && gains_agree(a.after.1, b.after.1)
@@ -151,38 +179,38 @@ impl Beside {
     #[track_caller]
     pub fn assert_states(&self, part: usize, engines: [&Engine; 2], label: &str) {
         let at = Instant::at(engines[0].sample().saturating_sub(1));
-        let contexts = engines.map(|engine| engine.context(part).expect("a part"));
-        self.each_operator(part, engines, label, |voices, k, turns| {
-            let states = [0, 1].map(|n| voices[n].probe(k, at, &contexts[n]));
-            let agree = matches!(states, [Some(a), Some(b)] if on_circle(a.phase, b.phase) <= turns
-                && gains_agree(a.gain, b.gain)
-                && (a.pitch - b.pitch).abs() <= OCTAVES
-                && a.stage == b.stage);
-            (!agree).then(|| format!("{states:?}, {turns:e} turns"))
-        });
+        for slot in 0..engines[0].configuration().voice_count {
+            let contexts = engines.map(|engine| engine.context_of(part, slot).expect("a slot"));
+            self.each_operator((part, slot), engines, label, |voices, k, turns| {
+                let states = [0, 1].map(|n| voices[n].probe(k, at, &contexts[n]));
+                let agree = matches!(states, [Some(a), Some(b)] if on_circle(a.phase, b.phase) <= turns
+                    && gains_agree(a.gain, b.gain)
+                    && (a.pitch - b.pitch).abs() <= OCTAVES
+                    && a.stage == b.stage);
+                (!agree).then(|| format!("{states:?}, {turns:e} turns"))
+            });
+        }
     }
 
-    /// Asks a check of each operator of the voices of a part that sound, which both
-    /// engines must have alike, with the two voices, the operator's index and the bound
-    /// of its phase, and panics with what it finds amiss.
+    /// Asks a check of each operator of the voice of a part's slot, which must sound in
+    /// both engines or in neither, with the two voices, the operator's index and the
+    /// bound of its phase, and panics with what it finds amiss.
     #[track_caller]
     fn each_operator(
         &self,
-        part: usize,
+        (part, slot): (usize, usize),
         engines: [&Engine; 2],
         label: &str,
         check: impl Fn([&Voice; 2], usize, f64) -> Option<String>,
     ) {
         assert_eq!(engines[0].sample(), engines[1].sample(), "{label}");
-        for slot in 0..engines[0].configuration().voice_count {
-            let voices = engines.map(|engine| engine.voice(part, slot).expect("a slot"));
-            let sounds = voices.map(|voice| voice.note().is_some() && voice.ending().is_none());
-            assert_eq!(sounds[0], sounds[1], "{label}, slot {slot}");
-            if sounds[0] {
-                for (k, &turns) in self.turns.iter().enumerate() {
-                    if let Some(amiss) = check(voices, k, turns) {
-                        panic!("{label}, slot {slot}, OP{}: {amiss}", k + 1);
-                    }
+        let voices = engines.map(|engine| engine.voice(part, slot).expect("a slot"));
+        let sounds = voices.map(|voice| voice.note().is_some() && voice.ending().is_none());
+        assert_eq!(sounds[0], sounds[1], "{label}, slot {slot}");
+        if sounds[0] {
+            for (k, &turns) in self.turns.iter().enumerate() {
+                if let Some(amiss) = check(voices, k, turns) {
+                    panic!("{label}, slot {slot}, OP{}: {amiss}", k + 1);
                 }
             }
         }
