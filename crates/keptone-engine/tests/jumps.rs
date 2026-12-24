@@ -106,8 +106,9 @@ impl Rig {
         }
     }
 
-    const fn context(&self) -> Context<'_> {
+    fn context(&self) -> Context<'_> {
         Context {
+            changes: common::changes(),
             patch: &self.patch,
             configuration: &self.configuration,
             tuning: &self.tuning,

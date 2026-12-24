@@ -292,11 +292,33 @@ impl Slot {
     }
 }
 
+/// What a part gives its voices that an event can change, its patch and the
+/// engine's master tune beside: its LFO, its controllers' depths and bias and its
+/// bend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Given {
+    /// Its LFO (MATH §6.5).
+    lfo: Lfo,
+    /// The depth of the controllers assigned to the pitch (MATH §7.1).
+    pitch: Limited,
+    /// The depth of those assigned to the amplitude.
+    amplitude: Limited,
+    /// The EG bias of those assigned to it.
+    bias: Limited,
+    /// The bend in keys (MATH §2.4).
+    bend: f64,
+}
+
 /// What a part keeps beside its slots: its compiled part, its LFO and its
 /// random streams, its controllers, its bend and its sustain pedal, the slot
 /// that it gave last and how many notes it has started.
 #[derive(Debug, Clone)]
 struct Controls {
+    /// How many times an event has changed what it gives its voices
+    /// ([`Context::changes`]).
+    changes: u64,
+    /// What it gave them after the last event.
+    given: Given,
     /// The part as the engine takes it.
     compiled: CompiledPart,
     /// Its LFO (MATH §6.5).
@@ -337,14 +359,23 @@ impl Controls {
             value: 0.0,
             on_scale: 0.0,
         };
+        let lfo = Lfo::new(
+            Instant::at(0),
+            compiled.patch.lfo.speed,
+            configuration.sample_rate,
+            streams.part,
+            0,
+        );
         let mut controls = Self {
-            lfo: Lfo::new(
-                Instant::at(0),
-                compiled.patch.lfo.speed,
-                configuration.sample_rate,
-                streams.part,
-                0,
-            ),
+            changes: 0,
+            given: Given {
+                lfo,
+                pitch: none,
+                amplitude: none,
+                bias: none,
+                bend: 0.0,
+            },
+            lfo,
             compiled,
             streams,
             positions: [0.0; 4],
@@ -360,12 +391,16 @@ impl Controls {
             previous: None,
         };
         controls.settle();
+        controls.given = controls.gives();
         controls
     }
 
     /// Takes them back to [`Controls::new`]'s, the compiled part as it is.
     fn reset(&mut self, configuration: &Configuration) {
         let Self {
+            changes,
+            // What they give, taken below.
+            given: _,
             compiled,
             lfo,
             streams,
@@ -389,6 +424,7 @@ impl Controls {
             streams.part,
             0,
         );
+        *changes = 0;
         *positions = [0.0; 4];
         *position = 0.0;
         *sustain = false;
@@ -397,6 +433,34 @@ impl Controls {
         *foot = false;
         *previous = None;
         self.settle();
+        self.given = self.gives();
+    }
+
+    /// What its voices take from it that an event can change, its patch and the
+    /// master tune beside.
+    const fn gives(&self) -> Given {
+        Given {
+            lfo: self.lfo,
+            pitch: self.pitch,
+            amplitude: self.amplitude,
+            bias: self.bias,
+            bend: self.bend,
+        }
+    }
+
+    /// Counts a change of what its voices take from it ([`Context::changes`]).
+    const fn count(&mut self) {
+        self.changes = self.changes.wrapping_add(1);
+    }
+
+    /// Counts the change that an event has made to what it gives its voices, where it
+    /// has made one.
+    fn compare(&mut self) {
+        let gives = self.gives();
+        if gives != self.given {
+            self.given = gives;
+            self.count();
+        }
     }
 
     /// A key after the patch's transposition and the part's note shift (MATH
@@ -414,6 +478,7 @@ impl Controls {
     /// What its voices take from it.
     fn context<'a>(&'a self, configuration: &'a Configuration, shared: &'a Shared, master_tune: f64) -> Context<'a> {
         Context {
+            changes: self.changes,
             patch: &self.compiled.patch,
             configuration,
             tuning: &shared.tuning,
@@ -1043,13 +1108,23 @@ impl Engine {
     }
 
     /// Lets go of what it keeps from one sample to the next only so as not to
-    /// compute it again, which changes nothing that it gives: every slot is
-    /// awake until its next sample. MATH §16's suites compare an engine with
+    /// compute it again, the signal that it gives the same: every slot is
+    /// awake until its next sample. MATH §16's suites hold an engine beside
     /// one that forgets before its samples.
     pub fn forget(&mut self) {
         let at = Instant::at(self.sample);
         for part in &mut self.parts {
             part.slots.rouse(at);
+        }
+    }
+
+    /// Makes its voices walk every sample from here on (docs/DESIGN.md §6.2), the signal
+    /// that it gives the same: MATH §16's suites hold an engine beside one that walks.
+    pub fn walk(&mut self) {
+        // Every slot, those at rest among them.
+        self.forget();
+        for part in &mut self.parts {
+            part.slots.each(|_, slot| slot.voice.walk_always());
         }
     }
 
@@ -1150,6 +1225,9 @@ impl Engine {
                             self.jets_before(at);
                         }
                         self.act(&event.kind, at, patches);
+                        for part in &mut self.parts {
+                            part.controls.compare();
+                        }
                         if correcting {
                             self.jumps_after(at);
                         }
@@ -1381,8 +1459,16 @@ impl Engine {
                     }
                 }
             }
-            Kind::MasterTune { cents } => self.master_tune = finite(cents / 1200.0),
+            Kind::MasterTune { cents } => self.tune(cents),
             Kind::Patch { part, index } => self.exchange(part, index, patches, at),
+        }
+    }
+
+    /// The master tune, in cents, from here on, which every part gives its voices.
+    fn tune(&mut self, cents: f64) {
+        self.master_tune = finite(cents / 1200.0);
+        for part in &mut self.parts {
+            part.controls.count();
         }
     }
 
@@ -1401,6 +1487,7 @@ impl Engine {
         let PartState { controls, slots, .. } = state;
         let before = (controls.pitch, controls.amplitude, controls.bias, controls.bend);
         core::mem::swap(&mut controls.compiled, given);
+        controls.count();
         controls.settle();
         let old: &CompiledPart = given;
         let rate = self.configuration.sample_rate;

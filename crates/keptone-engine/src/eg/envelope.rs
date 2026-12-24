@@ -48,7 +48,7 @@ use keptone_math::MinMax;
 use keptone_math::eft::two_sum;
 use keptone_math::quadrature::Rule;
 
-use crate::binary64::{count_f64, finite};
+use crate::binary64::{count_f64, finite, floor_count, same};
 use crate::jet::Jet;
 use crate::level::{envelope as envelope_level, total};
 use crate::pieces::{Budget, Keys};
@@ -417,6 +417,53 @@ impl Envelope {
     #[must_use]
     pub fn level(&self, at: Instant, offset: f64) -> Option<f64> {
         self.value(self.progress(at), offset)
+    }
+
+    /// Whether its piece runs at the speed of a key of the rates, at which its
+    /// closed form goes on over a sample where that key holds still
+    /// ([`Envelope::run`]).
+    pub(crate) fn runs_at(&self, key: f64) -> bool {
+        same(self.piece.key, key)
+    }
+
+    /// Whether its level holds still from an instant on until its segment ends:
+    /// its law still, or at its target since a sample before.
+    pub(crate) fn holds_still(&self, at: Instant) -> bool {
+        let before = self.progress(at) - self.piece.step;
+        matches!(self.piece.law, Law::Still(_)) || self.piece.law.arrival().is_some_and(|arrival| arrival < before)
+    }
+
+    /// The last engine sample after an instant's up to which no segment of it ends
+    /// and its level meets no corner, neither its target, its knee nor the end
+    /// level, given with the offset O, both holding still, where the operator is
+    /// not silent: a sample early, and the instant's own where a corner lies
+    /// within a sample before it or two after it, so that no rounding of the
+    /// progress or of the instant decides.
+    pub(crate) fn even_until(&self, at: Instant, cut: Option<(f64, f64)>) -> u64 {
+        let step = self.piece.step;
+        if step <= 0.0 {
+            return u64::MAX;
+        }
+        let now = self.progress(at);
+        let crossing = cut.and_then(|(offset, end)| {
+            let end = finite(end - offset);
+            match self.piece.law {
+                Law::Fall { from, to } if from >= end && to.is_none_or(|to| to <= end) => Some(finite(from - end)),
+                Law::Rise { from, to, offset } if from <= end && end <= to => {
+                    let [start, level] = [from, end].map(|level| finite(level + offset));
+                    Some(attack_progress_over(start, level, finite(end - from)))
+                }
+                Law::Still(_) | Law::Fall { .. } | Law::Rise { .. } => None,
+            }
+        });
+        let law = self.piece.law;
+        [self.piece.end, law.arrival(), law.knee(), crossing]
+            .into_iter()
+            .flatten()
+            .filter(|&corner| corner >= now - step)
+            .map(|corner| floor_count((corner - now) / step - 1.0))
+            .min()
+            .map_or(u64::MAX, |samples| at.sample().saturating_add(samples))
     }
 
     /// T at an instant at or after its piece's start, at the offset O there, as

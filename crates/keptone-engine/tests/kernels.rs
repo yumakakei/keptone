@@ -34,9 +34,9 @@
 //! support, from the frequencies that the voice records, which its probes
 //! check.
 
-use std::sync::OnceLock;
-
 mod common;
+
+use std::sync::OnceLock;
 
 use common::{near, on_circle};
 use keptone_engine::compile::{CompiledPatch, FeedbackEdge};
@@ -141,8 +141,9 @@ impl Rig {
     }
 
     /// What a voice takes from it.
-    const fn context(&self) -> Context<'_> {
+    fn context(&self) -> Context<'_> {
         Context {
+            changes: common::changes(),
             patch: &self.patch,
             configuration: &self.configuration,
             tuning: &self.tuning,

@@ -292,6 +292,7 @@ impl Rig {
     /// plays.
     fn context<'r>(&'r self, configuration: &'r Configuration, index: usize) -> Context<'r> {
         Context {
+            changes: common::changes(),
             patch: &self.patches[index],
             configuration,
             tuning: &self.tuning,

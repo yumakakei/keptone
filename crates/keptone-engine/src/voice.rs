@@ -71,6 +71,9 @@ use crate::random::{self, Streams};
 use crate::slide::{self, Slide, Slides};
 use crate::time::Instant;
 
+mod steady;
+use steady::Steady;
+
 /// A phase's increment a sample from which it is a whole number of turns at
 /// binary64's precision, 2⁵², at which a phase stands still (MATH §2.2).
 const STILL: f64 = 4_503_599_627_370_496.0;
@@ -111,6 +114,11 @@ pub struct Note {
 /// from then on.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
+    /// How many times an event has changed what a part gives its voices: what a voice
+    /// keeps from one sample to the next so as not to compute it again holds while
+    /// the count is the one at which it was made, so that a context that differs in
+    /// anything else needs another count.
+    pub changes: u64,
     /// The part's compiled patch.
     pub patch: &'a CompiledPatch,
     /// The engine's configuration.
@@ -2122,8 +2130,15 @@ fn discontinuities_take(
 /// instants.
 fn relaxation_takes(state: &mut State, record: &mut Record, plan: &Plan, context: &Context<'_>) {
     let count = context.patch.operators.len();
-    let configuration = context.configuration;
     state.within(0.0, &mut record.start[..count], context);
+    substeps_take(state, record, plan, context);
+}
+
+/// Records what the relaxation takes of the sample that a voice's state has just
+/// run beside θ and g at its two ends, which are recorded already
+/// ([`relaxation_takes`]).
+fn substeps_take(state: &mut State, record: &mut Record, plan: &Plan, context: &Context<'_>) {
+    let configuration = context.configuration;
     plan.lags(
         &record.start,
         &record.end,
@@ -2847,6 +2862,9 @@ pub struct Voice {
     /// What it finds of its output's discontinuities inside the last sample
     /// that it integrated (MATH §10.10).
     discontinuities: Discontinuities,
+    /// The stretch of samples in which nothing of its laws changes, where it is in
+    /// one.
+    steady: Steady,
 }
 
 impl Voice {
@@ -2897,6 +2915,7 @@ impl Voice {
             jets: filled(operators, Jet::ZERO)?,
             loops: Room::new(operators)?,
             discontinuities: Discontinuities::new(operators, max_pieces)?,
+            steady: Steady::new(operators)?,
         })
     }
 
@@ -2917,6 +2936,7 @@ impl Voice {
             recorded,
             evaluated,
             discontinuities,
+            steady,
             // Working room, written before it is read.
             room: _,
             parts: _,
@@ -2963,6 +2983,7 @@ impl Voice {
         *recorded = None;
         *evaluated = None;
         discontinuities.clear();
+        steady.reset();
     }
 
     /// The index of an instant's record in its ring.
@@ -3125,6 +3146,7 @@ impl Voice {
     /// anew where it sounds (§8.3). Nothing for a voice without room for the
     /// patch.
     pub fn key_on(&mut self, at: Instant, note: Note, portamento: Portamento, nth: u64, context: &Context<'_>) {
+        self.steady.end();
         let state = &mut self.state;
         let scoped = context.configuration.algorithm_scope == AlgorithmScope::Voice;
         // A graph is taken under voice scope at every key-on, and under patch
@@ -3213,6 +3235,7 @@ impl Voice {
     /// pedal holds it (MATH §4.5): each envelope's segment 3 from where it is,
     /// and the pitch envelope's (§5). Nothing where no key holds it.
     pub fn key_off(&mut self, at: Instant, context: &Context<'_>) {
+        self.steady.end();
         let state = &mut self.state;
         if !state.sounds(context) || !state.held {
             return;
@@ -3236,6 +3259,7 @@ impl Voice {
     /// from where it is toward 1 or 0 over `param.level_glide_s`; a switch to
     /// where it moves already changes nothing.
     pub fn switch(&mut self, at: Instant, operator: usize, on: bool, context: &Context<'_>) {
+        self.steady.end();
         let glide = glide(context);
         if let Some(state) = self.state.operators.get_mut(operator)
             && on != state.switch.on
@@ -3255,6 +3279,7 @@ impl Voice {
     /// `onset-pitch` keeps the one at the onset. Nothing for a voice that does
     /// not sound.
     pub fn set_per_note(&mut self, per_note: f64, context: &Context<'_>) {
+        self.steady.end();
         let state = &mut self.state;
         if !state.sounds(context) {
             return;
@@ -3306,6 +3331,7 @@ impl Voice {
         portamento: Portamento,
         context: &Context<'_>,
     ) {
+        self.steady.end();
         let state = &mut self.state;
         let Some(note) = state.note.as_mut() else {
             return;
@@ -3349,6 +3375,7 @@ impl Voice {
     /// the voice keeps its graph (§8.3). Nothing for a voice that has had no
     /// note, nor for one without room for either patch.
     pub fn change(&mut self, at: Instant, old: &Context<'_>, new: &Context<'_>) {
+        self.steady.end();
         let Some(note) = self.state.note else {
             return;
         };
@@ -3467,6 +3494,7 @@ impl Voice {
     /// more, and its phases run on from there at their last increments until
     /// its next note (§2.5).
     pub fn end(&mut self, at: Instant) {
+        self.steady.end();
         self.state.ended = Some(at);
         self.state.held = false;
     }
@@ -3485,7 +3513,68 @@ impl Voice {
     /// operators' envelopes and at the discontinuities of its pitch inside the
     /// sample (MATH §10.10, [`Voice::found`]). Nothing more for a voice that
     /// does not sound.
+    ///
+    /// A sample in which nothing of its laws changes and that follows one that was
+    /// walked takes the walk's increments and its levels' closed forms (the module
+    /// `steady`) at a small part of the walk's cost, up to the first sample in which a
+    /// law may have a corner or an event.
     pub fn advance(&mut self, from: Instant, context: &Context<'_>) {
+        if self.steady.holds(from, context) {
+            self.run_steadily(from, context);
+            return;
+        }
+        self.walk(from, context);
+        // Under a kernel each sample records more than its end's values, and a
+        // fade ends within a sample.
+        let to = from.after(1.0).unwrap_or(from);
+        if context.configuration.kernel.order == 0 && self.fading.is_none() && self.state.sounds(context) {
+            self.steady
+                .settle(&self.state, &mut self.parts, &mut self.keys, to, context);
+        }
+    }
+
+    /// Integrates a sample of a stretch in which nothing of its laws changes
+    /// ([`Steady::run`]), under no kernel, as [`Voice::walk`] does.
+    fn run_steadily(&mut self, from: Instant, context: &Context<'_>) {
+        let to = from.after(1.0).unwrap_or(from);
+        let index = self.slot(to);
+        self.discontinuities.clear();
+        let (configuration, count) = (context.configuration, context.patch.operators.len());
+        let feedback = &configuration.feedback;
+        let relaxation = feedback.model == FeedbackModel::Relaxation;
+        let record = &mut self.records[index];
+        record.open();
+        // θ and g at its start, which the sample before left.
+        let start = self.steady.values(from, context).map(|values| {
+            if relaxation {
+                record.start[..count].copy_from_slice(&values[..count]);
+            }
+        });
+        self.steady.run(&mut self.state, &mut self.parts, (from, to), context);
+        if !relaxation {
+            return;
+        }
+        if start.is_none() {
+            self.state.within(0.0, &mut record.start[..count], context);
+        }
+        if let Some(values) = self.steady.values(to, context) {
+            record.end[..count].copy_from_slice(&values[..count]);
+        }
+        let plan = match configuration.algorithm_scope {
+            AlgorithmScope::Voice => &self.plans[self.latest],
+            AlgorithmScope::Patch => &context.patch.plan,
+        };
+        let rate = configuration.sample_rate;
+        substeps_take(&mut self.state, record, plan, context);
+        if self.evaluated == Some(from.sample()) {
+            plan.integrate(&mut self.memory, &record.sampled(), &self.outputs, feedback, rate);
+            record.sounded = false;
+        }
+    }
+
+    /// Integrates a sample as [`Voice::advance`] says, walking it: its pieces,
+    /// its operators over them, and the discontinuities inside it.
+    fn walk(&mut self, from: Instant, context: &Context<'_>) {
         let to = from.after(1.0).unwrap_or(from);
         let index = self.slot(to);
         self.records[index].open();
@@ -3591,6 +3680,7 @@ impl Voice {
     /// §13.2): its evaluations from that instant on scale its output by the
     /// fade, until its next note's key-on.
     pub fn fade(&mut self, at: Instant) {
+        self.steady.end();
         self.fading = Some(at);
     }
 
@@ -3608,11 +3698,19 @@ impl Voice {
         if !record.sounds {
             return;
         }
-        let patch = context.patch;
-        for k in 0..patch.operators.len() {
-            record.values[k] = state.value(k, &state.operators[k], at, state.motion, context);
+        let count = context.patch.operators.len();
+        // In a stretch that no event has ended, what its last sample left, and the
+        // frequencies of the sample before where the pitch holds still, its record
+        // being the ring's one.
+        let steady = self.steady.values(at, context);
+        if let Some(values) = steady {
+            record.values[..count].copy_from_slice(&values[..count]);
+        } else {
+            for k in 0..count {
+                record.values[k] = state.value(k, &state.operators[k], at, state.motion, context);
+            }
         }
-        if context.series.is_some() {
+        if context.series.is_some() && (steady.is_none() || self.steady.moves()) {
             let flight = in_flight(&self.plans, self.evaluating, self.latest);
             frequencies(state, flight, at, state.motion, context, &mut record.frequencies);
         }
@@ -3892,6 +3990,19 @@ impl Voice {
     pub(crate) const fn wake(&mut self, at: Instant) {
         self.recorded = at.sample().checked_sub(1);
         self.evaluated = self.recorded;
+    }
+
+    /// Whether it takes the sample from an instant in a stretch in which nothing
+    /// of its laws changes, without a walk ([`Voice::advance`]), as MATH §16's
+    /// suites read it.
+    #[must_use]
+    pub const fn steady(&self, from: Instant, context: &Context<'_>) -> bool {
+        self.steady.holds(from, context)
+    }
+
+    /// Makes it walk every sample from here on.
+    pub(crate) const fn walk_always(&mut self) {
+        self.steady.forbid();
     }
 
     /// Whether each sample from its last evaluation on would leave it as it is

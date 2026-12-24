@@ -1739,6 +1739,29 @@ pub fn reaching(lfo: &Lfo, from: Instant, fade: f64) -> Option<f64> {
     Fade::new(lfo.fading(from)).reaching(fade)
 }
 
+/// The samples from an instant to where a walk from there splits next, whatever
+/// the split moves: at a corner of the pitch envelope, a change of the portamento,
+/// a corner or an edge of the LFO's wave, a stage of its fade or the fade at which
+/// its depth saturates (MATH §2.5); infinity where it never does.
+pub(crate) fn until_split(from: Instant, signals: &Signals<'_>) -> f64 {
+    let grid = Grid::new(signals.lfo, signals.wave, from);
+    let fade = Fade::new(signals.lfo.fading(from));
+    let corner = saturating_fade(signals.depth, signals.controllers).and_then(|fade_at| fade.reaching(fade_at));
+    let since = |instant: Option<Instant>| instant.map(|instant| instant.samples_since(from));
+    earliest(
+        0.0,
+        f64::INFINITY,
+        [
+            since(signals.pitch_envelope.corner()),
+            since(signals.portamento.end()),
+            grid.next(grid.cell(0.0)),
+            Some(fade.rise),
+            Some(fade.full),
+            corner,
+        ],
+    )
+}
+
 /// The parts of the sample that runs one engine sample from an instant, as the
 /// walk or the fallback gives them (MATH §2.5); the signals' own states are
 /// left as they are, which [`advance`] then takes to the sample's end.

@@ -199,6 +199,7 @@ fn a_note_plays_as_its_voice_driven_apart() {
             lfo.key_on(at, part.patch.lfo.sync, part.patch.lfo.delay, RATE);
         }
         let context = Context {
+            changes: common::changes(),
             patch: &part.patch,
             configuration: &configuration,
             tuning: &tuning,
@@ -2007,6 +2008,7 @@ fn context_of<'a>(
         range: 99.0,
     };
     Context {
+        changes: common::changes(),
         patch: &part.patch,
         configuration,
         tuning,

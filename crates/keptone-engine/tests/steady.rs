@@ -1,0 +1,599 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! Steady stretches (docs/MATH.md §0.2, §16): a voice takes the samples in
+//! which nothing of its laws changes by its phases' last increments and its
+//! levels' closed forms, without the walk of its pieces and the search for its
+//! corners. `tests/signal.rs` holds what it gives to exact values; here engines that
+//! play parts drawn on the instruments' scales, under settings drawn among those that
+//! a stretch asks, go beside the same engines made to walk every sample
+//! ([`Engine::walk`]), so that a corner that a stretch passes over shows itself
+//! wherever it lies: their phases and gains, and their outputs where no loop makes more
+//! of a rounding, lie within the bounds of both ways' roundings ([`common::beside`]);
+//! and so do designed cases whose corners lie where a stretch might miss them. Then
+//! which voices an event takes out of their stretches; and how much of a note is
+//! steady: most of one whose pitch holds still or that the LFO alone moves, and none
+//! of one whose pitch envelope is on its way.
+
+mod common;
+
+use common::beside::Beside;
+use common::scenario::value;
+use common::{Random, scales};
+use keptone_engine::compile::CompiledPart;
+use keptone_engine::engine::{Controller, Engine, Event, Key, Kind};
+use keptone_engine::lfo::frequency;
+use keptone_engine::time::Instant;
+use keptone_math::MinMax;
+use keptone_model::dx7ii::Index;
+use keptone_model::part::Part;
+use keptone_model::settings::{self, Settings, Value};
+use keptone_model::voice::{Mode, Wave};
+
+/// A key.
+fn key(number: u8) -> Key {
+    Key::new(number).expect("a key")
+}
+
+/// How many samples of its voices an engine takes, and how many of them in a steady
+/// stretch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Count {
+    taken: u64,
+    steady: u64,
+}
+
+/// Makes an engine walk every sample, whatever its voices have done.
+fn walking(engine: &Engine) -> Engine {
+    let mut walked = engine.clone();
+    walked.walk();
+    walked
+}
+
+/// Asserts that an engine made to walk has no voice in a stretch.
+fn assert_walks(engine: &Engine, voices: usize) {
+    let mut total = Count::default();
+    count(engine, voices, &mut total);
+    assert_eq!(total.steady, 0);
+}
+
+/// Counts what each voice that sounds in the first part does with its next sample.
+fn count(engine: &Engine, voices: usize, count: &mut Count) {
+    let context = engine.context(0).expect("a part");
+    let from = Instant::at(engine.sample().saturating_sub(1));
+    for slot in 0..voices {
+        let voice = engine.voice(0, slot).expect("a voice");
+        if voice.note().is_some() && voice.ending().is_none() {
+            count.taken += 1;
+            count.steady += u64::from(voice.steady(from, &context));
+        }
+    }
+}
+
+/// A sample of an engine's render, its first channel, its events at it.
+fn next(engine: &mut Engine, events: &[Event], patches: &mut [CompiledPart]) -> f64 {
+    let (mut left, mut right) = ([0.0], [0.0]);
+    engine.render(events, patches, &mut [&mut left, &mut right]);
+    left[0]
+}
+
+/// Renders drawn parts of so many seeds from one on beside engines that walk each
+/// sample, holds each sample of the two to their bounds, and gives how many of the
+/// samples were steady, and in how many renders the outputs could be compared. Where the
+/// renders are restless, a master tune comes at every third sample that is not the one
+/// before, though it moves no pitch: every stretch ends there, and others begin wherever
+/// the laws' corners lie.
+fn renders(first: u64, seeds: u64, restless: bool) -> (Count, u64) {
+    let samples = 5000;
+    let (mut total, mut compared) = (Count::default(), 0);
+    for seed in first..first + seeds {
+        let mut random = Random(seed);
+        let settings = scales::settings(&mut random);
+        let rate = [44_100.0, 48_000.0, 96_000.0][random.index(3)];
+        let parts: Vec<Part> = (0..4).map(|_| scales::part(&mut random)).collect();
+        let mut engine = Engine::new(&settings, rate, &parts[..1]).expect("an engine");
+        let configuration = *engine.configuration();
+        let patches: Vec<CompiledPart> = parts[1..]
+            .iter()
+            .map(|part| CompiledPart::new(part, &configuration))
+            .collect();
+        let events = scales::events(&mut random, samples, patches.len());
+        let voices = configuration.voice_count;
+        let played: Vec<_> = parts.iter().map(|part| &part.patch.voice).collect();
+        let bounds = Beside::new(&played, &configuration, samples, voices);
+        let mut walked = walking(&engine);
+        let (mut own, mut others) = (patches.clone(), patches);
+        let mut events = events.iter().peekable();
+        for n in 0..samples {
+            let mut now = Vec::new();
+            while let Some(&(_, kind)) = events.next_if(|(at, _)| *at == n) {
+                now.push(Event { offset: 0, kind });
+            }
+            if restless && n % 3 == 0 {
+                let cents = if n % 2 == 0 { 0.0 } else { f64::MIN_POSITIVE };
+                now.push(Event {
+                    offset: 0,
+                    kind: Kind::MasterTune { cents },
+                });
+            }
+            count(&engine, voices, &mut total);
+            let given = [next(&mut engine, &now, &mut own), next(&mut walked, &now, &mut others)];
+            let label = format!("seed {seed}, sample {n}");
+            bounds.assert_outputs(given, &label);
+            bounds.assert_taken(0, [&engine, &walked], &label);
+            bounds.assert_found(0, [&engine, &walked], &label);
+            if n % 16 == 0 || !now.is_empty() {
+                bounds.assert_states(0, [&engine, &walked], &label);
+            }
+            assert_walks(&walked, voices);
+        }
+        compared += u64::from(bounds.output().is_some());
+    }
+    (total, compared)
+}
+
+/// Drawn renders of so many seeds in release, and of a few of them in debug, more than an
+/// eighth of whose samples are steady, and whose outputs are compared in a third, or in one
+/// of the few.
+fn drawn_renders(first: u64) {
+    let seeds = if cfg!(debug_assertions) { 12 } else { 60 };
+    let (count, compared) = renders(first, seeds, false);
+    assert!(count.taken > 5000 * seeds / 2, "{count:?}");
+    assert!(8 * count.steady > count.taken, "{count:?}");
+    assert!(
+        compared >= if cfg!(debug_assertions) { 1 } else { seeds / 3 },
+        "{compared}"
+    );
+}
+
+#[test]
+fn drawn_voices_agree_steady_and_walked() {
+    drawn_renders(1);
+}
+
+#[test]
+fn further_drawn_voices_agree_steady_and_walked() {
+    drawn_renders(1001);
+}
+
+#[test]
+fn more_drawn_voices_agree_steady_and_walked() {
+    drawn_renders(2001);
+}
+
+#[test]
+fn stretches_that_begin_anywhere_agree_with_the_walk() {
+    let seeds = if cfg!(debug_assertions) { 8 } else { 40 };
+    let (count, compared) = renders(3001, seeds, true);
+    assert!(12 * count.steady > count.taken, "{count:?}");
+    assert!(4 * compared >= seeds, "{compared}");
+}
+
+/// The share of a held note's samples from its 2000th on that are steady, under a
+/// part changed so.
+fn share(change: impl Fn(&mut Part)) -> f64 {
+    let mut part = Part::initial(true);
+    change(&mut part);
+    let mut engine = Engine::new(&Settings::new(), 48_000.0, &[part]).expect("an engine");
+    let note = [Event {
+        offset: 0,
+        kind: Kind::NoteOn {
+            channel: 0,
+            key: key(60),
+            velocity: 100.0,
+            id: None,
+        },
+    }];
+    let mut total = Count::default();
+    for n in 0..8000 {
+        if n >= 2000 {
+            count(&engine, 1, &mut total);
+        }
+        let (mut left, mut right) = ([0.0], [0.0]);
+        engine.render(if n == 0 { &note } else { &[] }, &mut [], &mut [&mut left, &mut right]);
+    }
+    let ratio = |a: u64, b: u64| f64::from(u32::try_from(a).expect("few")) / f64::from(u32::try_from(b).expect("few"));
+    ratio(total.steady, total.taken)
+}
+
+#[test]
+fn most_of_a_note_that_nothing_but_the_lfo_moves_is_steady() {
+    // Held at its level; with every envelope on its way; and with a tremolo and a
+    // vibrato of every wave, whose turns and edges alone are walked.
+    assert!(share(|_| {}) > 0.99);
+    let moving = |part: &mut Part| {
+        for operator in &mut part.patch.voice.operators {
+            operator.envelope.rates = [value(80.0), value(20.0), value(20.0), value(50.0)];
+            operator.envelope.levels = [value(99.0), value(60.0), value(20.0), value(0.0)];
+        }
+    };
+    assert!(share(moving) > 0.99);
+    for wave in [
+        Wave::Triangle,
+        Wave::SawDown,
+        Wave::SawUp,
+        Wave::Square,
+        Wave::Sine,
+        Wave::SampleAndHold,
+    ] {
+        let tremolo = |part: &mut Part| {
+            let voice = &mut part.patch.voice;
+            voice.lfo.wave = wave;
+            voice.lfo.speed = value(60.0);
+            voice.lfo.amplitude_depth = value(50.0);
+            voice.operators[0].amplitude_sensitivity = value(3.0);
+        };
+        let vibrato = |part: &mut Part| {
+            let voice = &mut part.patch.voice;
+            voice.lfo.wave = wave;
+            voice.lfo.speed = value(60.0);
+            voice.lfo.pitch_depth = value(20.0);
+            voice.pitch_sensitivity = value(4.0);
+        };
+        let shares = [share(tremolo), share(vibrato)];
+        assert!(shares.iter().all(|&share| share > 0.98), "{wave:?}: {shares:?}");
+    }
+    // A pitch envelope on its way moves the pitch and the rates' key in every
+    // sample.
+    let bent = |part: &mut Part| {
+        let envelope = &mut part.patch.voice.pitch_envelope;
+        envelope.rates = [value(10.0); 4];
+        envelope.levels = [value(99.0), value(0.0), value(50.0), value(50.0)];
+    };
+    assert!(share(bent) < 0.01);
+}
+
+/// Holds a note of a part under settings and at a rate beside an engine made to walk
+/// each sample, holds each sample of the two to their bounds, and gives how many of the
+/// samples were steady.
+fn held(changes: &[(&str, Value)], rate: f64, part: &Part, number: u8, samples: u64) -> Count {
+    let mut settings = Settings::new();
+    for &(name, value) in changes {
+        assert!(
+            settings.set(settings::number_of(name).expect("a setting"), value),
+            "{name}"
+        );
+    }
+    let note = [Event {
+        offset: 0,
+        kind: Kind::NoteOn {
+            channel: 0,
+            key: key(number),
+            velocity: 100.0,
+            id: None,
+        },
+    }];
+    let wave = part.patch.voice.lfo.wave;
+    let mut engine = Engine::new(&settings, rate, core::slice::from_ref(part)).expect("an engine");
+    let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), samples, 1);
+    let mut walked = walking(&engine);
+    let mut total = Count::default();
+    for n in 0..samples {
+        count(&engine, 1, &mut total);
+        let events: &[Event] = if n == 0 { &note } else { &[] };
+        let given = [&mut engine, &mut walked].map(|engine| next(engine, events, &mut []));
+        let label = format!("{wave:?}, sample {n}");
+        bounds.assert_outputs(given, &label);
+        bounds.assert_taken(0, [&engine, &walked], &label);
+        bounds.assert_states(0, [&engine, &walked], &label);
+        bounds.assert_found(0, [&engine, &walked], &label);
+        assert_walks(&walked, 1);
+    }
+    total
+}
+
+/// Where an edge of the LFO's wave lies at a sample's instant exactly, the sample
+/// that ends there is walked as one that nothing divides, and the next already takes
+/// the wave's value after the edge.
+#[test]
+fn an_edge_at_a_sample_s_instant_changes_the_next_sample() {
+    // 64 samples a period, exactly.
+    let speed = 99.0;
+    let rate = 64.0 * frequency(speed);
+    let settings = [
+        ("engine.oversampling", Value::Integer(1)),
+        ("output.discontinuity_reach", Value::Integer(0)),
+    ];
+    for wave in [Wave::SampleAndHold, Wave::Square, Wave::SawDown, Wave::Triangle] {
+        let mut part = Part::initial(true);
+        let voice = &mut part.patch.voice;
+        voice.lfo.wave = wave;
+        voice.lfo.speed = value(speed);
+        voice.lfo.pitch_depth = value(60.0);
+        voice.pitch_sensitivity = value(5.0);
+        let total = held(&settings, rate, &part, 30, 4000);
+        assert!(total.steady > 3000, "{wave:?}: {total:?}");
+    }
+}
+
+/// Where the rates' key takes no part of the pitch, a pitch envelope on its way leaves a
+/// voice steady between its corners: after the sample in which a segment ends, the
+/// samples and the relaxation's substeps inside them take the segment that began there.
+#[test]
+fn a_pitch_envelope_s_segments_go_on_in_a_stretch() {
+    let mut part = Part::initial(true);
+    let voice = &mut part.patch.voice;
+    voice.feedback = value(7.0);
+    voice.operators[5].output_level = value(99.0);
+    voice.pitch_envelope.rates = [value(85.0), value(75.0), value(70.0), value(50.0)];
+    voice.pitch_envelope.levels = [value(75.0), value(40.0), value(60.0), value(50.0)];
+    let settings = [("scaling.rate_key", Value::Choice(1))];
+    let total = held(&settings, 48_000.0, &part, 48, 12_000);
+    assert!(total.steady > 11_900, "{total:?}");
+}
+
+/// A sine of more than two turns a sample splits no sample, and the walk of each takes
+/// as many of its periods together as the pitch of the voice's highest operator allows
+/// (MATH §2.5), in a stretch as outside one.
+#[test]
+fn a_sine_of_many_turns_a_sample_is_summed_as_the_walk_sums_it() {
+    let rate = 48_000.0;
+    let (mut low, mut high) = (0.0, 1e30);
+    for _ in 0..200 {
+        let middle = f64::midpoint(low, high);
+        if frequency(middle) < 100.5 * rate {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let mut part = Part::initial(true);
+    let voice = &mut part.patch.voice;
+    voice.lfo.wave = Wave::Sine;
+    voice.lfo.speed = value(high);
+    voice.lfo.delay = value(0.0);
+    voice.lfo.pitch_depth = value(99.0);
+    voice.pitch_sensitivity = value(7.0);
+    // OP2 fixed at some 1020 octaves, where 100 periods taken together would pass the
+    // highest pitch.
+    let fixed = &mut voice.operators[1];
+    fixed.mode = Mode::Fixed;
+    fixed.coarse = value(3.0);
+    fixed.fine = value(100.0 * (1020.0 / core::f64::consts::LOG2_10 - 3.0));
+    let total = held(&[("engine.oversampling", Value::Integer(1))], rate, &part, 60, 1000);
+    assert!(total.steady > 900, "{total:?}");
+}
+
+/// Where a controller below its scale puts the EG bias past the room that the LFO's depth
+/// has beside it, the wave scales what is left of that room, below 0, though no depth is
+/// given (MATH §7.2): no level holds still.
+#[test]
+fn a_bias_beyond_its_room_gives_the_wave_a_part() {
+    let mut part = Part::initial(true);
+    let voice = &mut part.patch.voice;
+    voice.lfo.speed = value(70.0);
+    voice.operators[0].amplitude_sensitivity = value(2.0);
+    let function = &mut part.function;
+    function.breath_controller.range = value(99.0);
+    function.breath_controller.assign.eg_bias = true;
+    let settings = Settings::new();
+    let mut engine = Engine::new(&settings, 48_000.0, core::slice::from_ref(&part)).expect("an engine");
+    let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), 6000, 1);
+    let mut walked = walking(&engine);
+    let mut total = Count::default();
+    let first = [
+        Kind::Controller {
+            channel: 0,
+            controller: Controller::Breath,
+            position: -0.5,
+        },
+        Kind::NoteOn {
+            channel: 0,
+            key: key(60),
+            velocity: 100.0,
+            id: None,
+        },
+    ]
+    .map(|kind| Event { offset: 0, kind });
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for n in 0..6000 {
+        count(&engine, 1, &mut total);
+        let events: &[Event] = if n == 0 { &first } else { &[] };
+        let given = [&mut engine, &mut walked].map(|engine| next(engine, events, &mut []));
+        let label = format!("sample {n}");
+        bounds.assert_outputs(given, &label);
+        bounds.assert_taken(0, [&engine, &walked], &label);
+        if n >= 1000 {
+            let at = Instant::at(walked.sample() - 1);
+            let taken = walked.voice(0, 0).and_then(|voice| voice.recorded(0, at));
+            let gain = taken.expect("a sample").after.1;
+            (least, most) = (least.at_most(gain), most.at_least(gain));
+        }
+    }
+    assert!(most > 1.01 * least, "the wave moves the gain: {least:e} to {most:e}");
+    assert!(total.steady > 5000, "{total:?}");
+}
+
+/// As an LFO's fade rises, the depth of its vibrato saturates where a controller adds
+/// to it, and that of its tremolo meets the room that the EG bias leaves it (MATH §0.7,
+/// §7.2), or the rise comes to its end: a stretch ends before the sample in which any of
+/// these happens, whose walk finds the kink that it makes (§10.10).
+#[test]
+fn a_rise_s_corners_are_walked() {
+    let mut settings = Settings::new();
+    for (name, value) in [
+        ("engine.oversampling", Value::Integer(1)),
+        ("lfo.scope", Value::Choice(1)),
+    ] {
+        assert!(
+            settings.set(settings::number_of(name).expect("a setting"), value),
+            "{name}"
+        );
+    }
+    // The parts' controllers: the wheel on the pitch, or on the tremolo with the breath
+    // on the bias.
+    let part = |vibrato: bool| {
+        let mut part = Part::initial(true);
+        let voice = &mut part.patch.voice;
+        voice.lfo.speed = value(80.0);
+        voice.lfo.delay = value(20.0);
+        voice.lfo.sync = true;
+        if vibrato {
+            voice.lfo.pitch_depth = value(99.0);
+            voice.pitch_sensitivity = value(5.0);
+        } else {
+            voice.lfo.amplitude_depth = value(99.0);
+            voice.operators[0].amplitude_sensitivity = value(3.0);
+        }
+        let function = &mut part.function;
+        function.modulation_wheel.range = value(99.0);
+        function.modulation_wheel.assign.pitch = vibrato;
+        function.modulation_wheel.assign.amplitude = !vibrato;
+        function.breath_controller.range = value(99.0);
+        function.breath_controller.assign.eg_bias = true;
+        part
+    };
+    for (vibrato, wheel, breath) in [
+        // To its end with nothing in its way.
+        (true, 0.0, 0.0),
+        (false, 0.0, 0.0),
+        (true, 0.4, 0.0),
+        (true, 0.7, 0.0),
+        (false, 0.4, 0.0),
+        (false, 0.0, 0.6),
+        (false, 0.3, 0.8),
+    ] {
+        let part = part(vibrato);
+        let mut engine = Engine::new(&settings, 48_000.0, core::slice::from_ref(&part)).expect("an engine");
+        let bounds = Beside::new(&[&part.patch.voice], engine.configuration(), 12_000, 1);
+        let mut walked = walking(&engine);
+        let mut total = Count::default();
+        let controller = |controller: Controller, position: f64| Event {
+            offset: 0,
+            kind: Kind::Controller {
+                channel: 0,
+                controller,
+                position,
+            },
+        };
+        let first = [
+            controller(Controller::Wheel, wheel),
+            controller(Controller::Breath, breath),
+            Event {
+                offset: 0,
+                kind: Kind::NoteOn {
+                    channel: 0,
+                    key: key(50),
+                    velocity: 100.0,
+                    id: None,
+                },
+            },
+        ];
+        let label = format!("a vibrato: {vibrato}, the wheel at {wheel}, the breath at {breath}");
+        let mut rises = 0;
+        for n in 0..12_000 {
+            count(&engine, 1, &mut total);
+            let events: &[Event] = if n == 0 { &first } else { &[] };
+            let given = [&mut engine, &mut walked].map(|engine| next(engine, events, &mut []));
+            let label = format!("{label}, sample {n}");
+            bounds.assert_outputs(given, &label);
+            bounds.assert_taken(0, [&engine, &walked], &label);
+            bounds.assert_states(0, [&engine, &walked], &label);
+            bounds.assert_found(0, [&engine, &walked], &label);
+            assert_walks(&walked, 1);
+            let context = engine.context(0).expect("a part");
+            let voice = engine.voice(0, 0).expect("a voice");
+            let fade = voice
+                .controls(Instant::at(n), &context)
+                .map_or(1.0, |controls| controls.fade);
+            rises += u32::from(fade > 0.0 && fade < 1.0);
+        }
+        // The fade rose over many of the samples, and most of them were steady.
+        assert!(rises > 1000, "{label}: {rises}");
+        assert!(total.steady > 11_000, "{label}: {total:?}");
+    }
+}
+
+/// An event ends the stretches of the voices that it changes, and leaves those of
+/// the others as they are: a note's its own voice's, a channel's controller or bend
+/// those of the parts that receive it, and the master tune every voice's.
+#[test]
+fn an_event_ends_the_stretches_of_the_voices_that_it_changes_alone() {
+    let part = |channel: u8| {
+        let mut part = Part::initial(true);
+        part.omni = false;
+        part.channel = Index::new(channel).expect("a channel");
+        part.function.modulation_wheel.assign.pitch = true;
+        part
+    };
+    let parts = [part(0), part(1)];
+    let engine = Engine::new(&Settings::new(), 48_000.0, &parts).expect("an engine");
+    let on = |channel: u8, number: u8| Kind::NoteOn {
+        channel,
+        key: key(number),
+        velocity: 100.0,
+        id: None,
+    };
+    let patches = [CompiledPart::new(&parts[0], engine.configuration())];
+    // The slots' voices that are still in a stretch after an event at a sample at
+    // which every voice was in one: the first part's two notes, the second's one.
+    let left = |kind: Kind| {
+        let mut engine = engine.clone();
+        let mut patches = patches.to_vec();
+        let mut render = |engine: &mut Engine, kinds: &[Kind]| {
+            let events: Vec<Event> = kinds.iter().map(|&kind| Event { offset: 0, kind }).collect();
+            let (mut left, mut right) = ([0.0], [0.0]);
+            engine.render(&events, &mut patches, &mut [&mut left, &mut right]);
+        };
+        let steady = |engine: &Engine| {
+            [(0, 0), (0, 1), (1, 0)].map(|(part, slot)| {
+                let from = Instant::at(engine.sample().saturating_sub(1));
+                let context = engine.context(part).expect("a part");
+                engine.voice(part, slot).expect("a voice").steady(from, &context)
+            })
+        };
+        render(&mut engine, &[on(0, 60), on(0, 64), on(1, 67)]);
+        for _ in 0..3000 {
+            render(&mut engine, &[]);
+        }
+        assert_eq!(steady(&engine), [true; 3]);
+        render(&mut engine, &[kind]);
+        steady(&engine)
+    };
+    let bend = |channel: u8, position: f64| Kind::Bend { channel, position };
+    let wheel = |channel: u8, position: f64| Kind::Controller {
+        channel,
+        controller: Controller::Wheel,
+        position,
+    };
+    let per_note = |id: Option<u64>| Kind::PerNote {
+        channel: 0,
+        key: key(64),
+        id,
+        keys: 0.5,
+    };
+    for (kind, expected) in [
+        // What changes one voice.
+        (per_note(None), [true, false, true]),
+        (
+            Kind::NoteOff {
+                channel: 0,
+                key: key(60),
+                id: None,
+            },
+            [false, true, true],
+        ),
+        // What changes a part's.
+        (bend(0, 0.5), [false, false, true]),
+        (wheel(1, 0.5), [true, true, false]),
+        (Kind::Patch { part: 0, index: 0 }, [false, false, true]),
+        // What changes every voice.
+        (Kind::MasterTune { cents: 10.0 }, [false; 3]),
+        // What changes none: a channel that no part receives, a position that a
+        // controller has already, a pedal and a foot switch, and a note that no
+        // voice plays.
+        (bend(5, 0.5), [true; 3]),
+        (bend(0, 0.0), [true; 3]),
+        (wheel(0, 0.0), [true; 3]),
+        (Kind::Sustain { channel: 0, on: true }, [true; 3]),
+        (Kind::Portamento { channel: 0, on: true }, [true; 3]),
+        (per_note(Some(3)), [true; 3]),
+    ] {
+        assert_eq!(left(kind), expected, "{kind:?}");
+    }
+}

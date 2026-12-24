@@ -568,9 +568,10 @@ fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
 
 /// The rooms of an engine that it writes before it reads them, which a reset leaves
 /// as they are: the fields of each type.
-const ROOMS: [(&str, &[&str]); 6] = [
+const ROOMS: [(&str, &[&str]); 7] = [
     ("Engine", &["entries"]),
     ("Voice", &["room", "parts", "keys", "ends", "jets", "loops"]),
+    ("Steady", &["constants", "steps", "operators", "values"]),
     ("State", &["span_parts", "span_keys"]),
     ("Discontinuities", &["scaling", "slides", "sides", "sums"]),
     ("Memory", &["scratch", "slopes", "from", "to"]),

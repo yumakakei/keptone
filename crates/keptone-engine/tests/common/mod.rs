@@ -23,6 +23,7 @@ pub mod beside;
 pub mod roundings;
 pub mod scales;
 pub mod scenario;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::eg::envelope::{Cut, OffsetRamp};
@@ -64,6 +65,16 @@ pub fn jets_near(a: Jet, b: Jet, within: f64) -> bool {
     [a.value - b.value, a.slope - b.slope, a.curvature - b.curvature]
         .iter()
         .all(|apart| apart.abs() <= within)
+}
+
+/// A count of a context's changes that no other context has had
+/// ([`keptone_engine::voice::Context::changes`]), for the contexts of voices driven
+/// apart from an engine: what such a voice keeps from one sample to the next holds
+/// for the samples that it takes with one context, however the test moves what it
+/// makes the next one of.
+pub fn changes() -> u64 {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    COUNT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// `SplitMix64`, the tests' random source.
