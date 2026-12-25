@@ -122,4 +122,20 @@ The taps are $`q_m = \sum_j d_j\,h((m - j)/4)`$, $`d`$ the filter of 14 steps ei
 - **The grid's step.** The filter $`d`$ raises the band's edge over 0 Hz by $`\hat{\varphi}(0)/\hat{\varphi}(1/8) = 1.6`$ and the grid's own roundings with it; on a grid of 2 points a sample it would raise them by 15. A sine through panels of 16 samples, the grid and the taps came out within $`0.66u`$ of itself at the root of the mean square on this grid, within $`2.6u`$ on that one.
 - **The order of the sum.** Each side of an output's sum is taken from its end to the middle, in 16 sums, so that the many small terms are added up first.
 
+### 12.11 Power series
+
+Over a stretch of time a law made of others is taken as a polynomial, with a bound of what the polynomial leaves out (`keptone-math::series`): a function on $`[-1, 1]`$, the time from the stretch's middle in halves of its length, as its terms $`c_k s^k`$ up to $`s^{24}`$ and a number $`r`$ that the rest of it passes nowhere there.
+
+- **Numbers, lines, exponentials and waves.** A number and a line leave nothing out. $`a\,2^{bs}`$ has the terms $`a(b\,\ln\,2)^k/k!`$, and $`\sin\,2\pi(\theta + bs)`$ and its cosine $`(2\pi b)^k/k!`$ times one of the two at $`s = 0`$. The terms end at the first that is below $`2^{-64}`$ of the function's size and whose index passes twice $`\left|b\,\ln\,2\right|`$ or $`\left|2\pi b\right|`$: each after it is at most half of the one before, so that $`r`$ is twice its size.
+- **Sums, products and integrals** are those of the terms. What a product has beyond $`s^{24}`$ goes into $`r`$ by its size, with the rest of each factor times the largest size of the other; and the rest of an integral from 0 is no larger than that of the function, as $`\left|s\right| \le 1`$.
+- **Powers of 2 and logarithms** come from their derivatives. The terms $`e_n`$ of $`2^q`$ and $`l_n`$ of $`\log_2 m`$ follow from those before them,
+
+```math
+n\,e_n = \ln 2\sum_{j=1}^{n} j\,q_j\,e_{n-j},\qquad n\,l_n\,m_0 = n\,m_n\log_2\mathrm{e} - \sum_{j=1}^{n-1} (n - j)\,l_{n-j}\,m_j,
+```
+
+  and what is left out follows from how large the function is on a wider disc. Where it is at most $`M`$ in size for $`\left|s\right| \le R`$, its $`n`$-th term is at most $`MR^{-n}`$ (Cauchy's estimate), and all of them from $`s^{25}`$ on add up to at most $`MR^{-25}/(1 - 1/R)`$. For $`2^{q - q_0}`$ that size is $`2`$ to $`\sum_{j \ge 1}\left|q_j\right|R^j`$; for $`\log_2(m/m_0)`$ it is 1 where $`\sum_{j \ge 1}\left|m_j\right|R^j \le m_0/2`$. The least over $`R`$ = 4, 8, 16 and 32 is taken. The operand's own rest $`r`$ adds the power's largest size times $`r`$, for $`r \le 1`$, and $`2r\log_2\mathrm{e}/m_0`$ to the logarithm.
+- **Where nothing can be said** the bound is infinite: a power of 2 that moves too far, a logarithm of what comes within half of its middle value of 0. The stretch is then halved. Each halving takes the $`n`$-th term down by $`2^n`$ and what is left out by $`2^{25}`$, so that a few of them are enough for any law on its scale.
+- **Sizes on wider discs.** $`\sum\left|c_k\right|R^k`$ and $`\sum k\left|c_k\right|R^{k-1}`$ bound the polynomial and its slope for $`\left|s\right| \le R`$: from them come the bounds of a panel (§12.9).
+
 Previous: [11. Internal oversampling](11-oversampling.md) · Next: [13. Voices](13-voices.md)

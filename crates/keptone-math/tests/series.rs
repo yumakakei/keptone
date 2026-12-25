@@ -1,0 +1,469 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! Power series with their bounds (docs/MATH.md §12.11, §16): functions drawn by nesting sums,
+//! products, powers of 2, logarithms and integrals of lines, exponentials and sines, against
+//! the same functions computed at each point, within the bound that each comes with and its
+//! rounding; the bounds small where the functions are tame, and never finite and wrong where
+//! they are not; and the sizes on wider discs against values on them.
+
+mod common;
+
+use std::f64::consts::TAU;
+
+use common::SplitMix64;
+use keptone_math::panel::nodes;
+use keptone_math::series::{ORDER, Series};
+use keptone_math::{MinMax, exp2, log2, sin2pi};
+
+/// u = 2⁻⁵³.
+const U: f64 = f64::EPSILON / 2.0;
+
+/// A function computed at a point, beside the series that stands for it: its value, and a size by
+/// which its own roundings and the series' are measured.
+type Direct = Box<dyn Fn(f64) -> (f64, f64)>;
+
+/// A drawn function and its series, none where a logarithm has none.
+fn drawn(random: &mut SplitMix64, depth: u32, wildness: f64) -> Option<(Series, Direct)> {
+    let mut number = |scale: f64| scale * 2.0_f64.mul_add(random.unit(), -1.0);
+    if depth == 0 {
+        let [a, b, turns, step] = [number(2.0), number(wildness), number(3.0), number(0.3 * wildness)];
+        return Some(match random.below(4) {
+            0 => (
+                Series::line(a, b),
+                Box::new(move |s| (b.mul_add(s, a), a.abs() + b.abs())),
+            ),
+            1 => (
+                Series::power(a, b),
+                Box::new(move |s| {
+                    let value = a * exp2(b * s);
+                    (value, value.abs() * (1.0 + b.abs()))
+                }),
+            ),
+            2 => (
+                Series::waves(turns, step).0,
+                Box::new(move |s| (sin2pi(step.mul_add(s, turns)), 1.0 + TAU * (turns.abs() + step.abs()))),
+            ),
+            _ => (
+                Series::waves(turns, step).1,
+                Box::new(move |s| {
+                    (
+                        sin2pi(step.mul_add(s, turns + 0.25)),
+                        1.0 + TAU * (turns.abs() + step.abs()),
+                    )
+                }),
+            ),
+        });
+    }
+    let kind = random.below(5);
+    let (one, first) = drawn(random, depth - 1, wildness)?;
+    Some(match kind {
+        0 => {
+            let (two, second) = drawn(random, depth - 1, wildness)?;
+            (
+                one.plus(&two),
+                Box::new(move |s| {
+                    let ((a, size), (b, more)) = (first(s), second(s));
+                    (a + b, size + more)
+                }),
+            )
+        }
+        1 => {
+            let (two, second) = drawn(random, depth - 1, wildness)?;
+            let (large, small) = (one.largest(1.0), two.largest(1.0));
+            (
+                one.times(&two),
+                Box::new(move |s| {
+                    let ((a, size), (b, more)) = (first(s), second(s));
+                    (a * b, 4.0 * large * small + size * small + more * large)
+                }),
+            )
+        }
+        2 => {
+            let largest = exp2(one.largest(1.0));
+            (
+                one.exp2(),
+                Box::new(move |s| {
+                    let (a, size) = first(s);
+                    (exp2(a), largest * (8.0 + 2.0 * size))
+                }),
+            )
+        }
+        3 => {
+            // Something above 0: 1 and more beside a function no larger than a third.
+            let share = 0.3 / one.largest(1.0).at_least(1e-3);
+            let raised = one.scaled(share).raised(1.0);
+            (
+                raised.log2()?,
+                Box::new(move |s| {
+                    let (a, size) = first(s);
+                    (log2(share.mul_add(a, 1.0)), 16.0 + 4.0 * share * size)
+                }),
+            )
+        }
+        _ => (
+            one.scaled(-0.75).raised(0.5),
+            Box::new(move |s| {
+                let (a, size) = first(s);
+                ((-0.75_f64).mul_add(a, 0.5), size + 1.0)
+            }),
+        ),
+    })
+}
+
+#[test]
+fn a_series_lies_within_its_bound_of_its_function() {
+    let mut random = SplitMix64(0x7365_7269_6573);
+    let (mut seen, mut tame, mut wild, mut endless) = (0, 0, 0, 0);
+    let mut worst = 0.0_f64;
+    for case in 0..12_000 {
+        let wildness = [0.01, 0.3, 1.5, 6.0][case % 4];
+        let depth = u32::try_from(case % 5).expect("a small depth");
+        let Some((series, function)) = drawn(&mut random, depth, wildness) else {
+            continue;
+        };
+        if !series.rest().is_finite() || !series.largest(1.0).is_finite() {
+            endless += 1;
+            continue;
+        }
+        seen += 1;
+        assert!(series.terms().len() <= ORDER + 1);
+        let size = series.largest(1.0);
+        if series.rest() <= 1e-15 * size {
+            tame += 1;
+        } else {
+            wild += 1;
+        }
+        for _ in 0..8 {
+            let s = 2.0_f64.mul_add(random.unit(), -1.0);
+            let (value, rounding) = function(s);
+            let error = (series.at(s) - value).abs();
+            let bound = series.rest() + 6.0 * U * (rounding + 8.0 * size);
+            if !bound.is_finite() {
+                continue;
+            }
+            assert!(
+                error <= bound,
+                "case {case} at {s}: {} for {value}, off by {error} beyond {bound}, its rest {}",
+                series.at(s),
+                series.rest()
+            );
+            worst = worst.at_least(error / bound);
+        }
+    }
+    println!(
+        "{seen} series, {tame} with a rest below 1e-15 of their size, {wild} above, {endless} without a bound; worst {worst:.3}"
+    );
+    assert!(tame > 6000 && wild > 300 && endless > 100);
+}
+
+/// A tame function's rest lies below the rounding of binary64: what a law of a voice is over 16
+/// samples, an exponential of a line and a sine of a slow LFO in an exponent among them.
+#[test]
+fn the_laws_of_a_voice_leave_out_less_than_a_rounding() {
+    let (sine, _) = Series::waves(0.2, 0.017);
+    let kept = sine.scaled(0.45).raised(0.55);
+    let logarithm = kept.log2().expect("a logarithm");
+    let gain = logarithm.scaled(0.7).plus(&Series::line(-1.5, 0.02)).exp2();
+    let pitch = sine.scaled(0.9).plus(&Series::line(0.1, 0.05)).exp2();
+    let turns = pitch.scaled(0.4).integral();
+    for (name, series) in [
+        ("kept", kept),
+        ("its logarithm", logarithm),
+        ("gain", gain),
+        ("pitch", pitch),
+        ("turns", turns),
+    ] {
+        println!(
+            "{name}: {} terms, a rest of {:.1e}",
+            series.terms().len(),
+            series.rest()
+        );
+        assert!(
+            series.rest() < 0.1 * U * series.largest(1.0).at_least(1.0),
+            "{name}: {}",
+            series.rest()
+        );
+        assert!(series.terms().len() <= 16);
+    }
+}
+
+#[test]
+fn an_integral_is_its_function_s() {
+    let mut random = SplitMix64(0x696e_7465);
+    for _ in 0..500 {
+        let (turns, step) = (random.unit(), random.unit());
+        let (sine, cosine) = Series::waves(turns, step);
+        let integral = cosine.integral();
+        let s = 2.0_f64.mul_add(random.unit(), -1.0);
+        let exact = (sin2pi(step.mul_add(s, turns)) - sin2pi(turns)) / (TAU * step);
+        let error = (integral.at(s) - exact).abs();
+        assert!(
+            error <= integral.rest() + 8.0 * U * (1.0 + 1.0 / (TAU * step)),
+            "{turns}, {step} at {s}: {error}"
+        );
+        assert_eq!(integral.middle(), 0.0);
+        assert!((sine.at(0.0) - sin2pi(turns)).abs() <= U);
+    }
+}
+
+/// The sizes: at the nodes as at each of them, no larger than `largest` on a disc, and the
+/// steepest course no smaller than a difference's.
+#[test]
+fn sizes_hold_on_discs() {
+    let mut random = SplitMix64(0x7369_7a65);
+    for _ in 0..300 {
+        let (sine, cosine) = Series::waves(random.unit(), 0.4 * random.unit());
+        let series = sine.times(&Series::power(1.0, random.unit())).plus(&cosine);
+        let at_nodes = series.at_nodes(nodes());
+        for (s, value) in nodes().iter().zip(at_nodes) {
+            assert!((value - series.at(*s)).abs() <= 4.0 * U * series.largest(1.0));
+        }
+        for radius in [0.25, 1.0, 2.0] {
+            let turns = random.unit();
+            // The value at a complex point, by its real and its imaginary part.
+            let (x, y) = (radius * sin2pi(turns + 0.25), radius * sin2pi(turns));
+            let (mut real, mut imaginary) = (0.0_f64, 0.0_f64);
+            for term in series.terms().iter().rev() {
+                (real, imaginary) = (real * x - imaginary * y + term, real * y + imaginary * x);
+            }
+            let magnitude = real.hypot(imaginary);
+            assert!(
+                magnitude <= series.largest(radius) * (1.0 + 8.0 * U),
+                "{radius}: {magnitude}"
+            );
+            // The imaginary part is no larger than the height times the steepest course.
+            assert!(imaginary.abs() <= y.abs() * series.steepest(radius) * (1.0 + 8.0 * U) + 1e-300);
+        }
+    }
+}
+
+#[test]
+fn what_has_no_series_says_so() {
+    assert_eq!(Series::still(0.0).log2(), None);
+    assert_eq!(Series::still(-1.0).log2(), None);
+    assert_eq!(Series::still(f64::NAN).log2(), None);
+    // One that may reach 0 has none, and one that comes near it has no bound.
+    assert_eq!(Series::line(1.0, 0.6).log2(), None);
+    let near = Series::line(1.0, 0.4).log2().expect("a logarithm");
+    assert!(near.rest() > 1e-14, "{}", near.rest());
+    // What turns too fast to be told apart from its terms.
+    assert!(!Series::waves(0.0, 4.0).0.rest().is_finite());
+    assert!(!Series::power(1.0, 40.0).rest().is_finite());
+    assert!(Series::line(0.0, 40.0).exp2().rest() > 1.0);
+    // Numbers stay numbers.
+    assert!(Series::still(3.0).exp2().holds() && Series::still(8.0).log2() == Some(Series::still(3.0)));
+    assert!(Series::power(2.0, 0.0).holds() && Series::waves(0.1, 0.0).1.holds());
+    assert_eq!(Series::line(1.0, 0.5).times(&Series::ZERO), Series::ZERO);
+}
+
+/// Where a series first lies outside of a cell between two numbers, from a place on: it stays
+/// inside up to there, and it is outside right after, or it touches the end there.
+fn assert_leaves(series: &Series, low: f64, high: f64, from: f64, expected: Option<f64>) {
+    let found = series.leaves(low, high, from);
+    let size = series.largest(1.0).at_least(high.abs()).at_least(low.abs());
+    let until = found.unwrap_or(1.0);
+    for step in 0..=400 {
+        let s = (until - from).mul_add(f64::from(step) / 400.0, from);
+        let value = series.at(s);
+        assert!(
+            low - 16.0 * U * size <= value && value <= high + 16.0 * U * size,
+            "outside of [{low}, {high}] at {s} by {value}, before {found:?}"
+        );
+    }
+    match (found, expected) {
+        (None, None) => {}
+        (Some(place), Some(expected)) => assert!(
+            place <= expected + 1e-15 && expected - place <= 4e-8,
+            "{place:e} for {expected:e}"
+        ),
+        _ => panic!("{found:?} for {expected:?}"),
+    }
+}
+
+/// The first place at which a series leaves a cell, where it crosses an end, where it only
+/// touches one, where it turns back before it, where it lies at one from the start, and where a
+/// crossing hides behind a longer way in the other direction.
+#[test]
+fn a_series_leaves_its_cell_where_it_first_meets_an_end() {
+    let line = |value: f64, slope: f64| Series::line(value, slope);
+    // A line up and one down, and one that does not get there.
+    assert_leaves(&line(0.0, 0.5), -1.0, 0.25, -1.0, Some(0.5));
+    assert_leaves(&line(0.0, -0.5), -0.25, 1.0, -1.0, Some(0.5));
+    assert_leaves(&line(0.0, 0.5), -1.0, 0.75, -1.0, None);
+    // From a place past an earlier crossing on.
+    let wave = Series::waves(0.0, 0.45).0;
+    let crossing = 1.0 / 12.0 / 0.45;
+    assert_leaves(&wave, -1.5, 0.5, 0.0, Some(crossing));
+    // A parabola 1 − s² that touches 1 in its middle, one that stops short of it by a millionth
+    // of a millionth, and one that passes it by as much.
+    let bowl = |top: f64| line(0.0, 1.0).times(&line(0.0, -1.0)).raised(top);
+    assert_leaves(&bowl(1.0), -1.0, 1.0, -1.0, Some(0.0));
+    assert_leaves(&bowl(1.0 - 1e-12), -1.0, 1.0, -1.0, None);
+    assert_leaves(&bowl(1.0 + 1e-12), -1.0, 1.0, -1.0, Some(-1e-6));
+    // At an end from the start: moving inward it stays, up to the other end, and moving outward
+    // it is out at once; and standing still there.
+    assert_leaves(&line(0.5, -0.5), -1.0, 1.0, -1.0, None);
+    assert_leaves(&line(0.5, -0.5), 0.25, 1.0, -1.0, Some(0.5));
+    assert_leaves(&line(0.5, 0.5), -1.0, 0.0, -1.0, Some(-1.0));
+    assert_leaves(&Series::still(0.25), -1.0, 0.25, -1.0, None);
+    assert_leaves(&Series::still(0.0), -1.0, 1.0, -1.0, None);
+}
+
+/// Series drawn at random against cells drawn about them: no place before the one found lies
+/// outside, and right behind it one does, or the series touches the end there; and the slope at
+/// a place is that of the values on either side of it.
+#[test]
+fn drawn_series_leave_their_cells_where_their_values_do() {
+    let mut random = SplitMix64(0x6c65_6176);
+    let (mut left, mut stayed) = (0, 0);
+    for case in 0..2000 {
+        let (sine, cosine) = Series::waves(random.unit(), 0.8 * random.unit());
+        let bent = Series::line(random.unit(), 2.0f64.mul_add(random.unit(), -1.0));
+        let series = sine.times(&bent).plus(&cosine);
+        let start = series.at(-1.0);
+        let (low, high) = (start - 3.0 * random.unit(), start + 3.0 * random.unit());
+        let found = series.leaves(low, high, -1.0);
+        let places = (0..=2000).map(|step| (f64::from(step) / 1000.0) - 1.0);
+        let outside = places.clone().find(|s| {
+            let value = series.at(*s);
+            value < low || value > high
+        });
+        match (found, outside) {
+            (Some(place), Some(outside)) => {
+                assert!(place <= outside, "case {case}: {place} behind {outside}");
+                assert!(outside - place <= 1.1e-3, "case {case}: {place} long before {outside}");
+                let value = series.at(place);
+                let gap = (value - low).abs().at_most((high - value).abs());
+                assert!(gap <= 1e-14, "case {case}: {gap:e} from an end");
+                left += 1;
+            }
+            (None, None) => stayed += 1,
+            // It passes an end between two of the places looked at, and comes back.
+            (Some(place), None) => {
+                let value = series.at(place);
+                assert!(
+                    (value - low).abs().at_most((high - value).abs()) <= 1e-14,
+                    "case {case}"
+                );
+                left += 1;
+            }
+            (None, Some(outside)) => panic!("case {case}: {outside} is passed over"),
+        }
+        let (s, h) = (1.8f64.mul_add(random.unit(), -0.9), 1.0 / 1024.0);
+        // The difference of the values on either side, off by h²/6 of the third derivative.
+        let difference = (series.at(s + h) - series.at(s - h)) / (2.0 * h);
+        assert!(
+            (series.slope_at(s) - difference).abs() <= 1e-4,
+            "case {case}: {} for {difference}",
+            series.slope_at(s)
+        );
+        assert!(
+            series.slope_at(s).abs() <= series.steepest(1.0) * (1.0 + 8.0 * U),
+            "case {case}"
+        );
+    }
+    assert!(left > 500 && stayed > 200, "{left} left, {stayed} stayed");
+    println!("{left} left their cells, {stayed} stayed");
+}
+
+/// What no term holds, s²⁶ made as the square of s¹³, goes through every operation in the rest:
+/// each function at the ends of the stretch, where that is largest, within the rest that its
+/// series comes with, which nothing else would reach.
+#[test]
+fn what_the_terms_cannot_hold_goes_into_the_rest() {
+    let s = Series::line(0.0, 1.0);
+    let powers: Vec<Series> = (0..14)
+        .scan(Series::still(1.0), |power, _| {
+            let this = *power;
+            *power = power.times(&s);
+            Some(this)
+        })
+        .collect();
+    let hidden = powers[13].times(&powers[13]);
+    assert_eq!((hidden.terms(), hidden.rest()), (&[0.0][..], 1.0));
+    assert_eq!(hidden.largest(1.0), 1.0);
+    // a + bs + cs²⁶ at 1 and −1, and what an operation makes of it there.
+    let with = |a: f64, b: f64, c: f64| Series::line(a, b).plus(&hidden.scaled(c));
+    let within = |series: &Series, at_1: f64, at_minus_1: f64| {
+        for (s, value) in [(1.0, at_1), (-1.0, at_minus_1)] {
+            let error = (series.at(s) - value).abs();
+            assert!(error > 1e-3, "{error}: the terms hold it");
+            assert!(
+                error <= series.rest() * (1.0 + 1e-12),
+                "{error} beyond {}",
+                series.rest()
+            );
+        }
+    };
+    within(&with(1.0, 0.5, 0.1).exp2(), exp2(1.6), exp2(0.6));
+    within(&with(1.0, 0.0, 0.1).exp2(), exp2(1.1), exp2(1.1));
+    within(&with(1.0, 0.2, 0.1).log2().expect("a logarithm"), log2(1.3), log2(0.9));
+    within(&with(1.0, 0.0, 0.1).log2().expect("a logarithm"), log2(1.1), log2(1.1));
+    within(
+        &with(2.0, 0.5, 0.1).times(&with(1.0, 0.25, -0.2)),
+        2.6 * 1.05,
+        1.6 * 0.55,
+    );
+    within(&with(2.0, 0.5, 0.1).scaled(-3.0), -7.8, -4.8);
+    // Its integral from 0 is as + bs²/2 + cs²⁷/27.
+    within(&with(1.0, 0.5, 0.1).integral(), 1.25 + 0.1 / 27.0, -0.75 - 0.1 / 27.0);
+    // Of s²⁴, the last power that the terms hold, the integral is the first that they do not.
+    let last = powers[12].times(&powers[12]);
+    assert_eq!((last.terms().len(), last.rest()), (25, 0.0));
+    within(&last.integral(), 0.04, -0.04);
+    // What a last term below 2⁻⁶⁴ of the others leaves as it goes.
+    let tiny = 2.0_f64.powi(-70);
+    let short = Series::line(1.0, tiny).times(&Series::line(1.0, 0.5));
+    assert_eq!((short.terms().len(), short.rest()), (2, 0.5 * tiny));
+}
+
+/// The terms of an exponential and of a wave after the last that they keep add up to no more than
+/// their rest, and to no less than a tenth of it.
+#[test]
+fn the_rest_bounds_the_terms_after_the_last() {
+    let mut random = SplitMix64(0x7461_696c);
+    for _ in 0..2000 {
+        // The base of the powers, b ln 2 of 2^(bs) and 2πb of sin 2π(θ + bs), up to where the
+        // terms fall from the 24th on.
+        let base = 11.9 * random.unit();
+        let tail = |kept: usize| {
+            let mut term = 1.0;
+            let mut sum = 0.0;
+            for k in 1..=80_u32 {
+                term *= base / f64::from(k);
+                if usize::try_from(k).expect("a small count") >= kept {
+                    sum += term;
+                }
+            }
+            sum
+        };
+        let power = Series::power(-3.0, base / core::f64::consts::LN_2);
+        let left = 3.0 * tail(power.terms().len());
+        assert!(
+            left <= power.rest() * (1.0 + 1e-9),
+            "2 to it, {base}: {left} beyond {}",
+            power.rest()
+        );
+        assert!(
+            power.rest() <= 10.0 * left,
+            "2 to it, {base}: {} for {left}",
+            power.rest()
+        );
+        let (sine, cosine) = Series::waves(random.unit(), base / TAU);
+        for wave in [sine, cosine] {
+            let left = tail(wave.terms().len());
+            assert!(
+                left <= wave.rest() * (1.0 + 1e-9),
+                "a wave, {base}: {left} beyond {}",
+                wave.rest()
+            );
+            assert!(wave.rest() <= 10.0 * left, "a wave, {base}: {} for {left}", wave.rest());
+        }
+    }
+}

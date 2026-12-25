@@ -1,0 +1,467 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! Power series with a bound of what they leave out (docs/MATH.md §12.11): a function on
+//! [−1, 1] as its terms up to s²⁴ and a number that the rest never passes there. Sums,
+//! products, powers of 2, logarithms and integrals of such functions are again such series,
+//! each with its bound, so that a law made of others is known over a stretch of time as a
+//! polynomial, and how far it is from it.
+
+use core::f64::consts::{LN_2, LOG2_E, TAU};
+
+use crate::panel::{COUNT, Values};
+use crate::{MinMax, exp2, log2, sin_cos2pi};
+
+/// The highest power that a series keeps.
+pub const ORDER: usize = 24;
+
+/// A share of a series' size below which its last terms are left to its bound, 2⁻⁶⁴.
+const LEAST: f64 = f64::from_bits((1023 - 64) << 52);
+
+/// The radii about 0 on which a function's size is taken to bound its terms beyond the last by
+/// Cauchy's estimate, each with the sum of its powers −25, −26 …
+const RADII: [(f64, f64); 4] = [
+    (4.0, powers(4.0)),
+    (8.0, powers(8.0)),
+    (16.0, powers(16.0)),
+    (32.0, powers(32.0)),
+];
+
+/// Σ R⁻ᵏ for k from 25 on.
+const fn powers(radius: f64) -> f64 {
+    let (mut power, mut k) = (1.0, 0);
+    while k <= ORDER {
+        power /= radius;
+        k += 1;
+    }
+    power / (1.0 - 1.0 / radius)
+}
+
+/// 1/n for n from 1 to 24, and 0 for 0.
+const INVERSES: [f64; ORDER + 1] = {
+    let mut inverses = [0.0; ORDER + 1];
+    let (mut n, mut whole) = (1, 1.0);
+    while n <= ORDER {
+        inverses[n] = 1.0 / whole;
+        whole += 1.0;
+        n += 1;
+    }
+    inverses
+};
+
+/// n for n from 0 to 24.
+const WHOLE: [f64; ORDER + 1] = {
+    let mut numbers = [0.0; ORDER + 1];
+    let mut n = 1;
+    while n <= ORDER {
+        numbers[n] = numbers[n - 1] + 1.0;
+        n += 1;
+    }
+    numbers
+};
+
+/// A function of s on [−1, 1]: Σ cₖsᵏ up to s²⁴ and what it differs from that by, no more than a
+/// bound anywhere there. A bound that is not finite says nothing of the function.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Series {
+    /// c₀ to c₂₄.
+    terms: [f64; ORDER + 1],
+    /// How many of them there are from c₀ on, 1 at least: every one after them is 0.
+    count: usize,
+    /// The bound of what is left out.
+    rest: f64,
+}
+
+impl Series {
+    /// 0.
+    pub const ZERO: Self = Self::still(0.0);
+
+    /// A number.
+    #[must_use]
+    pub const fn still(value: f64) -> Self {
+        let mut terms = [0.0; ORDER + 1];
+        terms[0] = value;
+        Self {
+            terms,
+            count: 1,
+            rest: 0.0,
+        }
+    }
+
+    /// value + slope·s.
+    #[must_use]
+    pub const fn line(value: f64, slope: f64) -> Self {
+        let mut series = Self::still(value);
+        series.terms[1] = slope;
+        series.count = if slope == 0.0 { 1 } else { 2 };
+        series
+    }
+
+    /// size·2^(rate·s): its terms are size·(rate ln 2)ᵏ/k!, the first within a unit in the last
+    /// place of itself and each after it within 3u more.
+    #[must_use]
+    pub fn power(size: f64, rate: f64) -> Self {
+        let mut series = Self::still(size);
+        if rate == 0.0 || size == 0.0 {
+            return series;
+        }
+        let step = rate * LN_2;
+        for n in 1..=ORDER {
+            let term = series.terms[n - 1] * step * INVERSES[n];
+            if term.abs() <= LEAST * size.abs() && WHOLE[n] > 2.0 * step.abs() {
+                // Each term from here on is at most half of the one before it.
+                series.rest = 2.0 * term.abs();
+                return series;
+            }
+            series.terms[n] = term;
+            series.count = n + 1;
+        }
+        series.rest = if step.abs() < 0.5 * WHOLE[ORDER] {
+            2.0 * (series.terms[ORDER] * step * INVERSES[ORDER]).abs()
+        } else {
+            f64::INFINITY
+        };
+        series
+    }
+
+    /// sin 2π(turns + step·s) and cos 2π(turns + step·s).
+    #[must_use]
+    pub fn waves(turns: f64, step: f64) -> (Self, Self) {
+        let (sine, cosine) = sin_cos2pi(turns);
+        let (mut sines, mut cosines) = (Self::still(sine), Self::still(cosine));
+        let angle = TAU * step;
+        if angle == 0.0 {
+            return (sines, cosines);
+        }
+        // The k-th derivative of either is the other or itself, with a sign.
+        let (mut power, mut left) = (1.0, 0.0);
+        for n in 1..=ORDER {
+            power *= angle * INVERSES[n];
+            if power.abs() <= LEAST && WHOLE[n] > 2.0 * angle.abs() {
+                left = 2.0 * power.abs();
+                break;
+            }
+            let (sine_part, cosine_part) = match n % 4 {
+                1 => (cosine, -sine),
+                2 => (-sine, -cosine),
+                3 => (-cosine, sine),
+                _ => (sine, cosine),
+            };
+            (sines.terms[n], cosines.terms[n]) = (power * sine_part, power * cosine_part);
+            (sines.count, cosines.count) = (n + 1, n + 1);
+            left = if angle.abs() < 0.5 * WHOLE[ORDER] {
+                2.0 * (power * angle * INVERSES[ORDER]).abs()
+            } else {
+                f64::INFINITY
+            };
+        }
+        (sines.rest, cosines.rest) = (left, left);
+        (sines, cosines)
+    }
+
+    /// Its terms c₀, c₁ …, those that it has.
+    #[must_use]
+    pub fn terms(&self) -> &[f64] {
+        &self.terms[..self.count]
+    }
+
+    /// c₀, its value at 0 but for its rest.
+    #[must_use]
+    pub const fn middle(&self) -> f64 {
+        self.terms[0]
+    }
+
+    /// The bound of what its terms leave out on [−1, 1].
+    #[must_use]
+    pub const fn rest(&self) -> f64 {
+        self.rest
+    }
+
+    /// Whether it holds still: c₀ alone.
+    #[must_use]
+    pub const fn holds(&self) -> bool {
+        self.count == 1
+    }
+
+    /// Σ cₖsᵏ, by Horner's rule with fused steps.
+    #[must_use]
+    pub fn at(&self, s: f64) -> f64 {
+        self.terms().iter().rev().fold(0.0, |sum, term| sum.mul_add(s, *term))
+    }
+
+    /// Σ cₖsᵏ at each of a panel's nodes, given by their s.
+    #[must_use]
+    pub fn at_nodes(&self, s: &Values) -> Values {
+        let mut values = [0.0_f64; COUNT];
+        for term in self.terms().iter().rev() {
+            for (value, s) in values.iter_mut().zip(s) {
+                *value = value.mul_add(*s, *term);
+            }
+        }
+        values
+    }
+
+    /// Σ|cₖ|Rᵏ and the rest: no smaller than the function on the disc of a radius R ≤ 1 about 0,
+    /// and than its terms on one of any radius.
+    #[must_use]
+    pub fn largest(&self, radius: f64) -> f64 {
+        let terms = self.terms().iter().rev();
+        terms.fold(0.0, |sum: f64, term| sum.mul_add(radius, term.abs())) + self.rest
+    }
+
+    /// Σ k|cₖ|Rᵏ⁻¹, no smaller than the derivative of its terms on the disc of a radius R about 0.
+    #[must_use]
+    pub fn steepest(&self, radius: f64) -> f64 {
+        let terms = self.terms().iter().zip(&WHOLE).skip(1).rev();
+        terms.fold(0.0, |sum: f64, (term, k)| sum.mul_add(radius, k * term.abs()))
+    }
+
+    /// The derivative of its terms at a place.
+    #[must_use]
+    pub fn slope_at(&self, s: f64) -> f64 {
+        let terms = self.terms().iter().zip(&WHOLE).skip(1).rev();
+        terms.fold(0.0, |sum: f64, (term, k)| sum.mul_add(s, k * term))
+    }
+
+    /// The first place from one on, up to 1, at which its terms come to one of two numbers between
+    /// which they lie there; none where they stay between them.
+    ///
+    /// Each step goes as far as the value and the slope there, with the largest second derivative
+    /// Σ k(k − 1)|cₖ|, let it without meeting either, so that no place is passed; the steps shrink
+    /// as their squares where the terms cross the number, and by a share where they only touch it,
+    /// and the search ends where a step is below 2⁻⁵⁰, or after 200 of them, at a place before the
+    /// first.
+    #[must_use]
+    pub fn leaves(&self, low: f64, high: f64, from: f64) -> Option<f64> {
+        let bends = self.terms().iter().zip(&WHOLE).skip(2);
+        // From 0 on: an empty sum of Rust's is −0, by which a slope divides to −∞.
+        let bend = bends.fold(0.0, |sum: f64, (term, k)| (k * (k - 1.0)).mul_add(term.abs(), sum));
+        // The least t above 0 at which slope·t + bend·t²/2 is as large as a gap.
+        let reaches = |gap: f64, slope: f64| {
+            let gap = gap.at_least(0.0);
+            let root = (slope * slope + 2.0 * bend * gap).sqrt();
+            if slope < 0.0 {
+                (root - slope) / bend
+            } else if root > 0.0 {
+                2.0 * gap / (slope + root)
+            } else {
+                f64::INFINITY
+            }
+        };
+        let mut s = from;
+        for _ in 0..200 {
+            let (value, slope) = (self.at(s), self.slope_at(s));
+            let step = reaches(high - value, slope).at_most(reaches(value - low, -slope));
+            if s + step >= 1.0 {
+                return None;
+            }
+            s += step;
+            if step <= 1.0 / 1_125_899_906_842_624.0 {
+                break;
+            }
+        }
+        Some(s)
+    }
+
+    /// It and another.
+    #[must_use]
+    pub fn plus(&self, other: &Self) -> Self {
+        let (longer, shorter) = if self.count >= other.count {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let mut sum = *longer;
+        for (term, more) in sum.terms.iter_mut().zip(shorter.terms()) {
+            *term += *more;
+        }
+        sum.rest = self.rest + other.rest;
+        sum
+    }
+
+    /// It and a number.
+    #[must_use]
+    pub const fn raised(mut self, by: f64) -> Self {
+        self.terms[0] += by;
+        self
+    }
+
+    /// It times a number.
+    #[must_use]
+    pub fn scaled(mut self, by: f64) -> Self {
+        if by == 0.0 {
+            return Self::ZERO;
+        }
+        for term in &mut self.terms[..self.count] {
+            *term *= by;
+        }
+        self.rest *= by.abs();
+        self
+    }
+
+    /// Its product with another.
+    #[must_use]
+    pub fn times(&self, other: &Self) -> Self {
+        if other.count == 1 && other.rest == 0.0 {
+            return self.scaled(other.terms[0]);
+        }
+        if self.count == 1 && self.rest == 0.0 {
+            return other.scaled(self.terms[0]);
+        }
+        let mut product = Self::ZERO;
+        let mut left = 0.0;
+        for (j, one) in self.terms().iter().enumerate() {
+            for (k, two) in other.terms().iter().enumerate() {
+                match product.terms.get_mut(j + k) {
+                    Some(term) => *term = one.mul_add(*two, *term),
+                    None => left += (one * two).abs(),
+                }
+            }
+        }
+        product.count = (self.count + other.count - 1).min(ORDER + 1);
+        product.rest = left + self.largest(1.0) * other.rest + self.rest * other.largest(1.0);
+        product.shortened()
+    }
+
+    /// 2 to it: eₙ = (ln 2/n) Σ jqⱼeₙ₋ⱼ over its terms qⱼ. What it leaves out follows from how
+    /// large the exponential is on wider discs, by Cauchy's estimate, and from its own rest.
+    #[must_use]
+    pub fn exp2(&self) -> Self {
+        let first = exp2(self.terms[0]);
+        let mut power = Self::still(first);
+        // What its own rest does to the whole, 2^r − 1 ≤ r for r up to 1.
+        let factor = if self.rest <= 1.0 { self.rest } else { f64::INFINITY };
+        if self.count == 1 {
+            power.rest = first * factor;
+            return power;
+        }
+        let mut slopes = [0.0_f64; ORDER + 1];
+        for (slope, (term, j)) in slopes.iter_mut().zip(self.terms().iter().zip(&WHOLE)) {
+            *slope = LN_2 * j * term;
+        }
+        let slopes = &slopes[1..self.count];
+        let steep = slopes.iter().fold(0.0, |sum: f64, slope| sum + slope.abs());
+        let mut small = 0;
+        for n in 1..=ORDER {
+            let back = power.terms[n.saturating_sub(slopes.len())..n].iter().rev();
+            let sum = slopes
+                .iter()
+                .zip(back)
+                .fold(0.0, |sum: f64, (slope, term)| slope.mul_add(*term, sum));
+            power.terms[n] = sum * INVERSES[n];
+            power.count = n + 1;
+            // Once as many terms as it looks back on are small, and the slopes add up to no more
+            // than n, those after them are smaller.
+            small = if power.terms[n].abs() <= LEAST * first {
+                small + 1
+            } else {
+                0
+            };
+            if small >= slopes.len() && steep <= WHOLE[n] {
+                break;
+            }
+        }
+        // On a disc of radius R it is no larger than 2^(Σ|qⱼ|Rʲ).
+        let moving = |radius: f64| self.largest(radius) - self.rest - self.terms[0].abs();
+        let left = RADII.iter().fold(f64::INFINITY, |least, (radius, powers)| {
+            let size = moving(*radius);
+            if size < 900.0 {
+                least.at_most(exp2(size) * powers)
+            } else {
+                least
+            }
+        });
+        let cut = first * LEAST.mul_add(WHOLE[ORDER], left);
+        power.rest = (power.largest(1.0) + cut).mul_add(factor, cut);
+        power.shortened()
+    }
+
+    /// log₂ of it, none where its first term is not above 0 or where the others may take it
+    /// halfway to 0 within the unit disc.
+    #[must_use]
+    pub fn log2(&self) -> Option<Self> {
+        let first = self.terms[0];
+        if first.is_nan() || first <= 0.0 {
+            return None;
+        }
+        let mut logarithm = Self::still(log2(first));
+        let moving = |radius: f64| self.largest(radius) - self.rest - first;
+        if moving(1.0) + self.rest > 0.5 * first {
+            return None;
+        }
+        // k times each term: rₙ·n·log₂ e = r₀·mₙ + Σ mⱼrₙ₋ⱼ.
+        let mut slopes = [0.0_f64; ORDER + 1];
+        let back = self.count - 1;
+        let mut small = 0;
+        for n in 1..=ORDER {
+            let from = n.saturating_sub(back).max(1);
+            let terms = slopes[from..n].iter().zip(self.terms[1..=n - from].iter().rev());
+            let sum = terms.fold(0.0, |sum: f64, (slope, term)| slope.mul_add(*term, sum));
+            slopes[n] = (WHOLE[n] * LOG2_E).mul_add(self.terms[n], -sum) / first;
+            logarithm.terms[n] = slopes[n] * INVERSES[n];
+            logarithm.count = n + 1;
+            small = if n >= back && slopes[n].abs() <= LEAST {
+                small + 1
+            } else {
+                0
+            };
+            if small >= back {
+                break;
+            }
+        }
+        // On a disc where the rest of it stays below half of its first term, its logarithm lies
+        // within 1 of the first's.
+        let left = RADII.iter().fold(f64::INFINITY, |least, (radius, powers)| {
+            if moving(*radius) <= 0.5 * first {
+                least.at_most(*powers)
+            } else {
+                least
+            }
+        });
+        let near = 2.0 * LOG2_E * self.rest / first;
+        logarithm.rest = if back == 0 {
+            near
+        } else {
+            near + left + LEAST * WHOLE[ORDER]
+        };
+        Some(logarithm.shortened())
+    }
+
+    /// Its integral from 0.
+    #[must_use]
+    pub fn integral(&self) -> Self {
+        let mut whole = Self::ZERO;
+        for (n, term) in self.terms().iter().enumerate() {
+            match whole.terms.get_mut(n + 1) {
+                Some(slot) => *slot = term * INVERSES[n + 1],
+                None => whole.rest += term.abs() / (WHOLE[ORDER] + 1.0),
+            }
+        }
+        whole.count = (self.count + 1).min(ORDER + 1);
+        whole.rest += self.rest;
+        whole.shortened()
+    }
+
+    /// It without its last terms where they are 0, or below 2⁻⁶⁴ of its size together, which its
+    /// rest takes in.
+    fn shortened(mut self) -> Self {
+        let least = LEAST
+            * self
+                .terms()
+                .iter()
+                .fold(0.0, |most: f64, term| most.at_least(term.abs()));
+        let mut left = 0.0;
+        while self.count > 1 && left + self.terms[self.count - 1].abs() <= least {
+            self.count -= 1;
+            left += self.terms[self.count].abs();
+            self.terms[self.count] = 0.0;
+        }
+        self.rest += left;
+        self
+    }
+}

@@ -35,7 +35,9 @@
 //! [`quadrature`]; the rule of 32 nodes on a panel, with the bound of what it
 //! leaves out (MATH §12.9), in [`panel`]; the output's kernel, a low-pass filter that
 //! takes a signal's values at any instants to the host's samples, with the bound of
-//! its response (MATH §12.10), in [`kernel`]; the discrete Fourier transform of the alias metric's
+//! its response (MATH §12.10), in [`kernel`]; power series with a bound of their rest, in
+//! which a law made of others is taken over a stretch of time (MATH §12.11), in
+//! [`series`]; the discrete Fourier transform of the alias metric's
 //! spectra, and the first bins of a transform of any length, with a bound of
 //! their error, for the spectra across rates (MATH §12.6, §12.7, §16), in
 //! [`fft`]; the taps, the stopband's bound, the design and the
@@ -84,6 +86,7 @@ mod panel_rule;
 mod products;
 pub mod quadrature;
 pub mod room;
+pub mod series;
 mod sinc;
 mod spreading;
 mod trig;
