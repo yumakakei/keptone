@@ -33,7 +33,9 @@
 //! which the engine integrates the phase and the envelopes' progress where the
 //! pitch moves smoothly (MATH §2.5, §4.7), for n from 3 to 16, in
 //! [`quadrature`]; the rule of 32 nodes on a panel, with the bound of what it
-//! leaves out (MATH §12.9), in [`panel`]; the discrete Fourier transform of the alias metric's
+//! leaves out (MATH §12.9), in [`panel`]; the output's kernel, a low-pass filter that
+//! takes a signal's values at any instants to the host's samples, with the bound of
+//! its response (MATH §12.10), in [`kernel`]; the discrete Fourier transform of the alias metric's
 //! spectra, and the first bins of a transform of any length, with a bound of
 //! their error, for the spectra across rates (MATH §12.6, §12.7, §16), in
 //! [`fft`]; the taps, the stopband's bound, the design and the
@@ -73,6 +75,7 @@ mod gauss_legendre;
 pub mod kaiser;
 pub mod kapteyn;
 pub mod kepler;
+pub mod kernel;
 pub mod lanes;
 mod logarithm;
 pub mod minmax;
@@ -82,6 +85,7 @@ mod products;
 pub mod quadrature;
 pub mod room;
 mod sinc;
+mod spreading;
 mod trig;
 
 pub use exponential::{exp2, exp2m1};

@@ -100,4 +100,26 @@ What the rule leaves out of another function follows from how large it is off th
 
 Any $`\rho`$ gives a bound, and the least of several is taken: a larger ellipse makes the power smaller and $`M`$ larger.
 
+### 12.10 The output's kernel
+
+What a host's band holds of a signal $`S`$ is $`x[n] = \int h(n - \tau)\,S(\tau)\,\mathrm{d}\tau`$, time in host samples, for the response $`h`$ of an ideal low-pass filter under a Kaiser window [KAISER],
+
+```math
+h(t) = 2c\,\mathrm{sinc}(2ct)\,\frac{\mathrm{I}_0(\beta\sqrt{1 - (t/\ell)^2})}{\mathrm{I}_0(\beta)}\quad(\left|t\right| \le \ell),\qquad \beta = 36,\qquad c = \frac{1}{2} - \frac{18}{\pi\ell},
+```
+
+whose half length $`\ell`$ is the one choice (`keptone-math::kernel`). The window's transform is $`\sinh(r)/r`$, $`r = \sqrt{\beta^2 - (2\pi\ell\nu)^2}`$, but for a factor [BARNETT-NUFFT (6)], and the response of $`h`$ at $`\nu`$ cycles a sample is what the filter's band takes of it, $`1 - E(2\pi\ell(c - \nu)) - E(2\pi\ell(c + \nu))`$, $`E(y)`$ the share of the transform beyond $`y`$. From $`y = \beta`$ on the transform is a sine under a falling envelope, so that $`E`$ is an alternating sum of lobes that fall and is nowhere larger than $`E(\beta) = (\mathrm{I}_0(\beta) - \mathrm{L}_0(\beta))/(2\,\mathrm{I}_0(\beta)) = 3.1\cdot 10^{-17}`$, $`\mathrm{L}_0`$ Struve's modified function. So the response is within $`2^{-53}`$ of 1 up to $`1/2 - 36/(\pi\ell)`$, falls from there to the Nyquist frequency, and is within $`2^{-53}`$ of 0 from it on, however high: what lies beyond the Nyquist frequency does not come back into the band. A half length whose cut $`c`$ would be 0 or below, $`\ell \le 36/\pi`$, has no kernel and is refused.
+
+The integral's nodes $`t_i`$ (§12.9) lie anywhere between the outputs' instants, and each output takes those within $`\ell`$ of it, so that $`h`$ is not computed for every pair. Each value, with its weight $`W_i`$, is spread onto a grid of 4 points a sample [BARNETT-NUFFT], and an output is a sum over the grid:
+
+```math
+G_j = \sum_i W_i S(t_i)\,\varphi(j - 4t_i),\qquad \varphi(s) = \frac{\mathrm{I}_0(43\sqrt{1 - (s/8)^2})}{\mathrm{I}_0(43)}\quad(\left|s\right| \le 8),\qquad x[n] = \sum_m q_m\,G_{4n - m}.
+```
+
+The taps are $`q_m = \sum_j d_j\,h((m - j)/4)`$, $`d`$ the filter of 14 steps either side whose response is that of $`1/\hat{\varphi}`$ within $`2^{-62}`$ of itself over the band of $`h`$, an eighth of the grid's rate, and with $`\hat{\varphi}`$ nowhere more than 1, so that $`\sum_m q_m\varphi(s - m) = h(s/4)`$ but for the images of the band about the multiples of the grid's rate, of which $`\hat{\varphi}`$ leaves less than $`2^{-58}`$ of the band's own. φ between two points of the grid is a polynomial of degree 15 for each of the 16 points that it reaches, within $`2^{-62}`$ of it (`scripts/spreading.py`). The taps go to the first multiple of 16 steps at least 8 past the window's end, beyond which they add up to less than $`2^{-60}`$.
+
+- **Rounding.** The taps are computed with two binary64 a number, $`\mathrm{I}_0`$ by its power series, and rounded once. With each $`h(m/4)`$ within $`3u`$ of itself and each tap within $`u`$, the response of the whole lies within $`u(1 + 0.75\sum\lvert h(m/4)\rvert + 0.763\sum\lvert q_m\rvert)`$ of 1 in the band and of 0 beyond the Nyquist frequency, a bound that comes with the kernel: $`13u`$ at $`\ell = 240`$, where the response of the taps as they are, taken in exact arithmetic, lies within $`0.5u`$.
+- **The grid's step.** The filter $`d`$ raises the band's edge over 0 Hz by $`\hat{\varphi}(0)/\hat{\varphi}(1/8) = 1.6`$ and the grid's own roundings with it; on a grid of 2 points a sample it would raise them by 15. A sine through panels of 16 samples, the grid and the taps came out within $`0.66u`$ of itself at the root of the mean square on this grid, within $`2.6u`$ on that one.
+- **The order of the sum.** Each side of an output's sum is taken from its end to the middle, in 16 sums, so that the many small terms are added up first.
+
 Previous: [11. Internal oversampling](11-oversampling.md) · Next: [13. Voices](13-voices.md)
