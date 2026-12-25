@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Zipper noise (docs/MATH.md §16.3): what a controller's steps add to the sound of the
+//! Zipper noise (docs/MATH.md §16.2): what a controller's steps add to the sound of the
 //! movement that they stand for.
 //!
 //! A note is held while one position goes from rest toward its far end in MIDI 1.0's steps of
@@ -15,8 +15,9 @@
 //! position its far end, `control.glide_s` 127 times T. Where G is at most T the line starts
 //! (T − G)/2 before the first step, so that the position crosses it in the middle of each step's
 //! line and of the rest after it; where G is above T the first event gives the position G/T steps
-//! at once, as a movement under way has it, so that it goes along the line from the first. The
-//! two renders are compared from the first step to the 127th: ρ = Σ|Y − Ŷ|²/Σ|Ŷ|² over the bins
+//! at once, as a movement under way has it, so that it goes along the line from the first, which
+//! then goes on as far as the last event has it go. The two renders are compared from the first
+//! step to the 127th: ρ = Σ|Y − Ŷ|²/Σ|Ŷ|² over the bins
 //! of the passband of their transforms, each zero-padded to the least power of two at least twice
 //! as long as they are (§16.1), and the measure is 10 log₁₀ ρ dB, −200 dB at the least, below
 //! which the renders' roundings would tell.
@@ -29,7 +30,7 @@ use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
 
-use crate::alias::{bin, decibels, norm};
+use crate::rates::{bin, decibels, norm, passband};
 
 /// MIDI 1.0's steps from a controller's rest to its far end.
 const STEPS: u32 = 127;
@@ -40,7 +41,7 @@ pub const LEAST: f64 = -200.0;
 /// The seconds for which the note is held before the movement's first step.
 const HELD: f64 = 0.25;
 
-/// What a controller moves (MATH §16.3).
+/// What a controller moves (MATH §16.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
     /// The depth of the amplitude modulation of a carrier, from none to all of a range of 99.
@@ -274,7 +275,7 @@ fn rendered(
     Ok((samples, configuration))
 }
 
-/// The zipper noise of a controller's movement (MATH §16.3) at a host rate, its steps so many
+/// The zipper noise of a controller's movement (MATH §16.2) at a host rate, its steps so many
 /// seconds apart, under settings whose `control.glide_s` is the one that is measured.
 ///
 /// # Errors
@@ -301,13 +302,19 @@ pub fn measured(destination: Destination, settings: &Settings, rate: f64, apart:
     } else {
         sample(HELD - (apart - glide) / 2.0, rate)?
     };
+    // The line goes as far as the steps do, and as fast.
+    let (end, lasting) = if under_way {
+        ((of - 1.0 + ahead) / of, (of - 1.0).mul_add(apart, glide))
+    } else {
+        (1.0, of * apart)
+    };
     let mut whole = settings.clone();
-    if !whole.set(number, Value::Number(of * apart)) {
+    if !whole.set(number, Value::Number(lasting)) {
         return Err(Error::Apart);
     }
     let last = first + sample(apart * f64::from(STEPS - 1), rate)?;
     let (steps, configuration) = rendered(destination, (settings, rate), &moves, (first, last))?;
-    let (line, _) = rendered(destination, (&whole, rate), &[(start, 1.0)], (first, last))?;
+    let (line, _) = rendered(destination, (&whole, rate), &[(start, end)], (first, last))?;
     let decibels = compared(&steps, &line, &configuration)?;
     Ok(Measured {
         decibels: if decibels > LEAST { decibels } else { LEAST },
@@ -316,7 +323,7 @@ pub fn measured(destination: Destination, settings: &Settings, rate: f64, apart:
     })
 }
 
-/// 10 log₁₀ ρ of two renders of one length (MATH §16.3): the energy of their difference over that
+/// 10 log₁₀ ρ of two renders of one length (MATH §16.2): the energy of their difference over that
 /// of the second, over the bins of the passband.
 fn compared(render: &[f64], reference: &[f64], configuration: &Configuration) -> Result<f64, Error> {
     let length = render.len().max(reference.len()).max(1);
@@ -335,9 +342,10 @@ fn compared(render: &[f64], reference: &[f64], configuration: &Configuration) ->
         spectrum(render).ok_or(Error::Memory)?,
         spectrum(reference).ok_or(Error::Memory)?,
     );
+    let passband = passband(configuration);
     let (mut residual, mut total) = (0.0_f64, 0.0_f64);
     for (index, (a, b)) in ours.iter().zip(&theirs).enumerate() {
-        if bin(index) / bin(length) * configuration.host_rate > configuration.passband_hz {
+        if bin(index) / bin(length) * configuration.sample_rate > passband {
             break;
         }
         residual += norm((a.0 - b.0, a.1 - b.1));

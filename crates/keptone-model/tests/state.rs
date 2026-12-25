@@ -178,19 +178,14 @@ fn random_setting(random: &mut SplitMix64, kind: settings::Kind) -> settings::Va
         Bounds::NonNegative if random.below(2) == 0 => 0.0,
         Bounds::Finite | Bounds::Positive | Bounds::NonNegative => magnitude,
         Bounds::BelowOne => 1.0 - magnitude,
-        Bounds::HalfOpen => unit(random),
     };
     match kind {
         settings::Kind::Switch => settings::Value::Switch(random.below(2) == 1),
         settings::Kind::Choice(names) => {
             settings::Value::Choice(u8::try_from(random.below(names.len())).expect("a few names"))
         }
-        settings::Kind::NumberOrAutomatic(_) if random.below(2) == 0 => settings::Value::Automatic,
-        settings::Kind::Number(bounds) | settings::Kind::NumberOrAutomatic(bounds) => {
-            settings::Value::Number(number(random, bounds))
-        }
+        settings::Kind::Number(bounds) => settings::Value::Number(number(random, bounds)),
         settings::Kind::Count(least) => settings::Value::Integer(least + random.next_u64() % 1000),
-        settings::Kind::PowerOfTwo => settings::Value::Integer(1 << random.below(10)),
         settings::Kind::Seed => settings::Value::Integer(random.next_u64()),
     }
 }
@@ -357,15 +352,15 @@ const REFUSED: [(&str, &str, &str, &str); 50] = [
         "a value that the setting does not take",
     ),
     (
-        "\"engine.oversampling\": 2",
-        "\"engine.oversampling\": 3",
-        "/settings/engine.oversampling",
+        "\"voice.max_panels\": 1048576",
+        "\"voice.max_panels\": 0",
+        "/settings/voice.max_panels",
         "a value that the setting does not take",
     ),
     (
-        "\"output.passband_hz\": \"auto\"",
-        "\"output.passband_hz\": \"off\"",
-        "/settings/output.passband_hz",
+        "\"output.kernel_s\": 0.005",
+        "\"output.kernel_s\": \"auto\"",
+        "/settings/output.kernel_s",
         "a value that the setting does not take",
     ),
     (
@@ -633,10 +628,10 @@ fn a_refusal_says_where() {
         "\"voice.op6.eg.rate.1\": 99",
         "\"voice.op6.eg.rate.1\": 1e400",
     ));
-    assert_eq!((error.line, error.column), (120, 7));
+    assert_eq!((error.line, error.column), (106, 7));
     assert_eq!(
         error.to_string(),
-        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 120, column 7"
+        "a number that the parameter does not take at /parts/0/voice.op6.eg.rate.1, line 106, column 7"
     );
     // The opening brace of the object that lacks a member.
     let error = refusal(&initial_with("    \"lfo.seed\": 0,\n", ""));
@@ -648,7 +643,7 @@ fn a_refusal_says_where() {
     let error = refusal(&initial_with("      \"part.on\": false,\n", ""));
     assert_eq!(
         (error.pointer.as_str(), error.line, error.column),
-        ("/parts/1/part.on", 274, 5)
+        ("/parts/1/part.on", 260, 5)
     );
     // The text itself, where it is not JSON, or not an object.
     let error = refusal("{\"format\": }");
@@ -1295,7 +1290,6 @@ fn the_document_lists_every_member_by_its_name_and_number() {
         Bounds::Positive => "a number above 0",
         Bounds::NonNegative => "a number of at least 0",
         Bounds::BelowOne => "a number below 1",
-        Bounds::HalfOpen => "a number of at least 0 and below 1",
     };
     let specs: Vec<(String, String)> = SPECS
         .iter()
@@ -1308,9 +1302,7 @@ fn the_document_lists_every_member_by_its_name_and_number() {
                     .collect::<Vec<_>>()
                     .join(", "),
                 settings::Kind::Number(limits) => bounds(limits).to_owned(),
-                settings::Kind::NumberOrAutomatic(limits) => format!("{}, or `\"auto\"`", bounds(limits)),
                 settings::Kind::Count(least) => format!("an integer of at least {least}"),
-                settings::Kind::PowerOfTwo => "a power of two: 1, 2, 4 and on".to_owned(),
                 settings::Kind::Seed => "an integer from 0 to 18446744073709551615".to_owned(),
             };
             (spec.name.to_owned(), written)

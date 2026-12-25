@@ -7,10 +7,10 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! `keptone-tools`, Keptone's command line: `render`, the offline renderer
-//! (docs/DESIGN.md §11.5), which renders one note of a patch to a WAV file.
-//! The reference renderer and the alias metric (docs/MATH.md §16), the
-//! inspection and conversion of `.syx` files, benchmarks and the replay of
-//! regressions come with the milestones that give them (docs/DESIGN.md §16).
+//! (docs/DESIGN.md §11.5), which renders one note of a patch to a WAV file, and
+//! `rates`, how far such a render lies from the one at twice its rate (§11.6).
+//! The inspection and conversion of `.syx` files, benchmarks and the replay of
+//! regressions come with the milestones that give them (§16).
 //!
 //! An error in the arguments exits with 2, after the usage; a file that does
 //! not read or write, or a render that is not made, with 1.
@@ -19,7 +19,7 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use keptone_tools::alias;
+use keptone_tools::rates;
 use keptone_tools::render::{self, Input, Options, Source};
 
 const USAGE: &str = "\
@@ -27,7 +27,7 @@ usage: keptone-tools <command> [options]
 
 commands:
   render    one note of a patch rendered to a WAV file
-  alias     the alias metric of such a render, its options without -o
+  rates     how far such a render lies from one at twice its rate, its options without -o
 
 keptone-tools render --help gives its options.";
 
@@ -35,7 +35,7 @@ fn main() -> ExitCode {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     match arguments.split_first() {
         Some((command, rest)) if command == "render" => run_render(rest),
-        Some((command, rest)) if command == "alias" => run_alias(rest),
+        Some((command, rest)) if command == "rates" => run_rates(rest),
         Some((help, _)) if help == "--help" || help == "-h" || help == "help" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -103,7 +103,8 @@ fn input(options: &Options) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|error| format!("{}: {error}", path.to_string_lossy()))
 }
 
-fn run_alias(arguments: &[OsString]) -> ExitCode {
+/// `keptone-tools rates`: its arguments read, its input read, and its measure made.
+fn run_rates(arguments: &[OsString]) -> ExitCode {
     if arguments
         .iter()
         .any(|argument| argument == "--help" || argument == "-h")
@@ -114,14 +115,14 @@ fn run_alias(arguments: &[OsString]) -> ExitCode {
     let options = match render::parse_options(arguments) {
         Ok(options) => options,
         Err(message) => {
-            eprintln!("keptone-tools alias: {message}\n\n{}", render::USAGE);
+            eprintln!("keptone-tools rates: {message}\n\n{}", render::USAGE);
             return ExitCode::from(2);
         }
     };
     let bytes = match input(&options) {
         Ok(bytes) => bytes,
         Err(message) => {
-            eprintln!("keptone-tools alias: {message}");
+            eprintln!("keptone-tools rates: {message}");
             return ExitCode::FAILURE;
         }
     };
@@ -129,20 +130,14 @@ fn run_alias(arguments: &[OsString]) -> ExitCode {
         Input::Syx(_) => Source::Syx(&bytes),
         Input::State(_) => Source::State(&bytes),
     };
-    match alias::metric(source, &options) {
-        Ok(metric) => {
-            println!(
-                "{} dB (the render against the reference at {} times {} dB, that reference against the one at {} {} dB)",
-                metric.decibels,
-                metric.factor,
-                metric.measured,
-                metric.factor.saturating_mul(2),
-                metric.reference
-            );
+    let other = 2.0 * options.rate;
+    match rates::measure(source, &options, other) {
+        Ok(decibels) => {
+            println!("{decibels} dB from the render at {other} Hz");
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("keptone-tools alias: {error}");
+            eprintln!("keptone-tools rates: {error}");
             ExitCode::FAILURE
         }
     }

@@ -10,7 +10,7 @@
 
     python3 scripts/kernel_references.py
 
-Computes with mpmath at 50 digits, from the laws of docs/MATH.md section 12.10 alone, and writes to
+Computes with mpmath at 50 digits, from the laws of docs/MATH.md section 12.9 alone, and writes to
 crates/keptone-math/tests/data/kernel.txt
 
   weights: where a value lies between two points of the grid, and phi at the 16 points about it;

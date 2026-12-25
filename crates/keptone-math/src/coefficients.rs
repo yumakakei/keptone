@@ -85,31 +85,6 @@ pub(crate) const EXP2_11: f64 = f64::from_bits(0x3dfe_a04c_c290_1f05); // 0x1.ea
 /// The coefficient of power 12.
 pub(crate) const EXP2_12: f64 = f64::from_bits(0x3dbc_0e44_703c_7519); // 0x1.c0e44703c7519p-36
 
-// the derivative of sinc u on |u| < 1/2, odd: u (c1 + c3 u^2 + ... + c19 u^18).
-// Certified relative error ≤ 1.02e-19 (1.0178679742254629165480305647006886715644213836640119552612305e-19).
-/// The coefficient of power 1, high part.
-pub(crate) const SINC_PRIME_1_HI: f64 = f64::from_bits(0xc00a_51a6_6253_07d3); // -0x1.a51a6625307d3p1
-/// The coefficient of power 1, low part.
-pub(crate) const SINC_PRIME_1_LO: f64 = f64::from_bits(0xbc91_6e88_1cbb_552e); // -0x1.16e881cbb552ep-54
-/// The coefficient of power 3.
-pub(crate) const SINC_PRIME_3: f64 = f64::from_bits(0x4009_f9cb_402b_c46c); // 0x1.9f9cb402bc46cp1
-/// The coefficient of power 5.
-pub(crate) const SINC_PRIME_5: f64 = f64::from_bits(0xbff2_4fea_b558_a458); // -0x1.24feab558a458p0
-/// The coefficient of power 7.
-pub(crate) const SINC_PRIME_7: f64 = f64::from_bits(0x3fca_c680_5cf3_176b); // 0x1.ac6805cf3176bp-3
-/// The coefficient of power 9.
-pub(crate) const SINC_PRIME_9: f64 = f64::from_bits(0xbf98_061c_54b7_3c3d); // -0x1.8061c54b73c3dp-6
-/// The coefficient of power 11.
-pub(crate) const SINC_PRIME_11: f64 = f64::from_bits(0x3f5d_2eaa_5a6a_8eee); // 0x1.d2eaa5a6a8eeep-10
-/// The coefficient of power 13.
-pub(crate) const SINC_PRIME_13: f64 = f64::from_bits(0xbf19_99f8_1ad1_a856); // -0x1.999f81ad1a856p-14
-/// The coefficient of power 15.
-pub(crate) const SINC_PRIME_15: f64 = f64::from_bits(0x3ed0_faaf_d17c_b516); // 0x1.0faafd17cb516p-18
-/// The coefficient of power 17.
-pub(crate) const SINC_PRIME_17: f64 = f64::from_bits(0xbe81_29dd_493a_c562); // -0x1.129dd493ac562p-23
-/// The coefficient of power 19.
-pub(crate) const SINC_PRIME_19: f64 = f64::from_bits(0x3df6_accd_756d_a7a6); // 0x1.6accd756da7a6p-32
-
 // sinc u - 1 on |u| < 2^-6, the Taylor polynomial: u^2 (c2 + c4 u^2 + ... + c12 u^10).
 // Certified relative error ≤ 7.43e-21 (7.42437574384103882213010354787496858364193030865862965583801e-21).
 /// The coefficient of power 2.

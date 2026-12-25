@@ -8,7 +8,7 @@
 
 [package]
 name = "keptone-tools"
-description = "Keptone's command line: offline and reference rendering, the alias metric, .syx tools, benchmarks and regression replay"
+description = "Keptone's command line: offline rendering, the measures of its error, .syx tools, benchmarks and regression replay"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

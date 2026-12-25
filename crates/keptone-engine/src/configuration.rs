@@ -8,35 +8,28 @@
 
 //! The engine's configuration: the settings of docs/MATH.md §17 that the
 //! engine takes, typed, from those of the native state
-//! (`keptone_model::settings`), with the host's rate and the engine's, fixed
+//! (`keptone_model::settings`), with the host's rate, fixed
 //! when the engine is prepared (DESIGN §5); and the settings whose values the
 //! engine does not compute yet, which it refuses by name, so that no render
 //! differs silently from MATH (DESIGN §16).
 
-use core::f64::consts::LOG2_10;
 use core::fmt;
 
-use keptone_math::exp2;
 use keptone_model::settings::{self, Settings, Value};
-
-use crate::binary64::{finite, scaled};
 
 use crate::eg::RateLaw;
 use crate::eg::envelope;
-use crate::feedback::Band;
 use crate::pitch::{FixedDetune, TransposeOctave};
 
-/// What a setting is: on or off, a choice's index, a number or an integer.
-fn value(settings: &Settings, name: &'static str) -> Value {
-    settings
-        .get(settings::number_of(name).unwrap_or(u16::MAX))
-        .unwrap_or(Value::Automatic)
+/// A setting's value by its name, none where there is no such setting.
+fn value(settings: &Settings, name: &str) -> Option<Value> {
+    settings::number_of(name).and_then(|number| settings.get(number))
 }
 
 /// A switch's value, or its default where the settings give it no switch.
-fn switch(settings: &Settings, name: &'static str, default: bool) -> bool {
+fn switch(settings: &Settings, name: &str, default: bool) -> bool {
     match value(settings, name) {
-        Value::Switch(on) => on,
+        Some(Value::Switch(on)) => on,
         _ => default,
     }
 }
@@ -57,32 +50,32 @@ fn envelope(settings: &Settings, sample_rate: f64) -> envelope::Settings {
 }
 
 /// A choice's index.
-fn choice(settings: &Settings, name: &'static str) -> u8 {
+fn choice(settings: &Settings, name: &str) -> u8 {
     match value(settings, name) {
-        Value::Choice(index) => index,
+        Some(Value::Choice(index)) => index,
         _ => 0,
     }
 }
 
 /// A number's value, or its default where the settings give it no number.
-fn number(settings: &Settings, name: &'static str, default: f64) -> f64 {
+fn number(settings: &Settings, name: &str, default: f64) -> f64 {
     match value(settings, name) {
-        Value::Number(number) => number,
+        Some(Value::Number(number)) => number,
         _ => default,
     }
 }
 
 /// An integer's value, or its default where the settings give it no integer.
-fn integer(settings: &Settings, name: &'static str, default: u64) -> u64 {
+fn integer(settings: &Settings, name: &str, default: u64) -> u64 {
     match value(settings, name) {
-        Value::Integer(integer) => integer,
+        Some(Value::Integer(integer)) => integer,
         _ => default,
     }
 }
 
 /// A count of a setting that the engine holds in memory, at most the largest
 /// that `usize` holds.
-fn count(settings: &Settings, name: &'static str, default: u64) -> usize {
+fn count(settings: &Settings, name: &str, default: u64) -> usize {
     usize::try_from(integer(settings, name, default)).unwrap_or(usize::MAX)
 }
 
@@ -90,9 +83,8 @@ fn count(settings: &Settings, name: &'static str, default: u64) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Refusal {
     /// A setting whose value the engine does not compute yet (DESIGN §16), or
-    /// that it cannot take, as a passband at or above half the host's rate
-    /// where there are decimators (MATH §11.2), by its name, with the value it
-    /// has.
+    /// that it cannot take, as a kernel too short for its transition at the
+    /// host's rate (MATH §11.1), by its name, with the value it has.
     Setting {
         /// The setting's name, as MATH §17 gives it.
         name: &'static str,
@@ -105,16 +97,6 @@ pub enum Refusal {
     /// §13.1), which the engine takes when it is prepared and never on the
     /// audio thread, and which cannot be had.
     Memory,
-    /// The decimators that the settings ask for (MATH §11.2), which cannot be
-    /// made: their memory cannot be had, or a windowed stage's length would
-    /// pass 2⁶⁴ − 1 or the 7.5·10¹⁴ taps a half beyond which binary64 bounds
-    /// no stopband.
-    Decimators,
-    /// The table of the Kapteyn coefficients that the settings ask for (MATH
-    /// §9.5), which cannot be made: its memory cannot be had, or its sizes
-    /// pass the largest u64, as `feedback.series_beta_max` near 1 with a small
-    /// `feedback.series_epsilon` asks.
-    Series,
 }
 
 impl fmt::Display for Refusal {
@@ -123,8 +105,6 @@ impl fmt::Display for Refusal {
             Self::Setting { name, value } => write!(formatter, "the engine does not take {name} at {value:?}"),
             Self::HostRate(rate) => write!(formatter, "the engine does not take the rate {rate}"),
             Self::Memory => write!(formatter, "the memory for the voices cannot be had"),
-            Self::Decimators => write!(formatter, "the decimators cannot be made"),
-            Self::Series => write!(formatter, "the table of the feedback's Kapteyn series cannot be made"),
         }
     }
 }
@@ -169,56 +149,14 @@ pub struct Feedback {
     pub tau_s: f64,
     /// `feedback.relaxation_onset`.
     pub relaxation_onset: f64,
-    /// `feedback.max_substeps`.
-    pub max_substeps: u64,
-    /// `feedback.substep_factor`.
-    pub substep_factor: u64,
-    /// `feedback.series_epsilon`, the tail of the Kapteyn coefficients that
-    /// the table leaves out (MATH §9.5).
-    pub series_epsilon: f64,
-    /// The band-limited form's settings: `feedback.series_beta_max`,
-    /// `feedback.series_taper`, `feedback.series_blend` and `alias.epsilon`'s
-    /// amplitude.
-    pub band: Band,
 }
 
 impl Feedback {
-    /// The most substeps that the relaxation takes over an engine sample
-    /// (MATH §9.6): `feedback.max_substeps`, 1 at least, times
-    /// `feedback.substep_factor`, 1 at least, as
-    /// [`crate::graph::evaluation::Plan::lags`] counts them, at most the
-    /// largest u64, beyond the room that a voice's record of them could have
-    /// in any address space.
-    #[must_use]
-    pub const fn steps(&self) -> u64 {
-        let most = if self.max_substeps > 1 { self.max_substeps } else { 1 };
-        let factor = if self.substep_factor > 1 {
-            self.substep_factor
-        } else {
-            1
-        };
-        most.saturating_mul(factor)
-    }
-
     /// The feedback's settings of a set of settings.
     fn new(settings: &Settings) -> Self {
         Self {
             tau_s: number(settings, "feedback.tau_s", 1.5 / 49096.0),
             relaxation_onset: number(settings, "feedback.relaxation_onset", 0.9),
-            max_substeps: integer(settings, "feedback.max_substeps", 64),
-            substep_factor: integer(settings, "feedback.substep_factor", 2),
-            series_epsilon: number(settings, "feedback.series_epsilon", f64::EPSILON / 2.0),
-            band: Band {
-                beta_max: number(settings, "feedback.series_beta_max", 0.8),
-                taper: number(settings, "feedback.series_taper", 0.1),
-                blend: number(settings, "feedback.series_blend", 0.05),
-                // 10^(ε/20) = 2^x, x = ε·log₂10/20, within (1.39|x| + 2)u of
-                // itself where it is normal: the constant's and the product's
-                // roundings move x by 2u|x|, which moves 2^x by ln 2 times
-                // that, and exp2 errs by 0.93 ulp. From ε about 6165 dB on,
-                // binary64's largest finite number (MATH §0.5).
-                alias: finite(exp2(number(settings, "alias.epsilon", -180.0) * (LOG2_10 / 20.0))),
-            },
         }
     }
 }
@@ -241,28 +179,9 @@ fn refused(settings: &Settings) -> Option<Refusal> {
         ("graph.operators", &[Value::Integer(6)]),
     ];
     computed.into_iter().find_map(|(name, computed)| {
-        let value = value(settings, name);
+        let value = value(settings, name)?;
         (!computed.contains(&value)).then_some(Refusal::Setting { name, value })
     })
-}
-
-/// fₚ, `output.passband_hz`: its value, or 0.45 fₛ where it is
-/// automatic; refused where there are decimators, m stages above 0, and it
-/// lies at or above half the host's rate, which leaves the last stage no
-/// transition (MATH §11.2).
-fn passband(settings: &Settings, host_rate: f64, stages: u32) -> Result<f64, Refusal> {
-    let given = value(settings, "output.passband_hz");
-    let hz = match given {
-        Value::Number(hz) => hz,
-        _ => 0.45 * host_rate,
-    };
-    if stages > 0 && hz >= 0.5 * host_rate {
-        return Err(Refusal::Setting {
-            name: "output.passband_hz",
-            value: given,
-        });
-    }
-    Ok(hz)
 }
 
 /// How a part takes a voice when it has none to spare (MATH §13.2):
@@ -354,17 +273,8 @@ pub enum RateKey {
 /// The engine's configuration, fixed when it is prepared.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Configuration {
-    /// The host's rate fₛ.
-    pub host_rate: f64,
-    /// The engine's rate fₑ = M·fₛ, M being `engine.oversampling`.
+    /// The host's sample rate fₛ, at which the engine counts its time.
     pub sample_rate: f64,
-    /// m, M = 2ᵐ: the decimators' stages (MATH §11).
-    pub stages: u32,
-    /// `resample.stopband_db`, A.
-    pub stopband_db: f64,
-    /// `output.passband_hz`, fₚ: its value, or 0.45 fₛ where it is
-    /// automatic.
-    pub passband_hz: f64,
     /// `tuning.a4_hz`.
     pub a4_hz: f64,
     /// `tuning.transpose_octave`.
@@ -375,13 +285,9 @@ pub struct Configuration {
     pub fixed_detune: FixedDetune,
     /// `osc.free_phase_start`.
     pub free_phase_start: FreePhaseStart,
-    /// `osc.max_pieces`.
-    pub max_pieces: u64,
     /// The settings that an envelope takes, `eg.clock_hz`, `eg.rate_law`,
     /// `eg.attack_jump` and `eg.static_segments`, with the engine's rate.
     pub envelope: envelope::Settings,
-    /// `eg.end_db`.
-    pub end_db: f64,
     /// `param.level_glide_s`.
     pub level_glide_s: f64,
     /// `control.glide_s`.
@@ -400,6 +306,11 @@ pub struct Configuration {
     pub algorithm_scope: AlgorithmScope,
     /// `graph.operators`.
     pub operators: usize,
+    /// The most panels that a voice takes in a quantum, a step of a lagging loop counting as one
+    /// (MATH §11.2): `voice.max_panels`.
+    pub max_panels: u64,
+    /// Half the length of the output's kernel in seconds (MATH §11.1): `output.kernel_s`.
+    pub kernel_s: f64,
     /// The feedback's settings.
     pub feedback: Feedback,
     /// `voice.count`.
@@ -408,11 +319,6 @@ pub struct Configuration {
     pub steal: Steal,
     /// `voice.retrigger`.
     pub retrigger: Retrigger,
-    /// `engine.idle_s`.
-    pub idle_s: f64,
-    /// `engine.flush_below`: the magnitude below which the feedback's and the
-    /// decimators' states are set to 0 at every sample (MATH §13.4).
-    pub flush_below: f64,
     /// `part.count`.
     pub part_count: usize,
     /// `part.function_source`.
@@ -421,25 +327,28 @@ pub struct Configuration {
     pub output_gain: f64,
     /// `output.carrier_normalization`.
     pub normalization: Normalization,
-    /// `output.discontinuity_reach`, R, the engine samples on either side of a
-    /// discontinuity over which a part band-limits it (MATH §10.2), none where
-    /// it is 0.
-    pub reach: usize,
-    /// `output.discontinuity_band`, B, the cycles an engine sample by which a side of
-    /// a discontinuity is taken to move at the most (MATH §10.2).
-    pub discontinuity_band: f64,
     /// `output.channels`.
     pub channels: Channels,
 }
 
+/// The half length in samples at which the output's kernel passes no frequency whole any more,
+/// 72/π (MATH §12.9).
+const NO_BAND: f64 = 72.0 * core::f64::consts::FRAC_1_PI;
+
 impl Configuration {
+    /// Half the length of the output's kernel in host samples (MATH §11.1): `output.kernel_s` at
+    /// the host's rate, or 144/π, which leaves half of the band up to the Nyquist frequency, where
+    /// so many would leave none, as at a rate below 4.6 kHz at the default.
+    #[must_use]
+    pub fn kernel_half(&self) -> f64 {
+        let half = self.kernel_s * self.sample_rate;
+        if half > NO_BAND { half } else { 2.0 * NO_BAND }
+    }
+
     /// The configuration of a host rate and a set of settings, or the reason it
-    /// is refused: a host rate that is not finite and above 0; the first in
+    /// is refused: a host rate that is not finite and above 0, and the first in
     /// MATH §17's order of `tuning.source = mts-esp` and `graph.operators` other than 6,
-    /// whose values the engine does not compute yet
-    /// (DESIGN §16); and, where `engine.oversampling` is above 1,
-    /// `output.passband_hz` at or above half the host's rate, which leaves the
-    /// last decimator no transition (MATH §11.2).
+    /// whose values the engine does not compute yet (DESIGN §16).
     ///
     /// # Errors
     ///
@@ -451,16 +360,8 @@ impl Configuration {
         if let Some(refusal) = refused(settings) {
             return Err(refusal);
         }
-        let stages = integer(settings, "engine.oversampling", 2).trailing_zeros();
-        // fₑ = 2ᵐfₛ, exact, and no further than binary64's largest number.
-        let sample_rate = scaled(host_rate, f64::from(stages));
-        let passband_hz = passband(settings, host_rate, stages)?;
         Ok(Self {
-            host_rate,
-            sample_rate,
-            stages,
-            stopband_db: number(settings, "resample.stopband_db", 150.0),
-            passband_hz,
+            sample_rate: host_rate,
             a4_hz: number(settings, "tuning.a4_hz", 440.0),
             transpose_octave: match choice(settings, "tuning.transpose_octave") {
                 0 => TransposeOctave::Keys,
@@ -480,9 +381,7 @@ impl Configuration {
                 1 => FreePhaseStart::Zero,
                 _ => FreePhaseStart::Random,
             },
-            max_pieces: integer(settings, "osc.max_pieces", 256),
-            envelope: envelope(settings, sample_rate),
-            end_db: number(settings, "eg.end_db", -200.0),
+            envelope: envelope(settings, host_rate),
             level_glide_s: number(settings, "param.level_glide_s", 0.002),
             control_glide_s: number(settings, "control.glide_s", 0.01),
             scaling_key: match choice(settings, "scaling.key") {
@@ -505,6 +404,8 @@ impl Configuration {
                 _ => AlgorithmScope::Voice,
             },
             operators: count(settings, "graph.operators", 6),
+            max_panels: integer(settings, "voice.max_panels", 1_048_576),
+            kernel_s: number(settings, "output.kernel_s", 0.005),
             feedback: Feedback::new(settings),
             voice_count: count(settings, "voice.count", 16),
             steal: match choice(settings, "voice.steal") {
@@ -517,8 +418,6 @@ impl Configuration {
                 0 => Retrigger::SameVoice,
                 _ => Retrigger::NewVoice,
             },
-            idle_s: number(settings, "engine.idle_s", 0.5),
-            flush_below: number(settings, "engine.flush_below", f64::from_bits(0x20b0_0000_0000_0000)),
             part_count: count(settings, "part.count", 2),
             function_source: match choice(settings, "part.function_source") {
                 0 => FunctionSource::Patch,
@@ -526,8 +425,6 @@ impl Configuration {
             },
             output_gain: number(settings, "output.gain", 0.5),
             normalization: normalization(settings),
-            reach: count(settings, "output.discontinuity_reach", 16),
-            discontinuity_band: number(settings, "output.discontinuity_band", 0.5),
             channels: match choice(settings, "output.channels") {
                 0 => Channels::Stereo,
                 _ => Channels::Mono,

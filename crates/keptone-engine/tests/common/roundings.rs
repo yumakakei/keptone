@@ -93,8 +93,7 @@ fn peak(operator: &Operator, keys: RangeInclusive<i16>) -> f64 {
 
 /// The bound of each operator's phase in turns after so many host samples of a patch.
 pub fn turns(voice: &VoiceData, configuration: &Configuration, samples: u64) -> Vec<f64> {
-    let factor = configuration.sample_rate / configuration.host_rate;
-    let taken = f64::from(u32::try_from(samples).expect("a short render")) * factor;
+    let taken = f64::from(u32::try_from(samples).expect("a short render"));
     let bound = |operator: &Operator| {
         let ratio = match operator.mode {
             Mode::Ratio => pitch::ratio(operator.coarse.get(), operator.fine.get()),
@@ -113,11 +112,8 @@ pub fn turns(voice: &VoiceData, configuration: &Configuration, samples: u64) -> 
 /// An output errs by g(2π(the phase's error and its modulators') + the gain's share), and
 /// what a loop feeds back by 1/(1 − B) times what goes once round it, B its loop gain at
 /// the peaks, below 1, the sum over its paths; infinitely where that can reach 1.
-/// Where the relaxation lags (§9.6), a substep of length
-/// 2τa passes the error of Z = (1 + a)Y − ay on by (1 − c)/(1 + c), c = a(1 − s) with s the
-/// loop's slope, within ±B: below 1 in magnitude at every a, and for a up to 1, τ from a
-/// quarter of a sample on at the defaults, with the same sum 1/(1 − B) in Y. A gain that
-/// passes the onset goes through the larger a, which damp less, within a few samples.
+/// Where the loop lags (§9.5), an error of its output comes back smaller at once and is spread
+/// over τ, and what goes round adds up to no more.
 pub fn outputs(graph: &Graph, kappa: impl Fn(&Edge) -> f64, (peaks, turns, share): (&[f64], &[f64], f64)) -> Vec<f64> {
     let mut errors = vec![0.0; peaks.len()];
     for component in components(graph) {
@@ -196,17 +192,20 @@ fn voice(voice: &VoiceData, configuration: &Configuration, samples: u64, keys: &
     errors.into_iter().fold(carriers, f64::at_least)
 }
 
+/// What an error of a signal comes to in an output at the most: the integral of its kernel's
+/// magnitude, 2.7 at a half length of 240 samples and below 5 up to one of 38 400 (§12.9).
+pub const KERNEL: f64 = 5.0;
+
 /// How far apart two renders of one signal may lie at each of so many samples, where
-/// each part given has a voice that sounds: the sum of the two renders' bounds, each
-/// twice its voices', for the residuals that band-limit an output's jumps, which take
-/// up to half of a jump's error at a sample (§10.2), and for the output's filters.
+/// each part given has a voice that sounds: the sum of the two renders' bounds, each its
+/// voices' through the output's kernel.
 pub fn between_renders<'a>(
     parts: impl IntoIterator<Item = &'a Part>,
     configuration: &Configuration,
     samples: u64,
 ) -> f64 {
     let voices = parts.into_iter().map(|part| &part.patch.voice);
-    2.0 * configuration.output_gain.abs() * between_voices(voices, configuration, samples)
+    KERNEL * configuration.output_gain.abs() * between_voices(voices, configuration, samples)
 }
 
 /// How far apart two voices of one signal may lie, in the output of each and of any of

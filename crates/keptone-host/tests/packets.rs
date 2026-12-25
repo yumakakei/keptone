@@ -553,7 +553,7 @@ fn part() -> Part {
     voice.operators[0].right_depth = level(60.0);
     for operator in &mut voice.operators {
         operator.amplitude_sensitivity = level(3.0);
-        operator.envelope.rates[3] = level(75.0);
+        operator.envelope.rates[3] = level(90.0);
     }
     voice.lfo.pitch_depth = level(0.0);
     voice.pitch_sensitivity = level(7.0);
@@ -663,10 +663,7 @@ fn a_note_by_packets_is_the_note_of_its_pitch() {
         (2200, Message::NoteOff(of(1))),
     ];
     for scaling in 0..3 {
-        let changes = [
-            ("scaling.key", Value::Choice(scaling)),
-            ("eg.end_db", Value::Number(-60.0)),
-        ];
+        let changes = [("scaling.key", Value::Choice(scaling))];
         let (given, said) = render(&mut processor(&part, &changes), &packets, 9000);
         let (expected, other) = render(&mut processor(&part, &changes), &expected, 9000);
         for (n, (a, b)) in given.iter().zip(&expected).enumerate() {

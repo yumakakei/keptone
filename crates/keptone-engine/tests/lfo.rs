@@ -131,8 +131,6 @@ fn the_random_source_is_splitmix64_read_at_counters() {
     // the note's own, whose values of index c + 1 and k its LFO and its
     // operators take, so that no two notes and no two operators of a note take
     // the same value, at more operators than eight and more draws than 2³².
-    assert_eq!(Streams::part_index(0), 1);
-    assert_eq!(Streams::part_index(41), 42);
     for (stream, note) in [(0, 0), (0x0123_4567_89ab_cdef, 41), (u64::MAX, u64::MAX)] {
         assert_eq!(Streams::note(stream, note), random::value(stream, note.wrapping_add(1)));
     }

@@ -36,7 +36,7 @@ Keptone writes the members of each object in the order this document gives them,
 
 ## 3. Settings
 
-`settings` holds every setting of MATH §17 by its name, in the order of MATH's table, which gives each one's default. A setting's number is its place in that table, and its ID's (§8). `output.passband_hz` holds `"auto"` for its default, which MATH gives as a formula of the host's rate.
+`settings` holds every setting of MATH §17 by its name, in the order of MATH's table, which gives each one's default. A setting's number is its place in that table, and its ID's (§8).
 
 | Number | Name | Written as |
 | --- | --- | --- |
@@ -48,55 +48,41 @@ Keptone writes the members of each object in the order this document gives them,
 | 5 | `eg.rate_law` | `"dx7"`, `"exponential"` |
 | 6 | `eg.attack_jump` | `true`, `false` |
 | 7 | `eg.static_segments` | `"dx7"`, `"none"` |
-| 8 | `eg.end_db` | any number |
-| 9 | `param.level_glide_s` | a number of at least 0 |
-| 10 | `lfo.scope` | `"part"`, `"voice"` |
-| 11 | `lfo.seed` | an integer from 0 to 18446744073709551615 |
-| 12 | `am.max_steps` | any number |
-| 13 | `graph.algorithm_scope` | `"patch"`, `"voice"` |
-| 14 | `graph.operators` | an integer of at least 1 |
-| 15 | `feedback.tau_s` | a number above 0 |
-| 16 | `feedback.series_beta_max` | a number of at least 0 and below 1 |
-| 17 | `feedback.series_epsilon` | a number above 0 |
-| 18 | `alias.epsilon` | any number |
-| 19 | `output.passband_hz` | a number above 0, or `"auto"` |
-| 20 | `engine.oversampling` | a power of two: 1, 2, 4 and on |
-| 21 | `resample.stopband_db` | a number above 0 |
-| 22 | `voice.count` | an integer of at least 1 |
-| 23 | `voice.steal` | `"dx7"`, `"oldest"`, `"quietest"`, `"released-first"` |
-| 24 | `voice.retrigger` | `"same-voice"`, `"new-voice"` |
-| 25 | `engine.idle_s` | a number of at least 0 |
-| 26 | `part.count` | an integer of at least 1 |
-| 27 | `part.function_source` | `"patch"`, `"part"` |
-| 28 | `output.gain` | any number |
-| 29 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
-| 30 | `output.channels` | `"stereo"`, `"mono"` |
-| 31 | `syx.accept_bad_checksum` | `true`, `false` |
-| 32 | `syx.out_of_range` | `"clamp"`, `"reject"`, `"keep"` |
-| 33 | `json.max_depth` | an integer of at least 0 |
-| 34 | `tuning.transpose_octave` | `"keys"`, `"period"` |
-| 35 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
-| 36 | `tuning.modulation` | `"pitch"`, `"keys"` |
-| 37 | `feedback.max_substeps` | an integer of at least 1 |
-| 38 | `feedback.relaxation_onset` | a number below 1 |
-| 39 | `scaling.rate_key` | `"frequency"`, `"level"` |
-| 40 | `osc.max_pieces` | an integer of at least 1 |
-| 41 | `feedback.substep_factor` | an integer of at least 1 |
-| 42 | `feedback.series_taper` | a number of at least 0 |
-| 43 | `feedback.series_blend` | a number of at least 0 |
-| 44 | `engine.flush_below` | a number of at least 0 |
-| 45 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
-| 46 | `output.discontinuity_reach` | an integer of at least 0 |
-| 47 | `output.discontinuity_band` | a number of at least 0 |
-| 48 | `control.glide_s` | a number of at least 0 |
-| 49 | `expression.pressure` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 50 | `expression.brightness` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 51 | `expression.vibrato` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 52 | `expression.expression` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
-| 53 | `midi.mpe_lower` | an integer of at least 0 |
-| 54 | `midi.mpe_upper` | an integer of at least 0 |
-| 55 | `expression.notes` | an integer of at least 0 |
-| 56 | `syx.report_bytes` | an integer of at least 0 |
+| 8 | `param.level_glide_s` | a number of at least 0 |
+| 9 | `lfo.scope` | `"part"`, `"voice"` |
+| 10 | `lfo.seed` | an integer from 0 to 18446744073709551615 |
+| 11 | `am.max_steps` | any number |
+| 12 | `graph.algorithm_scope` | `"patch"`, `"voice"` |
+| 13 | `graph.operators` | an integer of at least 1 |
+| 14 | `feedback.tau_s` | a number above 0 |
+| 15 | `output.kernel_s` | a number above 0 |
+| 16 | `voice.max_panels` | an integer of at least 1 |
+| 17 | `voice.count` | an integer of at least 1 |
+| 18 | `voice.steal` | `"dx7"`, `"oldest"`, `"quietest"`, `"released-first"` |
+| 19 | `voice.retrigger` | `"same-voice"`, `"new-voice"` |
+| 20 | `part.count` | an integer of at least 1 |
+| 21 | `part.function_source` | `"patch"`, `"part"` |
+| 22 | `output.gain` | any number |
+| 23 | `output.carrier_normalization` | `"none"`, `"count"`, `"sqrt-count"` |
+| 24 | `output.channels` | `"stereo"`, `"mono"` |
+| 25 | `syx.accept_bad_checksum` | `true`, `false` |
+| 26 | `syx.out_of_range` | `"clamp"`, `"reject"`, `"keep"` |
+| 27 | `json.max_depth` | an integer of at least 0 |
+| 28 | `tuning.transpose_octave` | `"keys"`, `"period"` |
+| 29 | `scaling.key` | `"key"`, `"onset-pitch"`, `"pitch"` |
+| 30 | `tuning.modulation` | `"pitch"`, `"keys"` |
+| 31 | `feedback.relaxation_onset` | a number below 1 |
+| 32 | `scaling.rate_key` | `"frequency"`, `"level"` |
+| 33 | `syx.export_out_of_range` | `"keep"`, `"clamp"` |
+| 34 | `control.glide_s` | a number of at least 0 |
+| 35 | `expression.pressure` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 36 | `expression.brightness` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 37 | `expression.vibrato` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 38 | `expression.expression` | `"none"`, `"modulation-wheel"`, `"foot-controller"`, `"breath-controller"`, `"aftertouch"` |
+| 39 | `midi.mpe_lower` | an integer of at least 0 |
+| 40 | `midi.mpe_upper` | an integer of at least 0 |
+| 41 | `expression.notes` | an integer of at least 0 |
+| 42 | `syx.report_bytes` | an integer of at least 0 |
 
 ## 4. Tuning
 

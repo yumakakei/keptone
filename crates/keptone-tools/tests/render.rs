@@ -179,10 +179,11 @@ fn played(voice: &Voice) -> Vec<Part> {
     vec![part]
 }
 
-/// How far apart two renders of the test's voice may lie, each within its roundings of
-/// one signal: some 10⁻⁹ of each operator's gain, 0.2 at output level 70, which a chain
-/// of four such operators takes up by less than 10.
-const RENDERS: f64 = 1e-8;
+/// How far apart two renders of the test's voice may lie, each within its roundings of one
+/// signal: its operators turn some 500 times at most, each within some 10⁻¹⁴ of itself, the
+/// roundings of its pitch, 3·10⁻¹¹ radians, which a chain of four operators of an index of about
+/// 1 takes up by less than 10; and the carriers give less than 0.2.
+const RENDERS: f64 = 1e-10;
 
 /// Asserts that two renders are of one signal.
 #[track_caller]
@@ -230,10 +231,9 @@ fn a_voice_renders_as_the_engine_renders_its_note() {
 
 #[test]
 fn the_frames_begin_before_the_latency() {
-    // At M = 2: a render's frames are the engine's from its
-    // first host sample, the first Nₗₐₜ of them before the input's first
-    // sample, where the filters ring already, and the file holds them from
-    // Nₗₐₜ on.
+    // A render's frames are the engine's from its first host sample, the first
+    // Nₗₐₜ of them before the input's first sample, which the output's kernel
+    // reaches already, and the file holds them from Nₗₐₜ on.
     let options = options(&["--hold", "0.05"]);
     let source = single(&voice());
     let frames = render::frames(Source::Syx(&source), &options).expect("frames");
@@ -427,23 +427,16 @@ fn a_held_note_ends_at_the_longest_render() {
 
 #[test]
 fn what_cannot_render_is_refused() {
-    // The engine refuses what it does not compute yet, and a passband at or
-    // above half the host's rate where there are decimators; a file without a
-    // voice, and a voice that the dump does not hold, give no render; a state
-    // that does not read neither.
+    // The engine refuses what it does not compute yet, and a kernel too short
+    // for its transition at the host's rate; a file without a voice, and a
+    // voice that the dump does not hold, give no render; a state that does not
+    // read neither.
     let source = single(&voice());
     let refused = |more: &[&str]| render::render(Source::Syx(&source), &options(more)).err();
     assert!(matches!(
         refused(&["--set", "graph.operators=7"]),
         Some(Error::Refused(keptone_engine::configuration::Refusal::Setting {
             name: "graph.operators",
-            ..
-        }))
-    ));
-    assert!(matches!(
-        refused(&["--set", "engine.oversampling=2", "--set", "output.passband_hz=24000"]),
-        Some(Error::Refused(keptone_engine::configuration::Refusal::Setting {
-            name: "output.passband_hz",
             ..
         }))
     ));
@@ -499,7 +492,7 @@ fn the_arguments_that_do_not_read_are_refused() {
         &["in.syx", "-o", "out.wav", "--set", "output.gain"],
         &["in.syx", "-o", "out.wav", "--set", "no.such=1"],
         &["in.syx", "-o", "out.wav", "--set", "output.channels=quad"],
-        &["in.syx", "-o", "out.wav", "--set", "feedback.series_beta_max=1.5"],
+        &["in.syx", "-o", "out.wav", "--set", "output.kernel_s=0"],
         &["in.syx", "-o", "out.wav", "--set", "voice.count=+3"],
         &["in.syx", "-o", "out.wav", "--blocks", "0"],
         &["in.syx", "-o", "out.wav", "--blocks", "random:x"],
@@ -539,7 +532,7 @@ fn the_arguments_that_do_not_read_are_refused() {
         "--set",
         "syx.accept_bad_checksum=false",
         "--set",
-        "output.passband_hz=auto",
+        "output.kernel_s=0.002",
         "--blocks",
         "64",
         "--format",
@@ -558,7 +551,7 @@ fn the_arguments_that_do_not_read_are_refused() {
         [
             (number("voice.count"), Value::Integer(8)),
             (number("syx.accept_bad_checksum"), Value::Switch(false)),
-            (number("output.passband_hz"), Value::Automatic),
+            (number("output.kernel_s"), Value::Number(0.002)),
         ]
     );
     assert_eq!((all.blocks, all.format), (Blocks::Fixed(64), Format::F32));

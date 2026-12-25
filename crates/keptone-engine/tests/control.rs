@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use keptone_engine::control::{
     Limited, Source, amplitude_sensitivity, attenuation, bend, bend_position, bias, controllers, depth, kept,
-    lfo_pitch, lowering_jet, modulation, pitch_sensitivity, trembles,
+    modulation, pitch_sensitivity, trembles,
 };
 use keptone_math::MinMax;
 use keptone_model::settings::{self, SPECS};
@@ -108,7 +108,6 @@ fn the_laws_within_their_bounds() {
             }
             "pitch_sensitivity" => vec![(pitch_sensitivity(x[0]), x[1], x[2], x[3])],
             "amplitude_sensitivity" => vec![(amplitude_sensitivity(x[0]), x[1], x[2], x[3])],
-            "lfo_pitch" => vec![(lfo_pitch(x[0], x[1], x[2]), x[3], x[4], x[5])],
             "kept" => {
                 let bias = Limited {
                     value: x[0],
@@ -154,7 +153,6 @@ fn the_laws_within_their_bounds() {
         ("modulation", 600),
         ("pitch_sensitivity", 600),
         ("amplitude_sensitivity", 600),
-        ("lfo_pitch", 600),
         ("kept", 600),
         ("attenuation", 600),
         ("position", 300),
@@ -293,58 +291,6 @@ fn the_provisional_values_stay_pinned() {
         settings::Value::Number(2048.0),
         "am.max_steps"
     );
-}
-
-#[test]
-fn the_lowering_s_jet_is_its_law() {
-    // ΔT of MATH §7.2 as a jet in time against its law at the same inputs,
-    // which scripts/lowering_references.py checks against mpmath's
-    // derivatives of ΔT along the lines of the wave, the fade, the controllers' depth and
-    // the bias: within the
-    // bounds that lowering_jet documents, on the scales and beyond them, at
-    // the corner of the depth on either side, and held where r is 0 or less.
-    let number = |word: &str| f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal digits"));
-    let limited = |value, on_scale| Limited { value, on_scale };
-    let (mut count, mut past, mut moving, mut held, mut worst) = (0, 0, 0, 0, 0.0_f64);
-    for line in include_str!("data/lowering.txt")
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-    {
-        let x: Vec<f64> = line.split(' ').skip(1).map(number).collect();
-        let jet = lowering_jet(
-            (x[0], x[1]),
-            x[2],
-            (
-                [limited(x[3], x[4]), limited(x[12], x[13])],
-                [limited(x[5], x[6]), limited(x[14], x[15])],
-            ),
-            ([x[7], x[8], x[9]], [x[10], x[11]]),
-            x[16] > 0.0,
-        );
-        for (part, (got, k)) in [jet.value, jet.slope, jet.curvature]
-            .into_iter()
-            .zip([17, 19, 21])
-            .enumerate()
-        {
-            let bound = x[23 + part] * SECOND_ORDER;
-            let difference = error(got, x[k], x[k + 1]);
-            assert!(
-                difference <= bound,
-                "{line}: part {part} {got:e} against {:e}, {difference:e} beyond {bound:e}",
-                x[k]
-            );
-            if bound > 0.0 {
-                worst = worst.at_least(difference / bound);
-            }
-        }
-        past += usize::from(x[16] > 0.0);
-        moving += usize::from(x[12..16].iter().any(|&slope| slope != 0.0));
-        held += usize::from(x[23] == 0.0 && x[17] != 0.0);
-        count += 1;
-    }
-    let counts = format!("{count} jets, {past} past the depth's room, {moving} of controllers that move, {held} held");
-    assert!(count > 1100 && past > 200 && moving > 300 && held > 0, "{counts}");
-    println!("{counts}, the worst {worst:.3} of the bound");
 }
 
 #[test]

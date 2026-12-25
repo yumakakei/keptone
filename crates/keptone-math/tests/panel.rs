@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The rule of a panel (docs/MATH.md §12.9, §16): the powers that its nodes and its weights
+//! The rule of a panel (docs/MATH.md §12.8, §16): the powers that its nodes and its weights
 //! integrate exactly, within the bounds of their rounding; and sines of up to 40 turns a
 //! panel, whose integrals are known, within those bounds and what an ellipse says that the
 //! rule leaves out, wherever that ellipse lies.

@@ -7,9 +7,8 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The operator envelope (docs/MATH.md §4): the laws of its rates and of its
-//! segments, here, the envelope itself, which runs its segments by them, in
-//! [`envelope`], and in [`progress`] a segment's progress over a piece of a
-//! sample on which its rates' key moves. The laws: the rate q of a segment from its rate parameter,
+//! segments, here, and the envelope itself, which runs its segments by them, in
+//! [`envelope`]. The laws: the rate q of a segment from its rate parameter,
 //! the rate scaling and the key of the rates; the speed ρ(q) at which its
 //! level moves; in the progress that a segment has made, its attack, the jump
 //! that starts it, the progress at which it reaches a target, and its wait;
@@ -27,6 +26,7 @@
 //! against the law's exact value at its binary64 inputs; tests/eg.rs measures
 //! each against exact values (`scripts/eg_references.py`).
 
+use keptone_math::series::Series;
 use keptone_math::{MinMax, exp2, exp2m1, log2p1};
 
 use crate::binary64::{finite, scaled, split};
@@ -34,7 +34,6 @@ use crate::level::FULL_SCALE;
 use crate::steps::between;
 
 pub mod envelope;
-pub mod progress;
 
 /// ⌊41R/64⌋ + RS(k) of MATH §4.1 at a whole rate R, sensitivity KRS and key k,
 /// the rate before its bound: RS = ⌊KRS·clamp(⌊k/3⌋ − 7, 0, 31)/8⌋
@@ -128,6 +127,96 @@ pub fn speed(rate: f64, clock_hz: f64, law: RateLaw) -> f64 {
     }
 }
 
+/// The keys about one on which the speed of a segment follows one law in its key (MATH §4.1,
+/// §4.7): on which its rate q goes along one line, and under [`RateLaw::Dx7`] between two
+/// multiples of 4.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Band {
+    /// The least of them.
+    pub low: f64,
+    /// The greatest.
+    pub high: f64,
+    /// A key among them and q there.
+    at: (f64, f64),
+    /// q's slope a key.
+    slope: f64,
+    /// ⌊q/4⌋ on them under [`RateLaw::Dx7`].
+    quarter: f64,
+    /// `eg.clock_hz`/4096 and the law.
+    base: f64,
+    law: RateLaw,
+}
+
+impl Band {
+    /// The band that holds a key, of a rate R and a rate scaling KRS: above the key or below it
+    /// where the key lies between two.
+    #[must_use]
+    pub fn about((r, sensitivity): (f64, f64), (clock_hz, law): (f64, RateLaw), key: f64, above: bool) -> Self {
+        let q = |key: f64| rate(r, sensitivity, key);
+        let floor = key.floor();
+        let whole = if !above && key - floor <= 0.0 {
+            floor - 1.0
+        } else {
+            floor
+        };
+        let (first, last) = (q(whole), q(whole + 1.0));
+        let slope = last - first;
+        let (mut low, mut high) = (whole, whole + 1.0);
+        let mut quarter = (first / 4.0).floor();
+        if slope == 0.0 {
+            // The two keys of a group beside one of its steps.
+            for _ in 0..2 {
+                low -= if q(low - 1.0).to_bits() == first.to_bits() {
+                    1.0
+                } else {
+                    0.0
+                };
+                high += if q(high + 1.0).to_bits() == first.to_bits() {
+                    1.0
+                } else {
+                    0.0
+                };
+            }
+        } else if law == RateLaw::Dx7 {
+            // The multiples of 4 on either side of the rate.
+            let there = slope.mul_add(key - whole, first);
+            quarter = (there / 4.0).floor();
+            if there - 4.0 * quarter <= 0.0 && above != (slope > 0.0) {
+                quarter -= 1.0;
+            }
+            let keys = [quarter, quarter + 1.0].map(|quarter| whole + (4.0 * quarter - first) / slope);
+            low = low.at_least(keys[0].at_most(keys[1]));
+            high = high.at_most(keys[0].at_least(keys[1]));
+        }
+        Self {
+            low,
+            high,
+            at: (whole, first),
+            slope,
+            quarter,
+            base: clock_hz / 4096.0,
+            law,
+        }
+    }
+
+    /// The speed in steps a second along a way of the key within the band, a function of the time
+    /// there.
+    #[must_use]
+    pub fn speed(&self, key: &Series) -> Series {
+        let (at, first) = self.at;
+        // q less four of its quarters.
+        let part = key.raised(-at).scaled(self.slope).raised(first - 4.0 * self.quarter);
+        match self.law {
+            RateLaw::Dx7 => part.scaled(0.25).raised(1.0).scaled(scaled(self.base, self.quarter)),
+            RateLaw::Exponential => part.scaled(0.25).exp2().scaled(scaled(self.base, self.quarter)),
+        }
+    }
+}
+
+/// The level T at which a voice's note is over (MATH §13.3): that of a gain 320 dB below 1, less
+/// than binary64 tells apart beside a carrier at full scale, 256(14 − 320/(20 log₁₀ 2)) steps.
+pub const END: f64 = 256.0 * (14.0 - 16.0 / core::f64::consts::LOG10_2);
+
 /// The level of the jump of MATH §4.3, 1700 steps above the DX7's floor of 16,
 /// to which a rising segment's level below it jumps \[LEVIEN-EG; MSFA
 /// `jumptarget`\].
@@ -139,14 +228,14 @@ pub const KNEE: f64 = FULL_SCALE + 256.0;
 
 /// The asymptote T* of the attack's law below its knee, 512 steps above full
 /// scale.
-const ASYMPTOTE: f64 = FULL_SCALE + 512.0;
+pub(crate) const ASYMPTOTE: f64 = FULL_SCALE + 512.0;
 
 /// 256 ln 2, correctly rounded: the progress over which an attack below its
 /// knee halves its distance from its asymptote.
 const HALVING: f64 = f64::from_bits(0x4066_2e42_fefa_39ef);
 
 /// 1/(256 ln 2), correctly rounded.
-const PER_HALVING: f64 = f64::from_bits(0x3f77_1547_652b_82fe);
+pub(crate) const PER_HALVING: f64 = f64::from_bits(0x3f77_1547_652b_82fe);
 
 /// The progress from a start T₀ below the knee to it, 256 ln((T* − T₀)/256) =
 /// 256 ln 2·log₂(1 + (KNEE − T₀)/256): KNEE − T₀ within u of itself, its 256th
@@ -181,32 +270,6 @@ pub fn climb(start: f64, progress: f64) -> f64 {
     } else {
         finite((start - ASYMPTOTE) * exp2m1(-progress * PER_HALVING))
     }
-}
-
-/// The slope dT/dΦ and the curvature d²T/dΦ² of an attack of MATH §4.3 where
-/// its level is T, on the side after it (§10.2): below the knee (T* − T)/256
-/// and −(T* − T)/256², its law's own, dT/dΦ = 2 + (3840 − T)/256, from the knee
-/// on 1 and 0, so that its slope is 1 on either side of the knee and its
-/// curvature jumps there. The difference rounds within u of itself and the
-/// quotients are exact.
-#[must_use]
-pub fn attack_slopes(level: f64) -> (f64, f64) {
-    if level >= KNEE {
-        (1.0, 0.0)
-    } else {
-        attack_slopes_below(level)
-    }
-}
-
-/// The slope dT/dΦ and the curvature d²T/dΦ² of an attack of MATH §4.3 by its
-/// law below the knee, where its level is T: (T* − T)/256 and −(T* − T)/256²,
-/// as [`attack_slopes`] gives them there; at the knee itself 1 and −1/256, the
-/// side before it (§10.2). The difference rounds within u of itself and the
-/// quotients are exact.
-#[must_use]
-pub fn attack_slopes_below(level: f64) -> (f64, f64) {
-    let slope = (ASYMPTOTE - level) / 256.0;
-    (slope, -slope / 256.0)
 }
 
 /// The progress Φ* of MATH §4.3 at which an attack from T₀ reaches a target, the
@@ -267,19 +330,3 @@ pub fn wait(first: bool, moved: f64) -> f64 {
 /// levels and targets taken no lower. Keptone keeps that timing and takes the
 /// level on below it ([`envelope`]).
 pub const FLOOR: f64 = 16.0;
-
-/// log₂ 10/20, correctly rounded: the octaves of gain in a decibel.
-const OCTAVES_PER_DECIBEL: f64 = f64::from_bits(0x3fc5_42a5_a12e_1c5b);
-
-/// The level of MATH §4.6 below which an operator has gain 0, until a segment
-/// takes its level above it: for `eg.end_db`, D decibels of gain relative to
-/// g = 1, 256(14 + D·log₂ 10/20), −4920.136 at the default, −200 dB.
-///
-/// The constant within u of itself, the fused step within u of its result and
-/// the scaling by 256 exact: within u(256|D·log₂ 10/20| + |T|) of the level T.
-/// From |D| about 4.2·10³⁰⁶ dB on, where the level lies beyond binary64's
-/// largest finite number, it takes that number with D's sign (MATH §0.5).
-#[must_use]
-pub fn end_level(end_db: f64) -> f64 {
-    finite(256.0 * end_db.mul_add(OCTAVES_PER_DECIBEL, 14.0))
-}

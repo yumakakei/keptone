@@ -33,15 +33,12 @@ fn table() -> Vec<(String, String, String)> {
 
 /// The settings that are counts, which the table writes as "≥ 1" or "≥ 0"
 /// as it writes a number.
-const COUNTS: [&str; 12] = [
+const COUNTS: [&str; 9] = [
     "graph.operators",
     "voice.count",
     "part.count",
     "json.max_depth",
-    "feedback.max_substeps",
-    "osc.max_pieces",
-    "feedback.substep_factor",
-    "output.discontinuity_reach",
+    "voice.max_panels",
     "midi.mpe_lower",
     "midi.mpe_upper",
     "expression.notes",
@@ -83,9 +80,6 @@ fn every_setting_of_math_17() {
         match (values.as_str(), spec.kind) {
             ("bool", Kind::Switch) => assert_eq!(spec.default, Value::Switch(default == "true"), "{name}"),
             ("u64", Kind::Seed) => assert_eq!(spec.default, Value::Integer(default.parse().expect("a seed"))),
-            ("1, 2, 4, …", Kind::PowerOfTwo) => {
-                assert_eq!(spec.default, Value::Integer(default.parse().expect("a power")));
-            }
             (bound @ ("≥ 0" | "≥ 1"), Kind::Count(least)) if COUNTS.contains(&name.as_str()) => {
                 assert_eq!(bound.ends_with('1'), least == 1, "{name}");
                 assert_eq!(
@@ -94,24 +88,16 @@ fn every_setting_of_math_17() {
                     "{name}"
                 );
             }
-            (bound, Kind::Number(bounds) | Kind::NumberOrAutomatic(bounds)) => {
+            (bound, Kind::Number(bounds)) => {
                 let expected = match bound {
                     "any" => Bounds::Finite,
                     "> 0" => Bounds::Positive,
                     "≥ 0" => Bounds::NonNegative,
                     "< 1" => Bounds::BelowOne,
-                    "[0, 1)" => Bounds::HalfOpen,
                     other => panic!("{name}: bounds {other}"),
                 };
                 assert_eq!(bounds, expected, "{name}");
-                if default.contains("f_") {
-                    assert_eq!(
-                        (spec.kind, spec.default),
-                        (Kind::NumberOrAutomatic(bounds), Value::Automatic)
-                    );
-                } else {
-                    assert_eq!(spec.default, Value::Number(number_of(default)), "{name}");
-                }
+                assert_eq!(spec.default, Value::Number(number_of(default)), "{name}");
             }
             (choices, Kind::Choice(names)) => {
                 let listed: Vec<&str> = choices.split(" / ").collect();
@@ -144,32 +130,22 @@ fn numbers_names_and_ids() {
     }
     assert_eq!(settings.get(beyond()), None);
     // A setting added later takes the next number, whatever its section.
-    assert_eq!(settings::number_of("json.max_depth"), Some(33));
-    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(34));
-    assert_eq!(settings::number_of("scaling.key"), Some(35));
-    assert_eq!(settings::number_of("tuning.modulation"), Some(36));
-    assert_eq!(settings::number_of("feedback.max_substeps"), Some(37));
-    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(38));
-    assert_eq!(settings::number_of("scaling.rate_key"), Some(39));
-    assert_eq!(settings::number_of("osc.max_pieces"), Some(40));
-    assert_eq!(settings::number_of("feedback.substep_factor"), Some(41));
-    assert_eq!(settings::number_of("feedback.series_taper"), Some(42));
-    assert_eq!(settings::number_of("feedback.series_blend"), Some(43));
-    assert_eq!(settings::number_of("engine.flush_below"), Some(44));
-    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(45));
-    assert_eq!(settings::number_of("output.discontinuity_reach"), Some(46));
-    assert_eq!(settings::number_of("output.discontinuity_band"), Some(47));
-    assert_eq!(settings::number_of("control.glide_s"), Some(48));
-    assert_eq!(settings::number_of("expression.pressure"), Some(49));
-    assert_eq!(settings::number_of("expression.brightness"), Some(50));
-    assert_eq!(settings::number_of("expression.vibrato"), Some(51));
-    assert_eq!(settings::number_of("expression.expression"), Some(52));
-    assert_eq!(settings::number_of("midi.mpe_lower"), Some(53));
-    assert_eq!(settings::number_of("midi.mpe_upper"), Some(54));
-    assert_eq!(settings::number_of("expression.notes"), Some(55));
-    assert_eq!(settings::number_of("syx.report_bytes"), Some(56));
-    // A renamed setting keeps its place in the table.
-    assert_eq!(settings::number_of("output.passband_hz"), Some(19));
+    assert_eq!(settings::number_of("json.max_depth"), Some(27));
+    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(28));
+    assert_eq!(settings::number_of("scaling.key"), Some(29));
+    assert_eq!(settings::number_of("tuning.modulation"), Some(30));
+    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(31));
+    assert_eq!(settings::number_of("scaling.rate_key"), Some(32));
+    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(33));
+    assert_eq!(settings::number_of("control.glide_s"), Some(34));
+    assert_eq!(settings::number_of("expression.pressure"), Some(35));
+    assert_eq!(settings::number_of("expression.brightness"), Some(36));
+    assert_eq!(settings::number_of("expression.vibrato"), Some(37));
+    assert_eq!(settings::number_of("expression.expression"), Some(38));
+    assert_eq!(settings::number_of("midi.mpe_lower"), Some(39));
+    assert_eq!(settings::number_of("midi.mpe_upper"), Some(40));
+    assert_eq!(settings::number_of("expression.notes"), Some(41));
+    assert_eq!(settings::number_of("syx.report_bytes"), Some(42));
 }
 
 /// The number after the last setting's.
@@ -207,23 +183,14 @@ fn each_setting_takes_its_values() {
         ("tuning.a4_hz", Value::Number(0.0), false),
         ("tuning.a4_hz", Value::Number(f64::NAN), false),
         ("tuning.a4_hz", Value::Number(f64::INFINITY), false),
-        ("tuning.a4_hz", Value::Automatic, false),
         ("tuning.a4_hz", Value::Switch(true), false),
-        ("eg.end_db", Value::Number(-1.0), true),
-        ("eg.end_db", Value::Number(0.0), true),
-        ("eg.end_db", Value::Number(f64::MAX), true),
-        ("eg.end_db", Value::Number(f64::INFINITY), false),
+        ("output.kernel_s", Value::Number(1e-3), true),
+        ("output.kernel_s", Value::Number(0.0), false),
+        ("voice.max_panels", Value::Integer(0), false),
+        ("voice.max_panels", Value::Integer(1), true),
+        ("voice.max_panels", Value::Number(4096.0), false),
         ("am.max_steps", Value::Number(-2048.0), true),
-        ("alias.epsilon", Value::Number(0.0), true),
-        ("alias.epsilon", Value::Number(f64::MAX), true),
         ("output.gain", Value::Number(-1.0), true),
-        ("feedback.series_beta_max", Value::Number(0.0), true),
-        ("feedback.series_beta_max", Value::Number(1.0), false),
-        ("output.passband_hz", Value::Number(18000.0), true),
-        ("output.passband_hz", Value::Automatic, true),
-        ("engine.oversampling", Value::Integer(4), true),
-        ("engine.oversampling", Value::Integer(3), false),
-        ("engine.oversampling", Value::Integer(0), false),
         ("voice.count", Value::Integer(0), false),
         ("voice.count", Value::Integer(1), true),
         ("json.max_depth", Value::Integer(0), true),
@@ -239,8 +206,6 @@ fn each_setting_takes_its_values() {
         ("tuning.transpose_octave", Value::Choice(2), false),
         ("tuning.modulation", Value::Choice(1), true),
         ("tuning.modulation", Value::Choice(2), false),
-        ("feedback.max_substeps", Value::Integer(0), false),
-        ("feedback.max_substeps", Value::Integer(1), true),
         ("feedback.relaxation_onset", Value::Number(0.0), true),
         ("feedback.relaxation_onset", Value::Number(1.0), false),
         (
@@ -252,28 +217,8 @@ fn each_setting_takes_its_values() {
         ("scaling.rate_key", Value::Choice(1), true),
         ("scaling.rate_key", Value::Choice(2), false),
         ("scaling.rate_key", Value::Number(0.0), false),
-        ("osc.max_pieces", Value::Integer(0), false),
-        ("osc.max_pieces", Value::Integer(1), true),
-        ("osc.max_pieces", Value::Number(256.0), false),
-        ("feedback.substep_factor", Value::Integer(0), false),
-        ("feedback.substep_factor", Value::Integer(1), true),
-        ("feedback.substep_factor", Value::Number(2.0), false),
-        ("feedback.series_taper", Value::Number(0.0), true),
-        ("feedback.series_taper", Value::Number(1.0), true),
-        ("feedback.series_taper", Value::Number(f64::MAX), true),
-        ("feedback.series_taper", Value::Number(-f64::MIN_POSITIVE), false),
-        ("feedback.series_blend", Value::Number(0.999), true),
-        ("feedback.series_blend", Value::Number(1.0), true),
-        ("feedback.series_blend", Value::Number(-0.5), false),
-        ("output.discontinuity_band", Value::Number(0.0), true),
-        ("output.discontinuity_band", Value::Number(f64::MAX), true),
-        ("output.discontinuity_band", Value::Number(-f64::MIN_POSITIVE), false),
         ("control.glide_s", Value::Number(0.01), true),
         ("control.glide_s", Value::Number(-f64::MIN_POSITIVE), false),
-        ("feedback.series_blend", Value::Integer(0), false),
-        ("engine.flush_below", Value::Number(0.0), true),
-        ("engine.flush_below", Value::Number(f64::MAX), true),
-        ("engine.flush_below", Value::Number(-f64::MIN_POSITIVE), false),
     ];
     for (name, value, takes) in cases {
         let before = settings.clone();

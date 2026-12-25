@@ -28,40 +28,23 @@
 //! of law counts its progress ∫ρ dt from an instant at its speed, which holds
 //! still within it: a change of a rate, a level, the rate scaling or the key
 //! of the rates starts a new piece there (§4.7). Where the key of the rates
-//! moves within a sample, [`Envelope::run`] drives it over that sample: each
-//! piece of the key adds the progress that it makes to a base from which the
-//! piece of law counts, and a segment ends at the instant within the sample
-//! at which its progress reaches its end.
+//! moves, a voice works out the progress over each stretch of time that it takes
+//! ([`Envelope::carry`]) and adds it to the one from which the piece of law counts.
 //!
 //! Its time is the engine's, in instants (§0.1). At each instant, the segments
-//! that end at or before it end first ([`Envelope::end`], [`Envelope::next`]),
-//! as a sample at or after a segment's end takes the next segment; then the
-//! events there act; and then the level is read (MATH §0.3).
-//!
-//! Its level's corners, where its value, slope or curvature jumps, which a
-//! voice's output takes as discontinuities (MATH §10.2), are found by its run
-//! over a sample on the way ([`Envelope::run_with_corners`], `corners`).
-
-mod corners;
+//! that end at or before it end first ([`Envelope::end`], [`Envelope::next`]);
+//! then the events there act (MATH §0.3). [`Envelope::going`] gives the form in
+//! which its level goes on from an instant and where that form ends, at which a
+//! voice ends the stretch that it takes (§11.3).
 
 use keptone_math::MinMax;
 use keptone_math::eft::two_sum;
-use keptone_math::quadrature::Rule;
 
-use crate::binary64::{count_f64, finite, floor_count, same};
-use crate::jet::Jet;
+use crate::binary64::{finite, same};
 use crate::level::{envelope as envelope_level, total};
-use crate::pieces::{Budget, Keys};
-use crate::pitch::phase::gauss_instants;
-use crate::time::Instant;
+use crate::time::{Instant, Quantum};
 
-use super::progress::{Rates, Reach, advance, advance_by};
-use super::{
-    FLOOR, JUMP, KNEE, RateLaw, attack_progress, attack_progress_over, attack_slopes_below, climb, rate, speed, wait,
-};
-
-pub use corners::{CORNERS, Corner, Cut, OffsetRamp};
-use corners::{Course, Finder, Reached};
+use super::{ASYMPTOTE, FLOOR, JUMP, KNEE, RateLaw, attack_progress, attack_progress_over, climb, rate, speed, wait};
 
 /// The offset O at which the envelope of an operator that is silent runs, its
 /// level λ at or below 0 (MATH §3.2): every level of an envelope lies there
@@ -74,37 +57,6 @@ pub const SILENT: f64 = 0.0;
 /// The most segments that end within one sample: segments 0, 1 and 2 to the
 /// hold, or segment 3 to the rest, and one more for a key-on's.
 pub const ENDS: usize = 4;
-
-/// The side of a progress on which a law's slope and curvature are taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
-    /// Just before it.
-    Before,
-    /// Just after it.
-    After,
-}
-
-/// A segment's end within a sample that an envelope ran over (MATH §4.5): its
-/// instant, and T just before and just after it at the offset
-/// there, none where it is silent. After segment 0 or 1 the next segment
-/// starts there, a rise jumping as §4.3 says, so that the two differ where it
-/// does; after segment 2 and 3 the level goes on by the segment's law into
-/// the hold or the rest, or holds its target once it has reached it, and they
-/// are the same but for the law's rounding there.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct End {
-    /// Its instant.
-    pub at: Instant,
-    /// T just before it.
-    pub before: Option<f64>,
-    /// T just after it.
-    pub after: Option<f64>,
-}
-
-/// The instant τ samples after the start of a sample, exactly for τ from 0 to 1.
-fn instant_after(from: Instant, samples: f64) -> Instant {
-    from.after(samples).unwrap_or(from)
-}
 
 /// The settings that an envelope takes (MATH §17), and the engine's rate.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -211,54 +163,29 @@ impl Law {
             }
         }
     }
+}
 
-    /// The progress at which an attack passes its knee before it reaches its
-    /// target (MATH §4.3), as [`attack_progress`] gives it, the progress at
-    /// which [`climb`] takes its law from the knee on; none for a fall, a still
-    /// level, or an attack from the knee or above, or that reaches its target
-    /// no later.
-    fn knee(self) -> Option<f64> {
-        match self {
-            Self::Rise { from, to, offset } if from + offset < KNEE && KNEE < to + offset => {
-                let knee = attack_progress(finite(from + offset), KNEE);
-                self.arrival().is_some_and(|arrival| knee < arrival).then_some(knee)
-            }
-            Self::Still(_) | Self::Fall { .. } | Self::Rise { .. } => None,
-        }
-    }
-
-    /// The level after a progress of 0 or more, as [`Law::level`] gives it,
-    /// with its slope and curvature in the progress on a side of it (MATH
-    /// §10.2): a fall's −1 and 0 before its arrival and 0 and 0 from there on;
-    /// an attack's before its arrival by its law below its knee
-    /// ([`attack_slopes_below`]) up to it and 1 and 0 from there on, and 0 and
-    /// 0 from its arrival on; a still level's 0 and 0. The arrival and the knee
-    /// are decided by the progress against the law's own ([`Law::arrival`],
-    /// [`Law::knee`]): just before one, the law that leads to it, and just
-    /// after, the one that follows it.
-    fn jet(self, progress: f64, side: Side) -> Option<(f64, f64, f64)> {
-        let level = self.level(progress)?;
-        let reached = |corner: f64| match side {
-            Side::Before => progress > corner,
-            Side::After => progress >= corner,
-        };
-        if self.arrival().is_some_and(reached) {
-            return Some((level, 0.0, 0.0));
-        }
-        Some(match self {
-            Self::Still(_) => (level, 0.0, 0.0),
-            Self::Fall { .. } => (level, -1.0, 0.0),
-            Self::Rise { from, offset, .. } => {
-                let start = finite(from + offset);
-                if start < KNEE && !reached(attack_progress(start, KNEE)) {
-                    let (slope, curvature) = attack_slopes_below(finite(level + offset));
-                    (level, slope, curvature)
-                } else {
-                    (level, 1.0, 0.0)
-                }
-            }
-        })
-    }
+/// How the envelope's own part of the level, T less the offset, goes with its progress Φ up to
+/// its next change of form (MATH §4.2, §4.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Going {
+    /// It holds still, silent where it is none.
+    Still(Option<f64>),
+    /// A line, `level` where Φ is 0: down as Φ goes up in a fall, and up with it in an attack from
+    /// its knee on.
+    Line {
+        /// Its value at Φ = 0.
+        level: f64,
+        /// Whether it goes up.
+        up: bool,
+    },
+    /// An attack below its knee: `top` less `distance`·2^(−Φ/(256 ln 2)).
+    Curve {
+        /// What it goes toward.
+        top: f64,
+        /// How far below that it lies at Φ = 0.
+        distance: f64,
+    },
 }
 
 /// A piece of law: a law from an instant on, at a speed.
@@ -412,8 +339,7 @@ impl Envelope {
     }
 
     /// T at an instant at or after its piece's start, at the offset O there; none
-    /// where it is silent, at −∞ (MATH §4.6). An operator whose T lies below
-    /// [`super::end_level`]'s level has gain 0 besides.
+    /// where it is silent, at −∞ (MATH §4.6).
     #[must_use]
     pub fn level(&self, at: Instant, offset: f64) -> Option<f64> {
         self.value(self.progress(at), offset)
@@ -426,98 +352,107 @@ impl Envelope {
         same(self.piece.key, key)
     }
 
-    /// Whether its level holds still from an instant on until its segment ends:
-    /// its law still, or at its target since a sample before.
-    pub(crate) fn holds_still(&self, at: Instant) -> bool {
-        let before = self.progress(at) - self.piece.step;
-        matches!(self.piece.law, Law::Still(_)) || self.piece.law.arrival().is_some_and(|arrival| arrival < before)
-    }
-
     /// Its progress a sample, which holds still while the rates' key does.
-    pub(crate) const fn step(&self) -> f64 {
+    #[must_use]
+    pub const fn step(&self) -> f64 {
         self.piece.step
     }
 
-    /// Its level after a progress of its piece of law, at an offset O, none where it is
-    /// silent.
-    pub(crate) fn level_after(&self, progress: f64, offset: f64) -> Option<f64> {
-        self.value(progress, offset)
+    /// Whether its progress at an instant has come to another, within what the progress rounds by
+    /// and what it makes in the least distance of two places in a quantum.
+    fn has_come(&self, progress: f64, goal: f64) -> bool {
+        const ROUNDING: f64 = 8.0 * f64::EPSILON;
+        goal - progress <= self.piece.step.mul_add(Quantum::GRAIN, ROUNDING * goal.abs())
     }
 
-    /// It at an instant after a way from another along which the rates' key moved and
-    /// neither a corner of its speed nor one of its own lies: its progress over the way,
-    /// and the key at the way's end with the progress a sample there.
-    pub(crate) fn after(mut self, (from, to): (Instant, Instant), progress: f64, (key, step): (f64, f64)) -> Self {
-        self.freeze(from);
-        self.add(progress);
-        (self.piece.start, self.piece.key, self.piece.step) = (to, key, step);
-        self
-    }
-
-    /// The last engine sample after an instant's up to which no segment of it ends
-    /// and its level meets no corner, neither its target, its knee nor the end
-    /// level, given with the offset O, both holding still, where the operator is
-    /// not silent, its progress a sample a step at the most: a sample early, and the
-    /// instant's own where a corner lies within a sample before it or two after it, so
-    /// that no rounding of the progress or of the instant decides.
-    pub(crate) fn even_until(&self, at: Instant, step: f64, cut: Option<(f64, f64)>) -> u64 {
-        if step <= 0.0 {
-            return u64::MAX;
-        }
-        let now = self.progress(at);
-        let crossing = cut.and_then(|(offset, end)| {
-            let end = finite(end - offset);
-            match self.piece.law {
-                Law::Fall { from, to } if from >= end && to.is_none_or(|to| to <= end) => Some(finite(from - end)),
-                Law::Rise { from, to, offset } if from <= end && end <= to => {
-                    let [start, level] = [from, end].map(|level| finite(level + offset));
-                    Some(attack_progress_over(start, level, finite(end - from)))
-                }
-                Law::Still(_) | Law::Fall { .. } | Law::Rise { .. } => None,
-            }
-        });
+    /// How its level goes on from an instant, its progress there and the progress at which that
+    /// next changes its form or its segment ends, none where neither comes.
+    #[must_use]
+    pub fn going(&self, at: Instant) -> (Going, f64, Option<f64>) {
+        let progress = self.progress(at);
         let law = self.piece.law;
-        [self.piece.end, law.arrival(), law.knee(), crossing]
-            .into_iter()
-            .flatten()
-            .filter(|&corner| corner >= now - step)
-            .map(|corner| floor_count((corner - now) / step - 1.0))
-            .min()
-            .map_or(u64::MAX, |samples| at.sample().saturating_add(samples))
+        // What is still to come of the changes of form.
+        let mut next = self.piece.end.filter(|&end| !self.has_come(progress, end));
+        let arrival = law.arrival();
+        let going = if arrival.is_some_and(|arrival| self.has_come(progress, arrival)) {
+            Going::Still(law.settled(f64::INFINITY))
+        } else {
+            if let Some(arrival) = arrival {
+                next = Some(next.map_or(arrival, |next| next.at_most(arrival)));
+            }
+            match law {
+                Law::Still(level) => Going::Still(level),
+                Law::Fall { from, .. } => Going::Line { level: from, up: false },
+                Law::Rise { from, offset, .. } => {
+                    let start = finite(from + offset);
+                    let knee = attack_progress(start, KNEE);
+                    if start >= KNEE {
+                        Going::Line { level: from, up: true }
+                    } else if self.has_come(progress, knee) {
+                        Going::Line {
+                            level: finite(finite(KNEE - offset) - knee),
+                            up: true,
+                        }
+                    } else {
+                        next = next.map(|next| next.at_most(knee));
+                        Going::Curve {
+                            top: finite(ASYMPTOTE - offset),
+                            distance: finite(ASYMPTOTE - start),
+                        }
+                    }
+                }
+            }
+        };
+        (going, progress, next)
     }
 
-    /// T at an instant at or after its piece's start, at the offset O there, as
-    /// [`Envelope::level`] gives it, with its slope and curvature in time on
-    /// the side after the instant (MATH §10.2): its law's in the progress
-    /// times its step and the step's square, the step holding still over its
-    /// piece; none where it is silent.
-    #[must_use]
-    pub fn jet(&self, at: Instant, offset: f64) -> Option<Jet> {
-        self.jet_by(self.progress(at), offset, Side::After, (self.piece.step, 0.0))
-    }
-
-    /// T at an instant at or after its piece's start, at the offset O there, as
-    /// [`Envelope::level`] gives it, with its slope and curvature in time on
-    /// the side after the instant, or where `before` is set on the side before
-    /// it, at the speed of the rates' key there on that side, the key and its
-    /// slope in keys a sample given (MATH §4.7, §10.2): its law's slope and
-    /// curvature in the progress, as [`Envelope::jet`] takes them on either
-    /// side, times the progress a sample at the key and its square, and the
-    /// law's slope times that progress's own slope in time beside the curvature
-    /// ([`Rates::step_jet`]), its stage's rates and the settings given; none
-    /// where it is silent. A corner of its law at the instant itself, which
-    /// [`Envelope::run_with_corners`] finds, is taken on the side after it on
-    /// both.
-    #[must_use]
-    pub fn jet_moving(
-        &self,
-        (at, offset): (Instant, f64),
+    /// Ends its segment at an instant at which its progress has come to the segment's end, and
+    /// starts what follows, as [`Envelope::next`] does at [`Envelope::end`]; false, and nothing
+    /// done, where it has not, or where the envelope holds.
+    pub fn pass(
+        &mut self,
+        at: Instant,
         parameters: &Parameters,
         settings: &Settings,
-        (key, slope, before): (f64, f64, bool),
-    ) -> Option<Jet> {
-        let speed = self.rates(parameters, settings).step_jet(key, slope, before);
-        self.jet_by(self.progress(at), offset, Side::After, speed)
+        key: f64,
+        offset: impl FnOnce() -> f64,
+    ) -> bool {
+        let over = self.piece.end.is_some_and(|end| self.has_come(self.progress(at), end));
+        over && self.finish(at, parameters, settings, key, offset())
+    }
+
+    /// The rate R of its stage and its rate scaling KRS, by which its speed follows the rates'
+    /// key ([`super::Band`]).
+    #[must_use]
+    pub fn paces(&self, parameters: &Parameters) -> (f64, f64) {
+        let index = match self.stage {
+            Stage::Segment(segment) => usize::from(segment),
+            Stage::Held => 2,
+            Stage::Resting => 3,
+        };
+        (parameters.rates[index], parameters.rate_scaling)
+    }
+
+    /// Goes on from an instant at the speed of a key of the rates, its progress there kept.
+    pub fn rekey(&mut self, at: Instant, key: f64, parameters: &Parameters, settings: &Settings) {
+        if !self.runs_at(key) {
+            self.freeze(at);
+            self.settle(at, key, parameters, settings);
+        }
+    }
+
+    /// Its progress over a stretch of time from an instant to another, along which the rates' key
+    /// moved: from there on it goes on at the key at its end.
+    pub fn carry(
+        &mut self,
+        (from, to): (Instant, Instant),
+        progress: f64,
+        key: f64,
+        (parameters, settings): (&Parameters, &Settings),
+    ) {
+        self.freeze(from);
+        self.add(progress);
+        self.settle(to, key, parameters, settings);
     }
 
     /// T at a progress of its piece of law, at an offset O; none where it is
@@ -525,20 +460,6 @@ impl Envelope {
     fn value(&self, progress: f64, offset: f64) -> Option<f64> {
         let level = self.piece.law.level(progress)?;
         Some(finite(level + offset))
-    }
-
-    /// T's jet at a progress of its piece of law on a side of it, at the offset
-    /// O there, at a speed, its progress a sample, and that speed's slope in
-    /// time (MATH §10.2): its law's slope in the progress on that side times
-    /// the speed, and the law's curvature times the speed's square beside its
-    /// slope times the speed's ([`Law::jet`]); none where it is silent.
-    fn jet_by(&self, progress: f64, offset: f64, side: Side, (speed, quickening): (f64, f64)) -> Option<Jet> {
-        let (level, rising, bending) = self.piece.law.jet(progress, side)?;
-        Some(Jet {
-            value: finite(level + offset),
-            slope: finite(rising * speed),
-            curvature: finite(finite(bending * finite(speed * speed)) + finite(rising * quickening)),
-        })
     }
 
     /// The instant at which its segment ends, where the DX7's level has reached
@@ -560,88 +481,32 @@ impl Envelope {
     /// level that the segment's law gives at its end's progress; after segment
     /// 2 the hold at L3, and after segment 3 the rest at L4, in each of which
     /// the level goes on by the segment's law, or holds its target once it has
-    /// reached it. Nothing where it holds; else the end, T on either side of it.
-    pub fn next(&mut self, parameters: &Parameters, settings: &Settings, key: f64, offset: f64) -> Option<End> {
-        let at = self.end()?;
-        self.finish(at, parameters, settings, key, offset)
-    }
-
-    /// Its closed form over a sample from an instant to another, at a key that
-    /// holds still there at the key of its speed, as [`Envelope::run`] takes it:
-    /// each segment that ends by then ends, [`ENDS`] at most, `ends` taking each
-    /// end in their order; and where `finder` is given, it finds the corners of
-    /// the level on the way ([`Finder::pass`], [`Finder::end`]).
-    fn closed(
-        &mut self,
-        (from, to): (Instant, Instant),
-        key: f64,
-        (parameters, settings): (&Parameters, &Settings),
-        offset: &impl Fn(Instant) -> Option<f64>,
-        ends: &mut impl FnMut(End),
-        mut finder: Option<&mut Finder<'_>>,
-    ) {
-        let reached = |envelope: &Self, at| Reached {
-            at,
-            progress: envelope.progress(at),
-        };
-        let mut left = reached(self, from);
-        for _ in 0..ENDS {
-            let Some(at) = self.end().filter(|end| *end <= to) else {
-                break;
-            };
-            let Some(finder) = finder.as_deref_mut() else {
-                if let Some(end) = self.next(parameters, settings, key, offset(at).unwrap_or(SILENT)) {
-                    ends(end);
-                }
-                continue;
-            };
-            let progress = self.piece.end.unwrap_or(left.progress);
-            finder.pass(self, &Course::Even, (left, Reached { at, progress }), offset);
-            let speed = (self.piece.step, 0.0);
-            let after = |envelope: &Self| (envelope.piece.step, 0.0);
-            if let Some((end, made)) = finder.end(self, at, (parameters, settings, key), (speed, after), offset) {
-                left = Reached { at, progress: made };
-                ends(end);
-            }
-        }
-        if let Some(finder) = finder {
-            finder.pass(self, &Course::Even, (left, reached(self, to)), offset);
-        }
+    /// reached it. False, and nothing done, where it holds.
+    pub fn next(&mut self, parameters: &Parameters, settings: &Settings, key: f64, offset: f64) -> bool {
+        self.end()
+            .is_some_and(|at| self.finish(at, parameters, settings, key, offset))
     }
 
     /// Ends its segment at an instant at which its progress reaches the
     /// segment's end, and starts what follows there, as [`Envelope::next`]
-    /// does at [`Envelope::end`]: the end, T on either side of it, none where
-    /// it holds.
-    fn finish(
-        &mut self,
-        at: Instant,
-        parameters: &Parameters,
-        settings: &Settings,
-        key: f64,
-        offset: f64,
-    ) -> Option<End> {
-        let progress = self.piece.end?;
-        let level = self.value(progress, offset);
-        let after = match self.stage {
+    /// does at [`Envelope::end`]; false where it holds.
+    fn finish(&mut self, at: Instant, parameters: &Parameters, settings: &Settings, key: f64, offset: f64) -> bool {
+        let Some(progress) = self.piece.end else {
+            return false;
+        };
+        match self.stage {
             Stage::Segment(segment @ 0..=1) => {
                 self.begin(segment + 1, at, progress, parameters, settings, key, offset);
-                self.level(at, offset)
             }
             Stage::Segment(segment) => {
                 self.stage = if segment == 2 { Stage::Held } else { Stage::Resting };
                 self.piece.law = self.piece.law.onward(progress);
                 self.piece.end = None;
                 self.anchored = at;
-                self.value(progress, offset)
             }
-            Stage::Held | Stage::Resting => return None,
-        };
-        Some(End {
-            at,
-            before: level,
-            after,
-        })
+            Stage::Held | Stage::Resting => return false,
+        }
+        true
     }
 
     /// A key-on at an instant, at the key of the rates and the offset O there
@@ -676,24 +541,6 @@ impl Envelope {
         self.anchor(at, level, parameters, settings, key);
     }
 
-    /// The rates of its stage (MATH §4.1): the rate R of its segment, R3 while
-    /// it holds and R4 while it rests, and the operator's rate scaling, with
-    /// the settings.
-    pub(crate) fn rates(&self, parameters: &Parameters, settings: &Settings) -> Rates {
-        let index = match self.stage {
-            Stage::Segment(segment) => usize::from(segment),
-            Stage::Held => 2,
-            Stage::Resting => 3,
-        };
-        Rates {
-            rate: parameters.rates[index],
-            sensitivity: parameters.rate_scaling,
-            clock_hz: settings.clock_hz,
-            law: settings.rate_law,
-            sample_rate: settings.sample_rate,
-        }
-    }
-
     /// Takes its piece's progress at an instant into its base, from which it
     /// counts at no step: the progress that a sample on which the rates' key
     /// moves adds to.
@@ -723,240 +570,11 @@ impl Envelope {
     /// Its closed form from an instant on at the speed of a key, which a sample
     /// where the key holds still there takes on.
     fn settle(&mut self, at: Instant, key: f64, parameters: &Parameters, settings: &Settings) {
-        let rates = self.rates(parameters, settings);
+        let (r, sensitivity) = self.paces(parameters);
+        let rho = speed(rate(r, sensitivity, key), settings.clock_hz, settings.rate_law);
         self.piece.start = at;
         self.piece.key = key;
-        self.piece.step = rates.step(key);
-    }
-
-    /// The progress left in its segment from its base, none where it holds.
-    fn remaining(&self) -> Option<f64> {
-        self.piece.end.map(|end| finite(end - self.made()).at_least(0.0))
-    }
-
-    /// Runs it over the sample that runs one engine sample from an instant
-    /// (MATH §4.7), at the rates' key over that sample, `keys`, and the offset
-    /// O that a segment starting at an instant within it takes, calling `ends`
-    /// with the instant of each segment that ends within the sample, in their
-    /// order, once the sample is done, with T on either side of it ([`End`]).
-    /// Over keys walked for a span of a sample, shorter than 1
-    /// ([`Keys::span`]), it runs over that span alone, as the relaxation takes
-    /// g within a sample (MATH §9.6).
-    ///
-    /// Where the key holds still over the sample at the key that its piece's
-    /// speed was taken at, its closed form goes on, each segment ending at
-    /// [`Envelope::end`]. Elsewhere each piece of the key gives its progress
-    /// (`super::progress::advance`), which a two-sum adds to the piece's base,
-    /// and a segment whose progress reaches its end within a piece ends at
-    /// that instant, where the next starts and the piece goes on at its
-    /// rates; at the sample's end the closed form takes over from there at the
-    /// key's speed there. A sample past the budget of `osc.max_pieces` takes
-    /// instead the 3-point rule on that many equal parts of the sample, ρ at its
-    /// instants, a segment that ends within a part ending where its progress,
-    /// taken as even across the part, reaches its end.
-    pub fn run(
-        &mut self,
-        from: Instant,
-        keys: &Keys,
-        parameters: &Parameters,
-        settings: &Settings,
-        offset: impl Fn(Instant) -> f64,
-        mut ends: impl FnMut(End),
-    ) {
-        let offset = |at| Some(offset(at));
-        self.over((from, keys), (parameters, settings), &offset, &mut ends, None);
-    }
-
-    /// Runs it over a sample as [`Envelope::run`] says, and where `finder` is
-    /// given, finds the corners of its level on the way
-    /// ([`Envelope::run_with_corners`]), which leaves what it runs as it is. Whether it has gone over all of the sample so: false where it
-    /// takes the fallback, which finds none.
-    fn over(
-        &mut self,
-        (from, keys): (Instant, &Keys),
-        (parameters, settings): (&Parameters, &Settings),
-        offset: &impl Fn(Instant) -> Option<f64>,
-        ends: &mut impl FnMut(End),
-        finder: Option<&mut Finder<'_>>,
-    ) -> bool {
-        let to = instant_after(from, keys.length());
-        if let Some(key) = keys.still()
-            && finite(key - self.piece.key) == 0.0
-        {
-            self.closed((from, to), key, (parameters, settings), offset, ends, finder);
-            return true;
-        }
-        let saved = *self;
-        let mut found = [None; ENDS];
-        let driven = self.drive(from, keys, (parameters, settings), offset, &mut found, finder);
-        if !driven {
-            *self = saved;
-            found = [None; ENDS];
-            self.fallback(from, keys, parameters, settings, offset, &mut found);
-        }
-        for end in found.into_iter().flatten() {
-            ends(end);
-        }
-        driven
-    }
-
-    /// The driven walk over a sample's pieces of the key, within the budget;
-    /// false where the key's own walk ran out of it or this one does. Where
-    /// `finder` is given, it finds the corners of the level on the way, on each
-    /// stretch that the walk takes ([`Finder::stretch`]), the last of a piece or
-    /// of a segment once its progress is in the base, whose sum there is the
-    /// one that the next piece or the next sample starts from, and at each end
-    /// ([`Finder::end`]).
-    fn drive(
-        &mut self,
-        from: Instant,
-        keys: &Keys,
-        (parameters, settings): (&Parameters, &Settings),
-        offset: &impl Fn(Instant) -> Option<f64>,
-        found: &mut [Option<End>; ENDS],
-        mut finder: Option<&mut Finder<'_>>,
-    ) -> bool {
-        let Some(pieces) = keys.pieces() else {
-            return false;
-        };
-        self.freeze(from);
-        let mut budget = Budget::of(keys.limit());
-        let mut count = 0;
-        let mut last = self.piece.key;
-        for (index, piece) in pieces.iter().enumerate() {
-            let (mut key, mut start, mut length) = (piece.key, piece.start, piece.length);
-            loop {
-                let rates = self.rates(parameters, settings);
-                let (left, made) = (self.remaining(), self.made());
-                let mut held = None;
-                let reach = match finder.as_deref_mut() {
-                    None => advance(&rates, &key, length, left, &mut budget),
-                    Some(finder) => {
-                        let envelope = &*self;
-                        advance_by(&rates, &key, length, left, &mut budget, &mut |stretch| {
-                            if let Some(before) = held.replace(*stretch) {
-                                finder.stretch(envelope, (from, start, made), &before, None, offset);
-                            }
-                        })
-                    }
-                };
-                match reach {
-                    None => return false,
-                    Some(Reach::Beyond(progress)) => {
-                        self.add(progress);
-                        if let (Some(finder), Some(stretch)) = (finder.as_deref_mut(), held) {
-                            let end = pieces.get(index + 1).map_or(keys.length(), |next| next.start);
-                            let to = Reached {
-                                at: instant_after(from, end),
-                                progress: self.made(),
-                            };
-                            finder.stretch(self, (from, start, made), &stretch, Some(to), offset);
-                        }
-                        last = key.at(length);
-                        break;
-                    }
-                    Some(Reach::Within(samples)) => {
-                        if count >= ENDS {
-                            return false;
-                        }
-                        let at = instant_after(from, start + samples);
-                        let reached = key.at(samples);
-                        // The progress to the end, which a hold or the rest
-                        // after it goes on from by the same law.
-                        self.add(left.unwrap_or(0.0));
-                        found[count] = if let (Some(finder), Some(stretch)) = (finder.as_deref_mut(), held) {
-                            let progress = self.piece.end.unwrap_or(made);
-                            let to = Reached { at, progress };
-                            finder.stretch(self, (from, start, made), &stretch, Some(to), offset);
-                            let (speed, (_, slope)) = (stretch.step(samples), stretch.key_at(samples));
-                            let after = |envelope: &Self| {
-                                let rates = envelope.rates(parameters, settings);
-                                rates.step_jet(reached, slope, false)
-                            };
-                            finder
-                                .end(self, at, (parameters, settings, reached), (speed, after), offset)
-                                .map(|(end, _)| end)
-                        } else {
-                            self.finish(at, parameters, settings, reached, offset(at).unwrap_or(SILENT))
-                        };
-                        self.freeze(at);
-                        count += 1;
-                        key = key.later(samples);
-                        start += samples;
-                        length -= samples;
-                    }
-                }
-            }
-        }
-        self.settle(instant_after(from, keys.length()), last, parameters, settings);
-        true
-    }
-
-    /// The fallback past the budget: the 3-point rule on `osc.max_pieces` equal parts
-    /// of the sample, the rates' key at its instants from the sample's pieces
-    /// or, past their budget, as the key's own fallback took it.
-    fn fallback(
-        &mut self,
-        from: Instant,
-        keys: &Keys,
-        parameters: &Parameters,
-        settings: &Settings,
-        offset: &impl Fn(Instant) -> Option<f64>,
-        found: &mut [Option<End>; ENDS],
-    ) {
-        self.freeze(from);
-        let (count, span) = (keys.limit(), keys.length());
-        let boundary = |index: u64| {
-            if index >= count {
-                span
-            } else {
-                span * count_f64(index) / count_f64(count)
-            }
-        };
-        let held = self.piece.key;
-        let key_at = |index: u64, node: usize, samples: f64| match keys.pieces() {
-            Some(pieces) => pieces
-                .iter()
-                .find(|piece| samples < piece.start + piece.length)
-                .or(pieces.last())
-                .map_or(held, |piece| piece.key.at(samples - piece.start)),
-            None => keys
-                .nodes()
-                .get(usize::try_from(index).unwrap_or(usize::MAX))
-                .map_or(held, |nodes| nodes[node]),
-        };
-        let mut ended = 0;
-        let mut last = held;
-        for index in 0..count {
-            let start = boundary(index);
-            let length = boundary(index + 1) - start;
-            let instants = gauss_instants(Rule::THREE, length);
-            let at_nodes = [0, 1, 2].map(|node| key_at(index, node, start + instants[node]));
-            let mut taken = 0.0;
-            loop {
-                let rates = self.rates(parameters, settings);
-                let [first, middle, end] = at_nodes.map(|key| rates.step(key));
-                let whole = finite(length * Rule::THREE.sum(&[first, middle, end]));
-                let rest = finite(whole * (1.0 - taken));
-                match self.remaining() {
-                    Some(left) if left <= rest && whole > 0.0 && ended < ENDS => {
-                        taken = (taken + left / whole).at_most(1.0);
-                        let at = instant_after(from, start + taken * length);
-                        self.add(left);
-                        let offset = offset(at).unwrap_or(SILENT);
-                        found[ended] = self.finish(at, parameters, settings, at_nodes[1], offset);
-                        self.freeze(at);
-                        ended += 1;
-                    }
-                    _ => {
-                        self.add(rest);
-                        break;
-                    }
-                }
-            }
-            last = at_nodes[2];
-        }
-        self.settle(instant_after(from, span), last, parameters, settings);
+        self.piece.step = finite(rho / settings.sample_rate);
     }
 
     /// Starts a segment at an instant from the level at a progress of its piece of law, at
@@ -1028,14 +646,14 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
     use super::{Envelope, Parameters, Settings};
-    use crate::eg::RateLaw;
+    use crate::eg::{RateLaw, rate, speed};
     use crate::time::Instant;
 
-    /// A way along a moving key adds its progress to what the envelope had made by the
-    /// way's start, whenever its piece of law began, and leaves it on its way at the key
-    /// and the progress a sample of the way's end.
+    /// A stretch of time along a moving key adds its progress to what the envelope had made by
+    /// its start, whenever its piece of law began, and leaves it on its way at the speed of the key
+    /// at the stretch's end.
     #[test]
-    fn a_way_goes_on_from_what_the_envelope_had_made() {
+    fn an_envelope_goes_on_from_what_a_moving_key_made() {
         let settings = Settings {
             sample_rate: 48_000.0,
             clock_hz: 49_096.0,
@@ -1053,16 +671,19 @@ mod tests {
         envelope.key_on(struck, &parameters, &settings, 60.0, 0.0);
         let made = envelope.progress(from);
         assert!(made > 0.0);
-        let way = envelope.after((from, to), 0.75, (61.5, 0.25));
+        envelope.carry((from, to), 0.75, 80.0, (&parameters, &settings));
+        // The speed at the key that it is left at, and not at the one before.
+        let step = speed(rate(40.0, 3.0, 80.0), 49_096.0, RateLaw::Dx7) / 48_000.0;
+        assert!((envelope.step() - step).abs() <= 2.0 * f64::EPSILON * step);
+        assert!(step > speed(rate(40.0, 3.0, 60.0), 49_096.0, RateLaw::Dx7) / 48_000.0);
         // Each sum of three numbers rounds at most thrice.
-        for (at, more) in [(to, 0.75), (later, 2.75)] {
-            let progress = way.progress(at);
+        for (at, more) in [(to, 0.75), (later, 8.0f64.mul_add(step, 0.75))] {
+            let progress = envelope.progress(at);
             assert!(
                 (progress - (made + more)).abs() <= 2.0 * f64::EPSILON * progress,
                 "{progress} against {made} + {more}"
             );
         }
-        assert!(way.runs_at(61.5) && !way.runs_at(60.0));
-        assert!((way.step() - 0.25).abs() <= 0.0);
+        assert!(envelope.runs_at(80.0) && !envelope.runs_at(60.0));
     }
 }

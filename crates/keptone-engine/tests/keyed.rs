@@ -10,9 +10,8 @@
 //! (`tuning.modulation = keys`, docs/MATH.md §2.1): the pitch of an operator in the ratio
 //! mode and of one in the fixed mode, and their phases since the note's start, against
 //! their exact values, which `scripts/keyed_references.py` computed with mpmath
-//! (`tests/data/keyed.txt`), by an engine whose steady stretches take many samples at once
-//! and by one that walks each sample; and the pitches of the same notes in a mono part, to
-//! which a legato glides.
+//! (`tests/data/keyed.txt`); and the pitches of the same notes in a mono part, to which a
+//! legato glides.
 
 mod common;
 
@@ -68,12 +67,11 @@ fn value<const MAX: u8>(value: f64) -> Parameter<MAX> {
     Parameter::new(value).expect("a finite value")
 }
 
-/// How a note of the file is played: by a poly part, its steady stretches at once or each
-/// sample walked, or by a mono part's legato, whose phases go on from the key before.
+/// How a note of the file is played: by a poly part, or by a mono part's legato, whose phases
+/// go on from the key before.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Playing {
-    Steady,
-    Walked,
+    Poly,
     Mono,
 }
 
@@ -95,8 +93,6 @@ impl Scenario {
         let [rate, glide] = [4, 5].map(|at| number(fields[at]));
         let mut settings = Settings::new();
         for (name, value) in [
-            ("engine.oversampling", Value::Integer(1)),
-            ("feedback.series_beta_max", Value::Number(0.0)),
             ("tuning.modulation", Value::Choice(1)),
             ("control.glide_s", Value::Number(glide)),
         ] {
@@ -168,18 +164,21 @@ impl Scenario {
     fn worst(&mut self, playing: Playing, label: &str) -> [f64; 2] {
         let mono = playing == Playing::Mono;
         let mut engine = self.engines[usize::from(mono)].clone();
-        if playing == Playing::Walked {
-            engine.walk();
-        }
         // The second key's in a poly part.
         let slot = usize::from(!mono);
         self.events.sort_by_key(|&(at, _)| at);
         let mut host = Host::tuned(vec![self.tuning.clone()]);
         let mut worst = [0.0_f64; 2];
         for (sample, values) in &self.checks {
-            let count = sample + 1 - engine.sample();
+            // Through the sample, or up to it where it is the last of its quantum, with which the
+            // voices go on to the quantum's end.
+            let last = sample % 16 == 15;
+            if last && self.events.iter().any(|(at, _)| at == sample) {
+                continue;
+            }
+            let count = sample + u64::from(!last) - engine.sample();
             host.render(&mut engine, (&self.events, &[]), &mut [], count);
-            let voice = engine.voice(0, slot).expect("the note's slot");
+            let voice = engine.voice_at(0, slot, Instant::at(*sample)).expect("the note's slot");
             let context = engine.context_of(0, slot).expect("its part");
             for (k, values) in values.chunks(5).enumerate() {
                 let probe = voice.probe(k, Instant::at(*sample), &context).expect("the note");
@@ -292,7 +291,7 @@ fn a_note_through_the_keys_of_a_tuning_has_its_exact_phase() {
             scenarios.last_mut().expect("a note first").take(&fields);
         }
     }
-    for playing in [Playing::Steady, Playing::Walked, Playing::Mono] {
+    for playing in [Playing::Poly, Playing::Mono] {
         let mut worst = [0.0_f64; 2];
         for (place, scenario) in scenarios.iter_mut().enumerate() {
             let seen = scenario.worst(playing, &format!("note {place}, {playing:?}"));

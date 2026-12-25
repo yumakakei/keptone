@@ -18,12 +18,125 @@
 //! twelfth of an octave wherever it lies, the two forms of `tuning.modulation` are one
 //! (§2.1), and nothing here is taken.
 
-use keptone_math::MinMax;
+use core::f64::consts::{LN_2, LOG2_E};
+
+use keptone_math::{MinMax, exp2, exp2m1, log2};
 
 use crate::binary64::finite;
 use crate::configuration::Modulation;
-use crate::eg::progress::{Key, crossing};
 use crate::tuning::{Place, Ramp, Tuning};
+
+/// The most steps of the search for where a glide reaches a key.
+const SEARCH: u32 = 1100;
+
+/// The way of a note's key from an instant on, τ the samples since: k + bτ + G(τ), G a glide's
+/// offset from its target in keys, d + (d + q·sgn d)·(e^(−ρτ) − 1) from its offset d at the start,
+/// as a glide in keys moves (MATH §7.3), up to its arrival.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Key {
+    /// k, the key at the start without the glide's offset.
+    pub value: f64,
+    /// b, in keys a sample.
+    pub slope: f64,
+    /// d, the glide's offset in keys at the start; 0 where there is no glide.
+    pub glide: f64,
+    /// ρ = 4κ/fₑ, the rate of the glide's law a sample.
+    pub rate: f64,
+}
+
+impl Key {
+    /// q, by how many keys a glide's asymptote lies beyond its target, a quarter of an octave of
+    /// 12-TET's.
+    pub const BEYOND: f64 = 3.0;
+
+    /// A key that holds still.
+    pub const fn still(key: f64) -> Self {
+        Self {
+            value: key,
+            slope: 0.0,
+            glide: 0.0,
+            rate: 0.0,
+        }
+    }
+
+    /// Whether a glide moves it.
+    fn glides(&self) -> bool {
+        self.glide != 0.0 && self.rate > 0.0
+    }
+
+    /// The glide's amplitude d + q·sgn d, its distance from the glide's asymptote.
+    fn amplitude(&self) -> f64 {
+        finite(self.glide + Self::BEYOND.copysign(self.glide))
+    }
+
+    /// The key after so many samples: k + bτ within u of itself, the glide's offset within
+    /// 4.35u(|d| + q) as a glide's is (`crate::portamento`), and the sum within u of itself.
+    fn at(&self, samples: f64) -> f64 {
+        let line = self.slope.mul_add(samples, self.value);
+        if self.glide == 0.0 {
+            return line;
+        }
+        let from = self.glide.abs();
+        let falling = exp2m1(-(self.rate * samples) * LOG2_E);
+        let offset = (from + Self::BEYOND).mul_add(falling, from).at_least(0.0);
+        finite(line + offset.copysign(self.glide))
+    }
+
+    /// The instant before one at which its slope b − ρg·e^(−ρτ) vanishes and it turns, g the
+    /// glide's amplitude: e^(−ρτ) = b/(ρg), which only a slope and a glide of one sign reach, b
+    /// below ρg; none elsewhere.
+    fn turn(&self, length: f64) -> Option<f64> {
+        if !self.glides() {
+            return None;
+        }
+        let ratio = self.slope / finite(self.rate * self.amplitude());
+        if !(ratio > 0.0 && ratio < 1.0) {
+            return None;
+        }
+        let samples = -log2(ratio) * LN_2 / self.rate;
+        (samples > 0.0 && samples < length).then_some(samples)
+    }
+
+    /// Its slope in keys a sample after so many samples.
+    fn derivative(&self, samples: f64) -> f64 {
+        if !self.glides() {
+            return self.slope;
+        }
+        let left = finite(self.amplitude() * exp2(-(self.rate * samples) * LOG2_E));
+        finite(self.slope - finite(self.rate * left))
+    }
+
+    /// The instant within [a, b] at which it reaches a key between its values there, going one way
+    /// on it: (K − k)/b where it is a line, and by Newton's iteration within the bracket [a, b]
+    /// where a glide moves it, bisecting where a step leaves the bracket, until that is one of
+    /// binary64's steps or the key there rounds to K.
+    fn crossing(&self, target: f64, a: f64, b: f64) -> f64 {
+        if !self.glides() {
+            return (finite(target - finite(self.value + self.glide)) / self.slope).clamp(a, b);
+        }
+        let rising = self.at(b) > self.at(a);
+        let (mut low, mut high) = (a, b);
+        let mut samples = f64::midpoint(a, b);
+        for _ in 0..SEARCH {
+            let error = self.at(samples) - target;
+            if error == 0.0 {
+                return samples;
+            }
+            if (error < 0.0) == rising {
+                low = samples;
+            } else {
+                high = samples;
+            }
+            let middle = f64::midpoint(low, high);
+            if middle <= low || middle >= high {
+                break;
+            }
+            let next = samples - error / self.derivative(samples);
+            samples = if next > low && next < high { next } else { middle };
+        }
+        f64::midpoint(low, high)
+    }
+}
 
 /// A share of a key's magnitude, some 32u, within which it counts as having reached a whole
 /// one: the way there, whose instant and whose own terms round by as much, would otherwise
@@ -83,7 +196,7 @@ impl<'a> Through<'a> {
         let moves = offset != 0.0 || held != 0.0;
         let ratio = if moves {
             let way = Key {
-                key: finite(way.key + held),
+                value: finite(way.value + held),
                 glide: offset,
                 rate: if offset == 0.0 { 0.0 } else { rate },
                 ..way
@@ -142,13 +255,13 @@ pub(crate) struct Along {
 /// where it turns back or for so many samples at most.
 ///
 /// Its value is within the bounds of the line's and the place's pitches and some u of their
-/// magnitudes, its instants within those of [`crossing`] and of the key's turn, and the tuning
+/// magnitudes, its instants within those of [`Key::crossing`] and of the key's turn, and the tuning
 /// being continuous, what lies on their wrong side errs by the second order of that. Where it
 /// leaves the line does not depend on how many samples are asked for, so that a walk over a
 /// part of a span splits where the span's does.
 pub(crate) fn along(place: Place<'_>, way: &Key, (samples, length): (f64, f64)) -> Along {
     let on = |ramp: &Ramp, end: f64| {
-        let from = ramp.slope.mul_add(finite(way.key - ramp.key), ramp.pitch);
+        let from = ramp.slope.mul_add(finite(way.value - ramp.key), ramp.pitch);
         Along {
             value: finite(from - place.pitch()),
             slope: finite(ramp.slope * way.slope),
@@ -164,7 +277,7 @@ pub(crate) fn along(place: Place<'_>, way: &Key, (samples, length): (f64, f64)) 
     let turned = there.is_some() && turn.is_none();
     let (from, speed) = (way.at(0.0), if turned { way.slope } else { way.derivative(0.0) });
     let up = speed > 0.0 || (speed == 0.0 && way.slope > 0.0);
-    let slack = AT * (from.abs() + way.key.abs() + 2.0 * (way.glide.abs() + way.beyond));
+    let slack = AT * (from.abs() + way.value.abs() + 2.0 * (way.glide.abs() + Key::BEYOND));
     let mut whole = (if up { from + slack } else { from - slack }).floor();
     let tuning = place.tuning();
     let ramp_at = |whole: f64| tuning.map_or_else(|| Ramp::equal(place), |tuning: &Tuning| tuning.ramp(whole));
@@ -185,11 +298,11 @@ pub(crate) fn along(place: Place<'_>, way: &Key, (samples, length): (f64, f64)) 
 /// The samples to where a way that goes up or down reaches a key ahead of it before it turns
 /// back: of a line as its quotient gives it, none where it holds still, and with a glide
 /// between the last of 0, 1, 2, 4 … samples at which it has not passed the key and the next
-/// ([`crossing`]), none where that lies past so many.
+/// ([`Key::crossing`]), none where that lies past so many.
 fn reaches(way: &Key, key: f64, up: bool, (turn, length): (Option<f64>, f64)) -> Option<f64> {
     if way.glide == 0.0 || way.rate <= 0.0 {
         let moves = if up { way.slope > 0.0 } else { way.slope < 0.0 };
-        return moves.then(|| crossing(way, key, 0.0, f64::MAX));
+        return moves.then(|| way.crossing(key, 0.0, f64::MAX));
     }
     let passed = |samples: f64| {
         let at = way.at(samples);
@@ -203,5 +316,5 @@ fn reaches(way: &Key, key: f64, up: bool, (turn, length): (Option<f64>, f64)) ->
         }
         (before, after) = (after, (2.0 * after).at_most(last));
     }
-    Some(crossing(way, key, before, after))
+    Some(way.crossing(key, before, after))
 }

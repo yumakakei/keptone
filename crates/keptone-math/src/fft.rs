@@ -7,11 +7,10 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The discrete Fourier transform of N = 2ᵗ numbers (docs/MATH.md §12.6),
-//! yₖ = Σⱼ xⱼ e^(−2πijk/N), by radix-2 decimation in time: the spectra of the
-//! alias metric (§16.1), which the offline tools compute; and the first bins
-//! of a transform of any length, by Bluestein's chirp z-transform through it
-//! (§12.7), with a bound of their error: the spectra across rates (§16.2). It
-//! allocates, so the audio path never takes it.
+//! yₖ = Σⱼ xⱼ e^(−2πijk/N), by radix-2 decimation in time, and the first bins of
+//! a transform of any length, by Bluestein's chirp z-transform through it (§12.7),
+//! with a bound of their error: the spectra by which the offline tools tell how far
+//! two renders lie apart (§16). It allocates, so the audio path never takes it.
 
 use crate::minmax::MinMax;
 use crate::room;

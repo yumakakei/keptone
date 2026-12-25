@@ -84,7 +84,7 @@ pub struct Solution {
 /// bracket, which each step narrows, so that it ends at every input.
 /// β = 0, r = 0 and r = ±1/2 are solved exactly, without an iteration. For
 /// β > 1 the equation has more than one solution (MATH §9.3); the result is
-/// one of them, which §9.6 does not take. A non-finite input, or β < 0, gives
+/// one of them, which §9.5 never asks for. A non-finite input, or β < 0, gives
 /// NaN.
 #[must_use]
 pub fn solve(phase: f64, beta: f64) -> Solution {

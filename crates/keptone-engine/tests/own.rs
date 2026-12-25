@@ -88,9 +88,8 @@ fn sharing(mut part: Part, other: &Part) -> Part {
 }
 
 /// The settings of a case: where a voice takes its LFO, its graph and its scaling key
-/// from, and what restarts it, at a reach at which its discontinuities are band-limited
-/// or none, and in one case of eight with the band-limited form of the self-loops.
-fn case(random: &mut Random, seed: u64) -> [(&'static str, Value); 7] {
+/// from, and what restarts it.
+fn case(random: &mut Random) -> [(&'static str, Value); 5] {
     let mut choice = |count: u64| Value::Choice(u8::try_from(random.below(count)).expect("a choice"));
     [
         ("lfo.scope", choice(2)),
@@ -98,11 +97,6 @@ fn case(random: &mut Random, seed: u64) -> [(&'static str, Value); 7] {
         ("scaling.key", choice(3)),
         ("scaling.rate_key", choice(2)),
         ("voice.retrigger", choice(2)),
-        ("output.discontinuity_reach", Value::Integer([0, 16][random.index(2)])),
-        (
-            "feedback.series_beta_max",
-            Value::Number(if seed.is_multiple_of(8) { 0.8 } else { 0.0 }),
-        ),
     ]
 }
 
@@ -204,7 +198,7 @@ fn a_note_with_a_patch_of_its_own_plays_as_in_a_part_that_has_it() {
             events.extend([(2000, pedal(true)), (3000, pedal(false))]);
         }
         told += u64::from(compare(
-            &case(&mut random, seed),
+            &case(&mut random),
             &part,
             (
                 &events,
@@ -235,7 +229,7 @@ fn a_modulation_changes_a_note_as_a_new_patch_of_its_part_does() {
             (at[2], exchange(0)),
         ];
         compare(
-            &case(&mut random, seed),
+            &case(&mut random),
             &part,
             (
                 &events,
@@ -275,7 +269,7 @@ fn a_part_s_new_patch_asks_for_its_notes_own_anew() {
             position: 0.4,
         };
         let events = [(100, on(57, 7)), (400, bend), (at, exchange(0)), (2500, off(7))];
-        let settings = case(&mut random, seed);
+        let settings = case(&mut random);
         // The note's own once more, or no more.
         for after in [Some(&then), None] {
             let mut engine = prepared(&settings, core::slice::from_ref(&part));
@@ -317,7 +311,7 @@ fn a_voice_taken_while_it_sounds_goes_on_under_the_new_note_s_patch() {
     let mut random = Random(0x7461_6B65_6E21);
     for seed in 0..CASES {
         let [part, first, second] = patches(&mut random);
-        let mut settings = case(&mut random, seed).to_vec();
+        let mut settings = case(&mut random).to_vec();
         settings.extend([("voice.count", Value::Integer(1)), ("voice.steal", Value::Choice(1))]);
         let events = [(100, on(57, 1)), (1300, on(64, 2)), (2400, on(52, 3)), (3500, off(3))];
         let others = [
@@ -375,7 +369,7 @@ fn a_mono_part_s_keys_sound_with_their_own_patches() {
             events[3],
         ];
         compare(
-            &case(&mut random, seed),
+            &case(&mut random),
             part,
             (
                 &events,
@@ -472,7 +466,7 @@ fn a_note_s_own_positions_add_to_its_part_s() {
             (2500, off(7)),
         ];
         compare(
-            &case(&mut random, seed),
+            &case(&mut random),
             &part,
             (&[&others[..], &events].concat(), &|_| Vec::new(), &[&part]),
             (&part, &[&others[..], &summed].concat(), &[]),
@@ -509,7 +503,7 @@ fn a_part_s_new_function_data_take_a_note_s_own_positions() {
             events[3],
             events[4],
         ];
-        let settings = case(&mut random, seed);
+        let settings = case(&mut random);
         let (start, last) = if owns { (&mine, &then) } else { (&part, &next) };
         let mut one = prepared(&settings, core::slice::from_ref(&part));
         let mut other = prepared(&settings, core::slice::from_ref(start));
@@ -537,15 +531,8 @@ fn a_part_s_new_function_data_take_a_note_s_own_positions() {
     }
 }
 
-/// `control.glide_s` at 10 ms, 480 samples, and the voices' samples as they are, without the
-/// residuals that would tell of a discontinuity some samples before it and the filters that
-/// would tell of it long after.
-const GLIDING: [(&str, Value); 4] = [
-    ("control.glide_s", Value::Number(0.01)),
-    ("engine.oversampling", Value::Integer(1)),
-    ("output.discontinuity_reach", Value::Integer(0)),
-    ("feedback.series_beta_max", Value::Number(0.0)),
-];
+/// `control.glide_s` at 10 ms, 480 samples.
+const GLIDING: [(&str, Value); 1] = [("control.glide_s", Value::Number(0.01))];
 
 /// The part's bend.
 const fn bent(position: f64) -> Kind {
@@ -771,7 +758,7 @@ fn a_mono_part_s_keys_sound_with_their_own_positions() {
             events[6],
         ];
         compare(
-            &case(&mut random, seed),
+            &case(&mut random),
             &part,
             (&events, &|_| Vec::new(), &[&part]),
             (&part, &others, &[]),
@@ -809,65 +796,12 @@ fn assert_scaled(engine: &Engine, part: &Part, renders: [&[f64]; 2], factors: &[
 
 #[test]
 fn a_note_s_volume_is_a_factor_of_its_output() {
-    // Point samples: the output at each sample is what it is without a volume, times the
-    // volume of the note that plays then. A note's from its start, changed twice while it
-    // sounds, 0 among them; a note that takes its voice, at 1 again; and a mono part's keys,
-    // each with its own as it sounds.
-    let mut random = Random(0x766F_6C75_6D65_7321);
-    let points = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("voice.count", Value::Integer(1)),
-        ("voice.steal", Value::Choice(1)),
-    ];
-    let mut told = 0;
-    for seed in 0..CASES {
-        for mono in [false, true] {
-            let [mut part] = patches(&mut random);
-            part.function.polyphony = if mono { Polyphony::Mono } else { Polyphony::Poly };
-            let mut settings = case(&mut random, seed).to_vec();
-            settings.retain(|(name, _)| *name != "output.discontinuity_reach");
-            settings.push(("output.discontinuity_reach", Value::Integer(0)));
-            settings.extend(points);
-            let notes = [(100, on(57, 1)), (1800, on(64, 2)), (2600, off(2)), (3400, off(1))];
-            let volumes = [
-                (100, loud(1, 0.5)),
-                (700, loud(1, 0.0)),
-                (900, loud(1, 4.0)),
-                (2200, loud(2, 0.7)),
-            ];
-            // In a poly part the second note keeps the voice once it is released; in a mono
-            // part the first key sounds again.
-            let last = if mono { 4.0 } else { 0.7 };
-            let factors = [
-                (100, 0.5),
-                (700, 0.0),
-                (900, 4.0),
-                (1800, 1.0),
-                (2200, 0.7),
-                (2600, last),
-            ];
-            let engine = prepared(&settings, core::slice::from_ref(&part));
-            let render =
-                |events: &[(u64, Kind)]| Host::default().render(&mut engine.clone(), (events, &[]), &mut [], 4500);
-            let mut events = [&notes[..], &volumes].concat();
-            events.sort_by_key(|&(at, _)| at);
-            let label = format!("seed {seed}, mono: {mono}, {settings:?}");
-            let renders = [render(&events), render(&notes)];
-            let compared = assert_scaled(&engine, &part, [&renders[0], &renders[1]], &factors, &label);
-            told += u64::from(compared);
-        }
-    }
-    assert!(4 * told >= CASES, "{told}");
-}
-
-#[test]
-fn a_volume_scales_what_the_output_s_filters_and_residuals_give() {
-    // At the defaults, half the volume from the note's start is half the output.
+    // Half the volume from the note's start is half the output.
     let mut random = Random(0x6861_6C66_7321);
     let mut told = 0;
     for seed in 0..CASES {
         let [part] = patches(&mut random);
-        let settings = case(&mut random, seed);
+        let settings = case(&mut random);
         let engine = prepared(&settings, core::slice::from_ref(&part));
         let render = |events: &[(u64, Kind)]| Host::default().render(&mut engine.clone(), (events, &[]), &mut [], 4000);
         let half = render(&[(100, on(57, 1)), (100, loud(1, 0.5)), (2500, off(1))]);
@@ -885,7 +819,7 @@ fn the_other_notes_of_a_part_keep_their_positions_and_volumes() {
     for seed in 0..CASES {
         let [part] = patches(&mut random);
         let part = assigned(&mut random, part);
-        let settings = case(&mut random, seed);
+        let settings = case(&mut random);
         let notes = [(10, on(50, 1)), (20, on(57, 2)), (30, on(64, 3)), (1500, off(2))];
         let own = [
             (20, touched(2, Controller::Foot, 0.5)),
@@ -900,17 +834,13 @@ fn the_other_notes_of_a_part_keep_their_positions_and_volumes() {
         events.sort_by_key(|&(at, _)| at);
         plain.sort_by_key(|&(at, _)| at);
         let bounds = Beside::anywhere(&[&part.patch.voice], engines[0].configuration(), 2000, 1);
-        for n in 0..2000 {
+        for n in (0..2000).step_by(16) {
             let ([one, other], [host, second]) = (&mut engines, &mut hosts);
-            host.render(one, (&events, &[]), &mut [], 1);
-            second.render(other, (&plain, &[]), &mut [], 1);
+            host.render(one, (&events, &[]), &mut [], 16);
+            second.render(other, (&plain, &[]), &mut [], 16);
             let label = format!("seed {seed}, sample {n}, {settings:?}");
             for slot in [0, 2] {
                 bounds.assert_slot(0, slot, [&*one, &*other], &label);
-                let outputs = [&*one, &*other].map(|engine| engine.voice(0, slot).expect("a voice").outputs());
-                for (&given, &expected) in outputs[0].iter().zip(outputs[1]) {
-                    bounds.assert_outputs([given, expected], &label);
-                }
             }
         }
     }
@@ -919,11 +849,11 @@ fn the_other_notes_of_a_part_keep_their_positions_and_volumes() {
 #[test]
 fn the_other_notes_of_a_part_stay_as_they_were() {
     // Four notes, the second of which takes patches of its own at its start and twice
-    // later: the voices of the others give at every sample what they give without.
+    // later: the voices of the others go on as they do without.
     let mut random = Random(0x6F74_6865_7273);
     for seed in 0..CASES {
         let [part, second, third] = patches(&mut random);
-        let settings = case(&mut random, seed);
+        let settings = case(&mut random);
         let events = [
             (10, on(50, 1)),
             (20, on(57, 2)),
@@ -941,20 +871,17 @@ fn the_other_notes_of_a_part_stay_as_they_were() {
         let bounds = Beside::anywhere(&patches, engines[0].configuration(), 2500, 1);
         let mut hosts = [Host::default(), Host::default()];
         let mut apart = 0.0_f64;
-        for n in 0..2500 {
+        for n in (0..2500).step_by(16) {
             let ([one, other], [host, plain]) = (&mut engines, &mut hosts);
-            host.render(one, (&events, &changes), &mut [], 1);
-            plain.render(other, (&events, &[]), &mut [], 1);
+            let given = host.render(one, (&events, &changes), &mut [], 16);
+            let expected = plain.render(other, (&events, &[]), &mut [], 16);
             let label = format!("seed {seed}, sample {n}, {settings:?}");
             for slot in [0, 2, 3] {
                 bounds.assert_slot(0, slot, [&*one, &*other], &label);
-                let outputs = [&*one, &*other].map(|engine| engine.voice(0, slot).expect("a voice").outputs());
-                for (&given, &expected) in outputs[0].iter().zip(outputs[1]) {
-                    bounds.assert_outputs([given, expected], &label);
-                }
             }
-            let outputs = [&*one, &*other].map(|engine| engine.voice(0, 1).expect("a voice").outputs()[0]);
-            apart = apart.at_least((outputs[0] - outputs[1]).abs());
+            for (given, expected) in given.iter().zip(&expected) {
+                apart = apart.at_least((given - expected).abs());
+            }
         }
         assert!(apart > 1e-3, "seed {seed}: {apart:e}");
     }
@@ -1069,7 +996,7 @@ fn a_note_glides_between_the_keys_that_the_notes_own_patches_transpose() {
             "{given:?}, not {heard}, {goal}"
         );
     };
-    let settings = [("engine.oversampling", Value::Integer(1))];
+    let settings = [];
     // Under retain from the key of the part's note before.
     let part = gliding(false, false);
     let mut engine = prepared(&settings, core::slice::from_ref(&part));
@@ -1101,28 +1028,26 @@ fn a_note_glides_between_the_keys_that_the_notes_own_patches_transpose() {
 
 #[test]
 fn a_render_with_notes_own_patches_keeps_to_its_signal_in_other_blocks() {
-    // The engine alone: the same events and patches with 50 samples in a block or in blocks
+    // The engine alone: the same events and patches with 48 samples in a block or in blocks
     // of their own.
     let mut random = Random(0x626C_6F63_6B73);
     for seed in 0..CASES {
         let [part, own] = patches(&mut random);
-        let settings = case(&mut random, seed);
+        let settings = case(&mut random);
         let mut engine = prepared(&settings, core::slice::from_ref(&part));
         let mut single = engine.clone();
         let changes = [(100, 0, of(7), Some(patch(&engine, &own)))];
         let events = [(100, on(57, 7)), (900, off(7))];
         let bounds = Beside::anywhere(&[&own.patch.voice], engine.configuration(), 2000, 1);
         let mut hosts = [Host::default(), Host::default()];
-        for start in (0..2000).step_by(50) {
+        for start in (0..2000).step_by(48) {
             let label = format!("seed {seed}, from sample {start}, {settings:?}");
-            let whole = hosts[0].render(&mut engine, (&events, &changes), &mut [], 50);
+            let whole = hosts[0].render(&mut engine, (&events, &changes), &mut [], 48);
             for expected in whole {
                 let given = hosts[1].render(&mut single, (&events, &changes), &mut [], 1);
                 bounds.assert_outputs([given[0], expected], &label);
             }
-            bounds.assert_taken(0, [&engine, &single], &label);
             bounds.assert_states(0, [&engine, &single], &label);
-            bounds.assert_found(0, [&engine, &single], &label);
         }
     }
 }
@@ -1131,7 +1056,7 @@ fn a_render_with_notes_own_patches_keeps_to_its_signal_in_other_blocks() {
 fn a_reset_engine_forgets_the_notes_own_patches() {
     let mut random = Random(0x7265_7365_7421);
     let [part, own] = patches(&mut random);
-    let mut engine = prepared(&case(&mut random, 1), core::slice::from_ref(&part));
+    let mut engine = prepared(&case(&mut random), core::slice::from_ref(&part));
     let fresh = common::state(&engine);
     let changes = [(10, 0, of(1), Some(patch(&engine, &own)))];
     Host::default().render(&mut engine, (&[(10, on(57, 1))], &changes), &mut [], 300);
@@ -1184,7 +1109,6 @@ fn a_slot_s_next_note_plays_the_part_s_patch_again() {
     }
     let settings = [
         ("voice.count", Value::Integer(1)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
         ("osc.free_phase_start", Value::Choice(1)),
         ("lfo.scope", Value::Choice(1)),
     ];

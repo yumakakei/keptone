@@ -78,11 +78,6 @@ impl Instant {
         whole + (self.fraction - earlier.fraction)
     }
 
-    /// The instant of the sample so many samples after this one's.
-    pub(crate) fn later(self, samples: usize) -> Self {
-        Self::at(self.sample.saturating_add(u64::try_from(samples).unwrap_or(u64::MAX)))
-    }
-
     /// The instant a count of samples of 0 or more after this one, or none where
     /// it lies beyond the last sample that a u64 counts, or the count is not
     /// finite: a law that never ends there has no instant of its end.
@@ -100,6 +95,60 @@ impl Instant {
         whole_samples(whole)
             .and_then(|whole| self.sample.checked_add(whole))
             .map(|sample| Self { sample, fraction })
+    }
+}
+
+/// 2⁴⁹, the places of a sample.
+const PLACES: f64 = f64::from_bits((1023 + 49) << 52);
+
+/// A stretch of [`Quantum::LENGTH`] samples of the host's from a multiple of that many on, which
+/// the engine computes at once (MATH §11). An instant has a place in it, the samples from its
+/// start as the nearest multiple of 2⁻⁴⁹, so that binary64 holds every place in it and every
+/// difference of two exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quantum {
+    /// Its first sample.
+    start: u64,
+}
+
+impl Quantum {
+    /// The samples of a quantum.
+    pub const LENGTH: u64 = 16;
+    /// The same as a place, its end.
+    pub const END: f64 = 16.0;
+    /// The least distance of two places.
+    pub const GRAIN: f64 = 1.0 / PLACES;
+
+    /// The quantum that holds a sample.
+    #[must_use]
+    pub const fn of(sample: u64) -> Self {
+        Self {
+            start: sample - sample % Self::LENGTH,
+        }
+    }
+
+    /// Its first sample.
+    #[must_use]
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+
+    /// The place nearest to one.
+    #[must_use]
+    pub fn nearest(place: f64) -> f64 {
+        (place * PLACES).round_ties_even() * Self::GRAIN
+    }
+
+    /// The place of an instant, below 0 before its start and beyond its end after it.
+    #[must_use]
+    pub fn place(self, at: Instant) -> f64 {
+        Self::nearest(at.samples_since(Instant::at(self.start)))
+    }
+
+    /// The instant of a place of 0 or more, exactly.
+    #[must_use]
+    pub fn at(self, place: f64) -> Instant {
+        Instant::at(self.start).after(place).unwrap_or(Instant::at(u64::MAX))
     }
 }
 

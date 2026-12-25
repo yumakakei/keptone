@@ -194,7 +194,8 @@ fn configured(random: &mut Random) -> State {
     };
     set("voice.count", Value::Integer(random.pick(&[1, 2, 6, 16])));
     set("part.count", Value::Integer(random.pick(&[1, 2, 3])));
-    set("engine.oversampling", Value::Integer(random.pick(&[1, 2])));
+    set("output.kernel_s", Value::Number(random.pick(&[0.005, 0.002])));
+    set("voice.max_panels", Value::Integer(random.pick(&[16, 256])));
     set("output.channels", Value::Choice(random.pick(&[0, 0, 1])));
     set("lfo.scope", Value::Choice(random.pick(&[0, 1])));
     set("expression.notes", Value::Integer(random.pick(&[0, 3, 256])));

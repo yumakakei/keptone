@@ -28,8 +28,6 @@ pub enum Bounds {
     NonNegative,
     /// Below 1.
     BelowOne,
-    /// 0 or above, and below 1.
-    HalfOpen,
 }
 
 impl Bounds {
@@ -42,7 +40,6 @@ impl Bounds {
                 Self::Positive => value > 0.0,
                 Self::NonNegative => value >= 0.0,
                 Self::BelowOne => value < 1.0,
-                Self::HalfOpen => (0.0..1.0).contains(&value),
             }
     }
 }
@@ -56,13 +53,8 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// A binary64 within these bounds.
     Number(Bounds),
-    /// A binary64 within these bounds, or the default that MATH gives as a
-    /// formula of other quantities, [`Value::Automatic`].
-    NumberOrAutomatic(Bounds),
     /// An integer of at least this.
     Count(u64),
-    /// A power of two: 1, 2, 4 and on.
-    PowerOfTwo,
     /// Any integer of 64 bits.
     Seed,
 }
@@ -76,9 +68,7 @@ pub enum Value {
     Choice(u8),
     /// A number.
     Number(f64),
-    /// The default that MATH gives as a formula.
-    Automatic,
-    /// A count, a power of two or a seed.
+    /// A count or a seed.
     Integer(u64),
 }
 
@@ -98,13 +88,10 @@ impl Spec {
     #[must_use]
     pub fn takes(&self, value: Value) -> bool {
         match (self.kind, value) {
-            (Kind::Switch, Value::Switch(_))
-            | (Kind::NumberOrAutomatic(_), Value::Automatic)
-            | (Kind::Seed, Value::Integer(_)) => true,
+            (Kind::Switch, Value::Switch(_)) | (Kind::Seed, Value::Integer(_)) => true,
             (Kind::Choice(names), Value::Choice(index)) => usize::from(index) < names.len(),
-            (Kind::Number(bounds) | Kind::NumberOrAutomatic(bounds), Value::Number(number)) => bounds.contain(number),
+            (Kind::Number(bounds), Value::Number(number)) => bounds.contain(number),
             (Kind::Count(least), Value::Integer(count)) => count >= least,
-            (Kind::PowerOfTwo, Value::Integer(integer)) => integer.is_power_of_two(),
             _ => false,
         }
     }
@@ -162,11 +149,8 @@ const fn expression(name: &'static str, default: u8) -> Spec {
     }
 }
 
-/// 2⁻⁵⁰⁰, `engine.flush_below`'s default (MATH §13.4, §17).
-const FLUSH_BELOW: f64 = f64::from_bits(0x20b0_0000_0000_0000);
-
 /// How many settings there are.
-pub const COUNT: usize = 57;
+pub const COUNT: usize = 43;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -179,7 +163,6 @@ pub const SPECS: [Spec; COUNT] = [
     choice("eg.rate_law", &["dx7", "exponential"]),
     switch("eg.attack_jump", true),
     choice("eg.static_segments", &["dx7", "none"]),
-    number("eg.end_db", Bounds::Finite, -200.0),
     number("param.level_glide_s", Bounds::NonNegative, 0.002),
     choice("lfo.scope", &["part", "voice"]),
     Spec {
@@ -191,21 +174,8 @@ pub const SPECS: [Spec; COUNT] = [
     choice("graph.algorithm_scope", &["patch", "voice"]),
     count("graph.operators", 1, 6),
     number("feedback.tau_s", Bounds::Positive, 1.5 / 49096.0),
-    number("feedback.series_beta_max", Bounds::HalfOpen, 0.8),
-    // 2⁻⁵³, half of binary64's epsilon of 2⁻⁵².
-    number("feedback.series_epsilon", Bounds::Positive, f64::EPSILON / 2.0),
-    number("alias.epsilon", Bounds::Finite, -180.0),
-    Spec {
-        name: "output.passband_hz",
-        kind: Kind::NumberOrAutomatic(Bounds::Positive),
-        default: Value::Automatic,
-    },
-    Spec {
-        name: "engine.oversampling",
-        kind: Kind::PowerOfTwo,
-        default: Value::Integer(2),
-    },
-    number("resample.stopband_db", Bounds::Positive, 150.0),
+    number("output.kernel_s", Bounds::Positive, 0.005),
+    count("voice.max_panels", 1, 1_048_576),
     count("voice.count", 1, 16),
     choice("voice.steal", &["dx7", "oldest", "quietest", "released-first"]),
     // new-voice: a key pressed again takes a new voice, as the DX7's firmware
@@ -215,7 +185,6 @@ pub const SPECS: [Spec; COUNT] = [
         kind: Kind::Choice(&["same-voice", "new-voice"]),
         default: Value::Choice(1),
     },
-    number("engine.idle_s", Bounds::NonNegative, 0.5),
     count("part.count", 1, 2),
     choice("part.function_source", &["patch", "part"]),
     number("output.gain", Bounds::Finite, 0.5),
@@ -231,17 +200,9 @@ pub const SPECS: [Spec; COUNT] = [
     choice("tuning.transpose_octave", &["keys", "period"]),
     choice("scaling.key", &["key", "onset-pitch", "pitch"]),
     choice("tuning.modulation", &["pitch", "keys"]),
-    count("feedback.max_substeps", 1, 64),
     number("feedback.relaxation_onset", Bounds::BelowOne, 0.9),
     choice("scaling.rate_key", &["frequency", "level"]),
-    count("osc.max_pieces", 1, 256),
-    count("feedback.substep_factor", 1, 2),
-    number("feedback.series_taper", Bounds::NonNegative, 0.1),
-    number("feedback.series_blend", Bounds::NonNegative, 0.05),
-    number("engine.flush_below", Bounds::NonNegative, FLUSH_BELOW),
     choice("syx.export_out_of_range", &["keep", "clamp"]),
-    count("output.discontinuity_reach", 0, 16),
-    number("output.discontinuity_band", Bounds::NonNegative, 0.5),
     number("control.glide_s", Bounds::NonNegative, 0.01),
     expression("expression.pressure", 4),
     expression("expression.brightness", 2),
@@ -257,7 +218,7 @@ pub const SPECS: [Spec; COUNT] = [
 pub const A4_HZ: u16 = 0;
 
 /// The number of `output.gain`, which a host has among its parameters as well.
-pub const OUTPUT_GAIN: u16 = 28;
+pub const OUTPUT_GAIN: u16 = 22;
 
 /// The number of a setting of a name, if one has it.
 #[must_use]

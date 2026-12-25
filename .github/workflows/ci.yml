@@ -46,10 +46,6 @@
 # tests do, under LLVM's sanitizers of real-time contexts, of addresses and of
 # threads, on Ubuntu, by the same nightly toolchain (ci/sanitizers.sh).
 #
-# The conformance job is a workflow of its own as well (conformance.yml): once
-# a day it measures the alias metric of the conformance patches against their
-# baselines, the test that the rust job leaves out for its minutes.
-#
 # The checkout is plain git, the submodules' files included (ci/submodule.sh), and
 # ci/setup.sh installs a pinned LLVM toolchain, as in kiral, JPEG-Unround and
 # ADLplug-Next. Each repository that a job makes names its two formats, whose

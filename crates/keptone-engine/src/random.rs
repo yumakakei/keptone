@@ -57,13 +57,6 @@ impl Streams {
         }
     }
 
-    /// The index of the c-th sample-and-hold value of the part's LFO, from 0:
-    /// c + 1.
-    #[must_use]
-    pub const fn part_index(draws: u64) -> u64 {
-        draws.wrapping_add(1)
-    }
-
     /// The seed of the part's m-th note's own stream from one of the part's, m
     /// from 0: that stream's value of index m + 1. The c-th sample-and-hold
     /// value of the note's LFO, from 0, is the value of index c + 1 of its

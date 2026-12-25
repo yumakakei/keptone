@@ -18,6 +18,7 @@ mod common;
 
 use common::Random;
 use keptone_engine::engine::{Ended, Engine, Event, Key, Kind, Notes, Played, To};
+use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
 use keptone_model::function::Polyphony;
 use keptone_model::part::{NoteLimit, Part};
@@ -56,11 +57,7 @@ fn mono() -> Part {
 /// An engine of point samples at the host's rate, for some changes of its settings.
 fn prepared(changes: &[(&str, Value)], parts: &[Part]) -> Engine {
     let mut settings = Settings::new();
-    let plain = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("output.discontinuity_reach", Value::Integer(0)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
-    ];
+    let plain = [];
     for &(name, value) in plain.iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
@@ -96,10 +93,7 @@ fn play(
     samples: u64,
     mut block: impl FnMut() -> u64,
 ) -> (Vec<f64>, Vec<(u64, Ended)>) {
-    let factor = 1_u64 << engine.configuration().stages;
-    // The host's next sample: the engine's, of which each host sample but the first takes
-    // so many.
-    let start = engine.sample().div_ceil(factor);
+    let start = engine.sample();
     let (mut given, mut ends) = (Vec::new(), Vec::new());
     let mut done = 0;
     while done < samples {
@@ -123,6 +117,13 @@ fn play(
         done += length;
     }
     (given, ends)
+}
+
+/// The sample at which an end at an instant is told, where no event comes before it: the last
+/// of the quantum that holds the instant or ends there.
+fn told(at: Instant) -> u64 {
+    let after = at.sample() + u64::from(at.fraction() > 0.0);
+    after.saturating_sub(1) / 16 * 16 + 15
 }
 
 /// The ends of notes as pairs of a sample and an identifier.
@@ -250,9 +251,9 @@ fn an_event_of_the_keys_that_are_down_passes_over_the_others() {
 
 #[test]
 fn a_choked_note_fades_out_and_ends() {
-    // Its voice's output, whatever its key does, times a factor that falls linearly to 0
-    // over `param.level_glide_s`, 100 samples here, from the choke on; the pool counts it
-    // no longer from there, and its end is reported where the factor is 0.
+    // Its voice's output, whatever its key does, comes to nothing over `param.level_glide_s`,
+    // 100 samples here, from the choke on; the pool counts it no longer from there, and its end
+    // is told in the quantum in which that is over. `tests/signal.rs` has the fade's exact output.
     let glide = 100.0 / RATE;
     let pedal = Kind::Sustain {
         to: To::Channel(0),
@@ -287,15 +288,21 @@ fn a_choked_note_fades_out_and_ends() {
         };
         let (given, ends) = play(&mut engine, &[(500, choke)], 300, || 64);
         assert_eq!(engine.sounding(), 0, "{label}");
-        for (n, (given, plain)) in (0_u32..).zip(given.iter().zip(&expected[500..])) {
-            let factor = if n < 100 { 1.0 - f64::from(n) / 100.0 } else { 0.0 };
-            assert!(
-                (given - plain * factor).abs() <= 8.0 * f64::EPSILON * plain.abs(),
-                "{label}, {n} samples on: {given}, not {}",
-                plain * factor
-            );
-        }
-        assert_eq!(ids(&ends), [(600, Some(5))], "{label}");
+        let latency = usize::try_from(engine.latency()).expect("a short latency");
+        // What the kernel takes before the fade, and what it takes from it on.
+        let before = given.iter().zip(&expected[500..]).take(latency / 2 - 20);
+        assert!(
+            before.clone().all(|(given, plain)| (given - plain).abs() <= 1e-9),
+            "{label}"
+        );
+        let after = given.iter().zip(&expected[500..]).skip(latency);
+        assert!(
+            after.clone().any(|(given, plain)| (given - plain).abs() > 0.01),
+            "{label}"
+        );
+        let (rest, _) = play(&mut engine, &[], 2000, || 64);
+        assert!(rest[2 * latency..].iter().all(|given| *given == 0.0), "{label}");
+        assert_eq!(ids(&ends), [(told(Instant::at(600)), Some(5))], "{label}");
         assert!(voice(&engine, 0).ending().is_some(), "{label}");
     }
 }
@@ -461,15 +468,14 @@ fn a_choke_reaches_the_voices_that_a_part_had_before_it_played_mono() {
 
 #[test]
 fn a_note_s_end_is_reported_where_its_last_voice_has_ended() {
-    // The sample from which a voice of the slot has ended.
+    // The sample at which the end of a slot's voice is told.
     let ended = |engine: &Engine, part: usize, slot: usize| {
-        let at = engine.voice(part, slot).and_then(Voice::ending).expect("an end");
-        at.sample() + u64::from(at.fraction() > 0.0)
+        told(engine.voice(part, slot).and_then(Voice::ending).expect("an end"))
     };
     // One part: where its voice ends after its release.
     let events = [(0, on(0, 60, 100.0, Some(9))), (1000, off(60))];
     let mut engine = prepared(&[], &[part(70.0)]);
-    let (_, ends) = play(&mut engine, &events, 48_000, || 100);
+    let (_, ends) = play(&mut engine, &events, 96_000, || 100);
     assert_eq!(ids(&ends), [(ended(&engine, 0, 0), Some(9))]);
     let (at, end) = ends[0];
     assert_eq!(
@@ -478,7 +484,7 @@ fn a_note_s_end_is_reported_where_its_last_voice_has_ended() {
     );
     // Two parts that both take it: where the slower has ended, once.
     let mut engine = prepared(&[], &[part(70.0), part(55.0)]);
-    let (_, ends) = play(&mut engine, &events, 96_000, || 100);
+    let (_, ends) = play(&mut engine, &events, 240_000, || 100);
     let voices = [ended(&engine, 0, 0), ended(&engine, 1, 0)];
     assert!(voices[1] > voices[0] + 1000, "{voices:?}");
     assert_eq!(ids(&ends), [(voices[1], Some(9))]);
@@ -506,10 +512,10 @@ fn a_note_s_end_is_reported_where_its_last_voice_has_ended() {
     // once the first's voice, released there, has ended.
     let events = [(0, on(0, 60, 100.0, None)), (500, on(0, 60, 100.0, None))];
     let mut engine = prepared(&[("voice.retrigger", Value::Choice(0))], &[part(70.0)]);
-    let (_, ends) = play(&mut engine, &events, 48_000, || 100);
+    let (_, ends) = play(&mut engine, &events, 96_000, || 100);
     assert_eq!(ids(&ends), [(500, None)]);
     let mut engine = prepared(&[], &[part(70.0)]);
-    let (_, ends) = play(&mut engine, &events, 48_000, || 100);
+    let (_, ends) = play(&mut engine, &events, 96_000, || 100);
     assert_eq!(ids(&ends), [(ended(&engine, 0, 0), None)]);
     // A voice that another part takes: once it has faded out.
     let parts = [part(70.0), {
@@ -525,7 +531,7 @@ fn a_note_s_end_is_reported_where_its_last_voice_has_ended() {
     let mut engine = prepared(&changes, &parts);
     let events = [(0, on(0, 60, 100.0, Some(1))), (500, on(1, 60, 100.0, Some(2)))];
     let (_, ends) = play(&mut engine, &events, 1000, || 100);
-    assert_eq!(ids(&ends), [(600, Some(1))]);
+    assert_eq!(ids(&ends), [(told(Instant::at(600)), Some(1))]);
     // A reset lets go of every note without a word.
     engine.reset();
     let (_, ends) = play(&mut engine, &[], 1000, || 100);
@@ -549,9 +555,8 @@ fn a_mono_part_s_notes_end_as_their_keys_and_its_voice_leave_them() {
         (600, off(64)),
     ];
     let mut engine = prepared(&[], &[mono()]);
-    let (_, ends) = play(&mut engine, &events, 48_000, || 100);
-    let end = voice(&engine, 0).ending().expect("an end");
-    let last = end.sample() + u64::from(end.fraction() > 0.0);
+    let (_, ends) = play(&mut engine, &events, 96_000, || 100);
+    let last = told(voice(&engine, 0).ending().expect("an end"));
     assert_eq!(
         ids(&ends),
         [(300, Some(1)), (400, Some(2)), (500, Some(3)), (last, None)]
@@ -579,7 +584,7 @@ fn a_mono_part_s_notes_end_as_their_keys_and_its_voice_leave_them() {
         },
     );
     assert_eq!(ends, [Some(3), Some(1)]);
-    let (_, ends) = play(&mut engine, &[], 48_000, || 100);
+    let (_, ends) = play(&mut engine, &[], 96_000, || 100);
     assert_eq!(
         ends.iter().map(|(_, ended)| ended.note.id).collect::<Vec<_>>(),
         [Some(2)]
@@ -616,7 +621,6 @@ fn every_note_of_random_input_ends_once_where_its_voices_leave_it() {
             ),
             ("voice.count", Value::Integer(1 + random.below(5))),
             ("param.level_glide_s", Value::Number([0.0, 0.001][random.index(2)])),
-            ("engine.oversampling", Value::Integer(1 + random.below(2))),
         ];
         // Two parts on one channel, or on two, the second of which takes a half of the keys.
         let mut parts = [part(75.0), part(60.0)];
@@ -826,7 +830,8 @@ fn every_note_of_a_mono_part_ends_once_as_the_model_has_it() {
         for n in 0..samples {
             let started = notes.len();
             let alive: Vec<usize> = (0..started).filter(|&note| model.has(note)).collect();
-            if model.fades.is_some_and(|until| until <= n) {
+            // An event has every voice come to it, and one whose fade is over then end.
+            if n == next && model.fades.is_some_and(|until| until <= n) {
                 (model.fades, model.plays) = (None, None);
             }
             let mut now = Vec::new();
@@ -865,6 +870,9 @@ fn every_note_of_a_mono_part_ends_once_as_the_model_has_it() {
                 ));
             }
             let (_, ends) = play(&mut engine, &now, 1, || 1);
+            if model.fades.is_some_and(|until| told(Instant::at(until)) <= n) {
+                (model.fades, model.plays) = (None, None);
+            }
             let first = voice(&engine, 0);
             if first.ending().is_some() {
                 model.plays = None;

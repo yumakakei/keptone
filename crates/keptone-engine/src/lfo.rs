@@ -395,21 +395,6 @@ impl Phase {
             (0.0, whole, carry + 1.0)
         }
     }
-
-    /// The turns at one sample's instant after another from one on, as [`Phase::at`]
-    /// gives them.
-    fn over(&self, from: Instant, out: &mut [f64]) {
-        if self.step >= STILL {
-            out.fill(self.turns);
-            return;
-        }
-        for (sample, slot) in (from.sample()..).zip(out.iter_mut()) {
-            *slot = Instant::at(sample).samples_since(self.start);
-        }
-        for slot in out {
-            *slot = self.after(*slot).0;
-        }
-    }
 }
 
 /// An LFO (MATH §6): its phase, the values that it draws, and its delay's fade.
@@ -547,12 +532,6 @@ impl Lfo {
         self.phase.at(at).0
     }
 
-    /// Its phase in turns at one sample's instant after another from one on, as
-    /// [`Lfo::turns`] gives it at each.
-    pub(crate) fn turns_over(&self, from: Instant, out: &mut [f64]) {
-        self.phase.over(from, out);
-    }
-
     /// The values that it has drawn by an instant, its first counted as 0,
     /// modulo 2⁶⁴: c of MATH §6.3, whose value its sample and hold holds.
     #[must_use]
@@ -603,48 +582,8 @@ impl Lfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lfo, STILL, frequency};
-    use crate::binary64::count_f64;
-    use crate::random;
+    use super::{Lfo, frequency};
     use crate::time::Instant;
-
-    /// The phases over a run of samples lie beside those at each, whatever the speed and
-    /// however long the LFO has run: each within its bound, 3u and 2u² of the turns made,
-    /// of the exact one, and each its start's from the speed on at which it stands still.
-    #[test]
-    fn a_run_s_phases_are_those_of_its_samples() {
-        for drawn in 0..4000 {
-            let [speed, wait, start] = [1, 2, 3].map(|index| random::value(drawn, index));
-            // Those of some 10¹¹ take the step from 2⁵² to 2⁵⁴ turns, from the middle of
-            // which on the phase stands still.
-            let speeds = [0.0, 35.0, 99.0, 300.0, 2.0e6, 1.8e11, 2.2e11, 2.6e11, 3.0e11, 1.0e30];
-            let speed = speeds[usize::try_from(speed % 10).expect("an index")];
-            let start = start % 5000;
-            // At a speed of the scale first, so that the phase at which the drawn one takes
-            // over is not 0.
-            let mut lfo = Lfo::new(Instant::at(0), 60.0 + 7.0 * count_f64(drawn % 5), 48_000.0, 7, 0);
-            lfo.set_speed(Instant::at(start), speed, 48_000.0);
-            // Half of the runs begin before the LFO does, where its phase is its start's.
-            let from = start.saturating_sub(20) + wait % if drawn.is_multiple_of(4) { 40 } else { 1 << 40 };
-            let mut turns = [f64::NAN; 64];
-            lfo.turns_over(Instant::at(from), &mut turns);
-            for (sample, given) in (from..).zip(turns) {
-                let expected = lfo.turns(Instant::at(sample));
-                let turns = lfo.step() * count_f64(sample);
-                let bound = if lfo.step() >= STILL {
-                    0.0
-                } else {
-                    f64::EPSILON * (3.0 + turns * f64::EPSILON)
-                };
-                let apart = (given - expected).abs();
-                let around = lfo.step() < STILL && 1.0 - apart <= bound;
-                assert!(
-                    apart <= bound || around,
-                    "{drawn}: {speed}, sample {sample}: {given} against {expected}"
-                );
-            }
-        }
-    }
 
     /// Three samples of a third of a turn, whose binary64 lies below it, end 2⁻⁵⁴ of a
     /// turn short of the wrap, where the phase rounds to a whole turn and is taken as 0,
@@ -655,9 +594,7 @@ mod tests {
         let mut lfo = Lfo::new(Instant::at(0), 99.0, rate, 7, 0);
         lfo.key_on(Instant::at(0), true, 0.0, rate);
         assert_eq!(lfo.step().to_bits(), (1.0_f64 / 3.0).to_bits());
-        let mut turns = [f64::NAN; 4];
-        lfo.turns_over(Instant::at(0), &mut turns);
-        assert!(turns[3] == 0.0 && lfo.turns(Instant::at(3)) == 0.0);
+        assert_eq!(lfo.turns(Instant::at(3)), 0.0);
         let draws = [0, 3].map(|sample| lfo.draws(Instant::at(sample)));
         assert_eq!(draws[1], draws[0] + 1);
     }

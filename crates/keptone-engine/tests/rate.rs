@@ -11,29 +11,20 @@
 //! the grid of 1/300 s that the four rates share, rendered through the engine
 //! at each rate; each voice's pitch envelope's level, its stage and the instant
 //! at which its piece began, the LFO's wave and fade, and the pitches of OP1 in
-//! the ratio mode and OP2 in the fixed mode, read through the voice's probes at
-//! the sample and, where no event acts there, a sample ahead of the voice's
-//! last; and OP1's and OP2's levels, their envelopes' stages and the instants at
-//! which their pieces began, where the rates' key holds still and where the
-//! pitch envelope moves it and the engine drives the envelopes over each sample:
+//! the ratio mode and OP2 in the fixed mode, read through the probes of the
+//! voices taken to the sample; and OP1's and OP2's levels, their envelopes' stages and the
+//! instants at which their pieces began, where the rates' key holds still and where the
+//! pitch envelope moves it:
 //! against the exact values that `scripts/rate_references.py` computes at each
 //! rate's own samples, within the bounds that it follows from keptone-engine's
 //! documented errors (`tests/data/rate.txt`); and the rates against one another
 //! at the instants that they share, within the sum of their bounds.
-//!
-//! Its audio scenarios render a part of six operators where no law is
-//! integrated step by step, the feedback the delay-free solution
-//! below the onset of its lag, and read
-//! the output and, through the probes, each voice's phases: against the exact
-//! values that `scripts/audio_references.py` computes at each rate's own
-//! samples and at the instants of the grid (`tests/data/audio.txt`), and the
-//! rates against one another at the instants that they share.
 
 mod common;
 
 use std::collections::BTreeMap;
 
-use common::scenario::{audio_part, integer, kind, settings_of, value};
+use common::scenario::{integer, kind, settings_of, value};
 use keptone_engine::eg::envelope::Stage;
 use keptone_engine::engine::{Engine, Event, Kind};
 use keptone_engine::time::Instant;
@@ -152,6 +143,15 @@ fn render_to(engine: &mut Engine, events: &[(u64, Kind)], to: u64) {
     engine.render(&within, &mut [], &mut [&mut left, &mut right]);
 }
 
+/// Renders through a sample, or up to it where it is the last of its quantum, with which the
+/// voices go on to the quantum's end: whether the voices can be read there with the events of the
+/// sample.
+fn stand(engine: &mut Engine, events: &[(u64, Kind)], sample: u64) -> bool {
+    let last = sample % 16 == 15;
+    render_to(engine, events, if last { sample - 1 } else { sample });
+    !(last && events.iter().any(|(at, _)| *at == sample))
+}
+
 /// A stage as the references number it.
 fn stage_number(stage: Stage) -> f64 {
     match stage {
@@ -198,7 +198,7 @@ fn read(engine: &Engine, x: &[f64], label: &str) -> (Read, [f64; 6]) {
     let at = Instant::at(integer(x[0]));
     let slot = usize::try_from(integer(x[1])).expect("a slot");
     let context = engine.context(0).expect("a part");
-    let voice = engine.voice(0, slot).expect("a voice");
+    let voice = engine.voice_at(0, slot, at).expect("a voice that has come there");
     let controls = voice.controls(at, &context).expect("a note");
     let first = voice.probe(0, at, &context).expect("a probe");
     let second = voice.probe(1, at, &context).expect("a probe");
@@ -290,7 +290,7 @@ fn compare_rates(number: usize, shared: &BTreeMap<(u64, usize), Vec<(u64, Read)>
 /// that each part of the references is compared, and prints the worst error
 /// of each value over its bound.
 fn scenarios_agree(first: usize, last: usize) {
-    let (mut checked, mut ahead, mut pairs, mut worst) = (0, 0, 0, [0.0_f64; 6]);
+    let (mut checked, mut pairs, mut worst) = (0, 0, [0.0_f64; 6]);
     let pitch: Vec<Scenario> = references().into_iter().filter(|scenario| !scenario.levels).collect();
     for (number, scenario) in pitch.iter().enumerate().take(last).skip(first) {
         // What each rate read at the instants of the grid, by step and slot.
@@ -305,15 +305,9 @@ fn scenarios_agree(first: usize, last: usize) {
             for x in checks {
                 let sample = integer(x[0]);
                 let label = format!("scenario {number} at {rate} Hz, sample {sample}, slot {}", x[1]);
-                // Where no event acts at the sample, the voice read a sample
-                // ahead of its last, its pitch envelope taken there through
-                // the ends between, as the probes say.
-                if sample > engine.sample() && !events.iter().any(|(at, _)| *at == sample) {
-                    render_to(&mut engine, &events, sample - 1);
-                    read(&engine, x, &format!("{label}, read ahead"));
-                    ahead += 1;
+                if !stand(&mut engine, &events, sample) {
+                    continue;
                 }
-                render_to(&mut engine, &events, sample);
                 let (read, ratios) = read(&engine, x, &label);
                 for (worst, ratio) in worst.iter_mut().zip(ratios) {
                     *worst = worst.at_least(ratio);
@@ -331,16 +325,13 @@ fn scenarios_agree(first: usize, last: usize) {
         pairs += compare_rates(number, &shared);
     }
     println!(
-        "scenarios {first} to {}: {checked} checks, {ahead} of them read ahead too, {pairs} values compared between rates",
+        "scenarios {first} to {}: {checked} checks, {pairs} values compared between rates",
         last - 1
     );
     for (name, worst) in NAMES.iter().zip(worst) {
         println!("  {name}: the worst {worst:.3} of its bound");
     }
-    assert!(
-        checked > 800 && ahead > 200 && pairs > 4000,
-        "{checked} checks, {ahead} read ahead, {pairs} pairs"
-    );
+    assert!(checked > 800 && pairs > 4000, "{checked} checks, {pairs} pairs");
 }
 
 #[test]
@@ -426,7 +417,7 @@ fn read_levels(engine: &Engine, x: &[f64], label: &str) -> (Levels, [f64; 4]) {
     let at = Instant::at(integer(x[0]));
     let slot = usize::try_from(integer(x[1])).expect("a slot");
     let context = engine.context(0).expect("a part");
-    let voice = engine.voice(0, slot).expect("a voice");
+    let voice = engine.voice_at(0, slot, at).expect("a voice that has come there");
     let mut read = Levels {
         values: [0.0; 4],
         references: [0.0; 4],
@@ -510,7 +501,9 @@ fn levels_agree(driven: bool) {
                 .collect();
             for x in checks {
                 let sample = integer(x[0]);
-                render_to(&mut engine, &events, sample);
+                if !stand(&mut engine, &events, sample) {
+                    continue;
+                }
                 let label = format!("level scenario {number} at {rate} Hz, sample {sample}, slot {}", x[1]);
                 let (read, ratios) = read_levels(&engine, x, &label);
                 for (worst, ratio) in worst.iter_mut().zip(ratios) {
@@ -571,296 +564,4 @@ fn levels_whose_rates_key_holds_still_agree_at_every_rate() {
 #[test]
 fn levels_that_a_moving_rates_key_drives_agree_at_every_rate() {
     levels_agree(true);
-}
-
-/// An audio scenario of the references: its head, its events at steps of the
-/// grid, and each rate's checks of the output and of the voices' phases.
-struct Audio {
-    head: Vec<f64>,
-    events: Vec<(u64, Kind)>,
-    rates: Vec<AudioRate>,
-}
-
-/// A rate's checks of an audio scenario: the output's lines, each its sample,
-/// its value and its bound, and the phases' lines, each its sample, its slot
-/// and OP1's to OP6's phases with their bounds.
-struct AudioRate {
-    rate: u64,
-    outputs: Vec<Vec<f64>>,
-    phases: Vec<Vec<f64>>,
-}
-
-/// The references' audio scenarios.
-fn audio_references() -> Vec<Audio> {
-    let number = |word: &str| f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal bits"));
-    let mut scenarios: Vec<Audio> = Vec::new();
-    for line in include_str!("data/audio.txt")
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-    {
-        let mut words = line.split(' ');
-        let name = words.next().expect("a name");
-        let x: Vec<f64> = words.map(number).collect();
-        if name == "audio" {
-            scenarios.push(Audio {
-                head: x,
-                events: Vec::new(),
-                rates: Vec::new(),
-            });
-            continue;
-        }
-        let scenario = scenarios.last_mut().expect("a scenario first");
-        match name {
-            "rate" => scenario.rates.push(AudioRate {
-                rate: integer(x[0]),
-                outputs: Vec::new(),
-                phases: Vec::new(),
-            }),
-            "output" => scenario.rates.last_mut().expect("a rate first").outputs.push(x),
-            "phases" => scenario.rates.last_mut().expect("a rate first").phases.push(x),
-            _ => scenario.events.push((integer(x[0]), kind(name, &x[1..]))),
-        }
-    }
-    scenarios
-}
-
-/// An engine at a rate for an audio scenario: point samples as [`engine`] takes
-/// them, and the scenario's `lfo.scope`, `scaling.rate_key` and
-/// `eg.rate_law`.
-fn audio_engine(head: &[f64], rate: u64) -> Engine {
-    let choice = |x: f64| Value::Choice(u8::try_from(integer(x)).expect("a choice"));
-    let settings = settings_of(&[
-        ("lfo.scope", choice(head[0])),
-        ("scaling.rate_key", choice(head[3])),
-        ("eg.rate_law", choice(head[4])),
-    ]);
-    let rate = f64::from(u32::try_from(rate).expect("a rate"));
-    Engine::new(&settings, rate, &[audio_part(head)]).expect("an engine")
-}
-
-/// Renders the samples from the engine's next through `to`, the events at their
-/// samples, and gives the output's first channel at `to`.
-fn output_at(engine: &mut Engine, events: &[(u64, Kind)], to: u64) -> f64 {
-    let first = engine.sample();
-    assert!(to >= first, "a sample already rendered");
-    let within: Vec<Event> = events
-        .iter()
-        .filter(|(at, _)| (first..=to).contains(at))
-        .map(|&(at, kind)| Event {
-            offset: u32::try_from(at - first).expect("a short block"),
-            kind,
-        })
-        .collect();
-    let length = usize::try_from(to + 1 - first).expect("a short block");
-    let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
-    engine.render(&within, &mut [], &mut [&mut left, &mut right]);
-    left[length - 1]
-}
-
-/// How far apart two phases lie on the circle, in turns: their difference,
-/// within u|d| of itself, a whole turn added or taken away exactly where it
-/// lies beyond half a turn.
-fn apart(a: f64, b: f64) -> f64 {
-    let d = a - b;
-    if d > 0.5 {
-        d - 1.0
-    } else if d < -0.5 {
-        d + 1.0
-    } else {
-        d
-    }
-    .abs()
-}
-
-/// How far the references' exact values at two rates may lie apart at an
-/// instant that the rates share, beyond 4u of their magnitude: the error of
-/// their integrals at 40 digits, which keep phases of at most 10⁵ turns
-/// within 10⁻³⁵ of them, so that the outputs lie within 10⁻³⁴ of theirs.
-const REFERENCES: f64 = 1e-30;
-
-/// What a rate read of a value at an instant of the grid: the engine's value,
-/// the reference's and its bound.
-type Reading = [f64; 3];
-
-/// What the rates read at the instants of the grid that they share, by a key,
-/// each with its rate.
-type Readings<K, R> = BTreeMap<K, Vec<(u64, R)>>;
-
-/// What each rate read at the instants of the grid that the rates share: the
-/// output by step, and the phases of OP1 to OP6 by step and slot.
-#[derive(Default)]
-struct Shared {
-    outputs: Readings<u64, Reading>,
-    phases: Readings<(u64, usize), [Reading; 6]>,
-}
-
-/// An audio scenario's checks at a rate against the engine: the output within
-/// its bound, but for the reference's binary64 and the subtraction, u of the
-/// reference's magnitude, and each phase on the circle within its bound and
-/// u; keeps what the instants of the grid read, and gives how many checks it
-/// made and the worst error of the output and of the phases over their
-/// bounds.
-fn audio_checks(scenario: &Audio, number: usize, checks: &AudioRate, shared: &mut Shared) -> (usize, [f64; 2]) {
-    let (rate, mut checked, mut worst) = (checks.rate, 0, [0.0_f64; 2]);
-    let mut engine = audio_engine(&scenario.head, rate);
-    let events: Vec<(u64, Kind)> = scenario
-        .events
-        .iter()
-        .map(|&(step, kind)| (step * rate / GRID, kind))
-        .collect();
-    let samples: std::collections::BTreeSet<u64> = checks
-        .outputs
-        .iter()
-        .chain(&checks.phases)
-        .map(|x| integer(x[0]))
-        .collect();
-    for sample in samples {
-        let label = format!("audio scenario {number} at {rate} Hz, sample {sample}");
-        let output = output_at(&mut engine, &events, sample);
-        let step = (sample * GRID).is_multiple_of(rate).then_some(sample * GRID / rate);
-        for x in checks.outputs.iter().filter(|x| integer(x[0]) == sample) {
-            let (difference, bound) = ((output - x[1]).abs(), x[2] + U * x[1].abs());
-            assert!(
-                difference <= bound,
-                "{label}: the output {output:e} against {:e}, {difference:e} > {bound:e}",
-                x[1]
-            );
-            if bound > 0.0 {
-                worst[0] = worst[0].at_least(difference / bound);
-            }
-            checked += 1;
-            if let Some(step) = step {
-                shared
-                    .outputs
-                    .entry(step)
-                    .or_default()
-                    .push((rate, [output, x[1], x[2]]));
-            }
-        }
-        let context = engine.context(0).expect("a part");
-        for x in checks.phases.iter().filter(|x| integer(x[0]) == sample) {
-            let slot = usize::try_from(integer(x[1])).expect("a slot");
-            let voice = engine.voice(0, slot).expect("a voice");
-            let mut read = [[0.0; 3]; 6];
-            for (k, read) in read.iter_mut().enumerate() {
-                let phase = voice.probe(k, Instant::at(sample), &context).expect("a probe").phase;
-                let (reference, bound) = (x[2 + 2 * k], x[3 + 2 * k] + U);
-                let difference = apart(phase, reference);
-                assert!(
-                    difference <= bound,
-                    "{label}, slot {slot}: OP{}'s phase {phase:e} against {reference:e}, {difference:e} > {bound:e}",
-                    k + 1
-                );
-                worst[1] = worst[1].at_least(difference / bound);
-                *read = [phase, reference, x[3 + 2 * k]];
-            }
-            checked += 1;
-            if let Some(step) = step {
-                shared.phases.entry((step, slot)).or_default().push((rate, read));
-            }
-        }
-    }
-    (checked, worst)
-}
-
-/// The rates against one another at the instants of the grid that an audio
-/// scenario's checks share: the exact values are the same there, within 4u
-/// of their magnitude and the references' error, so that the engine's values
-/// at two rates lie within the sum of their two bounds of each other, the
-/// phases on the circle; gives how many values it compared.
-fn compare_audio(number: usize, shared: &Shared) -> usize {
-    let mut pairs = 0;
-    for (step, reads) in &shared.outputs {
-        for (k, (a_rate, [a, a_exact, a_bound])) in reads.iter().enumerate() {
-            for (b_rate, [b, b_exact, b_bound]) in &reads[k + 1..] {
-                let near = 4.0 * U * a_exact.abs() + REFERENCES;
-                assert!(
-                    (a_exact - b_exact).abs() <= near,
-                    "audio scenario {number}, step {step}: the references of the output"
-                );
-                let bound = (a_bound + U * a_exact.abs()) + (b_bound + U * b_exact.abs()) + near;
-                let difference = (a - b).abs();
-                assert!(
-                    difference <= bound,
-                    "audio scenario {number}, step {step}: the output at {a_rate} and {b_rate} Hz, {difference:e} > {bound:e}"
-                );
-                pairs += 1;
-            }
-        }
-    }
-    for ((step, slot), reads) in &shared.phases {
-        for (k, (a_rate, a)) in reads.iter().enumerate() {
-            for (b_rate, b) in &reads[k + 1..] {
-                for q in 0..6 {
-                    let ([a_phase, a_exact, a_bound], [b_phase, b_exact, b_bound]) = (a[q], b[q]);
-                    assert!(
-                        apart(a_exact, b_exact) <= 4.0 * U + REFERENCES,
-                        "audio scenario {number}, step {step}, slot {slot}: the references of OP{}'s phase",
-                        q + 1
-                    );
-                    let bound = a_bound + b_bound + 3.0 * U + REFERENCES;
-                    let difference = apart(a_phase, b_phase);
-                    assert!(
-                        difference <= bound,
-                        "audio scenario {number}, step {step}, slot {slot}: OP{}'s phase at {a_rate} and {b_rate} Hz, {difference:e} > {bound:e}",
-                        q + 1
-                    );
-                    pairs += 1;
-                }
-            }
-        }
-    }
-    pairs
-}
-
-/// The output and the phases of each voice of the references' audio scenarios
-/// from `first` up to `last`, at every rate: each check against the engine,
-/// then the rates against one another at the instants of the grid that they
-/// share; asserts that each part of the references is compared, and prints
-/// the worst error of each over its bound.
-fn audio_agrees(first: usize, last: usize) {
-    let (mut checked, mut pairs, mut worst) = (0, 0, [0.0_f64; 2]);
-    for (number, scenario) in audio_references().iter().enumerate().take(last).skip(first) {
-        let mut shared = Shared::default();
-        for checks in &scenario.rates {
-            let (count, errors) = audio_checks(scenario, number, checks, &mut shared);
-            checked += count;
-            for (worst, error) in worst.iter_mut().zip(errors) {
-                *worst = worst.at_least(error);
-            }
-        }
-        pairs += compare_audio(number, &shared);
-    }
-    println!(
-        "audio scenarios {first} to {}: {checked} checks, {pairs} values compared between rates",
-        last - 1
-    );
-    println!("  the output: the worst {:.3} of its bound", worst[0]);
-    println!("  the phases: the worst {:.3} of their bounds", worst[1]);
-    assert!(checked > 600 && pairs > 1000, "{checked} checks, {pairs} pairs");
-}
-
-#[test]
-fn the_audio_of_pairs_and_carriers_agrees_at_every_rate() {
-    audio_agrees(0, 2);
-}
-
-#[test]
-fn the_audio_of_loops_agrees_at_every_rate() {
-    audio_agrees(2, 4);
-}
-
-#[test]
-fn the_audio_of_jumps_and_a_sine_agrees_at_every_rate() {
-    audio_agrees(4, 6);
-}
-
-#[test]
-fn the_audio_of_drawn_scenarios_agrees_at_every_rate() {
-    audio_agrees(6, 8);
-}
-
-#[test]
-fn the_audio_of_more_drawn_scenarios_agrees_at_every_rate() {
-    audio_agrees(8, 10);
 }

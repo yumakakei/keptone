@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The output's kernel (docs/MATH.md §12.10): from values of a signal at any instants, weighted
+//! The output's kernel (docs/MATH.md §12.9): from values of a signal at any instants, weighted
 //! for an integral over time, to samples of what the host's band holds of the signal.
 //!
 //! The kernel is an ideal low-pass filter's under a Kaiser window, h(t) = 2c sinc(2ct) ·
@@ -43,7 +43,7 @@ const U: f64 = f64::EPSILON / 2.0;
 
 /// The weights with which a value between two points of the grid is spread onto the 16 points about
 /// it: φ(s) = I₀(43√(1 − (s/8)²))/I₀(43) at each point's distance s in steps, 0 from 8 steps on
-/// (MATH §12.10).
+/// (MATH §12.9).
 ///
 /// `between` is where the value lies, from −1 at a point p to 1 at p + 1, and the weights are those
 /// of the points p − 7 to p + 8. Each is a polynomial of degree 15 in `between`, by Horner's rule
@@ -87,7 +87,7 @@ pub struct Kernel {
 }
 
 impl Kernel {
-    /// The kernel of a half length of ℓ = `half` host samples (MATH §12.10).
+    /// The kernel of a half length of ℓ = `half` host samples (MATH §12.9).
     ///
     /// Its cut is c = 1/2 − 18/(πℓ) cycles a sample, so that its response is 1 up to
     /// [`Kernel::passband`] and 0 from the Nyquist frequency on. The taps are the convolution of h

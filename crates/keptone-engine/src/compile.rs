@@ -100,7 +100,7 @@ impl CompiledOperator {
     }
 }
 
-/// A feedback edge of a graph and its κ (MATH §9.1, §9.7).
+/// A feedback edge of a graph and its κ (MATH §9.1, §9.6).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeedbackEdge {
     /// The index of the operator whose output feeds back.

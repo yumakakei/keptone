@@ -54,10 +54,6 @@ pub const FORMAT: &str = "keptone-state";
 /// a state of it holds. A later version adds members and changes none.
 pub const VERSION: u64 = 1;
 
-/// What a setting that is a number or the default that MATH gives as a
-/// formula takes for the default.
-const AUTOMATIC: &str = "auto";
-
 /// The member of a part, and of a voice of the memory, that holds its patch's
 /// digest.
 const DIGEST: &str = "patch.sha256";
@@ -1202,9 +1198,8 @@ fn parameter_of(kind: Kind, value: &Value) -> Result<f64, &'static str> {
     }
 }
 
-/// A setting's value as JSON: a switch's boolean, a choice's name, a number,
-/// `auto` for the default that MATH gives as a formula, or an integer, written
-/// whole.
+/// A setting's value as JSON: a switch's boolean, a choice's name, a number, or an
+/// integer, written whole.
 fn setting_value(spec: &Spec, value: settings::Value) -> Value {
     match (spec.kind, value) {
         (_, settings::Value::Switch(on)) => Value::Bool(on),
@@ -1212,7 +1207,6 @@ fn setting_value(spec: &Spec, value: settings::Value) -> Value {
             .get(usize::from(index))
             .map_or(Value::Null, |name| Value::String((*name).to_owned())),
         (_, settings::Value::Number(value)) => number(value),
-        (_, settings::Value::Automatic) => Value::String(AUTOMATIC.to_owned()),
         (_, settings::Value::Integer(integer)) => Value::Number(Number::from_u64(integer)),
         (_, settings::Value::Choice(_)) => Value::Null,
     }
@@ -1228,11 +1222,8 @@ fn setting_of(spec: &Spec, value: &Value) -> Option<settings::Value> {
             .and_then(|name| names.iter().position(|known| *known == name))
             .and_then(|index| u8::try_from(index).ok())
             .map(settings::Value::Choice),
-        settings::Kind::NumberOrAutomatic(_) if value.as_str() == Some(AUTOMATIC) => Some(settings::Value::Automatic),
-        settings::Kind::Number(_) | settings::Kind::NumberOrAutomatic(_) => value.as_f64().map(settings::Value::Number),
-        settings::Kind::Count(_) | settings::Kind::PowerOfTwo | settings::Kind::Seed => {
-            value.as_u64().map(settings::Value::Integer)
-        }
+        settings::Kind::Number(_) => value.as_f64().map(settings::Value::Number),
+        settings::Kind::Count(_) | settings::Kind::Seed => value.as_u64().map(settings::Value::Integer),
     }
 }
 

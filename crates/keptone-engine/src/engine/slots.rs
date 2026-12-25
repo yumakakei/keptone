@@ -42,11 +42,10 @@ impl Slots {
 
     /// A slot to be changed at an instant, awake from there on; none beyond
     /// them.
-    pub(super) fn wake(&mut self, slot: usize, at: Instant) -> Option<&mut Slot> {
+    pub(super) fn wake(&mut self, slot: usize) -> Option<&mut Slot> {
         let given = self.items.get_mut(slot)?;
         if let Err(place) = self.awake.binary_search(&slot) {
             self.awake.insert(place, slot);
-            given.voice.wake(at);
         }
         Some(given)
     }
@@ -94,13 +93,6 @@ impl Slots {
         self.awake.clear();
         for slot in &mut self.items {
             slot.reset(at);
-        }
-    }
-
-    /// Wakes every slot at an instant.
-    pub(super) fn rouse(&mut self, at: Instant) {
-        for slot in 0..self.items.len() {
-            self.wake(slot, at);
         }
     }
 }

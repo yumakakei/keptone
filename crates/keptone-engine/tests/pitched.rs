@@ -154,8 +154,6 @@ fn case(random: &mut Random) -> Vec<(&'static str, Value)> {
         ("scaling.rate_key", choice(2)),
         ("tuning.transpose_octave", choice(2)),
         ("tuning.modulation", choice(2)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
-        ("output.discontinuity_reach", Value::Integer([0, 16][random.index(2)])),
         ("voice.count", Value::Integer([3, 16][random.index(2)])),
     ]
 }
@@ -281,7 +279,9 @@ fn notes_at_any_pitch_are_finite() {
         let algorithm = u8::try_from(1 + random.below(32)).expect("an algorithm");
         let sounding = sounding_part(&mut random, algorithm);
         let part = drawn(&mut random, sounding);
-        let settings = case(&mut random);
+        // Pitches that no work would reach the end of stay silent.
+        let mut settings = case(&mut random);
+        settings.push(("voice.max_panels", Value::Integer(256)));
         let (mut events, keys) = notes(&mut random, 3000);
         let mut host = Host::tuned(vec![if seed % 2 == 0 {
             Tuning::equal(440.0)
@@ -312,10 +312,7 @@ fn notes_at_any_pitch_are_finite() {
 /// The key that each slot of a part plays after one sample of notes that start at once, each
 /// with an identifier from 0 on and some with a pitch in the place of their keys'.
 fn taken(part: &Part, tuning: Option<Tuning>, notes: &[(u8, Option<f64>)]) -> Vec<Option<f64>> {
-    let mut engine = prepared(
-        &[("engine.oversampling", Value::Integer(1))],
-        core::slice::from_ref(part),
-    );
+    let mut engine = prepared(&[], core::slice::from_ref(part));
     let mut events: Vec<(u64, Kind)> = tuning.iter().map(|_| (0, Kind::Tuning)).collect();
     events.extend((0..).zip(notes).map(|(id, &(number, _))| (0, on(number, id))));
     let mut host = Host::tuned(tuning.into_iter().collect());
@@ -423,10 +420,7 @@ fn a_mono_part_s_keys_lie_where_their_pitches_are_by_now() {
     let pitches = [(1, 60.0), (2, 64.0), (3, 67.0), (4, 70.0), (5, 66.0)];
     let mut host = Host::default();
     host.pitches = pitches.map(|(id, key)| (id, equal.pitch(key))).into();
-    let mut engine = prepared(
-        &[("engine.oversampling", Value::Integer(1))],
-        core::slice::from_ref(&part),
-    );
+    let mut engine = prepared(&[], core::slice::from_ref(&part));
     let events: Vec<(u64, Kind)> = (0..)
         .step_by(100)
         .zip(steps)

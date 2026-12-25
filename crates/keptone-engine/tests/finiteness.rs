@@ -12,15 +12,10 @@
 //! within their bounds, at host rates from 8 kHz to 384 kHz, played by random
 //! input whose numbers are drawn so too and that brings in new compiled
 //! patches drawn so, rendered in blocks of random lengths: every sample of
-//! the output is finite; and so with the band-limited form of the self-loops
-//! (MATH §9.5), its taper and blend drawn, wherever it applies, with the
-//! settings at values that only their wider bounds take (§17), and at any
-//! positive host rate, from binary64's least to its largest, with and without
-//! the decimators of §11.2.
+//! the output is finite; and so with the settings at values far from those of any use
+//! (§17), and at any positive host rate, from binary64's least to its largest.
 
 mod common;
-
-use core::fmt::Write as _;
 
 use common::{Drawn, Random, drawn, drawn_at, drawn_with};
 use keptone_engine::compile::CompiledPart;
@@ -30,8 +25,7 @@ use keptone_engine::peg::{Parameters, PitchEnvelope, level};
 use keptone_engine::portamento::Glissando;
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Place;
-use keptone_model::settings::{self, SPECS, Settings, Value};
-use keptone_model::sha256;
+use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::Wave;
 
 /// Renders the events over so many samples from the engine's next, in blocks
@@ -69,8 +63,8 @@ fn render_finite(
     }
 }
 
-/// One drawn render ([`drawn`]), rendered as [`render_finite`] renders.
-fn drawn_render(seed: u64, samples: u64) {
+/// A drawn render, rendered as [`render_finite`] renders.
+fn render_drawn(drawn: Drawn) {
     let Drawn {
         mut engine,
         mut patches,
@@ -78,141 +72,46 @@ fn drawn_render(seed: u64, samples: u64) {
         label,
         mut random,
         ..
-    } = drawn(seed, samples);
-    render_finite(&mut engine, (&events, &mut patches), samples, &mut random, &label);
+    } = drawn;
+    render_finite(&mut engine, (&events, &mut patches), SAMPLES, &mut random, &label);
 }
 
-/// Seeds whose renders take the engine where an operation would leave
-/// binary64 on the way to a value that it holds, each rendered among the
-/// tests: a κ at binary64's largest number and a gain of 0 (1); a pitch's
-/// constant and its λ summed past the largest (6); the LFO's depth rising
-/// within a sample at a slope beyond it (42); a stretch of an envelope's
-/// progress so short that ρ's slope over it leaves binary64 (1266); an envelope's
-/// speed that rises from 0 along a moving key under the exponential law (1282); a
-/// relaxation's substep at a beyond 2⁶⁴ with gains near 2⁹⁶⁰ (2292); and a
-/// glissando 4.8·10¹⁷² keys from its target whose steps within a sample pass
-/// 2⁵² (4539).
-const EDGES: [u64; 7] = [1, 6, 42, 1266, 1282, 2292, 4539];
-
-#[test]
-fn the_renders_at_binary64_s_edges_are_finite() {
-    for seed in EDGES {
-        drawn_render(seed, 3000);
-    }
-}
-
-/// A seed of [`EDGES`] takes its render to its edge only while every draw of
-/// [`drawn`] is the one with which it was found: [`draws`], pinned here,
-/// stands for them.
-#[test]
-fn the_edges_draw_what_they_were_found_with() {
-    let digests = [
-        0x0252_032a_9c26_6e37,
-        0x2b75_45ed_0daa_672e,
-        0xc251_a1d5_7688_69f2,
-        0x3de5_ec44_9ae6_e495,
-        0xcb5f_4679_0c98_1fda,
-        0xe747_2600_884c_a547,
-        0x8e54_d9b4_66a6_4029,
-    ];
-    // What each seed draws, by which a setting added or taken away is told from a draw that
-    // has moved.
-    let drawn = EDGES.map(|seed| {
-        let (text, digest) = draws(seed);
-        println!("DRAW {seed} {text}\nPIN {seed} {digest:#018x}");
-        digest
-    });
-    assert_eq!(drawn, digests, "{EDGES:?}");
-}
-
-/// A seed's draws in [`drawn`] over 3000 samples as a text, and the first eight bytes, read
-/// big-endian, of its SHA-256: of each setting that it draws away from its
-/// default, its name and its value, which a setting added at its default, or
-/// whose default becomes the value drawn, leaves out; of its host rate; and of
-/// the random source's state after every
-/// draw, which, `SplitMix64` moving it by one step a draw, counts them.
-fn draws(seed: u64) -> (String, u64) {
-    let drawn = drawn(seed, 3000);
-    let mut text = String::new();
-    for (number, spec) in (0_u16..).zip(&SPECS) {
-        let value = drawn.settings.get(number).expect("a setting");
-        if value != spec.default {
-            write!(text, "{}={value:?};", spec.name).expect("a string");
-        }
-    }
-    write!(text, "{};{:016x}", drawn.label, drawn.random.0).expect("a string");
-    let digest = sha256::digest(text.as_bytes());
-    let digest = u64::from_be_bytes(digest[..8].try_into().expect("eight bytes"));
-    (text, digest)
-}
+/// The samples of a drawn render.
+const SAMPLES: u64 = 3000;
 
 #[test]
 fn drawn_renders_are_finite() {
     for seed in 1..=20 {
-        drawn_render(seed, 3000);
+        render_drawn(drawn(seed, SAMPLES));
     }
 }
 
 #[test]
 fn more_drawn_renders_are_finite() {
     for seed in 21..=40 {
-        drawn_render(seed, 3000);
+        render_drawn(drawn(seed, SAMPLES));
     }
 }
 
 #[test]
 fn still_more_drawn_renders_are_finite() {
     for seed in 41..=60 {
-        drawn_render(seed, 3000);
+        render_drawn(drawn(seed, SAMPLES));
     }
 }
 
-/// The band-limited form's settings drawn from a stream of the seed's own:
-/// `feedback.series_beta_max` at 0.3, 0.5 or 0.8, whose tables are quick to
-/// build, `feedback.series_epsilon` at its default, the taper and the blend
-/// anywhere in [0, 1), and `alias.epsilon` at binary64's least, so that the
-/// series stands wherever |β| allows it, whatever its tail.
-fn series(seed: u64) -> impl Fn(&mut Settings) {
-    move |settings: &mut Settings| {
-        let mut random = Random(seed ^ 0xbb67_ae85_84ca_a73b);
-        let beta_max = [0.3, 0.5, 0.8][random.index(3)];
-        for (name, value) in [
-            ("feedback.series_beta_max", Value::Number(beta_max)),
-            ("feedback.series_epsilon", Value::Number(f64::EPSILON / 2.0)),
-            ("feedback.series_taper", Value::Number(0.999 * random.unit())),
-            ("feedback.series_blend", Value::Number(0.999 * random.unit())),
-            ("alias.epsilon", Value::Number(f64::MIN)),
-        ] {
-            assert!(
-                settings.set(settings::number_of(name).expect("a setting"), value),
-                "{name}"
-            );
-        }
-    }
-}
-
-/// The settings whose bounds take values that they did not once (MATH §17),
-/// drawn from a stream of the seed's own after [`series`] has drawn the
-/// band-limited form's: each, one time in two, at one of the values that only
-/// the wider bounds take, binary64's extremes among them, so that every
-/// operator can be silent or raised to the largest gain by the amplitude
-/// modulation, the output can be inverted to its largest
-/// magnitude, the relaxation can lag every β, the taper, the blend and the
-/// alias amplitude can leave the series nothing or take it everywhere, and the
-/// controllers can move at once, within a sample or for longer than binary64 counts.
+/// The settings whose bounds take values far from those of any use (MATH §17), drawn from a
+/// stream of the seed's own, each one time in two: operators silenced or raised to the largest
+/// gain by the amplitude modulation, the output turned over at its largest magnitude, every loop
+/// gain lagging, and the controllers moving at once, within a sample or for longer than binary64
+/// counts.
 fn widened(seed: u64) -> impl Fn(&mut Settings) {
-    let banded = series(seed);
     move |settings: &mut Settings| {
-        banded(settings);
         let mut random = Random(seed ^ 0x3c6e_f372_fe94_f82b);
-        let values: [(&str, &[f64]); 8] = [
-            ("eg.end_db", &[0.0, 6.0, 1e300, f64::MAX]),
+        let values: [(&str, &[f64]); 4] = [
             ("am.max_steps", &[-2048.0, -1.0, -1e300, f64::MIN]),
-            ("alias.epsilon", &[0.0, 100.0, 1e300, f64::MAX]),
             ("output.gain", &[-0.5, -1e300, f64::MIN]),
             ("feedback.relaxation_onset", &[-0.5, -1e300, f64::MIN]),
-            ("feedback.series_taper", &[1.0, 2.0, 1e300, f64::MAX]),
-            ("feedback.series_blend", &[0.8, 1.0, 1e300, f64::MAX]),
             ("control.glide_s", &[0.0, 5e-324, 1e-5, 0.05, 1e300, f64::MAX]),
         ];
         for (name, choices) in values {
@@ -230,15 +129,7 @@ fn widened(seed: u64) -> impl Fn(&mut Settings) {
 #[test]
 fn drawn_renders_with_the_widened_settings_are_finite() {
     for seed in 73..=88 {
-        let Drawn {
-            mut engine,
-            mut patches,
-            events,
-            label,
-            mut random,
-            ..
-        } = drawn_with(seed, 3000, widened(seed));
-        render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
+        render_drawn(drawn_with(seed, SAMPLES, widened(seed)));
     }
 }
 
@@ -264,32 +155,6 @@ fn any_rate(random: &mut Random) -> f64 {
         ][random.index(13)]
     } else {
         f64::from_bits(1 + random.below(0x7fef_ffff_ffff_ffff))
-    }
-}
-
-/// The decimators drawn from a stream of the seed's own: `engine.oversampling`
-/// 1, 2, 4 or 8, the passband automatic, which every
-/// host rate takes (MATH §11.2), with `resample.stopband_db` at its default,
-/// so that every design stays as short as the defaults' at any host rate, a
-/// transition of a twentieth of the host rate at the least; and one time in
-/// two the band-limited form as [`series`] draws it.
-fn decimated(seed: u64) -> impl Fn(&mut Settings) {
-    let banded = series(seed);
-    move |settings: &mut Settings| {
-        let mut random = Random(seed ^ 0xa54f_f53a_5f1d_36f1);
-        for (name, value) in [
-            ("engine.oversampling", Value::Integer([1, 2, 4, 8][random.index(4)])),
-            ("output.passband_hz", Value::Automatic),
-            ("resample.stopband_db", Value::Number(150.0)),
-        ] {
-            assert!(
-                settings.set(settings::number_of(name).expect("a setting"), value),
-                "{name}"
-            );
-        }
-        if random.one_in(2) {
-            banded(settings);
-        }
     }
 }
 
@@ -329,45 +194,7 @@ fn steps_beyond_binary64_take_its_largest_number() {
 
 #[test]
 fn drawn_renders_at_any_host_rate_are_finite() {
-    for seed in 89..=104 {
-        let Drawn {
-            mut engine,
-            mut patches,
-            events,
-            label,
-            mut random,
-            ..
-        } = drawn_at(seed, 3000, |_| {}, any_rate);
-        render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
-    }
-}
-
-#[test]
-fn drawn_renders_with_decimators_at_any_host_rate_are_finite() {
-    for seed in 105..=112 {
-        let Drawn {
-            mut engine,
-            mut patches,
-            events,
-            label,
-            mut random,
-            ..
-        } = drawn_at(seed, 3000, decimated(seed), any_rate);
-        render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
-    }
-}
-
-#[test]
-fn drawn_renders_with_the_series_are_finite() {
-    for seed in 61..=72 {
-        let Drawn {
-            mut engine,
-            mut patches,
-            events,
-            label,
-            mut random,
-            ..
-        } = drawn_with(seed, 3000, series(seed));
-        render_finite(&mut engine, (&events, &mut patches), 3000, &mut random, &label);
+    for seed in 89..=112 {
+        render_drawn(drawn_at(seed, SAMPLES, |_| {}, any_rate));
     }
 }

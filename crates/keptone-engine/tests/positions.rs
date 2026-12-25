@@ -263,7 +263,7 @@ fn a_stretch_goes_in_lines_up_to_where_one_of_them_turns() {
                     }
                 }
                 if let Some((last, at)) = &before {
-                    let (lines, steps) = (&last.lines, last.steps_to(&stretch));
+                    let (lines, steps) = (&last.lines, (stretch.stairs - last.stairs).abs() > 1e-9);
                     let here = numbers(&stretch.lines.slopes, stretch.lines.slide_slope);
                     let there = numbers(&lines.slopes, lines.slide_slope);
                     let turned = here.iter().zip(there).any(|(here, there)| (here - there).abs() > 1e-12);

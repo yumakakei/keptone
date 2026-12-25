@@ -30,7 +30,6 @@ use crate::binary64::finite;
 use crate::compile::{CompiledController, CompiledFunction};
 use crate::configuration::Configuration;
 use crate::control::{self, Limited, SATURATION, Source, depth};
-use crate::jet::Jet;
 use crate::steps::lerp;
 use crate::time::Instant;
 
@@ -44,27 +43,6 @@ const AT: f64 = 8.9e-16;
 /// `control.glide_s` at the engine's rate.
 pub(crate) fn movement(configuration: &Configuration) -> f64 {
     finite(configuration.control_glide_s * configuration.sample_rate)
-}
-
-/// A side of an instant, on which a law that ends there still goes, or does no more (MATH
-/// §10.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    /// The side before it.
-    Before,
-    /// The side after it.
-    After,
-}
-
-impl Side {
-    /// Whether this side of an instant lies before the end of a law.
-    #[must_use]
-    pub fn lies_before(self, at: Instant, end: Instant) -> bool {
-        match self {
-            Self::Before => at <= end,
-            Self::After => at < end,
-        }
-    }
 }
 
 /// The way of a position, or of another number that a player moves, from where it was at an
@@ -95,11 +73,6 @@ impl Way {
     #[must_use]
     pub const fn target(&self) -> f64 {
         self.to
-    }
-
-    /// Whether it rests at 0 and has not come there from another value.
-    pub(crate) fn is_zero(&self) -> bool {
-        self.from == 0.0 && self.to == 0.0
     }
 
     /// Whether it rests from the first, a way of no length or between a value and itself.
@@ -148,16 +121,11 @@ impl Way {
         self.start.after(length)
     }
 
-    /// Its value at an instant and its slope a sample on the side of it that `side` says,
-    /// (x₁ − x₀)/G where it goes there and 0 from its end on (MATH §10.2).
+    /// Its value at an instant and its slope a sample from there on, on the side of its end on
+    /// which a place so many samples later lies.
     #[must_use]
-    pub fn jet(&self, at: Instant, side: Side, length: f64) -> Jet {
-        let value = self.at(at, length);
-        if self.end(length).is_some_and(|end| side.lies_before(at, end)) {
-            Jet::line(value, finite(finite(self.to - self.from) / length))
-        } else {
-            Jet::constant(value)
-        }
+    pub fn course(&self, from: Instant, length: f64, middle: f64) -> (f64, f64) {
+        self.line(from, length).on(0.0, middle)
     }
 
     /// It as a line in the samples from an instant on.
@@ -553,21 +521,6 @@ pub struct Stretch {
     pub end: f64,
     /// The keys of the bend's staircase over it (MATH §2.4).
     pub stairs: f64,
-}
-
-impl Stretch {
-    /// Whether the bend steps where another stretch goes on from it, so that the slide jumps
-    /// there: its staircase is another, which tells a step also where it rounds to the wrong
-    /// side of another corner at its instant.
-    #[must_use]
-    pub fn steps_to(&self, next: &Self) -> bool {
-        steps(self.stairs, next.stairs)
-    }
-}
-
-/// Whether the bend steps between two readings of its staircase.
-pub(crate) fn steps(before: f64, after: f64) -> bool {
-    (after - before).abs() > AT * (1.0 + before.abs())
 }
 
 impl Course {

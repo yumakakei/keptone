@@ -11,7 +11,7 @@
     python3 scripts/spreading.py
 
 A value at any instant is spread onto a grid of quarters of a host sample by phi(s) = I0(43 sqrt(1 - (s/8)^2))/I0(43),
-s the distance in steps of the grid, 0 from 8 steps on (docs/MATH.md section 12.10). This writes
+s the distance in steps of the grid, 0 from 8 steps on (docs/MATH.md section 12.9). This writes
 
   the polynomials of degree 15 that give phi at the 16 points of the grid about an instant, in u from -1 to 1 as the
   instant goes from one point to the next: phi's Chebyshev series there, cut, within 2^-62 of phi;
@@ -30,7 +30,7 @@ from pathlib import Path
 
 import mpmath
 
-import gauss_legendre
+import panel_rule
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-math" / "src" / "spreading.rs"
@@ -161,7 +161,7 @@ def render() -> str:
     lines = [HEADER]
 
     def bits(value: mpmath.mpf) -> str:
-        return f"f64::from_bits(0x{gauss_legendre.bits(gauss_legendre.nearest(value))})"
+        return f"f64::from_bits(0x{panel_rule.bits(panel_rule.nearest(value))})"
 
     rows = spread()
     lines.append("/// For each power of u from 0 up, its coefficient at each of the 16 points of the grid.")
@@ -175,7 +175,7 @@ def render() -> str:
     lines.append("/// the binary64 nearest to it and the one nearest to the rest.")
     lines.append(f"pub(crate) static UNDOING: [(f64, f64); {STEPS + 1}] = [")
     for tap in undoing():
-        high = gauss_legendre.nearest(tap)
+        high = panel_rule.nearest(tap)
         lines.append("    (")
         lines.append(f"        {bits(tap)},")
         lines.append(f"        {bits(tap - mpmath.mpf(high))},")

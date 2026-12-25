@@ -35,7 +35,6 @@ DESCRIPTIONS = {
     "sin_2pi": ("SIN_2PI", "sin 2 pi t on |t| <= 1/8, odd: t (c1 + c3 t^2 + ... + c15 t^14)"),
     "cos_2pi": ("COS_2PI", "cos 2 pi t - 1 on |t| <= 1/8, even: t^2 (c2 + c4 t^2 + ... + c16 t^14)"),
     "exp2": ("EXP2", "2^r - 1 on |r| <= 1/2: r (c1 + c2 r + ... + c12 r^11)"),
-    "sinc_prime": ("SINC_PRIME", "the derivative of sinc u on |u| < 1/2, odd: u (c1 + c3 u^2 + ... + c19 u^18)"),
     "sinc_taylor": (
         "SINC_TAYLOR",
         "sinc u - 1 on |u| < 2^-6, the Taylor polynomial: u^2 (c2 + c4 u^2 + ... + c12 u^10)",

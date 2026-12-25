@@ -25,7 +25,6 @@ use std::fmt;
 use keptone_engine::configuration::{Channels, Configuration, Refusal};
 use keptone_engine::engine::{Engine, Event, Key, Kind, Notes, Player};
 use keptone_engine::random;
-use keptone_engine::resample::Design;
 use keptone_engine::tuning::Tuning;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Kind as Takes, SPECS, Settings, Value};
@@ -133,9 +132,8 @@ pub fn setting_value(spec: &settings::Spec, text: &str) -> Option<Value> {
             _ => return None,
         },
         Takes::Choice(names) => Value::Choice(u8::try_from(names.iter().position(|name| *name == text)?).ok()?),
-        Takes::NumberOrAutomatic(_) if text == "auto" => Value::Automatic,
-        Takes::Number(_) | Takes::NumberOrAutomatic(_) => Value::Number(text.parse().ok()?),
-        Takes::Count(_) | Takes::PowerOfTwo | Takes::Seed => Value::Integer(decimal(text)?),
+        Takes::Number(_) => Value::Number(text.parse().ok()?),
+        Takes::Count(_) | Takes::Seed => Value::Integer(decimal(text)?),
     };
     spec.takes(value).then_some(value)
 }
@@ -330,11 +328,10 @@ pub enum Source<'a> {
 }
 
 /// A render's frames, before they are written: its samples, the channels of
-/// each frame interleaved, from the output's first host sample, its first Nₗₐₜ
-/// frames standing before the input's first sample, and without the frames at
-/// its end that are 0 in every channel; its engine's configuration and its
-/// decimators' design, whose response the alias metric takes (MATH §16.1);
-/// and what reading the patch found that it read all the same.
+/// each frame interleaved, from the output's first sample, as many of its first
+/// frames as its latency standing before the input's first sample, and without the
+/// frames at its end that are 0 in every channel; its engine's configuration; and
+/// what reading the patch found that it read all the same.
 #[derive(Debug, Clone)]
 pub struct Frames {
     /// The samples, the channels of each frame interleaved.
@@ -344,11 +341,9 @@ pub struct Frames {
     pub channels: u16,
     /// The engine's configuration.
     pub configuration: Configuration,
-    /// The engine's decimators' design.
-    pub design: Design,
-    /// The frames before the input's first sample, the output's latency
-    /// Nₗₐₜ: the output's filters respond there already, before the instant
-    /// that the latency marks (MATH §10.1, §16.1).
+    /// The frames before the input's first sample, the output's latency: the
+    /// output's kernel responds there already, before the instant that the
+    /// latency marks (MATH §11.1, §16.1).
     pub latency: usize,
     /// Whether it ran to its own end, every voice ended and the engine quiet
     /// once the key had been released, and not to `--max-seconds`.
@@ -475,7 +470,7 @@ fn syx_parts(
     clippy::cast_sign_loss,
     reason = "a whole binary64 of [0, 2⁶⁴) converts exactly; Rust's conversion saturates at both ends, a NaN at 0"
 )]
-fn whole(count: f64) -> u64 {
+pub(crate) fn whole(count: f64) -> u64 {
     count as u64
 }
 
@@ -497,7 +492,7 @@ fn sample_at(seconds: f64, rate: f64) -> u64 {
 pub fn render(source: Source<'_>, options: &Options) -> Result<Render, Error> {
     let rate = wav::rate(options.rate).map_err(Error::Wav)?;
     let frames = rendered(source, options, true)?;
-    // The frames from the output's host sample Nₗₐₜ on, the first that the
+    // The frames from the output's sample of the latency on, the first that the
     // input's first sample reaches.
     let from = frames.latency.saturating_mul(usize::from(frames.channels));
     let samples = frames.samples.get(from..).unwrap_or_default();
@@ -567,8 +562,8 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
     let mut player = Tuned(tuning_of(&settings, &files, engine.configuration().a4_hz));
     let stereo = engine.configuration().channels == Channels::Stereo;
     let channels: u16 = if stereo { 2 } else { 1 };
-    // The output's frames from its host sample Nₗₐₜ, the first that the
-    // input's first sample reaches (MATH §10.1), as many as `--max-seconds`
+    // The output's frames from its sample of the latency, the first that the
+    // input's first sample reaches (MATH §11.1), as many as `--max-seconds`
     // gives at most.
     let latency = engine.latency();
     let total = sample_at(options.max_seconds, options.rate).max(1);
@@ -629,7 +624,7 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
             .map_err(|_| Error::Memory)?;
         let (first, second) = (&mut left[..span], &mut right[..span]);
         engine.render_notes(&events, &mut [], &mut [first, second], &mut player);
-        // Every frame, those before the output's host sample Nₗₐₜ among them.
+        // Every frame, those before the output's sample of the latency among them.
         for index in 0..span {
             samples.push(left[index]);
             if stereo {
@@ -646,7 +641,6 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
         samples,
         channels,
         configuration: *engine.configuration(),
-        design: engine.design().clone(),
         latency: usize::try_from(latency).map_err(|_| Error::Memory)?,
         ended: done > release && engine.sounding() == 0 && engine.quiet(),
         findings,

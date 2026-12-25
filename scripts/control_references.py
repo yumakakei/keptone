@@ -63,7 +63,7 @@ HEADER = """\
 # then the bounds of their errors:
 #   depth v | controllers n x1 R1 .. xn Rn | modulation P w c c2 |
 #   bias n x1 R1 .. xn Rn | pitch_sensitivity PMS | amplitude_sensitivity AMS |
-#   lfo_pitch PMS D l | kept b b2 a a2 l | attenuation A AMS r |
+#   kept b b2 a a2 l | attenuation A AMS r |
 #   position v bits (or noposition v bits) | bend x RANGE STEP
 #   where controllers, modulation and bias give the first evaluation and the
 #   second, then the bounds of both
@@ -422,17 +422,6 @@ def sensitivities(randoms: Iterator[int]) -> Iterator[Line]:
             ams,
             *double_double(alpha),
             float(amplitude_sensitivity_error(ams) * abs(exact(alpha))),
-        ]
-    for _ in range(RANDOM):
-        pms, d, ell = parameter(randoms, 7), uniform(randoms, 0.0, 1.0), uniform(randoms, -1.0, 1.0)
-        p = pitch_sensitivity(pms) * Fraction(d) * Fraction(ell)
-        yield [
-            "lfo_pitch",
-            pms,
-            d,
-            ell,
-            *double_double(p),
-            float((pitch_sensitivity_error(pms) + 2 * ulps()) * abs(exact(p))),
         ]
     for _ in range(RANDOM):
         b2 = float(bias(pairs_of(randoms))[1])

@@ -143,9 +143,8 @@ pub fn part(random: &mut Random) -> Part {
     part
 }
 
-/// Settings drawn among those that change what a voice's samples take: the
-/// feedback's band-limited form, the rates' and the levels' keys, the envelopes'
-/// laws, the LFO's scope, and the output's filters and residuals.
+/// Settings drawn among those that change what a voice's laws take: the rates' and the
+/// levels' keys, the envelopes' laws and the LFO's scope.
 pub fn settings(random: &mut Random) -> Settings {
     let mut settings = Settings::new();
     let choices = [
@@ -175,24 +174,6 @@ pub fn settings(random: &mut Random) -> Settings {
     }
     if random.one_in(4) {
         set("eg.attack_jump", Value::Switch(false));
-    }
-    if random.one_in(3) {
-        // An end level that levels on the scales cross.
-        set("eg.end_db", Value::Number([-40.0, -60.0, -90.0][random.index(3)]));
-    }
-    if random.one_in(3) {
-        set("output.discontinuity_reach", Value::Integer(0));
-    }
-    if random.one_in(2) {
-        set("engine.oversampling", Value::Integer(1));
-    }
-    if random.one_in(3) {
-        set("feedback.series_beta_max", Value::Number(0.0));
-    }
-    if random.one_in(3) {
-        // Silence that sets the feedback's states to 0 within a note, and no flush.
-        set("engine.idle_s", Value::Number([0.0, 0.0001, 0.004][random.index(3)]));
-        set("engine.flush_below", Value::Number([0.0, 1.0e-3][random.index(2)]));
     }
     set("voice.count", Value::Integer(1 + random.below(4)));
     settings

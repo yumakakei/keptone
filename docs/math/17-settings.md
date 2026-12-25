@@ -24,24 +24,18 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `eg.rate_law` | dx7 | dx7 / exponential | 4.1 |
 | `eg.attack_jump` | true | bool | 4.3 |
 | `eg.static_segments` | dx7 | dx7 / none | 4.4 |
-| `eg.end_db` | −200 | any | 4.6 |
 | `param.level_glide_s` | 0.002 | ≥ 0 | 4.7 |
 | `lfo.scope` | part | part / voice | 6.5 |
 | `lfo.seed` | 0 | u64 | 6.3 |
 | `am.max_steps` | 2048 (provisional) | any | 7.2 |
 | `graph.algorithm_scope` | patch | patch / voice | 8.3 |
 | `graph.operators` | 6 | ≥ 1 | 8.4 |
-| `feedback.tau_s` | 1.5/49096 | > 0 | 9.6 |
-| `feedback.series_beta_max` | 0.8 | [0, 1) | 9.5 |
-| `feedback.series_epsilon` | 2⁻⁵³ | > 0 | 9.5 |
-| `alias.epsilon` | −180 dB | any | 9.5 |
-| `output.passband_hz` | 0.45 $`f_{\mathrm{s}}`$ | > 0 | 11.2 |
-| `engine.oversampling` | 2 | 1, 2, 4, … | 11 |
-| `resample.stopband_db` | 150 | > 0 | 11.2 |
+| `feedback.tau_s` | 1.5/49096 | > 0 | 9.5 |
+| `output.kernel_s` | 0.005 | > 0 | 11.1 |
+| `voice.max_panels` | 1048576 | ≥ 1 | 11.2 |
 | `voice.count` | 16 | ≥ 1 | 13.1 |
 | `voice.steal` | dx7 | dx7 / oldest / quietest / released-first | 13.2 |
 | `voice.retrigger` | new-voice | same-voice / new-voice | 13.2 |
-| `engine.idle_s` | 0.5 | ≥ 0 | 13.4 |
 | `part.count` | 2 | ≥ 1 | 13.5 |
 | `part.function_source` | patch | patch / part | 13.5 |
 | `output.gain` | 0.5 | any | 14 |
@@ -53,17 +47,9 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `tuning.transpose_octave` | keys | keys / period | 2.1 |
 | `scaling.key` | key | key / onset-pitch / pitch | 2.6 |
 | `tuning.modulation` | pitch | pitch / keys | 2.1 |
-| `feedback.max_substeps` | 64 | ≥ 1 | 9.6 |
-| `feedback.relaxation_onset` | 0.9 | < 1 | 9.6 |
+| `feedback.relaxation_onset` | 0.9 | < 1 | 9.5 |
 | `scaling.rate_key` | frequency | frequency / level | 2.6 |
-| `osc.max_pieces` | 256 | ≥ 1 | 2.5 |
-| `feedback.substep_factor` | 2 | ≥ 1 | 9.6 |
-| `feedback.series_taper` | 0.1 | ≥ 0 | 9.5 |
-| `feedback.series_blend` | 0.05 | ≥ 0 | 9.5 |
-| `engine.flush_below` | 2⁻⁵⁰⁰ | ≥ 0 | 13.4 |
 | `syx.export_out_of_range` | keep | keep / clamp | DESIGN §7.4 |
-| `output.discontinuity_reach` | 16 | ≥ 0 | 10.2 |
-| `output.discontinuity_band` | 0.5 | ≥ 0 | 10.2 |
 | `control.glide_s` | 0.01 | ≥ 0 | 7.1 |
 | `expression.pressure` | aftertouch | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |
 | `expression.brightness` | foot-controller | none / modulation-wheel / foot-controller / breath-controller / aftertouch | 7.1, DESIGN §7.3 |

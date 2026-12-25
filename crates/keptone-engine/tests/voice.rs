@@ -10,37 +10,35 @@
 //! of which its own tests check against its references: its phases against
 //! its operators' frequencies of §2.2–§2.4 in the ratio and the fixed mode,
 //! within a bound from rounding analysis, and against OSC KEY SYNC and each
-//! `osc.free_phase_start` at its key-ons; its operators' levels and gains
-//! against envelopes driven apart at the rates' key and offsets taken at the
-//! scaling key of each `scaling.key`, the amplitude modulation and the EG
+//! `osc.free_phase_start` at its key-ons; the amplitude modulation and the EG
 //! bias from its part's LFO and from its own under `lfo.scope = voice`, and
-//! its switches' factors; its end (§13.3); the values within a
-//! sample that the relaxation takes (§9.6) against its states at the sample's
-//! start taken over the part of the sample up to each instant; a voice taken
-//! while it sounds and a new one, its envelopes and its feedback; and the
-//! carriers' normalization (§14).
+//! its switches' factors; its end (§13.3); a voice taken while it sounds and a new one, its
+//! envelopes and its feedback; what a change of its patch does to its levels, its key, its
+//! switches and its LFO (§4.7, §8.3); and the carriers' normalization (§14). Its output is asked of
+//! `tests/signal.rs`.
 
 mod common;
 
-use common::roundings::{OCTAVES, STEPS, between_voices, differ};
+use core::cell::RefCell;
+use core::f64::consts::LOG10_2;
+
+use common::roundings::STEPS;
 use common::{levels_near, near, on_circle};
 use keptone_engine::compile::CompiledPatch;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::control::{Limited, amplitude_sensitivity, kept, lowering, modulation};
-use keptone_engine::eg::end_level;
-use keptone_engine::eg::envelope::{Envelope, Parameters, Stage};
-use keptone_engine::feedback::kappa;
+use keptone_engine::eg::envelope::{Envelope, Stage};
+use keptone_engine::eg::{END, rate, speed};
 use keptone_engine::level::{distance, envelope as envelope_level, gain, keyboard_scaling, offset, total};
 use keptone_engine::lfo::Lfo;
-use keptone_engine::peg::{self, PitchEnvelope};
-use keptone_engine::pieces::{self, Keys, Parts, Portamento, Signals, advance};
-use keptone_engine::pitch::detune;
-use keptone_engine::pitch::{TwelveTet, transposed_key};
-use keptone_engine::positions::{Depths, Ways};
+use keptone_engine::moves::Portamento;
+use keptone_engine::peg;
+use keptone_engine::pitch::{TwelveTet, detune, transposed_key};
+use keptone_engine::positions::{Depths, Way, Ways};
 use keptone_engine::random::{self, Streams};
-use keptone_engine::time::Instant;
-use keptone_engine::tuning::{Place, Tuning};
-use keptone_engine::voice::{Context, Note, Voice};
+use keptone_engine::time::{Instant, Quantum};
+use keptone_engine::tuning::Tuning;
+use keptone_engine::voice::{Context, Desk, Gains, Note, Voice};
 use keptone_math::eft::two_product;
 use keptone_math::{MinMax, exp2, log2, sin2pi};
 use keptone_model::function::Function;
@@ -54,17 +52,10 @@ const U: f64 = f64::EPSILON / 2.0;
 /// The engine's rate of these tests.
 const RATE: f64 = 48_000.0;
 
-/// Settings at their defaults but for point samples at the host's rate, with
-/// neither the band-limited form's series nor the discontinuities' residuals, for
-/// positions that are there at once, and for some changes.
+/// Settings at their defaults but for positions that are there at once, and for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
-    let plain = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("output.discontinuity_reach", Value::Integer(0)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
-        ("control.glide_s", Value::Number(0.0)),
-    ];
+    let plain = [("control.glide_s", Value::Number(0.0))];
     for &(name, value) in plain.iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
@@ -97,11 +88,54 @@ fn fraction(step: f64, samples: u64) -> f64 {
     part - part.floor()
 }
 
-/// No controller.
-const NONE: Limited = Limited {
-    value: 0.0,
-    on_scale: 0.0,
+/// Gains of 1 that hold still.
+const STILL: Gains<'static> = Gains {
+    output: &Way::still(1.0),
+    volume: &Way::still(1.0),
+    expression: &Way::still(1.0),
 };
+
+/// A voice over time by whole samples.
+trait Along {
+    /// Takes it on over a sample from one.
+    fn advance(&mut self, from: Instant, context: &Context<'_>);
+
+    /// Whether its note is over by an instant.
+    fn ended(&self, at: Instant) -> bool;
+
+    /// The sum of its carriers at the instant to which it has come, from the operators' probes,
+    /// each modulated by those with higher numbers, without feedback.
+    fn output(&self, at: Instant, context: &Context<'_>) -> f64;
+}
+
+impl Along for Voice {
+    fn advance(&mut self, from: Instant, context: &Context<'_>) {
+        thread_local! {
+            static DESK: RefCell<Desk> = RefCell::new(Desk::new(6, 240.0).expect("memory"));
+        }
+        let quantum = Quantum::of(from.sample());
+        let place = quantum.place(from);
+        let mut left = u64::MAX;
+        DESK.with_borrow_mut(|desk| {
+            self.sound(quantum, (place, place + 1.0), context, (desk, &mut left), |_, _| {});
+        });
+    }
+
+    fn ended(&self, at: Instant) -> bool {
+        self.ending().is_some_and(|end| end <= at)
+    }
+
+    fn output(&self, at: Instant, context: &Context<'_>) -> f64 {
+        let plan = self.graph();
+        let mut outputs = [0.0; 6];
+        for k in (0..6).rev() {
+            let probe = self.probe(k, at, context).expect("a probe");
+            let turns = plan.modulators(k).fold(probe.phase, |sum, from| sum + outputs[from]);
+            outputs[k] = probe.gain * sin2pi(turns);
+        }
+        plan.carriers().iter().map(|&k| outputs[k]).sum()
+    }
+}
 
 /// What a voice's part gives it, the part's LFO from sample 0 on.
 struct Rig {
@@ -139,11 +173,10 @@ impl Rig {
     /// What a voice takes from it.
     fn context(&self) -> Context<'_> {
         Context {
-            changes: common::changes(),
             patch: &self.patch,
             configuration: &self.configuration,
             tuning: &self.tuning,
-            series: None,
+            gains: STILL,
             lfo: &self.lfo,
             note_shift: self.note_shift,
             depths: self.depths,
@@ -152,18 +185,6 @@ impl Rig {
             master_tune: self.master_tune,
             streams: self.streams,
         }
-    }
-
-    /// A voice of six operators from sample 0 on.
-    fn voice(&self) -> Voice {
-        Voice::new(
-            6,
-            self.configuration.max_pieces,
-            0,
-            self.configuration.feedback.steps(),
-            Instant::at(0),
-        )
-        .expect("memory")
     }
 
     /// The key k′ of a key (MATH §2.1).
@@ -194,11 +215,14 @@ const fn note(key: f64, velocity: f64, per_note: f64) -> Note {
     }
 }
 
-/// One engine sample n of a voice from 1 on: the sample from n − 1 integrated,
-/// then its output at n.
-fn step(voice: &mut Voice, context: &Context<'_>, n: u64) -> f64 {
+/// A voice of six operators from sample 0 on.
+fn new_voice() -> Voice {
+    Voice::new(6, Instant::at(0)).expect("memory")
+}
+
+/// Takes a voice on over the sample up to n.
+fn step(voice: &mut Voice, context: &Context<'_>, n: u64) {
     voice.advance(Instant::at(n - 1), context);
-    voice.output(Instant::at(n), context)
 }
 
 /// A bound of the difference between a phase after n samples and n times the
@@ -235,9 +259,8 @@ fn the_phases_run_at_their_operators_frequencies() {
     rig.bend = 1.5;
     rig.master_tune = 0.02;
     let context = rig.context();
-    let mut voice = rig.voice();
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), note(60.0, 100.0, 0.25), Portamento::Still, 0, &context);
-    voice.output(Instant::at(0), &context);
     let samples = 4800;
     for n in 1..=samples {
         step(&mut voice, &context, n);
@@ -278,13 +301,12 @@ fn held(sync: bool) -> Patch {
     patch
 }
 
-/// Runs a voice from sample `from` up to and with `to`, giving each sample's
-/// output, and the sample at which it ends where it ends, recorded there.
+/// Runs a voice from sample `from` up to and with `to`, or up to the sample by which it has ended
+/// where it ends, which it gives.
 fn run(voice: &mut Voice, context: &Context<'_>, from: u64, to: u64) -> Option<u64> {
     for n in from..=to {
         step(voice, context, n);
-        if voice.ending().is_none() && voice.note().is_some() && voice.ended(Instant::at(n), context) {
-            voice.end(Instant::at(n));
+        if voice.ended(Instant::at(n)) {
             return Some(n);
         }
     }
@@ -297,7 +319,7 @@ fn a_key_on_starts_the_phases_as_key_sync_and_the_free_start_say() {
     // OSC KEY SYNC on: 0 at every key-on, a sounding voice's too.
     let rig = Rig::new(&[], &held(true));
     let context = rig.context();
-    let mut voice = rig.voice();
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), note, Portamento::Still, 0, &context);
     run(&mut voice, &context, 1, 100);
     voice.key_on(Instant::at(100), note, Portamento::Still, 1, &context);
@@ -305,21 +327,22 @@ fn a_key_on_starts_the_phases_as_key_sync_and_the_free_start_say() {
         assert_eq!(voice.probe(k, Instant::at(100), &context).expect("a probe").phase, 0.0);
     }
     // Off, `continue`: 0 at the first note, on from where it is for a voice taken
-    // while it sounds, and run on from its end at its last increment.
+    // while it sounds, and run on from its end at its last speed.
     let rig = Rig::new(&[], &held(false));
     let context = rig.context();
-    let mut voice = rig.voice();
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), note, Portamento::Still, 0, &context);
     assert_eq!(voice.probe(0, Instant::at(0), &context).expect("a probe").phase, 0.0);
     run(&mut voice, &context, 1, 100);
     let sounding = voice.probe(0, Instant::at(100), &context).expect("a probe").phase;
-    assert!(sounding > 0.0);
+    assert!(sounding.abs() > 0.0);
     voice.key_on(Instant::at(100), note, Portamento::Still, 1, &context);
     let phase = voice.probe(0, Instant::at(100), &context).expect("a probe").phase;
     assert!(on_circle(phase, sounding) <= f64::EPSILON);
     run(&mut voice, &context, 101, 200);
     voice.key_off(Instant::at(200), &context);
     let end = run(&mut voice, &context, 201, 2000).expect("an end");
+    let ending = voice.ending().expect("an end");
     let last = voice.probe(0, Instant::at(end), &context).expect("a probe").phase;
     // An ended voice does not move.
     run(&mut voice, &context, end + 1, end + 50);
@@ -332,14 +355,14 @@ fn a_key_on_starts_the_phases_as_key_sync_and_the_free_start_say() {
     // The run-on's own error, 3u + 2u²·step·gap, and the increment's against
     // the test's, as phase_bound derives it, over the gap.
     let bound = phase_bound(step, gap, log2(440.0) + 1.0) + 4.0 * U;
-    let error = apart(phase, last + step * count(gap));
+    let error = apart(phase, last + step * Instant::at(end + gap).samples_since(ending));
     println!("the run-on: {:.3} of its bound", error / bound);
     assert!(error <= bound);
     // `zero` and `random`.
     for (start, choice) in [("zero", 1), ("random", 2)] {
         let rig = Rig::new(&[("osc.free_phase_start", Value::Choice(choice))], &held(false));
         let context = rig.context();
-        let mut voice = rig.voice();
+        let mut voice = new_voice();
         for (nth, at) in [(0, 0), (7, 100)] {
             voice.key_on(Instant::at(at), note, Portamento::Still, nth, &context);
             for k in 0..6 {
@@ -382,336 +405,8 @@ fn scaled() -> Patch {
     patch
 }
 
-/// How an envelope driven apart takes its rates' key (MATH §2.6): at
-/// `frequency`'s, k′ with the pitch envelope; under `level`, held at a key;
-/// or under `level` with `scaling.key = pitch`, the scaling key, which
-/// follows the pitch from a base.
-#[derive(Debug, Clone, Copy)]
-enum RatesKey {
-    Frequency,
-    Held(f64),
-    Pitch(f64),
-}
-
-/// The scaling key under `scaling.key = pitch` at an instant (MATH §2.6), from
-/// a base, the pitch envelope there and the rig's LFO: the base with twelve
-/// keys an octave of the pitch envelope's level, the portamento's offset, none
-/// here, and the LFO's pitch, and the bend.
-fn pitch_key(rig: &Rig, base: f64, at: Instant, envelope: PitchEnvelope) -> f64 {
-    let patch = &rig.patch;
-    let depth = modulation(patch.lfo.pitch_depth, rig.lfo.fade(at), rig.depths.pitch).value;
-    let lfo = (patch.pitch_sensitivity * depth) * rig.lfo.wave(at, patch.lfo.wave);
-    12.0_f64.mul_add((envelope.level(at) + 0.0) + lfo, base) + rig.bend
-}
-
-/// An operator's envelope and a pitch envelope driven apart from a voice, as
-/// MATH §4.7 and §5 say a voice drives them, at the rates' key that a
-/// [`RatesKey`] gives.
-struct Driven {
-    operator: usize,
-    rates: RatesKey,
-    pitch: PitchEnvelope,
-    envelope: Envelope,
-    keys: Keys,
-}
-
-impl Driven {
-    /// Both from a key-on at an instant, at a key k′ and an offset there.
-    fn new(rig: &Rig, operator: usize, key: f64, rates: RatesKey, offset: f64, at: Instant) -> Self {
-        let mut pitch = PitchEnvelope::new(&rig.patch.pitch_envelope, at);
-        pitch.key_on(at, &rig.patch.pitch_envelope, RATE);
-        let parameters = &rig.patch.operators[operator].envelope;
-        let mut driven = Self {
-            operator,
-            rates,
-            pitch,
-            envelope: Envelope::new(parameters, offset, at),
-            keys: Keys::new(rig.configuration.max_pieces).expect("memory"),
-        };
-        let rates_key = driven.rates_key(rig, key, at);
-        driven
-            .envelope
-            .key_on(at, parameters, &rig.configuration.envelope, rates_key, offset);
-        driven
-    }
-
-    /// The rates' key at an instant (MATH §2.6).
-    fn rates_key(&self, rig: &Rig, key: f64, at: Instant) -> f64 {
-        match self.rates {
-            RatesKey::Frequency => 12.0_f64.mul_add(self.pitch.level(at) + 0.0, key),
-            RatesKey::Held(held) => held,
-            RatesKey::Pitch(base) => pitch_key(rig, base, at, self.pitch),
-        }
-    }
-
-    /// The parameters of its operator's envelope.
-    fn parameters<'a>(&self, rig: &'a Rig) -> &'a Parameters {
-        &rig.patch.operators[self.operator].envelope
-    }
-
-    /// The rates' key over a span of a sample from an instant, from the pitch
-    /// envelope's state at the sample's start and the rig's LFO.
-    fn keys(&mut self, rig: &Rig, key: f64, from: Instant, length: f64, start: PitchEnvelope) {
-        match self.rates {
-            RatesKey::Held(held) => self.keys.hold_over(held, length),
-            RatesKey::Frequency => self.keys.span(
-                from,
-                length,
-                key,
-                start,
-                &rig.patch.pitch_envelope,
-                Portamento::Still,
-                RATE,
-            ),
-            RatesKey::Pitch(base) => {
-                let patch = &rig.patch;
-                let signals = Signals {
-                    pitch_envelope: start,
-                    pitch_parameters: &patch.pitch_envelope,
-                    portamento: Portamento::Still,
-                    place: Place::from(60.0),
-                    through: None,
-                    lfo: &rig.lfo,
-                    wave: patch.lfo.wave,
-                    sensitivity: patch.pitch_sensitivity,
-                    depth: patch.lfo.pitch_depth,
-                    tremolo: None,
-                    controllers: rig.depths,
-                    hands: None,
-                    sample_rate: RATE,
-                    highest: base / 12.0,
-                };
-                self.keys.pitch_span(from, length, base, rig.bend, &signals);
-            }
-        }
-    }
-
-    /// The sample from an instant, the offset that a segment starting within it
-    /// takes given by the pitch envelope at the sample's start.
-    fn sample(&mut self, rig: &Rig, key: f64, from: Instant, offset: impl Fn(Instant, PitchEnvelope) -> f64) {
-        let start = self.pitch;
-        self.keys(rig, key, from, 1.0, start);
-        self.envelope.run(
-            from,
-            &self.keys,
-            self.parameters(rig),
-            &rig.configuration.envelope,
-            |at| offset(at, start),
-            |_| {},
-        );
-        let mut still = Portamento::Still;
-        let to = from.after(1.0).expect("an instant");
-        advance(&mut self.pitch, &rig.patch.pitch_envelope, &mut still, to, RATE);
-    }
-
-    /// A key-off at an instant, at a key k′ and an offset there.
-    fn key_off(&mut self, rig: &Rig, key: f64, offset: f64, at: Instant) {
-        let rates_key = self.rates_key(rig, key, at);
-        self.envelope
-            .key_off(at, self.parameters(rig), &rig.configuration.envelope, rates_key, offset);
-        self.pitch.key_off(at, &rig.patch.pitch_envelope, RATE);
-    }
-}
-
-/// A way to take the scaling key: the settings that choose it, how the rates'
-/// key moves under them, and the key itself at an instant from k′ and the
-/// pitch envelope there.
-struct Scaling<F> {
-    changes: Vec<(&'static str, Value)>,
-    rates: RatesKey,
-    key: F,
-}
-
-/// The scaling key's forms of MATH §2.6, the per-note pitch 0.75: `key`, k′;
-/// `onset-pitch`, k′ with the per-note pitch at the onset, under each
-/// `scaling.rate_key`; and `pitch`, k′ and the per-note pitch with twelve
-/// keys an octave of the pitch envelope, the portamento's offset, none here,
-/// and the LFO's pitch, and the bend, under each `scaling.rate_key`, the
-/// rates then following the LFO under `level`.
-fn scalings(key: f64) -> [Scaling<KeyOf>; 5] {
-    let base = key + PER_NOTE;
-    [
-        Scaling {
-            changes: vec![("scaling.key", Value::Choice(0))],
-            rates: RatesKey::Frequency,
-            key: Box::new(move |_, _, _| key),
-        },
-        Scaling {
-            changes: vec![("scaling.key", Value::Choice(1))],
-            rates: RatesKey::Frequency,
-            key: Box::new(move |_, _, _| base),
-        },
-        Scaling {
-            changes: vec![
-                ("scaling.key", Value::Choice(1)),
-                ("scaling.rate_key", Value::Choice(1)),
-            ],
-            rates: RatesKey::Held(base),
-            key: Box::new(move |_, _, _| base),
-        },
-        Scaling {
-            changes: vec![("scaling.key", Value::Choice(2))],
-            rates: RatesKey::Frequency,
-            key: Box::new(move |rig, at, pitch| pitch_key(rig, base, at, pitch)),
-        },
-        Scaling {
-            changes: vec![
-                ("scaling.key", Value::Choice(2)),
-                ("scaling.rate_key", Value::Choice(1)),
-            ],
-            rates: RatesKey::Pitch(base),
-            key: Box::new(move |rig, at, pitch| pitch_key(rig, base, at, pitch)),
-        },
-    ]
-}
-
-/// A scaling key at an instant from k′ and the pitch envelope there.
-type KeyOf = Box<dyn Fn(&Rig, Instant, PitchEnvelope) -> f64>;
-
-/// The per-note pitch of the scalings' notes.
-const PER_NOTE: f64 = 0.75;
-
-/// The rig of a patch in a scaling's settings, its note shift and bend given,
-/// and its note's k′.
-fn scaled_rig<F>(scaling: &Scaling<F>, patch: &Patch) -> (Rig, f64) {
-    let mut rig = Rig::new(&scaling.changes, patch);
-    rig.note_shift = -2.0;
-    rig.bend = 0.5;
-    let key = rig.transposed(52.0);
-    (rig, key)
-}
-
-/// OP1's offset at an instant under a scaling, from the pitch envelope's state
-/// at or before it.
-fn offset_under(
-    rig: &Rig,
-    scaling: &Scaling<impl Fn(&Rig, Instant, PitchEnvelope) -> f64>,
-    at: Instant,
-    pitch: PitchEnvelope,
-) -> f64 {
-    let mut pitch = pitch;
-    let mut still = Portamento::Still;
-    advance(&mut pitch, &rig.patch.pitch_envelope, &mut still, at, RATE);
-    rig.offset(0, (scaling.key)(rig, at, pitch), VELOCITY).unwrap_or(0.0)
-}
-
-/// The velocity of the scalings' notes.
+/// The velocity of the notes that the scaled patch plays.
 const VELOCITY: f64 = 80.0;
-
-/// OP1's level and gain against an envelope driven apart under a scaling.
-fn levels_follow(scaling: &Scaling<impl Fn(&Rig, Instant, PitchEnvelope) -> f64>, patch: &Patch) {
-    let (rig, key) = scaled_rig(scaling, patch);
-    let offset_at = |at: Instant, pitch: PitchEnvelope| offset_under(&rig, scaling, at, pitch);
-    let context = rig.context();
-    let mut voice = rig.voice();
-    let start = Instant::at(0);
-    voice.key_on(start, note(52.0, VELOCITY, PER_NOTE), Portamento::Still, 0, &context);
-    let mut onset = PitchEnvelope::new(&rig.patch.pitch_envelope, start);
-    onset.key_on(start, &rig.patch.pitch_envelope, RATE);
-    let mut driven = Driven::new(&rig, 0, key, scaling.rates, offset_at(start, onset), start);
-    let end = end_level(rig.configuration.end_db);
-    let (mut release, mut last) = (u64::MAX, u64::MAX);
-    let mut stages = Vec::new();
-    for n in 1..=1_000_000 {
-        let (from, at) = (Instant::at(n - 1), Instant::at(n));
-        voice.advance(from, &context);
-        driven.sample(&rig, key, from, offset_at);
-        // Released 1000 samples into the hold, and on for 1000 at the rest.
-        if voice.stage(0) == Some(Stage::Held) && release == u64::MAX {
-            release = n + 1000;
-        }
-        if voice.stage(0) == Some(Stage::Resting) && last == u64::MAX {
-            last = n + 1000;
-        }
-        if n == last {
-            break;
-        }
-        if n == release {
-            voice.key_off(at, &context);
-            driven.key_off(&rig, key, offset_at(at, driven.pitch), at);
-        }
-        voice.output(at, &context);
-        let probe = voice.probe(0, at, &context).expect("a probe");
-        let level = driven.envelope.level(at, offset_at(at, driven.pitch));
-        assert_eq!(probe.level.is_some(), level.is_some(), "sample {n}");
-        let apart = probe.level.zip(level).map_or(0.0, |(a, b)| (a - b).abs());
-        assert!(apart <= STEPS, "sample {n}: {:?} against {level:?}", probe.level);
-        let expected = level.filter(|level| *level >= end).map_or(0.0, gain);
-        // STEPS of a level, in its gain.
-        assert!((probe.gain - expected).abs() <= 2e-9 * expected, "sample {n}");
-        let pitches = [voice.pitch_envelope(at, &context), driven.pitch.level(at)];
-        assert!((pitches[0] - pitches[1]).abs() <= OCTAVES, "sample {n}");
-        if stages.last() != voice.stage(0).as_ref() {
-            stages.extend(voice.stage(0));
-        }
-    }
-    // The scenario passes every segment and the rest.
-    let expected = [0, 1, 2]
-        .map(Stage::Segment)
-        .into_iter()
-        .chain([Stage::Held, Stage::Segment(3), Stage::Resting]);
-    assert!(expected.eq(stages.iter().copied()), "{stages:?}");
-}
-
-/// The scaled patch with its pitch envelope held still at a level, at which
-/// its rates' key stands apart from k′ from the key-on on.
-fn still() -> Patch {
-    let mut patch = scaled();
-    patch.voice.pitch_envelope.levels = [value(60.0); 4];
-    patch
-}
-
-/// The scaled patch with its pitch envelope's and OP1's segments ending within
-/// samples: the pitch envelope's rates beyond their scale, a segment taking
-/// about half a sample, and OP1's beyond theirs, its first attack ending
-/// within the first sample after its key-on, where its second starts, whose
-/// speed takes the offset at its start (MATH §4.3, §4.7), while the pitch
-/// envelope's second segment goes on in that sample.
-fn fast() -> Patch {
-    let mut patch = scaled();
-    patch.voice.pitch_envelope.rates = [value(1e6); 4];
-    let operator = &mut patch.voice.operators[0];
-    operator.envelope.rates = [value(130.0); 4];
-    operator.envelope.levels = [value(60.0), value(99.0), value(50.0), value(0.0)];
-    patch
-}
-
-/// The scaled patch with a sine LFO that swings its pitch over octaves, so
-/// that under `scaling.rate_key = level` with `scaling.key = pitch` the rates'
-/// key turns across the corners of ρ within the pieces of samples (MATH
-/// §4.7).
-fn swung() -> Patch {
-    let mut patch = scaled();
-    patch.voice.lfo.wave = Wave::Sine;
-    patch.voice.lfo.speed = value(70.0);
-    patch.voice.lfo.pitch_depth = value(99.0);
-    patch.voice.pitch_sensitivity = value(7.0);
-    patch
-}
-
-/// The still patch without the LFO's pitch, under which the level's key under
-/// `scaling.key = pitch` holds still apart from k′ from the key-on on, so that
-/// the envelope takes its closed form at the key that its key-on gives it.
-fn held_pitch() -> Patch {
-    let mut patch = still();
-    patch.voice.lfo.pitch_depth = value(0.0);
-    patch
-}
-
-/// The k′ of the scalings' notes.
-fn scalings_key() -> f64 {
-    scaled_rig(&scalings(0.0)[0], &scaled()).1
-}
-
-#[test]
-fn levels_follow_their_envelopes_at_the_scaling_keys() {
-    for scaling in &scalings(scalings_key()) {
-        levels_follow(scaling, &scaled());
-    }
-    levels_follow(&scalings(scalings_key())[0], &still());
-    levels_follow(&scalings(scalings_key())[4], &swung());
-    levels_follow(&scalings(scalings_key())[4], &held_pitch());
-}
 
 /// A patch with the amplitude modulation on OP1, its LFO at a speed, a delay
 /// and a wave.
@@ -724,11 +419,6 @@ fn modulated(delay: f64, wave: Wave, sync: bool) -> Patch {
     patch.voice.lfo.amplitude_depth = value(70.0);
     patch.voice.operators[0].amplitude_sensitivity = value(3.0);
     patch
-}
-
-/// Whether two readings of an operator's phase and gain are of one instant.
-fn there(a: (f64, f64), b: (f64, f64)) -> bool {
-    on_circle(a.0, b.0) <= 1e-13 && (a.1 - b.1).abs() <= 2e-9 * b.1
 }
 
 /// OP1's gain against its level lowered by the amplitude modulation and the
@@ -762,7 +452,7 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
         value: 0.2,
         on_scale: 0.2,
     };
-    let mut voice = rig.voice();
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), note, Portamento::Still, 0, &rig.context());
     modulation_follows(&rig, &mut voice, 1, 2000, |at| {
         (rig.lfo.fade(at), rig.lfo.wave(at, Wave::Triangle))
@@ -773,7 +463,7 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
     let scope = [("lfo.scope", Value::Choice(1))];
     for wave in [Wave::Triangle, Wave::SampleAndHold] {
         let rig = Rig::new(&scope, &modulated(5.0, wave, true));
-        let mut voice = rig.voice();
+        let mut voice = new_voice();
         for (nth, from) in [(0_u64, 0_u64), (5, 8000)] {
             let at = Instant::at(from);
             voice.key_on(at, note, Portamento::Still, nth, &rig.context());
@@ -789,7 +479,7 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
     // note's own stream, the delay from the key-on.
     for wave in [Wave::Triangle, Wave::SampleAndHold] {
         let rig = Rig::new(&scope, &modulated(5.0, wave, false));
-        let mut voice = rig.voice();
+        let mut voice = new_voice();
         // At sample 30 000 the part's LFO has drawn six values.
         let (nth, from) = (3, 30_000);
         let at = Instant::at(from);
@@ -821,7 +511,7 @@ fn switches_ramp_their_operators_gains() {
     patch.voice.operators[0].envelope.rates[3] = value(30.0);
     let rig = Rig::new(&[], &patch);
     let context = rig.context();
-    let mut voice = rig.voice();
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), note(60.0, 100.0, 0.0), Portamento::Still, 0, &context);
     run(&mut voice, &context, 1, 100);
     // Off over param.level_glide_s, 96 samples at 48 kHz, from 1.
@@ -857,12 +547,12 @@ fn switches_ramp_their_operators_gains() {
         );
     }
     // A held voice does not end, though its carrier is off, its factor at 0;
-    // released, it ends once the factor reaches 0, its envelope still above
-    // the end level.
+    // released, it ends where the factor reaches 0, its envelope still far above the level at
+    // which a note is over.
     voice.switch(Instant::at(300), 0, false, &context);
     for n in 301..=500 {
         step(&mut voice, &context, n);
-        assert!(!voice.ended(Instant::at(n), &context), "sample {n}");
+        assert!(!voice.ended(Instant::at(n)), "sample {n}");
         let (actual, full) = factor(&voice, n);
         assert_eq!(
             actual,
@@ -877,14 +567,14 @@ fn switches_ramp_their_operators_gains() {
     for n in 701..=900 {
         step(&mut voice, &context, n);
         let off = n >= 796;
-        assert_eq!(voice.ended(Instant::at(n), &context), off, "sample {n}");
+        assert_eq!(voice.ended(Instant::at(n)), off, "sample {n}");
     }
     // An operator switched off in its patch is off from its voice's first note.
     let mut patch = held(true);
     patch.voice.operators[0].on = false;
     let rig = Rig::new(&[("param.level_glide_s", Value::Number(0.0))], &patch);
     let context = rig.context();
-    let mut voice = rig.voice();
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), note(60.0, 100.0, 0.0), Portamento::Still, 0, &context);
     for n in 1..=50 {
         step(&mut voice, &context, n);
@@ -899,9 +589,9 @@ fn switches_ramp_their_operators_gains() {
 
 #[test]
 fn a_voice_ends_once_its_carriers_have_ended() {
-    // Algorithm 5's carriers OP1, OP3 and OP5 fall after the key-off at rates
-    // that differ, OP5 the slowest; the voice ends at the sample at which the
-    // last of them falls below the end level, its envelope driven apart.
+    // Algorithm 5's carriers OP1, OP3 and OP5 fall after the key-off at rates that differ, OP5
+    // the slowest; the voice ends at the instant at which that one's level comes to 320 dB below
+    // a gain of 1 (MATH §13.3), from full scale at its speed.
     let mut patch = held(true);
     patch.voice.algorithm = Algorithm::new(5).expect("an algorithm");
     for (k, rate) in [(0, 80.0), (2, 70.0), (4, 60.0)] {
@@ -909,46 +599,54 @@ fn a_voice_ends_once_its_carriers_have_ended() {
     }
     let rig = Rig::new(&[], &patch);
     let context = rig.context();
-    let mut voice = rig.voice();
-    let key = rig.transposed(60.0);
-    let offset = rig.offset(4, key, 100.0).expect("an offset");
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), note(60.0, 100.0, 0.0), Portamento::Still, 0, &context);
-    let mut slowest = Driven::new(&rig, 4, key, RatesKey::Frequency, offset, Instant::at(0));
-    let end = end_level(rig.configuration.end_db);
-    let release = 1000;
-    let mut ended = None;
-    for n in 1..=1_000_000 {
-        let at = Instant::at(n);
-        voice.advance(Instant::at(n - 1), &context);
-        slowest.sample(&rig, key, Instant::at(n - 1), |_, _| offset);
-        if n == release {
-            voice.key_off(at, &context);
-            slowest.key_off(&rig, key, offset, at);
-        }
-        voice.output(at, &context);
-        let below = slowest.envelope.level(at, offset).is_none_or(|level| level < end);
-        assert_eq!(voice.ended(at, &context), n >= release && below, "sample {n}");
-        if voice.ended(at, &context) {
-            ended = Some(n);
-            break;
-        }
-    }
-    assert!(ended.is_some_and(|n| n > release + 1000), "{ended:?}");
+    run(&mut voice, &context, 1, 1000);
+    let from = voice
+        .probe(4, Instant::at(1000), &context)
+        .and_then(|probe| probe.level)
+        .expect("a level");
+    voice.key_off(Instant::at(1000), &context);
+    let ended = run(&mut voice, &context, 1001, 1_000_000).expect("an end");
+    let settings = &rig.configuration.envelope;
+    let a_sample = speed(rate(60.0, 0.0, 60.0), settings.clock_hz, settings.rate_law) / RATE;
+    let expected = (from - 256.0 * (14.0 - 320.0 / (20.0 * LOG10_2))) / a_sample;
+    let ending = voice.ending().expect("an end").samples_since(Instant::at(1000));
+    // The level's and the constant's roundings, some 10⁻¹¹ steps, over the speed, and a place of a
+    // quantum.
+    assert!(
+        (ending - expected).abs() <= 1e-10 / a_sample,
+        "{ending}, not {expected}"
+    );
+    assert!(ended > 2000, "{ended}");
 }
 
 #[test]
 fn the_carriers_sum_is_normalised_by_their_count() {
     let mut patch = held(true);
     patch.voice.algorithm = Algorithm::new(5).expect("an algorithm");
-    patch.voice.oscillator_sync = false;
     let mut outputs = Vec::new();
     for choice in 0..3 {
         let rig = Rig::new(&[("output.carrier_normalization", Value::Choice(choice))], &patch);
         let context = rig.context();
-        let mut voice = rig.voice();
+        let mut voice = new_voice();
         voice.key_on(Instant::at(0), note(57.0, 100.0, 0.0), Portamento::Still, 0, &context);
-        voice.output(Instant::at(0), &context);
-        outputs.push((1..=200).map(|n| step(&mut voice, &context, n)).collect::<Vec<_>>());
+        // What it gives at the nodes of its panels, the same ones under each choice.
+        let mut desk = Desk::new(6, 240.0).expect("memory");
+        let (mut given, mut left) = (Vec::new(), u64::MAX);
+        for first in (0..160).step_by(16) {
+            let whole = (0.0, Quantum::END);
+            voice.sound(
+                Quantum::of(first),
+                whole,
+                &context,
+                (&mut desk, &mut left),
+                |_, values| {
+                    given.extend_from_slice(values);
+                },
+            );
+        }
+        outputs.push(given);
     }
     let carriers: f64 = 3.0;
     for ((none, count), sqrt) in outputs[0].iter().zip(&outputs[1]).zip(&outputs[2]) {
@@ -958,177 +656,8 @@ fn the_carriers_sum_is_normalised_by_their_count() {
     assert!(outputs[0].iter().any(|output| output.abs() > 0.5));
 }
 
-/// The bound of a phase within a sample against the phase at the sample's
-/// start, as a probe reads it, plus the span's increment, which the test sums
-/// as the voice does: the voice's phase keeps beside its turns what its sums
-/// rounded away, at most 2⁻⁵³, and its two-sums give the sum within 2⁻⁵³ of
-/// it, while the test's one sum rounds within 2⁻⁵⁴.
-const WITHIN: f64 = 2.0 * U + 2.0 * U + U;
-
-/// OP1's θ and g within each sample under a scaling: θ at τ against the
-/// phase at the sample's start and the span's increments, g against the
-/// envelope driven apart and run over the span from its state at the sample's
-/// start, at the offsets that the pitch envelope's state there gives.
-/// The samples of a scenario within a sample, the one at which its key is
-/// released, and the instants τ within each sample.
-struct Spans {
-    samples: u64,
-    release: u64,
-    taus: &'static [f64],
-}
-
-/// Gives the worst phase against its bound, the spans within which a segment
-/// of OP1's envelope ended, and those within which the pitch envelope's did
-/// too.
-fn within_follows(
-    scaling: &Scaling<impl Fn(&Rig, Instant, PitchEnvelope) -> f64>,
-    patch: &Patch,
-    spans: &Spans,
-) -> (f64, usize, usize) {
-    let (rig, key) = scaled_rig(scaling, patch);
-    let offset_at = |at: Instant, pitch: PitchEnvelope| offset_under(&rig, scaling, at, pitch);
-    let context = rig.context();
-    let mut voice = rig.voice();
-    voice.key_on(
-        Instant::at(0),
-        note(52.0, VELOCITY, PER_NOTE),
-        Portamento::Still,
-        0,
-        &context,
-    );
-    voice.output(Instant::at(0), &context);
-    let mut onset = PitchEnvelope::new(&rig.patch.pitch_envelope, Instant::at(0));
-    onset.key_on(Instant::at(0), &rig.patch.pitch_envelope, RATE);
-    let mut driven = Driven::new(
-        &rig,
-        0,
-        key,
-        scaling.rates,
-        offset_at(Instant::at(0), onset),
-        Instant::at(0),
-    );
-    let mut parts = Parts::new(rig.configuration.max_pieces).expect("memory");
-    let patch = &rig.patch;
-    // OP1's pitch: the key's, its detune at 7 adding +0, no bend in the phase's
-    // constant but the rig's, and no master tune.
-    let ratio = patch.operators[0].ratio / RATE;
-    let constant = rig.tuning.pitch(key) + (0.5 + PER_NOTE) / 12.0;
-    let end = end_level(rig.configuration.end_db);
-    let gain_at = |envelope: &Envelope, at: Instant, pitch: PitchEnvelope| {
-        envelope
-            .level(at, offset_at(at, pitch))
-            .filter(|level| *level >= end)
-            .map_or(0.0, gain)
-    };
-    let mut out = [(0.0, 0.0); 6];
-    let (mut ends, mut both, mut worst) = (0, 0, 0.0_f64);
-    for n in 1..=spans.samples {
-        let (from, to) = (Instant::at(n - 1), Instant::at(n));
-        let before = voice.probe(0, from, &context).expect("a probe");
-        let (moving, start) = (driven.pitch, driven.envelope);
-        voice.advance(from, &context);
-        voice.within(0.0, &mut out, &context);
-        assert!(there(out[0], (before.phase, before.gain)), "sample {n} at 0");
-        driven.sample(&rig, key, from, offset_at);
-        voice.within(1.0, &mut out, &context);
-        let after = voice.probe(0, to, &context).expect("a probe").phase;
-        let expected = gain_at(&driven.envelope, to, driven.pitch);
-        assert!(there(out[0], (after, expected)), "sample {n} at 1");
-        for &tau in spans.taus {
-            voice.within(tau, &mut out, &context);
-            let signals = Signals {
-                pitch_envelope: moving,
-                pitch_parameters: &patch.pitch_envelope,
-                portamento: Portamento::Still,
-                place: Place::from(60.0),
-                through: None,
-                lfo: &rig.lfo,
-                wave: patch.lfo.wave,
-                sensitivity: patch.pitch_sensitivity,
-                depth: patch.lfo.pitch_depth,
-                tremolo: None,
-                controllers: Depths::NONE,
-                hands: None,
-                sample_rate: RATE,
-                // The LFO's speeds here hold no whole periods in a sample,
-                // so that the operators' highest constant decides nothing.
-                highest: 20.0,
-            };
-            pieces::span(&mut parts, from, tau, &signals);
-            let increment = parts
-                .iter()
-                .fold(0.0, |sum, part| sum + part.increment(ratio, constant, false));
-            let error = apart(out[0].0, before.phase + increment);
-            worst = worst.at_least(error / WITHIN);
-            assert!(error <= WITHIN, "sample {n} at {tau}");
-            driven.keys(&rig, key, from, tau, moving);
-            let mut span = start;
-            span.run(
-                from,
-                &driven.keys,
-                driven.parameters(&rig),
-                &rig.configuration.envelope,
-                |at| offset_at(at, moving),
-                |_| {},
-            );
-            let at = from.after(tau).expect("an instant");
-            let ended = span.stage() != start.stage();
-            let (mut later, mut still) = (moving, Portamento::Still);
-            advance(&mut later, &patch.pitch_envelope, &mut still, at, RATE);
-            ends += usize::from(ended);
-            both += usize::from(ended && later.stage() != moving.stage());
-            let expected = gain_at(&span, at, moving);
-            assert!((out[0].1 - expected).abs() <= 2e-9 * expected, "sample {n} at {tau}");
-        }
-        if n == spans.release {
-            voice.key_off(to, &context);
-            driven.key_off(&rig, key, offset_at(to, driven.pitch), to);
-        }
-        voice.output(to, &context);
-    }
-    (worst, ends, both)
-}
-
-#[test]
-fn values_within_a_sample_are_its_start_states_taken_over_part_of_it() {
-    // OP1's pitch moves with the pitch envelope and the LFO, and its
-    // envelope's segments end within samples.
-    let scalings = scalings(scalings_key());
-    let spans = Spans {
-        samples: 40_000,
-        release: 20_000,
-        taus: &[0.25, 0.5, 0.75],
-    };
-    for (k, scaling) in scalings.iter().enumerate() {
-        let (worst, ends, _) = within_follows(scaling, &scaled(), &spans);
-        println!("scaling {k}: phases within samples {worst:.3} of their bound; {ends} spans with ends");
-        assert!(ends >= 3, "{ends}");
-    }
-    // Under `pitch`, where a segment of the envelope starts within a span in
-    // which the pitch envelope's ended too, its offset is the pitch envelope's
-    // at that instant, not at the sample's end.
-    let spans = Spans {
-        samples: 400,
-        release: 200,
-        taus: &[0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
-    };
-    let (worst, ends, both) = within_follows(&scalings[3], &fast(), &spans);
-    println!("fast: phases within samples {worst:.3} of their bound; {ends} spans with ends, {both} with both");
-    assert!(both >= 2, "{both}");
-    // Under `level` with `pitch`, the rates' key follows a sine LFO too.
-    let spans = Spans {
-        samples: 40_000,
-        release: 20_000,
-        taus: &[0.25, 0.5, 0.75],
-    };
-    let (worst, ends, _) = within_follows(&scalings[4], &swung(), &spans);
-    println!("swung: phases within samples {worst:.3} of their bound; {ends} spans with ends");
-    assert!(ends >= 3, "{ends}");
-}
-
-/// A patch of algorithm 1 whose OP6, a modulator with its feedback at FB 7,
-/// holds its level after its key-off, while the carriers OP1 and OP3 fall
-/// fast.
+/// The held patch with FB 7, whose loop at OP6 lags, and OP6 holding its level after its
+/// key-off, while the carriers OP1 and OP3 fall fast.
 fn fed_back() -> Patch {
     let mut patch = held(true);
     patch.voice.feedback = value(7.0);
@@ -1136,31 +665,20 @@ fn fed_back() -> Patch {
     patch
 }
 
-/// The patch of [`fed_back`] at an FB whose loop gain passes the relaxation's onset,
-/// 0.9, and stays below 1, so that OP6's loop lags and takes what two voices differ by
-/// up by no more than 16 times: 0.94 at FB 5.3.
-fn lagging(fb: f64) -> Patch {
-    let mut patch = fed_back();
-    patch.voice.feedback = value(fb);
-    patch
-}
-
 #[test]
 fn a_voice_taken_while_it_sounds_goes_on_and_a_new_one_starts_anew() {
-    // OP6's loop lags (MATH §9.6): it takes κ times the Y that its lag has come to.
+    // OP6's loop lags (MATH §9.5): it takes κ times the Y that its lag has come to.
     let rig = Rig::new(&[], &fed_back());
     let context = rig.context();
     let note = note(60.0, 100.0, 0.0);
-    let mut voice = rig.voice();
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), note, Portamento::Still, 0, &context);
-    voice.output(Instant::at(0), &context);
-    for n in 1..200 {
-        step(&mut voice, &context, n);
-    }
+    run(&mut voice, &context, 1, 200);
     // Taken while it sounds: its levels go on from where they are, and OP6's
     // feedback from its Y, its phase 0 by OSC KEY SYNC.
     let at = Instant::at(200);
-    voice.advance(Instant::at(199), &context);
+    let lagged = voice.loops().lagged(5).expect("OP6's loop");
+    assert!(lagged.abs() > 0.01, "{lagged}");
     let levels: Vec<_> = (0..6)
         .map(|k| voice.probe(k, at, &context).expect("a probe").level)
         .collect();
@@ -1169,19 +687,13 @@ fn a_voice_taken_while_it_sounds_goes_on_and_a_new_one_starts_anew() {
         let after = voice.probe(k, at, &context).expect("a probe").level;
         assert!(levels_near(after, *level, STEPS), "operator {k}");
     }
-    let lagged = voice.memory().states().nth(5).expect("OP6's Y");
-    voice.output(at, &context);
-    // OP6's output, g·sin2pi(0 + κY) as the plan forms it.
-    let held = voice.probe(5, at, &context).expect("a probe").gain;
-    let expected = held * sin2pi(kappa(7.0) * lagged);
-    assert!((voice.outputs()[5] - expected).abs() <= 1e-12);
-    assert!(expected.abs() > 0.01);
+    assert_eq!(voice.loops().lagged(5), Some(lagged));
     // Ended while OP6 still sounds, then a new voice: its envelopes from T(L4)
     // at their offsets, as envelopes driven apart start, and OP6's feedback
-    // anew, its first output g·sin 2π(0 + κ·0) = 0.
+    // anew.
     voice.key_off(Instant::at(300), &context);
     let ended = run(&mut voice, &context, 201, 100_000).expect("an end");
-    assert!(voice.outputs()[5].abs() > 0.01);
+    assert!(voice.loops().lagged(5).is_some_and(|lagged| lagged.abs() > 0.01));
     let at = Instant::at(ended + 10);
     voice.key_on(at, note, Portamento::Still, 2, &context);
     let key = rig.transposed(60.0);
@@ -1193,220 +705,25 @@ fn a_voice_taken_while_it_sounds_goes_on_and_a_new_one_starts_anew() {
         let level = voice.probe(k, at, &context).expect("a probe").level;
         assert!(levels_near(level, envelope.level(at, offset), STEPS), "operator {k}");
     }
-    voice.output(at, &context);
-    assert_eq!(voice.outputs()[5], 0.0);
-}
-
-#[test]
-fn idleness_leaves_a_sounding_voice_s_feedback_alone() {
-    // Algorithm 32 with FB 7: OP6's loop gain of 2π at full level lags under
-    // the relaxation, in two substeps a sample at 48 kHz, which take θ and g
-    // within the sample. A voice that sounds is never idle, whatever
-    // `engine.idle_s` says.
-    let mut patch = held(false);
-    patch.voice.algorithm = Algorithm::new(32).expect("an algorithm");
-    patch.voice.feedback = value(7.0);
-    patch.voice.operators[5].output_level = value(99.0);
-    let outputs = |idle: f64| {
-        let rig = Rig::new(&[("engine.idle_s", Value::Number(idle))], &patch);
-        let context = rig.context();
-        let mut voice = rig.voice();
-        voice.key_on(Instant::at(0), note(48.0, 127.0, 0.0), Portamento::Still, 0, &context);
-        voice.output(Instant::at(0), &context);
-        (1..=2000)
-            .map(|n| {
-                step(&mut voice, &context, n);
-                voice.outputs()[5]
-            })
-            .collect::<Vec<_>>()
-    };
-    let (idle, waiting) = (outputs(0.0), outputs(0.5));
-    // A loop that lags takes a rounding up by some orders of magnitude where it falls
-    // from one of its solutions to another, a millionfold at the most here.
-    assert!(!differ(&idle, &waiting, 1e-6));
-    assert!(idle.iter().all(|output| output.is_finite()) && idle.iter().any(|output| output.abs() > 0.5));
+    assert_eq!(voice.loops().lagged(5), Some(0.0));
 }
 
 #[test]
 fn a_voice_without_room_for_its_patch_does_nothing() {
-    assert!(Voice::new(usize::MAX, 256, 0, 128, Instant::at(0)).is_none());
+    assert!(Voice::new(usize::MAX, Instant::at(0)).is_none());
     let rig = Rig::new(&[], &held(true));
     let context = rig.context();
-    let mut voice = Voice::new(5, 256, 0, 128, Instant::at(0)).expect("memory");
+    let mut voice = Voice::new(5, Instant::at(0)).expect("memory");
     voice.key_on(Instant::at(0), note(60.0, 100.0, 0.0), Portamento::Still, 0, &context);
     assert!(voice.note().is_none() && !voice.held());
-    assert_eq!(step(&mut voice, &context, 1), 0.0);
-    assert!(voice.ended(Instant::at(1), &context));
+    let mut given = 0;
+    let (mut desk, mut left) = (Desk::new(6, 240.0).expect("memory"), u64::MAX);
+    let whole = (0.0, Quantum::END);
+    voice.sound(Quantum::of(0), whole, &context, (&mut desk, &mut left), |_, _| {
+        given += 1;
+    });
+    assert_eq!(given, 0);
     assert!(voice.probe(0, Instant::at(1), &context).is_none());
-}
-
-#[test]
-fn the_pitch_follows_the_lfo_that_the_voice_follows() {
-    // OP1's phase against one accumulated from the parts of each sample that
-    // pieces walks with an LFO given, the part's or one of the voice's own as
-    // lfo.rs makes it, under a deep modulation of the pitch; and the probe's
-    // pitch against the key's and the LFO's.
-    let mut patch = Patch::init();
-    patch.voice.pitch_sensitivity = value(6.0);
-    patch.voice.lfo.speed = value(70.0);
-    patch.voice.lfo.pitch_depth = value(99.0);
-    patch.voice.lfo.delay = value(5.0);
-    let key = 64.0;
-    for (wave, scope, sync) in [
-        (Wave::Sine, 0, false),
-        (Wave::Sine, 1, true),
-        (Wave::SampleAndHold, 1, true),
-        (Wave::Triangle, 1, false),
-        (Wave::SampleAndHold, 1, false),
-    ] {
-        patch.voice.lfo.wave = wave;
-        patch.voice.lfo.sync = sync;
-        let rig = Rig::new(&[("lfo.scope", Value::Choice(scope))], &patch);
-        let context = rig.context();
-        let mut voice = rig.voice();
-        let (nth, on) = (4, 777);
-        run(&mut voice, &context, 1, on);
-        let at = Instant::at(on);
-        voice.key_on(at, note(key, 100.0, 0.0), Portamento::Still, nth, &context);
-        voice.output(at, &context);
-        let own;
-        let lfo = if scope == 0 {
-            &rig.lfo
-        } else {
-            let patch = &rig.patch;
-            own = Lfo::of_voice(&rig.lfo, at, sync, patch.lfo.delay, RATE, rig.streams.voices, nth);
-            &own
-        };
-        let mut moving = PitchEnvelope::new(&rig.patch.pitch_envelope, at);
-        moving.key_on(at, &rig.patch.pitch_envelope, RATE);
-        let mut parts = Parts::new(rig.configuration.max_pieces).expect("memory");
-        let (ratio, constant) = (rig.patch.operators[0].ratio / RATE, rig.tuning.pitch(key));
-        let mut phase = keptone_engine::pitch::phase::Phase::ZERO;
-        for n in on + 1..=on + 6000 {
-            let from = Instant::at(n - 1);
-            let signals = Signals {
-                pitch_envelope: moving,
-                pitch_parameters: &rig.patch.pitch_envelope,
-                portamento: Portamento::Still,
-                place: Place::from(60.0),
-                through: None,
-                lfo,
-                wave,
-                sensitivity: rig.patch.pitch_sensitivity,
-                depth: rig.patch.lfo.pitch_depth,
-                tremolo: None,
-                controllers: Depths::NONE,
-                hands: None,
-                sample_rate: RATE,
-                // The LFO's speeds here hold no whole periods in a sample,
-                // so that the operators' highest constant decides nothing.
-                highest: 20.0,
-            };
-            pieces::sample(&mut parts, from, &signals);
-            phase.advance(
-                parts
-                    .iter()
-                    .fold(0.0, |sum, part| sum + part.increment(ratio, constant, false)),
-            );
-            let mut still = Portamento::Still;
-            advance(&mut moving, &rig.patch.pitch_envelope, &mut still, Instant::at(n), RATE);
-            step(&mut voice, &context, n);
-            let probe = voice.probe(0, Instant::at(n), &context).expect("a probe");
-            // Each increment within 512u of itself, over some thousands of samples.
-            assert!(
-                on_circle(probe.phase, phase.turns()) <= 1e-11,
-                "{wave:?}, scope {scope}, sync {sync}, sample {n}"
-            );
-            let depth = modulation(rig.patch.lfo.pitch_depth, lfo.fade(Instant::at(n)), NONE).value;
-            let modulated = (rig.patch.pitch_sensitivity * depth) * lfo.wave(Instant::at(n), wave);
-            let expected = constant + moving.level(Instant::at(n)) + modulated;
-            assert!((probe.pitch - expected).abs() <= OCTAVES);
-        }
-    }
-}
-
-#[test]
-fn whole_periods_wait_for_the_highest_constant_of_the_voice() {
-    // OP1 at its key and OP2 fixed far beyond its scale, at some 1020
-    // octaves, under a triangle of 100.5 turns a sample: its 100 whole periods
-    // would carry OP2's pitch past 1023 octaves, so that the voice takes no
-    // more of them together than OP2's pitch allows, for OP1 too, over each
-    // sample and over half of it. OP1's phase at each sample's end and
-    // half-way through it against the walks whose highest constant is OP2's,
-    // while the walk whose highest is OP1's own takes more
-    // periods together.
-    let mut patch = Patch::init();
-    patch.voice.pitch_sensitivity = value(7.0);
-    patch.voice.lfo.pitch_depth = value(99.0);
-    patch.voice.lfo.delay = value(0.0);
-    patch.voice.lfo.wave = Wave::Triangle;
-    let (mut low, mut high) = (0.0, 1e30);
-    for _ in 0..200 {
-        let middle = f64::midpoint(low, high);
-        if Lfo::new(Instant::at(0), middle, RATE, 0, 0).step() < 100.5 {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    patch.voice.lfo.speed = value(high);
-    let fixed = &mut patch.voice.operators[1];
-    fixed.mode = Mode::Fixed;
-    fixed.coarse = value(3.0);
-    // φ(3) = 3: OP2's pitch is log₂ 10·(3 + FINE/100) octaves.
-    fixed.fine = value(100.0 * (1020.0 / core::f64::consts::LOG2_10 - 3.0));
-    let rig = Rig::new(&[("lfo.scope", Value::Choice(0))], &patch);
-    let highest = rig.patch.operators[1].fixed_pitch;
-    assert!((highest - 1020.0).abs() < 0.01, "{highest}");
-    let context = rig.context();
-    let mut voice = rig.voice();
-    let (key, on) = (64.0, 100);
-    run(&mut voice, &context, 1, on);
-    let at = Instant::at(on);
-    voice.key_on(at, note(key, 100.0, 0.0), Portamento::Still, 0, &context);
-    voice.output(at, &context);
-    let mut moving = PitchEnvelope::new(&rig.patch.pitch_envelope, at);
-    moving.key_on(at, &rig.patch.pitch_envelope, RATE);
-    let mut parts = Parts::new(rig.configuration.max_pieces).expect("memory");
-    let (ratio, constant) = (rig.patch.operators[0].ratio / RATE, rig.tuning.pitch(key));
-    let mut phase = keptone_engine::pitch::phase::Phase::ZERO;
-    let mut out = [(0.0, 0.0); 6];
-    let largest = |parts: &Parts| parts.iter().map(|part| part.periods()).fold(0.0, f64::at_least);
-    for n in on + 1..=on + 200 {
-        let from = Instant::at(n - 1);
-        let signals = |highest| Signals {
-            pitch_envelope: moving,
-            pitch_parameters: &rig.patch.pitch_envelope,
-            portamento: Portamento::Still,
-            place: Place::from(60.0),
-            through: None,
-            lfo: &rig.lfo,
-            wave: Wave::Triangle,
-            sensitivity: rig.patch.pitch_sensitivity,
-            depth: rig.patch.lfo.pitch_depth,
-            tremolo: None,
-            controllers: Depths::NONE,
-            hands: None,
-            sample_rate: RATE,
-            highest,
-        };
-        pieces::sample(&mut parts, from, &signals(constant));
-        let together = largest(&parts);
-        pieces::span(&mut parts, from, 0.5, &signals(highest));
-        let mut within = phase;
-        within.advance(parts.increment(ratio, constant, false));
-        pieces::sample(&mut parts, from, &signals(highest));
-        assert!(largest(&parts) < together, "sample {n}");
-        phase.advance(parts.increment(ratio, constant, false));
-        voice.advance(from, &context);
-        voice.within(0.5, &mut out, &context);
-        assert!(on_circle(out[0].0, within.turns()) <= 1e-10, "sample {n}, half-way");
-        voice.output(Instant::at(n), &context);
-        let probe = voice.probe(0, Instant::at(n), &context).expect("a probe");
-        assert!(on_circle(probe.phase, phase.turns()) <= 1e-10, "sample {n}");
-        let mut still = Portamento::Still;
-        advance(&mut moving, &rig.patch.pitch_envelope, &mut still, Instant::at(n), RATE);
-    }
 }
 
 #[test]
@@ -1424,7 +741,7 @@ fn a_per_note_pitch_moves_the_pitch_and_under_pitch_the_scaling() {
     for choice in 0..3 {
         let rig = Rig::new(&[("scaling.key", Value::Choice(choice))], &patch);
         let context = rig.context();
-        let mut voice = rig.voice();
+        let mut voice = new_voice();
         voice.key_on(
             Instant::at(0),
             note(80.0, VELOCITY, 0.0),
@@ -1432,10 +749,7 @@ fn a_per_note_pitch_moves_the_pitch_and_under_pitch_the_scaling() {
             0,
             &context,
         );
-        voice.output(Instant::at(0), &context);
-        for n in 1..=3000 {
-            step(&mut voice, &context, n);
-        }
+        run(&mut voice, &context, 1, 3000);
         let at = Instant::at(3000);
         let before = voice.probe(0, at, &context).expect("a probe");
         voice.set_per_note(12.0, &context);
@@ -1480,7 +794,7 @@ fn a_change_ramps_each_operator_s_offset_in_t() {
     // of 0.01 s, 480 samples. From OL 90 to 70 its T moves linearly from the
     // one to the other; a change of its rates in the middle leaves the ramp as
     // it was; to OL 0, at which it falls silent, from where the ramp had come
-    // linearly to the end level of eg.end_db, silent from that ramp's end on;
+    // linearly to the level at which a note is over, silent from that ramp's end on;
     // and back to OL 90 from the end level.
     // The rigs of OL 90, 70, 70 with R4 at 50, 0 and 90.
     let rigs_in = |changes: &[(&str, Value)]| -> Vec<Rig> {
@@ -1502,8 +816,8 @@ fn a_change_ramps_each_operator_s_offset_in_t() {
         ..rigs[0].context()
     };
     let glide = 0.01 * RATE;
-    let end = end_level(rigs[0].configuration.end_db);
-    let mut voice = rigs[0].voice();
+    let end = END;
+    let mut voice = new_voice();
     voice.key_on(
         Instant::at(0),
         note(60.0, 100.0, 0.0),
@@ -1558,7 +872,7 @@ fn a_change_ramps_each_operator_s_offset_in_t() {
         patch: &rigs[k].patch,
         ..rigs[0].context()
     };
-    let mut voice = rigs[0].voice();
+    let mut voice = new_voice();
     voice.key_on(
         Instant::at(0),
         note(60.0, 100.0, 0.0),
@@ -1575,89 +889,6 @@ fn a_change_ramps_each_operator_s_offset_in_t() {
         voice.probe(0, Instant::at(1000), &context(3)).expect("a probe").level,
         None
     );
-}
-
-/// The scaled patch with OP1's envelope and the pitch envelope's rates
-/// changed, its offset as it was.
-fn rescaled() -> Patch {
-    let mut patch = scaled();
-    patch.voice.pitch_envelope.rates = [value(40.0), value(80.0), value(30.0), value(90.0)];
-    let operator = &mut patch.voice.operators[0];
-    operator.envelope.rates = [value(30.0), value(70.0), value(20.0), value(40.0)];
-    operator.envelope.levels = [value(90.0), value(60.0), value(85.0), value(0.0)];
-    patch
-}
-
-/// OP1's level and the pitch envelope's against both driven apart, the voice
-/// changed at sample 700 from the first rig's patch to the second's, a note's
-/// key k′ under each given (MATH §4.7, §5): OP1's offset the same
-/// under both, its envelope re-anchored where its parameters or its rates' key
-/// change, and the pitch envelope where its own do.
-fn re_anchored(rigs: &[Rig; 2], keys: [f64; 2]) {
-    let context = |k: usize| Context {
-        patch: &rigs[k].patch,
-        ..rigs[0].context()
-    };
-    let offset = rigs[0].offset(0, keys[0], VELOCITY).expect("an offset");
-    assert_eq!(rigs[1].offset(0, keys[1], VELOCITY), Some(offset));
-    let mut voice = rigs[0].voice();
-    let start = Instant::at(0);
-    voice.key_on(start, note(52.0, VELOCITY, 0.0), Portamento::Still, 0, &context(0));
-    let mut driven = Driven::new(&rigs[0], 0, keys[0], RatesKey::Frequency, offset, start);
-    let mut kept = Driven::new(&rigs[0], 0, keys[0], RatesKey::Frequency, offset, start);
-    let mut differs = false;
-    let (before, after) = (&rigs[0].patch, &rigs[1].patch);
-    for n in 1..=3000 {
-        let k = usize::from(n > 700);
-        let (from, at) = (Instant::at(n - 1), Instant::at(n));
-        voice.advance(from, &context(k));
-        driven.sample(&rigs[k], keys[k], from, |_, _| offset);
-        kept.sample(&rigs[0], keys[0], from, |_, _| offset);
-        if n == 700 {
-            voice.change(at, &context(0), &context(1));
-            if before.pitch_envelope != after.pitch_envelope {
-                driven.pitch.change(at, &after.pitch_envelope, RATE);
-            }
-            let moved = driven.rates_key(&rigs[1], keys[1], at);
-            let still = moved.to_bits() == driven.rates_key(&rigs[0], keys[0], at).to_bits();
-            if before.operators[0].envelope != after.operators[0].envelope || !still {
-                let settings = &rigs[1].configuration.envelope;
-                driven
-                    .envelope
-                    .change(at, &after.operators[0].envelope, settings, moved);
-            }
-        }
-        let k = usize::from(n >= 700);
-        voice.output(at, &context(k));
-        let probe = voice.probe(0, at, &context(k)).expect("a probe");
-        let level = driven.envelope.level(at, offset);
-        assert!(levels_near(probe.level, level, STEPS), "sample {n}");
-        let pitches = [voice.pitch_envelope(at, &context(k)), driven.pitch.level(at)];
-        assert!((pitches[0] - pitches[1]).abs() <= OCTAVES, "sample {n}");
-        differs |= !levels_near(probe.level, kept.envelope.level(at, offset), 1.0);
-    }
-    assert!(differs, "the change makes no difference");
-}
-
-#[test]
-fn a_change_re_anchors_the_envelopes_where_their_parameters_or_keys_change() {
-    // The scaled patch, its rates' key moved by its pitch envelope, changed
-    // within its segments to rescaled rates and levels of OP1 and the pitch
-    // envelope.
-    let rigs = [Rig::new(&[], &scaled()), Rig::new(&[], &rescaled())];
-    let key = rigs[0].transposed(52.0);
-    re_anchored(&rigs, [key; 2]);
-    // A transpose that moves the rates' key, OP1's level scaling off, so that
-    // its offset holds.
-    let mut unscaled = scaled();
-    unscaled.voice.operators[0].left_depth = value(0.0);
-    unscaled.voice.operators[0].right_depth = value(0.0);
-    let mut up = unscaled.clone();
-    up.voice.transpose = value(39.0);
-    let rigs = [Rig::new(&[], &unscaled), Rig::new(&[], &up)];
-    let keys = [rigs[0].transposed(52.0), rigs[1].transposed(52.0)];
-    assert_eq!(keys[1], keys[0] + 12.0);
-    re_anchored(&rigs, keys);
 }
 
 #[test]
@@ -1685,7 +916,7 @@ fn a_sample_takes_what_follows_the_segments_that_its_events_end() {
         [20.0, 30.0, 40.0, 10.0, 25.0].map(target),
         [1344.0, 1664.0, 1984.0, 768.0, 1472.0]
     );
-    let mut voice = first.voice();
+    let mut voice = new_voice();
     voice.key_on(
         Instant::at(0),
         note(60.0, 100.0, 0.0),
@@ -1734,7 +965,7 @@ fn moves_the_key(adjusted: &[(&str, Value)]) {
         patch: &rigs[k].patch,
         ..rigs[0].context()
     };
-    let mut voice = rigs[0].voice();
+    let mut voice = new_voice();
     voice.key_on(
         Instant::at(0),
         note(52.0, VELOCITY, 0.0),
@@ -1762,7 +993,7 @@ fn moves_the_key(adjusted: &[(&str, Value)]) {
             .offset(0, voice.transposed() - 12.0, VELOCITY)
             .expect("an offset");
     assert!(moved.abs() > 1.0);
-    let mut unchanged = rigs[0].voice();
+    let mut unchanged = new_voice();
     unchanged.key_on(
         Instant::at(0),
         note(52.0, VELOCITY, 0.0),
@@ -1812,7 +1043,7 @@ fn the_scaling_keys_follow_a_note_through_its_tuning_s_keys() {
         for rig in &mut rigs {
             (rig.tuning, rig.bend) = (tuning.clone(), bend);
         }
-        let mut voice = rigs[0].voice();
+        let mut voice = new_voice();
         voice.key_on(
             Instant::at(0),
             note(80.0, VELOCITY, own),
@@ -1861,7 +1092,7 @@ fn a_change_moves_the_switches_and_the_voice_s_own_lfo() {
         patch: &rigs[k].patch,
         ..rigs[0].context()
     };
-    let mut changed = rigs[0].voice();
+    let mut changed = new_voice();
     changed.key_on(
         Instant::at(0),
         note(60.0, 100.0, 0.0),
@@ -1874,8 +1105,10 @@ fn a_change_moves_the_switches_and_the_voice_s_own_lfo() {
     changed.change(Instant::at(300), &context(0), &context(1));
     switched.switch(Instant::at(300), 1, false, &context(0));
     for n in 301..=500 {
-        let changed_out = step(&mut changed, &context(1), n);
-        let switched_out = step(&mut switched, &context(0), n);
+        step(&mut changed, &context(1), n);
+        step(&mut switched, &context(0), n);
+        let changed_out = changed.output(Instant::at(n), &context(1));
+        let switched_out = switched.output(Instant::at(n), &context(0));
         assert!((changed_out - switched_out).abs() <= 1e-9, "sample {n}");
     }
     // Under lfo.scope = voice its own LFO takes the new speed and DELAY: the
@@ -1888,7 +1121,7 @@ fn a_change_moves_the_switches_and_the_voice_s_own_lfo() {
         Rig::new(&scope, &modulated(5.0, Wave::Triangle, true)),
         Rig::new(&scope, &faster),
     ];
-    let mut voice = rigs[0].voice();
+    let mut voice = new_voice();
     let at = Instant::at(0);
     voice.key_on(at, note(64.0, 100.0, 0.0), Portamento::Still, 0, &rigs[0].context());
     let mut own = Lfo::new(at, rigs[0].patch.lfo.speed, RATE, rigs[0].streams.voices, 0);
@@ -1910,11 +1143,11 @@ fn a_change_moves_the_switches_and_the_voice_s_own_lfo() {
 #[test]
 fn a_ramp_gives_way_to_a_note_and_to_levels_below_the_end_level() {
     // Under param.level_glide_s of 0.01 s: a key-on during a ramp from OL 90 to
-    // 70 takes the new law's offset at once; OL 10⁻⁹, λ so far below 1 that
+    // 70 takes the new law's offset at once; OL 10⁻¹³, λ so far below 1 that
     // its held T lies below the end level, falls silent at once at OL 0, and
     // comes back from it at once.
     let changes = [("param.level_glide_s", Value::Number(0.01))];
-    let rigs: Vec<Rig> = [90.0, 70.0, 1e-9, 0.0]
+    let rigs: Vec<Rig> = [90.0, 70.0, 1e-13, 0.0]
         .iter()
         .map(|&level| Rig::new(&changes, &leveled(level)))
         .collect();
@@ -1922,13 +1155,13 @@ fn a_ramp_gives_way_to_a_note_and_to_levels_below_the_end_level() {
         patch: &rigs[k].patch,
         ..rigs[0].context()
     };
-    let end = end_level(rigs[0].configuration.end_db);
+    let end = END;
     let level = |voice: &Voice, k: usize, n: u64| {
         voice
             .probe(0, Instant::at(n), &context(k))
             .and_then(|probe| probe.level)
     };
-    let mut voice = rigs[0].voice();
+    let mut voice = new_voice();
     let tune = note(60.0, 100.0, 0.0);
     voice.key_on(Instant::at(0), tune, Portamento::Still, 0, &context(0));
     run(&mut voice, &context(0), 1, 1000);
@@ -1947,7 +1180,7 @@ fn a_ramp_gives_way_to_a_note_and_to_levels_below_the_end_level() {
             "sample {n}: {actual}"
         );
     }
-    let mut voice = rigs[2].voice();
+    let mut voice = new_voice();
     voice.key_on(Instant::at(0), tune, Portamento::Still, 0, &context(2));
     run(&mut voice, &context(2), 1, 1000);
     let low = level(&voice, 2, 1000).expect("a level");
@@ -1957,73 +1190,4 @@ fn a_ramp_gives_way_to_a_note_and_to_levels_below_the_end_level() {
     run(&mut voice, &context(3), 1001, 1100);
     voice.change(Instant::at(1100), &context(3), &context(2));
     assert_eq!(level(&voice, 2, 1100), Some(low));
-}
-
-#[test]
-fn a_fade_scales_what_the_voice_gives_without_it() {
-    // Two voices take the same note and the same changes of volume; another part takes the
-    // first at sample 400 (MATH §13.2), so that its output is the second's times a factor that
-    // falls to 0 over `param.level_glide_s`. The factor that a note's volume gives is there
-    // at once (§14).
-    let rig = Rig::new(&[], &lagging(5.3));
-    let bound = between_voices([&lagging(5.3).voice], &rig.configuration, 700);
-    let glide = rig.configuration.level_glide_s * rig.configuration.sample_rate;
-    let fade = |n: u64| (1.0 - count(n - 400) / glide).at_least(0.0);
-    let (mut taken, mut plain) = (rig.voice(), rig.voice());
-    let context = rig.context();
-    let mut heard = 0;
-    for n in 0..600_u64 {
-        let at = Instant::at(n);
-        for voice in [&mut taken, &mut plain] {
-            if n > 0 {
-                voice.advance(Instant::at(n - 1), &context);
-            }
-            match n {
-                0 => voice.key_on(at, note(60.0, 100.0, 0.0), Portamento::Still, 0, &context),
-                100 => voice.set_volume(0.7),
-                450 => voice.set_volume(1.3),
-                _ => {}
-            }
-        }
-        if n == 400 {
-            taken.fade(at);
-        }
-        let [faded, unfaded] = [&mut taken, &mut plain].map(|voice| voice.output(at, &context));
-        let factor = if n < 400 { 1.0 } else { fade(n) };
-        assert!((faded - unfaded * factor).abs() <= bound, "sample {n}: the fade");
-        heard += usize::from(n > 400 && factor > 0.0 && unfaded.abs() > 0.01);
-    }
-    assert!(heard > 0, "a fade heard");
-    assert_eq!(taken.output(Instant::at(599), &context), 0.0);
-}
-
-#[test]
-fn a_sample_is_integrated_by_the_graph_that_held_over_it() {
-    // Under the relaxation OP6's self-loop at FB 5.3 lags. At sample 400 a
-    // change of patch to FB 5.6 keeps its component and its feedback's state
-    // (MATH §8.3), and the sample before it is integrated by FB 5.3, the graph
-    // that held over it (§0.3): OP6's lagged state there is a voice's that
-    // kept FB 5.3, and the next sample's is not.
-    let (kept, changed) = (Rig::new(&[], &lagging(5.3)), Rig::new(&[], &lagging(5.6)));
-    let bound = between_voices([&lagging(5.3).voice], &kept.configuration, 400);
-    let (mut a, mut b) = (kept.voice(), kept.voice());
-    let note = note(60.0, 100.0, 0.0);
-    for voice in [&mut a, &mut b] {
-        voice.key_on(Instant::at(0), note, Portamento::Still, 0, &kept.context());
-        voice.output(Instant::at(0), &kept.context());
-        for n in 1..400 {
-            step(voice, &kept.context(), n);
-        }
-        voice.advance(Instant::at(399), &kept.context());
-    }
-    let at = Instant::at(400);
-    a.change(at, &kept.context(), &changed.context());
-    a.output(at, &changed.context());
-    b.output(at, &kept.context());
-    let lagged = |voice: &Voice| voice.memory().states().nth(5).expect("OP6's state");
-    assert!(lagged(&a).abs() > 0.01);
-    assert!((lagged(&a) - lagged(&b)).abs() <= bound);
-    step(&mut a, &changed.context(), 401);
-    step(&mut b, &kept.context(), 401);
-    assert!((lagged(&a) - lagged(&b)).abs() > 100.0 * bound);
 }

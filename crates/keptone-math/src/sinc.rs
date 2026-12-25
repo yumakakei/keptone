@@ -6,16 +6,13 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! sinc u = sin(πu)/(πu) and its derivative (docs/MATH.md §12.2), the means of
-//! a sine over a stretch of its phase.
+//! sinc u = sin(πu)/(πu) (docs/MATH.md §12.2), which the output's kernel is made of.
 
 use crate::coefficients::{
-    PI_0_HI, PI_0_LO, SINC_PRIME_1_HI, SINC_PRIME_1_LO, SINC_PRIME_3, SINC_PRIME_5, SINC_PRIME_7, SINC_PRIME_9,
-    SINC_PRIME_11, SINC_PRIME_13, SINC_PRIME_15, SINC_PRIME_17, SINC_PRIME_19, SINC_TAYLOR_2, SINC_TAYLOR_4,
-    SINC_TAYLOR_6, SINC_TAYLOR_8, SINC_TAYLOR_10, SINC_TAYLOR_12,
+    PI_0_HI, PI_0_LO, SINC_TAYLOR_2, SINC_TAYLOR_4, SINC_TAYLOR_6, SINC_TAYLOR_8, SINC_TAYLOR_10, SINC_TAYLOR_12,
 };
 use crate::eft::two_product;
-use crate::trig::{cos2pi, sin2pi};
+use crate::trig::sin2pi;
 
 /// 2⁻⁶, below which sinc takes its Taylor polynomial.
 const SINC_SERIES_BELOW: f64 = 0.015_625;
@@ -68,64 +65,18 @@ pub fn sinc(u: f64) -> f64 {
     quotient + (-quotient).mul_add(pi_u_lo, remainder) / pi_u
 }
 
-/// The derivative of sinc, sinc′ u = (cos πu − sinc u)/u, sinc′ 0 = 0 (MATH
-/// §12.2): within 2 ulp of the correctly rounded result where |u| < 1/2, and
-/// within an absolute 9 · 2⁻⁵³ elsewhere.
-///
-/// Below 1/2 an odd minimax polynomial, its approximation error below 2⁻⁶³
-/// relative and its leading term a double-double. Only the tail u³R(u²) rounds
-/// at the order of u: at most 0.292 of the result, it is computed within 4.39u
-/// (u² by u, Horner's fused steps within 1.39u, the rounding of u² included,
-/// and the two fused steps that multiply by u and add, u each), 1.29u of the
-/// result. Error ≤ 0.5 ulp + 1.29u |sinc′ u| ≤ 1.79 ulp, and as that relative
-/// error is below 1.5u, within 2 ulp of the correctly rounded result.
-///
-/// Above, the closed form, whose subtraction cancels as u nears a zero of sinc′
-/// (1.4303, 2.4590, …), where no bound relative to the result can hold. cos πu
-/// = cos 2π(u/2) is within 0.96 ulp ≤ 0.96 · 2⁻⁵³ of its value, sinc u within
-/// 1.96 ulp ≤ 1.96 · 2⁻⁵³ (|sinc u| ≤ 2/π), and the subtraction rounds by at
-/// most 2⁻⁵³; the division by |u| ≥ 1/2 at most doubles the sum, 7.84 · 2⁻⁵³,
-/// and rounds by at most 2⁻⁵³ (|sinc′ u| ≤ 1.371): 8.84 · 2⁻⁵³ in all, below
-/// 9 · 2⁻⁵³. ±∞ and NaN give NaN.
-#[must_use]
-pub fn sinc_prime(u: f64) -> f64 {
-    if !u.is_finite() {
-        return f64::NAN;
-    }
-    if u.abs() < 0.5 {
-        let v = u * u;
-        let mut tail = SINC_PRIME_19;
-        for c in [
-            SINC_PRIME_17,
-            SINC_PRIME_15,
-            SINC_PRIME_13,
-            SINC_PRIME_11,
-            SINC_PRIME_9,
-            SINC_PRIME_7,
-            SINC_PRIME_5,
-            SINC_PRIME_3,
-        ] {
-            tail = tail.mul_add(v, c);
-        }
-        let (hi, lo) = two_product(SINC_PRIME_1_HI, u);
-        return hi + u.mul_add(v.mul_add(tail, SINC_PRIME_1_LO), lo);
-    }
-    (cos2pi(0.5 * u) - sinc(u)) / u
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{sinc, sinc_prime};
+    use super::sinc;
 
     #[test]
     fn exact_points() {
         assert_eq!(sinc(0.0), 1.0);
-        assert_eq!(sinc_prime(0.0), 0.0);
         for n in 1..=8 {
             assert_eq!(sinc(f64::from(n)), 0.0, "sinc({n})");
             assert_eq!(sinc(f64::from(-n)), 0.0, "sinc({})", -n);
         }
         assert_eq!(sinc(2.0_f64.powi(60)), 0.0);
-        assert!(sinc(f64::INFINITY).is_nan() && sinc_prime(f64::NAN).is_nan());
+        assert!(sinc(f64::INFINITY).is_nan() && sinc(f64::NAN).is_nan());
     }
 }

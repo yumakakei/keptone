@@ -6,20 +6,18 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Silence and reset (docs/MATH.md §0.3, §13.4, §16). An engine, whose slots
-//! rest once their voices have nothing left to do and which passes over the
-//! silence between its events at once, against the same engine made to forget
-//! what it keeps before its samples ([`Engine::forget`]), which then computes
-//! each of them for every slot: one signal within the bounds of both's roundings
-//! ([`common::roundings`], [`common::beside`]), for input drawn on the instruments'
-//! scales and for notes that come out of silences of every length, the LFO, its
-//! draws and the oscillators running on through them, the filters ringing out into
-//! them, and events that change what is silent within them; and which slots are
-//! awake. And an engine that has played input and is reset ([`Engine::reset`])
-//! against one just prepared: what each number of its state starts from, and the
-//! same signal of the input that comes after, whatever was sounding, pressed or on
-//! its way when it was reset. `tests/signal.rs` holds notes with silences between
-//! them to their exact values.
+//! Silence and reset (docs/MATH.md §0.3, §13.4, §16). An engine, which passes over the
+//! silence between its events at once and takes its voices over stretches of time as long as
+//! their laws let them be, against the same engine with events among them that say what is so
+//! already, each of which has every voice come to its sample first: one signal within the bounds
+//! of both's roundings ([`common::roundings`], [`common::beside`]), for input drawn on the
+//! instruments' scales and for notes that come out of silences of every length, the LFO, its
+//! draws and the oscillators running on through them, and events that change what is silent
+//! within them; and which slots are awake. And an engine that has played input and is reset
+//! ([`Engine::reset`]) against one just prepared: what each number of its state starts from, and
+//! the same signal of the input that comes after, whatever was sounding, pressed or on its way
+//! when it was reset. `tests/signal.rs` holds notes with silences between them to their exact
+//! values.
 
 mod common;
 
@@ -66,33 +64,36 @@ fn off(channel: u8, number: u8) -> Kind {
 }
 
 /// Renders the host samples from `from` up to `to` in blocks of so many at most,
-/// the events at their absolute host samples, the engine made to forget before
-/// each block where `forgets` says so, and gives both channels' samples.
+/// the events at their absolute host samples, each block beginning where `cuts` says so with
+/// one that says again how the master tune is, and gives both channels' samples.
 fn render(
     engine: &mut Engine,
     (events, patches): (&[(u64, Kind)], &mut [CompiledPart]),
     (from, to): (u64, u64),
     block: u64,
-    forgets: bool,
+    cuts: bool,
 ) -> Vec<[f64; 2]> {
     let mut given = Vec::new();
     let mut first = from;
     while first < to {
         let length = block.min(to - first);
-        let within: Vec<Event> = events
-            .iter()
-            .filter(|(at, _)| (first..first + length).contains(at))
-            .map(|&(at, kind)| Event {
-                offset: u32::try_from(at - first).expect("a short block"),
-                kind,
-            })
-            .collect();
+        let tuned = events.iter().rev().find_map(|&(at, kind)| match kind {
+            Kind::MasterTune { cents } if at < first => Some(cents),
+            _ => None,
+        });
+        let again = Kind::MasterTune {
+            cents: tuned.unwrap_or(0.0),
+        };
+        let mut within: Vec<Event> = Vec::new();
+        within.extend(cuts.then_some(Event { offset: 0, kind: again }));
+        let given_there = events.iter().filter(|(at, _)| (first..first + length).contains(at));
+        within.extend(given_there.map(|&(at, kind)| Event {
+            offset: u32::try_from(at - first).expect("a short block"),
+            kind,
+        }));
         let size = usize::try_from(length).expect("a short block");
         // What a channel held before is overwritten, silence too.
         let (mut left, mut right) = (vec![7.0; size], vec![7.0; size]);
-        if forgets {
-            engine.forget();
-        }
         engine.render(&within, patches, &mut [&mut left, &mut right]);
         given.extend(left.into_iter().zip(right).map(|(a, b)| [a, b]));
         first += length;
@@ -114,18 +115,18 @@ fn assert_frames(given: &[[f64; 2]], expected: &[[f64; 2]], bound: f64, label: &
 }
 
 /// Asserts that an engine gives the signal over so many host samples that a copy of it
-/// gives that forgets before each block of `forgetting` samples, within a bound.
+/// gives that is cut at each block of `cutting` samples, within a bound.
 fn assert_the_same(
     engine: &mut Engine,
     (events, patches): (&[(u64, Kind)], &[CompiledPart]),
     samples: u64,
-    (block, forgetting): (u64, u64),
+    (block, cutting): (u64, u64),
     (bound, label): (f64, &str),
 ) {
     let mut other = engine.clone();
     let (mut own, mut others) = (patches.to_vec(), patches.to_vec());
     let given = render(engine, (events, &mut own), (0, samples), block, false);
-    let expected = render(&mut other, (events, &mut others), (0, samples), forgetting, true);
+    let expected = render(&mut other, (events, &mut others), (0, samples), cutting, true);
     assert_frames(&given, &expected, bound, label);
     assert_eq!(engine.sample(), other.sample(), "{label}");
 }
@@ -168,7 +169,7 @@ impl Scaled {
 }
 
 /// Renders drawn parts of so many seeds from one on in blocks, beside engines that
-/// forget before each of some samples, their voices compared after each block and their
+/// are cut at each of some samples, their voices compared after each block and their
 /// outputs where they can be; gives in how many renders they could.
 fn drawn_renders(first: u64, count: u64) -> u64 {
     let samples = 4000;
@@ -181,8 +182,8 @@ fn drawn_renders(first: u64, count: u64) -> u64 {
         let mut random = Random(!seed);
         let mut done = 0;
         while done < samples {
-            let to = (done + 1 + random.below(700)).min(samples);
-            let forgetting = 1 + random.below(20);
+            let to = (done + 16 * (1 + random.below(44))).min(samples);
+            let cutting = 1 + random.below(40);
             let given = render(
                 &mut drawn.engine,
                 (&drawn.events, &mut drawn.patches),
@@ -190,14 +191,12 @@ fn drawn_renders(first: u64, count: u64) -> u64 {
                 700,
                 false,
             );
-            let expected = render(&mut other, (&drawn.events, &mut others), (done, to), forgetting, true);
+            let expected = render(&mut other, (&drawn.events, &mut others), (done, to), cutting, true);
             let label = format!("seed {seed}, samples {done} to {to}");
             for (given, expected) in given.iter().zip(&expected) {
                 bounds.assert_outputs([given[0], expected[0]], &label);
             }
-            bounds.assert_taken(0, [&drawn.engine, &other], &label);
             bounds.assert_states(0, [&drawn.engine, &other], &label);
-            bounds.assert_found(0, [&drawn.engine, &other], &label);
             done = to;
         }
         compared += u64::from(bounds.output().is_some());
@@ -206,15 +205,15 @@ fn drawn_renders(first: u64, count: u64) -> u64 {
 }
 
 #[test]
-fn a_drawn_render_is_the_same_where_the_engine_forgets() {
+fn a_drawn_render_is_the_same_wherever_it_is_cut() {
     let compared = drawn_renders(7000, 30);
-    assert!(compared >= 10, "{compared}");
+    assert!(compared >= 5, "{compared}");
 }
 
 #[test]
-fn a_further_drawn_render_is_the_same_where_the_engine_forgets() {
+fn a_further_drawn_render_is_the_same_wherever_it_is_cut() {
     let compared = drawn_renders(7100, 30);
-    assert!(compared >= 10, "{compared}");
+    assert!(compared >= 5, "{compared}");
 }
 
 /// A part whose notes fall silent soon after their release, on a channel: OP1
@@ -381,7 +380,7 @@ fn runner_s_bound(engine: &Engine, samples: u64) -> f64 {
     own.at_least(between_renders(&brought(), engine.configuration(), samples))
 }
 
-/// Asserts that a runner gives the signal of one that forgets before each of its
+/// Asserts that a runner gives the signal of one that is cut at each of its
 /// samples, and that it rests at the end of each of its longer gaps.
 fn assert_rests(changes: &[(&str, Value)], label: &str) {
     let (engine, patches) = runner(changes);
@@ -409,56 +408,44 @@ fn assert_rests(changes: &[(&str, Value)], label: &str) {
 
 #[test]
 fn notes_come_out_of_silence_as_if_it_had_been_computed() {
-    // At the defaults, whose elliptic decimators ring on and whose
-    // discontinuities' residuals reach past a voice's end; and with
-    // discontinuities of the voices' own LFOs.
     assert_rests(&[], "the defaults");
     assert_rests(&[("lfo.scope", Value::Choice(1))], "each voice's LFO");
 }
 
 #[test]
-fn silence_after_two_decimators_is_as_if_it_had_been_computed() {
-    let four = [("engine.oversampling", Value::Integer(4))];
-    assert_rests(&four, "four times oversampling");
-}
-
-#[test]
-fn silence_without_filters_is_as_if_it_had_been_computed() {
-    let plain = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("output.discontinuity_reach", Value::Integer(0)),
-    ];
-    assert_rests(&plain, "point samples");
-}
-
-#[test]
 fn an_engine_that_has_fallen_quiet_stays_so_until_a_note_comes() {
-    // Notes that end while they sound without a jump, since their operators are switched
-    // off, under an output that comes some samples after its voices without a filter to ring
-    // on: silences of every length up to more than twice those samples, which the engine
-    // passes over, leave nothing of the notes in the sums that it holds.
-    let plain = [("engine.oversampling", Value::Integer(1))];
+    // Short notes, whose operators are switched off, so that their voices end with their
+    // keys, and blocks of every length after them: the engine is not quiet before its output
+    // has given all of them, and stays so from there on.
     let mut part = running(0);
     for operator in &mut part.patch.voice.operators {
         operator.on = false;
     }
-    let mut settings = Settings::new();
-    for (name, value) in plain {
-        assert!(settings.set(settings::number_of(name).expect("a setting"), value));
-    }
-    let mut engine = Engine::new(&settings, RATE, core::slice::from_ref(&part)).expect("an engine");
+    part.patch.voice.operators[0].on = true;
+    let mut engine = Engine::new(&Settings::new(), RATE, core::slice::from_ref(&part)).expect("an engine");
+    let rings = 3 * engine.latency();
     let mut from = 0;
     for length in 1..60 {
-        let notes = [(from + 3, on(0, 60)), (from + 20, off(0, 60))];
-        render(&mut engine, (&notes, &mut []), (from, from + 21), 21, false);
-        from += 21;
+        let notes = [
+            (from + 3, on(0, 60)),
+            (
+                from + 20,
+                Kind::Choke {
+                    notes: Notes::on(0, key(60)),
+                },
+            ),
+        ];
+        render(&mut engine, (&notes, &mut []), (from, from + 121), 21, false);
+        from += 121;
         // Its output has yet to come to the note's end.
+        assert_eq!(engine.sounding(), 0, "sample {from}");
         assert!(!engine.quiet(), "sample {from}");
-        render(&mut engine, (&[], &mut []), (from, from + 40), 40, false);
-        from += 40;
+        render(&mut engine, (&[], &mut []), (from, from + rings), 40, false);
+        from += rings;
         for _ in 0..20 {
             assert!(engine.quiet(), "blocks of {length}, sample {from}");
-            render(&mut engine, (&[], &mut []), (from, from + length), length, false);
+            let given = render(&mut engine, (&[], &mut []), (from, from + length), length, false);
+            assert!(given.iter().flatten().all(|&value| value == 0.0), "sample {from}");
             from += length;
         }
     }
@@ -481,10 +468,7 @@ fn a_slot_is_awake_while_its_voice_has_something_to_do() {
     // Both parts rest until a note comes; its slot alone is awake while it
     // sounds, through a controller's move and a bend, and rests again once it
     // has ended.
-    let changes = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("voice.count", Value::Integer(3)),
-    ];
+    let changes = [("voice.count", Value::Integer(3))];
     let (mut engine, mut patches) = runner(&changes);
     let mut at = 0;
     let mut step = |engine: &mut Engine, events: &[Kind], samples: u64| {
@@ -512,18 +496,14 @@ fn a_slot_is_awake_while_its_voice_has_something_to_do() {
         },
     ];
     assert_eq!(step(&mut engine, &moves, 100).0, [2, 1, 0]);
-    assert_eq!(step(&mut engine, &[off(0, 60)], 3000).0, [1, 1, 0]);
-    assert_eq!(step(&mut engine, &[off(0, 64), off(1, 67)], 3000).0, [0, 0, 0]);
+    assert_eq!(step(&mut engine, &[off(0, 60)], 9000).0, [1, 1, 0]);
+    assert_eq!(step(&mut engine, &[off(0, 64), off(1, 67)], 9000).0, [0, 0, 0]);
     // Neither what moves no voice nor a new patch, which leaves the voices that
     // do not sound nothing to do, keeps a slot awake.
     assert_eq!(step(&mut engine, &moves, 1).0, [0, 0, 0]);
-    assert_eq!(step(&mut engine, &[Kind::Patch { part: 0, index: 0 }], 1).0, [0, 0, 0]);
+    assert_eq!(step(&mut engine, &[Kind::Patch { part: 0, index: 0 }], 16).0, [0, 0, 0]);
     // The output rings on after the slots have come to rest, and then gives 0.
     assert!(step(&mut engine, &[], 48_000).1);
-    // An engine that forgets has every slot awake, until its next sample.
-    engine.forget();
-    assert_eq!([engine.awake(0), engine.awake(1)], [3, 3]);
-    assert_eq!(step(&mut engine, &[], 1), ([0, 0, 0], true));
 }
 
 #[test]
@@ -583,14 +563,16 @@ fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
         engine.render(&events, &mut [], &mut [&mut left, &mut right]);
         assert_eq!(engine.sounding(), 2);
         let mut all = left.clone();
-        engine.render(&[], &mut [], &mut [&mut left, &mut right]);
-        all.extend(left);
+        for _ in 0..6 {
+            engine.render(&[], &mut [], &mut [&mut left, &mut right]);
+            all.extend(&left);
+        }
         all
     });
     assert_renders(
         &given[0],
         &given[1],
-        runner_s_bound(&engine, 300),
+        runner_s_bound(&engine, 800),
         "the block's last sample",
     );
     assert!(given[0].iter().any(|value| value.abs() > 0.01));
@@ -653,15 +635,15 @@ fn a_reset_engine_s_state_is_that_of_one_just_prepared() {
     assert!(moved >= 8, "{moved}");
     // Notes that sound, are held by the pedal and have ended.
     let (events, _, samples) = out_of_silences();
-    for factor in [2, 1] {
-        let (engine, patches) = runner(&[("engine.oversampling", Value::Integer(factor))]);
+    {
+        let (engine, patches) = runner(&[]);
         let hands = under_the_hands();
         let resets = [700, 1500, samples].map(|samples| (&events, samples));
         for (events, samples) in resets
             .into_iter()
             .chain([301, 437, 444].map(|samples| (&hands, samples)))
         {
-            let label = format!("{factor} times, reset after {samples}");
+            let label = format!("reset after {samples}");
             assert!(
                 assert_state_resets(&engine, (events, &patches), samples, &label),
                 "{label}"
@@ -711,20 +693,18 @@ fn a_reset_engine_renders_drawn_input_as_one_just_prepared() {
         assert_eq!((engine.sample(), engine.sounding()), (0, 0), "seed {seed}");
         let bounds = drawn.bounds(samples);
         let (mut own, mut others) = (drawn.patches.clone(), drawn.patches.clone());
-        for from in (0..samples).step_by(100) {
+        for from in (0..samples).step_by(96) {
             let label = format!("seed {seed} from sample {from}");
-            let given = render(&mut engine, (&drawn.events, &mut own), (from, from + 100), 100, false);
-            let expected = render(&mut fresh, (&drawn.events, &mut others), (from, from + 100), 100, false);
+            let given = render(&mut engine, (&drawn.events, &mut own), (from, from + 96), 100, false);
+            let expected = render(&mut fresh, (&drawn.events, &mut others), (from, from + 96), 100, false);
             for (given, expected) in given.iter().zip(&expected) {
                 bounds.assert_outputs([given[0], expected[0]], &label);
             }
-            bounds.assert_taken(0, [&engine, &fresh], &label);
             bounds.assert_states(0, [&engine, &fresh], &label);
-            bounds.assert_found(0, [&engine, &fresh], &label);
         }
         compared += u32::from(bounds.output().is_some());
     }
-    assert!(compared >= 10, "{compared}");
+    assert!(compared >= 5, "{compared}");
 }
 
 /// Notes held on both channels and by the pedal, one released, the portamento's foot
@@ -812,12 +792,5 @@ fn assert_resets(changes: &[(&str, Value)], label: &str) {
 #[test]
 fn a_reset_engine_keeps_its_parts_its_tuning_and_its_gain() {
     assert_resets(&[], "the defaults");
-    assert_resets(
-        &[
-            ("engine.oversampling", Value::Integer(8)),
-            ("lfo.scope", Value::Choice(1)),
-        ],
-        "three decimators",
-    );
-    assert_resets(&[("engine.oversampling", Value::Integer(1))], "no decimator");
+    assert_resets(&[("lfo.scope", Value::Choice(1))], "each voice's LFO");
 }

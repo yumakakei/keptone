@@ -57,7 +57,7 @@ from control_references import (
     pitch_sensitivity,
     pitch_sensitivity_error,
 )
-from drive_references import Driven, key_pieces
+from driven_envelope import Driven, key_pieces
 from envelope_references import Envelope as OperatorEnvelope
 from level_references import offset as level_offset
 from lfo_references import MASK, Lfo, streams, value

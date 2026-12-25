@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Power series with a bound of what they leave out (docs/MATH.md §12.11): a function on
+//! Power series with a bound of what they leave out (docs/MATH.md §12.10): a function on
 //! [−1, 1] as its terms up to s²⁴ and a number that the rest never passes there. Sums,
 //! products, powers of 2, logarithms and integrals of such functions are again such series,
 //! each with its bound, so that a law made of others is known over a stretch of time as a

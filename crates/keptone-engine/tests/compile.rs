@@ -39,11 +39,9 @@ use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
 
-/// Settings at their defaults but `engine.oversampling` at 1.
+/// Settings at their defaults.
 fn settings() -> Settings {
-    let mut settings = Settings::new();
-    assert!(set(&mut settings, "engine.oversampling", Value::Integer(1)));
-    settings
+    Settings::new()
 }
 
 /// Sets a setting by its name.
@@ -59,66 +57,40 @@ fn configured(settings: &Settings) -> Configuration {
 #[test]
 fn the_configuration_reads_every_setting_it_takes() {
     let configuration = configured(&settings());
-    assert_eq!(configuration.host_rate, 48_000.0);
     assert_eq!(configuration.sample_rate, 48_000.0);
     assert_eq!(configuration.a4_hz, 440.0);
     assert_eq!(configuration.envelope.sample_rate, 48_000.0);
     assert_eq!(configuration.envelope.clock_hz, 49_096.0);
-    assert_eq!(configuration.envelope.rate_law, RateLaw::Dx7);
-    assert!(configuration.envelope.attack_jump && configuration.envelope.waits);
-    assert_eq!(configuration.end_db, -200.0);
+    assert!(configuration.envelope.attack_jump);
     assert_eq!(configuration.level_glide_s, 0.002);
+    assert_eq!(configuration.control_glide_s, 0.01);
     assert_eq!(configuration.lfo_seed, 0);
     assert_eq!(configuration.am_max_steps, 2048.0);
-    assert_eq!(configuration.operators, 6);
     assert_eq!(configuration.feedback.tau_s, 1.5 / 49_096.0);
     assert_eq!(configuration.feedback.relaxation_onset, 0.9);
-    assert_eq!(configuration.feedback.max_substeps, 64);
-    assert_eq!(configuration.feedback.substep_factor, 2);
-    assert_eq!(configuration.feedback.series_epsilon, f64::EPSILON / 2.0);
-    assert_eq!(configuration.feedback.band.beta_max, 0.8);
-    assert_eq!(configuration.feedback.band.taper, 0.1);
-    assert_eq!(configuration.feedback.band.blend, 0.05);
-    // 10^(−180/20) = 10⁻⁹, within the (1.39|x| + 2)u that its computation
-    // documents, x = −9 log₂10, and the literal's u/2.
-    let within = |value: f64, exact: f64, decades: f64| {
-        let x = decades * core::f64::consts::LOG2_10;
-        (value - exact).abs() <= (1.39 * x.abs() + 2.5) * (f64::EPSILON / 2.0) * exact
-    };
-    assert!(within(configuration.feedback.band.alias, 1e-9, 9.0));
-    assert_eq!(configuration.max_pieces, 256);
+    assert_eq!(configuration.max_panels, 1_048_576);
+    assert_eq!(configuration.kernel_s, 0.005);
+    assert_eq!(configuration.operators, 6);
     assert_eq!(configuration.voice_count, 16);
-    assert_eq!(configuration.idle_s, 0.5);
     assert_eq!(configuration.part_count, 2);
     assert_eq!(configuration.output_gain, 0.5);
-    assert_eq!(configuration.reach, 16);
-    assert_eq!(configuration.discontinuity_band, 0.5);
     // Numbers and counts other than their defaults.
     let mut changed = settings();
     for (name, value) in [
         ("tuning.a4_hz", Value::Number(432.0)),
         ("eg.clock_hz", Value::Number(50_000.0)),
         ("eg.attack_jump", Value::Switch(false)),
-        ("eg.end_db", Value::Number(-120.0)),
-        ("param.level_glide_s", Value::Number(0.0)),
+        ("param.level_glide_s", Value::Number(0.004)),
+        ("control.glide_s", Value::Number(0.02)),
         ("lfo.seed", Value::Integer(u64::MAX)),
-        ("am.max_steps", Value::Number(1000.0)),
+        ("am.max_steps", Value::Number(-1000.0)),
         ("feedback.tau_s", Value::Number(1e-5)),
-        ("feedback.relaxation_onset", Value::Number(0.25)),
-        ("feedback.max_substeps", Value::Integer(9)),
-        ("feedback.substep_factor", Value::Integer(4)),
-        ("feedback.series_beta_max", Value::Number(0.5)),
-        ("feedback.series_epsilon", Value::Number(1e-12)),
-        ("feedback.series_taper", Value::Number(0.25)),
-        ("feedback.series_blend", Value::Number(0.0)),
-        ("alias.epsilon", Value::Number(-120.0)),
-        ("osc.max_pieces", Value::Integer(12)),
+        ("feedback.relaxation_onset", Value::Number(-0.25)),
+        ("voice.max_panels", Value::Integer(u64::MAX)),
+        ("output.kernel_s", Value::Number(0.001)),
         ("voice.count", Value::Integer(5)),
-        ("engine.idle_s", Value::Number(2.0)),
         ("part.count", Value::Integer(7)),
-        ("output.gain", Value::Number(1.5)),
-        ("output.discontinuity_reach", Value::Integer(5)),
-        ("output.discontinuity_band", Value::Number(0.25)),
+        ("output.gain", Value::Number(-1.5)),
     ] {
         assert!(set(&mut changed, name, value), "{name}");
     }
@@ -126,78 +98,17 @@ fn the_configuration_reads_every_setting_it_takes() {
     assert_eq!(configuration.a4_hz, 432.0);
     assert_eq!(configuration.envelope.clock_hz, 50_000.0);
     assert!(!configuration.envelope.attack_jump);
-    assert_eq!(configuration.end_db, -120.0);
-    assert_eq!(configuration.level_glide_s, 0.0);
+    assert_eq!(configuration.level_glide_s, 0.004);
+    assert_eq!(configuration.control_glide_s, 0.02);
     assert_eq!(configuration.lfo_seed, u64::MAX);
-    assert_eq!(configuration.am_max_steps, 1000.0);
+    assert_eq!(configuration.am_max_steps, -1000.0);
     assert_eq!(configuration.feedback.tau_s, 1e-5);
-    assert_eq!(configuration.feedback.relaxation_onset, 0.25);
-    assert_eq!(configuration.feedback.max_substeps, 9);
-    assert_eq!(configuration.feedback.substep_factor, 4);
-    assert_eq!(configuration.feedback.series_epsilon, 1e-12);
-    assert_eq!(configuration.feedback.band.beta_max, 0.5);
-    assert_eq!(configuration.feedback.band.taper, 0.25);
-    assert_eq!(configuration.feedback.band.blend, 0.0);
-    assert!(within(configuration.feedback.band.alias, 1e-6, 6.0));
-    assert_eq!(configuration.max_pieces, 12);
+    assert_eq!(configuration.feedback.relaxation_onset, -0.25);
+    assert_eq!(configuration.max_panels, u64::MAX);
+    assert_eq!(configuration.kernel_s, 0.001);
     assert_eq!(configuration.voice_count, 5);
-    assert_eq!(configuration.idle_s, 2.0);
     assert_eq!(configuration.part_count, 7);
-    assert_eq!(configuration.output_gain, 1.5);
-    assert_eq!(configuration.reach, 5);
-    assert_eq!(configuration.discontinuity_band, 0.25);
-}
-
-#[test]
-fn values_that_only_the_wider_bounds_hold_are_taken_as_they_are() {
-    // The settings whose bounds MATH §17 widened take what only the wider
-    // bounds hold; the alias amplitude is 1 at 0 dB and, where 10^(ε/20) lies
-    // beyond binary64, its largest finite number (MATH §0.5).
-    let mut wide = settings();
-    for (name, value) in [
-        ("eg.end_db", Value::Number(6.0)),
-        ("am.max_steps", Value::Number(-2048.0)),
-        ("alias.epsilon", Value::Number(1e300)),
-        ("output.gain", Value::Number(-0.5)),
-        ("feedback.relaxation_onset", Value::Number(-0.5)),
-        ("feedback.series_taper", Value::Number(2.0)),
-        ("feedback.series_blend", Value::Number(1.0)),
-    ] {
-        assert!(set(&mut wide, name, value), "{name}");
-    }
-    let configuration = configured(&wide);
-    assert_eq!(configuration.end_db, 6.0);
-    assert_eq!(configuration.am_max_steps, -2048.0);
-    assert_eq!(configuration.feedback.band.alias, f64::MAX);
-    assert_eq!(configuration.output_gain, -0.5);
-    assert_eq!(configuration.feedback.relaxation_onset, -0.5);
-    assert_eq!(configuration.feedback.band.taper, 2.0);
-    assert_eq!(configuration.feedback.band.blend, 1.0);
-    let mut unity = settings();
-    assert!(set(&mut unity, "alias.epsilon", Value::Number(0.0)));
-    assert_eq!(configured(&unity).feedback.band.alias, 1.0);
-}
-
-#[test]
-fn counts_beyond_2_32_are_taken_as_they_are() {
-    // The substeps' most is their product, at most the largest u64.
-    let mut wide = settings();
-    for (name, value) in [
-        ("feedback.max_substeps", Value::Integer((1 << 33) + 1)),
-        ("feedback.substep_factor", Value::Integer((1 << 33) + 3)),
-        ("osc.max_pieces", Value::Integer(u64::MAX)),
-        ("output.discontinuity_reach", Value::Integer(1 << 40)),
-    ] {
-        assert!(set(&mut wide, name, value), "{name}");
-    }
-    let configuration = configured(&wide);
-    assert_eq!(configuration.feedback.max_substeps, (1 << 33) + 1);
-    assert_eq!(configuration.feedback.substep_factor, (1 << 33) + 3);
-    assert_eq!(configuration.feedback.steps(), u64::MAX);
-    assert!(set(&mut wide, "feedback.max_substeps", Value::Integer(1 << 20)));
-    assert_eq!(configured(&wide).feedback.steps(), ((1 << 33) + 3) << 20);
-    assert_eq!(configuration.max_pieces, u64::MAX);
-    assert_eq!(configuration.reach, 1 << 40);
+    assert_eq!(configuration.output_gain, -1.5);
 }
 
 /// Asserts that each choice of a setting, by its index in MATH §17's order of
@@ -308,36 +219,6 @@ fn the_configuration_refuses_what_the_engine_does_not_compute_yet() {
         assert!(set(&mut scala, "tuning.modulation", Value::Choice(choice)));
         assert_eq!(configured(&scala).modulation, modulation);
     }
-    // Oversampling is taken at every M, its decimators' passband below half
-    // the host's rate: at or above it the last stage has no transition, and
-    // the passband is refused by name, while at M = 1 there is no stage.
-    for factor in [1, 2, 8, 1 << 20] {
-        let mut taken = settings();
-        assert!(set(&mut taken, "engine.oversampling", Value::Integer(factor)));
-        let configuration = Configuration::new(&taken, 48_000.0).expect("a configuration");
-        assert_eq!(configuration.stages, factor.trailing_zeros());
-        let rate = 48_000.0 * f64::from(u32::try_from(factor).expect("a factor"));
-        assert!(near(configuration.sample_rate, rate, 2.0));
-        assert!(near(configuration.passband_hz, 21_600.0, 2.0));
-        for passband in [23_999.999_999, 24_000.0, 1e300] {
-            let mut edge = taken.clone();
-            assert!(set(&mut edge, "output.passband_hz", Value::Number(passband)));
-            let result = Configuration::new(&edge, 48_000.0);
-            if factor == 1 || passband < 24_000.0 {
-                assert!(result.is_ok(), "M = {factor}, {passband} Hz");
-            } else {
-                assert_eq!(
-                    result,
-                    Err(Refusal::Setting {
-                        name: "output.passband_hz",
-                        value: Value::Number(passband),
-                    })
-                );
-            }
-        }
-    }
-    let low = Configuration::new(&settings(), 8_000.0).expect("a configuration");
-    assert!(near(low.passband_hz, 3_600.0, 4.0));
     // Every pair of the two scalings' keys is taken, the rates' key of the
     // level's with the level's key at the voice's pitch, which the LFO moves,
     // among them.
@@ -377,12 +258,8 @@ fn the_voice_init_compiles_as_the_laws_take_it() {
         assert!(operator.on);
     }
     // Algorithm 1 with FB 0: its self-loop on OP6 at κ 0 (MATH §8.1, §9.1).
-    let own = FeedbackEdge {
-        from: 5,
-        to: 5,
-        kappa: 0.0,
-    };
-    assert_eq!(compiled.plan.feedback_edges(Instant::at(0)).collect::<Vec<_>>(), [own]);
+    let own = (5, vec![5], 0.0);
+    assert_eq!(loops(&compiled.plan), [own]);
     assert_eq!(compiled.pitch_envelope.rates, [99.0; 4]);
     assert_eq!(compiled.pitch_envelope.levels, [50.0; 4]);
     assert_eq!(compiled.lfo.speed, 35.0);
@@ -591,6 +468,13 @@ fn patches_compile_as_the_laws_take_their_parameters() {
     }
 }
 
+/// A plan's loops: the operator that each one's feedback edge enters, its operators and its κ.
+fn loops(plan: &Plan) -> Vec<(usize, Vec<usize>, f64)> {
+    plan.loops()
+        .map(|edge| (edge.to, edge.order.to_vec(), edge.way.at(Instant::at(0), edge.length)))
+        .collect()
+}
+
 #[test]
 fn the_feedback_edges_and_the_loops_compile() {
     let configuration = configured(&settings());
@@ -601,38 +485,26 @@ fn the_feedback_edges_and_the_loops_compile() {
             patch.voice.feedback = value(fb);
             let compiled = CompiledPatch::new(&patch, &Function::initial(), &configuration);
             // A feedback edge at every FB, κ 0 at FB 0 (MATH §8.1).
-            let feedback: Vec<FeedbackEdge> = compiled.plan.feedback_edges(Instant::at(0)).collect();
-            let [edge] = feedback[..] else {
-                panic!("algorithm {number}, FB {fb}: {feedback:?}");
+            let loops = loops(&compiled.plan);
+            let [(to, order, given)] = &loops[..] else {
+                panic!("algorithm {number}, FB {fb}: {loops:?}");
             };
             // The edges from OP4 and from OP5 to OP6 close the loops of
             // algorithms 4 and 6 at every FB; every other has a self-loop.
-            let (from, to) = match number {
-                4 => (3, 5),
-                6 => (4, 5),
-                _ => (edge.from, edge.from),
-            };
-            assert_eq!((edge.from, edge.to), (from, to), "algorithm {number}");
-            assert!(near(edge.kappa, kappa(fb), 8.0));
-            // The loop's operators, or the one of the self-loop.
-            let stages: Vec<usize> = compiled.plan.feedback_stages().map(<[usize]>::len).collect();
             let expected = match number {
-                4 => 3,
-                6 => 2,
-                _ => 1,
+                4 => vec![5, 4, 3],
+                6 => vec![5, 4],
+                _ => vec![*to],
             };
-            assert_eq!(stages, [expected], "algorithm {number}, FB {fb}");
+            assert_eq!(order, &expected, "algorithm {number}, FB {fb}");
+            assert_eq!(*to, expected[0], "algorithm {number}");
+            assert!(near(*given, kappa(fb), 8.0));
         }
     }
     // A negative FB inverts the feedback (MATH §9.1).
     patch.voice.feedback = value(-1.0);
     let compiled = CompiledPatch::new(&patch, &Function::initial(), &configuration);
-    let kappas: Vec<f64> = compiled
-        .plan
-        .feedback_edges(Instant::at(0))
-        .map(|edge| edge.kappa)
-        .collect();
-    assert_eq!(kappas, [-1.0 / 128.0]);
+    assert_eq!(loops(&compiled.plan)[0].2, -1.0 / 128.0);
 }
 
 #[test]

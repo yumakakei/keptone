@@ -26,7 +26,6 @@ use keptone_math::{MinMax, exp2, lanes, log2};
 use keptone_model::voice::Curve;
 
 use crate::binary64::{finite, scaled, split};
-use crate::jet::Jet;
 use crate::steps::{between, lerp, scale_value};
 
 /// s(L) at the steps 0 to 20, \[MSFA `scaleoutlevel`, LEVIEN-EG\] and the
@@ -369,7 +368,7 @@ const STEPS_OF_E: f64 = 256.0 * LOG2_E;
 const FARTHEST: f64 = 102.0;
 
 /// How an operator's offset O moves in the key of its level's scaling on the keys
-/// between two corners of its law (MATH §3.2, §10.2, [`OffsetLaw::grade`]).
+/// between two corners of its law (MATH §3.2, §11.3, [`OffsetLaw::grade`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Grade {
     /// Silence, λ at or below 0.
@@ -478,42 +477,6 @@ impl OffsetLaw {
         offset(self.output_level, scaling, self.sensitivity, self.velocity)
     }
 
-    /// O as a jet in time where its key moves (MATH §10.2), from the key's jet
-    /// there: O′ = Oₖ·k′ and O″ = Oₖₖ·k′² + Oₖ·k″, Oₖ and Oₖₖ its slope and
-    /// its curvature in the key ([`OffsetLaw::slopes`]) on the side of the key
-    /// toward which it goes after the instant or, where `before` is set, from
-    /// which it comes before it: above where k′ and the side agree, and where k′
-    /// is 0, on the side of k″, on which the key lies both before and after a
-    /// turn. None where the operator is silent.
-    ///
-    /// Each product and the sum within u of itself, beside the errors of Oₖ, of
-    /// Oₖₖ and of the key's.
-    #[must_use]
-    pub fn jet(&self, key: Jet, before: bool) -> Option<Jet> {
-        let above = if key.slope == 0.0 {
-            key.curvature > 0.0
-        } else {
-            (key.slope > 0.0) != before
-        };
-        self.jet_by(key, &self.grade_at(key.value, above))
-    }
-
-    /// O as a jet in time where its key moves, as [`OffsetLaw::jet`] gives it, on
-    /// a side of its key on which its law goes by a grade: with the slopes of
-    /// that grade there, on whichever side of a corner of the law the key
-    /// rounds. None where the operator is silent.
-    #[must_use]
-    pub fn jet_by(&self, key: Jet, grade: &Grade) -> Option<Jet> {
-        let value = self.at(key.value)?;
-        let (slope, curvature) = grade.slopes(key.value)?;
-        let bend = finite(curvature * finite(key.slope * key.slope));
-        Some(Jet {
-            value,
-            slope: finite(slope * key.slope),
-            curvature: finite(bend + finite(slope * key.curvature)),
-        })
-    }
-
     /// O's slope and its curvature in the key at a key, on the side above it or
     /// below it, none where the operator is silent there: with Λ = λ of MATH
     /// §3.2, whose slope Λₖ is ±c's between the whole distances about the side
@@ -612,7 +575,7 @@ impl OffsetLaw {
     }
 
     /// The first key strictly beyond one toward another, and strictly before it,
-    /// at which its law has a corner (MATH §3.2, §10.2), O's slope in the key
+    /// at which its law has a corner (MATH §3.2, §11.3), O's slope in the key
     /// changing there: a whole key at which the group starts or ends its rise,
     /// where the slopes on either side differ, and on the keys of a rise the one
     /// at which the distance is whole, those at which a limit is met, the

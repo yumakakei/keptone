@@ -45,17 +45,11 @@ fn a_preparation_counts_what_it_takes() {
     // More than any of them asks for.
     const BOUND: u64 = 1 << 40;
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    // One table for all of them, which only the first to ask for it makes.
     let parts = [Part::initial(true)];
-    let first = Engine::new(&Settings::new(), 48_000.0, &parts).expect("an engine");
-    let cases: [&[(&str, Value)]; 7] = [
+    let cases: [&[(&str, Value)]; 3] = [
         &[],
         &[("voice.count", Value::Integer(100)), ("part.count", Value::Integer(5))],
-        &[("osc.max_pieces", Value::Integer(20_000))],
-        &[("feedback.max_substeps", Value::Integer(30_000))],
-        &[("output.discontinuity_reach", Value::Integer(300_000))],
-        &[("engine.oversampling", Value::Integer(64))],
-        &[("feedback.series_beta_max", Value::Number(0.0))],
+        &[("output.kernel_s", Value::Number(3.0))],
     ];
     for changes in cases {
         let mut settings = Settings::new();
@@ -80,5 +74,4 @@ fn a_preparation_counts_what_it_takes() {
         );
         drop(engine);
     }
-    drop(first);
 }

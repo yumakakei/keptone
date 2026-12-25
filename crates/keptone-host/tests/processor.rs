@@ -193,7 +193,7 @@ fn pair() -> Part {
     };
     set(&mut part, "voice.op2.output_level", 78.0);
     set(&mut part, "voice.op2.coarse", 2.0);
-    set(&mut part, "voice.op1.eg.rate.4", 85.0);
+    set(&mut part, "voice.op1.eg.rate.4", 90.0);
     part
 }
 

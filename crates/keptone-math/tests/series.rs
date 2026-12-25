@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Power series with their bounds (docs/MATH.md §12.11, §16): functions drawn by nesting sums,
+//! Power series with their bounds (docs/MATH.md §12.10, §16): functions drawn by nesting sums,
 //! products, powers of 2, logarithms and integrals of lines, exponentials and sines, against
 //! the same functions computed at each point, within the bound that each comes with and its
 //! rounding; the bounds small where the functions are tame, and never finite and wrong where

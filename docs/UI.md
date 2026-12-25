@@ -185,7 +185,7 @@ A **front panel** plays an instrument of the DX7's family the way its own panel 
 - **Edges.** Phase-modulation edges are arrows from a modulator's output port to the target's input port. The carrier connection is a short drop to the **output bus**, a horizontal bar at the bottom.
 - **Feedback.** A self-loop is drawn as a loop on the node's side, labelled `FB n`, β (at full level and live, MATH §9.2), and a regime badge:
   - none for β < 1 (unique solution);
-  - ⚠ for β ≥ 1, where the feedback lags (MATH §9.6).
+  - ⚠ for β ≥ 1, where the feedback lags (MATH §9.5).
 
   A multi-operator loop (algorithms 4 and 6, or user graphs) is drawn as an edge routed back up the side, with the same label on that edge.
 - **Not heard.** An operator with no path to the bus is dimmed and labelled "not heard". It costs no CPU (the compile step drops it) but keeps its parameters.

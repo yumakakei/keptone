@@ -171,16 +171,14 @@ impl Bytes<'_> {
         for (name, value) in [
             ("voice.count", Value::Integer(1 + u64::from(voices % 4))),
             ("part.count", Value::Integer(1 + u64::from(parts % 3))),
-            ("engine.oversampling", Value::Integer(1 + on(0))),
+            ("output.kernel_s", Value::Number(if on(0) == 1 { 0.002 } else { 0.005 })),
             ("output.channels", choice(1)),
             ("lfo.scope", choice(2)),
             ("midi.mpe_lower", Value::Integer(5 * on(3))),
             ("syx.accept_bad_checksum", Value::Switch(on(4) == 0)),
             ("syx.report_bytes", Value::Integer(300 * on(5))),
             ("expression.notes", Value::Integer(u64::from(notes % 5))),
-            ("feedback.series_beta_max", Value::Number(0.0)),
-            ("feedback.max_substeps", Value::Integer(4)),
-            ("osc.max_pieces", Value::Integer(8)),
+            ("voice.max_panels", Value::Integer(16)),
         ] {
             let number = settings::number_of(name).expect("a setting");
             assert!(state.set_setting(number, value), "{name}");

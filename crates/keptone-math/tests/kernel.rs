@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The output's kernel against mpmath (docs/MATH.md §12.10, §16): the spreading's weights; the
+//! The output's kernel against mpmath (docs/MATH.md §12.9, §16): the spreading's weights; the
 //! kernel that the taps and the weights make together, against h itself, at half lengths from
 //! the shortest that leaves a band; its response, 1 within the band and 0 from the Nyquist
 //! frequency on, up to a thousand times it, within the bound that it gives with it; and sines

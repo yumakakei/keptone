@@ -7,213 +7,254 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! A part's output against its exact values under everything that moves its voices
-//! (docs/MATH.md §0.2, §16): scenarios of six operators under every built-in
-//! algorithm's kind of graph, their feedback the delay-free solution, with tremolos and
-//! an EG bias, vibratos whose fade rises after a delay, glides, pitch envelopes that
-//! move the rates' key, what moves both level and pitch at once, and notes that end,
-//! with silences of every length between them, their events at any samples, several at
-//! one among them; each output within the bound that `scripts/signal_references.py`
-//! follows from keptone-engine's documented errors (`tests/data/signal.txt`), whether
-//! the host asks for the render in one block, sample by sample or in blocks of random
-//! lengths (§0.3), so that whatever way the engine takes to a sample is held to the
-//! exact signal.
+//! (docs/MATH.md §0.2, §11.1, §16): scenarios of six operators under every kind of
+//! graph, at 44.1, 48 and 96 kHz and with kernels of two lengths, with tremolos and EG
+//! biases, vibratos whose fade rises after a delay, glides, bends and per-note pitches, pitch
+//! envelopes and glides that move the rates' key, envelopes faster than their scales, level
+//! scalings that follow the whole pitch, loops whose gain passes 1 or stays where a share of the
+//! feedback lags, notes that end by themselves or are choked, volumes, and new patches while
+//! notes sound, their events at any samples. Each output is the integral of the
+//! signal times the output's kernel, computed by `scripts/signal_references.py` in another
+//! way than the engine's, and lies within the bound that the script follows from the
+//! roundings of the engine's pitches and levels (`tests/data/signal.txt`), whether the
+//! host asks for the render in one block, sample by sample or in blocks of random lengths
+//! (§0.3).
 
 mod common;
 
 use common::Random;
-use common::scenario::{audio_part, integer, kind, settings_of, value};
+use common::scenario::kind;
+use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Kind};
 use keptone_math::MinMax;
+use keptone_model::id::PartParameter;
 use keptone_model::part::Part;
-use keptone_model::settings::Value;
+use keptone_model::settings::{self, Settings, Value};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
 
-/// The numbers of a line after its rate and its length that are an audio scenario's.
-const AUDIO: usize = 112;
-
-/// A scenario of the references: its rate, its length, its numbers, its events at
-/// samples and its outputs, each its sample, its value and its bound.
+/// A scenario of the references: its rate, its length, its settings, its part, those that
+/// its events bring in, its events at samples, and its outputs, each the sample whose
+/// instant it stands for, its value and its bound.
 struct Scenario {
+    name: String,
     rate: f64,
     length: u64,
-    head: Vec<f64>,
+    settings: Settings,
+    part: Part,
+    patches: Vec<Part>,
     events: Vec<(u64, Kind)>,
     outputs: Vec<(u64, f64, f64)>,
 }
 
-/// The references' scenarios.
-fn references() -> Vec<Scenario> {
-    let number = |word: &str| f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal bits"));
+/// A number of the references, its bits in hexadecimal.
+fn number(word: &str) -> f64 {
+    f64::from_bits(u64::from_str_radix(word, 16).expect("hexadecimal bits"))
+}
+
+impl Scenario {
+    /// One of its first line's words, a part of VOICE INIT.
+    fn new(words: &[&str]) -> Self {
+        Self {
+            name: words[0].to_owned(),
+            rate: words[1].parse().expect("a rate"),
+            length: words[2].parse().expect("a length"),
+            settings: Settings::new(),
+            part: Part::initial(true),
+            patches: Vec::new(),
+            events: Vec::new(),
+            outputs: Vec::new(),
+        }
+    }
+
+    /// Takes the line that follows, its first word apart.
+    fn take(&mut self, name: &str, words: &[&str]) {
+        let sample = |word: &str| word.parse().expect("a sample");
+        match name {
+            "setting" => {
+                let value = match words[1].strip_prefix('=') {
+                    Some(bits) => Value::Number(number(bits)),
+                    None => Value::Choice(words[1].parse().expect("a choice")),
+                };
+                let setting = settings::number_of(words[0]).expect("a setting");
+                assert!(self.settings.set(setting, value), "{}", words[0]);
+            }
+            "with" => {
+                let parameter = PartParameter::of_name(words[0]).expect("a parameter");
+                let part = self.patches.last_mut().unwrap_or(&mut self.part);
+                assert!(part.set_value(parameter, number(words[1])), "{}", words[0]);
+            }
+            "patch" => self.patches.push(self.part.clone()),
+            "event" => {
+                let numbers: Vec<f64> = words[2..].iter().map(|word| number(word)).collect();
+                self.events.push((sample(words[0]), kind(words[1], &numbers)));
+            }
+            _ => self
+                .outputs
+                .push((sample(words[0]), number(words[1]), number(words[2]))),
+        }
+    }
+
+    /// Its render, the outputs that stand for its samples from 0 on, in blocks of the lengths
+    /// that `block` gives.
+    fn render(&self, mut block: impl FnMut() -> u64) -> Vec<f64> {
+        let index = |samples: u64| usize::try_from(samples).expect("a short render");
+        let mut engine = Engine::new(&self.settings, self.rate, std::slice::from_ref(&self.part)).expect("an engine");
+        let mut patches: Vec<CompiledPart> = self
+            .patches
+            .iter()
+            .map(|part| CompiledPart::new(part, engine.configuration()))
+            .collect();
+        let latency = engine.latency();
+        let length = self.length + latency + 1;
+        let mut out = vec![0.0; index(length)];
+        let mut other = out.clone();
+        let mut done = 0;
+        while done < length {
+            let taken = block().clamp(1, length - done);
+            let within: Vec<Event> = self
+                .events
+                .iter()
+                .filter(|(at, _)| (done..done + taken).contains(at))
+                .map(|&(at, kind)| Event {
+                    offset: u32::try_from(at - done).expect("a short block"),
+                    kind,
+                })
+                .collect();
+            let range = index(done)..index(done + taken);
+            engine.render(&within, &mut patches, &mut [&mut out[range.clone()], &mut other[range]]);
+            done += taken;
+        }
+        out.split_off(index(latency))
+    }
+
+    /// Asserts that each output of a render lies within its bound of the exact one, but for
+    /// the binary64 nearest to it that the reference gives and the subtraction, u of its
+    /// magnitude; gives the worst error over its bound.
+    fn holds(&self, out: &[f64], blocks: &str) -> f64 {
+        let mut worst = 0.0_f64;
+        for &(sample, exact, bound) in &self.outputs {
+            let given = out[usize::try_from(sample).expect("a short render")];
+            let (error, bound) = ((given - exact).abs(), bound + U * exact.abs());
+            assert!(
+                error <= bound,
+                "{} {blocks}, sample {sample}: {given:e} against {exact:e}, {error:e} > {bound:e}",
+                self.name
+            );
+            worst = worst.at_least(error / bound);
+        }
+        worst
+    }
+}
+
+/// The references' scenarios of a kind.
+fn references(kind: &str) -> Vec<Scenario> {
     let mut scenarios: Vec<Scenario> = Vec::new();
     let lines = include_str!("data/signal.txt").lines();
     for line in lines.filter(|line| !line.starts_with('#')) {
-        let mut words = line.split(' ');
-        let name = words.next().expect("a name");
-        let x: Vec<f64> = words.map(number).collect();
-        if name == "signal" {
-            scenarios.push(Scenario {
-                rate: x[0],
-                length: integer(x[1]),
-                head: x[2..].to_vec(),
-                events: Vec::new(),
-                outputs: Vec::new(),
-            });
-            continue;
-        }
-        let scenario = scenarios.last_mut().expect("a scenario first");
-        if name == "output" {
-            scenario.outputs.push((integer(x[0]), x[1], x[2]));
+        let words: Vec<&str> = line.split(' ').collect();
+        if words[0] == "scenario" {
+            scenarios.push(Scenario::new(&words[1..]));
         } else {
-            scenario.events.push((integer(x[0]), kind(name, &x[1..])));
+            let scenario = scenarios.last_mut().expect("a scenario first");
+            scenario.take(words[0], &words[1..]);
         }
     }
+    scenarios.retain(|scenario| scenario.name.split('-').next() == Some(kind));
     scenarios
-}
-
-/// A scenario's part: an audio scenario's with the LFO's DELAY and AMD, each operator's
-/// AMS, the breath controller on the amplitude, aftertouch on the EG bias and the
-/// portamento's TIME.
-fn part(head: &[f64]) -> Part {
-    let mut part = audio_part(&head[..AUDIO]);
-    let x = &head[AUDIO..];
-    let voice = &mut part.patch.voice;
-    voice.lfo.delay = value(x[0]);
-    voice.lfo.amplitude_depth = value(x[1]);
-    for (operator, &sensitivity) in voice.operators.iter_mut().zip(&x[2..8]) {
-        operator.amplitude_sensitivity = value(sensitivity);
-    }
-    let function = &mut part.function;
-    function.breath_controller.range = value(x[8]);
-    function.breath_controller.assign.amplitude = true;
-    function.aftertouch.range = value(x[9]);
-    function.aftertouch.assign.eg_bias = true;
-    function.portamento_time = value(x[10]);
-    part
-}
-
-/// An engine for a scenario, with its `lfo.scope`, `scaling.rate_key` and
-/// `eg.rate_law`.
-fn engine(scenario: &Scenario) -> Engine {
-    let choice = |x: f64| Value::Choice(u8::try_from(integer(x)).expect("a choice"));
-    let head = &scenario.head;
-    let settings = settings_of(&[
-        ("lfo.scope", choice(head[0])),
-        ("scaling.rate_key", choice(head[3])),
-        ("eg.rate_law", choice(head[4])),
-    ]);
-    Engine::new(&settings, scenario.rate, &[part(head)]).expect("an engine")
-}
-
-/// The first channel of a scenario's render, in blocks of the lengths that `block`
-/// gives.
-fn render(engine: &mut Engine, scenario: &Scenario, mut block: impl FnMut() -> u64) -> Vec<f64> {
-    let index = |samples: u64| usize::try_from(samples).expect("a short render");
-    let mut out = vec![0.0; index(scenario.length)];
-    let mut other = out.clone();
-    let mut done = 0;
-    while done < scenario.length {
-        let length = block().clamp(1, scenario.length - done);
-        let within: Vec<Event> = scenario
-            .events
-            .iter()
-            .filter(|(at, _)| (done..done + length).contains(at))
-            .map(|&(at, kind)| Event {
-                offset: u32::try_from(at - done).expect("a short block"),
-                kind,
-            })
-            .collect();
-        let range = index(done)..index(done + length);
-        engine.render(&within, &mut [], &mut [&mut out[range.clone()], &mut other[range]]);
-        done += length;
-    }
-    out
-}
-
-/// Asserts that each output of a render lies within its bound of the exact one, but for
-/// the binary64 nearest to it that the reference gives and the subtraction, u of its
-/// magnitude; gives the worst error over its bound.
-fn within(scenario: &Scenario, out: &[f64], label: &str) -> f64 {
-    let mut worst = 0.0_f64;
-    for &(sample, exact, bound) in &scenario.outputs {
-        let given = out[usize::try_from(sample).expect("a short render")];
-        let (error, bound) = ((given - exact).abs(), bound + U * exact.abs());
-        assert!(
-            error <= bound,
-            "{label}, sample {sample}: {given:e} against {exact:e}, {error:e} > {bound:e}"
-        );
-        if bound > 0.0 {
-            worst = worst.at_least(error / bound);
-        }
-    }
-    worst
 }
 
 /// The length of a render's next block.
 type Length = fn(&mut Random) -> u64;
 
-/// The scenarios from `first` up to `last`, each rendered in one block, sample by sample
-/// and in blocks of random lengths; a build with debug assertions leaves the first two
-/// out.
-fn scenarios_agree(first: usize, last: usize) {
+/// Holds the scenarios of a kind to their exact outputs, each rendered in one block, sample
+/// by sample and in blocks of random lengths.
+fn scenarios_agree(kind: &str) {
     let lengths: [(&str, Length); 3] = [
         ("in random blocks", |random| 1 + random.below(300)),
         ("in one block", |_| u64::MAX),
         ("sample by sample", |_| 1),
     ];
-    let taken = if cfg!(debug_assertions) { 1 } else { lengths.len() };
     let (mut worst, mut checked, mut heard) = (0.0_f64, 0, 0);
-    for (number, scenario) in references().iter().enumerate().take(last).skip(first) {
-        let mut random = Random(u64::try_from(number).expect("a few"));
-        for (blocks, block) in &lengths[..taken] {
-            let out = render(&mut engine(scenario), scenario, || block(&mut random));
-            worst = worst.at_least(within(scenario, &out, &format!("scenario {number} {blocks}")));
+    let scenarios = references(kind);
+    assert!(scenarios.len() >= 3, "{kind}");
+    for (seed, scenario) in (0..).zip(&scenarios) {
+        let mut random = Random(seed);
+        for (blocks, block) in &lengths {
+            let error = scenario.holds(&scenario.render(|| block(&mut random)), blocks);
+            worst = worst.at_least(error);
         }
         checked += scenario.outputs.len();
-        assert!(worst > 0.0, "scenario {number}");
         heard += scenario
             .outputs
             .iter()
             .filter(|(_, exact, _)| exact.abs() > 1e-3)
             .count();
     }
-    println!(
-        "scenarios {first} to {}: {checked} outputs, the worst {worst:.3} of its bound",
-        last - 1
-    );
+    println!("{kind}: {checked} outputs, {heard} of them above 1e-3, the worst {worst:.3} of its bound");
     assert!(
-        checked > 80 * (last - first) && 5 * heard > checked,
+        checked > 20 * scenarios.len() && 3 * heard > checked,
         "{heard} of {checked} heard"
     );
 }
 
 #[test]
 fn tremolos_and_biases_agree_with_the_exact_signal() {
-    scenarios_agree(0, 7);
+    scenarios_agree("tremolo");
 }
 
 #[test]
-fn vibratos_that_rise_agree_with_the_exact_signal() {
-    scenarios_agree(7, 13);
+fn vibratos_agree_with_the_exact_signal() {
+    scenarios_agree("vibrato");
 }
 
 #[test]
-fn glides_agree_with_the_exact_signal() {
-    scenarios_agree(13, 19);
+fn glides_bends_and_tunes_agree_with_the_exact_signal() {
+    scenarios_agree("glides");
 }
 
 #[test]
 fn moving_rates_agree_with_the_exact_signal() {
-    scenarios_agree(19, 24);
+    scenarios_agree("rates");
 }
 
 #[test]
-fn levels_and_pitches_that_move_together_agree_with_the_exact_signal() {
-    scenarios_agree(24, 32);
+fn scalings_of_the_whole_pitch_agree_with_the_exact_signal() {
+    scenarios_agree("scaling");
 }
 
 #[test]
-fn notes_with_silences_between_them_agree_with_the_exact_signal() {
-    scenarios_agree(32, 38);
+fn loops_beyond_a_gain_of_1_agree_with_the_exact_signal() {
+    scenarios_agree("lag");
+}
+
+#[test]
+fn notes_that_end_agree_with_the_exact_signal() {
+    scenarios_agree("ends");
+}
+
+#[test]
+fn volumes_agree_with_the_exact_signal() {
+    scenarios_agree("volumes");
+}
+
+#[test]
+fn new_patches_agree_with_the_exact_signal() {
+    scenarios_agree("changes");
+}
+
+#[test]
+fn envelopes_faster_than_their_scales_agree_with_the_exact_signal() {
+    scenarios_agree("fast");
+}
+
+#[test]
+fn loops_of_which_a_share_lags_agree_with_the_exact_signal() {
+    scenarios_agree("share");
+}
+
+#[test]
+fn glides_that_move_the_rates_agree_with_the_exact_signal() {
+    scenarios_agree("rides");
 }

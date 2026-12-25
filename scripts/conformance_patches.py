@@ -6,13 +6,13 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 """The conformance patches of docs/MATH.md §16: native states, each the state that Keptone starts in with some of its
-members changed, which `keptone-tools` renders and whose alias metrics bench/baselines.toml holds.
+members changed. The tests of keptone-tools render them at every rate, and its measure of zipper noise plays one.
 
     python3 scripts/conformance_patches.py
 
 It writes conformance/patches/<name>.json through native_state.py, the same bytes each time. The patches are made up
 here, none of them an instrument's factory voice. Between them they take chains, pairs, loops and six carriers, the
-three models of the feedback below and above its onset, the envelopes' segments, rates and scalings, the pitch envelope,
+feedback below and above its onset, the envelopes' segments, rates and scalings, the pitch envelope,
 the LFO's waves, delay and sync, the fixed mode and its detune, two parts at once, numbers beyond their scales and the
 settings that choose a law, the scaling key that a pitch envelope holding still off its centre moves among them.
 """
@@ -215,7 +215,7 @@ def patches() -> dict[str, tuple[dict, list[dict]]]:
             ],
         ),
         "beyond": (
-            {"feedback.max_substeps": 3},
+            {},
             [
                 voice(
                     "BEYOND",

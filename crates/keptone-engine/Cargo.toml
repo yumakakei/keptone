@@ -8,7 +8,7 @@
 
 [package]
 name = "keptone-engine"
-description = "Keptone's synthesizer: voices, envelopes, LFO, operator graph, feedback, oversampling and mix"
+description = "Keptone's synthesizer: voices, envelopes, LFO, operator graph, feedback and output"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -278,9 +278,7 @@ def default(written: str, cell: str) -> object:
         return cell == "true"
     if written.startswith('`"'):
         return cell
-    if written.endswith('`"auto"`') and "f_" in cell:
-        return "auto"
-    if written.startswith(("an integer", "a power")):
+    if written.startswith("an integer"):
         return int(cell)
     powers = {"2⁻⁵³": 2.0**-53, "2⁻¹⁰": 2.0**-10, "2⁻⁵⁰⁰": 2.0**-500}
     if cell in powers:
@@ -371,20 +369,15 @@ def random_setting(numbers: Iterator[int], written: str) -> object:
         return next(numbers)
     if written.startswith("an integer of at least "):
         return int(written.removeprefix("an integer of at least ")) + next(numbers) % 5
-    if written.startswith("a power of two"):
-        return 1 << next(numbers) % 7
-    if written.endswith('`"auto"`') and next(numbers) & 1:
-        return "auto"
     # Every value is drawn whatever the setting, in this order, so that each setting takes as many numbers as
     # any other and a setting's bounds leave the values of those after it as they are.
     magnitude = 10.0 ** (uniform(numbers) * 12 - 6)
     zero = not next(numbers) & 1
-    unit = uniform(numbers)
+    uniform(numbers)
     bounded = {
         "any number": -magnitude if zero else magnitude,
         "a number above 0": magnitude,
         "a number of at least 0": 0.0 if zero else magnitude,
         "a number below 1": 1.0 - magnitude,
-        "a number of at least 0 and below 1": unit,
     }
-    return bounded[written.removesuffix(', or `"auto"`')]
+    return bounded[written]

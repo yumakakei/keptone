@@ -6,7 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The rule of a panel (docs/MATH.md §12.9): 32 Gauss–Legendre nodes on [0, 1] and their
+//! The rule of a panel (docs/MATH.md §12.8): 32 Gauss–Legendre nodes on [0, 1] and their
 //! weights, by which a function's values at the nodes give its integral over the panel, with
 //! the bound of what the function's own course between the nodes leaves out.
 //!

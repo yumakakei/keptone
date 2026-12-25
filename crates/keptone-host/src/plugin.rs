@@ -318,7 +318,7 @@ impl Plugin {
         })
     }
 
-    /// The samples by which the output comes late (docs/MATH.md §10.1), 0 while the plugin is not
+    /// The samples by which the output comes late (docs/MATH.md §11.1), 0 while the plugin is not
     /// active: on the main thread.
     #[must_use]
     pub fn latency(&self) -> Option<u64> {

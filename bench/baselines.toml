@@ -6,426 +6,136 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
-# The baselines of docs/MATH.md §16. Each [alias.NAME] is the alias metric of
-# MATH §16.1 that `keptone-tools alias` gives a patch of conformance/patches/,
-# a native state that scripts/conformance_patches.py wrote, with its arguments
-# beside `--state`, its note held 0.1 s with the settings of its state, at 44.1,
-# 48, 96 and 192 kHz: `decibels` is its baseline, the shortest decimal that
-# reads back as the metric's binary64. A later render may lower a metric, and
-# only a change of a law of MATH may raise it;
-# crates/keptone-tools/tests/conformance.rs measures every metric in the
-# conformance job (docs/DESIGN.md §13.2), one more than 0.01 dB above its
-# baseline failing it, and prints those as far below theirs, to lower the
-# baselines to. `envelope.json` is not measured: its note does not end within
-# the four seconds that the others take.
-#
-# Each [zipper.NAME] is the zipper noise of MATH §16.3 at 48 kHz of a controller's
-# steps so many milliseconds apart that move its destination: `decibels` at the
-# default of `control.glide_s`, −200 at the least, and `steps` at 0, held to their
-# baselines alike.
-
-[alias.beyond-44100]
-state = "beyond.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -141.33821098185268
-
-[alias.beyond-48000]
-state = "beyond.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -142.36814355060295
-
-[alias.beyond-96000]
-state = "beyond.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -157.97032574263113
-
-[alias.beyond-192000]
-state = "beyond.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -164.0495298436085
-
-[alias.feedback-44100]
-state = "feedback.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -32.22487870124139
-
-[alias.feedback-48000]
-state = "feedback.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -39.08509311018966
-
-[alias.feedback-96000]
-state = "feedback.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -38.22766326207255
-
-[alias.feedback-192000]
-state = "feedback.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -48.48953832766906
-
-[alias.fixed-44100]
-state = "fixed.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -162.56063629355987
-
-[alias.fixed-48000]
-state = "fixed.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -163.07383225631932
-
-[alias.fixed-96000]
-state = "fixed.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -168.3881425384993
-
-[alias.fixed-192000]
-state = "fixed.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -178.63626199060877
-
-[alias.held-pitch-44100]
-state = "held_pitch.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -142.31156390627342
-
-[alias.held-pitch-48000]
-state = "held_pitch.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -148.44735705070488
-
-[alias.held-pitch-96000]
-state = "held_pitch.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -156.92553604367993
-
-[alias.held-pitch-192000]
-state = "held_pitch.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -165.85985266655763
-
-[alias.init-44100]
-state = "init.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -151.61664683448953
-
-[alias.init-48000]
-state = "init.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -151.11214617145242
-
-[alias.init-96000]
-state = "init.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -161.9643527848972
-
-[alias.init-192000]
-state = "init.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -169.67992949735736
-
-[alias.layered-44100]
-state = "layered.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -153.06302603531753
-
-[alias.layered-48000]
-state = "layered.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -153.04859856361168
-
-[alias.layered-96000]
-state = "layered.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -172.83085937100876
-
-[alias.layered-192000]
-state = "layered.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -188.2833396898385
-
-[alias.lfo-sample-hold-44100]
-state = "lfo_sample_hold.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -151.0101989649331
-
-[alias.lfo-sample-hold-48000]
-state = "lfo_sample_hold.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -151.37725656800848
-
-[alias.lfo-sample-hold-96000]
-state = "lfo_sample_hold.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -151.9008230240744
-
-[alias.lfo-sample-hold-192000]
-state = "lfo_sample_hold.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -161.89213978233226
-
-[alias.lfo-sine-44100]
-state = "lfo_sine.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -173.83200848231294
-
-[alias.lfo-sine-48000]
-state = "lfo_sine.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -177.2115785403745
-
-[alias.lfo-sine-96000]
-state = "lfo_sine.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -179.71392050530892
-
-[alias.lfo-sine-192000]
-state = "lfo_sine.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -188.28725596207423
-
-[alias.lfo-triangle-44100]
-state = "lfo_triangle.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -169.36334149793944
-
-[alias.lfo-triangle-48000]
-state = "lfo_triangle.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -172.91075913433693
-
-[alias.lfo-triangle-96000]
-state = "lfo_triangle.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -175.61604719997095
-
-[alias.lfo-triangle-192000]
-state = "lfo_triangle.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -184.102276762764
-
-[alias.loop2-44100]
-state = "loop2.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -72.19561069325454
-
-[alias.loop2-48000]
-state = "loop2.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -73.99911077829184
-
-[alias.loop2-96000]
-state = "loop2.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -83.8630050281989
-
-[alias.loop2-192000]
-state = "loop2.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -95.58426404301136
-
-[alias.loop3-44100]
-state = "loop3.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -46.829102437727194
-
-[alias.loop3-48000]
-state = "loop3.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -52.25788243101509
-
-[alias.loop3-96000]
-state = "loop3.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -61.80858914444264
-
-[alias.loop3-192000]
-state = "loop3.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -73.89983554542336
-
-[alias.pair-44100]
-state = "pair.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -169.3659577165273
-
-[alias.pair-48000]
-state = "pair.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -172.91337520517337
-
-[alias.pair-96000]
-state = "pair.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -175.6186614801312
-
-[alias.pair-192000]
-state = "pair.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -184.10489100063822
-
-[alias.pitch-envelope-44100]
-state = "pitch_envelope.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -171.32553286180692
-
-[alias.pitch-envelope-48000]
-state = "pitch_envelope.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -174.41666487887593
-
-[alias.pitch-envelope-96000]
-state = "pitch_envelope.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -176.51200106889442
-
-[alias.pitch-envelope-192000]
-state = "pitch_envelope.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -184.73276055001006
-
-[alias.swing-44100]
-state = "swing.json"
-arguments = ["--rate", "44100", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -148.61469661066167
-
-[alias.swing-48000]
-state = "swing.json"
-arguments = ["--rate", "48000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -154.21685956729118
-
-[alias.swing-96000]
-state = "swing.json"
-arguments = ["--rate", "96000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -154.91886135220105
-
-[alias.swing-192000]
-state = "swing.json"
-arguments = ["--rate", "192000", "--hold", "0.1", "--max-seconds", "4"]
-decibels = -163.74897469332342
+# The baselines of docs/MATH.md §16.2. Each [zipper.NAME] is the zipper noise at 48 kHz of a
+# controller's steps so many milliseconds apart that move its destination: `decibels` at the
+# default of `control.glide_s`, −200 at the least, and `steps` at 0, each the shortest decimal
+# that reads back as the measure's binary64. A later measure may be lower, and only a change of
+# a law of MATH may raise one; crates/keptone-tools/tests/conformance.rs measures each, one more
+# than 0.01 dB above its baseline failing, and prints those as far below theirs, to lower the
+# baselines to.
 
 [zipper.carrier-amplitude-4]
 destination = "carrier-amplitude"
 milliseconds = 4
 decibels = -200
-steps = -48.15870752747183
+steps = -48.156113289904816
 
 [zipper.carrier-amplitude-8]
 destination = "carrier-amplitude"
 milliseconds = 8
 decibels = -200
-steps = -48.14692087826702
+steps = -48.14550871290519
 
 [zipper.carrier-amplitude-16]
 destination = "carrier-amplitude"
 milliseconds = 16
-decibels = -56.682937567724245
-steps = -48.13999405517467
+decibels = -56.6829389922156
+steps = -48.139356926307805
 
 [zipper.modulator-amplitude-4]
 destination = "modulator-amplitude"
 milliseconds = 4
 decibels = -200
-steps = -46.21286170410405
+steps = -46.2101137676782
 
 [zipper.modulator-amplitude-8]
 destination = "modulator-amplitude"
 milliseconds = 8
 decibels = -200
-steps = -46.193049909075846
+steps = -46.191660738796074
 
 [zipper.modulator-amplitude-16]
 destination = "modulator-amplitude"
 milliseconds = 16
-decibels = -54.685773973201066
-steps = -46.18398757572277
+decibels = -54.68577570919128
+steps = -46.1833411608695
 
 [zipper.carrier-bias-4]
 destination = "carrier-bias"
 milliseconds = 4
 decibels = -200
-steps = -48.16790294386924
+steps = -48.16509991257291
 
 [zipper.carrier-bias-8]
 destination = "carrier-bias"
 milliseconds = 8
 decibels = -200
-steps = -48.14744300342278
+steps = -48.145812682828144
 
 [zipper.carrier-bias-16]
 destination = "carrier-bias"
 milliseconds = 16
-decibels = -56.61824343249586
-steps = -48.13941668645527
+decibels = -56.61824342805391
+steps = -48.13877813222533
 
 [zipper.modulator-bias-4]
 destination = "modulator-bias"
 milliseconds = 4
 decibels = -200
-steps = -46.19428374479632
+steps = -46.19155939248093
 
 [zipper.modulator-bias-8]
 destination = "modulator-bias"
 milliseconds = 8
 decibels = -200
-steps = -46.19673562549701
+steps = -46.195278906182374
 
 [zipper.modulator-bias-16]
 destination = "modulator-bias"
 milliseconds = 16
-decibels = -54.70521059658103
-steps = -46.18461521636716
+decibels = -54.705211733764344
+steps = -46.18397061068468
 
 [zipper.vibrato-4]
 destination = "vibrato"
 milliseconds = 4
 decibels = -200
-steps = -72.35861086607012
+steps = -72.35854223230167
 
 [zipper.vibrato-8]
 destination = "vibrato"
 milliseconds = 8
 decibels = -200
-steps = -65.84407230304096
+steps = -65.84399120396928
 
 [zipper.vibrato-16]
 destination = "vibrato"
 milliseconds = 16
-decibels = -65.46314781135476
-steps = -59.07489615061607
+decibels = -65.46311309747836
+steps = -59.0747432480091
 
 [zipper.bend-4]
 destination = "bend"
 milliseconds = 4
 decibels = -200
-steps = -71.072056878888
+steps = -71.0720046127924
 
 [zipper.bend-8]
 destination = "bend"
 milliseconds = 8
 decibels = -200
-steps = -65.04094624129853
+steps = -65.04084905904516
 
 [zipper.bend-16]
 destination = "bend"
 milliseconds = 16
-decibels = -64.15308964285487
-steps = -59.013230941897774
+decibels = -64.1530859739044
+steps = -59.013076318158554
 
 [zipper.feedback-4]
 destination = "feedback"
 milliseconds = 4
 decibels = -200
-steps = -25.966751408825928
+steps = -26.03848176781524
 
 [zipper.feedback-8]
 destination = "feedback"
 milliseconds = 8
 decibels = -200
-steps = -25.799241798554185
+steps = -25.907623713288743
 
 [zipper.feedback-16]
 destination = "feedback"
 milliseconds = 16
-decibels = -33.80263112712699
-steps = -25.782225465625956
+decibels = -33.98568005947304
+steps = -25.87626324056259

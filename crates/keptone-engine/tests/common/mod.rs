@@ -7,16 +7,14 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! What the tests of keptone-engine share: a random source; whoever gives an
-//! engine its events, as far as its notes' own pitches and patches go; parts,
+//! engine its events, as far as its notes' own pitches and patches go; and parts,
 //! settings and input whose every number is drawn on its scale, between its
 //! steps, beyond its ends or of any magnitude up to binary64's largest finite
-//! number, of either sign, as the suites of finiteness and of subnormals
-//! render them (docs/MATH.md §16); and an operator's offset as changes ramp it
-//! (§4.7), which the suites of the envelope's corners and of a voice's jets
-//! move beside the engine's. [`roundings`] says how far apart two renders of one
-//! signal may lie, [`beside`] holds two engines of one input to it, [`scales`] draws
-//! such input on the instruments' scales, [`scenario`] reads that of the exact
-//! values, [`hand`] moves a voice's controllers, and [`tunings`] draws the files of a tuning.
+//! number, of either sign, as the suite of finiteness renders them (docs/MATH.md §16).
+//! [`roundings`] says how far apart two renders of one signal may lie, [`beside`]
+//! holds two engines of one input to it, [`scales`] draws such input on the instruments'
+//! scales, [`scenario`] reads that of the exact values, [`hand`] moves a voice's
+//! controllers, and [`tunings`] draws the files of a tuning.
 
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
 
@@ -26,20 +24,16 @@ pub mod roundings;
 pub mod scales;
 pub mod scenario;
 pub mod tunings;
-use core::sync::atomic::{AtomicU64, Ordering};
 
 use keptone_engine::compile::{CompiledPart, CompiledPatch};
-use keptone_engine::eg::envelope::{Cut, OffsetRamp};
 use keptone_engine::engine::{Controller, Ended, Engine, Event, Key, Kind, Notes, Own, Played, Player, To};
-use keptone_engine::jet::Jet;
 use keptone_engine::peg;
-use keptone_engine::time::Instant;
 use keptone_engine::tuning::Tuning;
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Assign, Polyphony, PortamentoMode};
 use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
-use keptone_model::settings::{Bounds, Kind as SettingKind, SPECS, Settings, Value};
+use keptone_model::settings::{Bounds, Kind as SettingKind, SPECS, Settings, Value, number_of};
 use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
 
 /// Whether two ways of one law's value lie within so many u of each other, relatively
@@ -62,23 +56,6 @@ pub fn levels_near(a: Option<f64>, b: Option<f64>, within: f64) -> bool {
 pub fn on_circle(a: f64, b: f64) -> f64 {
     let apart = (a - b).abs();
     apart.at_most((1.0 - apart).abs())
-}
-
-/// Whether two jets lie within a distance of each other in each of their parts.
-pub fn jets_near(a: Jet, b: Jet, within: f64) -> bool {
-    [a.value - b.value, a.slope - b.slope, a.curvature - b.curvature]
-        .iter()
-        .all(|apart| apart.abs() <= within)
-}
-
-/// A count of a context's changes that no other context has had
-/// ([`keptone_engine::voice::Context::changes`]), for the contexts of voices driven
-/// apart from an engine: what such a voice keeps from one sample to the next holds
-/// for the samples that it takes with one context, however the test moves what it
-/// makes the next one of.
-pub fn changes() -> u64 {
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    COUNT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Whoever gives an engine its events and answers for what its notes have of their own
@@ -183,8 +160,7 @@ impl Host {
         patches: &mut [CompiledPart],
         samples: u64,
     ) -> Vec<f64> {
-        let factor = 1_u64 << engine.configuration().stages;
-        let start = engine.sample().div_ceil(factor);
+        let start = engine.sample();
         let end = start + samples;
         let mut cuts: Vec<u64> = events
             .iter()
@@ -339,174 +315,54 @@ impl Random {
 
     /// A number as a drawing takes it, of any magnitude that it allows.
     pub fn within(&mut self, drawing: Drawing) -> f64 {
-        let small = 1e-6 * self.unit();
-        let value = match drawing {
+        let far = self.one_in(2);
+        match drawing {
+            Drawing::Share => self.unit().at_most(1.0 - 1e-9),
+            _ if !far => 1e-3 + 10.0 * self.unit(),
             Drawing::Positive => self.magnitude().at_least(5e-324),
             Drawing::NonNegative => self.magnitude(),
-            Drawing::Negative => -self.magnitude().at_least(5e-324),
-            Drawing::Open => self.unit().clamp(small.at_least(5e-324), 1.0 - 1e-9),
-            Drawing::HalfOpen => self.unit().at_most(1.0 - 1e-9),
-        };
-        if self.one_in(2) {
-            value
-        } else {
-            match drawing {
-                Drawing::Positive | Drawing::NonNegative => 1e-3 + 10.0 * self.unit(),
-                Drawing::Negative => -1e-3 - 300.0 * self.unit(),
-                Drawing::Open | Drawing::HalfOpen => value,
-            }
         }
     }
 }
 
-/// How [`Random::within`] draws a setting's number: above 0, at 0 or above,
-/// below 0, between 0 and 1, or from 0 to below 1.
+/// How [`Random::within`] draws a setting's number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawing {
     /// Above 0.
     Positive,
     /// 0 or above.
     NonNegative,
-    /// Below 0.
-    Negative,
-    /// Above 0 and below 1.
-    Open,
     /// 0 or above and below 1.
-    HalfOpen,
+    Share,
 }
 
-/// How a setting's number is drawn: within the bounds that each setting had
-/// when the seeds of tests/finiteness.rs's edges were found, so that every draw
-/// stays the one that they were found with; the wider bounds that some have
-/// now, tests/finiteness.rs draws apart.
-pub fn drawing(name: &str, bounds: Bounds) -> Drawing {
-    match (name, bounds) {
-        ("eg.end_db" | "alias.epsilon", _) => Drawing::Negative,
-        (_, Bounds::Positive) => Drawing::Positive,
-        (_, Bounds::NonNegative | Bounds::Finite) => Drawing::NonNegative,
-        (_, Bounds::HalfOpen | Bounds::BelowOne) => Drawing::HalfOpen,
-    }
-}
-
-/// Settings drawn within their bounds, each one in three at its default:
-/// those that the engine does not compute yet at its values (DESIGN §16),
-/// `feedback.series_beta_max` at 0, which spares each render the table of the
-/// Kapteyn coefficients and keeps the draws of the edges that
-/// tests/finiteness.rs renders (it draws the series apart), and the counts
-/// small enough for a quick render.
+/// Settings drawn within their bounds, each one in three at its default: those that the engine
+/// does not compute yet at its values (DESIGN §16), and the counts small enough for a quick
+/// render.
 pub fn drawn_settings(random: &mut Random) -> Settings {
     let mut settings = Settings::new();
     for (number, spec) in (0_u16..).zip(&SPECS) {
-        dropped(random, spec.name);
         let value = match spec.name {
-            "engine.oversampling" => Value::Integer(1),
             "tuning.source" => Value::Choice(0),
-            "feedback.series_beta_max" => Value::Number(0.0),
             "graph.operators" => Value::Integer(6),
             "voice.count" => Value::Integer(1 + random.below(8)),
-            "osc.max_pieces" => Value::Integer(1 + random.below(96)),
-            "feedback.max_substeps" => Value::Integer(1 + random.below(24)),
-            // From a stream of its own, so that every other draw, of the
-            // settings, the rate, the parts and the input, is the one that the
-            // seeds of tests/finiteness.rs's edges were found with.
-            "feedback.substep_factor" => Value::Integer(1 + Random(random.0 ^ 0x6a09_e667_f3bc_c908).below(3)),
-            // The default or `reject`, a choice of two, as when the seeds of
-            // tests/finiteness.rs's edges were found: a choice of the three,
-            // none of which the engine reads, would change what they draw.
-            "syx.out_of_range" => {
-                if random.one_in(3) {
-                    continue;
-                }
-                if random.index(2) == 0 {
-                    spec.default
-                } else {
-                    Value::Choice(1)
-                }
-            }
-            // The series', the flush's, the export's, the discontinuities', the
-            // positions', the expressions' and MIDI's at their defaults, drawing
-            // nothing.
-            "feedback.series_taper"
-            | "feedback.series_blend"
-            | "engine.flush_below"
-            | "syx.export_out_of_range"
-            | "output.discontinuity_reach"
-            | "output.discontinuity_band"
-            | "control.glide_s"
-            | "expression.pressure"
-            | "expression.brightness"
-            | "expression.vibrato"
-            | "expression.expression"
-            | "midi.mpe_lower"
-            | "midi.mpe_upper"
-            | "expression.notes"
-            | "syx.report_bytes" => continue,
+            "voice.max_panels" => Value::Integer(1 + random.below(64)),
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),
                 SettingKind::Choice(names) => Value::Choice(u8::try_from(random.index(names.len())).expect("a choice")),
-                SettingKind::Number(bounds) | SettingKind::NumberOrAutomatic(bounds) => {
-                    Value::Number(random.within(drawing(spec.name, bounds)))
-                }
+                SettingKind::Number(bounds) => Value::Number(random.within(match bounds {
+                    Bounds::Positive => Drawing::Positive,
+                    Bounds::NonNegative | Bounds::Finite => Drawing::NonNegative,
+                    Bounds::BelowOne => Drawing::Share,
+                })),
                 SettingKind::Count(least) => Value::Integer(least + random.below(3)),
-                SettingKind::PowerOfTwo => Value::Integer(1),
                 SettingKind::Seed => Value::Integer(random.next()),
             },
         };
         assert!(settings.set(number, value), "{}", spec.name);
     }
     settings
-}
-
-/// What a setting that is gone drew.
-enum Gone {
-    /// A number, as a drawing takes it.
-    Number(Drawing),
-    /// A choice of so many, a switch's of two.
-    Choice(usize),
-    /// A count, drawn at every seed, its default never kept.
-    Count,
-}
-
-/// The draws of the settings that are gone, each by the setting that follows its
-/// place.
-const GONE: [(&str, &[Gone]); 5] = [
-    ("feedback.tau_s", &[Gone::Choice(3)]),
-    ("feedback.series_beta_max", &[Gone::Number(Drawing::Open), Gone::Count]),
-    (
-        "output.passband_hz",
-        &[
-            Gone::Number(Drawing::Positive),
-            Gone::Choice(2),
-            Gone::Choice(2),
-            Gone::Choice(2),
-            Gone::Choice(3),
-        ],
-    ),
-    ("resample.stopband_db", &[Gone::Choice(2), Gone::Choice(2)]),
-    ("json.max_depth", &[Gone::Choice(2), Gone::Choice(2)]),
-];
-
-/// Makes the draws of the settings that stood before one, each left at its default
-/// one time in three as [`drawn_settings`] leaves them, and drops them: they keep
-/// each draw after them, of the settings, the rate, the parts and the input, the
-/// one with which the seeds of tests/finiteness.rs's edges were found.
-fn dropped(random: &mut Random, before: &str) {
-    let gone = GONE.iter().filter(|(name, _)| *name == before);
-    for draw in gone.flat_map(|(_, draws)| draws.iter()) {
-        match *draw {
-            Gone::Count => {
-                random.next();
-            }
-            _ if random.one_in(3) => {}
-            Gone::Number(drawing) => {
-                random.within(drawing);
-            }
-            Gone::Choice(count) => {
-                random.index(count);
-            }
-        }
-    }
 }
 
 /// A part whose every number is drawn as [`Random::wild`] draws it, its
@@ -827,6 +683,11 @@ pub fn drawn_at(seed: u64, samples: u64, change: impl Fn(&mut Settings), rate: i
         let mut settings = drawn_settings(&mut random);
         change(&mut settings);
         let rate = rate(&mut random);
+        // From about the shortest that leaves a band on, whatever the rate.
+        let length = Value::Number(52.0f64.mul_add(random.unit(), 12.0) / rate);
+        if !settings.set(number_of("output.kernel_s").expect("a setting"), length) {
+            continue;
+        }
         let parts: Vec<Part> = (0..2).map(|_| drawn_part(&mut random)).collect();
         let Ok(engine) = Engine::new(&settings, rate, &parts) else {
             continue;
@@ -848,140 +709,6 @@ pub fn drawn_at(seed: u64, samples: u64, change: impl Fn(&mut Settings), rate: i
     }
 }
 
-/// An operator's offset as changes move it (MATH §4.7): still, none where the
-/// operator is silent, and then as the last change that ramps it has it.
-#[derive(Debug, Clone, Copy)]
-pub struct Offset {
-    /// The offset before the first ramp, or after a change that acts at once.
-    pub still: Option<f64>,
-    /// The last change's ramp.
-    pub ramp: Option<Ramped>,
-}
-
-/// A change that ramps an offset: its instant, its target, the target less the
-/// offset there, its glide in samples, and whether the operator is silent from
-/// its end on.
-#[derive(Debug, Clone, Copy)]
-pub struct Ramped {
-    /// The change's instant.
-    pub start: Instant,
-    /// The target.
-    pub target: f64,
-    /// The target less the offset at the change.
-    pub difference: f64,
-    /// The glide in samples.
-    pub glide: f64,
-    /// Whether the operator is silent from the ramp's end on.
-    pub silent: bool,
-}
-
-impl Ramped {
-    /// The instant at which it ends.
-    pub fn end(&self) -> Instant {
-        self.start.after(self.glide).expect("a short glide")
-    }
-}
-
-impl Offset {
-    /// The offset at an instant, none where the operator is silent: on a ramp
-    /// the target less (1 − r) times the ramp's difference, as a voice takes
-    /// it.
-    pub fn at(&self, at: Instant) -> Option<f64> {
-        let Some(ramp) = self.ramp else {
-            return self.still;
-        };
-        if at >= ramp.end() {
-            return (!ramp.silent).then_some(ramp.target);
-        }
-        let r = at.samples_since(ramp.start) / ramp.glide;
-        Some(ramp.target - (1.0 - r) * ramp.difference)
-    }
-
-    /// The offset just before an instant: the ramp's target at its end.
-    pub fn before(&self, at: Instant) -> Option<f64> {
-        match self.ramp {
-            Some(ramp) if ramp.end() == at => Some(ramp.target),
-            _ => self.at(at),
-        }
-    }
-
-    /// Whether a ramp moves it at an instant, its ends included.
-    pub fn moving(&self, at: Instant) -> bool {
-        self.ramp.is_some_and(|ramp| at >= ramp.start && at <= ramp.end())
-    }
-
-    /// The offset's slope in steps a sample just before an instant and just
-    /// after it: the ramp's while it moves.
-    pub fn slopes(&self, at: Instant) -> [f64; 2] {
-        let Some(ramp) = self.ramp else {
-            return [0.0; 2];
-        };
-        let slope = ramp.difference / ramp.glide;
-        [
-            if at > ramp.start && at <= ramp.end() {
-                slope
-            } else {
-                0.0
-            },
-            if at >= ramp.start && at < ramp.end() {
-                slope
-            } else {
-                0.0
-            },
-        ]
-    }
-
-    /// An end level as the corners of an envelope take it over the sample from
-    /// an instant, none where the operator is silent.
-    pub fn cut(&self, from: Instant, level: f64) -> Option<Cut<'static>> {
-        self.at(from)?;
-        let ramp = self.ramp.filter(|ramp| from < ramp.end()).map(|ramp| OffsetRamp {
-            slope: ramp.difference / ramp.glide,
-            left: (1.0 - from.samples_since(ramp.start) / ramp.glide) * ramp.difference,
-            end: Some(ramp.end()),
-            target: ramp.target,
-            silent: ramp.silent,
-        });
-        Some(Cut {
-            level,
-            ramp,
-            slides: None,
-        })
-    }
-
-    /// Takes a change at an instant to the offset that new parameters give,
-    /// none where they silence the operator, over a glide of so many samples,
-    /// as a voice does: its T there at an offset given by `level`, a side that
-    /// is silent takes the offset at which T lies at the end level, and the
-    /// change acts at once where T lies no higher (MATH §4.7).
-    pub fn change(
-        &mut self,
-        at: Instant,
-        next: Option<f64>,
-        level: impl Fn(f64) -> Option<f64>,
-        (end, glide): (f64, f64),
-    ) {
-        let edge = |offset: f64| {
-            let level = level(offset).filter(|&level| level > end)?;
-            Some(offset + (end - level))
-        };
-        let sides = match (self.at(at), next) {
-            (Some(now), Some(next)) => Some((now, next, false)),
-            (Some(now), None) => edge(now).map(|target| (now, target, true)),
-            (None, Some(next)) => edge(next).map(|from| (from, next, false)),
-            (None, None) => None,
-        };
-        self.ramp = sides.map(|(from, target, silent)| Ramped {
-            start: at,
-            target,
-            difference: target - from,
-            glide,
-            silent,
-        });
-        self.still = next;
-    }
-}
-
 /// The pitch envelope's rate at which it moves a key at so many keys a sample
 /// (MATH §5), by bisection.
 pub fn pitch_rate(keys: f64, sample_rate: f64) -> f64 {
@@ -999,38 +726,7 @@ pub fn pitch_rate(keys: f64, sample_rate: f64) -> f64 {
 
 /// The rooms of an engine that it writes before it reads them, which hold what was in
 /// them last and are no part of its state: the fields of each type.
-const ROOMS: [(&str, &[&str]); 7] = [
-    ("Engine", &["entries", "bench"]),
-    ("Ahead", &["outputs", "silences"]),
-    (
-        "Voice",
-        &[
-            "lagged",
-            "values",
-            "frequencies",
-            "room",
-            "parts",
-            "keys",
-            "jets",
-            "loops",
-        ],
-    ),
-    (
-        "Steady",
-        &[
-            "rides",
-            "constants",
-            "steps",
-            "operators",
-            "values",
-            "strides",
-            "strided",
-        ],
-    ),
-    ("State", &["span_parts", "span_keys"]),
-    ("Discontinuities", &["scaling", "slides", "sides", "sums"]),
-    ("Memory", &["scratch", "slopes", "from", "to", "instant"]),
-];
+const ROOMS: [(&str, &[&str]); 1] = [("Engine", &["desk"])];
 
 /// The state of an engine or of a part of one, as its `Debug` gives it, line by line,
 /// but for its [`ROOMS`].

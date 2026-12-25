@@ -10,17 +10,14 @@
 //! inputs, which `scripts/level_references.py` computed with fractions and
 //! mpmath (`tests/data/level.txt`), each within the bound that its function
 //! documents, the offset's slope and curvature in its key on either side of a
-//! key among them (§10.2); the values that the laws give exactly, at every
+//! key among them (§11.3); the values that the laws give exactly, at every
 //! whole value of the keyboard level scaling's and the velocity's scales among
 //! them; and the limits of the instrument, which the parameters beyond their
 //! scales pass continuously (MATH §0.7).
 
 mod common;
 
-use core::f64::consts::LN_2;
-
 use common::Random;
-use keptone_engine::jet::Jet;
 use keptone_engine::level::{
     FULL_SCALE, Grade, HIGHEST_OFFSET, OffsetLaw, Scaling, Side, curve, distance, envelope, gain, gains, group,
     keyboard_scaling, offset, scaling_curve, total, velocity_offset,
@@ -582,7 +579,7 @@ fn law(x: &[f64]) -> OffsetLaw {
 #[test]
 fn the_offset_s_slopes_in_its_key_within_their_bounds() {
     // O's slope and its curvature in the key on a side of a key, at the corners
-    // of its law, where the two sides differ, and off them (MATH §3.2, §10.2):
+    // of its law, where the two sides differ, and off them (MATH §3.2, §11.3):
     // from λ = 1 up 32Λₖ, a difference of the scaling's values at two whole
     // distances, exact where the depths are whole numbers of their scales and
     // otherwise, each of the two within 9uM and taken at most seven times in the
@@ -665,7 +662,7 @@ fn corner_bound(corner: &[f64]) -> f64 {
 #[test]
 fn the_offset_s_law_has_its_corners_and_no_other() {
     // The keys between two at which O's slope in the key changes (MATH §3.2,
-    // §10.2), whole keys at which the group starts or ends its rise, whole
+    // §11.3), whole keys at which the group starts or ends its rise, whole
     // distances and the limits of λ and O, found upward and downward: each at its
     // place, once more a few steps of binary64 away where its limit rounds; and
     // where it finds another, the grades on either side give the same slopes.
@@ -798,120 +795,6 @@ fn between_its_corners_the_offset_s_law_goes_by_one_grade() {
         lines > 5000 && logarithms > 100 && silent > 500 && sums > 50,
         "{lines}, {logarithms}, {silent}, {sums}"
     );
-}
-
-#[test]
-fn an_offset_moves_with_its_key_on_the_side_that_the_key_takes() {
-    // Key 60, 3j, up to which the group of keys holds still and from which it
-    // rises to 61 (MATH §3.2): +LIN at the depth 99 raises the operator by 8·255/
-    // 256 a group, c 7 and 15 at the distances 1 and 2, 32·8 steps a key above it
-    // and none below; and at key 61 the other way round.
-    let side = |curve, depth| Side { curve, depth };
-    let raised = OffsetLaw {
-        output_level: 50.0,
-        break_point: 39.0,
-        left: side(Curve::PositiveLinear, 0.0),
-        right: side(Curve::PositiveLinear, 99.0),
-        sensitivity: 0.0,
-        velocity: 64.0,
-    };
-    assert_eq!(raised.slopes(60.0, true), Some((256.0, 0.0)));
-    assert_eq!(raised.slopes(60.0, false), Some((0.0, 0.0)));
-    assert_eq!(raised.slopes(61.0, true), Some((0.0, 0.0)));
-    assert_eq!(raised.slopes(61.0, false), Some((256.0, 0.0)));
-    assert_eq!(raised.slopes(60.25, true), raised.slopes(60.25, false));
-    // Its jet: on the side toward which the key goes after the instant, on the
-    // one from which it comes before it, and where the key turns, on the one on
-    // which it lies on both sides of the turn.
-    let value = raised.at(60.0).expect("an operator that sounds");
-    let key = |slope, curvature| Jet {
-        value: 60.0,
-        slope,
-        curvature,
-    };
-    let moving = Jet {
-        value,
-        slope: 256.0 * 0.5,
-        curvature: 256.0 * 0.125,
-    };
-    let back = Jet {
-        slope: -moving.slope,
-        ..moving
-    };
-    let turned = Jet { slope: 0.0, ..moving };
-    let still = Jet::constant(value);
-    for (jet, before, expected) in [
-        (key(0.5, 0.125), false, moving),
-        (key(0.5, 0.125), true, still),
-        (key(-0.5, 0.125), false, still),
-        (key(-0.5, 0.125), true, back),
-        (key(0.0, 0.125), false, turned),
-        (key(0.0, 0.125), true, turned),
-        (key(0.0, -0.125), false, still),
-        (key(0.0, -0.125), true, still),
-        (key(0.0, 0.0), false, still),
-    ] {
-        assert_eq!(raised.jet(jet, before), Some(expected), "{jet:?}, before: {before}");
-    }
-    // λ = 1/2, from OL 0.1, in the group of keys 55 to 57, at distance 0, and
-    // raised by 7 from key 55 down to 54 by +LIN on the left: O is 256 log₂ λ
-    // beside a constant there, up to λ = 1, a fourteenth of a key below 55, and
-    // 32λ beyond it.
-    let faint = OffsetLaw {
-        output_level: 0.1,
-        left: side(Curve::PositiveLinear, 99.0),
-        ..raised
-    };
-    assert_eq!(faint.slopes(55.0, true), Some((0.0, 0.0)));
-    for (below, lambda) in [(0.0, 0.5), (0.03125, 0.718_75)] {
-        let (slope, curvature) = faint.slopes(55.0 - below, false).expect("λ below 1");
-        for (got, expected) in [
-            (slope, -256.0 / LN_2 * (7.0 / lambda)),
-            (curvature, -256.0 / LN_2 * (7.0 / lambda) * (7.0 / lambda)),
-        ] {
-            assert!(
-                (got - expected).abs() <= 16.0 * U * expected.abs(),
-                "{got} for {expected}"
-            );
-        }
-    }
-    assert_eq!(faint.slopes(54.5, false), Some((-224.0, 0.0)));
-    // Its jet there: the logarithm bends with the square of the key's slope.
-    let lambda: f64 = 0.718_75;
-    let jet = faint
-        .jet(
-            Jet {
-                value: 54.968_75,
-                slope: 0.25,
-                curvature: 0.125,
-            },
-            false,
-        )
-        .expect("λ below 1");
-    let grade = -256.0 / LN_2 * (7.0 / lambda);
-    for (got, expected) in [
-        (jet.slope, 0.25 * grade),
-        (jet.curvature, 0.125 * grade + 0.0625 * grade * (7.0 / lambda)),
-    ] {
-        assert!(
-            (got - expected).abs() <= 16.0 * U * expected.abs(),
-            "{got} for {expected}"
-        );
-    }
-    // Silent where a negative curve takes λ to 0.
-    let silenced = OffsetLaw {
-        output_level: 0.2,
-        left: side(Curve::NegativeLinear, 99.0),
-        ..raised
-    };
-    assert_eq!(silenced.slopes(55.0, true), Some((0.0, 0.0)));
-    assert_eq!(silenced.slopes(54.5, false), None);
-    let key = Jet {
-        value: 54.5,
-        slope: 0.5,
-        curvature: 0.0,
-    };
-    assert_eq!(silenced.jet(key, false), None);
 }
 
 /// `SplitMix64`, the generator kiral's tests use: a 64-bit state advanced by a

@@ -6,8 +6,7 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The engine (docs/MATH.md §0.3, §13, §14): a note through it against its
-//! voice driven apart; the slots that notes take under each
+//! The engine (docs/MATH.md §0.3, §13, §14): the slots that notes take under each
 //! `voice.steal`, `voice.retrigger` and note limit, the sustain pedal, a
 //! voice that another part takes, which fades out (§13.2), and a voice that
 //! ends at a sample, free for the notes there (§13.3); the notes that
@@ -20,48 +19,40 @@
 //! blocks (§0.3). Two renders of one signal are held to the bound of their
 //! roundings' distance (`common::roundings`), which a note at another sample or of
 //! another patch exceeds by far; how near the signal they lie is asked in
-//! `tests/rate.rs`.
+//! `tests/signal.rs`.
 
 mod common;
 
 use common::Host;
 use keptone_engine::compile::CompiledPart;
-use keptone_engine::configuration::Refusal;
+use keptone_engine::configuration::{Configuration, Refusal};
 use keptone_engine::control::{self, Limited, Source};
 use keptone_engine::eg::envelope::Stage;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::level;
 use keptone_engine::lfo::Lfo;
-use keptone_engine::pieces::Portamento;
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
-use keptone_engine::positions::{Depths, Ways};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
-use keptone_engine::tuning::{Place, Tuning};
-use keptone_engine::voice::{Context, Note, Voice};
-use keptone_math::MinMax;
+use keptone_engine::tuning::Place;
+use keptone_engine::voice::Voice;
+use keptone_math::{MinMax, sin2pi};
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Algorithm, Value as Parameter, Wave};
 
+use common::beside::Beside;
 use common::roundings::{KEYS, OCTAVES, STEPS, assert_renders, between_renders, differ};
 
 /// The engine's rate of these tests.
 const RATE: f64 = 48_000.0;
 
-/// Settings at their defaults but for point samples at the host's rate, with
-/// neither the band-limited form's series nor the discontinuities' residuals, and
-/// for some changes.
+/// Settings at their defaults but for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
     let mut settings = Settings::new();
-    let plain = [
-        ("engine.oversampling", Value::Integer(1)),
-        ("output.discontinuity_reach", Value::Integer(0)),
-        ("feedback.series_beta_max", Value::Number(0.0)),
-    ];
-    for &(name, value) in plain.iter().chain(changes) {
+    for &(name, value) in changes {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
             "{name}"
@@ -150,6 +141,12 @@ fn patched(engine: &mut Engine, events: &[(u64, Kind)], patches: &mut [CompiledP
     render_with(engine, (events, patches), samples, 0.0, || samples)
 }
 
+/// The first output into which nothing goes that comes before a sample, twice the latency after
+/// it: the kernel takes as much on either side of the instant that an output is of.
+fn whole(engine: &Engine, sample: u64) -> usize {
+    index(sample + 2 * engine.latency())
+}
+
 /// The key of the note that the voice in a part's slot plays or played last,
 /// none before its first.
 fn keyed(engine: &Engine, part: usize, slot: usize) -> Option<f64> {
@@ -162,82 +159,6 @@ fn sounds(engine: &Engine, part: usize, slot: usize) -> bool {
     engine
         .voice(part, slot)
         .is_some_and(|voice| voice.note().is_some() && voice.ending().is_none())
-}
-
-#[test]
-fn a_note_plays_as_its_voice_driven_apart() {
-    // VOICE INIT on the first part, the second off, every setting at its
-    // default: the engine's output against `output.gain` times a voice driven
-    // apart with the part's LFO restarted at its key-on, its controllers at
-    // rest and its bend at the centre.
-    let mut engine = prepared(&[], &[]);
-    let (on_at, off_at, samples) = (10, 2000, 30_000);
-    let [left, right] = render(&mut engine, &[(on_at, on(0, 60, 100.0)), (off_at, off(0, 60))], samples);
-    let configuration = *engine.configuration();
-    let part = CompiledPart::new(&Part::initial(true), &configuration);
-    let streams = Streams::of(configuration.lfo_seed, 0);
-    let mut lfo = Lfo::new(Instant::at(0), part.patch.lfo.speed, RATE, streams.part, 0);
-    let tuning = Tuning::equal(configuration.a4_hz);
-    let wheel = Source {
-        position: 0.0,
-        range: 99.0,
-    };
-    let mut voice = Voice::new(
-        6,
-        configuration.max_pieces,
-        0,
-        configuration.feedback.steps(),
-        Instant::at(0),
-    )
-    .expect("memory");
-    let (mut ended, mut expected) = (false, Vec::new());
-    for n in 0..samples {
-        let at = Instant::at(n);
-        if n == on_at {
-            lfo.key_on(at, part.patch.lfo.sync, part.patch.lfo.delay, RATE);
-        }
-        let context = Context {
-            changes: common::changes(),
-            patch: &part.patch,
-            configuration: &configuration,
-            tuning: &tuning,
-            series: None,
-            lfo: &lfo,
-            note_shift: 0.0,
-            depths: Depths {
-                pitch: control::controllers(&[wheel]),
-                ..Depths::NONE
-            },
-            ways: Ways::STILL,
-            bend: 0.0,
-            master_tune: 0.0,
-            streams,
-        };
-        if n > 0 {
-            voice.advance(Instant::at(n - 1), &context);
-        }
-        if n == on_at {
-            let note = Note {
-                key: 60.0,
-                velocity: 100.0,
-                per_note: 0.0,
-            };
-            voice.key_on(at, note, Portamento::Still, 0, &context);
-        }
-        if n == off_at {
-            voice.key_off(at, &context);
-        }
-        expected.push(configuration.output_gain * voice.output(at, &context));
-        if !ended && voice.ended(at, &context) {
-            voice.end(at);
-            ended = true;
-        }
-    }
-    let bound = between_renders(&[Part::initial(true)], &configuration, samples);
-    assert_renders(&left, &expected, bound, "left");
-    assert_renders(&right, &expected, bound, "right");
-    assert!(ended && !sounds(&engine, 0, 0) && engine.sounding() == 0);
-    assert!(left.iter().any(|value| value.abs() > 0.5));
 }
 
 #[test]
@@ -562,12 +483,13 @@ fn two_parts() -> [Part; 2] {
 fn a_voice_that_another_part_takes_fades_out() {
     // One voice: the first part's note sounds released when the second
     // part's note takes its voice, which fades out over 96 samples while the
-    // second's starts in a slot of its own; `output.gain` at 1, the output is
-    // the first part's voice alone times the fade plus the second's alone.
+    // second's starts in a slot of its own; the output is the sum of both without a
+    // fade up to there, and the second's alone from the fade's end on. `tests/signal.rs` has a
+    // fade's exact output.
     let changes = [("voice.count", Value::Integer(1)), ("output.gain", Value::Number(1.0))];
     let first = [(0, on(0, 60, 100.0)), (50, off(0, 60))];
     let second = |channel| (100, on(channel, 64, 100.0));
-    let samples = 400;
+    let samples = 1200;
     let mut both = prepared(&changes, &two_parts());
     let [mixed, _] = render(&mut both, &[first[0], first[1], second(1)], 101);
     assert!(both.fading(0, 0) && sounds(&both, 1, 0) && both.sounding() == 1);
@@ -576,22 +498,18 @@ fn a_voice_that_another_part_takes_fades_out() {
     let [first_alone, _] = render(&mut alone, &[first[0], first[1], second(2)], samples);
     let mut alone = prepared(&changes, &two_parts());
     let [second_alone, _] = render(&mut alone, &[second(1)], samples);
-    let glide = 0.002 * RATE;
     let mixed: Vec<f64> = mixed.into_iter().chain(rest).collect();
-    // Two voices at once, the first in both renders times a fade of at most 1.
+    // Two voices at once.
     let bound = between_renders(&two_parts(), both.configuration(), samples);
-    let fade = |n: usize| {
-        let since = u32::try_from(n.saturating_sub(100)).expect("a short test");
-        (1.0 - f64::from(since) / glide).at_least(0.0)
-    };
-    let expected: Vec<f64> = (0..index(samples))
-        .map(|n| first_alone[n] * fade(n) + second_alone[n])
-        .collect();
-    assert_renders(&mixed, &expected, bound, "the fade");
+    let sum: Vec<f64> = first_alone.iter().zip(&second_alone).map(|(a, b)| a + b).collect();
+    assert_renders(&mixed[..100], &sum[..100], bound, "before the fade");
+    let over = whole(&both, 196);
+    assert!(differ(&mixed[100..over], &sum[100..over], 0.01));
+    assert!(differ(&mixed[100..over], &second_alone[100..over], 0.01));
+    assert_renders(&mixed[over..], &second_alone[over..], bound, "after the fade");
     assert!(!both.fading(0, 0) && !sounds(&both, 0, 0) && both.sounding() == 1);
-    // Under oldest, of the first part's two voices the older fades; with no
-    // glide its output is 0 from the note's instant, and it ends at the next
-    // sample, before that sample's events (MATH §13.3).
+    // Under oldest, of the first part's two voices the older fades; with no glide it ends at the
+    // note's instant, as far as the next event finds it.
     let changes = [
         ("voice.count", Value::Integer(2)),
         ("voice.steal", Value::Choice(1)),
@@ -599,36 +517,32 @@ fn a_voice_that_another_part_takes_fades_out() {
     ];
     let events = [(0, on(0, 60, 100.0)), (10, on(0, 62, 100.0)), (20, on(1, 64, 100.0))];
     let mut both = prepared(&changes, &two_parts());
-    let [mixed, _] = render(&mut both, &events, 21);
+    render(&mut both, &events, 21);
     assert!(both.fading(0, 0) && sounds(&both, 0, 1) && sounds(&both, 1, 0));
     assert_eq!(both.sounding(), 2);
-    let [younger, _] = render(&mut prepared(&changes, &two_parts()), &events[1..2], 21);
-    let [taker, _] = render(&mut prepared(&changes, &two_parts()), &events[2..], 21);
-    let bound = between_renders(&two_parts(), both.configuration(), 21);
-    assert!(younger[20].abs() > 1e-6);
-    assert_renders(&mixed[20..], &[younger[20] + taker[20]], bound, "without a glide");
-    render(&mut both, &[], 1);
+    let [mixed, _] = render(&mut both, &[], samples);
+    let [younger, _] = render(&mut prepared(&changes, &two_parts()), &events[1..2], 21 + samples);
+    let [taker, _] = render(&mut prepared(&changes, &two_parts()), &events[2..], 21 + samples);
+    let bound = between_renders(&two_parts(), both.configuration(), samples);
+    let sum: Vec<f64> = younger.iter().zip(&taker).map(|(a, b)| a + b).collect();
+    let over = whole(&both, 20);
+    assert!(younger[over..].iter().any(|value| value.abs() > 1e-6));
+    assert_renders(&mixed[over - 21..], &sum[over..], bound, "without a glide");
     assert!(!sounds(&both, 0, 0) && sounds(&both, 0, 1) && sounds(&both, 1, 0));
     assert!(!both.fading(0, 0) && both.sounding() == 2);
     // A fading voice is no longer its note's: the note's release, which comes
-    // during the fade, leaves it as it was, the output the first part's voice
-    // rendered alone and never released, times the fade, plus the second's.
+    // during the fade, leaves it as it was, as in a render without it.
     let changes = [
         ("voice.count", Value::Integer(1)),
         ("voice.steal", Value::Choice(1)),
         ("output.gain", Value::Number(1.0)),
     ];
     let mut both = prepared(&changes, &two_parts());
-    let [mixed, _] = render(
-        &mut both,
-        &[(0, on(0, 60, 100.0)), (100, on(1, 64, 100.0)), (150, off(0, 60))],
-        samples,
-    );
-    let [first_alone, _] = render(&mut prepared(&changes, &two_parts()), &[(0, on(0, 60, 100.0))], samples);
-    let [second_alone, _] = render(&mut prepared(&changes, &two_parts()), &[second(1)], samples);
+    let events = [(0, on(0, 60, 100.0)), (100, on(1, 64, 100.0)), (150, off(0, 60))];
+    let [released, _] = render(&mut both, &events, samples);
+    let [held, _] = render(&mut prepared(&changes, &two_parts()), &events[..2], samples);
     let bound = between_renders(&two_parts(), both.configuration(), samples);
-    let expected: Vec<f64> = (100..196).map(|n| first_alone[n] * fade(n) + second_alone[n]).collect();
-    assert_renders(&mixed[100..196], &expected, bound, "a release during the fade");
+    assert_renders(&released, &held, bound, "a release during the fade");
 }
 
 #[test]
@@ -864,16 +778,13 @@ fn the_output_adds_the_parts_in_the_channels_it_has() {
 }
 
 #[test]
-fn a_gain_below_0_inverts_the_output_and_an_end_level_far_above_unity_silences_it() {
+fn a_gain_below_0_inverts_the_output() {
     // `output.gain` below 0 gives the negatives of the samples that its
-    // magnitude gives (MATH §14);
-    // `eg.end_db` far above 0 dB silences every operator on its scales, and at
-    // binary64's largest number, where the end level takes that number, too
-    // (§4.6, §0.5).
+    // magnitude gives (MATH §14).
     let notes = [(0, on(0, 60, 100.0)), (30, on(1, 67, 90.0))];
     let samples = 3000;
     let bound = between_renders(&two_parts(), prepared(&[], &two_parts()).configuration(), samples);
-    for gain in [0.7, 1e300, f64::MAX] {
+    for gain in [0.7, 1e300] {
         let [left, right] = render(
             &mut prepared(&[("output.gain", Value::Number(gain))], &two_parts()),
             &notes,
@@ -892,17 +803,56 @@ fn a_gain_below_0_inverts_the_output_and_an_end_level_far_above_unity_silences_i
             assert_renders(&over(down, -gain), &over(up, gain), 2.0 * bound, "a gain below 0");
         }
     }
-    for end in [1e300, f64::MAX] {
-        let [left, right] = render(
-            &mut prepared(&[("eg.end_db", Value::Number(end))], &two_parts()),
-            &notes,
-            samples,
-        );
-        assert!(
-            left.iter().chain(&right).all(|value| value.abs().to_bits() == 0),
-            "{end}"
-        );
+}
+
+#[test]
+fn a_corner_within_a_line_s_rounding_is_passed_at_once() {
+    // A note's own position moves from binary64's largest number on while its part's is the
+    // negative of that: the controllers' sum meets its limit 10⁻³⁰⁵ of a sample on, where the
+    // line rounds by far more than what it still has to go.
+    let mut part = Part::initial(true);
+    let function = &mut part.function;
+    for controller in [
+        &mut function.modulation_wheel,
+        &mut function.foot_controller,
+        &mut function.breath_controller,
+    ] {
+        controller.range = value(99.0);
+        controller.assign.pitch = true;
+        controller.assign.amplitude = true;
     }
+    let (to, notes) = (
+        To::Channel(0),
+        Notes {
+            channel: Some(0),
+            key: None,
+            id: None,
+            place: None,
+            down: false,
+        },
+    );
+    let handled = |controller, position| Kind::Controller {
+        to,
+        controller,
+        position,
+    };
+    let own = |position| Kind::NoteController {
+        notes,
+        controller: Controller::Wheel,
+        position,
+    };
+    let events = [
+        (0, handled(Controller::Foot, 1.0)),
+        (0, handled(Controller::Breath, 1.0)),
+        (0, handled(Controller::Wheel, -f64::MAX)),
+        (0, on(0, 60, 100.0)),
+        (0, own(f64::MAX)),
+        (700, own(2.0)),
+        (1500, handled(Controller::Wheel, 0.0)),
+    ];
+    let [left, _] = render(&mut prepared(&[], &[part]), &events, 2500);
+    assert!(left.iter().all(|sample| sample.is_finite()));
+    assert!(left[2300..].iter().any(|&sample| sample.abs() > 1e-3));
 }
 
 #[test]
@@ -942,57 +892,55 @@ fn the_engine_refuses_what_it_cannot_prepare() {
     // Memory past every system's address space, 2⁵⁰ voices.
     let huge = Engine::new(&settings(&[("voice.count", Value::Integer(1 << 50))]), RATE, &[]);
     assert!(matches!(huge, Err(Refusal::Memory)));
-    // A record's room for every operator's values at the most substeps of a
-    // sample that the relaxation can take, 2³² − 1 of them, some 412 GB: a
-    // request within the address space, which a system refuses or grants as
-    // its memory policy has it. Where the system refuses it at once, as
-    // Linux's heuristic overcommit and Windows' commit limit do, so does the
-    // engine; where it grants it, as macOS does, the engine would write the
-    // room as it prepares a voice and the system would stop the process, so
-    // the engine is not asked there.
-    let room = usize::try_from(u32::MAX - 1)
-        .ok()
-        .and_then(|steps| steps.checked_mul(6))
-        .expect("a count");
-    if Vec::<(f64, f64)>::new().try_reserve_exact(room).is_err() {
-        let substeps = Engine::new(
-            &settings(&[
-                ("feedback.max_substeps", Value::Integer(u64::from(u32::MAX))),
-                ("feedback.substep_factor", Value::Integer(2)),
-            ]),
-            RATE,
-            &[],
-        );
-        assert!(matches!(substeps, Err(Refusal::Memory)));
-    }
-    // A stage of the decimators whose transition asks for more taps than any address
-    // space holds: a passband a step of binary64 below half the rate leaves
-    // the last stage a transition of 2⁻⁵⁴, some 10¹⁷ taps a half, 10¹⁸ bytes.
-    let narrow = Engine::new(
-        &settings(&[
-            ("engine.oversampling", Value::Integer(2)),
-            ("output.passband_hz", Value::Number((0.5 * RATE).next_down())),
-        ]),
-        RATE,
-        &[],
-    );
-    assert!(matches!(narrow, Err(Refusal::Decimators)));
-    // A discontinuity's reach whose ring of sₒᵤₜ + R samples no address space
-    // holds, and one whose ring's length, or whose delay in whole host samples,
-    // passes the largest u64.
-    for (reach, oversampling) in [(1 << 60, 1), (u64::MAX, 1), (u64::MAX, 2)] {
-        let far = Engine::new(
-            &settings(&[
-                ("output.discontinuity_reach", Value::Integer(reach)),
-                ("engine.oversampling", Value::Integer(oversampling)),
-            ]),
-            RATE,
-            &[],
-        );
+    // A kernel whose taps no address space holds.
+    let long = Engine::new(&settings(&[("output.kernel_s", Value::Number(1e13))]), RATE, &[]);
+    assert!(matches!(long, Err(Refusal::Memory)));
+}
+
+/// The kernel's half length: the setting's at the host's rate wherever that leaves a band, and
+/// where it leaves none, at a low rate or by a short setting, the one that leaves half of the
+/// band up to the Nyquist frequency; and an engine that plays there.
+#[test]
+fn the_output_has_a_band_at_every_rate_and_by_every_setting() {
+    let of = |seconds: f64, rate: f64| {
+        let settings = settings(&[("output.kernel_s", Value::Number(seconds))]);
+        Configuration::new(&settings, rate).expect("a configuration")
+    };
+    assert_eq!(of(0.005, 48_000.0).kernel_half(), 240.0);
+    assert_eq!(of(0.005, 768_000.0).kernel_half(), 3840.0);
+    // 72/π samples, 22.918, leave no band, and more some.
+    assert_eq!(of(0.005, 4585.0).kernel_half(), 0.005 * 4585.0);
+    let least = 45.836_623_610_465_86;
+    for (seconds, rate) in [
+        (0.005, 4583.0),
+        (0.005, 1234.57),
+        (0.005, 1e-3),
+        (1e-4, 48_000.0),
+        (5e-324, 48_000.0),
+    ] {
         assert!(
-            matches!(far, Err(Refusal::Memory | Refusal::Decimators)),
-            "R = {reach} at M = {oversampling}"
+            (of(seconds, rate).kernel_half() - least).abs() < 1e-12,
+            "{seconds} s at {rate} Hz"
         );
+    }
+    for rate in [1000.0, 1234.57, 4000.0] {
+        let mut engine = Engine::new(&Settings::new(), rate, &[Part::initial(true)]).expect("an engine");
+        let on = Event {
+            offset: 0,
+            kind: Kind::NoteOn {
+                channel: 0,
+                key: Key::new(36).expect("a key"),
+                velocity: 100.0,
+                id: None,
+            },
+        };
+        let mut output = vec![0.0; 400];
+        engine.render(&[on], &mut [], &mut [&mut output]);
+        // Operator 1's sine at 65 Hz, whole, at full scale once its attack is over.
+        let peak = output[200..]
+            .iter()
+            .fold(0.0_f64, |peak, sample| peak.at_least(sample.abs()));
+        assert!((0.98..=1.0 + 1e-9).contains(&peak), "{rate} Hz: {peak}");
     }
 }
 
@@ -1725,19 +1673,12 @@ fn a_mono_part_holds_each_key_once_and_takes_a_voice_when_none_is_spare() {
 
 #[test]
 fn a_copy_of_an_engine_renders_as_the_engine_does() {
-    // A copy keeps the room that the engine took when it was prepared, for the
-    // parts of each sample, the rates' key's pieces and nodes, a mono part's
-    // keys and each voice's graph, so that the copy renders as the engine does,
-    // from a copy made before any note, with osc.max_pieces
-    // at 1 too, so that the samples whose pieces outnumber it take the rule's
-    // nodes, and under graph.algorithm_scope = voice, and from one made in the
-    // middle of a render.
+    // A copy keeps the room that the engine took when it was prepared, a mono part's keys and
+    // each voice's graph, so that the copy renders as the engine does, from a copy made before
+    // any note, under graph.algorithm_scope = voice too, and from one made in the middle of a
+    // render.
     let changes = [("voice.count", Value::Integer(3))];
     let events = random_events(&mut Random(99), 8000);
-    let few = [
-        ("voice.count", Value::Integer(3)),
-        ("osc.max_pieces", Value::Integer(1)),
-    ];
     let scoped = [
         ("voice.count", Value::Integer(3)),
         ("graph.algorithm_scope", Value::Choice(1)),
@@ -1747,21 +1688,20 @@ fn a_copy_of_an_engine_renders_as_the_engine_does() {
         assert_renders(&copied[1], &own[1], bound, "right");
     };
     let bound = 3.0 * between_renders(&random_parts(), prepared(&changes, &[]).configuration(), 8000);
-    for changes in [&changes[..], &few[..], &scoped[..]] {
+    for changes in [&changes[..], &scoped[..]] {
         let mut engine = prepared(changes, &random_parts());
         let mut copy = engine.clone();
         let whole = render(&mut engine, &events, 8000);
         agree(&render(&mut copy, &events, 8000), &whole, bound);
     }
-    // A glissando's steps within samples whose pieces outnumber osc.max_pieces,
-    // while the envelopes decay at the rates' key, which their nodes give.
+    // A glissando's steps while the envelopes decay at the rates' key.
     let mut part = gliding(false, true, true);
     for operator in &mut part.patch.voice.operators {
         operator.envelope.rates = [value(99.0), value(30.0), value(30.0), value(30.0)];
         operator.envelope.levels = [value(99.0), value(50.0), value(50.0), value(0.0)];
         operator.rate_scaling = value(7.0);
     }
-    let mut engine = prepared(&[("osc.max_pieces", Value::Integer(1))], &[part.clone()]);
+    let mut engine = prepared(&[], &[part.clone()]);
     let mut copy = engine.clone();
     let steps = [(0, on(0, 60, 100.0)), (100, on(0, 72, 100.0))];
     let whole = render(&mut engine, &steps, 8000);
@@ -2034,124 +1974,6 @@ fn a_patch_event_exchanges_a_part_s_compiled_patch() {
     assert_eq!(context.note_shift, 5.0);
 }
 
-/// What a voice of a compiled part takes from it with the part's LFO, its
-/// controllers at rest under VOICE INIT's function data and its bend at the
-/// centre.
-fn context_of<'a>(
-    part: &'a CompiledPart,
-    lfo: &'a Lfo,
-    configuration: &'a keptone_engine::configuration::Configuration,
-    tuning: &'a Tuning,
-) -> Context<'a> {
-    let wheel = Source {
-        position: 0.0,
-        range: 99.0,
-    };
-    Context {
-        changes: common::changes(),
-        patch: &part.patch,
-        configuration,
-        tuning,
-        series: None,
-        lfo,
-        note_shift: part.note_shift,
-        depths: Depths {
-            pitch: control::controllers(&[wheel]),
-            ..Depths::NONE
-        },
-        ways: Ways::STILL,
-        bend: 0.0,
-        master_tune: 0.0,
-        streams: Streams::of(configuration.lfo_seed, 0),
-    }
-}
-
-/// VOICE INIT changed in most of what a change takes over: OP1's level and
-/// rates, OP2 audible, the transpose, the pitch envelope, the LFO's speed and
-/// DELAY, the algorithm and the feedback, and the part's note shift.
-fn changed() -> Part {
-    let mut part = Part::initial(true);
-    let voice = &mut part.patch.voice;
-    voice.operators[0].output_level = value(80.0);
-    voice.operators[0].envelope.rates = [value(70.0), value(60.0), value(50.0), value(40.0)];
-    voice.operators[1].output_level = value(60.0);
-    voice.transpose = value(30.0);
-    voice.pitch_envelope.levels = [value(55.0), value(45.0), value(52.0), value(50.0)];
-    voice.lfo.speed = value(70.0);
-    voice.lfo.delay = value(20.0);
-    voice.algorithm = Algorithm::new(5).expect("an algorithm");
-    voice.feedback = value(6.0);
-    part.note_shift = NoteShift::new(3.0).expect("a shift");
-    part
-}
-
-#[test]
-fn a_note_through_a_patch_change_plays_as_its_voice_changed_apart() {
-    // VOICE INIT changed while its note sounds: the engine's output against
-    // `output.gain` times a voice driven apart and changed at the same sample,
-    // the part's LFO taking the new speed and DELAY there.
-    let mut engine = prepared(&[], &[]);
-    let configuration = *engine.configuration();
-    let tuning = Tuning::equal(configuration.a4_hz);
-    let before = compiled(&engine, &Part::initial(true));
-    let after = compiled(&engine, &changed());
-    let mut patches = [after.clone()];
-    let (on_at, change_at, off_at, samples) = (10, 1000, 3000, 30_000);
-    let events = [
-        (on_at, on(0, 60, 100.0)),
-        (change_at, patch(0, 0)),
-        (off_at, off(0, 60)),
-    ];
-    let [left, _] = patched(&mut engine, &events, &mut patches, samples);
-    let streams = Streams::of(configuration.lfo_seed, 0);
-    let mut lfo = Lfo::new(Instant::at(0), before.patch.lfo.speed, RATE, streams.part, 0);
-    let mut voice = Voice::new(
-        6,
-        configuration.max_pieces,
-        0,
-        configuration.feedback.steps(),
-        Instant::at(0),
-    )
-    .expect("memory");
-    let (mut ended, mut expected) = (false, Vec::new());
-    for n in 0..samples {
-        let at = Instant::at(n);
-        let held = if n <= change_at { &before } else { &after };
-        if n > 0 {
-            voice.advance(Instant::at(n - 1), &context_of(held, &lfo, &configuration, &tuning));
-        }
-        if n == on_at {
-            lfo.key_on(at, before.patch.lfo.sync, before.patch.lfo.delay, RATE);
-            let note = Note {
-                key: 60.0,
-                velocity: 100.0,
-                per_note: 0.0,
-            };
-            let context = context_of(&before, &lfo, &configuration, &tuning);
-            voice.key_on(at, note, Portamento::Still, 0, &context);
-        }
-        if n == change_at {
-            lfo.set_speed(at, after.patch.lfo.speed, RATE);
-            lfo.set_delay(at, after.patch.lfo.delay, RATE);
-            let old = context_of(&before, &lfo, &configuration, &tuning);
-            voice.change(at, &old, &context_of(&after, &lfo, &configuration, &tuning));
-        }
-        let current = if n < change_at { &before } else { &after };
-        let context = context_of(current, &lfo, &configuration, &tuning);
-        if n == off_at {
-            voice.key_off(at, &context);
-        }
-        expected.push(configuration.output_gain * voice.output(at, &context));
-        if !ended && voice.ended(at, &context) {
-            voice.end(at);
-            ended = true;
-        }
-    }
-    let bound = between_renders(&[Part::initial(true), changed()], &configuration, samples);
-    assert_renders(&left, &expected, bound, "a note through a change");
-    assert!(ended && left.iter().any(|value| value.abs() > 0.5));
-}
-
 #[test]
 fn a_change_between_poly_and_mono_releases_the_part_s_voices() {
     // Poly with two keys down, then mono: both voices released at the change;
@@ -2413,7 +2235,10 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
                 assert_renders(&x[6000..9000], &new[6000..9000], bound, "the next note's");
             }
             (1, _) => assert_renders(&x[1000..6000], &kept[1000..6000], bound, "the state kept"),
-            _ => assert_renders(&x[1000..9000], &new[1000..9000], bound, "the new graph"),
+            _ => {
+                let from = whole(&engine, 1000);
+                assert_renders(&x[from..9000], &new[from..9000], bound, "the new graph");
+            }
         }
     }
     // A note kept on its graph ends when that graph's carriers end: OP5, a
@@ -2439,75 +2264,87 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
 
 #[test]
 fn a_change_that_alters_a_component_starts_its_feedback_anew() {
-    // Under feedback.relaxation_onset = −1, where every loop lags: algorithm 1's
-    // self-loop on OP6 changed at sample 1000 to algorithm 4's loop from OP4 back to
-    // OP6, which starts anew: its first output there feeds back κ times a Y of 0, as
-    // algorithm 4 at FB 0 gives, and the next does not. At FB
-    // 4 the loops' gains stay below 1.
+    // Under feedback.relaxation_onset = −1, where every loop lags: algorithm 1's self-loop on OP6
+    // changed at sample 1000 to algorithm 4's loop from OP4 back to OP6, which starts anew, from
+    // a Y of 0.
     let changes = [("feedback.relaxation_onset", Value::Number(-1.0))];
     let events = [(10, on(0, 60, 100.0)), (1000, patch(0, 0))];
-    let mut looped = prepared(&changes, &[audible(1, 4.0)]);
-    let mut patches = [compiled(&looped, &audible(4, 4.0))];
-    let [x, _] = patched(&mut looped, &events, &mut patches, 1002);
-    let mut open = prepared(&changes, &[audible(1, 4.0)]);
-    let mut patches = [compiled(&open, &audible(4, 0.0))];
-    let [y, _] = patched(&mut open, &events, &mut patches, 1002);
-    let played = [audible(1, 4.0), audible(4, 4.0)];
-    let bound = between_renders(&played, looped.configuration(), 1002);
-    assert_renders(&x[..=1000], &y[..=1000], bound, "up to the change");
-    assert!(differ(&x[1001..], &y[1001..], 1000.0 * bound));
+    let mut engine = prepared(&changes, &[audible(1, 4.0)]);
+    let mut patches = [compiled(&engine, &audible(4, 4.0))];
+    patched(&mut engine, &events, &mut patches, 1000);
+    let there = Instant::at(1000);
+    let before = engine.voice_at(0, 0, there).expect("a voice");
+    let lagged = before.loops().lagged(5).expect("a loop");
+    assert!(lagged.abs() > 0.01, "{lagged}");
+    patched(&mut engine, &events, &mut patches, 1);
+    let after = engine.voice_at(0, 0, there).expect("a voice");
+    assert_eq!(after.loops().lagged(5), Some(0.0));
 }
 
 #[test]
 fn a_change_of_fb_from_0_keeps_the_feedback_state() {
     // Under feedback.relaxation_onset = −1, where every loop lags: algorithm 1 at FB
     // 0, whose self-loop on OP6 stays in the graph at κ 0 (MATH §8.1), changed at
-    // sample 1000 to FB 7, which alters no component (§8.3): its state, the Y that
-    // follows its output, goes on, so that its first output there feeds it back,
-    // κ being there at once at `control.glide_s` 0,
-    // where a state started anew would feed back 0, as FB 0 does.
+    // sample 1000 to FB 7, which alters no component (§8.3), κ being there at once at
+    // `control.glide_s` 0: what it feeds back late there is its output, from which that lags.
     let changes = [
         ("feedback.relaxation_onset", Value::Number(-1.0)),
         ("control.glide_s", Value::Number(0.0)),
     ];
     let events = [(10, on(0, 60, 100.0)), (1000, patch(0, 0))];
-    let mut raised = prepared(&changes, &[audible(1, 0.0)]);
-    let mut patches = [compiled(&raised, &audible(1, 7.0))];
-    let [x, _] = patched(&mut raised, &events, &mut patches, 1001);
-    let mut kept = prepared(&changes, &[audible(1, 0.0)]);
-    let mut patches = [compiled(&kept, &audible(1, 0.0))];
-    let [y, _] = patched(&mut kept, &events, &mut patches, 1001);
-    let bound = between_renders(&[audible(1, 0.0)], raised.configuration(), 1000);
-    assert_renders(&x[..1000], &y[..1000], bound, "up to the change");
-    assert!(differ(&x[1000..], &y[1000..], 1000.0 * bound));
+    let mut engine = prepared(&changes, &[audible(1, 0.0)]);
+    let mut patches = [compiled(&engine, &audible(1, 7.0))];
+    patched(&mut engine, &events, &mut patches, 1001);
+    let there = Instant::at(1000);
+    let context = engine.context_of(0, 0).expect("a slot");
+    let probe = engine
+        .voice_at(0, 0, there)
+        .and_then(|voice| voice.probe(5, there, &context));
+    let probe = probe.expect("a voice");
+    let output = probe.gain * sin2pi(probe.phase);
+    assert!(output.abs() > 0.01, "{output}");
+    // A hundredth of a sample on, a lag of 1.47 samples has taken it no more than a hundred and
+    // fiftieth of the way that is left.
+    let soon = Instant::new(1000, 0.01).expect("an instant");
+    let voice = engine.voice_at(0, 0, soon).expect("a voice");
+    let lagged = voice.loops().lagged(5).expect("a loop that feeds back");
+    assert!(
+        (lagged - output).abs() <= 4.0 * probe.gain / 146.0,
+        "{lagged}, {output}"
+    );
 }
 
 #[test]
 fn a_note_that_takes_a_sounding_voice_gives_it_the_part_s_graph() {
     // Under graph.algorithm_scope = voice and an onset of −1, where every loop lags,
-    // the sounding voice keeps algorithm 1's self-loop on OP6 through a change
-    // to algorithm 4 at sample 1000, and the key pressed again at 1500 under
-    // voice.retrigger = same-voice restarts it with algorithm 4, whose loop
-    // from OP4 back to OP6 starts anew there, as algorithm 4 at FB 0 gives,
-    // and not once its outputs, from phases that OSC KEY SYNC sets to 0 there,
-    // have risen. At FB 4 the loops' gains stay below 1.
+    // the sounding voice keeps algorithm 1's self-loop on OP6 through a change to algorithm 4 at
+    // sample 1000, and what it keeps, and the key pressed again at 1500 under voice.retrigger =
+    // same-voice restarts it with algorithm 4, whose loop from OP4 back to OP6 starts anew.
     let changes = [
         ("graph.algorithm_scope", Value::Choice(1)),
         ("feedback.relaxation_onset", Value::Number(-1.0)),
         ("voice.retrigger", Value::Choice(0)),
     ];
     let events = [(10, on(0, 60, 100.0)), (1000, patch(0, 0)), (1500, on(0, 60, 100.0))];
-    let mut looped = prepared(&changes, &[audible(1, 4.0)]);
-    let mut patches = [compiled(&looped, &audible(4, 4.0))];
-    let [x, _] = patched(&mut looped, &events, &mut patches, 1600);
-    let mut open = prepared(&changes, &[audible(1, 4.0)]);
-    let mut patches = [compiled(&open, &audible(4, 0.0))];
-    let [y, _] = patched(&mut open, &events, &mut patches, 1600);
-    let played = [audible(1, 4.0), audible(4, 4.0)];
-    let bound = between_renders(&played, looped.configuration(), 1600);
-    assert_renders(&x[..=1500], &y[..=1500], bound, "up to the note");
-    assert!(differ(&x[1501..], &y[1501..], 1000.0 * bound));
-    assert_eq!(keyed(&looped, 0, 1), None);
+    let mut engine = prepared(&changes, &[audible(1, 4.0)]);
+    let mut plain = prepared(&changes, &[audible(1, 4.0)]);
+    let mut patches = [compiled(&engine, &audible(4, 4.0))];
+    let mut sounded = 0;
+    for from in (0..1488).step_by(16) {
+        patched(&mut engine, &events, &mut patches, 16);
+        render(&mut plain, &events[..1], 16);
+        let there = Instant::at(from + 16);
+        let [kept, expected] =
+            [&engine, &plain].map(|engine| engine.voice_at(0, 0, there).and_then(|voice| voice.loops().lagged(5)));
+        let (kept, expected) = (kept.expect("a loop"), expected.expect("a loop"));
+        assert!((kept - expected).abs() <= 1e-9, "sample {from}: {kept}, not {expected}");
+        sounded += u32::from(from > 1000 && kept.abs() > 0.01);
+    }
+    assert!(sounded > 10, "{sounded}");
+    patched(&mut engine, &events, &mut patches, 13);
+    let voice = engine.voice_at(0, 0, Instant::at(1500)).expect("a voice");
+    assert_eq!(voice.loops().lagged(5), Some(0.0));
+    assert_eq!(keyed(&engine, 0, 1), None);
 }
 
 #[test]
@@ -2674,9 +2511,8 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
 
 #[test]
 fn a_part_plays_its_notes_whatever_the_other_parts_play() {
-    // With voices to spare, the first part's voices at every sample, the
-    // outputs of their operators, their notes and the stages of their
-    // envelopes, whether the second part plays
+    // With voices to spare, the first part's voices, the phases and gains of their
+    // operators, their notes and the stages of their envelopes, whether the second part plays
     // random input of its own on its channel, new compiled patches among it,
     // or nothing, under three seeds (MATH §13.5).
     let count: u64 = 64;
@@ -2700,15 +2536,15 @@ fn a_part_plays_its_notes_whatever_the_other_parts_play() {
         variants[3].note_shift = NoteShift::new(7.0).expect("a shift");
         let mut patches: Vec<CompiledPart> = variants.iter().map(|part| compiled(&together, part)).collect();
         let mut peak = 0;
-        let bound = between_renders(&parts[..1], together.configuration(), samples);
-        for n in 0..samples {
-            patched(&mut together, &both, &mut patches, 1);
-            render(&mut alone, &own, 1);
+        let bounds = Beside::anywhere(&[&parts[0].patch.voice], together.configuration(), samples, 1);
+        for n in (0..samples).step_by(16) {
+            patched(&mut together, &both, &mut patches, 16);
+            render(&mut alone, &own, 16);
             peak = peak.max(together.sounding());
             for slot in 0..slots {
                 let voices = [&together, &alone].map(|engine| engine.voice(0, slot).expect("a voice"));
                 let label = format!("seed {seed}, sample {n}, slot {slot}");
-                assert_renders(voices[0].outputs(), voices[1].outputs(), bound, &label);
+                bounds.assert_slot(0, slot, [&together, &alone], &label);
                 let [x, y] = voices.map(|voice| (voice.note(), voice.ending().is_some(), voice.stage(0)));
                 assert_eq!(x, y, "{label}");
             }

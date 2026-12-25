@@ -6,10 +6,11 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The zipper noise of a controller's steps (docs/MATH.md §16.3): the measure against its
+//! The zipper noise of a controller's steps (docs/MATH.md §16.2): the measure against its
 //! definition, summed at each bin by itself; none where the engine moves the position for as
 //! long as the steps lie apart, or for longer; and what gives no measure.
 
+use keptone_math::kernel::Kernel;
 use keptone_math::{cos2pi, log2, sin2pi};
 use keptone_model::settings::{self, Settings, Value};
 use keptone_tools::zipper::{DESTINATIONS, Destination, Error, LEAST, measured};
@@ -17,15 +18,13 @@ use keptone_tools::zipper::{DESTINATIONS, Destination, Error, LEAST, measured};
 /// The host's rate, so low that the definition's sums are short.
 const RATE: f64 = 8000.0;
 
-/// Settings of a `control.glide_s` and of a passband below half the rate, without the
-/// band-limited form of the self-loops, whose table each engine would make.
+/// The half length of the output's kernel in seconds, 160 samples.
+const KERNEL: f64 = 0.02;
+
+/// Settings of a `control.glide_s` and of the kernel.
 fn settings(glide: f64) -> Settings {
     let mut settings = Settings::new();
-    for (name, value) in [
-        ("control.glide_s", glide),
-        ("output.passband_hz", 3000.0),
-        ("feedback.series_beta_max", 0.0),
-    ] {
+    for (name, value) in [("control.glide_s", glide), ("output.kernel_s", KERNEL)] {
         let number = settings::number_of(name).expect("a setting");
         assert!(settings.set(number, Value::Number(value)), "{name}");
     }
@@ -39,8 +38,10 @@ fn norm(a: (f64, f64)) -> f64 {
 
 #[test]
 fn the_measure_is_its_definition() {
-    // The transforms at the bins of 0 to 3 kHz of the least power of two at least twice as long
-    // as the renders, each summed as it is defined.
+    // The transforms at the bins of the kernel's passband of the least power of two at least
+    // twice as long as the renders, each summed as it is defined.
+    let passband = RATE * Kernel::new(KERNEL * RATE).expect("a kernel").passband();
+    assert!(passband > 3000.0 && passband < 0.5 * RATE, "{passband} Hz");
     for (glide, apart) in [(0.0, 0.001), (0.000_25, 0.001)] {
         let given = measured(Destination::CarrierAmplitude, &settings(glide), RATE, apart).expect("a measure");
         let count = given.steps.len();
@@ -59,7 +60,7 @@ fn the_measure_is_its_definition() {
             })
         };
         let (mut apart, mut whole) = (0.0, 0.0);
-        for bin in (0..length).take_while(|&bin| real(bin) / real(length) * RATE <= 3000.0) {
+        for bin in (0..length).take_while(|&bin| real(bin) / real(length) * RATE <= passband) {
             let (ours, line) = (at(&given.steps, bin), at(&given.line, bin));
             apart += norm((ours.0 - line.0, ours.1 - line.1));
             whole += norm(line);

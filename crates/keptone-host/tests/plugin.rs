@@ -983,13 +983,11 @@ fn a_host_sees_the_shape_that_the_settings_ask_for() {
 
 #[test]
 fn more_memory_than_there_is_is_refused_by_name() {
-    // Voices of some hundred kilobytes each, which no machine holds so many of, though a system
-    // may grant them; and records of substeps, a voice's of terabytes.
-    let refused = |changes: &[(&str, u64)]| {
+    // Voices of some kilobytes each, which no machine holds so many of, though a system may
+    // grant them; and a kernel of a million years.
+    let refused = |name: &str, value: Value| {
         let mut state = State::new();
-        for &(name, count) in changes {
-            assert!(state.set_setting(number(name), Value::Integer(count)), "{name}");
-        }
+        assert!(state.set_setting(number(name), value), "{name}");
         let plugin = Plugin::new();
         plugin.load(state::write(&state).as_bytes()).expect("a state");
         let refused = plugin.activate(RATE);
@@ -1000,10 +998,9 @@ fn more_memory_than_there_is_is_refused_by_name() {
     };
     let refusal = Error::Refused(Refusal::Memory);
     let expected = Err(refusal.clone());
-    assert_eq!(refused(&[("voice.count", 1 << 30)]), expected);
-    assert_eq!(refused(&[("feedback.max_substeps", 1 << 40)]), expected);
-    assert_eq!(refused(&[("syx.report_bytes", 1 << 50)]), expected);
-    assert_eq!(refused(&[("osc.max_pieces", 1 << 38)]), expected);
+    assert_eq!(refused("voice.count", Value::Integer(1 << 30)), expected);
+    assert_eq!(refused("syx.report_bytes", Value::Integer(1 << 50)), expected);
+    assert_eq!(refused("output.kernel_s", Value::Number(3e13)), expected);
     assert_eq!(refusal.to_string(), "the memory for the voices cannot be had");
 }
 

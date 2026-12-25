@@ -1,0 +1,407 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! A voice's graph over stretches of time (docs/MATH.md §8.2, §9, §11, §16): the DX7's 32
+//! algorithms with moving pitches and gains, their loops still, solved at once and lagging,
+//! against integrals of their carriers' sum that `scripts/stretch_references.py` computes to 26
+//! digits; how many panels a stretch takes, and what it does where fewer are left; and a loop
+//! that another operator modulates.
+
+use core::f64::consts::TAU;
+
+use keptone_engine::compile::FeedbackEdge;
+use keptone_engine::feedback;
+use keptone_engine::graph::components;
+use keptone_engine::graph::evaluation::Plan;
+use keptone_engine::graph::evaluation::panels::{Feeding, Hint, Loops, Nodes, Signal, Stretch, Turns};
+use keptone_math::panel::{nodes, weights};
+use keptone_math::series::Series;
+use keptone_math::{MinMax, cos2pi, exp2, sin2pi, sinc};
+use keptone_model::graph::{Edge, Graph, Kind};
+use keptone_model::voice::Algorithm;
+
+/// u = 2⁻⁵³.
+const U: f64 = f64::EPSILON / 2.0;
+
+/// How far from its exact value an integral may lie, in u of the carriers' largest gains times
+/// its length: some twice the most that these graphs' errors come to, 6. Each node's error is up
+/// to some hundreds of that, each operator passing its modulators' on by up to 4π, and they fall
+/// either way from node to node; a corner missed, a step too few or a panel too long gives
+/// thousands.
+const INTEGRALS: f64 = 12.0;
+
+/// How far a loop's output at the end may, in u of its largest gain: some twice the most, 12.
+const LOOPS: f64 = 24.0;
+
+/// The frequencies of the integrals' weights, in cycles a sample.
+const FREQUENCIES: [f64; 3] = [0.0, 0.2, 0.45];
+
+/// The numbers of the references' lines.
+fn rows() -> Vec<Vec<f64>> {
+    include_str!("data/stretches.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let numbers = line.split_whitespace();
+            numbers
+                .map(|bits| f64::from_bits(u64::from_str_radix(bits, 16).expect("a binary64 in hexadecimal")))
+                .collect()
+        })
+        .collect()
+}
+
+/// The plan of an algorithm from 0 on, its feedback edge at κ = 1.
+fn plan_of(algorithm: u8) -> (Plan, usize, usize) {
+    let graph = Graph::of_algorithm(Algorithm::from_step(algorithm).expect("an algorithm"), true);
+    let edge = graph
+        .edges()
+        .iter()
+        .find(|edge| edge.kind == Kind::Feedback)
+        .expect("a loop");
+    let feedback = [FeedbackEdge {
+        from: edge.from,
+        to: edge.to,
+        kappa: feedback::kappa(7.0),
+    }];
+    (Plan::new(&graph, &components(&graph), &feedback), edge.from, edge.to)
+}
+
+#[test]
+fn a_graph_over_a_stretch_has_the_integrals_of_its_exact_sum() {
+    // Of graphs without feedback, with loops solved at once and with loops that lag.
+    let mut worst = [[0.0_f64; 2]; 3];
+    for (n, row) in rows().iter().enumerate() {
+        let (algorithm, length, lag) = (row[0], row[1], row[2]);
+        let half = length / 2.0;
+        let algorithm = (0..32)
+            .find(|step| f64::from(*step).to_bits() == algorithm.to_bits())
+            .expect("an algorithm");
+        let (plan, giver, taker) = plan_of(algorithm);
+        let signals: Vec<Signal> = row[3..33]
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .map(|&[start, speed, bend, size, rate]| {
+                let along = Series::line(half, half);
+                Signal {
+                    turns: Turns {
+                        start: (start, 0.0),
+                        speed: (speed, 0.0),
+                        bend: along.times(&along).scaled(bend),
+                    },
+                    gain: Series::power(size, rate),
+                }
+            })
+            .collect();
+        let mut feedings = vec![Feeding::NONE; 6];
+        feedings[taker] = Feeding {
+            at_once: Series::line(row[33], row[34]),
+            lagged: Series::line(row[35], row[36]),
+        };
+        let stretch = Stretch {
+            half,
+            signals: &signals,
+            feedings: &feedings,
+            lag,
+        };
+        let mut loops = Loops::new(6).expect("room");
+        loops.set(taker, row[37]);
+        let mut room = Nodes::new(6, 240.0).expect("room");
+        let mut left = u64::MAX;
+        let (mut sums, mut panels, mut reached) = ([0.0_f64; 3], 0, 0.0);
+        let one = Series::still(1.0);
+        let mut hint = Hint::NONE;
+        plan.over(
+            &stretch,
+            (0.0, &one),
+            (&mut loops, &mut hint),
+            &mut room,
+            &mut left,
+            |(start, length), values| {
+                assert_eq!(start.to_bits(), f64::to_bits(reached));
+                reached = start + length;
+                panels += 1;
+                for (sum, frequency) in sums.iter_mut().zip(FREQUENCIES) {
+                    for ((node, weight), value) in nodes().iter().zip(weights()).zip(values) {
+                        *sum += length * weight * value * cos2pi(frequency * length.mul_add(*node, start));
+                    }
+                }
+            },
+        );
+        assert_eq!(reached.to_bits(), length.to_bits());
+        let gains: f64 = plan.carriers().iter().map(|k| signals[*k].gain.largest(1.0)).sum();
+        let kind = usize::from(n >= 64) + usize::from(n >= 112);
+        let error = (0..3)
+            .map(|i| ((sums[i] - row[38 + 2 * i]) - row[39 + 2 * i]).abs() / (gains * length.at_least(1.0)))
+            .fold(0.0, f64::at_least);
+        let fed = (loops.given(taker).unwrap_or(row[44]) - row[44]).abs() / signals[giver].gain.largest(1.0);
+        let label = format!(
+            "case {n}, algorithm {}, {length:.3} samples in {panels} panels",
+            algorithm + 1
+        );
+        assert!(error <= INTEGRALS * U, "{label}: {:.1}u", error / U);
+        assert_eq!(loops.given(taker).is_none(), kind == 0, "{label}");
+        assert!(fed <= LOOPS * U, "{label}: the loop {:.1}u", fed / U);
+        worst[kind] = [worst[kind][0].at_least(error / U), worst[kind][1].at_least(fed / U)];
+    }
+    println!("the worst errors of the integrals and of the loops' outputs, in u: {worst:.1?}");
+}
+
+/// The signals of steady sines: each one's phase at the start, its speed in turns a sample and
+/// its gain.
+fn steady(sines: &[[f64; 3]]) -> Vec<Signal> {
+    let of = |&[start, speed, gain]: &[f64; 3]| Signal {
+        turns: Turns {
+            start: (start, 0.0),
+            speed: (speed, 0.0),
+            bend: Series::ZERO,
+        },
+        gain: Series::still(gain),
+    };
+    sines.iter().map(of).collect()
+}
+
+/// Takes signals over 16 samples by algorithm 32, six operators side by side, as far as the
+/// panels left let it: the integrals of the output with the weights, and the panels taken.
+fn side_by_side(signals: &[Signal], left: &mut u64, weights_of: &[f64]) -> (Vec<f64>, u64) {
+    let (plan, ..) = plan_of(31);
+    let feedings = [Feeding::NONE; 6];
+    let stretch = Stretch {
+        half: 8.0,
+        signals,
+        feedings: &feedings,
+        lag: 1.0,
+    };
+    let mut loops = Loops::new(6).expect("room");
+    let mut room = Nodes::new(6, 240.0).expect("room");
+    let (one, mut hint) = (Series::still(1.0), Hint::NONE);
+    let (mut sums, mut panels) = (vec![0.0_f64; weights_of.len()], 0);
+    plan.over(
+        &stretch,
+        (0.0, &one),
+        (&mut loops, &mut hint),
+        &mut room,
+        left,
+        |(start, length), values| {
+            panels += 1;
+            for (sum, frequency) in sums.iter_mut().zip(weights_of) {
+                for ((node, weight), value) in nodes().iter().zip(weights()).zip(values) {
+                    *sum += length * weight * value * cos2pi(frequency * length.mul_add(*node, start));
+                }
+            }
+        },
+    );
+    (sums, panels)
+}
+
+/// The panels hold a sine with a weight at any frequency up to the Nyquist frequency, the most
+/// that the output's kernel has: their integrals against sin 2π(θ + fx) cos 2πνx's own, a sinc
+/// each for f + ν and f − ν; and in no more panels than such a product asks for, one for some
+/// ten turns of it.
+#[test]
+fn a_sine_takes_the_panels_that_its_product_with_the_kernel_asks_for() {
+    let weights_of = [0.0, 0.2, 0.45, 0.5];
+    let mut worst = 0.0_f64;
+    for step in 0..80 {
+        let (start, speed) = (0.13 * f64::from(step), 0.05 * exp2(f64::from(step) / 10.0));
+        let mut sines = [[0.0; 3]; 6];
+        sines[2] = [start, speed, 1.0];
+        let mut left = u64::MAX;
+        let (sums, panels) = side_by_side(&steady(&sines), &mut left, &weights_of);
+        assert_eq!(left, u64::MAX - panels, "{speed} turns a sample");
+        let most = (1.4 * 16.0 * (speed + 0.5) / 10.0).ceil();
+        assert!(
+            f64::from(u32::try_from(panels).expect("few")) <= most,
+            "{speed} turns: {panels} beyond {most}"
+        );
+        for (sum, weight) in sums.iter().zip(weights_of) {
+            let part = |f: f64| 8.0 * sinc(16.0 * f) * sin2pi(8.0f64.mul_add(f, start));
+            let exact = part(speed + weight) + part(speed - weight);
+            // The phase of the sine at a node is within u of the fraction of a turn that it is taken
+            // at, the weight's within 16νu turns, and the sums within some u of their terms' sizes.
+            let bound = TAU.mul_add(speed + 1.0, 4.0) * 16.0 * U;
+            let error = (sum - exact).abs();
+            assert!(
+                error <= bound,
+                "{speed} turns, weight {weight}: {error:e} beyond {bound:e}"
+            );
+            worst = worst.at_least(error / bound);
+        }
+    }
+    println!("the worst error of a sine's integral {worst:.3} of its bound");
+}
+
+/// A stretch takes its panels from those that are left: as many as it asks for where there are
+/// so many, and none where there are fewer, with none left for what follows.
+#[test]
+fn a_stretch_that_asks_for_more_panels_than_are_left_is_silent() {
+    let signals = steady(&[[0.1, 9.0, 1.0]; 6]);
+    let mut left = u64::MAX;
+    let (whole, count) = side_by_side(&signals, &mut left, &[0.0]);
+    assert!(count > 8, "{count}");
+    let mut left = 2 * count + 1;
+    for rest in [count + 1, 1] {
+        assert_eq!(side_by_side(&signals, &mut left, &[0.0]), (whole.clone(), count));
+        assert_eq!(left, rest);
+    }
+    assert_eq!(side_by_side(&signals, &mut left, &[0.0]), (vec![0.0], 0));
+    assert_eq!(left, 0);
+    let mut left = count - 1;
+    assert_eq!(side_by_side(&signals, &mut left, &[0.0]), (vec![0.0], 0));
+    assert_eq!(left, 0);
+}
+
+/// A loop that another operator modulates, solved at once, is known at the end of a stretch as
+/// the equation has it there, whatever bends the modulator's phase on the way.
+#[test]
+fn a_modulated_loop_is_known_at_a_stretch_s_end() {
+    let edge = |from, to, kind| Edge { from, to, kind };
+    let edges = [edge(0, 1, Kind::Modulation), edge(1, 1, Kind::Feedback)];
+    let graph = Graph::new(2, edges, [1]).expect("a graph");
+    let feedback = [FeedbackEdge {
+        from: 1,
+        to: 1,
+        kappa: 1.0,
+    }];
+    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    let mut signals = steady(&[[0.1, 0.1, 0.3], [0.2, 0.05, 0.4]]);
+    // 0.01x², x the time from the start, 4 + 4s.
+    let along = Series::line(4.0, 4.0);
+    signals[0].turns.bend = along.times(&along).scaled(0.01);
+    let feedings = [
+        Feeding::NONE,
+        Feeding {
+            at_once: Series::still(0.25),
+            lagged: Series::ZERO,
+        },
+    ];
+    let stretch = Stretch {
+        half: 4.0,
+        signals: &signals,
+        feedings: &feedings,
+        lag: 1.0,
+    };
+    let mut loops = Loops::new(2).expect("room");
+    let mut room = Nodes::new(2, 240.0).expect("room");
+    let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+    plan.over(
+        &stretch,
+        (0.0, &one),
+        (&mut loops, &mut hint),
+        &mut room,
+        &mut left,
+        |_, _| {},
+    );
+    let turns = 0.2 + 0.4 + 0.3 * sin2pi(0.1 + 0.8 + 0.64);
+    // β = 2π·0.25·0.4 = 0.63, so that the iteration comes 0.63 as near each time.
+    let exact = (0..100).fold(0.0, |y: f64, _| 0.4 * sin2pi(0.25f64.mul_add(y, turns)));
+    let given = loops.given(1).expect("a loop that is known");
+    assert!((given - exact).abs() <= 16.0 * U, "{given} for {exact}");
+    assert_eq!(loops.lagged(1), Some(given));
+}
+
+/// A lag shorter than a sample, whose loop is run in steps of its own time: a stretch of 4
+/// samples with a lag of 0.4 leaves its loop where one of 16 with a lag of 1.6 leaves it, whose
+/// operators turn four times as slowly, a case like those of the references.
+#[test]
+fn a_lag_shorter_than_a_sample_runs_as_one_drawn_out() {
+    let (plan, giver, taker) = plan_of(4);
+    let ended = |drawn_out: f64| {
+        let mut signals = steady(&[
+            [0.1, 0.2, 0.5],
+            [0.2, 0.3, 0.7],
+            [0.3, 0.25, 0.4],
+            [0.4, 0.1, 0.6],
+            [0.5, 0.35, 0.8],
+            [0.6, 0.15, 1.9],
+        ]);
+        for signal in &mut signals {
+            signal.turns.speed.0 /= drawn_out;
+        }
+        let mut feedings = [Feeding::NONE; 6];
+        feedings[taker] = Feeding {
+            at_once: Series::still(0.05),
+            lagged: Series::still(0.4),
+        };
+        let stretch = Stretch {
+            half: 2.0 * drawn_out,
+            signals: &signals,
+            feedings: &feedings,
+            lag: 0.4 * drawn_out,
+        };
+        let mut loops = Loops::new(6).expect("room");
+        loops.set(taker, 0.3);
+        let mut room = Nodes::new(6, 240.0).expect("room");
+        let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+        plan.over(
+            &stretch,
+            (0.0, &one),
+            (&mut loops, &mut hint),
+            &mut room,
+            &mut left,
+            |_, _| {},
+        );
+        [loops.given(taker), loops.lagged(taker)].map(|value| value.expect("a loop that is known"))
+    };
+    assert_eq!((giver, taker), (5, 5), "algorithm 5's loop is operator 6's own");
+    let (short, long) = (ended(1.0), ended(4.0));
+    for (short, long) in short.iter().zip(long) {
+        assert!(long.abs() > 0.01, "{long}: a loop that gives something");
+        assert!((short - long).abs() <= 2.0 * LOOPS * U * 1.9, "{short} for {long}");
+    }
+}
+
+/// The steps of a lagging loop are paid as its panels are: a stretch that has just enough of
+/// them for both sounds to its end, one with fewer falls silent on its way, and none is left.
+#[test]
+fn a_lagging_loop_s_steps_count_as_panels() {
+    let (plan, _, taker) = plan_of(4);
+    let signals = steady(&[[0.1, 0.6, 1.9]; 6]);
+    let mut feedings = [Feeding::NONE; 6];
+    feedings[taker] = Feeding {
+        at_once: Series::still(0.05),
+        lagged: Series::still(0.4),
+    };
+    let stretch = Stretch {
+        half: 8.0,
+        signals: &signals,
+        feedings: &feedings,
+        lag: 1.5,
+    };
+    let sounded = |left: &mut u64| {
+        let mut loops = Loops::new(6).expect("room");
+        let mut room = Nodes::new(6, 240.0).expect("room");
+        let (one, mut hint) = (Series::still(1.0), Hint::NONE);
+        let (mut panels, mut reached) = (0, 0.0);
+        plan.over(
+            &stretch,
+            (0.0, &one),
+            (&mut loops, &mut hint),
+            &mut room,
+            left,
+            |(start, length), _| {
+                panels += 1;
+                reached = start + length;
+            },
+        );
+        (panels, reached)
+    };
+    let mut left = u64::MAX;
+    let (panels, reached) = sounded(&mut left);
+    let asked = u64::MAX - left;
+    assert_eq!(reached, 16.0);
+    assert!(asked > panels + 10, "{panels} panels and {} steps", asked - panels);
+    let mut left = asked;
+    assert_eq!((sounded(&mut left), left), ((panels, 16.0), 0));
+    let mut left = asked - 1;
+    let (fewer, short) = sounded(&mut left);
+    assert!(
+        fewer < panels && short < 16.0 && left == 0,
+        "{fewer} panels up to {short}, {left} left"
+    );
+}
