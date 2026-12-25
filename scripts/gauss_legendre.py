@@ -97,12 +97,15 @@ def exactly(value: mpmath.mpf | Fraction) -> Fraction:
     if isinstance(value, Fraction):
         return value
     mantissa, exponent = mpmath.mpf(value).man_exp
-    return Fraction(mantissa) * Fraction(2) ** exponent
+    magnitude = Fraction(mantissa) * Fraction(2) ** exponent
+    return -magnitude if value < 0 else magnitude
 
 
 def nearest(value: mpmath.mpf | Fraction) -> float:
     """The binary64 nearest to a value, which must lie farther from a tie than 2^-100 of itself."""
     exact = exactly(value)
+    if exact < 0:
+        return -nearest(-exact)
     rounded = float(exact)
     if exact >= Fraction(rounded):
         room = Fraction(math.ulp(rounded)) / 2 - (exact - Fraction(rounded))

@@ -82,4 +82,22 @@ the sample at $`x = 0`$ taking the value after the discontinuity, and $`E_0`$ an
 
 `scripts/rounding_bounds.py` computes the bounds' constants.
 
+### 12.9 The rule of a panel
+
+A panel is an interval inside which a function is analytic. Its integral over the panel is taken from its values at the 32 Gauss–Legendre nodes $`x_j`$, moved to $`[0, 1]`$, with their weights $`w_j`$ (`keptone-math::panel`),
+
+```math
+\int_0^1 f\,\mathrm{d}x \approx \sum_j w_j f(x_j),
+```
+
+which is exact for polynomials of degree 63 at most. The weights are the binary64 nearest to their values, and each node is the sum of two, the nearest to it and the nearest to the rest (`scripts/panel_rule.py`): on a panel of 16 samples a node's rounding alone would move it by up to $`8u`$ of a sample, and an integral by as much times its integrand's slope.
+
+What the rule leaves out of another function follows from how large it is off the real line. Let $`\lvert f\rvert \le M`$ inside the ellipse with foci at 0 and 1 whose semiaxes sum to $`\rho/2`$, $`\rho \gt 1`$: it reaches $`(\rho + 1/\rho)/4`$ from 1/2 along the real line and $`(\rho - 1/\rho)/4`$ across it. Then $`f`$'s Chebyshev coefficients on the panel are at most $`2M\rho^{-k}`$ in size [TREFETHEN-GAUSS (4.7)], and the rule takes $`T_k`$ exactly for $`k \lt 64`$ and for odd $`k`$, and errs by at most $`2 + 2/(k^2 - 1)`$ of the others on $`[-1, 1]`$ [TREFETHEN-GAUSS (5.6)]. So the integral over the panel errs by at most
+
+```math
+\left(2 + \frac{2}{4095}\right)\frac{M\rho^{-64}}{1 - \rho^{-2}}.
+```
+
+Any $`\rho`$ gives a bound, and the least of several is taken: a larger ellipse makes the power smaller and $`M`$ larger.
+
 Previous: [11. Internal oversampling](11-oversampling.md) · Next: [13. Voices](13-voices.md)
