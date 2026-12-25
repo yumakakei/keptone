@@ -18,7 +18,7 @@ mod common;
 use std::f64::consts::{LN_2, PI, TAU};
 
 use common::SplitMix64;
-use keptone_math::kernel::{Kernel, POINTS, Refusal, WIDTH, spread};
+use keptone_math::kernel::{Cell, Kernel, POINTS, Refusal, WIDTH};
 use keptone_math::panel::{COUNT, nodes, rests, weights};
 use keptone_math::{MinMax, cos2pi, eft, room, sin2pi};
 
@@ -55,6 +55,14 @@ fn placed(x: f64) -> (f64, f64) {
     (below, 2.0 * (x - below) - 1.0)
 }
 
+/// The weights with which a value at a place between two points is spread.
+fn spread(between: f64) -> [f64; WIDTH] {
+    let (mut cell, mut points) = (Cell::EMPTY, [0.0; WIDTH]);
+    cell.add(between, 1.0);
+    cell.spread(&mut points);
+    points
+}
+
 #[test]
 fn a_value_s_weights_are_the_spreading_s() {
     let mut worst = 0.0_f64;
@@ -64,7 +72,7 @@ fn a_value_s_weights_are_the_spreading_s() {
         for (weight, exact) in given.iter().zip(&line[1..]) {
             let error = (weight - exact).abs();
             assert!(
-                error <= 2.7 * U + 0.5 * U * exact,
+                error <= 2.1 * U + 0.5 * U * exact,
                 "at {}: {weight}, not {exact}",
                 line[0]
             );

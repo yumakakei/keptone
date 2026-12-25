@@ -442,12 +442,13 @@ impl Plan {
     /// What the rule leaves out of an output over a panel of a stretch and those like it, as
     /// [`Plan::left_out`] has it by the ellipse that tells the most, over what it may: the panel
     /// is short enough where that is 1 or less. The search goes from the last one's ellipse to
-    /// the neighbour that tells more while one does, the bound having one least in the ratio.
+    /// the neighbour that tells more while one does, the bound having one least in the ratio; or
+    /// no further than the last one's where that says enough and no more is asked for.
     fn excess(
         &self,
         stretch: &Stretch<'_>,
         panel: (f64, f64),
-        flowing: bool,
+        (flowing, enough): (bool, bool),
         nodes: &mut Nodes,
         ellipse: &mut usize,
     ) -> f64 {
@@ -462,6 +463,9 @@ impl Plan {
         let flow = flowing.then_some((&*flow, which.as_slice()));
         let mut by = |place: usize| self.left_out(stretch, panel, &ELLIPSES[place], flow, (imaginary, *half, *far));
         let mut least = by(*ellipse);
+        if enough && least <= GOAL {
+            return least / GOAL;
+        }
         for up in [false, true] {
             let mut found = false;
             loop {
@@ -520,18 +524,19 @@ impl Plan {
                 continue;
             }
             // How far off the real line its phase goes by itself and by what it hears of others.
-            let reaches = |bound: &[f64], k: usize| {
+            let given = |bound: &[f64], k: usize, fed: f64| {
                 let signal = &stretch.signals[k];
+                let gain = signal.gain.largest(radius);
+                if gain == 0.0 {
+                    return (0.0, 0.0);
+                }
                 let own = height * signal.turns.fastest(radius, stretch.half);
                 let heard = self.modulators(k).fold(own, |sum, from| sum + bound[from]);
-                let gain = signal.gain.largest(radius);
-                let turning = height * signal.gain.steepest(radius) / stretch.half;
-                (TAU * heard, gain, turning)
-            };
-            let given = |(radians, gain, turning): (f64, f64, f64)| {
+                let radians = TAU * heard + fed;
                 if radians > FAR {
                     return (f64::INFINITY, f64::INFINITY);
                 }
+                let turning = height * signal.gain.steepest(radius) / stretch.half;
                 let (sinh, cosh) = hyperbolic(radians);
                 (gain.mul_add(sinh, turning * cosh), gain * cosh)
             };
@@ -539,13 +544,12 @@ impl Plan {
             let mut pass = |bound: &mut [f64], fed: f64| {
                 sizes = 0.0;
                 for &k in order {
-                    let (radians, gain, turning) = reaches(bound, k);
                     let fed = if own.is_some_and(|stage| stage.to == k) {
                         TAU * fed
                     } else {
                         0.0
                     };
-                    let (imaginary, size) = given((radians + fed, gain, turning));
+                    let (imaginary, size) = given(bound, k, fed);
                     bound[k] = imaginary;
                     if self.carriers.contains(&k) {
                         sizes += size;
@@ -638,7 +642,9 @@ impl Plan {
         // The most that did not do, and the fewest that did.
         let (mut below, mut enough) = (0.0, f64::INFINITY);
         while below < most {
-            let excess = self.excess(stretch, (0.0, whole / count), false, nodes, &mut hint.ellipse);
+            // No fewer than one are asked for, so that one that does needs no better a bound.
+            let single = (false, count <= 1.0);
+            let excess = self.excess(stretch, (0.0, whole / count), single, nodes, &mut hint.ellipse);
             let asked = count * exp2(log2(excess.clamp(1e-300, 1e19)) / 64.0);
             if excess <= 1.0 {
                 enough = count;
@@ -667,7 +673,8 @@ impl Plan {
         mut take: impl FnMut((f64, f64), &Values),
     ) {
         let whole = 2.0 * stretch.half;
-        nodes.flow.begin(&loops.lagged, &loops.given, stretch.lag);
+        let Nodes { flow, flowing, .. } = nodes;
+        flow.begin((self, flowing), [&loops.lagged, &loops.given], stretch.lag);
         let mut from = 0.0;
         while from < whole {
             if *left == 0 {
@@ -693,7 +700,7 @@ impl Plan {
                 if spent {
                     break f64::NAN;
                 }
-                let excess = self.excess(stretch, (from, length), true, nodes, &mut hint.ellipse);
+                let excess = self.excess(stretch, (from, length), (true, false), nodes, &mut hint.ellipse);
                 if excess <= 1.0 || length <= Quantum::GRAIN {
                     break excess;
                 }
@@ -829,7 +836,6 @@ impl Plan {
         let (start, length) = panel;
         let first = start / stretch.half - 1.0;
         let s = panel::nodes().map(|node| (length / stretch.half).mul_add(node, first));
-        let mut turns = [0.0; COUNT];
         for stage in &self.stages {
             match stage {
                 Stage::Operator(k) => {
@@ -839,16 +845,7 @@ impl Plan {
                         flow.at_nodes(*k, panel, &mut outputs[*k]);
                         continue;
                     }
-                    let signal = &stretch.signals[*k];
-                    if signal.gain == Series::ZERO {
-                        outputs[*k] = [0.0; COUNT];
-                        continue;
-                    }
-                    signal.turns.at_nodes(panel, &s, &mut turns);
-                    self.hear(*k, outputs, &mut turns);
-                    lanes::sin2pi(&mut turns);
-                    scale(&mut turns, &signal.gain, &s);
-                    outputs[*k] = turns;
+                    self.chain(stretch, core::slice::from_ref(k), (panel, &s), outputs);
                 }
                 Stage::Feedback(stage) => {
                     let order = self.order(stage);
@@ -858,6 +855,8 @@ impl Plan {
                         for &k in order {
                             flow.at_nodes(k, panel, &mut outputs[k]);
                         }
+                    } else if is_nothing(&stretch.feedings[stage.to].at_once) {
+                        self.chain(stretch, order, (panel, &s), outputs);
                     } else {
                         self.closed(stretch, stage, (panel, &s), outputs);
                     }
@@ -877,6 +876,23 @@ impl Plan {
         }
         scale(&mut sum, loudness, &s);
         sum.map(held)
+    }
+
+    /// The outputs of operators that feed nothing back at a panel's nodes, one after another.
+    fn chain(&self, stretch: &Stretch<'_>, order: &[usize], (panel, s): ((f64, f64), &Values), outputs: &mut [Values]) {
+        let mut turns = [0.0; COUNT];
+        for &k in order {
+            let signal = &stretch.signals[k];
+            if is_nothing(&signal.gain) {
+                outputs[k] = [0.0; COUNT];
+                continue;
+            }
+            signal.turns.at_nodes(panel, s, &mut turns);
+            self.hear(k, outputs, &mut turns);
+            lanes::sin2pi(&mut turns);
+            scale(&mut turns, &signal.gain, s);
+            outputs[k] = turns;
+        }
     }
 
     /// Adds what an operator's modulators give, but for a feedback edge's, to its phases.
@@ -992,6 +1008,11 @@ impl Plan {
         }
         (entered, last.0, last.1)
     }
+}
+
+/// Whether a series is 0 throughout, with nothing left out.
+fn is_nothing(series: &Series) -> bool {
+    series.holds() && series.middle() == 0.0 && series.rest() == 0.0
 }
 
 /// Multiplies values at a panel's nodes by a function there.

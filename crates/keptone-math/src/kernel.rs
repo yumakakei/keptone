@@ -12,7 +12,7 @@
 //! The kernel is an ideal low-pass filter's under a Kaiser window, h(t) = 2c sinc(2ct) ·
 //! I₀(36√(1 − (t/ℓ)²))/I₀(36) with t and its half length ℓ in host samples. An output is
 //! ∫ h(n − τ)S(τ) dτ, and its integral's nodes lie anywhere; so each value is first spread onto a
-//! grid of quarters of a sample, by [`spread`], and an output is a sum of [`Kernel`]'s taps times
+//! grid of quarters of a sample, by [`Cell`], and an output is a sum of [`Kernel`]'s taps times
 //! the grid's values, whose taps hold the kernel and undo the spreading within the band.
 
 use core::f64::consts::{FRAC_1_PI, TAU};
@@ -41,25 +41,50 @@ const LANES: usize = 16;
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
 
-/// The weights with which a value between two points of the grid is spread onto the 16 points about
-/// it: φ(s) = I₀(43√(1 − (s/8)²))/I₀(43) at each point's distance s in steps, 0 from 8 steps on
-/// (MATH §12.9).
+/// What lies between two points of the grid, p and p + 1: Σ vsᵐ of the values v at their places s,
+/// from −1 at p to 1 at p + 1, for m from 0 to 15.
 ///
-/// `between` is where the value lies, from −1 at a point p to 1 at p + 1, and the weights are those
-/// of the points p − 7 to p + 8. Each is a polynomial of degree 15 in `between`, by Horner's rule
-/// with fused steps, within 2⁻⁶² of φ but for its rounding, which with that of its coefficients is
-/// within 2.7u of φ's largest value, 1.
-#[inline]
-#[must_use]
-pub fn spread(between: f64) -> [f64; WIDTH] {
-    let [lower @ .., highest] = &SPREAD;
-    let mut weights = *highest;
-    for coefficients in lower.iter().rev() {
-        for (weight, coefficient) in weights.iter_mut().zip(coefficients) {
-            *weight = weight.mul_add(between, *coefficient);
+/// A value is spread onto the 16 points about it, p − 7 to p + 8, with the weights
+/// φ(d) = I₀(43√(1 − (d/8)²))/I₀(43) at each point's distance d in steps, 0 from 8 steps on (MATH
+/// §12.9). Between p and p + 1 each weight is a polynomial of degree 15 in the value's place,
+/// within 2⁻⁶² of φ, so that these sums hold all that any number of values there give the points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cell([f64; WIDTH]);
+
+impl Cell {
+    /// One with nothing in it.
+    pub const EMPTY: Self = Self([0.0; WIDTH]);
+
+    /// Adds a value at a place, from −1 to 1. Each vsᵐ is within mu of itself: four of them by at
+    /// most three products, and each four after them by one with s⁴.
+    #[inline]
+    pub fn add(&mut self, place: f64, value: f64) {
+        let square = place * place;
+        let fourth = square * square;
+        let mut powers = [value, value * place, value * square, value * (square * place)];
+        for sums in self.0.as_chunks_mut::<4>().0 {
+            for (sum, power) in sums.iter_mut().zip(&mut powers) {
+                *sum += *power;
+                *power *= fourth;
+            }
         }
     }
-    weights
+
+    /// Spreads what it holds onto the points p − 7 to p + 8. What a value v gives a
+    /// point is within 2.1u|v| of its share, beside φ's largest value, 1: the powers' roundings,
+    /// the coefficients' and those of the fused steps, from the highest power down.
+    #[inline]
+    pub fn spread(&self, points: &mut [f64; WIDTH]) {
+        let mut given = [0.0_f64; WIDTH];
+        for (coefficients, sum) in SPREAD.iter().zip(&self.0).rev() {
+            for (given, coefficient) in given.iter_mut().zip(coefficients) {
+                *given = coefficient.mul_add(*sum, *given);
+            }
+        }
+        for (point, given) in points.iter_mut().zip(given) {
+            *point += given;
+        }
+    }
 }
 
 /// Why a kernel cannot be had.

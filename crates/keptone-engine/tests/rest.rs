@@ -664,6 +664,18 @@ fn a_reset_engine_s_state_is_that_of_one_just_prepared() {
     );
     assert!(fading.fading(0, 0));
     assert_state_resets(&engine, (&under_the_hands(), &patches), 100, "a fade");
+    // Within a quantum, part of whose sound the output has: a stack of four at its full depth,
+    // which a second note takes up to its instant in more panels than voices share.
+    let mut part = Part::initial(true);
+    let voice = &mut part.patch.voice;
+    voice.algorithm = Algorithm::new(1).expect("an algorithm");
+    for operator in &mut voice.operators {
+        operator.output_level = value(99.0);
+        operator.coarse = value(8.0);
+    }
+    let engine = Engine::new(&Settings::new(), RATE, &[part]).expect("an engine");
+    let notes = [(0, on(0, 76)), (1608, on(0, 60))];
+    assert_state_resets(&engine, (&notes, &[]), 1610, "within a quantum");
 }
 
 #[test]

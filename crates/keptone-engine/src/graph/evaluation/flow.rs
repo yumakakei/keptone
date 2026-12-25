@@ -20,7 +20,7 @@ use keptone_math::room::{empty, filled};
 use keptone_math::series::{ORDER, Series};
 use keptone_math::{MinMax, exp2, log2, sin_cos2pi};
 
-use super::panels::{Feeding, Stretch};
+use super::panels::Stretch;
 use super::{Loop, Plan, Stage};
 use crate::binary64::finite;
 use crate::feedback::{self, Fed};
@@ -65,19 +65,26 @@ const WHOLE: [f64; ORDER + 2] = {
     numbers
 };
 
-/// Σ aⱼbₙ₋ⱼ for j from 1 to n, b given the other way round, in four sums side by side.
+/// Σ aⱼbₙ₋ⱼ and Σ aⱼcₙ₋ⱼ for j from 1 to n, b and c given the other way round, each in four sums
+/// side by side.
 #[inline]
-fn folded(a: &Terms, b: &Backward, n: usize) -> f64 {
-    let (a, b) = (&a[1..=n], &b[ORDER - n + 1..]);
-    let ((a, a_left), (b, b_left)) = (a.as_chunks::<4>(), b.as_chunks::<4>());
-    let mut sums = [0.0_f64; 4];
-    for (a, b) in a.iter().zip(b) {
-        for (sum, (a, b)) in sums.iter_mut().zip(a.iter().zip(b)) {
-            *sum = a.mul_add(*b, *sum);
+fn folded(a: &Terms, [b, c]: [&Backward; 2], n: usize) -> [f64; 2] {
+    let from = ORDER - n + 1;
+    let (a, a_left) = a[1..=n].as_chunks::<4>();
+    let ((b, b_left), (c, c_left)) = (b[from..].as_chunks::<4>(), c[from..].as_chunks::<4>());
+    let mut sums = [[0.0_f64; 4]; 2];
+    for (a, (b, c)) in a.iter().zip(b.iter().zip(c)) {
+        for (sums, other) in sums.iter_mut().zip([b, c]) {
+            for (sum, (a, b)) in sums.iter_mut().zip(a.iter().zip(other)) {
+                *sum = a.mul_add(*b, *sum);
+            }
         }
     }
-    let sum = (sums[0] + sums[1]) + (sums[2] + sums[3]);
-    a_left.iter().zip(b_left).fold(sum, |sum, (a, b)| a.mul_add(*b, sum))
+    let mut both = sums.map(|sums| (sums[0] + sums[1]) + (sums[2] + sums[3]));
+    for (a, (b, c)) in a_left.iter().zip(b_left.iter().zip(c_left)) {
+        both = [a.mul_add(*b, both[0]), a.mul_add(*c, both[1])];
+    }
+    both
 }
 
 /// A function's terms about an instant, in a unit of time of the step's.
@@ -90,6 +97,12 @@ struct Local {
 }
 
 impl Local {
+    /// 0.
+    const NONE: Self = Self {
+        terms: [0.0; ORDER + 1],
+        count: 1,
+    };
+
     /// Those of a stretch's series about a place s of it, a unit of time a share of its half
     /// length.
     fn about(series: &Series, s: f64, share: f64) -> Self {
@@ -140,16 +153,12 @@ struct Working {
 
 impl Working {
     const NONE: Self = {
-        let local = Local {
-            terms: [0.0; ORDER + 1],
-            count: 1,
-        };
         Self {
             slopes: [0.0; ORDER + 4],
             sines: [0.0; ORDER + 1],
             cosines: [0.0; ORDER + 1],
-            turns: local,
-            gain: local,
+            turns: Local::NONE,
+            gain: Local::NONE,
             output: [0.0; ORDER + 4],
             share: 0.0,
         }
@@ -166,9 +175,8 @@ impl Working {
     /// The n-th terms, n from 1 on, from the phase's.
     fn go_on(&mut self, n: usize, turns: f64) {
         self.slopes[n] = TAU * WHOLE[n] * turns;
-        let sine = folded(&self.slopes, &self.cosines, n) * INVERSES[n];
-        let cosine = -folded(&self.slopes, &self.sines, n) * INVERSES[n];
-        (self.sines[ORDER - n], self.cosines[ORDER - n]) = (sine, cosine);
+        let [sine, cosine] = folded(&self.slopes, [&self.cosines, &self.sines], n);
+        (self.sines[ORDER - n], self.cosines[ORDER - n]) = (sine * INVERSES[n], -cosine * INVERSES[n]);
         self.output[n] = self.gain.times(n, |j| self.sines[ORDER - j]);
     }
 
@@ -202,10 +210,17 @@ struct Step {
 pub struct Flow {
     /// The steps, in their order.
     steps: Vec<Step>,
-    /// Their outputs' terms, every operator's at each step.
+    /// Their outputs' terms, every operator's at each step, after those of the steps let go of.
     outputs: Vec<Terms>,
+    /// How many steps let go of lie before them there.
+    gone: usize,
     /// Each operator's working terms.
     working: Vec<Working>,
+    /// What each loop feeds back at once and late, by the operator that it enters, about a step's
+    /// start.
+    fed: Vec<[Local; 2]>,
+    /// The stages of the plan that flow, in their order.
+    going: Vec<usize>,
     /// What each loop feeds back late at the last step's end, by the operator that it enters.
     lagged: Vec<f64>,
     /// Each loop's output there, from which its delay-free part is looked for.
@@ -225,7 +240,10 @@ impl Flow {
         Some(Self {
             steps: empty(STEPS)?,
             outputs: filled(operators.checked_mul(STEPS)?, [0.0; ORDER + 4])?,
+            gone: 0,
             working: filled(operators, Working::NONE)?,
+            fed: filled(operators, [Local::NONE; 2])?,
+            going: empty(operators)?,
             lagged: filled(operators, 0.0)?,
             given: filled(operators, 0.0)?,
             last: filled(operators, 0.0)?,
@@ -234,10 +252,19 @@ impl Flow {
         })
     }
 
-    /// Begins a stretch from what each loop feeds back late at its start, by the operator that it
-    /// enters, and from its output there.
-    pub(super) fn begin(&mut self, lagged: &[f64], given: &[f64], lag: f64) {
+    /// Begins a stretch of a plan some of whose operators flow, from what each loop feeds back late
+    /// at its start, by the operator that it enters, and from its output there.
+    pub(super) fn begin(&mut self, (plan, flowing): (&Plan, &[bool]), [lagged, given]: [&[f64]; 2], lag: f64) {
+        self.going.clear();
+        let flows = |stage: &Stage| match stage {
+            Stage::Operator(k) => flowing[*k],
+            Stage::Feedback(stage) => flowing[stage.to],
+            Stage::Silent(_) => false,
+        };
+        let going = (0..).zip(&plan.stages).filter(|(_, stage)| flows(stage));
+        self.going.extend(going.map(|(index, _)| index));
         self.steps.clear();
+        self.gone = 0;
         let count = self.lagged.len().min(lagged.len()).min(given.len());
         self.lagged[..count].copy_from_slice(&lagged[..count]);
         self.given[..count].copy_from_slice(&given[..count]);
@@ -268,12 +295,8 @@ impl Flow {
     /// Lets go of the steps that end at or before a place in the stretch.
     pub(super) fn forget(&mut self, before: f64) {
         let gone = self.steps.partition_point(|step| step.end <= before);
-        if gone > 0 {
-            let operators = self.working.len();
-            self.steps.drain(..gone);
-            let kept = self.steps.len() * operators;
-            self.outputs.copy_within(gone * operators..gone * operators + kept, 0);
-        }
+        self.steps.drain(..gone);
+        self.gone += gone;
     }
 
     /// Takes a step from the last one's end, up to the stretch's end at most.
@@ -309,7 +332,14 @@ impl Flow {
                 self.given[stage.to] = finite(horner(&self.working[stage.from].output, share));
             }
         }
-        let first = self.steps.len() * self.working.len();
+        let operators = self.working.len();
+        if self.gone + self.steps.len() >= STEPS {
+            // Back to the start of the room, over what has been let go of.
+            let from = self.gone * operators;
+            self.outputs.copy_within(from..from + self.steps.len() * operators, 0);
+            self.gone = 0;
+        }
+        let first = (self.gone + self.steps.len()) * operators;
         let kept = self.outputs[first..].iter_mut().zip(&mut self.last);
         for ((kept, last), (working, flows)) in kept.zip(self.working.iter().zip(flowing)) {
             if *flows {
@@ -339,16 +369,22 @@ impl Flow {
                 working.output = [0.0; ORDER + 4];
             }
         }
+        for &index in &self.going {
+            if let Stage::Feedback(stage) = &plan.stages[index] {
+                let feeding = &stretch.feedings[stage.to];
+                self.fed[stage.to] = [&feeding.at_once, &feeding.lagged].map(|of| Local::about(of, s, share));
+            }
+        }
         let lag = stretch.lag / self.unit;
         for n in 0..=ORDER {
-            for stage in &plan.stages {
-                match stage {
-                    Stage::Operator(k) if flowing[*k] => {
+            for going in 0..self.going.len() {
+                match &plan.stages[self.going[going]] {
+                    Stage::Operator(k) => {
                         let turns = self.own(*k, n) + self.heard(plan, *k, n);
                         self.take(*k, n, turns);
                     }
-                    Stage::Feedback(stage) if flowing[stage.to] => {
-                        self.close(plan, stage, &stretch.feedings[stage.to], (n, s, share));
+                    Stage::Feedback(stage) => {
+                        self.close(plan, stage, n);
                         let given = self.working[stage.from].output[n];
                         let returned = &mut self.returned[stage.to];
                         if n == 0 {
@@ -359,7 +395,7 @@ impl Flow {
                             returned[n + 1] = finite((given - returned[n]) * INVERSES[n + 1] / lag);
                         }
                     }
-                    Stage::Operator(_) | Stage::Feedback(_) | Stage::Silent(_) => {}
+                    Stage::Silent(_) => {}
                 }
             }
         }
@@ -388,13 +424,11 @@ impl Flow {
 
     /// The n-th terms of a loop's operators. What it feeds back of its own output at once takes
     /// that output's n-th term, which the loop's own slope at the instant gives.
-    fn close(&mut self, plan: &Plan, stage: &Loop, feeding: &Feeding, (n, s, share): (usize, f64, f64)) {
-        let (at_once, late) = (
-            Local::about(&feeding.at_once, s, share),
-            Local::about(&feeding.lagged, s, share),
-        );
+    fn close(&mut self, plan: &Plan, stage: &Loop, n: usize) {
+        let [at_once, late] = &self.fed[stage.to];
         if n == 0 {
-            self.solve(plan, stage, at_once.terms[0], late.terms[0] * self.lagged[stage.to]);
+            let (first, back) = (at_once.terms[0], late.terms[0] * self.lagged[stage.to]);
+            self.solve(plan, stage, first, back);
             return;
         }
         // Without its own n-th term first, and then with what that makes.
@@ -402,8 +436,8 @@ impl Flow {
         let back = late.times(n, |j| returned[j]);
         let output = &self.working[stage.from].output;
         let back = back + at_once.times(n, |j| if j == n { 0.0 } else { output[j] });
-        self.pass(plan, stage, back, n);
         let first = at_once.terms[0];
+        self.pass(plan, stage, back, n);
         if first != 0.0 {
             let slope = self.slope(plan, stage);
             let given = self.working[stage.from].output[n] / (1.0 - slope * first);
@@ -494,7 +528,8 @@ impl Flow {
 
     /// An operator's terms at each step.
     fn of(&self, k: usize) -> impl Iterator<Item = &Terms> {
-        self.outputs.iter().skip(k).step_by(self.working.len().max(1))
+        let operators = self.working.len().max(1);
+        self.outputs[self.gone * operators..].iter().skip(k).step_by(operators)
     }
 
     /// How large the imaginary part of a flowing operator's output, and its size, are above a

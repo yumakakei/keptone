@@ -10,7 +10,8 @@
 //! spread onto a grid of four points a sample, and a sum over the grid is the integral of the
 //! voices' sound times the kernel about each of the host's samples.
 
-use keptone_math::kernel::{self, Kernel, POINTS, WIDTH, spread};
+use keptone_math::MinMax;
+use keptone_math::kernel::{self, Cell, Kernel, POINTS, WIDTH};
 use keptone_math::panel::{COUNT, Values, nodes, rests, weights};
 use keptone_math::room::{empty, filled};
 
@@ -44,6 +45,9 @@ pub(super) struct Grid {
     /// The panels of this quantum so far, each its start and its length, with the sum of what the
     /// voices give at its nodes.
     panels: Vec<((f64, f64), Values)>,
+    /// What the nodes of this quantum's panels give between each two of its points, the last cell
+    /// from the quantum's end on.
+    cells: Vec<Cell>,
     /// The quanta from this one on whose outputs take what the grid holds.
     sounding: usize,
 }
@@ -60,6 +64,7 @@ impl Grid {
         Ok(Self {
             points: filled(room, 0.0).ok_or(kernel::Refusal::Memory)?,
             panels: empty(SHARED).ok_or(kernel::Refusal::Memory)?,
+            cells: filled(STEP + 1, Cell::EMPTY).ok_or(kernel::Refusal::Memory)?,
             kernel,
             first: 0,
             sounding: 0,
@@ -95,6 +100,7 @@ impl Grid {
     pub(super) fn reset(&mut self) {
         self.points.fill(0.0);
         self.panels.clear();
+        self.cells.fill(Cell::EMPTY);
         (self.first, self.sounding) = (0, 0);
     }
 
@@ -117,27 +123,24 @@ impl Grid {
         }
     }
 
-    /// Spreads a panel's values onto the points about each of its nodes, 8 before and 8 after it,
-    /// each times its weight and the panel's length.
+    /// Puts a panel's values into the cells between the grid's points, each times its weight and
+    /// the panel's length.
     ///
     /// A node lies at start + length·x; the point before it, and its place between that and the
     /// next, from −1 to 1, are taken from the start's own distance to the point, which is exact,
     /// so that the place rounds as a quarter of a sample does and not as the whole quantum.
     fn spread(&mut self, (start, length): (f64, f64), values: &Values) {
         const PITCH: f64 = 0.25;
-        let origin = self.first + self.start() - BEFORE;
-        let nodes = nodes().iter().zip(rests()).zip(weights()).zip(values);
-        for (((node, rest), weight), value) in nodes {
-            let cell = (length.mul_add(*node, start) / PITCH).floor();
+        let (mut cells, mut places) = ([0.0; COUNT], [0.0; COUNT]);
+        for ((cell, place), (node, rest)) in cells.iter_mut().zip(&mut places).zip(nodes().iter().zip(rests())) {
+            *cell = (length.mul_add(*node, start) / PITCH).floor();
             let from = cell.mul_add(-PITCH, start);
-            let place = length.mul_add(*rest, length.mul_add(*node, from));
-            let between = (2.0 / PITCH).mul_add(place, -1.0).clamp(-1.0, 1.0);
-            let value = finite(length * weight * value);
-            let index = origin + index_of(cell);
-            if let Some(points) = self.points.get_mut(index..index + WIDTH) {
-                for (point, share) in points.iter_mut().zip(spread(between)) {
-                    *point = share.mul_add(value, *point);
-                }
+            let after = length.mul_add(*rest, length.mul_add(*node, from));
+            *place = (2.0 / PITCH).mul_add(after, -1.0).at_least(-1.0).at_most(1.0);
+        }
+        for ((cell, place), (weight, value)) in cells.iter().zip(places).zip(weights().iter().zip(values)) {
+            if let Some(cell) = self.cells.get_mut(index_of(*cell)) {
+                cell.add(place, finite(length * weight * value));
             }
         }
     }
@@ -151,6 +154,15 @@ impl Grid {
             }
             panels.clear();
             self.panels = panels;
+            // Each cell onto the points about it, 8 before and 8 after what lies in it.
+            let origin = self.first + self.start() - BEFORE;
+            let about = (origin..).zip(&mut self.cells);
+            for (from, cell) in about.filter(|(_, cell)| **cell != Cell::EMPTY) {
+                if let Some(points) = self.points[from..].first_chunk_mut() {
+                    cell.spread(points);
+                }
+                *cell = Cell::EMPTY;
+            }
             // What this quantum's nodes reach goes through every output's taps.
             self.sounding = Self::taken(&self.kernel).div_ceil(STEP) + 1;
         }

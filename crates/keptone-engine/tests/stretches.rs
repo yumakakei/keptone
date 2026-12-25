@@ -405,3 +405,56 @@ fn a_lagging_loop_s_steps_count_as_panels() {
         "{fewer} panels up to {short}, {left} left"
     );
 }
+
+/// An operator whose gain and whose feedback both pass 0 in the middle of a stretch gives what
+/// its equation has at every node, on either side of it: neither is nothing for being 0 there.
+#[test]
+fn what_passes_0_in_the_middle_of_a_stretch_is_not_nothing() {
+    let edge = Edge {
+        from: 0,
+        to: 0,
+        kind: Kind::Feedback,
+    };
+    let graph = Graph::new(1, [edge], [0]).expect("a graph");
+    let feedback = [FeedbackEdge {
+        from: 0,
+        to: 0,
+        kappa: 1.0,
+    }];
+    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    let mut signals = steady(&[[0.1, 0.05, 1.0]]);
+    signals[0].gain = Series::line(0.0, 0.5);
+    let feedings = [Feeding {
+        at_once: Series::line(0.0, 0.25),
+        lagged: Series::ZERO,
+    }];
+    let stretch = Stretch {
+        half: 8.0,
+        signals: &signals,
+        feedings: &feedings,
+        lag: 1.0,
+    };
+    let mut loops = Loops::new(1).expect("room");
+    let mut room = Nodes::new(1, 240.0).expect("room");
+    let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+    let mut most = 0.0_f64;
+    plan.over(
+        &stretch,
+        (0.0, &one),
+        (&mut loops, &mut hint),
+        &mut room,
+        &mut left,
+        |(start, length), values| {
+            for (node, value) in nodes().iter().zip(values) {
+                let place = length.mul_add(*node, start);
+                let s = place / 8.0 - 1.0;
+                let turns = 0.05f64.mul_add(place, 0.1);
+                // β is 2π·0.25s·0.5s, 0.79 at the most.
+                let exact = (0..200).fold(0.0, |y: f64, _| 0.5 * s * sin2pi((0.25 * s).mul_add(y, turns)));
+                assert!((value - exact).abs() <= 32.0 * U, "at {place}: {value} for {exact}");
+                most = most.at_least(exact.abs());
+            }
+        },
+    );
+    assert!(most > 0.4, "{most}");
+}
