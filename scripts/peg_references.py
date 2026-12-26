@@ -134,7 +134,7 @@ def speed_error(value: float) -> mpmath.mpf:
     u = ulps()
     rho = exact(speed(value))
     if value < 0:
-        return mpmath.mpf("3.86") * u
+        return mpmath.mpf("3.01") * u
     relative = 3 * u
     if value > 99 and rho > 0:
         relative += u * abs(exact(Fraction(value) - 99)) * exact(OCTAVES_PER_RATE) / rho

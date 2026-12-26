@@ -95,6 +95,9 @@ dependencies = [
 [[package]]
 name = "keptone-math"
 version = "0.1.0"
+dependencies = [
+ "mutos-math",
+]
 
 [[package]]
 name = "keptone-model"
@@ -123,6 +126,10 @@ dependencies = [
  "arbitrary",
  "cc",
 ]
+
+[[package]]
+name = "mutos-math"
+version = "0.1.0"
 
 [[package]]
 name = "r-efi"

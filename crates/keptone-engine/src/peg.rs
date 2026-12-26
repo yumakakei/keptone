@@ -109,9 +109,9 @@ fn rate(rate: f64) -> f64 {
 /// least is 0, at which a segment never moves.
 ///
 /// pr is exact at the steps and within u of itself between them, within
-/// u(|R − 99| + |pr|) above 99 and within exp2's 0.93 ulp, 1.86u, below 0; the
+/// u(|R − 99| + |pr|) above 99 and within exp2's 0.505 ulp, 1.01u, below 0; the
 /// constant and the product round within u each: within 3u of the speed
-/// relatively from 0 to 99, 3.86u below 0, and u|R − 99|/22.004 octaves a
+/// relatively from 0 to 99, 3.01u below 0, and u|R − 99|/22.004 octaves a
 /// second more above 99.
 #[must_use]
 pub fn speed(rate_parameter: f64) -> f64 {

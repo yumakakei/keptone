@@ -15,7 +15,7 @@
 //! scales pass continuously (MATH §0.7).
 
 use keptone_engine::level::{
-    FULL_SCALE, HIGHEST_OFFSET, Scaling, Side, curve, distance, envelope, gain, gains, group, keyboard_scaling, offset,
+    FULL_SCALE, HIGHEST_OFFSET, Scaling, Side, curve, distance, envelope, gain, group, keyboard_scaling, offset,
     scaling_curve, total, velocity_offset,
 };
 use keptone_math::{MinMax, log2};
@@ -92,8 +92,8 @@ fn the_envelope_within_its_bound() {
             if x[0] >= 1.0 {
                 U * e.abs()
             } else {
-                // E = 128 + 256 log₂ L: log₂'s 1.62u of itself, times 256.
-                U * e.abs() + 415.0 * U * ((e - 128.0) / 256.0).abs()
+                // E = 128 + 256 log₂ L: log₂'s 1.01u of itself, times 256.
+                U * e.abs() + 259.0 * U * ((e - 128.0) / 256.0).abs()
             }
         },
     );
@@ -111,42 +111,7 @@ fn the_total_level_and_the_gain_within_their_bounds() {
         |x| total(x[0], x[1]),
         |x, t| U * ((x[0] + x[1]).abs() + t.abs()),
     );
-    check("gain", |x| gain(x[0]), |_, g| 1.86 * U * g + SUBNORMAL);
-}
-
-/// Many levels at once, in slices of every length up to 70: those within the reach of the
-/// vectors by themselves, and each beside others further out.
-#[test]
-fn the_gains_of_many_levels_within_the_same_bound() {
-    let references = references("gain");
-    let near = |numbers: &&Vec<f64>| numbers[0].abs() <= 256_000.0;
-    let mut worst = 0.0_f64;
-    for (what, taken) in [
-        ("near", references.iter().filter(near).collect::<Vec<_>>()),
-        ("all", references.iter().collect()),
-    ] {
-        assert!(taken.len() > 700, "{what}: {}", taken.len());
-        let mut left = &taken[..];
-        let mut length = 0;
-        while !left.is_empty() {
-            length = (length + 1) % 71;
-            let (now, later) = left.split_at(length.min(left.len()));
-            left = later;
-            let mut given: Vec<f64> = now.iter().map(|numbers| numbers[0]).collect();
-            gains(&mut given);
-            for (&given, numbers) in given.iter().zip(now) {
-                let limit = 1.86f64.mul_add(U * numbers[1], SUBNORMAL) * SECOND_ORDER;
-                let e = error(given, numbers[1], numbers[2]);
-                assert!(
-                    e <= limit,
-                    "{what}, {:e}: {given:e}, error {e:e} > {limit:e}",
-                    numbers[0]
-                );
-                worst = worst.at_least(e / limit);
-            }
-        }
-    }
-    println!("the gains of many levels: the worst error {worst:.3} of its bound");
+    check("gain", |x| gain(x[0]), |_, g| 1.01 * U * g + SUBNORMAL);
 }
 
 #[test]
@@ -249,7 +214,7 @@ fn the_groups_the_distances_and_the_curves_within_their_bounds() {
         |x| scaling_curve(shape(x[0]), x[1]),
         |x, c| {
             let exponential = matches!(shape(x[0]), Curve::NegativeExponential | Curve::PositiveExponential);
-            if exponential && x[1] >= 10.0 { 3.82 * U * c } else { 0.0 }
+            if exponential && x[1] >= 10.0 { 2.97 * U * c } else { 0.0 }
         },
     );
 }
@@ -407,7 +372,7 @@ fn offset_bound(x: &[f64]) -> f64 {
         + U * ((32.0 + part).abs() + at_one.abs())
         + error_taken
         + OCTAVE_STEPS_PER_NEPER * error_lambda / lambda
-        + 415.0 * U * logarithm.abs()
+        + 259.0 * U * logarithm.abs()
         + U * 256.0_f64.mul_add(logarithm, at_one).abs();
     let bound = if lambda >= 1.0 + 2.0 * error_lambda {
         linear

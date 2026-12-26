@@ -254,7 +254,7 @@ fn own_law(from: Option<f64>, to: Option<f64>, jumps: bool, offset: f64) -> Law 
 /// progress of the stretches of time since the law's start over which the rates' key
 /// moved, 0 where it did over none, each the integral of a series (MATH §11.3) and their
 /// sum's roundings kept beside it, so that it rounds within u|Φ|.
-/// The speed is within 2.5u of its value at the rate that [`rate`] gives, 2.86u
+/// The speed is within 2.5u of its value at the rate that [`rate`] gives, 2.01u
 /// under the exponential law ([`speed`]), and within a quarter of the rate's
 /// error more, the speed's slope in the rate being at most a quarter of the
 /// speed; the quotient rounds within u, Δ within u(|Δ| + 1/2) and the product

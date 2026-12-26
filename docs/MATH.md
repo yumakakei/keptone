@@ -28,7 +28,7 @@ Its sections are files of their own:
 - [9. Feedback](math/09-feedback.md) (`keptone-engine::feedback`, `keptone-math::kepler`)
 - [10. Antialiasing](math/10-antialiasing.md)
 - [11. The output as an integral](math/11-output-integral.md) (`keptone-engine::{engine, voice, graph}`)
-- [12. Elementary functions](math/12-functions.md) (`keptone-math`)
+- [12. Elementary functions](math/12-functions.md) (`mutos-math`, `keptone-math`)
 - [13. Voices](math/13-voices.md) (`keptone-engine::voice`)
 - [14. Output](math/14-output.md) (`keptone-engine::mix`)
 - [15. What is removed, and what is kept](math/15-removed.md)

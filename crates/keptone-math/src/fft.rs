@@ -14,20 +14,20 @@
 
 use crate::minmax::MinMax;
 use crate::room;
-use crate::trig::{cos2pi, sin2pi};
+use crate::{cos2pi, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
 
 /// η of MATH §12.6, a stage's rounding relative to its result in the 2-norm:
-/// 4.457u, as `scripts/rounding_bounds.py` computes it, raised.
-const ETA: f64 = 4.46 * U;
+/// 4.006u, as `scripts/rounding_bounds.py` computes it, raised.
+const ETA: f64 = 4.01 * U;
 
 /// A chirp's error: its phase rounded once within u of itself, at most 1/2,
-/// turns it by at most πu, and [`cos2pi`] and [`sin2pi`] add μ = 1.457u of
-/// it: πu + μ(1 + πu) = 4.599u, as `scripts/rounding_bounds.py` computes it,
+/// turns it by at most πu, and [`cos2pi`] and [`sin2pi`] add μ = 1.006u of
+/// it: πu + μ(1 + πu) = 4.148u, as `scripts/rounding_bounds.py` computes it,
 /// raised.
-const CHIRP: f64 = 4.61 * U;
+const CHIRP: f64 = 4.15 * U;
 
 /// A product of two complex numbers, two fused steps a part as a butterfly's,
 /// within (2 + u)u of the product of their sizes, raised.
@@ -60,12 +60,12 @@ pub struct Bins {
 ///
 /// Each stage maps its input to √2 times a unitary map of it, so that, with
 /// each stage's roundings within η of its result in the 2-norm, the transform
-/// is within ((1 + η)ᵗ − 1)‖y‖₂ ≤ 4.47·t·u·‖y‖₂ of its exact value: the form
+/// is within ((1 + η)ᵗ − 1)‖y‖₂ ≤ 4.02·t·u·‖y‖₂ of its exact value: the form
 /// of \[HIGHAM\] Theorem 24.2, which bounds it by tη/(1 − tη) with
 /// η = μ + γ₄(√2 + μ) for products not fused. Here a butterfly's product errs
-/// by at most (2u + u²)|w||b| and the twiddle by μ = 1.46u, the errors of
+/// by at most (2u + u²)|w||b| and the twiddle by μ = 1.006u, the errors of
 /// cos2pi and sin2pi, and its two sums round each part once, so that
-/// η = μ + 3u + O(u²), below 4.46u, as `scripts/rounding_bounds.py` computes: a
+/// η = μ + 3u + O(u²), below 4.01u, as `scripts/rounding_bounds.py` computes: a
 /// stage's error as \[BRISEBARRE-FFT\] Theorem 7 has it for fused products.
 /// The bound takes each k/N exactly, as binary64 holds it for N up to 2⁵³;
 /// beyond, k/N rounds, and the transform is binary64's without it.
@@ -136,7 +136,7 @@ pub fn real(data: &[f64]) -> Option<Vec<(f64, f64)>> {
 /// products of Aⱼ and Bⱼ, divided by L, exactly. Each wₘ takes its phase
 /// m²/(2N) mod 1 from the integer m² mod 2N, exact, over 2N, as a number in
 /// [−1/2, 1/2] rounded once, so that it errs by at most
-/// χ = πu + μ(1 + πu), below 4.61u, μ = 1.457u the error of [`cos2pi`] and
+/// χ = πu + μ(1 + πu), below 4.15u, μ = 1.006u the error of [`cos2pi`] and
 /// [`sin2pi`]; each product of two complex numbers is two fused steps a part,
 /// within p = (2 + u)u of the product of their sizes.
 ///

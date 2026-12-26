@@ -107,8 +107,8 @@ pub enum RateLaw {
 /// Under Dx7, q − 4⌊q/4⌋ is exact but in (−4, 0), where it rounds within 2u,
 /// 1 + its quarter and C times that round once each, and the scaling by
 /// 2^⌊q/4⌋ is exact: within 2.5u relatively. Under Exponential, q/4 splits
-/// exactly, 2 to its part is within 0.93 ulp of itself, 1.86u, and C times that
-/// rounds once: within 2.86u. Below the normal range, within two steps of the
+/// exactly, 2 to its part is within 0.505 ulp of itself, 1.01u, and C times that
+/// rounds once: within 2.01u. Below the normal range, within two steps of the
 /// subnormals more.
 #[must_use]
 pub fn speed(rate: f64, clock_hz: f64, law: RateLaw) -> f64 {
@@ -152,9 +152,9 @@ pub(crate) const PER_HALVING: f64 = f64::from_bits(0x3f77_1547_652b_82fe);
 
 /// The progress from a start T₀ below the knee to it, 256 ln((T* − T₀)/256) =
 /// 256 ln 2·log₂(1 + (KNEE − T₀)/256): KNEE − T₀ within u of itself, its 256th
-/// exact, log₂p1 within 0.81 ulp, 1.62u, of itself and its argument's error
+/// exact, log₂p1 within 0.507 ulp, 1.02u, of itself and its argument's error
 /// passed on at most as it is, and the constant and the product within u
-/// each: within 4.62u relatively.
+/// each: within 4.02u relatively.
 fn progress_to_knee(start: f64) -> f64 {
     HALVING * log2p1(finite(KNEE - start) / 256.0)
 }
@@ -166,10 +166,10 @@ fn progress_to_knee(start: f64) -> f64 {
 /// (§15). It goes on past every target: a segment ends at its own ([`attack_progress`]).
 ///
 /// Below the knee, (T₀ − T*)·(2^(−Φ/(256 ln 2)) − 1) by exp2m1, which keeps its accuracy
-/// where Φ is small: the exponent within 2u of itself, so that 2^z − 1, within 0.62 ulp
-/// of itself, is within 3.24u, T₀ − T* within u and the product within u: within 5.24u of
+/// where Φ is small: the exponent within 2u of itself, so that 2^z − 1, within 0.504 ulp
+/// of itself, is within 3.01u, T₀ − T* within u and the product within u: within 5.01u of
 /// itself. From the knee on, (KNEE − T₀) + (Φ − Φₖ), Φₖ the progress to the knee within
-/// 4.62u of itself: within 2u of itself and 4.62uΦₖ. The law's slope is 1 on either side
+/// 4.02u of itself: within 2u of itself and 4.02uΦₖ. The law's slope is 1 on either side
 /// of the knee, so that taking one side for the other near it costs a term of the second
 /// order. From a start at or above the knee Φ itself.
 #[must_use]
@@ -194,11 +194,11 @@ pub fn climb(start: f64, progress: f64) -> f64 {
 /// knee the distance itself.
 ///
 /// Up to the knee: Tₜ − T₀, T* − Tₜ and their quotient within u of
-/// themselves each, log₂p1 within 0.81 ulp, 1.62u, of itself and its argument's
+/// themselves each, log₂p1 within 0.507 ulp, 1.02u, of itself and its argument's
 /// error passed on at most as it is, and the constant and the product within u
-/// each: within 6.62u of Φ* relatively. Beyond it, the progress to the knee
-/// within 4.62u of itself, the distance and the sum within u each: within
-/// u(|Φ*| + |Tₜ − KNEE|) + 4.62uΦₖ. From the knee, within u|Φ*|.
+/// each: within 6.02u of Φ* relatively. Beyond it, the progress to the knee
+/// within 4.02u of itself, the distance and the sum within u each: within
+/// u(|Φ*| + |Tₜ − KNEE|) + 4.02uΦₖ. From the knee, within u|Φ*|.
 #[must_use]
 pub fn attack_progress(start: f64, target: f64) -> f64 {
     attack_progress_over(start, target, finite(target - start))

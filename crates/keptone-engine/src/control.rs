@@ -289,8 +289,8 @@ pub fn trembles(depth_parameter: f64, controllers: Limited, bias: Limited) -> bo
 /// lies above 0, and its negative, at which it takes the largest gain (MATH
 /// §3.4), below 0.
 ///
-/// Aₘₐₓ/8 exact, its product with α within u, log₂ r within 0.81 ulp, 1.62u
-/// relatively, and the last product within u: within 3.62u|ΔT| more than α's
+/// Aₘₐₓ/8 exact, its product with α within u, log₂ r within 0.504 ulp, 1.01u
+/// relatively, and the last product within u: within 3.01u|ΔT| more than α's
 /// relative error times |ΔT|.
 #[must_use]
 pub fn attenuation(max_steps: f64, ams: f64, kept: f64) -> f64 {

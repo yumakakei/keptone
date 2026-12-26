@@ -29,7 +29,7 @@ const U: f64 = f64::EPSILON / 2.0;
 
 /// η of MATH §12.6, a stage's rounding relative to its result in the 2-norm:
 /// 4.457u, as `scripts/rounding_bounds.py` computes it, raised.
-const ETA: f64 = 4.46 * U;
+const ETA: f64 = 4.01 * U;
 
 /// x₀ to x_(N − 1) as `scripts/fft_references.py` makes them: uniform on
 /// [−1, 1) from `SplitMix64`, real (kind 0) or complex (1), the real part of
@@ -291,7 +291,7 @@ fn inputs_and_counts_that_give_nothing_or_no_bound() {
 }
 
 /// χ of MATH §12.7, a chirp's error, πu + μ(1 + πu) = 4.599u, raised.
-const CHIRP: f64 = 4.61 * U;
+const CHIRP: f64 = 4.15 * U;
 
 /// p of MATH §12.7, a complex product's error over the product of the sizes,
 /// (2 + u)u, raised.

@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of MUTOS. The SPDX lines name its copyright holder and its
+# license, in the machine-readable form of the REUSE specification: the GNU
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
+#
+# The crate stands by itself: it takes nothing from the workspace, whose values
+# and lints it writes out again, so that its folder alone builds anywhere.
+
+[package]
+name = "mutos-math"
+description = "The elementary functions of MUTOS: for signals, within little more than half a unit in the last place, one number at a time or many; for plans, in double-double"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/yumakakei/mutos"
+publish = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "forbid"
+missing_debug_implementations = "deny"
+missing_docs = "deny"
+unused_qualifications = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+cast_lossless = "deny"
+as_conversions = "deny"

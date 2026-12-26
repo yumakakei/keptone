@@ -119,12 +119,12 @@ class Rates:
         return sorted(out, reverse=end < start)
 
     def quarter_error(self) -> mpmath.mpf:
-        """The relative error of rho at a key that keptone-engine's functions document: speed's 2.5u or 2.86u,
+        """The relative error of rho at a key that keptone-engine's functions document: speed's 2.5u or 2.01u,
         the quotient's u, and a quarter of q's error, 12uM on the scales and 41uM beyond them, M the largest
         magnitude of the values at whole inputs that q interpolates."""
         largest = max(self.whole(k)[1] for k in (0, 23, 60, 114, 140))
         q_error = (12 if self.on_scale() else 41) * U * largest
-        return mpmath.mpf((2.5 if self.law == 0 else 2.86) * U + U + q_error / 4)
+        return mpmath.mpf((2.5 if self.law == 0 else 2.01) * U + U + q_error / 4)
 
 
 @dataclass(frozen=True)
@@ -264,7 +264,7 @@ def stretch_error(rates: Rates, key: Key, stretch: tuple, progress: mpmath.mpf) 
     slope = abs(rates.slope((key_a + key_b) / 2)) if LOWEST < (key_a + key_b) / 2 < HIGHEST else mpmath.mpf(0)
     key_error = u * max(abs(key_a), abs(key_b))
     if key.glide != 0:
-        key_error += mpmath.mpf("4.35") * u * (abs(mpmath.mpf(key.glide)) + 3)
+        key_error += mpmath.mpf("4.12") * u * (abs(mpmath.mpf(key.glide)) + 3)
     relative = rates.quarter_error() + slope * key_error / 4
     if not key.glides():
         if rates.law == 0:

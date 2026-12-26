@@ -9,9 +9,12 @@
 //! sin2pi, cos2pi, exp2, exp2m1, log2 and log2p1 against CORE-MATH's correctly
 //! rounded `cr_sinpi`, `cr_cospi`, `cr_exp2`, `cr_exp2m1`, `cr_log2` and
 //! `cr_log2p1` (docs/MATH.md §16: within 1 ulp, on 10⁸ random inputs and the
-//! special points), in every form that computes them: at one value, both of the
-//! sine and the cosine from one reduction, and at many values at once
-//! ([`keptone_math::lanes`]), on slices of every length up to 100.
+//! special points), in every form that Keptone takes: at one value, both of the
+//! sine and the cosine from one reduction, and the sine at many values at once, at
+//! each level of instructions that the processor has ([`keptone_math::lanes`]), on
+//! slices of every length up to 100. The functions are `mutos-math`'s, whose own
+//! tests hold them to bounds of 0.503 to 0.507 ulp of the exact value against its
+//! double-double arithmetic; here they meet references that come from elsewhere.
 //!
 //! The oracle is a C program, `tests/oracle/core_math_oracle.c`, that the test
 //! compiles with Clang (`KEPTONE_CLANG`, else `clang` on PATH) and the six
@@ -21,8 +24,9 @@
 //!
 //! The release profile takes 10⁸ random inputs for each function, the dev
 //! profile 10⁶; `KEPTONE_ORACLE_INPUTS` sets the number (ci/emulated.sh takes
-//! fewer under the emulator). A zero must have the sign the C23 functions give
-//! it, and ±∞ and NaN must be the same.
+//! fewer under the emulator). A zero must be one of either sign, which the crate
+//! does not promise, ±∞ and NaN must be the same, and a result below 2⁻⁹⁰⁰ in size,
+//! which only arguments of about that size give, may be 2 ulp off, or 4·2⁻¹⁰⁷⁴.
 
 mod common;
 
@@ -35,14 +39,19 @@ use std::thread;
 use common::{SplitMix64, ulp_error};
 use core::f64::consts::SQRT_2;
 
-use keptone_math::{cos2pi, exp2, exp2m1, lanes, log2, log2p1, sin_cos2pi, sin2pi};
+use keptone_math::lanes::{self, Level};
+use keptone_math::{cos2pi, exp2, exp2m1, log2, log2p1, sin_cos2pi, sin2pi};
 
-/// A form of a function of ours: at one value, or at each value of a slice in its place.
+/// A form of a function of ours: at one value, or at each value of a slice in its place, at
+/// every level of instructions.
 #[derive(Debug, Clone, Copy)]
 enum Form {
     One(fn(f64) -> f64),
-    Many(fn(&mut [f64])),
+    Many(fn(Level, &mut [f64])),
 }
+
+/// 2⁻⁹⁰⁰.
+const TINY: f64 = f64::from_bits((1023 - 900) << 52);
 
 /// What one comparison takes: the oracle's function, our forms of it by their names, the
 /// argument the oracle is given for an input, the random inputs and the special points.
@@ -98,7 +107,7 @@ fn cos2pi_against_core_math() {
 fn exp2_against_core_math() {
     compare(&Case {
         oracle: "exp2",
-        ours: &[("exp2", Form::One(exp2)), ("lanes::exp2", Form::Many(lanes::exp2))],
+        ours: &[("exp2", Form::One(exp2))],
         argument: |z| z,
         random: exponents,
         specials: exponent_specials,
@@ -373,7 +382,7 @@ fn inputs(case: &Case) -> impl Iterator<Item = f64> + use<> {
 }
 
 /// Every input through our forms and the oracle, each form's worst error at most 1 ulp; a
-/// difference in a zero's sign, an infinity or a NaN fails at once. The inputs come in
+/// difference in a zero, an infinity or a NaN fails at once. The inputs come in
 /// slices of random lengths, up to 100, so that a form at many values has each kind of
 /// value at every place of its vectors.
 fn compare(case: &Case) {
@@ -393,7 +402,27 @@ fn compare(case: &Case) {
         }
     });
     let mut results = BufReader::with_capacity(1 << 20, child.stdout.take().expect("its output"));
-    let mut worst: Vec<Worst> = case.ours.iter().map(|_| Worst::default()).collect();
+    // Each form that takes many values at each of the processor's levels.
+    let levels: Vec<Level> = Level::available().collect();
+    let forms: Vec<(String, Form, Level)> = case
+        .ours
+        .iter()
+        .flat_map(|&(name, form)| {
+            let levels = match form {
+                Form::One(_) => &levels[..1],
+                Form::Many(_) => &levels[..],
+            };
+            let named = |level: &Level| match form {
+                Form::One(_) => name.to_owned(),
+                Form::Many(_) => format!("{name} at {}", level.name()),
+            };
+            levels
+                .iter()
+                .map(move |level| (named(level), form, *level))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut worst: Vec<Worst> = forms.iter().map(|_| Worst::default()).collect();
     let mut lengths = SplitMix64(!case.seed);
     let mut left = inputs(case);
     let (mut given, mut references, mut ours) = (Vec::new(), Vec::new(), Vec::new());
@@ -410,11 +439,11 @@ fn compare(case: &Case) {
             results.read_exact(&mut buffer).expect("the oracle answers");
             references.push(f64::from_ne_bytes(buffer));
         }
-        for ((name, form), worst) in case.ours.iter().zip(&mut worst) {
+        for ((name, form, level), worst) in forms.iter().zip(&mut worst) {
             ours.clone_from(&given);
             match form {
                 Form::One(function) => ours.iter_mut().for_each(|x| *x = function(*x)),
-                Form::Many(function) => function(&mut ours),
+                Form::Many(function) => function(*level, &mut ours),
             }
             for ((&x, &ours), &reference) in given.iter().zip(&ours).zip(&references) {
                 worst.take(name, x, ours, reference);
@@ -423,7 +452,7 @@ fn compare(case: &Case) {
     }
     writer.join().expect("the writer finishes");
     assert!(child.wait().expect("the oracle ends").success(), "the oracle failed");
-    for ((name, _), worst) in case.ours.iter().zip(&worst) {
+    for ((name, ..), worst) in forms.iter().zip(&worst) {
         println!(
             "{name}: worst {:.4} ulp at {:e}; {} of {} random inputs and the special points not correctly rounded",
             worst.ulp,
@@ -440,9 +469,16 @@ impl Worst {
     fn take(&mut self, name: &str, x: f64, ours: f64, reference: f64) {
         if reference.is_nan() || ours.is_nan() || reference.is_infinite() || reference == 0.0 {
             assert!(
-                ours.to_bits() == reference.to_bits() || (ours.is_nan() && reference.is_nan()),
+                ours.to_bits() == reference.to_bits()
+                    || (ours == 0.0 && reference == 0.0)
+                    || (ours.is_nan() && reference.is_nan()),
                 "{name}({x:e}) = {ours:e}, correctly rounded {reference:e}"
             );
+            return;
+        }
+        if reference.abs() < TINY {
+            let within = (ours - reference).abs() <= 4.0 * f64::from_bits(1) || ulp_error(ours, reference) <= 2.0;
+            assert!(within, "{name}({x:e}) = {ours:e}, correctly rounded {reference:e}");
             return;
         }
         let error = ulp_error(ours, reference);

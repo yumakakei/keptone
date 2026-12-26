@@ -151,7 +151,7 @@ fn the_speed_within_its_bound_and_the_dx7s_at_whole_rates() {
             speed(x[0], x[1], law)
         },
         |x, rho| {
-            let factor = if x[2] > 0.0 { 2.86 } else { 2.5 };
+            let factor = if x[2] > 0.0 { 2.01 } else { 2.5 };
             factor * U * rho * SECOND_ORDER + SUBNORMAL
         },
     );
@@ -187,12 +187,12 @@ fn the_attack_within_its_bound() {
         |x| climb(x[0], x[1]),
         |x, risen| {
             let (start, progress) = (x[0], x[1]);
-            let below = 5.24 * U * risen;
+            let below = 5.01 * U * risen;
             if start >= KNEE {
                 return 0.0;
             }
             let knee = to_knee(start);
-            let above = 2.0 * U * risen + 4.62 * U * knee;
+            let above = 2.0 * U * risen + 4.02 * U * knee;
             let bound = if progress < knee * (1.0 - 16.0 * U) {
                 below
             } else if progress > knee * (1.0 + 16.0 * U) {
@@ -218,9 +218,9 @@ fn the_attacks_progress_within_its_bound() {
             } else if start >= KNEE {
                 U * progress
             } else if target <= KNEE {
-                6.62 * U * progress
+                6.02 * U * progress
             } else {
-                U * (progress + (target - KNEE)) + 4.62 * U * to_knee(start)
+                U * (progress + (target - KNEE)) + 4.02 * U * to_knee(start)
             };
             bound * SECOND_ORDER
         },

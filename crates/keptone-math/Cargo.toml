@@ -16,5 +16,8 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+mutos-math = { path = "../mutos-math" }
+
 [lints]
 workspace = true

@@ -194,7 +194,7 @@ class Glide:
         d = d0 + (d0 + q) * m
         decay = mpmath.exp(-x)
         error = e0 * decay + (d0 + q) * x * decay * self.rate_error
-        error += u * ((d0 + q) * (mpmath.mpf("2.24") * abs(m) + 3 * x * decay) + abs(d))
+        error += u * ((d0 + q) * (mpmath.mpf("2.01") * abs(m) + 3 * x * decay) + abs(d))
         return max(d, mpmath.mpf(0)), error
 
     def value(self, at: int) -> Value:
@@ -212,7 +212,7 @@ class Glide:
         d0, e0 = abs(self.offset[0]), self.offset[1]
         q = exact(self.quarter)
         samples = mpmath.log(1 + d0 / q) / self.rate
-        relative = self.rate_error + mpmath.mpf("4.62") * u + (u if self.quarter == 3 else 0)
+        relative = self.rate_error + mpmath.mpf("4.02") * u + (u if self.quarter == 3 else 0)
         error = samples * relative + e0 / ((d0 + q) * self.rate) + u * samples
         return self.start + samples, error
 

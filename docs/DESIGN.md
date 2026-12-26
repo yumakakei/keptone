@@ -64,7 +64,8 @@ REUSE.toml  LICENSE  LICENSES/  README.md  README.ja.md  .gitignore  .gitattribu
 .github/workflows/ci.yml  fuzz.yml  # the CI jobs of §13.2 (fuzz.yml the daily fuzzing), each running a script of ci/
 crates/
   keptone-cpu/        processor features and the level in effect (as kiral-cpu)
-  keptone-math/       reference elementary functions, Kepler, power series, the panels' rule, the output's kernel, the FFT
+  mutos-math/         MUTOS's elementary functions, a copy of its crate (docs/DEPENDENCIES.md)
+  keptone-math/       these functions, Kepler, power series, the panels' rule, the output's kernel, the FFT
   keptone-kernels/    vector forms of keptone-math/engine loops, per architecture (§10)
   keptone-model/      patches, function data, operator graphs, DX7 SysEx/.syx, state format, tuning files
   keptone-engine/     voices, envelopes, LFO, graph, feedback, the output
@@ -84,7 +85,7 @@ fuzz/
   dict/  seeds/  regressions/<target>/
 bench/baselines.toml
 scripts/            Python (ruff-checked): mpmath references, Sollya drivers, fuzz seeds, conformance patches
-ci/                 setup.sh  submodule.sh  core-math.sh  clap.sh  rust.sh  targets.sh  emulated.sh  python.sh  plugins.sh  fuzz.sh  sanitizers.sh
+ci/                 setup.sh  submodule.sh  core-math.sh  clap.sh  mutos-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  plugins.sh  fuzz.sh  sanitizers.sh
 thirdparty/         git submodules, pinned commits (§12)
 docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  DEPENDENCIES.md
   math/             MATH.md's sections, a file each
@@ -97,7 +98,8 @@ assets/themes/      the built-in themes (*.keptone-theme), embedded in keptone-u
 | Crate | Role | `unsafe` | Depends on |
 | --- | --- | --- | --- |
 | keptone-cpu | Features and level in effect; `KEPTONE_ISA=<level>` caps it and `KEPTONE_KERNELS=portable` forces the reference (kiral's `Request`). | forbid | std |
-| keptone-math | Reference functions (MATH §9, §10, §11.2's designs, §12) and the lesser and the greater of two numbers (MATH §0.2), all `#[inline]`, all scalar binary64 with `mul_add`; and the room that a preparation takes (§5). | forbid | — |
+| mutos-math | MUTOS's elementary functions (MATH §12), held here as MUTOS has them (`docs/DEPENDENCIES.md`): at one value in plain Rust, and at many by kernels in assembly, a module for each architecture. A level of instructions is a value that only a processor with it gives, so that who holds one may run its kernels. | where it asks for the processor's features, and in the kernels' modules | — |
+| keptone-math | The numerical methods of MATH §9, §11 and §12 in plain Rust, binary64 with `mul_add`: mutos-math's functions, which the other crates take from here, sinc, the solver of Kepler's equation, power series, the panels' rule, the output's kernel and the discrete Fourier transforms; the lesser and the greater of two numbers (MATH §0.2); and the room that a preparation takes (§5). | forbid | mutos-math |
 | keptone-kernels | Vector forms, one module per architecture (§10). Each call into assembly is one `unsafe` block whose comment says what was checked. | per-arch modules only | keptone-cpu, keptone-math |
 | keptone-model | Typed patch model, every number any finite binary64 (MATH §0.5); the operator graph, of any number of operators, with the DX7's 32 algorithms as graphs (MATH §8); DX7 codecs (1-voice, 32-voice packed, the DX7II's supplements, performances, system set-up, micro tunings and fractional scalings, the TX802's performances and system set-up, the DX1's and the TX7's performances, the performances and the system set-ups kept as their bytes came as well, what they give the parts and what the parts give back (§11.7), parameter change incl. function group 2, the DX7's panel switches, the DX7II's switch remote and supplements, and the TX7's changes, request messages); parts and patches as Keptone plays them, the settings of MATH §17, and the parameters' stable IDs and names (§7.4); native state (docs/STATE-FORMAT.md); `.scl` and `.kbm`. | forbid | keptone-math (checksums need nothing else) |
 | keptone-engine | MATH §1–§14, parts among them (§6.4). Owns no threads and allocates only in `prepare()`. | forbid | keptone-math, keptone-kernels, keptone-model |
@@ -408,7 +410,9 @@ The floating-point environment is never changed (MATH §0.2). Subnormals are avo
 
 ### 10.2 Forms
 
-Every kernel has a **portable form** in plain Rust: the reference, written so the compiler can vectorise it (fixed chunks, lanes as independent sums). The functions that the engine takes at many values at once have theirs in `keptone_math::lanes`, without a branch on a value, each held to the contract of the function of one value (MATH §12). A form in assembly is added only with a measurement showing the portable form is slower, recorded in the kernel's comment (rates, processor, clock), as kiral does. It is held to the kernel's contract against the high-precision references that the portable form is held to (MATH §0.2), at every level of the processor, and under Intel SDE for levels no runner has (`ci/emulated.sh`).
+Every kernel has a **portable form** in plain Rust: the reference, written so the compiler can vectorise it (fixed chunks, lanes as independent sums). The solver of Kepler's equation, which the engine takes at many phases at once, has its own in `keptone_math::lanes`, without a branch on a value, held to the contract of the solver of one phase (MATH §9.4). A form in assembly is added only with a measurement showing the portable form is slower, recorded in the kernel's comment (rates, processor, clock), as kiral does. It is held to the kernel's contract against the high-precision references that the portable form is held to (MATH §0.2), at every level of the processor, and under Intel SDE for levels no runner has (`ci/emulated.sh`).
+
+The sine of many values at once has its kernels already, those of mutos-math for AVX2, AVX-512 and NEON, which are written as §10.3 says (MATH §12). The engine takes the level that `mutos_math::level::Level::best` prefers on the processor at hand, once, as it is prepared.
 
 ### 10.3 How assembly is written
 
@@ -423,7 +427,7 @@ kiral and ADLplug-Next keep assembly in `.S` files assembled by Clang through a 
 
 These are listed in expected order of benefit, and are to be measured first:
 
-- The operators at a panel's nodes: phase, `sin2pi`, gain.
+- The operators at a panel's nodes, but for their sines: phase and gain.
 - The solution of Kepler's equation at them.
 - The power series of a lagging loop's operators.
 - The output's sum over the grid, and the spreading of the nodes onto it.

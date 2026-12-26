@@ -113,13 +113,13 @@ def total(level: Level, moved: mpmath.mpf) -> Level:
 
 def target(level: float, offset: mpmath.mpf) -> Level:
     """T(L) = E(L) + O - 4256 with the bound of the error of its own part E(L) - 4256, (None, 0) for L at
-    or below 0: E(L) within u of itself, and 415u|log2 L| more below 1, and the difference within u."""
+    or below 0: E(L) within u of itself, and 259u|log2 L| more below 1, and the difference within u."""
     part = level_envelope(level)
     if part is None:
         return None, mpmath.mpf(0)
     part = exact(part) if isinstance(part, Fraction) else part
     u = ulps()
-    error = u * abs(part) + (415 * u * abs(mpmath.log(exact(level), 2)) if level < 1 else 0)
+    error = u * abs(part) + (259 * u * abs(mpmath.log(exact(level), 2)) if level < 1 else 0)
     return part + offset - 4256, error + u * abs(part - 4256)
 
 
@@ -179,7 +179,7 @@ class Law:
     def level(self, progress: mpmath.mpf, error: mpmath.mpf) -> Level:
         """The level after a progress, with the bound of the error that keptone-engine's own part
         makes from the progress's error: a fall within u of that part beside its start's and the
-        progress's errors, an attack within u of it, 5.24u of what it has climbed and 4.62uPhi
+        progress's errors, an attack within u of it, 5.01u of what it has climbed and 4.02uPhi
         beside its start's, the progress's times its slope at its start and the rounding of T at its
         start, by which it climbs, each stopping at its target, within the larger error there."""
         u = ulps()
@@ -194,7 +194,7 @@ class Law:
             return moved
         risen = attack(value, progress)
         slope = max(1, (ASYMPTOTE - value) / 256)
-        climbed = 5.24 * u * abs(risen - value) + 4.62 * u * progress + u * abs(value)
+        climbed = 5.01 * u * abs(risen - value) + 4.02 * u * progress + u * abs(value)
         moved_error = start_error + slope * error + u * abs(risen - self.offset) + climbed
         if risen >= self.to[0]:
             return self.to[0], max(moved_error, self.to[1])
@@ -203,7 +203,7 @@ class Law:
     def arrival(self) -> tuple[mpmath.mpf, mpmath.mpf] | None:
         """The progress at which the law reaches its target, with the bound of keptone-engine's
         error, None where it holds still or falls on toward -inf: a fall's T0 - Tt within u of
-        itself beside its levels' errors, an attack's within 6.62u of itself, the knee's 4.62u
+        itself beside its levels' errors, an attack's within 6.02u of itself, the knee's 4.02u
         beyond the knee, and its levels' errors and the roundings of T at the two, its slopes in
         them at most 1."""
         u = ulps()
@@ -214,18 +214,18 @@ class Law:
             arrival = value - self.to[0]
             return arrival, error + self.to[1] + u * abs(arrival)
         arrival = attack_progress(value, self.to[0])
-        beyond = u * abs(self.to[0] - KNEE) + 4.62 * u * to_knee(value) if self.to[0] > KNEE else 0
+        beyond = u * abs(self.to[0] - KNEE) + 4.02 * u * to_knee(value) if self.to[0] > KNEE else 0
         roundings = u * (abs(value) + abs(self.to[0]))
-        return arrival, 6.62 * u * arrival + beyond + error + self.to[1] + roundings
+        return arrival, 6.02 * u * arrival + beyond + error + self.to[1] + roundings
 
     def knee(self) -> tuple[mpmath.mpf, mpmath.mpf] | None:
         """The progress at which an attack from below its knee passes it, with the bound of
-        keptone-engine's error, 4.62u of itself and its start's error, T there rounded, its slope in it at most 1;
+        keptone-engine's error, 4.02u of itself and its start's error, T there rounded, its slope in it at most 1;
         None for a fall, a still level and an attack from the knee or above."""
         if self.kind != "rise" or self.start[0] >= KNEE:
             return None
         knee = to_knee(self.start[0])
-        return knee, 4.62 * ulps() * knee + self.start[1] + ulps() * abs(self.start[0])
+        return knee, 4.02 * ulps() * knee + self.start[1] + ulps() * abs(self.start[0])
 
 
 def own_law(start: Level, to: Level, offset: mpmath.mpf, *, jumps: bool) -> Law:
@@ -387,7 +387,7 @@ class Envelope:
         on_scales = 0 <= rate <= 99 and 0 <= scaling <= 7
         rate_error = (12 if on_scales else 41) * u * largest + exact(slack)
         rho = speed(q, self.settings["clock"], self.settings["law"])
-        speed_error = (mpmath.mpf("2.86") if self.settings["law"] else mpmath.mpf("2.5")) * u + rate_error / 4
+        speed_error = (mpmath.mpf("2.01") if self.settings["law"] else mpmath.mpf("2.5")) * u + rate_error / 4
         self.step = (rho / exact(self.settings["rate"]), speed_error + u)
         shown_start, shown_to = shown(start, self.offset), shown(to, self.offset)
         if shown_to[0] > shown_start[0]:

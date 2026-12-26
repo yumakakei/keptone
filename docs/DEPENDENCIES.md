@@ -14,9 +14,13 @@ Every dependency of Keptone, and every pinned tool its build and CI use: what it
 
 ## Libraries
 
-None in the product. The workspace takes no crate from crates.io: `Cargo.lock` names the workspace's own crates only, and cargo always runs with `--locked`.
+The workspace takes no crate from crates.io: `Cargo.lock` names the workspace's crates only, and cargo always runs with `--locked`. One of them is another project's:
 
-The fuzz targets, a crate outside the workspace (`fuzz/libfuzzer`), take libfuzzer-sys and what it needs from crates.io; `fuzz/libfuzzer/Cargo.lock` pins each of them, and `ci/fuzz.sh` checks that it is up to date. None of them is built into Keptone.
+| Crate | Commit | Where | License | Why |
+| --- | --- | --- | --- | --- |
+| mutos-math | [MUTOS](https://github.com/yumakakei/mutos)'s `df7b9b69f6e8c72e2d0817c014724c4768192915273d34aa09ac08e1222f487c`, the latest that changes the crate on 2026-12-26 | `crates/mutos-math`, a copy of the crate's folder | AGPL-3.0-or-later | The elementary functions of MATH §12: the sine and cosine of turns, $`2^z`$, $`2^z - 1`$ and the logarithms, each within 0.503 to 0.507 ulp of the exact value, and the sine of many values by kernels in assembly for AVX2, AVX-512 and NEON. MUTOS is a digital audio workstation in the making, whose signals go through the same functions: one crate, tested and fuzzed there, serves both. It depends on nothing. A change to it is made in MUTOS and comes here with the commit that has it; `ci/mutos-math.sh`, which the CI runs, names that commit and compares the copy with it, file by file. The folder's `clippy.toml` alone is Keptone's. |
+
+The fuzz targets, a crate outside the workspace (`fuzz/libfuzzer`), take libfuzzer-sys and what it needs from crates.io; `fuzz/libfuzzer/Cargo.lock` pins each of them, and `ci/fuzz.sh` checks that it is up to date. None of these is built into Keptone.
 
 | Crate | Version | License | Why |
 | --- | --- | --- | --- |

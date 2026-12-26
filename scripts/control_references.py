@@ -264,7 +264,7 @@ def attenuation(maximum: float, ams: float, r: float) -> tuple[Exact, mpmath.mpf
     if r <= 0:
         return LARGEST if scale > 0 else -LARGEST, mpmath.mpf(0)
     value = exact(scale) * -mpmath.log(mpmath.mpf(r), 2)
-    return value, (amplitude_sensitivity_error(ams) + mpmath.mpf("3.62") * ulps()) * abs(value)
+    return value, (amplitude_sensitivity_error(ams) + mpmath.mpf("3.01") * ulps()) * abs(value)
 
 
 def position(value: int, bits: int) -> Fraction | None:

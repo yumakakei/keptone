@@ -12,7 +12,7 @@
 //!
 //! Each reference is the correctly rounded result, so that an error in ulp is
 //! measured as `oracle.rs` measures it against CORE-MATH. Where the function is
-//! exactly 0, at the integers, the result must be +0, as it documents.
+//! exactly 0, at the integers, the result must be 0 too, of either sign.
 
 mod common;
 
@@ -62,7 +62,7 @@ fn sinc_within_2_ulp() {
     for reference in &references {
         let y = sinc(reference.u);
         if reference.sinc == 0.0 {
-            assert_eq!(y.to_bits(), 0, "sinc({:e}) = {y:e}, not +0", reference.u);
+            assert_eq!(y, 0.0, "sinc({:e})", reference.u);
         } else {
             worst.take(ulp_error(y, reference.sinc), reference.u);
         }

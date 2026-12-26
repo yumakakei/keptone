@@ -77,7 +77,7 @@ fn place(whole: f64) -> usize {
 }
 
 /// A pitch of a scale above its 1/1 in octaves: cents over 1200, within u of itself, or
-/// log₂ of a ratio, within 0.81 ulp of it.
+/// log₂ of a ratio, within 0.504 ulp of it.
 fn octaves(pitch: &Pitch) -> f64 {
     match pitch {
         Pitch::Cents(cents) => cents.get() / 1200.0,
@@ -245,9 +245,9 @@ impl Tuning {
     /// difference of two of the scale's pitches from the reference key. With I the
     /// interval between them, D that difference, A log₂ of the reference key's frequency
     /// and M the sum of the magnitudes of those periods' length and of the two pitches,
-    /// its pitch A + I is within u(|A + I| + 1.62|A| + |I| + |D| + 1.62M) of it, but for
+    /// its pitch A + I is within u(|A + I| + 1.01|A| + |I| + |D| + 1.01M) of it, but for
     /// terms of the order of u²: the roundings of the sum, of the fused product that gives
-    /// I and of D, log₂'s 0.81 ulp, and that of each of the scale's pitches, at most 1.62u
+    /// I and of D, log₂'s 0.504 ulp, and that of each of the scale's pitches, at most 1.01u
     /// of itself; and u times the periods' length more where their count lies beyond 2⁵³.
     /// Between two keys that have a pitch, and at one that has none, it is within the
     /// larger of their two bounds and 8u times the larger magnitude of their pitches, the

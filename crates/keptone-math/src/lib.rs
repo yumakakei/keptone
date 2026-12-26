@@ -6,24 +6,25 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! Keptone's reference functions, scalar and in binary64.
+//! Keptone's reference functions in binary64.
 //!
 //! The numerical methods that docs/MATH.md specifies, each a function in plain
 //! Rust that the engine, the editor and the tests share. The elementary functions
-//! of MATH §12, which the engine and the tools take in place of the system's libm:
+//! of MATH §12, which the engine and the tools take in place of the system's libm,
+//! are those of the crate `mutos-math`, each within a little more than half an ulp
+//! of the exact value:
 //!
-//! - [`sin2pi`] and [`cos2pi`], the sine and cosine of a phase in turns, within
-//!   1 ulp of the correctly rounded result, and [`sin_cos2pi`], both from one
-//!   reduction;
-//! - [`sinc`], within 2 ulp;
+//! - [`sin2pi`] and [`cos2pi`], the sine and cosine of a phase in turns, and
+//!   [`sin_cos2pi`], both from one reduction;
 //! - [`exp2`], the exponential of base 2, and [`exp2m1`], 2^z − 1 without the
-//!   cancellation near 0, each within 1 ulp;
+//!   cancellation near 0;
 //! - [`log2`], the logarithm of base 2, and [`log2p1`], log₂(1 + x) without the
-//!   rounding of 1 + x, each within 1 ulp;
-//! - the sine, the exponential and the solver of Kepler's equation at many values
-//!   at once, within the bounds of the functions of one value, in [`lanes`];
-//! - and the lesser and the greater of two numbers with −0 below +0, which every
-//!   crate takes in place of `f64::min` and `f64::max`, in [`MinMax`].
+//!   rounding of 1 + x.
+//!
+//! Beside them stand [`sinc`], within 2 ulp; the sine and the solver of Kepler's
+//! equation at many values at once, in [`lanes`]; and the lesser and the greater of
+//! two numbers with −0 below +0, which every crate takes in place of `f64::min` and
+//! `f64::max`, in [`MinMax`].
 //!
 //! What the output is made of: the solver of Kepler's equation, the feedback
 //! operator of MATH §9, [`kepler::solve`], whose residual is within
@@ -38,27 +39,23 @@
 //! [`fft`]; and the memory that tables, designs and the voices of the engine take
 //! within what a preparation may have, in [`room`].
 //!
-//! These are the portable forms; every vector form in `keptone-kernels` meets the
-//! same accuracy contracts (MATH §0.2). They use `f64::mul_add` where a fused
-//! operation is the more accurate, and they never change the floating-point
-//! environment. Their polynomials were designed by Sollya with binary64
-//! coefficients and their approximation errors certified ([`coefficients`] says by
-//! how much), so that what remains of each contract is the rounding of the
-//! evaluation, which each function's documentation bounds to first order in
-//! u = 2⁻⁵³ (Horner's scheme with fused steps as in \[HIGHAM\] §5.1), with the
-//! constants that `scripts/rounding_bounds.py` computes from the coefficients. The
-//! tests compare them with CORE-MATH's correctly rounded functions and with
-//! references computed by mpmath.
+//! These functions use `f64::mul_add` where a fused operation is the more accurate,
+//! and never change the floating-point environment. The polynomials of this crate
+//! were designed by Sollya with binary64 coefficients and their approximation errors
+//! certified ([`coefficients`] says by how much), so that what remains of each
+//! contract is the rounding of the evaluation, which each function's documentation
+//! bounds to first order in u = 2⁻⁵³ (Horner's scheme with fused steps as in
+//! \[HIGHAM\] §5.1), with the constants that `scripts/rounding_bounds.py` computes
+//! from the coefficients. The tests compare the elementary functions with CORE-MATH's
+//! correctly rounded ones, and the rest with references computed by mpmath.
 #![forbid(unsafe_code)]
 
 pub mod coefficients;
 pub mod eft;
-mod exponential;
 pub mod fft;
 pub mod kepler;
 pub mod kernel;
 pub mod lanes;
-mod logarithm;
 pub mod minmax;
 pub mod panel;
 mod panel_rule;
@@ -68,8 +65,6 @@ mod sinc;
 mod spreading;
 mod trig;
 
-pub use exponential::{exp2, exp2m1};
-pub use logarithm::{log2, log2p1};
 pub use minmax::MinMax;
+pub use mutos_math::{cos2pi, exp2, exp2m1, log2, log2p1, sin_cos_2pi as sin_cos2pi, sin2pi};
 pub use sinc::sinc;
-pub use trig::{cos2pi, sin_cos2pi, sin2pi};

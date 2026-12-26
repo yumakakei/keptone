@@ -173,7 +173,7 @@ fn twelve_tet_within_its_bounds() {
         |x| TwelveTet::new(x[0]).pitch(x[1]),
         |x, pitch| {
             let a4 = TwelveTet::new(x[0]).pitch(69.0).abs();
-            U * (pitch.abs() + 1.62 * a4 + (x[1] - 69.0).abs() / 6.0) * SECOND_ORDER
+            U * (pitch.abs() + 1.01 * a4 + (x[1] - 69.0).abs() / 6.0) * SECOND_ORDER
         },
     );
     check(
@@ -181,7 +181,7 @@ fn twelve_tet_within_its_bounds() {
         |x| TwelveTet::new(x[0]).key(x[1]),
         |x, key| {
             let a4 = TwelveTet::new(x[0]).pitch(69.0);
-            U * (key.abs() + 12.0 * (x[1] - a4).abs() + 19.44 * a4.abs()) * SECOND_ORDER
+            U * (key.abs() + 12.0 * (x[1] - a4).abs() + 12.12 * a4.abs()) * SECOND_ORDER
         },
     );
 }
@@ -193,7 +193,7 @@ fn ratios_and_detunes_within_their_bounds() {
     check(
         "detune",
         |x| detune(x[0], x[1]),
-        |_, delta| 18.0 * U * delta.abs() * SECOND_ORDER + SUBNORMAL_DETUNE,
+        |_, delta| 17.2 * U * delta.abs() * SECOND_ORDER + SUBNORMAL_DETUNE,
     );
 }
 
@@ -225,7 +225,7 @@ fn frequencies_within_their_bound() {
     check(
         "frequency",
         |x| frequency(x[0], x[1]),
-        |_, f| 2.86 * U * f.abs() * SECOND_ORDER + subnormal,
+        |_, f| 2.01 * U * f.abs() * SECOND_ORDER + subnormal,
     );
 }
 

@@ -102,9 +102,9 @@ fn the_levels_and_the_speeds_within_their_bounds() {
             }
             "speed" => {
                 speeds += 1;
-                // 3u from 0 to 99, 3.86u below 0, and u|R − 99|/22.004 more
+                // 3u from 0 to 99, 3.01u below 0, and u|R − 99|/22.004 more
                 // above 99.
-                let relative = if x[0] < 0.0 { 3.86 * U } else { 3.0 * U };
+                let relative = if x[0] < 0.0 { 3.01 * U } else { 3.0 * U };
                 let beyond = if x[0] > 99.0 { U * (x[0] - 99.0) / 22.0 } else { 0.0 };
                 (speed(x[0]), relative * x[1] + beyond + SUBNORMAL)
             }

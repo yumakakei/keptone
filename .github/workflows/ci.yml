@@ -27,7 +27,9 @@
 #
 # The python job checks scripts/ with ruff (ci/python.sh), and the reuse job
 # checks with reuse lint, from Ubuntu's reuse package, that every file names its
-# copyright holder and license (REUSE.toml, LICENSES/).
+# copyright holder and license (REUSE.toml, LICENSES/), and compares
+# crates/mutos-math with MUTOS's crate at the commit from which it comes
+# (ci/mutos-math.sh).
 #
 # The fuzz job fuzzes each parser of keptone-model, each decoder of
 # keptone-host and the CLAP plugin as a host calls it with libFuzzer for a
@@ -189,6 +191,9 @@ jobs:
 
       - name: Check the licensing of every file
         run: reuse lint
+
+      - name: Compare mutos-math with MUTOS's
+        run: bash ci/mutos-math.sh
 
   plugins:
     name: plugins (${{ matrix.os }})

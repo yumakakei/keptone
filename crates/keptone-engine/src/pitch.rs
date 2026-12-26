@@ -79,7 +79,7 @@ pub fn transposed_key(key: f64, transpose: f64, note_shift: f64, octave: Transpo
 pub struct TwelveTet {
     /// A4's frequency in hertz.
     a4_hz: f64,
-    /// Its log₂, within 0.81 ulp of it (`keptone_math::log2`).
+    /// Its log₂, within 0.504 ulp of it (`keptone_math::log2`).
     a4: f64,
 }
 
@@ -111,8 +111,8 @@ impl TwelveTet {
 
     /// The pitch of a key, log₂ a4 + (k − 69)/12.
     ///
-    /// Within u(|p| + 1.62|log₂ a4| + |k − 69|/6) of it, but for terms of the
-    /// order of u²: the sum's rounding, log₂'s 0.81 ulp, at most 1.62u of
+    /// Within u(|p| + 1.01|log₂ a4| + |k − 69|/6) of it, but for terms of the
+    /// order of u²: the sum's rounding, log₂'s 0.504 ulp, at most 1.01u of
     /// itself, and the roundings of k − 69 and of its twelfth, u of the twelfth
     /// each. At key 69 it is log₂ a4 as `new` took it.
     #[must_use]
@@ -123,7 +123,7 @@ impl TwelveTet {
     /// The key whose pitch this is, on the scale of 12-TET's keys from A4
     /// (MATH §2.6): 69 + 12(p − log₂ a4), the inverse of [`Self::pitch`].
     ///
-    /// Within u(|k| + 12|p − log₂ a4| + 19.44|log₂ a4|) of it, but for terms of
+    /// Within u(|k| + 12|p − log₂ a4| + 12.12|log₂ a4|) of it, but for terms of
     /// the order of u²: the fused step's rounding, that of p − log₂ a4 times 12,
     /// and log₂'s error times 12.
     #[must_use]
@@ -183,19 +183,19 @@ const DETUNE_EXPONENT_HELD: f64 = 4096.0;
 /// is taken at it, with its sign (MATH §0.5). The law is provisional
 /// (VERIFICATION V2).
 ///
-/// Within 18u of δ relatively and 2⁻¹⁰⁷⁵ absolutely, the second only where δ
+/// Within 17.2u of δ relatively and 2⁻¹⁰⁷⁵ absolutely, the second only where δ
 /// lies among the subnormals, but for terms of the order of u². Where
 /// 2⁻¹⁰⁰⁰ ≤ |p| ≤ 14 the product is formed as it stands, its one rounding
 /// beyond the normal numbers the last: the exponent −0.396p/ln 2, at most 8 in
 /// magnitude there, carries the roundings of its constant and of its product,
 /// 16u of it at most, which 2^x turns into 11.09u of the exponential, beside
-/// exp2's 0.93 ulp of it, 1.86u; then the constant 0.0209/7, the three
+/// exp2's 0.505 ulp of it, 1.01u; then the constant 0.0209/7, the three
 /// products and DETUNE − 7, u each. Elsewhere no factor leaves binary64 where δ
 /// lies within it: the exponent is formed by a two-product of p and the
 /// constant as a double-double, its integer part and the exponents of p and
 /// of DETUNE − 7 are summed apart and taken last by an exact scaling, and the
-/// rest is within 7.3u: the exponent's part, within 1/2 + 2⁻⁴⁰ in magnitude and
-/// rounded once at u/2 of it, 0.35u of the exponential, exp2's 1.86u, the
+/// rest is within 6.4u: the exponent's part, within 1/2 + 2⁻⁴⁰ in magnitude and
+/// rounded once at u/2 of it, 0.35u of the exponential, exp2's 1.01u, the
 /// constant, the three products and DETUNE − 7.
 #[must_use]
 pub fn detune(detune: f64, pitch: f64) -> f64 {
@@ -293,8 +293,8 @@ pub const HIGHEST_PITCH: f64 = 1023.0;
 ///
 /// p splits exactly into k + t, k = round(p) and |t| ≤ 1/2 (Sterbenz), and the
 /// ratio times 2^t is scaled by 2^k, exactly in the normal range, so that a
-/// large ratio brings a low pitch's product back into it: within 2.86u of the
-/// frequency relatively where it is normal, exp2's 0.93 ulp, at most 1.86u,
+/// large ratio brings a low pitch's product back into it: within 2.01u of the
+/// frequency relatively where it is normal, exp2's 0.505 ulp, at most 1.01u,
 /// and the product's rounding, but for terms of the order of u². Below 2⁻¹⁰²²
 /// the scaling takes steps of 2⁻⁹⁶⁹ first, as musl's scalbn does, and rounds
 /// within two steps of the subnormals; a frequency below binary64's least is

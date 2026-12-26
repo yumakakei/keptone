@@ -68,7 +68,7 @@ Safeguarded Newton on $`h(\Theta) - \Phi`$:
 - Stop when $`\left|\text{step}\right| \le 2u\,\mathrm{max}(1, \left|\Theta\right|)`$, with $`u = 2^{-53}`$. Every step narrows the bracket, so that the search ends at any input, at the latest where no number is left inside it; no setting cuts it short, which would leave a solution as far off as its starter.
 - β = 1 is solved so too: its solution is unique (§9.3), the residual's form holds there, and $`h' = 2\,\sin^2(\Theta/2)`$ vanishes only at the cusp, which Φ = 0 gives exactly.
 - A negative β (§9.1) is solved as its magnitude half a turn away: $`\Theta = \Psi + \pi`$, with $`\Psi - \left|\beta\right|\sin\,\Psi = \Phi - \pi`$, so that $`y = -g\,\sin\,\Psi`$.
-- `keptone-math::kepler` works in turns, $`\Theta = 2\pi\tau`$ and $`\Phi = 2\pi\varphi`$, where sin2pi and cos2pi reduce exactly; Newton's iteration and the stopping rule carry over as they are.
+- `keptone-math::kepler` works in turns, $`\Theta = 2\pi\tau`$ and $`\Phi = 2\pi\varphi`$, whose reduction is exact; Newton's iteration and the stopping rule carry over as they are. On the way it takes the sine and the cosine by two minimax polynomials of its own on an eighth of a turn, designed with [SOLLYA] with certified bounds in the comments, within $`1.46u`$ and $`0.85u`$ of themselves, so that many phases go side by side; the output takes §12.1's sine of the solution.
 - The tests record the distribution of iteration counts and fail if any case in the test grid needs more than 8.
 
 ### 9.5 The lag of the feedback

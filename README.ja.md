@@ -40,7 +40,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 | クレート | 実装する内容 | マイルストーン |
 | --- | --- | --- |
-| `keptone-math` | binary64 の参照関数（turn 単位で表した位相の正弦，sinc，指数関数と対数関数，ケプラー方程式のソルバー），剰余の上限を伴うべき級数，パネルの求積則，出力のカーネル | M1，M3，M5 |
+| `mutos-math` | [MUTOS](https://github.com/yumakakei/mutos) の初等関数のクレートをそのまま取り込んだもの（turn 単位で表した位相の正弦，指数関数，対数関数．誤差はどれも 0.51 ulp 以内） | M5 |
+| `keptone-math` | binary64 の数値計算法（sinc，ケプラー方程式のソルバー，剰余の上限を伴うべき級数，パネルの求積則，出力のカーネル） | M1，M3，M5 |
 | `keptone-model` | 型付きのパッチモデル，オペレーターのグラフと DX7 のアルゴリズム，パーサー（DX7 の SysEx・`.syx` ファイル，ネイティブ形式の状態，Scala 形式のチューニング） | M2，M3 |
 | `keptone-engine` | ボイス，エンベロープ，LFO，オペレーターのグラフ，フィードバック，出力 | M3，M5 |
 | `keptone-tools` | コマンドラインツール（オフラインレンダリング，2 つのレートのレンダリングの差とジッパーノイズの測定，`.syx` の操作，ベンチマーク） | M3 以降 |
@@ -84,7 +85,7 @@ bash ci/rust.sh
 
 `bash ci/plugins.sh` は，プラグインをビルドし，そのシステムのホストが読み込む形にして `target/plugins/` に置きます．CLAP プラグインの `Keptone.clap` は，Linux では `~/.clap/`，macOS では `~/Library/Audio/Plug-Ins/CLAP/`，Windows では `%LOCALAPPDATA%\Programs\Common\CLAP\` にコピーして使います．[clap-validator](https://github.com/free-audio/clap-validator) がある場合は，`bash ci/plugins.sh <clap-validator>` で CLAP プラグインの検証も行えます．CI でも push のたびに 3 つのシステムでビルドと検証を行っており，できたプラグインは実行結果とともに 2 週間保存しています．
 
-`ci/core-math.sh` は，`keptone-math` のテストが Clang でコンパイルして比較に使う CORE-MATH のファイルを取得します．`ci/clap.sh` は，`keptone-clap` のテストが宣言と照合する CLAP のヘッダーを取得します．どちらも，`thirdparty/` のサブモジュールが記録しているコミットから取得します．全体が必要な場合は，`git submodule update --init` を使います．`ci/rust.sh` は，コードの整形，clippy（警告はすべてエラー扱い），ドキュメントを検査し，dev と release の両方のプロファイルでテストを実行します．`bash ci/targets.sh test` は，512 ビット幅のベクトルを使う x86-64-v4 向けにワークスペースをビルドし，プロセッサーが AVX-512 を備えていればテストも行います．`bash ci/emulated.sh <sde64>` は，[Intel SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) で Haswell，Alder Lake，Arrow Lake，Skylake-SP，Ice Lake-SP，Sapphire Rapids をエミュレートしてテストを実行します．`bash ci/python.sh` は `scripts/` を ruff で検査し，`reuse lint` はすべてのファイルについて著作権とライセンスの表記を確認します．`bash ci/fuzz.sh setup` は，ファジング用にバージョンを固定した nightly のツールチェーンと cargo-fuzz をインストールします．`bash ci/fuzz.sh <秒数> <コーパス> <クラッシュ>` は，`keptone-model` の各パーサー，`keptone-host` の各デコーダー，そしてホストから呼び出されるプラグイン全体を x86-64 の Linux 上で，libFuzzer を使って指定した秒数だけファジングします．CI では，push のたびに 1 分ずつ，毎日 30 分ずつ，このファジングを行っています．`bash ci/sanitizers.sh` は，ホストと同じようにプラグインを動かすテストを，LLVM のサニタイザーで検査しながら実行します．リアルタイム処理，アドレス，スレッドの 3 種類があり，ツールチェーンとシステムはファジングと同じです．
+`ci/core-math.sh` は，`keptone-math` のテストが Clang でコンパイルして比較に使う CORE-MATH のファイルを取得します．`ci/clap.sh` は，`keptone-clap` のテストが宣言と照合する CLAP のヘッダーを取得します．どちらも，`thirdparty/` のサブモジュールが記録しているコミットから取得します．全体が必要な場合は，`git submodule update --init` を使います．`bash ci/mutos-math.sh` は，`crates/mutos-math` が，取り込み元のコミットにある MUTOS のクレートと同じであることを確かめます．`ci/rust.sh` は，コードの整形，clippy（警告はすべてエラー扱い），ドキュメントを検査し，dev と release の両方のプロファイルでテストを実行します．`bash ci/targets.sh test` は，512 ビット幅のベクトルを使う x86-64-v4 向けにワークスペースをビルドし，プロセッサーが AVX-512 を備えていればテストも行います．`bash ci/emulated.sh <sde64>` は，[Intel SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) で Haswell，Alder Lake，Arrow Lake，Skylake-SP，Ice Lake-SP，Sapphire Rapids をエミュレートしてテストを実行します．`bash ci/python.sh` は `scripts/` を ruff で検査し，`reuse lint` はすべてのファイルについて著作権とライセンスの表記を確認します．`bash ci/fuzz.sh setup` は，ファジング用にバージョンを固定した nightly のツールチェーンと cargo-fuzz をインストールします．`bash ci/fuzz.sh <秒数> <コーパス> <クラッシュ>` は，`keptone-model` の各パーサー，`keptone-host` の各デコーダー，そしてホストから呼び出されるプラグイン全体を x86-64 の Linux 上で，libFuzzer を使って指定した秒数だけファジングします．CI では，push のたびに 1 分ずつ，毎日 30 分ずつ，このファジングを行っています．`bash ci/sanitizers.sh` は，ホストと同じようにプラグインを動かすテストを，LLVM のサニタイザーで検査しながら実行します．リアルタイム処理，アドレス，スレッドの 3 種類があり，ツールチェーンとシステムはファジングと同じです．
 
 ## ライセンス
 

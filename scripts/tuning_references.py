@@ -43,8 +43,8 @@ U = Fraction(1, 2**53)
 MARGIN = 1 + Fraction(1, 2**40)
 # Reading a number rounds it within u of itself, which moves its logarithm by log2(e) u.
 READ = Fraction(145, 100)
-# log2 is within 0.81 ulp of its value, at most 1.62u of it.
-LOG = Fraction(162, 100)
+# log2 is within 0.504 ulp of its value, at most 1.01u of it.
+LOG = Fraction(101, 100)
 
 HEADER = """\
 # SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>

@@ -246,7 +246,7 @@ fn step(voice: &mut Voice, context: &Context<'_>, n: u64) {
 /// A bound of the difference between a phase after n samples and n times the
 /// increment that the test computes, step: each of the two pitches, the
 /// voice's and the test's, sums at most five terms whose partial sums lie
-/// within M of 0, each rounding within u·M, log₂ 440's 0.81 ulp and 12-TET's
+/// within M of 0, each rounding within u·M, log₂ 440's 0.504 ulp and 12-TET's
 /// twelfth within 3u·M more, so within 8u·M each; their exponentials differ
 /// by ln 2·16u·M < 12u·M relatively, beside the voice's increment's 12u
 /// (`linear_increment`), its ratio's quotient by the rate, u, and the test's

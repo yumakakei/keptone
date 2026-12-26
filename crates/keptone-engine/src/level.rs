@@ -20,7 +20,7 @@
 //! tests/level.rs measures each against exact values
 //! (`scripts/level_references.py`).
 
-use keptone_math::{MinMax, exp2, lanes, log2};
+use keptone_math::{MinMax, exp2, log2};
 use keptone_model::voice::Curve;
 
 use crate::binary64::{finite, scaled, split};
@@ -107,8 +107,8 @@ pub fn distance(key: f64, break_point: f64) -> f64 {
 /// ([`keyboard_scaling`]): here −LIN is LIN and −EXP is EXP.
 ///
 /// Exact but for the exponential from 10 on, where fl(2.094), within 0.96u of
-/// 2.094, times 2^(u/4), within exp2's 0.93 ulp, 1.86u of itself, and exact at
-/// multiples of 4, rounds once: within 3.82u of C(u) relatively.
+/// 2.094, times 2^(u/4), within exp2's 0.505 ulp, 1.01u of itself, and exact at
+/// multiples of 4, rounds once: within 2.97u of C(u) relatively.
 #[must_use]
 pub fn scaling_curve(shape: Curve, distance: f64) -> f64 {
     match shape {
@@ -198,7 +198,7 @@ fn signed_scaling(distance: f64, left: Side, right: Side) -> Scaling {
 /// Its values at whole distances and depths, below 2⁵³ in magnitude, are exact
 /// where ⌊165D/64⌋ is, as it is below 2⁵³, |D| below 3.49·10¹⁵, its floor
 /// taken of an exact value, and C(u)·⌊165D/64⌋/256,
-/// which [`scaling_curve`]'s 3.82u and the product's rounding keep within 4.82u
+/// which [`scaling_curve`]'s 2.97u and the product's rounding keep within 3.97u
 /// of itself, is exact or lies farther than that from every integer: so at
 /// every whole distance and depth of the scales. Elsewhere a floor is within 1
 /// of the exact one. Of such values at most M in magnitude, the interpolations
@@ -327,8 +327,8 @@ impl Lambda {
 /// z₂ passes on where z₂ passes 4240, Sterbenz's lemma making the difference
 /// exact. From λ = 1 up, ε(O) ≤ 32ε(λ) + ε(V) + u(|z| + |O|) beside that;
 /// below 1, ε(O₁) ≤ ε(V) + u(|32 + V| + |O₁|) beside it, O₁ = (32 + V) +
-/// (min(4240, z₂) − z₂), and ε(O) ≤ ε(O₁) + (256/ln 2)·ε(λ)/λ + 415u|log₂ λ| +
-/// u|O|, log₂'s 1.62u of itself times 256.
+/// (min(4240, z₂) − z₂), and ε(O) ≤ ε(O₁) + (256/ln 2)·ε(λ)/λ + 259u|log₂ λ| +
+/// u|O|, log₂'s 1.01u of itself times 256.
 #[must_use]
 pub fn offset(output_level: f64, scaling: Scaling, sensitivity: f64, velocity: f64) -> Option<f64> {
     let Lambda {
@@ -366,8 +366,8 @@ fn envelope_at(step: f64) -> f64 {
 /// which `None` says.
 ///
 /// From 1 up one fused rounding between two exact steps, L less its step being
-/// exact: within u of E. Below 1, log₂'s 0.81 ulp, 1.62u of itself, times 256
-/// and the fused step's rounding: within u|E| + 415u|log₂ L|.
+/// exact: within u of E. Below 1, log₂'s 0.504 ulp, 1.01u of itself, times 256
+/// and the fused step's rounding: within u|E| + 259u|log₂ L|.
 #[must_use]
 pub fn envelope(level: f64) -> Option<f64> {
     if level >= 1.0 {
@@ -396,33 +396,11 @@ pub fn total(envelope: f64, offset: f64) -> f64 {
 /// binary64's largest finite number where it lies beyond (§0.5).
 ///
 /// T/256 is exact, and splits exactly into an integer and a part within 1/2;
-/// 2 to the part, within 0.93 ulp of it, is scaled by 2 to the integer less 14
-/// exactly: within 1.86u of the gain relatively where it is normal, and within
+/// 2 to the part, within 0.505 ulp of it, is scaled by 2 to the integer less 14
+/// exactly: within 1.01u of the gain relatively where it is normal, and within
 /// two steps of the subnormals below.
 #[must_use]
 pub fn gain(level: f64) -> f64 {
     let (whole, part) = split(level / 256.0);
     scaled(exp2(part), whole - 14.0)
-}
-
-/// The gain at each of many levels ([`gain`]), the levels side by side
-/// (`keptone_math::lanes`): 2^(T/256)·2⁻¹⁴, the quotient and the product exact, within
-/// the bound of [`gain`], for levels within ±256 000, far beyond any that sounds; where
-/// one of them lies further out every level takes [`gain`].
-pub fn gains(levels: &mut [f64]) {
-    /// 2⁻¹⁴.
-    const FULL_SCALE_GAIN: f64 = 1.0 / 16_384.0;
-    if !levels.iter().all(|level| (-256_000.0..=256_000.0).contains(level)) {
-        for level in levels {
-            *level = gain(*level);
-        }
-        return;
-    }
-    for level in levels.iter_mut() {
-        *level /= 256.0;
-    }
-    lanes::exp2(levels);
-    for level in levels {
-        *level *= FULL_SCALE_GAIN;
-    }
 }

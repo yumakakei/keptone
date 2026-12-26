@@ -178,7 +178,7 @@ def frequency_error(speed: float) -> mpmath.mpf:
     which the tests add, where it is subnormal."""
     u = ulps()
     if speed < 0:
-        return mpmath.mpf("4.86") * u
+        return mpmath.mpf("4.01") * u
     x = Fraction(speed)
     whole = math.floor(x)
     t = exact(x - whole)
@@ -186,7 +186,7 @@ def frequency_error(speed: float) -> mpmath.mpf:
         return 2 * u + advance_error(whole)
     e = max(advance_error(whole), advance_error(whole + 1))
     log = abs(mpmath.log(mpmath.mpf(increment(whole + 1)) / increment(whole), 2))
-    return u * (mpmath.mpf("4.86") + t + mpmath.mpf("1.82") * t * log) + e * (1 + 2 * t)
+    return u * (mpmath.mpf("4.01") + t + mpmath.mpf("1.4") * t * log) + e * (1 + 2 * t)
 
 
 def shape(wave: int, turns: float, held: float) -> Exact:

@@ -178,12 +178,12 @@ impl Portamento {
 /// quarter of an octave in its unit, until it reaches 0 at
 /// t* = ln(1 + d₀/q)/(4κ).
 ///
-/// Its offset at an instant is within u(|d₀ + q|(2.24|m| + 3x·e^(−x)) + |d|)
+/// Its offset at an instant is within u(|d₀ + q|(2.01|m| + 3x·e^(−x)) + |d|)
 /// of its exact value at its binary64 anchor, x = 4κt and m = e^(−x) − 1: 4κt
 /// is within 3u of itself, the product by the samples and by log₂ e, and
-/// exp2m1 within 0.62 ulp, d₀ + q within u and the fused step within u|d|;
-/// so within 4.35u(d₀ + q) at most. 4κ/fₑ is within u of itself beside κ's
-/// error, and the arrival within 5.62u of t* relatively, that u among them,
+/// exp2m1 within 0.504 ulp, d₀ + q within u and the fused step within u|d|;
+/// so within 4.12u(d₀ + q) at most. 4κ/fₑ is within u of itself beside κ's
+/// error, and the arrival within 5.02u of t* relatively, that u among them,
 /// and u more where q is 3, d₀/q's rounding, beside the rounding of its
 /// instant (`Instant::after`).
 #[derive(Debug, Clone, Copy, PartialEq)]

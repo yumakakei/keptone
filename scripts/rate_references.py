@@ -174,19 +174,19 @@ def key_pitch(key: Fraction) -> Value:
     """12-TET's pitch of a key at A4 = 440 Hz, with the bound that TwelveTet::pitch documents."""
     u = ulps()
     pitch = LOG2_A4 + exact(key - 69) / 12
-    return pitch, u * (abs(pitch) + mpmath.mpf("1.62") * abs(LOG2_A4) + abs(exact(key - 69)) / 6)
+    return pitch, u * (abs(pitch) + mpmath.mpf("1.01") * abs(LOG2_A4) + abs(exact(key - 69)) / 6)
 
 
 def detuned(detune: float, pitch: Value) -> Value:
     """The key's pitch with its detune of §2.2, with the bound of keptone-engine's error: the
-    pitch's, the detune's 18u of itself and its change with the pitch's error, and the sum's."""
+    pitch's, the detune's 17.2u of itself and its change with the pitch's error, and the sum's."""
     u = ulps()
     p, p_error = pitch
     scale = mpmath.mpf("0.0209") * (exact(detune) - 7) / 7
     delta = scale * mpmath.exp(-mpmath.mpf("0.396") * p) * p
     slope = abs(scale * mpmath.exp(-mpmath.mpf("0.396") * p) * (1 - mpmath.mpf("0.396") * p))
     total = p + delta
-    return total, p_error + 18 * u * abs(delta) + slope * p_error + u * abs(total)
+    return total, p_error + mpmath.mpf("17.2") * u * abs(delta) + slope * p_error + u * abs(total)
 
 
 def fixed_pitch(coarse: float, fine: float, detune: float) -> Value:
@@ -226,7 +226,7 @@ def wave_error(wave: int, value: mpmath.mpf, turns_error: mpmath.mpf) -> mpmath.
     if wave in (1, 2):
         return u / 2 + 2 * turns_error
     if wave == 4:
-        return mpmath.mpf("1.46") * u * abs(value) + 2 * mpmath.pi * turns_error + mpmath.mpf(2) ** -1074
+        return mpmath.mpf("1.01") * u * abs(value) + 2 * mpmath.pi * turns_error + mpmath.mpf(2) ** -1074
     return mpmath.mpf(0)
 
 

@@ -72,13 +72,13 @@ fn advance(speed: f64) -> f64 {
 /// one rounding: within 2u + e relatively. Between whole speeds n and n + 1,
 /// f = f(n)·2^(tL), t the speed's part and L the log₂ of the advances'
 /// quotient, at most log₂ 2.5, from S = 1 to 2: the quotient is within 2e + u
-/// of itself; its log₂ within 0.81 ulp, 1.62u|L|, of the log₂ of that, which
+/// of itself; its log₂ within 0.504 ulp, 1.01u|L|, of the log₂ of that, which
 /// lies within (2e + u)/ln 2 of L; t times it within u·t|L|; 2 to the exponent
 /// so found within ln 2 times the exponent's error of 2^(tL), and exp2 within
-/// 0.93 ulp, 1.86u, of that; and the advance below within e, two products
-/// within u each and F within u: within u(4.86 + t + 1.82t|L|) + e(1 + 2t)
-/// relatively. Below 0, F·11/2¹⁶ within 2u, 2^S within 1.86u and their
-/// product's rounding: within 4.86u relatively, and 2⁻¹⁰⁷⁴ absolutely where f
+/// 0.505 ulp, 1.01u, of that; and the advance below within e, two products
+/// within u each and F within u: within u(4.01 + t + 1.4t|L|) + e(1 + 2t)
+/// relatively. Below 0, F·11/2¹⁶ within 2u, 2^S within 1.01u and their
+/// product's rounding: within 4.01u relatively, and 2⁻¹⁰⁷⁴ absolutely where f
 /// is subnormal, S below −1018.
 #[must_use]
 pub fn frequency(speed: f64) -> f64 {
@@ -106,7 +106,7 @@ pub fn frequency(speed: f64) -> f64 {
 /// u, Sterbenz's lemma making it exact from there on, and the subtraction of 1
 /// only where it leaves a result below −1/2, within u/2. The saws within u/2,
 /// rounding only below φ = 1/4; the square and the held value exact; the sine
-/// within sin2pi's error, a relative 1.46u, or 0.96 ulp where it is subnormal.
+/// within sin2pi's error, a relative 1.01u, or 4u or 4·2⁻¹⁰⁷⁴ where it lies below 2⁻⁹⁰⁰.
 #[must_use]
 pub fn shape(wave: Wave, turns: f64, held: f64) -> f64 {
     match wave {

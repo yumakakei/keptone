@@ -19,10 +19,11 @@
 use core::f64::consts::{LN_2, LOG2_E, PI, TAU};
 
 use keptone_math::eft::{two_product, two_sum};
+use keptone_math::lanes::{self, Level};
 use keptone_math::panel::{self, COUNT, Ellipse, Rule, Values};
 use keptone_math::room::filled;
 use keptone_math::series::Series;
-use keptone_math::{MinMax, exp2, exp2m1, kepler, lanes, log2, sin_cos2pi};
+use keptone_math::{MinMax, exp2, exp2m1, kepler, log2, sin_cos2pi};
 
 use super::flow::Flow;
 use super::{Loop, Plan, Stage};
@@ -402,6 +403,8 @@ pub struct Nodes {
     half: f64,
     /// What the panels far from an output's instant come to in its integral, together.
     far: f64,
+    /// The processor's level of instructions, whose kernels take the sines.
+    level: Level,
 }
 
 impl Nodes {
@@ -416,6 +419,7 @@ impl Nodes {
             flow: Flow::new(operators)?,
             half,
             far: 2.0 / PI * (1.0 + LN_2 * log2(PI * half)),
+            level: Level::best(),
         })
     }
 }
@@ -943,6 +947,7 @@ impl Plan {
             outputs,
             flowing: which,
             flow,
+            level,
             ..
         } = nodes;
         let flow = flowing.then_some((&*flow, which.as_slice()));
@@ -960,7 +965,7 @@ impl Plan {
                         }
                         continue;
                     }
-                    self.chain(rule, stretch, core::slice::from_ref(k), (panel, &s), outputs);
+                    self.chain(rule, stretch, core::slice::from_ref(k), (panel, &s), (outputs, *level));
                 }
                 Stage::Feedback(stage) => {
                     let order = self.order(stage);
@@ -971,9 +976,9 @@ impl Plan {
                             flow.at_nodes(rule, k, panel, &mut outputs[k]);
                         }
                     } else if is_nothing(&stretch.feedings[stage.to].at_once) {
-                        self.chain(rule, stretch, order, (panel, &s), outputs);
+                        self.chain(rule, stretch, order, (panel, &s), (outputs, *level));
                     } else {
-                        self.closed(rule, stretch, stage, (panel, &s), outputs);
+                        self.closed(rule, stretch, stage, (panel, &s), (outputs, *level));
                     }
                 }
                 Stage::Silent(operators) => {
@@ -1000,7 +1005,7 @@ impl Plan {
         stretch: &Stretch<'_>,
         order: &[usize],
         (panel, s): ((f64, f64), &[f64; N]),
-        outputs: &mut [Values],
+        (outputs, level): (&mut [Values], Level),
     ) {
         let mut turns = [0.0; N];
         for &k in order {
@@ -1011,7 +1016,7 @@ impl Plan {
             }
             signal.turns.at_nodes(rule, panel, s, &mut turns);
             self.hear(k, outputs, &mut turns);
-            lanes::sin2pi(&mut turns);
+            lanes::sin2pi(level, &mut turns);
             scale(&mut turns, &signal.gain, s);
             for (output, value) in outputs[k].iter_mut().zip(turns) {
                 *output = value;
@@ -1036,7 +1041,7 @@ impl Plan {
         stretch: &Stretch<'_>,
         stage: &Loop,
         (panel, s): ((f64, f64), &[f64; N]),
-        outputs: &mut [Values],
+        (outputs, level): (&mut [Values], Level),
     ) {
         let order = self.order(stage);
         let mut kappas = [1.0; N];
@@ -1057,7 +1062,7 @@ impl Plan {
             }
             let magnitudes = betas.map(f64::abs);
             lanes::kepler(&mut turns, &magnitudes);
-            lanes::sin2pi(&mut turns);
+            lanes::sin2pi(level, &mut turns);
             for ((output, sine), (gain, beta)) in outputs[k].iter_mut().zip(&turns).zip(gains.iter().zip(&betas)) {
                 *output = gain * if *beta < 0.0 { -sine } else { *sine };
             }

@@ -6,70 +6,34 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The reference functions at many values at once (docs/MATH.md §0.2, §12).
+//! Functions at many values at once (docs/MATH.md §9.4, §12.1).
 //!
-//! Each is written so that no value's way depends on a branch, both sides of a choice
-//! computed and one of them taken, by the kernels of the functions of one value: the
-//! compiler then takes the values side by side in the processor's vectors, as many as
-//! they hold (docs/DESIGN.md §10.2). A value's result meets the bound that the function
-//! of one value meets, wherever it lies and whatever lies beside it. The few values at
-//! which a form would need more than its common way, which no signal of the engine's
-//! reaches but at the ends of binary64's range, take the function of one value
-//! afterwards.
+//! The sine is `mutos-math`'s, which takes a slice in batches by kernels in assembly for
+//! the [`Level`] of instructions that it is given, within the bound of [`crate::sin2pi`]. Who
+//! takes it asks for the level once, off the audio thread ([`Level::best`]).
 //!
-//! On an i7-1360P's performance core, x86-64-v3, a sine takes 1.6 ns a value where
-//! [`crate::sin2pi`] takes 3.6, a power of two 0.6 where [`crate::exp2`] takes 3.3,
-//! and a solution of Kepler's equation 30 where [`crate::kepler::solve`] takes 130
-//! (32 values at a time, the best of 7 runs of 4000 at 4.8 GHz).
+//! The solver of Kepler's equation is written so that no value's way depends on a branch,
+//! both sides of a choice computed and one of them taken: the compiler then takes the values
+//! side by side in the processor's vectors, as many as they hold (docs/DESIGN.md §10.2). A
+//! value's result meets the bound that the solver at one value meets, wherever it lies and
+//! whatever lies beside it. The few values at which it would need more than its common way
+//! take the solver at one value afterwards.
+//!
+//! On an i7-1360P's performance core, x86-64-v3, a sine takes 0.65 ns a value where
+//! [`crate::sin2pi`] takes 1.6, and a solution of Kepler's equation 26 where
+//! [`crate::kepler::solve`] takes 99 (32 values at a time, the best of 7 runs of 4000 at
+//! 4.9 GHz).
 
 use core::f64::consts::TAU;
 
 use crate::MinMax;
-use crate::exponential::{self, exp2_kernel};
 use crate::kepler::{CUSP_BELOW, ONE_RADIAN, U, cubic_starter, residual_below, residual_past, solve};
-use crate::trig::sin_cos2pi;
+
+pub use mutos_math::level::Level;
+pub use mutos_math::slices::sin2pi;
 
 /// How many values a pass takes, whose working numbers lie on the stack.
 const PASS: usize = 32;
-
-/// sin 2πx at each value, x in turns, within 1 ulp of the correctly rounded result, as
-/// [`crate::sin2pi`].
-pub fn sin2pi(values: &mut [f64]) {
-    for value in values {
-        *value = sin_cos2pi(*value).0;
-    }
-}
-
-/// 2^z at each value, within 1 ulp of the correctly rounded result, as [`crate::exp2`].
-pub fn exp2(values: &mut [f64]) {
-    let mut given = [0.0; PASS];
-    for values in values.chunks_mut(PASS) {
-        let given = &mut given[..values.len()];
-        given.copy_from_slice(values);
-        // 2^k is one factor where k lies within ±1022.
-        let mut beyond = 0_u64;
-        for value in values.iter_mut() {
-            let k = value.round_ties_even();
-            let within = k.abs() <= 1022.0;
-            *value = exp2_kernel(*value - k) * power_of_two(k);
-            beyond += u64::from(!within);
-        }
-        if beyond > 0 {
-            for (value, &z) in values.iter_mut().zip(given.iter()) {
-                *value = exponential::exp2(z);
-            }
-        }
-    }
-}
-
-/// 2^k for an integral k within ±1022: k + 1023 as the exponent's bits, the lowest of
-/// its sum with 2⁵² + 2⁵¹.
-#[inline]
-fn power_of_two(k: f64) -> f64 {
-    /// 2⁵² + 2⁵¹ + 1023.
-    const SHIFT: f64 = 6_755_399_441_056_767.0;
-    f64::from_bits((k + SHIFT).to_bits() << 52)
-}
 
 /// Kepler's equation at each phase, in turns, and its β ([`crate::kepler::solve`]):
 /// the solution in turns takes the phase's place, as many as both slices hold.

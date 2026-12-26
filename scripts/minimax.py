@@ -34,7 +34,6 @@ OUTPUT = ROOT / "crates" / "keptone-math" / "src" / "coefficients.rs"
 DESCRIPTIONS = {
     "sin_2pi": ("SIN_2PI", "sin 2 pi t on |t| <= 1/8, odd: t (c1 + c3 t^2 + ... + c15 t^14)"),
     "cos_2pi": ("COS_2PI", "cos 2 pi t - 1 on |t| <= 1/8, even: t^2 (c2 + c4 t^2 + ... + c16 t^14)"),
-    "exp2": ("EXP2", "2^r - 1 on |r| <= 1/2: r (c1 + c2 r + ... + c12 r^11)"),
     "sinc_taylor": (
         "SINC_TAYLOR",
         "sinc u - 1 on |u| < 2^-6, the Taylor polynomial: u^2 (c2 + c4 u^2 + ... + c12 u^10)",
@@ -44,11 +43,6 @@ DESCRIPTIONS = {
         "(2 pi t - sin 2 pi t)/t^3 on |t| <= 1/4, the Taylor polynomial: c0 + c2 t^2 + ... + c20 t^20",
     ),
     "pi": ("PI", "π"),
-    "log2": (
-        "LOG2",
-        "log2(1 + t)/t for 1/sqrt 2 <= 1 + t < sqrt 2, on [-0.2929, 0.41422]: c0 + c1 t + ... + c22 t^22",
-    ),
-    "exp2m1": ("EXP2M1", "(2^z - 1)/z on |z| <= 1/2: c0 + c1 z + ... + c11 z^11"),
 }
 
 # The head of the module written, which names its copyright holder and license

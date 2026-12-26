@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Keptone. The SPDX lines name its copyright holder and its
+# license, in the machine-readable form of the REUSE specification: the GNU
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
+#
+# MUTOS's settings of clippy, as this crate is MUTOS's (docs/DEPENDENCIES.md): the
+# only file of its folder that is Keptone's. Clippy takes the nearest one alone, so
+# that what Keptone's crates refuse is not asked of it.
+doc-valid-idents = ["AArch64", "SplitMix64", ".."]

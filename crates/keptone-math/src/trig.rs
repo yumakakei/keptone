@@ -6,14 +6,11 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The sine and cosine of a phase in turns (docs/MATH.md §12.1).
-//!
-//! A phase in turns reduces exactly: r = x − round(x) is exact in binary64, and
-//! so are the quarter turn q = round(4r) and the remainder t = r − q/4, with
-//! |t| ≤ 1/8 (Sterbenz's lemma for both subtractions). The octant symmetries
-//! then turn sin 2πr and cos 2πr into ± sin 2πt or ± cos 2πt, which two minimax
-//! polynomials give on |t| ≤ 1/8, their approximation errors below 2⁻⁶³
-//! ([`crate::coefficients`]).
+//! The sine and cosine of phases in turns as the solver of Kepler's equation takes them, whose
+//! residual has reduced them already (docs/MATH.md §9.4): two minimax polynomials on
+//! |t| ≤ 1/8, their approximation errors below 2⁻⁶³ ([`crate::coefficients`]), and the
+//! octants about a quarter turn and a half. The compiler takes them side by side for the many
+//! values of [`crate::lanes::kepler`].
 
 use crate::coefficients::{
     COS_2PI_2_HI, COS_2PI_2_LO, COS_2PI_4, COS_2PI_6, COS_2PI_8, COS_2PI_10, COS_2PI_12, COS_2PI_14, COS_2PI_16,
@@ -21,113 +18,14 @@ use crate::coefficients::{
 };
 use crate::eft::{fast_two_sum, two_product};
 
-/// sin 2πx, x in turns: within 0.96 ulp of sin 2πx, with a relative error below
-/// 1.46u (u = 2⁻⁵³; the two kernels below say why), and so within 1 ulp of the
-/// correctly rounded result (MATH §12.1, tested against CORE-MATH's
-/// `cr_sinpi(2x)`).
-///
-/// A zero result has the sign of x, as C23's `sinpi` gives it; ±∞ and NaN give
-/// NaN. Every finite x reduces exactly, so the error does not grow with |x|: an
-/// integer or a half-integer gives an exact zero, and |x| ≥ 2⁵² is one.
-#[must_use]
-pub fn sin2pi(x: f64) -> f64 {
-    if !x.is_finite() {
-        return f64::NAN;
-    }
-    let (quarter, t) = reduce(x);
-    let value = match quarter {
-        Quarter::Zero => sin_kernel(t),
-        Quarter::One => cos_kernel(t),
-        Quarter::Half => -sin_kernel(t),
-        Quarter::MinusOne => -cos_kernel(t),
-    };
-    if is_zero(value) { 0.0_f64.copysign(x) } else { value }
-}
-
-/// cos 2πx, x in turns: within 0.96 ulp of cos 2πx, with a relative error below
-/// 1.46u, and so within 1 ulp of the correctly rounded result (MATH §12.1,
-/// tested against CORE-MATH's `cr_cospi(2x)`).
-///
-/// A zero result is +0, as C23's `cospi` gives it; ±∞ and NaN give NaN.
-#[must_use]
-pub fn cos2pi(x: f64) -> f64 {
-    if !x.is_finite() {
-        return f64::NAN;
-    }
-    let (quarter, t) = reduce(x);
-    let value = match quarter {
-        Quarter::Zero => cos_kernel(t),
-        Quarter::One => -sin_kernel(t),
-        Quarter::Half => -cos_kernel(t),
-        Quarter::MinusOne => sin_kernel(t),
-    };
-    if is_zero(value) { 0.0 } else { value }
-}
-
-/// sin 2πx and cos 2πx, x in turns, each within 1 ulp of the correctly rounded result,
-/// as [`sin2pi`] and [`cos2pi`], from one reduction and both kernels, which the quarter
-/// turn exchanges and signs without a branch.
-#[inline]
-#[must_use]
-pub fn sin_cos2pi(x: f64) -> (f64, f64) {
-    let r = x - x.round_ties_even();
-    let q = (4.0 * r).round_ties_even();
-    let t = r - 0.25 * q;
-    let (even, odd) = (sin_kernel(t), cos_kernel(t));
-    // q is −2, −1, 0, 1 or 2 quarter turns, ±2 one half turn.
-    let turned = q.abs() > 0.5 && q.abs() < 1.5;
-    let (sine, cosine) = if turned { (odd, even) } else { (even, odd) };
-    let sine = if q < -0.5 || q > 1.5 { -sine } else { sine };
-    let cosine = if q > 0.5 || q < -1.5 { -cosine } else { cosine };
-    let sine = if sine == 0.0 { 0.0_f64.copysign(x) } else { sine };
-    // Adding 0 takes −0 to 0 and leaves every other number as it is.
-    if x.is_finite() {
-        (sine, cosine + 0.0)
-    } else {
-        (f64::NAN, f64::NAN)
-    }
-}
-
-/// The quarter turn nearest to r = x − round(x), which takes q/4 with q in
-/// {−2, …, 2}; ±1/2 are one half turn.
-enum Quarter {
-    Zero,
-    One,
-    Half,
-    MinusOne,
-}
-
-/// The exact reduction of a finite x: the quarter turn and t = r − q/4, |t| ≤ 1/8,
-/// so that 2πx = 2πt + qπ/2 modulo 2π.
-fn reduce(x: f64) -> (Quarter, f64) {
-    let r = x - x.round_ties_even();
-    let q = (4.0 * r).round_ties_even();
-    let t = r - 0.25 * q;
-    let quarter = if q > 1.5 || q < -1.5 {
-        Quarter::Half
-    } else if q > 0.5 {
-        Quarter::One
-    } else if q < -0.5 {
-        Quarter::MinusOne
-    } else {
-        Quarter::Zero
-    };
-    (quarter, t)
-}
-
-/// sin 2πx and cos 2πx for x in [1/4, 1/2], as [`sin2pi`] and [`cos2pi`] give
-/// them but for the sign of a zero: x lies about a quarter turn or about a half.
+/// sin 2πx and cos 2πx for x in [1/4, 1/2], each with a relative error below 1.46u: x lies about a
+/// quarter turn or about a half, and x less that is exact.
 #[inline]
 pub(crate) fn past_a_quarter(x: f64) -> (f64, f64) {
     let q = (4.0 * x).round_ties_even();
     let t = x - 0.25 * q;
     let (sine, cosine) = (sin_kernel(t), cos_kernel(t));
     if q < 1.5 { (cosine, -sine) } else { (-sine, -cosine) }
-}
-
-/// Whether v is +0 or −0.
-fn is_zero(v: f64) -> bool {
-    v.to_bits() << 1 == 0
 }
 
 /// sin 2πt for |t| ≤ 1/8: c₁t + t³·P(t²), the term c₁t as a double-double.
@@ -174,29 +72,4 @@ pub(crate) fn cos_kernel(t: f64) -> f64 {
     let a_lo = a_lo + COS_2PI_2_HI.mul_add(t2_lo, COS_2PI_2_LO * t2);
     let (s, s_lo) = fast_two_sum(1.0, a);
     s + (s_lo + (a_lo + fourth))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{cos2pi, sin2pi};
-
-    #[test]
-    fn exact_points() {
-        for (x, s, c) in [
-            (0.0, 0.0, 1.0),
-            (0.25, 1.0, 0.0),
-            (0.5, 0.0, -1.0),
-            (0.75, -1.0, 0.0),
-            (1.0, 0.0, 1.0),
-        ] {
-            assert_eq!(sin2pi(x).to_bits(), f64::to_bits(s), "sin2pi({x})");
-            assert_eq!(cos2pi(x).to_bits(), f64::to_bits(c), "cos2pi({x})");
-        }
-        assert_eq!(sin2pi(-0.0).to_bits(), (-0.0_f64).to_bits());
-        assert_eq!(sin2pi(-0.5).to_bits(), (-0.0_f64).to_bits());
-        assert_eq!(sin2pi(-1.0).to_bits(), (-0.0_f64).to_bits());
-        assert_eq!(cos2pi(-0.25).to_bits(), 0.0_f64.to_bits());
-        assert_eq!(sin2pi(2.0_f64.powi(60)).to_bits(), 0.0_f64.to_bits());
-        assert!(sin2pi(f64::INFINITY).is_nan() && cos2pi(f64::NAN).is_nan());
-    }
 }

@@ -38,6 +38,9 @@ const SECOND_ORDER: f64 = 1.0 + 1e-6;
 /// subnormal range.
 const SUBNORMAL: f64 = f64::from_bits(1);
 
+/// 2⁻⁹⁰⁰, below which a sine may be 4u or four of the least subnormals off.
+const TINY: f64 = f64::from_bits((1023 - 900) << 52);
+
 /// The rate F of the firmware's timer, 9.4265 MHz/(8·3165), within u.
 const TICK: f64 = 9_426_500.0 / 25_320.0;
 
@@ -165,13 +168,14 @@ fn the_frequency_the_waves_and_the_stages_within_their_bounds() {
                 shapes += 1;
                 let wave = wave(x[0]);
                 // The triangle within u, the saws within u/2, the square and
-                // the held value exact, and the sine within 1.46u, or 0.96
-                // ulp where it is subnormal.
+                // the held value exact, and the sine within 1.01u, or 4u or four
+                // of the least subnormals below 2⁻⁹⁰⁰.
                 let limit = match wave {
                     Wave::Triangle => U,
                     Wave::SawDown | Wave::SawUp => U / 2.0,
                     Wave::Square | Wave::SampleAndHold => 0.0,
-                    Wave::Sine => 1.46 * U * x[3].abs() + SUBNORMAL,
+                    Wave::Sine if x[3].abs() < TINY => (4.0 * U * x[3].abs()).at_least(4.0 * SUBNORMAL),
+                    Wave::Sine => 1.01 * U * x[3].abs(),
                 };
                 vec![(shape(wave, x[1], x[2]), x[3], x[4], limit)]
             }
@@ -276,7 +280,7 @@ fn the_lfo_runs_its_scenarios_as_the_references_do() {
                 assert_eq!(state.draws(at), bits[4], "values drawn by {n}");
                 assert_eq!(state.wave(at, Wave::SampleAndHold), x[5], "S&H at {n}");
                 for wave in &WAVES[..5] {
-                    // Each within 1.46u of itself, of 1 at the most.
+                    // Each within 1.01u of itself, of 1 at the most.
                     let apart = (state.wave(at, *wave) - shape(*wave, turns, 0.0)).abs();
                     assert!(apart <= 2.0 * f64::EPSILON, "{wave:?} at {n}");
                 }

@@ -12,7 +12,7 @@ use crate::coefficients::{
     PI_0_HI, PI_0_LO, SINC_TAYLOR_2, SINC_TAYLOR_4, SINC_TAYLOR_6, SINC_TAYLOR_8, SINC_TAYLOR_10, SINC_TAYLOR_12,
 };
 use crate::eft::two_product;
-use crate::trig::sin2pi;
+use crate::sin2pi;
 
 /// 2⁻⁶, below which sinc takes its Taylor polynomial.
 const SINC_SERIES_BELOW: f64 = 0.015_625;
@@ -20,20 +20,20 @@ const SINC_SERIES_BELOW: f64 = 0.015_625;
 /// 2⁵²: from there on every binary64 is an integer, where sinc is 0.
 const INTEGERS_FROM: f64 = 4_503_599_627_370_496.0;
 
-/// sinc u = sin(πu)/(πu), sinc 0 = 1: within 1.96 ulp of sinc u, and so within
+/// sinc u = sin(πu)/(πu), sinc 0 = 1: within 1.51 ulp of sinc u, and so within
 /// 2 ulp of the correctly rounded result (MATH §12.2, §16).
 ///
 /// For |u| < 2⁻⁶ the Taylor polynomial to degree 12, which is within 2⁻⁶⁶ of
 /// sinc there with its coefficients as they are; the result, 1 + u²P(u²) with
 /// |u²P| ≤ 4.1 · 10⁻⁴, is within 0.5 ulp + 2u · 4.1 · 10⁻⁴ ≤ 0.51 ulp. Above,
 /// sin 2π(u/2), whose argument is exact and whose relative error is below
-/// 1.46u ([`crate::sin2pi`]), divided by πu as a double-double: the quotient is
+/// 1.01u ([`crate::sin2pi`]), divided by πu as a double-double: the quotient is
 /// corrected by the remainder of the division, which the fused operation gives
 /// exactly, so that before the last addition rounds it is within a relative
-/// 1.46u and a few u² of sinc u. Error ≤ 0.5 ulp + 1.46u |sinc u| ≤ 1.96 ulp;
+/// 1.01u and a few u² of sinc u. Error ≤ 0.5 ulp + 1.01u |sinc u| ≤ 1.51 ulp;
 /// and as that relative error is below 1.5u, the result is within 2 ulp of the
 /// correctly rounded one also where the two lie on either side of a power of
-/// two. Integers give +0; ±∞ and NaN give NaN.
+/// two. Integers but 0 give 0, of either sign as [`crate::sin2pi`] does; ±∞ and NaN give NaN.
 #[must_use]
 pub fn sinc(u: f64) -> f64 {
     if !u.is_finite() {
