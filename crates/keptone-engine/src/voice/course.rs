@@ -307,14 +307,14 @@ impl State {
         let ways = context.hands().into_iter().flat_map(|hands| {
             let ways = hands.ways;
             let all = ways.part.iter().chain(ways.own).chain([ways.bend, ways.per_note]);
-            all.map(Way::end)
+            all.flat_map(Way::ends)
         });
         // A delay of the LFO that is on its way ends its stages itself as well.
         let (at, lfo) = (quantum.at(start), self.lfo(context));
         let fading = lfo.fading(at);
         let fades = [fading.rise, fading.full].into_iter().flatten();
         let fades = fades.filter(|_| lfo.delay(at, Quantum::GRAIN).1 == 0.0);
-        let instants = operators.chain(motion).chain(lfo.ends()).chain(ways).flatten();
+        let instants = operators.chain(motion).chain(ways).flatten().chain(lfo.ends());
         instants
             .map(|at| quantum.place(at))
             .chain(fades.map(|samples| Quantum::nearest(start + samples)))
@@ -1186,7 +1186,7 @@ impl Course<'_> {
     fn ways_end(&self, quantum: Quantum, (start, end): (f64, f64), context: &Context<'_>) -> f64 {
         let gains = &context.gains;
         let ways = [&self.scale.volume, gains.volume, gains.expression, gains.output];
-        let ways = ways.into_iter().filter_map(Way::end);
+        let ways = ways.into_iter().flat_map(Way::ends).flatten();
         let glide = glide(context);
         let fade = self.scale.fading.and_then(|start| start.after(glide));
         ways.chain(fade)

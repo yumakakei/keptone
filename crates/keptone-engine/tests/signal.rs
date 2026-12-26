@@ -14,11 +14,12 @@
 //! level scalings that follow the whole pitch, loops whose gain passes 1 or stays where a share
 //! of the feedback lags, notes that end by themselves or are choked, volumes, new patches while
 //! notes sound, and new values of the parameters, in the notes' own lines or along a host's, on
-//! whose way notes start, their events at any samples. Each output is the integral of the
-//! signal times the output's kernel, computed by `scripts/signal_references.py` in another way
-//! than the engine's, and lies within the bound that the script follows from the roundings of
-//! the engine's pitches and levels (`tests/data/signal.txt`), whether the host asks for the
-//! render in one block, sample by sample or in blocks of random lengths (§0.3).
+//! whose way notes start and which begin while others are in lines of their own, their events at
+//! any samples. Each output is the integral of the signal times the output's kernel, computed by
+//! `scripts/signal_references.py` in another way than the engine's, and lies within the bound that
+//! the script follows from the roundings of the engine's pitches and levels
+//! (`tests/data/signal.txt`), whether the host asks for the render in one block, sample by sample
+//! or in blocks of random lengths (§0.3).
 
 mod common;
 
@@ -299,6 +300,11 @@ fn lfos_and_glides_at_speeds_on_their_way_agree_with_the_exact_signal() {
 #[test]
 fn notes_along_a_host_s_lines_agree_with_the_exact_signal() {
     scenarios_agree("hosted");
+}
+
+#[test]
+fn notes_that_join_a_host_s_curve_agree_with_the_exact_signal() {
+    scenarios_agree("joins");
 }
 
 #[test]

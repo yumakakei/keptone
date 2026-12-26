@@ -328,10 +328,14 @@ impl Fade {
     /// does, or the rise after it once the wait's share reaches 1, or the full depth once the
     /// rise's does, a stage that rounds to no length at all being over at once.
     fn at(&self, at: Instant, clock: &Clock) -> (Stage, f64) {
-        if self.stage != Stage::Full && self.delay.end().is_some_and(|end| at < end) {
-            self.along(at, clock)
-        } else {
-            self.rested(clock).resting(at)
+        match self.delay.corner(self.start) {
+            Some(corner) if self.stage != Stage::Full => {
+                if at < corner {
+                    return self.along(at, clock);
+                }
+                Self::new(corner, self.along(corner, clock), self.delay, clock).at(at, clock)
+            }
+            _ => self.resting(at),
         }
     }
 
@@ -340,7 +344,7 @@ impl Fade {
         match self.delay.end() {
             Some(end) if self.stage != Stage::Full && end > self.start => {
                 let resting = Way::still(self.delay.target());
-                Self::new(end, self.along(end, clock), resting, clock)
+                Self::new(end, self.at(end, clock), resting, clock)
             }
             _ => *self,
         }
@@ -535,16 +539,14 @@ impl Phase {
     /// ([`Phase::along`]). Where the step reaches 2⁵³ turns, the phase stands still, binary64
     /// holding no fraction of a turn there, and so do its wraps.
     fn at(&self, at: Instant, clock: &Clock) -> (f64, u64) {
-        match self.speed.end() {
-            Some(end) if end > self.start => {
-                let there = self.along(if at < end { at } else { end }, clock);
-                if at <= end {
-                    return there;
-                }
-                Self::new(end, there, Way::still(self.speed.target()), clock).resting(at)
-            }
-            _ => self.resting(at),
+        let Some(corner) = self.speed.corner(self.start) else {
+            return self.resting(at);
+        };
+        let there = self.along(if at < corner { at } else { corner }, clock);
+        if at <= corner {
+            return there;
         }
+        Self::new(corner, there, self.speed, clock).at(at, clock)
     }
 
     /// The same where the speed rests.
@@ -759,16 +761,15 @@ impl Lfo {
     /// instant.
     #[must_use]
     pub fn passed(&self, at: Instant) -> u64 {
-        let steps = |way: &Way, start: Instant| {
-            let (_, slope) = way.course(start, 0.0);
-            floor_count((slope * at.samples_since(start)).abs())
-        };
+        let steps = |way: &Way, start: Instant| floor_count(way.moved(start, at));
         steps(&self.phase.speed, self.phase.start).saturating_add(steps(&self.fade.delay, self.fade.start))
     }
 
-    /// The instants at which its speed and its DELAY come to rest, of those that are on their way.
-    pub(crate) fn ends(&self) -> [Option<Instant>; 2] {
-        [&self.phase.speed, &self.fade.delay].map(Way::end)
+    /// The instants at which its speed and its DELAY go on otherwise or come to rest, of those that
+    /// are on their way.
+    pub(crate) fn ends(&self) -> impl Iterator<Item = Instant> {
+        let ways = [self.phase.speed, self.fade.delay];
+        ways.into_iter().flat_map(|way| way.ends()).flatten()
     }
 
     /// Whether its speed or its DELAY has yet to come to rest at an instant.

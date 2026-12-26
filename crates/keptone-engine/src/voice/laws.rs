@@ -1067,7 +1067,7 @@ mod tests {
             let corners = [fading.rise, fading.full].into_iter().flatten();
             let corners = corners.map(|samples| Quantum::nearest(span.start + samples));
             let corners = corners.filter(|_| lfo.delay(at, Quantum::GRAIN).1 == 0.0);
-            let ends = lfo.ends().into_iter().flatten().map(|at| span.quantum.place(at));
+            let ends = lfo.ends().map(|at| span.quantum.place(at));
             let end = ends.chain(corners).filter(|&place| place > span.start);
             let end = end.fold(span.end, f64::at_most);
             if end < span.end { Err(Shorter::To(end)) } else { Ok(()) }
@@ -1181,7 +1181,7 @@ mod tests {
             lfo.set_delay(Instant::at(0), to, over(glide));
             let label = format!("the fade of {lfo:?}");
             let known = |span: &Span| {
-                let ends = lfo.ends().into_iter().flatten().map(|at| span.quantum.place(at));
+                let ends = lfo.ends().map(|at| span.quantum.place(at));
                 let end = ends.filter(|&place| place > span.start).fold(span.end, f64::at_most);
                 if end < span.end { Err(Shorter::To(end)) } else { Ok(()) }
             };

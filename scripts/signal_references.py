@@ -268,79 +268,148 @@ class Pace:
     hosted: bool = False
 
 
+@dataclass(frozen=True)
+class Left:
+    """What is left of a way beside a host's line that has begun: how far it is, and the samples after which it is gone
+    in a straight line."""
+
+    apart: Real
+    samples: Real
+
+
+NONE_LEFT = Left(Real(0), Real(0))
+
+
 class Way:
-    """A number that moves in straight lines (MATH §7.1)."""
+    """A number that moves in straight lines (MATH §7.1), along a host's from where the host had it, beside which what
+    is left of its own way there goes on (MATH §0.8)."""
 
     def __init__(self, start: float) -> None:
         """One at rest."""
         self.pieces = [(-NEVER, real(start), real(start), Real(0))]
-        # Of each piece, whether a host draws it.
+        # Of each piece, whether a host draws it, and what is left beside it of the one before.
         self.hosted = [False]
+        self.left = [NONE_LEFT]
 
     def turn(self, at: Real, to: float | Fraction, pace: Pace) -> None:
         """Has it go to a number from an instant on, but where it goes there already."""
         to = real(to)
-        if self.pieces[-1][2] == to:
+        start, _, high, length = self.pieces[-1]
+        if high == to:
             return
-        self.pieces.append((Real(at), self.at(np.array([at], dtype=Real), Real(at))[0], to, pace.samples))
+        low, left = self.at(np.array([at], dtype=Real), Real(at))[0], NONE_LEFT
+        if pace.hosted:
+            drawn = self.line(Real(at)) if self.hosted[-1] else high
+            over = start + (self.left[-1].samples if self.hosted[-1] else length) - at
+            low, left = drawn, Left(low - drawn, over) if over > 0 else NONE_LEFT
+        self.pieces.append((Real(at), low, to, pace.samples))
         self.hosted.append(pace.hosted)
+        self.left.append(left)
+
+    def line(self, at: Real) -> Real:
+        """Where its last line is at an instant."""
+        start, low, high, length = self.pieces[-1]
+        return high if length == 0 or at >= start + length else low + (high - low) * ((at - start) / length)
 
     def joined(self, at: Real) -> Way:
         """What a note that starts there takes of it: a host's line as it goes on, of any other where it goes."""
         found = self.until(at)
-        return found if found.hosted[-1] else Way(found.pieces[-1][2])
+        if not found.hosted[-1]:
+            return Way(found.pieces[-1][2])
+        found.left[-1] = NONE_LEFT
+        return found
+
+    def on(self, middle: Real) -> int:
+        """The place of the piece that holds an instant."""
+        return max(place for place, piece in enumerate(self.pieces) if piece[0] <= middle)
 
     def at(self, times: Array, middle: Real) -> Array:
         """It at times on the line that holds an instant."""
-        start, low, high, length = next(piece for piece in reversed(self.pieces) if piece[0] <= middle)
+        place = self.on(middle)
+        (start, low, high, length), left = self.pieces[place], self.left[place]
         if length == 0 or middle >= start + length:
-            return np.full_like(times, high)
-        return low + (high - low) * ((times - start) / length)
+            line = np.full_like(times, high)
+        else:
+            line = low + (high - low) * ((times - start) / length)
+        if middle >= start + left.samples:
+            return line
+        return line + left.apart * (1 - (times - start) / left.samples)
+
+    def slope(self, middle: Real) -> Real:
+        """How much it moves a sample about an instant."""
+        place = self.on(middle)
+        (start, low, high, length), left = self.pieces[place], self.left[place]
+        slope = Real(0) if length == 0 or middle >= start + length else (high - low) / length
+        return slope if middle >= start + left.samples else slope - left.apart / left.samples
 
     def until(self, at: Real) -> Way:
         """It as it is up to an instant."""
         found = Way(0.0)
         found.pieces = [piece for piece in self.pieces if piece[0] <= at]
-        found.hosted = self.hosted[: len(found.pieces)]
+        found.hosted, found.left = self.hosted[: len(found.pieces)], self.left[: len(found.pieces)]
         return found
 
     def course(self, at: Real) -> tuple[Real, Real]:
         """Its value at an instant and its slope a sample from there on, on its last line."""
         start, low, high, length = self.pieces[-1]
+        slope, left = Real(0), self.left[-1]
         if length == 0 or at >= start + length:
+            value = high
+        else:
+            slope = (high - low) / length
+            value = low + slope * (at - start)
+        if at < start + left.samples:
+            slope = slope - left.apart / left.samples
+            value = value + left.apart * (1 - (at - start) / left.samples)
+        elif slope == 0:
             return high, Real(0)
-        slope = (high - low) / length
-        value = low + slope * (at - start)
         # One that lies at a whole step but for its last places is there.
         near = np.rint(value)
         return (near if abs(value - near) <= 1e-16 * max(1, abs(near)) else value), slope
 
+    def corners(self, place: int) -> list[Real]:
+        """The instants at which a piece's two parts end."""
+        (start, _, _, length), left = self.pieces[place], self.left[place]
+        return [start + samples for samples in (length, left.samples) if samples > 0]
+
     def next_step(self, at: Real) -> Real | None:
         """The next instant after one at which its last line comes to a whole step or to its end."""
-        start, low, _, length = self.pieces[-1]
-        if length == 0 or at >= start + length:
+        corners = [corner for corner in self.corners(-1) if corner > at]
+        if not corners:
             return None
         value, slope = self.course(at)
         if slope == 0:
-            return start + length
+            return min(corners)
         step = np.floor(value) + 1 if slope > 0 else np.ceil(value) - 1
-        return min(start + (step - low) / slope, start + length)
+        if self.left[-1].samples == 0:
+            start, low, _, _ = self.pieces[-1]
+            return min(start + (step - low) / slope, *corners)
+        return min(at + (step - value) / slope, *corners)
 
     def cuts(self) -> list[Real]:
         """The instants at which a line begins or ends."""
-        return [instant for start, _, _, length in self.pieces[1:] for instant in (start, start + length)]
+        return [
+            instant
+            for place, (start, _, _, length) in enumerate(self.pieces[1:], 1)
+            for instant in (start, start + length, start + self.left[place].samples)
+        ]
 
     def crossings(self, values: list[Fraction]) -> list[Real]:
         """The instants at which it passes some values."""
         found = []
-        for k, (start, low, high, length) in enumerate(self.pieces[1:], 1):
-            end = start + length
-            if k + 1 < len(self.pieces):
-                end = min(end, self.pieces[k + 1][0])
-            for value in values:
-                if length > 0 and high != low:
-                    instant = start + length * ((real(value) - low) / (high - low))
-                    if start < instant < end:
+        for place, (start, *_) in enumerate(self.pieces[1:], 1):
+            end = max([start, *self.corners(place)])
+            if place + 1 < len(self.pieces):
+                end = min(end, self.pieces[place + 1][0])
+            corners = sorted({start, end, *(corner for corner in self.corners(place) if corner < end)})
+            for first, last in itertools.pairwise(corners):
+                ends = np.array([first, last], dtype=Real)
+                low, high = self.at(ends, (first + last) / 2)
+                if low == high:
+                    continue
+                for value in values:
+                    instant = first + (last - first) * ((real(value) - low) / (high - low))
+                    if first < instant < last:
                         found.append(instant)
         return found
 
@@ -641,8 +710,7 @@ class Chase:
     def steepness(self, times: Array) -> Array:
         """How fast that goes, in steps a sample."""
         way, cell = self.voice.lines[self.name], np.array([self.middle], dtype=Real)
-        start, low, high, length = next(piece for piece in reversed(way.pieces) if piece[0] <= self.middle)
-        slope = Real(0) if length == 0 or self.middle >= start + length else (high - low) / length
+        slope = way.slope(self.middle)
         level = way.at(cell, self.middle)[0]
         if level <= 0:
             return np.zeros_like(times)
@@ -2375,6 +2443,28 @@ class Draft(Scenario):
         self.move("gain", 0.2 + drawn.share())
         self.events[-1] = (self.events[-1][0], "line gain", (drawn.whole(40, 900), *self.events[-1][2]))
 
+    def joins(self) -> None:
+        """The same three kinds, each of its own value first and then, while that is on its way, of a host's curve from
+        one point to the next; the wheel, the bend, the tunes and the gain as well, and notes that start meanwhile."""
+        getattr(self, ("numbers", "targets", "speeds")[self.number % 3])()
+        drawn = self.drawn
+        self.settings["control.glide_s"] = drawn.pick([0.005, 0.01, 0.02])
+        ends = {"wheel": (0, 1), "bend": (-1, 1), "tune": (-100, 100), "a4": (430, 450), "gain": (0.2, 1)}
+        self.events = [event for event in self.events if event[1] not in ("values", "patch", *ends)]
+        for kind in ("values", *ends):
+            at = drawn.whole(100, 700)
+            for index in range(len(self.patches)):
+                low, high = ends.get(kind, (0, 0))
+                numbers = (index,) if kind == "values" else (low + (high - low) * drawn.share(),)
+                if index == 0:
+                    self.events.append((at, kind, numbers))
+                    at += drawn.whole(0, 150)
+                    continue
+                over = drawn.whole(1, 500)
+                self.events.append((at, f"line {kind}", (over, *numbers)))
+                at += over
+        self.events += [(drawn.whole(100, 1500), "on", (drawn.whole(40, 80), 100)) for _ in range(2)]
+
     def high(self) -> None:
         """Every law that moves a voice at the highest rates, in turn, over as long a time as at the others, so that a
         sample is a small part of whatever moves and the kernel is thousands of them long."""
@@ -2417,6 +2507,8 @@ def drafts() -> list[Scenario]:
     scenarios += [Draft(others, "hosted", number) for number in range(12)]
     others = Drawn(splitmix64(SEED ^ 3))
     scenarios += [Draft(others, "high", number) for number in range(8)]
+    others = Drawn(splitmix64(SEED ^ 4))
+    scenarios += [Draft(others, "joins", number) for number in range(9)]
     for scenario in scenarios:
         del scenario.drawn
     return scenarios

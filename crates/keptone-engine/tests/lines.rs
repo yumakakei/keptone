@@ -861,6 +861,219 @@ fn a_host_s_line_takes_the_samples_that_the_host_says() {
     }
 }
 
+/// An event that gives something a position, or its numbers those of the patch of an index.
+type Given = fn(f64, usize) -> Kind;
+
+/// What is left of a note's own way and the host's line beside it may take a number against each other, so that it
+/// stands still for as long as both are there: from the end of the first on it goes with the other.
+#[test]
+fn a_number_that_two_ways_hold_goes_on_once_one_is_over() {
+    // From 80 a jump to 90, over 480 samples, and from its instant on a line of the host's down to 70 over 960; and
+    // A4 so from 440 Hz by 450 Hz to 430 Hz.
+    let level = |value: f64| {
+        let mut part = Part::initial(true);
+        let parameter = PartParameter::of_name("voice.op1.output_level").expect("a parameter");
+        assert!(part.set_value(parameter, value));
+        part
+    };
+    let values = |index| Kind::Values { part: 0, index };
+    let held = [
+        (0, on(57), None),
+        (1000, values(0), None),
+        (1000, values(1), Some(960.0)),
+        (2500, Kind::A4 { hz: 450.0 }, None),
+        (2500, Kind::A4 { hz: 430.0 }, Some(960.0)),
+    ];
+    let later = [
+        (0, on(57), None),
+        (1480, values(1), Some(480.0)),
+        (2980, Kind::A4 { hz: 430.0 }, Some(480.0)),
+    ];
+    let [held, later, still] = [&held[..], &later[..], &held[..1]].map(|events| {
+        let mut engine = engine(&seconds(0.01, 0.01), &level(80.0));
+        let mut patches = [90.0, 70.0].map(|value| CompiledPart::new(&level(value), engine.configuration()));
+        render_over(&mut engine, &mut patches, events, 6000)
+    });
+    assert_alike(&held, &later, "two ways against each other");
+    assert!(later.iter().zip(&still).any(|(a, b)| (a - b).abs() > 0.1));
+}
+
+/// A host's curve is one, however the host cuts it into lines, also where it begins with a jump whose way the
+/// sounding notes have not come to the end of: whatever goes along such lines, the output is the same.
+#[test]
+fn a_host_s_curve_is_the_same_however_it_is_cut() {
+    // A jump of its own at the first, and from there on, the glide of 10 ms still under way, a rise, a fall and
+    // a hold.
+    let points = [(3000_u32, 0.7), (3900, 1.0), (4400, 0.25), (5300, 0.25)];
+    let real = |sample: u32| f64::from(sample);
+    let along = |sample: u32| {
+        let after = points
+            .iter()
+            .position(|&(at, _)| at >= sample)
+            .expect("a point after it");
+        if after == 0 {
+            return points[0].1;
+        }
+        let ((from, low), (to, high)) = (points[after - 1], points[after]);
+        (real(sample - from) / real(to - from)).mul_add(high - low, low)
+    };
+    let kinds: [(&str, Given); 9] = [
+        ("numbers", |_, index| Kind::Values { part: 0, index }),
+        // With nothing else that would have the voice look at the instants at which these go on otherwise.
+        ("the LFO's and the glide's times", |_, index| Kind::Values {
+            part: 0,
+            index,
+        }),
+        ("a wheel", |position, _| Kind::Controller {
+            to: To::Part(0),
+            controller: Controller::Foot,
+            position,
+        }),
+        ("a bend", |position, _| Kind::Bend {
+            to: To::Part(0),
+            position,
+        }),
+        ("a volume", |position, _| Kind::PartVolume {
+            to: To::Part(0),
+            position,
+        }),
+        ("an expression", |position, _| Kind::Expression {
+            to: To::Part(0),
+            position,
+        }),
+        ("A4", |position, _| Kind::A4 {
+            hz: position.mul_add(30.0, 430.0),
+        }),
+        ("a master tune", |position, _| Kind::MasterTune {
+            cents: position.mul_add(200.0, -100.0),
+        }),
+        ("a gain", |position, _| Kind::Gain { gain: position }),
+    ];
+    for seed in 0..if cfg!(debug_assertions) { 2 } else { 8 } {
+        let mut random = Random(8300 + seed);
+        let mut from = drawn_part(&mut random);
+        swing(&mut from);
+        let (to, moved) = renewed(&mut random, &from, sounds, |random, _| random.one_in(2));
+        let (paced, _) = renewed(&mut random, &from, times, |_, _| true);
+        let there = |to: &Part, share: f64| {
+            let mut part = from.clone();
+            for parameter in PartParameter::all().filter(|&parameter| sounds(parameter)) {
+                if let (Some(a), Some(b)) = (from.value(parameter), to.value(parameter))
+                    && a.to_bits() != b.to_bits()
+                {
+                    assert!(part.set_value(parameter, (b - a).mul_add(share, a)));
+                }
+            }
+            part
+        };
+        let whole: Vec<u32> = points.iter().map(|&(at, _)| at).collect();
+        let mut cut = whole.clone();
+        cut.extend([3001, 3064, 3128, 3479, 3480, 3481]);
+        cut.extend((0..20).map(|_| 3000 + u32::try_from(random.below(2300)).expect("a sample")));
+        cut.sort_unstable();
+        cut.dedup();
+        for (label, kind) in kinds {
+            let to = if label.ends_with("times") { &paced } else { &to };
+            let [one, other] = [&whole, &cut].map(|cuts| {
+                let mut engine = engine(&seconds(0.01, 0.01), &from);
+                let mut patches: Vec<CompiledPart> = cuts
+                    .iter()
+                    .map(|&at| CompiledPart::new(&there(to, along(at)), engine.configuration()))
+                    .collect();
+                // One of the notes starts while the jump is under way for the others and for the LFO.
+                let mut events = vec![(0, on(57), None), (3000, on(64), None)];
+                events.extend([(3200, on(71), None), (3700, on(50), None)]);
+                events.push((3000, kind(along(3000), 0), None));
+                for (index, pair) in (1..).zip(cuts.windows(2)) {
+                    let over = real(pair[1] - pair[0]);
+                    events.push((u64::from(pair[0]), kind(along(pair[1]), index), Some(over)));
+                }
+                events.sort_by_key(|&(at, ..)| at);
+                render_over(&mut engine, &mut patches, &events, 7000)
+            });
+            assert_alike(&one, &other, &format!("{label}, seed {seed}: {moved:?}"));
+        }
+    }
+}
+
+/// An LFO's fade begins and ends where DELAY has it once that rests, which a jump and a shorter line of the host's
+/// after it have moved: however the line is cut.
+#[test]
+fn a_fade_goes_on_from_where_two_ways_leave_the_delay() {
+    let delayed = |delay: f64| {
+        let mut part = Part::initial(true);
+        swing(&mut part);
+        assert!(part.set_value(PartParameter::of_name("voice.lfo.delay").expect("a parameter"), delay));
+        part
+    };
+    let renders = [&[1000_u32, 1300][..], &[1000, 1100, 1290, 1300]].map(|cuts| {
+        let mut engine = engine(&seconds(0.01, 0.01), &delayed(10.0));
+        // From 14, to which it jumps at the first, to 18.
+        let there = |at: u32| delayed(f64::from(at - 1000).mul_add(4.0 / 300.0, 14.0));
+        let mut patches: Vec<CompiledPart> = cuts
+            .iter()
+            .map(|&at| CompiledPart::new(&there(at), engine.configuration()))
+            .collect();
+        let mut events = vec![(0, on(57), None), (1000, Kind::Values { part: 0, index: 0 }, None)];
+        events.extend((1..).zip(cuts.windows(2)).map(|(index, pair)| {
+            let over = f64::from(pair[1] - pair[0]);
+            (u64::from(pair[0]), Kind::Values { part: 0, index }, Some(over))
+        }));
+        // Through the wait and the rise, with the pitch every sixteen samples.
+        let mut out = render_over(&mut engine, &mut patches, &events, 1500);
+        let mut heard = Vec::new();
+        for sample in (1516..9000).step_by(16) {
+            out.extend(render_over(&mut engine, &mut patches, &[], sample));
+            heard.push(numbers(&engine)[0].0);
+        }
+        (out, heard)
+    });
+    let [(first, heard), (second, others)] = &renders;
+    assert_alike(first, second, "a fade");
+    assert_alike(heard, others, "a fade's pitches");
+    // The vibrato is not there while the fade waits, and is at the end.
+    let moves = |n: usize| (heard[n] - heard[0]).abs();
+    assert!(moves(50) < 1e-12 && (400..460).any(|n| moves(n) > 1e-2));
+}
+
+/// A note that starts while the LFO follows a jump of its speed and a line of the host's beside that takes the LFO's laws
+/// apart where the first of the two ends, of which nothing else that the note has tells it: an event that changes
+/// nothing there, at which its stretches end in any case, makes no difference.
+#[test]
+fn a_note_that_starts_on_the_lfo_s_way_goes_on_where_that_turns() {
+    let hastened = |speed: f64| {
+        let mut part = Part::initial(true);
+        swing(&mut part);
+        for (name, value) in [("voice.lfo.speed", speed), ("voice.lfo.delay", 0.0)] {
+            assert!(part.set_value(PartParameter::of_name(name).expect("a parameter"), value));
+        }
+        part
+    };
+    let renders = [false, true].map(|told| {
+        let mut engine = engine(&seconds(0.01, 0.01), &hastened(20.0));
+        let mut patches = [90.0, 50.0].map(|speed| CompiledPart::new(&hastened(speed), engine.configuration()));
+        // Beside a note that sounds, without which the LFO would have its speeds at once.
+        let mut events = vec![
+            (0, on(45), None),
+            (1000, Kind::Values { part: 0, index: 0 }, None),
+            (1000, Kind::Values { part: 0, index: 1 }, Some(700.0)),
+            (1100, on(57), None),
+        ];
+        if told {
+            let still = Kind::Bend {
+                to: To::Part(0),
+                position: 0.0,
+            };
+            events.push((1480, still, None));
+        }
+        render_over(&mut engine, &mut patches, &events, 6000)
+    });
+    // The LFO itself comes out of the stretch where it is, so that the pitch alone is another over a few samples.
+    let apart = renders[0].iter().zip(&renders[1]).map(|(a, b)| (a - b).abs());
+    let apart = apart.fold(0.0, f64::at_least);
+    assert!(apart <= 1e-12, "{apart:e}");
+}
+
 /// The tunes along a host's lines, which a note finds on their way at its start, each on its scale: A4 in hertz
 /// and the master tune in cents.
 #[test]

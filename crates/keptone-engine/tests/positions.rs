@@ -9,8 +9,12 @@
 //! The controllers' positions on their way (docs/MATH.md §7.1): what they give a voice at an
 //! instant, the depths of MATH §7.1 and the keys that the bend and the per-note pitch add to the
 //! note, against the exact values of `scripts/positions_references.py` within the bounds that
-//! it follows from the documented ones; and a way's turns.
+//! it follows from the documented ones; a way's turns; and that it is the same however a host cuts
+//! its curve into lines.
 
+mod common;
+
+use common::Random;
 use keptone_engine::compile::{CompiledController, CompiledFunction};
 use keptone_engine::control::Limited;
 use keptone_engine::positions::{Depths, Hands, Pace, Way, Ways};
@@ -174,16 +178,141 @@ fn a_note_joins_a_host_s_line_alone() {
     let mut way = Way::still(1.0);
     way.turn(at(0), 3.0, over(8.0));
     assert_eq!(way.joined(), Way::still(3.0));
-    way.turn(at(4), 6.0, Pace::hosted(16.0));
-    assert_eq!(way.joined(), way);
-    let own = way.ending(6.5);
-    assert_eq!([4, 12, 20, 21].map(|n| way.at(at(n))), [2.0, 4.0, 6.0, 6.0]);
-    assert_eq!([4, 12, 20, 21].map(|n| own.at(at(n))), [2.5, 4.5, 6.5, 6.5]);
+    way.turn(at(4), 7.0, Pace::hosted(16.0));
+    let joined = way.joined();
+    let own = joined.ending(7.5);
+    assert_eq!([4, 6, 12, 20, 21].map(|n| joined.at(at(n))), [3.0, 3.5, 5.0, 7.0, 7.0]);
+    assert_eq!([4, 6, 12, 20, 21].map(|n| own.at(at(n))), [3.5, 4.0, 5.5, 7.5, 7.5]);
+    // The line itself comes to it once the way before is over.
+    assert_eq!([4, 6, 8, 12, 20].map(|n| way.at(at(n))), [2.0, 3.0, 4.0, 5.0, 7.0]);
     // What is no number of samples has the line there at once.
     for none in [0.0, -1.0, f64::NAN, f64::NEG_INFINITY] {
         let mut way = Way::still(1.0);
         way.turn(at(0), 3.0, Pace::hosted(none));
         assert_eq!((way.at(at(0)), way.end()), (3.0, None), "{none}");
+    }
+}
+
+/// A host's line begins where the host had the number, beside what is left of a way to there.
+#[test]
+fn a_host_s_line_goes_on_from_the_host_s_own_value() {
+    let at = |sample| Instant::at(sample);
+    let half = |sample| Instant::new(sample, 0.5).expect("an instant");
+    let mut way = Way::still(0.0);
+    way.turn(at(0), 8.0, over(16.0));
+    way.turn(at(4), 4.0, Pace::hosted(8.0));
+    // 8 falls to 4 over the samples 4 to 12; what is left of the 6 below it at sample 4 goes until 16.
+    let line = [8.0, 7.0, 6.0, 5.0, 4.0, 4.0, 4.0];
+    let left = [6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0];
+    for (n, (line, left)) in (0..).zip(line.into_iter().zip(left)) {
+        assert_eq!(way.at(at(4 + 2 * n)), line - left, "{n}");
+    }
+    assert_eq!(way.at(half(5)), 7.25 - 5.25);
+    assert_eq!(way.ends(), [Some(at(12)), Some(at(16))]);
+    assert_eq!((way.end(), way.target()), (Some(at(16)), 4.0));
+    let corners = [0, 4, 12, 16].map(|n| way.corner(at(n)));
+    assert_eq!(corners, [Some(at(12)), Some(at(12)), Some(at(16)), None]);
+    // Its slope on either side of each: the two of its parts, one of them, and none.
+    assert_eq!(way.course(at(4), 1.0), (2.0, 0.0));
+    assert_eq!(way.course(at(10), 1.9), (2.0, 0.0));
+    assert_eq!(way.course(at(12), 0.0), (2.0, 0.5));
+    assert_eq!(way.course(at(12), 3.9), (2.0, 0.5));
+    assert_eq!(way.course(at(12), 4.0), (4.0, 0.0));
+    let goes = [(4, 1.0), (15, 0.9), (15, 1.0), (16, 0.0)].map(|(n, middle)| way.goes(at(n), middle));
+    assert_eq!(goes, [true, true, false, false]);
+    assert_eq!([4, 12, 15, 16].map(|n| way.moves(at(n))), [true, true, true, false]);
+    // The two against each other: 4 and 4 over the first 8 samples, and 2 over the rest.
+    assert_eq!([12, 16].map(|n| way.moved(at(4), at(n))), [8.0, 10.0]);
+    // A line that ends later than that is the last to end.
+    let mut longer = Way::still(0.0);
+    longer.turn(at(0), 8.0, over(16.0));
+    longer.turn(at(4), 4.0, Pace::hosted(20.0));
+    assert_eq!(longer.ends(), [Some(at(24)), Some(at(16))]);
+    assert_eq!((longer.end(), longer.corner(at(4))), (Some(at(24)), Some(at(16))));
+    // Another line of the host's goes on from where this one has the number, beside the same.
+    let mut next = way;
+    next.turn(at(8), 0.0, Pace::hosted(4.0));
+    assert_eq!([8, 10, 12, 14, 16].map(|n| next.at(at(n))), [2.0, 0.0, -2.0, -1.0, 0.0]);
+    // One that is there at once is so beside it as well.
+    let mut sudden = way;
+    sudden.turn(at(8), 0.0, Pace::hosted(0.0));
+    assert_eq!([8, 12, 16].map(|n| sudden.at(at(n))), [-4.0, -2.0, 0.0]);
+    assert_eq!(sudden.ends(), [None, Some(at(16))]);
+    assert_eq!((sudden.end(), sudden.goes(at(12), 0.0)), (Some(at(16)), true));
+    // A value of its own ends both, from where the number is.
+    let mut own = way;
+    own.turn(at(8), 10.0, over(8.0));
+    assert_eq!([8, 12, 16].map(|n| own.at(at(n))), [2.0, 6.0, 10.0]);
+    assert_eq!(own.ends(), [Some(at(16)), None]);
+    // After all of it has come to rest nothing is left.
+    let mut rested = way;
+    rested.turn(at(16), 6.0, Pace::hosted(4.0));
+    assert_eq!((rested.at(at(18)), rested.ends()), (5.0, [Some(at(20)), None]));
+}
+
+/// However a host cuts its curve into lines, the number goes the same way.
+#[test]
+fn a_curve_cut_into_lines_is_one_way() {
+    let mut random = Random(0x7761_7973);
+    let mut worst: f64 = 0.0;
+    for seed in 0..400 {
+        let mut drawn =
+            |least: u32, most: u32| least + u32::try_from(random.below(u64::from(most - least))).expect("few");
+        // A jump of its own, the curve's points from within its way on, and the same with others between.
+        let (jump, glide) = (f64::from(drawn(0, 1000)) / 1000.0, f64::from(drawn(100, 600)));
+        let mut points = vec![(u64::from(drawn(0, 700)), jump)];
+        for _ in 0..4 {
+            let (last, _) = points[points.len() - 1];
+            points.push((last + u64::from(drawn(1, 400)), f64::from(drawn(0, 1000)) / 1000.0));
+        }
+        let real = |sample: u64| f64::from(u32::try_from(sample).expect("a short curve"));
+        let along = |sample: u64| {
+            let after = points
+                .iter()
+                .position(|&(at, _)| at >= sample)
+                .expect("a point after it");
+            if after == 0 {
+                return points[0].1;
+            }
+            let ((from, low), (to, high)) = (points[after - 1], points[after]);
+            (real(sample - from) / real(to - from)).mul_add(high - low, low)
+        };
+        let (first, last) = (points[0].0, points[4].0);
+        let mut cuts: Vec<u64> = points.iter().map(|&(at, _)| at).collect();
+        cuts.extend(
+            (0..12)
+                .map(|_| u64::from(drawn(0, 1700)))
+                .filter(|cut| (first..last).contains(cut)),
+        );
+        cuts.sort_unstable();
+        cuts.dedup();
+        let whole: Vec<u64> = points.iter().map(|&(at, _)| at).collect();
+        let [whole, cut] = [whole, cuts].map(|cuts| {
+            let mut way = Way::still(0.3);
+            way.turn(Instant::at(0), jump, over(glide));
+            let mut ways = vec![(0, way)];
+            for pair in cuts.windows(2) {
+                way.turn(
+                    Instant::at(pair[0]),
+                    along(pair[1]),
+                    Pace::hosted(real(pair[1] - pair[0])),
+                );
+                ways.push((pair[0], way));
+            }
+            ways
+        });
+        for sample in 0..last + 700 {
+            let there = |ways: &[(u64, Way)]| {
+                let (_, way) = ways.iter().rfind(|(from, _)| *from <= sample).expect("a way");
+                way.at(Instant::at(sample))
+            };
+            let line = if sample < first { jump } else { along(sample.min(last)) };
+            let left = (0.3 - jump) * (1.0 - real(sample) / glide).at_least(0.0);
+            for given in [there(&whole), there(&cut)] {
+                worst = worst.at_least((given - (line + left)).abs());
+            }
+        }
+        assert!(worst < 1e-15, "curve {seed}: {worst:e}");
     }
 }
 

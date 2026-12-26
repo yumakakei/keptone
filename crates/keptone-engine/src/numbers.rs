@@ -457,6 +457,8 @@ impl Lines {
         slopes.moved.fill(Moved::default());
         paths.0.retain(|(place, way)| {
             let (value, slope) = way.course(at, Quantum::GRAIN);
+            // The two parts of a way may move against each other.
+            let goes = way.goes(at, Quantum::GRAIN);
             let (k, n) = (place / operator::COUNT, place % operator::COUNT);
             if let Some(operator) = patch.operators.get_mut(k) {
                 operator.set_number(n, value, configuration.fixed_detune);
@@ -473,9 +475,9 @@ impl Lines {
                 slopes.voice[n] = slope;
                 slopes.moved[count].0 |= 1 << n;
             }
-            slope != 0.0
+            goes
         });
-        let drifts = slopes.voice[voice::A4] != 0.0;
+        let drifts = paths.find(count * operator::COUNT + voice::A4).is_some();
         *tuning = drifts.then(|| part.tuning.with_a4(others[2]));
     }
 
@@ -483,7 +485,7 @@ impl Lines {
     /// another at the latest.
     #[must_use]
     pub fn end(&self, quantum: Quantum, (start, until): (f64, f64)) -> f64 {
-        let ends = self.paths.0.iter().filter_map(|(_, way)| way.end());
+        let ends = self.paths.0.iter().flat_map(|(_, way)| way.ends()).flatten();
         ends.map(|end| quantum.place(end))
             .filter(|&place| place > start)
             .fold(until, f64::at_most)

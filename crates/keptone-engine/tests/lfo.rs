@@ -385,6 +385,12 @@ fn an_lfo_stands_still_over_more_steps_than_it_may_follow() {
         (0.0, 0)
     );
     assert_eq!(beyond.passed(Instant::at(100)), 1100);
+    // Of a way of its own and a host's line beside it both count, though they take the speed up and back: it passes
+    // the steps from 0 to 500 and those from there to 0.
+    let mut turning = lfo(48_000.0, 0.0, 7, 0);
+    turning.set_speed(Instant::at(0), 1000.0, over(8.0));
+    turning.set_speed(Instant::at(0), 0.0, Pace::hosted(16.0));
+    assert_eq!(turning.passed(Instant::at(16)), 2000);
     assert!(beyond.turns(Instant::at(101)) > 0.0 && beyond.wave(Instant::at(101), Wave::Sine).is_finite());
 }
 
@@ -445,6 +451,29 @@ fn a_voice_s_own_lfo_goes_along_a_host_s_lines() {
             fading += u32::from(a > 0.0 && a < 1.0);
         }
         assert!(fading > 0, "never fades");
+    }
+}
+
+/// What a fade says at an instant of where its stages end is where they do, though its DELAY has come to rest by two ways
+/// at once, a jump's and that of a host's line after it, of which either is over first.
+#[test]
+fn a_fade_that_rests_after_two_ways_says_where_its_stages_end() {
+    for line in [300.0, 476.0, 700.0] {
+        let mut lfo = Lfo::new(Instant::at(0), (60.0, 5.0), clock(48_000.0), 1, 0);
+        lfo.key_on(Instant::at(0), true);
+        lfo.set_delay(Instant::at(100), 14.0, over(480.0));
+        lfo.set_delay(Instant::at(100), 18.0, Pace::hosted(line));
+        let from = Instant::at(900);
+        let says = lfo.fading(from);
+        let (rise, full) = (says.rise.expect("it waits"), says.full.expect("it waits"));
+        let at = |samples: f64| lfo.fade(from.after(samples).expect("an instant"));
+        assert!(says.depth.to_bits() == 0 && (full - rise - says.length).abs() < 1e-9);
+        assert!(
+            at(rise - 1e-6).to_bits() == 0 && at(rise + 1e-6) > 0.0,
+            "{line}: {rise}"
+        );
+        assert!((at(rise.midpoint(full)) - 0.5).abs() < 1e-12, "{line}: {rise}, {full}");
+        assert!(at(full - 1e-6) < 1.0 && at(full + 1e-6).to_bits() == 1.0_f64.to_bits());
     }
 }
 
