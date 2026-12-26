@@ -23,8 +23,24 @@ use keptone_model::system::{Block, ProgramSelect};
 
 use crate::simulator::{Block as Rendered, Event, Format, Role, Simulator, header};
 
-/// The most samples that an input renders.
-const MOST: u32 = 4096;
+/// The most work that an input may ask for, in samples rendered: a call that renders none takes as
+/// long as some of them, which [`price`] says, so that no input of any length keeps a target for
+/// longer than a few seconds.
+const MOST: u32 = 8192;
+
+/// What a call costs beside the samples that it renders, in samples, by the time that both take under
+/// the address sanitizer.
+const fn price(call: u8) -> u32 {
+    match call {
+        // Every parameter's description and value, twice.
+        0xd1 => 800,
+        // An engine prepared.
+        0xd3 => 600,
+        // A state written, read and loaded.
+        0xe0..=0xef => 20,
+        _ => 10,
+    }
+}
 
 /// Asserts that a block is one that a host can take: rendered, every sample a number, and what the
 /// plugin sent in the order of its samples.
@@ -226,8 +242,13 @@ fn named(id: u32) -> Option<Parameter> {
 /// Whether the host is told to hide a parameter, which nothing has then: one of a supplement's, of a
 /// part whose patch has none.
 fn is_hidden(host: &Simulator, id: u32) -> bool {
-    let hidden = |info: abi::ParamInfo| info.id == id && info.flags & abi::PARAM_IS_HIDDEN != 0;
-    (0..host.count()).any(|place| host.info(place).is_some_and(hidden))
+    // Its place among the parameters, whose descriptions take long, all of them.
+    let is_it = |place: &u32| {
+        let place = usize::try_from(*place).expect("a place");
+        named(id).is_some_and(|parameter| Parameter::at(place, u16::MAX) == Some(parameter))
+    };
+    let info = (0..host.count()).find(is_it).and_then(|place| host.info(place));
+    info.is_some_and(|info| info.flags & abi::PARAM_IS_HIDDEN != 0)
 }
 
 /// Saves the plugin's state and loads it, which changes nothing that the host sees.
@@ -275,9 +296,10 @@ pub fn drive(input: &[u8]) {
     let mut active = host.activate(48_000.0);
     assert!(active);
     host.channels = channels(&state);
-    let (mut rendered, mut foreign) = (0, false);
-    while !bytes.0.is_empty() && rendered < MOST {
+    let (mut spent, mut foreign) = (0, false);
+    while !bytes.0.is_empty() && spent < MOST {
         let call = bytes.byte();
+        spent += price(call);
         match call {
             0..=0xbf if active => {
                 let samples = u32::from(bytes.byte());
@@ -291,7 +313,7 @@ pub fn drive(input: &[u8]) {
                     assert_eq!(asleep.status, abi::PROCESS_SLEEP);
                     assert!(asleep.channels.iter().flatten().all(|&sample| sample == 0.0));
                 }
-                rendered += samples;
+                spent += samples;
             }
             0xc0..=0xcf => {
                 let role = if active { Role::Audio } else { Role::Main };
