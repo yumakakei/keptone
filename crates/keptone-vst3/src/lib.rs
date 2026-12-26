@@ -14,6 +14,35 @@
 //! (docs/DESIGN.md §7). Its unsafe code is the foreign-function interface, each block one operation
 //! with the reason it is sound.
 //!
-//! - [`abi`]: the declarations.
+//! - [`abi`]: the declarations;
+//! - [`factory`]: what a host looks for in the library, the factory of its one class, whose
+//!   identifier is [`CLASS`];
+//! - the plugin's one object with its interfaces, the parameters that a host sees and their units,
+//!   what it gives with a block and what it is given, and the host as the plugin calls it, which are
+//!   the crate's own.
+//!
+//! What a host says is put to `keptone-host`, which knows no format, and what that says to a host is
+//! said in VST3's terms.
+//!
+//! The functions of the audio thread are marked as such for LLVM's sanitizer of real-time contexts, by
+//! an attribute of rustc's that is unstable, which the build for it alone has (`ci/sanitizers.sh`,
+//! docs/DESIGN.md §9.2).
+#![cfg_attr(keptone_rtsan, feature(sanitize))]
 
 pub mod abi;
+mod changes;
+mod component;
+mod controller;
+mod entry;
+mod events;
+mod host;
+mod instance;
+mod mapping;
+mod output;
+mod parameters;
+mod processor;
+mod stream;
+mod text;
+mod units;
+
+pub use entry::{CLASS, factory};

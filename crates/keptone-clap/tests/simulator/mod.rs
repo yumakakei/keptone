@@ -8,13 +8,8 @@
 
 //! A host that drives the plugin through CLAP's binary interface (docs/DESIGN.md §9.2): from the
 //! library's entry to the instance's tables, with a host's functions that note what they are
-//! called for, events in lists of the interface's own, and buffers of 32 bits and of 64.
-//!
-//! The test's allocator passes every call on to the system's, and ends the process where one
-//! comes from the audio thread, whose calls the host makes inside [`audio`]. Where the tests are
-//! built for LLVM's sanitizer of real-time contexts (`ci/sanitizers.sh`), that watches the
-//! plugin's functions of the audio thread beside it. The host's own functions are outside both,
-//! but in a canary ([`clumsily`]).
+//! called for, events in lists of the interface's own, and buffers of 32 bits and of 64. The audio
+//! thread is watched as `watch` has it.
 
 #![allow(
     dead_code,
@@ -22,188 +17,20 @@
     reason = "each of the tests drives the plugin with some of it"
 )]
 
-use core::cell::{Cell, RefCell, UnsafeCell};
+use core::cell::{RefCell, UnsafeCell};
 use core::ffi::{CStr, c_char, c_void};
 use core::hint::black_box;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::backtrace::Backtrace;
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::ffi::CString;
 use std::sync::Mutex;
 
 use keptone_clap::{abi, clap_entry};
 
-/// Which of the interface's threads a thread is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Main,
-    Audio,
-    /// Neither of the two.
-    Other,
-}
+#[path = "../watch/mod.rs"]
+mod watch;
 
-thread_local! {
-    /// The thread's role, that of the main one but inside [`audio`].
-    static ROLE: Cell<Role> = const { Cell::new(Role::Main) };
-    /// Whether it is in the plugin's hands as the audio thread, and may not allocate.
-    static WATCHED: Cell<bool> = const { Cell::new(false) };
-    /// Whether the host allocates as it is asked how many events there are ([`clumsily`]).
-    static CLUMSY: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The system's allocator, but for the audio thread, which may not call it; it counts the bytes
-/// that the process has.
-struct Watch;
-
-/// How many bytes the process has of it.
-static HELD: AtomicUsize = AtomicUsize::new(0);
-
-/// The bytes that the process has allocated and not freed.
-pub fn held() -> usize {
-    HELD.load(Ordering::Relaxed)
-}
-
-/// The most bytes that one allocation may have, more than any test needs: what a plugin asks for
-/// beyond them it is not given, whatever the system would do.
-pub const MOST: usize = 1 << 32;
-
-static ASKED: AtomicUsize = AtomicUsize::new(0);
-
-/// The bytes of the largest allocation that the process has asked for, given or not.
-pub fn largest() -> usize {
-    ASKED.load(Ordering::Relaxed)
-}
-
-/// Counts an allocation in the place of another, of no bytes where there was none; false where it
-/// is more than [`MOST`].
-fn counted_in(bytes: usize, freed: usize) -> bool {
-    ASKED.fetch_max(bytes, Ordering::Relaxed);
-    if bytes > MOST {
-        return false;
-    }
-    HELD.fetch_add(bytes, Ordering::Relaxed);
-    HELD.fetch_sub(freed, Ordering::Relaxed);
-    true
-}
-
-#[global_allocator]
-static ALLOCATOR: Watch = Watch;
-
-/// Ends the process, and says where, if the thread may not call an allocator; but leaves the
-/// canary to the sanitizer, where the tests are built for it.
-fn watch(call: &str) {
-    if CLUMSY.get() && cfg!(keptone_rtsan) {
-        return;
-    }
-    if WATCHED.replace(false) {
-        let trace = Backtrace::force_capture();
-        eprintln!("the audio thread {call}:\n{trace}");
-        std::process::abort();
-    }
-}
-
-// SAFETY: every call is the system allocator's, with the arguments that it was given, or gives
-// no memory.
-unsafe impl GlobalAlloc for Watch {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        watch("allocates");
-        if !counted_in(layout.size(), 0) {
-            return ptr::null_mut();
-        }
-        // SAFETY: the caller's.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
-        watch("frees");
-        HELD.fetch_sub(layout.size(), Ordering::Relaxed);
-        // SAFETY: the caller's.
-        unsafe { System.dealloc(memory, layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        watch("allocates");
-        if !counted_in(layout.size(), 0) {
-            return ptr::null_mut();
-        }
-        // SAFETY: the caller's.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        watch("allocates");
-        if !counted_in(size, layout.size()) {
-            return ptr::null_mut();
-        }
-        // SAFETY: the caller's.
-        unsafe { System.realloc(memory, layout, size) }
-    }
-}
-
-/// Calls the plugin as the audio thread, which may not allocate while it is in it.
-pub fn audio<R>(call: impl FnOnce() -> R) -> R {
-    let role = ROLE.replace(Role::Audio);
-    WATCHED.set(true);
-    let result = call();
-    WATCHED.set(false);
-    ROLE.set(role);
-    result
-}
-
-/// Calls the plugin as a thread that is neither the main one nor the audio thread.
-pub fn elsewhere<R>(call: impl FnOnce() -> R) -> R {
-    let role = ROLE.replace(Role::Other);
-    let result = call();
-    ROLE.set(role);
-    result
-}
-
-/// Has the host allocate inside the plugin's functions, as it is asked how many events there are:
-/// what the watchers of the audio thread are to find.
-pub fn clumsily<R>(call: impl FnOnce() -> R) -> R {
-    CLUMSY.set(true);
-    let result = call();
-    CLUMSY.set(false);
-    result
-}
-
-/// The sanitizer's switch for a thread, as its runtime has it (`rtsan_interface.h`).
-#[cfg(keptone_rtsan)]
-mod sanitizer {
-    unsafe extern "C" {
-        #[link_name = "__rtsan_disable"]
-        fn disable();
-        #[link_name = "__rtsan_enable"]
-        fn enable();
-    }
-
-    /// Runs what it is not to watch.
-    pub fn unwatched<R>(call: impl FnOnce() -> R) -> R {
-        // SAFETY: a function without arguments, which counts itself until the one below.
-        unsafe { disable() };
-        let result = call();
-        // SAFETY: as above.
-        unsafe { enable() };
-        result
-    }
-}
-
-#[cfg(not(keptone_rtsan))]
-mod sanitizer {
-    /// Runs what there is no sanitizer to watch.
-    pub fn unwatched<R>(call: impl FnOnce() -> R) -> R {
-        call()
-    }
-}
-
-/// What a function of the host's does, which may allocate whoever calls it.
-fn hosted<R>(call: impl FnOnce() -> R) -> R {
-    let watched = WATCHED.replace(false);
-    let result = sanitizer::unwatched(call);
-    WATCHED.set(watched);
-    result
-}
+pub use watch::*;
 
 /// An event as the interface has it.
 #[derive(Debug, Clone, PartialEq)]
@@ -410,7 +237,7 @@ unsafe fn listed<'a>(list: *const abi::InputEvents) -> &'a [Event] {
 unsafe extern "C" fn size(list: *const abi::InputEvents) -> u32 {
     // SAFETY: the plugin gives back the list that it was given.
     let events = unsafe { listed(list) };
-    if CLUMSY.get() {
+    if is_clumsy() {
         drop(black_box(vec![0_u8; 100]));
     }
     u32::try_from(events.len()).expect("a short list")
@@ -528,7 +355,7 @@ unsafe fn counted(host: *const abi::Host, of: impl FnOnce(&Seen) -> &AtomicU32) 
 
 /// Asserts that the main thread calls.
 fn on_main() {
-    assert_eq!(ROLE.get(), Role::Main, "a function of the main thread's");
+    assert_eq!(role(), Role::Main, "a function of the main thread's");
 }
 
 unsafe extern "C" fn request_restart(host: *const abi::Host) {
@@ -597,7 +424,7 @@ unsafe extern "C" fn rescan_ports(host: *const abi::Host, flags: u32) {
 
 unsafe extern "C" fn log(host: *const abi::Host, severity: i32, line: *const c_char) {
     // From any thread, but that the plugin allocates its lines.
-    assert_ne!(ROLE.get(), Role::Audio);
+    assert_ne!(role(), Role::Audio);
     // SAFETY: the plugin's line, a string that ends.
     let line = unsafe { CStr::from_ptr(line) }.to_str().expect("UTF-8").to_owned();
     // SAFETY: as above.
@@ -609,11 +436,11 @@ unsafe extern "C" fn log(host: *const abi::Host, severity: i32, line: *const c_c
 }
 
 unsafe extern "C" fn is_main_thread(_: *const abi::Host) -> bool {
-    ROLE.get() == Role::Main
+    role() == Role::Main
 }
 
 unsafe extern "C" fn is_audio_thread(_: *const abi::Host) -> bool {
-    ROLE.get() == Role::Audio
+    role() == Role::Audio
 }
 
 /// The host's own extensions.

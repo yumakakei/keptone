@@ -766,6 +766,8 @@ pub const CAN_AUTOMATE: i32 = 1;
 pub const IS_READ_ONLY: i32 = 1 << 1;
 /// Its values are the names of a list.
 pub const IS_LIST: i32 = 1 << 3;
+/// A host does not show it.
+pub const IS_HIDDEN: i32 = 1 << 4;
 /// Its values are the programs of its unit's list.
 pub const IS_PROGRAM_CHANGE: i32 = 1 << 15;
 /// The identifier that is no parameter's.

@@ -83,6 +83,13 @@ version = "0.1.0"
 [[package]]
 name = "keptone-vst3"
 version = "0.1.0"
+dependencies = [
+ "keptone-engine",
+ "keptone-host",
+ "keptone-math",
+ "keptone-model",
+ "keptone-rt",
+]
 
 [[package]]
 name = "mutos-math"
