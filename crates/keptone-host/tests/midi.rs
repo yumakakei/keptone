@@ -671,6 +671,30 @@ fn a_position_of_seven_bits_is_the_message_that_it_stands_for() {
 }
 
 #[test]
+fn a_registered_controller_s_position_is_its_32_bits() {
+    let expressions = Expressions {
+        pressure: None,
+        brightness: None,
+    };
+    for number in [0, 6, 7, 5] {
+        let [mut one, mut other] = [(); 2].map(|()| Midi::new(expressions, [0; 2]).expect("the memory"));
+        for data in [0, 1, 0x0400_0000, 0x1234_5678, 0x8000_0000, 0xfe00_0001, u32::MAX] {
+            for channel in [0, 7, 15] {
+                let head = u32::from_be_bytes([0x40, 0x20 | channel, 0, number]);
+                // At its own position, and at others that it is the nearest to.
+                for beside in [0.0, 0.25, -0.25] {
+                    let mut expected = Vec::new();
+                    one.take_wide([head, data], &mut |act| expected.push(act));
+                    let position = (f64::from(data) + beside) / f64::from(u32::MAX);
+                    let given = moves(&mut other, channel, Moved::Registered(number), position);
+                    assert_eq!(given, expected, "{number} at {data} of {channel}, {beside} beside");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_position_moves_with_all_of_its_bits() {
     let mut midi = decoder(DEFAULT, [0; 2]);
     let third = 1.0 / 3.0;
@@ -699,6 +723,7 @@ fn a_position_moves_with_all_of_its_bits() {
     }
     let glides = (0..=255).filter(|&number| Moved::Controller(number).glides());
     assert_eq!(glides.collect::<Vec<_>>(), [1, 2, 4, 5, 7, 11, 74]);
+    assert!([0, 6, 7].iter().all(|&number| !Moved::Registered(number).glides()));
     // Numbers that MIDI has not.
     assert_eq!(moves(&mut midi, 0, Moved::Controller(128), 1.0), []);
     let mut program = Vec::new();

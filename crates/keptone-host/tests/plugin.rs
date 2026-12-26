@@ -182,8 +182,11 @@ fn answered(plugin: &Plugin, group: u8, requested: Requested) -> (Option<Vec<u8>
     let attention = plugin.attend().expect("a word");
     let (_, mut sent, status) = block(plugin, &[], 32);
     assert_eq!(attention.asks.contains(&Ask::Process), !sent.messages.is_empty());
-    // An answer that has been sent goes back to the main thread to be freed.
-    assert_eq!(status.attend, !sent.messages.is_empty());
+    // The host may read the answer until the next block, with which it goes back to the main thread
+    // to be freed.
+    assert!(!status.attend);
+    let (_, none, status) = block(plugin, &[], 32);
+    assert_eq!((none.messages, status.attend), (vec![], !sent.messages.is_empty()));
     let dump = sent.messages.pop().map(|(time, to, dump)| {
         assert_eq!((time, to), (0, group));
         dump
@@ -249,7 +252,7 @@ fn what_messages_change_is_saved_with_its_names() {
     plugin.load(state::write(&state).as_bytes()).expect("a state");
     plugin.activate(RATE).expect("an active plugin");
     assert_eq!(saved(&plugin), state, "as it was loaded");
-    assert_eq!(plugin.attend().expect("a word").asks, [Ask::Values]);
+    assert_eq!(plugin.attend().expect("a word").asks, [Ask::Values, Ask::Programs]);
     // A program, a character of its name, and parameters by the host, MIDI and a change.
     let rename = [0xf0, 0x43, 0x10, 0x01, 0x11, b'A', 0xf7];
     let feedback = [0xf0, 0x43, 0x10, 0x01, 0x07, 5, 0xf7];
@@ -416,7 +419,7 @@ fn a_state_that_is_loaded_sounds_from_the_next_block_on() {
     assert_eq!(saved(&plugin), first);
     assert_eq!(plugin.value(named("voice.feedback")), Some(0.0));
     let attention = plugin.attend().expect("a word");
-    assert_eq!(attention.asks, [Ask::Values, Ask::Process]);
+    assert_eq!(attention.asks, [Ask::Values, Ask::Programs, Ask::Process]);
     plugin.reset().expect("an active plugin");
     let (given, _, status) = block(&plugin, &[(0, on(60))], 2000);
     // Nothing of it goes back to the main thread, which has told the host of it as it was loaded.
@@ -437,7 +440,7 @@ fn a_state_that_is_loaded_sounds_from_the_next_block_on() {
     plugin.load(state::write(&second).as_bytes()).expect("a state");
     assert_eq!(
         plugin.attend().expect("a word").asks,
-        [Ask::Values, Ask::Process, Ask::Restart]
+        [Ask::Values, Ask::Programs, Ask::Process, Ask::Restart]
     );
     plugin.reset().expect("an active plugin");
     let (given, ..) = block(&plugin, &[(0, on(60))], 2000);
@@ -463,7 +466,10 @@ fn a_state_that_is_loaded_sounds_from_the_next_block_on() {
     let mut third = second.clone();
     third.tuning.keyboard_mapping = None;
     plugin.load(state::write(&third).as_bytes()).expect("a state");
-    assert_eq!(plugin.attend().expect("a word").asks, [Ask::Values, Ask::Process]);
+    assert_eq!(
+        plugin.attend().expect("a word").asks,
+        [Ask::Values, Ask::Programs, Ask::Process]
+    );
     plugin.reset().expect("an active plugin");
     let (given, ..) = block(&plugin, &[(0, on(60))], 2000);
     assert_one(&given, &alone(&first, &[(0, on(60))], 2000));
@@ -504,6 +510,12 @@ fn a_value_that_the_main_thread_is_shown_is_not_the_one_that_sounds() {
         0.0
     );
     assert_eq!(sounding(&plugin), Some(49.5));
+    // What the main thread is shown comes after what the audio thread left before.
+    block(&plugin, &[(0, set(feedback, 1.0))], 16);
+    plugin
+        .show(level, normalized(level, 24.75))
+        .expect("no one else calls it");
+    assert_eq!(plugin.value(level), Some(24.75));
     // Its own number that comes back changes nothing, and nor does no number.
     plugin.load(state::write(&furnished(&[])).as_bytes()).expect("a state");
     let value = plugin.value(level).expect("a value");
@@ -552,6 +564,64 @@ fn a_state_has_nothing_of_what_came_before_it() {
 }
 
 #[test]
+fn the_latency_is_known_before_the_plugin_is_active() {
+    let plugin = Plugin::new();
+    let mut rates = vec![8000.0, 44_100.0, 48_000.0, 192_000.0, 768_000.0];
+    for half in [None, Some(0.02)] {
+        if let Some(half) = half {
+            let mut state = State::new();
+            assert!(state.set_setting(number("output.kernel_s"), Value::Number(half)));
+            plugin.load(state::write(&state).as_bytes()).expect("a state");
+            rates.push(4000.0);
+        }
+        for &rate in &rates {
+            let expected = plugin.latency_at(rate);
+            assert_eq!(plugin.latency(), Some(0));
+            plugin.activate(rate).expect("an active plugin");
+            assert!(plugin.latency() > Some(16), "{rate}");
+            // While it is active it has the one that it has, whatever rate is asked for.
+            for other in [rate, 1234.5] {
+                assert_eq!(
+                    (plugin.latency_at(other), plugin.latency()),
+                    (expected, expected),
+                    "{rate}"
+                );
+            }
+            plugin.deactivate().expect("no one else calls it");
+        }
+    }
+    // A rate at which there is no engine.
+    for rate in [0.0, f64::NAN, -48_000.0] {
+        assert_eq!(plugin.latency_at(rate), Some(0));
+    }
+}
+
+#[test]
+fn a_message_without_its_ends_does_what_it_does_with_them() {
+    let (all, _) = bank(&voices());
+    let request = syx::write_request(channel(3), Requested::Voice);
+    let [whole, bare] = [true, false].map(|whole| {
+        let plugin = Plugin::new();
+        plugin.activate(RATE).expect("an active plugin");
+        let messages = [&all, &request].map(|message| {
+            let bytes = if whole {
+                &message[..]
+            } else {
+                &message[1..message.len() - 1]
+            };
+            (4, Message::Sysex { group: 0, bytes })
+        });
+        block(&plugin, &messages, 16);
+        let attention = plugin.attend().expect("a word");
+        let (_, sent, _) = block(&plugin, &[], 16);
+        assert_eq!(sent.messages.len(), 1);
+        (saved(&plugin), attention, sent.messages)
+    });
+    assert_eq!(whole, bare);
+    assert_eq!(whole.0.memory.len(), 32);
+}
+
+#[test]
 fn a_state_between_a_supplement_and_a_voice_parts_them() {
     // The supplement belongs to the voice that comes just after it, and to the part that has it.
     let (supplement, scaling) = companions();
@@ -582,11 +652,16 @@ fn each_change_that_no_parameter_names_is_told_by_itself() {
     let letter = [0xf0, 0x43, 0x10, 0x01, 0x11, b'A', 0xf7];
     let plugin = Plugin::new();
     plugin.activate(RATE).expect("an active plugin");
-    for message in [sysex(&all), sysex(&letter), midi([0xc0, 3, 0])] {
+    for (message, programs) in [
+        (sysex(&all), &[Ask::Programs][..]),
+        (sysex(&letter), &[]),
+        (midi([0xc0, 3, 0]), &[]),
+    ] {
         let (.., status) = block(&plugin, &[(0, message)], 16);
         assert!(status.attend, "{message:?}");
         let attention = plugin.attend().expect("a word");
-        assert_eq!(attention.asks, [Ask::Values, Ask::Changed], "{message:?}");
+        let expected = [&[Ask::Values, Ask::Changed], programs].concat();
+        assert_eq!(attention.asks, expected, "{message:?}");
     }
 }
 
@@ -639,7 +714,10 @@ fn a_gain_and_a_pitch_of_a4_ask_for_no_activation() {
     assert!(state.set_setting(settings::OUTPUT_GAIN, Value::Number(0.25)));
     assert!(state.set_setting(settings::A4_HZ, Value::Number(432.0)));
     plugin.load(state::write(&state).as_bytes()).expect("a state");
-    assert_eq!(plugin.attend().expect("a word").asks, [Ask::Values, Ask::Process]);
+    assert_eq!(
+        plugin.attend().expect("a word").asks,
+        [Ask::Values, Ask::Programs, Ask::Process]
+    );
 }
 
 #[test]
@@ -1026,6 +1104,19 @@ fn a_host_sees_the_shape_that_the_settings_ask_for() {
         supplements: vec![false; 4],
     };
     assert_eq!(plugin.shape(), Some(shape.clone()));
+    plugin.activate(RATE).expect("an active plugin");
+    // While it is active another state's shape is to come.
+    plugin.load(state::write(&State::new()).as_bytes()).expect("a state");
+    let coming = plugin.coming_shape().expect("a shape");
+    assert_eq!(
+        (coming.parts, coming.channels, coming.voices, coming.lfo_per_voice),
+        (2, 2, 16, false)
+    );
+    assert_eq!(plugin.shape().map(|shape| (shape.parts, shape.channels)), Some((4, 1)));
+    plugin.deactivate().expect("no one else calls it");
+    assert_eq!(plugin.shape(), plugin.coming_shape());
+    assert_eq!(plugin.shape().map(|shape| (shape.parts, shape.channels)), Some((2, 2)));
+    plugin.load(state::write(&state).as_bytes()).expect("a state");
     plugin.activate(RATE).expect("an active plugin");
     // The dump of a supplement, for the first part.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/syx/supplement.syx");

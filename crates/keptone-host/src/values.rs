@@ -266,6 +266,38 @@ impl Values {
             .then_some(Selected::Voice(part))
     }
 
+    /// What a program change on a channel for a place would select by its name, `voice` that of the
+    /// voice at a place of the memory; none where it would select nothing
+    /// ([`Values::program`]).
+    pub fn program_name(&self, channel: u8, place: usize, voice: impl FnOnce(usize) -> Name) -> Option<String> {
+        let System {
+            program_change,
+            program_select,
+            performance_channel,
+            ..
+        } = self.system;
+        if !program_change {
+            return None;
+        }
+        if program_select == ProgramSelect::Performance && performance_channel.is_none_or(|own| own == channel) {
+            return self.performances.held().get(place).map(KeptPerformance::name);
+        }
+        (place < self.memory.voices().len()).then(|| voice(place).as_str().trim_end().to_owned())
+    }
+
+    /// What says that the names of the programs may be others ([`Values::program_name`]): how many
+    /// times messages have changed the memories, and what the system set-up has program changes do.
+    pub(crate) const fn programs(&self) -> ([u64; 2], bool, ProgramSelect, Option<u8>) {
+        let System {
+            program_change,
+            program_select,
+            performance_channel,
+            ..
+        } = self.system;
+        let changes = [self.memory.changes, self.performances.changes];
+        (changes, program_change, program_select, performance_channel)
+    }
+
     /// Gives the parts a performance (docs/DESIGN.md §11.7), from its place in the memory of
     /// performances where a program change selects it: each
     /// part that it has everything that a part has of its own, and the voice that it means where

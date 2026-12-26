@@ -939,6 +939,112 @@ fn the_sensitivities_of_a_performance_are_taken_in_proportion() {
     }
 }
 
+/// A channel's controller at a value.
+fn controller(channel: u8, number: u8, value: u8) -> Message<'static> {
+    Message::Midi {
+        group: channel >> 4,
+        bytes: [0xb0 | channel & 15, number, value],
+    }
+}
+
+#[test]
+fn a_program_has_the_name_of_what_it_selects() {
+    let mut random = Random(0x6e61_6d65);
+    let forms = [
+        PerformanceForm::Dx1,
+        PerformanceForm::Dx1Packed,
+        PerformanceForm::Dx7ii,
+        PerformanceForm::Tx802,
+        PerformanceForm::Tx802Packed,
+    ];
+    // Some of the voices with spaces after their names, as a dump gives short ones.
+    let title = |place: usize| format!("音色 {place}, a longer name");
+    let mut held = voices(150);
+    for (place, patch) in held.iter_mut().enumerate().filter(|(place, _)| place % 3 == 0) {
+        patch.voice.name = Name::new(format!("{}  ", title(place)));
+    }
+    let mut state = furnished(2, &held);
+    let performances: Vec<KeptPerformance> = (0..40).map(|n| random.performance(forms[n % forms.len()])).collect();
+    // A name's codes, without the spaces after it.
+    let names: Vec<String> = performances
+        .iter()
+        .map(|performance| {
+            let codes = match performance.read() {
+                FamilyPerformance::Dx1(performance) => performance.name.bytes().to_vec(),
+                FamilyPerformance::Dx7ii(performance) => performance.name.bytes().to_vec(),
+                FamilyPerformance::Tx802(performance) => performance.name.bytes().to_vec(),
+            };
+            let name: String = codes.into_iter().map(char::from).collect();
+            name.trim_end().to_owned()
+        })
+        .collect();
+    state.performances = performances.into_iter().map(Stored::new).collect();
+    let voice = |place: usize| Some(title(place));
+    let performance = |place: usize| names.get(place).cloned();
+    for (selects, changes, own) in [
+        (ProgramSelect::Voice, true, None),
+        (ProgramSelect::Performance, true, None),
+        (ProgramSelect::Performance, true, Some(5)),
+        (ProgramSelect::Voice, false, None),
+    ] {
+        (state.system.program_select, state.system.program_change) = (selects, changes);
+        state.system.performance_channel = own;
+        let plugin = active(&state);
+        // In the first bank, in the second one, and beyond what the memories hold.
+        for channel in [0, 5, 15, 200] {
+            for bank in [0_u8, 1, 9, 0] {
+                block(&plugin, &[controller(channel, 32, bank)]);
+                for program in [0_u8, 21, 39, 40, 127] {
+                    let place = usize::from(bank) * 128 + usize::from(program);
+                    let expected = if !changes {
+                        None
+                    } else if selects == ProgramSelect::Performance && own.is_none_or(|own| own == channel) {
+                        performance(place)
+                    } else {
+                        voice(place).filter(|_| place < 150)
+                    };
+                    let name = plugin.program_name(channel, program);
+                    assert_eq!(name, expected, "{program} in {bank} of {channel}");
+                }
+            }
+        }
+        // Another channel keeps its own bank.
+        block(&plugin, &[controller(3, 32, 1)]);
+        assert_eq!(plugin.program_name(4, 7), plugin.program_name(6, 7));
+    }
+}
+
+#[test]
+fn the_host_is_to_ask_for_the_programs_where_their_names_may_be_others() {
+    let (dump, read) = bank(0);
+    let state = furnished(2, &voices(40));
+    let plugin = active(&state);
+    let asks = |messages: &[Message<'_>]| {
+        block(&plugin, messages);
+        plugin.attend().expect("a word").asks
+    };
+    // Voices that come to the memory, and a bank, by either of its bytes or with a program.
+    let name = |place: usize| Some(read[place].name.as_str().to_owned());
+    assert_eq!(asks(&[sysex(&dump)]), [Ask::Values, Ask::Changed, Ask::Programs]);
+    assert_eq!(plugin.program_name(0, 7), name(7));
+    assert_eq!(asks(&[controller(2, 32, 1)]), [Ask::Programs]);
+    assert_eq!(asks(&[controller(2, 32, 1)]), []);
+    assert_eq!(asks(&[controller(2, 0, 1), controller(2, 32, 1)]), [Ask::Programs]);
+    assert_eq!((plugin.program_name(2, 7), plugin.program_name(3, 7)), (None, name(7)));
+    // A program of the memory, which gives a part a patch, leaves the names as they are.
+    assert_eq!(asks(&[program(0, 3)]), [Ask::Values, Ask::Changed]);
+    // What puts every channel back in the first bank.
+    plugin.reset().expect("an active plugin");
+    assert_eq!(asks(&[]), [Ask::Programs]);
+    assert_eq!(plugin.program_name(2, 7), name(7));
+    plugin.reset().expect("an active plugin");
+    assert_eq!(asks(&[]), []);
+    assert_eq!(asks(&[controller(2, 32, 1)]), [Ask::Programs]);
+    plugin.deactivate().expect("no one else calls it");
+    assert_eq!(plugin.attend().expect("a word").asks, [Ask::Programs]);
+    assert_eq!(plugin.program_name(2, 7), name(7));
+}
+
 /// The state that a plugin saves.
 fn saved(plugin: &Plugin) -> State {
     let text = plugin.save().expect("a state");
@@ -975,7 +1081,10 @@ fn what_is_kept_is_saved() {
     block(&plugin, &[sysex(&dump(0, &many))]);
     state.performances = many.iter().copied().map(Stored::new).collect();
     assert_eq!(saved(&plugin), state);
-    assert_eq!(plugin.attend().expect("a word").asks, [Ask::Values, Ask::Changed]);
+    assert_eq!(
+        plugin.attend().expect("a word").asks,
+        [Ask::Values, Ask::Changed, Ask::Programs]
+    );
     state.system.program_select = ProgramSelect::Performance;
     plugin.load(state::write(&state).as_bytes()).expect("a state");
     block(&plugin, &[program(4, 20)]);

@@ -60,6 +60,7 @@ dependencies = [
  "keptone-engine",
  "keptone-host",
  "keptone-model",
+ "keptone-rt",
 ]
 
 [[package]]

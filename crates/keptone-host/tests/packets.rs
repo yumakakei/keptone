@@ -476,6 +476,42 @@ fn a_system_exclusive_message_comes_whole_with_its_last_packet() {
 }
 
 #[test]
+fn a_message_that_comes_without_its_ends_is_given_with_them() {
+    let mut gather = Gather::new(100).expect("the memory");
+    let whole = [0xf0, 0x43, 0x10, 0x01, 0x11, 65, 0xf7];
+    // One that has them is given as it is, and one that lacks them with them, of any length.
+    let given = gather.whole(3, &whole).expect("a message");
+    assert!(core::ptr::eq(given, &raw const whole[..]));
+    for length in [0, 1, 5, 98] {
+        let bytes: Vec<u8> = (0..length).collect();
+        let expected = [&[0xf0], &bytes[..], &[0xf7]].concat();
+        assert_eq!(gather.whole(3, &bytes), Some(&expected[..]), "{length}");
+    }
+    assert_eq!(gather.whole(3, &[1; 99]), None);
+    assert_eq!(gather.lost(), 1);
+    // The packets of another group go on about it, and those of its own have been ended by it.
+    let long = [0xf0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xf7];
+    let (one, other) = (packets(1, &long), packets(2, &long));
+    for first in [one[0], other[0]] {
+        assert_eq!(gather.take(first), None);
+    }
+    assert_eq!(gather.whole(2, &whole[1..6]), Some(&whole[..]));
+    assert_eq!(gather.take(one[1]), Some((1, &long[..])));
+    assert_eq!(gather.take(other[1]), None);
+    // Two of them, one after the other, leave no more than the last, nor do the packets that they end.
+    for _ in 0..100 {
+        assert_eq!(gather.whole(5, &whole[1..6]), Some(&whole[..]));
+        assert_eq!(gather.take(packets(5, &long)[0]), None);
+    }
+    // One that has been given is over, whatever its group's packets say after one of another group.
+    assert_eq!(gather.whole(5, &whole[1..6]), Some(&whole[..]));
+    assert_eq!(gather.whole(6, &whole[1..6]), Some(&whole[..]));
+    assert_eq!(gather.take(other[1]), None);
+    assert_eq!(gather.take(packets(5, &long)[1]), None);
+    assert_eq!(gather.lost(), 1);
+}
+
+#[test]
 fn a_message_too_long_for_the_room_is_lost_whole() {
     let mut gather = Gather::new(80).expect("the memory");
     let long: Vec<u8> = [0xf0].into_iter().chain(0..79).chain([0xf7]).collect();

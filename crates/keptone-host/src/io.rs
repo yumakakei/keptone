@@ -103,6 +103,9 @@ pub enum Moved {
     Pressure,
     /// The bend, whose centre lies halfway.
     Bend,
+    /// What the registered controller of a number of MIDI 2.0's first bank sets, by the place of its
+    /// 32 bits among them all.
+    Registered(u8),
 }
 
 impl Moved {
@@ -113,6 +116,7 @@ impl Moved {
         match self {
             Self::Controller(number) => matches!(number, 1 | 2 | 4 | 5 | 7 | 11 | 74),
             Self::Pressure | Self::Bend => true,
+            Self::Registered(_) => false,
         }
     }
 }
@@ -203,7 +207,7 @@ pub enum Message<'a> {
     /// A packet of MIDI 2.0's Universal MIDI Packet format, whose words after its last are
     /// whatever they are.
     Packet([u32; 4]),
-    /// A system-exclusive message, from 0xF0 to 0xF7.
+    /// A system-exclusive message, from 0xF0 to 0xF7, or, as some hosts give it, without these two.
     Sysex {
         /// Its group.
         group: u8,
@@ -222,6 +226,21 @@ impl Message<'_> {
             Self::Moved { moved, over, .. } => over.filter(|_| moved.glides()),
             _ => None,
         }
+    }
+}
+
+/// A sample in 32 bits, where a host asks for that: the nearest, the largest finite one for any
+/// beyond it, and 0 for one that 32 bits hold as a subnormal alone, which a host's next plugins would
+/// compute with slowly.
+#[must_use]
+#[expect(clippy::cast_possible_truncation, reason = "the samples are rounded to 32 bits")]
+#[expect(clippy::as_conversions, reason = "no other conversion rounds a binary64 to 32 bits")]
+pub fn narrowed(sample: f64) -> f32 {
+    let largest = f64::from(f32::MAX);
+    if sample.abs() < f64::from(f32::MIN_POSITIVE) {
+        0.0
+    } else {
+        sample.clamp(-largest, largest) as f32
     }
 }
 
@@ -260,6 +279,8 @@ pub trait Output {
     /// to ask for.
     fn renewed(&mut self, sample: u32, part: usize);
 
-    /// A system-exclusive message that Keptone sends, from 0xF0 to 0xF7, to a group.
+    /// A system-exclusive message that Keptone sends, from 0xF0 to 0xF7, to a group. Its bytes lie
+    /// there until the next block begins, or the plugin is no longer active, for a host that reads
+    /// them once the block is rendered.
     fn sysex(&mut self, sample: u32, group: u8, bytes: &[u8]);
 }

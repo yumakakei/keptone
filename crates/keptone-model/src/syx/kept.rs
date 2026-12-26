@@ -233,6 +233,18 @@ impl KeptPerformance {
         &self.bytes[..self.form.length()]
     }
 
+    /// Its name, without the spaces after it: the characters of its codes, as a voice's of a dump's.
+    #[must_use]
+    pub fn name(&self) -> String {
+        let name = |codes: &[u8]| codes.iter().map(|&code| char::from(code)).collect::<String>();
+        let name = match self.read() {
+            FamilyPerformance::Dx1(performance) => name(&performance.name.bytes()),
+            FamilyPerformance::Dx7ii(performance) => name(&performance.name.bytes()),
+            FamilyPerformance::Tx802(performance) => name(&performance.name.bytes()),
+        };
+        name.trim_end().to_owned()
+    }
+
     /// What it says: each number as it came, beyond its scale too, and anything else beyond its
     /// range as its largest, as `syx.out_of_range = keep` reads a dump (docs/DESIGN.md §11.2).
     #[must_use]

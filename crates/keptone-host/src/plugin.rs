@@ -27,17 +27,18 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::Mutex;
 
-use keptone_engine::configuration::Refusal;
-use keptone_engine::engine::Played;
+use keptone_engine::configuration::{Configuration, Refusal};
+use keptone_engine::engine::{Engine, Played};
 use keptone_engine::tuning::Tuning;
 use keptone_math::room;
 use keptone_model::arrangement::{Arrangement, MOST};
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::state::{self, Finding, Performed, Place, ScalaFile, State, Stored};
 use keptone_model::syx::{self, Request, Sysex};
-use keptone_rt::{Reader, Receiver, Sender, Writer, mailbox, ring};
+use keptone_model::voice::Name;
+use keptone_rt::{Reader, Receiver, Sender, Writer, mailbox, open, ring};
 use keptone_sys::memory;
 
 use crate::answers::answer;
@@ -85,6 +86,9 @@ impl std::error::Error for Error {}
 pub enum Ask {
     /// To ask for the values of the parameters, which are others than it was told.
     Values,
+    /// To ask for the names of the programs ([`Plugin::program_name`]), which may be others than it
+    /// was told.
+    Programs,
     /// To know that the state has changed where no parameter tells it.
     Changed,
     /// To deactivate the plugin and to activate it again, since its settings are others than
@@ -164,7 +168,12 @@ struct Shown {
     renewals: u64,
     /// How many messages were not sent to the main thread, for want of room.
     lost: u64,
+    /// The banks from which the channels' program changes select ([`Processor::bank`]).
+    banks: Banks,
 }
+
+/// The bank of each channel, by its number across MIDI 2.0's groups.
+type Banks = [u16; 256];
 
 impl Shown {
     /// A mailbox for what is left of these values, in each of whose slots there is room for all
@@ -174,6 +183,7 @@ impl Shown {
             values: values.clone(),
             renewals: 0,
             lost: 0,
+            banks: [0; 256],
         }))
     }
 }
@@ -186,16 +196,6 @@ struct Piece {
     length: usize,
     last: bool,
     bytes: [u8; BYTES],
-}
-
-/// A half's content, for the call that takes it, none where another thread has it. What a panic
-/// left in it, as a test's may, is its content still.
-fn open<T>(half: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
-    match half.try_lock() {
-        Ok(content) => Some(content),
-        Err(TryLockError::Poisoned(content)) => Some(content.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
 }
 
 /// Keptone, as a format's plugin holds it.
@@ -222,6 +222,7 @@ impl Plugin {
                 state,
                 active: None,
                 told: Attention::default(),
+                banks: [0; 256],
             }),
             audio: Mutex::new(None),
         };
@@ -310,24 +311,16 @@ impl Plugin {
     pub fn shape(&self) -> Option<Shape> {
         let mut main = open(&self.main)?;
         main.look();
-        let settings = main
-            .active
-            .as_ref()
-            .map_or(main.state.settings(), |active| &active.settings);
-        let choice = |name| settings::number_of(name).and_then(|number| settings.get(number));
-        let parts = u16::try_from(count(settings, "part.count")).unwrap_or(u16::MAX);
-        let supplements = main.values.parts.iter().take(usize::from(parts));
-        Some(Shape {
-            parts,
-            channels: if choice("output.channels") == Some(Value::Choice(1)) {
-                1
-            } else {
-                2
-            },
-            voices: count(settings, "voice.count"),
-            lfo_per_voice: choice("lfo.scope") == Some(Value::Choice(1)),
-            supplements: supplements.map(|part| part.patch.supplement.is_some()).collect(),
-        })
+        let active = main.active.as_ref().map(|active| &active.settings);
+        Some(main.shape(active.unwrap_or(main.state.settings())))
+    }
+
+    /// What a host will see of it once it has been activated again: that of the state, while the
+    /// settings with which it is active are others ([`Ask::Restart`]). On the main thread.
+    #[must_use]
+    pub fn coming_shape(&self) -> Option<Shape> {
+        let main = open(&self.main)?;
+        Some(main.shape(main.state.settings()))
     }
 
     /// The samples by which the output comes late (docs/MATH.md §11.1), 0 while the plugin is not
@@ -335,6 +328,37 @@ impl Plugin {
     #[must_use]
     pub fn latency(&self) -> Option<u64> {
         open(&self.main).map(|main| main.active.as_ref().map_or(0, |active| active.latency))
+    }
+
+    /// The same at a host's rate, for a host that asks before it activates the plugin: as an
+    /// activation would have it, and 0 where it would be refused.
+    #[must_use]
+    pub fn latency_at(&self, host_rate: f64) -> Option<u64> {
+        let main = open(&self.main)?;
+        if let Some(active) = &main.active {
+            return Some(active.latency);
+        }
+        let configuration = Configuration::new(main.state.settings(), host_rate);
+        Some(
+            configuration
+                .and_then(|configuration| Engine::latency_of(&configuration))
+                .unwrap_or(0),
+        )
+    }
+
+    /// The name of what a program change on a channel selects, by its number across MIDI 2.0's
+    /// groups, in the bank that the channel has: a voice of the memory, or a performance; none where
+    /// it selects nothing. On the main thread.
+    #[must_use]
+    pub fn program_name(&self, channel: u8, program: u8) -> Option<String> {
+        let mut main = open(&self.main)?;
+        main.look();
+        let place = usize::from(main.banks[usize::from(channel)]) * 128 + usize::from(program);
+        let Main { state, values, .. } = &*main;
+        values.program_name(channel, place, |place| {
+            let naming = values.memory.names().get(place);
+            naming.map_or_else(Name::default, |naming| named(state, naming))
+        })
     }
 
     /// Does what waits for the main thread, and says what it is to tell the host: on the main
@@ -408,6 +432,16 @@ struct Main {
     active: Option<Active>,
     /// What it has yet to tell the host.
     told: Attention,
+    /// The channels' banks as it has heard of them last.
+    banks: Banks,
+}
+
+/// What a patch of a state's, or of the values that came of it, is called.
+fn named(state: &State, naming: &Naming) -> Name {
+    naming.name(|place| match place {
+        Place::Part(part) => state.parts().get(part).map(|part| &part.patch.voice.name),
+        Place::Memory(place) => state.memory.get(place).map(|stored| &stored.value().voice.name),
+    })
 }
 
 /// What the main thread's half has while the plugin is active.
@@ -483,12 +517,31 @@ impl Main {
             answers: taken,
             returns,
             leaves,
+            sent: room::empty(BETWEEN.get()).ok_or(Refusal::Memory)?,
             pieces: sends,
             lost: 0,
-            left: [0; 3],
+            left: [0; 4],
             gather: Gather::new(bytes).ok_or(Refusal::Memory)?,
             due: None,
         })
+    }
+
+    /// What a host sees of the values that it has, with settings.
+    fn shape(&self, settings: &Settings) -> Shape {
+        let choice = |name| settings::number_of(name).and_then(|number| settings.get(number));
+        let parts = u16::try_from(count(settings, "part.count")).unwrap_or(u16::MAX);
+        let supplements = self.values.parts.iter().take(usize::from(parts));
+        Shape {
+            parts,
+            channels: if choice("output.channels") == Some(Value::Choice(1)) {
+                1
+            } else {
+                2
+            },
+            voices: count(settings, "voice.count"),
+            lfo_per_voice: choice("lfo.scope") == Some(Value::Choice(1)),
+            supplements: supplements.map(|part| part.patch.supplement.is_some()).collect(),
+        }
     }
 
     /// Reads the messages and the values that the audio thread's half left last, as it is no
@@ -496,6 +549,10 @@ impl Main {
     fn deactivate(&mut self) {
         self.attend_messages();
         self.active = None;
+        // Those of an engine that no message has reached.
+        if core::mem::replace(&mut self.banks, [0; 256]) != [0; 256] {
+            self.told.ask(Ask::Programs);
+        }
     }
 
     /// The tuning of the state's files, none where the settings ask for 12-TET.
@@ -516,19 +573,23 @@ impl Main {
         let Some(active) = &mut self.active else {
             return;
         };
-        let values = &mut self.values;
-        let performed = values.performed();
+        let (values, banks) = (&mut self.values, &mut self.banks);
+        let (performed, programs) = (values.performed(), values.programs());
         let seen = active.shown.read(|shown| {
             values.set_from(&shown.values);
-            (shown.renewals, shown.lost)
+            let banked = core::mem::replace(banks, shown.banks) != shown.banks;
+            (shown.renewals, shown.lost, banked || values.programs() != programs)
         });
-        let Some((renewals, lost)) = seen else {
+        let Some((renewals, lost, renamed)) = seen else {
             return;
         };
         if renewals != active.renewals {
             active.renewals = renewals;
             self.told.ask(Ask::Values);
             self.told.ask(Ask::Changed);
+        }
+        if renamed {
+            self.told.ask(Ask::Programs);
         }
         if lost != active.lost {
             self.told.reports.push(format!(
@@ -574,12 +635,6 @@ impl Main {
     /// The state with the values, and the names, that it has now.
     fn saved(&self) -> State {
         let Self { state, values, .. } = self;
-        let named = |naming: &Naming| {
-            naming.name(|place| match place {
-                Place::Part(part) => state.parts().get(part).map(|part| &part.patch.voice.name),
-                Place::Memory(place) => state.memory.get(place).map(|stored| &stored.value().voice.name),
-            })
-        };
         let mut saved = state.clone();
         for (number, value) in [(settings::OUTPUT_GAIN, values.gain), (settings::A4_HZ, values.a4_hz)] {
             saved.set_setting(number, Value::Number(value));
@@ -590,7 +645,7 @@ impl Main {
                 continue;
             };
             held.set_from(part);
-            held.patch.voice.name = named(naming);
+            held.patch.voice.name = named(state, naming);
             if naming.from() != Some(Place::Part(index)) {
                 // Another patch, to which nothing belongs that a later version read with the
                 // one before it.
@@ -601,7 +656,7 @@ impl Main {
         if values.memory.changes() > 0 {
             for (place, (patch, naming)) in values.memory.voices().iter().zip(values.memory.names()).enumerate() {
                 let mut patch = patch.clone();
-                patch.voice.name = named(naming);
+                patch.voice.name = named(state, naming);
                 match saved.memory.get_mut(place) {
                     Some(stored) if *stored.value() == patch => {}
                     Some(stored) => *stored = Stored::new(patch),
@@ -641,6 +696,7 @@ impl Main {
         self.values = Values::of(&state);
         self.state = state;
         self.told.ask(Ask::Values);
+        self.told.ask(Ask::Programs);
         self.give_state();
         Ok(())
     }
@@ -751,13 +807,16 @@ struct Audio {
     states: Reader<Option<Box<Sounding>>>,
     answers: Receiver<Answer>,
     returns: Sender<Answer>,
+    /// The answers that the host was given with the last block, whose bytes it may read until the
+    /// next.
+    sent: Vec<Answer>,
     leaves: Writer<Shown>,
     pieces: Sender<Piece>,
     /// How many messages were lost.
     lost: u64,
-    /// The processor's counts of changes and of renewals, and the messages lost, at the values
-    /// left last.
-    left: [u64; 3],
+    /// The processor's counts of changes, of renewals and of other banks, and the messages lost, at
+    /// the values left last.
+    left: [u64; 4],
     /// The system-exclusive messages that come in packets, whose pieces go to the main thread
     /// once the last has come.
     gather: Gather,
@@ -795,9 +854,9 @@ impl Audio {
     }
 
     /// Takes the state that the main thread gave last, whatever else waits, so that what comes
-    /// with the same call changes its values and not those before them; and sends the host the
-    /// answers that wait, where there is an output for them, as far as there is room to give them
-    /// back. Whether something goes back.
+    /// with the same call changes its values and not those before them; and gives back the answers
+    /// that the host was given with the last block, and sends it those that wait, where there is an
+    /// output for them, as far as there is room. Whether something goes back.
     fn take(&mut self, output: Option<&mut dyn Output>) -> bool {
         let Self {
             processor,
@@ -812,15 +871,21 @@ impl Audio {
                 core::mem::swap(leaves, &mut state.leaves);
             }
         });
+        let Some(output) = output else {
+            return false;
+        };
         let mut returned = false;
-        if let Some(output) = output {
-            while self.returns.room() > 0
-                && let Some(answer) = self.answers.receive()
-            {
-                output.sysex(0, answer.group, &answer.bytes);
-                // There is room for it.
-                returned = self.returns.send(answer).is_ok();
-            }
+        while self.returns.room() > 0
+            && let Some(answer) = self.sent.pop()
+        {
+            // There is room for it.
+            returned = self.returns.send(answer).is_ok();
+        }
+        while self.sent.len() < self.sent.capacity()
+            && let Some(answer) = self.answers.receive()
+        {
+            output.sysex(0, answer.group, &answer.bytes);
+            self.sent.push(answer);
         }
         returned
     }
@@ -833,7 +898,7 @@ impl Audio {
         let mut gather = core::mem::take(&mut self.gather);
         for place in 0..input.count() {
             let whole = match input.message(place).1 {
-                Some(Message::Sysex { group, bytes }) => Some((group, bytes)),
+                Some(Message::Sysex { group, bytes }) => gather.whole(group, bytes).map(|bytes| (group, bytes)),
                 Some(Message::Packet(packet)) => gather.take(packet),
                 _ => None,
             };
@@ -855,15 +920,18 @@ impl Audio {
     /// says whether the main thread has to tell the host of it.
     fn leave(&mut self) -> bool {
         let lost = self.lost.wrapping_add(self.gather.lost());
-        let left = [self.processor.changes(), self.processor.renewals(), lost];
+        let processor = &self.processor;
+        let left = [processor.changes(), processor.renewals(), lost, processor.banked()];
         let before = core::mem::replace(&mut self.left, left);
         if left == before {
             return false;
         }
-        let processor = &self.processor;
         self.leaves.write(|shown| {
             shown.values.set_from(processor.values());
-            [_, shown.renewals, shown.lost] = left;
+            [_, shown.renewals, shown.lost, _] = left;
+            for (channel, held) in (0..=u8::MAX).zip(&mut shown.banks) {
+                *held = u16::try_from(processor.bank(channel)).unwrap_or(u16::MAX);
+            }
         });
         left[1..] != before[1..]
     }

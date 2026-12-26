@@ -12,10 +12,12 @@
 use core::ffi::{CStr, c_char, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::Mutex;
 
+use keptone_host::io::narrowed;
 use keptone_host::parameters::Parameter;
 use keptone_host::plugin::{Ask, Error, Plugin, Shape};
+use keptone_rt::open;
 
 use crate::events::{Events, Sent};
 use crate::host::Host;
@@ -59,15 +61,6 @@ struct Told {
     latency: u32,
     /// The voices that it asked for last.
     voices: Option<u32>,
-}
-
-/// What a `Mutex` holds, for the call that takes it, none where another thread has it.
-fn open<T>(held: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
-    match held.try_lock() {
-        Ok(content) => Some(content),
-        Err(TryLockError::Poisoned(content)) => Some(content.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
 }
 
 impl Instance {
@@ -243,6 +236,8 @@ impl Instance {
                     self.tell_shape();
                 }
                 Ask::Changed => self.host.mark_dirty(),
+                // CLAP has them in an extension that Keptone does not have (docs/DESIGN.md §7.1).
+                Ask::Programs => {}
                 Ask::Restart => self.host.request_restart(),
                 Ask::Process => self.host.request_process(),
             }
@@ -412,19 +407,6 @@ unsafe fn write(output: &abi::AudioBuffer, channel: u32, from: usize, samples: &
             // SAFETY: as above; the samples are Keptone's own, no more than `narrow` holds.
             unsafe { ptr::copy_nonoverlapping(narrow.as_ptr(), to, samples.len()) };
         }
-    }
-}
-
-/// A sample in 32 bits: the nearest, the largest finite one for any beyond it, and 0 for one that
-/// 32 bits hold as a subnormal alone, which a host's next plugins would compute with slowly.
-#[expect(clippy::cast_possible_truncation, reason = "the samples are rounded to 32 bits")]
-#[expect(clippy::as_conversions, reason = "no other conversion rounds a binary64 to 32 bits")]
-fn narrowed(sample: f64) -> f32 {
-    let largest = f64::from(f32::MAX);
-    if sample.abs() < f64::from(f32::MIN_POSITIVE) {
-        0.0
-    } else {
-        sample.clamp(-largest, largest) as f32
     }
 }
 

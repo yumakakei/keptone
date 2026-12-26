@@ -94,6 +94,18 @@ impl Processor {
         self.hands.renewals
     }
 
+    /// The bank from which a channel's program changes select.
+    #[must_use]
+    pub fn bank(&self, channel: u8) -> usize {
+        self.hands.midi.bank(channel)
+    }
+
+    /// How many times one has become another ([`Midi::banked`]).
+    #[must_use]
+    pub const fn banked(&self) -> u64 {
+        self.hands.midi.banked()
+    }
+
     /// Exchanges its values for others, of as many parts, and its tuning for another where one
     /// is given, both of which the engine takes at the next sample's start; what a note has of
     /// its own stays, and so do the amounts by which the host modulates the parts. Nothing where
@@ -708,7 +720,14 @@ impl Playing<'_> {
             },
             Message::Midi { group, bytes } => self.take_midi(|midi, act| midi.take(group, bytes, act)),
             Message::Packet(packet) => self.take_packet(packet),
-            Message::Sysex { group, bytes } => self.take_sysex(group, bytes),
+            Message::Sysex { group, bytes } => {
+                // It is put back as it was, whose memory it holds.
+                let mut gather = core::mem::take(&mut self.hands.gather);
+                if let Some(bytes) = gather.whole(group, bytes) {
+                    self.take_sysex(group, bytes);
+                }
+                self.hands.gather = gather;
+            }
         }
     }
 

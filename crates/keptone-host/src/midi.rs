@@ -359,6 +359,8 @@ pub struct Midi {
     first: [u8; 2],
     /// What the expressions move.
     expressions: Expressions,
+    /// How many times a channel's bank has become another.
+    banked: u64,
 }
 
 impl Midi {
@@ -373,13 +375,37 @@ impl Midi {
             zones: [Zones::NONE; 16],
             first: members.map(|members| u8::try_from(members).unwrap_or(u8::MAX)),
             expressions,
+            banked: 0,
         };
         midi.reset();
         Some(midi)
     }
 
+    /// The bank from which a channel's program changes select.
+    #[must_use]
+    pub fn bank(&self, channel: u8) -> usize {
+        self.channel(channel).bank
+    }
+
+    /// How many times one has become another, as those that a reset puts back do at once.
+    #[must_use]
+    pub const fn banked(&self) -> u64 {
+        self.banked
+    }
+
+    /// Gives a channel another bank.
+    fn select(&mut self, channel: u8, bank: usize) {
+        let held = &mut self.channel_mut(channel).bank;
+        if core::mem::replace(held, bank) != bank {
+            self.banked = self.banked.wrapping_add(1);
+        }
+    }
+
     /// Forgets every message.
     pub fn reset(&mut self) {
+        if self.channels.iter().any(|channel| channel.bank != 0) {
+            self.banked = self.banked.wrapping_add(1);
+        }
         self.channels.fill(Channel::REST);
         self.keys.fill(Held::REST);
         self.zones = [Zones::NONE; 16];
@@ -481,10 +507,10 @@ impl Midi {
             Moved::Controller(number) if matches!(number, 0 | 6 | 32 | 38 | 98..=101) => {
                 self.compose(channel, number, value.high, act);
             }
-            Moved::Controller(number) if number < 128 => self.control(channel, number, value, act),
-            Moved::Controller(_) => {}
+            Moved::Controller(number) => self.control(channel, number, value, act),
             Moved::Pressure => self.press(channel, value.position, act),
             Moved::Bend => self.bend(channel, centred(value.position), act),
+            Moved::Registered(number) => self.register(channel, [0, number], bits(value.position), act),
         }
     }
 
@@ -608,7 +634,7 @@ impl Midi {
             return;
         }
         if let Some([first, second]) = bank {
-            self.channel_mut(channel).bank = usize::from(first) << 7 | usize::from(second);
+            self.select(channel, usize::from(first) << 7 | usize::from(second));
         }
         let place = self.channel(channel).bank * 128 + usize::from(program);
         act(Act::Program { channel, place });
@@ -794,9 +820,10 @@ impl Midi {
     fn compose(&mut self, channel: u8, number: u8, value: u8, act: &mut dyn FnMut(Act)) {
         let member = matches!(self.role(channel), Role::Member(_));
         let of = self.channel_mut(channel);
+        let bank = of.bank;
         match number {
-            0 if !member => of.bank = usize::from(value) << 7,
-            32 if !member => of.bank = of.bank & !127 | usize::from(value),
+            0 if !member => self.select(channel, usize::from(value) << 7),
+            32 if !member => self.select(channel, bank & !127 | usize::from(value)),
             98 | 99 => of.registered = NONE,
             100 => of.registered[1] = value,
             101 => of.registered[0] = value,
@@ -1048,6 +1075,18 @@ fn position(first: u8, second: u8) -> f64 {
 /// The position of a controller of 32 bits, its far end all of them.
 fn whole(data: u32) -> f64 {
     f64::from(data) / f64::from(u32::MAX)
+}
+
+/// The 32 bits of a controller at a position from 0 to 1, whose position ([`whole`]) is the nearest
+/// to it.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole number of 32 bits converts exactly"
+)]
+fn bits(position: f64) -> u32 {
+    (position * f64::from(u32::MAX)).round_ties_even() as u32
 }
 
 /// The bend's position at one from 0 to 1, whose centre lies halfway, and where a host has it that

@@ -30,11 +30,13 @@ mod ring;
 pub use mailbox::{Reader, Writer, mailbox};
 pub use ring::{Receiver, Sender, ring};
 
-/// A slot's content, for the side whose slot it is: none where the other side holds it,
-/// which the queues' counts leave no way to. What a panic left in it, as a test's may, is its
-/// content still.
-fn open<T>(slot: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
-    match slot.try_lock() {
+/// What a `Mutex` holds, for whoever takes it, none where another thread has it: it never waits. In
+/// the queues it is a slot's content, which the other side's counts leave no way to hold at the same
+/// time; in a plugin it is what one of a host's threads alone is to reach at a time, by which a host
+/// that breaks that rule is refused. What a panic left in it, as a test's may, is its content still.
+#[must_use]
+pub fn open<T>(held: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match held.try_lock() {
         Ok(content) => Some(content),
         Err(TryLockError::Poisoned(content)) => Some(content.into_inner()),
         Err(TryLockError::WouldBlock) => None,

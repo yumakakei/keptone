@@ -20,6 +20,7 @@ publish.workspace = true
 keptone-engine = { path = "../keptone-engine" }
 keptone-host = { path = "../keptone-host" }
 keptone-model = { path = "../keptone-model" }
+keptone-rt = { path = "../keptone-rt" }
 
 [dev-dependencies]
 keptone-math = { path = "../keptone-math" }

@@ -7,7 +7,8 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The system-exclusive messages that come in packets of MIDI 2.0's (docs/DESIGN.md §7.5), six
-//! bytes of one at the most in each.
+//! bytes of one at the most in each, and those that a host gives without their first byte and their
+//! last.
 //!
 //! A message begins with a packet that says so and ends with one that says so, and the packets
 //! of other groups may come between, but no other message of its own group, a real-time one
@@ -110,6 +111,28 @@ impl Gather {
         }
         self.given = Some(of);
         Some((group, self.bytes.get(self.places[of].clone()?)?))
+    }
+
+    /// A group's message from 0xF0 to 0xF7, which a host gave so, or without these two bytes: one
+    /// that has come whole, whatever packets of the group came before. None where there is no room to
+    /// put the two about it.
+    pub fn whole<'a>(&'a mut self, group: u8, bytes: &'a [u8]) -> Option<&'a [u8]> {
+        if bytes.first() == Some(&BEGIN) {
+            return Some(bytes);
+        }
+        if let Some(group) = self.given.take() {
+            self.end(group);
+        }
+        let of = usize::from(group & 15);
+        self.end(of);
+        let start = self.bytes.len();
+        self.places[of] = Some(start..start);
+        if ![&[BEGIN], bytes, &[END]].into_iter().all(|part| self.append(of, part)) {
+            self.end(of);
+            return None;
+        }
+        self.given = Some(of);
+        self.bytes.get(self.places[of].clone()?)
     }
 
     /// Appends bytes to a group's message, before the messages that lie after it, where it has

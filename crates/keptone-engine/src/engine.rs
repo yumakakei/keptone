@@ -1398,6 +1398,17 @@ impl Engine {
         u64::try_from(self.grid.latency()).unwrap_or(u64::MAX)
     }
 
+    /// The latency that an engine of a configuration would have, for a host that asks before there
+    /// is one: it makes the output's kernel.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Memory`] where the kernel's memory cannot be had.
+    pub fn latency_of(configuration: &Configuration) -> Result<u64, Refusal> {
+        let grid = Grid::new(configuration.kernel_half()).map_err(|_| Refusal::Memory)?;
+        Ok(u64::try_from(grid.latency()).unwrap_or(u64::MAX))
+    }
+
     /// The output's kernel (MATH §12.9).
     #[must_use]
     pub const fn kernel(&self) -> &Kernel {
