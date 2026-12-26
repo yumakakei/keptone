@@ -258,3 +258,8 @@ fn loops_of_which_a_share_lags_agree_with_the_exact_signal() {
 fn glides_that_move_the_rates_agree_with_the_exact_signal() {
     scenarios_agree("rides");
 }
+
+#[test]
+fn numbers_on_their_way_agree_with_the_exact_signal() {
+    scenarios_agree("numbers");
+}

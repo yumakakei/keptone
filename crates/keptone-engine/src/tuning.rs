@@ -56,6 +56,8 @@ struct Mapped {
     /// The pitches at the whole keys from −1 to 128, 12-TET's at both ends and those of
     /// the keys without one interpolated, between which the tuning is a line.
     line: [f64; 130],
+    /// How much of an octave each of those moves for each that A4 does.
+    leans: [f64; 130],
 }
 
 /// What a key takes of a scale and a mapping.
@@ -123,32 +125,44 @@ impl Mapped {
                 given.size().to_f64()
             },
             line: [0.0; 130],
+            leans: [0.0; 130],
         };
         mapped.draw(equal);
+        let own = if mapped.anchor.is_some() { 0.0 } else { 1.0 };
+        mapped.leans = mapped.drawn(|_, pitch| if pitch.is_some() { own } else { 1.0 });
         mapped
     }
 
     /// The pitches at the whole keys, with 12-TET as it is.
     fn draw(&mut self, equal: TwelveTet) {
         let anchor = self.anchor.unwrap_or_else(|| equal.pitch(TwelveTet::REFERENCE_KEY));
-        // The last key that had a pitch, and its.
+        self.line = self.drawn(|key, pitch| pitch.map_or_else(|| equal.pitch(key), |pitch| finite(anchor + pitch)));
+    }
+
+    /// A number at each whole key from −1 to 128, of the key and the pitch that the scale gives
+    /// it, none where it is 12-TET's; those between two that have one, where the mapping leaves
+    /// them out, on the line that joins the two's.
+    fn drawn(&self, of: impl Fn(f64, Option<f64>) -> f64) -> [f64; 130] {
+        let count = |keys: usize| count_f64(u64::try_from(keys).unwrap_or(u64::MAX));
+        let mut line = [0.0; 130];
+        // The last key that had one, and its.
         let mut last = (0, 0.0);
-        for index in 0..self.line.len() {
+        for index in 0..line.len() {
             let own = index.checked_sub(1).and_then(|key| self.keys.get(key));
             let pitch = match own {
-                Some(Tuned::Pitch(pitch)) => finite(anchor + pitch),
+                Some(Tuned::Pitch(pitch)) => Some(*pitch),
                 Some(Tuned::Unmapped) => continue,
-                Some(Tuned::Outside) | None => equal.pitch(count_f64(u64::try_from(index).unwrap_or(u64::MAX)) - 1.0),
+                Some(Tuned::Outside) | None => None,
             };
-            // The keys between it and the last lie on the line that joins them.
+            let number = of(count(index) - 1.0, pitch);
             let gap = index - last.0;
             for between in 1..gap {
-                let part = |keys: usize| count_f64(u64::try_from(keys).unwrap_or(u64::MAX));
-                self.line[last.0 + between] = lerp(part(between) / part(gap), last.1, pitch);
+                line[last.0 + between] = lerp(count(between) / count(gap), last.1, number);
             }
-            self.line[index] = pitch;
-            last = (index, pitch);
+            line[index] = number;
+            last = (index, number);
         }
+        line
     }
 
     /// The pitch at a whole key from −1 to 128.
@@ -181,6 +195,25 @@ impl Tuning {
         }
     }
 
+    /// log₂ of A4's frequency in hertz.
+    #[must_use]
+    pub const fn a4(&self) -> f64 {
+        self.equal.a4()
+    }
+
+    /// How much of an octave a key's pitch moves for each that A4 does (MATH §2.1): all of it, but
+    /// where a keyboard mapping gives a key of its own a frequency, to which the keys that it
+    /// retunes hold.
+    #[must_use]
+    pub fn leans(&self, key: f64) -> f64 {
+        match &self.mapped {
+            Some(mapped) if mapped.anchor.is_some() && key > -1.0 && key < 128.0 => {
+                between(key, |whole| mapped.leans.get(place(whole)).copied().unwrap_or(1.0))
+            }
+            _ => 1.0,
+        }
+    }
+
     /// Moves A4 to `a4_hz` hertz, and with it every pitch that it gives. It neither
     /// allocates nor frees.
     pub fn set_a4(&mut self, a4_hz: f64) {
@@ -188,6 +221,25 @@ impl Tuning {
         if let Some(mapped) = &mut self.mapped {
             mapped.draw(self.equal);
         }
+    }
+
+    /// It with A4 at a frequency whose log₂ in hertz is so much, a copy, which has no memory of its
+    /// own.
+    pub(crate) fn with_a4(&self, a4: f64) -> Self {
+        let equal = TwelveTet::of(a4);
+        let mut mapped = self.mapped.clone();
+        if let Some(mapped) = &mut mapped {
+            mapped.draw(equal);
+        }
+        Self { equal, mapped }
+    }
+
+    /// The key whose pitch its keyboard mapping measures the others from, kᵣ (MATH §2.6), A4's
+    /// under 12-TET.
+    pub(crate) fn reference(&self) -> f64 {
+        self.mapped
+            .as_ref()
+            .map_or(TwelveTet::REFERENCE_KEY, |mapped| mapped.reference)
     }
 
     /// The pitch of a key.

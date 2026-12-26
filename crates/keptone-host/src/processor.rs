@@ -102,7 +102,7 @@ impl Processor {
             return false;
         }
         core::mem::swap(&mut self.hands.values, values);
-        self.hands.changed.fill(true);
+        self.hands.changed.fill(Some(Due::Patch));
         self.hands.sysex.reset();
         if tuning.is_some() {
             (self.hands.tuning, self.hands.untuned) = (tuning, true);
@@ -149,6 +149,7 @@ impl Processor {
                 input,
                 output,
                 next,
+                ahead: next,
                 end,
                 from: u32::try_from(from).unwrap_or(u32::MAX),
             };
@@ -193,6 +194,15 @@ impl Processor {
     }
 }
 
+/// What the engine is to take of a part that has changed (MATH §0.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    /// New values of some of its parameters, whose numbers go to them in lines.
+    Values,
+    /// Another patch, which it plays at once, with whatever else changes at the same instant.
+    Patch,
+}
+
 /// What makes the engine's events: the values, what modulates them, and what the messages before
 /// have left.
 #[derive(Debug)]
@@ -201,8 +211,8 @@ struct Hands {
     compiler: Compiler,
     /// The compiled part that each part is given next, none while the engine takes it.
     spares: Vec<Option<CompiledPart>>,
-    /// Which parts have changed since the engine was given them.
-    changed: Vec<bool>,
+    /// What of each part has changed since the engine was given it, if anything.
+    changed: Vec<Option<Due>>,
     /// The amounts by which the parameters that belong to no part are modulated, `output.gain`,
     /// `tuning.a4_hz` and the master tune.
     amounts: [f64; 3],
@@ -283,7 +293,7 @@ impl Hands {
         Some(Self {
             compiler: Compiler::new(configuration),
             spares: values.parts.iter().map(|part| Some(compile(part))).collect(),
-            changed: filled(parts, false)?,
+            changed: filled(parts, None)?,
             amounts: [0.0; 3],
             part_amounts: filled(parts.checked_mul(PartParameter::COUNT)?, 0.0)?,
             modulated: filled(parts, false)?,
@@ -402,7 +412,7 @@ impl Hands {
                     kind
                 } else {
                     if let Some(changed) = self.changed.get_mut(part) {
-                        *changed = true;
+                        changed.get_or_insert(Due::Values);
                     }
                     return;
                 }
@@ -465,9 +475,13 @@ impl Hands {
     /// The next part that has changed, or the next note whose modulation has, for the engine to
     /// take.
     fn settle(&mut self) -> Option<Kind> {
-        if let Some(part) = self.changed.iter().position(|&changed| changed) {
-            self.changed[part] = false;
-            return Some(Kind::Patch { part, index: part });
+        for (part, changed) in self.changed.iter_mut().enumerate() {
+            let index = part;
+            match changed.take() {
+                Some(Due::Values) => return Some(Kind::Values { part, index }),
+                Some(Due::Patch) => return Some(Kind::Patch { part, index }),
+                None => {}
+            }
         }
         let (part, note) = self.living.changed()?;
         Some(Kind::Modulation {
@@ -478,7 +492,7 @@ impl Hands {
 
     /// Whether there is one.
     fn unsettled(&self) -> bool {
-        self.changed.contains(&true) || self.living.has_changed()
+        self.changed.iter().any(Option::is_some) || self.living.has_changed()
     }
 
     /// An expression of notes, which each of them takes for itself, beside what else it has.
@@ -570,8 +584,10 @@ struct Playing<'a> {
     hands: &'a mut Hands,
     input: &'a dyn Input,
     output: &'a mut dyn Output,
-    /// The places of the next message and of the first of a later sample.
+    /// The places of the next message, of the first whose value has not been taken before its
+    /// turn ([`Playing::look_ahead`]), and of the first of a later sample.
     next: usize,
+    ahead: usize,
     end: usize,
     /// The sample.
     from: u32,
@@ -581,6 +597,26 @@ impl Playing<'_> {
     /// The message at a place, where the sample has it.
     fn message(&self, place: usize) -> Option<Message<'_>> {
         self.input.message(place).1
+    }
+
+    /// Takes the values that the host sets at the sample, and the amounts by which it modulates
+    /// them, before a note that is next, which has them from its start (MATH §0.3): those of
+    /// the messages from it on, but for notes and their expressions, up to one that may change
+    /// values itself.
+    fn look_ahead(&mut self) {
+        self.ahead = self.next;
+        while self.ahead < self.end {
+            match self.message(self.ahead) {
+                Some(message) if is_value(&message) => self.take(self.ahead),
+                Some(message @ (Message::Midi { .. } | Message::Packet(_) | Message::Sysex { .. }))
+                    if changes_values_alone(&message) =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+            self.ahead += 1;
+        }
     }
 
     /// Takes a message.
@@ -756,7 +792,7 @@ impl Playing<'_> {
     /// Another patch of a part's, for the engine and the host.
     fn renew(&mut self, part: usize) {
         self.hands.renewals = self.hands.renewals.wrapping_add(1);
-        self.hands.changed[part] = true;
+        self.hands.changed[part] = Some(Due::Patch);
         self.output.renewed(self.from, part);
     }
 
@@ -832,8 +868,16 @@ impl Player for Playing<'_> {
                 return None;
             }
             let place = self.next;
+            let message = self.message(place);
+            if place >= self.ahead && message.is_some_and(|message| !changes_values_alone(&message)) {
+                self.look_ahead();
+                continue;
+            }
+            let taken = place < self.ahead && message.is_some_and(|message| is_value(&message));
             self.next += 1;
-            self.take(place);
+            if !taken {
+                self.take(place);
+            }
         }
     }
 
@@ -901,6 +945,18 @@ impl Player for Playing<'_> {
 
     fn tuning(&mut self) -> Option<&mut Tuning> {
         self.hands.tuning.as_mut()
+    }
+}
+
+/// Whether a message is the host's word on a value or on its modulation, which a note at its
+/// sample has from its start: not one on where a controller stands, as a pedal, which acts on
+/// the notes around it in their order.
+fn is_value(message: &Message<'_>) -> bool {
+    match message {
+        Message::Set { parameter, .. } | Message::Modulate { parameter, .. } => {
+            !matches!(parameter, Parameter::Part(_, of) if of.area() == Area::Controller)
+        }
+        _ => false,
     }
 }
 

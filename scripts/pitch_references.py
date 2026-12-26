@@ -74,8 +74,10 @@ def double_double(value: Fraction | mpmath.mpf) -> list[float]:
 
 
 def tau(sigma: Fraction, period: Fraction) -> Fraction:
-    """tau(sigma) under the tuning's period, exactly."""
-    return sigma + (period - 12) * math.trunc(sigma / 12)
+    """tau(sigma) under the tuning's period, exactly: at whole keys, and linear between them."""
+    whole = math.floor(sigma)
+    below, above = (keys + (period - 12) * math.trunc(Fraction(keys, 12)) for keys in (whole, whole + 1))
+    return below + (sigma - whole) * (above - below)
 
 
 def phi(coarse: Fraction) -> Fraction:
@@ -125,7 +127,7 @@ def exact(value: Fraction) -> mpmath.mpf:
 
 def shifts(randoms: Iterator[int]) -> Iterator[Line]:
     """tau of a shift and of a transposition under the tuning's period: at
-    multiples of 12 and their neighbours, where tau jumps, and at random."""
+    multiples of 12 and their neighbours, where its octaves turn, and at random."""
     points = [0.0, 0.5, 1.0, 11.0, 12.0, 13.0, 24.0, 36.0, 120.0, 2.0**-60, 1e6, 12.0 * 2.0**52, 1e17, 1e300]
     for sigma in specials(points):
         for period in PERIODS:

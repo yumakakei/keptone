@@ -28,6 +28,7 @@ fn function(controllers: [CompiledController; 4], bend_range: f64, bend_step: f6
         bend_step,
         follow: false,
         glissando: false,
+        portamento_time: 0.0,
         portamento_speed: None,
         controllers,
     }

@@ -40,6 +40,8 @@
 //!   level, the total level and its gain;
 //! - [`lfo`]: the LFO, its frequency, phase, waves, sample-and-hold values and the fade of
 //!   its delay;
+//! - [`numbers`]: the numbers of a voice's parameters in one order, and the lines on which new
+//!   values reach a voice that sounds;
 //! - [`peg`]: the pitch envelope, its levels and speeds from the DX7's tables and the
 //!   envelope that moves a voice's pitch through them;
 //! - [`portamento`]: the portamento's speed, and a voice's glide toward its target, with
@@ -68,6 +70,7 @@ pub mod feedback;
 pub mod graph;
 pub mod level;
 pub mod lfo;
+pub mod numbers;
 pub mod peg;
 pub mod pitch;
 pub mod portamento;

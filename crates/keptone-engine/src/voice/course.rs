@@ -20,15 +20,17 @@ use keptone_math::MinMax;
 use keptone_math::panel::Values;
 use keptone_math::room::filled;
 use keptone_math::series::Series;
+use keptone_model::voice::Mode;
 
 use crate::binary64::finite;
-use crate::configuration::{Modulation, RateKey, ScalingKey};
-use crate::control::{Limited, SATURATION, trembles};
+use crate::configuration::{AlgorithmScope, Modulation, RateKey, ScalingKey};
+use crate::control::{Limited, SATURATION, amplitude_sensitivity, pitch_sensitivity, trembles};
 use crate::eg::END;
 use crate::eg::envelope::{Going, Stage};
 use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::panels::{Edge, Feeding, Hint, Loops, Nodes, Signal, Stretch, Turns};
-use crate::level::{FULL_SCALE, Side};
+use crate::level::FULL_SCALE;
+use crate::numbers::{operator as of, voice as own};
 use crate::pitch::frequency;
 use crate::portamento::Portamento;
 use crate::positions::{Way, movement};
@@ -152,6 +154,11 @@ struct Moving {
     /// λ in the ratio mode and in the fixed mode at the middle, in octaves, and how the phase of
     /// an operator bends about a steady one where it moves ([`bend`]).
     pitches: [(f64, Option<Series>); 2],
+    /// λ in the two.
+    moved: [Series; 2],
+    /// How far the pitch of the note's key lies from where it is at the start, in octaves, where
+    /// the key or A4 moves.
+    rise: Option<Series>,
     /// The rates' key, where it moves.
     rates: Option<Series>,
     /// The scaling key, where it moves.
@@ -176,7 +183,29 @@ fn bend(pitch: &Series, span: &Span) -> Result<Option<Series>, Shorter> {
     Ok(Some(rest.raised(-rest.at(-1.0))))
 }
 
+impl Context<'_> {
+    /// One of the voice's own numbers over a stretch, which is so much at its start (MATH §0.8).
+    fn over(&self, span: &Span, place: usize, value: f64) -> Series {
+        span.line((value, self.slope(place)))
+    }
+
+    /// One of an operator's.
+    fn of(&self, span: &Span, k: usize, place: usize, value: f64) -> Series {
+        let slope = self.slopes.map_or(0.0, |slopes| slopes.operators[k][place]);
+        span.line((value, slope))
+    }
+}
+
 impl State {
+    /// The scaling key of its onset, or that at an instant to which it has come under
+    /// `scaling.key = pitch`.
+    fn scaled_at(&self, at: Instant, context: &Context<'_>) -> f64 {
+        match context.configuration.scaling_key {
+            ScalingKey::Pitch => self.pitch_key(self.transposed, at, self.motion, context),
+            ScalingKey::Key | ScalingKey::OnsetPitch => self.scaling,
+        }
+    }
+
     /// Takes its laws past what ends at a place or before it: the segments of its pitch envelope
     /// and of its operators', its portamento's steps and its offsets' ramps; and its envelopes to
     /// the speed of the rates' key there.
@@ -242,7 +271,8 @@ impl State {
             return Ok(Series::still(self.keys(span.quantum.at(span.start), context)));
         };
         let way = |way: &Way| span.way(way, hands.length);
-        let [range, step] = [hands.function.bend_range, hands.function.bend_step].map(Series::still);
+        let range = context.over(span, own::BEND_RANGE, hands.function.bend_range);
+        let step = context.over(span, own::BEND_STEP, hands.function.bend_step);
         Ok(laws::bend(span, &way(hands.ways.bend), &range, &step)?.plus(&way(hands.ways.per_note)))
     }
 
@@ -253,41 +283,44 @@ impl State {
         let (patch, controllers) = (context.patch, context.depths);
         let moves = context.hands().is_some();
         let some = |depth: Limited| depth.value != 0.0 || depth.on_scale != 0.0;
-        let swings =
-            patch.pitch_sensitivity != 0.0 && (moves || patch.lfo.pitch_depth != 0.0 || some(controllers.pitch));
-        let tremolo = context.tremolo().filter(|&depth| {
-            moves || some(controllers.bias) || trembles(depth, controllers.amplitude, controllers.bias)
-        });
+        let sensitivity = context.over(span, own::PITCH_SENSITIVITY, patch.modulation_sensitivity);
+        let pitch_depth = context.over(span, own::PITCH_DEPTH, patch.lfo.pitch_depth);
+        let swings = sensitivity != Series::ZERO && (moves || pitch_depth != Series::ZERO || some(controllers.pitch));
+        let tremolo = context
+            .tremolo()
+            .map(|depth| context.over(span, own::AMPLITUDE_DEPTH, depth))
+            .filter(|depth| {
+                let still = trembles(depth.middle(), controllers.amplitude, controllers.bias);
+                moves || !depth.holds() || still || some(controllers.bias)
+            });
         if !swings && tremolo.is_none() {
             return Ok((Series::ZERO, None));
         }
-        let given = context.hands().map_or_else(
-            || Ok(Given::still(context.depths)),
-            |hands| {
-                let ranges = hands
-                    .function
-                    .controllers
-                    .map(|controller| Series::still(controller.range));
-                Given::over(span, &hands, &ranges)
-            },
-        )?;
+        let given = if let Some(hands) = context.hands() {
+            let ranges = hands.function.controllers.map(|controller| controller.range);
+            let ranges = core::array::from_fn(|j| context.over(span, own::RANGES + j, ranges[j]));
+            Given::over(span, &hands, &ranges)?
+        } else {
+            Given::still(context.depths)
+        };
         let lfo = self.lfo(context);
         let fade = laws::fade(span, &lfo.fading(span.quantum.at(span.start)));
         let wave = laws::wave(span, lfo, patch.lfo.wave)?;
-        let depth = |depth: f64, controllers: &Twice| {
-            let own = laws::depth(span, &Series::still(depth))?.times(&fade);
+        let depth = |depth: &Series, controllers: &Twice| {
+            let own = laws::depth(span, depth)?.times(&fade);
             laws::saturated(span, &own.plus(controllers))
         };
         let swung = if swings {
-            let depth = depth(patch.lfo.pitch_depth, &given.pitch)?.value();
-            depth.scaled(patch.pitch_sensitivity).times(&wave)
+            let depth = depth(&pitch_depth, &given.pitch)?.value();
+            let octaves = laws::sensitivity(span, &sensitivity, (7.0, pitch_sensitivity))?;
+            depth.times(&octaves).times(&wave)
         } else {
             Series::ZERO
         };
         let Some(tremolo) = tremolo else {
             return Ok((swung, None));
         };
-        let depth = depth(tremolo, &given.amplitude)?;
+        let depth = depth(&tremolo, &given.amplitude)?;
         // The room that the bias leaves, or the depth's own limit where that is less.
         let room = Series::still(SATURATION).less(&given.bias.on_scale);
         let within = span.is_below(&depth.on_scale.less(&room), 0.0)?;
@@ -324,22 +357,31 @@ impl State {
         let kept = Kept::of(kept.as_ref(), span)?;
         let envelope = &self.motion.envelope;
         let turn = envelope.corner().map(|corner| span.quantum.place(corner));
-        let rises = if turn.is_none_or(|turn| turn > span.start) {
+        let climb = if turn.is_none_or(|turn| turn > span.start) {
             envelope.slope()
         } else {
             0.0
         };
-        let level = span.line((envelope.level(at), rises));
+        let level = span.line((envelope.level(at), climb));
+        // The note's key after transposition, where that moves, how far A4 goes, and the pitch of
+        // the key in a tuning of Scala's files where either moves.
+        let key = self.shifting(span, context)?;
+        let a4 = context.over(span, own::A4, 0.0);
+        let there = |key: &Series| laws::tuned(span, (context.tuning, &a4), key);
+        let either = key.is_some() || !a4.holds();
+        let at_key = key.unwrap_or_else(|| Series::still(place.key()));
+        let tuned = if either && place.tuning().is_some() {
+            Some(there(&at_key)?)
+        } else {
+            None
+        };
         // How far the bend and the per-note pitch take the note, how far they and the portamento
         // do, and how far the portamento alone does.
-        let tuning = place.tuning().filter(|_| configuration.modulation == Modulation::Keys);
-        let glided = self.glided(tuning.is_some(), span, context);
-        let (slid, moved, glided) = if let Some(tuning) = tuning {
-            let from = tuning.pitch(place.key());
-            let octaves = |keys: &Series| {
-                let there = laws::tuned(span, tuning, &keys.raised(place.key()))?;
-                Ok(there.raised(-from))
-            };
+        let tuned_by_keys = place.tuning().filter(|_| configuration.modulation == Modulation::Keys);
+        let glided = self.glided(tuned_by_keys.is_some(), span, context);
+        let (slid, moved, glided) = if let Some(tuning) = tuned_by_keys {
+            let from = tuned.unwrap_or_else(|| Series::still(tuning.pitch(place.key())));
+            let octaves = |keys: &Series| Ok(there(&keys.plus(&at_key))?.less(&from));
             let slid = octaves(&keys)?;
             if glided == Series::ZERO {
                 (slid, slid, Series::ZERO)
@@ -352,11 +394,35 @@ impl State {
         };
         let ratio = level.plus(&moved).plus(&swung);
         let fixed = slid.plus(&swung);
-        let measured = |octaves: &Series| octaves.scaled(12.0).raised(place.measured());
+        // How far the pitch of its key lies from where it is at the start, how far it does from the
+        // reference key's, and the key of 12-TET's scale at the key's pitch and so many octaves.
+        let (rise, apart) = if let (Some(tuning), Some(tuned)) = (place.tuning(), tuned) {
+            let rise = tuned.raised(-tuning.pitch(place.key()));
+            let leaning = a4.scaled(tuning.leans(tuning.reference()));
+            (Some(rise), Some(rise.less(&leaning)))
+        } else {
+            let shifted = key.map(|key| key.raised(-place.key()).scaled(1.0 / 12.0));
+            let rise = shifted.map_or(a4, |shifted| shifted.plus(&a4));
+            (either.then_some(rise), shifted)
+        };
+        let measured = |octaves: &Series| {
+            let octaves = apart.map_or(*octaves, |apart| octaves.plus(&apart));
+            octaves.scaled(12.0).raised(place.measured())
+        };
         let going = |key: Series| (!key.holds()).then_some(key);
         let scaling = match configuration.scaling_key {
             ScalingKey::Pitch => going(measured(&ratio)),
-            ScalingKey::Key | ScalingKey::OnsetPitch => None,
+            ScalingKey::Key => key.map(|key| key.raised(self.scaling - self.transposed)),
+            // As the tuning is there, which moves no scaling of an onset.
+            ScalingKey::OnsetPitch => match (&key, place.tuning()) {
+                (Some(key), Some(tuning)) => {
+                    let own = tuned_by_keys.map_or(0.0, |_| self.own);
+                    let there = laws::tuned(span, (tuning, &Series::ZERO), &key.raised(own))?;
+                    let away = there.raised(-tuning.pitch(place.key() + own));
+                    Some(away.scaled(12.0).raised(self.scaling))
+                }
+                (key, _) => key.map(|key| key.raised(self.scaling - place.key())),
+            },
         };
         let rates = match configuration.rate_key {
             RateKey::Frequency => going(measured(&level.plus(&glided))),
@@ -367,23 +433,90 @@ impl State {
                 (ratio.middle(), bend(&ratio, span)?),
                 (fixed.middle(), bend(&fixed, span)?),
             ],
+            moved: [ratio, fixed],
+            rise,
             rates,
             scaling,
             kept,
         })
     }
 
-    /// An operator's phase over a stretch.
-    fn turns(&self, k: usize, moving: &Moving, span: &Span, context: &Context<'_>) -> Turns {
+    /// The key of its note after its transposition and its part's note shift over a stretch, none
+    /// where that holds still (MATH §2.1, §0.8).
+    fn shifting(&self, span: &Span, context: &Context<'_>) -> Result<Option<Series>, Shorter> {
+        let transpose = context.over(span, own::TRANSPOSE, context.patch.transpose);
+        let shift = context.over(span, own::NOTE_SHIFT, context.note_shift);
+        let Some(note) = self.note.filter(|_| !(transpose.holds() && shift.holds())) else {
+            return Ok(None);
+        };
+        let scale = (context.configuration.transpose_octave, context.tuning.period());
+        laws::transposed(span, note.key, [&transpose, &shift], scale).map(Some)
+    }
+
+    /// An operator's own pitch over a stretch (MATH §2.2, §2.3), beside what moves the voice's, and
+    /// its ratio, none where neither moves.
+    fn own_pitch(
+        &self,
+        k: usize,
+        moving: &Moving,
+        span: &Span,
+        context: &Context<'_>,
+    ) -> Result<Option<(Series, Series)>, Shorter> {
+        let Some(slopes) = context.slopes else {
+            return Ok(None);
+        };
         let operator = &context.patch.operators[k];
-        let (ratio, fixed) = super::rated(operator, context.configuration.sample_rate);
-        let (moved, bend) = &moving.pitches[usize::from(fixed)];
-        let speed = frequency(ratio, finite(self.constant(k, context) + moved));
-        Turns {
-            start: self.operators[k].phase,
-            speed: (speed, 0.0),
-            bend: bend.map_or(Series::ZERO, |bend| bend.scaled(speed * span.half())),
+        let moves = slopes.moves(k, of::COARSE..=of::DETUNE);
+        let of = |place, value| context.of(span, k, place, value);
+        let [coarse, fine] = [(of::COARSE, operator.coarse), (of::FINE, operator.fine)].map(|(n, value)| of(n, value));
+        let detune = of(of::DETUNE, operator.detune);
+        if operator.mode == Mode::Fixed {
+            let pitch = |law| laws::fixed_pitch(span, [&coarse, &fine, &detune], law);
+            return moves
+                .then(|| Ok((pitch(context.configuration.fixed_detune)?, Series::still(1.0))))
+                .transpose();
         }
+        let tune = context.over(span, own::MASTER_TUNE, context.master_tune);
+        if !moves && tune.holds() && moving.rise.is_none() {
+            return Ok(None);
+        }
+        let key = Series::still(context.tuning.pitch(self.transposed));
+        let key = moving.rise.map_or(key, |rise| key.plus(&rise));
+        let pitch = key.plus(&laws::detune(&detune, &key)).plus(&tune);
+        Ok(Some((pitch, laws::ratio(span, &coarse, &fine)?)))
+    }
+
+    /// An operator's phase over a stretch.
+    fn turns(&self, k: usize, moving: &Moving, span: &Span, context: &Context<'_>) -> Result<Turns, Shorter> {
+        let operator = &context.patch.operators[k];
+        let rate = context.configuration.sample_rate;
+        let (ratio, fixed) = super::rated(operator, rate);
+        let start = self.operators[k].phase;
+        let Some((own, ratio)) = self.own_pitch(k, moving, span, context)? else {
+            let (moved, bend) = &moving.pitches[usize::from(fixed)];
+            let speed = frequency(ratio, finite(self.constant(k, context) + moved));
+            return Ok(Turns {
+                start,
+                speed: (speed, 0.0),
+                bend: bend.map_or(Series::ZERO, |bend| bend.scaled(speed * span.half())),
+            });
+        };
+        let pitch = own.plus(&moving.moved[usize::from(fixed)]);
+        span.holds(&pitch, FURTHEST)?;
+        span.holds(&ratio, f64::MAX)?;
+        // Its frequency by that at the middle's pitch and a ratio of 1.
+        let unit = frequency(1.0 / rate, pitch.middle());
+        let course = pitch.raised(-pitch.middle()).exp2().times(&ratio);
+        let whole = course.integral();
+        if !(whole.rest() <= REST * ratio.largest(1.0) || span.is_least()) {
+            return Err(Shorter::Half);
+        }
+        let bend = whole.plus(&Series::line(0.0, -course.middle()));
+        Ok(Turns {
+            start,
+            speed: (unit * course.middle(), 0.0),
+            bend: bend.raised(-bend.at(-1.0)).scaled(unit * span.half()),
+        })
     }
 
     /// An operator's envelope over a stretch, its own part of the level in octaves of gain less
@@ -459,7 +592,9 @@ impl State {
         };
         let operator = &self.operators[k];
         let released = matches!(operator.envelope.stage(), Stage::Segment(3) | Stage::Resting);
-        if self.held || !released || moving.scaling.is_some() || operator.ramp.is_some() {
+        let places = of::OUTPUT_LEVEL..=of::VELOCITY_SENSITIVITY;
+        let moves = context.slopes.is_some_and(|slopes| slopes.moves(k, places));
+        if self.held || !released || moves || moving.scaling.is_some() || operator.ramp.is_some() {
             return None;
         }
         let offset = if context.configuration.scaling_key == ScalingKey::Pitch {
@@ -490,18 +625,26 @@ impl State {
         context: &Context<'_>,
     ) -> Result<Option<(Series, Option<Series>)>, Shorter> {
         let at = span.quantum.at(span.start);
-        let law = match (&moving.scaling, self.note) {
-            (Some(key), Some(note)) => {
+        let places = of::OUTPUT_LEVEL..=of::VELOCITY_SENSITIVITY;
+        let moves = context.slopes.is_some_and(|slopes| slopes.moves(k, places));
+        let law = match self.note {
+            Some(note) if moves || moving.scaling.is_some() => {
                 let operator = &context.patch.operators[k];
-                let side = |side: Side| (side.curve, Series::still(side.depth));
+                let of = |place, value| context.of(span, k, place, value);
                 let law = laws::Offset {
-                    output_level: Series::still(operator.output_level),
-                    break_point: Series::still(operator.break_point),
-                    sides: [side(operator.left), side(operator.right)],
-                    sensitivity: Series::still(operator.velocity_sensitivity),
+                    output_level: of(of::OUTPUT_LEVEL, operator.output_level),
+                    break_point: of(of::BREAK_POINT, operator.break_point),
+                    sides: [
+                        (operator.left.curve, of(of::LEFT_DEPTH, operator.left.depth)),
+                        (operator.right.curve, of(of::RIGHT_DEPTH, operator.right.depth)),
+                    ],
+                    sensitivity: of(of::VELOCITY_SENSITIVITY, operator.velocity_sensitivity),
                     velocity: note.velocity,
                 };
-                law.along(key, span)?
+                law.along(
+                    &moving.scaling.unwrap_or(Series::still(self.scaled_at(at, context))),
+                    span,
+                )?
             }
             _ => self
                 .offset_law(k, at, self.motion, context)
@@ -531,17 +674,24 @@ impl State {
             return Ok((Series::ZERO, made));
         };
         let mut octaves = level.plus(&offset);
-        let sensitivity = context.patch.operators[k].amplitude_sensitivity;
-        let share = context.configuration.am_max_steps / 8.0 * sensitivity / 256.0;
-        if share != 0.0 {
+        let operator = &context.patch.operators[k];
+        let share = if context.moves(k, of::AMPLITUDE_SENSITIVITY) {
+            let taken = context.of(span, k, of::AMPLITUDE_SENSITIVITY, operator.modulation_sensitivity);
+            laws::sensitivity(span, &taken, (3.0, amplitude_sensitivity))?
+        } else {
+            Series::still(operator.amplitude_sensitivity)
+        };
+        let share = share.scaled(context.configuration.am_max_steps / 8.0 / 256.0);
+        if share != Series::ZERO {
+            let raises = span.is_below(&share, 0.0)?;
             match moving.kept {
                 Kept::All => {}
-                Kept::Octaves(kept) => octaves = octaves.plus(&kept.scaled(share)),
-                Kept::Nothing if share > 0.0 => return Ok((Series::ZERO, made)),
+                Kept::Octaves(kept) => octaves = octaves.plus(&kept.times(&share)),
+                Kept::Nothing if !raises => return Ok((Series::ZERO, made)),
                 // What is left of its amplitude, over so short a time, is lost in the rounding
                 // of what it has when it keeps all of it.
-                Kept::Near(most) if share > 0.0 => {
-                    let left = share.mul_add(most, keptone_math::log2(2.0 * span.half()));
+                Kept::Near(most) if !raises => {
+                    let left = share.middle().mul_add(most, keptone_math::log2(2.0 * span.half()));
                     if left <= FADED || span.is_least() {
                         return Ok((Series::ZERO, made));
                     }
@@ -583,8 +733,13 @@ fn feed(
     context: &Context<'_>,
 ) -> Result<(), Shorter> {
     let onset = context.configuration.feedback.relaxation_onset;
-    for Edge { to, order, way, length } in plan.loops() {
-        let kappa = span.way(&way, length);
+    // κ by an FB on its way (MATH §0.8), where the voice plays its part's graph.
+    let patched = context.configuration.algorithm_scope == AlgorithmScope::Patch;
+    let moving = (patched && context.slope(own::FEEDBACK) != 0.0)
+        .then(|| laws::kappa(span, &context.over(span, own::FEEDBACK, context.patch.feedback)))
+        .transpose()?;
+    for Edge { to, order, kappa } in plan.loops() {
+        let kappa = moving.unwrap_or(Series::still(kappa));
         if kappa == Series::ZERO {
             feedings[to] = Feeding::NONE;
             continue;
@@ -746,18 +901,16 @@ impl Course<'_> {
         span.end
     }
 
-    /// The ends of the ways that scale its output and of its loops' κ after a place.
+    /// The ends of the ways that scale its output after a place.
     fn ways_end(&self, quantum: Quantum, (start, end): (f64, f64), context: &Context<'_>) -> f64 {
         let length = movement(context.configuration);
         let gains = &context.gains;
         let ways = [&self.scale.volume, gains.volume, gains.expression];
         let ways = ways.into_iter().filter_map(|way| way.end(length));
         let ways = ways.chain(gains.output.end(glide(context)));
-        let loops = self.plan.loops().filter_map(|edge| edge.way.end(edge.length));
         let glide = glide(context);
         let fade = self.scale.fading.and_then(|start| start.after(glide));
-        ways.chain(loops)
-            .chain(fade)
+        ways.chain(fade)
             .map(|at| quantum.place(at))
             .filter(|&place| place > start)
             .fold(end, f64::at_most)
@@ -771,7 +924,7 @@ impl Course<'_> {
             let (gain, made) = state.gain_over(k, &moving, span, context)?;
             desk.progress[k] = made;
             *signal = Signal {
-                turns: state.turns(k, &moving, span, context),
+                turns: state.turns(k, &moving, span, context)?,
                 gain,
             };
             if !signal.is_held(span.half()) {

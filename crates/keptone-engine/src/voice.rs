@@ -44,6 +44,7 @@ use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::panels::{Hint, Loops};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
+use crate::numbers::{Lines, Slopes, operator as of, voice as own};
 use crate::peg::{self, PitchEnvelope};
 use crate::pitch::{detune, transposed_key};
 use crate::portamento::{Glide, Glissando, Portamento, Unit};
@@ -103,7 +104,7 @@ pub struct Context<'a> {
     pub patch: &'a CompiledPatch,
     /// The engine's configuration.
     pub configuration: &'a Configuration,
-    /// The tuning (MATH §2.1).
+    /// The tuning (MATH §2.1), A4 in it where it is on its way (§0.8).
     pub tuning: &'a Tuning,
     /// The part's LFO, which the voice follows under `lfo.scope = part` and
     /// from which its own takes the phase without LFO SYNC under `voice`.
@@ -121,6 +122,9 @@ pub struct Context<'a> {
     pub ways: Ways<'a>,
     /// The master tune in octaves (MATH §2.4).
     pub master_tune: f64,
+    /// How much the numbers of the patch, the note shift and the two tunes move a sample, none
+    /// where each rests (MATH §0.8).
+    pub slopes: Option<&'a Slopes>,
     /// The part's random streams (MATH §6.3).
     pub streams: Streams,
     /// What scales the part's output and all of the engine's (MATH §14).
@@ -140,10 +144,25 @@ pub struct Gains<'a> {
 }
 
 impl<'a> Context<'a> {
-    /// What moves the controllers, none where each has come to rest.
+    /// The numbers of a voice that its patch does not hold, by the last places of
+    /// [`crate::numbers::voice`].
+    pub(crate) const fn others(&self) -> [f64; 3] {
+        [self.note_shift, self.master_tune, self.tuning.a4()]
+    }
+
+    /// How much one of the voice's own numbers moves a sample.
+    fn slope(&self, place: usize) -> f64 {
+        self.slopes.map_or(0.0, |slopes| slopes.voice[place])
+    }
+
+    /// What moves the controllers, none where each has come to rest and so has what the function
+    /// data say of them.
     fn hands(&self) -> Option<Hands<'a>> {
         let configuration = self.configuration;
-        self.ways.moving.then(|| Hands {
+        let reach = own::BEND_RANGE..=own::BEND_STEP;
+        let ranges = own::RANGES..own::RANGES + 4;
+        let moving = self.ways.moving || reach.chain(ranges).any(|place| self.slope(place) != 0.0);
+        moving.then(|| Hands {
             function: &self.patch.function,
             ways: self.ways,
             length: movement(configuration),
@@ -158,10 +177,17 @@ impl<'a> Context<'a> {
     /// AMD, where the LFO's amplitude modulation reaches an operator, whose AMS is not 0
     /// (MATH §7.2).
     fn tremolo(&self) -> Option<f64> {
-        let patch = self.patch;
-        let mut sensitivities = patch.operators.iter().map(|operator| operator.amplitude_sensitivity);
-        let reaches = self.configuration.am_max_steps != 0.0 && sensitivities.any(|sensitivity| sensitivity != 0.0);
-        reaches.then_some(patch.lfo.amplitude_depth)
+        let operators = self.patch.operators.iter().enumerate();
+        let mut sensitivities = operators
+            .map(|(k, operator)| operator.amplitude_sensitivity != 0.0 || self.moves(k, of::AMPLITUDE_SENSITIVITY));
+        let reaches = self.configuration.am_max_steps != 0.0 && sensitivities.any(|takes| takes);
+        reaches.then_some(self.patch.lfo.amplitude_depth)
+    }
+
+    /// Whether a number of an operator is on its way.
+    fn moves(&self, operator: usize, place: usize) -> bool {
+        self.slopes
+            .is_some_and(|slopes| slopes.moves(operator, core::iter::once(place)))
     }
 }
 
@@ -587,6 +613,89 @@ impl State {
         Place::new(self.transposed, context.tuning)
     }
 
+    /// The key of its note after a context's transposition, and the scaling key of its onset
+    /// moved with it (MATH §2.1, §2.6).
+    fn shifted(&self, key: f64, context: &Context<'_>) -> (f64, f64) {
+        let configuration = context.configuration;
+        let transposed = transposed_key(
+            key,
+            context.patch.transpose,
+            context.note_shift,
+            configuration.transpose_octave,
+            context.tuning.period(),
+        );
+        let moved = match configuration.scaling_key {
+            ScalingKey::Key | ScalingKey::Pitch => transposed - self.transposed,
+            ScalingKey::OnsetPitch => {
+                let there = |key: f64| onset(Place::new(key, context.tuning), self.own, configuration);
+                there(transposed) - there(self.transposed)
+            }
+        };
+        (transposed, finite(self.scaling + finite(moved)))
+    }
+
+    /// Takes what it keeps of its numbers to where they have come on their way (MATH §0.8): its
+    /// key after transposition, the scaling key of its onset and its operators' offsets there.
+    fn follow(&mut self, slopes: &Slopes, context: &Context<'_>) {
+        let Some(note) = self.note else {
+            return;
+        };
+        let shifts = slopes.moved_of_voice().any(own::TRANSPOSE..=own::NOTE_SHIFT);
+        if shifts {
+            (self.transposed, self.scaling) = self.shifted(note.key, context);
+        }
+        for (k, compiled) in context.patch.operators.iter().enumerate() {
+            if shifts || slopes.moved(k).any(of::OUTPUT_LEVEL..=of::VELOCITY_SENSITIVITY) {
+                self.operators[k].offset = offset_of(compiled, self.scaling, note.velocity);
+            }
+        }
+    }
+
+    /// Takes a note that sounds from one of its part's contexts to another at an instant, at which
+    /// its motion comes from one to the other: its keys, its offsets, in ramps, and its envelopes,
+    /// re-anchored where their parameters or their rates' key change (MATH §2.1, §2.6, §4.7, §5).
+    fn move_between(
+        &mut self,
+        at: Instant,
+        (before, mut after): (Motion, Motion),
+        (old, new): (&Context<'_>, &Context<'_>),
+    ) {
+        let Some(note) = self.note else {
+            return;
+        };
+        let configuration = new.configuration;
+        let rate = configuration.sample_rate;
+        let (transposed, scaling) = self.shifted(note.key, new);
+        if old.patch.pitch_envelope != new.patch.pitch_envelope {
+            after.envelope.change(at, &new.patch.pitch_envelope, rate);
+        }
+        let key = self.rates_key(at, before, old);
+        let glide = glide(new);
+        for (k, compiled) in new.patch.operators.iter().enumerate() {
+            let offset = self.offset_at(k, at, before, old);
+            let was = (self.transposed, self.scaling);
+            let previous = self.law(&old.patch.operators[k], was, at, before, old);
+            let next = self.law(compiled, (transposed, scaling), at, after, new);
+            let operator = &mut self.operators[k];
+            if next.map(f64::to_bits) != previous.map(f64::to_bits) {
+                operator.ramp = LevelRamp::between(offset, next, &operator.envelope, at, END, glide);
+            }
+            operator.offset = offset_of(compiled, scaling, note.velocity);
+        }
+        self.motion = after;
+        self.transposed = transposed;
+        self.scaling = scaling;
+        let moved = self.rates_key(at, after, new);
+        for (k, compiled) in new.patch.operators.iter().enumerate() {
+            if old.patch.operators[k].envelope != compiled.envelope || !same(moved, key) {
+                self.operators[k]
+                    .envelope
+                    .change(at, &compiled.envelope, &configuration.envelope, moved);
+            }
+        }
+        self.pass_ends(at, new);
+    }
+
     /// The keys that the bend and the per-note pitch add to its note at an instant (MATH §2.4,
     /// §7.1).
     fn keys(&self, at: Instant, context: &Context<'_>) -> f64 {
@@ -610,7 +719,7 @@ impl State {
     }
 
     /// The constant part c of an operator's pitch over a sample in octaves
-    /// (MATH §2.2–§2.4): in the ratio mode the key's pitch with its detune and the master tune;
+    /// (MATH §2.2–§2.4): in the ratio mode the key's pitch, its detune there and the master tune;
     /// in the fixed mode its fixed pitch. Each sum rounds within u of itself.
     fn constant(&self, k: usize, context: &Context<'_>) -> f64 {
         let operator = &context.patch.operators[k];
@@ -863,6 +972,8 @@ pub struct Voice {
     scale: Scale,
     /// What its last stretch of time says of its next.
     hint: Hint,
+    /// Those of its numbers that are on their way to new values (MATH §0.8).
+    lines: Lines,
 }
 
 impl Voice {
@@ -887,6 +998,7 @@ impl Voice {
             plan: Plan::room(operators)?,
             scale: Scale::NONE,
             hint: Hint::NONE,
+            lines: Lines::new(operators)?,
         })
     }
 
@@ -899,6 +1011,7 @@ impl Voice {
             plan,
             scale,
             hint,
+            lines,
         } = self;
         let State {
             note,
@@ -924,6 +1037,7 @@ impl Voice {
         plan.clear();
         *scale = Scale::NONE;
         *hint = Hint::NONE;
+        lines.clear();
     }
 
     /// Takes it on from a place in a quantum to another, from where it has come: `give` takes
@@ -950,11 +1064,13 @@ impl Voice {
             }
             if *left == 0 {
                 self.state.skip(until - place);
+                self.follow(quantum.at(until), context);
                 if until >= Quantum::END && self.is_over(quantum, until, context) {
                     self.end(quantum.at(until));
                 }
                 break;
             }
+            let end = self.lines.end(quantum, (place, until), movement(context.configuration));
             let mut course = Course {
                 state: &mut self.state,
                 plan: &self.plan,
@@ -962,11 +1078,23 @@ impl Voice {
                 hint: &mut self.hint,
                 scale: &self.scale,
             };
-            place = course.go_on(quantum, (place, until), context, (desk, left), &mut give);
+            let own = self.lines.context(context);
+            place = course.go_on(quantum, (place, end), &own, (desk, left), &mut give);
+            self.follow(quantum.at(place), context);
             if self.is_over(quantum, place, context) {
                 self.end(quantum.at(place));
             }
         }
+    }
+
+    /// Takes its numbers that are on their way to an instant to which it has come, and with them
+    /// what it keeps of them.
+    fn follow(&mut self, at: Instant, context: &Context<'_>) {
+        if !self.lines.any() {
+            return;
+        }
+        self.lines.take(at, context);
+        self.state.follow(self.lines.slopes(), &self.lines.context(context));
     }
 
     /// Whether its note is over at a place in a quantum to which it has come (MATH §13.3): its
@@ -975,6 +1103,7 @@ impl Voice {
     /// the amplitude modulation not, at or below [`END`]'s.
     fn is_over(&self, quantum: Quantum, place: f64, context: &Context<'_>) -> bool {
         let (state, glide) = (&self.state, glide(context));
+        let context = &self.lines.context(context);
         let faded = |start: Instant| start.after(glide).is_none_or(|end| quantum.place(end) <= place);
         if self.scale.fading.is_some_and(faded) {
             return true;
@@ -1031,7 +1160,8 @@ impl Voice {
     /// last sample's end (MATH §5).
     #[must_use]
     pub fn pitch_envelope(&self, at: Instant, context: &Context<'_>) -> f64 {
-        self.state.motion.at(at, context).envelope.level(at)
+        let motion = self.state.motion.at(at, &self.lines.context(context));
+        motion.envelope.level(at)
     }
 
     /// What moves its pitch at an instant at or after its last sample's end,
@@ -1040,7 +1170,7 @@ impl Voice {
     /// LFO that it takes there; none before its first note.
     #[must_use]
     pub fn controls(&self, at: Instant, context: &Context<'_>) -> Option<Controls> {
-        let state = &self.state;
+        let (state, context) = (&self.state, &self.lines.context(context));
         if state.note.is_none() || !state.holds(context) {
             return None;
         }
@@ -1063,7 +1193,7 @@ impl Voice {
     /// note.
     #[must_use]
     pub fn probe(&self, k: usize, at: Instant, context: &Context<'_>) -> Option<Probe> {
-        let state = &self.state;
+        let (state, context) = (&self.state, &self.lines.context(context));
         if state.note.is_none() || !state.holds(context) {
             return None;
         }
@@ -1092,8 +1222,8 @@ impl Voice {
     /// from its state (§9.5). A new voice, whose last note has ended or that
     /// has had none, starts its envelopes from T(L4) at the new offsets, its
     /// phases without OSC KEY SYNC run on from its last note's end at their
-    /// last increments, and its feedback anew (§9.5, §9.6); a voice's first
-    /// note settles its switches at its patch's. The note's offsets act at
+    /// last increments, and its feedback anew (§9.5, §9.6), its switches where
+    /// its patch has them (§8.5). The note's offsets act at
     /// once, a change's ramp under way ending there (§4.7), and under
     /// `graph.algorithm_scope = voice` the voice takes its part's graph, the
     /// feedback state of each operator whose component that alters starting
@@ -1108,11 +1238,11 @@ impl Voice {
         if !state.holds(context) || (takes && !self.plan.has_room_for(&context.patch.plan)) {
             return;
         }
+        self.lines.clear();
         let (patch, configuration) = (context.patch, context.configuration);
         let rate = configuration.sample_rate;
-        let first = state.note.is_none();
         let ended = state.ended.take();
-        let fresh = first || ended.is_some();
+        let fresh = state.note.is_none() || ended.is_some();
         state.transposed = transposed_key(
             note.key,
             patch.transpose,
@@ -1136,7 +1266,7 @@ impl Voice {
         for (k, (operator, compiled)) in state.operators.iter_mut().zip(&patch.operators).enumerate() {
             operator.offset = offset_of(compiled, state.scaling, note.velocity);
             operator.ramp = None;
-            if first {
+            if fresh {
                 operator.switch = Ramp::settled(compiled.on, at);
             }
             operator.phase = if patch.key_sync {
@@ -1185,7 +1315,7 @@ impl Voice {
     /// pedal holds it (MATH §4.5): each envelope's segment 3 from where it is,
     /// and the pitch envelope's (§5). Nothing where no key holds it.
     pub fn key_off(&mut self, at: Instant, context: &Context<'_>) {
-        let state = &mut self.state;
+        let (state, context) = (&mut self.state, &self.lines.context(context));
         if !state.sounds(context) || !state.held {
             return;
         }
@@ -1234,9 +1364,6 @@ impl Voice {
         if let Some(note) = state.note.as_mut() {
             note.per_note = per_note;
         }
-        if context.configuration.scaling_key == ScalingKey::Pitch {
-            state.scaling = onset(state.place(context), per_note, context.configuration);
-        }
     }
 
     /// The key of 12-TET's scale at which its pitch lies at an instant, from which a glide of
@@ -1263,7 +1390,7 @@ impl Voice {
     pub fn portamento(&self, at: Instant, context: &Context<'_>) -> Option<Portamento> {
         let state = &self.state;
         state.note?;
-        Some(state.motion.at(at, context).portamento)
+        Some(state.motion.at(at, &self.lines.context(context)).portamento)
     }
 
     /// A change of its note's key at an instant without a key event (MATH
@@ -1283,7 +1410,7 @@ impl Voice {
         portamento: Portamento,
         context: &Context<'_>,
     ) {
-        let state = &mut self.state;
+        let (state, context) = (&mut self.state, &self.lines.context(context));
         let Some(note) = state.note.as_mut() else {
             return;
         };
@@ -1291,18 +1418,13 @@ impl Voice {
         if let Some(per_note) = per_note {
             note.per_note = per_note;
         }
-        let per_note = note.per_note;
-        let (patch, configuration) = (context.patch, context.configuration);
         state.transposed = transposed_key(
             key,
-            patch.transpose,
+            context.patch.transpose,
             context.note_shift,
-            configuration.transpose_octave,
+            context.configuration.transpose_octave,
             context.tuning.period(),
         );
-        if configuration.scaling_key == ScalingKey::Pitch {
-            state.scaling = onset(state.place(context), per_note, context.configuration);
-        }
         let mut motion = state.motion.at(at, context);
         motion.portamento = portamento;
         state.motion = motion;
@@ -1323,13 +1445,42 @@ impl Voice {
     /// new speed or DELAY under `lfo.scope = voice` (§6.1, §6.5); and under
     /// `graph.algorithm_scope = patch` the feedback state of each operator
     /// whose component the new graph alters starts anew, while under `voice`
-    /// the voice keeps its graph (§8.3). Nothing for a voice that has had no
-    /// note, nor for one without room for either patch.
+    /// the voice keeps its graph (§8.3). What was on its way to a new value is there (§0.8).
+    /// Nothing for a voice that has had no note, nor for one without room for either patch.
     pub fn change(&mut self, at: Instant, old: &Context<'_>, new: &Context<'_>) {
-        let Some(note) = self.state.note else {
-            return;
-        };
-        if !self.state.holds(old) || !self.state.holds(new) {
+        self.take_up(at, (old, new), true);
+    }
+
+    /// New values of its part's parameters at an instant, or of its note's own, the part's context
+    /// before them, `old`, and after them, `new` (MATH §0.8): each number that differs goes to its
+    /// new value in a straight line over `control.glide_s`, from where it is, and the rest is there
+    /// at once, as [`Voice::change`] has it. For a voice that does not sound all of it is.
+    pub fn turn(&mut self, at: Instant, old: &Context<'_>, new: &Context<'_>) {
+        self.take_up(at, (old, new), false);
+    }
+
+    /// A change of its part's context at an instant, of a whole patch or of its numbers.
+    fn take_up(&mut self, at: Instant, (old, new): (&Context<'_>, &Context<'_>), whole: bool) {
+        let mut lines = core::mem::replace(&mut self.lines, Lines::NONE);
+        let some = lines.any();
+        // Nothing moves of a voice that does not sound.
+        let sounds = self.state.sounds(old) && self.state.sounds(new);
+        let length = if sounds { movement(new.configuration) } else { 0.0 };
+        lines.turn(at, (old, new), length, whole);
+        let was = if some { lines.before(old) } else { *old };
+        self.change_between(at, (&was, &lines.context(new)), (&old.patch.plan, &new.patch.plan));
+        self.lines = lines;
+    }
+
+    /// A change between two of its part's contexts at an instant, whose plans come apart
+    /// ([`Voice::change`]).
+    fn change_between(
+        &mut self,
+        at: Instant,
+        (old, new): (&Context<'_>, &Context<'_>),
+        (old_plan, new_plan): (&Plan, &Plan),
+    ) {
+        if self.state.note.is_none() || !self.state.holds(old) || !self.state.holds(new) {
             return;
         }
         for (k, compiled) in new.patch.operators.iter().enumerate() {
@@ -1353,49 +1504,7 @@ impl Voice {
             state.motion = after;
             return;
         }
-        let transposed = transposed_key(
-            note.key,
-            new.patch.transpose,
-            new.note_shift,
-            configuration.transpose_octave,
-            new.tuning.period(),
-        );
-        let scaling = match configuration.scaling_key {
-            ScalingKey::Pitch => onset(Place::new(transposed, new.tuning), note.per_note, configuration),
-            ScalingKey::Key => finite(state.scaling + finite(transposed - state.transposed)),
-            ScalingKey::OnsetPitch => {
-                let there = |key: f64| onset(Place::new(key, new.tuning), state.own, configuration);
-                finite(state.scaling + finite(there(transposed) - there(state.transposed)))
-            }
-        };
-        if old.patch.pitch_envelope != new.patch.pitch_envelope {
-            after.envelope.change(at, &new.patch.pitch_envelope, rate);
-        }
-        let key = state.rates_key(at, before, old);
-        let glide = glide(new);
-        for (k, compiled) in new.patch.operators.iter().enumerate() {
-            let offset = state.offset_at(k, at, before, old);
-            let was = (state.transposed, state.scaling);
-            let previous = state.law(&old.patch.operators[k], was, at, before, old);
-            let next = state.law(compiled, (transposed, scaling), at, after, new);
-            let operator = &mut state.operators[k];
-            if next.map(f64::to_bits) != previous.map(f64::to_bits) {
-                operator.ramp = LevelRamp::between(offset, next, &operator.envelope, at, END, glide);
-            }
-            operator.offset = offset_of(compiled, scaling, note.velocity);
-        }
-        state.motion = after;
-        state.transposed = transposed;
-        state.scaling = scaling;
-        let moved = state.rates_key(at, after, new);
-        for (k, compiled) in new.patch.operators.iter().enumerate() {
-            if old.patch.operators[k].envelope != compiled.envelope || !same(moved, key) {
-                state.operators[k]
-                    .envelope
-                    .change(at, &compiled.envelope, &configuration.envelope, moved);
-            }
-        }
-        state.pass_ends(at, new);
+        state.move_between(at, (before, after), (old, new));
         if let Some(lfo) = state.lfo.as_mut() {
             let (was, is) = (&old.patch.lfo, &new.patch.lfo);
             if !same(was.speed, is.speed) {
@@ -1406,14 +1515,12 @@ impl Voice {
             }
         }
         if configuration.algorithm_scope == AlgorithmScope::Patch
-            && old.patch.plan != new.patch.plan
-            && self.plan.has_room_for(&new.patch.plan)
+            && old_plan != new_plan
+            && self.plan.has_room_for(new_plan)
         {
-            // The new graph, the feedback of each stage that it alters anew, and the κ
-            // of the others on their way.
-            new.patch.plan.changed(&old.patch.plan, |loops| self.loops.renew(loops));
-            let graphs = (&old.patch.plan, &new.patch.plan);
-            self.plan.succeed(graphs, at, movement(configuration));
+            // The new graph, and the feedback of each stage that it alters anew.
+            new_plan.changed(old_plan, |loops| self.loops.renew(loops));
+            self.plan.copy_from(new_plan);
         }
     }
 
@@ -1430,7 +1537,7 @@ impl Voice {
     /// that does not sound.
     #[must_use]
     pub fn loudest(&self, at: Instant, context: &Context<'_>) -> f64 {
-        let state = &self.state;
+        let (state, context) = (&self.state, &self.lines.context(context));
         if !state.sounds(context) {
             return f64::NEG_INFINITY;
         }

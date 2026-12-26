@@ -122,20 +122,74 @@ milliseconds = 16
 decibels = -64.1530859739044
 steps = -59.013076318158554
 
+[zipper.carrier-level-4]
+destination = "carrier-level"
+milliseconds = 4
+decibels = -200
+steps = -34.09513731727956
+
+[zipper.carrier-level-8]
+destination = "carrier-level"
+milliseconds = 8
+decibels = -200
+steps = -35.47059848360859
+
+[zipper.carrier-level-16]
+destination = "carrier-level"
+milliseconds = 16
+decibels = -42.6903528960688
+steps = -35.309838346821266
+
+[zipper.modulator-level-4]
+destination = "modulator-level"
+milliseconds = 4
+decibels = -200
+steps = -27.50580302060337
+
+[zipper.modulator-level-8]
+destination = "modulator-level"
+milliseconds = 8
+decibels = -200
+steps = -28.828542028956875
+
+[zipper.modulator-level-16]
+destination = "modulator-level"
+milliseconds = 16
+decibels = -36.21366965476684
+steps = -28.445388846727553
+
+[zipper.ratio-4]
+destination = "ratio"
+milliseconds = 4
+decibels = -200
+steps = -52.29953946259813
+
+[zipper.ratio-8]
+destination = "ratio"
+milliseconds = 8
+decibels = -200
+steps = -46.31245452947113
+
+[zipper.ratio-16]
+destination = "ratio"
+milliseconds = 16
+decibels = -45.577164035830194
+steps = -40.31668015035484
+
 [zipper.feedback-4]
 destination = "feedback"
 milliseconds = 4
 decibels = -200
-steps = -26.03848176781524
+steps = -24.34592546101716
 
 [zipper.feedback-8]
 destination = "feedback"
 milliseconds = 8
 decibels = -200
-steps = -25.907623713288743
+steps = -24.251475085257415
 
 [zipper.feedback-16]
 destination = "feedback"
 milliseconds = 16
-decibels = -33.98568005947304
-steps = -25.87626324056259
+decibels = -29.841466656351987
+steps = -24.193093556567504

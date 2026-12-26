@@ -463,8 +463,8 @@ pub fn key(random: &mut Random) -> Key {
 /// Random input over so many samples, its numbers drawn as [`Random::wild`]
 /// draws them: notes on two channels and their releases, the four
 /// controllers, the bend, the sustain pedal, the portamento's foot switch,
-/// per-note pitches, the master tune and new compiled patches, about one
-/// event every 30 samples; and now and then what notes have of their own, the
+/// per-note pitches, the master tune, new compiled patches and new values of a
+/// part's parameters, about one event every 30 samples; and now and then what notes have of their own, the
 /// output's gain, A4, and a part's volume and expression.
 pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: usize) -> Vec<(u64, Kind)> {
     let mut events = Vec::new();
@@ -504,7 +504,11 @@ pub fn drawn_events(random: &mut Random, samples: u64, patches: usize, parts: us
                 to: To::Channel(channel),
                 on: random.one_in(2),
             },
-            10 | 11 => Kind::Patch {
+            10 => Kind::Patch {
+                part: random.index(parts),
+                index: random.index(patches),
+            },
+            11 => Kind::Values {
                 part: random.index(parts),
                 index: random.index(patches),
             },

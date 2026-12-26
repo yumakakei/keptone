@@ -101,6 +101,11 @@ pub fn kind(name: &str, x: &[f64]) -> Kind {
             part: 0,
             index: usize::try_from(integer(x[0])).expect("a small index"),
         },
+        "values" => Kind::Values {
+            part: 0,
+            index: usize::try_from(integer(x[0])).expect("a small index"),
+        },
+        "a4" => Kind::A4 { hz: x[0] },
         "foot" => Kind::Portamento {
             to: To::Channel(0),
             on: x[0] != 0.0,

@@ -54,6 +54,7 @@ impl Hand {
             bend_step: [0.0, 0.0, 1.0, 2.5][random.index(4)],
             follow: false,
             glissando: false,
+            portamento_time: 0.0,
             portamento_speed: None,
             controllers: core::array::from_fn(|j| {
                 let (pitch, amplitude, eg_bias) = assigned[j];

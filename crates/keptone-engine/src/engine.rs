@@ -262,6 +262,16 @@ pub enum Kind {
         /// The compiled part's index.
         index: usize,
     },
+    /// New values of a part's parameters (MATH §0.8): a compiled part, found and exchanged with
+    /// the part's own as [`Kind::Patch`] has it, but each number in it that differs from the
+    /// part's reaches the notes that sound in a straight line over `control.glide_s`, and the
+    /// rest at the event's instant.
+    Values {
+        /// The part.
+        part: usize,
+        /// The compiled part's index.
+        index: usize,
+    },
 }
 
 impl Kind {
@@ -289,7 +299,8 @@ impl Kind {
             | Self::MasterTune { .. }
             | Self::Gain { .. }
             | Self::Tuning
-            | Self::Patch { .. } => true,
+            | Self::Patch { .. }
+            | Self::Values { .. } => true,
         }
     }
 }
@@ -397,8 +408,8 @@ pub trait Player {
         None
     }
 
-    /// The compiled part that a [`Kind::Patch`] names by its index, beyond those that came
-    /// with the block, which the player gives away; none where there is none.
+    /// The compiled part that a [`Kind::Patch`] or a [`Kind::Values`] names by its index, beyond
+    /// those that came with the block, which the player gives away; none where there is none.
     fn compiled(&mut self, index: usize) -> Option<CompiledPart> {
         let _ = index;
         None
@@ -682,29 +693,40 @@ impl Slot {
     }
 
     /// Changes its voice's patch to its note's own, or to its part's with none, at an
-    /// instant at which its part gives it `new` where it gave it `old` before
-    /// ([`Voice::change`]).
+    /// instant at which its part gives it `new` where it gave it `old` before: a whole patch
+    /// ([`Voice::change`]) or new values of its parameters ([`Voice::turn`]).
     fn change(
         &mut self,
         at: Instant,
-        patch: Option<&CompiledPatch>,
+        (patch, whole): (Option<&CompiledPatch>, bool),
         old: &Context<'_>,
         (new, controls): (&Context<'_>, &Controls),
     ) {
-        let depths = self.kept.summed(controls);
-        let given = self.kept.given(patch.unwrap_or(new.patch), depths, new);
-        self.voice.change(at, &self.kept.context(old), &given);
-        self.kept.take(patch);
-        self.kept.depths = depths;
+        let Self { voice, kept, .. } = self;
+        let depths = kept.summed(controls);
+        let given = kept.given(patch.unwrap_or(new.patch), depths, new);
+        let before = kept.context(old);
+        if whole {
+            voice.change(at, &before, &given);
+        } else {
+            voice.turn(at, &before, &given);
+        }
+        kept.take(patch);
+        kept.depths = depths;
     }
 
     /// Changes what its part gives its voice at an instant, from `old` to `new`, its note's
-    /// own patch staying where it plays one.
-    fn follow(&mut self, at: Instant, old: &Context<'_>, (new, controls): (&Context<'_>, &Controls)) {
+    /// own patch staying where it plays one: a whole patch or new values, likewise.
+    fn follow(&mut self, at: Instant, old: &Context<'_>, (new, whole): (&Context<'_>, bool), controls: &Controls) {
         let Self { voice, kept, .. } = self;
         let depths = kept.summed(controls);
         let patch = if kept.plays { &kept.patch } else { new.patch };
-        voice.change(at, &kept.context(old), &kept.given(patch, depths, new));
+        let (before, after) = (kept.context(old), kept.given(patch, depths, new));
+        if whole {
+            voice.change(at, &before, &after);
+        } else {
+            voice.turn(at, &before, &after);
+        }
         kept.depths = depths;
     }
 
@@ -902,6 +924,7 @@ impl Controls {
                 ..Ways::STILL
             },
             master_tune: shared.master_tune,
+            slopes: None,
             streams: self.streams,
             gains: Gains {
                 output: &shared.gain,
@@ -1590,13 +1613,14 @@ impl Engine {
                 self.shared.gain.turn(at, gain, glide);
             }
             Kind::A4 { hz } => self.set_a4(hz, at),
-            Kind::MasterTune { cents } => self.tune(cents),
+            Kind::MasterTune { cents } => self.tune(cents, at),
             Kind::Tuning => self.retune(at, caller),
-            Kind::Patch { part, index } => {
+            Kind::Patch { part, index } | Kind::Values { part, index } => {
+                let whole = matches!(kind, Kind::Patch { .. });
                 if let Some(given) = patches.get_mut(index) {
-                    self.exchange(part, given, at, caller);
+                    self.exchange(part, (given, whole), at, caller);
                 } else if let Some(mut given) = caller.player.compiled(index) {
-                    self.exchange(part, &mut given, at, caller);
+                    self.exchange(part, (&mut given, whole), at, caller);
                     caller.player.replaced(index, given);
                 }
             }
@@ -1735,14 +1759,21 @@ impl Engine {
             if slot.named(notes)
                 && let Some(note) = slot.note
             {
-                slot.change(at, caller.player.own(part, &note).patch, &context, (&context, controls));
+                let patch = caller.player.own(part, &note).patch;
+                slot.change(at, (patch, false), &context, (&context, controls));
             }
         });
     }
 
-    /// The master tune, in cents, from here on, which every part gives its voices.
-    fn tune(&mut self, cents: f64) {
-        self.shared.master_tune = finite(cents / 1200.0);
+    /// The master tune, in cents, from an instant on, which every part gives its voices.
+    fn tune(&mut self, cents: f64, at: Instant) {
+        let master_tune = core::mem::replace(&mut self.shared.master_tune, finite(cents / 1200.0));
+        for PartState { controls, slots, .. } in &mut self.parts {
+            let new = controls.context(&self.configuration, &self.shared);
+            let previous = Context { master_tune, ..new };
+            // A slot that plays is awake, and no other takes anything of it.
+            slots.each(|_, slot| slot.follow(at, &previous, (&new, false), controls));
+        }
     }
 
     /// The player's tuning in the place of the one in use at an instant (MATH §2.1): every
@@ -1777,7 +1808,7 @@ impl Engine {
                 if slots[index].voice.note().is_some()
                     && let Some(slot) = slots.wake(index)
                 {
-                    slot.follow(at, &previous, (&new, controls));
+                    slot.follow(at, &previous, (&new, false), controls);
                 }
             }
         }
@@ -1801,11 +1832,18 @@ impl Engine {
     /// exchanged with the part's own (MATH §0.3, §4.7,
     /// §6.5, §7.3, §8.3, §13.5): the controllers' depths and the bend from the
     /// new function data, the part's LFO at a new speed or DELAY, each of its
-    /// voices changed as [`Voice::change`] says, and, at a change between poly
+    /// voices changed as [`Voice::change`] says, or as [`Voice::turn`] where it brings new
+    /// values and no whole patch, and, at a change between poly
     /// and mono, its voices released as their keys' releases would release
     /// them and its held keys and legato's direction forgotten. Nothing where
     /// the part lies beyond those there are.
-    fn exchange(&mut self, part: usize, given: &mut CompiledPart, at: Instant, caller: &mut Caller<'_>) {
+    fn exchange(
+        &mut self,
+        part: usize,
+        (given, whole): (&mut CompiledPart, bool),
+        at: Instant,
+        caller: &mut Caller<'_>,
+    ) {
         let Some(state) = self.parts.get_mut(part) else {
             return;
         };
@@ -1842,9 +1880,10 @@ impl Engine {
                 slot.kept.look(&controls.compiled.patch.function, length, at);
                 let asked = slot.note.filter(|_| slot.kept.plays && slot.playing());
                 if let Some(note) = asked {
-                    slot.change(at, caller.player.own(part, &note).patch, &previous, (&new, controls));
+                    let patch = caller.player.own(part, &note).patch;
+                    slot.change(at, (patch, whole), &previous, (&new, controls));
                 } else {
-                    slot.follow(at, &previous, (&new, controls));
+                    slot.follow(at, &previous, (&new, whole), controls);
                 }
             }
         }
@@ -2106,7 +2145,7 @@ impl Engine {
             if let Some(first) = slots.wake(0) {
                 first.kept.begin(&own);
                 if first.kept.plays || own.patch.is_some() {
-                    first.change(at, own.patch, &context, (&context, controls));
+                    first.change(at, (own.patch, true), &context, (&context, controls));
                 }
                 first.settle(controls);
                 first.voice.set_volume(own.volume);
@@ -2200,7 +2239,7 @@ impl Engine {
         // the positions of the note that it now plays.
         held.kept.begin(own);
         if !fresh && (held.kept.plays || own.patch.is_some()) {
-            held.change(at, own.patch, &context, (&context, controls));
+            held.change(at, (own.patch, true), &context, (&context, controls));
         } else {
             held.kept.take(own.patch);
         }

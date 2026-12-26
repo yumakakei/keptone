@@ -26,7 +26,7 @@ where TRANSPOSE (0–48 on its scale; 24 means none) is the voice's, which the D
 p_{\text{key}}(k') = \text{tuning}(k')
 ```
 
-By default `tuning` is 12-TET with A4 = `tuning.a4_hz` = 440 Hz: $`p = \log_2\,440 + (k' - 69)/12`$. A change of `tuning.a4_hz` while notes sound acts at once on every pitch that it gives, the phases going on (§2.5), as one of the master tune does (§2.4). Alternatives: a Scala `.scl` + `.kbm` pair [SCALA-SCL, SCALA-KBM], or MTS-ESP [MTS-ESP] (optional, off by default). Under Scala, a key from the keyboard mapping's first key to its last takes the pitch of the scale's degree $`g(k)`$ that the mapping gives it, measured from the reference key $`k_{\mathrm{r}}`$, which sounds at the mapping's frequency $`f_{\mathrm{r}}`$ [SCALA-SCL, SCALA-KBM]:
+By default `tuning` is 12-TET with A4 = `tuning.a4_hz` = 440 Hz: $`p = \log_2\,440 + (k' - 69)/12`$. A change of `tuning.a4_hz` while notes sound takes every pitch that it gives to the new one in a line (§0.8), the phases going on (§2.5), as one of the master tune does (§2.4). Alternatives: a Scala `.scl` + `.kbm` pair [SCALA-SCL, SCALA-KBM], or MTS-ESP [MTS-ESP] (optional, off by default). Under Scala, a key from the keyboard mapping's first key to its last takes the pitch of the scale's degree $`g(k)`$ that the mapping gives it, measured from the reference key $`k_{\mathrm{r}}`$, which sounds at the mapping's frequency $`f_{\mathrm{r}}`$ [SCALA-SCL, SCALA-KBM]:
 
 ```math
 \text{tuning}(k) = \log_2\,f_{\mathrm{r}} + P(g(k)) - P(g(k_{\mathrm{r}})),\qquad P(g) = \lfloor g/N\rfloor P_N + P_{g \bmod N},\qquad g(k) = e_{(k - c) \bmod m} + d\lfloor (k - c)/m\rfloor
@@ -40,13 +40,13 @@ A note may come with a pitch $`p`$ of its own in the place of its key's, as MIDI
 
 A tuning is a function from real note values to pitch. `tuning.modulation` says where the bend, the portamento and the per-note pitch (DESIGN §7.3) move a note, each a number $`k_{\text{bend}}`$, $`k_{\text{porta}}`$ and $`k_{\text{note}}`$ of semitones or keys. With `pitch`, the default, they are intervals added to its pitch, $`p_{\text{bend}}`$, $`p_{\text{porta}}`$ and $`p_{\text{note}}`$ of §2.4, each its number over 12 in octaves, so that a bend's range is in semitones under any tuning and a glide runs in pitch between two notes' pitches (§7.3), as the DX7 adds its bend apart from the key's pitch [AJXS-ROM]. With `keys` they are keys added to the note before the tuning, $`p_{\text{key}} = \text{tuning}(k' + k_{\text{bend}} + k_{\text{porta}} + k_{\text{note}})`$, and their intervals in §2.4 are 0, so that a bend's range is in the tuning's keys and a glide moves through the note values between two keys. Under 12-TET the two are the same.
 
-A shift is in keys. With `tuning.transpose_octave = keys`, the default, $`\tau(\sigma) = \sigma`$, as on the DX7. With `period`, each whole octave of a shift, twelve keys, moves by the tuning's period instead, so that an octave of transposition spans the tuning's period, as it does under 12-TET:
+A shift is in keys. With `tuning.transpose_octave = keys`, the default, $`\tau(\sigma) = \sigma`$, as on the DX7. With `period`, each whole octave of a shift, twelve keys, moves by the tuning's period instead, so that an octave of transposition spans the tuning's period, as it does under 12-TET. At a whole number of keys
 
 ```math
 \tau(\sigma) = \sigma + (P - 12)\,\mathrm{trunc}(\sigma/12)
 ```
 
-where trunc takes the integer part, toward 0, and $`P`$ is the period in keys: 12 under 12-TET; under Scala, the keyboard mapping's size, or the scale's count of pitches where the mapping is linear [SCALA-KBM]; and under MTS-ESP, the size of its master's keyboard mapping, or 12 where the master gives none [MTS-ESP]. $`\tau`$ splits the transpose and the note shift each into its own octaves and keys.
+and between two of them $`\tau`$ is linear (§0.6), so that a transposition that moves passes from one octave to the next without a jump. Trunc takes the integer part, toward 0, and $`P`$ is the period in keys: 12 under 12-TET; under Scala, the keyboard mapping's size, or the scale's count of pitches where the mapping is linear [SCALA-KBM]; and under MTS-ESP, the size of its master's keyboard mapping, or 12 where the master gives none [MTS-ESP]. $`\tau`$ splits the transpose and the note shift each into its own octaves and keys.
 
 ### 2.2 Operator frequency, ratio mode (OSC MODE = 0)
 

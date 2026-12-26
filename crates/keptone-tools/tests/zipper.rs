@@ -95,8 +95,8 @@ fn a_movement_that_the_engine_follows_has_no_zipper_noise() {
 #[test]
 fn each_destination_is_moved_where_its_name_says() {
     // The power of the note as its movement begins and as it ends. A carrier's amplitude
-    // modulation takes its level away, and its bias, from all to none, gives it back; a
-    // modulator's level, the pitch and the feedback change the waveform, and the power by
+    // modulation and its OL take its level away, and its bias, from all to none, gives it back;
+    // a modulator's level, the pitch and the feedback change the waveform, and the power by
     // little.
     let settings = settings(0.0);
     for (name, destination) in DESTINATIONS {
@@ -105,7 +105,7 @@ fn each_destination_is_moved_where_its_name_says() {
         let power = |samples: &[f64]| samples.iter().map(|x| x * x).sum::<f64>();
         let ratio = power(&given.line[7 * part..]) / power(&given.line[..part]);
         let expected = match destination {
-            Destination::CarrierAmplitude => ratio < 0.1,
+            Destination::CarrierAmplitude | Destination::CarrierLevel => ratio < 0.1,
             Destination::CarrierBias => ratio > 10.0,
             _ => ratio > 0.5 && ratio < 2.0,
         };

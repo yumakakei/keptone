@@ -118,7 +118,9 @@ fn asked(
         engine.render_notes(&[], &mut [], &mut [&mut left, &mut right], &mut hands);
         // Asked once more than there are, and every part back.
         assert_eq!(hands.asked, now.len() + 1);
-        let changes = now.iter().filter(|(_, kind)| matches!(kind, Kind::Patch { .. }));
+        let changes = now
+            .iter()
+            .filter(|(_, kind)| matches!(kind, Kind::Patch { .. } | Kind::Values { .. }));
         assert_eq!(hands.replaced, changes.count());
         assert!(hands.parts.iter().all(Option::is_some));
         out.extend(left);

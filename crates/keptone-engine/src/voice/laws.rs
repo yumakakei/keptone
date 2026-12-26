@@ -7,10 +7,12 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The laws of MATH §2 to §7 along a stretch of time (docs/MATH.md §11.3), each as its section
-//! has it, of numbers that may move: the depths and the bend that the controllers give, the key
-//! of a tuning, the LFO's wave and fade, the envelopes' speeds and an operator's offset. At an
-//! instant they are those of the modules that name them, [`crate::control`], [`crate::tuning`],
-//! [`crate::lfo`], [`crate::eg`] and [`crate::level`], whose laws at whole steps they take.
+//! has it, of numbers that may move: the depths, the sensitivities and the bend of the
+//! controllers and the LFO, the key after transposition and in its tuning, an operator's ratio, its
+//! fixed pitch and its detune, the feedback's strength, the LFO's wave and fade, the envelopes'
+//! speeds and an operator's offset. At an instant they are those of the modules that name them,
+//! [`crate::control`], [`crate::pitch`], [`crate::tuning`], [`crate::feedback`], [`crate::lfo`],
+//! [`crate::eg`] and [`crate::level`], whose laws at whole steps they take.
 
 use core::f64::consts::LOG2_E;
 
@@ -21,8 +23,10 @@ use keptone_model::voice::{Curve, Wave};
 
 use crate::control::{self, SATURATION};
 use crate::eg::{self, RateLaw};
+use crate::feedback;
 use crate::level::{self, HIGHEST_OFFSET};
 use crate::lfo::{Fading, Lfo};
+use crate::pitch::{self, FixedDetune, TransposeOctave};
 use crate::positions::{Depths, Hands};
 use crate::steps::scale_value;
 use crate::tuning::Tuning;
@@ -48,6 +52,93 @@ pub(super) fn depth(span: &Span, value: &Series) -> Result<Twice, Shorter> {
 /// A sum of depths within the instrument's limit (MATH §7.1).
 pub(super) fn saturated(span: &Span, depth: &Twice) -> Result<Twice, Shorter> {
     span.at_most(depth, SATURATION)
+}
+
+/// A sensitivity by a table's steps from 0 on (MATH §2.4, §7.2), and beyond its scale along the
+/// table's first step and its last ([`control::pitch_sensitivity`],
+/// [`control::amplitude_sensitivity`]).
+pub(super) fn sensitivity(
+    span: &Span,
+    value: &Series,
+    (last, table): (f64, fn(f64) -> f64),
+) -> Result<Series, Shorter> {
+    if span.is_below(value, 0.0)? {
+        Ok(value.scaled(table(1.0)))
+    } else if span.is_below(value, last)? {
+        span.steps(value, table)
+    } else {
+        Ok(value
+            .raised(-last)
+            .scaled(table(last + 1.0) - table(last))
+            .raised(table(last)))
+    }
+}
+
+/// The key of a note after its transposition and its part's note shift (MATH §2.1,
+/// [`pitch::transposed_key`]).
+pub(super) fn transposed(
+    span: &Span,
+    key: f64,
+    shifts: [&Series; 2],
+    (octave, period): (TransposeOctave, f64),
+) -> Result<Series, Shorter> {
+    let [transpose, shift] = shifts;
+    let moved = |keys: &Series| match octave {
+        TransposeOctave::Keys => Ok(*keys),
+        TransposeOctave::Period => span.steps(keys, |keys| pitch::shift(keys, octave, period)),
+    };
+    Ok(moved(&transpose.raised(-24.0))?.plus(&moved(shift)?).raised(key))
+}
+
+/// An operator's frequency ratio (MATH §2.2, [`pitch::ratio`]).
+pub(super) fn ratio(span: &Span, coarse: &Series, fine: &Series) -> Result<Series, Shorter> {
+    let whole = if span.is_below(coarse, 1.0)? {
+        coarse.raised(1.0).scaled(0.5)
+    } else {
+        *coarse
+    };
+    Ok(whole.times(&fine.raised(100.0).scaled(0.01)))
+}
+
+/// An operator's pitch in the fixed mode (MATH §2.3, [`pitch::fixed_pitch`]).
+pub(super) fn fixed_pitch(
+    span: &Span,
+    [coarse, fine, detune]: [&Series; 3],
+    law: FixedDetune,
+) -> Result<Series, Shorter> {
+    let decades = span
+        .steps(coarse, |step| step.rem_euclid(4.0))?
+        .plus(&fine.scaled(0.01));
+    let bent = if detune.holds() {
+        Series::still(pitch::fixed_detune(detune.middle(), law))
+    } else {
+        // A line on either side of 7, by its values a step from there.
+        let side = if span.is_below(detune, 7.0)? { -1.0 } else { 1.0 };
+        let step = side * pitch::fixed_detune(7.0 + side, law);
+        detune.raised(-7.0).scaled(step)
+    };
+    Ok(decades.scaled(core::f64::consts::LOG2_10).plus(&bent))
+}
+
+/// The detune of an operator in the ratio mode at the pitch of its key (MATH §2.2,
+/// [`pitch::detune`]).
+pub(super) fn detune(steps: &Series, key: &Series) -> Series {
+    let one = if key.holds() {
+        Series::still(pitch::detune(8.0, key.middle()))
+    } else {
+        let falling = key.scaled(-pitch::DETUNE_SLOPE).exp2();
+        key.scaled(pitch::DETUNE_SCALE).times(&falling)
+    };
+    steps.raised(-7.0).times(&one)
+}
+
+/// κ at a FB (MATH §9.1, [`feedback::kappa`]).
+pub(super) fn kappa(span: &Span, feedback: &Series) -> Result<Series, Shorter> {
+    if span.is_below(feedback, 0.0)? {
+        Ok(feedback.scaled(feedback::kappa(1.0)))
+    } else {
+        span.steps(feedback, feedback::kappa)
+    }
 }
 
 /// The keys of the bend (MATH §2.4, [`control::bend`]) at a position, a RANGE and a STEP.
@@ -81,14 +172,19 @@ pub(super) fn bend(span: &Span, position: &Series, range: &Series, step: &Series
 }
 
 /// The pitch of a key in a tuning of Scala's files (MATH §2.1, [`Tuning::pitch`]): lines between
-/// its keys, and 12-TET's beyond them.
-pub(super) fn tuned(span: &Span, tuning: &Tuning, key: &Series) -> Result<Series, Shorter> {
+/// its keys, and 12-TET's beyond them; and how far A4 goes from the tuning's, in octaves, of which
+/// a key's pitch takes what the tuning says ([`Tuning::leans`]).
+pub(super) fn tuned(span: &Span, (tuning, a4): (&Tuning, &Series), key: &Series) -> Result<Series, Shorter> {
     let (first, last) = (-1.0, 128.0);
-    let beyond = |end: f64| key.raised(-end).scaled(1.0 / 12.0).raised(tuning.pitch(end));
+    let beyond = |end: f64| key.raised(-end).scaled(1.0 / 12.0).raised(tuning.pitch(end)).plus(a4);
     if span.is_below(key, first)? {
         Ok(beyond(first))
     } else if span.is_below(key, last)? {
-        span.steps(key, |key| tuning.pitch(key))
+        let pitch = span.steps(key, |key| tuning.pitch(key))?;
+        if *a4 == Series::ZERO {
+            return Ok(pitch);
+        }
+        Ok(pitch.plus(&a4.times(&span.steps(key, |key| tuning.leans(key))?)))
     } else {
         Ok(beyond(last))
     }
@@ -336,15 +432,20 @@ impl Offset {
 mod tests {
     use keptone_math::MinMax;
     use keptone_math::series::Series;
-    use keptone_model::scala::{Mapping, parse_scl};
+    use keptone_model::scala::{Mapping, parse_kbm, parse_scl};
     use keptone_model::voice::{Curve, Wave};
 
-    use super::{Given, Offset, bend, depth, fade, glide, rate, speed, tuned, wave};
+    use super::{
+        Given, Offset, bend, depth, detune, fade, fixed_pitch, glide, kappa, rate, ratio, sensitivity, speed,
+        transposed, tuned, wave,
+    };
     use crate::compile::{CompiledController, CompiledFunction};
     use crate::control::{self, Limited};
     use crate::eg::{self, RateLaw};
+    use crate::feedback;
     use crate::level::{self, Side};
     use crate::lfo::Lfo;
+    use crate::pitch::{self, FixedDetune, TransposeOctave};
     use crate::positions::{Depths, Hands, Way, Ways};
     use crate::random::value;
     use crate::time::{Instant, Quantum};
@@ -559,6 +660,7 @@ mod tests {
                     bend_step: 0.0,
                     follow: false,
                     glissando: false,
+                    portamento_time: 0.0,
                     portamento_speed: None,
                     controllers,
                 };
@@ -602,8 +704,100 @@ mod tests {
         many("keys", 40_000, |drawn, _| {
             let key = drawn.moving(-20.0, 150.0);
             let within = roundings(40.0) + key.slip();
-            let law = |span: &Span| tuned(span, &tuning, &key.over(span));
+            let law = |span: &Span| tuned(span, (&tuning, &Series::ZERO), &key.over(span));
             followed(&format!("{key:?}"), law, |place| tuning.pitch(key.at(place)), within)
+        });
+        // A4 on its way, which the keys outside the mapping's follow, and those of a mapping that
+        // gives one of them a frequency do not.
+        let mapping = parse_kbm(b"5\n48\n72\n60\n60\n262.5\n5\n0\n1\n2\nx\n4\n").expect("a mapping");
+        let mapped = Tuning::scala(Some(&scale), Some(&mapping), 440.0);
+        let mut moved = [0, 0];
+        many("keys with A4 on its way", 30_000, |drawn, _| {
+            let (key, a4) = (drawn.moving(20.0, 100.0), drawn.moving(8.0, 10.0));
+            let within = roundings(40.0) + key.slip() + a4.slip();
+            let law = |span: &Span| {
+                let there = a4.at(span.start);
+                let tuning = mapped.with_a4(there);
+                tuned(span, (&tuning, &a4.over(span).raised(-there)), &key.over(span))
+            };
+            let there = |place| mapped.with_a4(a4.at(place)).pitch(key.at(place));
+            moved[usize::from((48.0..=72.0).contains(&key.at(8.0)))] += 1;
+            followed(&format!("{key:?} at {a4:?}"), law, there, within)
+        });
+        assert!(moved.iter().all(|&count| count > 400), "{moved:?}");
+    }
+
+    #[test]
+    fn sensitivities_go_as_they_are_at_each_instant() {
+        let check = |label: &str, table: (f64, fn(f64) -> f64)| {
+            many(label, 4000, |drawn, _| {
+                let value = drawn.moving(-3.0, table.0 + 3.0);
+                let law = |span: &Span| sensitivity(span, &value.over(span), table);
+                let within = roundings(4.0) + 4.0 * value.slip();
+                followed(&format!("{value:?}"), law, |place| (table.1)(value.at(place)), within)
+            });
+        };
+        check("σ", (7.0, control::pitch_sensitivity));
+        check("α", (3.0, control::amplitude_sensitivity));
+        many("κ", 5000, |drawn, _| {
+            let value = drawn.moving(-3.0, 9.0);
+            let law = |span: &Span| kappa(span, &value.over(span));
+            let there = |place| feedback::kappa(value.at(place));
+            followed(&format!("{value:?}"), law, there, roundings(4.0) + 4.0 * value.slip())
+        });
+    }
+
+    #[test]
+    fn a_transposed_key_goes_as_it_is_at_each_instant() {
+        for (n, octave) in [TransposeOctave::Keys, TransposeOctave::Period].into_iter().enumerate() {
+            many(&format!("transposed keys {n}"), [1500, 40_000][n], |drawn, _| {
+                let (transpose, shift) = (drawn.moving(-10.0, 60.0), drawn.moving(-30.0, 30.0));
+                let period = drawn.of(&[5.0, 12.0, 19.0, 31.0]);
+                let law = |span: &Span| {
+                    let shifts = [&transpose.over(span), &shift.over(span)];
+                    transposed(span, 60.0, shifts, (octave, period))
+                };
+                let there = |place| pitch::transposed_key(60.0, transpose.at(place), shift.at(place), octave, period);
+                let label = format!("{transpose:?} and {shift:?} by {period}");
+                followed(
+                    &label,
+                    law,
+                    there,
+                    roundings(400.0) + 20.0 * (transpose.slip() + shift.slip()),
+                )
+            });
+        }
+    }
+
+    #[test]
+    fn an_operator_s_pitch_goes_as_it_is_at_each_instant() {
+        many("ratios", 2200, |drawn, _| {
+            let (coarse, fine) = (drawn.moving(-3.0, 33.0), drawn.moving(-20.0, 120.0));
+            let law = |span: &Span| ratio(span, &coarse.over(span), &fine.over(span));
+            let there = |place| pitch::ratio(coarse.at(place), fine.at(place));
+            let within = roundings(70.0) + 2.2 * coarse.slip() + 0.33 * fine.slip();
+            followed(&format!("{coarse:?} and {fine:?}"), law, there, within)
+        });
+        let laws = [FixedDetune::Msfa, FixedDetune::Symmetric, FixedDetune::None];
+        many("fixed pitches", 15_000, |drawn, _| {
+            let of = [(-3.0, 33.0), (-20.0, 120.0), (-3.0, 17.0)];
+            let [coarse, fine, steps] = of.map(|(low, high)| drawn.moving(low, high));
+            let bent = drawn.of(&laws);
+            let law = |span: &Span| {
+                let numbers = [&coarse.over(span), &fine.over(span), &steps.over(span)];
+                fixed_pitch(span, numbers, bent)
+            };
+            let there = |place| pitch::fixed_pitch(coarse.at(place), fine.at(place), steps.at(place), bent);
+            let within = roundings(16.0) + 10.0 * coarse.slip() + 0.04 * fine.slip() + 0.02 * steps.slip();
+            let label = format!("{coarse:?}, {fine:?} and {steps:?} under {bent:?}");
+            followed(&label, law, there, within)
+        });
+        many("detunes", 1900, |drawn, _| {
+            let (steps, key) = (drawn.moving(-3.0, 17.0), drawn.moving(-2.0, 14.0));
+            let law = |span: &Span| Ok(detune(&steps.over(span), &key.over(span)));
+            let there = |place| pitch::detune(steps.at(place), key.at(place));
+            let within = roundings(0.25) + 0.02 * (steps.slip() + key.slip());
+            followed(&format!("{steps:?} at {key:?}"), law, there, within)
         });
     }
 

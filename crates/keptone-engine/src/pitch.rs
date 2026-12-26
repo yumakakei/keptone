@@ -25,6 +25,7 @@ use keptone_math::eft::two_product;
 use keptone_math::{MinMax, exp2, log2};
 
 use crate::binary64::{finite, normalized, scaled, split};
+use crate::steps::between;
 
 /// How each whole octave of a shift moves (MATH §2.1, `tuning.transpose_octave`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,15 +37,11 @@ pub enum TransposeOctave {
     Period,
 }
 
-/// Beyond this magnitude a shift's twelfth is a binary64 of a step of 1 or
-/// more, 12·2⁵².
-const WHOLE_TWELFTHS: f64 = 54_043_195_528_445_952.0;
-
 /// τ(σ) of MATH §2.1: a shift of σ keys, each whole octave of twelve keys in
 /// it moved by the tuning's period of `period` keys under
-/// [`TransposeOctave::Period`], σ + (P − 12)·trunc(σ/12).
+/// [`TransposeOctave::Period`], σ + (P − 12)·trunc(σ/12) at a whole σ and linear between them.
 ///
-/// Exact under [`TransposeOctave::Keys`]. Under `Period`, trunc(σ/12) is exact
+/// Exact under [`TransposeOctave::Keys`]. Under `Period`, trunc(σ/12) is exact at a whole σ
 /// where |σ| < 12·2⁵², since σ/12 never rounds to an integer n that it lies
 /// short of: a σ short of 12n is short of it by a step of 12n's at least, 8 or
 /// 16 steps of n's, and its twelfth then short of n by 2/3 of a step of n's
@@ -52,51 +49,28 @@ const WHOLE_TWELFTHS: f64 = 54_043_195_528_445_952.0;
 /// its step of 1 or more of itself, and its trunc within u|σ|/4 of the exact
 /// one. The rest is one fused rounding, within u of the result, and that of
 /// P − 12, exact where P lies from 6 to 24 (Sterbenz) and within u of it
-/// elsewhere: within u(|τ| + |trunc(σ/12)|·|P − 12|) of τ, and beyond 12·2⁵²
-/// within |P − 12|·u|σ|/4 more.
+/// elsewhere: within e = u(|τ| + |trunc(σ/12)|·|P − 12|) of τ, and beyond 12·2⁵²
+/// within |P − 12|·u|σ|/4 more. Between two whole shifts, within the larger e of the two and 4u
+/// of the larger |τ| of theirs.
 #[must_use]
 pub fn shift(sigma: f64, octave: TransposeOctave, period: f64) -> f64 {
+    let whole = |keys: f64| finite((period - 12.0).mul_add((keys / 12.0).trunc(), keys));
     match octave {
         TransposeOctave::Keys => sigma,
-        TransposeOctave::Period => finite((period - 12.0).mul_add((sigma / 12.0).trunc(), sigma)),
+        TransposeOctave::Period => between(sigma, whole),
     }
 }
 
-/// τ(TRANSPOSE − 24) of MATH §2.1: the voice's transposition, 24 meaning none,
-/// as [`shift`] makes it of the shift TRANSPOSE − 24.
-///
-/// TRANSPOSE − 24 is exact from 12 to 48 (Sterbenz) and within u of itself
-/// elsewhere, where it may round across a multiple of 12, at which τ jumps;
-/// so its whole octaves are taken from TRANSPOSE itself, exactly where
-/// |TRANSPOSE| < 12·2⁵²: with TRANSPOSE = 12q + r, q = trunc(TRANSPOSE/12) and
-/// the remainder r exact, by one fused step, trunc((TRANSPOSE − 24)/12) is
-/// q − 1 where TRANSPOSE lies below 24 and r above 0, and q − 2 elsewhere.
-/// The bound of [`shift`] holds, with u|TRANSPOSE − 24| more for its rounding.
-#[must_use]
-pub fn transposition(transpose: f64, octave: TransposeOctave, period: f64) -> f64 {
-    let sigma = transpose - 24.0;
-    match octave {
-        TransposeOctave::Keys => sigma,
-        TransposeOctave::Period => {
-            let twelfths = (transpose / 12.0).trunc();
-            let rest = (-12.0_f64).mul_add(twelfths, transpose);
-            let octaves = if transpose < 24.0 && rest > 0.0 && transpose.abs() < WHOLE_TWELFTHS {
-                twelfths - 1.0
-            } else {
-                twelfths - 2.0
-            };
-            finite((period - 12.0).mul_add(octaves, sigma))
-        }
-    }
-}
-
-/// k′ of MATH §2.1: a key after the voice's [`transposition`] and the part's
-/// note shift, each shifted on its own, summed as (k + τ(TRANSPOSE − 24)) +
+/// k′ of MATH §2.1: a key after the voice's transposition, TRANSPOSE − 24, and the part's
+/// note shift, each a [`shift`] of its own, summed as (k + τ(TRANSPOSE − 24)) +
 /// τ(s), and never clamped (MATH §15). Each of the two additions rounds within
-/// u of its sum, beside the bounds of the two shifts.
+/// u of its sum, beside the bounds of the two shifts; and TRANSPOSE − 24, exact from 12 to 48
+/// (Sterbenz) and within u of itself elsewhere, moves its shift by no more than that times the
+/// steepest that τ is there, 1 or |P − 11|.
 #[must_use]
 pub fn transposed_key(key: f64, transpose: f64, note_shift: f64, octave: TransposeOctave, period: f64) -> f64 {
-    finite(finite(key + transposition(transpose, octave, period)) + shift(note_shift, octave, period))
+    let transposed = finite(key + shift(transpose - 24.0, octave, period));
+    finite(transposed + shift(note_shift, octave, period))
 }
 
 /// 12-TET, the tuning by default (MATH §2.1): A4, key 69, at `tuning.a4_hz`,
@@ -119,6 +93,17 @@ impl TwelveTet {
     #[must_use]
     pub fn new(a4_hz: f64) -> Self {
         Self { a4: log2(a4_hz) }
+    }
+
+    /// 12-TET with A4 at a frequency whose log₂ in hertz is so much.
+    pub(crate) const fn of(a4: f64) -> Self {
+        Self { a4 }
+    }
+
+    /// log₂ of A4's frequency in hertz.
+    #[must_use]
+    pub const fn a4(&self) -> f64 {
+        self.a4
     }
 
     /// The pitch of a key, log₂ a4 + (k − 69)/12.
@@ -163,14 +148,14 @@ pub fn ratio(coarse: f64, fine: f64) -> f64 {
 }
 
 /// 0.396/ln 2, correctly rounded: e^(−0.396p) = 2^(−p·0.396/ln 2).
-const DETUNE_SLOPE: f64 = f64::from_bits(0x3fe2_4826_1ced_3698); // 0.5713072361920295
+pub(crate) const DETUNE_SLOPE: f64 = f64::from_bits(0x3fe2_4826_1ced_3698); // 0.5713072361920295
 
 /// 0.396/ln 2 − [`DETUNE_SLOPE`], correctly rounded: the two within 9·10⁻³⁵ of
 /// 0.396/ln 2 relatively.
 const DETUNE_SLOPE_LOW: f64 = f64::from_bits(0x3c66_aec4_3f5e_df66); // 9.837045240808939e-18
 
 /// 0.0209/7, correctly rounded.
-const DETUNE_SCALE: f64 = f64::from_bits(0x3f68_757f_26cb_833f); // 0.0029857142857142856
+pub(crate) const DETUNE_SCALE: f64 = f64::from_bits(0x3f68_757f_26cb_833f); // 0.0029857142857142856
 
 /// The least and the greatest magnitude of a pitch at which [`detune`] forms
 /// its product as it stands, 2⁻¹⁰⁰⁰ and 14: there the exponent −0.396p/ln 2 is

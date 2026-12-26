@@ -243,7 +243,9 @@ def own_law(start: Level, to: Level, offset: mpmath.mpf, *, jumps: bool) -> Law:
 class Envelope:
     """keptone-engine's envelope (MATH §4), in exact arithmetic, with the bounds of the errors
     of keptone-engine's: its stage, its piece of law from an instant at a step a sample, the
-    progress at which its segment ends, its segment's offset and what its wait has counted."""
+    progress at which its segment ends, its segment's offset, what its wait has counted, and the
+    steps that its level as the DX7 takes it had moved in the segment by the piece's start, with
+    that level there."""
 
     def __init__(self, parameters: dict, settings: dict, key: float, offset: float) -> None:
         """An envelope resting at L4 at an offset, from sample 0."""
@@ -258,6 +260,7 @@ class Envelope:
         self.step = (mpmath.mpf(0), mpmath.mpf(0))
         self.end_progress = None
         self.counted = (mpmath.mpf(0), mpmath.mpf(0))
+        self.path = self.origin = (mpmath.mpf(0), mpmath.mpf(0))
 
     def progress(self, at: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
         """The progress at an instant, with its error: the step's relative error and 2u more
@@ -343,11 +346,18 @@ class Envelope:
         self.begin(3, (at, mpmath.mpf(0)), self.progress(at), offset)
 
     def change(self, at: mpmath.mpf, parameters: dict, key: float) -> None:
-        """A change of the parameters or the key: the law re-anchored, the wait keeping its count."""
+        """A change of the parameters or the key: the law re-anchored, the wait keeping its count and the segment its
+        way."""
         progress = self.progress(at)
         level = self.law.level(*progress)
         if not (self.held or self.resting):
             self.counted = (self.counted[0] + progress[0], self.counted[1] + progress[1] + ulps() * self.counted[0])
+            there = shown(level, self.offset)
+            way = abs(there[0] - self.origin[0])
+            self.path = (
+                self.path[0] + way,
+                self.path[1] + there[1] + self.origin[1] + ulps() * (self.path[0] + 2 * way),
+            )
         self.parameters, self.key = parameters, key
         self.anchor((at, mpmath.mpf(0)), level)
 
@@ -363,7 +373,7 @@ class Envelope:
         start = (None if value is None else value + (offset - self.offset), error)
         self.stage, self.held, self.resting = segment, False, False
         self.offset = offset
-        self.counted = (mpmath.mpf(0), mpmath.mpf(0))
+        self.counted = self.path = (mpmath.mpf(0), mpmath.mpf(0))
         self.anchor(at, start)
 
     def anchor(self, at: tuple[mpmath.mpf, mpmath.mpf], start: Level) -> None:
@@ -387,10 +397,11 @@ class Envelope:
             moved_value = shown_start[0] - shown_to[0]
             moved = (moved_value, shown_start[1] + shown_to[1] + u * moved_value)
             self.law = own_law(start, to, self.offset, jumps=bool(self.settings["jump"]))
-        distance = abs(shown_to[0] - shown_start[0])
+        distance = self.path[0] + abs(shown_to[0] - shown_start[0])
+        self.origin = shown_start
         if self.settings["waits"] and distance < 1:
             waited_value = WAIT * (1 - distance) / (20 if index == 0 else 1)
-            distance_error = shown_start[1] + shown_to[1] + u * distance
+            distance_error = self.path[1] + shown_start[1] + shown_to[1] + 2 * u * distance
             waited = (waited_value, WAIT * distance_error + 3 * u * waited_value)
         else:
             waited = (mpmath.mpf(0), mpmath.mpf(0))
@@ -571,10 +582,11 @@ def run(
 
 def designed() -> list[tuple[list[float], dict, dict, list[Line]]]:
     """Scenarios that each pass through a part of the laws that random ones seldom reach: silence,
-    segments that do not move and their waits, moves of less than a step, a change during a wait,
-    a key-off during one, a retrigger in the release, a change of the offset, levels between 0 and
-    1, a rise below the floor, attacks that pass their knee, falls below the floor that reach
-    their targets in the hold and the rest, and each setting's other choice."""
+    segments that do not move and their waits, moves of less than a step, a change during a wait and
+    one during such a move and the wait after it, a key-off during one, a retrigger in the release,
+    a change of the offset, levels between 0 and 1, a rise below the floor, attacks that pass their
+    knee, falls below the floor that reach their targets in the hold and the rest, and each
+    setting's other choice."""
     made = []
 
     def add(settings: tuple, rates: list, levels: list, rest: tuple, events: list[Line]) -> None:
@@ -600,6 +612,18 @@ def designed() -> list[tuple[list[float], dict, dict, list[Line]]]:
             ["key_on", 0.0],
             ["change", 9000.0, 99.0, 70.0, 20.0, 60.0, 99.0, 99.0, 99.0, 0.0, 0.0, 60.0],
             ["key_off", 200000.0],
+        ],
+    )
+    add(
+        dx7,
+        [99.0, 10.0, 40.0, 60.0],
+        [98.0, 97.99, 97.98, 0.0],
+        full,
+        [
+            ["key_on", 0.0],
+            ["change", 1000.0, 99.0, 40.0, 40.0, 60.0, 98.0, 97.99, 97.98, 0.0, 0.0, 60.0],
+            ["change", 5000.0, 99.0, 50.0, 40.0, 60.0, 98.0, 97.99, 97.98, 0.0, 0.0, 60.0],
+            ["key_off", 90000.0],
         ],
     )
     add(dx7, still, [99.0, 99.0, 99.0, 0.0], full, [["key_on", 0.0], ["key_off", 7000.0], ["key_off", 8000.0]])

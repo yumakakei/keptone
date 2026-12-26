@@ -227,10 +227,14 @@ pub fn events(random: &mut Random, samples: u64, patches: usize) -> Vec<(u64, Ki
                 notes: Notes::on(0, one_of_six(random)),
                 volume: [0.5, 0.7, LOUDEST][random.index(3)],
             },
-            _ => Kind::Patch {
-                part: 0,
-                index: random.index(patches),
-            },
+            _ => {
+                let (part, index) = (0, random.index(patches));
+                if random.one_in(2) {
+                    Kind::Patch { part, index }
+                } else {
+                    Kind::Values { part, index }
+                }
+            }
         };
         events.push((at, kind));
     }

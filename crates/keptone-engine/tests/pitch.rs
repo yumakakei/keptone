@@ -16,7 +16,7 @@ use core::f64::consts::LOG2_10;
 
 use keptone_engine::pitch::{
     FixedDetune, HIGHEST_PITCH, TransposeOctave, TwelveTet, detune, fixed_detune, fixed_pitch, frequency, ratio, shift,
-    transposed_key, transposition,
+    transposed_key,
 };
 use keptone_math::MinMax;
 
@@ -71,15 +71,25 @@ fn period_error(period: f64) -> f64 {
     }
 }
 
-/// The bound that [`shift`] documents for τ(σ) under the period, with the
-/// twelfths `octaves` that it takes.
-fn shift_bound(sigma: f64, period: f64, octaves: f64, tau: f64) -> f64 {
-    let beyond = if sigma.abs() >= WHOLE_TWELFTHS {
-        (period - 12.0).abs() * U * sigma.abs() / 4.0
-    } else {
-        0.0
+/// The bound that [`shift`] documents for τ(σ) under the period.
+fn shift_bound(sigma: f64, period: f64) -> f64 {
+    let whole = |keys: f64| {
+        let octaves = (keys / 12.0).trunc();
+        let beyond = if keys.abs() >= WHOLE_TWELFTHS {
+            (period - 12.0).abs() * U * keys.abs() / 4.0
+        } else {
+            0.0
+        };
+        let tau = octaves.mul_add(period - 12.0, keys).abs().at_most(f64::MAX);
+        (U.mul_add(tau, octaves.abs() * period_error(period)) + beyond, tau)
     };
-    (U * tau.abs() + octaves.abs() * period_error(period) + beyond) * SECOND_ORDER
+    let (below, above) = (whole(sigma.floor()), whole(sigma.floor() + 1.0));
+    let bound = if sigma > sigma.floor() {
+        below.0.at_least(above.0) + 4.0 * U * below.1.at_least(above.1)
+    } else {
+        below.0
+    };
+    bound * SECOND_ORDER
 }
 
 /// The rounding of TRANSPOSE − 24: none from 12 to 48 (Sterbenz).
@@ -91,10 +101,10 @@ fn transpose_error(transpose: f64) -> f64 {
     }
 }
 
-/// The bound that [`transposition`] documents.
-fn transposition_bound(transpose: f64, period: f64, tau: f64) -> f64 {
-    let octaves = ((transpose - 24.0) / 12.0).trunc();
-    shift_bound(transpose, period, octaves, tau) + transpose_error(transpose) * SECOND_ORDER
+/// The bound of the shift by a TRANSPOSE that [`transposed_key`] documents.
+fn transposition_bound(transpose: f64, period: f64) -> f64 {
+    let steepest = (period - 11.0).abs().at_least(1.0);
+    transpose_error(transpose).mul_add(steepest * SECOND_ORDER, shift_bound(transpose - 24.0, period))
 }
 
 /// Checks every line of one law against the bound that `bound` gives it,
@@ -127,12 +137,12 @@ fn shifts_within_their_bounds() {
     check(
         "shift",
         |x| shift(x[0], TransposeOctave::Period, x[1]),
-        |x, tau| shift_bound(x[0], x[1], (x[0] / 12.0).trunc(), tau),
+        |x, _| shift_bound(x[0], x[1]),
     );
     check(
         "transposition",
-        |x| transposition(x[0], TransposeOctave::Period, x[1]),
-        |x, tau| transposition_bound(x[0], x[1], tau),
+        |x| transposed_key(0.0, x[0], 0.0, TransposeOctave::Period, x[1]),
+        |x, _| transposition_bound(x[0], x[1]),
     );
 }
 
@@ -150,12 +160,8 @@ fn transposed_keys_within_their_bounds() {
         "transposed-period",
         |x| transposed_key(x[0], x[1], x[2], TransposeOctave::Period, x[3]),
         |x, key| {
-            let transposed = transposition(x[1], TransposeOctave::Period, x[3]);
-            let shifted = shift(x[2], TransposeOctave::Period, x[3]);
-            let first = x[0] + transposed;
-            transposition_bound(x[1], x[3], transposed)
-                + shift_bound(x[2], x[3], (x[2] / 12.0).trunc(), shifted)
-                + U * (first.abs() + key.abs()) * SECOND_ORDER
+            let first = x[0] + shift(x[1] - 24.0, TransposeOctave::Period, x[3]);
+            transposition_bound(x[1], x[3]) + shift_bound(x[2], x[3]) + U * (first.abs() + key.abs()) * SECOND_ORDER
         },
     );
 }
@@ -229,16 +235,17 @@ fn the_laws_give_these_exactly() {
         assert_eq!(shift(sigma, TransposeOctave::Keys, 5.0).to_bits(), sigma.to_bits());
         assert_eq!(shift(sigma, TransposeOctave::Period, 12.0).to_bits(), sigma.to_bits());
     }
-    // An octave down under a period of seven keys spans seven keys, and the
-    // whole octaves of a transposition are counted from TRANSPOSE itself.
+    // An octave down under a period of seven keys spans seven keys, and a shift from eleven keys
+    // to twelve goes through all that lies between them.
     assert_eq!(shift(-12.0, TransposeOctave::Period, 7.0), -7.0);
     assert_eq!(shift(-13.0, TransposeOctave::Period, 7.0), -8.0);
-    assert_eq!(transposition(0.0, TransposeOctave::Period, 7.0), -14.0);
-    assert_eq!(transposition(36.0, TransposeOctave::Period, 19.0), 19.0);
-    assert_eq!(transposition(24.0, TransposeOctave::Period, 7.0), 0.0);
-    assert_eq!(transposition(0.0, TransposeOctave::Keys, 7.0), -24.0);
-    let just_above = power_of_two(-60);
-    assert_eq!(transposition(just_above, TransposeOctave::Period, 7.0), -24.0 + 5.0);
+    assert_eq!(shift(11.25, TransposeOctave::Period, 7.0), 10.0);
+    assert_eq!(shift(-11.5, TransposeOctave::Period, 7.0), -9.0);
+    let transposed = |transpose, octave, period| transposed_key(0.0, transpose, 0.0, octave, period);
+    assert_eq!(transposed(0.0, TransposeOctave::Period, 7.0), -14.0);
+    assert_eq!(transposed(36.0, TransposeOctave::Period, 19.0), 19.0);
+    assert_eq!(transposed(24.0, TransposeOctave::Period, 7.0), 0.0);
+    assert_eq!(transposed(0.0, TransposeOctave::Keys, 7.0), -24.0);
     assert_eq!(transposed_key(60.0, 24.0, 0.0, TransposeOctave::Period, 31.0), 60.0);
     // The ratios of the DX7's steps, and between them.
     assert_eq!(ratio(0.0, 0.0), 0.5);

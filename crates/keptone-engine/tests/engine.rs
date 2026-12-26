@@ -2212,7 +2212,7 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
     let quiet: Vec<(u64, Kind)> = events
         .iter()
         .copied()
-        .filter(|(_, kind)| !matches!(kind, Kind::Patch { .. }))
+        .filter(|(_, kind)| !matches!(kind, Kind::Patch { .. } | Kind::Values { .. }))
         .collect();
     let samples = 9000;
     for (scope, algorithm, fb) in [(1, 5, 6.0), (1, 6, 6.5), (0, 5, 6.0)] {
@@ -2409,6 +2409,11 @@ fn under_keys_a_glissando_turns_on_and_off_in_keys() {
 /// channel and a patch event's part to a part, its patch events kept where
 /// asked, and what every part takes, the master tune among it, left out.
 fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> Vec<(u64, Kind)> {
+    let to = To::Channel(channel);
+    let own = |notes: Notes| Notes {
+        channel: Some(channel),
+        ..notes
+    };
     events
         .iter()
         .filter_map(|&(at, kind)| {
@@ -2419,57 +2424,26 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                     velocity,
                     id,
                 },
-                Kind::Choke { notes } => Kind::Choke {
-                    notes: Notes {
-                        channel: Some(channel),
-                        ..notes
-                    },
-                },
-                Kind::NoteOff { notes } => Kind::NoteOff {
-                    notes: Notes {
-                        channel: Some(channel),
-                        ..notes
-                    },
-                },
+                Kind::Choke { notes } => Kind::Choke { notes: own(notes) },
+                Kind::NoteOff { notes } => Kind::NoteOff { notes: own(notes) },
                 Kind::Controller {
                     controller, position, ..
                 } => Kind::Controller {
-                    to: To::Channel(channel),
+                    to,
                     controller,
                     position,
                 },
-                Kind::Bend { position, .. } => Kind::Bend {
-                    to: To::Channel(channel),
-                    position,
-                },
-                Kind::PartVolume { position, .. } => Kind::PartVolume {
-                    to: To::Channel(channel),
-                    position,
-                },
-                Kind::Expression { position, .. } => Kind::Expression {
-                    to: To::Channel(channel),
-                    position,
-                },
-                Kind::Portamento { on, .. } => Kind::Portamento {
-                    to: To::Channel(channel),
-                    on,
-                },
-                Kind::Sustain { on, .. } => Kind::Sustain {
-                    to: To::Channel(channel),
-                    on,
-                },
+                Kind::Bend { position, .. } => Kind::Bend { to, position },
+                Kind::PartVolume { position, .. } => Kind::PartVolume { to, position },
+                Kind::Expression { position, .. } => Kind::Expression { to, position },
+                Kind::Portamento { on, .. } => Kind::Portamento { to, on },
+                Kind::Sustain { on, .. } => Kind::Sustain { to, on },
                 Kind::PerNote { notes, keys } => Kind::PerNote {
-                    notes: Notes {
-                        channel: Some(channel),
-                        ..notes
-                    },
+                    notes: own(notes),
                     keys,
                 },
                 Kind::Pitch { notes, pitch, keys } => Kind::Pitch {
-                    notes: Notes {
-                        channel: Some(channel),
-                        ..notes
-                    },
+                    notes: own(notes),
                     pitch,
                     keys,
                 },
@@ -2478,29 +2452,26 @@ fn for_part(events: &[(u64, Kind)], channel: u8, part: usize, patches: bool) -> 
                     controller,
                     position,
                 } => Kind::NoteController {
-                    notes: Notes {
-                        channel: Some(channel),
-                        ..notes
-                    },
+                    notes: own(notes),
                     controller,
                     position,
                 },
                 Kind::Volume { notes, volume } => Kind::Volume {
-                    notes: Notes {
-                        channel: Some(channel),
-                        ..notes
-                    },
+                    notes: own(notes),
                     volume,
                 },
                 Kind::Modulation { notes, .. } => Kind::Modulation {
                     part,
-                    notes: Notes {
-                        channel: Some(channel),
-                        ..notes
-                    },
+                    notes: own(notes),
                 },
                 Kind::Patch { index, .. } if patches => Kind::Patch { part, index },
-                Kind::Patch { .. } | Kind::MasterTune { .. } | Kind::Tuning | Kind::Gain { .. } | Kind::A4 { .. } => {
+                Kind::Values { index, .. } if patches => Kind::Values { part, index },
+                Kind::Patch { .. }
+                | Kind::Values { .. }
+                | Kind::MasterTune { .. }
+                | Kind::Tuning
+                | Kind::Gain { .. }
+                | Kind::A4 { .. } => {
                     return None;
                 }
             };

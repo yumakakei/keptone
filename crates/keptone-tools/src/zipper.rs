@@ -9,15 +9,15 @@
 //! Zipper noise (docs/MATH.md §16.2): what a controller's steps add to the sound of the
 //! movement that they stand for.
 //!
-//! A note is held while one position goes from rest toward its far end in MIDI 1.0's steps of
-//! 1/127, one every T seconds, the engine moving it over G = `control.glide_s` at each (MATH
-//! §7.1), and is rendered again as the same movement in one line: a single event that gives the
-//! position its far end, `control.glide_s` 127 times T. Where G is at most T the line starts
-//! (T − G)/2 before the first step, so that the position crosses it in the middle of each step's
-//! line and of the rest after it; where G is above T the first event gives the position G/T steps
-//! at once, as a movement under way has it, so that it goes along the line from the first, which
-//! then goes on as far as the last event has it go. The two renders are compared from the first
-//! step to the 127th: ρ = Σ|Y − Ŷ|²/Σ|Ŷ|² over the bins
+//! A note is held while one position, or one of its part's parameters, goes from rest toward its
+//! far end in MIDI 1.0's steps of 1/127, one every T seconds, the engine moving it over
+//! G = `control.glide_s` at each (MATH §0.8, §7.1), and is rendered again as the same movement in
+//! one line: a single event that gives the position its far end, `control.glide_s` 127 times T.
+//! Where G is at most T the line starts (T − G)/2 before the first step, so that the position
+//! crosses it in the middle of each step's line and of the rest after it; where G is above T the
+//! first event gives the position G/T steps at once, as a movement under way has it, so that it
+//! goes along the line from the first, which then goes on as far as the last event has it go. The
+//! two renders are compared from the first step to the 127th: ρ = Σ|Y − Ŷ|²/Σ|Ŷ|² over the bins
 //! of the passband of their transforms, each zero-padded to the least power of two at least twice
 //! as long as they are (§16.1), and the measure is 10 log₁₀ ρ dB, −200 dB at the least, below
 //! which the renders' roundings would tell.
@@ -56,18 +56,38 @@ pub enum Destination {
     Vibrato,
     /// The bend, from its centre to 2 semitones above it.
     Bend,
-    /// κ of an operator that feeds back into itself, from 0 to that of FB 7 (MATH §9.1).
+    /// OL of a carrier, from 99 to 0.
+    CarrierLevel,
+    /// That of a modulator, from 0 to 99.
+    ModulatorLevel,
+    /// FINE of a carrier, from 0 to 99.
+    Ratio,
+    /// FB of an operator that feeds back into itself, from 0 to 7.
     Feedback,
 }
 
+impl Destination {
+    /// Whether it is a parameter of the part's, which new values of the part move (MATH §0.8),
+    /// where a controller's position moves the others.
+    const fn is_a_parameter(self) -> bool {
+        matches!(
+            self,
+            Self::CarrierLevel | Self::ModulatorLevel | Self::Ratio | Self::Feedback
+        )
+    }
+}
+
 /// Every destination, by the name that bench/baselines.toml gives it.
-pub const DESTINATIONS: [(&str, Destination); 7] = [
+pub const DESTINATIONS: [(&str, Destination); 10] = [
     ("carrier-amplitude", Destination::CarrierAmplitude),
     ("modulator-amplitude", Destination::ModulatorAmplitude),
     ("carrier-bias", Destination::CarrierBias),
     ("modulator-bias", Destination::ModulatorBias),
     ("vibrato", Destination::Vibrato),
     ("bend", Destination::Bend),
+    ("carrier-level", Destination::CarrierLevel),
+    ("modulator-level", Destination::ModulatorLevel),
+    ("ratio", Destination::Ratio),
     ("feedback", Destination::Feedback),
 ];
 
@@ -117,20 +137,6 @@ fn set<const MAX: u8>(parameter: &mut Parameter<MAX>, number: f64) {
     }
 }
 
-/// The FB whose κ is a number from 0 on (MATH §9.1): κ/2⁻⁷ up to 1, and from there on n + f where
-/// κ is 2ⁿ⁻⁸(1 + f).
-fn feedback_of(kappa: f64) -> f64 {
-    let (mut whole, mut share) = (0.0, 128.0 * kappa);
-    if share <= 1.0 {
-        return share;
-    }
-    while share >= 2.0 {
-        share /= 2.0;
-        whole += 1.0;
-    }
-    whole + share
-}
-
 /// The part whose note a destination's movement is heard in, at a share of the way to its far
 /// end where it moves by the part's patch: an operator at its full level, held there, and
 /// where a modulator is moved it above the operator, both at the note's pitch.
@@ -141,7 +147,7 @@ fn part(destination: Destination, share: f64) -> Part {
         destination == Destination::Feedback,
         matches!(
             destination,
-            Destination::ModulatorAmplitude | Destination::ModulatorBias
+            Destination::ModulatorAmplitude | Destination::ModulatorBias | Destination::ModulatorLevel
         ),
     );
     // Algorithm 32's operators are all carriers, its last feeding back into itself, and
@@ -163,8 +169,13 @@ fn part(destination: Destination, share: f64) -> Part {
             set(&mut operator.amplitude_sensitivity, 3.0);
         }
     }
-    if alone {
-        set(&mut voice.feedback, feedback_of(share / 2.0));
+    let operator = &mut voice.operators[moved];
+    match destination {
+        Destination::CarrierLevel => set(&mut operator.output_level, 99.0 * (1.0 - share)),
+        Destination::ModulatorLevel => set(&mut operator.output_level, 99.0 * share),
+        Destination::Ratio => set(&mut operator.fine, 99.0 * share),
+        Destination::Feedback => set(&mut voice.feedback, 7.0 * share),
+        _ => {}
     }
     // A square wave that stays at its first half, where the amplitude modulation takes the
     // whole of its depth, over the movement; and a sine that vibrates.
@@ -218,7 +229,7 @@ fn rendered(
     let mut engine = Engine::new(settings, rate, &[part(destination, 0.0)]).map_err(Error::Refused)?;
     let configuration = *engine.configuration();
     let mut patches = Vec::new();
-    if destination == Destination::Feedback {
+    if destination.is_a_parameter() {
         for &(_, share) in moves {
             patches.push(CompiledPart::new(&part(destination, share), &configuration));
         }
@@ -234,7 +245,7 @@ fn rendered(
     )];
     for (index, &(at, share)) in moves.iter().enumerate() {
         let kind = match destination {
-            Destination::Feedback => Kind::Patch { part: 0, index },
+            _ if destination.is_a_parameter() => Kind::Values { part: 0, index },
             Destination::Bend => Kind::Bend {
                 to: To::Part(0),
                 position: share,

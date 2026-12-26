@@ -583,7 +583,12 @@ fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
 fn outlasts_a_reset(kind: &Kind) -> bool {
     matches!(
         kind,
-        Kind::Patch { .. } | Kind::Tuning | Kind::MasterTune { .. } | Kind::A4 { .. } | Kind::Gain { .. }
+        Kind::Patch { .. }
+            | Kind::Values { .. }
+            | Kind::Tuning
+            | Kind::MasterTune { .. }
+            | Kind::A4 { .. }
+            | Kind::Gain { .. }
     )
 }
 
@@ -601,9 +606,19 @@ fn assert_state_resets(
         .filter(|(_, kind)| !outlasts_a_reset(kind))
         .copied()
         .collect();
+    assert_starts_anew(engine, (&events, patches), samples, label)
+}
+
+/// The same after input that leaves what a reset keeps as it was in the end.
+fn assert_starts_anew(
+    engine: &Engine,
+    (events, patches): (&[(u64, Kind)], &[CompiledPart]),
+    samples: u64,
+    label: &str,
+) -> bool {
     let expected = state(engine);
     let mut played = engine.clone();
-    render(&mut played, (&events, &mut patches.to_vec()), (0, samples), 64, false);
+    render(&mut played, (events, &mut patches.to_vec()), (0, samples), 64, false);
     let moved = state(&played).iter().zip(&expected).filter(|(a, b)| a != b).count();
     played.reset();
     let given = state(&played);
@@ -673,9 +688,22 @@ fn a_reset_engine_s_state_is_that_of_one_just_prepared() {
         operator.output_level = value(99.0);
         operator.coarse = value(8.0);
     }
-    let engine = Engine::new(&Settings::new(), RATE, &[part]).expect("an engine");
+    let engine = Engine::new(&Settings::new(), RATE, core::slice::from_ref(&part)).expect("an engine");
     let notes = [(0, on(0, 76)), (1608, on(0, 60))];
     assert_state_resets(&engine, (&notes, &[]), 1610, "within a quantum");
+    // Numbers on their way back to what they were: a part's own, the two tunes.
+    part.patch.voice.operators[0].output_level = value(80.0);
+    part.patch.voice.operators[2].fine = value(12.0);
+    let patches = [CompiledPart::new(&part, engine.configuration())];
+    let there = Kind::Values { part: 0, index: 0 };
+    let there_and_back = [
+        (0, on(0, 48)),
+        (100, there),
+        (120, Kind::MasterTune { cents: 30.0 }),
+        (200, there),
+        (220, Kind::MasterTune { cents: 0.0 }),
+    ];
+    assert_starts_anew(&engine, (&there_and_back, &patches), 300, "numbers on their way");
 }
 
 #[test]

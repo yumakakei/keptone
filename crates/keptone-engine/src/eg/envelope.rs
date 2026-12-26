@@ -285,6 +285,11 @@ pub struct Envelope {
     /// The progress that its segment made before its piece started, which its
     /// wait counts (MATH §4.7).
     counted: f64,
+    /// The steps by which its level, as the DX7 takes it, had moved since its segment began when
+    /// its piece did, which shorten the wait (MATH §4.4, §4.7).
+    path: f64,
+    /// That level where its piece began, before a jump.
+    origin: f64,
 }
 
 impl Envelope {
@@ -308,6 +313,8 @@ impl Envelope {
             anchored: at,
             offset,
             counted: 0.0,
+            path: 0.0,
+            origin: 0.0,
         }
     }
 
@@ -432,6 +439,18 @@ impl Envelope {
         (parameters.rates[index], parameters.rate_scaling)
     }
 
+    /// Its level at a progress of its piece as the DX7 takes it, no lower than its floor.
+    fn shown(&self, progress: f64) -> f64 {
+        let floor = finite(FLOOR - self.offset);
+        let level = self.piece.law.settled(progress);
+        level.map_or(floor, |level| level.at_least(floor))
+    }
+
+    /// The steps by which that has moved since its segment began.
+    fn moved(&self, progress: f64) -> f64 {
+        finite(self.path + (self.shown(progress) - self.origin).abs())
+    }
+
     /// Goes on from an instant at the speed of a key of the rates, its progress there kept.
     pub fn rekey(&mut self, at: Instant, key: f64, parameters: &Parameters, settings: &Settings) {
         if !self.runs_at(key) {
@@ -535,7 +554,7 @@ impl Envelope {
         let progress = self.progress(at);
         let level = self.piece.law.settled(progress);
         if matches!(self.stage, Stage::Segment(_)) {
-            self.counted = finite(self.counted + progress);
+            (self.counted, self.path) = (finite(self.counted + progress), self.moved(progress));
         }
         self.anchor(at, level, parameters, settings, key);
     }
@@ -595,7 +614,7 @@ impl Envelope {
         let from = self.piece.law.settled(progress);
         self.stage = Stage::Segment(segment);
         self.offset = offset;
-        self.counted = 0.0;
+        (self.counted, self.path) = (0.0, 0.0);
         self.anchor(at, from, parameters, settings, key);
     }
 
@@ -627,7 +646,12 @@ impl Envelope {
         } else {
             (-rise, own_law(from, to, jumps, offset))
         };
-        let waited = if settings.waits { wait(index == 0, rise) } else { 0.0 };
+        let waited = if settings.waits {
+            wait(index == 0, finite(self.path + rise.abs()))
+        } else {
+            0.0
+        };
+        self.origin = shown_from;
         let end = matches!(self.stage, Stage::Segment(_)).then(|| moved.at_least(waited - self.counted));
         self.anchored = at;
         self.piece = Piece {

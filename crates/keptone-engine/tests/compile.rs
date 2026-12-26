@@ -30,7 +30,6 @@ use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::pitch::{FixedDetune, TransposeOctave, fixed_pitch, ratio};
 use keptone_engine::portamento;
-use keptone_engine::time::Instant;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::Function;
 use keptone_model::graph::{Graph, Kind};
@@ -471,7 +470,7 @@ fn patches_compile_as_the_laws_take_their_parameters() {
 /// A plan's loops: the operator that each one's feedback edge enters, its operators and its κ.
 fn loops(plan: &Plan) -> Vec<(usize, Vec<usize>, f64)> {
     plan.loops()
-        .map(|edge| (edge.to, edge.order.to_vec(), edge.way.at(Instant::at(0), edge.length)))
+        .map(|edge| (edge.to, edge.order.to_vec(), edge.kappa))
         .collect()
 }
 

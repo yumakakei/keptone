@@ -31,8 +31,9 @@ use crate::feedback::kappa;
 use crate::graph::components;
 use crate::graph::evaluation::Plan;
 use crate::level::Side;
+use crate::numbers::{operator, voice as own};
 use crate::peg;
-use crate::pitch::{fixed_pitch, ratio};
+use crate::pitch::{FixedDetune, fixed_pitch, ratio};
 use crate::portamento;
 
 /// An operator as its laws take it.
@@ -51,11 +52,17 @@ pub struct CompiledOperator {
     pub right: Side,
     /// Its key velocity sensitivity KVS (MATH §3.2).
     pub velocity_sensitivity: f64,
+    /// Its amplitude modulation sensitivity AMS.
+    pub modulation_sensitivity: f64,
     /// α(AMS), its sensitivity to the amplitude modulation and the EG bias
     /// (MATH §7.2).
     pub amplitude_sensitivity: f64,
     /// Whether its frequency is a ratio to the key's or a frequency of its own.
     pub mode: Mode,
+    /// Its COARSE.
+    pub coarse: f64,
+    /// Its FINE.
+    pub fine: f64,
     /// Its frequency ratio in the ratio mode, ρ(COARSE)(1 + FINE/100) (MATH
     /// §2.2).
     pub ratio: f64,
@@ -77,6 +84,7 @@ impl CompiledOperator {
             rate_scaling: operator.rate_scaling.get(),
         };
         let (coarse, fine, detune) = (operator.coarse.get(), operator.fine.get(), operator.detune.get());
+        let modulation_sensitivity = operator.amplitude_sensitivity.get();
         Self {
             envelope,
             output_level: operator.output_level.get(),
@@ -90,13 +98,96 @@ impl CompiledOperator {
                 depth: operator.right_depth.get(),
             },
             velocity_sensitivity: operator.velocity_sensitivity.get(),
-            amplitude_sensitivity: amplitude_sensitivity(operator.amplitude_sensitivity.get()),
+            modulation_sensitivity,
+            amplitude_sensitivity: amplitude_sensitivity(modulation_sensitivity),
             mode: operator.mode,
+            coarse,
+            fine,
             ratio: ratio(coarse, fine),
             fixed_pitch: fixed_pitch(coarse, fine, detune, configuration.fixed_detune),
             detune,
             on: operator.on,
         }
+    }
+
+    /// Its numbers, by the places of [`crate::numbers::operator`].
+    #[must_use]
+    pub const fn numbers(&self) -> [f64; operator::COUNT] {
+        let envelope::Parameters {
+            rates: [r1, r2, r3, r4],
+            levels: [l1, l2, l3, l4],
+            rate_scaling,
+        } = self.envelope;
+        [
+            r1,
+            r2,
+            r3,
+            r4,
+            l1,
+            l2,
+            l3,
+            l4,
+            rate_scaling,
+            self.output_level,
+            self.break_point,
+            self.left.depth,
+            self.right.depth,
+            self.velocity_sensitivity,
+            self.modulation_sensitivity,
+            self.coarse,
+            self.fine,
+            self.detune,
+        ]
+    }
+
+    /// Takes other numbers, and what follows from them.
+    pub fn set_numbers(&mut self, numbers: &[f64; operator::COUNT], fixed_detune: FixedDetune) {
+        let [
+            r1,
+            r2,
+            r3,
+            r4,
+            l1,
+            l2,
+            l3,
+            l4,
+            rate_scaling,
+            output_level,
+            break_point,
+            left,
+            right,
+            velocity_sensitivity,
+            modulation_sensitivity,
+            coarse,
+            fine,
+            detune,
+        ] = *numbers;
+        *self = Self {
+            envelope: envelope::Parameters {
+                rates: [r1, r2, r3, r4],
+                levels: [l1, l2, l3, l4],
+                rate_scaling,
+            },
+            output_level,
+            break_point,
+            left: Side {
+                depth: left,
+                ..self.left
+            },
+            right: Side {
+                depth: right,
+                ..self.right
+            },
+            velocity_sensitivity,
+            modulation_sensitivity,
+            amplitude_sensitivity: amplitude_sensitivity(modulation_sensitivity),
+            coarse,
+            fine,
+            ratio: ratio(coarse, fine),
+            fixed_pitch: fixed_pitch(coarse, fine, detune, fixed_detune),
+            detune,
+            ..*self
+        };
     }
 }
 
@@ -166,7 +257,9 @@ pub struct CompiledFunction {
     pub follow: bool,
     /// Whether it glides with glissando.
     pub glissando: bool,
-    /// κ of its TIME, or none at or below 0, where there is no glide (MATH
+    /// The portamento's TIME.
+    pub portamento_time: f64,
+    /// κ of it, or none at or below 0, where there is no glide (MATH
     /// §7.3).
     pub portamento_speed: Option<f64>,
     /// The modulation wheel, the foot controller, the breath controller and
@@ -184,6 +277,7 @@ impl CompiledFunction {
             bend_step: function.pitch_bend_step.get(),
             follow: function.portamento_mode == PortamentoMode::Follow,
             glissando: function.glissando,
+            portamento_time: function.portamento_time.get(),
             portamento_speed: portamento::speed(function.portamento_time.get()),
             controllers: [
                 CompiledController::new(&function.modulation_wheel),
@@ -211,10 +305,14 @@ pub struct CompiledPatch {
     /// What a voice evaluates at each engine sample (MATH §8.2, §9): the algorithm's
     /// graph, with its feedback edge at every FB (§8.1).
     pub plan: Plan,
+    /// Its FB, whose κ the plan has (MATH §9.1).
+    pub feedback: f64,
     /// The pitch envelope's rates and levels (MATH §5).
     pub pitch_envelope: peg::Parameters,
     /// The LFO's parameters (MATH §6).
     pub lfo: CompiledLfo,
+    /// Its pitch modulation sensitivity PMS.
+    pub modulation_sensitivity: f64,
     /// σ(PMS), the pitch's sensitivity to the LFO and the controllers, in
     /// octaves (MATH §2.4).
     pub pitch_sensitivity: f64,
@@ -240,6 +338,47 @@ impl CompiledPatch {
             plan = own;
         }
         Self::compiled(patch, function, configuration, (Vec::new(), plan))
+    }
+
+    /// One of no operators, in the room of some, that a voice fills.
+    pub(crate) const fn empty(operators: Vec<CompiledOperator>) -> Self {
+        let none = CompiledController {
+            range: 0.0,
+            pitch: false,
+            amplitude: false,
+            eg_bias: false,
+        };
+        Self {
+            operators,
+            plan: Plan::empty(),
+            feedback: 0.0,
+            pitch_envelope: peg::Parameters {
+                rates: [0.0; 4],
+                levels: [0.0; 4],
+            },
+            lfo: CompiledLfo {
+                speed: 0.0,
+                delay: 0.0,
+                pitch_depth: 0.0,
+                amplitude_depth: 0.0,
+                sync: false,
+                wave: Wave::Triangle,
+            },
+            modulation_sensitivity: 0.0,
+            pitch_sensitivity: 0.0,
+            key_sync: false,
+            transpose: 0.0,
+            function: CompiledFunction {
+                mono: false,
+                bend_range: 0.0,
+                bend_step: 0.0,
+                follow: false,
+                glissando: false,
+                portamento_time: 0.0,
+                portamento_speed: None,
+                controllers: [none; 4],
+            },
+        }
     }
 
     /// A copy with room for every patch of its configuration, or none where the memory
@@ -274,6 +413,21 @@ impl CompiledPatch {
         true
     }
 
+    /// Copies another patch but for its plan into its own room, neither allocating nor freeing
+    /// memory, as far as that room goes.
+    pub(crate) fn copy_but_its_plan(&mut self, other: &Self) {
+        let mut operators = core::mem::take(&mut self.operators);
+        operators.clear();
+        let room = operators.capacity().min(other.operators.len());
+        operators.extend_from_slice(&other.operators[..room]);
+        let plan = core::mem::replace(&mut self.plan, Plan::empty());
+        *self = Self {
+            operators,
+            plan,
+            ..*other
+        };
+    }
+
     /// A patch and its function data compiled about its algorithm's plan, in the room of
     /// `operators`.
     fn compiled(
@@ -294,6 +448,7 @@ impl CompiledPatch {
         Self {
             operators,
             plan,
+            feedback: voice.feedback.get(),
             pitch_envelope: peg::Parameters {
                 rates: voice.pitch_envelope.rates.map(keptone_model::voice::Value::get),
                 levels: voice.pitch_envelope.levels.map(keptone_model::voice::Value::get),
@@ -306,10 +461,63 @@ impl CompiledPatch {
                 sync: voice.lfo.sync,
                 wave: voice.lfo.wave,
             },
+            modulation_sensitivity: voice.pitch_sensitivity.get(),
             pitch_sensitivity: pitch_sensitivity(voice.pitch_sensitivity.get()),
             key_sync: voice.oscillator_sync,
             transpose: voice.transpose.get(),
             function: CompiledFunction::new(function),
+        }
+    }
+}
+
+impl CompiledPatch {
+    /// The numbers of its voice and its function data that are no operator's, by the places of
+    /// [`crate::numbers::voice`], with those that it does not have as they are given: the part's
+    /// note shift, the master tune and A4.
+    #[must_use]
+    pub fn numbers(&self, others: [f64; 3]) -> [f64; own::COUNT] {
+        let mut numbers = [0.0; own::COUNT];
+        numbers[own::PITCH_RATES..][..4].copy_from_slice(&self.pitch_envelope.rates);
+        numbers[own::PITCH_LEVELS..][..4].copy_from_slice(&self.pitch_envelope.levels);
+        numbers[own::FEEDBACK] = self.feedback;
+        numbers[own::LFO_SPEED] = self.lfo.speed;
+        numbers[own::LFO_DELAY] = self.lfo.delay;
+        numbers[own::PITCH_DEPTH] = self.lfo.pitch_depth;
+        numbers[own::AMPLITUDE_DEPTH] = self.lfo.amplitude_depth;
+        numbers[own::PITCH_SENSITIVITY] = self.modulation_sensitivity;
+        numbers[own::TRANSPOSE] = self.transpose;
+        numbers[own::BEND_RANGE] = self.function.bend_range;
+        numbers[own::BEND_STEP] = self.function.bend_step;
+        numbers[own::PORTAMENTO_TIME] = self.function.portamento_time;
+        for (number, controller) in numbers[own::RANGES..].iter_mut().zip(&self.function.controllers) {
+            *number = controller.range;
+        }
+        [numbers[own::NOTE_SHIFT], numbers[own::MASTER_TUNE], numbers[own::A4]] = others;
+        numbers
+    }
+
+    /// Takes others of those that it has, and what follows from them but for its plan's κ.
+    pub fn set_numbers(&mut self, numbers: &[f64; own::COUNT]) {
+        self.pitch_envelope
+            .rates
+            .copy_from_slice(&numbers[own::PITCH_RATES..][..4]);
+        self.pitch_envelope
+            .levels
+            .copy_from_slice(&numbers[own::PITCH_LEVELS..][..4]);
+        self.feedback = numbers[own::FEEDBACK];
+        self.lfo.speed = numbers[own::LFO_SPEED];
+        self.lfo.delay = numbers[own::LFO_DELAY];
+        self.lfo.pitch_depth = numbers[own::PITCH_DEPTH];
+        self.lfo.amplitude_depth = numbers[own::AMPLITUDE_DEPTH];
+        self.modulation_sensitivity = numbers[own::PITCH_SENSITIVITY];
+        self.pitch_sensitivity = pitch_sensitivity(self.modulation_sensitivity);
+        self.transpose = numbers[own::TRANSPOSE];
+        self.function.bend_range = numbers[own::BEND_RANGE];
+        self.function.bend_step = numbers[own::BEND_STEP];
+        self.function.portamento_time = numbers[own::PORTAMENTO_TIME];
+        self.function.portamento_speed = portamento::speed(self.function.portamento_time);
+        for (controller, number) in self.function.controllers.iter_mut().zip(&numbers[own::RANGES..]) {
+            controller.range = *number;
         }
     }
 }

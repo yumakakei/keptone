@@ -184,6 +184,7 @@ impl Rig {
             bend: self.bend,
             master_tune: self.master_tune,
             streams: self.streams,
+            slopes: None,
         }
     }
 

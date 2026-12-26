@@ -257,7 +257,7 @@ fn a_host_s_notes_and_values_are_the_engine_s() {
     ];
     let events = [
         (10, starts(60)),
-        (500, Kind::Patch { part: 0, index: 0 }),
+        (500, Kind::Values { part: 0, index: 0 }),
         (
             900,
             Kind::Controller {
@@ -361,9 +361,9 @@ fn a_modulation_of_a_part_adds_to_its_value() {
         &part,
         &[
             (0, starts(60)),
-            (400, Kind::Patch { part: 0, index: 0 }),
-            (900, Kind::Patch { part: 0, index: 1 }),
-            (1300, Kind::Patch { part: 0, index: 2 }),
+            (400, Kind::Values { part: 0, index: 0 }),
+            (900, Kind::Values { part: 0, index: 1 }),
+            (1300, Kind::Values { part: 0, index: 2 }),
         ],
         &[
             &changed(&part, &[(LEVEL, 68.0), (COARSE, 2.5)]),
@@ -405,8 +405,8 @@ fn a_modulation_of_a_part_adds_to_its_value() {
     let (given, _) = render(&mut self::processor(part.clone()), &messages, 2000, 300);
     let events = [
         (0, starts(60)),
-        (400, Kind::Patch { part: 0, index: 0 }),
-        (900, Kind::Patch { part: 0, index: 1 }),
+        (400, Kind::Values { part: 0, index: 0 }),
+        (900, Kind::Values { part: 0, index: 1 }),
     ];
     let lower = changed(&part, &[(LEVEL, 68.0)]);
     let both = changed(&lower, &[(COARSE, 2.5)]);
@@ -586,9 +586,9 @@ fn a_modulation_of_a_note_is_the_note_s_alone() {
         let (given, _) = render(&mut processor(part.clone()), messages, 2000, 250);
         assert_one(&given, &expected);
     }
-    // Later: as a new patch of a part that plays the note alone, the other's as it was.
+    // Later: as new values of a part that plays the note alone, the other's as it was.
     let alone = |number: u8, at: Option<&Part>| {
-        let change = [(700, Kind::Patch { part: 0, index: 0 })];
+        let change = [(700, Kind::Values { part: 0, index: 0 })];
         let events = [&[(0, starts(number))][..], if at.is_some() { &change } else { &[] }].concat();
         let changed: Vec<&Part> = at.into_iter().collect();
         engine(&part, &events, &changed, 2000)
@@ -636,7 +636,7 @@ fn a_modulation_of_a_note_is_the_note_s_alone() {
     let third = changed(&part, &[(COARSE, 3.0)]);
     let expected = engine(
         &third,
-        &[(0, starts(60)), (600, Kind::Patch { part: 0, index: 0 })],
+        &[(0, starts(60)), (600, Kind::Values { part: 0, index: 0 })],
         &[&changed(&third, &[(LEVEL, 60.0)])],
         2000,
     );
@@ -921,7 +921,7 @@ fn midi_moves_the_parts_and_the_host_is_told() {
                 position: -1.0,
             },
         ),
-        (700, Kind::Patch { part: 0, index: 0 }),
+        (700, Kind::Values { part: 0, index: 0 }),
         (900, Kind::NoteOff { notes: Notes::ALL }),
     ];
     let mut processor = processor(part.clone());
@@ -1033,6 +1033,19 @@ fn a_voice_s_dump_and_a_program_act_at_their_samples() {
         processor.values().parts[0].value(PartParameter::of_name(LEVEL).expect("a level")),
         Some(60.0)
     );
+    // A value set at the same sample goes with the whole patch, whichever comes first.
+    let both = changed(&lower, &[(COARSE, 2.5)]);
+    let expected_both = engine(&part, &events, &[&both], 3000);
+    let set = |value| Message::Set {
+        parameter: named(COARSE),
+        value,
+    };
+    let after = [(0, on(60, None)), (800, sysex), (800, set(2.5))];
+    let (given, _) = render(&mut self::processor(part.clone()), &after, 3000, 300);
+    assert_one(&given, &expected_both);
+    let before = [(0, on(60, None)), (800, set(2.5)), (800, sysex)];
+    let (given, _) = render(&mut self::processor(part.clone()), &before, 3000, 300);
+    assert_one(&given, &expected);
     // The memory's second voice, by a program change of the MIDI channel that the part receives.
     let mut values = values(vec![part.clone()]);
     values.memory = Memory::new(vec![Patch::init(), lower.patch.clone()]);
@@ -1045,6 +1058,80 @@ fn a_voice_s_dump_and_a_program_act_at_their_samples() {
     let (given, said) = render(&mut processor, &messages, 3000, 300);
     assert_one(&given, &expected);
     assert_eq!(said.renewed, [(800, 0)]);
+}
+
+#[test]
+fn a_note_has_the_values_of_its_sample_from_its_start() {
+    let part = pair();
+    let set = |name, value| Message::Set {
+        parameter: named(name),
+        value,
+    };
+    let switch = |on| Message::Set {
+        parameter: named("controller.portamento"),
+        value: on,
+    };
+    let midi = Message::Midi {
+        group: 0,
+        bytes: [0x90, 64, 100],
+    };
+    // A ratio, a transposition, and the time of a glide that the note would not make without it.
+    let (time, transpose) = ("function.portamento_time", "voice.transpose");
+    let new = changed(&part, &[(COARSE, 2.5), (transpose, 31.0), (time, 50.0)]);
+    let to = To::Part(0);
+    let foot = (0, Kind::Portamento { to, on: true });
+    let values = (900, Kind::Values { part: 0, index: 0 });
+    let played = |events: &[(u32, Kind)], parts: &[&Part]| {
+        let events = [&[(0, starts(50)), foot][..], events].concat();
+        engine(&part, &events, parts, 3000)
+    };
+    let given = |messages: &[Message<'static>]| {
+        let messages: Vec<(u32, Message<'_>)> = [(0, on(50, None)), (0, switch(1.0))]
+            .into_iter()
+            .chain(messages.iter().map(|&message| (900, message)))
+            .collect();
+        render(&mut processor(part.clone()), &messages, 3000, 300).0
+    };
+    let [a, b, c] = [set(COARSE, 2.5), set(transpose, 31.0), set(time, 50.0)];
+    let expected = played(&[values, (900, starts(64))], &[&new]);
+    for messages in [
+        vec![a, b, c, on(64, None)],
+        vec![on(64, None), a, b, c],
+        vec![a, on(64, None), b, c],
+        vec![b, midi, c, a],
+        vec![on(64, Some(7)), modulate(COARSE, None, 0.5), b, c],
+    ] {
+        assert_one(&given(&messages), &expected);
+    }
+    // Two notes, one of which is released where the other starts.
+    let released = Kind::NoteOff {
+        notes: Notes::on(0, key(50)),
+    };
+    let expected = played(
+        &[values, (900, released), (900, starts(64)), (900, starts(67))],
+        &[&new],
+    );
+    let off = Message::NoteOff(Notes::on(0, key(50)));
+    let two = [off, set(COARSE, 9.0), on(64, None), b, on(67, None), c, a];
+    assert_one(&given(&two), &expected);
+    // A pedal keeps its place among the notes, before which the values come all the same.
+    let pedal = |on| Kind::Sustain { to, on };
+    let expected = played(
+        &[values, (900, released), (900, pedal(true)), (900, starts(64))],
+        &[&new],
+    );
+    let pressed = set("controller.sustain", 1.0);
+    assert_one(&given(&[off, pressed, on(64, None), a, b, c]), &expected);
+    // What a message changes comes in its turn, and what the host sets after it with it.
+    let channel = Channel::new(0).expect("a channel");
+    let lower = changed(&part, &[(LEVEL, 60.0)]);
+    let (dump, _) = syx::write_voice(&lower.patch.voice, channel, Export::default());
+    let dump: &'static [u8] = dump.leak();
+    let sysex = Message::Sysex { group: 0, bytes: dump };
+    let both = changed(&lower, &[(COARSE, 2.5)]);
+    let patch = (900, Kind::Patch { part: 0, index: 0 });
+    let expected = played(&[(900, starts(64)), patch], &[&both]);
+    assert_one(&given(&[on(64, None), sysex, a]), &expected);
 }
 
 #[test]
@@ -1151,7 +1238,7 @@ fn values_set_without_samples_are_there_at_the_next() {
     let events = [
         (0, starts(60)),
         (500, bend(-0.5)),
-        (500, Kind::Patch { part: 0, index: 0 }),
+        (500, Kind::Values { part: 0, index: 0 }),
     ];
     let expected = engine(&part, &events, &[&changed(&part, &[(LEVEL, 60.0)])], 2000);
     assert_one(&[first, second].concat(), &expected);

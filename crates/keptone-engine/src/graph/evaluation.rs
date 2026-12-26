@@ -32,8 +32,6 @@ use keptone_model::graph::{Graph, Kind};
 
 use super::Component;
 use crate::compile::FeedbackEdge;
-use crate::positions::Way;
-use crate::time::Instant;
 
 /// A modulator of an operator: the operator whose output adds to its phase, and
 /// whether the edge is its stage's feedback edge, whose term the stage's model
@@ -83,8 +81,7 @@ enum Stage {
 /// A feedback stage: its operators in their order of evaluation, a run of the
 /// plan's members, each after its modulators but the feedback edge's, the
 /// operator that the edge enters, which indexes the stage's memory, the one
-/// that it leaves, whose output yᵇ feeds back, and the edge's κ, in a plan the one to
-/// which it goes and in a stage at an instant ([`Plan::stage_at`]) the one there.
+/// that it leaves, whose output yᵇ feeds back, and the edge's κ.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Loop {
     /// The stage's operators in their order of evaluation.
@@ -122,11 +119,6 @@ pub struct Plan {
     runs: Vec<Run>,
     /// The carriers, ascending.
     carriers: Vec<usize>,
-    /// The way of each feedback edge's κ, by the operator that it enters (MATH §9.1): at rest
-    /// but where a change of its patch gave a voice's plan another ([`Plan::succeed`]).
-    ways: Vec<Way>,
-    /// The length of the ways in samples.
-    length: f64,
 }
 
 impl Clone for Plan {
@@ -137,8 +129,6 @@ impl Clone for Plan {
             modulators: copied(&self.modulators, self.modulators.capacity()),
             runs: copied(&self.runs, self.runs.capacity()),
             carriers: copied(&self.carriers, self.carriers.capacity()),
-            ways: copied(&self.ways, self.ways.capacity()),
-            length: self.length,
         }
     }
 }
@@ -209,22 +199,12 @@ impl Plan {
                 len: modulators.len() - start,
             });
         }
-        let mut ways = vec![Way::still(0.0); count];
-        for stage in &stages {
-            if let Stage::Feedback(stage) = stage
-                && let Some(way) = ways.get_mut(stage.to)
-            {
-                *way = Way::still(stage.kappa);
-            }
-        }
         Self {
             stages,
             members,
             modulators,
             runs,
             carriers: graph.carriers().to_vec(),
-            ways,
-            length: 0.0,
         }
     }
 
@@ -242,7 +222,6 @@ impl Plan {
         plan.modulators = empty(edges)?;
         plan.runs = empty(operators)?;
         plan.carriers = empty(operators)?;
-        plan.ways = empty(operators)?;
         Some(plan)
     }
 
@@ -254,8 +233,6 @@ impl Plan {
             modulators: Vec::new(),
             runs: Vec::new(),
             carriers: Vec::new(),
-            ways: Vec::new(),
-            length: 0.0,
         }
     }
 
@@ -268,7 +245,6 @@ impl Plan {
             && other.modulators.len() <= self.modulators.capacity()
             && other.runs.len() <= self.runs.capacity()
             && other.carriers.len() <= self.carriers.capacity()
-            && other.ways.len() <= self.ways.capacity()
     }
 
     /// Takes it back to [`Plan::room`]'s: no graph, its room kept.
@@ -279,32 +255,21 @@ impl Plan {
             modulators,
             runs,
             carriers,
-            ways,
-            length,
         } = self;
         stages.clear();
         members.clear();
         modulators.clear();
         runs.clear();
         carriers.clear();
-        ways.clear();
-        *length = 0.0;
     }
 
     /// Copies another plan into its own room, neither allocating nor freeing
     /// memory, and tells whether it did: false, and nothing copied, where its
     /// room does not hold the other ([`Plan::has_room_for`]).
     pub fn copy_from(&mut self, other: &Self) -> bool {
-        let fits = self.has_room_for(other);
-        if fits {
-            self.copy_graph(other);
-            self.copy_ways(other);
+        if !self.has_room_for(other) {
+            return false;
         }
-        fits
-    }
-
-    /// Copies another plan's graph into its own room, which holds it.
-    fn copy_graph(&mut self, other: &Self) {
         self.stages.clear();
         self.stages.extend_from_slice(&other.stages);
         self.members.clear();
@@ -315,38 +280,7 @@ impl Plan {
         self.runs.extend_from_slice(&other.runs);
         self.carriers.clear();
         self.carriers.extend_from_slice(&other.carriers);
-    }
-
-    /// Copies the ways of another plan's κ into its own room, which holds them.
-    pub(crate) fn copy_ways(&mut self, other: &Self) {
-        self.ways.clear();
-        self.ways.extend_from_slice(&other.ways);
-        self.length = other.length;
-    }
-
-    /// Takes a new graph in the place of an old one at an instant, neither allocating nor
-    /// freeing memory: its ways being those of the old graph's κ, the κ of a feedback edge
-    /// whose component the new graph keeps ([`Plan::changed`]) goes from where it is there to
-    /// the new graph's in a straight line over so many samples (MATH §7.1, §9.1), and every
-    /// other is the new graph's at once. False, and nothing taken, where its room does not
-    /// hold the new graph.
-    pub fn succeed(&mut self, (old, new): (&Self, &Self), at: Instant, length: f64) -> bool {
-        let fits = self.has_room_for(new);
-        if fits {
-            self.copy_graph(new);
-            self.length = length;
-            self.ways.truncate(new.ways.len());
-            for (k, way) in new.ways.iter().enumerate() {
-                let goes =
-                    |stage: &Stage| matches!(stage, Stage::Feedback(stage) if stage.to == k && kept(old, new, stage));
-                match self.ways.get_mut(k) {
-                    Some(own) if new.stages.iter().any(goes) => own.turn(at, way.target(), length),
-                    Some(own) => *own = *way,
-                    None => self.ways.push(*way),
-                }
-            }
-        }
-        fits
+        true
     }
 
     /// Gives every feedback stage's edge a κ (MATH §9.1, §9.6), at once.
@@ -354,16 +288,8 @@ impl Plan {
         for stage in &mut self.stages {
             if let Stage::Feedback(stage) = stage {
                 stage.kappa = kappa;
-                if let Some(way) = self.ways.get_mut(stage.to) {
-                    *way = Way::still(kappa);
-                }
             }
         }
-    }
-
-    /// The way of a stage's κ.
-    fn way(&self, stage: &Loop) -> Way {
-        self.ways.get(stage.to).copied().unwrap_or(Way::still(stage.kappa))
     }
 
     /// The operators that modulate an operator, ascending, but for the one whose output a
@@ -472,14 +398,13 @@ mod tests {
 
     impl Plan {
         /// Where each of its vectors lies in memory, and its room.
-        pub(crate) fn places(&self) -> [(usize, usize); 6] {
+        pub(crate) fn places(&self) -> [(usize, usize); 5] {
             [
                 (self.stages.as_ptr().addr(), self.stages.capacity()),
                 (self.members.as_ptr().addr(), self.members.capacity()),
                 (self.modulators.as_ptr().addr(), self.modulators.capacity()),
                 (self.runs.as_ptr().addr(), self.runs.capacity()),
                 (self.carriers.as_ptr().addr(), self.carriers.capacity()),
-                (self.ways.as_ptr().addr(), self.ways.capacity()),
             ]
         }
     }

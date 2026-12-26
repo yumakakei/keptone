@@ -28,7 +28,6 @@ use super::flow::Flow;
 use super::{Loop, Plan, Stage};
 use crate::binary64::{count_f64, finite, floor_count};
 use crate::feedback::{self, Fed};
-use crate::positions::Way;
 use crate::time::Quantum;
 
 /// x − round(x), exactly.
@@ -340,17 +339,15 @@ fn hyperbolic(radians: f64) -> (f64, f64) {
 }
 
 /// A loop of a graph as a voice's laws take it: the operator that its feedback edge enters, its
-/// operators, and its κ, on its way over so many samples.
+/// operators, and its κ.
 #[derive(Debug, Clone, Copy)]
 pub struct Edge<'a> {
     /// The operator that the edge enters.
     pub to: usize,
     /// The loop's operators.
     pub order: &'a [usize],
-    /// The way of its κ.
-    pub way: Way,
-    /// The length of a way in samples.
-    pub length: f64,
+    /// Its κ.
+    pub kappa: f64,
 }
 
 impl Plan {
@@ -360,8 +357,7 @@ impl Plan {
             Stage::Feedback(stage) => Some(Edge {
                 to: stage.to,
                 order: self.order(stage),
-                way: self.way(stage),
-                length: self.length,
+                kappa: stage.kappa,
             }),
             Stage::Operator(_) | Stage::Silent(_) => None,
         })
