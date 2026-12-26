@@ -1244,37 +1244,77 @@ fn values_set_without_samples_are_there_at_the_next() {
     assert_one(&[first, second].concat(), &expected);
 }
 
-/// What comes without samples and changes nothing leaves a processor that is quiet so in its next
-/// block; where a controller stands elsewhere, the engine is told, and rests again once it has
-/// taken that.
+/// What comes without samples and changes something waits for the next sample, and then goes to its
+/// new value in a line: until it is there the processor is not quiet, so that a note that comes later
+/// finds nothing on its way. What changes nothing leaves one that is quiet so.
 #[test]
-fn what_changes_nothing_wakes_nothing() {
-    let mut processor = processor(pair());
-    // A voice that has had a note takes what the engine is told.
-    let note = [(0, on(60, None)), (100, Message::Choke(Notes::ALL))];
-    render(&mut processor, &note, 1024, 1024);
-    assert!(processor.engine().quiet());
+fn what_comes_without_samples_is_there_before_the_next_note() {
+    let part = pair();
+    let mut processor = processor(part.clone());
+    let end = [(0, on(60, None)), (100, Message::Choke(Notes::ALL))];
+    // Told of where everything stands with its first sample.
+    assert!(!processor.quiet());
+    render(&mut processor, &end, 1024, 1024);
+    assert!(processor.quiet());
     let bend = |value| Message::Set {
         parameter: named("controller.bend"),
         value,
     };
+    let level = |value| Message::Set {
+        parameter: named(LEVEL),
+        value,
+    };
+    let gain = |value| Message::Set {
+        parameter: Parameter::Gain,
+        value,
+    };
     let modulated = modulate("controller.bend", None, 0.5);
-    for (message, wakes) in [
-        (None, false),
-        (Some(on(60, None)), false),
-        (Some(bend(0.0)), false),
-        (Some(bend(1.0)), true),
-        (Some(bend(1.0)), false),
-        (Some(modulated), true),
-        (Some(modulated), false),
+    let glide = 480;
+    for (message, line) in [
+        (None, None),
+        (Some(on(60, None)), None),
+        (Some(bend(0.0)), None),
+        (Some(bend(1.0)), Some(glide)),
+        (Some(bend(1.0)), None),
+        (Some(modulated), Some(glide)),
+        (Some(modulated), None),
+        // Which take no line where nothing sounds.
+        (Some(level(50.0)), Some(1)),
+        (Some(level(50.0)), None),
+        (Some(gain(0.25)), Some(1)),
+        (Some(gain(0.25)), None),
     ] {
         let messages: Vec<(u32, Message<'_>)> = message.into_iter().map(|message| (0, message)).collect();
         processor.flush(&messages.as_slice());
-        render(&mut processor, &[], 4, 4);
-        assert_eq!(processor.engine().quiet(), !wakes, "{message:?}");
-        render(&mut processor, &[], 60, 60);
-        assert!(processor.engine().quiet(), "{message:?}");
+        let mut gone = 0;
+        while !processor.quiet() {
+            assert!(gone < glide + 16, "{message:?}");
+            render(&mut processor, &[], 1, 1);
+            gone += 1;
+        }
+        assert!(
+            line.map_or(gone == 0, |line| gone >= line),
+            "{message:?}: {gone} samples"
+        );
     }
+    // The next note is that of a processor whose values were so from the first.
+    let note = [(0, on(60, None))];
+    let (given, _) = render(&mut processor, &note, 1000, 1000);
+    let events = [
+        (
+            0,
+            Kind::Bend {
+                to: To::Part(0),
+                // Its own and what modulates it.
+                position: 1.5,
+            },
+        ),
+        (0, Kind::Gain { gain: 0.25 }),
+        (1000, starts(60)),
+    ];
+    let expected = engine(&changed(&part, &[(LEVEL, 50.0)]), &events, &[], 2000);
+    assert!(expected[1300..].iter().any(|value| value.abs() > 0.01));
+    assert_one(&given, &expected[1000..]);
 }
 
 #[test]

@@ -771,6 +771,11 @@ impl Lfo {
         [&self.phase.speed, &self.fade.delay].map(Way::end)
     }
 
+    /// Whether its speed or its DELAY has yet to come to rest at an instant.
+    pub(crate) fn moves(&self, at: Instant) -> bool {
+        self.phase.speed.moves(at) || self.fade.delay.moves(at)
+    }
+
     /// Its speed at an instant and the slope of that a sample, on the side of its end on which a
     /// place so many samples later lies.
     pub(crate) fn speed(&self, at: Instant, middle: f64) -> (f64, f64) {

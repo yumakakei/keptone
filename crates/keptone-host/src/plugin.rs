@@ -131,7 +131,7 @@ pub struct Shape {
 /// How the audio thread's half is after a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Status {
-    /// Its output gives 0 until a message comes.
+    /// Its output gives 0 until a message comes, and nothing that came waits for the next sample.
     pub quiet: bool,
     /// The main thread has something to do ([`Plugin::attend`]).
     pub attend: bool,
@@ -789,7 +789,7 @@ impl Audio {
         // Where one was lost, the values left say so.
         self.leave();
         Status {
-            quiet: self.processor.engine().quiet(),
+            quiet: self.processor.quiet(),
             attend,
         }
     }

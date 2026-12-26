@@ -810,6 +810,48 @@ fn a_gain_below_0_inverts_the_output() {
 }
 
 #[test]
+fn a_gain_is_there_at_once_where_no_note_sounds() {
+    // Before a note at the note's own sample, on an engine that has yet to play and on one whose
+    // note is over, it is as the setting gives it; and where a note sounds it goes in a line.
+    let (parts, samples) = (two_parts(), 6000);
+    let choke = Kind::Choke { notes: Notes::ALL };
+    let gain = Kind::Gain { gain: 0.8 };
+    let bound = between_renders(&parts, prepared(&[], &parts).configuration(), samples);
+    let given = |setting, events: &[(u64, Kind)]| {
+        let changes = [("output.gain", Value::Number(setting))];
+        render(&mut prepared(&changes, &parts), events, samples)
+    };
+    let from = |frames: [Vec<f64>; 2], first: usize| frames.map(|frames| frames[first..].to_vec());
+    let note = on(0, 60, 100.0);
+    let expected = given(0.8, &[(0, note), (40, choke), (2000, note)]);
+    let told = given(0.5, &[(0, gain), (0, note), (40, choke), (2000, note)]);
+    let later = given(0.5, &[(0, note), (40, choke), (2000, gain), (2000, note)]);
+    let line = given(0.5, &[(0, note), (40, choke), (2000, note), (2000, gain)]);
+    for of in 0..2 {
+        assert!(expected[of].iter().any(|value| value.abs() > 0.1));
+        assert_renders(&told[of], &expected[of], bound, "before the first note");
+    }
+    let [expected, later, line] = [expected, later, line].map(|frames| from(frames, 1900));
+    for of in 0..2 {
+        assert_renders(&later[of], &expected[of], bound, "between two notes");
+        assert!(differ(&line[of], &expected[of], bound));
+    }
+    // A note that fades out sounds, over 4800 samples here, whichever part's it is, and the gain goes in as many:
+    // 600 on it has gone an eighth of its way.
+    let note = on(1, 60, 100.0);
+    let changes = [("param.level_glide_s", Value::Number(0.1))];
+    let fades = |events: &[(u64, Kind)]| render(&mut prepared(&changes, &parts), events, 1000 + 600 + 400);
+    let [plain, _] = fades(&[(0, note), (1000, choke)]);
+    let [moved, _] = fades(&[(0, note), (1000, choke), (1000, gain)]);
+    let latency = usize::try_from(prepared(&changes, &parts).latency()).expect("a short one");
+    let at = 1600 + latency;
+    let loudest = (at - 100..at + 100).max_by(|&a, &b| plain[a].abs().total_cmp(&plain[b].abs()));
+    let loudest = loudest.expect("a sample");
+    let ratio = moved[loudest] / plain[loudest];
+    assert!((1.05..1.1).contains(&ratio), "{ratio}");
+}
+
+#[test]
 fn a_corner_within_a_line_s_rounding_is_passed_at_once() {
     // A note's own position moves from binary64's largest number on while its part's is the
     // negative of that: the controllers' sum meets its limit 10⁻³⁰⁵ of a sample on, where the

@@ -450,6 +450,105 @@ fn an_engine_that_has_fallen_quiet_stays_so_until_a_note_comes() {
 }
 
 #[test]
+fn an_engine_is_not_quiet_while_a_number_is_on_its_way() {
+    // Each on an engine that has played a note and rests: in the setting's own line, and along a
+    // host's, over which the part's LFO goes too. What takes no line is there at once.
+    let part = running(0);
+    let mut faster = part.clone();
+    faster.patch.voice.lfo.speed = value(60.0);
+    let mut later = part.clone();
+    later.patch.voice.lfo.delay = value(80.0);
+    let mut louder = part.clone();
+    louder.patch.voice.operators[1].output_level = value(70.0);
+    let mut engine = Engine::new(&Settings::new(), RATE, core::slice::from_ref(&part)).expect("an engine");
+    let mut patches = [&faster, &later, &louder].map(|part| CompiledPart::new(part, engine.configuration()));
+    let choke = Kind::Choke {
+        notes: Notes::on(0, key(60)),
+    };
+    render(
+        &mut engine,
+        (&[(0, on(0, 60)), (100, choke)], &mut []),
+        (0, 4000),
+        500,
+        false,
+    );
+    let to = To::Part(0);
+    let position = 0.25;
+    let glide = 0.01 * RATE;
+    let given = |index| Kind::Values { part: 0, index };
+    let controller = Controller::Breath;
+    for (kind, own) in [
+        (Kind::Bend { to, position }, glide),
+        (
+            Kind::Controller {
+                to,
+                controller,
+                position,
+            },
+            glide,
+        ),
+        (Kind::PartVolume { to, position }, glide),
+        (Kind::Expression { to, position }, glide),
+        (Kind::Gain { gain: 0.25 }, 0.0),
+        (given(0), 0.0),
+        (given(1), 0.0),
+        (given(2), 0.0),
+    ] {
+        for over in [None, Some(100.0), Some(700.5)] {
+            assert!(engine.quiet(), "{kind:?}, {over:?}");
+            let mut other = engine.clone();
+            let mut others = patches.clone();
+            // The slot that has had a note takes the event to the end of its quantum.
+            let samples = over.unwrap_or(own).at_least(16.0);
+            let mut gone = 0.0;
+            let mut events = &[Event {
+                over,
+                ..Event::at(0, kind)
+            }][..];
+            loop {
+                let mut sample = [[0.0; 1]; 2];
+                let [left, right] = &mut sample;
+                other.render(events, &mut others, &mut [left, right]);
+                assert_eq!(sample, [[0.0]; 2]);
+                (events, gone) = (&[], gone + 1.0);
+                if other.quiet() {
+                    break;
+                }
+                assert!(gone < samples, "{kind:?}, {over:?}: not quiet after {gone} samples");
+            }
+            let least = over.unwrap_or(own);
+            assert!(gone >= least, "{kind:?}, {over:?}: quiet after {gone} samples");
+        }
+    }
+    // Of two lines the longer counts, whichever began first.
+    let mut both = louder.clone();
+    both.patch.voice.operators[2].output_level = value(60.0);
+    patches[0] = CompiledPart::new(&both, engine.configuration());
+    for lengths in [[700.0, 100.0], [100.0, 700.0]] {
+        let (mut other, mut others) = (engine.clone(), patches.clone());
+        let events = [(2, lengths[0]), (0, lengths[1])].map(|(index, over)| Event {
+            over: Some(over),
+            ..Event::at(0, given(index))
+        });
+        let [mut left, mut right] = [[0.0; 699]; 2];
+        other.render(&events, &mut others, &mut [&mut left, &mut right]);
+        assert!(!other.quiet(), "{lengths:?}");
+        other.render(&[], &mut others, &mut [&mut left[..1], &mut right[..1]]);
+        assert!(other.quiet(), "{lengths:?}");
+    }
+    // The gain's own line begins where a note sounds, and outlasts it.
+    let mut settings = Settings::new();
+    let glide = settings::number_of("param.level_glide_s").expect("a setting");
+    assert!(settings.set(glide, Value::Number(0.1)));
+    let mut engine = Engine::new(&settings, RATE, core::slice::from_ref(&part)).expect("an engine");
+    let events = [(0, on(0, 60)), (100, Kind::Gain { gain: 0.25 }), (100, off(0, 60))];
+    render(&mut engine, (&events, &mut patches), (0, 4899), 4899, false);
+    assert!(engine.sounding() == 0 && !engine.quiet());
+    render(&mut engine, (&[], &mut patches), (4899, 4900), 1, false);
+    assert!(engine.quiet());
+}
+
+#[test]
 fn silence_leaves_a_channel_that_the_output_does_not_have() {
     // In mono the second channel that a host gives stays as it was.
     let (mut engine, mut patches) = runner(&[("output.channels", Value::Choice(1))]);

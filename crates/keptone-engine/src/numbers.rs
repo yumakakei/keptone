@@ -209,6 +209,12 @@ impl Paths {
         self.0.retain(|(_, way)| way.end().is_some_and(|end| end > at));
     }
 
+    /// Whether one of them has yet to come to rest at an instant.
+    #[must_use]
+    pub fn moves(&self, at: Instant) -> bool {
+        self.0.iter().any(|(_, way)| way.moves(at))
+    }
+
     /// Where the number of a place lies among them, none where it rests.
     fn find(&self, place: usize) -> Option<usize> {
         self.0.iter().position(|(own, _)| *own == place)

@@ -749,6 +749,32 @@ fn a_plugin_sleeps_once_nothing_sounds() {
 }
 
 #[test]
+fn a_plugin_that_sleeps_is_woken_for_what_changes() {
+    let host = Simulator::new();
+    assert!(host.activate(RATE));
+    let status = |samples| host.block(&[], samples).status;
+    let bend = |value| [Event::value(0, id("controller.bend"), value)];
+    // It takes where everything stands with its first sample.
+    assert_eq!(status(0), abi::PROCESS_CONTINUE);
+    assert_eq!(status(256), abi::PROCESS_SLEEP);
+    Seen::taken(&host.seen.processes);
+    // A flush that changes something asks for blocks until it is there, in its line.
+    host.flush(&bend(0.5), Role::Audio);
+    assert_eq!(Seen::taken(&host.seen.processes), 1);
+    assert_eq!(status(400), abi::PROCESS_CONTINUE);
+    assert_eq!(status(400), abi::PROCESS_SLEEP);
+    // One that changes nothing asks for none.
+    host.flush(&bend(0.5), Role::Audio);
+    assert_eq!(Seen::taken(&host.seen.processes), 0);
+    assert_eq!(status(4), abi::PROCESS_SLEEP);
+    // And a block without samples says so itself.
+    assert_eq!(host.block(&bend(1.0), 0).status, abi::PROCESS_CONTINUE);
+    assert_eq!(status(400), abi::PROCESS_CONTINUE);
+    assert_eq!(status(400), abi::PROCESS_SLEEP);
+    host.deactivate();
+}
+
+#[test]
 fn a_state_goes_through_streams_in_pieces() {
     let mut state = pair();
     let mut patch = state.parts()[0].patch.clone();

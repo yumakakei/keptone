@@ -992,6 +992,13 @@ impl Controls {
         self.moving = self.moving.filter(|&end| end > at);
         self.hosted.rest(at);
     }
+
+    /// Whether a number of it is on its way at an instant: a position, its volume or its
+    /// expression, a speed of its LFO's, or one that goes along a host's line.
+    fn moves(&self, at: Instant) -> bool {
+        let ways = [&self.position, &self.volume, &self.expression];
+        ways.into_iter().chain(&self.positions).any(|way| way.moves(at)) || self.lfo.moves(at) || self.hosted.moves(at)
+    }
 }
 
 /// A key that a mono part holds (MATH §7.3).
@@ -1073,6 +1080,11 @@ impl PartState {
     /// How many of its voices the pool counts.
     fn playing(&self) -> usize {
         self.slots.iter().filter(|slot| slot.playing()).count()
+    }
+
+    /// Whether a note of it sounds, one that fades out among them.
+    fn plays(&self) -> bool {
+        self.slots.iter().any(|slot| !slot.free())
     }
 }
 
@@ -1379,10 +1391,17 @@ impl Engine {
     }
 
     /// Whether nothing of it moves but the count of its samples, and its output gives 0,
-    /// until an event comes (MATH §13.4): every slot of every part rests, and nothing of what
-    /// the voices have given is left for the output.
+    /// until an event comes: it is silent, and every line on which a number goes to a new value
+    /// has ended (MATH §0.8, §7.1), so that a note that comes to it later finds none on its way.
     #[must_use]
     pub fn quiet(&self) -> bool {
+        let at = Instant::at(self.sample);
+        self.silent() && !self.shared.gain.moves(at) && !self.parts.iter().any(|part| part.controls.moves(at))
+    }
+
+    /// Whether its output gives 0 until an event comes (MATH §13.4): every slot of every part
+    /// rests, and nothing of what the voices have given is left for the output.
+    fn silent(&self) -> bool {
         self.parts.iter().all(|part| part.slots.rest())
             && self.grid.is_silent()
             && self.ready.iter().all(|output| *output == 0.0)
@@ -1518,7 +1537,7 @@ impl Engine {
                 usize::try_from(event.offset).map_or(length - 1, |offset| offset.min(length - 1))
             });
             let mut run = until - index;
-            if self.quiet() {
+            if self.silent() {
                 for channel in outputs.iter_mut().take(channels) {
                     if let Some(silence) = channel.get_mut(index..until) {
                         silence.fill(0.0);
@@ -1695,8 +1714,13 @@ impl Engine {
             }
             Kind::Modulation { part, ref notes } => self.modulate(part, notes, from, caller),
             Kind::Gain { gain } => {
-                let glide = || Pace::over(self.configuration.level_glide_s, &self.configuration);
-                self.shared.gain.turn(at, gain, over.map_or_else(glide, Pace::hosted));
+                // In a line of its own where a note sounds (MATH §14).
+                let own = if self.parts.iter().any(PartState::plays) {
+                    Pace::over(self.configuration.level_glide_s, &self.configuration)
+                } else {
+                    Pace::AT_ONCE
+                };
+                self.shared.gain.turn(at, gain, over.map_or(own, Pace::hosted));
             }
             Kind::A4 { hz } => self.set_a4(hz, from),
             Kind::MasterTune { cents } => self.tune(cents, from),
@@ -1939,6 +1963,7 @@ impl Engine {
         let Some(state) = self.parts.get_mut(part) else {
             return;
         };
+        let sounds = state.plays();
         let PartState { controls, slots, .. } = state;
         let (before, bend) = (controls.depths, controls.bend);
         core::mem::swap(&mut controls.compiled, given);
@@ -1946,7 +1971,6 @@ impl Engine {
         controls.look(at);
         let old: &CompiledPart = given;
         // The part's LFO takes new values along a host's lines, or in its own where a note sounds.
-        let sounds = (0..slots.len()).any(|index| !slots[index].free());
         let (was, is) = (&old.patch.lfo, &controls.compiled.patch.lfo);
         if let Some(pace) = pace {
             let line = if pace.hosted || sounds { pace } else { Pace::AT_ONCE };

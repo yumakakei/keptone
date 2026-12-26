@@ -120,6 +120,14 @@ impl Processor {
         self.hands.reset();
     }
 
+    /// Whether its output gives 0 until a message comes, and the engine has been told of all that
+    /// came before: what a block without samples or a flush changed it is told with its next
+    /// sample, at which a note would find it on its way.
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        self.engine.quiet() && !self.hands.fresh && !self.hands.unsettled()
+    }
+
     /// Renders a block into the output's channels, as long as the shortest of them, each of the
     /// messages that come with it acting at its sample, in their order: one whose sample lies
     /// beyond the block at the block's last, and one that comes after one of a later sample at

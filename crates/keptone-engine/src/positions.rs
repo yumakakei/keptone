@@ -151,6 +151,12 @@ impl Way {
         self.start.after(self.pace.samples)
     }
 
+    /// Whether it has yet to come to rest at an instant.
+    #[must_use]
+    pub fn moves(&self, at: Instant) -> bool {
+        !self.rests() && at.samples_since(self.start) < self.pace.samples
+    }
+
     /// Its value at an instant and its slope a sample from there on, on the side of its end on
     /// which a place so many samples later lies.
     #[must_use]

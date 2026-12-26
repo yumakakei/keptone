@@ -117,6 +117,11 @@ impl Host {
             // SAFETY: the host lives, and this is not the audio thread.
             |request, host| unsafe { request(host) },
         );
+        self.wake();
+    }
+
+    /// Has it process, where it let the plugin sleep. Any thread.
+    pub(crate) fn wake(&self) {
         if let Some(request) = self.table.request_process {
             // SAFETY: the host lives.
             unsafe { request(self.raw) };

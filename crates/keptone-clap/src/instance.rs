@@ -295,8 +295,16 @@ impl Instance {
     pub(crate) unsafe fn flush(&self, events: *const abi::InputEvents) {
         // SAFETY: the caller's.
         let events = unsafe { Events::of(events) };
-        if self.plugin.flush(&events).is_some_and(|status| status.attend) {
+        let Some(status) = self.plugin.flush(&events) else {
+            return;
+        };
+        if status.attend {
             self.host.request_callback();
+        }
+        // The engine takes what came here with its next sample, which a plugin that sleeps would come
+        // to with the next note alone.
+        if !status.quiet {
+            self.host.wake();
         }
     }
 
