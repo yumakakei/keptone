@@ -170,7 +170,8 @@ impl Processor {
 
     /// Takes the values that messages set, and the amounts by which they modulate all of a
     /// part or more, where no sample is rendered: the engine has them from the next one on.
-    /// Every other message is one of a sample's, and is passed over.
+    /// Every other message is one of a sample's, and is passed over, and what changes nothing
+    /// leaves the engine as it is, asleep if it is.
     pub fn flush(&mut self, input: &dyn Input) {
         for place in 0..input.count() {
             match input.message(place).1 {
@@ -187,10 +188,10 @@ impl Processor {
                 _ => {}
             }
             // What the engine is to be told of a controller it is told with all of them.
+            self.hands.fresh |= !self.hands.queue.is_empty();
             self.hands.queue.clear();
         }
         self.hands.taken = 0;
-        self.hands.fresh = true;
     }
 }
 

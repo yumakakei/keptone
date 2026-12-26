@@ -1244,6 +1244,39 @@ fn values_set_without_samples_are_there_at_the_next() {
     assert_one(&[first, second].concat(), &expected);
 }
 
+/// What comes without samples and changes nothing leaves a processor that is quiet so in its next
+/// block; where a controller stands elsewhere, the engine is told, and rests again once it has
+/// taken that.
+#[test]
+fn what_changes_nothing_wakes_nothing() {
+    let mut processor = processor(pair());
+    // A voice that has had a note takes what the engine is told.
+    let note = [(0, on(60, None)), (100, Message::Choke(Notes::ALL))];
+    render(&mut processor, &note, 1024, 1024);
+    assert!(processor.engine().quiet());
+    let bend = |value| Message::Set {
+        parameter: named("controller.bend"),
+        value,
+    };
+    let modulated = modulate("controller.bend", None, 0.5);
+    for (message, wakes) in [
+        (None, false),
+        (Some(on(60, None)), false),
+        (Some(bend(0.0)), false),
+        (Some(bend(1.0)), true),
+        (Some(bend(1.0)), false),
+        (Some(modulated), true),
+        (Some(modulated), false),
+    ] {
+        let messages: Vec<(u32, Message<'_>)> = message.into_iter().map(|message| (0, message)).collect();
+        processor.flush(&messages.as_slice());
+        render(&mut processor, &[], 4, 4);
+        assert_eq!(processor.engine().quiet(), !wakes, "{message:?}");
+        render(&mut processor, &[], 60, 60);
+        assert!(processor.engine().quiet(), "{message:?}");
+    }
+}
+
 #[test]
 fn a_reset_forgets_all_but_the_values() {
     // Room for one note's own things.
