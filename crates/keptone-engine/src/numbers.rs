@@ -320,34 +320,33 @@ impl Lines {
         let configuration = part.configuration;
         let length = movement(configuration);
         let Self { ways, there, slopes } = self;
-        let there = &mut there[0];
-        let count = there.patch.operators.len();
-        let mut numbers = there.patch.numbers(there.others);
+        let There { patch, others, tuning } = &mut there[0];
+        let count = patch.operators.len();
         slopes.operators.fill([0.0; operator::COUNT]);
         slopes.voice = [0.0; voice::COUNT];
         slopes.moved.fill(Moved::default());
         ways.retain(|(place, way)| {
             let (value, slope) = way.course(at, length, Quantum::GRAIN);
             let (k, n) = (place / operator::COUNT, place % operator::COUNT);
-            if k < count {
-                let operator = &mut there.patch.operators[k];
-                let mut own = operator.numbers();
-                own[n] = value;
-                operator.set_numbers(&own, configuration.fixed_detune);
+            if let Some(operator) = patch.operators.get_mut(k) {
+                operator.set_number(n, value, configuration.fixed_detune);
                 slopes.operators[k][n] = slope;
                 slopes.moved[k].0 |= 1 << n;
             } else {
                 let n = place - count * operator::COUNT;
-                numbers[n] = value;
+                match n {
+                    voice::NOTE_SHIFT => others[0] = value,
+                    voice::MASTER_TUNE => others[1] = value,
+                    voice::A4 => others[2] = value,
+                    _ => patch.set_number(n, value),
+                }
                 slopes.voice[n] = slope;
                 slopes.moved[count].0 |= 1 << n;
             }
             slope != 0.0
         });
-        there.patch.set_numbers(&numbers);
-        there.others = [voice::NOTE_SHIFT, voice::MASTER_TUNE, voice::A4].map(|n| numbers[n]);
         let drifts = slopes.voice[voice::A4] != 0.0;
-        there.tuning = drifts.then(|| part.tuning.with_a4(numbers[voice::A4]));
+        *tuning = drifts.then(|| part.tuning.with_a4(others[2]));
     }
 
     /// The first place in a quantum after one at which a number comes to its new value, or

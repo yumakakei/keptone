@@ -401,7 +401,7 @@ fn a_series_leaves_its_cell_where_it_first_meets_an_end() {
     // A line up and one down, and one that does not get there.
     assert_leaves(&line(0.0, 0.5), -1.0, 0.25, -1.0, Some(0.5));
     assert_leaves(&line(0.0, -0.5), -0.25, 1.0, -1.0, Some(0.5));
-    assert_leaves(&line(0.0, 0.5), -1.0, 0.75, -1.0, None);
+    assert_leaves(&line(0.0, 0.5), -1.0, 0.6, -1.0, None);
     // From a place past an earlier crossing on.
     let wave = Series::line(0.0, 0.45).waves().0;
     let crossing = 1.0 / 12.0 / 0.45;
@@ -419,6 +419,37 @@ fn a_series_leaves_its_cell_where_it_first_meets_an_end() {
     assert_leaves(&line(0.5, 0.5), -1.0, 0.0, -1.0, Some(-1.0));
     assert_leaves(&Series::still(0.25), -1.0, 0.25, -1.0, None);
     assert_leaves(&Series::still(0.0), -1.0, 1.0, -1.0, None);
+    // So does the sum of a line up and one down as fast, which has a slope of 0, at either end.
+    let level = line(0.25, 0.5).plus(&line(0.0, -0.5));
+    assert_eq!(level.terms(), [0.25, 0.0]);
+    assert_leaves(&level, -1.0, 0.25, -1.0, None);
+    assert_leaves(&level, 0.25, 1.0, -1.0, None);
+}
+
+/// A line that has come to an end of its cell, as its values are rounded, or past it leaves at the
+/// place asked from, and not at one a rounding further on, at which a stretch that starts there
+/// would end again and again.
+#[test]
+fn a_line_at_an_end_leaves_at_the_place_asked_from() {
+    let mut random = SplitMix64(0x6174_656e);
+    for case in 0..10_000 {
+        let line = Series::line(8.0f64.mul_add(random.unit(), -4.0), 4.0f64.mul_add(random.unit(), -2.0));
+        let from = 2.0f64.mul_add(random.unit(), -1.0);
+        let end = line.at(from);
+        // How far past the end it lies: not at all, and by a part of a millionth.
+        for past in [0.0, 1e-6 * random.unit()] {
+            let (low, high) = if line.terms()[1] > 0.0 {
+                (end - 9.0, end - past)
+            } else {
+                (end + past, end + 9.0)
+            };
+            assert_eq!(
+                line.leaves(low, high, from),
+                Some(from),
+                "case {case}: {line:?} from {from}"
+            );
+        }
+    }
 }
 
 /// Series drawn at random against cells drawn about them: no place before the one found lies

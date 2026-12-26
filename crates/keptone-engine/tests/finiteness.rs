@@ -17,6 +17,10 @@
 
 mod common;
 
+use core::f64::consts::TAU;
+
+use common::roundings::{KERNEL, turns};
+use common::scenario::{kind, settings_of, value};
 use common::{Drawn, Random, drawn, drawn_at, drawn_with};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Kind};
@@ -25,6 +29,8 @@ use keptone_engine::peg::{Parameters, PitchEnvelope, level};
 use keptone_engine::portamento::Glissando;
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Place;
+use keptone_math::sin2pi;
+use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::Wave;
 
@@ -78,6 +84,40 @@ fn render_drawn(drawn: Drawn) {
 
 /// The samples of a drawn render.
 const SAMPLES: u64 = 3000;
+
+/// An operator whose level lies beyond what binary64 holds has the loudest gain that its sums leave
+/// room for, 2⁹⁶⁰ (§11.2), wherever its envelope goes meanwhile: its output is the sine of its phase
+/// at that gain, each phase within the bound of [`turns`].
+#[test]
+fn an_operator_beyond_the_loudest_gain_is_held_there() {
+    const RATE: f64 = 48_000.0;
+    let loudest = |sign: u64| f64::from_bits((1023 + sign * 960) << 52);
+    let mut part = Part::initial(true);
+    let operator = &mut part.patch.voice.operators[0];
+    operator.output_level = value(30_000.0);
+    // Down from the start on, by half a step a sample.
+    operator.envelope.levels = [99.0, 0.0, 0.0, 99.0].map(value);
+    operator.envelope.rates[1] = value(70.0);
+    let settings = settings_of(&[("output.gain", Value::Number(1.0 / loudest(1)))]);
+    let mut engine = Engine::new(&settings, RATE, core::slice::from_ref(&part)).expect("an engine");
+    let on = Event {
+        offset: 0,
+        kind: kind("on", &[69.0, 100.0]),
+    };
+    let latency = usize::try_from(engine.latency()).expect("a short latency");
+    let (mut left, mut right) = (vec![0.0; latency + 3000], vec![0.0; latency + 3000]);
+    engine.render(&[on], &mut [], &mut [&mut left, &mut right]);
+    let off = turns(&part.patch.voice, engine.configuration(), 3000)[0];
+    let bound = KERNEL * (TAU * off + 8.0 * f64::EPSILON);
+    // From where the output's kernel holds the key-on no more.
+    for (n, given) in left[latency..].iter().enumerate().skip(latency) {
+        let exact = sin2pi(440.0 * f64::from(u32::try_from(n).expect("a short render")) / RATE);
+        assert!(
+            (given - exact).abs() <= bound,
+            "sample {n}: {given:e} against {exact:e}"
+        );
+    }
+}
 
 #[test]
 fn drawn_renders_are_finite() {

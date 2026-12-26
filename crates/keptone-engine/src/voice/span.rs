@@ -15,6 +15,7 @@
 //! asks for a shorter stretch where the series that it is taken of leaves that form's cell before
 //! the end; so that a law is written here as MATH has it, whatever of it moves.
 
+use keptone_math::MinMax;
 use keptone_math::series::Series;
 
 use crate::control::Limited;
@@ -124,6 +125,13 @@ impl Span {
     /// Whether a series lies below a number, or comes down from it: as it does just after the
     /// start and up to where that changes.
     pub fn is_below(&self, x: &Series, bound: f64) -> Result<bool, Shorter> {
+        // One that stays on its side asks for nothing.
+        let (middle, around) = (x.middle(), x.around());
+        if middle + around < bound {
+            return Ok(true);
+        } else if middle - around > bound {
+            return Ok(false);
+        }
         let chosen = self.chosen();
         let there = x.at(chosen);
         let below = there < bound || (there <= bound && x.slope_at(chosen) < 0.0);
@@ -138,6 +146,12 @@ impl Span {
     /// The whole number at a series or below it, and how far above that it lies, 0 to 1, up to
     /// where it comes to the next.
     pub fn cell(&self, x: &Series) -> Result<(f64, Series), Shorter> {
+        // One that stays between two whole numbers, or on one, asks for nothing.
+        let (middle, around) = (x.middle(), x.around());
+        let whole = (middle - around).floor();
+        if x.holds() || (whole < middle - around && middle + around < whole + 1.0) {
+            return Ok((whole, x.raised(-whole)));
+        }
         let chosen = self.chosen();
         let there = x.at(chosen);
         let mut whole = there.floor();
@@ -146,6 +160,22 @@ impl Span {
         }
         self.keep(x, whole, whole + 1.0)?;
         Ok((whole, x.raised(-whole)))
+    }
+
+    /// Has it end where the first of some numbers comes to a whole one, each of which would have it
+    /// end there by itself.
+    pub fn before_steps<'x>(&self, numbers: impl IntoIterator<Item = &'x Series>) -> Result<(), Shorter> {
+        let first = numbers
+            .into_iter()
+            .fold(self.end, |first, number| match self.cell(number) {
+                Err(Shorter::To(place)) => first.at_most(place),
+                _ => first,
+            });
+        if first < self.end {
+            Err(Shorter::To(first))
+        } else {
+            Ok(())
+        }
     }
 
     /// A law of whole steps between them, in lines (MATH §0.6), the law itself a series.
@@ -265,6 +295,14 @@ impl Twice {
         }
     }
 
+    /// It times a number.
+    pub fn scaled(&self, by: f64) -> Self {
+        Self {
+            on_scale: self.on_scale.scaled(by),
+            beyond: self.beyond.scaled(by),
+        }
+    }
+
     /// It with the instrument's value at a bound.
     const fn held_at(&self, bound: f64) -> Self {
         Self {
@@ -276,10 +314,54 @@ impl Twice {
 
 #[cfg(test)]
 mod tests {
+    use keptone_math::MinMax;
     use keptone_math::series::Series;
 
     use super::{LEAST, Shorter, Span};
     use crate::time::Quantum;
+
+    /// A line that goes along a whole number, no further from it than it rounds by, or toward it so
+    /// slowly that it takes longer than the quantum, is taken over the quantum in a few stretches,
+    /// and so is one of two terms whose slope is 0.
+    #[test]
+    fn a_line_along_a_step_is_taken_as_it_goes() {
+        let whole = [0.0, 1.0, 5.0, 62.0, 1e6];
+        let near = whole.into_iter().flat_map(|whole: f64| {
+            let apart = f64::EPSILON * whole.at_least(1.0);
+            (-3_i32..=3).map(move |ulps| (whole, f64::from(ulps).mul_add(apart, whole)))
+        });
+        let slopes = [0.0, 1e-19, -1e-19, 1e-17, -1e-17, 3e-16, -3e-16, 1e-13, -1e-13];
+        for ((whole, near), slope) in near.flat_map(|line| slopes.map(|slope: f64| (line, slope))) {
+            for by_bound in [true, false] {
+                let law = |span: &Span, x: &Series| {
+                    if by_bound {
+                        span.is_below(x, whole).map(|_| ())
+                    } else {
+                        span.cell(x).map(|_| ())
+                    }
+                };
+                let (mut start, mut stretches) = (0.0, 0);
+                while start < Quantum::END {
+                    let mut span = Span {
+                        quantum: Quantum::of(0),
+                        start,
+                        end: Quantum::END,
+                    };
+                    stretches += 1;
+                    assert!(stretches < 20, "{near} by {slope}: at {start}");
+                    // A line's own slope less another's.
+                    let x = |span: &Span| {
+                        let steeper = span.line((slope.mul_add(start, near), slope + 1.0));
+                        steeper.less(&span.line((0.0, 1.0)))
+                    };
+                    while let Err(Shorter::To(end)) = law(&span, &x(&span)) {
+                        span.end = end;
+                    }
+                    start = span.end;
+                }
+            }
+        }
+    }
 
     /// A law whose series says nothing of it, or says too much at the stretch's ends alone, is
     /// tried over a shorter stretch, and given up where binary64 does not hold it at the middle or

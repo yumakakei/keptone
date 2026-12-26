@@ -22,7 +22,7 @@ use keptone_math::eft::{two_product, two_sum};
 use keptone_math::panel::{self, COUNT, Ellipse, Values};
 use keptone_math::room::filled;
 use keptone_math::series::Series;
-use keptone_math::{MinMax, exp2, exp2m1, lanes, log2, sin_cos2pi};
+use keptone_math::{MinMax, exp2, exp2m1, kepler, lanes, log2, sin_cos2pi};
 
 use super::flow::Flow;
 use super::{Loop, Plan, Stage};
@@ -191,6 +191,12 @@ const ELLIPSES: [Ellipse; RATIOS.len()] = {
     ellipses
 };
 
+/// The ellipse whose ratio lies the nearest to one, by their quotient.
+fn nearest(ratio: f64) -> usize {
+    let past = |pair: &[f64]| ratio * ratio > pair[0] * pair[1];
+    RATIOS.windows(2).take_while(|pair| past(pair)).count()
+}
+
 /// What the rule may leave out of an output's integral over all of a voice's panels, of the sum
 /// of its carriers' largest gains: 2⁻⁵⁰.
 const GOAL: f64 = f64::from_bits((1023 - 50) << 52);
@@ -268,10 +274,11 @@ impl Loops {
 /// What a voice's last stretch says of its next: where the search for its panels starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hint {
-    /// The panels a sample that it took.
+    /// The panels a sample that the bound of its last ones asked for.
     density: f64,
-    /// The ellipse by which it bounded them.
-    ellipse: usize,
+    /// The ratio of the ellipse that told the most of the last panel for which others were asked,
+    /// times its length in samples: that of a shorter one is as much larger.
+    spread: f64,
     /// Which of that one's neighbours is asked first, the one above it or the one below.
     up: bool,
     /// How long a stretch is tried at first, in samples.
@@ -282,7 +289,7 @@ impl Hint {
     /// That of a voice that has had no stretch.
     pub const NONE: Self = Self {
         density: 0.0,
-        ellipse: 5,
+        spread: 83.2,
         up: false,
         length: f64::INFINITY,
     };
@@ -434,8 +441,9 @@ impl Plan {
 
     /// What the rule leaves out of an output over a panel of a stretch and those like it, as
     /// [`Plan::left_out`] has it by the ellipse that tells the most, over what it may: the panel
-    /// is short enough where that is 1 or less. The search goes from the last one's ellipse to
-    /// the neighbour that tells more while one does, the bound having one least in the ratio. Where
+    /// is short enough where that is 1 or less. The search goes from the last one's ellipse, its
+    /// ratio as much larger as this panel is shorter, to the neighbour that tells more while one
+    /// does, the bound having one least in the ratio. Where
     /// the panel does already it asks one neighbour alone, the one and the other in turns, and
     /// none where that says enough and no more is asked for.
     fn excess(
@@ -456,7 +464,8 @@ impl Plan {
         } = nodes;
         let flow = flowing.then_some((&*flow, which.as_slice()));
         let mut by = |place: usize| self.left_out(stretch, panel, &ELLIPSES[place], flow, (imaginary, *half, *far));
-        let mut least = by(hint.ellipse);
+        let mut ellipse = nearest(hint.spread / panel.1);
+        let mut least = by(ellipse);
         if enough && least <= GOAL {
             return least / GOAL;
         }
@@ -466,17 +475,13 @@ impl Plan {
         for up in [first, !first] {
             let mut found = false;
             loop {
-                let next = if up {
-                    hint.ellipse + 1
-                } else {
-                    hint.ellipse.wrapping_sub(1)
-                };
+                let next = if up { ellipse + 1 } else { ellipse.wrapping_sub(1) };
                 if next >= ELLIPSES.len() {
                     break;
                 }
                 let bound = by(next);
                 if bound < least || (!least.is_finite() && !up) {
-                    (least, hint.ellipse, found) = (bound.at_most(least), next, true);
+                    (least, ellipse, found) = (bound.at_most(least), next, true);
                 } else {
                     break;
                 }
@@ -485,6 +490,7 @@ impl Plan {
                 break;
             }
         }
+        hint.spread = RATIOS[ellipse] * panel.1;
         least / GOAL
     }
 
@@ -629,14 +635,13 @@ impl Plan {
             take((place + from, to - from), &sum);
             from = to;
         }
-        hint.density = count_f64(count) / whole;
         self.leave(stretch, loops, nodes, false);
     }
 
     /// How many panels of one length a stretch asks for in which nothing lags: the fewest whose
     /// bound holds ([`Plan::excess`]), which falls as the 64th power of their length about the
-    /// ellipse that tells the most, looked for from as many as the last stretch's; none where
-    /// that is more than are left, once as many as those do not do.
+    /// ellipse that tells the most, looked for from as many as the last stretches' bounds ask for;
+    /// none where that is more than are left, once as many as those do not do.
     fn count(&self, stretch: &Stretch<'_>, nodes: &mut Nodes, hint: &mut Hint, left: u64) -> Option<u64> {
         let (whole, most) = (2.0 * stretch.half, count_f64(left).at_most(MOST));
         let mut count = (hint.density * whole).ceil().at_least(1.0).at_most(most);
@@ -650,6 +655,13 @@ impl Plan {
             if excess <= 1.0 {
                 enough = count;
                 count = asked.ceil().at_least(below + 1.0);
+                // One cut short by a law's corner says less than one before it whose panels did.
+                let density = asked / whole;
+                hint.density = if below > 0.0 {
+                    density
+                } else {
+                    density.at_most(hint.density)
+                };
             } else {
                 below = count;
                 count = asked.ceil().at_least(count + 1.0).at_most(most);
@@ -776,9 +788,9 @@ impl Plan {
         });
     }
 
-    /// Goes through its operators at a place in a stretch, given in samples and in s, with
-    /// `close` for each loop, which is given the flow where that has gone there and gives the
-    /// loop its operators' outputs, the first of each one's.
+    /// Goes through its operators up to its last loop at a place in a stretch, given in samples and
+    /// in s, with `close` for each loop, which is given the flow where that has gone there and gives
+    /// the loop its operators' outputs, the first of each one's.
     fn at_place(
         &self,
         stretch: &Stretch<'_>,
@@ -791,7 +803,9 @@ impl Plan {
             outputs, flowing, flow, ..
         } = nodes;
         let flowed = |k: usize| (flows && flowing[k]).then_some(&*flow);
-        for stage in &self.stages {
+        let is_loop = |stage: &Stage| matches!(stage, Stage::Feedback(_));
+        let count = self.stages.iter().rposition(is_loop).map_or(0, |last| last + 1);
+        for stage in &self.stages[..count] {
             match stage {
                 Stage::Operator(k) => {
                     outputs[*k][0] = if let Some(flow) = flowed(*k) {
@@ -961,6 +975,18 @@ impl Plan {
         (start, share): (f64, f64),
         outputs: &mut [Values],
     ) -> f64 {
+        if let &[k] = self.order(stage) {
+            // As at the nodes of a panel ([`Plan::closed`]).
+            let ((place, s, i), signal) = (there, &stretch.signals[k]);
+            let own = signal.turns.along(place) + signal.turns.bend.at(s);
+            let turns = self.modulators(k).fold(own, |sum, from| sum + outputs[from][i]);
+            let gain = signal.gain.at(s);
+            let beta = TAU * gain * share;
+            let (away, gain) = if beta < 0.0 { (0.5, -gain) } else { (0.0, gain) };
+            let solution = kepler::solve(turns + away, beta.abs());
+            outputs[k][i] = finite(gain * sin_cos2pi(solution.turns).0);
+            return outputs[k][i];
+        }
         let bound = stretch.signals[stage.from].gain.at(there.1).abs();
         let solved = feedback::fixed_point(start.clamp(-bound, bound), bound, share, |given| {
             let (turns, value, slope) = self.chained(stretch, stage, there, share * given, outputs);

@@ -258,38 +258,42 @@ fn a_stretch_that_asks_for_more_panels_than_are_left_is_silent() {
     assert_eq!(left, 0);
 }
 
-/// A loop that another operator modulates, solved at once, is known at the end of a stretch as
-/// the equation has it there, whatever bends the modulator's phase on the way.
+/// A loop that another operator modulates, solved at once, and one that the first modulates, are
+/// known at the end of a stretch as their equations have them there, whatever bends the
+/// modulator's phase on the way.
 #[test]
 fn a_modulated_loop_is_known_at_a_stretch_s_end() {
     let edge = |from, to, kind| Edge { from, to, kind };
-    let edges = [edge(0, 1, Kind::Modulation), edge(1, 1, Kind::Feedback)];
-    let graph = Graph::new(2, edges, [1]).expect("a graph");
-    let feedback = [FeedbackEdge {
-        from: 1,
-        to: 1,
+    let edges = [
+        edge(0, 1, Kind::Modulation),
+        edge(1, 1, Kind::Feedback),
+        edge(1, 2, Kind::Modulation),
+        edge(2, 2, Kind::Feedback),
+    ];
+    let graph = Graph::new(3, edges, [2]).expect("a graph");
+    let feedback = [1, 2].map(|k| FeedbackEdge {
+        from: k,
+        to: k,
         kappa: 1.0,
-    }];
+    });
     let plan = Plan::new(&graph, &components(&graph), &feedback);
-    let mut signals = steady(&[[0.1, 0.1, 0.3], [0.2, 0.05, 0.4]]);
+    let mut signals = steady(&[[0.1, 0.1, 0.3], [0.2, 0.05, 0.4], [0.35, 0.02, 0.5]]);
     // 0.01x², x the time from the start, 4 + 4s.
     let along = Series::line(4.0, 4.0);
     signals[0].turns.bend = along.times(&along).scaled(0.01);
-    let feedings = [
-        Feeding::NONE,
-        Feeding {
-            at_once: Series::still(0.25),
-            lagged: Series::ZERO,
-        },
-    ];
+    let fed = || Feeding {
+        at_once: Series::still(0.25),
+        lagged: Series::ZERO,
+    };
+    let feedings = [Feeding::NONE, fed(), fed()];
     let stretch = Stretch {
         half: 4.0,
         signals: &signals,
         feedings: &feedings,
         lag: 1.0,
     };
-    let mut loops = Loops::new(2).expect("room");
-    let mut room = Nodes::new(2, 240.0).expect("room");
+    let mut loops = Loops::new(3).expect("room");
+    let mut room = Nodes::new(3, 240.0).expect("room");
     let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
     plan.over(
         &stretch,
@@ -299,12 +303,14 @@ fn a_modulated_loop_is_known_at_a_stretch_s_end() {
         &mut left,
         |_, _| {},
     );
-    let turns = 0.2 + 0.4 + 0.3 * sin2pi(0.1 + 0.8 + 0.64);
-    // β = 2π·0.25·0.4 = 0.63, so that the iteration comes 0.63 as near each time.
-    let exact = (0..100).fold(0.0, |y: f64, _| 0.4 * sin2pi(0.25f64.mul_add(y, turns)));
-    let given = loops.given(1).expect("a loop that is known");
-    assert!((given - exact).abs() <= 16.0 * U, "{given} for {exact}");
-    assert_eq!(loops.lagged(1), Some(given));
+    // β = 2π·0.25·0.4 = 0.63 and 0.79, so that the iterations come so much as near each time.
+    let solved = |gain: f64, turns: f64| (0..200).fold(0.0, |y: f64, _| gain * sin2pi(0.25f64.mul_add(y, turns)));
+    let first = solved(0.4, 0.2 + 0.4 + 0.3 * sin2pi(0.1 + 0.8 + 0.64));
+    for (k, exact) in [(1, first), (2, solved(0.5, 0.35 + 0.16 + first))] {
+        let given = loops.given(k).expect("a loop that is known");
+        assert!((given - exact).abs() <= 32.0 * U, "{k}: {given} for {exact}");
+        assert_eq!(loops.lagged(k), Some(given));
+    }
 }
 
 /// A loop that lags and that another operator modulates, whose output moves as its gain alone

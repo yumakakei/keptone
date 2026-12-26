@@ -18,10 +18,10 @@
 
 use std::f64::consts::LOG2_E;
 
-use keptone_math::MinMax;
 use keptone_math::panel::Values;
 use keptone_math::room::filled;
 use keptone_math::series::Series;
+use keptone_math::{MinMax, exp2};
 use keptone_model::voice::Mode;
 
 use crate::binary64::finite;
@@ -180,9 +180,9 @@ impl Kept {
 
 /// What moves over a stretch beside the operators' own laws.
 struct Moving {
-    /// λ in the ratio mode and in the fixed mode at the middle, in octaves, and how the phase of
-    /// an operator bends about a steady one where it moves ([`bend`]).
-    pitches: [(f64, Option<Series>); 2],
+    /// λ in the ratio mode and in the fixed mode at the middle, in octaves, and what it makes of an
+    /// operator's frequency and of its phase where it moves, of a mode that an operator has.
+    pitches: [(f64, Option<Bend>); 2],
     /// λ in the two.
     moved: [Series; 2],
     /// How far the pitch of the note's key lies from where it is at the start, in octaves, where
@@ -201,20 +201,33 @@ struct Moving {
     glided: Option<(f64, bool)>,
 }
 
-/// Of a pitch over a stretch, how the phase bends beside a steady one at the middle's pitch, in
-/// units of what that advances in half of the stretch: R(s) − R(−1), R(s) + s the integral of 2 to
-/// the pitch less the middle's; none where the pitch holds still.
-fn bend(pitch: &Series, span: &Span) -> Result<Option<Series>, Shorter> {
-    span.holds(pitch, FURTHEST)?;
-    if pitch.holds() {
-        return Ok(None);
+/// What a pitch that moves over a stretch makes of a frequency.
+struct Bend {
+    /// 2 to the pitch less the middle's, by which the frequency goes.
+    course: Series,
+    /// How the phase bends beside a steady one at the middle's pitch, in units of what that advances
+    /// in half of the stretch: R(s) − R(−1), R(s) + s the course's integral.
+    turns: Series,
+}
+
+impl Bend {
+    /// That of a pitch, none where it holds still.
+    fn of(pitch: &Series, span: &Span) -> Result<Option<Self>, Shorter> {
+        span.holds(pitch, FURTHEST)?;
+        if pitch.holds() {
+            return Ok(None);
+        }
+        let course = pitch.raised(-pitch.middle()).exp2();
+        let whole = course.integral();
+        if !(whole.rest() <= REST || span.is_least()) {
+            return Err(Shorter::Half);
+        }
+        let rest = whole.plus(&Series::line(0.0, -1.0));
+        Ok(Some(Self {
+            course,
+            turns: rest.raised(-rest.at(-1.0)),
+        }))
     }
-    let whole = pitch.raised(-pitch.middle()).exp2().integral();
-    if !(whole.rest() <= REST || span.is_least()) {
-        return Err(Shorter::Half);
-    }
-    let rest = whole.plus(&Series::line(0.0, -1.0));
-    Ok(Some(rest.raised(-rest.at(-1.0))))
 }
 
 impl Context<'_> {
@@ -342,6 +355,10 @@ impl State {
         if !swings && tremolo.is_none() {
             return Ok((Series::ZERO, None));
         }
+        let lfo = self.lfo(context);
+        let speed = span.line(lfo.speed(span.quantum.at(span.start), span.half()));
+        let taken = swings.then_some([&sensitivity, &pitch_depth]);
+        span.before_steps(taken.into_iter().flatten().chain(&tremolo).chain([&speed]))?;
         let given = if let Some(hands) = context.hands() {
             let ranges = hands.function.controllers.map(|controller| controller.range);
             let ranges = core::array::from_fn(|j| context.over(span, own::RANGES + j, ranges[j]));
@@ -349,7 +366,6 @@ impl State {
         } else {
             Given::still(context.depths)
         };
-        let lfo = self.lfo(context);
         let fade = laws::fade(span, lfo)?;
         let wave = laws::wave(span, lfo, patch.lfo.wave)?;
         let depth = |depth: &Series, controllers: &Twice| {
@@ -519,11 +535,13 @@ impl State {
             RateKey::Frequency => going(measured(&level.plus(&glided))),
             RateKey::Level => scaling,
         };
+        let pitch = |octaves: &Series, mode: Mode| {
+            let some = context.patch.operators.iter().any(|operator| operator.mode == mode);
+            let bend = if some { Bend::of(octaves, span)? } else { None };
+            Ok((octaves.middle(), bend))
+        };
         Ok(Moving {
-            pitches: [
-                (ratio.middle(), bend(&ratio, span)?),
-                (fixed.middle(), bend(&fixed, span)?),
-            ],
+            pitches: [pitch(&ratio, Mode::Ratio)?, pitch(&fixed, Mode::Fixed)?],
             moved: [ratio, fixed],
             rise,
             rates,
@@ -590,19 +608,18 @@ impl State {
         };
         let operator = &context.patch.operators[k];
         let moves = slopes.moves(k, of::COARSE..=of::DETUNE);
+        let tuned = operator.mode == Mode::Ratio && (slopes.voice[own::MASTER_TUNE] != 0.0 || moving.rise.is_some());
+        if !(moves || tuned) {
+            return Ok(None);
+        }
         let of = |place, value| context.of(span, k, place, value);
         let [coarse, fine] = [(of::COARSE, operator.coarse), (of::FINE, operator.fine)].map(|(n, value)| of(n, value));
         let detune = of(of::DETUNE, operator.detune);
         if operator.mode == Mode::Fixed {
-            let pitch = |law| laws::fixed_pitch(span, [&coarse, &fine, &detune], law);
-            return moves
-                .then(|| Ok((pitch(context.configuration.fixed_detune)?, Series::still(1.0))))
-                .transpose();
+            let pitch = laws::fixed_pitch(span, [&coarse, &fine, &detune], context.configuration.fixed_detune)?;
+            return Ok(Some((pitch, Series::still(1.0))));
         }
         let tune = context.over(span, own::MASTER_TUNE, context.master_tune);
-        if !moves && tune.holds() && moving.rise.is_none() {
-            return Ok(None);
-        }
         let key = Series::still(context.tuning.pitch(self.transposed));
         let key = moving.rise.map_or(key, |rise| key.plus(&rise));
         let pitch = key.plus(&laws::detune(&detune, &key)).plus(&tune);
@@ -615,13 +632,14 @@ impl State {
         let rate = context.configuration.sample_rate;
         let (ratio, fixed) = super::rated(operator, rate);
         let start = self.operators[k].phase;
+        let (moved, common) = &moving.pitches[usize::from(fixed)];
         let Some((own, ratio)) = self.own_pitch(k, moving, span, context)? else {
-            let (moved, bend) = &moving.pitches[usize::from(fixed)];
             let speed = frequency(ratio, finite(self.constant(k, context) + moved));
+            let bend = common.as_ref();
             return Ok(Turns {
                 start,
                 speed: (speed, 0.0),
-                bend: bend.map_or(Series::ZERO, |bend| bend.scaled(speed * span.half())),
+                bend: bend.map_or(Series::ZERO, |bend| bend.turns.scaled(speed * span.half())),
             });
         };
         let pitch = own.plus(&moving.moved[usize::from(fixed)]);
@@ -629,7 +647,8 @@ impl State {
         span.holds(&ratio, f64::MAX)?;
         // Its frequency by that at the middle's pitch and a ratio of 1.
         let unit = frequency(1.0 / rate, pitch.middle());
-        let course = pitch.raised(-pitch.middle()).exp2().times(&ratio);
+        let own = own.raised(-own.middle()).exp2().times(&ratio);
+        let course = common.as_ref().map_or(own, |bend| bend.course.times(&own));
         let whole = course.integral();
         if !(whole.rest() <= REST * ratio.largest(1.0) || span.is_least()) {
             return Err(Shorter::Half);
@@ -808,6 +827,45 @@ impl State {
         Ok(target.map(|(target, level)| (target.plus(&left.scaled(-ramp.difference)).scaled(1.0 / 256.0), level)))
     }
 
+    /// An operator's gain over a stretch where its envelope alone moves it, and that along a line in
+    /// the level that does not end there or not at all: a power of 2. None where anything else
+    /// has a part in it, or where that is not near enough.
+    fn plain_gain(&self, k: usize, moving: &Moving, span: &Span, context: &Context<'_>) -> Option<Series> {
+        let (operator, compiled) = (&self.operators[k], &context.patch.operators[k]);
+        let at = span.quantum.at(span.start);
+        let places = of::RATES..=of::AMPLITUDE_SENSITIVITY;
+        let moves = context.slopes.is_some_and(|slopes| slopes.moves(k, places)) || moving.scaling.is_some();
+        let whole = matches!(moving.kept, Kept::All) || compiled.amplitude_sensitivity == 0.0;
+        let (factor, slope) = operator.switch.line(at, glide(context), span.half());
+        if moves || !whole || slope != 0.0 || operator.ramp.is_some() {
+            return None;
+        }
+        let (going, from, next) = operator.envelope.going(at);
+        let made = operator.envelope.step() * span.half();
+        let (level, slope) = match going {
+            Going::Still(level) if next.is_none() => (level, 0.0),
+            Going::Line { level, up } if moving.rates.is_none() || compiled.envelope.rate_scaling == 0.0 => {
+                let ends = |goal: Option<f64>| goal.is_some_and(|goal| 2.0f64.mul_add(made, from) > goal);
+                if ends(next) || ends(self.silence(k, going, moving, context)) {
+                    return None;
+                }
+                let sign: f64 = if up { 1.0 } else { -1.0 };
+                (Some(sign.mul_add(from + made, level)), sign * made)
+            }
+            _ => return None,
+        };
+        let (Some(level), Some(offset)) = (level, self.offset_law(k, at, self.motion, context)) else {
+            return Some(Series::ZERO);
+        };
+        let octaves = (level - UNITY + offset) / 256.0;
+        // A switch that rests has a factor of 0 or 1.
+        if octaves < FAINTEST || factor == 0.0 {
+            return Some(Series::ZERO);
+        }
+        let gain = Series::power(exp2(octaves.at_most(LOUDEST)), slope / 256.0);
+        (octaves + slope.abs() / 256.0 <= LOUDEST && gain.rest() <= GAIN_REST * gain.middle()).then_some(gain)
+    }
+
     /// An operator's gain over a stretch, 0 where it is silent, and how its envelope goes.
     fn gain_over(
         &self,
@@ -816,6 +874,9 @@ impl State {
         span: &Span,
         context: &Context<'_>,
     ) -> Result<(Series, Went), Shorter> {
+        if let Some(gain) = self.plain_gain(k, moving, span, context) {
+            return Ok((gain, Went::ALONG));
+        }
         let (level, went) = self.envelope(k, moving, span, context)?;
         let (Some((level, share)), Some((offset, factor))) = (level, self.offset(k, moving, span, context)?) else {
             return Ok((Series::ZERO, went));

@@ -140,54 +140,32 @@ impl CompiledOperator {
         ]
     }
 
-    /// Takes other numbers, and what follows from them.
-    pub fn set_numbers(&mut self, numbers: &[f64; operator::COUNT], fixed_detune: FixedDetune) {
-        let [
-            r1,
-            r2,
-            r3,
-            r4,
-            l1,
-            l2,
-            l3,
-            l4,
-            rate_scaling,
-            output_level,
-            break_point,
-            left,
-            right,
-            velocity_sensitivity,
-            modulation_sensitivity,
-            coarse,
-            fine,
-            detune,
-        ] = *numbers;
-        *self = Self {
-            envelope: envelope::Parameters {
-                rates: [r1, r2, r3, r4],
-                levels: [l1, l2, l3, l4],
-                rate_scaling,
-            },
-            output_level,
-            break_point,
-            left: Side {
-                depth: left,
-                ..self.left
-            },
-            right: Side {
-                depth: right,
-                ..self.right
-            },
-            velocity_sensitivity,
-            modulation_sensitivity,
-            amplitude_sensitivity: amplitude_sensitivity(modulation_sensitivity),
-            coarse,
-            fine,
-            ratio: ratio(coarse, fine),
-            fixed_pitch: fixed_pitch(coarse, fine, detune, fixed_detune),
-            detune,
-            ..*self
-        };
+    /// Takes another value of one of its numbers, by its place, and what follows from it.
+    pub fn set_number(&mut self, place: usize, value: f64, fixed_detune: FixedDetune) {
+        match place {
+            operator::RATE_SCALING => self.envelope.rate_scaling = value,
+            operator::OUTPUT_LEVEL => self.output_level = value,
+            operator::BREAK_POINT => self.break_point = value,
+            operator::LEFT_DEPTH => self.left.depth = value,
+            operator::RIGHT_DEPTH => self.right.depth = value,
+            operator::VELOCITY_SENSITIVITY => self.velocity_sensitivity = value,
+            operator::AMPLITUDE_SENSITIVITY => {
+                self.modulation_sensitivity = value;
+                self.amplitude_sensitivity = amplitude_sensitivity(value);
+            }
+            operator::COARSE | operator::FINE | operator::DETUNE => {
+                let own = match place {
+                    operator::COARSE => &mut self.coarse,
+                    operator::FINE => &mut self.fine,
+                    _ => &mut self.detune,
+                };
+                *own = value;
+                self.ratio = ratio(self.coarse, self.fine);
+                self.fixed_pitch = fixed_pitch(self.coarse, self.fine, self.detune, fixed_detune);
+            }
+            _ if place < operator::LEVELS => self.envelope.rates[place] = value,
+            _ => self.envelope.levels[place - operator::LEVELS] = value,
+        }
     }
 }
 
@@ -496,28 +474,33 @@ impl CompiledPatch {
         numbers
     }
 
-    /// Takes others of those that it has, and what follows from them but for its plan's κ.
-    pub fn set_numbers(&mut self, numbers: &[f64; own::COUNT]) {
-        self.pitch_envelope
-            .rates
-            .copy_from_slice(&numbers[own::PITCH_RATES..][..4]);
-        self.pitch_envelope
-            .levels
-            .copy_from_slice(&numbers[own::PITCH_LEVELS..][..4]);
-        self.feedback = numbers[own::FEEDBACK];
-        self.lfo.speed = numbers[own::LFO_SPEED];
-        self.lfo.delay = numbers[own::LFO_DELAY];
-        self.lfo.pitch_depth = numbers[own::PITCH_DEPTH];
-        self.lfo.amplitude_depth = numbers[own::AMPLITUDE_DEPTH];
-        self.modulation_sensitivity = numbers[own::PITCH_SENSITIVITY];
-        self.pitch_sensitivity = pitch_sensitivity(self.modulation_sensitivity);
-        self.transpose = numbers[own::TRANSPOSE];
-        self.function.bend_range = numbers[own::BEND_RANGE];
-        self.function.bend_step = numbers[own::BEND_STEP];
-        self.function.portamento_time = numbers[own::PORTAMENTO_TIME];
-        self.function.portamento_speed = portamento::speed(self.function.portamento_time);
-        for (controller, number) in self.function.controllers.iter_mut().zip(&numbers[own::RANGES..]) {
-            controller.range = *number;
+    /// Takes another value of one of those that it has, by its place, and what follows from it but
+    /// for its plan's κ.
+    pub fn set_number(&mut self, place: usize, value: f64) {
+        match place {
+            own::FEEDBACK => self.feedback = value,
+            own::LFO_SPEED => self.lfo.speed = value,
+            own::LFO_DELAY => self.lfo.delay = value,
+            own::PITCH_DEPTH => self.lfo.pitch_depth = value,
+            own::AMPLITUDE_DEPTH => self.lfo.amplitude_depth = value,
+            own::PITCH_SENSITIVITY => {
+                self.modulation_sensitivity = value;
+                self.pitch_sensitivity = pitch_sensitivity(value);
+            }
+            own::TRANSPOSE => self.transpose = value,
+            own::BEND_RANGE => self.function.bend_range = value,
+            own::BEND_STEP => self.function.bend_step = value,
+            own::PORTAMENTO_TIME => {
+                self.function.portamento_time = value;
+                self.function.portamento_speed = portamento::speed(value);
+            }
+            _ if place < own::PITCH_LEVELS => self.pitch_envelope.rates[place] = value,
+            _ if place < own::FEEDBACK => self.pitch_envelope.levels[place - own::PITCH_LEVELS] = value,
+            _ => {
+                if let Some(controller) = self.function.controllers.get_mut(place - own::RANGES) {
+                    controller.range = value;
+                }
+            }
         }
     }
 }

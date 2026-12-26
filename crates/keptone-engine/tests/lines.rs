@@ -18,12 +18,15 @@
 
 mod common;
 
-use common::scenario::value;
+use core::f64::consts::TAU;
+
+use common::roundings::{KERNEL, turns};
+use common::scenario::{settings_of, value};
 use common::{Random, scales};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::time::Instant;
-use keptone_math::{MinMax, log2};
+use keptone_math::{MinMax, log2, sin2pi};
 use keptone_model::id::{Area, Kind as Takes, PartParameter};
 use keptone_model::part::{NoteShift, Part};
 use keptone_model::settings::{self, Settings, Value};
@@ -646,5 +649,36 @@ fn the_same_values_again_leave_the_numbers_on_their_way() {
         ];
         let [a, b] = core::array::from_fn(|n| render(&mut engines[n], &mut patches.clone(), &events[n], 7000));
         assert_alike(&a, &b, &format!("seed {seed}"));
+    }
+}
+
+/// A switch that new values turn off, with nothing else that changes, takes its operator's output to
+/// 0 in a line over `param.level_glide_s` (MATH §8.5): away from the line's ends the output is the
+/// operator's sine times the line, as a filter passes it whose response is 1 about the sine.
+#[test]
+fn a_switch_alone_takes_an_output_along_its_line() {
+    const OFF: u64 = 1000;
+    const GLIDE: u64 = 2400;
+    let real = |samples: u64| f64::from(u32::try_from(samples).expect("a short render"));
+    let settings = settings_of(&[("param.level_glide_s", Value::Number(real(GLIDE) / RATE))]);
+    let part = Part::initial(true);
+    let mut silent = part.clone();
+    silent.patch.voice.operators[0].on = false;
+    let mut engine = engine(&settings, &part);
+    let mut patches = [CompiledPart::new(&silent, engine.configuration())];
+    let (latency, end) = (engine.latency(), OFF + 2 * GLIDE);
+    let given = render(&mut engine, &mut patches, &[(0, on(69)), (OFF, VALUES)], end + latency);
+    let off = turns(&part.patch.voice, engine.configuration(), end)[0];
+    // Of a sine of 440 Hz whose gain is 2, halved by the output's.
+    let bound = KERNEL * (TAU * off + 16.0 * f64::EPSILON);
+    let corners = [0, OFF, OFF + GLIDE];
+    for n in (0..end).filter(|n| corners.iter().all(|corner| n.abs_diff(*corner) > latency)) {
+        let factor = (1.0 - (real(n) - real(OFF)) / real(GLIDE)).clamp(0.0, 1.0);
+        let exact = factor * sin2pi(440.0 * real(n) / RATE);
+        let given = given[usize::try_from(n + latency).expect("a short render")];
+        assert!(
+            (given - exact).abs() <= bound,
+            "sample {n}: {given:e} against {exact:e}"
+        );
     }
 }

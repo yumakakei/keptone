@@ -21,7 +21,8 @@ use keptone_math::series::Series;
 use keptone_math::{MinMax, exp2};
 use keptone_model::voice::{Curve, Wave};
 
-use crate::control::{self, SATURATION};
+use crate::binary64::same;
+use crate::control::{self, Limited, SATURATION};
 use crate::eg::{self, RateLaw, envelope};
 use crate::feedback;
 use crate::level::{self, HIGHEST_OFFSET};
@@ -452,6 +453,10 @@ impl Offset {
     /// where that lies between 0 and 1, which the gain takes as a factor; none where the operator
     /// is silent.
     pub fn along(&self, key: &Series, span: &Span) -> Result<Option<(Series, Option<Series>)>, Shorter> {
+        let (scaling, velocity) = (self.still_scaling(key), self.still_velocity());
+        if let Some(offset) = self.plain(scaling, velocity) {
+            return Ok(Some((offset, None)));
+        }
         let curve = span.twice(&self.output_level, SCALE, |level| {
             if span.is_below(level, 0.0)? {
                 Ok(level.scaled(5.0))
@@ -461,16 +466,22 @@ impl Offset {
                 Ok(level.raised(28.0))
             }
         })?;
-        let unlimited = curve.plus(&self.scaling(key, span)?);
+        let scaling = scaling.map_or_else(|| self.scaling(key, span), |still| Ok(Twice::still(still)))?;
+        let unlimited = curve.plus(&scaling);
         let lambda = span.at_most(&span.at_least(&unlimited, 0.0)?, 127.0)?;
         let level = lambda.value();
         if span.is_below(&level, 0.0)? || (level.holds() && level.middle() <= 0.0) {
             return Ok(None);
         }
-        let velocity = span.twice(&self.sensitivity, (0.0, 7.0), |sensitivity| {
-            span.steps(sensitivity, |step| level::velocity_offset(step, self.velocity))
-        })?;
-        let whole = lambda.times(&Series::still(32.0)).plus(&velocity);
+        let velocity = velocity.map_or_else(
+            || {
+                span.twice(&self.sensitivity, (0.0, 7.0), |sensitivity| {
+                    span.steps(sensitivity, |step| level::velocity_offset(step, self.velocity))
+                })
+            },
+            |still| Ok(Twice::still(still)),
+        )?;
+        let whole = lambda.scaled(32.0).plus(&velocity);
         let held = span.at_most(&whole, HIGHEST_OFFSET)?;
         if span.is_below(&level, 1.0)? {
             let one = velocity.value().raised(32.0);
@@ -480,12 +491,50 @@ impl Offset {
         }
     }
 
+    /// O where OL alone moves and nothing that the law asks for lies on its way, a line in it,
+    /// 32(OL + 28 ± c) + V: OL stays past its curve's first steps, and λ and O within their limits.
+    fn plain(&self, scaling: Option<Limited>, velocity: Option<Limited>) -> Option<Series> {
+        let on_scale = |part: Limited| (same(part.value, part.on_scale)).then_some(part.value);
+        let (scaling, velocity) = (on_scale(scaling?)?, on_scale(velocity?)?);
+        let (middle, around) = (self.output_level.middle(), self.output_level.around());
+        let (low, high) = (middle - around, middle + around);
+        let raised = 28.0 + scaling;
+        let within = low >= 20.0 && low + raised >= 1.0 && high + raised <= 127.0;
+        let line = self.output_level.raised(raised).scaled(32.0).raised(velocity);
+        (within && line.middle() + line.around() <= HIGHEST_OFFSET).then_some(line)
+    }
+
+    /// ±c where nothing of what it is made of moves.
+    fn still_scaling(&self, key: &Series) -> Option<Limited> {
+        let [left, right] = &self.sides;
+        let still = [key, &self.break_point, &left.1, &right.1].iter().all(|x| x.holds());
+        still.then(|| {
+            let side = |(curve, depth): &(Curve, Series)| level::Side {
+                curve: *curve,
+                depth: depth.middle(),
+            };
+            let distance = level::distance(key.middle(), self.break_point.middle());
+            let level::Scaling { value, on_scale } = level::keyboard_scaling(distance, side(left), side(right));
+            Limited { value, on_scale }
+        })
+    }
+
+    /// V where KVS holds still.
+    fn still_velocity(&self) -> Option<Limited> {
+        let sensitivity = self.sensitivity.middle();
+        let part = |sensitivity: f64| level::velocity_offset(sensitivity, self.velocity);
+        self.sensitivity.holds().then(|| Limited {
+            value: part(sensitivity),
+            on_scale: part(sensitivity.clamp(0.0, 7.0)),
+        })
+    }
+
     /// ±c (MATH §3.2, [`level::keyboard_scaling`]).
     fn scaling(&self, key: &Series, span: &Span) -> Result<Twice, Shorter> {
+        let [left, right] = &self.sides;
         let group = |key: &Series| span.steps(key, level::group_at);
         let distance = group(key)?.raised(1.0).less(&group(&self.break_point.raised(20.0))?);
         let at = |distance: f64| {
-            let [left, right] = &self.sides;
             let ((curve, depth), away) = if distance >= 1.0 {
                 (right, distance)
             } else {
@@ -1176,6 +1225,62 @@ mod tests {
         }
     }
 
+    /// What an operator's offset is made of, as each goes over a quantum.
+    #[derive(Debug)]
+    struct Made {
+        output: Moving,
+        point: Moving,
+        curves: [Curve; 2],
+        depths: [Moving; 2],
+        sensitivity: Moving,
+        key: Moving,
+        velocity: f64,
+    }
+
+    impl Made {
+        /// The offset's gain at a place, as a voice takes it, 0 where it is silent.
+        fn at(&self, place: f64) -> f64 {
+            let side = |n: usize| Side {
+                curve: self.curves[n],
+                depth: self.depths[n].at(place),
+            };
+            let distance = level::distance(self.key.at(place), self.point.at(place));
+            let scaling = level::keyboard_scaling(distance, side(0), side(1));
+            let sensitivity = self.sensitivity.at(place);
+            let offset = level::offset(self.output.at(place), scaling, sensitivity, self.velocity);
+            offset.map_or(0.0, |offset| keptone_math::exp2(offset / 256.0 - 14.0))
+        }
+
+        /// Its law over a stretch.
+        fn over(&self, span: &Span) -> Result<Series, Shorter> {
+            let side = |n: usize| (self.curves[n], self.depths[n].over(span));
+            let law = Offset {
+                output_level: self.output.over(span),
+                break_point: self.point.over(span),
+                sides: [side(0), side(1)],
+                sensitivity: self.sensitivity.over(span),
+                velocity: self.velocity,
+            };
+            let Some((steps, factor)) = law.along(&self.key.over(span), span)? else {
+                return Ok(Series::ZERO);
+            };
+            let gain = steps.scaled(1.0 / 256.0).raised(-14.0).exp2();
+            Ok(factor.map_or(gain, |factor| gain.times(&factor)))
+        }
+
+        /// Takes the law through the quantum, each value within its roundings ([`followed`]).
+        fn followed(&self) -> (u32, f64) {
+            let there = |place: f64| self.at(place);
+            let largest = (0..=64).fold(1e-3, |most: f64, n| most.at_least(there(f64::from(n) / 4.0)));
+            let [left, right] = &self.depths;
+            let moves = [&self.output, &self.point, left, right, &self.sensitivity, &self.key]
+                .iter()
+                .fold(0.0, |sum, x| sum + x.slip());
+            let within = roundings(32.0 * largest) + 64.0 * largest * moves;
+            followed(&format!("{self:?}"), |span| self.over(span), there, within)
+        }
+    }
+
     #[test]
     fn an_offset_goes_as_it_is_at_each_instant() {
         const CURVES: [Curve; 4] = [
@@ -1186,49 +1291,56 @@ mod tests {
         ];
         let mut kinds = [0_u32; 3];
         many("offsets", 100_000, |drawn, _| {
-            let of = |drawn: &mut Drawn, low, high| drawn.moving(low, high);
-            let (output, point) = (of(drawn, -10.0, 110.0), of(drawn, -5.0, 105.0));
-            let (left, right) = (of(drawn, -10.0, 120.0), of(drawn, -10.0, 120.0));
-            let (sensitivity, key) = (of(drawn, -1.0, 9.0), of(drawn, 0.0, 127.0));
-            let curves = [drawn.of(&CURVES), drawn.of(&CURVES)];
-            let velocity = drawn.within(1.0, 127.0).floor();
-            let label =
-                format!("{output:?} {point:?} {curves:?} {left:?} {right:?} {sensitivity:?} {key:?} {velocity}");
-            // The offset's gain, as a voice takes it, 0 where it is silent.
-            let there = |place: f64| {
-                let side = |curve, depth: &Moving| Side {
-                    curve,
-                    depth: depth.at(place),
-                };
-                let sides = [side(curves[0], &left), side(curves[1], &right)];
-                let distance = level::distance(key.at(place), point.at(place));
-                let scaling = level::keyboard_scaling(distance, sides[0], sides[1]);
-                let offset = level::offset(output.at(place), scaling, sensitivity.at(place), velocity);
-                offset.map_or(0.0, |offset| keptone_math::exp2(offset / 256.0 - 14.0))
+            let made = Made {
+                output: drawn.moving(-10.0, 110.0),
+                point: drawn.moving(-5.0, 105.0),
+                depths: [drawn.moving(-10.0, 120.0), drawn.moving(-10.0, 120.0)],
+                sensitivity: drawn.moving(-1.0, 9.0),
+                key: drawn.moving(0.0, 127.0),
+                curves: [drawn.of(&CURVES), drawn.of(&CURVES)],
+                velocity: drawn.within(1.0, 127.0).floor(),
             };
-            let law = |span: &Span| {
-                let law = Offset {
-                    output_level: output.over(span),
-                    break_point: point.over(span),
-                    sides: [(curves[0], left.over(span)), (curves[1], right.over(span))],
-                    sensitivity: sensitivity.over(span),
-                    velocity,
-                };
-                let Some((steps, factor)) = law.along(&key.over(span), span)? else {
-                    return Ok(Series::ZERO);
-                };
-                let gain = steps.scaled(1.0 / 256.0).raised(-14.0).exp2();
-                Ok(factor.map_or(gain, |factor| gain.times(&factor)))
-            };
-            let largest = (0..=64).fold(1e-3, |most: f64, n| most.at_least(there(f64::from(n) / 4.0)));
-            kinds[usize::from(there(8.0) > 0.0) + usize::from(there(8.0) > 1.0)] += 1;
-            let moves = [output, point, left, right, sensitivity, key]
-                .iter()
-                .fold(0.0, |sum, x| sum + x.slip());
-            followed(&label, law, there, roundings(32.0 * largest) + 64.0 * largest * moves)
+            let gain = made.at(8.0);
+            kinds[usize::from(gain > 0.0) + usize::from(gain > 1.0)] += 1;
+            made.followed()
         });
         println!("silent, soft and loud: {kinds:?}");
         assert!(kinds.iter().all(|&kind| kind > 50), "{kinds:?}");
+    }
+
+    /// An OL that alone moves, up and down across each place at which its law changes its form
+    /// (MATH §3.1, §3.2, §0.7): the first steps of its curve, 0 and 20, and the end of its scale,
+    /// a λ of 0 and 1 and of 127, and the limit of O.
+    #[test]
+    fn an_output_level_that_alone_moves_takes_each_form_of_its_law() {
+        // The ends of its way, the curve on the right, its depth, the key, KVS, the velocity and
+        // how many places its law has on the way.
+        let cases = [
+            ((10.0, 30.0), Curve::PositiveLinear, 0.0, 60.0, 0.0, 100.0, 1),
+            ((-9.5, 25.0), Curve::PositiveLinear, 0.0, 60.0, 0.0, 100.0, 2),
+            ((90.0, 130.0), Curve::PositiveLinear, 0.0, 60.0, 0.0, 100.0, 1),
+            // 8 groups above the break point, 63 less; and 3 above it, 23 more.
+            ((20.5, 45.0), Curve::NegativeLinear, 99.0, 80.0, 2.0, 90.0, 2),
+            ((60.0, 98.0), Curve::PositiveLinear, 99.0, 65.0, 2.0, 90.0, 1),
+            // In the first group above it, 7 more, where the limit of O lies beyond that of λ.
+            ((85.0, 96.0), Curve::PositiveLinear, 99.0, 59.0, 0.0, 100.0, 1),
+            ((80.0, 98.5), Curve::PositiveLinear, 0.0, 60.0, 7.0, 127.0, 1),
+        ];
+        for ((from, to), curve, depth, key, sensitivity, velocity, corners) in cases {
+            for (from, to) in [(from, to), (to, from)] {
+                let made = Made {
+                    output: Moving { from, to, rate: 0.0 },
+                    point: Moving::still(39.0),
+                    curves: [Curve::PositiveLinear, curve],
+                    depths: [Moving::still(0.0), Moving::still(depth)],
+                    sensitivity: Moving::still(sensitivity),
+                    key: Moving::still(key),
+                    velocity,
+                };
+                let (count, _) = made.followed();
+                assert!(count > corners, "{made:?}: {count} stretches");
+            }
+        }
     }
 
     /// An operator so far beyond its scale that it is faint where the instrument's own offset is

@@ -28,6 +28,7 @@ use keptone_engine::eg::RateLaw;
 use keptone_engine::feedback::kappa;
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
+use keptone_engine::numbers::{operator, voice};
 use keptone_engine::pitch::{FixedDetune, TransposeOctave, fixed_pitch, ratio};
 use keptone_engine::portamento;
 use keptone_model::dx7ii::Index;
@@ -464,6 +465,47 @@ fn patches_compile_as_the_laws_take_their_parameters() {
             &patch,
             &function,
         );
+    }
+}
+
+/// A compiled patch that is given another value of one of its numbers has that in its place, the
+/// others as they were, and what follows from them as the laws have it.
+#[test]
+fn a_patch_takes_another_value_of_each_of_its_numbers() {
+    let configuration = configured(&settings());
+    let mut random = Random(0x006e_756d_6265_7273);
+    let elsewhere = [voice::NOTE_SHIFT, voice::MASTER_TUNE, voice::A4];
+    for _ in 0..40 {
+        let (patch, function) = drawn(&mut random);
+        let old = CompiledPatch::new(&patch, &function, &configuration);
+        for (k, operator) in old.operators.iter().enumerate() {
+            for place in 0..operator::COUNT {
+                let mut numbers = operator.numbers();
+                numbers[place] = random.parameter(99.0);
+                let mut new = *operator;
+                new.set_number(place, numbers[place], FixedDetune::Msfa);
+                assert_eq!(new.numbers(), numbers, "OP{}, {place}", k + 1);
+                let [coarse, fine, detune] = [operator::COARSE, operator::FINE, operator::DETUNE].map(|n| numbers[n]);
+                assert!(near(new.ratio, ratio(coarse, fine), 8.0));
+                let fixed = fixed_pitch(coarse, fine, detune, FixedDetune::Msfa);
+                assert!(near(new.fixed_pitch, fixed, 16.0));
+                let alpha = amplitude_sensitivity(numbers[operator::AMPLITUDE_SENSITIVITY]);
+                assert!(near(new.amplitude_sensitivity, alpha, 8.0));
+            }
+        }
+        for place in (0..voice::COUNT).filter(|place| !elsewhere.contains(place)) {
+            let mut numbers = old.numbers([0.0; 3]);
+            numbers[place] = random.parameter(99.0);
+            let mut new = old.clone();
+            new.set_number(place, numbers[place]);
+            assert_eq!(new.numbers([0.0; 3]), numbers, "{place}");
+            let sigma = pitch_sensitivity(numbers[voice::PITCH_SENSITIVITY]);
+            assert!(near(new.pitch_sensitivity, sigma, 8.0));
+            let speed = portamento::speed(numbers[voice::PORTAMENTO_TIME]);
+            let speeds = new.function.portamento_speed.zip(speed);
+            assert_eq!(new.function.portamento_speed.is_some(), speed.is_some());
+            assert!(speeds.is_none_or(|(a, b)| near(a, b, 16.0)));
+        }
     }
 }
 

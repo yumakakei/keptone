@@ -179,6 +179,12 @@ impl Series {
         terms.fold(0.0, |sum: f64, term| sum.mul_add(radius, term.abs())) + self.rest
     }
 
+    /// Σ|cₖ| from c₁ on: the furthest that its terms go from its middle, either way.
+    #[must_use]
+    pub fn around(&self) -> f64 {
+        self.terms()[1..].iter().fold(0.0, |sum: f64, term| sum + term.abs())
+    }
+
     /// Σ k|cₖ|Rᵏ⁻¹, no smaller than the derivative of its terms on the disc of a radius R about 0.
     #[must_use]
     pub fn steepest(&self, radius: f64) -> f64 {
@@ -200,9 +206,16 @@ impl Series {
     /// Σ k(k − 1)|cₖ|, let it without meeting either, so that no place is passed; the steps shrink
     /// as their squares where the terms cross the number, and by a share where they only touch it,
     /// and the search ends where a step is below 2⁻⁵⁰, or after 200 of them, at a place before the
-    /// first.
+    /// first. A line comes to the number toward which it goes where a quotient says, from its value
+    /// at the place asked from.
     #[must_use]
     pub fn leaves(&self, low: f64, high: f64, from: f64) -> Option<f64> {
+        if let [_, slope] = self.terms() {
+            let end = if *slope > 0.0 { high } else { low };
+            let place = from + ((end - self.at(from)) / slope).at_least(0.0);
+            // What is left of two lines may have a slope of 0.
+            return (*slope != 0.0 && place < 1.0).then_some(place);
+        }
         let bends = self.terms().iter().zip(&WHOLE).skip(2);
         // From 0 on: an empty sum of Rust's is −0, by which a slope divides to −∞.
         let bend = bends.fold(0.0, |sum: f64, (term, k)| (k * (k - 1.0)).mul_add(term.abs(), sum));
@@ -277,6 +290,8 @@ impl Series {
     pub fn scaled(mut self, by: f64) -> Self {
         if by == 0.0 {
             return Self::ZERO;
+        } else if by.to_bits() == 1.0_f64.to_bits() {
+            return self;
         }
         for term in &mut self.terms[..self.count] {
             *term *= by;
@@ -334,6 +349,9 @@ impl Series {
         if self.count == 1 {
             power.rest = first * factor;
             return power;
+        }
+        if self.count == 2 && self.rest == 0.0 {
+            return Self::power(first, self.terms[1]);
         }
         let mut slopes = [0.0_f64; ORDER + 1];
         for (slope, (term, j)) in slopes.iter_mut().zip(self.terms().iter().zip(&WHOLE)) {
