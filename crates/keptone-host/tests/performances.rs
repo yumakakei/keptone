@@ -805,6 +805,7 @@ fn on(channel: u8, key: u8) -> Message<'static> {
         key: Key::new(key).expect("a key"),
         velocity: 100.0,
         id: None,
+        tuning: 0.0,
     }
 }
 

@@ -15,6 +15,7 @@
 //! or 1. The names and the texts allocate, and are the main thread's to ask for; the rest is
 //! for either thread.
 
+use keptone_math::MinMax;
 use keptone_model::id::{Area, Kind, ParameterId, PartParameter, SystemParameter};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, SPECS};
@@ -181,6 +182,47 @@ impl Parameter {
             self.shown(whole(given))
         };
         (!same(given, value)).then_some(given)
+    }
+
+    /// A value as a format has it whose values all lie from 0 to 1 \[VST3-PARAMETERS\]: its place in
+    /// the range that a host is given, that of the nearer end for one beyond it. The value n of a
+    /// parameter that takes the whole ones 0 to N lies at n/N.
+    #[must_use]
+    pub fn normalized(self, value: f64) -> f64 {
+        let (least, most) = self.range();
+        // The range of a name that is the only one of its kind would be a point.
+        if most > least {
+            (self.shown(value) - least) / (most - least)
+        } else {
+            0.0
+        }
+    }
+
+    /// The value that a normalized one stands for, which is taken from 0 to 1: a number's as far
+    /// along its range, and of a parameter that takes the whole ones 0 to N the one of number
+    /// min(N, ⌊x(N + 1)⌋), as the format defines it, so that each has as much of the way as the
+    /// others.
+    #[must_use]
+    pub fn plain(self, normalized: f64) -> f64 {
+        let (least, most) = self.range();
+        let (span, normalized) = (most - least, normalized.clamp(0.0, 1.0));
+        least
+            + if self.is_number() {
+                normalized * span
+            } else {
+                (normalized * (span + 1.0)).floor().at_most(span)
+            }
+    }
+
+    /// What a normalized value that a host gives changes one to, as [`Parameter::taken`] has it of a
+    /// value on the parameter's scale: none for the one that the host was given for it, whose way to
+    /// that and back may round.
+    #[must_use]
+    pub fn taken_normalized(self, value: f64, given: f64) -> Option<f64> {
+        if !given.is_finite() || same(given, self.normalized(value)) {
+            return None;
+        }
+        Some(self.plain(given)).filter(|&given| !same(given, value))
     }
 
     /// Its name, which says enough by itself, the part's number before it from the second part

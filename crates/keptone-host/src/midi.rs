@@ -19,11 +19,11 @@ use core::ops::Range;
 
 use keptone_engine::control::bend_position;
 use keptone_engine::engine::{Controller, Key, Kind, Notes, Played};
-use keptone_math::log2;
 use keptone_math::room::filled;
+use keptone_math::{MinMax, log2};
 use keptone_model::id::PartParameter;
 
-use crate::io::{Expressed, Expression, MOVING, moves};
+use crate::io::{Expressed, Expression, MOVING, Moved, moves};
 
 /// How many channels there are, sixteen in each of the sixteen groups of MIDI 2.0, of which
 /// MIDI 1.0 has the first alone.
@@ -244,6 +244,21 @@ impl Value {
             high: seven(data, 25),
         }
     }
+
+    /// One that a format gives in binary64, a number from 0 to 1, whose seven bits are those of the
+    /// whole value that it stands for of the 128 \[VST3-PARAMETERS\].
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a number from 0 to 127 converts to its integer part"
+    )]
+    fn normalized(position: f64) -> Self {
+        Self {
+            position,
+            high: (position * 128.0).at_most(127.0) as u8,
+        }
+    }
 }
 
 /// The two zones that a group of sixteen channels can have \[MPE\] §2.2.1.
@@ -451,6 +466,32 @@ impl Midi {
             0xe => self.bend(channel, bend_position(u64::from(data), 32).unwrap_or(0.0), act),
             0xf => self.manage(channel, key, last, act),
             _ => {}
+        }
+    }
+
+    /// Takes a position from 0 to 1 of what a channel's message moves, as a format gives it that has
+    /// MIDI's controllers as parameters: in binary64, but for a byte of what several make up, a
+    /// mode and a switch, which are those of MIDI 1.0's seven bits.
+    pub fn take_position(&mut self, channel: u8, moved: Moved, position: f64, act: &mut dyn FnMut(Act)) {
+        if !position.is_finite() {
+            return;
+        }
+        let value = Value::normalized(position.clamp(0.0, 1.0));
+        match moved {
+            Moved::Controller(number) if matches!(number, 0 | 6 | 32 | 38 | 98..=101) => {
+                self.compose(channel, number, value.high, act);
+            }
+            Moved::Controller(number) if number < 128 => self.control(channel, number, value, act),
+            Moved::Controller(_) => {}
+            Moved::Pressure => self.press(channel, value.position, act),
+            Moved::Bend => self.bend(channel, centred(value.position), act),
+        }
+    }
+
+    /// Takes a program change of a channel's, in the bank that it has.
+    pub fn take_program(&mut self, channel: u8, program: u8, act: &mut dyn FnMut(Act)) {
+        if program < 128 {
+            self.program(channel, None, program, act);
         }
     }
 
@@ -1007,6 +1048,13 @@ fn position(first: u8, second: u8) -> f64 {
 /// The position of a controller of 32 bits, its far end all of them.
 fn whole(data: u32) -> f64 {
     f64::from(data) / f64::from(u32::MAX)
+}
+
+/// The bend's position at one from 0 to 1, whose centre lies halfway, and where a host has it that
+/// divides MIDI's 14 bits by the largest number of them: a wheel at rest is at rest.
+fn centred(position: f64) -> f64 {
+    let rests = position.to_bits() == (8192.0_f64 / 16_383.0).to_bits();
+    if rests { 0.0 } else { 2.0 * position - 1.0 }
 }
 
 /// The volume at a position of a note's own: its square, as of a part's (docs/MATH.md §14).

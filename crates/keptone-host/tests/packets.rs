@@ -644,6 +644,7 @@ fn a_note_by_packets_is_the_note_of_its_pitch() {
         key: key(number),
         velocity: 127.0,
         id: Some(id),
+        tuning: 0.0,
     };
     let moved = |id, expression, value| Message::Expression {
         notes: of(id),
@@ -702,6 +703,7 @@ fn a_detached_note_keeps_what_it_has() {
         key: key(60),
         velocity: 127.0,
         id: Some(id),
+        tuning: 0.0,
     };
     let bent = |id, keys| Message::Expression {
         notes: of(id),
@@ -768,6 +770,7 @@ fn a_mono_part_goes_back_to_a_key_s_own() {
         key: key(number),
         velocity: 127.0,
         id: Some(id),
+        tuning: 0.0,
     };
     let expected = [
         (100, on(62, 1)),
@@ -885,6 +888,7 @@ fn a_note_s_start_gives_its_pitch_before_its_number_s() {
         key: key(number),
         velocity: 127.0,
         id: Some(id),
+        tuning: 0.0,
     };
     let off = Message::NoteOff(Notes {
         id: Some(1),
@@ -926,6 +930,7 @@ fn a_note_s_modulation_and_breath_are_its_wheel_s_and_its_breath_controller_s() 
                 key: key(60),
                 velocity: 127.0,
                 id: Some(1),
+                tuning: 0.0,
             },
         ),
         (500, moved(Expression::Pressure, half)),
@@ -962,6 +967,7 @@ fn a_value_set_before_a_packet_s_note_is_the_note_s() {
         key: key(60),
         velocity,
         id: None,
+        tuning: 0.0,
     });
     let part = Part::initial(true);
     for (note, expected) in notes.into_iter().zip(expected) {

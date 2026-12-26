@@ -8,8 +8,8 @@
 
 //! The parameters that a host sees (docs/DESIGN.md §7.4, docs/MATH.md §16): each one's place,
 //! identifier, name and path; its range and its start; texts of values on its scale, between
-//! its steps and beyond them, read back; and values beyond their scales shown to a host, given
-//! back by it and changed by it.
+//! its steps and beyond them, read back; values beyond their scales shown to a host, given
+//! back by it and changed by it; and the same of a host whose values all lie from 0 to 1.
 
 use std::collections::HashSet;
 
@@ -325,4 +325,81 @@ fn notes_modulate_the_numbers_of_a_voice() {
         assert_eq!(parameter.is_modulated_by_notes(false), shared, "{name}");
     }
     assert!(!Parameter::Gain.is_modulated_by_notes(true));
+}
+
+#[test]
+fn a_normalized_value_is_as_far_along_the_range() {
+    const U: f64 = f64::EPSILON / 2.0;
+    for parameter in all() {
+        let (least, most) = parameter.range();
+        let span = most - least;
+        // The ends as they are, and for what lies beyond them.
+        assert_eq!(
+            [-0.5, 0.0, 1.0, 1.5].map(|x| parameter.plain(x)),
+            [least, least, most, most]
+        );
+        let values = [least - 1.0, least, most, most + 1.0];
+        assert_eq!(values.map(|value| parameter.normalized(value)), [0.0, 0.0, 1.0, 1.0]);
+        if parameter.is_number() {
+            // One rounding of the product and one of the sum; and on the way back one of the
+            // difference beside, and one of the quotient.
+            for n in 0..=1000 {
+                let x = f64::from(n) / 1000.0;
+                let value = parameter.plain(x);
+                let bound = 2.0 * U * (least.abs() + span);
+                assert!((value - (least + x * span)).abs() <= bound, "{parameter:?}: {x}");
+                let back = parameter.normalized(value);
+                assert!((back - x).abs() <= bound / span + 2.0 * U, "{parameter:?}: {x}");
+            }
+            continue;
+        }
+        // Each whole value has as much of the way as the others, and its own place is n/N.
+        let mut n = 0.0;
+        while n <= span {
+            assert_eq!(parameter.normalized(least + n), n / span, "{parameter:?}");
+            for x in [n / span, (n + 0.001) / (span + 1.0), (n + 0.999) / (span + 1.0)] {
+                assert_eq!(parameter.plain(x), least + n, "{parameter:?}: {x}");
+            }
+            n += 1.0;
+        }
+    }
+}
+
+#[test]
+fn a_normalized_value_that_comes_back_changes_nothing() {
+    let mut rounded = 0;
+    for parameter in all() {
+        let (least, most) = parameter.range();
+        let whole = |value: f64| if parameter.is_number() { value } else { value.floor() };
+        let mut values: Vec<f64> = (0..100)
+            .map(|n| whole(least + (most - least) * f64::from(n) / 99.7))
+            .collect();
+        // Beyond the scale's ends as well, whose nearer one the host is shown.
+        if parameter.is_number() {
+            values.extend([least - 3.0, most + 20.0, -1e300, 1e300]);
+        }
+        for value in values {
+            let shown = parameter.normalized(value);
+            assert_eq!(parameter.taken_normalized(value, shown), None, "{parameter:?}: {value}");
+            rounded += u32::from(parameter.plain(shown).to_bits() != value.to_bits());
+            // Any other is taken, though it lie next to that.
+            let other = if shown < 1.0 {
+                shown.next_up()
+            } else {
+                shown.next_down()
+            };
+            let given = parameter.taken_normalized(value, other);
+            let expected = parameter.plain(other);
+            assert_eq!(
+                given.unwrap_or(value).to_bits(),
+                expected.to_bits(),
+                "{parameter:?}: {value}"
+            );
+        }
+        for nonsense in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(parameter.taken_normalized(most, nonsense), None);
+        }
+    }
+    // Without the rule the way there and back would move many.
+    assert!(rounded > 1000, "{rounded}");
 }

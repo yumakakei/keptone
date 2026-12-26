@@ -102,6 +102,7 @@ fn on(number: u8) -> Message<'static> {
         key: Key::new(number).expect("a key"),
         velocity: 100.0,
         id: None,
+        tuning: 0.0,
     }
 }
 
@@ -466,6 +467,51 @@ fn a_state_that_is_loaded_sounds_from_the_next_block_on() {
     plugin.reset().expect("an active plugin");
     let (given, ..) = block(&plugin, &[(0, on(60))], 2000);
     assert_one(&given, &alone(&first, &[(0, on(60))], 2000));
+}
+
+#[test]
+fn a_value_that_the_main_thread_is_shown_is_not_the_one_that_sounds() {
+    // While the plugin is not active it is the parameter's; and while it is, the audio thread has
+    // its own, which come back with the next that it changes.
+    let plugin = Plugin::new();
+    let (level, feedback) = (named("voice.op1.output_level"), named("voice.feedback"));
+    let normalized = |parameter: Parameter, value| parameter.normalized(value);
+    plugin
+        .show(level, normalized(level, 49.5))
+        .expect("no one else calls it");
+    assert_eq!(plugin.value(level), Some(49.5));
+    let half = Message::Normalized {
+        parameter: feedback,
+        value: normalized(feedback, 3.5),
+        over: Some(7.0),
+    };
+    plugin.flush(&&[(0, half)][..]).expect("a flush");
+    assert_eq!(plugin.value(feedback), Some(3.5));
+    plugin.activate(RATE).expect("an active plugin");
+    let sounding = |plugin: &Plugin| {
+        block(
+            plugin,
+            &[(0, set(feedback, plugin.value(feedback).expect("a value") + 0.125))],
+            16,
+        );
+        plugin.value(level)
+    };
+    assert_eq!(sounding(&plugin), Some(49.5));
+    plugin.show(level, 0.0).expect("no one else calls it");
+    assert_eq!(plugin.value(level), Some(0.0));
+    assert_eq!(
+        saved(&plugin).parts()[0].patch.voice.operators[0].output_level.get(),
+        0.0
+    );
+    assert_eq!(sounding(&plugin), Some(49.5));
+    // Its own number that comes back changes nothing, and nor does no number.
+    plugin.load(state::write(&furnished(&[])).as_bytes()).expect("a state");
+    let value = plugin.value(level).expect("a value");
+    plugin
+        .show(level, normalized(level, value))
+        .expect("no one else calls it");
+    plugin.show(level, f64::NAN).expect("no one else calls it");
+    assert_eq!(plugin.value(level), Some(value));
 }
 
 #[test]

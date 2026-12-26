@@ -28,8 +28,17 @@ pub(crate) struct Live {
     pub note: Played,
     /// What it has of its own.
     pub own: Expressed,
+    /// By how many keys it was tuned as it started, beside the per-note pitch that it has.
+    pub tuning: f64,
     /// Whether it answers the messages of its key no longer (docs/DESIGN.md §7.5).
     pub detached: bool,
+}
+
+impl Live {
+    /// Its per-note pitch, in keys.
+    pub fn keys(&self) -> f64 {
+        self.own.keys + self.tuning
+    }
 }
 
 /// The notes that live, each in a place of its own, with the amounts of its modulation beside.
@@ -73,13 +82,14 @@ impl Living {
         }
     }
 
-    /// Takes a note that starts, with what it has of its own, and gives its place, none where
-    /// there is no room.
-    pub fn begin(&mut self, note: Played, own: Expressed) -> Option<usize> {
+    /// Takes a note that starts, with what it has of its own and its tuning, and gives its place,
+    /// none where there is no room.
+    pub fn begin(&mut self, note: Played, own: Expressed, tuning: f64) -> Option<usize> {
         let place = self.notes.iter().position(Option::is_none)?;
         self.notes[place] = Some(Live {
             note,
             own,
+            tuning,
             detached: false,
         });
         Some(place)

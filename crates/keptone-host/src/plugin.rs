@@ -294,6 +294,17 @@ impl Plugin {
         main.values.value(parameter)
     }
 
+    /// Has the main thread's half show a normalized value that the host says a parameter has, as a
+    /// format does that gives the audio thread's half its values apart: on the main thread, and never
+    /// for what sounds while the plugin is active, whose value the host sends with a block. None
+    /// where another thread is in its half.
+    pub fn show(&self, parameter: Parameter, value: f64) -> Option<()> {
+        let mut main = open(&self.main)?;
+        main.look();
+        main.values.set_normalized(parameter, value);
+        Some(())
+    }
+
     /// What a host sees of it: on the main thread.
     #[must_use]
     pub fn shape(&self) -> Option<Shape> {
@@ -355,8 +366,14 @@ impl Plugin {
         }
         let mut main = open(&self.main)?;
         for place in 0..input.count() {
-            if let Some(Message::Set { parameter, value }) = input.message(place).1 {
-                main.values.set(parameter, value);
+            match input.message(place).1 {
+                Some(Message::Set { parameter, value }) => {
+                    main.values.set(parameter, value);
+                }
+                Some(Message::Normalized { parameter, value, .. }) => {
+                    main.values.set_normalized(parameter, value);
+                }
+                _ => {}
             }
         }
         Some(Status {

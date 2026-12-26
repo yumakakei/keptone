@@ -116,6 +116,7 @@ impl Events {
                     key: notes.key?,
                     velocity: 127.0 * unit(on.velocity),
                     id: u32::try_from(on.note_id).ok(),
+                    tuning: 0.0,
                 })
             }
             abi::EVENT_NOTE_OFF | abi::EVENT_NOTE_CHOKE => {

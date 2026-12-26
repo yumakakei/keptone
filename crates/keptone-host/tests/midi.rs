@@ -7,12 +7,14 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! MIDI 1.0 and MPE (docs/DESIGN.md §7.5): what each message does, against the standards' own
-//! words; and the zones of MPE's examples, and what a member channel gives its notes.
+//! words; and the zones of MPE's examples, and what a member channel gives its notes; and the
+//! same messages as positions in binary64.
 
 use keptone_engine::control::bend_position;
 use keptone_engine::engine::{Controller, Key, Kind, Notes};
-use keptone_host::io::Expression;
+use keptone_host::io::{Expression, Moved};
 use keptone_host::midi::{Act, Expressions, Midi, Touch};
+use keptone_math::MinMax;
 use keptone_model::id::PartParameter;
 
 /// What the expressions move by default.
@@ -612,4 +614,116 @@ fn a_change_of_zones_stops_the_notes_of_the_channels_that_it_moves() {
             .zip(0..)
             .all(|(&(address, zone), channel)| address == channel && !zone)
     );
+}
+
+/// What a position in binary64 does.
+fn moves(midi: &mut Midi, channel: u8, moved: Moved, position: f64) -> Vec<Act> {
+    let mut acts = Vec::new();
+    midi.take_position(channel, moved, position, &mut |act| acts.push(act));
+    acts
+}
+
+#[test]
+fn a_position_of_seven_bits_is_the_message_that_it_stands_for() {
+    // Every controller at every value, one after another in an order that mixes them, as in the
+    // zones of MPE and beside them.
+    for members in [[0; 2], [5, 3]] {
+        let (mut midi, mut other) = (decoder(DEFAULT, members), decoder(DEFAULT, members));
+        let (mut state, mut counted) = (1_u32, 0);
+        for _ in 0..60_000 {
+            // Marsaglia's xorshift of 32 bits.
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let [channel, number, value, kind] = state.to_be_bytes();
+            let (channel, number, value) = (channel & 15, number & 127, value & 127);
+            // One of a zone's configuration now and then, which leaves most channels as they are.
+            let position = f64::from(value) / 127.0;
+            let [given, expected] = match kind & 7 {
+                0 => [
+                    moves(&mut midi, channel, Moved::Pressure, position),
+                    acts(&mut other, &[[0xd0 | channel, value, 0]]),
+                ],
+                1 => {
+                    let mut program = Vec::new();
+                    midi.take_program(channel, value, &mut |act| program.push(act));
+                    [program, acts(&mut other, &[[0xc0 | channel, value, 0]])]
+                }
+                2 => {
+                    // One of those that say something together.
+                    let number = [0, 6, 32, 38, 98, 99, 100, 101][usize::from(number & 7)];
+                    let value = if number >= 100 { value & 7 } else { value };
+                    [
+                        moves(&mut midi, channel, Moved::Controller(number), f64::from(value) / 127.0),
+                        acts(&mut other, &[[0xb0 | channel, number, value]]),
+                    ]
+                }
+                _ => [
+                    moves(&mut midi, channel, Moved::Controller(number), position),
+                    acts(&mut other, &[[0xb0 | channel, number, value]]),
+                ],
+            };
+            assert_eq!(given, expected, "{number} at {value} of channel {channel}");
+            counted += given.len();
+        }
+        assert!(counted > 10_000, "{counted}");
+    }
+}
+
+#[test]
+fn a_position_moves_with_all_of_its_bits() {
+    let mut midi = decoder(DEFAULT, [0; 2]);
+    let third = 1.0 / 3.0;
+    for (moved, parameter, value) in [
+        (Moved::Controller(1), PartParameter::MODULATION_WHEEL, third),
+        (Moved::Controller(5), PartParameter::PORTAMENTO_TIME, third * 99.0),
+        (Moved::Controller(11), PartParameter::EXPRESSION, third),
+        (Moved::Pressure, PartParameter::AFTERTOUCH, third),
+        (Moved::Bend, PartParameter::BEND, 2.0 * third - 1.0),
+    ] {
+        assert_eq!(moves(&mut midi, 3, moved, third), [set(3, parameter, value)]);
+        assert!(moved.glides());
+        for (beyond, end) in [(-7.0, 0.0), (7.0, 1.0)] {
+            assert_eq!(moves(&mut midi, 3, moved, beyond), moves(&mut midi, 3, moved, end));
+        }
+        for nonsense in [f64::NAN, f64::INFINITY] {
+            assert_eq!(moves(&mut midi, 3, moved, nonsense), []);
+        }
+    }
+    // A switch is down from its middle on, and none that takes steps goes there by way of others.
+    for (number, parameter) in [(64, PartParameter::SUSTAIN), (65, PartParameter::PORTAMENTO)] {
+        for (position, on) in [(0.499, 0.0), (0.5, 1.0)] {
+            let given = moves(&mut midi, 0, Moved::Controller(number), position);
+            assert_eq!(given, [set(0, parameter, on)]);
+        }
+    }
+    let glides = (0..=255).filter(|&number| Moved::Controller(number).glides());
+    assert_eq!(glides.collect::<Vec<_>>(), [1, 2, 4, 5, 7, 11, 74]);
+    // Numbers that MIDI has not.
+    assert_eq!(moves(&mut midi, 0, Moved::Controller(128), 1.0), []);
+    let mut program = Vec::new();
+    midi.take_program(0, 128, &mut |act| program.push(act));
+    assert_eq!(program, []);
+}
+
+#[test]
+fn a_wheel_at_rest_is_at_rest() {
+    // The bend of a host that divides 14 bits by 2¹⁴, or by the largest number of them: its centre
+    // and its near end are MIDI's, and nothing lies further from MIDI's than half a step of it.
+    let mut midi = decoder(DEFAULT, [0; 2]);
+    let mut worst = 0.0_f64;
+    for value in 0..1_u32 << 14 {
+        for most in [16_383.0, 16_384.0] {
+            let given = moves(&mut midi, 0, Moved::Bend, f64::from(value) / most);
+            let [Act::Set { value: given, .. }] = given[..] else {
+                panic!("{given:?}");
+            };
+            let expected = bend_position(u64::from(value), 14).expect("a position");
+            if matches!(value, 0 | 8192) {
+                assert_eq!(given, expected);
+            }
+            worst = worst.at_least((given - expected).abs());
+        }
+    }
+    assert!(worst <= 1.0 / 8192.0, "{worst}");
 }

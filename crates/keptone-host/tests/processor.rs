@@ -18,7 +18,7 @@ use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Refusal;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, Played, To};
 use keptone_engine::tuning::Tuning;
-use keptone_host::io::{Expression, Message, Output};
+use keptone_host::io::{Expression, Message, Moved, Output};
 use keptone_host::parameters::Parameter;
 use keptone_host::processor::Processor;
 use keptone_host::values::{Memory, Values};
@@ -110,6 +110,7 @@ fn on(number: u8, id: Option<u32>) -> Message<'static> {
         key: key(number),
         velocity: 100.0,
         id,
+        tuning: 0.0,
     }
 }
 
@@ -158,14 +159,19 @@ fn engine(part: &Part, events: &[(u32, Kind)], parts: &[&Part], samples: usize) 
 
 /// The same of an engine of several parts.
 fn engine_of(sounding: &[Part], events: &[(u32, Kind)], parts: &[&Part], samples: usize) -> Vec<f64> {
+    let events: Vec<Event> = events.iter().map(|&(offset, kind)| Event::at(offset, kind)).collect();
+    engine_along(sounding, &events, parts, samples)
+}
+
+/// The same of events that may say over how many samples their numbers go to their new values.
+fn engine_along(sounding: &[Part], events: &[Event], parts: &[&Part], samples: usize) -> Vec<f64> {
     let mut engine = Engine::new(&Settings::new(), RATE, sounding).expect("an engine");
     let mut parts: Vec<CompiledPart> = parts
         .iter()
         .map(|part| CompiledPart::new(part, engine.configuration()))
         .collect();
-    let events: Vec<Event> = events.iter().map(|&(offset, kind)| Event::at(offset, kind)).collect();
     let (mut left, mut right) = (vec![0.0; samples], vec![0.0; samples]);
-    engine.render(&events, &mut parts, &mut [&mut left, &mut right]);
+    engine.render(events, &mut parts, &mut [&mut left, &mut right]);
     left
 }
 
@@ -1100,6 +1106,13 @@ fn a_note_has_the_values_of_its_sample_from_its_start() {
         vec![a, on(64, None), b, c],
         vec![b, midi, c, a],
         vec![on(64, Some(7)), modulate(COARSE, None, 0.5), b, c],
+        // As a host has them that gives values from 0 to 1.
+        vec![
+            on(64, None),
+            along(COARSE, 2.5, None),
+            along(transpose, 31.0, None),
+            along(time, 50.0, None),
+        ],
     ] {
         assert_one(&given(&messages), &expected);
     }
@@ -1122,6 +1135,15 @@ fn a_note_has_the_values_of_its_sample_from_its_start() {
     );
     let pressed = set("controller.sustain", 1.0);
     assert_one(&given(&[off, pressed, on(64, None), a, b, c]), &expected);
+    // Nor does a mode of MIDI's that releases the notes keep them from it, here with the pedal down.
+    let mode = Message::Moved {
+        channel: 0,
+        moved: Moved::Controller(123),
+        position: 1.0,
+        over: None,
+    };
+    let expected = played(&[(900, pedal(true)), values, (900, starts(64))], &[&new]);
+    assert_one(&given(&[pressed, on(64, None), mode, a, b, c]), &expected);
     // What a message changes comes in its turn, and what the host sets after it with it.
     let channel = Channel::new(0).expect("a channel");
     let lower = changed(&part, &[(LEVEL, 60.0)]);
@@ -1132,6 +1154,215 @@ fn a_note_has_the_values_of_its_sample_from_its_start() {
     let patch = (900, Kind::Patch { part: 0, index: 0 });
     let expected = played(&[(900, starts(64)), patch], &[&both]);
     assert_one(&given(&[on(64, None), sysex, a]), &expected);
+}
+
+/// A normalized value of the first part's, to which a number goes over so many samples.
+fn along(name: &str, value: f64, over: impl Into<Option<f64>>) -> Message<'static> {
+    let parameter = named(name);
+    Message::Normalized {
+        parameter,
+        value: parameter.normalized(value),
+        over: over.into(),
+    }
+}
+
+#[test]
+fn a_host_s_lines_are_the_engine_s() {
+    // Of one part's numbers those that go there over as many samples do so together, and those that
+    // go over others by an event of their own, as what takes steps does, and the values that come
+    // without a line; and what belongs to no part, or tells where a controller stands, has its own.
+    let part = pair();
+    let one = changed(&part, &[(LEVEL, 60.0), (COARSE, 2.5)]);
+    let two = changed(&one, &[("voice.op1.output_level", 80.0)]);
+    let three = changed(&two, &[("voice.algorithm", 5.0), ("voice.op1.fine", 3.0)]);
+    let wider = changed(&three, &[("function.pitch_bend_range", 12.0)]);
+    let four = changed(&wider, &[(COARSE, 1.0)]);
+    let along_of = |parameter: Parameter, value, over| Message::Normalized {
+        parameter,
+        value: parameter.normalized(value),
+        over: Some(over),
+    };
+    let moved = |moved, position, over| Message::Moved {
+        channel: 0,
+        moved,
+        position,
+        over: Some(over),
+    };
+    let messages = [
+        (0, on(60, None)),
+        (400, along(LEVEL, 60.0, 1300.0)),
+        (400, along(COARSE, 2.5, 1300.0)),
+        (400, along("voice.op1.output_level", 80.0, 40.5)),
+        // What takes steps is there at once, whatever a host says of a line.
+        (400, along("voice.algorithm", 5.0, 40.5)),
+        (400, along("voice.op1.fine", 3.0, None)),
+        (900, along("controller.modulation_wheel", 0.75, 600.0)),
+        (900, along_of(Parameter::Gain, 0.75, 700.0)),
+        (900, along_of(Parameter::MasterTune, 30.0, 800.0)),
+        (1000, along_of(Parameter::A4, 442.0, 900.0)),
+        // Nor has a number a line that several messages make up.
+        (1600, moved(Moved::Controller(101), 0.0, 333.0)),
+        (1600, moved(Moved::Controller(100), 0.0, 333.0)),
+        (1690, moved(Moved::Controller(6), 12.0 / 127.0, 333.0)),
+        (1700, along(COARSE, 1.0, 1.0)),
+        (1800, moved(Moved::Bend, 0.75, 250.0)),
+        (1800, moved(Moved::Controller(1), 0.25, 333.0)),
+        (1800, moved(Moved::Controller(64), 1.0, 333.0)),
+        (1900, Message::NoteOff(Notes::ALL)),
+        (2500, moved(Moved::Controller(7), 0.5, 200.0)),
+        // Another way before the first is at its end.
+        (2800, moved(Moved::Controller(1), 0.625, 400.0)),
+        (3000, moved(Moved::Controller(1), 0.125, 300.0)),
+    ];
+    let to = To::Part(0);
+    let wheel = |position| Kind::Controller {
+        to,
+        controller: Controller::Wheel,
+        position,
+    };
+    let values = |index| Kind::Values { part: 0, index };
+    let event = |offset, kind, over: f64| Event {
+        over: Some(over),
+        ..Event::at(offset, kind)
+    };
+    let events = [
+        Event::at(0, starts(60)),
+        event(400, values(0), 1300.0),
+        event(400, values(1), 40.5),
+        Event::at(400, values(2)),
+        event(900, wheel(0.75), 600.0),
+        event(900, Kind::Gain { gain: 0.75 }, 700.0),
+        event(900, Kind::MasterTune { cents: 30.0 }, 800.0),
+        event(1000, Kind::A4 { hz: 442.0 }, 900.0),
+        Event::at(1690, values(3)),
+        event(1700, values(4), 1.0),
+        event(1800, Kind::Bend { to, position: 0.5 }, 250.0),
+        event(1800, wheel(0.25), 333.0),
+        Event::at(1800, Kind::Sustain { to, on: true }),
+        Event::at(1900, Kind::NoteOff { notes: Notes::ALL }),
+        event(2500, Kind::PartVolume { to, position: 0.5 }, 200.0),
+        event(2800, wheel(0.625), 400.0),
+        event(3000, wheel(0.125), 300.0),
+    ];
+    let parts = [&one, &two, &three, &wider, &four];
+    let expected = engine_along(std::slice::from_ref(&part), &events, &parts, 4000);
+    for block in [1, 7, 480, 4000] {
+        let mut processor = processor(part.clone());
+        let (given, said) = render(&mut processor, &messages, 4000, block);
+        assert_one(&given, &expected);
+        // Of what MIDI's messages set the host is told, where it is reached, and of nothing that is not.
+        let set = said.set.iter().map(|(at, name, value)| (*at, name.as_str(), *value));
+        assert_eq!(
+            set.collect::<Vec<_>>(),
+            [
+                (1690, "Pitch bend range", 12.0),
+                (1800, "Sustain", 1.0),
+                (2050, "Bend", 0.5),
+                (2133, "Modulation wheel", 0.25),
+                (2700, "Volume", 0.5),
+                (3300, "Modulation wheel", 0.125),
+            ]
+        );
+        assert_eq!(processor.values().parts[0].patch, four.patch);
+    }
+    // As lines they are something else than as new values.
+    let at_once = events.map(|event| Event { over: None, ..event });
+    assert!(differ(
+        &expected,
+        &engine_along(std::slice::from_ref(&part), &at_once, &parts, 4000)
+    ));
+}
+
+#[test]
+fn a_line_goes_from_the_values_of_its_sample() {
+    // A patch that comes at the sample is there before a line that starts there, which goes from
+    // its value; and a note there starts where the lines are, wherever the host has it among them.
+    let part = pair();
+    let channel = Channel::new(0).expect("a channel");
+    let other = changed(&part, &[(LEVEL, 50.0), (COARSE, 3.0)]);
+    let (dump, _) = syx::write_voice(&other.patch.voice, channel, Export::default());
+    let sysex = Message::Sysex { group: 0, bytes: &dump };
+    let louder = changed(&other, &[(LEVEL, 90.0)]);
+    let higher = changed(&louder, &[(COARSE, 4.0)]);
+    let values = |index, over: f64| Event {
+        over: Some(over),
+        ..Event::at(700, Kind::Values { part: 0, index })
+    };
+    let patch = Event::at(700, Kind::Patch { part: 0, index: 0 });
+    let events = [
+        Event::at(0, starts(60)),
+        patch,
+        values(1, 900.0),
+        values(2, 500.0),
+        Event::at(700, starts(67)),
+    ];
+    let parts = [&other, &louder, &higher];
+    let expected = engine_along(std::slice::from_ref(&part), &events, &parts, 3000);
+    // And a value that comes with the patch without a line is there at once, whatever line went
+    // before it.
+    let early = [(0, on(60, None)), (100, along("voice.op1.fine", 1.0, 200.0))];
+    let merged = [early[0], early[1], (700, sysex), (700, along(LEVEL, 90.0, None))];
+    let finer = changed(&part, &[("voice.op1.fine", 1.0)]);
+    let line = Event {
+        over: Some(200.0),
+        ..Event::at(100, Kind::Values { part: 0, index: 0 })
+    };
+    let patch = Event::at(700, Kind::Patch { part: 0, index: 1 });
+    let at_once = [Event::at(0, starts(60)), line, patch];
+    let at_once = engine_along(std::slice::from_ref(&part), &at_once, &[&finer, &louder], 3000);
+    let (given, _) = render(&mut processor(part.clone()), &merged, 3000, 100);
+    assert_one(&given, &at_once);
+    let lines = [along(LEVEL, 90.0, 900.0), along(COARSE, 4.0, 500.0)];
+    let later = [
+        vec![sysex, lines[0], lines[1], on(67, None)],
+        vec![sysex, lines[0], on(67, None), lines[1]],
+    ];
+    for later in later {
+        let messages: Vec<_> = [(0, on(60, None))]
+            .into_iter()
+            .chain(later.into_iter().map(|message| (700, message)))
+            .collect();
+        for block in [100, 3000] {
+            let (given, _) = render(&mut processor(part.clone()), &messages, 3000, block);
+            assert_one(&given, &expected);
+        }
+    }
+}
+
+#[test]
+fn a_note_s_tuning_adds_to_its_own_pitch() {
+    let part = pair();
+    let tuned = |tuning| Message::NoteOn {
+        channel: 0,
+        key: key(60),
+        velocity: 100.0,
+        id: Some(4),
+        tuning,
+    };
+    let bent = |value| express(4, Expression::Tuning, value);
+    // From its start, and with what an expression says then and later.
+    for (first, second) in [
+        (vec![(0, tuned(0.37))], vec![(0, tuned(0.0)), (0, bent(0.37))]),
+        (
+            vec![(0, tuned(-0.5)), (0, bent(2.0)), (900, bent(3.0))],
+            vec![(0, tuned(0.0)), (0, bent(1.5)), (900, bent(2.5))],
+        ),
+        (vec![(0, tuned(f64::NAN))], vec![(0, tuned(0.0))]),
+    ] {
+        let [given, expected] =
+            [first, second].map(|messages| render(&mut processor(part.clone()), &messages, 2500, 500).0);
+        assert_one(&given, &expected);
+    }
+    // It is that note's alone.
+    let next = Message::Midi {
+        group: 0,
+        bytes: [0x90, 60, 100],
+    };
+    let later = [(0, tuned(5.0)), (10, Message::Choke(of(4))), (800, next)];
+    let expected = [(0, tuned(0.0)), (10, Message::Choke(of(4))), (800, next)];
+    let [given, expected] =
+        [later, expected].map(|messages| render(&mut processor(part.clone()), &messages, 3000, 500).0);
+    assert_one(&given[1200..], &expected[1200..]);
 }
 
 #[test]
@@ -1462,6 +1693,36 @@ fn other_values_sound_from_the_next_sample_on() {
 }
 
 #[test]
+fn other_values_come_without_the_line_before_them() {
+    // The parts of a state stand where their controllers do, to which the notes go in Keptone's own
+    // time, though a host's line of a second was the last thing that came.
+    let part = pair();
+    let moved = changed(&part, &[("controller.bend", 1.0)]);
+    let mut processor = processor(part.clone());
+    let line = along("controller.breath_controller", 0.5, RATE);
+    // One of a controller of MIDI's as well, at whose end the host would be told where that stands.
+    let foot = Message::Moved {
+        channel: 0,
+        moved: Moved::Controller(4),
+        position: 0.75,
+        over: Some(1500.0),
+    };
+    let messages = [(0, on(60, None)), (500, line), (600, foot)];
+    let (first, _) = render(&mut processor, &messages, 1000, 1000);
+    let mut others = processor.values().clone();
+    others.parts[0] = moved;
+    assert!(processor.exchange(&mut others, None));
+    let (rest, said) = render(&mut processor, &[], 3000, 3000);
+    assert_eq!(said.set, []);
+    let bend = Kind::Bend {
+        to: To::Part(0),
+        position: 1.0,
+    };
+    let expected = engine(&part, &[(0, starts(60)), (1000, bend)], &[], 4000);
+    assert_one(&[first, rest].concat(), &expected);
+}
+
+#[test]
 fn what_the_engine_refuses_is_refused() {
     let refused = Processor::new(
         &settings(&[("graph.operators", Value::Integer(7))]),
@@ -1559,6 +1820,35 @@ fn drawn_packet(random: &mut Random) -> [u32; 4] {
     [head, data, 0, 0]
 }
 
+/// A drawn message of a format whose values all lie from 0 to 1 and may come in lines.
+fn drawn_normalized(random: &mut Random, parameter: Parameter) -> Message<'static> {
+    let samples = random.within((1.0, 900.0)).round();
+    let over = (random.below(3) > 0).then_some(samples);
+    let position = random.within((0.0, 1.0));
+    match random.below(8) {
+        0..=4 => Message::Normalized {
+            parameter,
+            value: position,
+            over,
+        },
+        5 | 6 => Message::Moved {
+            channel: random.byte(2),
+            moved: match random.below(8) {
+                0 => Moved::Pressure,
+                1 => Moved::Bend,
+                2..=4 => Moved::Controller([1, 2, 4, 5, 7, 11, 64, 74][usize::from(random.byte(8))]),
+                _ => Moved::Controller(random.byte(128)),
+            },
+            position,
+            over,
+        },
+        _ => Message::Program {
+            channel: random.byte(2),
+            program: random.byte(40),
+        },
+    }
+}
+
 /// A drawn message, `dumps` the system-exclusive ones.
 fn drawn<'a>(random: &mut Random, dumps: &'a [Vec<u8>]) -> Message<'a> {
     let parameter = loop {
@@ -1570,13 +1860,19 @@ fn drawn<'a>(random: &mut Random, dumps: &'a [Vec<u8>]) -> Message<'a> {
         }
     };
     let (least, most) = parameter.range();
-    match random.below(24) {
+    match random.below(30) {
+        24.. => drawn_normalized(random, parameter),
         20.. => Message::Packet(drawn_packet(random)),
         0..=5 => Message::NoteOn {
             channel: random.byte(2),
             key: key(48 + 5 * random.byte(5)),
             velocity: random.within((1.0, 127.0)),
             id: Some(random.below(6)).filter(|id| *id > 0),
+            tuning: if random.below(4) == 0 {
+                random.within((-1.0, 1.0))
+            } else {
+                0.0
+            },
         },
         6..=8 => Message::NoteOff(drawn_notes(random)),
         9 => Message::Choke(drawn_notes(random)),

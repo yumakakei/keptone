@@ -94,6 +94,29 @@ impl Expressed {
     }
 }
 
+/// What of a channel a position moves, where a format has MIDI's controllers as parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moved {
+    /// The controller of a number below 128.
+    Controller(u8),
+    /// The channel's pressure.
+    Pressure,
+    /// The bend, whose centre lies halfway.
+    Bend,
+}
+
+impl Moved {
+    /// Whether it goes from one position to another by way of those between them, and not at once,
+    /// as a switch, a mode and a byte of a number that several make up.
+    #[must_use]
+    pub const fn glides(self) -> bool {
+        match self {
+            Self::Controller(number) => matches!(number, 1 | 2 | 4 | 5 | 7 | 11 | 74),
+            Self::Pressure | Self::Bend => true,
+        }
+    }
+}
+
 /// What a host sends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Message<'a> {
@@ -107,6 +130,9 @@ pub enum Message<'a> {
         velocity: f64,
         /// Its identifier, where the host gives one, below 2³².
         id: Option<u32>,
+        /// By how much its pitch differs from its key's for as long as it sounds, beside what an
+        /// expression of its own does, as the per-note pitch counts it.
+        tuning: f64,
     },
     /// The release of notes.
     NoteOff(Notes),
@@ -127,6 +153,35 @@ pub enum Message<'a> {
         parameter: Parameter,
         /// The value.
         value: f64,
+    },
+    /// The same as a format has it whose values all lie from 0 to 1
+    /// ([`Parameter::normalized`]), and which may say how a number goes there.
+    Normalized {
+        /// The parameter.
+        parameter: Parameter,
+        /// The value, normalized.
+        value: f64,
+        /// Over how many samples a number goes there in the host's own line, where it draws one.
+        over: Option<f64>,
+    },
+    /// A position from 0 to 1 of what a message of MIDI's moves, in binary64, where a format has
+    /// such messages as changes of parameters.
+    Moved {
+        /// The channel.
+        channel: u8,
+        /// What it moves.
+        moved: Moved,
+        /// The position.
+        position: f64,
+        /// Over how many samples it goes there in the host's own line, where it draws one.
+        over: Option<f64>,
+    },
+    /// A program change, to one below 128 of the channel's bank.
+    Program {
+        /// The channel.
+        channel: u8,
+        /// The program.
+        program: u8,
     },
     /// The amount by which a parameter is modulated, in the place of any before it: for notes,
     /// or for all of what the parameter belongs to where it names none.
@@ -157,6 +212,19 @@ pub enum Message<'a> {
     },
 }
 
+impl Message<'_> {
+    /// Over how many samples what it moves goes to its new value, where the host says it: of what
+    /// goes there by way of the values between.
+    #[must_use]
+    pub fn over(&self) -> Option<f64> {
+        match *self {
+            Self::Normalized { parameter, over, .. } => over.filter(|_| parameter.is_number()),
+            Self::Moved { moved, over, .. } => over.filter(|_| moved.glides()),
+            _ => None,
+        }
+    }
+}
+
 /// A block's messages, in the order in which they act, each with its sample.
 pub trait Input {
     /// How many there are.
@@ -178,8 +246,8 @@ impl Input for &[(u32, Message<'_>)] {
     }
 }
 
-/// What the processor says to a host in a block, each with its sample, in their order: as many
-/// samples as the block has where it happens at the block's end.
+/// What the processor says to a host in a block, each with its sample, those of a kind in their
+/// order: as many samples as the block has where it happens at the block's end.
 pub trait Output {
     /// A note has ended (docs/MATH.md §13.3).
     fn ended(&mut self, sample: u32, note: &Played);

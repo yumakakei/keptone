@@ -194,6 +194,7 @@ fn a_plugin_of_one_channel_gives_one() {
         key: key(60),
         velocity: 127.0,
         id: None,
+        tuning: 0.0,
     };
     let block = host.block(&[Event::note(abi::EVENT_NOTE_ON, 0, -1, [0, 60], 1.0)], 3000);
     let (expected, _) = hosted(&state, &[(0, start)], 3000);
@@ -418,6 +419,7 @@ fn every_event_does_what_its_message_does() {
         key: self::key(key),
         velocity,
         id: Some(id),
+        tuning: 0.0,
     };
     let express = |expression, value| Message::Expression {
         notes: of(7),
@@ -443,6 +445,7 @@ fn every_event_does_what_its_message_does() {
                     key: key(67),
                     velocity: 63.5,
                     id: None,
+                    tuning: 0.0,
                 },
             ),
         ),

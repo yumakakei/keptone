@@ -201,9 +201,19 @@ impl Values {
     /// Takes a value that a host gives a parameter, and says whether that changed anything
     /// ([`Parameter::taken`]).
     pub fn set(&mut self, parameter: Parameter, given: f64) -> bool {
-        let Some(value) = self.value(parameter).and_then(|value| parameter.taken(value, given)) else {
-            return false;
-        };
+        let value = self.value(parameter).and_then(|value| parameter.taken(value, given));
+        value.is_some_and(|value| self.put(parameter, value))
+    }
+
+    /// The same of a normalized value ([`Parameter::taken_normalized`]).
+    pub fn set_normalized(&mut self, parameter: Parameter, given: f64) -> bool {
+        let value = self.value(parameter);
+        let value = value.and_then(|value| parameter.taken_normalized(value, given));
+        value.is_some_and(|value| self.put(parameter, value))
+    }
+
+    /// Gives a parameter another value, and says whether it takes it.
+    fn put(&mut self, parameter: Parameter, value: f64) -> bool {
         match parameter {
             Parameter::Gain => self.gain = value,
             Parameter::A4 if value > 0.0 => self.a4_hz = value,
