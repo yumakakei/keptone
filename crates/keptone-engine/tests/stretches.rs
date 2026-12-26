@@ -29,14 +29,15 @@ use keptone_model::voice::Algorithm;
 const U: f64 = f64::EPSILON / 2.0;
 
 /// How far from its exact value an integral may lie, in u of the carriers' largest gains times
-/// its length: some twice the most that these graphs' errors come to, 6. Each node's error is up
-/// to some hundreds of that, each operator passing its modulators' on by up to 4π, and they fall
-/// either way from node to node; a corner missed, a step too few or a panel too long gives
-/// thousands.
-const INTEGRALS: f64 = 12.0;
+/// its length, and a loop's output at the end, in u of its largest gain, where nothing lags: some
+/// three times the most that these graphs' errors come to, 4.2. Each node's error is up to some
+/// hundreds of that, each operator passing its modulators' on by up to 4π, and they fall either
+/// way from node to node; a corner missed, a step too few or a panel too long gives thousands.
+const SOLVED: f64 = 12.0;
 
-/// How far a loop's output at the end may, in u of its largest gain: some twice the most, 12.
-const LOOPS: f64 = 24.0;
+/// The same where a loop lags, whose errors grow from step to step and fall otherwise with every
+/// change of the steps' lengths: some twice the most, 12.
+const LAGGING: f64 = 24.0;
 
 /// The frequencies of the integrals' weights, in cycles a sample.
 const FREQUENCIES: [f64; 3] = [0.0, 0.2, 0.45];
@@ -144,9 +145,10 @@ fn a_graph_over_a_stretch_has_the_integrals_of_its_exact_sum() {
             "case {n}, algorithm {}, {length:.3} samples in {panels} panels",
             algorithm + 1
         );
-        assert!(error <= INTEGRALS * U, "{label}: {:.1}u", error / U);
+        let within = if kind == 2 { LAGGING } else { SOLVED };
+        assert!(error <= within * U, "{label}: {:.1}u", error / U);
         assert_eq!(loops.given(taker).is_none(), kind == 0, "{label}");
-        assert!(fed <= LOOPS * U, "{label}: the loop {:.1}u", fed / U);
+        assert!(fed <= within * U, "{label}: the loop {:.1}u", fed / U);
         worst[kind] = [worst[kind][0].at_least(error / U), worst[kind][1].at_least(fed / U)];
     }
     println!("the worst errors of the integrals and of the loops' outputs, in u: {worst:.1?}");
@@ -305,6 +307,73 @@ fn a_modulated_loop_is_known_at_a_stretch_s_end() {
     assert_eq!(loops.lagged(1), Some(given));
 }
 
+/// A loop that lags and that another operator modulates, whose output moves as its gain alone
+/// does, its phase resting at a quarter of a turn: the same as that loop by itself with so much
+/// more of a phase.
+#[test]
+fn a_lagging_loop_hears_what_lies_outside_of_it() {
+    let feedback = |k: usize| FeedbackEdge {
+        from: k,
+        to: k,
+        kappa: 1.0,
+    };
+    let looped = |k: usize| Edge {
+        from: k,
+        to: k,
+        kind: Kind::Feedback,
+    };
+    let modulates = Edge {
+        from: 1,
+        to: 0,
+        kind: Kind::Modulation,
+    };
+    let alone = Graph::new(1, [looped(0)], [0]).expect("a graph");
+    let heard = Graph::new(2, [looped(0), modulates], [0]).expect("a graph");
+    let gain = Series::line(0.2, 0.15);
+    let mut signals = steady(&[[0.1, 0.12, 0.6], [0.25, 0.0, 1.0]]);
+    signals[1].gain = gain;
+    let mut bent = signals[..1].to_vec();
+    // The gain from the stretch's start on, and what it has there.
+    bent[0].turns.bend = gain.raised(-gain.at(-1.0));
+    bent[0].turns.start.0 += gain.at(-1.0);
+    let feeding = Feeding {
+        at_once: Series::still(0.03),
+        lagged: Series::still(0.4),
+    };
+    let ended = |graph: &Graph, signals: &[Signal]| {
+        let plan = Plan::new(graph, &components(graph), &[feedback(0)]);
+        let feedings = [feeding, Feeding::NONE];
+        let stretch = Stretch {
+            half: 8.0,
+            signals,
+            feedings: &feedings[..signals.len()],
+            lag: 1.5,
+        };
+        let mut loops = Loops::new(signals.len()).expect("room");
+        loops.set(0, 0.3);
+        let mut room = Nodes::new(signals.len(), 240.0).expect("room");
+        let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+        let mut sum = 0.0;
+        plan.over(
+            &stretch,
+            (0.0, &one),
+            (&mut loops, &mut hint),
+            &mut room,
+            &mut left,
+            |(_, length), values| {
+                let values = weights().iter().zip(values).map(|(weight, value)| weight * value);
+                sum += length * values.sum::<f64>();
+            },
+        );
+        [Some(sum), loops.given(0), loops.lagged(0)].map(|value| value.expect("a loop that is known"))
+    };
+    let (alone, heard) = (ended(&alone, &bent), ended(&heard, &signals));
+    for (alone, heard) in alone.iter().zip(heard) {
+        assert!(alone.abs() > 0.01, "{alone}: a loop that gives something");
+        assert!((alone - heard).abs() <= 2.0 * LAGGING * U * 16.0, "{heard} for {alone}");
+    }
+}
+
 /// A lag shorter than a sample, whose loop is run in steps of its own time: a stretch of 4
 /// samples with a lag of 0.4 leaves its loop where one of 16 with a lag of 1.6 leaves it, whose
 /// operators turn four times as slowly, a case like those of the references.
@@ -352,7 +421,7 @@ fn a_lag_shorter_than_a_sample_runs_as_one_drawn_out() {
     let (short, long) = (ended(1.0), ended(4.0));
     for (short, long) in short.iter().zip(long) {
         assert!(long.abs() > 0.01, "{long}: a loop that gives something");
-        assert!((short - long).abs() <= 2.0 * LOOPS * U * 1.9, "{short} for {long}");
+        assert!((short - long).abs() <= 2.0 * LAGGING * U * 1.9, "{short} for {long}");
     }
 }
 

@@ -272,6 +272,8 @@ pub struct Hint {
     density: f64,
     /// The ellipse by which it bounded them.
     ellipse: usize,
+    /// Which of that one's neighbours is asked first, the one above it or the one below.
+    up: bool,
     /// How long a stretch is tried at first, in samples.
     pub(crate) length: f64,
 }
@@ -281,6 +283,7 @@ impl Hint {
     pub const NONE: Self = Self {
         density: 0.0,
         ellipse: 5,
+        up: false,
         length: f64::INFINITY,
     };
 }
@@ -315,12 +318,6 @@ impl Nodes {
             half,
             far: 2.0 / PI * (1.0 + LN_2 * log2(PI * half)),
         })
-    }
-
-    /// An operator's outputs at the last panel's nodes.
-    #[must_use]
-    pub fn output(&self, operator: usize) -> &Values {
-        &self.outputs[operator]
     }
 }
 
@@ -438,15 +435,16 @@ impl Plan {
     /// What the rule leaves out of an output over a panel of a stretch and those like it, as
     /// [`Plan::left_out`] has it by the ellipse that tells the most, over what it may: the panel
     /// is short enough where that is 1 or less. The search goes from the last one's ellipse to
-    /// the neighbour that tells more while one does, the bound having one least in the ratio; or
-    /// no further than the last one's where that says enough and no more is asked for.
+    /// the neighbour that tells more while one does, the bound having one least in the ratio. Where
+    /// the panel does already it asks one neighbour alone, the one and the other in turns, and
+    /// none where that says enough and no more is asked for.
     fn excess(
         &self,
         stretch: &Stretch<'_>,
         panel: (f64, f64),
         (flowing, enough): (bool, bool),
         nodes: &mut Nodes,
-        ellipse: &mut usize,
+        hint: &mut Hint,
     ) -> f64 {
         let Nodes {
             imaginary,
@@ -458,25 +456,32 @@ impl Plan {
         } = nodes;
         let flow = flowing.then_some((&*flow, which.as_slice()));
         let mut by = |place: usize| self.left_out(stretch, panel, &ELLIPSES[place], flow, (imaginary, *half, *far));
-        let mut least = by(*ellipse);
+        let mut least = by(hint.ellipse);
         if enough && least <= GOAL {
             return least / GOAL;
         }
-        for up in [false, true] {
+        // Where an ellipse tells nothing, a lower one may.
+        let first = hint.up && least.is_finite();
+        hint.up = !hint.up;
+        for up in [first, !first] {
             let mut found = false;
             loop {
-                let next = if up { *ellipse + 1 } else { ellipse.wrapping_sub(1) };
+                let next = if up {
+                    hint.ellipse + 1
+                } else {
+                    hint.ellipse.wrapping_sub(1)
+                };
                 if next >= ELLIPSES.len() {
                     break;
                 }
                 let bound = by(next);
                 if bound < least || (!least.is_finite() && !up) {
-                    (least, *ellipse, found) = (bound.at_most(least), next, true);
+                    (least, hint.ellipse, found) = (bound.at_most(least), next, true);
                 } else {
                     break;
                 }
             }
-            if found {
+            if found || least <= GOAL {
                 break;
             }
         }
@@ -509,7 +514,7 @@ impl Plan {
             if let Some((flow, flowing)) = flow
                 && flowing[order[0]]
             {
-                for &k in order {
+                for &k in order.iter().filter(|k| flow.is_taken(**k)) {
                     let (imaginary, size) = flow.above(k, panel, above);
                     bound[k] = imaginary;
                     if self.carriers.contains(&k) {
@@ -640,7 +645,7 @@ impl Plan {
         while below < most {
             // No fewer than one are asked for, so that one that does needs no better a bound.
             let single = (false, count <= 1.0);
-            let excess = self.excess(stretch, (0.0, whole / count), single, nodes, &mut hint.ellipse);
+            let excess = self.excess(stretch, (0.0, whole / count), single, nodes, hint);
             let asked = count * exp2(log2(excess.clamp(1e-300, 1e19)) / 64.0);
             if excess <= 1.0 {
                 enough = count;
@@ -670,7 +675,7 @@ impl Plan {
     ) {
         let whole = 2.0 * stretch.half;
         let Nodes { flow, flowing, .. } = nodes;
-        flow.begin((self, flowing), [&loops.lagged, &loops.given], stretch.lag);
+        flow.begin((self, flowing), stretch, [&loops.lagged, &loops.given]);
         let mut from = 0.0;
         while from < whole {
             if *left == 0 {
@@ -690,13 +695,17 @@ impl Plan {
                     spent = *left == 0;
                     if !spent {
                         *left -= 1;
-                        nodes.flow.step(self, stretch, &nodes.flowing);
+                        // None was taken, or even sixteen times as long they would take more than
+                        // are left.
+                        let step = nodes.flow.step(stretch);
+                        let rest = whole - nodes.flow.reached().unwrap_or(0.0);
+                        spent = 16.0 * step * count_f64(*left) < rest;
                     }
                 }
                 if spent {
                     break f64::NAN;
                 }
-                let excess = self.excess(stretch, (from, length), (true, false), nodes, &mut hint.ellipse);
+                let excess = self.excess(stretch, (from, length), (true, false), nodes, hint);
                 if excess <= 1.0 || length <= Quantum::GRAIN {
                     break excess;
                 }
@@ -838,7 +847,9 @@ impl Plan {
                     if let Some((flow, flowing)) = flow
                         && flowing[*k]
                     {
-                        flow.at_nodes(*k, panel, &mut outputs[*k]);
+                        if flow.is_taken(*k) {
+                            flow.at_nodes(*k, panel, &mut outputs[*k]);
+                        }
                         continue;
                     }
                     self.chain(stretch, core::slice::from_ref(k), (panel, &s), outputs);
@@ -848,7 +859,7 @@ impl Plan {
                     if let Some((flow, flowing)) = flow
                         && flowing[stage.to]
                     {
-                        for &k in order {
+                        for &k in order.iter().filter(|k| flow.is_taken(**k)) {
                             flow.at_nodes(k, panel, &mut outputs[k]);
                         }
                     } else if is_nothing(&stretch.feedings[stage.to].at_once) {
@@ -1021,5 +1032,74 @@ fn scale(values: &mut Values, by: &Series, s: &Values) {
         for (value, factor) in values.iter_mut().zip(by.at_nodes(s)) {
             *value *= factor;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keptone_math::series::Series;
+    use keptone_model::graph::{Edge, Graph, Kind};
+
+    use super::super::super::components;
+    use super::{Feeding, Hint, Loops, Nodes, Plan, Signal, Stretch, Turns};
+    use crate::compile::FeedbackEdge;
+
+    /// A loop whose steps would take many times what is left takes one of them and no panel; one
+    /// that may come to its end with what is left goes on.
+    #[test]
+    fn a_loop_far_beyond_its_panels_falls_silent_at_its_first_step() {
+        let edge = Edge {
+            from: 0,
+            to: 0,
+            kind: Kind::Feedback,
+        };
+        let graph = Graph::new(1, [edge], [0]).expect("a graph");
+        let feedback = [FeedbackEdge {
+            from: 0,
+            to: 0,
+            kappa: 1.0,
+        }];
+        let plan = Plan::new(&graph, &components(&graph), &feedback);
+        let signals = [Signal {
+            turns: Turns {
+                start: (0.1, 0.0),
+                speed: (50.0, 0.0),
+                bend: Series::ZERO,
+            },
+            gain: Series::still(1.0),
+        }];
+        let feedings = [Feeding {
+            at_once: Series::ZERO,
+            lagged: Series::still(1.0),
+        }];
+        let stretch = Stretch {
+            half: 8.0,
+            signals: &signals,
+            feedings: &feedings,
+            lag: 1.5,
+        };
+        let taken = |mut left: u64| {
+            let mut loops = Loops::new(1).expect("room");
+            let mut nodes = Nodes::new(1, 240.0).expect("room");
+            let (mut hint, mut panels) = (Hint::NONE, 0);
+            let one = Series::still(1.0);
+            plan.over(
+                &stretch,
+                (0.0, &one),
+                (&mut loops, &mut hint),
+                &mut nodes,
+                &mut left,
+                |_, _| panels += 1,
+            );
+            (panels, nodes.flow.reached(), left)
+        };
+        let (panels, _, left) = taken(1 << 20);
+        let asked = (1 << 20) - left;
+        assert!(panels > 100 && left > 0, "{panels}, {left} left");
+        let (panels, reached, left) = taken(asked / 20);
+        assert_eq!((panels, left), (0, 0));
+        assert!(reached.expect("a step") < 0.01, "{reached:?}");
+        let (panels, _, left) = taken(asked / 2);
+        assert!(panels > 40 && left == 0, "{panels}, {left} left");
     }
 }
