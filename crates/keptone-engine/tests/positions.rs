@@ -7,22 +7,15 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The controllers' positions on their way (docs/MATH.md §7.1): what they give a voice at an
-//! instant, the depths of MATH §7.1 and how far the bend and the per-note pitch lie from where
-//! they go, against the exact values of `scripts/positions_references.py` within the bounds that
-//! it follows from the documented ones; and the stretches on which each goes in a straight line,
-//! against those values, up to an end at which one of them turns.
+//! instant, the depths of MATH §7.1 and the keys that the bend and the per-note pitch add to the
+//! note, against the exact values of `scripts/positions_references.py` within the bounds that
+//! it follows from the documented ones; and a way's turns.
 
-mod common;
-
-use common::Random;
 use keptone_engine::compile::{CompiledController, CompiledFunction};
 use keptone_engine::control::Limited;
-use keptone_engine::positions::{Depths, Hands, Lines, Stretch, Way, Ways};
+use keptone_engine::positions::{Depths, Hands, Way, Ways};
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
-
-/// u = 2⁻⁵³.
-const U: f64 = f64::EPSILON / 2.0;
 
 /// A factor for the terms of the second order that the first-order bounds leave out.
 const SECOND_ORDER: f64 = 1.0 + 1.0 / 1024.0;
@@ -72,8 +65,8 @@ fn way(start: u64, from: f64, to: f64, length: f64) -> Way {
     way
 }
 
-/// A depth's or the slide's numbers in their order.
-fn numbers(depths: &Depths, slide: f64) -> [f64; 7] {
+/// The depths' numbers and the keys in their order.
+fn numbers(depths: &Depths, keys: f64) -> [f64; 7] {
     let Depths { pitch, amplitude, bias } = depths;
     [
         pitch.value,
@@ -82,7 +75,7 @@ fn numbers(depths: &Depths, slide: f64) -> [f64; 7] {
         amplitude.on_scale,
         bias.value,
         bias.on_scale,
-        slide,
+        keys,
     ]
 }
 
@@ -125,12 +118,8 @@ fn what_the_controllers_give_on_their_way_lies_within_its_bounds() {
             continue;
         }
         let at = Instant::new(count(x[0]), x[1]).expect("an instant");
-        let (depths, slide) = scenario.as_ref().expect("a scenario").with(|hands| hands.at(at));
-        for (part, (given, exact)) in numbers(&depths, slide)
-            .iter()
-            .zip(x[2..].as_chunks::<3>().0)
-            .enumerate()
-        {
+        let (depths, keys) = scenario.as_ref().expect("a scenario").with(|hands| hands.at(at));
+        for (part, (given, exact)) in numbers(&depths, keys).iter().zip(x[2..].as_chunks::<3>().0).enumerate() {
             let [high, low, bound] = *exact;
             if bound.is_nan() {
                 steps += 1;
@@ -150,150 +139,6 @@ fn what_the_controllers_give_on_their_way_lies_within_its_bounds() {
     }
     println!("{checked} values, {steps} at a bend's step, the worst {worst:.3?} of their bounds");
     assert!(checked > 5000 && steps < 50, "{checked}, {steps}");
-}
-
-/// A scenario drawn as the script draws them.
-fn drawn(random: &mut Random) -> Scenario {
-    let range = |random: &mut Random| match random.index(4) {
-        0 => 99.0,
-        1 => 99.0 * random.unit(),
-        2 => 0.0,
-        _ => 400.0 * random.unit() - 150.0,
-    };
-    let controllers = core::array::from_fn(|_| CompiledController {
-        range: range(random),
-        pitch: random.one_in(2),
-        amplitude: random.one_in(2),
-        eg_bias: random.one_in(2),
-    });
-    let step = [0.0, 0.0, 1.0, 5.0, 13.5 * random.unit() - 0.5][random.index(5)];
-    let bend_range = [2.0, 12.0, 18.0 * random.unit() - 3.0][random.index(3)];
-    let length = if random.one_in(2) {
-        0.2 + 4.0 * random.unit()
-    } else {
-        4.0 + 60.0 * random.unit()
-    };
-    let resting = random.one_in(2);
-    let ways = core::array::from_fn(|k| {
-        let (low, high) = match k {
-            8 => (-1.0, 1.0),
-            9 => (-48.0, 48.0),
-            _ => (0.0, 1.0),
-        };
-        let value = |random: &mut Random| match random.index(4) {
-            0 => low,
-            1 => high,
-            2 => 0.0,
-            _ => low + (high - low) * random.unit(),
-        };
-        let from = value(random);
-        let to = if random.one_in(4) { from } else { value(random) };
-        let start = 100 + u64::try_from(random.index(8)).expect("a few");
-        if resting && (4..8).contains(&k) {
-            Way::still(0.0)
-        } else {
-            way(start, from, to, length)
-        }
-    });
-    Scenario {
-        function: function(controllers, bend_range, step),
-        length,
-        ways,
-    }
-}
-
-/// How far a line's numbers may lie from the laws' at an instant inside its stretch: both ways
-/// round each term of the depths and of the slide a few times, and each corner lies within a
-/// few roundings of the magnitudes that meet there over the slope at which they do.
-fn agree(scenario: &Scenario) -> [f64; 7] {
-    let ranges: f64 = scenario
-        .function
-        .controllers
-        .iter()
-        .map(|controller| 3.0 * controller.range.abs() / 99.0 + 0.1)
-        .sum();
-    let bends = 2.0 * scenario.function.bend_range.abs() + 4.0 * (48.0 + 13.0);
-    [ranges, ranges, ranges, ranges, ranges, ranges, bends].map(|magnitude| 64.0 * U * (1.0 + magnitude))
-}
-
-#[test]
-fn a_stretch_goes_in_lines_up_to_where_one_of_them_turns() {
-    // Every stretch over a drawn time, one after another, from the instant of a sample: its
-    // lines beside the laws at instants inside it, near its ends among them; and at its end a
-    // turn of one of the lines, or a step of the bend, where the slide jumps.
-    let mut random = Random(0x7374_7265_7463_6865);
-    let (mut stretches, mut stepped, mut worst) = (0, 0, 0.0_f64);
-    for number in 0..if cfg!(debug_assertions) { 3000 } else { 30_000 } {
-        let scenario = drawn(&mut random);
-        let from = Instant::at(107 + u64::try_from(random.index(20)).expect("a few"));
-        let bounds = agree(&scenario);
-        scenario.with(|hands| {
-            let course = hands.course(from);
-            // Beyond the last way's end by a bit.
-            let end = scenario.length + 1.0;
-            let mut samples = 0.0;
-            let mut before: Option<(Stretch, f64)> = None;
-            let mut turns = 0;
-            while samples < end {
-                let stretch = course.stretch(samples, end);
-                assert!(
-                    stretch.end > samples && stretch.end <= end,
-                    "{number}: {samples}, {stretch:?}"
-                );
-                let length = stretch.end - samples;
-                for share in [1e-3, 0.1, 0.5, 0.77, 0.999] {
-                    let inside = share * length;
-                    let Some(at) = from.after(samples + inside) else {
-                        continue;
-                    };
-                    let (depths, slide) = hands.at(at);
-                    let lines = stretch.lines.on(at.samples_since(from) - samples);
-                    let [given, expected] = [numbers(&lines.depths, lines.slide), numbers(&depths, slide)];
-                    for (part, (given, expected)) in given.iter().zip(expected).enumerate() {
-                        // A corner's own rounding, on a stretch so short that it reaches there.
-                        let near = 16.0 * U * (samples + 64.0) * 200.0 / scenario.length;
-                        let bound = bounds[part] + near;
-                        let error = (given - expected).abs();
-                        assert!(
-                            error <= bound,
-                            "{number}, part {part} at {samples} + {inside}: {given:e} against {expected:e}, \
-                             {error:e} > {bound:e}, {stretch:?}"
-                        );
-                        worst = worst.at_least(error / bound);
-                    }
-                }
-                if let Some((last, at)) = &before {
-                    let (lines, steps) = (&last.lines, (stretch.stairs - last.stairs).abs() > 1e-9);
-                    let here = numbers(&stretch.lines.slopes, stretch.lines.slide_slope);
-                    let there = numbers(&lines.slopes, lines.slide_slope);
-                    let turned = here.iter().zip(there).any(|(here, there)| (here - there).abs() > 1e-12);
-                    let end = lines.slide_at(samples - at);
-                    let jumped = (stretch.lines.slide - end).abs() > 1e-9;
-                    assert_eq!(jumped, steps, "{number} at {samples}: {end} then {stretch:?}");
-                    // A way of a controller that nothing takes, and one within a limit's
-                    // reach, turns nothing.
-                    turns += u32::from(turned || jumped);
-                    stepped += u32::from(jumped);
-                }
-                before = Some((stretch, samples));
-                samples = stretch.end;
-                stretches += 1;
-                assert!(turns < 200, "{number}: no end of the turns");
-            }
-            // Each has come to rest.
-            let (depths, slide) = hands.at(from.after(end).expect("an instant"));
-            let (last, at) = before.expect("a stretch");
-            let last = last.lines;
-            assert_eq!((last.slopes, last.slide_slope), (Depths::NONE, 0.0), "{number}");
-            assert_eq!((slide, last.slide), (0.0, 0.0), "{number}");
-            let [given, expected] = [last.depths_at(end - at), depths].map(|depths| numbers(&depths, 0.0));
-            for ((given, expected), bound) in given.iter().zip(expected).zip(bounds) {
-                assert!((given - expected).abs() <= bound, "{number}: {given:e}, {expected:e}");
-            }
-        });
-    }
-    println!("{stretches} stretches, {stepped} that end at a step of the bend, the worst {worst:.3} of its bound");
-    assert!(stretches > 9000 && stepped > 900, "{stretches}, {stepped}");
 }
 
 #[test]
@@ -351,7 +196,4 @@ fn positions_that_rest_give_what_the_controllers_do() {
         length: 96.0,
     };
     assert_eq!(hands.at(Instant::at(5)), (expected, 0.0));
-    let stretch = hands.course(Instant::at(5)).stretch(0.0, f64::INFINITY);
-    assert_eq!((stretch.lines, stretch.stairs), (Lines::still(expected), 0.0));
-    assert!(stretch.end.is_infinite());
 }

@@ -24,7 +24,7 @@
 //! in the fixed mode, its fixed pitch with the bend, the per-note pitch and the LFO's pitch
 //! (§2.3). The bend, the per-note pitch and the portamento are intervals of the pitch under
 //! `tuning.modulation = pitch`, and under `keys` they take the note through the keys of its tuning
-//! (§2.1, [`crate::keyed`]), which gives the same in 12-TET.
+//! (§2.1), which gives the same in 12-TET.
 
 use keptone_math::MinMax;
 use keptone_math::eft::two_product;
@@ -42,19 +42,19 @@ use crate::eg::END;
 use crate::eg::envelope::{self, ENDS, Envelope, SILENT, Stage};
 use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::panels::{Hint, Loops};
-use crate::keyed::Through;
-use crate::level::{OffsetLaw, gain};
+use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
-use crate::moves::{Movers, Portamento, slid};
 use crate::peg::{self, PitchEnvelope};
 use crate::pitch::{detune, transposed_key};
-use crate::portamento::{Glide, Glissando, Unit};
+use crate::portamento::{Glide, Glissando, Portamento, Unit};
 use crate::positions::{Depths, Hands, Way, Ways, movement};
 use crate::random::{self, Streams};
 use crate::time::{Instant, Quantum};
 use crate::tuning::{Place, Tuning};
 
 mod course;
+mod laws;
+mod span;
 use course::Course;
 pub use course::Desk;
 
@@ -150,11 +150,9 @@ impl<'a> Context<'a> {
         })
     }
 
-    /// What the controllers give at an instant, and the slide there, how far the bend and
-    /// the per-note pitch lie from where they go, in octaves (MATH §7.1, [`Hands::at`]).
-    #[must_use]
-    pub fn given(&self, at: Instant) -> (Depths, f64) {
-        self.hands().map_or((self.depths, 0.0), |hands| hands.at(at))
+    /// What the controllers give at an instant (MATH §7.1, [`Hands::at`]).
+    fn given(&self, at: Instant) -> Depths {
+        self.hands().map_or(self.depths, |hands| hands.at(at).0)
     }
 
     /// AMD, where the LFO's amplitude modulation reaches an operator, whose AMS is not 0
@@ -472,23 +470,11 @@ struct State {
     motion: Motion,
 }
 
-/// An operator's offset O as a function of its scaling key at a velocity (MATH
-/// §3.2).
-const fn offset_in_key(operator: &CompiledOperator, velocity: f64) -> OffsetLaw {
-    OffsetLaw {
-        output_level: operator.output_level,
-        break_point: operator.break_point,
-        left: operator.left,
-        right: operator.right,
-        sensitivity: operator.velocity_sensitivity,
-        velocity,
-    }
-}
-
 /// An operator's offset O at a scaling key and a velocity (MATH §3.2), none
 /// where it is silent.
 fn offset_of(operator: &CompiledOperator, key: f64, velocity: f64) -> Option<f64> {
-    offset_in_key(operator, velocity).at(key)
+    let scaling = keyboard_scaling(distance(key, operator.break_point), operator.left, operator.right);
+    offset(operator.output_level, scaling, operator.velocity_sensitivity, velocity)
 }
 
 /// An operator's frequency ratio over the engine's rate and whether it is in
@@ -500,10 +486,9 @@ fn rated(operator: &CompiledOperator, sample_rate: f64) -> (f64, bool) {
     }
 }
 
-/// The scaling key at a note's onset under `scaling.key = onset-pitch`, and its base under
-/// `pitch` without the bend (MATH §2.6): the key of 12-TET's scale at the pitch of k′ with
-/// the per-note pitch added, or under `tuning.modulation = keys` at that of k′ and so many
-/// keys, the two the same under 12-TET.
+/// The scaling key at a note's onset under `scaling.key = onset-pitch` (MATH §2.6): the key of
+/// 12-TET's scale at the pitch of k′ with the per-note pitch added, or under
+/// `tuning.modulation = keys` at that of k′ and so many keys, the two the same under 12-TET.
 fn onset(place: Place<'_>, per_note: f64, configuration: &Configuration) -> f64 {
     match configuration.modulation {
         Modulation::Keys if place.tuning().is_some() => place.moved(per_note).measured(),
@@ -602,53 +587,13 @@ impl State {
         Place::new(self.transposed, context.tuning)
     }
 
-    /// The keys that the bend and the per-note pitch add to its note where they go.
-    fn moved(&self, context: &Context<'_>) -> f64 {
-        finite(context.bend + self.note.map_or(0.0, |note| note.per_note))
-    }
-
-    /// A key after transposition in the tuning, and the note's way from it through the tuning's
-    /// keys, where the bend, the per-note pitch and the portamento take it along one (MATH
-    /// §2.1).
-    fn way<'c>(&self, transposed: f64, context: &Context<'c>) -> (Place<'c>, Option<Through<'c>>) {
-        let place = Place::new(transposed, context.tuning);
-        let through = Through::new(place, self.moved(context), context.configuration.modulation);
-        (place, through)
-    }
-
-    /// [`State::way`] from k′.
-    fn ways<'c>(&self, context: &Context<'c>) -> (Place<'c>, Option<Through<'c>>) {
-        self.way(self.transposed, context)
-    }
-
-    /// The scaling key's base and what is added to it beside twelve keys an octave of λ: the
-    /// key given and the bend, or where the note goes through its tuning's keys the key of
-    /// 12-TET's scale at the pitch where the bend and the per-note pitch go, and nothing.
-    fn base(&self, (transposed, scaling): (f64, f64), context: &Context<'_>) -> (f64, f64) {
-        let pitch = context.configuration.scaling_key == ScalingKey::Pitch;
-        match self.way(transposed, context).1.filter(|_| pitch) {
-            Some(through) => (through.rest().measured(), 0.0),
-            None => (scaling, context.bend),
-        }
-    }
-
-    /// What moves it, as it is where it has come to.
-    fn movers<'c>(&'c self, context: &Context<'c>) -> Movers<'c> {
-        let patch = context.patch;
-        let (place, through) = self.ways(context);
-        Movers {
-            envelope: self.motion.envelope,
-            portamento: self.motion.portamento,
-            place,
-            through,
-            lfo: self.lfo(context),
-            wave: patch.lfo.wave,
-            sensitivity: patch.pitch_sensitivity,
-            depth: patch.lfo.pitch_depth,
-            tremolo: context.tremolo(),
-            controllers: context.depths,
-            hands: context.hands(),
-        }
+    /// The keys that the bend and the per-note pitch add to its note at an instant (MATH §2.4,
+    /// §7.1).
+    fn keys(&self, at: Instant, context: &Context<'_>) -> f64 {
+        context.hands().map_or_else(
+            || finite(context.bend + self.note.map_or(0.0, |note| note.per_note)),
+            |hands| hands.at(at).1,
+        )
     }
 
     /// The LFO that it follows: its own, or its part's.
@@ -657,44 +602,32 @@ impl State {
     }
 
     /// The LFO's modulation of the pitch at an instant, σ(PMS)·D·ℓ in octaves
-    /// (MATH §2.4), and the slide there, how far the bend and the per-note pitch lie from
-    /// where they go (§7.1), in twelfths of a key.
-    fn modulated(&self, at: Instant, context: &Context<'_>) -> (f64, f64) {
+    /// (MATH §2.4).
+    fn modulated(&self, at: Instant, context: &Context<'_>) -> f64 {
         let (patch, lfo) = (context.patch, self.lfo(context));
-        let (depths, slide) = context.given(at);
-        let depth = modulation(patch.lfo.pitch_depth, lfo.fade(at), depths.pitch).value;
-        let modulated = finite(finite(patch.pitch_sensitivity * depth) * lfo.wave(at, patch.lfo.wave));
-        (modulated, slide)
+        let depth = modulation(patch.lfo.pitch_depth, lfo.fade(at), context.given(at).pitch).value;
+        finite(finite(patch.pitch_sensitivity * depth) * lfo.wave(at, patch.lfo.wave))
     }
 
     /// The constant part c of an operator's pitch over a sample in octaves
-    /// (MATH §2.2–§2.4): in the ratio mode the key's pitch with its detune, the
-    /// bend, the per-note pitch and the master tune; in the fixed mode its
-    /// fixed pitch with the bend and the per-note pitch, the two where they rest or go to,
-    /// each twelfths of an octave, or where they take the note through its tuning's keys the
-    /// octaves between the key there and its own.
-    /// Each sum and the quotient by 12 round within u of themselves.
+    /// (MATH §2.2–§2.4): in the ratio mode the key's pitch with its detune and the master tune;
+    /// in the fixed mode its fixed pitch. Each sum rounds within u of itself.
     fn constant(&self, k: usize, context: &Context<'_>) -> f64 {
         let operator = &context.patch.operators[k];
-        let moved = match self.ways(context) {
-            (place, Some(_)) => place.octaves(self.moved(context)),
-            _ => finite(self.moved(context) / 12.0),
-        };
         match operator.mode {
             Mode::Ratio => {
                 let key = context.tuning.pitch(self.transposed);
-                let detuned = finite(key + detune(operator.detune, key));
-                finite(finite(detuned + moved) + context.master_tune)
+                finite(finite(key + detune(operator.detune, key)) + context.master_tune)
             }
-            Mode::Fixed => finite(operator.fixed_pitch + moved),
+            Mode::Fixed => operator.fixed_pitch,
         }
     }
 
     /// An operator's pitch in octaves at an instant (MATH §2.2–§2.5), log₂ of
     /// its frequency over its ratio in the ratio mode and of its frequency in
-    /// the fixed mode: its constant c with, in the ratio mode, the pitch
-    /// envelope's level and the portamento's offset there, and the LFO's pitch with the
-    /// slide there ([`State::moved_at`]), each sum within u of itself.
+    /// the fixed mode: its constant c with the bend, the per-note pitch and the LFO's pitch
+    /// there and, in the ratio mode, the pitch envelope's level and the portamento's offset
+    /// ([`State::moved_at`]), each sum within u of itself.
     fn pitch(&self, k: usize, at: Instant, context: &Context<'_>) -> f64 {
         self.pitch_from(k, at, self.motion, context)
     }
@@ -714,13 +647,22 @@ impl State {
 
     /// [`State::moved_at`] of a note at another key after transposition than its own.
     fn moved_from(&self, transposed: f64, at: Instant, motion: Motion, context: &Context<'_>) -> (f64, f64) {
-        let (modulated, slide) = self.modulated(at, context);
+        let modulated = self.modulated(at, context);
         let motion = motion.at(at, context);
-        let (place, through) = self.way(transposed, context);
-        let (porta, slide) = slid(place, through.as_ref(), &motion.portamento, slide, at);
-        let fixed = finite(modulated + slide);
-        let moved = finite(motion.envelope.level(at) + porta);
-        (finite(moved + fixed), fixed)
+        let place = Place::new(transposed, context.tuning);
+        let keys = self.keys(at, context);
+        let (slid, moved) = match context.configuration.modulation {
+            Modulation::Keys if place.tuning().is_some() => {
+                let there = finite(keys + motion.portamento.reached(at, place));
+                (place.octaves(keys), place.octaves(there))
+            }
+            _ => {
+                let slid = finite(keys / 12.0);
+                (slid, finite(slid + motion.portamento.octaves(at, place)))
+            }
+        };
+        let level = motion.envelope.level(at);
+        (finite(finite(level + moved) + modulated), finite(slid + modulated))
     }
 
     /// An operator's pitch at λ in the ratio mode and in the fixed mode.
@@ -735,10 +677,8 @@ impl State {
     /// The rates' key kᴿ at an instant (MATH §2.6) from a state of what moves
     /// the pitch there: under `frequency` the key of 12-TET's scale at the pitch of k′
     /// ([`Place::measured`]) and twelve keys an octave of the
-    /// pitch envelope's level and the portamento's offset, as
-    /// [`Keys::walk`] takes it; under `level` the scaling key, which under
-    /// `scaling.key = pitch` moves with the pitch, as [`Keys::pitch_walk`]
-    /// takes it.
+    /// pitch envelope's level and the portamento's offset; under `level` the scaling key,
+    /// which under `scaling.key = pitch` moves with the pitch.
     fn rates_key(&self, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
         match context.configuration.rate_key {
             RateKey::Frequency => {
@@ -747,7 +687,7 @@ impl State {
                 finite(12.0_f64.mul_add(octaves, place.measured()))
             }
             RateKey::Level if context.configuration.scaling_key == ScalingKey::Pitch => {
-                self.pitch_key((self.transposed, self.scaling), at, motion, context)
+                self.pitch_key(self.transposed, at, motion, context)
             }
             RateKey::Level => self.scaling,
         }
@@ -755,33 +695,29 @@ impl State {
 
     /// The scaling key kₛ at an instant under `scaling.key = pitch` (MATH
     /// §2.6), from a state of what moves the pitch at or before it, of a note at a key after
-    /// transposition with the scaling key's base there: the base, k′
-    /// and the per-note pitch, with twelve keys an octave of the pitch
-    /// envelope's level, the portamento's offset and the LFO's pitch with the slide, and
-    /// the bend ([`State::base`]).
-    fn pitch_key(&self, key: (f64, f64), at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
-        let (octaves, _) = self.moved_from(key.0, at, motion, context);
-        let (base, bend) = self.base(key, context);
-        finite(finite(12.0_f64.mul_add(octaves, base)) + bend)
+    /// transposition: the key of 12-TET's scale at the note's pitch there, with all that moves
+    /// it but the master tune.
+    fn pitch_key(&self, transposed: f64, at: Instant, motion: Motion, context: &Context<'_>) -> f64 {
+        let (octaves, _) = self.moved_from(transposed, at, motion, context);
+        finite(12.0_f64.mul_add(octaves, Place::new(transposed, context.tuning).measured()))
     }
 
-    /// The offset O that an operator's parameters give at a key after transposition and its
-    /// scaling key's base and an instant (MATH §3.2, §2.6), none where it is silent: at the base
-    /// itself under `key` and `onset-pitch`, and under `pitch` at the scaling
-    /// key that moves from it, from a state of what moves the pitch at or
-    /// before the instant.
+    /// The offset O that an operator's parameters give at a key after transposition and the
+    /// scaling key of its onset and an instant (MATH §3.2, §2.6), none where it is silent: at
+    /// that scaling key under `key` and `onset-pitch`, and under `pitch` at the one that moves
+    /// with the pitch, from a state of what moves the pitch at or before the instant.
     fn law(
         &self,
         compiled: &CompiledOperator,
-        key: (f64, f64),
+        (transposed, scaling): (f64, f64),
         at: Instant,
         motion: Motion,
         context: &Context<'_>,
     ) -> Option<f64> {
         let note = self.note?;
         let key = match context.configuration.scaling_key {
-            ScalingKey::Pitch => self.pitch_key(key, at, motion, context),
-            ScalingKey::Key | ScalingKey::OnsetPitch => key.1,
+            ScalingKey::Pitch => self.pitch_key(transposed, at, motion, context),
+            ScalingKey::Key | ScalingKey::OnsetPitch => scaling,
         };
         offset_of(compiled, key, note.velocity)
     }
@@ -856,7 +792,7 @@ impl State {
     /// What the LFO and the controllers leave an operator of its amplitude at an instant.
     fn kept_at(&self, at: Instant, context: &Context<'_>) -> f64 {
         let wave = self.lfo(context).wave(at, context.patch.lfo.wave);
-        self.kept(&context.given(at).0, at, wave, context)
+        self.kept(&context.given(at), at, wave, context)
     }
 
     /// Passes the ends of its operators' segments that an event at an instant, just

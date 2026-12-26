@@ -251,10 +251,9 @@ fn own_law(from: Option<f64>, to: Option<f64>, jumps: bool, offset: f64) -> Law 
 ///
 /// Its level at an instant follows its piece's law at the progress Φ = Φ₀ +
 /// step·Δ, Δ the samples since the piece's start, the step ρ/fₑ and Φ₀ the
-/// progress that the samples driven since the law's start made, 0 where none
-/// was: each piece of the key's within the bound that
-/// `super::progress::advance` gives, or past the budget the rule's on the
-/// sample's equal parts, summed by two-sums, whose total rounds within u|Φ|.
+/// progress of the stretches of time since the law's start over which the rates' key
+/// moved, 0 where it did over none, each the integral of a series (MATH §11.3) and their
+/// sum's roundings kept beside it, so that it rounds within u|Φ|.
 /// The speed is within 2.5u of its value at the rate that [`rate`] gives, 2.86u
 /// under the exponential law ([`speed`]), and within a quarter of the rate's
 /// error more, the speed's slope in the rate being at most a quarter of the
@@ -269,8 +268,8 @@ fn own_law(from: Option<f64>, to: Option<f64>, jumps: bool, offset: f64) -> Law 
 /// within its start's error, and its progress's and the step's over the step, of the
 /// exact instant. T is the level and the offset there, rounded once more.
 /// `scripts/envelope_references.py` follows these through every piece of the
-/// scenarios that tests/envelope.rs runs, and `scripts/drive_references.py`
-/// through the driven samples of those that tests/drive.rs runs.
+/// scenarios that tests/envelope.rs runs, and `scripts/signal_references.py` checks the
+/// levels along moving keys by the outputs that they make.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Envelope {
     /// Where it is.
@@ -279,7 +278,7 @@ pub struct Envelope {
     piece: Piece,
     /// The instant at which its piece of law began: its segment, its hold or
     /// its rest, or a change that re-anchored it; the piece's own start moves on
-    /// with the samples that a moving rates' key drives.
+    /// with the stretches over which the rates' key moves.
     anchored: Instant,
     /// The offset O at its segment's start (MATH §4.7).
     offset: f64,
@@ -422,7 +421,7 @@ impl Envelope {
     }
 
     /// The rate R of its stage and its rate scaling KRS, by which its speed follows the rates'
-    /// key ([`super::Band`]).
+    /// key.
     #[must_use]
     pub fn paces(&self, parameters: &Parameters) -> (f64, f64) {
         let index = match self.stage {

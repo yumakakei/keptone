@@ -19,7 +19,7 @@ use core::ops::RangeInclusive;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::feedback::kappa;
 use keptone_engine::graph::components;
-use keptone_engine::level::{self, OffsetLaw, Side};
+use keptone_engine::level::{self, Side};
 use keptone_engine::pitch;
 use keptone_math::MinMax;
 use keptone_model::graph::{Edge, Graph, Kind};
@@ -71,22 +71,17 @@ pub const ANY_KEY: RangeInclusive<i16> = -60..=187;
 /// An operator's largest gain, at an envelope level of 99, a velocity of 127 and the key
 /// of its keyboard scaling that gives it most (§3.2, §3.4).
 fn peak(operator: &Operator, keys: RangeInclusive<i16>) -> f64 {
-    let law = OffsetLaw {
-        output_level: operator.output_level.get(),
-        break_point: operator.break_point.get(),
-        left: Side {
-            curve: operator.left_curve,
-            depth: operator.left_depth.get(),
-        },
-        right: Side {
-            curve: operator.right_curve,
-            depth: operator.right_depth.get(),
-        },
-        sensitivity: operator.velocity_sensitivity.get(),
-        velocity: 127.0,
+    let side = |curve, depth: f64| Side { curve, depth };
+    let left = side(operator.left_curve, operator.left_depth.get());
+    let right = side(operator.right_curve, operator.right_depth.get());
+    let offset = |key: i16| {
+        let distance = level::distance(f64::from(key), operator.break_point.get());
+        let scaling = level::keyboard_scaling(distance, left, right);
+        let sensitivity = operator.velocity_sensitivity.get();
+        level::offset(operator.output_level.get(), scaling, sensitivity, 127.0)
     };
     let envelope = level::envelope(99.0).expect("a level");
-    keys.filter_map(|key| law.at(f64::from(key)))
+    keys.filter_map(offset)
         .map(|offset| level::gain(level::total(envelope, offset)))
         .fold(0.0, f64::at_least)
 }

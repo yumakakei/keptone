@@ -26,7 +26,6 @@
 //! against the law's exact value at its binary64 inputs; tests/eg.rs measures
 //! each against exact values (`scripts/eg_references.py`).
 
-use keptone_math::series::Series;
 use keptone_math::{MinMax, exp2, exp2m1, log2p1};
 
 use crate::binary64::{finite, scaled, split};
@@ -39,7 +38,7 @@ pub mod envelope;
 /// the rate before its bound: RS = ⌊KRS·clamp(⌊k/3⌋ − 7, 0, 31)/8⌋
 /// \[LEVIEN-EG, MSFA `ScaleRate`\], whose group of keys holds its bounds
 /// wherever the key lies, as only keys and positions reach them (MATH §0.7).
-fn unbounded(rate: f64, sensitivity: f64, key: f64) -> f64 {
+pub(crate) fn unbounded(rate: f64, sensitivity: f64, key: f64) -> f64 {
     let group = ((key / 3.0).floor() - 7.0).clamp(0.0, 31.0);
     let scaling = (finite(sensitivity * group) / 8.0).floor();
     finite((finite(41.0 * rate) / 64.0).floor() + scaling)
@@ -123,92 +122,6 @@ pub fn speed(rate: f64, clock_hz: f64, law: RateLaw) -> f64 {
         RateLaw::Exponential => {
             let (whole, part) = split(rate / 4.0);
             scaled(base * exp2(part), whole)
-        }
-    }
-}
-
-/// The keys about one on which the speed of a segment follows one law in its key (MATH §4.1,
-/// §4.7): on which its rate q goes along one line, and under [`RateLaw::Dx7`] between two
-/// multiples of 4.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Band {
-    /// The least of them.
-    pub low: f64,
-    /// The greatest.
-    pub high: f64,
-    /// A key among them and q there.
-    at: (f64, f64),
-    /// q's slope a key.
-    slope: f64,
-    /// ⌊q/4⌋ on them under [`RateLaw::Dx7`].
-    quarter: f64,
-    /// `eg.clock_hz`/4096 and the law.
-    base: f64,
-    law: RateLaw,
-}
-
-impl Band {
-    /// The band that holds a key, of a rate R and a rate scaling KRS: above the key or below it
-    /// where the key lies between two.
-    #[must_use]
-    pub fn about((r, sensitivity): (f64, f64), (clock_hz, law): (f64, RateLaw), key: f64, above: bool) -> Self {
-        let q = |key: f64| rate(r, sensitivity, key);
-        let floor = key.floor();
-        let whole = if !above && key - floor <= 0.0 {
-            floor - 1.0
-        } else {
-            floor
-        };
-        let (first, last) = (q(whole), q(whole + 1.0));
-        let slope = last - first;
-        let (mut low, mut high) = (whole, whole + 1.0);
-        let mut quarter = (first / 4.0).floor();
-        if slope == 0.0 {
-            // The two keys of a group beside one of its steps.
-            for _ in 0..2 {
-                low -= if q(low - 1.0).to_bits() == first.to_bits() {
-                    1.0
-                } else {
-                    0.0
-                };
-                high += if q(high + 1.0).to_bits() == first.to_bits() {
-                    1.0
-                } else {
-                    0.0
-                };
-            }
-        } else if law == RateLaw::Dx7 {
-            // The multiples of 4 on either side of the rate.
-            let there = slope.mul_add(key - whole, first);
-            quarter = (there / 4.0).floor();
-            if there - 4.0 * quarter <= 0.0 && above != (slope > 0.0) {
-                quarter -= 1.0;
-            }
-            let keys = [quarter, quarter + 1.0].map(|quarter| whole + (4.0 * quarter - first) / slope);
-            low = low.at_least(keys[0].at_most(keys[1]));
-            high = high.at_most(keys[0].at_least(keys[1]));
-        }
-        Self {
-            low,
-            high,
-            at: (whole, first),
-            slope,
-            quarter,
-            base: clock_hz / 4096.0,
-            law,
-        }
-    }
-
-    /// The speed in steps a second along a way of the key within the band, a function of the time
-    /// there.
-    #[must_use]
-    pub fn speed(&self, key: &Series) -> Series {
-        let (at, first) = self.at;
-        // q less four of its quarters.
-        let part = key.raised(-at).scaled(self.slope).raised(first - 4.0 * self.quarter);
-        match self.law {
-            RateLaw::Dx7 => part.scaled(0.25).raised(1.0).scaled(scaled(self.base, self.quarter)),
-            RateLaw::Exponential => part.scaled(0.25).exp2().scaled(scaled(self.base, self.quarter)),
         }
     }
 }

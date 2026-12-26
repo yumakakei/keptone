@@ -28,8 +28,7 @@ use common::tunings::{audible_tuning, drawn_tuning, equal_steps, mapping, scale}
 use common::{Host, Random, drawn_with, near, sounding_part};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Key, Kind, Notes, Player, To};
-use keptone_engine::moves::Portamento;
-use keptone_engine::portamento::{Glissando, speed};
+use keptone_engine::portamento::{Glissando, Portamento, speed};
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::{Place, Tuning};
 use keptone_math::MinMax;

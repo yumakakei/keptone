@@ -1,0 +1,805 @@
+// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This file is part of Keptone. The SPDX lines name its copyright holder and its
+// license, in the machine-readable form of the REUSE specification: the GNU
+// Affero General Public License, version 3 or any later version
+// (LICENSES/AGPL-3.0-or-later.txt).
+
+//! The laws of MATH §2 to §7 along a stretch of time (docs/MATH.md §11.3), each as its section
+//! has it, of numbers that may move: the depths and the bend that the controllers give, the key
+//! of a tuning, the LFO's wave and fade, the envelopes' speeds and an operator's offset. At an
+//! instant they are those of the modules that name them, [`crate::control`], [`crate::tuning`],
+//! [`crate::lfo`], [`crate::eg`] and [`crate::level`], whose laws at whole steps they take.
+
+use core::f64::consts::LOG2_E;
+
+use keptone_math::eft::two_product;
+use keptone_math::series::Series;
+use keptone_math::{MinMax, exp2};
+use keptone_model::voice::{Curve, Wave};
+
+use crate::control::{self, SATURATION};
+use crate::eg::{self, RateLaw};
+use crate::level::{self, HIGHEST_OFFSET};
+use crate::lfo::{Fading, Lfo};
+use crate::positions::{Depths, Hands};
+use crate::steps::scale_value;
+use crate::tuning::Tuning;
+
+use super::span::{Shorter, Span, Twice};
+
+/// The scales of what goes from 0 to 99.
+const SCALE: (f64, f64) = (0.0, 99.0);
+
+/// An advance of the LFO a sample from which its phase stands still, 2⁵³ turns (MATH §6.1).
+const STILL: f64 = 9_007_199_254_740_992.0;
+
+/// 2⁶⁴.
+const TWO_TO_64: f64 = 18_446_744_073_709_551_616.0;
+
+/// The depth of a depth or of a range (MATH §7.1, [`control::depth`]).
+pub(super) fn depth(span: &Span, value: &Series) -> Result<Twice, Shorter> {
+    span.twice(value, SCALE, |value| {
+        span.steps(value, |step| scale_value(step) / 256.0)
+    })
+}
+
+/// A sum of depths within the instrument's limit (MATH §7.1).
+pub(super) fn saturated(span: &Span, depth: &Twice) -> Result<Twice, Shorter> {
+    span.at_most(depth, SATURATION)
+}
+
+/// The keys of the bend (MATH §2.4, [`control::bend`]) at a position, a RANGE and a STEP.
+pub(super) fn bend(span: &Span, position: &Series, range: &Series, step: &Series) -> Result<Series, Shorter> {
+    if position.holds() && range.holds() && step.holds() {
+        return Ok(Series::still(control::bend(
+            position.middle(),
+            range.middle(),
+            step.middle(),
+        )));
+    }
+    let at = |step: f64| {
+        if step <= 0.0 {
+            return Ok(position.times(range));
+        }
+        let most = (12.0 / step).floor();
+        // ⌊|x|(N + ½)⌋ steps toward x's side: those of the cell's end that lies nearer to 0.
+        let (whole, _) = span.cell(&position.scaled(most + 0.5))?;
+        let steps = if whole < 0.0 {
+            (whole + 1.0).at_least(-most)
+        } else {
+            whole.at_most(most)
+        };
+        Ok(Series::still(steps * step))
+    };
+    if span.is_below(step, 0.0)? {
+        let still = at(0.0)?;
+        return Ok(still.plus(&at(1.0)?.less(&still).times(step)));
+    }
+    span.between(step, at)
+}
+
+/// The pitch of a key in a tuning of Scala's files (MATH §2.1, [`Tuning::pitch`]): lines between
+/// its keys, and 12-TET's beyond them.
+pub(super) fn tuned(span: &Span, tuning: &Tuning, key: &Series) -> Result<Series, Shorter> {
+    let (first, last) = (-1.0, 128.0);
+    let beyond = |end: f64| key.raised(-end).scaled(1.0 / 12.0).raised(tuning.pitch(end));
+    if span.is_below(key, first)? {
+        Ok(beyond(first))
+    } else if span.is_below(key, last)? {
+        span.steps(key, |key| tuning.pitch(key))
+    } else {
+        Ok(beyond(last))
+    }
+}
+
+/// A glide's offset from its target, by its law from one at the stretch's start (MATH §7.3): its
+/// distance from an asymptote that lies a quarter of an octave beyond the target falls as an
+/// exponential of its rate.
+pub(super) fn glide(span: &Span, (offset, quarter, rate): (f64, f64, f64)) -> Series {
+    if offset == 0.0 {
+        return Series::ZERO;
+    }
+    let beyond = quarter.copysign(offset);
+    let octaves = rate * LOG2_E * span.half();
+    Series::power((offset + beyond) * exp2(-octaves), -octaves).raised(-beyond)
+}
+
+/// What the controllers give a voice over a stretch (MATH §7.1, [`Hands::at`]).
+pub(super) struct Given {
+    /// The depths of the controllers assigned to the pitch and to the amplitude.
+    pub pitch: Twice,
+    pub amplitude: Twice,
+    /// The EG bias.
+    pub bias: Twice,
+}
+
+impl Given {
+    /// What they give where nothing moves them.
+    pub fn still(depths: Depths) -> Self {
+        let Depths { pitch, amplitude, bias } = depths;
+        let [pitch, amplitude, bias] = [pitch, amplitude, bias].map(Twice::still);
+        Self { pitch, amplitude, bias }
+    }
+
+    /// What they give where something does, their ranges so much there.
+    pub fn over(span: &Span, hands: &Hands<'_>, ranges: &[Series; 4]) -> Result<Self, Shorter> {
+        let [mut pitch, mut amplitude, mut whole, mut depths] = [Twice::ZERO; 4];
+        let ways = hands.ways.part.iter().zip(hands.ways.own);
+        for ((controller, range), (part, own)) in hands.function.controllers.iter().zip(ranges).zip(ways) {
+            if *range == Series::ZERO || !(controller.pitch || controller.amplitude || controller.eg_bias) {
+                continue;
+            }
+            // A part's position and its note's, at most 1.
+            let sum = span.way(part, hands.length).plus(&span.way(own, hands.length));
+            let position = if span.is_below(&sum, 1.0)? {
+                sum
+            } else {
+                Series::still(1.0)
+            };
+            let range = depth(span, range)?;
+            let given = range.times(&position);
+            if controller.pitch {
+                pitch = pitch.plus(&given);
+            }
+            if controller.amplitude {
+                amplitude = amplitude.plus(&given);
+            }
+            if controller.eg_bias {
+                (whole, depths) = (whole.plus(&range), depths.plus(&given));
+            }
+        }
+        let bias = saturated(span, &whole)?.less(&depths);
+        Ok(Self {
+            pitch: saturated(span, &pitch)?,
+            amplitude: saturated(span, &amplitude)?,
+            bias: span.at_least(&bias, 0.0)?,
+        })
+    }
+}
+
+/// The fade w of an LFO's delay (MATH §6.4) by what it is at the stretch's start, on the side of
+/// each of its corners on which the middle lies.
+pub(super) fn fade(span: &Span, fading: &Fading) -> Series {
+    let middle = span.half();
+    if fading.full.is_none_or(|full| middle >= full) {
+        Series::still(1.0)
+    } else if fading.rise.is_some_and(|rise| middle < rise) {
+        Series::ZERO
+    } else {
+        span.line((fading.depth, 1.0 / fading.length))
+    }
+}
+
+/// The wave ℓ of an LFO over a stretch (MATH §6.2).
+pub(super) fn wave(span: &Span, lfo: &Lfo, wave: Wave) -> Result<Series, Shorter> {
+    let at = span.quantum.at(span.start);
+    let step = if lfo.step() < STILL { lfo.step() } else { 0.0 };
+    let turns = lfo.turns(at);
+    let phase = span.line((turns, step));
+    let half = |phase: &Series| span.cell(&phase.scaled(2.0));
+    Ok(match wave {
+        Wave::Sine => {
+            let (high, low) = two_product(step, span.half());
+            let middle = (high - high.round_ties_even()) + (low + turns);
+            Series::waves(middle, high).0.scaled(-1.0)
+        }
+        Wave::Triangle => {
+            let (cell, part) = half(&phase)?;
+            if cell.rem_euclid(2.0) < 1.0 {
+                part.scaled(-2.0).raised(1.0)
+            } else {
+                part.scaled(2.0).raised(-1.0)
+            }
+        }
+        Wave::Square => Series::still(if half(&phase)?.0.rem_euclid(2.0) < 1.0 {
+            -1.0
+        } else {
+            1.0
+        }),
+        Wave::SawDown => span.cell(&phase)?.1.scaled(-2.0).raised(1.0),
+        Wave::SawUp => span.cell(&phase)?.1.scaled(2.0).raised(-1.0),
+        Wave::SampleAndHold => {
+            let (periods, _) = span.cell(&phase)?;
+            Series::still(lfo.held(lfo.draws(at).wrapping_add(whole(periods))))
+        }
+    })
+}
+
+/// A whole count of periods as a u64 modulo 2⁶⁴, as the random source takes its indices (MATH
+/// §6.3): a binary64 at or beyond 2⁶⁴ is a multiple of 2¹², and its remainder by 2⁶⁴ is exact.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole binary64 of [0, 2⁶⁴) converts exactly"
+)]
+fn whole(periods: f64) -> u64 {
+    (periods - TWO_TO_64 * (periods / TWO_TO_64).floor()) as u64
+}
+
+/// The rate q of an envelope's segment (MATH §4.1, [`eg::rate`]) of a rate R, a rate scaling KRS
+/// and a key of the rates.
+pub(super) fn rate(span: &Span, rate: &Series, scaling: &Series, key: &Series) -> Result<Series, Shorter> {
+    let law = |rate: &Series, scaling: &Series, most: f64| {
+        span.between(rate, |rate| {
+            span.between(scaling, |scaling| {
+                span.steps(key, |key| eg::unbounded(rate, scaling, key).at_most(most))
+            })
+        })
+    };
+    let (nearer, on_scale) = (span.held(rate, 0.0, 99.0)?, span.held(scaling, 0.0, 7.0)?);
+    let within = law(&nearer, &on_scale, 63.0)?;
+    if nearer == *rate && on_scale == *scaling {
+        return Ok(within);
+    }
+    let beyond = law(rate, scaling, f64::INFINITY)?.less(&law(&nearer, &on_scale, f64::INFINITY)?);
+    Ok(within.plus(&beyond))
+}
+
+/// The speed of an envelope at a rate q, in steps a second (MATH §4.1, [`eg::speed`]).
+pub(super) fn speed(span: &Span, rate: &Series, (clock_hz, law): (f64, RateLaw)) -> Result<Series, Shorter> {
+    let (quarters, base) = (rate.scaled(0.25), clock_hz / 4096.0);
+    match law {
+        RateLaw::Dx7 => span.steps(&quarters, |whole| crate::binary64::scaled(base, whole)),
+        RateLaw::Exponential => Ok(quarters.exp2().scaled(base)),
+    }
+}
+
+/// What an operator's offset is made of (MATH §3.2), but for its key.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Offset {
+    /// OL.
+    pub output_level: Series,
+    /// BP.
+    pub break_point: Series,
+    /// The curves of the keyboard level scaling and their depths, left of the break point and
+    /// right of it.
+    pub sides: [(Curve, Series); 2],
+    /// KVS.
+    pub sensitivity: Series,
+    /// The key's velocity.
+    pub velocity: f64,
+}
+
+impl Offset {
+    /// O along the key of the level's scaling (MATH §3.2, [`level::offset`]), and λ beside it
+    /// where that lies between 0 and 1, which the gain takes as a factor; none where the operator
+    /// is silent.
+    pub fn along(&self, key: &Series, span: &Span) -> Result<Option<(Series, Option<Series>)>, Shorter> {
+        let curve = span.twice(&self.output_level, SCALE, |level| {
+            if span.is_below(level, 0.0)? {
+                Ok(level.scaled(5.0))
+            } else if span.is_below(level, 20.0)? {
+                span.steps(level, level::curve)
+            } else {
+                Ok(level.raised(28.0))
+            }
+        })?;
+        let unlimited = curve.plus(&self.scaling(key, span)?);
+        let lambda = span.at_most(&span.at_least(&unlimited, 0.0)?, 127.0)?;
+        let level = lambda.value();
+        if span.is_below(&level, 0.0)? || (level.holds() && level.middle() <= 0.0) {
+            return Ok(None);
+        }
+        let velocity = span.twice(&self.sensitivity, (0.0, 7.0), |sensitivity| {
+            span.steps(sensitivity, |step| level::velocity_offset(step, self.velocity))
+        })?;
+        let whole = lambda.times(&Series::still(32.0)).plus(&velocity);
+        let held = span.at_most(&whole, HIGHEST_OFFSET)?;
+        if span.is_below(&level, 1.0)? {
+            let one = velocity.value().raised(32.0);
+            Ok(Some((one.plus(&held.on_scale.less(&whole.on_scale)), Some(level))))
+        } else {
+            Ok(Some((held.value(), None)))
+        }
+    }
+
+    /// ±c (MATH §3.2, [`level::keyboard_scaling`]).
+    fn scaling(&self, key: &Series, span: &Span) -> Result<Twice, Shorter> {
+        let group = |key: &Series| span.steps(key, level::group_at);
+        let distance = group(key)?.raised(1.0).less(&group(&self.break_point.raised(20.0))?);
+        let at = |distance: f64| {
+            let [left, right] = &self.sides;
+            let ((curve, depth), away) = if distance >= 1.0 {
+                (right, distance)
+            } else {
+                (left, -distance)
+            };
+            let value = level::scaling_curve(*curve, away);
+            let nearer = span.held(depth, 0.0, 99.0)?;
+            let of =
+                |depth: &Series, most: f64| span.steps(depth, |depth| level::unbounded(value, depth).at_most(most));
+            let beyond = if nearer == *depth {
+                Series::ZERO
+            } else {
+                of(depth, f64::INFINITY)?.less(&of(&nearer, f64::INFINITY)?)
+            };
+            let sign = match curve {
+                Curve::PositiveExponential | Curve::PositiveLinear => 1.0,
+                Curve::NegativeLinear | Curve::NegativeExponential => -1.0,
+            };
+            let on_scale = of(&nearer, 127.0)?;
+            Ok(Twice { on_scale, beyond }.times(&Series::still(sign)))
+        };
+        let (whole, part) = span.cell(&distance)?;
+        let below: Twice = at(whole)?;
+        if part.holds() && part.middle() == 0.0 {
+            return Ok(below);
+        }
+        Ok(below.plus(&at(whole + 1.0)?.less(&below).times(&part)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keptone_math::MinMax;
+    use keptone_math::series::Series;
+    use keptone_model::scala::{Mapping, parse_scl};
+    use keptone_model::voice::{Curve, Wave};
+
+    use super::{Given, Offset, bend, depth, fade, glide, rate, speed, tuned, wave};
+    use crate::compile::{CompiledController, CompiledFunction};
+    use crate::control::{self, Limited};
+    use crate::eg::{self, RateLaw};
+    use crate::level::{self, Side};
+    use crate::lfo::Lfo;
+    use crate::positions::{Depths, Hands, Way, Ways};
+    use crate::random::value;
+    use crate::time::{Instant, Quantum};
+    use crate::tuning::Tuning;
+    use crate::voice::span::{Shorter, Span, Twice};
+
+    /// Numbers drawn one after another.
+    struct Drawn(u64);
+
+    impl Drawn {
+        /// One of [0, 1).
+        fn unit(&mut self) -> f64 {
+            self.0 += 1;
+            crate::random::phase(value(0x6C61_7773, self.0))
+        }
+
+        /// One between two.
+        fn within(&mut self, low: f64, high: f64) -> f64 {
+            (high - low).mul_add(self.unit(), low)
+        }
+
+        /// One of so many.
+        fn of<T: Copy>(&mut self, these: &[T]) -> T {
+            let count = f64::from(u32::try_from(these.len()).expect("a few"));
+            let place = (self.unit() * count).floor();
+            let index = (0..these.len()).find(|&n| f64::from(u32::try_from(n).expect("a few")) >= place);
+            these[index.expect("one of them")]
+        }
+
+        /// A number that moves over a quantum from about one place of a scale to another, holds
+        /// still at one, or lies at one of its whole steps.
+        fn moving(&mut self, low: f64, high: f64) -> Moving {
+            let from = self.within(low, high);
+            let kind = self.unit();
+            let (from, to) = if kind < 0.2 {
+                (from.floor(), from.floor())
+            } else if kind < 0.35 {
+                (from, from)
+            } else if kind < 0.6 {
+                (from.floor(), self.within(low, high).floor())
+            } else {
+                (from, self.within(low, high))
+            };
+            let rate = if kind < 0.8 {
+                0.0
+            } else {
+                self.within(0.05, 0.5) * self.of(&[-1.0, 1.0])
+            };
+            Moving { from, to, rate }
+        }
+    }
+
+    /// A number that goes over a quantum from one value to another, in a line or as an
+    /// exponential.
+    #[derive(Debug, Clone, Copy)]
+    struct Moving {
+        from: f64,
+        to: f64,
+        rate: f64,
+    }
+
+    impl Moving {
+        /// One that holds still.
+        const fn still(value: f64) -> Self {
+            Self {
+                from: value,
+                to: value,
+                rate: 0.0,
+            }
+        }
+
+        /// The share of its way that it has gone at a place, and how steep that is there.
+        fn at(&self, place: f64) -> f64 {
+            if self.rate == 0.0 {
+                return (self.to - self.from).mul_add(place / Quantum::END, self.from);
+            }
+            let whole = keptone_math::exp2m1(self.rate * Quantum::END);
+            (self.to - self.from).mul_add(keptone_math::exp2m1(self.rate * place) / whole, self.from)
+        }
+
+        /// It over a stretch.
+        fn over(&self, span: &Span) -> Series {
+            if self.from.to_bits() == self.to.to_bits() {
+                return Series::still(self.from);
+            }
+            if self.rate == 0.0 {
+                return span.line((self.at(span.start), (self.to - self.from) / Quantum::END));
+            }
+            let scale = (self.to - self.from) / keptone_math::exp2m1(self.rate * Quantum::END);
+            let (middle, half) = (span.start + span.half(), span.half());
+            Series::power(scale * keptone_math::exp2(self.rate * middle), self.rate * half).raised(self.from - scale)
+        }
+
+        /// The most that it moves in a place's rounding.
+        fn slip(&self) -> f64 {
+            16.0 * (self.to - self.from).abs() * Quantum::GRAIN
+        }
+    }
+
+    /// Takes a law over a quantum from one stretch to the next, as a voice does, and holds it at
+    /// five places of each against itself at an instant, within a number of what its values come
+    /// to; gives the number of stretches and the worst error over that.
+    fn followed(
+        label: &str,
+        law: impl Fn(&Span) -> Result<Series, Shorter>,
+        there: impl Fn(f64) -> f64,
+        within: f64,
+    ) -> (u32, f64) {
+        let (mut start, mut count, mut worst) = (0.0, 0, 0.0_f64);
+        while start < Quantum::END {
+            let mut span = Span {
+                quantum: Quantum::of(0),
+                start,
+                end: Quantum::END,
+            };
+            let series = loop {
+                match law(&span) {
+                    // What a series leaves out has a voice take a stretch shorter.
+                    Ok(series) if series.rest() > within => span.end = Quantum::nearest(start + span.half()),
+                    Ok(series) => break series,
+                    Err(Shorter::To(end)) => span.end = end.at_least(start + Quantum::GRAIN),
+                    Err(Shorter::Half) => span.end = Quantum::nearest(start + span.half()),
+                    Err(Shorter::Never) => panic!("{label}: never"),
+                }
+            };
+            count += 1;
+            assert!(count < 5000, "{label}: no end");
+            // A jump's own place is taken to be on either side of it.
+            if span.end - span.start > 1e-6 {
+                for s in [-0.999, -0.5, 0.0, 0.5, 0.999] {
+                    let place = (1.0 + s) * span.half() + start;
+                    let error = (series.at(s) - there(place)).abs();
+                    assert!(
+                        error <= 2.0 * within,
+                        "{label}: {} against {} at {place} of {span:?}, {error:e} of {within:e}",
+                        series.at(s),
+                        there(place)
+                    );
+                    worst = worst.at_least(error / within);
+                }
+            }
+            start = span.end;
+        }
+        (count, worst)
+    }
+
+    /// Runs a law many times over what is drawn for it, asserts that it took more than so many
+    /// stretches, and prints how many and how near it came.
+    fn many(label: &str, least: u32, mut one: impl FnMut(&mut Drawn, u64) -> (u32, f64)) {
+        let (mut stretches, mut worst) = (0, 0.0_f64);
+        for n in 0..2000 {
+            let mut drawn = Drawn(n * 1_000_003);
+            let (count, error) = one(&mut drawn, n);
+            (stretches, worst) = (stretches + count, worst.at_least(error));
+        }
+        println!("{label}: {stretches} stretches, the worst {worst:.3} of its bound");
+        assert!(stretches > least, "{label}: hardly a corner");
+    }
+
+    /// 2⁻⁴⁸ of a size, some 32 roundings of it.
+    fn roundings(size: f64) -> f64 {
+        size * 16.0 * f64::EPSILON
+    }
+
+    #[test]
+    fn depths_and_bends_go_as_they_are_at_each_instant() {
+        many("depths", 40_000, |drawn, _| {
+            let value = drawn.moving(-20.0, 130.0);
+            let within = roundings(0.5) + 0.02 * value.slip();
+            let label = format!("the depth of {value:?}");
+            let on_scale = |span: &Span| Ok(depth(span, &value.over(span))?.on_scale);
+            let limited = |place| control::depth(value.at(place).clamp(0.0, 99.0));
+            let (_, first) = followed(&label, on_scale, limited, within);
+            let whole = |span: &Span| Ok(depth(span, &value.over(span))?.value());
+            let (count, second) = followed(&label, whole, |place| control::depth(value.at(place)), within);
+            (count, first.at_least(second))
+        });
+        many("bends", 8000, |drawn, _| {
+            let [position, range, step] =
+                [(-1.0, 1.0), (0.0, 12.0), (-1.0, 13.0)].map(|(low, high)| drawn.moving(low, high));
+            let within = roundings(2.0) + 40.0 * (position.slip() + range.slip() + step.slip());
+            followed(
+                &format!("the bend of {position:?}, {range:?} and {step:?}"),
+                |span| bend(span, &position.over(span), &range.over(span), &step.over(span)),
+                |place| control::bend(position.at(place), range.at(place), step.at(place)),
+                within,
+            )
+        });
+    }
+
+    /// One of the three things that the controllers give, at an instant and over a stretch.
+    type Goal = (&'static str, fn(&Depths) -> Limited, fn(&Given) -> &Twice);
+
+    #[test]
+    fn what_the_controllers_give_goes_as_it_is_at_each_instant() {
+        let goals: [Goal; 3] = [
+            ("the pitch's depth", |depths| depths.pitch, |given| &given.pitch),
+            ("the amplitude's", |depths| depths.amplitude, |given| &given.amplitude),
+            ("the EG bias", |depths| depths.bias, |given| &given.bias),
+        ];
+        for (label, there, given) in goals {
+            many(label, 3000, |drawn, _| {
+                let controllers = core::array::from_fn(|_| CompiledController {
+                    range: drawn.of(&[0.0, 40.0, 99.0, 99.0, 150.0, -20.0]),
+                    pitch: drawn.unit() < 0.5,
+                    amplitude: drawn.unit() < 0.5,
+                    eg_bias: drawn.unit() < 0.7,
+                });
+                let function = CompiledFunction {
+                    mono: false,
+                    bend_range: 0.0,
+                    bend_step: 0.0,
+                    follow: false,
+                    glissando: false,
+                    portamento_speed: None,
+                    controllers,
+                };
+                // Positions on their way through the whole quantum, the part's and the note's own.
+                let mut way = |low: f64, high: f64| {
+                    let mut way = Way::still(drawn.within(low, high));
+                    way.turn(Instant::at(0), drawn.within(low, high), 20.0);
+                    way
+                };
+                let part: [Way; 4] = core::array::from_fn(|_| way(-0.2, 1.4));
+                let own: [Way; 4] = core::array::from_fn(|n| if n < 2 { Way::still(0.0) } else { way(-0.5, 0.5) });
+                let rest = Way::still(0.0);
+                let hands = Hands {
+                    function: &function,
+                    ways: Ways {
+                        part: &part,
+                        own: &own,
+                        bend: &rest,
+                        per_note: &rest,
+                        moving: true,
+                    },
+                    length: 20.0,
+                };
+                let ranges = controllers.map(|controller| Series::still(controller.range));
+                let over = |span: &Span| Given::over(span, &hands, &ranges);
+                let at = |place| hands.at(Quantum::of(0).at(place)).0;
+                let whole = |span: &Span| Ok(given(&over(span)?).value());
+                let within = roundings(16.0);
+                let (count, first) = followed(label, whole, |place| there(&at(place)).value, within);
+                let on_scale = |span: &Span| Ok(given(&over(span)?).on_scale);
+                let (_, second) = followed(label, on_scale, |place| there(&at(place)).on_scale, within);
+                (count, first.at_least(second))
+            });
+        }
+    }
+
+    #[test]
+    fn a_key_goes_through_its_tuning_as_it_is_at_each_instant() {
+        let scale = parse_scl(b"five\n 5\n 200.\n 4/3\n 702.5\n 1000.\n 2/1\n").expect("a scale");
+        let tuning = Tuning::scala(Some(&scale), Some(&Mapping::linear()), 440.0);
+        many("keys", 40_000, |drawn, _| {
+            let key = drawn.moving(-20.0, 150.0);
+            let within = roundings(40.0) + key.slip();
+            let law = |span: &Span| tuned(span, &tuning, &key.over(span));
+            followed(&format!("{key:?}"), law, |place| tuning.pitch(key.at(place)), within)
+        });
+    }
+
+    #[test]
+    fn a_glide_goes_as_its_law_has_it() {
+        for (n, offset) in [0.0, 2.5, -0.125].into_iter().enumerate() {
+            let there = |place: f64| {
+                let away = f64::abs(offset) + 0.25;
+                f64::copysign(
+                    away * keptone_math::exp2(-0.01 * place * core::f64::consts::LOG2_E) - 0.25,
+                    offset,
+                )
+            };
+            let law = |span: &Span| Ok(glide(span, (there(span.start) * f64::from(offset != 0.0), 0.25, 0.01)));
+            let expected = |place| if offset == 0.0 { 0.0 } else { there(place) };
+            let (count, _) = followed(&format!("glide {n}"), law, expected, roundings(4.0));
+            assert_eq!(count, 1);
+        }
+    }
+
+    #[test]
+    fn a_wave_and_its_fade_go_as_they_are_at_each_instant() {
+        const WAVES: [Wave; 6] = [
+            Wave::Triangle,
+            Wave::SawDown,
+            Wave::SawUp,
+            Wave::Square,
+            Wave::Sine,
+            Wave::SampleAndHold,
+        ];
+        many("waves", 12_000, |drawn, n| {
+            // From a cycle in some thousand samples to some in a sample.
+            let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 2.0));
+            let mut lfo = Lfo::new(Instant::at(0), drawn.within(0.0, 99.0), rate, n, 0);
+            lfo.key_on(Instant::at(0), drawn.unit() < 0.5, drawn.within(-5.0, 60.0), rate);
+            let shape = drawn.of(&WAVES);
+            let within = roundings(4.0) + 64.0 * lfo.step() * (Quantum::GRAIN + f64::EPSILON * Quantum::END);
+            let at = |place| Quantum::of(0).at(place);
+            let label = format!("{shape:?} of {lfo:?}");
+            followed(
+                &label,
+                |span| wave(span, &lfo, shape),
+                |place| lfo.wave(at(place), shape),
+                within,
+            )
+        });
+        // The fade's corners are known beforehand, where a voice ends a stretch.
+        for n in 0..500_u64 {
+            let mut drawn = Drawn(n * 1_000_003);
+            let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 0.0));
+            let mut lfo = Lfo::new(Instant::at(0), 30.0, rate, 1, 0);
+            lfo.key_on(Instant::at(0), true, drawn.within(-5.0, 99.0), rate);
+            let mut start = 0.0_f64;
+            while start < Quantum::END {
+                let quantum = Quantum::of(0);
+                let fading = lfo.fading(quantum.at(start));
+                let corners = [fading.rise, fading.full].into_iter().flatten();
+                let end = corners
+                    .map(|samples| Quantum::nearest(start + samples))
+                    .filter(|&place| place > start)
+                    .fold(Quantum::END, f64::at_most);
+                let span = Span { quantum, start, end };
+                let series = fade(&span, &fading);
+                for s in [-1.0_f64, 0.0, 1.0] {
+                    let there = lfo.fade(quantum.at((1.0 + s).mul_add(span.half(), start)));
+                    assert!(
+                        (series.at(s) - there).abs() <= 1e-9,
+                        "{n}: {} against {there} at {s} of {span:?}",
+                        series.at(s)
+                    );
+                }
+                start = end;
+            }
+        }
+    }
+
+    #[test]
+    fn rates_and_speeds_go_as_they_are_at_each_instant() {
+        many("rates", 80_000, |drawn, _| {
+            let of = |drawn: &mut Drawn| {
+                [(-10.0, 120.0), (-2.0, 9.0), (0.0, 127.0)].map(|(low, high)| drawn.moving(low, high))
+            };
+            let [r, scaling, key] = of(drawn);
+            let label = format!("the rate of {r:?}, {scaling:?} and {key:?}");
+            let law = |span: &Span| rate(span, &r.over(span), &scaling.over(span), &key.over(span));
+            let there = |place| eg::rate(r.at(place), scaling.at(place), key.at(place));
+            let within = roundings(16.0) + 40.0 * (r.slip() + scaling.slip() + key.slip());
+            followed(&label, law, there, within)
+        });
+        for (law, least) in [(RateLaw::Dx7, 8000), (RateLaw::Exponential, 2000)] {
+            many(&format!("speeds, {law:?}"), least, |drawn, _| {
+                let q = drawn.moving(-20.0, 80.0);
+                let most = eg::speed(q.from.at_least(q.to), 49_096.0, law);
+                let within = roundings(32.0 * most) + most * q.slip();
+                let label = format!("the speed of {q:?}");
+                let along = |span: &Span| speed(span, &q.over(span), (49_096.0, law));
+                followed(&label, along, |place| eg::speed(q.at(place), 49_096.0, law), within)
+            });
+        }
+    }
+
+    #[test]
+    fn an_offset_goes_as_it_is_at_each_instant() {
+        const CURVES: [Curve; 4] = [
+            Curve::NegativeLinear,
+            Curve::NegativeExponential,
+            Curve::PositiveExponential,
+            Curve::PositiveLinear,
+        ];
+        let mut kinds = [0_u32; 3];
+        many("offsets", 100_000, |drawn, _| {
+            let of = |drawn: &mut Drawn, low, high| drawn.moving(low, high);
+            let (output, point) = (of(drawn, -10.0, 110.0), of(drawn, -5.0, 105.0));
+            let (left, right) = (of(drawn, -10.0, 120.0), of(drawn, -10.0, 120.0));
+            let (sensitivity, key) = (of(drawn, -1.0, 9.0), of(drawn, 0.0, 127.0));
+            let curves = [drawn.of(&CURVES), drawn.of(&CURVES)];
+            let velocity = drawn.within(1.0, 127.0).floor();
+            let label =
+                format!("{output:?} {point:?} {curves:?} {left:?} {right:?} {sensitivity:?} {key:?} {velocity}");
+            // The offset's gain, as a voice takes it, 0 where it is silent.
+            let there = |place: f64| {
+                let side = |curve, depth: &Moving| Side {
+                    curve,
+                    depth: depth.at(place),
+                };
+                let sides = [side(curves[0], &left), side(curves[1], &right)];
+                let distance = level::distance(key.at(place), point.at(place));
+                let scaling = level::keyboard_scaling(distance, sides[0], sides[1]);
+                let offset = level::offset(output.at(place), scaling, sensitivity.at(place), velocity);
+                offset.map_or(0.0, |offset| keptone_math::exp2(offset / 256.0 - 14.0))
+            };
+            let law = |span: &Span| {
+                let law = Offset {
+                    output_level: output.over(span),
+                    break_point: point.over(span),
+                    sides: [(curves[0], left.over(span)), (curves[1], right.over(span))],
+                    sensitivity: sensitivity.over(span),
+                    velocity,
+                };
+                let Some((steps, factor)) = law.along(&key.over(span), span)? else {
+                    return Ok(Series::ZERO);
+                };
+                let gain = steps.scaled(1.0 / 256.0).raised(-14.0).exp2();
+                Ok(factor.map_or(gain, |factor| gain.times(&factor)))
+            };
+            let largest = (0..=64).fold(1e-3, |most: f64, n| most.at_least(there(f64::from(n) / 4.0)));
+            kinds[usize::from(there(8.0) > 0.0) + usize::from(there(8.0) > 1.0)] += 1;
+            let moves = [output, point, left, right, sensitivity, key]
+                .iter()
+                .fold(0.0, |sum, x| sum + x.slip());
+            followed(&label, law, there, roundings(32.0 * largest) + 64.0 * largest * moves)
+        });
+        println!("silent, soft and loud: {kinds:?}");
+        assert!(kinds.iter().all(|&kind| kind > 50), "{kinds:?}");
+    }
+
+    /// An operator so far beyond its scale that it is faint where the instrument's own offset is
+    /// at its limit, 4240 (MATH §0.7): OL below 0, which the scaling of a far key brings up to
+    /// between 0 and 1, and the velocity's whole share.
+    #[test]
+    fn a_faint_operator_s_offset_is_held_at_the_instrument_s_limit() {
+        let far = Moving::still(127.0);
+        let output = Moving {
+            from: -25.41,
+            to: -25.25,
+            rate: 0.0,
+        };
+        let side = Side {
+            curve: Curve::PositiveLinear,
+            depth: 99.0,
+        };
+        let there = |place: f64| {
+            let scaling = level::keyboard_scaling(level::distance(127.0, 0.0), side, side);
+            let offset = level::offset(output.at(place), scaling, 7.0, 127.0);
+            offset.map_or(0.0, |offset| keptone_math::exp2(offset / 256.0 - 14.0))
+        };
+        let limited = core::cell::Cell::new(false);
+        let law = |span: &Span| {
+            let still = Series::still;
+            let law = Offset {
+                output_level: output.over(span),
+                break_point: still(0.0),
+                sides: [(side.curve, still(side.depth)); 2],
+                sensitivity: still(7.0),
+                velocity: 127.0,
+            };
+            let Some((steps, factor)) = law.along(&far.over(span), span)? else {
+                return Ok(Series::ZERO);
+            };
+            // The velocity's share and 32 for the level of 1, less what lies above 4240.
+            let unlimited = 32.0 + level::velocity_offset(7.0, 127.0);
+            limited.set(limited.get() || (factor.is_some() && steps.middle() < unlimited));
+            let gain = steps.scaled(1.0 / 256.0).raised(-14.0).exp2();
+            Ok(factor.map_or(gain, |factor| gain.times(&factor)))
+        };
+        let (count, _) = followed("a faint operator", law, there, roundings(1.0));
+        assert!(count >= 2 && limited.get(), "{count} stretches");
+    }
+}

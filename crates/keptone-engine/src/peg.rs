@@ -268,14 +268,6 @@ impl PitchEnvelope {
         self.piece.start.after(distance / self.piece.step)
     }
 
-    /// Whether its level moves just after an instant: its slope is not 0, and it reaches its
-    /// target later, or so late that no instant counts the samples up to there, where
-    /// [`PitchEnvelope::corner`] gives none.
-    #[must_use]
-    pub fn moves(&self, at: Instant) -> bool {
-        self.slope() != 0.0 && self.corner().is_none_or(|corner| corner > at)
-    }
-
     /// Ends its segment at [`PitchEnvelope::end`] and starts what follows there:
     /// after segment 0 or 1 the next, from the target reached; after segment 2
     /// the hold at L3, and after segment 3 the rest at L4. Nothing where it

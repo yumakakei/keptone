@@ -13,7 +13,7 @@
 //! and the EG bias, each in the two evaluations of MATH §0.7, so that what a
 //! parameter beyond its scale adds passes the instrument's limits; the LFO's
 //! pitch; the part of its amplitude that an operator keeps and the level by
-//! which that lowers it, as a value and as a jet in time; and the bend from a
+//! which that lowers it; and the bend from a
 //! value of its message, its range and its step. Each is a function of its
 //! inputs at an instant, which a voice evaluates wherever it needs it (MATH
 //! §0.3).
@@ -21,8 +21,7 @@
 //! Each function documents its error against the law's exact value at its
 //! binary64 inputs, relatively or in the magnitudes of its values; where a
 //! value is subnormal, each rounding adds up to 2⁻¹⁰⁷⁵ more. tests/control.rs
-//! measures each against exact values (`scripts/control_references.py`,
-//! `scripts/lowering_references.py`).
+//! measures each against exact values (`scripts/control_references.py`).
 
 use keptone_math::eft::two_product;
 use keptone_math::{MinMax, log2};
@@ -98,18 +97,6 @@ impl Limited {
             value: passed(on_scale, self),
             on_scale,
         }
-    }
-}
-
-impl Limited {
-    /// The slope of the first evaluation past a limit or before it, of the two
-    /// evaluations' slopes at the limit's input: before it the first's own, and past it
-    /// that of the bound with what the two differ by (MATH §0.7).
-    ///
-    /// Past it the difference and the sum round within u of themselves each.
-    #[must_use]
-    pub fn slope(self, bound: f64, past: bool) -> f64 {
-        if past { passed(bound, self) } else { self.value }
     }
 }
 

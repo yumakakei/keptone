@@ -20,8 +20,6 @@
 //! tests/level.rs measures each against exact values
 //! (`scripts/level_references.py`).
 
-use core::f64::consts::LOG2_E;
-
 use keptone_math::{MinMax, exp2, lanes, log2};
 use keptone_model::voice::Curve;
 
@@ -59,7 +57,7 @@ pub fn curve(level: f64) -> f64 {
 /// G(x) of MATH §3.2 at a whole key x, ⌊(x − 1)/3⌋. Exact where |x| < 2⁵³:
 /// x − 1 is exact, and (x − 1)/3, which lies 1/3 from an integer at least
 /// where it is not one, rounds within u of itself and so never across one.
-fn group_at(key: f64) -> f64 {
+pub(crate) fn group_at(key: f64) -> f64 {
     ((key - 1.0) / 3.0).floor()
 }
 
@@ -152,7 +150,7 @@ pub struct Scaling {
 /// ⌊C·⌊165D/64⌋/256⌋ of MATH §3.2 at a whole depth D for a curve's value C: the
 /// scaling before its bound, the depth scaled as the LFO's depths are
 /// \[AJXS-ROM `PATCH_ACTIVATE_SCALE_VALUE`\].
-fn unbounded(curve_value: f64, depth: f64) -> f64 {
+pub(crate) fn unbounded(curve_value: f64, depth: f64) -> f64 {
     let scaled_depth = scale_value(depth);
     (finite(curve_value * scaled_depth) / 256.0).floor()
 }
@@ -284,10 +282,8 @@ pub const HIGHEST_OFFSET: f64 = 4240.0;
 /// scaling, as MATH §0.7 evaluates it twice.
 #[derive(Debug, Clone, Copy)]
 struct Lambda {
-    /// The second evaluation before its limits, y₂ = s(OL₂) + σ₂, the output
-    /// level and the depths beyond their scales taken at their nearer ends.
-    unlimited: f64,
-    /// The second evaluation, the instrument's, λ₂ = clamp(y₂, 0, 127).
+    /// The second evaluation, the instrument's, λ₂ = clamp(y₂, 0, 127) of y₂ = s(OL₂) + σ₂,
+    /// the output level and the depths beyond their scales taken at their nearer ends.
     on_scale: f64,
     /// λ, in which what lies beyond the scales passes the limits: λ₂ + (y − y₂)
     /// with y = s(OL) + σ.
@@ -301,7 +297,6 @@ impl Lambda {
         let on_scale = unlimited.clamp(0.0, 127.0);
         let level = finite(curve(output_level) + scaling.value);
         Self {
-            unlimited,
             on_scale,
             value: finite(on_scale + finite(level - unlimited)),
         }
@@ -339,7 +334,6 @@ pub fn offset(output_level: f64, scaling: Scaling, sensitivity: f64, velocity: f
     let Lambda {
         on_scale: lambda_on_scale,
         value: lambda,
-        ..
     } = Lambda::new(output_level, scaling);
     if lambda <= 0.0 {
         return None;
@@ -356,313 +350,6 @@ pub fn offset(output_level: f64, scaling: Scaling, sensitivity: f64, velocity: f
     } else {
         256.0_f64.mul_add(log2(lambda), finite(32.0 + velocity) + taken)
     })
-}
-
-/// 256/ln 2, the steps of level of e, by which the logarithm of λ below 1 moves
-/// the offset (MATH §3.2), within u of itself.
-const STEPS_OF_E: f64 = 256.0 * LOG2_E;
-
-/// The keys from a break point's place on the keyboard, BP + 20, beyond which an
-/// operator's offset holds still whatever its key: 34 groups of three, at whose
-/// distance, 32 at the least, both curves have reached 255 ([`scaling_curve`]).
-const FARTHEST: f64 = 102.0;
-
-/// How an operator's offset O moves in the key of its level's scaling on the keys
-/// between two corners of its law (MATH §3.2, §11.3, [`OffsetLaw::grade`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Grade {
-    /// Silence, λ at or below 0.
-    Silent,
-    /// A line, at a slope in steps a key.
-    Line(f64),
-    /// A logarithm, where λ lies between 0 and 1.
-    Faint(Faint),
-}
-
-/// An operator's offset on keys on which λ lies between 0 and 1 (MATH §3.2): λ
-/// and O₁, O without the logarithm of λ, each a line in the key, by their values
-/// at one key and their slopes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Faint {
-    /// The key.
-    key: f64,
-    /// λ there, 0 or more.
-    level: f64,
-    /// λ's slope, a key.
-    rise: f64,
-    /// O₁ there.
-    offset: f64,
-    /// O₁'s slope, in steps a key, 0 but where the instrument's O holds at 4240.
-    slope: f64,
-}
-
-impl Faint {
-    /// λ and O₁ at a key, on their lines.
-    #[must_use]
-    pub fn at(&self, key: f64) -> (f64, f64) {
-        let away = finite(key - self.key);
-        (
-            finite(self.rise.mul_add(away, self.level)),
-            finite(self.slope.mul_add(away, self.offset)),
-        )
-    }
-
-    /// Their slopes, a key.
-    #[must_use]
-    pub const fn slopes(&self) -> (f64, f64) {
-        (self.rise, self.slope)
-    }
-}
-
-impl Grade {
-    /// O's slope and its curvature in the key at a key, none where it is silent
-    /// there: a line's slope and 0; and 256Λₖ/(Λ ln 2), with O₁'s slope beside
-    /// it, and −256(Λₖ/Λ)²/ln 2 of a logarithm, Λ and Λₖ λ there and its slope.
-    #[must_use]
-    pub fn slopes(&self, key: f64) -> Option<(f64, f64)> {
-        match self {
-            Self::Silent => None,
-            Self::Line(slope) => Some((*slope, 0.0)),
-            Self::Faint(faint) => {
-                let (level, _) = faint.at(key);
-                if level <= 0.0 {
-                    return None;
-                }
-                let share = finite(faint.rise / level);
-                let slope = finite(STEPS_OF_E * share);
-                Some((finite(slope + faint.slope), -finite(slope * share)))
-            }
-        }
-    }
-
-    /// Whether O moves in the key on its keys.
-    #[must_use]
-    pub fn moves(&self) -> bool {
-        match self {
-            Self::Silent => false,
-            Self::Line(slope) => *slope != 0.0,
-            Self::Faint(faint) => faint.rise != 0.0 || faint.slope != 0.0,
-        }
-    }
-}
-
-/// An operator's offset O as a function of the key of its level's scaling
-/// (MATH §2.6, §3.2): its parameters, and the key's velocity. The group of the
-/// key rises by 1 from each key 3j to the next and holds still elsewhere
-/// ([`group`]), ±c is linear between whole distances, and λ and O hold at their
-/// limits, so that O is a broken line in the key, but where λ lies between 0
-/// and 1, where it is a logarithm down to silence.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OffsetLaw {
-    /// The output level OL.
-    pub output_level: f64,
-    /// The break point BP.
-    pub break_point: f64,
-    /// The left side of its keyboard level scaling.
-    pub left: Side,
-    /// The right side.
-    pub right: Side,
-    /// The velocity sensitivity KVS.
-    pub sensitivity: f64,
-    /// The key's velocity.
-    pub velocity: f64,
-}
-
-impl OffsetLaw {
-    /// O at a key, none where the operator is silent ([`distance`],
-    /// [`keyboard_scaling`], [`offset`]).
-    #[must_use]
-    pub fn at(&self, key: f64) -> Option<f64> {
-        let scaling = keyboard_scaling(distance(key, self.break_point), self.left, self.right);
-        offset(self.output_level, scaling, self.sensitivity, self.velocity)
-    }
-
-    /// O's slope and its curvature in the key at a key, on the side above it or
-    /// below it, none where the operator is silent there: with Λ = λ of MATH
-    /// §3.2, whose slope Λₖ is ±c's between the whole distances about the side
-    /// where the group rises there, 0 where it does not and what lies beyond the
-    /// scales alone where the instrument's λ holds at a limit on the side
-    /// (§0.7), 32Λₖ and 0 where Λ is 1 or more, and 256Λₖ/(Λ ln 2) and
-    /// −256(Λₖ/Λ)²/ln 2 below; less 32 times the instrument's Λₖ where its O
-    /// holds at 4240 on the side.
-    ///
-    /// Λₖ is the difference of ±c at two whole distances, exact on the scales
-    /// ([`keyboard_scaling`]) and within 2uM elsewhere, M the larger in
-    /// magnitude, beside the floors' errors; 32Λₖ is then exact, and below 1 the
-    /// quotient, the constant and the products round within 4u of the slope and
-    /// 6u of the curvature, beside ε(Λ)/Λ and twice that ([`offset`]). A key
-    /// that lies at a corner of the law is told from one beside it as binary64
-    /// has it: a whole key exactly, and a key at which the distance is whole or
-    /// a limit is met within the errors of the distance and of Λ.
-    #[must_use]
-    pub fn slopes(&self, key: f64, above: bool) -> Option<(f64, f64)> {
-        self.grade_at(key, above).slopes(key)
-    }
-
-    /// Its law on the keys beside a key, above it or below it, up to the law's
-    /// next corner there, by whose slopes [`OffsetLaw::slopes`] gives the key's.
-    fn grade_at(&self, key: f64, above: bool) -> Grade {
-        // The whole number at or below a number on the side.
-        let below = |x: f64| {
-            let whole = x.floor();
-            if !above && x - whole <= 0.0 { whole - 1.0 } else { whole }
-        };
-        let distance = distance(key, self.break_point);
-        let lambda = Lambda::new(self.output_level, keyboard_scaling(distance, self.left, self.right));
-        if lambda.value < 0.0 {
-            return Grade::Silent;
-        }
-        let whole = below(key);
-        let rise = if group_at(whole + 1.0) > group_at(whole) {
-            let step = below(distance);
-            let [low, high] = [step, step + 1.0].map(|step| signed_scaling(step, self.left, self.right));
-            Scaling {
-                value: finite(high.value - low.value),
-                on_scale: high.on_scale - low.on_scale,
-            }
-        } else {
-            Scaling {
-                value: 0.0,
-                on_scale: 0.0,
-            }
-        };
-        // Whether a number that rises so moves off a limit or lies off it on the
-        // side, the limit below it or above it.
-        let off = |distance: f64, rise: f64| {
-            let toward = if above { rise } else { -rise };
-            distance > 0.0 || (distance == 0.0 && toward > 0.0)
-        };
-        let moves = off(lambda.unlimited, rise.on_scale) && off(127.0 - lambda.unlimited, -rise.on_scale);
-        let on_scale = if moves { rise.on_scale } else { 0.0 };
-        let slope = finite(on_scale + finite(rise.value - rise.on_scale));
-        // At 0 it sounds on a side toward which λ rises.
-        if !off(lambda.value, slope) {
-            return Grade::Silent;
-        }
-        let velocity = velocity_offset(self.sensitivity.clamp(0.0, 7.0), self.velocity);
-        let highest = HIGHEST_OFFSET - 32.0_f64.mul_add(lambda.on_scale, velocity);
-        // The instrument's O below its limit on the side, or moving along it.
-        let taken = if highest > 0.0 || off(highest, -on_scale) || on_scale == 0.0 {
-            0.0
-        } else {
-            -32.0 * on_scale
-        };
-        if lambda.value > 1.0 || off(lambda.value - 1.0, slope) || (lambda.value - 1.0 == 0.0 && slope == 0.0) {
-            return Grade::Line(finite(finite(32.0 * slope) + taken));
-        }
-        Grade::Faint(Faint {
-            key,
-            level: lambda.value,
-            rise: slope,
-            offset: finite(32.0 + velocity_offset(self.sensitivity, self.velocity)) + highest.at_most(0.0),
-            slope: taken,
-        })
-    }
-
-    /// Its law on the keys between two, between which it has no corner
-    /// ([`OffsetLaw::corner`]), as the key midway between them has it; or, where
-    /// the two are one, on those beside it, above it or below it.
-    #[must_use]
-    pub fn grade(&self, from: f64, to: f64, above: bool) -> Grade {
-        self.grade_at(f64::midpoint(from, to), above)
-    }
-
-    /// Whether O holds still in the key: where neither side of its keyboard
-    /// level scaling has a depth, whose ±c is then 0 at every distance.
-    #[must_use]
-    pub fn holds(&self) -> bool {
-        self.left.depth == 0.0 && self.right.depth == 0.0
-    }
-
-    /// The first key strictly beyond one toward another, and strictly before it,
-    /// at which its law has a corner (MATH §3.2, §11.3), O's slope in the key
-    /// changing there: a whole key at which the group starts or ends its rise,
-    /// where the slopes on either side differ, and on the keys of a rise the one
-    /// at which the distance is whole, those at which a limit is met, the
-    /// instrument's λ at 0 or 127 or its O at 4240 (MATH §0.7), and those at
-    /// which λ is 1, where its logarithm starts, or 0, where the operator falls
-    /// silent. None where there is none, and none more than 34 groups of three keys
-    /// from the break point's place, where O holds still.
-    ///
-    /// On the keys of a rise between two whole distances both evaluations of λ
-    /// before its limits are lines, and λ is one between two of their limits, so
-    /// that a corner there is where the line through the values at two keys meets
-    /// a number: within ε/|Λₖ| keys and a few u|k|, ε the errors of the values.
-    #[must_use]
-    pub fn corner(&self, from: f64, to: f64) -> Option<f64> {
-        let up = to > from;
-        let centre = self.break_point + 20.0;
-        let (mut start, last) = if up {
-            (from.at_least(centre - FARTHEST), to.at_most(centre + FARTHEST))
-        } else {
-            (from.at_most(centre + FARTHEST), to.at_least(centre - FARTHEST))
-        };
-        while (up && start < last) || (!up && start > last) {
-            let whole = if up { start.floor() + 1.0 } else { start.ceil() - 1.0 };
-            let stop = if up { whole.at_most(last) } else { whole.at_least(last) };
-            if let Some(key) = self.met(start, stop) {
-                return Some(key);
-            }
-            let ends = (up && whole >= last) || (!up && whole <= last);
-            // Beyond 2⁵³ the next whole key is this one.
-            if ends || (up && whole <= start) || (!up && whole >= start) {
-                return None;
-            }
-            let rises = |key: f64| group_at(key + 1.0) > group_at(key);
-            if (rises(whole - 1.0) || rises(whole)) && self.grade_at(whole, false) != self.grade_at(whole, true) {
-                return Some(whole);
-            }
-            start = whole;
-        }
-        None
-    }
-
-    /// The corner of its law strictly between two keys between which no whole key
-    /// lies, the nearest to the first, as [`OffsetLaw::corner`] finds it.
-    fn met(&self, start: f64, stop: f64) -> Option<f64> {
-        let whole = f64::midpoint(start, stop).floor();
-        if group_at(whole + 1.0) <= group_at(whole) {
-            return None;
-        }
-        let between = |key: f64, stop: f64| (key > start && key < stop) || (key < start && key > stop);
-        let at = |key: f64| {
-            let scaling = keyboard_scaling(distance(key, self.break_point), self.left, self.right);
-            Lambda::new(self.output_level, scaling)
-        };
-        let one = at(start);
-        // The nearest key at which the line through a number's values at the two
-        // keys meets one of some levels, on either side of which they lie. One at
-        // which the number is still what it is at the first key lies within its
-        // roundings of that key, and is taken as that key: from it on the next would
-        // lie as near again, and a search from each to the next would not end.
-        let nearest = |number: fn(&Lambda) -> f64, other: &Lambda, stop: f64, levels: &[f64]| {
-            let (one, other) = (number(&one), number(other));
-            levels.iter().fold(None, |found: Option<f64>, level| {
-                let (first, last) = (finite(one - level), finite(other - level));
-                if (first >= 0.0) == (last >= 0.0) {
-                    return found;
-                }
-                let key = start + (stop - start) * (first / finite(first - last));
-                let beyond = between(key, found.unwrap_or(stop)) && number(&at(key)).to_bits() != one.to_bits();
-                if beyond { Some(key) } else { found }
-            })
-        };
-        let (mut found, mut stop) = (None, stop);
-        // The key at which the distance, which rises by 1 from one whole key to
-        // the next, is whole.
-        let first = distance(whole, self.break_point);
-        let met = whole + (finite(first.floor() + 1.0) - first);
-        if between(met, stop) {
-            (found, stop) = (Some(met), met);
-        }
-        let mut other = at(stop);
-        let velocity = velocity_offset(self.sensitivity.clamp(0.0, 7.0), self.velocity);
-        let ceiling = (finite(HIGHEST_OFFSET - velocity) / 32.0).at_most(127.0);
-        if let Some(key) = nearest(|lambda| lambda.unlimited, &other, stop, &[0.0, ceiling, 127.0]) {
-            (found, stop, other) = (Some(key), key, at(key));
-        }
-        nearest(|lambda| lambda.value, &other, stop, &[1.0, 0.0]).or(found)
-    }
 }
 
 /// E(L) of MATH §3.3 at a step: 64⌊s(L)/2⌋, the firmware's level for the EGS

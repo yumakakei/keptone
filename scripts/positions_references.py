@@ -17,10 +17,10 @@ four, of the bend and of the per-note pitch (docs/MATH.md §7.1): each a straigh
 value to another over so many samples from a sample on. At drawn instants it computes with
 fractions, at the binary64 inputs, what the positions give there, each sum of a part's
 position and its note's at most 1: the depths of the controllers assigned to the pitch and to
-the amplitude and the EG bias, in the two evaluations of MATH §0.7; and the slide, how far the
-bend of §2.4 and the per-note pitch lie from where they go, in octaves. Beside each value it
+the amplitude and the EG bias, in the two evaluations of MATH §0.7; and the keys that the
+bend of §2.4 and the per-note pitch add to the note. Beside each value it
 writes the bound of keptone-engine's error, followed from those that `Way::at` and
-`keptone_engine::control` document, first order in u = 2^-53: NaN for the slide where the
+`keptone_engine::control` document, first order in u = 2^-53: NaN for the keys where the
 bend's position lies within its error of a step.
 
 Its inputs are drawn from SplitMix64 with a fixed seed. It writes
@@ -55,7 +55,7 @@ HEADER = """\
 #     amplitude and the EG bias) RANGE STEP G, then s x0 x1 for each way: the part's four, the
 #     note's four, the bend's and the per-note pitch's
 #   at n eta, then the pitch's depth, the amplitude's and the bias, each in its two evaluations,
-#     and the slide, each value as a double-double and its bound
+#     and the keys, each value as a double-double and its bound
 """
 
 
@@ -164,26 +164,22 @@ def bent(x: Fraction, range_: float, step: float) -> Fraction:
     return below + part * (control.bend_at(x, Fraction(range_), whole + 1) - below)
 
 
-def slide(scenario: Scenario, instant: Fraction) -> tuple[Fraction, mpmath.mpf]:
-    """The slide in octaves and its bound, NaN within the position's error of a step."""
+def added(scenario: Scenario, instant: Fraction) -> tuple[Fraction, mpmath.mpf]:
+    """The keys that the bend and the per-note pitch add and their bound, NaN within the position's error of a step."""
     u = control.ulps()
     bend, keys = scenario.ways[8:]
     range_, step = scenario.bend_range, scenario.bend_step
     (x, x_error), (n, n_error) = bend.at(instant, scenario.length), keys.at(instant, scenario.length)
-    here, there = bent(x, range_, step), bent(Fraction(bend.after), range_, step)
-    moved_keys = n - Fraction(keys.after)
-    value = (here - there + moved_keys) / 12
+    here = bent(x, range_, step)
+    value = here + n
     if step != 0 and x_error:
         for most in {12 // max(math.floor(step), 1), 12 // (max(math.floor(step), 0) + 1)}:
             place = abs(control.exact(x)) * (most + mpmath.mpf(1) / 2)
             if abs(place - mpmath.nint(place)) <= 4 * (x_error * (most + 1) + u * (place + 1)):
                 return value, mpmath.nan
     linear = max(1 - step, 0.0) * range_
-    exact = control.exact
-    errors = [control.bend(float(x), range_, step)[1], control.bend(bend.after, range_, step)[1]]
-    error = sum(errors, mpmath.mpf(0)) + abs(mpmath.mpf(linear)) * x_error + n_error
-    error += u * (abs(exact(here - there)) + abs(exact(moved_keys)) + 2 * abs(exact(12 * value)))
-    return value, error / 12
+    error = control.bend(float(x), range_, step)[1] + abs(mpmath.mpf(linear)) * x_error + n_error
+    return value, error + u * abs(control.exact(value))
 
 
 def draw_way(randoms: Iterator[int], low: float, high: float) -> Way:
@@ -227,7 +223,7 @@ def main() -> None:
             fraction = control.pick(randoms, [lambda: 0.0, lambda: uniform(randoms, 0.0, 1.0)])
             instant = sample + Fraction(fraction)
             numbers = [float(sample), fraction]
-            for value, bound in [*depths(scenario, instant), slide(scenario, instant)]:
+            for value, bound in [*depths(scenario, instant), added(scenario, instant)]:
                 error = [math.nan] if mpmath.isnan(bound) else control.errors(bound)
                 numbers += [*control.double_double(value), *error]
             out.append(control.words("at", numbers))

@@ -286,20 +286,19 @@ fn a_pitch_envelope_moves_until_it_is_at_its_target() {
             levels: [target, 50.0, 50.0, 50.0],
         };
         let mut envelope = PitchEnvelope::new(&parameters, Instant::at(0));
-        assert!(!envelope.moves(start), "at rest");
+        assert_eq!((envelope.slope(), envelope.corner()), (0.0, None), "at rest");
         envelope.key_on(start, &parameters, 48_000.0);
         envelope
     };
     let envelope = begun(60.0, 80.0);
-    let end = envelope.end().expect("it arrives");
-    assert!(envelope.moves(start) && envelope.moves(Instant::at(end.sample())));
-    assert!(!envelope.moves(end) && !envelope.moves(Instant::at(end.sample() + 1)));
+    assert!(envelope.slope() > 0.0 && envelope.end().is_some_and(|end| end > start));
+    assert_eq!(envelope.corner(), envelope.end());
     for (target, sign) in [(1e300, 1.0), (-1e300, -1.0), (f64::MAX, 1.0)] {
         let envelope = begun(60.0, target);
         assert_eq!((envelope.end(), envelope.corner()), (None, None));
+        assert!(envelope.slope() * sign > 0.0, "toward {target}");
         for sample in [100, 101, 5000, 1 << 40] {
             let at = Instant::at(sample);
-            assert!(envelope.moves(at), "toward {target}, {at:?}");
             let level = sign * speed(60.0) / 48_000.0 * whole(sample - 100);
             assert!(
                 (envelope.level(at) - level).abs() <= 8.0 * U * level.abs(),
@@ -308,6 +307,6 @@ fn a_pitch_envelope_moves_until_it_is_at_its_target() {
             );
         }
     }
-    assert!(!begun(-1e9, 80.0).moves(start), "no speed");
-    assert!(!begun(60.0, 50.0).moves(start), "at its target");
+    assert_eq!(begun(-1e9, 80.0).slope(), 0.0, "no speed");
+    assert_eq!(begun(60.0, 50.0).slope(), 0.0, "at its target");
 }

@@ -14,9 +14,7 @@ Computes the exact values of the laws of docs/MATH.md §3 at binary64 inputs:
 the level curve s(L); the operator's offset of §3.2, from the groups of the
 keys, the distance of a key's group from the break point's, the keyboard
 scaling's curves, the keyboard scaling, evaluated twice as §0.7 says, and the
-velocity's part, with the limits of the instrument; its slope and its curvature
-in the key on either side of a key (§11.3), from the operator's level and what
-its limits take a small step to that side; the envelope's part E(L) of
+velocity's part, with the limits of the instrument; the envelope's part E(L) of
 a total level, linear between the steps as a whole and interpolated in the gain
 below 1, the total level E + O - 4256 and the gain 2^(T/256 - 14). The rational
 ones are computed exactly with fractions, the logarithms and the exponentials
@@ -41,7 +39,6 @@ import math
 import sys
 from collections.abc import Callable, Iterator
 from fractions import Fraction
-from itertools import pairwise
 from pathlib import Path
 
 import mpmath
@@ -52,7 +49,6 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "level.txt"
 SEED = 0x6C6576656C
 RANDOM = 600
-CORNERS = 400
 LARGEST = sys.float_info.max
 U = Fraction(1, 2**53)
 TWO_53 = 2**53
@@ -99,17 +95,6 @@ HEADER = """\
 #     magnitudes of the velocity's values at whole inputs, at the sensitivity
 #     and on its scale, and the slack of their floors
 #   offset_silent output_level value on_scale sensitivity velocity (silent)
-#   slope key break_point left_curve left_depth right_curve right_depth
-#     output_level sensitivity velocity above (1, or 0 for the side below the
-#     key), then the offset's slope and curvature in the key on that side as
-#     double-doubles, the largest magnitude of the scaling's values at the whole
-#     distances and depths about it, and the operator's level | slope_silent and
-#     the same inputs (silent)
-#   corners low high break_point left_curve left_depth right_curve right_depth
-#     output_level sensitivity velocity, then each corner of the offset's law
-#     strictly between the two keys, in their order: its key as a double-double,
-#     and the slope in the key of the level whose limit it is, 0 for a whole key
-#     and a whole distance
 #   total envelope offset | gain level
 # and with decimal numbers, exact:
 #   steps shape u, then c at the depths 0 to 99 (shape 0 linear, 1 exponential)
@@ -575,263 +560,6 @@ def operators(randoms: Iterator[int]) -> Iterator[Line]:
             yield ["operator", *inputs, int(result[0])]
 
 
-def levels_in_key(inputs: list[float], key: Fraction) -> tuple[Fraction, Fraction, list[Fraction], Fraction, float]:
-    """An operator's level lambda at a key, what the limits of O take there, how far the key lies from each corner of
-    the law (the distance's whole numbers, lambda's limits, 1 and 0 and O's limit), the slack of the scaling's floors
-    and the largest magnitude of its values."""
-    _, break_point, left_curve, left_depth, right_curve, right_depth, output_level, sensitivity, velocity = inputs[:9]
-    xi = group(key) + 1 - group(saturated(Fraction(break_point) + 20))
-    left, right = (int(left_curve), left_depth), (int(right_curve), right_depth)
-    value, on_scale, slack, largest, _ = keyboard_scaling(xi, left, right)
-    unlimited = curve(clamp(Fraction(output_level), 0, 99)) + on_scale
-    lambda_on_scale = clamp(unlimited, 0, 127)
-    lam = lambda_on_scale + curve(Fraction(output_level)) + value - unlimited
-    part = velocity_offset(clamp(Fraction(sensitivity), 0, 7), velocity)[0]
-    highest = 4240 - (32 * lambda_on_scale + part)
-    corners = [xi - round(xi), unlimited, 127 - unlimited, highest, lam, lam - 1]
-    return lam, min(Fraction(0), highest), corners, slack, float(largest)
-
-
-def level_of(steps: Fraction) -> float:
-    """The level L whose s(L) is so many steps, rounded to binary64."""
-    if steps >= 48:
-        return float(steps - 28)
-    if steps < 0:
-        return float(steps / 5)
-    ends = [*STEPS, 48]
-    step = next(i for i in range(20) if steps <= ends[i + 1])
-    return float(step + Fraction(steps - ends[step]) / (ends[step + 1] - ends[step]))
-
-
-def slopes(inputs: list[float]) -> tuple[Exact, Exact, float, float] | None:
-    """O's slope and its curvature in the key on a side of a key (MATH §11.3), from lambda and what the limits take at
-    the key and a step of 2^-60 to the side, on which both are lines: 32 of lambda's slope from lambda = 1 up, and that
-    of 256 log2 lambda below; with the largest magnitude of the scaling's values about it and lambda. None where the
-    operator is silent at the key."""
-    step = Fraction(1 if inputs[9] else -1, 2**60)
-    key = Fraction(inputs[0])
-    (lam, taken, _, _, largest), (there, taken_there, _, _, largest_there) = (
-        levels_in_key(inputs, key + part) for part in (0, step)
-    )
-    if lam <= 0:
-        return None
-    slope, taken_slope = (there - lam) / step, (taken_there - taken) / step
-    most = max(largest, largest_there)
-    if there >= 1:
-        return 32 * slope + taken_slope, Fraction(0), most, float(lam)
-    share = mpmath.mpf(slope.numerator) / slope.denominator * lam.denominator / lam.numerator
-    per = 256 / mpmath.log(2)
-    rest = mpmath.mpf(taken_slope.numerator) / taken_slope.denominator
-    return per * share + rest, -per * share**2, most, float(lam)
-
-
-def slopes_in_key(randoms: Iterator[int]) -> Iterator[Line]:
-    """The offset's slopes in the key at keys on the corners of its law, between them and anywhere, of operators on the
-    scales and beyond them: one whose key lies within 10^-9 of a corner without lying on it is drawn again, as
-    keptone-engine tells the two apart within its roundings alone, and so is one whose scaling's floors have any
-    slack."""
-
-    def quarters(low: int, high: int) -> float:
-        return whole(randoms, 4 * low, 4 * high) / 4
-
-    def depth() -> float:
-        return pick(
-            randoms,
-            [
-                lambda: whole(randoms, 0, 99),
-                lambda: whole(randoms, 0, 9),
-                lambda: uniform(randoms, 0.0, 99.0),
-                lambda: draw(randoms, -100.0, 300.0),
-            ],
-        )
-
-    # At the limits themselves, break point 39, whose distance is 0 at key 57, 1 from 58 to 60 and 2 at 61: lambda at
-    # 127 and leaving it, or held there; the instrument's at 0 under an output level beyond the scale, c reaching 127 at
-    # the distance 16; O at 4240 half-way between two distances; and lambda 1, a line on one side of it and a logarithm
-    # on the other.
-    designed = [
-        [57.0, 0.0, 99.0, 0.0, 99.0, 99.0, 0.0, 64.0],
-        [57.0, 0.0, 99.0, 3.0, 99.0, 99.0, 0.0, 64.0],
-        [103.0, 0.0, 0.0, 0.0, 99.0, 120.0, 0.0, 64.0],
-        [102.5, 0.0, 0.0, 0.0, 99.0, 120.0, 0.0, 64.0],
-        [60.5, 0.0, 0.0, 0.0, 13.0, 99.0, 7.0, 127.0],
-        [60.0, 0.0, 0.0, 0.0, 50.0, 1.0, 0.0, 64.0],
-        [58.0, 0.0, 0.0, 0.0, 50.0, 1.0, 0.0, 64.0],
-    ]
-    drawn = -2 * len(designed)
-    while drawn < 2 * RANDOM:
-        inputs = [
-            pick(
-                randoms,
-                [
-                    lambda: whole(randoms, 0, 127),
-                    lambda: quarters(0, 127),
-                    lambda: uniform(randoms, 0.0, 127.0),
-                    lambda: draw(randoms, -60.0, 200.0),
-                ],
-            ),
-            pick(
-                randoms, [lambda: whole(randoms, 0, 99), lambda: quarters(0, 99), lambda: uniform(randoms, 0.0, 99.0)]
-            ),
-            float(next(randoms) % 4),
-            depth(),
-            float(next(randoms) % 4),
-            depth(),
-            pick(randoms, [lambda: whole(randoms, 0, 99), lambda: whole(randoms, 0, 12), lambda: quarters(0, 120)]),
-            sensitivity_of(randoms),
-            velocity_of(randoms),
-            float(next(randoms) % 2),
-        ]
-        if next(randoms) % 5 == 0:
-            # A key at which the group rises, and an output level that leaves lambda between 0 and 1 there.
-            inputs[0] = 3 * whole(randoms, 0, 42) + uniform(randoms, 0.01, 0.99)
-            there = levels_in_key(inputs, Fraction(inputs[0]))[0]
-            steps = curve(Fraction(inputs[6])) - there + Fraction(uniform(randoms, 0.01, 0.99))
-            inputs[6] = level_of(steps)
-        if drawn < 0:
-            key, *rest = designed[drawn // 2]
-            inputs = [key, 39.0, *rest, float(drawn % 2)]
-        _, _, corners, slack, _ = levels_in_key(inputs, Fraction(inputs[0]))
-        if slack != 0 or any(0 < abs(corner) < Fraction(1, 10**9) for corner in corners):
-            continue
-        drawn += 1
-        result = slopes(inputs)
-        if result is None:
-            yield ["slope_silent", *inputs]
-        else:
-            slope, curvature, largest, lam = result
-            yield ["slope", *inputs, *double_double(slope), *double_double(curvature), largest, lam]
-
-
-def grade(law: list[float], key: Fraction, side: int) -> tuple[Fraction | str, ...]:
-    """How O goes in the key just beside a key, above it (1) or below it (-1): silent, a line with its slope, or the
-    logarithm of a line, with lambda's slope and the slope of what the limits take."""
-    step = Fraction(side, 2**60)
-    (one, taken, *_), (other, taken_there, *_) = (levels_in_key([0.0, *law], key + part * step) for part in (1, 2))
-    if one <= 0:
-        return ("silent",)
-    slope, taken_slope = (other - one) / step, (taken_there - taken) / step
-    return ("line", 32 * slope + taken_slope) if one >= 1 else ("faint", slope, taken_slope)
-
-
-def met(
-    one: tuple[Fraction, Fraction], other: tuple[Fraction, Fraction], level: Fraction
-) -> list[tuple[Fraction, ...]]:
-    """The key strictly between two at which the line through a number's values there meets a level, with the
-    magnitude of its slope."""
-    (a, x), (b, y) = one, other
-    if (x - level) * (y - level) >= 0:
-        return []
-    return [(a + (b - a) * (level - x) / (y - x), abs((y - x) / (b - a)))]
-
-
-def corners_between(law: list[float], low: Fraction, high: Fraction) -> list[tuple[Fraction, Fraction]] | None:
-    """The corners of O's law strictly between two keys (MATH §3.2), in their order, each with the slope of the number
-    whose limit it is, or 0 for a whole key and a whole distance: where O's slope in the key, by exact arithmetic, is
-    not the same on either side. None where the scaling's floors have any slack."""
-
-    def at(key: Fraction) -> tuple[Fraction, Fraction]:
-        lam, _, corners, slack, _ = levels_in_key([0.0, *law], key)
-        slacks.append(slack)
-        return corners[1], lam
-
-    slacks: list[Fraction] = []
-    velocity = velocity_offset(clamp(Fraction(law[6]), 0, 7), law[7])[0]
-    ceiling = (4240 - velocity) / 32
-    found: list[tuple[Fraction, ...]] = []
-    for whole_key in range(math.floor(low), math.ceil(high) + 1):
-        if low < whole_key < high:
-            found.append((Fraction(whole_key), Fraction(0)))
-        start, stop = max(low, Fraction(whole_key)), min(high, Fraction(whole_key + 1))
-        if start >= stop or group_at(whole_key + 1) == group_at(whole_key):
-            continue
-        place = group(start) + 1 - group(saturated(Fraction(law[0]) + 20))
-        keys = [start, stop]
-        meets = start + (math.floor(place) + 1 - place)
-        if start < meets < stop:
-            keys.insert(1, meets)
-            found.append((meets, Fraction(0)))
-        for a, b in pairwise(keys):
-            (one, _), (other, _) = at(a), at(b)
-            limits = [hit for level in (0, 127, ceiling) if level <= 127 for hit in met((a, one), (b, other), level)]
-            found += limits
-            stops = sorted({a, b, *(key for key, _ in limits)})
-            for c, d in pairwise(stops):
-                found += [hit for level in (0, 1) for hit in met((c, at(c)[1]), (d, at(d)[1]), level)]
-    if any(slacks):
-        return None
-    return sorted((key, slope) for key, slope in found if grade(law, key, 1) != grade(law, key, -1))
-
-
-def corners_line(law: list[float], low: float, high: float) -> Line | None:
-    """The corners of a law of the offset between two keys, or None where the scaling's floors have any slack or two of
-    them, or one and one of the two keys, lie within 10^-9 of each other, which keptone-engine tells apart within its
-    roundings alone."""
-    corners = corners_between(law, Fraction(low), Fraction(high))
-    if corners is None:
-        return None
-    keys = [Fraction(low), *(key for key, _ in corners), Fraction(high)]
-    if any(0 < b - a < Fraction(1, 10**9) for a, b in pairwise(keys)):
-        return None
-    numbers = [number for key, slope in corners for number in (*double_double(key), float(slope))]
-    return ["corners", low, high, *law, *numbers]
-
-
-def corners_in_key(randoms: Iterator[int]) -> Iterator[Line]:
-    """The corners of the offset's law in the key between two keys, of operators on the scales and beyond them, up to a
-    few octaves apart."""
-
-    def depth() -> float:
-        return pick(
-            randoms,
-            [
-                lambda: whole(randoms, 0, 99),
-                lambda: whole(randoms, 60, 99),
-                lambda: uniform(randoms, 0.0, 99.0),
-                lambda: draw(randoms, -100.0, 300.0),
-            ],
-        )
-
-    drawn = 0
-    while drawn < CORNERS:
-        law = [
-            pick(randoms, [lambda: whole(randoms, 0, 99), lambda: uniform(randoms, 0.0, 99.0)]),
-            float(next(randoms) % 4),
-            depth(),
-            float(next(randoms) % 4),
-            depth(),
-            pick(
-                randoms,
-                [
-                    lambda: whole(randoms, 0, 99),
-                    lambda: uniform(randoms, 0.0, 30.0),
-                    lambda: uniform(randoms, 80.0, 130.0),
-                ],
-            ),
-            sensitivity_of(randoms),
-            velocity_of(randoms),
-        ]
-        low = uniform(randoms, -20.0, 130.0)
-        high = low + uniform(randoms, 0.5, pick(randoms, [lambda: 4.0, lambda: 60.0]))
-        line = corners_line(law, low, high)
-        if line is None:
-            continue
-        drawn += 1
-        yield line
-    # Break point 39, of depths beyond the scale: lambda at 1 and at 0 on the way from one whole distance to the next on
-    # which the instrument's comes to 0, beyond both; and lambda falling through both within a few hundredths of a key,
-    # while O lies above 4240, so that what the limit takes moves along the logarithm.
-    for law, low, high in [
-        ([39.0, 0.0, 0.0, 1.0, 105.0, 60.0, 0.0, 64.0], 115.0, 125.0),
-        ([39.0, 0.0, 0.0, 0.0, 10000.0, 99.0, 7.0, 127.0], 56.5, 58.5),
-    ]:
-        line = corners_line(law, low, high)
-        if line is None:
-            message = f"no corners of the law {law}"
-            raise ValueError(message)
-        yield line
-
-
 def lines() -> Iterator[Line]:
     """Every line of the file, as the law's name and its numbers."""
     mpmath.mp.prec = 400
@@ -844,8 +572,6 @@ def lines() -> Iterator[Line]:
     yield from velocities(randoms)
     yield from offsets(randoms)
     yield from operators(randoms)
-    yield from slopes_in_key(randoms)
-    yield from corners_in_key(randoms)
 
 
 def main() -> None:

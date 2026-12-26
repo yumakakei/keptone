@@ -260,6 +260,14 @@ fn what_has_no_series_says_so() {
     assert!(Series::still(3.0).exp2().holds() && Series::still(8.0).log2() == Some(Series::still(3.0)));
     assert!(Series::power(2.0, 0.0).holds() && Series::waves(0.1, 0.0).1.holds());
     assert_eq!(Series::line(1.0, 0.5).times(&Series::ZERO), Series::ZERO);
+    // What nothing is known of but its terms stays so in a product, even with what is 0 in the
+    // middle and has no rest.
+    let steep = Series::line(0.0, 2000.0).exp2();
+    assert_eq!(steep.rest(), f64::INFINITY);
+    for other in [Series::line(0.0, 1.0), Series::line(1.0, 1.0)] {
+        assert_eq!(other.times(&steep).rest(), f64::INFINITY);
+        assert_eq!(steep.times(&other).rest(), f64::INFINITY);
+    }
 }
 
 /// Where a series first lies outside of a cell between two numbers, from a place on: it stays

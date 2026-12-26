@@ -22,27 +22,21 @@ use keptone_math::room::filled;
 use keptone_math::series::Series;
 
 use crate::binary64::finite;
-use crate::configuration::{RateKey, ScalingKey};
+use crate::configuration::{Modulation, RateKey, ScalingKey};
+use crate::control::{Limited, SATURATION, trembles};
+use crate::eg::END;
 use crate::eg::envelope::{Going, Stage};
-use crate::eg::{Band, END};
 use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::panels::{Edge, Feeding, Hint, Loops, Nodes, Signal, Stretch, Turns};
-use crate::level::{FULL_SCALE, Grade, OffsetLaw};
-use crate::moves::Window;
+use crate::level::{FULL_SCALE, Side};
 use crate::pitch::frequency;
+use crate::portamento::Portamento;
 use crate::positions::{Way, movement};
 use crate::time::{Instant, Quantum};
 
-use super::{Context, Scale, State, glide, offset_in_key};
-
-/// How far from a stretch's start a cell of a law is chosen, 2⁻³⁰ samples: a corner of a
-/// continuous law nearer than that, as one that the last stretch ended at and that rounds to
-/// either side of its end, is passed over.
-const AHEAD: f64 = 1.0 / 1_073_741_824.0;
-
-/// The length up to which a stretch is taken whatever its laws do in it, by their values about
-/// its middle: 2⁻⁴⁵ samples.
-const LEAST: f64 = 1.0 / 35_184_372_088_832.0;
+use super::laws::{self, Given};
+use super::span::{Shorter, Span, Twice};
+use super::{Context, Scale, State, glide, offset_of};
 
 /// The halvings of a stretch that count for nothing; each more takes one of the panels that a
 /// voice has for its quantum.
@@ -99,72 +93,6 @@ impl Desk {
     }
 }
 
-/// A stretch on its way: where it starts and ends in its quantum.
-#[derive(Debug, Clone, Copy)]
-struct Span {
-    quantum: Quantum,
-    start: f64,
-    end: f64,
-}
-
-impl Span {
-    /// Half its length.
-    fn half(&self) -> f64 {
-        (self.end - self.start) / 2.0
-    }
-
-    /// Whether it is so short that its laws' cells are chosen by its middle and kept.
-    fn is_brief(&self) -> bool {
-        self.end - self.start <= 2.0 * AHEAD
-    }
-
-    /// Whether it is so short that it is taken whatever its laws do.
-    fn is_least(&self) -> bool {
-        self.end - self.start <= LEAST
-    }
-
-    /// Where in it the cell of a law is chosen, in s.
-    fn chosen(&self) -> f64 {
-        if self.is_brief() {
-            0.0
-        } else {
-            AHEAD / self.half() - 1.0
-        }
-    }
-
-    /// The place at so much of s, none where it is no nearer than the end.
-    fn before_end(&self, s: f64) -> Result<(), Shorter> {
-        let place = Quantum::nearest((1.0 + s).mul_add(self.half(), self.start));
-        if place < self.end {
-            Err(Shorter::To(place))
-        } else {
-            Ok(())
-        }
-    }
-
-    /// A line in time over it, by its value and its slope a sample at its start.
-    fn line(&self, (value, slope): (f64, f64)) -> Series {
-        let half = self.half();
-        Series::line(slope.mul_add(half, value), slope * half)
-    }
-
-    /// A way over it, as the side of its end on which the middle lies has it.
-    fn way(&self, way: &Way, length: f64) -> Series {
-        self.line(way.course(self.quantum.at(self.start), length, self.half()))
-    }
-}
-
-/// Why a stretch is taken shorter.
-#[derive(Debug, Clone, Copy)]
-enum Shorter {
-    /// One of its laws changes its form at a place before its end.
-    To(f64),
-    /// One of its laws makes no series that is near enough to it over so long a time.
-    Half,
-    /// Binary64 does not hold what one of its laws gives, however short it is.
-    Never,
-}
-
 /// What the operators keep of their amplitudes over a stretch (MATH §7.2).
 #[expect(
     clippy::large_enum_variant,
@@ -189,11 +117,9 @@ impl Kept {
         let Some(kept) = kept else {
             return Ok(Self::All);
         };
+        span.holds(kept, f64::MAX)?;
         let middle = kept.middle();
         let around = kept.largest(1.0) - middle.abs();
-        if !(middle.abs() + around).is_finite() {
-            return Err(Shorter::Never);
-        }
         if middle + around <= 0.0 {
             return Ok(Self::Nothing);
         }
@@ -238,10 +164,7 @@ struct Moving {
 /// units of what that advances in half of the stretch: R(s) − R(−1), R(s) + s the integral of 2 to
 /// the pitch less the middle's; none where the pitch holds still.
 fn bend(pitch: &Series, span: &Span) -> Result<Option<Series>, Shorter> {
-    let size = pitch.largest(1.0);
-    if size.is_nan() || size > FURTHEST {
-        return Err(Shorter::Never);
-    }
+    span.holds(pitch, FURTHEST)?;
     if pitch.holds() {
         return Ok(None);
     }
@@ -283,37 +206,162 @@ impl State {
         }
     }
 
-    /// The ends of its own lines after a place, those of its operators' switches and of their
-    /// offsets' ramps.
-    fn lines_end(&self, quantum: Quantum, (start, end): (f64, f64), context: &Context<'_>) -> f64 {
-        let glide = glide(context);
-        let ends = self.operators.iter().flat_map(|operator| {
+    /// The first of the instants after a place at which one of its laws changes its form that are
+    /// known beforehand: the ends of the ways of what a player moves, the corner of its pitch
+    /// envelope, the arrival or the next step of its portamento, the corners of its LFO's fade, and
+    /// the ends of its operators' switches and of their offsets' ramps.
+    fn known_end(&self, quantum: Quantum, (start, end): (f64, f64), context: &Context<'_>) -> f64 {
+        let (glide, movement) = (glide(context), movement(context.configuration));
+        let operators = self.operators.iter().flat_map(|operator| {
             [
                 operator.switch.end(glide),
                 operator.ramp.and_then(|ramp| ramp.end(glide)),
             ]
         });
-        ends.flatten()
+        let motion = [self.motion.envelope.corner(), self.motion.portamento.end()];
+        let ways = context.hands().into_iter().flat_map(|hands| {
+            let ways = hands.ways;
+            let all = ways.part.iter().chain(ways.own).chain([ways.bend, ways.per_note]);
+            all.map(move |way| way.end(movement))
+        });
+        let at = quantum.at(start);
+        let fading = self.lfo(context).fading(at);
+        let fades = [fading.rise, fading.full].into_iter().flatten();
+        let instants = operators.chain(motion).chain(ways).flatten();
+        instants
             .map(|at| quantum.place(at))
+            .chain(fades.map(|samples| Quantum::nearest(start + samples)))
             .filter(|&place| place > start)
             .fold(end, f64::at_most)
     }
 
-    /// What moves over a stretch within a window of what moves the voice.
-    fn moving(&self, window: &Window, span: &Span, context: &Context<'_>) -> Result<Moving, Shorter> {
-        let configuration = context.configuration;
-        let pitches = window.pitches(span.end);
-        let follows = configuration.scaling_key == ScalingKey::Pitch;
-        let scaling = (follows && !window.holds()).then(|| {
-            let (base, bend) = self.base((self.transposed, self.scaling), context);
-            pitches[0].scaled(12.0).raised(base + bend)
+    /// The keys that the bend and the per-note pitch add to its note over a stretch (MATH §2.4,
+    /// §7.1).
+    fn bent(&self, span: &Span, context: &Context<'_>) -> Result<Series, Shorter> {
+        let Some(hands) = context.hands() else {
+            return Ok(Series::still(self.keys(span.quantum.at(span.start), context)));
+        };
+        let way = |way: &Way| span.way(way, hands.length);
+        let [range, step] = [hands.function.bend_range, hands.function.bend_step].map(Series::still);
+        Ok(laws::bend(span, &way(hands.ways.bend), &range, &step)?.plus(&way(hands.ways.per_note)))
+    }
+
+    /// What the LFO makes of its pitch over a stretch, σ(PMS)·D·ℓ in octaves (MATH §2.4), and what
+    /// it and the controllers leave the operators that take them of their amplitudes (§7.2), none
+    /// where that is all of it.
+    fn swung(&self, span: &Span, context: &Context<'_>) -> Result<(Series, Option<Series>), Shorter> {
+        let (patch, controllers) = (context.patch, context.depths);
+        let moves = context.hands().is_some();
+        let some = |depth: Limited| depth.value != 0.0 || depth.on_scale != 0.0;
+        let swings =
+            patch.pitch_sensitivity != 0.0 && (moves || patch.lfo.pitch_depth != 0.0 || some(controllers.pitch));
+        let tremolo = context.tremolo().filter(|&depth| {
+            moves || some(controllers.bias) || trembles(depth, controllers.amplitude, controllers.bias)
         });
+        if !swings && tremolo.is_none() {
+            return Ok((Series::ZERO, None));
+        }
+        let given = context.hands().map_or_else(
+            || Ok(Given::still(context.depths)),
+            |hands| {
+                let ranges = hands
+                    .function
+                    .controllers
+                    .map(|controller| Series::still(controller.range));
+                Given::over(span, &hands, &ranges)
+            },
+        )?;
+        let lfo = self.lfo(context);
+        let fade = laws::fade(span, &lfo.fading(span.quantum.at(span.start)));
+        let wave = laws::wave(span, lfo, patch.lfo.wave)?;
+        let depth = |depth: f64, controllers: &Twice| {
+            let own = laws::depth(span, &Series::still(depth))?.times(&fade);
+            laws::saturated(span, &own.plus(controllers))
+        };
+        let swung = if swings {
+            let depth = depth(patch.lfo.pitch_depth, &given.pitch)?.value();
+            depth.scaled(patch.pitch_sensitivity).times(&wave)
+        } else {
+            Series::ZERO
+        };
+        let Some(tremolo) = tremolo else {
+            return Ok((swung, None));
+        };
+        let depth = depth(tremolo, &given.amplitude)?;
+        // The room that the bias leaves, or the depth's own limit where that is less.
+        let room = Series::still(SATURATION).less(&given.bias.on_scale);
+        let within = span.is_below(&depth.on_scale.less(&room), 0.0)?;
+        let held = if within { depth.on_scale } else { room }.plus(&depth.beyond);
+        // 1 − b − m(1 − ℓ)/2.
+        let fallen = wave.scaled(-0.5).raised(0.5).times(&held);
+        let left = given.bias.value().plus(&fallen).scaled(-1.0).raised(1.0);
+        Ok((swung, Some(left)))
+    }
+
+    /// What its portamento adds over a stretch: octaves, or the keys through which it takes the
+    /// note under `tuning.modulation = keys` (MATH §7.3).
+    fn glided(&self, through: bool, span: &Span, context: &Context<'_>) -> Series {
+        let (at, place) = (span.quantum.at(span.start), self.place(context));
+        match &self.motion.portamento {
+            Portamento::Still => Series::ZERO,
+            Portamento::Glide(glide) if through => {
+                laws::glide(span, (self.motion.portamento.reached(at, place), 3.0, glide.rate()))
+            }
+            Portamento::Glide(glide) => {
+                laws::glide(span, (self.motion.portamento.octaves(at, place), 0.25, glide.rate()))
+            }
+            Portamento::Glissando(glissando) if through => Series::still(glissando.sounding(place)),
+            Portamento::Glissando(glissando) => Series::still(place.octaves(glissando.sounding(place))),
+        }
+    }
+
+    /// What moves over a stretch.
+    fn moving(&self, span: &Span, context: &Context<'_>) -> Result<Moving, Shorter> {
+        let configuration = context.configuration;
+        let (at, place) = (span.quantum.at(span.start), self.place(context));
+        let keys = self.bent(span, context)?;
+        let (swung, kept) = self.swung(span, context)?;
+        let kept = Kept::of(kept.as_ref(), span)?;
+        let envelope = &self.motion.envelope;
+        let turn = envelope.corner().map(|corner| span.quantum.place(corner));
+        let rises = if turn.is_none_or(|turn| turn > span.start) {
+            envelope.slope()
+        } else {
+            0.0
+        };
+        let level = span.line((envelope.level(at), rises));
+        // How far the bend and the per-note pitch take the note, how far they and the portamento
+        // do, and how far the portamento alone does.
+        let tuning = place.tuning().filter(|_| configuration.modulation == Modulation::Keys);
+        let glided = self.glided(tuning.is_some(), span, context);
+        let (slid, moved, glided) = if let Some(tuning) = tuning {
+            let from = tuning.pitch(place.key());
+            let octaves = |keys: &Series| {
+                let there = laws::tuned(span, tuning, &keys.raised(place.key()))?;
+                Ok(there.raised(-from))
+            };
+            let slid = octaves(&keys)?;
+            if glided == Series::ZERO {
+                (slid, slid, Series::ZERO)
+            } else {
+                (slid, octaves(&keys.plus(&glided))?, octaves(&glided)?)
+            }
+        } else {
+            let slid = keys.scaled(1.0 / 12.0);
+            (slid, slid.plus(&glided), glided)
+        };
+        let ratio = level.plus(&moved).plus(&swung);
+        let fixed = slid.plus(&swung);
+        let measured = |octaves: &Series| octaves.scaled(12.0).raised(place.measured());
+        let going = |key: Series| (!key.holds()).then_some(key);
+        let scaling = match configuration.scaling_key {
+            ScalingKey::Pitch => going(measured(&ratio)),
+            ScalingKey::Key | ScalingKey::OnsetPitch => None,
+        };
         let rates = match configuration.rate_key {
-            RateKey::Frequency => (!window.key_holds()).then(|| window.key(span.end)),
+            RateKey::Frequency => going(measured(&level.plus(&glided))),
             RateKey::Level => scaling,
         };
-        let kept = Kept::of(window.kept(span.end).as_ref(), span)?;
-        let [ratio, fixed] = pitches;
         Ok(Moving {
             pitches: [
                 (ratio.middle(), bend(&ratio, span)?),
@@ -363,19 +411,11 @@ impl State {
         let half = span.half();
         let rates = moving.rates.filter(|_| parameters.rate_scaling != 0.0);
         let (progress, made) = if let Some(key) = rates {
-            let chosen = span.chosen();
-            let (there, rises) = (key.at(chosen), key.slope_at(chosen) > 0.0);
-            let law = (settings.clock_hz, settings.rate_law);
-            let band = Band::about(envelope.paces(parameters), law, there, rises);
-            if !span.is_brief()
-                && let Some(s) = key.leaves(band.low, band.high, chosen)
-            {
-                span.before_end(s)?;
-            }
-            let whole = band.speed(&key).scaled(half / settings.sample_rate).integral();
-            if !whole.largest(1.0).is_finite() {
-                return Err(Shorter::Never);
-            }
+            let (rate, scaling) = envelope.paces(parameters);
+            let rate = laws::rate(span, &Series::still(rate), &Series::still(scaling), &key)?;
+            let speed = laws::speed(span, &rate, (settings.clock_hz, settings.rate_law))?;
+            let whole = speed.scaled(half / settings.sample_rate).integral();
+            span.holds(&whole, f64::MAX)?;
             if !(whole.rest() <= REST * whole.largest(1.0).at_least(1.0) || span.is_least()) {
                 return Err(Shorter::Half);
             }
@@ -423,8 +463,8 @@ impl State {
             return None;
         }
         let offset = if context.configuration.scaling_key == ScalingKey::Pitch {
-            let key = self.pitch_key((self.transposed, self.scaling), Instant::at(0), self.motion, context);
-            offset_in_key(&context.patch.operators[k], self.note?.velocity).at(key)?
+            let key = self.pitch_key(self.transposed, Instant::at(0), self.motion, context);
+            offset_of(&context.patch.operators[k], key, self.note?.velocity)?
         } else {
             operator.offset?
         };
@@ -452,7 +492,16 @@ impl State {
         let at = span.quantum.at(span.start);
         let law = match (&moving.scaling, self.note) {
             (Some(key), Some(note)) => {
-                offset_along(&offset_in_key(&context.patch.operators[k], note.velocity), key, span)?
+                let operator = &context.patch.operators[k];
+                let side = |side: Side| (side.curve, Series::still(side.depth));
+                let law = laws::Offset {
+                    output_level: Series::still(operator.output_level),
+                    break_point: Series::still(operator.break_point),
+                    sides: [side(operator.left), side(operator.right)],
+                    sensitivity: Series::still(operator.velocity_sensitivity),
+                    velocity: note.velocity,
+                };
+                law.along(key, span)?
             }
             _ => self
                 .offset_law(k, at, self.motion, context)
@@ -520,50 +569,6 @@ impl State {
             return Ok((gain, made));
         }
         Err(Shorter::Half)
-    }
-}
-
-/// An operator's offset over a stretch along which its scaling key moves (MATH §3.2), and λ where
-/// that lies between 0 and 1, which its gain takes as a factor; none where it is silent.
-fn offset_along(law: &OffsetLaw, key: &Series, span: &Span) -> Result<Option<(Series, Option<Series>)>, Shorter> {
-    let chosen = span.chosen();
-    let (there, above) = (key.at(chosen), key.slope_at(chosen) > 0.0);
-    if !span.is_brief() && !law.holds() {
-        // The corners of the law on either side, as far as the key goes; one at the key itself
-        // bounds it on the side that it comes from.
-        let reach = key.largest(1.0) - key.middle().abs() + 1.0;
-        let at_one = law.grade(there, there, false) != law.grade(there, there, true);
-        let corner = |up: bool| {
-            if at_one && up != above {
-                return Some(there);
-            }
-            law.corner(there, if up { key.middle() + reach } else { key.middle() - reach })
-        };
-        let low = corner(false).unwrap_or(f64::NEG_INFINITY);
-        let high = corner(true).unwrap_or(f64::INFINITY);
-        if let Some(s) = key.leaves(low, high, chosen) {
-            span.before_end(s)?;
-        }
-    }
-    match law.grade(there, there, above) {
-        Grade::Silent => Ok(None),
-        Grade::Line(slope) => {
-            let middle = key.middle();
-            let value = law.at(there).unwrap_or(super::SILENT);
-            let value = slope.mul_add(middle - there, value);
-            Ok(Some((key.raised(-middle).scaled(slope).raised(value), None)))
-        }
-        Grade::Faint(faint) => {
-            // O₁ and λ, both lines in the key.
-            let middle = key.middle();
-            let (level, offset) = faint.at(middle);
-            let (rise, slope) = faint.slopes();
-            let away = key.raised(-middle);
-            Ok(Some((
-                away.scaled(slope).raised(offset),
-                Some(away.scaled(rise).raised(level)),
-            )))
-        }
     }
 }
 
@@ -676,8 +681,7 @@ impl Course<'_> {
         mut give: impl FnMut((f64, f64), &Values),
     ) -> f64 {
         self.state.pass(quantum, start, context);
-        let window = self.state.movers(context).window(quantum, start, until);
-        let end = self.state.lines_end(quantum, (start, window.end()), context);
+        let end = self.state.known_end(quantum, (start, until), context);
         let end = self.ways_end(quantum, (start, end), context);
         // No longer at first than twice the last, where that was as long as its laws let it be.
         let tried = Quantum::nearest(start + self.hint.length).at_least(start + Quantum::GRAIN);
@@ -688,7 +692,7 @@ impl Course<'_> {
         };
         let (mut halved, mut halvings) = (tried < end, 0);
         let moving = loop {
-            match self.work_out(&window, &span, context, desk) {
+            match self.work_out(&span, context, desk) {
                 Ok(moving) => break moving,
                 Err(Shorter::To(end)) => span.end = end.at_least(start + Quantum::GRAIN),
                 Err(Shorter::Half) => {
@@ -760,15 +764,9 @@ impl Course<'_> {
     }
 
     /// Works out what the voice does over a stretch, into the desk.
-    fn work_out(
-        &self,
-        window: &Window,
-        span: &Span,
-        context: &Context<'_>,
-        desk: &mut Desk,
-    ) -> Result<Moving, Shorter> {
+    fn work_out(&self, span: &Span, context: &Context<'_>, desk: &mut Desk) -> Result<Moving, Shorter> {
         let state = &*self.state;
-        let moving = state.moving(window, span, context)?;
+        let moving = state.moving(span, context)?;
         for (k, signal) in desk.signals.iter_mut().enumerate().take(context.patch.operators.len()) {
             let (gain, made) = state.gain_over(k, &moving, span, context)?;
             desk.progress[k] = made;

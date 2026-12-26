@@ -15,16 +15,13 @@
 
 mod common;
 
-use core::f64::consts::{LN_2, LOG2_E};
+use core::f64::consts::LN_2;
 
-use common::tunings::uneven_steps;
-use common::{Host, Random, on_circle};
-use keptone_engine::configuration::Modulation;
+use common::{Host, on_circle};
 use keptone_engine::engine::{Engine, Key, Kind, Notes, To};
-use keptone_engine::keyed::Through;
 use keptone_engine::time::Instant;
-use keptone_engine::tuning::{Place, Tuning};
-use keptone_math::{MinMax, exp2, log2};
+use keptone_engine::tuning::Tuning;
+use keptone_math::MinMax;
 use keptone_model::function::Polyphony;
 use keptone_model::part::Part;
 use keptone_model::scala::{parse_kbm, parse_scl};
@@ -200,80 +197,6 @@ impl Scenario {
             }
         }
         worst
-    }
-}
-
-/// The way of a note at key 60 through the keys of a tuning.
-fn way(tuning: &Tuning) -> Through<'_> {
-    Through::new(Place::new(60.0, tuning), 0.0, Modulation::Keys).expect("a way through its keys")
-}
-
-#[test]
-fn a_way_that_turns_within_a_rounding_goes_on_past_its_turn() {
-    // A bend up and a glide down to its target, which falls as fast as the bend rises where a
-    // walk of a sample or of half of one has come, or an instant later, before the next number
-    // of samples that binary64 has: the walk goes on, up to where the note, which rises from
-    // there, passes the next key, before the bend alone passes one.
-    let tuning = uneven_steps(&mut Random(7));
-    let through = way(&tuning);
-    let mut soon = 0;
-    for rate in [1.0, 8.0, 1e3] {
-        // The glide's slope at its offset of 4.75 keys, −ρ(4.75 + 3), and a bend's as steep or
-        // less by some steps of binary64.
-        let mut slope = 7.75 * rate;
-        for _ in 0..200 {
-            for samples in [0.5, 1.0] {
-                let bent = through.over([0.24, slope], 0.0, (4.75, rate), (samples, 1.0));
-                assert!(samples + bent.length > samples, "{slope} at {rate}: {bent:?}");
-                // From 64.99 on, the key rises by half its curvature, ρ²(4.75 + 3), times τ².
-                let next = (2.0 * 0.01 / (7.75 * rate * rate)).sqrt();
-                let turn = -log2(slope / (7.75 * rate)) * LN_2 / rate;
-                if samples + turn <= samples {
-                    soon += 1;
-                    assert!(
-                        bent.length > next && bent.length < 1.1 * next,
-                        "{slope} at {rate}: {bent:?} against {next}"
-                    );
-                }
-            }
-            slope = f64::next_down(slope);
-        }
-    }
-    assert!(soon > 100, "{soon}");
-}
-
-#[test]
-fn a_stretch_ends_where_its_way_turns() {
-    // A glide down that a bend up turns back before the note has come to the next key below,
-    // and the bend alone to the next one above: the stretch goes up to there, along the line on
-    // which the note began.
-    let tuning = uneven_steps(&mut Random(8));
-    let through = way(&tuning);
-    for rate in [0.25, 1.0, 2.0] {
-        for turn in [0.02, 0.05, 0.09].map(|share| share / rate) {
-            let slope = 7.75 * rate * exp2(-rate * turn * LOG2_E);
-            let bent = through.over([0.24, slope], 0.0, (4.75, rate), (0.0, 1.0));
-            assert!((bent.length - turn).abs() < 1e-13, "{rate}, {turn}: {bent:?}");
-            assert!((bent.per_key - (tuning.pitch(65.0) - tuning.pitch(64.0))).abs() < OCTAVES);
-        }
-    }
-}
-
-#[test]
-fn a_key_reached_within_a_rounding_is_passed() {
-    // A bend of a million keys a sample from 10⁻¹² of a key before one, which it reaches before
-    // the next number of samples that binary64 has: the stretch lies on that key's far side, up
-    // to the key after it.
-    let tuning = uneven_steps(&mut Random(9));
-    let through = way(&tuning);
-    for (keys, slope, whole) in [(-1e-12, 1e6, 60.0), (1e-12, -1e6, 59.0)] {
-        let bent = through.over([keys, slope], 0.0, (0.0, 0.0), (0.75, 0.25));
-        let step = tuning.pitch(whole + 1.0) - tuning.pitch(whole);
-        assert!((bent.length - 1e-6).abs() < 1e-15, "{bent:?}");
-        assert!(
-            (bent.slide_slope - slope * step).abs() < 1e6 * OCTAVES,
-            "{bent:?}, {step} octaves a key"
-        );
     }
 }
 

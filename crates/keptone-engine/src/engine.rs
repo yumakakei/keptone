@@ -46,9 +46,8 @@ use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusa
 use crate::control;
 use crate::graph::evaluation::copied;
 use crate::lfo::Lfo;
-use crate::moves::Portamento;
 use crate::pitch::transposed_key;
-use crate::portamento::{Glide, Glissando, Unit};
+use crate::portamento::{Glide, Glissando, Portamento, Unit};
 use crate::positions::{Depths, Way, Ways, movement, resting};
 use crate::random::Streams;
 use crate::time::{Instant, Quantum};

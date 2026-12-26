@@ -35,15 +35,11 @@
 //! - [`graph`]: the order in which a voice evaluates its operators, a graph's strongly
 //!   connected components, for any graph, and in [`graph::evaluation`] their evaluation
 //!   over a stretch of time, in panels of 32 nodes, with the lag of what loops feed back;
-//! - [`keyed`]: a note's way through the keys of a tuning, along which its bend, its own
-//!   pitch and its portamento take it;
 //! - [`level`]: the level curve, an operator's offset from its output level, its keyboard
 //!   level scaling and the key's velocity, the envelope's part of an operator's total
 //!   level, the total level and its gain;
 //! - [`lfo`]: the LFO, its frequency, phase, waves, sample-and-hold values and the fade of
 //!   its delay;
-//! - [`moves`]: what moves a voice's pitch and its tremolo over a stretch of time, and how
-//!   far each of these laws keeps its form;
 //! - [`peg`]: the pitch envelope, its levels and speeds from the DX7's tables and the
 //!   envelope that moves a voice's pitch through them;
 //! - [`portamento`]: the portamento's speed, and a voice's glide toward its target, with
@@ -70,10 +66,8 @@ pub mod eg;
 pub mod engine;
 pub mod feedback;
 pub mod graph;
-pub mod keyed;
 pub mod level;
 pub mod lfo;
-pub mod moves;
 pub mod peg;
 pub mod pitch;
 pub mod portamento;

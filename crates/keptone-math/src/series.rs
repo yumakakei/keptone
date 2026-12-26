@@ -284,6 +284,12 @@ impl Series {
         sum
     }
 
+    /// It less another.
+    #[must_use]
+    pub fn less(&self, other: &Self) -> Self {
+        self.plus(&other.scaled(-1.0))
+    }
+
     /// It and a number.
     #[must_use]
     pub const fn raised(mut self, by: f64) -> Self {
@@ -462,6 +468,10 @@ impl Series {
             self.terms[self.count] = 0.0;
         }
         self.rest += left;
+        if self.rest.is_nan() {
+            // 0 times a rest without a bound, among others.
+            self.rest = f64::INFINITY;
+        }
         self
     }
 }

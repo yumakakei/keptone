@@ -25,7 +25,7 @@ use keptone_math::{MinMax, exp2m1, log2p1};
 
 use crate::binary64::finite;
 use crate::peg;
-use crate::time::Instant;
+use crate::time::{Instant, Quantum};
 use crate::tuning::Place;
 
 /// 2⁵³: the most steps that a glissando counts at once.
@@ -71,6 +71,81 @@ impl Unit {
         match self {
             Self::Octaves => 0.25,
             Self::Keys => 3.0,
+        }
+    }
+}
+
+/// A voice's portamento as its pitch takes it (MATH §7.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Portamento {
+    /// None: the voice sounds its note's own pitch.
+    Still,
+    /// A glide, in octaves or in keys.
+    Glide(Glide),
+    /// A glissando, in keys.
+    Glissando(Glissando),
+}
+
+impl Portamento {
+    /// The instant of its next change: a glide's arrival or a glissando's next
+    /// step.
+    pub(crate) const fn end(&self) -> Option<Instant> {
+        match self {
+            Self::Still => None,
+            Self::Glide(glide) => glide.end(),
+            Self::Glissando(glissando) => glissando.end(),
+        }
+    }
+
+    /// Its changes at or before an instant: a glide's arrival, and a
+    /// glissando's steps in closed form (`Glissando::advance`).
+    pub fn advance(&mut self, to: Instant) {
+        match self {
+            Self::Still => {}
+            Self::Glide(glide) => {
+                if glide.end().is_some_and(|end| end <= to) {
+                    glide.next();
+                }
+            }
+            Self::Glissando(glissando) => glissando.advance(to),
+        }
+    }
+
+    /// Makes its changes up to a place in a quantum, with the one whose instant rounds to it.
+    pub(crate) fn pass(&mut self, quantum: Quantum, place: f64) {
+        self.advance(quantum.at(place));
+        if self.end().is_some_and(|end| quantum.place(end) <= place) {
+            match self {
+                Self::Still => {}
+                Self::Glide(glide) => glide.next(),
+                Self::Glissando(glissando) => glissando.next(),
+            }
+        }
+    }
+
+    /// Its offset at an instant in octaves, once [`Portamento::advance`] has
+    /// taken it there: a glide's, that of a glide in keys being the tuning's at the key that
+    /// it has reached, or that of a glissando's key that sounds, toward the key of a place.
+    #[must_use]
+    pub fn octaves(&self, at: Instant, place: Place<'_>) -> f64 {
+        match self {
+            Self::Still => 0.0,
+            Self::Glide(glide) if glide.unit() == Unit::Keys => place.octaves(glide.offset(at)),
+            Self::Glide(glide) => glide.offset(at),
+            Self::Glissando(glissando) => place.octaves(glissando.sounding(place)),
+        }
+    }
+
+    /// How many keys from the key of a place it has its note at an instant, once
+    /// [`Portamento::advance`] has taken it there: those of a glide in keys and of a
+    /// glissando, and those at which the pitch of a glide in octaves lies ([`Place::keys`]).
+    #[must_use]
+    pub fn reached(&self, at: Instant, place: Place<'_>) -> f64 {
+        match self {
+            Self::Still => 0.0,
+            Self::Glide(glide) if glide.unit() == Unit::Keys => glide.offset(at),
+            Self::Glide(glide) => place.keys(glide.offset(at)),
+            Self::Glissando(glissando) => glissando.sounding(place),
         }
     }
 }
