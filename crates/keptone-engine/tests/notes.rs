@@ -8,7 +8,7 @@
 
 //! Notes from their start to their end (docs/MATH.md §13.2, §13.3): which notes an
 //! event names by a channel, a key and an identifier; a note that is choked, whose voices
-//! fade out; and the end of each note, reported once at the sample at which its last voice
+//! fade out, and those that come while they do; and the end of each note, reported once at the sample at which its last voice
 //! has ended or plays another note and no mono part holds its key: in the ways that a note
 //! can end; in renders of random input, against the notes that the engine's voices play
 //! before and after each sample, and however the samples are split into blocks;
@@ -17,6 +17,7 @@
 mod common;
 
 use common::Random;
+use common::roundings::{assert_renders, between_renders};
 use keptone_engine::engine::{Ended, Engine, Event, Key, Kind, Notes, Played, To};
 use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
@@ -302,6 +303,81 @@ fn a_choked_note_fades_out_and_ends() {
         assert_eq!(ids(&ends), [(told(Instant::at(600)), Some(5))], "{label}");
         assert!(voice(&engine, 0).ending().is_some(), "{label}");
     }
+}
+
+#[test]
+fn a_note_that_comes_while_voices_fade_out_sounds() {
+    // A host that goes back to the start of a loop stops every note and starts others at the same sample. As many
+    // notes as there may be, and as many more: each sounds from there on beside those that fade out, as they do by
+    // themselves; and so do those of the next round, once these are over.
+    let choke = Kind::Choke { notes: Notes::ALL };
+    for (count, polyphony) in [
+        (1, Polyphony::Poly),
+        (3, Polyphony::Poly),
+        (1, Polyphony::Mono),
+        (3, Polyphony::Mono),
+    ] {
+        let mut part = part(75.0);
+        part.function.polyphony = polyphony;
+        let changes = [("voice.count", Value::Integer(count))];
+        let keys = if polyphony == Polyphony::Mono { 1 } else { count };
+        let chord = |at: u64, lowest: u8| {
+            let keys = 0..u8::try_from(keys).expect("a few");
+            keys.map(move |key| (at, on(0, lowest + 5 * key, 100.0, None)))
+        };
+        let rounds: [Vec<(u64, Kind)>; 3] = [(0, 48), (2000, 50), (4000, 53)].map(|(at, lowest)| {
+            let end = (at + 2000, choke);
+            chord(at, lowest).chain([end]).collect()
+        });
+        let label = format!("{count}, {polyphony:?}");
+        let mut engine = prepared(&changes, std::slice::from_ref(&part));
+        let bound = between_renders(std::slice::from_ref(&part), engine.configuration(), 7000);
+        let (given, ends) = play(&mut engine.clone(), &rounds.concat(), 7000, || 100);
+        assert_eq!(ends.len(), 3 * usize::try_from(keys).expect("a few"), "{label}");
+        let mut sum = vec![0.0; given.len()];
+        for round in &rounds {
+            let (alone, _) = play(&mut engine.clone(), round, 7000, || 100);
+            assert!(alone.iter().any(|value| value.abs() > 0.1), "{label}");
+            for (sum, value) in sum.iter_mut().zip(alone) {
+                *sum += value;
+            }
+        }
+        // Three renders of up to three voices beside one.
+        let voices = f64::from(u32::try_from(keys).expect("a few"));
+        assert_renders(&given, &sum, 3.0 * voices * bound, &label);
+        // They sound as those fade out, and end as they are choked in turn.
+        play(&mut engine, &rounds.concat(), 2001, || 100);
+        let slots = 2 * usize::try_from(count).expect("a few");
+        let (mut sounding, mut fading) = (0, 0);
+        for slot in 0..slots {
+            sounding += u64::from(plays(&engine, slot));
+            fading += u64::from(engine.fading(0, slot));
+        }
+        assert_eq!((sounding, fading), (keys, keys), "{label}");
+    }
+}
+
+#[test]
+fn slots_behind_the_first_take_no_place_in_their_order() {
+    // Three notes, choked, and one at the same sample, which goes behind the slots of these. The next one, once
+    // they are free, goes to the first of them as if that had not been.
+    let choke = Kind::Choke { notes: Notes::ALL };
+    let mut engine = prepared(&[("voice.count", Value::Integer(3))], &[part(75.0)]);
+    let mut events: Vec<(u64, Kind)> = [60, 62, 64].map(|key| (0, on(0, key, 100.0, None))).to_vec();
+    events.extend([(1000, choke), (1000, on(0, 65, 100.0, None))]);
+    play(&mut engine, &events, 1001, || 100);
+    assert!((0..3).all(|slot| engine.fading(0, slot)) && plays(&engine, 3));
+    play(&mut engine, &[(2000, on(0, 67, 100.0, None))], 1000, || 100);
+    assert!(plays(&engine, 0) && plays(&engine, 3) && !plays(&engine, 1));
+    // Where one must be taken, the DX7's round goes on from the last of the three given, those behind them last.
+    let up = [(2001, off(65)), (2001, off(67))];
+    play(&mut engine, &up, 1, || 1);
+    let more = [69, 71].map(|key| (2002, on(0, key, 100.0, None)));
+    play(&mut engine, &more, 1, || 1);
+    let keys: Vec<Option<f64>> = (0..4)
+        .map(|slot| voice(&engine, slot).note().map(|note| note.key))
+        .collect();
+    assert_eq!(keys, [Some(71.0), Some(69.0), Some(64.0), Some(65.0)]);
 }
 
 #[test]
@@ -649,7 +725,7 @@ fn every_note_of_random_input_ends_once_where_its_voices_leave_it() {
             ));
             at += random.below(150);
         }
-        let slots = engine.configuration().voice_count;
+        let slots = 2 * engine.configuration().voice_count;
         let mut whole = engine.clone();
         let (mut before, mut ends) = (Vec::new(), Vec::new());
         for n in 0..samples {
@@ -705,23 +781,21 @@ fn names(notes: &Notes, (channel, number, id): Named) -> bool {
 
 /// A mono part as MATH §7.3 and §13.3 have it, its notes by their indices: the keys that
 /// it holds, in the order of their pressing; the legato's direction, up or down; the key
-/// that sounds; the note that its voice plays until it ends; and the sample at which the
-/// voice has faded out, where it is choked.
+/// that sounds; the note that its voice plays until it ends; and the choked ones whose voices
+/// fade out, each with the sample at which it has.
 #[derive(Default)]
 struct Model {
     held: Vec<usize>,
     up: Option<bool>,
     sounds: Option<usize>,
     plays: Option<usize>,
-    fades: Option<u64>,
+    fades: Vec<(usize, u64)>,
 }
 
 impl Model {
-    /// A held key begins to sound, in the voice unless it fades out.
+    /// A held key begins to sound.
     fn sound(&mut self, note: usize) {
-        if self.fades.is_none() {
-            (self.sounds, self.plays) = (Some(note), Some(note));
-        }
+        (self.sounds, self.plays) = (Some(note), Some(note));
     }
 
     /// A note's key is pressed.
@@ -764,8 +838,9 @@ impl Model {
         if self.held.is_empty() {
             match choked {
                 Some(until) => {
-                    if self.fades.is_none() && self.plays.is_some_and(|note| names(named, notes[note])) {
-                        (self.sounds, self.fades) = (None, Some(until));
+                    if let Some(note) = self.plays.take_if(|&mut note| names(named, notes[note])) {
+                        self.sounds = None;
+                        self.fades.push((note, until));
                     }
                 }
                 None => {
@@ -793,7 +868,7 @@ impl Model {
 
     /// Whether a note has not ended.
     fn has(&self, note: usize) -> bool {
-        self.held.contains(&note) || self.plays == Some(note)
+        self.held.contains(&note) || self.plays == Some(note) || self.fades.iter().any(|&(other, _)| other == note)
     }
 }
 
@@ -801,9 +876,9 @@ impl Model {
 fn every_note_of_a_mono_part_ends_once_as_the_model_has_it() {
     let mut random = Random(0x6D6F_6E6F_2121);
     let seeds = if cfg!(debug_assertions) { 10 } else { 100 };
-    let (mut total, mut layered) = (0, 0);
+    let (mut total, mut layered, mut beside) = (0, 0, 0);
     for seed in 0..seeds {
-        // The voice fades out over so many samples, and over none ends at the next.
+        // A voice fades out over so many samples, and over none ends at the next.
         let glide = [0_u32, 48][random.index(2)];
         let changes = [
             ("param.level_glide_s", Value::Number(f64::from(glide) / RATE)),
@@ -819,8 +894,8 @@ fn every_note_of_a_mono_part_ends_once_as_the_model_has_it() {
             let started = notes.len();
             let alive: Vec<usize> = (0..started).filter(|&note| model.has(note)).collect();
             // An event has every voice come to it, and one whose fade is over then end.
-            if n == next && model.fades.is_some_and(|until| until <= n) {
-                (model.fades, model.plays) = (None, None);
+            if n == next {
+                model.fades.retain(|&(_, until)| until > n);
             }
             let mut now = Vec::new();
             // One event, or two at one sample.
@@ -858,22 +933,21 @@ fn every_note_of_a_mono_part_ends_once_as_the_model_has_it() {
                 ));
             }
             let (_, ends) = play(&mut engine, &now, 1, || 1);
-            if model.fades.is_some_and(|until| told(Instant::at(until)) <= n) {
-                (model.fades, model.plays) = (None, None);
-            }
-            let first = voice(&engine, 0);
-            if first.ending().is_some() {
+            model.fades.retain(|&(_, until)| told(Instant::at(until)) > n);
+            // One voice at the most plays a note, beside those that fade out.
+            let slots = 0..2 * engine.configuration().voice_count;
+            let own: Vec<usize> = slots.clone().filter(|&slot| plays(&engine, slot)).collect();
+            assert!(own.len() < 2);
+            if own.is_empty() {
                 model.plays = None;
             }
             let label = format!("seed {seed}, sample {n}, a fade of {glide} samples");
-            if let Some(note) = model.plays {
-                assert_eq!(
-                    first.note().map(|note| note.key),
-                    Some(f64::from(notes[note].1)),
-                    "{label}"
-                );
-            }
-            assert_eq!(engine.fading(0, 0), model.fades.is_some(), "{label}");
+            let sounding = own.first().and_then(|&slot| voice(&engine, slot).note());
+            let expected = model.plays.map(|note| f64::from(notes[note].1));
+            assert_eq!(sounding.map(|note| note.key), expected, "{label}");
+            let fading = slots.filter(|&slot| engine.fading(0, slot)).count();
+            assert_eq!(fading, model.fades.len(), "{label}");
+            beside += usize::from(fading > 0 && !own.is_empty());
             let expected: Vec<Played> = alive
                 .into_iter()
                 .chain(started..notes.len())
@@ -891,5 +965,8 @@ fn every_note_of_a_mono_part_ends_once_as_the_model_has_it() {
             total += reported.len();
         }
     }
-    assert!(total > 20 * seeds && layered > seeds, "{total}, {layered}");
+    assert!(
+        total > 20 * seeds && layered > seeds && beside > 2 * seeds,
+        "{total}, {layered}, {beside}"
+    );
 }

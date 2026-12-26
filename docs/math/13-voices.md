@@ -18,9 +18,9 @@ specification: the GNU Affero General Public License, version 3 or any later ver
 
 ### 13.2 Allocation and stealing
 
-A part keeps `voice.count` slots of its own, in an order, and a note it takes goes into one of them; the pool of §13.1 only counts the voices that sound. A slot keeps what its last note leaves, its phases (§2.5), and a part's voices are summed in the order of its slots (§14). So, while the pool has a voice to spare, what a part plays depends on its own input alone.
+A part keeps `voice.count` slots of its own, in an order, and as many more behind them, and a note it takes goes into one of them; the pool of §13.1 only counts the voices that sound, and not one that fades out (below, §13.3) in its slot. A slot keeps what its last note leaves, its phases (§2.5), and a part's voices are summed in the order of its slots (§14). So, while the pool has a voice to spare, what a part plays depends on its own input alone.
 
-A note goes to the part's first slot, after the one it gave last, whose voice has ended (§13.3), while the pool has a voice to spare. Otherwise it takes a voice as `voice.steal = dx7 | oldest | quietest | released-first` says, of the part's own first and of every part's after:
+A note goes to the first of the `voice.count` slots, after the one of them given last, whose voice has ended (§13.3), or, where voices fade out in so many that there is none, to the first such behind them, while the pool has a voice to spare. Otherwise it takes a voice as `voice.steal = dx7 | oldest | quietest | released-first` says, of the part's own first and of every part's after:
 
 - `dx7`, the default: the first voice whose key is up, sounding or not, after the one last given, as the DX7 takes its voices; a voice held by the sustain pedal alone counts as one whose key is up, and where every key is held the note takes none [AJXS-ROM `VOICE_ADD_POLY`].
 - `oldest`: the voice whose note started first, the input's order breaking a tie.

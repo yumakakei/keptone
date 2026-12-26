@@ -22,7 +22,7 @@ use super::{Played, Slot, zeros};
 use crate::configuration::Refusal;
 use crate::time::Instant;
 
-/// A part's slots, `voice.count` of them, and those that are awake.
+/// A part's slots, twice `voice.count` of them, and those that are awake.
 #[derive(Debug)]
 pub(super) struct Slots {
     /// The slots, in their order.
@@ -38,6 +38,12 @@ impl Slots {
         let mut awake = zeros(items.len(), 0)?;
         awake.clear();
         Ok(Self { items, awake })
+    }
+
+    /// How many of them come first for a note: `voice.count`. The others are for the notes that
+    /// come while voices in these fade out.
+    pub(super) const fn own(&self) -> usize {
+        self.items.len() / 2
     }
 
     /// A slot to be changed at an instant, awake from there on; none beyond

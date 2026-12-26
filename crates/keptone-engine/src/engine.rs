@@ -24,7 +24,7 @@
 //! sustain pedal act on its voices (§2.4, §7.1, §4.5), and its LFO, under
 //! `lfo.scope = part`, restarts at each key-on (§6.5). A poly part's notes
 //! glide as its portamento says, retaining or following, while its foot switch
-//! is on, and a mono part plays its keys in its first slot, legato as §7.3
+//! is on, and a mono part plays its keys in one slot, legato as §7.3
 //! says, fingered or full time. A part's new compiled patch comes with a block
 //! and takes the part's place at its event's sample, the part's own going back
 //! in its place: the part's voices go on under it as §4.7 and §8.3 say.
@@ -840,7 +840,7 @@ struct Controls {
     expression: Way,
     /// Whether its sustain pedal is pressed.
     sustain: bool,
-    /// The slot that it gave last.
+    /// The last that it gave of its first `voice.count` slots.
     last: Option<usize>,
     /// How many notes it has started, the m of MATH §6.3.
     notes: u64,
@@ -1021,8 +1021,11 @@ struct Mono {
     /// The legato's direction, up or down, once a second key has set it.
     up: Option<bool>,
     /// The key that sounds, while one does: its voice then plays in the
-    /// part's first slot with its key down.
+    /// slot below with its key down.
     sounding: Option<Played>,
+    /// The slot of its voice: the part's first, or one to which it has gone since, as the
+    /// voice in its own faded out.
+    slot: usize,
 }
 
 impl Clone for Mono {
@@ -1031,6 +1034,7 @@ impl Clone for Mono {
             keys: copied(&self.keys, self.keys.capacity()),
             up: self.up,
             sounding: self.sounding,
+            slot: self.slot,
         }
     }
 }
@@ -1049,7 +1053,7 @@ impl Mono {
 struct PartState {
     /// What it keeps beside its slots.
     controls: Controls,
-    /// Its slots, `voice.count` of them, and those that are awake.
+    /// Its slots, and those that are awake.
     slots: Slots,
     /// The keys that it holds while it plays mono.
     mono: Mono,
@@ -1065,16 +1069,23 @@ impl PartState {
         mono.keys.clear();
         mono.up = None;
         mono.sounding = None;
+        mono.slot = 0;
     }
 
-    /// The first of its slots after the one that it gave last, in their order
-    /// from there round to it, that meets a test.
-    fn after_last(&self, test: impl Fn(&Slot) -> bool) -> Option<usize> {
-        let count = self.slots.len();
+    /// Its slots in the order in which a note looks for one (MATH §13.2): the first
+    /// `voice.count` from the one after the last of them that it gave, round to that, and
+    /// then those behind them.
+    fn round(&self) -> impl Iterator<Item = usize> + Clone + use<> {
+        let own = self.slots.own();
         let first = self.controls.last.map_or(0, |last| last + 1);
-        (0..count)
-            .map(|step| (first + step) % count.max(1))
-            .find(|&k| self.slots.get(k).is_some_and(&test))
+        (0..own)
+            .map(move |step| (first + step) % own)
+            .chain(own..self.slots.len())
+    }
+
+    /// The first of them whose voice has ended.
+    fn free(&self) -> Option<usize> {
+        self.round().find(|&slot| self.slots[slot].free())
     }
 
     /// How many of its voices the pool counts.
@@ -1221,11 +1232,12 @@ fn zeros<T: Clone>(count: usize, value: T) -> Result<Vec<T>, Refusal> {
     room::filled(count, value).ok_or(Refusal::Memory)
 }
 
-/// A part's slots, `voice.count` of them, each with a voice that has had no
-/// note (MATH §13.1), and with room for a note's own patch: [`Refusal::Memory`] where the
-/// memory cannot be had.
+/// A part's slots, `voice.count` of them and as many more behind them (MATH §13.2), each with
+/// a voice that has had no note (§13.1), and with room for a note's own patch:
+/// [`Refusal::Memory`] where the memory cannot be had.
 fn slots(configuration: &Configuration, patch: &CompiledPatch) -> Result<Slots, Refusal> {
-    let slots = room::each(configuration.voice_count, || {
+    let count = configuration.voice_count.checked_mul(2).ok_or(Refusal::Memory)?;
+    let slots = room::each(count, || {
         let voice = Voice::new(configuration.operators, Instant::at(0))?;
         Some(Slot::new(voice, patch.copied(configuration)?))
     });
@@ -1310,6 +1322,7 @@ impl Engine {
                 keys: room::empty(256 * 128)?,
                 up: None,
                 sounding: None,
+                slot: 0,
             };
             index += 1;
             Some(PartState { controls, slots, mono })
@@ -2037,6 +2050,7 @@ impl Engine {
                 }
             }
             self.parts[part].mono.sounding = None;
+            self.parts[part].mono.slot = 0;
             while let Some(held) = self.parts[part].mono.keys.pop() {
                 self.over(held.note, caller);
             }
@@ -2133,7 +2147,7 @@ impl Engine {
 
     /// A key pressed in a mono part at an instant (MATH §7.3): held, a key
     /// pressed again leaving its place first; with none held before it sounds
-    /// with a key event in the part's first slot, gliding under full time from
+    /// with a key event in the slot of its voice, gliding under full time from
     /// the voice's last pitch while the foot switch is on; a second key sets
     /// the legato's direction, up where it lies at or above the first, and
     /// sounds; a further key sounds where it lies at or above the sounding one
@@ -2225,8 +2239,9 @@ impl Engine {
         }
         let mono = &mut self.parts[part].mono;
         if mono.keys.is_empty() {
+            let slot = mono.slot;
             if !choked && gone && mono.sounding.take().is_some() {
-                self.release(part, 0, at);
+                self.release(part, slot, at);
             }
             return;
         }
@@ -2241,8 +2256,8 @@ impl Engine {
     /// A held key of a mono part made the sounding one at an instant (MATH
     /// §7.3): where its voice sounds, a legato, without a key event, gliding
     /// under fingered whatever the foot switch and under full time while it is
-    /// on; where it does not, a key-on in the part's first slot, gliding under
-    /// full time from the voice's last pitch while the foot switch is on.
+    /// on; where it does not, a key-on in the slot of [`Engine::mono_slot`], gliding
+    /// under full time from the voice's last pitch while the foot switch is on.
     fn mono_sound(&mut self, part: usize, note: Played, at: Instant, caller: &mut Caller<'_>) {
         let Some(held) = self.parts[part]
             .mono
@@ -2254,13 +2269,17 @@ impl Engine {
             return;
         };
         let key = self.key(&note, caller);
-        if !self.parts[part].slots[0].playing() || !self.parts[part].slots[0].down {
-            let Some(slot) = self.mono_slot(part, at) else {
+        let slot = self.parts[part].mono.slot;
+        let sounding = &self.parts[part].slots[slot];
+        if !sounding.playing() || !sounding.down {
+            let Some(next) = self.mono_slot(part, at) else {
                 return;
             };
             let own = caller.player.own(part, &note);
+            // From where its voice is, though that fades out.
             let portamento = self.mono_glide(part, key, &own, true, at);
-            let before = self.start(part, slot, (note, key), held.velocity, at, portamento, &own);
+            self.parts[part].mono.slot = next;
+            let before = self.start(part, next, (note, key), held.velocity, at, portamento, &own);
             if let Some(before) = before {
                 self.over(before, caller);
             }
@@ -2276,7 +2295,7 @@ impl Engine {
             let PartState { controls, slots, .. } = &mut parts[part];
             let context = controls.context(configuration, shared);
             let mut before = None;
-            if let Some(first) = slots.wake(0) {
+            if let Some(first) = slots.wake(slot) {
                 first.kept.begin(&own);
                 if first.kept.plays || own.patch.is_some() {
                     first.change(at, (own.patch, None), &context, (&context, controls));
@@ -2307,7 +2326,7 @@ impl Engine {
         if !glides {
             return Portamento::Still;
         }
-        let slot = &state.slots[0];
+        let slot = &state.slots[state.mono.slot];
         let context = controls.context(&self.configuration, &self.shared);
         // A legato without another patch leaves the voice's numbers on their ways.
         let toward = if first || slot.kept.plays || own.patch.is_some() {
@@ -2321,24 +2340,23 @@ impl Engine {
     }
 
     /// The slot in which a mono part's key sounds with a key event at an
-    /// instant: its first, whose voice goes on from where it is while it
-    /// sounds; where it does not, while the pool has a voice to spare, or else
-    /// taking another part's voice by the part's policy, which fades out. None
-    /// where its first slot fades out itself or nothing can be taken.
+    /// instant: that of its voice, which goes on from where it is while it
+    /// sounds; where that fades out, the next that is free; and where the pool has no
+    /// voice to spare, taking another part's voice by the part's policy, which fades out.
+    /// None where no slot is free or nothing can be taken.
     fn mono_slot(&mut self, part: usize, at: Instant) -> Option<usize> {
-        let first = self.parts[part].slots.first()?;
-        if first.playing() {
-            return Some(0);
+        let state = &self.parts[part];
+        let (own, count) = (state.mono.slot, state.slots.len());
+        if state.slots.get(own)?.playing() {
+            return Some(own);
         }
-        if !first.free() {
-            return None;
+        let mut round = (0..count).map(|step| (own + step) % count);
+        let free = round.find(|&slot| state.slots[slot].free())?;
+        if self.pool >= self.configuration.voice_count {
+            let (other, taken) = self.others(part, at)?;
+            self.fade(other, taken, at);
         }
-        if self.pool < self.configuration.voice_count {
-            return Some(0);
-        }
-        let (other, taken) = self.others(part, at)?;
-        self.fade(other, taken, at);
-        Some(0)
+        Some(free)
     }
 
     /// Starts a note in a part's slot at an instant (MATH §4.5, §6.5): the
@@ -2372,6 +2390,7 @@ impl Engine {
         }
         let nth = controls.notes;
         let context = controls.context(configuration, shared);
+        let first = slots.own();
         let held = slots.wake(slot)?;
         // A voice that sounds goes on under the patch that it plays from here on, and under
         // the positions of the note that it now plays.
@@ -2399,7 +2418,9 @@ impl Engine {
         held.left = held.left.max(configuration.max_panels);
         *order = order.saturating_add(1);
         controls.notes = nth.saturating_add(1);
-        controls.last = Some(slot);
+        if slot < first {
+            controls.last = Some(slot);
+        }
         controls.previous = Some(held.voice.transposed());
         if fresh {
             *pool = pool.saturating_add(1);
@@ -2424,14 +2445,14 @@ impl Engine {
             return self.own(part, at);
         }
         if self.pool < self.configuration.voice_count
-            && let Some(slot) = state.after_last(Slot::free)
+            && let Some(slot) = state.free()
         {
             return Some(slot);
         }
         if let Some(slot) = self.own(part, at) {
             return Some(slot);
         }
-        let free = self.parts[part].after_last(Slot::free)?;
+        let free = self.parts[part].free()?;
         let (other, taken) = self.others(part, at)?;
         self.fade(other, taken, at);
         Some(free)
@@ -2439,15 +2460,15 @@ impl Engine {
 
     /// The voice in a part's slot that another part's note takes at an instant
     /// (MATH §13.2), or that a choke stops (§13.3): it fades out, counted by the pool no
-    /// longer, and no event of its part reaches it, so that a mono part, which plays in
-    /// its first slot, has then no key that sounds.
+    /// longer, and no event of its part reaches it, so that a mono part whose voice it is
+    /// has then no key that sounds.
     fn fade(&mut self, part: usize, slot: usize, at: Instant) {
         let state = &mut self.parts[part];
         if let Some(held) = state.slots.wake(slot) {
             held.fading = Some(at);
             held.voice.fade(at);
         }
-        if slot == 0 {
+        if slot == state.mono.slot {
             state.mono.sounding = None;
         }
         self.pool = self.pool.saturating_sub(1);
@@ -2491,14 +2512,13 @@ impl Engine {
     }
 
     /// The slots of a part that the pool counts, in the order in which `dx7`
-    /// takes them: from the one after the slot that it gave last, round to it.
+    /// takes them ([`PartState::round`]).
     fn candidates(&self, part: usize) -> impl Iterator<Item = (usize, usize)> + Clone + '_ {
         let state = &self.parts[part];
-        let count = state.slots.len();
-        let first = state.controls.last.map_or(0, |last| last + 1);
-        (0..count)
-            .map(move |step| (part, (first + step) % count.max(1)))
-            .filter(|&(part, slot)| self.parts[part].slots[slot].playing())
+        state
+            .round()
+            .filter(|&slot| state.slots[slot].playing())
+            .map(move |slot| (part, slot))
     }
 
     /// The voice of a part's own that its policy picks at an instant.

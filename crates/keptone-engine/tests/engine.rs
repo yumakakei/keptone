@@ -1923,11 +1923,12 @@ fn a_mono_part_s_equal_keys_follow_the_dx7_s_comparisons() {
 #[test]
 fn a_mono_part_whose_voice_another_part_takes_has_no_key_sounding() {
     // A mono part holds 60 and 64, which sounds; the other part takes its
-    // voice. A key pressed while it fades does not sound, a release of a key
-    // that the part does not hold does nothing, and 62, pressed once the fade
-    // is over, sounds, though it lies below 64, taking the other part's voice
-    // in turn. Or, instead, the release of 67 makes 64 sound again, with the
-    // per-note pitch that it was given while it did not sound.
+    // voice. A release of a key that the part does not hold does nothing, and
+    // 62, pressed once the fade is over, sounds, though it lies below 64,
+    // taking the other part's voice in turn. Or, instead, the release of 60
+    // makes 64 sound again, with the per-note pitch that it was given while it
+    // did not sound; or 62 pressed while the voice fades out sounds in another
+    // slot.
     let [first, mut second] = two_parts();
     second.function.polyphony = Polyphony::Mono;
     let changes = [("voice.count", Value::Integer(1)), ("voice.steal", Value::Choice(1))];
@@ -1939,12 +1940,17 @@ fn a_mono_part_whose_voice_another_part_takes_has_no_key_sounding() {
         (0, on(1, 60, 100.0)),
         (10, on(1, 64, 100.0)),
         (100, on(0, 50, 100.0)),
-        (120, on(1, 67, 100.0)),
+        (120, on(1, 62, 100.0)),
         (150, pitch),
         (300, off(1, 72)),
     ];
     let mut engine = prepared(&changes, &[first.clone(), second.clone()]);
     let mut host = Host::default();
+    let mut during = engine.clone();
+    render(&mut during, &events[..4], 121);
+    assert_eq!(keyed(&during, 1, 1), Some(62.0));
+    assert!(during.fading(1, 0) && sounds(&during, 1, 1) && during.fading(0, 0) && during.sounding() == 1);
+    let events = [events[0], events[1], events[2], events[4], events[5]];
     host.render(&mut engine, (&events, &[]), &mut [], 301);
     assert!(sounds(&engine, 0, 0) && !engine.fading(0, 0));
     assert!(!sounds(&engine, 1, 0) && engine.sounding() == 1);
@@ -1952,10 +1958,73 @@ fn a_mono_part_whose_voice_another_part_takes_has_no_key_sounding() {
     render(&mut engine, &[(301, on(1, 62, 100.0))], 1);
     assert_eq!(keyed(&engine, 1, 0), Some(62.0));
     assert!(sounds(&engine, 1, 0) && engine.fading(0, 0) && engine.sounding() == 1);
-    host.render(&mut again, (&[(301, off(1, 67))], &[]), &mut [], 1);
+    host.render(&mut again, (&[(301, off(1, 60))], &[]), &mut [], 1);
     let voice = again.voice(1, 0).expect("a voice");
     assert_eq!(voice.note().map(|note| (note.key, note.per_note)), Some((64.0, 0.5)));
     assert!(sounds(&again, 1, 0) && again.fading(0, 0));
+    // And so where the voice had gone to the next slot before, at a choke.
+    let choke = Kind::Choke {
+        notes: Notes::on(1, key(55)),
+    };
+    let events = [
+        (0, on(1, 55, 100.0)),
+        (5, choke),
+        (5, on(1, 60, 100.0)),
+        (10, on(1, 64, 100.0)),
+        (100, on(0, 50, 100.0)),
+        (301, off(1, 60)),
+    ];
+    let mut engine = prepared(&changes, &[first, second]);
+    render(&mut engine, &events, 301);
+    assert!(!sounds(&engine, 1, 1) && sounds(&engine, 0, 0));
+    render(&mut engine, &events[5..], 1);
+    assert_eq!(keyed(&engine, 1, 1), Some(64.0));
+    assert!(sounds(&engine, 1, 1) && engine.sounding() == 1);
+}
+
+#[test]
+fn a_mono_part_s_key_glides_from_the_voice_that_fades_out() {
+    // Under full time a key pressed with none held glides from the voice's last pitch, though that voice was choked
+    // at the same sample and the key sounds in the next slot. A legato after it goes on there, and once that has been
+    // choked in turn the next key goes on to the slot after it.
+    let choke = Kind::Choke { notes: Notes::ALL };
+    let mut engine = prepared(&[], &[gliding(true, false, true)]);
+    let events = [
+        (0, foot(0, true)),
+        (10, on(0, 60, 100.0)),
+        (500, choke),
+        (500, on(0, 67, 100.0)),
+    ];
+    render(&mut engine, &events, 501);
+    assert!(engine.fading(0, 0) && sounds(&engine, 0, 1) && engine.sounding() == 1);
+    glides(&mut engine.clone(), 1, (60.0, 67.0), 500, Some(Unit::Octaves));
+    render(&mut engine, &[(600, on(0, 72, 100.0))], 100);
+    assert!(keyed(&engine, 0, 1) == Some(72.0) && engine.sounding() == 1);
+    render(&mut engine, &[], 199);
+    let from = heard(&engine, 0, 1, 800).expect("a voice");
+    render(&mut engine, &[(800, choke), (800, on(0, 55, 100.0))], 1);
+    assert!(engine.fading(0, 1) && keyed(&engine, 0, 2) == Some(55.0) && engine.sounding() == 1);
+    glides(&mut engine.clone(), 2, (from, 55.0), 800, Some(Unit::Octaves));
+    // A release reaches the voice where it is, and the next key finds it there.
+    let held = |engine: &Engine| engine.voice(0, 2).expect("a voice").held();
+    assert!(held(&engine));
+    render(&mut engine, &[(900, off(0, 55))], 100);
+    assert!(!held(&engine));
+    render(&mut engine, &[(2000, on(0, 57, 100.0))], 1100);
+    assert!(held(&engine));
+    assert!(keyed(&engine, 0, 2) == Some(57.0) && engine.sounding() == 1);
+    let mut other = engine.clone();
+    render(&mut other, &[(2001, on(0, 62, 100.0))], 1);
+    assert_eq!(keyed(&other, 0, 2), Some(62.0));
+    // A part that has played poly since, and an engine that is reset, begin in the first slot again.
+    let mut patches = [false, true].map(|mono| compiled(&engine, &gliding(true, false, mono)));
+    let mut turned = engine.clone();
+    let events = [(2001, patch(0, 0)), (2001, patch(0, 1)), (2001, on(0, 59, 100.0))];
+    patched(&mut turned, &events, &mut patches, 1);
+    assert_eq!((keyed(&turned, 0, 0), keyed(&turned, 0, 2)), (Some(59.0), Some(57.0)));
+    engine.reset();
+    render(&mut engine, &[(0, on(0, 59, 100.0))], 1);
+    assert_eq!(keyed(&engine, 0, 0), Some(59.0));
 }
 
 #[test]
