@@ -92,15 +92,11 @@ pub mod voice {
     pub const COUNT: usize = 25;
 }
 
-/// Whether a number goes to its new value in a line, by its place in a voice of so many operators:
-/// all but the LFO's speed and delay and the portamento's time, which act at once so far.
+/// Whether a number goes to its new value in a line here, by its place in a voice of so many
+/// operators: all but the LFO's speed and delay, whose lines the LFO has itself (`crate::lfo`).
 const fn goes(place: usize, operators: usize) -> bool {
     let others = operators * operator::COUNT;
-    place < others
-        || !matches!(
-            place - others,
-            voice::LFO_SPEED | voice::LFO_DELAY | voice::PORTAMENTO_TIME
-        )
+    place < others || !matches!(place - others, voice::LFO_SPEED | voice::LFO_DELAY)
 }
 
 /// How much each number of a voice moves a sample.

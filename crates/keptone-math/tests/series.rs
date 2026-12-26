@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! Power series with their bounds (docs/MATH.md §12.10, §16): functions drawn by nesting sums,
-//! products, powers of 2, logarithms and integrals of lines, exponentials and sines, against
+//! products, powers of 2, logarithms, sines and integrals of lines, exponentials and sines, against
 //! the same functions computed at each point, within the bound that each comes with and its
 //! rounding; the bounds small where the functions are tame, and never finite and wrong where
 //! they are not; and the sizes on wider discs against values on them.
@@ -19,7 +19,7 @@ use std::f64::consts::TAU;
 use common::SplitMix64;
 use keptone_math::panel::nodes;
 use keptone_math::series::{ORDER, Series};
-use keptone_math::{MinMax, exp2, log2, sin2pi};
+use keptone_math::{MinMax, exp2, log2, log2p1, sin2pi};
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -46,11 +46,11 @@ fn drawn(random: &mut SplitMix64, depth: u32, wildness: f64) -> Option<(Series, 
                 }),
             ),
             2 => (
-                Series::waves(turns, step).0,
+                Series::line(turns, step).waves().0,
                 Box::new(move |s| (sin2pi(step.mul_add(s, turns)), 1.0 + TAU * (turns.abs() + step.abs()))),
             ),
             _ => (
-                Series::waves(turns, step).1,
+                Series::line(turns, step).waves().1,
                 Box::new(move |s| {
                     (
                         sin2pi(step.mul_add(s, turns + 0.25)),
@@ -60,7 +60,7 @@ fn drawn(random: &mut SplitMix64, depth: u32, wildness: f64) -> Option<(Series, 
             ),
         });
     }
-    let kind = random.below(5);
+    let (kind, quarter) = (random.below(6), 0.25 * f64::from(random.below(2) == 0));
     let (one, first) = drawn(random, depth - 1, wildness)?;
     Some(match kind {
         0 => {
@@ -103,6 +103,17 @@ fn drawn(random: &mut SplitMix64, depth: u32, wildness: f64) -> Option<(Series, 
                 Box::new(move |s| {
                     let (a, size) = first(s);
                     (log2(share.mul_add(a, 1.0)), 16.0 + 4.0 * share * size)
+                }),
+            )
+        }
+        4 => {
+            // Its sine, or its cosine.
+            let waves = one.waves();
+            (
+                if quarter == 0.0 { waves.0 } else { waves.1 },
+                Box::new(move |s| {
+                    let (a, size) = first(s);
+                    (sin2pi(a + quarter), 8.0 + 2.0 * TAU * size)
                 }),
             )
         }
@@ -166,7 +177,7 @@ fn a_series_lies_within_its_bound_of_its_function() {
 /// samples, an exponential of a line and a sine of a slow LFO in an exponent among them.
 #[test]
 fn the_laws_of_a_voice_leave_out_less_than_a_rounding() {
-    let (sine, _) = Series::waves(0.2, 0.017);
+    let (sine, _) = Series::line(0.2, 0.017).waves();
     let kept = sine.scaled(0.45).raised(0.55);
     let logarithm = kept.log2().expect("a logarithm");
     let gain = logarithm.scaled(0.7).plus(&Series::line(-1.5, 0.02)).exp2();
@@ -210,7 +221,7 @@ fn a_function_that_hardly_moves_leaves_hardly_anything_out() {
         };
         for sign in [1.0, -1.0] {
             let logarithm = Series::line(1.0, sign * way).log2().expect("a logarithm");
-            let (sine, cosine) = Series::waves(0.1, sign * way);
+            let (sine, cosine) = Series::line(0.1, sign * way).waves();
             for (name, series) in [
                 ("2 to it", Series::line(1.0, sign * way).exp2()),
                 ("a power of 2", Series::power(1.0, sign * way)),
@@ -228,12 +239,39 @@ fn a_function_that_hardly_moves_leaves_hardly_anything_out() {
     }
 }
 
+/// What moves by its cube alone has terms of 0 before others that are not, which its functions keep.
+#[test]
+fn a_function_that_moves_by_its_cube_alone_keeps_what_comes_after() {
+    let line = Series::line(0.0, 1.0);
+    for way in [0.005, 1e-4] {
+        let cube = line.times(&line).times(&line).scaled(way);
+        let logarithm = cube.raised(1.0).log2().expect("a logarithm");
+        let (sine, cosine) = cube.raised(0.1).waves();
+        for s in [-1.0_f64, -0.6, 0.35, 0.9, 1.0] {
+            let x = way * s * s * s;
+            for (name, series, exact) in [
+                ("2 to it", cube.exp2(), exp2(x)),
+                ("its logarithm", logarithm, log2p1(x)),
+                ("its sine", sine, sin2pi(0.1 + x)),
+                ("its cosine", cosine, sin2pi(0.35 + x)),
+            ] {
+                let error = (series.at(s) - exact).abs();
+                assert!(
+                    error <= series.rest() + 1e-15 && series.rest() < 1e-6,
+                    "{name} over {way} at {s}: {error:e} of {:e}",
+                    series.rest()
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn an_integral_is_its_function_s() {
     let mut random = SplitMix64(0x696e_7465);
     for _ in 0..500 {
         let (turns, step) = (random.unit(), random.unit());
-        let (sine, cosine) = Series::waves(turns, step);
+        let (sine, cosine) = Series::line(turns, step).waves();
         let integral = cosine.integral();
         let s = 2.0_f64.mul_add(random.unit(), -1.0);
         let exact = (sin2pi(step.mul_add(s, turns)) - sin2pi(turns)) / (TAU * step);
@@ -253,7 +291,7 @@ fn an_integral_is_its_function_s() {
 fn sizes_hold_on_discs() {
     let mut random = SplitMix64(0x7369_7a65);
     for _ in 0..300 {
-        let (sine, cosine) = Series::waves(random.unit(), 0.4 * random.unit());
+        let (sine, cosine) = Series::line(random.unit(), 0.4 * random.unit()).waves();
         let series = sine.times(&Series::power(1.0, random.unit())).plus(&cosine);
         let at_nodes = series.at_nodes(nodes());
         for (s, value) in nodes().iter().zip(at_nodes) {
@@ -288,12 +326,13 @@ fn what_has_no_series_says_so() {
     let near = Series::line(1.0, 0.4).log2().expect("a logarithm");
     assert!(near.rest() > 1e-14, "{}", near.rest());
     // What turns too fast to be told apart from its terms.
-    assert!(!Series::waves(0.0, 4.0).0.rest().is_finite());
+    assert!(Series::line(0.0, 4.0).waves().0.rest() > 1.0);
+    assert!(!Series::line(0.0, 40.0).waves().1.rest().is_finite());
     assert!(!Series::power(1.0, 40.0).rest().is_finite());
     assert!(Series::line(0.0, 40.0).exp2().rest() > 1.0);
     // Numbers stay numbers.
     assert!(Series::still(3.0).exp2().holds() && Series::still(8.0).log2() == Some(Series::still(3.0)));
-    assert!(Series::power(2.0, 0.0).holds() && Series::waves(0.1, 0.0).1.holds());
+    assert!(Series::power(2.0, 0.0).holds() && Series::line(0.1, 0.0).waves().1.holds());
     assert_eq!(Series::line(1.0, 0.5).times(&Series::ZERO), Series::ZERO);
     // What nothing is known of but its terms stays so in a product, even with what is 0 in the
     // middle and has no rest.
@@ -311,7 +350,7 @@ fn what_has_no_series_says_so() {
 fn what_a_series_has_moved_by_is_told_beside_any_size() {
     let mut random = SplitMix64(0x6d6f_7665);
     for case in 0..500 {
-        let (sine, cosine) = Series::waves(random.unit(), 0.5 * random.unit());
+        let (sine, cosine) = Series::line(random.unit(), 0.5 * random.unit()).waves();
         let series = sine.times(&Series::line(random.unit(), random.unit())).plus(&cosine);
         let moved = series.since_start();
         assert_eq!(
@@ -364,7 +403,7 @@ fn a_series_leaves_its_cell_where_it_first_meets_an_end() {
     assert_leaves(&line(0.0, -0.5), -0.25, 1.0, -1.0, Some(0.5));
     assert_leaves(&line(0.0, 0.5), -1.0, 0.75, -1.0, None);
     // From a place past an earlier crossing on.
-    let wave = Series::waves(0.0, 0.45).0;
+    let wave = Series::line(0.0, 0.45).waves().0;
     let crossing = 1.0 / 12.0 / 0.45;
     assert_leaves(&wave, -1.5, 0.5, 0.0, Some(crossing));
     // A parabola 1 − s² that touches 1 in its middle, one that stops short of it by a millionth
@@ -390,7 +429,7 @@ fn drawn_series_leave_their_cells_where_their_values_do() {
     let mut random = SplitMix64(0x6c65_6176);
     let (mut left, mut stayed) = (0, 0);
     for case in 0..2000 {
-        let (sine, cosine) = Series::waves(random.unit(), 0.8 * random.unit());
+        let (sine, cosine) = Series::line(random.unit(), 0.8 * random.unit()).waves();
         let bent = Series::line(random.unit(), 2.0f64.mul_add(random.unit(), -1.0));
         let series = sine.times(&bent).plus(&cosine);
         let start = series.at(-1.0);
@@ -491,27 +530,29 @@ fn what_the_terms_cannot_hold_goes_into_the_rest() {
 }
 
 /// The terms of an exponential and of a wave after the last that they keep add up to no more than
-/// their rest, and to no less than a tenth of it.
+/// their rest, and to no less than a tenth of the first's, whose terms fall by at least a half each, and
+/// a hundredth of the second's, which is Cauchy's estimate on the best of four discs, but for what the
+/// terms that end a wave early may leave.
 #[test]
 fn the_rest_bounds_the_terms_after_the_last() {
     let mut random = SplitMix64(0x7461_696c);
     for _ in 0..2000 {
-        // The base of the powers, b ln 2 of 2^(bs) and 2πb of sin 2π(θ + bs), up to where the
-        // terms fall from the 24th on.
+        // The base of the powers, b ln 2 of 2^(bs), up to where the terms fall from the 24th on, and a
+        // third of it for 2πb of sin 2π(θ + bs).
         let base = 11.9 * random.unit();
-        let tail = |kept: usize| {
+        let tail = |base: f64, kept: usize, [even, odd]: [f64; 2]| {
             let mut term = 1.0;
             let mut sum = 0.0;
             for k in 1..=80_u32 {
                 term *= base / f64::from(k);
                 if usize::try_from(k).expect("a small count") >= kept {
-                    sum += term;
+                    sum += term * if k % 2 == 0 { even } else { odd };
                 }
             }
             sum
         };
         let power = Series::power(-3.0, base / core::f64::consts::LN_2);
-        let left = 3.0 * tail(power.terms().len());
+        let left = 3.0 * tail(base, power.terms().len(), [1.0; 2]);
         assert!(
             left <= power.rest() * (1.0 + 1e-9),
             "2 to it, {base}: {left} beyond {}",
@@ -522,15 +563,20 @@ fn the_rest_bounds_the_terms_after_the_last() {
             "2 to it, {base}: {} for {left}",
             power.rest()
         );
-        let (sine, cosine) = Series::waves(random.unit(), base / TAU);
-        for wave in [sine, cosine] {
-            let left = tail(wave.terms().len());
+        let turned = base / 3.0;
+        let middle = random.unit();
+        let (sine, cosine) = Series::line(middle, turned / TAU).waves();
+        // The terms of either are the sine and the cosine in the middle by turns.
+        let parts = [sin2pi(middle).abs(), sin2pi(middle + 0.25).abs()];
+        for (wave, parts) in [(sine, parts), (cosine, [parts[1], parts[0]])] {
+            let left = tail(turned, wave.terms().len(), parts);
             assert!(
                 left <= wave.rest() * (1.0 + 1e-9),
-                "a wave, {base}: {left} beyond {}",
+                "a wave, {turned}: {left} beyond {}",
                 wave.rest()
             );
-            assert!(wave.rest() <= 10.0 * left, "a wave, {base}: {} for {left}", wave.rest());
+            let most = 100.0_f64.mul_add(tail(turned, wave.terms().len(), [1.0; 2]), 2e-18);
+            assert!(wave.rest() <= most, "a wave, {turned}: {} for {left}", wave.rest());
         }
     }
 }

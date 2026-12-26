@@ -68,15 +68,14 @@ fn targets(parameter: PartParameter) -> bool {
     paces(parameter) && parameter.name().contains(".level.")
 }
 
-/// Whether it goes to its new value in a line.
-fn goes(parameter: PartParameter) -> bool {
-    let at_once = ["voice.lfo.speed", "voice.lfo.delay", "function.portamento_time"];
-    sounds(parameter) && !at_once.contains(&&*parameter.name())
+/// Whether it is the LFO's speed or its delay, or the portamento's time.
+fn times(parameter: PartParameter) -> bool {
+    ["voice.lfo.speed", "voice.lfo.delay", "function.portamento_time"].contains(&&*parameter.name())
 }
 
-/// Whether it is one that does besides those of the envelopes.
-fn goes_besides(parameter: PartParameter) -> bool {
-    goes(parameter) && !paces(parameter)
+/// Whether it is another number.
+fn others(parameter: PartParameter) -> bool {
+    sounds(parameter) && !paces(parameter) && !times(parameter)
 }
 
 /// Settings as drawn, but for one voice, lines of a length and the glide of an offset that changes at an
@@ -96,10 +95,11 @@ fn settings(random: &mut Random, (seconds, level): (f64, f64)) -> Settings {
     settings
 }
 
-/// A drawn part without a portamento, whose transposition and note shift, and whose bend and other controllers, are
-/// drawn too.
+/// A drawn part whose transposition and note shift, whose portamento's time, and whose bend and other controllers,
+/// are drawn too.
 fn drawn_part(random: &mut Random) -> Part {
     let mut part = scales::part(random);
+    let quick = random.one_in(4);
     let mut number = |most: f64| {
         let step = (random.unit() * (most + 1.0)).floor();
         if random.one_in(2) { step } else { random.unit() * most }
@@ -107,7 +107,7 @@ fn drawn_part(random: &mut Random) -> Part {
     part.note_shift = NoteShift::new(number(48.0) - 24.0).expect("a shift");
     part.patch.voice.transpose = value(number(48.0));
     let function = &mut part.function;
-    function.portamento_time = value(0.0);
+    function.portamento_time = value(if quick { 0.0 } else { number(99.0) });
     (function.pitch_bend_range, function.pitch_bend_step) = (value(number(12.0)), value(number(12.0)));
     function.modulation_wheel.range = value(number(99.0));
     function.aftertouch.range = value(number(99.0));
@@ -249,7 +249,18 @@ fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParamet
     for sample in NOTE..START + LENGTH + 600 {
         let mut common = Vec::new();
         if sample == NOTE {
-            common.push(on(key));
+            let to = To::Part(0);
+            common.extend([Kind::Portamento { to, on: true }, on(key)]);
+        }
+        if sample == START - 200 {
+            // Another key, to which the portamento glides from the one before, so near where its time is
+            // short that it comes there meanwhile.
+            let far = if from.function.portamento_time.get() < 10.0 {
+                3
+            } else {
+                24
+            };
+            common.extend([Kind::NoteOff { notes: Notes::ALL }, on(key + far)]);
         }
         if sample == released {
             common.push(Kind::NoteOff { notes: Notes::ALL });
@@ -297,7 +308,7 @@ fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParamet
 #[test]
 fn a_line_is_what_its_steps_come_to() {
     for note in 0..DRAWN {
-        let (apart, moved) = played(note, |_| {}, (6, goes_besides));
+        let (apart, moved) = played(note, |_| {}, (6, others));
         println!("note {note}: {apart:?} by {moved:?}");
         let within = apart.level <= 2.0 && apart.pitch <= 1e-9 && apart.phase <= 1e-2 && apart.output <= 1e-3;
         assert!(within, "note {note}: {apart:?} by {moved:?}");
@@ -312,6 +323,48 @@ fn an_envelope_goes_toward_a_line_as_toward_its_steps() {
         let (apart, moved) = played(note, hold, (3, paces));
         println!("note {note}: {apart:?} by {moved:?}");
         let within = apart.level <= 2.0 && apart.pitch <= 4e-3;
+        assert!(within, "note {note}: {apart:?} by {moved:?}");
+    }
+}
+
+/// Has a part's LFO move its pitch by a wave without edges, which in the steps come some hundredths of a sample
+/// earlier or later than in the line, its delay under way when its new values come, and its portamento glide
+/// from two octaves away for longer than the lines take.
+fn swing(part: &mut Part) {
+    let voice = &mut part.patch.voice;
+    if !matches!(voice.lfo.wave, Wave::Triangle | Wave::Sine) {
+        voice.lfo.wave = Wave::Triangle;
+    }
+    (voice.lfo.pitch_depth, voice.pitch_sensitivity) = (value(60.0), value(5.0));
+    (voice.lfo.delay, part.function.portamento_time) = (value(20.0), value(45.0));
+}
+
+/// The same with a glissando.
+fn swing_by_keys(part: &mut Part) {
+    swing(part);
+    part.function.glissando = true;
+}
+
+/// The two with a glide that comes to its target meanwhile.
+fn swing_there(part: &mut Part) {
+    swing(part);
+    part.function.portamento_time = value(5.0);
+}
+
+fn swing_there_by_keys(part: &mut Part) {
+    swing_there(part);
+    part.function.glissando = true;
+}
+
+#[test]
+fn an_lfo_and_a_glide_go_along_a_line_as_along_its_steps() {
+    // The speed of a glide grows without bound as its time comes to 0, over whose last samples the steps leave
+    // some hundredths of a turn.
+    for note in 0..DRAWN {
+        let ready = [swing, swing_by_keys, swing_there, swing_there_by_keys][note % 4];
+        let (apart, moved) = played(note, ready, (1, times));
+        println!("note {note}: {apart:?} by {moved:?}");
+        let within = apart.level <= 2.0 && apart.pitch <= 1e-5 && apart.phase <= 3e-2;
         assert!(within, "note {note}: {apart:?} by {moved:?}");
     }
 }
@@ -394,7 +447,7 @@ fn a_note_that_takes_a_voice_leaves_the_lines_of_the_one_before() {
     for seed in 8080..8088 {
         let mut random = Random(seed);
         let settings = settings(&mut random, (0.1, 0.002));
-        let (from, to) = parts(&mut random, goes);
+        let (from, to) = parts(&mut random, |parameter| !times(parameter) && sounds(parameter));
         let mut engines = [&from, &to].map(|part| engine(&settings, part));
         let mut patches = [CompiledPart::new(&to, engines[0].configuration())];
         // The one before is let go of there, as `voice.steal = dx7` takes no voice whose key is down.
@@ -422,7 +475,7 @@ fn a_patch_as_a_whole_is_there_at_once_and_leaves_the_tunes_on_their_way() {
     for seed in 8040..8048 {
         let mut random = Random(seed);
         let settings = settings(&mut random, (0.1, 0.0));
-        let (mut from, mut to) = parts(&mut random, goes_besides);
+        let (mut from, mut to) = parts(&mut random, others);
         // Its envelopes hold when the patch comes, whose law for a level on its way is another matter.
         for part in [&mut from, &mut to] {
             for operator in &mut part.patch.voice.operators {
@@ -511,11 +564,79 @@ fn a_silent_voice_goes_on_to_where_its_numbers_come() {
 }
 
 #[test]
+fn a_silent_voice_s_glide_goes_on_at_its_new_time() {
+    // A glide of two octaves and a half whose TIME comes from 60 to 45 while the voice has no panel left for the
+    // rest of any quantum, which takes the speed that there is at its end from there on.
+    for glissando in [false, true] {
+        let mut from = Part::initial(true);
+        (from.function.portamento_time, from.function.glissando) = (value(60.0), glissando);
+        // Some six edges a quantum, each of which ends a stretch.
+        let lfo = &mut from.patch.voice.lfo;
+        (lfo.wave, lfo.speed, lfo.pitch_depth) = (Wave::Square, value(1000.0), value(5.0));
+        let to_all = To::Part(0);
+        let events = [
+            (0, Kind::Portamento { to: to_all, on: true }),
+            (0, on(90)),
+            (10, on(60)),
+            (2000, VALUES),
+        ];
+        let [expected, given, still] = [(1 << 20, true), (1, true), (1, false)].map(|(panels, moves)| {
+            let mut settings = Settings::new();
+            let number = settings::number_of("voice.max_panels").expect("a setting");
+            assert!(settings.set(number, Value::Integer(panels)));
+            if panels == 1 {
+                // Waves that one panel cannot take.
+                for operator in &mut from.patch.voice.operators {
+                    (operator.output_level, operator.coarse) = (value(99.0), value(31.0));
+                }
+            }
+            let mut to = from.clone();
+            to.function.portamento_time = value(45.0);
+            let mut engine = engine(&settings, &from);
+            let mut patches = [CompiledPart::new(&to, engine.configuration())];
+            let events = &events[..if moves { 4 } else { 3 }];
+            render(&mut engine, &mut patches, events, 9000);
+            let (at, slot) = (Instant::at(engine.sample()), 1);
+            let (voice, context) = (engine.voice_at(0, slot, at), engine.context_of(0, slot));
+            let (voice, context) = (voice.expect("the voice"), context.expect("its context"));
+            voice.probe(0, at, &context).expect("a probe").pitch
+        });
+        println!("glissando {glissando}: {expected}, {given}, and {still} at the old time");
+        assert!((given - expected).abs() <= 1e-3, "{given}, {expected}");
+        assert!((still - expected).abs() > 0.05, "{still}, {expected}");
+    }
+}
+
+#[test]
+fn a_speed_far_beyond_its_scale_leaves_a_voice_silent_on_its_way() {
+    // Each whole step that it passes ends a stretch, where the LFO is found by all those that it has passed in
+    // the quantum, which count against the voice's panels (MATH §11.2): some 5000 in each here.
+    let mut settings = Settings::new();
+    for (name, value) in [
+        ("control.glide_s", Value::Number(0.02)),
+        ("voice.max_panels", Value::Integer(10_000)),
+    ] {
+        assert!(settings.set(settings::number_of(name).expect("a setting"), value));
+    }
+    let mut from = Part::initial(true);
+    from.patch.voice.lfo.pitch_depth = value(50.0);
+    let mut to = from.clone();
+    to.patch.voice.lfo.speed = value(3e5);
+    let mut engine = engine(&settings, &from);
+    let mut patches = [CompiledPart::new(&to, engine.configuration())];
+    let output = render(&mut engine, &mut patches, &[(0, on(57)), (2000, VALUES)], 3000);
+    let largest =
+        |samples: core::ops::Range<usize>| output[samples].iter().fold(0.0, |most: f64, x| most.at_least(x.abs()));
+    let (before, there) = (largest(1000..1500), largest(2600..2900));
+    assert!(there < 0.1 * before, "{there} on its way, {before} before");
+}
+
+#[test]
 fn the_same_values_again_leave_the_numbers_on_their_way() {
     for seed in 8060..8068 {
         let mut random = Random(seed);
         let settings = settings(&mut random, (0.1, 0.002));
-        let (from, to) = parts(&mut random, goes);
+        let (from, to) = parts(&mut random, sounds);
         let mut engines = [false, true].map(|_| engine(&settings, &from));
         let again = Kind::Values { part: 0, index: 1 };
         let patches = [&to, &to].map(|part| CompiledPart::new(part, engines[0].configuration()));

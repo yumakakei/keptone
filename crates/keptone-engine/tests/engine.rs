@@ -30,7 +30,7 @@ use keptone_engine::control::{self, Limited, Source};
 use keptone_engine::eg::envelope::Stage;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::level;
-use keptone_engine::lfo::Lfo;
+use keptone_engine::lfo::{Clock, Lfo};
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
@@ -48,6 +48,13 @@ use common::roundings::{KEYS, OCTAVES, STEPS, assert_renders, between_renders, d
 
 /// The engine's rate of these tests.
 const RATE: f64 = 48_000.0;
+
+/// What an engine at that rate says of its LFOs at the defaults.
+const CLOCK: Clock = Clock {
+    sample_rate: RATE,
+    glide: 480.0,
+    steps: 1 << 20,
+};
 
 /// Settings at their defaults but for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
@@ -2061,10 +2068,11 @@ fn a_patch_change_carries_the_part_s_parameters_and_function_data() {
     );
     let initial = compiled(&engine, &delayed);
     let streams = Streams::of(engine.configuration().lfo_seed, 0);
-    let mut lfo = Lfo::new(Instant::at(0), initial.patch.lfo.speed, RATE, streams.part, 0);
-    lfo.key_on(Instant::at(10), initial.patch.lfo.sync, initial.patch.lfo.delay, RATE);
-    lfo.set_speed(Instant::at(1000), 70.0, RATE);
-    lfo.set_delay(Instant::at(1000), 30.0, RATE);
+    let numbers = (initial.patch.lfo.speed, initial.patch.lfo.delay);
+    let mut lfo = Lfo::new(Instant::at(0), numbers, CLOCK, streams.part, 0);
+    lfo.key_on(Instant::at(10), initial.patch.lfo.sync);
+    lfo.set_speed(Instant::at(1000), 70.0, false);
+    lfo.set_delay(Instant::at(1000), 30.0, false);
     let part_lfo = engine.context(0).expect("a part").lfo;
     for n in [1000, 1001, 1300, 5000, 20_000] {
         let at = Instant::at(n);

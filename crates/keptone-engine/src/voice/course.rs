@@ -16,6 +16,8 @@
 //! envelopes' speeds do on the pitch, keeps its form as long as that stays in one cell of the law:
 //! the series of what moves tells where it first leaves the cell, and the stretch ends there.
 
+use std::f64::consts::LOG2_E;
+
 use keptone_math::MinMax;
 use keptone_math::panel::Values;
 use keptone_math::room::filled;
@@ -40,7 +42,7 @@ use crate::time::{Instant, Quantum};
 use super::chase::{self, Chase, Chased, Level};
 use super::laws::{self, Given};
 use super::span::{Shorter, Span, Twice};
-use super::{Context, Scale, State, glide, offset_of};
+use super::{Context, Scale, State, glide, offset_of, retimed};
 
 /// The halvings of a stretch that count for nothing; each more takes one of the panels that a
 /// voice has for its quantum.
@@ -82,6 +84,9 @@ pub struct Desk {
     /// Where the pitch envelope has come to at its end where its target or its speed is on its way,
     /// and whether it has met the target.
     pitched: Option<(f64, bool)>,
+    /// How far the portamento has come over it where its TIME is on its way, and whether that is
+    /// its next change ([`Portamento::carry`]).
+    glided: Option<(f64, bool)>,
     /// The graph's.
     nodes: Nodes,
 }
@@ -96,6 +101,7 @@ impl Desk {
             feedings: filled(operators, Feeding::NONE)?,
             went: filled(operators, Went::ALONG)?,
             pitched: None,
+            glided: None,
             nodes: Nodes::new(operators, half)?,
         })
     }
@@ -191,6 +197,8 @@ struct Moving {
     /// Where the pitch envelope comes to, where its target or its speed is on its way
     /// ([`Desk::pitched`]).
     pitched: Option<(f64, bool)>,
+    /// How far the portamento comes where its TIME is on its way ([`Desk::glided`]).
+    glided: Option<(f64, bool)>,
 }
 
 /// Of a pitch over a stretch, how the phase bends beside a steady one at the middle's pitch, in
@@ -282,16 +290,19 @@ impl State {
         });
         // One on its way ends its stretches itself.
         let corner = Some(&self.motion.envelope).filter(|envelope| !context.pitches(envelope.index()));
-        let motion = [corner.and_then(PitchEnvelope::corner), self.motion.portamento.end()];
+        let glided = (context.slope(own::PORTAMENTO_TIME) == 0.0).then_some(&self.motion.portamento);
+        let motion = [corner.and_then(PitchEnvelope::corner), glided.and_then(Portamento::end)];
         let ways = context.hands().into_iter().flat_map(|hands| {
             let ways = hands.ways;
             let all = ways.part.iter().chain(ways.own).chain([ways.bend, ways.per_note]);
             all.map(move |way| way.end(movement))
         });
-        let at = quantum.at(start);
-        let fading = self.lfo(context).fading(at);
+        // A delay of the LFO that is on its way ends its stages itself as well.
+        let (at, lfo) = (quantum.at(start), self.lfo(context));
+        let fading = lfo.fading(at);
         let fades = [fading.rise, fading.full].into_iter().flatten();
-        let instants = operators.chain(motion).chain(ways).flatten();
+        let fades = fades.filter(|_| lfo.delay(at, Quantum::GRAIN).1 == 0.0);
+        let instants = operators.chain(motion).chain(lfo.ends()).chain(ways).flatten();
         instants
             .map(|at| quantum.place(at))
             .chain(fades.map(|samples| Quantum::nearest(start + samples)))
@@ -339,7 +350,7 @@ impl State {
             Given::still(context.depths)
         };
         let lfo = self.lfo(context);
-        let fade = laws::fade(span, &lfo.fading(span.quantum.at(span.start)));
+        let fade = laws::fade(span, lfo)?;
         let wave = laws::wave(span, lfo, patch.lfo.wave)?;
         let depth = |depth: &Series, controllers: &Twice| {
             let own = laws::depth(span, depth)?.times(&fade);
@@ -367,20 +378,72 @@ impl State {
     }
 
     /// What its portamento adds over a stretch: octaves, or the keys through which it takes the
-    /// note under `tuning.modulation = keys` (MATH §7.3).
-    fn glided(&self, through: bool, span: &Span, context: &Context<'_>) -> Series {
-        let (at, place) = (span.quantum.at(span.start), self.place(context));
-        match &self.motion.portamento {
-            Portamento::Still => Series::ZERO,
-            Portamento::Glide(glide) if through => {
-                laws::glide(span, (self.motion.portamento.reached(at, place), 3.0, glide.rate()))
-            }
-            Portamento::Glide(glide) => {
-                laws::glide(span, (self.motion.portamento.octaves(at, place), 0.25, glide.rate()))
-            }
-            Portamento::Glissando(glissando) if through => Series::still(glissando.sounding(place)),
-            Portamento::Glissando(glissando) => Series::still(place.octaves(glissando.sounding(place))),
+    /// note under `tuning.modulation = keys` (MATH §7.3); and how far it comes where its TIME is on
+    /// its way ([`Desk::glided`]).
+    fn glided(
+        &self,
+        through: bool,
+        span: &Span,
+        context: &Context<'_>,
+    ) -> Result<(Series, Option<(f64, bool)>), Shorter> {
+        let (at, place, portamento) = (
+            span.quantum.at(span.start),
+            self.place(context),
+            &self.motion.portamento,
+        );
+        let glide = if through {
+            (portamento.reached(at, place), 3.0)
+        } else {
+            (portamento.octaves(at, place), 0.25)
+        };
+        if context.slope(own::PORTAMENTO_TIME) == 0.0 {
+            return Ok(match portamento {
+                Portamento::Still => (Series::ZERO, None),
+                Portamento::Glide(moving) => (laws::glide(span, (glide.0, glide.1, moving.rate())), None),
+                Portamento::Glissando(_) => (Series::still(glide.0), None),
+            });
         }
+        // How many keys a glissando goes before its key changes next, 0 for a glide that is under
+        // way, and none where nothing is left of either, whatever TIME does.
+        let left = match portamento {
+            Portamento::Glissando(glissando) => glissando.left(at),
+            Portamento::Glide(_) if glide.0 != 0.0 => Some(0.0),
+            Portamento::Glide(_) | Portamento::Still => None,
+        };
+        let Some(left) = left else {
+            return Ok((Series::still(glide.0), None));
+        };
+        let time = context.over(span, own::PORTAMENTO_TIME, context.patch.function.portamento_time);
+        let Some(speed) = laws::portamento_speed(span, &time)? else {
+            // At a TIME of 0 there is no glide, and what was left of one is over.
+            return Ok((Series::ZERO, Some((0.0, true))));
+        };
+        // What so many times ∫κ dt comes to from the stretch's start, and whether it has come to a
+        // number at its end, but for the rounding of that place.
+        let progress = |times: f64| {
+            let whole = speed
+                .scaled(times * span.half() / context.configuration.sample_rate)
+                .integral();
+            whole.raised(-whole.at(-1.0))
+        };
+        let near = |series: &Series| (series.slope_at(1.0) / span.half() * Quantum::GRAIN).abs();
+        if matches!(portamento, Portamento::Glissando(_)) {
+            let made = progress(36.0);
+            let short = span.is_below(&made, left)?;
+            if !short && !span.is_brief() {
+                // Its key changes where the stretch starts.
+                return Err(Shorter::To(span.start));
+            }
+            let changes = !short || made.at(1.0) + near(&made) >= left;
+            return Ok((Series::still(glide.0), Some((made.at(1.0), changes))));
+        }
+        let made = progress(4.0);
+        let beyond = glide.1.copysign(glide.0);
+        let going = made.scaled(-LOG2_E).exp2().scaled(glide.0 + beyond).raised(-beyond);
+        let distance = going.scaled(1.0_f64.copysign(glide.0));
+        let over = span.is_below(&distance, 0.0)?;
+        let arrives = over || distance.at(1.0) <= near(&distance);
+        Ok((if over { Series::ZERO } else { going }, Some((made.at(1.0), arrives))))
     }
 
     /// What moves over a stretch.
@@ -406,7 +469,7 @@ impl State {
         // How far the bend and the per-note pitch take the note, how far they and the portamento
         // do, and how far the portamento alone does.
         let tuned_by_keys = place.tuning().filter(|_| configuration.modulation == Modulation::Keys);
-        let glided = self.glided(tuned_by_keys.is_some(), span, context);
+        let (glided, gone) = self.glided(tuned_by_keys.is_some(), span, context)?;
         let (slid, moved, glided) = if let Some(tuning) = tuned_by_keys {
             let from = tuned.unwrap_or_else(|| Series::still(tuning.pitch(place.key())));
             let octaves = |keys: &Series| Ok(there(&keys.plus(&at_key))?.less(&from));
@@ -467,6 +530,7 @@ impl State {
             scaling,
             kept,
             pitched,
+            glided: gone,
         })
     }
 
@@ -931,6 +995,14 @@ impl State {
                 None => self.motion.envelope.change(to, parameters, rate),
             }
         }
+        if moved.any(core::iter::once(own::PORTAMENTO_TIME)) {
+            let (function, place) = (&context.patch.function, self.place(context));
+            let portamento = &mut self.motion.portamento;
+            match desk.and_then(|desk| desk.glided) {
+                Some(gone) => portamento.carry((from, to), gone, function.portamento_speed, rate, place),
+                None => *portamento = retimed(*portamento, to, place, function, context.configuration),
+            }
+        }
         let (key, settings) = (
             self.rates_key(to, self.motion, context),
             &context.configuration.envelope,
@@ -968,6 +1040,12 @@ impl Course<'_> {
         mut give: impl FnMut((f64, f64), &Values),
     ) -> f64 {
         self.state.pass(quantum, start, context);
+        // Where a speed of the LFO's is on its way, its phase follows from every whole step that it
+        // has passed since the LFO's own start.
+        *left = left.saturating_sub(self.state.lfo(context).passed(quantum.at(start)));
+        if *left == 0 {
+            return start;
+        }
         let end = self.state.known_end(quantum, (start, until), context);
         let end = self.ways_end(quantum, (start, end), context);
         // No longer at first than twice the last, where that was as long as its laws let it be.
@@ -1000,9 +1078,10 @@ impl Course<'_> {
             feedings,
             went,
             pitched,
+            glided,
             nodes,
         } = desk;
-        *pitched = moving.pitched;
+        (*pitched, *glided) = (moving.pitched, moving.glided);
         let loudness = loudness(self.scale, self.plan, &span, context);
         let stretch = Stretch {
             half: span.half(),

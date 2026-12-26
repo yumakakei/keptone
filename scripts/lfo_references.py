@@ -27,7 +27,12 @@ the bound of its error of a wrap or the fade that near a boundary of its
 stages, drawing a scenario again where an event lies that near one; and beside
 the phase and the fade a bound on keptone-engine's error, first order in
 u = 2^-53, which it follows from the errors that keptone-engine's functions
-document through every piece of law. It writes
+document through every piece of law. And it takes an LFO's speed and its DELAY
+to new values in lines (§0.8), and to others while they are on their way: its
+phase and its fade there, the integrals of the frequency and of one over the
+stages' lengths, in closed form between the whole steps that the two pass, with
+bounds of keptone-engine's errors by what small changes of the numbers, of the
+frequencies and of the lengths do to them. It writes
 crates/keptone-engine/tests/data/lfo.txt, every number as the 16 hexadecimal
 digits of its binary64, or of its u64 where the header says so, so that the
 file is the same every time.
@@ -37,6 +42,7 @@ import itertools
 import math
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
@@ -48,6 +54,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "lfo.txt"
 SEED = 0x6C666F
 SCENARIOS = 120
+LINES = 150
 RANDOM = 500
 MASK = (1 << 64) - 1
 GAMMA = 0x9E3779B97F4A7C15
@@ -74,6 +81,11 @@ HEADER = """\
 #     delay sample delay | sample n, the phase in turns as a double-double and
 #     the bound of its error, the count of values drawn (u64), the S&H value
 #     held, and the fade as a double-double and the bound of its error
+#   lines rate glide speed delay seed (u64): an LFO with LFO SYNC whose delay
+#     starts at sample 0, a number taking so many samples to its new value;
+#     then toward sample speed delay | read sample, the phase as a double-double
+#     and the bound of its error, the count of values drawn (u64), and the fade
+#     as a double-double and the bound of its error
 """
 
 type Line = list[str | float | int]
@@ -533,8 +545,184 @@ def scenarios(randoms: Iterator[int]) -> Iterator[Line]:
         made += 1
 
 
+NONE = mpmath.mpf(0)
+
+
+@dataclass(frozen=True)
+class Nudge:
+    """Small changes, relative ones of the frequencies and the lengths of the delay's stages, and ones of the speed and
+    of DELAY by shares of what the two come to at the most."""
+
+    speed: mpmath.mpf = NONE
+    frequency: mpmath.mpf = NONE
+    delay: mpmath.mpf = NONE
+    length: mpmath.mpf = NONE
+
+
+class Way:
+    """A number that goes to a new value in a line of so many samples, from an instant on."""
+
+    def __init__(self, value: float, glide: Fraction) -> None:
+        """One that rests."""
+        self.glide, self.start, self.origin, self.target = glide, Fraction(0), Fraction(value), Fraction(value)
+        self.most = abs(self.origin)
+
+    def at(self, time: Fraction) -> Fraction:
+        """Its value at a time."""
+        share = min((time - self.start) / self.glide, Fraction(1))
+        return self.origin + (self.target - self.origin) * share
+
+    def turn(self, time: Fraction, target: float) -> None:
+        """Has it go to another value from where it is."""
+        self.start, self.origin, self.target = time, self.at(time), Fraction(target)
+        self.most = max(self.most, abs(self.target))
+
+    def cells(self, start: Fraction, end: Fraction) -> Iterator[tuple[Fraction, Fraction, int]]:
+        """The stretches of a time over which it lies between two whole steps or rests, with the lower step."""
+        slope = (self.target - self.origin) / self.glide
+        over = self.start + self.glide
+        cuts = {start, end}
+        if slope and start < over:
+            cuts.add(min(over, end))
+            low, high = sorted((self.at(start), self.at(min(over, end))))
+            cuts |= {
+                self.start + (whole - self.origin) / slope for whole in range(math.ceil(low), math.floor(high) + 1)
+            }
+        for low, high in itertools.pairwise(sorted(cut for cut in cuts if start <= cut <= end)):
+            yield low, high, math.floor(self.at((low + high) / 2))
+
+
+class Moving:
+    """The LFO while its speed and its DELAY are on their way, at 400 bits."""
+
+    def __init__(self, head: tuple[float, float, float, float], nudge: Nudge) -> None:
+        """One whose phase and delay start at sample 0."""
+        self.rate, glide = Fraction(head[0]), Fraction(head[1])
+        self.speed, self.delay, self.nudge = Way(head[2], glide), Way(head[3], glide), nudge
+        self.time, self.turns, self.passed_cells = Fraction(0), mpmath.mpf(0), 0
+        self.stage, self.passed = 0 if head[3] > 0 else 2, mpmath.mpf(0)
+
+    def frequency(self, speed: Exact, whole: int) -> mpmath.mpf:
+        """f/fe at a speed between a whole step and the next, and how it grows by the speed there, d ln f/dS."""
+        low, high = (exact(frequency(float(step))) for step in (whole, whole + 1))
+        grows = mpmath.log(high / low)
+        there = low * mpmath.exp(grows * (exact(speed) + self.nudge.speed * exact(self.speed.most) - whole))
+        return there * (1 + self.nudge.frequency) / exact(self.rate), grows
+
+    def length(self, delay: Exact, whole: int) -> tuple[mpmath.mpf, mpmath.mpf]:
+        """The samples that the stage takes at a DELAY between a whole step and the next, and how they grow by it."""
+        low, high = (exact(stages_at(step)[self.stage] if step > 0 else Fraction(0)) for step in (whole, whole + 1))
+        scale = exact(self.rate) * (1 + self.nudge.length)
+        there = low + (high - low) * (exact(delay) + self.nudge.delay * exact(self.delay.most) - whole)
+        return there * scale, (high - low) * scale
+
+    def go(self, end: Fraction) -> None:
+        """Goes on to a time."""
+        for low, high, whole in self.speed.cells(self.time, end):
+            self.passed_cells += 1
+            first, grows = self.frequency(self.speed.at(low), whole)
+            slope = exact((self.speed.at(high) - self.speed.at(low)) / (high - low)) * grows
+            span = exact(high - low)
+            self.turns += first * (span if slope == 0 else mpmath.expm1(slope * span) / slope)
+        for low, high, whole in self.delay.cells(self.time, end):
+            self.passed_cells += 1
+            self.wait(exact(low), exact(high), whole)
+        self.time = end
+
+    def wait(self, low: mpmath.mpf, high: mpmath.mpf, whole: int) -> None:
+        """Takes the delay over a stretch between two whole steps of DELAY."""
+        if whole < 0:
+            self.stage = 2
+        slope = (self.delay.at(Fraction(0) + _fraction(high)) - self.delay.at(_fraction(low))) / _fraction(high - low)
+        while self.stage < 2 and low < high:
+            here, grows = self.length(self.delay.at(_fraction(low)), whole)
+            pace = grows * exact(slope)
+            left = 1 - self.passed
+            over = here * (left if pace == 0 else mpmath.expm1(pace * left) / pace)
+            if over > high - low:
+                span = high - low
+                self.passed += span / here if pace == 0 else mpmath.log1p(pace * span / here) / pace
+                return
+            self.stage, self.passed, low = self.stage + 1, mpmath.mpf(0), low + over
+
+    def fade(self) -> mpmath.mpf:
+        """w where it is."""
+        return [mpmath.mpf(0), self.passed, mpmath.mpf(1)][self.stage]
+
+
+def _fraction(value: mpmath.mpf) -> Fraction:
+    """An mpmath number as it is."""
+    sign, mantissa, exponent, _ = value._mpf_
+    return Fraction(-mantissa if sign else mantissa) * Fraction(2) ** exponent
+
+
+# How many u keptone-engine's numbers, frequencies and lengths may err by: a value on a line three roundings of sums up
+# to its largest, once at an event and once where it is read; a frequency between two whole ones, with the exponential,
+# the mean over the stretch and the products, and a length likewise.
+NUDGED = {"speed": 8, "frequency": 24, "delay": 8, "length": 24}
+
+
+def in_lines(randoms: Iterator[int]) -> Iterator[Line]:
+    """LFOs whose speed and DELAY go to two values one after the other."""
+
+    def speed() -> float:
+        return pick(randoms, [lambda: whole(randoms, 0, 99), lambda: uniform(randoms, -3.0, 104.0)])
+
+    def delay() -> float:
+        return pick(randoms, [lambda: whole(randoms, 0, 99), lambda: uniform(randoms, -2.0, 40.0)])
+
+    for _ in range(LINES):
+        rate = pick(randoms, [lambda: 44100.0, lambda: 48000.0, lambda: 8000.0])
+        glide = uniform(randoms, 1.0, 3000.0)
+        head = (rate, glide, speed(), delay())
+        first = float(next(randoms) % 9000)
+        second = first + float(math.floor(uniform(randoms, 0.0, 1.5 * glide)))
+        turns = [(first, speed(), delay()), (second, speed(), delay())]
+        reads = {first + 1, second, second + 1, second + math.ceil(glide), second + 40000.0}
+        reads |= {float(math.floor(uniform(randoms, first, second + 1.2 * glide))) for _ in range(6)}
+        yield ["lines", *head, next(randoms)]
+        step = mpmath.mpf(2) ** -80
+        nudges = [Nudge(), *(Nudge(**{name: count * step}) for name, count in NUDGED.items())]
+        variants = [Moving(head, nudge) for nudge in nudges]
+        for time, kind in sorted({(each[0], 0) for each in turns} | {(read, 1) for read in reads}):
+            for variant in variants:
+                variant.go(Fraction(time))
+            if kind == 0:
+                for _, to_speed, to_delay in (each for each in turns if each[0] == time):
+                    yield ["toward", time, to_speed, to_delay]
+                    for variant in variants:
+                        variant.speed.turn(Fraction(time), to_speed)
+                        variant.delay.turn(Fraction(time), to_delay)
+                continue
+            exactly = variants[0]
+            own = 4 * (exactly.passed_cells + 2) * ulps()
+            turned = sum(abs(each.turns - exactly.turns) for each in variants[1:]) / step * ulps() + own
+            faded = sum(abs(each.fade() - exactly.fade()) for each in variants[1:]) / step * ulps() + own
+            count = int(mpmath.floor(exactly.turns))
+            part = exactly.turns - count
+            if len({each.stage for each in variants}) > 1 or min(part, 1 - part) <= 10 * turned:
+                continue
+            yield [
+                "read",
+                time,
+                *double_double(part),
+                float(turned),
+                count,
+                *double_double(exactly.fade()),
+                float(faded),
+            ]
+
+
 # The places of the u64 values in the lines of each word.
-INTEGERS = {"value": {0, 1, 2}, "streams": {0, 1, 2, 3, 4}, "unit": {0}, "scenario": {2, 3}, "sample": {4}}
+INTEGERS = {
+    "value": {0, 1, 2},
+    "streams": {0, 1, 2, 3, 4},
+    "unit": {0},
+    "scenario": {2, 3},
+    "sample": {4},
+    "lines": {4},
+    "read": {4},
+}
 
 
 def words(name: str, numbers: list) -> str:
@@ -548,7 +736,10 @@ def main() -> None:
     mpmath.mp.prec = 400
     randoms = splitmix64(SEED)
     out = [HEADER.rstrip("\n")]
-    out += [words(str(name), numbers) for name, *numbers in itertools.chain(laws(randoms), scenarios(randoms))]
+    out += [
+        words(str(name), numbers)
+        for name, *numbers in itertools.chain(laws(randoms), scenarios(randoms), in_lines(randoms))
+    ]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text("\n".join(out) + "\n", encoding="utf-8")
 

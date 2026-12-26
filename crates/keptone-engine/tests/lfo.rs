@@ -15,11 +15,12 @@
 //! of a scenario, in the order of its time, the phase and the fade within the
 //! bounds of their errors that the script followed, the count of the values
 //! drawn and the value that the sample and hold holds exactly, and each wave
-//! its shape at the phase; and the values that the LFO gives exactly.
+//! its shape at the phase; the same of an LFO whose speed and DELAY go to new values in lines (§0.8), and
+//! to others while they are on their way; and the values that the LFO gives exactly.
 
 use std::collections::HashSet;
 
-use keptone_engine::lfo::{Lfo, frequency, shape, stages};
+use keptone_engine::lfo::{Clock, Lfo, frequency, shape, stages};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
@@ -211,57 +212,70 @@ fn the_frequency_the_waves_and_the_stages_within_their_bounds() {
     println!("{frequencies} frequencies, {shapes} shapes, {delays} delays, the worst error {worst:.3} of its bound");
 }
 
-/// A scenario's state as the test drives it.
-struct Run {
-    lfo: Lfo,
-    rate: f64,
+/// An LFO's settings at a rate, its numbers taking so many samples to a new value.
+fn clock(sample_rate: f64, glide: f64) -> Clock {
+    Clock {
+        sample_rate,
+        glide,
+        steps: 1 << 20,
+    }
+}
+
+/// An LFO from sample 0 on at a rate, a speed, a stream's seed and an index before its values, whose numbers are at
+/// their new values at once.
+fn lfo(rate: f64, speed: f64, stream: u64, base: u64) -> Lfo {
+    Lfo::new(Instant::at(0), (speed, 0.0), clock(rate, 0.0), stream, base)
+}
+
+/// A key-on at a DELAY that it has from there on.
+fn key_on(lfo: &mut Lfo, at: Instant, sync: bool, delay: f64) {
+    lfo.set_delay(at, delay, false);
+    lfo.key_on(at, sync);
 }
 
 #[test]
 fn the_lfo_runs_its_scenarios_as_the_references_do() {
     let (mut scenarios, mut samples, mut worst_phase, mut worst_fade) = (0, 0, 0.0_f64, 0.0_f64);
-    let mut run: Option<Run> = None;
+    let mut run: Option<Lfo> = None;
     for (word, bits) in lines() {
         let x: Vec<f64> = bits.iter().copied().map(float).collect();
         match word.as_str() {
-            "value" | "streams" | "unit" | "frequency" | "shape" | "stages" | "nodelay" => {}
+            "value" | "streams" | "unit" | "frequency" | "shape" | "stages" | "nodelay" | "lines" | "toward"
+            | "read" => {}
             "scenario" => {
-                run = Some(Run {
-                    lfo: Lfo::new(Instant::at(0), x[1], x[0], bits[2], bits[3]),
-                    rate: x[0],
-                });
+                run = Some(lfo(x[0], x[1], bits[2], bits[3]));
                 scenarios += 1;
             }
             "key_on" => {
                 let state = run.as_mut().expect("a scenario first");
                 let at = Instant::at(sample(x[0]));
-                state.lfo.key_on(at, x[1] != 0.0, x[2], state.rate);
+                key_on(state, at, x[1] != 0.0, x[2]);
             }
             "speed" => {
                 let state = run.as_mut().expect("a scenario first");
-                state.lfo.set_speed(Instant::at(sample(x[0])), x[1], state.rate);
+                state.set_speed(Instant::at(sample(x[0])), x[1], false);
             }
             "delay" => {
                 let state = run.as_mut().expect("a scenario first");
-                state.lfo.set_delay(Instant::at(sample(x[0])), x[1], state.rate);
+                state.set_delay(Instant::at(sample(x[0])), x[1], false);
             }
             "sample" => {
                 let state = run.as_ref().expect("a scenario first");
                 let n = sample(x[0]);
                 let at = Instant::at(n);
-                let turns = state.lfo.turns(at);
+                let turns = state.turns(at);
                 let e = error(turns, x[1], x[2]);
                 let limit = x[3] * SECOND_ORDER;
                 assert!(e <= limit, "phase at {n}: {turns}, exactly {}: {e:e} > {limit:e}", x[1]);
                 worst_phase = worst_phase.at_least(e / limit);
-                assert_eq!(state.lfo.draws(at), bits[4], "values drawn by {n}");
-                assert_eq!(state.lfo.wave(at, Wave::SampleAndHold), x[5], "S&H at {n}");
+                assert_eq!(state.draws(at), bits[4], "values drawn by {n}");
+                assert_eq!(state.wave(at, Wave::SampleAndHold), x[5], "S&H at {n}");
                 for wave in &WAVES[..5] {
                     // Each within 1.46u of itself, of 1 at the most.
-                    let apart = (state.lfo.wave(at, *wave) - shape(*wave, turns, 0.0)).abs();
+                    let apart = (state.wave(at, *wave) - shape(*wave, turns, 0.0)).abs();
                     assert!(apart <= 2.0 * f64::EPSILON, "{wave:?} at {n}");
                 }
-                let fade = state.lfo.fade(at);
+                let fade = state.fade(at);
                 let e = error(fade, x[6], x[7]);
                 let limit = x[8] * SECOND_ORDER;
                 assert!(e <= limit, "fade at {n}: {fade}, exactly {}: {e:e} > {limit:e}", x[6]);
@@ -280,6 +294,162 @@ fn the_lfo_runs_its_scenarios_as_the_references_do() {
     println!(
         "{scenarios} scenarios, {samples} samples: the worst error of the phase {worst_phase:.3} of its bound, of the fade {worst_fade:.3}"
     );
+}
+
+#[test]
+fn an_lfo_goes_along_the_lines_of_its_speed_and_its_delay() {
+    // As its engine has it, which takes it on at the end of every quantum, and as it goes on from its last
+    // event alone.
+    let mut run: Option<[Lfo; 2]> = None;
+    let mut now = 0;
+    let (mut read, mut fading, mut worst_phase, mut worst_fade) = (0, 0, 0.0_f64, 0.0_f64);
+    for (word, bits) in lines() {
+        let x: Vec<f64> = bits.iter().copied().map(float).collect();
+        if word == "lines" {
+            let mut lfo = Lfo::new(Instant::at(0), (x[2], x[3]), clock(x[0], x[1]), bits[4], 0);
+            lfo.key_on(Instant::at(0), true);
+            (run, now) = (Some([lfo; 2]), 0);
+            continue;
+        }
+        if !matches!(word.as_str(), "toward" | "read") {
+            continue;
+        }
+        let [settled, alone] = run.as_mut().expect("an LFO first");
+        let (n, at) = (sample(x[0]), Instant::at(sample(x[0])));
+        while now + 16 <= n {
+            now += 16;
+            settled.settle(Instant::at(now));
+        }
+        for lfo in [settled, alone] {
+            if word == "toward" {
+                lfo.set_speed(at, x[1], true);
+                lfo.set_delay(at, x[2], true);
+                continue;
+            }
+            // The first key-on drew a value.
+            assert_eq!(lfo.draws(at), bits[4] + 1, "values drawn by {n}");
+            let (phase, fade) = (error(lfo.turns(at), x[1], x[2]), error(lfo.fade(at), x[5], x[6]));
+            assert!(
+                phase <= x[3],
+                "phase at {n}: {} for {}, {phase:e} > {:e}",
+                lfo.turns(at),
+                x[1],
+                x[3]
+            );
+            assert!(
+                fade <= x[7],
+                "fade at {n}: {} for {}, {fade:e} > {:e}",
+                lfo.fade(at),
+                x[5],
+                x[7]
+            );
+            (worst_phase, worst_fade) = (worst_phase.at_least(phase / x[3]), worst_fade.at_least(fade / x[7]));
+            read += 1;
+            fading += u32::from(x[5] > 0.0 && x[5] < 1.0);
+        }
+    }
+    println!(
+        "{read} read, {fading} of them fading, the worst phase {worst_phase:.3} of its bound, fade {worst_fade:.3}"
+    );
+    assert!(read > 3000 && fading > 400, "{read}, {fading}");
+}
+
+/// More whole steps than it may follow leave it where it is, and it goes on from there once they are
+/// passed.
+#[test]
+fn an_lfo_stands_still_over_more_steps_than_it_may_follow() {
+    let clock = Clock {
+        sample_rate: 48_000.0,
+        glide: 100.0,
+        steps: 1000,
+    };
+    let run = |to: f64| {
+        let mut lfo = Lfo::new(Instant::at(0), (0.0, 0.0), clock, 1, 0);
+        lfo.set_speed(Instant::at(0), to, true);
+        lfo
+    };
+    // Ten steps a sample are followed for a hundred samples, and a few more for less.
+    let (within, beyond) = (run(999.0), run(1100.0));
+    assert!(within.turns(Instant::at(100)) > 0.0 && within.passed(Instant::at(100)) == 999);
+    assert!(beyond.turns(Instant::at(90)) > 0.0);
+    assert_eq!(
+        (beyond.turns(Instant::at(100)), beyond.draws(Instant::at(100))),
+        (0.0, 0)
+    );
+    assert_eq!(beyond.passed(Instant::at(100)), 1100);
+    assert!(beyond.turns(Instant::at(101)) > 0.0 && beyond.wave(Instant::at(101), Wave::Sine).is_finite());
+}
+
+/// A voice's own LFO has the speed to which the part's is on its way from its start on, as its note
+/// has every new value; without LFO SYNC it goes along with the part's.
+#[test]
+fn a_voice_s_own_lfo_starts_at_the_new_speed() {
+    let clock = Clock {
+        sample_rate: 48_000.0,
+        glide: 1000.0,
+        steps: 1000,
+    };
+    let mut part = Lfo::new(Instant::at(0), (60.0, 0.0), clock, 1, 0);
+    part.set_speed(Instant::at(0), 99.0, true);
+    let (start, later) = (Instant::at(500), Instant::at(900));
+    let own = |sync| Lfo::of_voice(&part, start, sync, 0.0, 2, 3);
+    let gone = frequency(99.0) * 400.0 / 48_000.0;
+    let turns = own(true).turns(later);
+    assert!((turns - gone).abs() <= 1e-15, "{turns}, {gone}");
+    assert_eq!(own(false).turns(later).to_bits(), part.turns(later).to_bits());
+}
+
+/// A key-on starts the delay again and leaves DELAY on its way: from there on the fade is that of an
+/// LFO whose DELAY sets out from there for as long as is left.
+#[test]
+fn a_key_on_starts_a_delay_on_its_way() {
+    let clock = |glide| Clock {
+        sample_rate: 48_000.0,
+        glide,
+        steps: 1000,
+    };
+    let start = Instant::at(400);
+    let mut given = Lfo::new(Instant::at(0), (30.0, 10.0), clock(1000.0), 1, 0);
+    given.set_delay(Instant::at(0), 40.0, true);
+    given.key_on(start, true);
+    let mut expected = Lfo::new(start, (30.0, 22.0), clock(600.0), 1, 0);
+    expected.key_on(start, true);
+    expected.set_delay(start, 40.0, true);
+    let (mut fading, mut full) = (0, 0);
+    for sample in (400..60_000).step_by(7) {
+        let [a, b] = [&given, &expected].map(|lfo| lfo.fade(Instant::at(sample)));
+        assert!((a - b).abs() <= 1e-12, "{sample}: {a}, {b}");
+        fading += u32::from(a > 0.0 && a < 1.0);
+        full += u32::from(a >= 1.0);
+    }
+    assert!(fading > 0 && full > 0, "{fading} fading, {full} full");
+}
+
+/// From 2⁵³ on, where binary64 tells no whole step from the next, a number on its way has none to
+/// follow: so fast an LFO stands still, a delay so long goes on waiting, and one as far below 0 has
+/// none.
+#[test]
+fn numbers_beyond_2_53_have_no_steps_to_follow() {
+    let clock = Clock {
+        sample_rate: 48_000.0,
+        glide: 1000.0,
+        steps: 1000,
+    };
+    for (far, way) in [(2e16, 64.0), (2e16, -64.0), (1e300, 0.0), (-2e16, 64.0), (-1e300, 0.0)] {
+        let mut lfo = Lfo::new(Instant::at(0), (far, far), clock, 1, 0);
+        lfo.key_on(Instant::at(0), false);
+        lfo.set_speed(Instant::at(0), far + way, true);
+        lfo.set_delay(Instant::at(0), far + way, true);
+        for at in [1, 500, 1000, 2000].map(Instant::at) {
+            let expected = if far > 0.0 { 0.0 } else { 1.0 };
+            assert_eq!(
+                (lfo.turns(at), lfo.fade(at)),
+                (0.0, expected),
+                "{far:e} by {way} at {at:?}"
+            );
+            lfo.settle(at);
+        }
+    }
 }
 
 #[test]
@@ -324,7 +494,8 @@ fn the_lfo_gives_these_exactly() {
     // An LFO starts at phase 0, its first value drawn, at the full depth.
     let rate = 48_000.0;
     let seed = 0x5eed;
-    let mut lfo = Lfo::new(Instant::at(0), 99.0, rate, seed, 0);
+    let start = |speed| lfo(rate, speed, seed, 0);
+    let mut lfo = start(99.0);
     assert_eq!(lfo.turns(Instant::at(0)), 0.0);
     assert_eq!(lfo.draws(Instant::at(0)), 0);
     let first = random::sample_hold(random::value(seed, 1));
@@ -332,7 +503,7 @@ fn the_lfo_gives_these_exactly() {
     assert_eq!(lfo.fade(Instant::at(500)), 1.0);
     // A key-on with LFO SYNC resets its phase to 0, where it draws a new value,
     // and restarts its delay, with no depth at first.
-    lfo.key_on(Instant::at(100), true, 99.0, rate);
+    key_on(&mut lfo, Instant::at(100), true, 99.0);
     assert_eq!(lfo.turns(Instant::at(100)), 0.0);
     assert_eq!(lfo.draws(Instant::at(100)), 1);
     assert_eq!(lfo.fade(Instant::at(100)), 0.0);
@@ -341,24 +512,24 @@ fn the_lfo_gives_these_exactly() {
     assert_eq!(lfo.fade(Instant::at(100 + 200_000)), 1.0);
     // A change to DELAY 0 ends the delay at once; a key-on with DELAY 0 has
     // none; a key-on without LFO SYNC leaves the phase as it was.
-    lfo.key_on(Instant::at(300_000), false, 99.0, rate);
+    key_on(&mut lfo, Instant::at(300_000), false, 99.0);
     assert_eq!(lfo.fade(Instant::at(300_001)), 0.0);
-    lfo.set_delay(Instant::at(300_002), 0.0, rate);
+    lfo.set_delay(Instant::at(300_002), 0.0, false);
     assert_eq!(lfo.fade(Instant::at(300_002)), 1.0);
-    lfo.key_on(Instant::at(300_003), false, 0.0, rate);
+    key_on(&mut lfo, Instant::at(300_003), false, 0.0);
     assert_eq!(lfo.fade(Instant::at(300_003)), 1.0);
-    let synced = Lfo::new(Instant::at(100), 99.0, rate, seed, 0);
+    let synced = Lfo::new(Instant::at(100), (99.0, 0.0), clock(rate, 0.0), seed, 0);
     assert_eq!(lfo.turns(Instant::at(300_004)), synced.turns(Instant::at(300_004)));
     // A change of speed carries the phase over without a jump.
     let before = lfo.turns(Instant::at(400_000));
-    lfo.set_speed(Instant::at(400_000), 0.0, rate);
+    lfo.set_speed(Instant::at(400_000), 0.0, false);
     assert_eq!(lfo.turns(Instant::at(400_000)), before);
     // Where a sample's advance is whole, from 2⁵² up to 2⁵³ turns, the phase
     // stays at 0 and the count is the advance times the samples, modulo 2⁶⁴,
     // exactly; from 2⁵³ turns on the phase stands still, and so do its wraps.
     let step = frequency(1.8e11) / rate;
     assert!((4_503_599_627_370_496.0..9_007_199_254_740_992.0).contains(&step));
-    let moving = Lfo::new(Instant::at(0), 1.8e11, rate, seed, 0);
+    let moving = start(1.8e11);
     for n in [1_u64, 3, (1 << 20) + 7, 1 << 40] {
         assert_eq!(moving.turns(Instant::at(n)), 0.0);
         let count = (whole(step) * u128::from(n)) & u128::from(u64::MAX);
@@ -367,7 +538,7 @@ fn the_lfo_gives_these_exactly() {
     for speed in [2.5e11, 1e300] {
         let step = frequency(speed) / rate;
         assert!(step >= 9_007_199_254_740_992.0);
-        let still = Lfo::new(Instant::at(0), speed, rate, seed, 0);
+        let still = start(speed);
         assert_eq!(still.turns(Instant::at(12_345)), 0.0);
         assert_eq!(still.draws(Instant::at(12_345)), 0);
     }

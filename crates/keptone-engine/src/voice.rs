@@ -1083,6 +1083,9 @@ impl Voice {
             let start = place;
             place = course.go_on(quantum, (start, end), &own, (desk, left), &mut give);
             self.follow((quantum.at(start), quantum.at(place)), context, Some(desk));
+            if let Some(lfo) = self.state.lfo.as_mut() {
+                lfo.settle(quantum.at(place));
+            }
             if self.is_over(quantum, place, context) {
                 self.end(quantum.at(place));
             }
@@ -1243,7 +1246,6 @@ impl Voice {
         }
         self.lines.clear();
         let (patch, configuration) = (context.patch, context.configuration);
-        let rate = configuration.sample_rate;
         let ended = state.ended.take();
         let fresh = state.note.is_none() || ended.is_some();
         state.transposed = transposed_key(
@@ -1260,11 +1262,14 @@ impl Voice {
         (state.note, state.own) = (Some(note), note.per_note);
         self.scale.fading = None;
         state.held = true;
-        state.motion.envelope.key_on(at, &patch.pitch_envelope, rate);
+        state
+            .motion
+            .envelope
+            .key_on(at, &patch.pitch_envelope, configuration.sample_rate);
         state.motion.portamento = portamento;
         state.lfo = (configuration.lfo_scope == LfoScope::Voice).then(|| {
             let lfo = &patch.lfo;
-            Lfo::of_voice(context.lfo, at, lfo.sync, lfo.delay, rate, context.streams.voices, nth)
+            Lfo::of_voice(context.lfo, at, lfo.sync, lfo.delay, context.streams.voices, nth)
         });
         for (k, (operator, compiled)) in state.operators.iter_mut().zip(&patch.operators).enumerate() {
             operator.offset = offset_of(compiled, state.scaling, note.velocity);
@@ -1471,17 +1476,19 @@ impl Voice {
         let length = if sounds { movement(new.configuration) } else { 0.0 };
         lines.turn(at, (old, new), length, whole);
         let was = if some { lines.before(old) } else { *old };
-        self.change_between(at, (&was, &lines.context(new)), (&old.patch.plan, &new.patch.plan));
+        let plans = (&old.patch.plan, &new.patch.plan);
+        self.change_between(at, (&was, &lines.context(new)), plans, whole);
         self.lines = lines;
     }
 
-    /// A change between two of its part's contexts at an instant, whose plans come apart
-    /// ([`Voice::change`]).
+    /// A change between two of its part's contexts at an instant, whose plans come apart, by a
+    /// whole patch ([`Voice::change`]) or by new values ([`Voice::turn`]).
     fn change_between(
         &mut self,
         at: Instant,
         (old, new): (&Context<'_>, &Context<'_>),
         (old_plan, new_plan): (&Plan, &Plan),
+        whole: bool,
     ) {
         if self.state.note.is_none() || !self.state.holds(old) || !self.state.holds(new) {
             return;
@@ -1491,7 +1498,6 @@ impl Voice {
         }
         let state = &mut self.state;
         let configuration = new.configuration;
-        let rate = configuration.sample_rate;
         let before = state.motion.at(at, old);
         let mut after = before;
         let (from, to) = (&old.patch.function, &new.patch.function);
@@ -1511,10 +1517,10 @@ impl Voice {
         if let Some(lfo) = state.lfo.as_mut() {
             let (was, is) = (&old.patch.lfo, &new.patch.lfo);
             if !same(was.speed, is.speed) {
-                lfo.set_speed(at, is.speed, rate);
+                lfo.set_speed(at, is.speed, !whole);
             }
             if !same(was.delay, is.delay) {
-                lfo.set_delay(at, is.delay, rate);
+                lfo.set_delay(at, is.delay, !whole);
             }
         }
         if configuration.algorithm_scope == AlgorithmScope::Patch

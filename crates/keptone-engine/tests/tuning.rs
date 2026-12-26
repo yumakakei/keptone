@@ -325,8 +325,9 @@ fn notes(random: &mut Random, samples: u64, spread: i64) -> Vec<(u64, Kind)> {
 
 /// Asserts that a part's notes in a tuning, which their events bring in, and others in
 /// 12-TET give one signal ([`assert_one_signal`]), sixteen voices at once at most, the part
-/// exchanged for a second at two samples; counts the cases whose outputs' bound told
-/// something, and those that sound; gives the tunings that the first leaves.
+/// exchanged for a second at two samples, in every other case by its values, whose numbers
+/// go there in lines; counts the cases whose outputs' bound told something, and those that
+/// sound; gives the tunings that the first leaves.
 fn assert_tuned(
     settings: &[(&str, Value)],
     parts: [&Part; 2],
@@ -334,20 +335,27 @@ fn assert_tuned(
     others: &[(u64, Kind)],
     counted: (u64, &mut [u64; 2]),
 ) -> Vec<Tuning> {
-    assert_plays_as(settings, [parts; 2], tuned, others, counted)
+    let exchange = if counted.0.is_multiple_of(2) {
+        EXCHANGE
+    } else {
+        Kind::Values { part: 0, index: 0 }
+    };
+    assert_plays_as(settings, ([parts; 2], exchange), tuned, others, counted)
 }
+
+/// The part's exchange for another as a whole.
+const EXCHANGE: Kind = Kind::Patch { part: 0, index: 0 };
 
 /// [`assert_tuned`], the notes in 12-TET of parts of their own.
 fn assert_plays_as(
     settings: &[(&str, Value)],
-    [[part, second], [own, own_second]]: [[&Part; 2]; 2],
+    ([[part, second], [own, own_second]], exchange): ([[&Part; 2]; 2], Kind),
     (tuning, tuned): (Tuning, &[(u64, Kind)]),
     others: &[(u64, Kind)],
     (seed, told): (u64, &mut [u64; 2]),
 ) -> Vec<Tuning> {
     let mut engines = [part, own].map(|part| prepared(settings, core::slice::from_ref(part)));
     let exchanged = |events: &[(u64, Kind)]| {
-        let exchange = Kind::Patch { part: 0, index: 0 };
         let mut events = events.to_vec();
         events.extend([(3021, exchange), (6310, exchange)]);
         events
@@ -533,7 +541,7 @@ fn notes_through_the_keys_of_whole_tones_go_twice_as_far() {
         events.sort_by_key(|&(at, _)| at);
         assert_plays_as(
             &settings,
-            [parts.each_ref(), further.each_ref()],
+            ([parts.each_ref(), further.each_ref()], EXCHANGE),
             (equal_steps(6, 200), &tuned),
             &events,
             (seed, &mut told),

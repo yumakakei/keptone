@@ -30,7 +30,7 @@ use keptone_engine::control::{Limited, amplitude_sensitivity, kept, lowering, mo
 use keptone_engine::eg::envelope::{Envelope, Stage};
 use keptone_engine::eg::{END, rate, speed};
 use keptone_engine::level::{distance, envelope as envelope_level, gain, keyboard_scaling, offset, total};
-use keptone_engine::lfo::Lfo;
+use keptone_engine::lfo::{Clock, Lfo};
 use keptone_engine::peg;
 use keptone_engine::pitch::{TwelveTet, detune, transposed_key};
 use keptone_engine::portamento::Portamento;
@@ -51,6 +51,13 @@ const U: f64 = f64::EPSILON / 2.0;
 
 /// The engine's rate of these tests.
 const RATE: f64 = 48_000.0;
+
+/// What an engine at that rate says of its LFOs at the defaults.
+const CLOCK: Clock = Clock {
+    sample_rate: RATE,
+    glide: 480.0,
+    steps: 1 << 20,
+};
 
 /// Settings at their defaults but for positions that are there at once, and for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
@@ -156,7 +163,13 @@ impl Rig {
         let configuration = Configuration::new(&settings(changes), RATE).expect("a configuration");
         let streams = Streams::of(configuration.lfo_seed, 0);
         let patch = CompiledPatch::new(patch, &Function::initial(), &configuration);
-        let lfo = Lfo::new(Instant::at(0), patch.lfo.speed, RATE, streams.part, 0);
+        let lfo = Lfo::new(
+            Instant::at(0),
+            (patch.lfo.speed, patch.lfo.delay),
+            CLOCK,
+            streams.part,
+            0,
+        );
         Self {
             tuning: Tuning::equal(configuration.a4_hz),
             configuration,
@@ -469,8 +482,8 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
             let at = Instant::at(from);
             voice.key_on(at, note, Portamento::Still, nth, &rig.context());
             let stream = Streams::note(rig.streams.voices, nth);
-            let mut own = Lfo::new(at, rig.patch.lfo.speed, RATE, stream, 0);
-            own.key_on(at, false, 5.0, RATE);
+            let mut own = Lfo::new(at, (rig.patch.lfo.speed, 5.0), CLOCK, stream, 0);
+            own.key_on(at, false);
             modulation_follows(&rig, &mut voice, from + 1, from + 7999, |at| {
                 (own.fade(at), own.wave(at, wave))
             });
@@ -488,8 +501,8 @@ fn the_amplitude_modulation_follows_the_part_s_lfo_or_the_voice_s() {
         // The voice's LFO starts only at its key-on.
         run(&mut voice, &rig.context(), 1, from);
         voice.key_on(at, note, Portamento::Still, nth, &rig.context());
-        let mut fade = Lfo::new(at, 0.0, RATE, 0, 0);
-        fade.key_on(at, false, 5.0, RATE);
+        let mut fade = Lfo::new(at, (0.0, 5.0), CLOCK, 0, 0);
+        fade.key_on(at, false);
         let first = rig.lfo.draws(at);
         let lfo = |instant: Instant| {
             let shape = if wave == Wave::SampleAndHold {
@@ -1182,8 +1195,8 @@ fn a_change_moves_the_switches_and_the_voice_s_own_lfo() {
     let mut voice = new_voice();
     let at = Instant::at(0);
     voice.key_on(at, note(64.0, 100.0, 0.0), Portamento::Still, 0, &rigs[0].context());
-    let mut own = Lfo::new(at, rigs[0].patch.lfo.speed, RATE, rigs[0].streams.voices, 0);
-    own.key_on(at, false, 5.0, RATE);
+    let mut own = Lfo::new(at, (rigs[0].patch.lfo.speed, 5.0), CLOCK, rigs[0].streams.voices, 0);
+    own.key_on(at, false);
     run(&mut voice, &rigs[0].context(), 1, 3000);
     let change = Instant::at(3000);
     let new = Context {
@@ -1191,8 +1204,8 @@ fn a_change_moves_the_switches_and_the_voice_s_own_lfo() {
         ..rigs[0].context()
     };
     voice.change(change, &rigs[0].context(), &new);
-    own.set_speed(change, rigs[1].patch.lfo.speed, RATE);
-    own.set_delay(change, rigs[1].patch.lfo.delay, RATE);
+    own.set_speed(change, rigs[1].patch.lfo.speed, false);
+    own.set_delay(change, rigs[1].patch.lfo.delay, false);
     modulation_follows(&rigs[1], &mut voice, 3001, 9000, |at| {
         (own.fade(at), own.wave(at, Wave::Triangle))
     });

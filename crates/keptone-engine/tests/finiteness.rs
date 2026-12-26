@@ -20,7 +20,7 @@ mod common;
 use common::{Drawn, Random, drawn, drawn_at, drawn_with};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Kind};
-use keptone_engine::lfo::Lfo;
+use keptone_engine::lfo::{Clock, Lfo};
 use keptone_engine::peg::{Parameters, PitchEnvelope, level};
 use keptone_engine::portamento::Glissando;
 use keptone_engine::time::Instant;
@@ -177,10 +177,15 @@ fn steps_beyond_binary64_take_its_largest_number() {
     assert_eq!(envelope.level(start).to_bits(), level(50.0).to_bits());
     assert_eq!(envelope.level(later).to_bits(), level(99.0).to_bits());
     for wave in [Wave::Triangle, Wave::Sine, Wave::SampleAndHold] {
-        let mut lfo = Lfo::new(start, 99.0, rate, 3, 0);
+        let clock = Clock {
+            sample_rate: rate,
+            glide: 0.0,
+            steps: 1,
+        };
+        let mut lfo = Lfo::new(start, (99.0, 0.0), clock, 3, 0);
         assert_eq!((lfo.turns(start).to_bits(), lfo.turns(later).to_bits()), (0, 0));
         assert!(lfo.wave(start, wave).is_finite() && lfo.wave(later, wave).is_finite());
-        lfo.set_speed(later, 50.0, rate);
+        lfo.set_speed(later, 50.0, false);
         assert_eq!(lfo.turns(later).to_bits(), 0);
         assert!(lfo.wave(later, wave).is_finite());
     }

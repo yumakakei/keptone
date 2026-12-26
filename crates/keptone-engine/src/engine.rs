@@ -45,7 +45,7 @@ use crate::compile::{CompiledFunction, CompiledPart, CompiledPatch};
 use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control;
 use crate::graph::evaluation::copied;
-use crate::lfo::Lfo;
+use crate::lfo::{Clock, Lfo};
 use crate::pitch::transposed_key;
 use crate::portamento::{Glide, Glissando, Portamento, Unit};
 use crate::positions::{Depths, Way, Ways, movement, resting};
@@ -821,18 +821,23 @@ struct Controls {
     previous: Option<f64>,
 }
 
+/// A part's LFO as its engine is prepared or reset, from the engine's first sample on.
+fn part_lfo(compiled: &CompiledPart, streams: Streams, configuration: &Configuration) -> Lfo {
+    let clock = Clock {
+        sample_rate: configuration.sample_rate,
+        glide: movement(configuration),
+        steps: configuration.max_panels,
+    };
+    let lfo = &compiled.patch.lfo;
+    Lfo::new(Instant::at(0), (lfo.speed, lfo.delay), clock, streams.part, 0)
+}
+
 impl Controls {
     /// Those of a part whose engine is prepared or reset, from the engine's first
     /// sample on: its LFO at phase 0, every controller, the bend and the pedals at
     /// rest, and no note played yet.
     fn new(compiled: CompiledPart, streams: Streams, configuration: &Configuration) -> Self {
-        let lfo = Lfo::new(
-            Instant::at(0),
-            compiled.patch.lfo.speed,
-            configuration.sample_rate,
-            streams.part,
-            0,
-        );
+        let lfo = part_lfo(&compiled, streams, configuration);
         let mut controls = Self {
             lfo,
             compiled,
@@ -874,13 +879,7 @@ impl Controls {
             depths: _,
             bend: _,
         } = self;
-        *lfo = Lfo::new(
-            Instant::at(0),
-            compiled.patch.lfo.speed,
-            configuration.sample_rate,
-            streams.part,
-            0,
-        );
+        *lfo = part_lfo(compiled, *streams, configuration);
         *positions = [Way::still(0.0); 4];
         *position = Way::still(0.0);
         *moving = None;
@@ -1510,6 +1509,7 @@ impl Engine {
         let panels = self.configuration.max_panels;
         for part in &mut self.parts {
             part.controls.rest(at);
+            part.controls.lfo.settle(at);
             part.slots.settle(|slot| {
                 slot.kept.rest(at);
                 (slot.now, slot.left) = (0.0, panels);
@@ -1854,13 +1854,14 @@ impl Engine {
         let length = movement(&self.configuration);
         controls.look(length, at);
         let old: &CompiledPart = given;
-        let rate = self.configuration.sample_rate;
+        // The part's LFO takes new values in lines where a note sounds.
+        let glides = !whole && (0..slots.len()).any(|index| !slots[index].free());
         let (was, is) = (&old.patch.lfo, &controls.compiled.patch.lfo);
         if !same(was.speed, is.speed) {
-            controls.lfo.set_speed(at, is.speed, rate);
+            controls.lfo.set_speed(at, is.speed, glides);
         }
         if !same(was.delay, is.delay) {
-            controls.lfo.set_delay(at, is.delay, rate);
+            controls.lfo.set_delay(at, is.delay, glides);
         }
         let switched = old.patch.function.mono != controls.compiled.patch.function.mono;
         let new = controls.context(&self.configuration, &self.shared);
@@ -2228,9 +2229,7 @@ impl Engine {
         } = self;
         let PartState { controls, slots, .. } = &mut parts[part];
         if configuration.lfo_scope == LfoScope::Part {
-            let lfo = &controls.compiled.patch.lfo;
-            let (sync, delay) = (lfo.sync, lfo.delay);
-            controls.lfo.key_on(at, sync, delay, configuration.sample_rate);
+            controls.lfo.key_on(at, controls.compiled.patch.lfo.sync);
         }
         let nth = controls.notes;
         let context = controls.context(configuration, shared);

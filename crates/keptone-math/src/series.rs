@@ -129,41 +129,6 @@ impl Series {
         series
     }
 
-    /// sin 2π(turns + step·s) and cos 2π(turns + step·s).
-    #[must_use]
-    pub fn waves(turns: f64, step: f64) -> (Self, Self) {
-        let (sine, cosine) = sin_cos2pi(turns);
-        let (mut sines, mut cosines) = (Self::still(sine), Self::still(cosine));
-        let angle = TAU * step;
-        if angle == 0.0 {
-            return (sines, cosines);
-        }
-        // The k-th derivative of either is the other or itself, with a sign.
-        let (mut power, mut left) = (1.0, 0.0);
-        for n in 1..=ORDER {
-            power *= angle * INVERSES[n];
-            if power.abs() <= LEAST && WHOLE[n] > 2.0 * angle.abs() {
-                left = 2.0 * power.abs();
-                break;
-            }
-            let (sine_part, cosine_part) = match n % 4 {
-                1 => (cosine, -sine),
-                2 => (-sine, -cosine),
-                3 => (-cosine, sine),
-                _ => (sine, cosine),
-            };
-            (sines.terms[n], cosines.terms[n]) = (power * sine_part, power * cosine_part);
-            (sines.count, cosines.count) = (n + 1, n + 1);
-            left = if angle.abs() < 0.5 * WHOLE[ORDER] {
-                2.0 * (power * angle * INVERSES[ORDER]).abs()
-            } else {
-                f64::INFINITY
-            };
-        }
-        (sines.rest, cosines.rest) = (left, left);
-        (sines, cosines)
-    }
-
     /// Its terms c₀, c₁ …, those that it has.
     #[must_use]
     pub fn terms(&self) -> &[f64] {
@@ -344,6 +309,20 @@ impl Series {
         product.shortened()
     }
 
+    /// What the terms from s²⁵ on of a function add up to at the most that lies no further from its
+    /// value in the middle on a disc of a radius R than 1 lies from 2 to so many times Σ|qⱼ|Rʲ, j
+    /// from 1 on (Cauchy's estimate).
+    fn beyond(&self, times: f64) -> f64 {
+        RADII.iter().fold(f64::INFINITY, |least, (radius, powers)| {
+            let size = times * (self.largest(*radius) - self.rest - self.terms[0].abs());
+            if size < 900.0 {
+                least.at_most(exp2m1(size) * powers)
+            } else {
+                least
+            }
+        })
+    }
+
     /// 2 to it: eₙ = (ln 2/n) Σ jqⱼeₙ₋ⱼ over its terms qⱼ. What it leaves out follows from how
     /// far the exponential moves on wider discs, by Cauchy's estimate, and from its own rest.
     #[must_use]
@@ -384,20 +363,53 @@ impl Series {
                 break;
             }
         }
-        // On a disc of radius R it lies no further from its value in the middle than
-        // 2^(Σ|qⱼ|Rʲ) from 1.
-        let moving = |radius: f64| self.largest(radius) - self.rest - self.terms[0].abs();
-        let left = RADII.iter().fold(f64::INFINITY, |least, (radius, powers)| {
-            let size = moving(*radius);
-            if size < 900.0 {
-                least.at_most(exp2m1(size) * powers)
-            } else {
-                least
-            }
-        });
-        let cut = first * least.mul_add(WHOLE[ORDER], left);
+        let cut = first * least.mul_add(WHOLE[ORDER], self.beyond(1.0));
         power.rest = (power.largest(1.0) + cut).mul_add(factor, cut);
         power.shortened()
+    }
+
+    /// sin 2π and cos 2π of it: sₙ = (2π/n) Σ jqⱼcₙ₋ⱼ and cₙ = −(2π/n) Σ jqⱼsₙ₋ⱼ over its terms qⱼ.
+    /// What they leave out follows as that of [`Series::exp2`], either being no larger on a disc
+    /// than the exponential of 2π Σ|qⱼ|Rʲ, and from its own rest, 2π of which moves either as far.
+    #[must_use]
+    pub fn waves(&self) -> (Self, Self) {
+        let (sine, cosine) = sin_cos2pi(self.terms[0]);
+        let (mut sines, mut cosines) = (Self::still(sine), Self::still(cosine));
+        let mut left = 0.0;
+        if self.count > 1 {
+            let mut slopes = [0.0_f64; ORDER + 1];
+            for (slope, (term, j)) in slopes.iter_mut().zip(self.terms().iter().zip(&WHOLE)) {
+                *slope = TAU * j * term;
+            }
+            let slopes = &slopes[1..self.count];
+            let steep = slopes.iter().fold(0.0, |sum: f64, slope| sum + slope.abs());
+            let least = LEAST * steep.at_most(1.0);
+            let mut small = 0;
+            for n in 1..=ORDER {
+                let from = n.saturating_sub(slopes.len());
+                let sum = |terms: &[f64; ORDER + 1]| {
+                    let back = terms[from..n].iter().rev();
+                    let products = slopes.iter().zip(back);
+                    products.fold(0.0, |sum: f64, (slope, term)| slope.mul_add(*term, sum))
+                };
+                let (up, down) = (sum(&cosines.terms), sum(&sines.terms));
+                (sines.terms[n], cosines.terms[n]) = (up * INVERSES[n], -down * INVERSES[n]);
+                (sines.count, cosines.count) = (n + 1, n + 1);
+                // As for a power of 2.
+                small = if sines.terms[n].abs().at_least(cosines.terms[n].abs()) <= least {
+                    small + 1
+                } else {
+                    0
+                };
+                if small >= slopes.len() && steep <= WHOLE[n] {
+                    break;
+                }
+            }
+            left = least.mul_add(WHOLE[ORDER], self.beyond(TAU * LOG2_E));
+        }
+        let rest = TAU.mul_add(self.rest, left);
+        (sines.rest, cosines.rest) = (rest, rest);
+        (sines.shortened(), cosines.shortened())
     }
 
     /// log₂ of it, none where its first term is not above 0 or where the others may take it

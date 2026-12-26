@@ -25,7 +25,7 @@ use crate::control::{self, SATURATION};
 use crate::eg::{self, RateLaw, envelope};
 use crate::feedback;
 use crate::level::{self, HIGHEST_OFFSET};
-use crate::lfo::{Fading, Lfo};
+use crate::lfo::{Lfo, Stage};
 use crate::peg;
 use crate::pitch::{self, FixedDetune, TransposeOctave};
 use crate::positions::{Depths, Hands};
@@ -256,31 +256,81 @@ impl Given {
     }
 }
 
-/// The fade w of an LFO's delay (MATH §6.4) by what it is at the stretch's start, on the side of
-/// each of its corners on which the middle lies.
-pub(super) fn fade(span: &Span, fading: &Fading) -> Series {
-    let middle = span.half();
-    if fading.full.is_none_or(|full| middle >= full) {
-        Series::still(1.0)
-    } else if fading.rise.is_some_and(|rise| middle < rise) {
-        Series::ZERO
-    } else {
-        span.line((fading.depth, 1.0 / fading.length))
+/// The fade w of an LFO's delay (MATH §6.4), on the side of each of its corners on which the middle
+/// lies.
+pub(super) fn fade(span: &Span, lfo: &Lfo) -> Result<Series, Shorter> {
+    let (at, middle) = (span.quantum.at(span.start), span.half());
+    let (delay, slope) = lfo.delay(at, middle);
+    if slope == 0.0 {
+        let fading = lfo.fading(at);
+        return Ok(if fading.full.is_none_or(|full| middle >= full) {
+            Series::still(1.0)
+        } else if fading.rise.is_some_and(|rise| middle < rise) {
+            Series::ZERO
+        } else {
+            span.line((fading.depth, 1.0 / fading.length))
+        });
     }
+    if span.is_least() {
+        // Where DELAY comes to 0 its stages pass all but at once.
+        return Ok(Series::still(lfo.fade(at)));
+    }
+    // DELAY is on its way: a stage's share passes at 1 over the length that the stage has there.
+    let delay = span.line((delay, slope));
+    let (mut stage, mut passed) = lfo.stage(at);
+    while stage != Stage::Full {
+        let length = span.steps(&delay, |step| lfo.length_of(stage, step))?;
+        let octaves = length.log2().ok_or(Shorter::Half)?;
+        let gone = octaves.scaled(-1.0).exp2().scaled(middle).integral();
+        let share = gone.raised(passed - gone.at(-1.0));
+        if span.is_below(&share, 1.0)? {
+            return Ok(if stage == Stage::Rising { share } else { Series::ZERO });
+        }
+        // It is over where the stretch starts.
+        (stage, passed) = (stage.next(), 0.0);
+    }
+    Ok(Series::still(1.0))
+}
+
+/// The speed κ of the portamento (MATH §7.3, [`portamento::speed`]) of a TIME on its way, in octaves
+/// a second; none where there is no glide.
+pub(super) fn portamento_speed(span: &Span, time: &Series) -> Result<Option<Series>, Shorter> {
+    if *time == Series::ZERO || span.is_below(time, 0.0)? {
+        return Ok(None);
+    }
+    if span.is_below(time, 1.0)? {
+        // κ(1)/TIME, all but without end where TIME comes to 0.
+        return match time.log2() {
+            Some(octaves) if octaves.rest() < f64::INFINITY => {
+                Ok(Some(octaves.scaled(-1.0).exp2().scaled(peg::speed(98.0))))
+            }
+            _ if span.is_least() => Ok(None),
+            _ => Err(Shorter::Half),
+        };
+    }
+    pitch_speed(span, &time.scaled(-1.0).raised(99.0)).map(Some)
 }
 
 /// The wave ℓ of an LFO over a stretch (MATH §6.2).
 pub(super) fn wave(span: &Span, lfo: &Lfo, wave: Wave) -> Result<Series, Shorter> {
     let at = span.quantum.at(span.start);
-    let step = if lfo.step() < STILL { lfo.step() } else { 0.0 };
     let turns = lfo.turns(at);
-    let phase = span.line((turns, step));
+    let (speed, slope) = lfo.speed(at, span.half());
+    let step = if lfo.step() < STILL { lfo.step() } else { 0.0 };
+    let phase = if slope == 0.0 {
+        span.line((turns, step))
+    } else {
+        let octaves = span.steps(&span.line((speed, slope)), |step| lfo.octaves(step))?;
+        let gone = octaves.exp2().scaled(span.half()).integral();
+        gone.raised(turns - gone.at(-1.0))
+    };
     let half = |phase: &Series| span.cell(&phase.scaled(2.0));
     Ok(match wave {
+        Wave::Sine if slope != 0.0 => phase.waves().0.scaled(-1.0),
         Wave::Sine => {
             let (high, low) = two_product(step, span.half());
             let middle = (high - high.round_ties_even()) + (low + turns);
-            Series::waves(middle, high).0.scaled(-1.0)
+            Series::line(middle, high).waves().0.scaled(-1.0)
         }
         Wave::Triangle => {
             let (cell, part) = half(&phase)?;
@@ -474,17 +524,18 @@ mod tests {
     use keptone_model::voice::{Curve, Wave};
 
     use super::{
-        Given, Goal, Offset, bend, depth, detune, fade, fixed_pitch, glide, goal, kappa, pitch_goal, pitch_speed, rate,
-        ratio, sensitivity, speed, transposed, tuned, wave,
+        Given, Goal, Offset, bend, depth, detune, fade, fixed_pitch, glide, goal, kappa, pitch_goal, pitch_speed,
+        portamento_speed, rate, ratio, sensitivity, speed, transposed, tuned, wave,
     };
     use crate::compile::{CompiledController, CompiledFunction};
     use crate::control::{self, Limited};
     use crate::eg::{self, RateLaw, envelope};
     use crate::feedback;
     use crate::level::{self, Side};
-    use crate::lfo::Lfo;
+    use crate::lfo::{Clock, Lfo};
     use crate::peg;
     use crate::pitch::{self, FixedDetune, TransposeOctave};
+    use crate::portamento;
     use crate::positions::{Depths, Hands, Way, Ways};
     use crate::random::value;
     use crate::time::{Instant, Quantum};
@@ -642,6 +693,15 @@ mod tests {
         }
         println!("{label}: {stretches} stretches, the worst {worst:.3} of its bound");
         assert!(stretches > least, "{label}: hardly a corner");
+    }
+
+    /// What an engine says of its LFOs, whose numbers take so many samples to a new value.
+    const fn clock(sample_rate: f64, glide: f64) -> Clock {
+        Clock {
+            sample_rate,
+            glide,
+            steps: 1 << 20,
+        }
     }
 
     /// 2⁻⁴⁸ of a size, some 32 roundings of it.
@@ -831,6 +891,21 @@ mod tests {
                 roundings(13.0) + 2.0 * rate.slip(),
             )
         });
+        // By their product with TIME, which goes nowhere where the glide's time scale falls to 0.
+        many("the portamento's speeds", 6000, |drawn, _| {
+            let time = if drawn.unit() < 0.5 {
+                drawn.moving(-2.0, 3.0)
+            } else {
+                drawn.moving(-5.0, 104.0)
+            };
+            let law = |span: &Span| {
+                let there = time.over(span);
+                let speed = portamento_speed(span, &there)?;
+                Ok(speed.map_or(Series::ZERO, |speed| speed.times(&there)))
+            };
+            let there = |place| portamento::speed(time.at(place)).map_or(0.0, |speed| speed * time.at(place));
+            followed(&format!("{time:?}"), law, there, roundings(100.0) + 64.0 * time.slip())
+        });
     }
 
     #[test]
@@ -917,8 +992,9 @@ mod tests {
         many("waves", 12_000, |drawn, n| {
             // From a cycle in some thousand samples to some in a sample.
             let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 2.0));
-            let mut lfo = Lfo::new(Instant::at(0), drawn.within(0.0, 99.0), rate, n, 0);
-            lfo.key_on(Instant::at(0), drawn.unit() < 0.5, drawn.within(-5.0, 60.0), rate);
+            let numbers = (drawn.within(0.0, 99.0), drawn.within(-5.0, 60.0));
+            let mut lfo = Lfo::new(Instant::at(0), numbers, clock(rate, 0.0), n, 0);
+            lfo.key_on(Instant::at(0), drawn.unit() < 0.5);
             let shape = drawn.of(&WAVES);
             let within = roundings(4.0) + 64.0 * lfo.step() * (Quantum::GRAIN + f64::EPSILON * Quantum::END);
             let at = |place| Quantum::of(0).at(place);
@@ -930,12 +1006,61 @@ mod tests {
                 within,
             )
         });
-        // The fade's corners are known beforehand, where a voice ends a stretch.
+        // A voice ends a stretch where a number of its LFO comes to rest, and where the fade of a
+        // delay that rests has its corners.
+        let known = |span: &Span, lfo: &Lfo| {
+            let at = span.quantum.at(span.start);
+            let fading = lfo.fading(at);
+            let corners = [fading.rise, fading.full].into_iter().flatten();
+            let corners = corners.map(|samples| Quantum::nearest(span.start + samples));
+            let corners = corners.filter(|_| lfo.delay(at, Quantum::GRAIN).1 == 0.0);
+            let ends = lfo.ends().into_iter().flatten().map(|at| span.quantum.place(at));
+            let end = ends.chain(corners).filter(|&place| place > span.start);
+            let end = end.fold(span.end, f64::at_most);
+            if end < span.end { Err(Shorter::To(end)) } else { Ok(()) }
+        };
+        // The same while the speed is on its way, and after it.
+        many("waves of moving speeds", 20_000, |drawn, n| {
+            let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 0.0));
+            let [from, to] = [0, 1].map(|_| drawn.within(-3.0, 104.0));
+            let clock = clock(rate, drawn.within(2.0, 40.0));
+            let mut lfo = Lfo::new(Instant::at(0), (from, 0.0), clock, n, 0);
+            lfo.set_speed(Instant::at(0), to, true);
+            let shape = drawn.of(&WAVES);
+            let step = crate::lfo::frequency(from.at_least(to)) / rate;
+            let within = roundings(8.0) + 64.0 * step * (Quantum::GRAIN + f64::EPSILON * 100.0 * Quantum::END);
+            let at = |place| Quantum::of(0).at(place);
+            let label = format!("{shape:?} of {lfo:?}");
+            let law = |span: &Span| known(span, &lfo).and_then(|()| wave(span, &lfo, shape));
+            followed(&label, law, |place| lfo.wave(at(place), shape), within)
+        });
+        // And of a delay on its way, which ends its stages itself, and after it.
+        many("fades of moving delays", 6000, |drawn, n| {
+            let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, -4.0));
+            let [from, to] = [0, 1].map(|_| drawn.within(1.0, 60.0));
+            let clock = clock(rate, drawn.within(2.0, 40.0));
+            let mut lfo = Lfo::new(Instant::at(0), (30.0, from), clock, n, 0);
+            lfo.key_on(Instant::at(0), true);
+            lfo.set_delay(Instant::at(0), to, false);
+            lfo.set_delay(Instant::at(0), from, true);
+            let at = |place| Quantum::of(0).at(place);
+            let shortest = 256.0 / 18.0 / 372.3 * rate;
+            let within = roundings(4.0) + 64.0 / shortest * Quantum::GRAIN;
+            let label = format!("the fade of {lfo:?}");
+            followed(
+                &label,
+                |span: &Span| known(span, &lfo).and_then(|()| fade(span, &lfo)),
+                |place| lfo.fade(at(place)),
+                within,
+            )
+        });
+        // The corners of the fade of a delay that rests are known beforehand, where a voice ends a
+        // stretch.
         for n in 0..500_u64 {
             let mut drawn = Drawn(n * 1_000_003);
             let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 0.0));
-            let mut lfo = Lfo::new(Instant::at(0), 30.0, rate, 1, 0);
-            lfo.key_on(Instant::at(0), true, drawn.within(-5.0, 99.0), rate);
+            let mut lfo = Lfo::new(Instant::at(0), (30.0, drawn.within(-5.0, 99.0)), clock(rate, 0.0), 1, 0);
+            lfo.key_on(Instant::at(0), true);
             let mut start = 0.0_f64;
             while start < Quantum::END {
                 let quantum = Quantum::of(0);
@@ -946,7 +1071,7 @@ mod tests {
                     .filter(|&place| place > start)
                     .fold(Quantum::END, f64::at_most);
                 let span = Span { quantum, start, end };
-                let series = fade(&span, &fading);
+                let series = fade(&span, &lfo).expect("a delay that rests");
                 for s in [-1.0_f64, 0.0, 1.0] {
                     let there = lfo.fade(quantum.at((1.0 + s).mul_add(span.half(), start)));
                     assert!(
@@ -957,6 +1082,72 @@ mod tests {
                 }
                 start = end;
             }
+        }
+    }
+
+    /// Where a DELAY comes to 0 its stages pass all but at once, and where a TIME does its glide goes
+    /// all but without end: either is told in stretches that come to that place, each with a bound
+    /// of what its series leaves out, and past it the fade is full and there is no glide.
+    #[test]
+    fn a_delay_and_a_time_come_to_0_in_some_stretches() {
+        fn come<T>(label: &str, law: impl Fn(&Span) -> Result<T, Shorter>, rest: impl Fn(&T) -> f64) -> T {
+            let (mut start, mut count) = (0.0, 0);
+            loop {
+                let mut span = Span {
+                    quantum: Quantum::of(0),
+                    start,
+                    end: Quantum::END,
+                };
+                let found = loop {
+                    match law(&span) {
+                        Ok(found) if rest(&found) > 1e-9 && !span.is_least() => {
+                            span.end = Quantum::nearest(start + span.half());
+                        }
+                        Ok(found) => break found,
+                        Err(Shorter::To(end)) => span.end = end.at_least(start + Quantum::GRAIN),
+                        Err(Shorter::Half) => span.end = Quantum::nearest(start + span.half()),
+                        Err(Shorter::Never) => panic!("{label}: never"),
+                    }
+                };
+                assert!(rest(&found).is_finite(), "{label}: nothing is known of {span:?}");
+                count += 1;
+                assert!(count < 1000, "{label}: no end");
+                if span.end >= Quantum::END {
+                    return found;
+                }
+                start = span.end;
+            }
+        }
+        for n in 0..400 {
+            let mut drawn = Drawn(n * 1_000_003);
+            let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 1.0));
+            let (from, to) = (drawn.within(0.01, 12.0), drawn.of(&[0.0, 0.0, -2.5]));
+            let glide = drawn.within(2.0, 15.0);
+            let mut lfo = Lfo::new(Instant::at(0), (30.0, from), clock(rate, glide), 1, 0);
+            lfo.key_on(Instant::at(0), true);
+            lfo.set_delay(Instant::at(0), to, true);
+            let label = format!("the fade of {lfo:?}");
+            let known = |span: &Span| {
+                let ends = lfo.ends().into_iter().flatten().map(|at| span.quantum.place(at));
+                let end = ends.filter(|&place| place > span.start).fold(span.end, f64::at_most);
+                if end < span.end { Err(Shorter::To(end)) } else { Ok(()) }
+            };
+            let last = come(&label, |span| known(span).and_then(|()| fade(span, &lfo)), Series::rest);
+            assert_eq!(last, Series::still(1.0), "{label}");
+            let time = |span: &Span| {
+                // A voice asks for it on the way alone, and ends a stretch where that is over.
+                if span.start >= glide {
+                    return Ok(None);
+                }
+                if span.end > glide {
+                    return Err(Shorter::To(glide));
+                }
+                let slope = (to - from) / glide;
+                portamento_speed(span, &span.line((slope.mul_add(span.start, from), slope)))
+            };
+            let label = format!("the speed at a TIME from {from} to {to} over {glide}");
+            let rest = |speed: &Option<Series>| speed.map_or(0.0, |speed| speed.rest() / speed.largest(1.0));
+            assert_eq!(come(&label, time, rest), None, "{label}");
         }
     }
 

@@ -280,3 +280,8 @@ fn segments_that_meet_targets_on_their_way_agree_with_the_exact_signal() {
 fn segments_that_wait_agree_with_the_exact_signal() {
     scenarios_agree("waits");
 }
+
+#[test]
+fn lfos_and_glides_at_speeds_on_their_way_agree_with_the_exact_signal() {
+    scenarios_agree("speeds");
+}

@@ -123,6 +123,28 @@ impl Portamento {
         }
     }
 
+    /// Goes on, from where it has come to over a stretch of time from an instant to another on
+    /// which its TIME was on its way, at another speed in octaves a second, none where there is no
+    /// glide: from so much of its law's progress ([`Glide::carry`], [`Glissando::carry`]), and
+    /// whether that has brought it to its next change.
+    pub(crate) fn carry(
+        &mut self,
+        span: (Instant, Instant),
+        (made, changes): (f64, bool),
+        speed: Option<f64>,
+        sample_rate: f64,
+        target: Place<'_>,
+    ) {
+        match (self, speed) {
+            (Self::Still, _) => {}
+            (still, None) => *still = Self::Still,
+            (Self::Glide(glide), Some(speed)) => glide.carry(span, (made, changes), speed, sample_rate),
+            (Self::Glissando(glissando), Some(speed)) => {
+                glissando.carry(span, (made, changes), speed, sample_rate, target);
+            }
+        }
+    }
+
     /// Its offset at an instant in octaves, once [`Portamento::advance`] has
     /// taken it there: a glide's, that of a glide in keys being the tuning's at the key that
     /// it has reached, or that of a glissando's key that sounds, toward the key of a place.
@@ -252,6 +274,19 @@ impl Glide {
     /// in its unit (MATH §7.3): re-anchored there from the pitch there.
     pub fn retarget(&mut self, at: Instant, shift: f64) {
         *self = Self::anchored(at, finite(self.offset(at) + shift), self.rate, self.unit);
+    }
+
+    /// Goes on from the end of a stretch of time over which its speed moved, 4∫κ dt of the law's
+    /// progress further, at its target where that has brought it there.
+    fn carry(&mut self, (from, to): (Instant, Instant), (made, arrives): (f64, bool), speed: f64, sample_rate: f64) {
+        let (offset, quarter) = (self.offset(from), self.unit.quarter());
+        let distance = if arrives {
+            0.0
+        } else {
+            let falling = exp2m1(-made * LOG2_E);
+            (offset.abs() + quarter).mul_add(falling, offset.abs()).at_least(0.0)
+        };
+        *self = Self::new(to, distance.copysign(offset), speed, self.unit, sample_rate);
     }
 
     /// A change of its speed at an instant (MATH §7.3): re-anchored there from
@@ -453,6 +488,45 @@ impl Glissando {
             .map(|back| finite(self.direction().mul_add(-back, heard)))
             .find(|&offset| target.sounds(offset))
             .unwrap_or(self.sounded)
+    }
+
+    /// How many keys its glide goes from an instant to which it has come before the key heard next
+    /// changes, none where that has the target.
+    pub(crate) fn left(&self, at: Instant) -> Option<f64> {
+        let (glide, heard, direction) = (self.glide(at), self.offset(), self.direction());
+        if heard == 0.0 {
+            None
+        } else if 1.0 < -direction * heard {
+            // The key after the step still lies short of the target.
+            Some(direction.mul_add(heard - glide, 1.0))
+        } else {
+            Some(-direction * glide)
+        }
+    }
+
+    /// Goes on from the end of a stretch of time over which its speed moved, its glide 36∫κ dt
+    /// keys further, the key heard changed where that has brought it to its next change.
+    fn carry(
+        &mut self,
+        (from, to): (Instant, Instant),
+        (made, changes): (f64, bool),
+        speed: f64,
+        sample_rate: f64,
+        target: Place<'_>,
+    ) {
+        let direction = self.direction();
+        let (mut heard, mut sounded) = (self.offset(), self.sounding(target));
+        let mut glide = finite(direction.mul_add(made, self.glide(from)));
+        if changes && 1.0 < -direction * heard {
+            heard += direction;
+            glide = heard;
+            if target.sounds(heard) {
+                sounded = heard;
+            }
+        } else if changes {
+            (glide, heard, sounded) = (0.0, 0.0, 0.0);
+        }
+        *self = Self::anchored(to, glide, [heard, sounded], finite(finite(36.0 * speed) / sample_rate));
     }
 
     /// The glide's offset from the target at an instant at or after its
