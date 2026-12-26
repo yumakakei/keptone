@@ -376,7 +376,8 @@ impl Notes {
 /// where no part takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ended {
-    /// The sample of the block at which it ends, in host samples from the block's start.
+    /// The sample of the block at which it ends, in host samples from the block's start: as many
+    /// as the block has where it ends at the block's end.
     pub offset: u32,
     /// The note.
     pub note: Played,
@@ -1503,12 +1504,13 @@ impl Engine {
     /// that come with it acting each at its sample, in their order (MATH
     /// §0.3): under `output.channels = stereo` each part's sum at the centre
     /// goes to both of the first two channels given, and under `mono` to the
-    /// first (§14). The block runs as long as the shortest channel given; an
-    /// event whose sample lies beyond the block acts at its last sample, and
-    /// one that comes after an event of a later sample acts at that later
-    /// sample. A block of no samples does nothing. The compiled parts that
-    /// come with the block are those that its [`Kind::Patch`] events name, each
-    /// of which leaves the part's previous one in its place.
+    /// first (§14). The block runs as long as the shortest channel given. An
+    /// event whose sample is not one of the block's acts at the block's end,
+    /// the instant at which the next block begins, as does every event of a
+    /// block of no samples; and one that comes after an event of a later sample
+    /// acts at that later sample. The compiled parts that come with the block
+    /// are those that its [`Kind::Patch`] events name, each of which leaves the
+    /// part's previous one in its place.
     ///
     /// The outputs come a latency after the instants that they are of ([`Engine::latency`]).
     /// Samples up to the next event in which nothing sounds and the output holds nothing are 0,
@@ -1535,15 +1537,15 @@ impl Engine {
             Channels::Stereo => 2,
             Channels::Mono => 1,
         };
+        let place = |event: &Event| usize::try_from(event.offset).map_or(length, |offset| offset.min(length));
         let (mut next, mut index) = (0, 0);
         // The player's next event, at the block's first sample.
-        let mut waiting = if length > 0 { caller.player.event() } else { None };
-        while index < length {
+        let mut waiting = caller.player.event();
+        loop {
             caller.offset = u32::try_from(index).unwrap_or(u32::MAX);
-            let last = index + 1 == length;
             let at = Instant::at(self.sample);
             while let Some(event) = events.get(next)
-                && (last || usize::try_from(event.offset).is_ok_and(|offset| offset <= index))
+                && place(event) <= index
             {
                 self.happen((&event.kind, event.over), at, patches, &mut caller);
                 next += 1;
@@ -1552,11 +1554,12 @@ impl Engine {
                 self.happen((&event.kind, event.over), at, patches, &mut caller);
                 waiting = caller.player.event();
             }
-            // The samples up to the next event, the block's last where it lies beyond the block,
-            // and no further than the quantum goes where something sounds.
-            let until = events.get(next).map_or(length, |event| {
-                usize::try_from(event.offset).map_or(length - 1, |offset| offset.min(length - 1))
-            });
+            if index == length {
+                return;
+            }
+            // The samples up to the next event, and no further than the quantum goes where
+            // something sounds.
+            let until = events.get(next).map_or(length, place);
             let mut run = until - index;
             if self.silent() {
                 for channel in outputs.iter_mut().take(channels) {

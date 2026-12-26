@@ -903,26 +903,52 @@ fn a_corner_within_a_line_s_rounding_is_passed_at_once() {
 
 #[test]
 fn events_act_at_their_samples_within_the_block() {
-    // An event beyond its block acts at the block's last sample, and one that
-    // comes after an event of a later sample at that later sample.
-    let block = |events: &[Event]| {
+    // An event at the block's end or beyond it acts where the next block begins, before the
+    // events of that, and so does one of a block of no samples; and one that comes after an
+    // event of a later sample acts at that later sample.
+    let blocks = |events: &[Event], none: &[Event], next: &[(u64, Kind)]| {
         let mut engine = prepared(&[], &[]);
         let [mut left, mut right] = [vec![0.0; 10], vec![0.0; 10]];
         engine.render(events, &mut [], &mut [&mut left, &mut right]);
-        let [rest, _] = render(&mut engine, &[], 500);
+        engine.render(none, &mut [], &mut [&mut [], &mut []]);
+        let [rest, _] = render(&mut engine, next, 500);
         left.into_iter().chain(rest).collect::<Vec<_>>()
     };
+    let block = |events: &[Event]| blocks(events, &[], &[]);
     let event = |offset, kind| Event::at(offset, kind);
     // Two notes at the most.
     let part = Part::initial(true);
     let bound = 2.0 * between_renders(&[part], prepared(&[], &[]).configuration(), 510);
-    let beyond = block(&[event(50, on(0, 60, 100.0))]);
-    let last = block(&[event(9, on(0, 60, 100.0))]);
-    assert_renders(&beyond, &last, bound, "an event beyond its block");
+    let next = blocks(&[], &[], &[(10, on(0, 60, 100.0))]);
+    for (name, given) in [
+        ("an event at its block's end", block(&[event(10, on(0, 60, 100.0))])),
+        ("an event beyond its block", block(&[event(50, on(0, 60, 100.0))])),
+        (
+            "an event of a block of no samples",
+            blocks(&[], &[event(0, on(0, 60, 100.0))], &[]),
+        ),
+    ] {
+        assert_renders(&given, &next, bound, name);
+    }
+    // Each in its order: the note starts, and then its key comes up.
+    let released = blocks(&[], &[], &[(10, on(0, 60, 100.0)), (10, off(0, 60))]);
+    for (name, given) in [
+        (
+            "a release of a block of no samples",
+            blocks(&[event(10, on(0, 60, 100.0))], &[event(3, off(0, 60))], &[]),
+        ),
+        (
+            "a release at the next block's first sample",
+            blocks(&[event(11, on(0, 60, 100.0))], &[], &[(10, off(0, 60))]),
+        ),
+    ] {
+        assert_renders(&given, &released, bound, name);
+    }
+    assert!(differ(&released, &next, bound));
     let late = block(&[event(7, on(0, 60, 100.0)), event(3, on(0, 64, 100.0))]);
     let at_seven = block(&[event(7, on(0, 60, 100.0)), event(7, on(0, 64, 100.0))]);
     assert_renders(&late, &at_seven, bound, "an event after a later one");
-    assert!(beyond.iter().any(|value| value.abs() > 0.1));
+    assert!(next.iter().any(|value| value.abs() > 0.1));
 }
 
 #[test]

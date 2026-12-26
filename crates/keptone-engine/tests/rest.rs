@@ -694,20 +694,29 @@ fn a_patch_reaches_the_voices_that_do_not_sound() {
 }
 
 #[test]
-fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
-    // Two events of a silent block of 100 samples, one of them beyond it, against
-    // the same events at its last sample.
+fn an_event_beyond_its_block_acts_where_the_next_begins_in_silence() {
+    // Two events of a silent block of 100 samples, one at its end and one beyond it,
+    // against the same events at the first sample of the block after it.
     let (engine, _) = runner(&[]);
     let event = |offset, kind| Event::at(offset, kind);
-    let given = [(250, 251), (99, 99)].map(|(first, second)| {
+    let given = [true, false].map(|beyond| {
         let mut engine = engine.clone();
         let (mut left, mut right) = (vec![7.0; 100], vec![7.0; 100]);
         // The first block, after whose first sample silence is passed over.
         engine.render(&[], &mut [], &mut [&mut left, &mut right]);
+        let [first, second] = if beyond { [100, 251] } else { [0, 0] };
         let events = [event(first, on(0, 60)), event(second, on(1, 64))];
-        engine.render(&events, &mut [], &mut [&mut left, &mut right]);
-        assert_eq!(engine.sounding(), 2);
+        let (now, then) = if beyond {
+            (&events[..], &[][..])
+        } else {
+            (&[][..], &events[..])
+        };
+        engine.render(now, &mut [], &mut [&mut left, &mut right]);
+        assert_eq!(engine.sounding(), now.len());
         let mut all = left.clone();
+        engine.render(then, &mut [], &mut [&mut left, &mut right]);
+        assert_eq!(engine.sounding(), 2);
+        all.extend(&left);
         for _ in 0..6 {
             engine.render(&[], &mut [], &mut [&mut left, &mut right]);
             all.extend(&left);
@@ -717,8 +726,8 @@ fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
     assert_renders(
         &given[0],
         &given[1],
-        runner_s_bound(&engine, 800),
-        "the block's last sample",
+        runner_s_bound(&engine, 900),
+        "the next block's first sample",
     );
     assert!(given[0].iter().any(|value| value.abs() > 0.01));
 }

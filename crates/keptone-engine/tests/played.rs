@@ -165,39 +165,53 @@ fn events_asked_for_act_as_events_given() {
     assert!(told >= seeds / 8 && 3 * ended > size(seeds), "{told} {ended}");
 }
 
-/// A block of no samples asks its player for nothing, which so loses nothing; and at one sample
-/// the events that come with the block act before those that the engine asks for: a release
-/// asked for finds the note that the block starts there.
+/// At one sample the events that come with the block act before those that the engine asks for:
+/// a release asked for finds the note that the block starts there, and not the one asked for after
+/// it. In a block of no samples they act so as well, at the instant at which the next one begins.
 #[test]
 fn what_is_asked_for_acts_after_what_comes_with_the_block() {
     let notes = Notes {
         id: Some(1),
         ..Notes::ALL
     };
-    let events = [(0, Kind::NoteOff { notes })];
-    let start = Event::at(
-        0,
-        Kind::NoteOn {
-            channel: 0,
-            key: Key::new(60).expect("a key"),
-            velocity: 100.0,
-            id: Some(1),
-        },
-    );
-    let mut engine = Engine::new(&Settings::new(), 48_000.0, &[Part::initial(true)]).expect("an engine");
-    let mut hands = Hands {
-        events: events.iter(),
-        parts: Vec::new(),
-        from: 0,
-        ended: Vec::new(),
-        asked: 0,
-        replaced: 0,
+    let on = |key| Kind::NoteOn {
+        channel: 0,
+        key: Key::new(key).expect("a key"),
+        velocity: 100.0,
+        id: Some(1),
     };
-    engine.render_notes(&[], &mut [], &mut [&mut [], &mut []], &mut hands);
-    assert_eq!(hands.asked, 0);
-    let (mut left, mut right) = (vec![0.0; 4000], vec![0.0; 4000]);
-    engine.render_notes(&[start], &mut [], &mut [&mut left, &mut right], &mut hands);
-    assert_eq!((hands.asked, hands.ended.len()), (2, 1));
+    let events = [(0, Kind::NoteOff { notes }), (0, on(64))];
+    let start = Event::at(0, on(60));
+    let given = [false, true].map(|empty| {
+        let mut engine = Engine::new(&Settings::new(), 48_000.0, &[Part::initial(true)]).expect("an engine");
+        let mut hands = Hands {
+            events: events.iter(),
+            parts: Vec::new(),
+            from: 0,
+            ended: Vec::new(),
+            asked: 0,
+            replaced: 0,
+        };
+        let mut coming = &[start][..];
+        if empty {
+            let none: &mut [&mut [f64]] = &mut [&mut [], &mut []];
+            engine.render_notes(core::mem::take(&mut coming), &mut [], none, &mut hands);
+            assert_eq!((hands.asked, hands.ended.len()), (3, 0));
+        }
+        let (mut left, mut right) = (vec![0.0; 4000], vec![0.0; 4000]);
+        engine.render_notes(coming, &mut [], &mut [&mut left, &mut right], &mut hands);
+        assert_eq!((hands.asked, hands.ended.len()), (if empty { 4 } else { 3 }, 1));
+        assert_eq!(hands.ended[0].1.key.get(), 60);
+        (left, hands.ended)
+    });
+    let [(first, ended), (second, then)] = given;
+    assert_eq!(ended, then);
+    let engine = Engine::new(&Settings::new(), 48_000.0, &[Part::initial(true)]).expect("an engine");
+    let beside = Beside::anywhere(&[&Part::initial(true).patch.voice], engine.configuration(), 4000, 2);
+    for (n, (&first, &second)) in first.iter().zip(&second).enumerate() {
+        beside.assert_outputs([first, second], &format!("sample {n}"));
+    }
+    assert!(first.iter().any(|x| x.abs() > 0.01));
 }
 
 /// A thousand notes' starts and releases at one sample, which a list would have to hold, and a

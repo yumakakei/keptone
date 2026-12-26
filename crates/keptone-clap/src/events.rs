@@ -242,30 +242,33 @@ fn parameter(id: u32) -> Option<Parameter> {
     Parameter::of(ParameterId::from_bits(id)?, u16::MAX)
 }
 
-/// Where Keptone's events go, their samples counted on from one of the block's.
+/// Where Keptone's events go, their samples counted on from one of the block's, and the block's
+/// last for what happens at its end.
 #[derive(Debug)]
 pub(crate) struct Sent {
     raw: *const abi::OutputEvents,
     push: Option<unsafe extern "C" fn(*const abi::OutputEvents, *const abi::EventHeader) -> bool>,
-    /// The sample.
+    /// The sample, and the block's last.
     pub(crate) start: u32,
+    last: u32,
     /// Whether the host had no room for a parameter's value, for which it is then to ask.
     pub(crate) missed: bool,
 }
 
 impl Sent {
-    /// Those of a list, which is null where they go nowhere.
+    /// Those of a list, which is null where they go nowhere, with a block of so many samples.
     ///
     /// # Safety
     ///
     /// The pointer is null, or one to a list that lies there for as long as this is used.
-    pub(crate) unsafe fn to(raw: *const abi::OutputEvents) -> Self {
+    pub(crate) unsafe fn to(raw: *const abi::OutputEvents, samples: u32) -> Self {
         // SAFETY: the caller's.
         let table = unsafe { raw.as_ref() };
         Self {
             raw,
             push: table.and_then(|table| table.try_push),
             start: 0,
+            last: samples.saturating_sub(1),
             missed: false,
         }
     }
@@ -274,7 +277,7 @@ impl Sent {
     fn header<T>(&self, kind: u16, sample: u32, flags: u32) -> abi::EventHeader {
         abi::EventHeader {
             size: u32::try_from(size_of::<T>()).unwrap_or(u32::MAX),
-            time: self.start.saturating_add(sample),
+            time: self.start.saturating_add(sample).min(self.last),
             space_id: abi::CORE_EVENTS,
             kind,
             flags,

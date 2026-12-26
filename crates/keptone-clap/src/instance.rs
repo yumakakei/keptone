@@ -301,8 +301,8 @@ impl Instance {
         if status.attend {
             self.host.request_callback();
         }
-        // The engine takes what came here with its next sample, which a plugin that sleeps would come
-        // to with the next note alone.
+        // What came here may go to its new value in a line, whose samples a plugin that sleeps would
+        // come to with the next note alone.
         if !status.quiet {
             self.host.wake();
         }
@@ -318,7 +318,7 @@ impl Instance {
         // SAFETY: the block's events, until it is rendered.
         let events = unsafe { Events::of(block.in_events) };
         // SAFETY: as above.
-        let mut sent = unsafe { Sent::to(block.out_events) };
+        let mut sent = unsafe { Sent::to(block.out_events, block.frames_count) };
         let output = if block.audio_outputs_count > 0 {
             // SAFETY: the block's first output, or null.
             unsafe { block.audio_outputs.as_mut() }

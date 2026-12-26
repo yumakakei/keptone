@@ -1181,7 +1181,7 @@ fn a_processor_starts_where_its_values_are() {
 }
 
 #[test]
-fn a_message_beyond_its_block_acts_at_the_last_sample() {
+fn a_message_beyond_its_block_acts_where_the_next_begins() {
     let part = pair();
     let mut processor = processor(part.clone());
     let bend = Message::Set {
@@ -1197,12 +1197,12 @@ fn a_message_beyond_its_block_acts_at_the_last_sample() {
         to: To::Part(0),
         position: 1.0,
     };
-    let expected = engine(&part, &[(99, starts(60)), (99, bend)], &[], 3000);
+    let expected = engine(&part, &[(100, starts(60)), (100, bend)], &[], 3000);
     assert_one(&[left, rest].concat(), &expected);
 }
 
 #[test]
-fn values_set_without_samples_are_there_at_the_next() {
+fn what_comes_without_samples_acts_where_the_next_block_begins() {
     let part = pair();
     let lower = changed(&part, &[(LEVEL, 60.0), ("controller.bend", 1.0)]);
     let set = |name: &str, value| Message::Set {
@@ -1214,19 +1214,25 @@ fn values_set_without_samples_are_there_at_the_next() {
         (0, set("controller.bend", 1.0)),
         (0, on(40, None)),
     ];
-    let mut processor = processor(part.clone());
-    let mut said = Said::default();
-    processor.process(&messages.as_slice(), &mut said, &mut [&mut [], &mut []]);
-    assert_eq!(processor.values().parts[0], lower);
-    let (given, _) = render(&mut processor, &[(0, on(60, None))], 2000, 2000);
     let bend = |position| Kind::Bend {
         to: To::Part(0),
         position,
     };
-    assert_one(&given, &engine(&lower, &[(0, bend(1.0)), (0, starts(60))], &[], 2000));
+    let events = [(0, bend(1.0)), (0, starts(40)), (0, starts(60))];
+    let expected = engine(&lower, &events, &[], 2000);
+    // With an output's channels or without them.
+    for channels in [2, 0] {
+        let mut processor = processor(part.clone());
+        let none: &mut [&mut [f64]] = &mut [&mut [], &mut []];
+        processor.process(&messages.as_slice(), &mut Said::default(), &mut none[..channels]);
+        assert_eq!(processor.values().parts[0], lower);
+        let (given, _) = render(&mut processor, &[(0, on(60, None))], 2000, 2000);
+        assert_one(&given, &expected);
+    }
+    let mut said = Said::default();
     // So are those of a part that sounds, and what modulates it, however many messages there
     // are.
-    let mut processor = self::processor(part.clone());
+    let mut processor = processor(part.clone());
     let (first, _) = render(&mut processor, &[(0, on(60, None))], 500, 500);
     let mut messages: Vec<(u32, Message<'_>)> = (0..5000)
         .map(|n| (0, set("controller.bend", if n % 2 == 0 { 1.0 } else { -1.0 })))
@@ -1244,16 +1250,18 @@ fn values_set_without_samples_are_there_at_the_next() {
     assert_one(&[first, second].concat(), &expected);
 }
 
-/// What comes without samples and changes something waits for the next sample, and then goes to its
-/// new value in a line: until it is there the processor is not quiet, so that a note that comes later
+/// What comes without samples goes to its new value in a line, where it takes one, whose samples
+/// are still to come: until it is there the processor is not quiet, so that a note that comes later
 /// finds nothing on its way. What changes nothing leaves one that is quiet so.
 #[test]
 fn what_comes_without_samples_is_there_before_the_next_note() {
     let part = pair();
     let mut processor = processor(part.clone());
     let end = [(0, on(60, None)), (100, Message::Choke(Notes::ALL))];
-    // Told of where everything stands with its first sample.
+    // Told of where everything stands with the first call.
     assert!(!processor.quiet());
+    processor.process(&&[][..], &mut Said::default(), &mut []);
+    assert!(processor.quiet());
     render(&mut processor, &end, 1024, 1024);
     assert!(processor.quiet());
     let bend = |value| Message::Set {
@@ -1269,33 +1277,31 @@ fn what_comes_without_samples_is_there_before_the_next_note() {
         value,
     };
     let modulated = modulate("controller.bend", None, 0.5);
-    let glide = 480;
-    for (message, line) in [
-        (None, None),
-        (Some(on(60, None)), None),
-        (Some(bend(0.0)), None),
-        (Some(bend(1.0)), Some(glide)),
-        (Some(bend(1.0)), None),
-        (Some(modulated), Some(glide)),
-        (Some(modulated), None),
+    // A line's samples, and those to the end of the quantum of 16 in which it ends, to which the
+    // engine is awake after any event that changes something.
+    let line = 480..=496;
+    for (message, samples) in [
+        (None, 0..=0),
+        (Some(bend(0.0)), 0..=0),
+        (Some(bend(1.0)), line.clone()),
+        (Some(bend(1.0)), 0..=0),
+        (Some(modulated), line),
+        (Some(modulated), 0..=0),
         // Which take no line where nothing sounds.
-        (Some(level(50.0)), Some(1)),
-        (Some(level(50.0)), None),
-        (Some(gain(0.25)), Some(1)),
-        (Some(gain(0.25)), None),
+        (Some(level(50.0)), 0..=16),
+        (Some(level(50.0)), 0..=0),
+        (Some(gain(0.25)), 0..=16),
+        (Some(gain(0.25)), 0..=0),
     ] {
         let messages: Vec<(u32, Message<'_>)> = message.into_iter().map(|message| (0, message)).collect();
-        processor.flush(&messages.as_slice());
+        processor.process(&messages.as_slice(), &mut Said::default(), &mut []);
         let mut gone = 0;
         while !processor.quiet() {
-            assert!(gone < glide + 16, "{message:?}");
+            assert!(gone < 1000, "{message:?}");
             render(&mut processor, &[], 1, 1);
             gone += 1;
         }
-        assert!(
-            line.map_or(gone == 0, |line| gone >= line),
-            "{message:?}: {gone} samples"
-        );
+        assert!(samples.contains(&gone), "{message:?}: {gone} samples");
     }
     // The next note is that of a processor whose values were so from the first.
     let note = [(0, on(60, None))];
@@ -1660,19 +1666,19 @@ fn a_drawn_session_is_the_same_in_any_blocks() {
         let render = |blocks: &[usize]| {
             let mut processor = Processor::new(&settings, RATE, values.clone(), None).expect("a processor");
             let (mut out, mut said) = (vec![0.0; 6000], Said::default());
-            let (mut from, mut n) = (0, 0);
+            let (mut from, mut n, mut rest) = (0, 0, &messages[..]);
             while from < out.len() {
                 let to = (from + blocks[n % blocks.len()]).min(out.len());
                 let [first, last] = [from, to].map(|at| u32::try_from(at).expect("a short render"));
-                let within: Vec<(u32, Message<'_>)> = messages
-                    .iter()
-                    .filter(|(at, _)| (first..last).contains(at))
-                    .map(|&(at, message)| (at - first, message))
-                    .collect();
+                // What lies at the instant between two blocks comes at the one's end or at the
+                // other's first sample.
+                let ends = last + u32::from(n % 3 == 1);
+                let (now, later) = rest.split_at(rest.partition_point(|(at, _)| *at < ends));
+                let within: Vec<_> = now.iter().map(|&(at, message)| (at - first, message)).collect();
                 said.from = first;
                 let mut right = vec![0.0; to - from];
                 processor.process(&within.as_slice(), &mut said, &mut [&mut out[from..to], &mut right]);
-                (from, n) = (to, n + 1);
+                (from, n, rest) = (to, n + 1, later);
             }
             (out, said, processor.values().clone())
         };

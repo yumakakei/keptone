@@ -178,7 +178,8 @@ impl Input for &[(u32, Message<'_>)] {
     }
 }
 
-/// What the processor says to a host in a block, each with its sample, in their order.
+/// What the processor says to a host in a block, each with its sample, in their order: as many
+/// samples as the block has where it happens at the block's end.
 pub trait Output {
     /// A note has ended (docs/MATH.md §13.3).
     fn ended(&mut self, sample: u32, note: &Played);

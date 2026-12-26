@@ -30,6 +30,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use keptone_engine::configuration::Refusal;
+use keptone_engine::engine::Played;
 use keptone_engine::tuning::Tuning;
 use keptone_math::room;
 use keptone_model::arrangement::{Arrangement, MOST};
@@ -345,9 +346,9 @@ impl Plugin {
         Some(())
     }
 
-    /// Takes the values that messages set where no sample is rendered: on the audio thread while
-    /// the plugin is active, and else on the main one. None where another thread is in the half
-    /// that it calls.
+    /// Takes messages where no sample is rendered, which act at the instant at which the next block
+    /// begins: on the audio thread while the plugin is active, and else on the main one, which takes
+    /// the values that they set. None where another thread is in the half that it calls.
     pub fn flush(&self, input: &dyn Input) -> Option<Status> {
         if let Some(audio) = open(&self.audio)?.as_mut() {
             return Some(audio.flush(input));
@@ -713,6 +714,19 @@ impl Main {
     }
 }
 
+/// A host that hears nothing of what the processor says.
+struct Unheard;
+
+impl Output for Unheard {
+    fn ended(&mut self, _: u32, _: &Played) {}
+
+    fn set(&mut self, _: u32, _: Parameter, _: f64) {}
+
+    fn renewed(&mut self, _: u32, _: usize) {}
+
+    fn sysex(&mut self, _: u32, _: u8, _: &[u8]) {}
+}
+
 /// The audio thread's half.
 #[derive(Debug)]
 struct Audio {
@@ -755,11 +769,11 @@ impl Audio {
         self.due = time;
     }
 
-    /// Takes the values that messages set where no sample is rendered, and those of a state that
-    /// the main thread gave.
+    /// Takes messages where no sample is rendered, after a state that the main thread gave. A host
+    /// that gives parameters alone in such a call knows what it has set, and is told nothing.
     fn flush(&mut self, input: &dyn Input) -> Status {
         let returned = self.take(None);
-        self.processor.flush(input);
+        self.processor.process(input, &mut Unheard, &mut []);
         self.finish(input, returned)
     }
 

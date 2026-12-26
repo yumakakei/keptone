@@ -662,20 +662,24 @@ fn what_is_not_for_the_plugin_is_passed_over() {
 }
 
 #[test]
-fn an_event_beyond_its_block_acts_at_the_last_sample() {
+fn an_event_beyond_its_block_acts_where_the_next_begins() {
     let state = pair();
-    let play = |time| {
+    let on = |time| [Event::note(abi::EVENT_NOTE_ON, time, 1, [0, 60], 1.0)];
+    let play = |events: &[Event], later: &[Event]| {
         let host = Simulator::new();
         assert!(host.load(state::write(&state).as_bytes(), 1 << 20, usize::MAX));
         assert!(host.activate(RATE));
         // More than a piece, whose last one has it.
-        let mut channel = host.block(&[Event::note(abi::EVENT_NOTE_ON, time, 1, [0, 60], 1.0)], 1100);
-        let rest = host.block(&[], 2000);
+        let mut channel = host.block(events, 1100);
+        let rest = host.block(later, 2000);
         host.deactivate();
         channel.channels[0].extend_from_slice(&rest.channels[0]);
         channel.channels.swap_remove(0)
     };
-    assert_one(&play(5000), &play(1099), 1e-9);
+    let next = play(&[], &on(0));
+    for time in [1100, 5000] {
+        assert_one(&play(&on(time), &[]), &next, 1e-9);
+    }
 }
 
 #[test]
@@ -754,8 +758,8 @@ fn a_plugin_that_sleeps_is_woken_for_what_changes() {
     assert!(host.activate(RATE));
     let status = |samples| host.block(&[], samples).status;
     let bend = |value| [Event::value(0, id("controller.bend"), value)];
-    // It takes where everything stands with its first sample.
-    assert_eq!(status(0), abi::PROCESS_CONTINUE);
+    // It takes where everything stands with the first call.
+    assert_eq!(status(0), abi::PROCESS_SLEEP);
     assert_eq!(status(256), abi::PROCESS_SLEEP);
     Seen::taken(&host.seen.processes);
     // A flush that changes something asks for blocks until it is there, in its line.
@@ -1043,6 +1047,28 @@ fn a_flush_sets_values_on_either_thread() {
     let saved = host.save(4096, usize::MAX).expect("a state");
     let (state, _) = state::read(&saved, 64).expect("a state");
     assert_eq!(state.parts()[0].patch.voice.operators[0].output_level.get(), 120.0);
+    host.deactivate();
+}
+
+#[test]
+fn what_the_plugin_sends_lies_within_the_block() {
+    // A note that no part takes ends where it starts, and here a host says that it starts where the
+    // block ends, or beyond that: in a block of one piece, in one of several, and in none.
+    let host = Simulator::new();
+    assert!(host.activate(RATE));
+    let off = Event::value(0, id("part.on"), 0.0);
+    host.block(&[off], 16);
+    for samples in [1, 64, 1024, 3000] {
+        for time in [samples - 1, samples, samples + 7] {
+            let on = Event::note(abi::EVENT_NOTE_ON, time, 5, [0, 60], 1.0);
+            let sent = host.block(&[on], samples).sent;
+            let ends: Vec<_> = sent
+                .iter()
+                .map(|event| (event.header().kind, event.header().time))
+                .collect();
+            assert_eq!(ends, [(abi::EVENT_NOTE_END, samples - 1)], "{time} of {samples}");
+        }
+    }
     host.deactivate();
 }
 

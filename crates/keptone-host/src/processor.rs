@@ -121,8 +121,7 @@ impl Processor {
     }
 
     /// Whether its output gives 0 until a message comes, and the engine has been told of all that
-    /// came before: what a block without samples or a flush changed it is told with its next
-    /// sample, at which a note would find it on its way.
+    /// came before: where the values stand it is told with the first call.
     #[must_use]
     pub fn quiet(&self) -> bool {
         self.engine.quiet() && !self.hands.fresh && !self.hands.unsettled()
@@ -135,23 +134,20 @@ impl Processor {
     }
 
     /// Renders a block into the output's channels, as long as the shortest of them, each of the
-    /// messages that come with it acting at its sample, in their order: one whose sample lies
-    /// beyond the block at the block's last, and one that comes after one of a later sample at
-    /// that later one. A block of no samples takes the values that its messages set and nothing
-    /// else ([`Processor::flush`]).
+    /// messages that come with it acting at its sample, in their order: one whose sample is not
+    /// one of the block's at the block's end, the instant at which the next one begins, as every
+    /// message of a block of no samples does; and one that comes after one of a later sample at
+    /// that later one.
     pub fn process(&mut self, input: &dyn Input, output: &mut dyn Output, channels: &mut [&mut [f64]]) {
         let length = channels.iter().map(|channel| channel.len()).min().unwrap_or(0);
-        let Some(last) = length.checked_sub(1) else {
-            self.flush(input);
-            return;
-        };
         let count = input.count();
         let (mut from, mut next) = (0, 0);
-        while from < length {
-            // The messages of this sample, and the sample of the first after them.
+        loop {
+            // The messages of this sample, or of the block's end, and the sample of the first
+            // after them.
             let (mut end, mut until) = (next, length);
             while end < count {
-                let at = usize::try_from(input.message(end).0).unwrap_or(last).min(last);
+                let at = usize::try_from(input.message(end).0).unwrap_or(length).min(length);
                 if at > from {
                     until = at;
                     break;
@@ -176,36 +172,13 @@ impl Processor {
                     let one = &mut [&mut one[from..until]];
                     self.engine.render_notes(&[], &mut [], one, &mut playing);
                 }
-                [] => {}
+                [] => self.engine.render_notes(&[], &mut [], &mut [], &mut playing),
             }
             (from, next) = (until, end);
-        }
-    }
-
-    /// Takes the values that messages set, and the amounts by which they modulate all of a
-    /// part or more, where no sample is rendered: the engine has them from the next one on.
-    /// Every other message is one of a sample's, and is passed over, and what changes nothing
-    /// leaves the engine as it is, asleep if it is.
-    pub fn flush(&mut self, input: &dyn Input) {
-        for place in 0..input.count() {
-            match input.message(place).1 {
-                Some(Message::Set { parameter, value }) => self.hands.set(parameter, value),
-                Some(Message::Modulate {
-                    parameter,
-                    notes: None,
-                    amount,
-                }) => self.hands.modulate(parameter, amount),
-                // A message that began in one of a block's may end here.
-                Some(Message::Packet(packet)) => {
-                    self.hands.gather.take(packet);
-                }
-                _ => {}
+            if from == length && next == count {
+                return;
             }
-            // What the engine is to be told of a controller it is told with all of them.
-            self.hands.fresh |= !self.hands.queue.is_empty();
-            self.hands.queue.clear();
         }
-        self.hands.taken = 0;
     }
 }
 
