@@ -23,7 +23,9 @@ The numbers are x86-64's of 64 bits of precision, 2^11 times as fine as binary64
 from the scripts of the laws' own references. A scenario is run thirteen times at once, with each operator's pitch and
 each one's level moved by 2^-40 of an octave in turn: what that does to an output, times the roundings that
 keptone-engine's pitches and levels may have, eight of numbers of up to 16 octaves, is the bound of its error, with
-2^-47 of the carriers' gains beside it for its panels, its lag and its kernel.
+2^-47 of the carriers' gains beside it for its panels, its lag and its kernel. Where a segment waits that has moved by
+less than a step, whose wait takes those steps 480 times into its progress (MATH §4.4), the scenario is run once more
+with them off by 2^-24 of one, and the bound takes in what that does, for as many roundings of a level.
 
 It writes crates/keptone-engine/tests/data/signal.txt, every number as the 16 hexadecimal digits of its binary64, so
 that the file is the same every time; or, given scenarios' names, prints their lines.
@@ -65,6 +67,7 @@ NODES = 32
 VARIANTS = 1 + 2 * OPERATORS
 MOVED = 2.0**-40
 ROUNDINGS = 8 * 16 * 2.0**-53
+SLIP = 2.0**-24
 SMALL = 2.0**-47
 # A gain below which nothing of an operator is looked at.
 NOTHING = 2.0**-200
@@ -215,6 +218,31 @@ def velocity_at(sensitivity: int, velocity: int) -> Real:
 
 
 @cache
+def pace_at(rate: int, scaling: int, key: int) -> Real:
+    """q at a whole rate, rate scaling and key (MATH §4.1), which a rate beyond its scale takes past 63 (§0.7)."""
+    whole, on_scale = (eg_references.unbounded(each, scaling, key) for each in (rate, min(rate, 99)))
+    return Real(min(63, on_scale) + whole - on_scale)
+
+
+@cache
+def target_at(level: int) -> Real:
+    """E(L) - 4256 at a whole level from 1 on (MATH §3.3)."""
+    return real(level_references.envelope(float(level)) - 4256)
+
+
+@cache
+def pitch_level_at(level: int) -> Real:
+    """The pitch envelope's level at a whole one, in octaves (MATH §5)."""
+    return real(pitch_level(float(level)))
+
+
+@cache
+def pitch_speed_at(rate: int) -> Real:
+    """Its speed at a whole rate, in octaves a second (MATH §5)."""
+    return real(pitch_speed(float(rate)))
+
+
+@cache
 def swings_at(step: int) -> Real:
     """sigma at a whole PMS (MATH §2.4)."""
     return real(pitch_sensitivity(step))
@@ -307,6 +335,7 @@ def initial() -> dict[str, float]:
 INIT = initial()
 SETTINGS: dict[str, float] = {
     "eg.rate_law": 0,
+    "eg.attack_jump": 1,
     "param.level_glide_s": 0.002,
     "control.glide_s": 0.01,
     "lfo.scope": 0,
@@ -317,6 +346,7 @@ SETTINGS: dict[str, float] = {
     "output.kernel_s": 0.005,
 }
 CHOICES = {"eg.rate_law", "lfo.scope", "scaling.key", "scaling.rate_key", "output.carrier_normalization"}
+SWITCHES = {"eg.attack_jump"}
 
 type Event = tuple[int, str, tuple[float, ...]]
 
@@ -338,7 +368,10 @@ class Scenario:
         """The scenario's lines."""
         yield f"scenario {self.name} {self.rate} {self.length}"
         for name, value in self.settings.items():
-            yield f"setting {name} {int(value)}" if name in CHOICES else f"setting {name} ={to_bits(value):016x}"
+            if name in SWITCHES:
+                yield f"setting {name} {'on' if value else 'off'}"
+            else:
+                yield f"setting {name} {int(value)}" if name in CHOICES else f"setting {name} ={to_bits(value):016x}"
         for name, value in self.part.items():
             yield f"with {name} {to_bits(float(value)):016x}"
         for patch in self.patches:
@@ -368,38 +401,37 @@ class Operator:
         self.rate_scaling = int(get("rate_scaling"))
         self.curves = [int(get(f"{side}_curve")) for side in ("left", "right")]
         self.on = get("on") == 1
-        self.known_paces: dict[tuple[int, int], Real] = {}
 
-    def paces(self, stage: int, keys: Array) -> Array:
-        """q of a segment's rate at keys (MATH §4.1), which a rate beyond its scale takes past 63 (§0.7)."""
-
-        def at(key: int) -> Real:
-            if (stage, key) not in self.known_paces:
-                rate = self.rates[stage]
-                whole, on_scale = (
-                    eg_references.unbounded(each, self.rate_scaling, key) for each in (rate, min(rate, 99))
-                )
-                q = min(63, on_scale) + whole - on_scale
-                self.known_paces[stage, key] = Real(q)
-            return self.known_paces[stage, key]
-
-        return between(keys, at)
-
-    def speeds(self, stage: int, keys: Array, law: int) -> Array:
-        """rho at keys of the rates in steps a second (MATH §4.1)."""
-        q, base = self.paces(stage, keys), Real(49096) / 4096
+    def speeds(self, paces: Array, law: int) -> Array:
+        """rho at q, in steps a second (MATH §4.1)."""
+        base = Real(49096) / 4096
         if law == 1:
-            return base * np.exp2(q / 4)
-        quarter = np.floor(q / 4)
-        return base * np.exp2(quarter) * (1 + (q - 4 * quarter) / 4)
+            return base * np.exp2(paces / 4)
+        quarter = np.floor(paces / 4)
+        return base * np.exp2(quarter) * (1 + (paces - 4 * quarter) / 4)
+
+
+class Slip:
+    """By how much the steps that waiting segments have moved are off, and whether any has moved by less than one."""
+
+    def __init__(self, by: float) -> None:
+        """So much of a step."""
+        self.by, self.met = Real(by), False
+
+    def of(self, moved: Array) -> Array:
+        """Those that a wait takes for those moved."""
+        some = (moved > 0) & (moved < 1)
+        self.met = self.met or bool(np.any(some))
+        return np.where(some, moved + self.by, moved)
 
 
 class Envelope:
     """An operator's envelope (MATH §4), its own part of the level by the progress that it has made."""
 
-    def __init__(self, operator: Operator, offset: Real) -> None:
-        """One that starts its first segment from L4's level."""
-        self.operator = operator
+    def __init__(self, operator: Operator, offset: Real, jump: Real, slip: Slip, rests: Callable[[int], bool]) -> None:
+        """One that starts its first segment from L4's level, whose rises from below a level jump there, and which is
+        told whether the target of a segment rests from where its voice is on."""
+        self.operator, self.jump, self.slip, self.rests = operator, jump, slip, rests
         self.begin(0, operator.targets[3], offset)
 
     def begin(self, stage: int, own: Real, offset: Real) -> None:
@@ -407,7 +439,16 @@ class Envelope:
         self.stage, self.goes, self.counted = stage, True, Real(0)
         # That of a silent operator is one at which every level lies below the floor.
         self.offset = offset if np.isfinite(offset) else Real(0)
-        self.anchor(own)
+        self.path, self.free = Real(0), None
+        if self.rests(stage):
+            self.anchor(own)
+        else:
+            # Toward one on its way it sets out with that ([`Chase`]).
+            self.free, self.ended = (own, Real(0), Real(0)), False
+
+    def shown(self, own: Array) -> Array:
+        """A level as the DX7 takes it, no lower than its floor (MATH §4.6)."""
+        return np.maximum(own + self.offset, 16)
 
     def anchor(self, own: Real) -> None:
         """Sets out from a level toward the segment's target (MATH §4.2 to §4.4, §4.6)."""
@@ -418,8 +459,8 @@ class Envelope:
         rises = goal > seen or (goal == seen and there > here)
         if rises:
             start = seen if goal > seen else here
-            if start < 1716:
-                start = min(there, Real(1716))
+            if start < self.jump:
+                start = min(there, self.jump)
             self.start = start - offset
             self.arrival = Real(0)
             if there > start:
@@ -433,8 +474,27 @@ class Envelope:
             self.arrival = own - target if np.isfinite(target) and np.isfinite(own) else NEVER
             move = seen - goal
         self.rises = rises
-        waits = Real(24 if self.stage == 0 else 480) * max(Real(0), 1 - abs(goal - seen)) - self.counted
+        self.origin = seen
+        waits = self.wait() * max(Real(0), 1 - self.slip.of(self.path + abs(goal - seen))) - self.counted
         self.end = max(move, waits, Real(0)) if self.goes else None
+
+    def wait(self) -> Real:
+        """The progress for which its segment waits where it does not move (MATH §4.4)."""
+        return Real(24 if self.stage == 0 else 480)
+
+    def loose(self) -> tuple[Real, Real, Real]:
+        """Where it is, whatever its target: its own level, the progress that its segment has made, and the steps by
+        which its level as the DX7 takes it has moved since that began."""
+        if self.free is not None:
+            return self.free
+        own = self.level()
+        return own, self.counted + self.made, self.path + abs(self.shown(own) - self.origin)
+
+    def settle(self) -> None:
+        """Goes on toward a target that rests, from where it is."""
+        if self.free is not None:
+            (own, self.counted, self.path), self.free = self.free, None
+            self.anchor(own)
 
     def levels(self, progress: Array) -> Array:
         """Its own level at progresses."""
@@ -451,6 +511,8 @@ class Envelope:
 
     def level(self) -> Real:
         """Its own level where it is."""
+        if self.free is not None:
+            return self.free[0]
         return self.levels(np.array([self.made], dtype=Real))[0]
 
     def goals(self) -> list[Real]:
@@ -458,13 +520,17 @@ class Envelope:
         found = [self.end, self.knee, self.arrival]
         return [goal for goal in found if goal is not None and self.made < goal < NEVER]
 
+    def over(self) -> bool:
+        """Whether its segment is over; one with a target on its way says so itself."""
+        return self.goes and (self.ended if self.free is not None else self.made >= self.end)
+
     def finish(self, offset: Callable[[], Real]) -> None:
         """Goes on past the ends that its progress has come to."""
-        while self.goes and self.made >= self.end:
+        while self.over():
             if self.stage < 2:
                 self.begin(self.stage + 1, self.level(), offset())
             else:
-                self.goes, self.end = False, None
+                self.goes, self.end, self.ended = False, None, False
 
     def release(self, offset: Real) -> None:
         """A key-off."""
@@ -473,9 +539,130 @@ class Envelope:
 
     def change(self, operator: Operator) -> None:
         """New parameters (MATH §4.7)."""
-        own = self.level()
-        self.operator, self.counted = operator, self.counted + self.made
+        own, self.counted, self.path = self.loose()
+        self.operator, self.free = operator, None
         self.anchor(own)
+
+
+class Chase:
+    """An operator's envelope that goes toward a target on its way (MATH §4.7), over a step from an instant on."""
+
+    # How near a level and its target lie where they have met, in steps, and what the two round by.
+    MET, ROUNDED = 1e-10, 1e-14
+
+    def __init__(self, voice: Voice, k: int, middle: Real) -> None:
+        """The form that it goes in from the voice's instant on, by what holds about the middle of a step."""
+        self.voice, self.k, self.middle = voice, k, middle
+        self.envelope = envelope = voice.envelopes[k]
+        self.own, self.counted, self.moved = envelope.loose()
+        self.start, self.offset = voice.now, envelope.offset
+        now = np.array([self.start], dtype=Real)
+        there = self.target(now)[0]
+        steep, pace = self.steepness(now)[0], voice.pace(k, now, middle)[0]
+        jump, floor = envelope.jump - self.offset, 16 - self.offset
+        if there > self.own + self.MET and self.own < jump:
+            to = min(there, jump)
+            self.moved, self.own = self.moved + envelope.shown(to) - envelope.shown(self.own), to
+        elif there > floor > self.own and there > self.own + self.MET:
+            # The DX7 has it start from its floor.
+            self.own = floor
+        self.form = "falls" if self.own > there else "rises"
+        if not np.isfinite(self.own) and not np.isfinite(jump):
+            return  # From silence a rise that does not jump never leaves it.
+        if self.own == there or abs(self.own - there) <= self.MET:
+            self.own = there
+            climb = NEVER if there < jump else pace * max(Real(1), (4352 - there - self.offset) / 256)
+            self.form = "falls" if steep < -pace else "rises" if steep > climb else "rides"
+
+    def target(self, times: Array) -> Array:
+        """Its target's own level."""
+        levels = self.voice.number(self.name, times, self.middle)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            faint = target_at(1) + 256 * np.log2(np.maximum(levels, 0))
+        return np.where(levels >= 1, between(np.maximum(levels, 1), target_at), faint)
+
+    def share(self, times: Array) -> Array:
+        """The target's number where it rides on one below 1, whose gain goes with it, and 1 elsewhere."""
+        if self.form != "rides":
+            return np.ones_like(times)
+        return np.clip(self.voice.number(self.name, times, self.middle), 0, 1)
+
+    @property
+    def name(self) -> str:
+        """The target's."""
+        return f"voice.op{self.k + 1}.eg.level.{self.envelope.stage + 1}"
+
+    def steepness(self, times: Array) -> Array:
+        """How fast that goes, in steps a sample."""
+        way, cell = self.voice.lines[self.name], np.array([self.middle], dtype=Real)
+        start, low, high, length = next(piece for piece in reversed(way.pieces) if piece[0] <= self.middle)
+        slope = Real(0) if length == 0 or self.middle >= start + length else (high - low) / length
+        level = way.at(cell, self.middle)[0]
+        if level <= 0:
+            return np.zeros_like(times)
+        if level < 1:
+            return slope * 256 / np.log(Real(2)) / np.maximum(way.at(times, self.middle), Real("1e-300"))
+        whole = int(np.floor(level))
+        return np.full_like(times, slope * (target_at(whole + 1) - target_at(whole)))
+
+    def levels(self, progress: Array, times: Array) -> Array:
+        """Its own level after a progress from the step's start, at times."""
+        if self.form == "rides":
+            return self.target(times)
+        if not np.isfinite(self.own):
+            return np.full_like(times, -NEVER)
+        if self.form == "falls":
+            return self.own - progress
+        if self.own + self.offset >= 4096:
+            return self.own + progress
+        top = 4352 - self.offset
+        return top - (top - self.own) * np.exp(-progress / 256)
+
+    def met(self, times: Array) -> Array:
+        """Whether its level as the DX7 takes it has met its target's."""
+        return np.full(len(times), self.form == "rides") | (self.envelope.shown(self.target(times)) == 16)
+
+    def path(self, own: Array) -> Array:
+        """The steps that it has moved where its own level is so much."""
+        return self.moved + np.abs(self.envelope.shown(own) - self.envelope.shown(self.own))
+
+    def left(self, progress: Array, own: Array) -> Array:
+        """The progress that its wait still asks for, below 0 where that is over."""
+        return self.envelope.wait() * np.maximum(1 - self.envelope.slip.of(self.path(own)), 0) - self.counted - progress
+
+    def cells(self, times: Array) -> list[Array]:
+        """What tells the pieces of its law apart."""
+        progress = self.voice.gone(self.k, times, self.middle)
+        own, there = self.levels(progress, times), self.target(times)
+        jump = self.envelope.jump
+        rows = [own + self.offset > 16, there + self.offset > 16, own + self.offset > 4096, there + self.offset > jump]
+        if self.form == "rides":
+            steep, pace = self.steepness(times), self.voice.pace(self.k, times, self.middle)
+            climb = pace * np.maximum(1, (4352 - there - self.offset) / 256)
+            rows.extend([steep < -pace, (steep > climb) & (there + self.offset > jump)])
+        else:
+            # One that the target leaves behind sets out from it, and meets it from its own side.
+            beside = -self.ROUNDED if self.form == "falls" else self.ROUNDED
+            with np.errstate(invalid="ignore"):
+                rows.append(own - there > beside)
+        if self.envelope.goes:
+            shown = (own + self.offset <= 16) & (there + self.offset <= 16) | (self.form == "rides")
+            rows.append(shown & (self.left(progress, own) <= 0))
+        return rows
+
+    def over(self) -> bool:
+        """Whether its segment is over where the step starts."""
+        return bool(self.envelope.goes and self.cells(np.array([self.start + LEAST / 16], dtype=Real))[-1][0])
+
+    def arrive(self, progress: Real, end: Real) -> None:
+        """Leaves the envelope where it has come to at the step's end."""
+        times, envelope = np.array([end], dtype=Real), self.envelope
+        own = self.levels(np.array([progress], dtype=Real), times)
+        there = self.target(times)
+        shown = envelope.shown(own)[0] == envelope.shown(there)[0] or abs(own[0] - there[0]) <= self.MET
+        left = self.left(np.array([progress], dtype=Real), own)[0]
+        envelope.ended = bool(envelope.goes and shown and left <= 1e-9)
+        envelope.free = own[0], self.counted + progress, self.path(own)[0]
 
 
 class PitchEnvelope:
@@ -483,13 +670,23 @@ class PitchEnvelope:
 
     def __init__(self, part: dict[str, float], at: Real, rate: int) -> None:
         """One at its first key-on."""
-        self.levels = [real(pitch_level(part[f"voice.pitch_eg.level.{i}"])) for i in (1, 2, 3, 4)]
-        self.speeds = [real(pitch_speed(part[f"voice.pitch_eg.rate.{i}"])) / rate for i in (1, 2, 3, 4)]
+        self.rate, self.free = rate, None
+        self.take(part)
         self.begin(0, at, self.levels[3])
+
+    def take(self, part: dict[str, float]) -> None:
+        """Where a patch's numbers go."""
+        self.levels = [real(pitch_level(part[f"voice.pitch_eg.level.{i}"])) for i in (1, 2, 3, 4)]
+        self.speeds = [real(pitch_speed(part[f"voice.pitch_eg.rate.{i}"])) / self.rate for i in (1, 2, 3, 4)]
 
     def begin(self, stage: int, at: Real, level: Real) -> None:
         """A segment from a level, and those after it that end at once."""
-        self.stage, self.start, self.level, self.goes = stage, Real(at), level, True
+        self.goes = True
+        self.go(stage, at, level)
+
+    def go(self, stage: int, at: Real, level: Real) -> None:
+        """Toward the level of a stage from another."""
+        self.stage, self.start, self.level = stage, Real(at), level
         distance = self.levels[stage] - level
         self.slope = np.sign(distance) * self.speeds[stage]
         self.end = self.start + abs(distance) / self.speeds[stage]
@@ -497,8 +694,8 @@ class PitchEnvelope:
             self.finish()
 
     def finish(self) -> None:
-        """What follows a segment's end."""
-        if self.stage < 2:
+        """What follows where its level has come to its stage's."""
+        if self.goes and self.stage < 2:
             self.begin(self.stage + 1, self.end, self.levels[self.stage])
         else:
             self.level, self.start, self.slope = self.levels[self.stage], self.end, Real(0)
@@ -506,17 +703,89 @@ class PitchEnvelope:
 
     def pass_to(self, at: Real) -> None:
         """Goes on past its ends up to an instant."""
-        while self.goes and self.end <= at:
+        while self.free is None and self.end <= at:
             self.finish()
 
     def at(self, times: Array) -> Array:
         """Its level at times on the line that it is on."""
         return self.level + self.slope * (times - self.start)
 
+    def here(self, at: Real) -> Real:
+        """Its level where it is, whatever its target."""
+        return self.at(np.array([at], dtype=Real))[0] if self.free is None else self.free
+
+    def settle(self, at: Real) -> None:
+        """Goes on from where it is toward levels that rest."""
+        if self.free is not None:
+            level, self.free = self.free, None
+            self.go(self.stage, at, level)
+
     def release(self, at: Real) -> None:
         """A key-off."""
-        if self.stage != 3:
-            self.begin(3, at, self.at(np.array([at], dtype=Real))[0])
+        if self.stage != 3 and self.free is None:
+            self.begin(3, at, self.here(at))
+        elif self.stage != 3:
+            self.stage, self.goes = 3, True
+
+
+class PitchChase:
+    """The pitch envelope where its levels or its rates are on their way (MATH §4.7, §5), over a step from an instant
+    on."""
+
+    # How near a level and its target lie where they have met, in octaves, and what the two round by.
+    MET, ROUNDED = 1e-15, 1e-17
+
+    def __init__(self, voice: Voice, middle: Real) -> None:
+        """The form that it goes in from the voice's instant on, by what holds about the middle of a step."""
+        self.voice, self.middle, self.start = voice, middle, voice.now
+        self.pitch, now = voice.pitch, np.array([voice.now], dtype=Real)
+        self.level = self.pitch.here(voice.now)
+        # A segment whose level has met its target is over.
+        while self.pitch.goes and abs(self.level - self.target(now)[0]) <= self.MET:
+            if self.pitch.stage < 2:
+                self.pitch.stage += 1
+            else:
+                self.pitch.goes = False
+        away = self.level - self.target(now)[0]
+        self.sign, self.rides = Real(-1 if away > 0 else 1), False
+        if abs(away) <= self.MET:
+            steep = self.steepness()
+            self.sign, self.rides = Real(-1 if steep < 0 else 1), abs(steep) <= self.speed(now)[0]
+
+    def target(self, times: Array) -> Array:
+        """The level that it goes toward."""
+        levels = self.voice.number(f"voice.pitch_eg.level.{self.pitch.stage + 1}", times, self.middle)
+        return between(levels, pitch_level_at)
+
+    def speed(self, times: Array) -> Array:
+        """How fast it goes, in octaves a sample."""
+        rates = self.voice.number(f"voice.pitch_eg.rate.{self.pitch.stage + 1}", times, self.middle)
+        return between(rates, pitch_speed_at) / self.pitch.rate
+
+    def steepness(self) -> Real:
+        """How fast its target goes, in octaves a sample, a line within a step."""
+        near = np.array([self.middle, self.middle + Real("0.0009765625")], dtype=Real)
+        levels = self.voice.number(f"voice.pitch_eg.level.{self.pitch.stage + 1}", near, self.middle)
+        whole = int(np.floor(levels[0]))
+        return (levels[1] - levels[0]) * 1024 * (pitch_level_at(whole + 1) - pitch_level_at(whole))
+
+    def at(self, times: Array) -> Array:
+        """Its level at times. Its speed is a line there, whose mean is that in the middle."""
+        if self.rides:
+            return self.target(times)
+        return self.level + self.sign * (times - self.start) * self.speed((self.start + times) / 2)
+
+    def cells(self, times: Array) -> list[Array]:
+        """What tells the pieces of its law apart."""
+        if self.rides:
+            return [np.abs(self.steepness()) > self.speed(times)]
+        return [self.sign * (self.at(times) - self.target(times)) > self.ROUNDED]
+
+    def arrive(self, end: Real) -> None:
+        """Leaves the envelope where it has come to at the step's end."""
+        times = np.array([end], dtype=Real)
+        level, there = self.at(times)[0], self.target(times)[0]
+        self.pitch.free = there if abs(level - there) <= self.MET else level
 
 
 class Swing:
@@ -645,13 +914,19 @@ class Voice:
         self.glide = None
         if model.foot and model.glide_rate is not None and model.previous not in (None, self.transposed):
             self.glide = (self.now, real(model.previous - self.transposed) / 12)
-        self.turns = np.zeros((VARIANTS, OPERATORS), dtype=Real)
-        self.lagged = np.zeros(VARIANTS, dtype=Real)
+        self.turns = np.zeros_like(model.pitched)
+        self.lagged = np.zeros(len(model.pitched), dtype=Real)
         self.ramps: list[tuple[Real, Real] | None] = [None] * OPERATORS
         self.switches = [Way(float(op.on)) for op in self.operators]
         self.fading, self.released = None, False
         self.pitch.pass_to(self.now)
-        self.envelopes = [Envelope(op, self.offset(k)) for k, op in enumerate(self.operators)]
+        self.chases: dict[int, Chase] = {}
+        self.bends: PitchChase | None = None
+        jump = Real(1716) if model.settings["eg.attack_jump"] else -NEVER
+        self.envelopes = [
+            Envelope(op, self.offset(k), jump, model.slip, lambda stage, k=k: self.target_rests(k, stage))
+            for k, op in enumerate(self.operators)
+        ]
         self.pass_ends()
 
     def take(self, part: dict[str, float]) -> None:
@@ -686,6 +961,55 @@ class Voice:
             bent = DETUNE[0] * np.exp(DETUNE[1] * key) * key * (detune - 7)
             found.append(np.exp2(key + bent + self.tune.at(times, middle)) * ratio)
         return np.stack(found)
+
+    def target_rests(self, k: int, stage: int) -> bool:
+        """Whether the target of a segment of an operator's rests from where it is on."""
+        return self.rests(f"voice.op{k + 1}.eg.level.{stage + 1}", self.now)
+
+    def rests(self, name: str, at: Real) -> bool:
+        """Whether one of its numbers rests from an instant on."""
+        way = self.lines.get(name)
+        return way is None or all(end <= at for end in way.cuts())
+
+    def rate(self, k: int, times: Array, middle: Real) -> Array:
+        """q of an operator's segment at times (MATH §4.1), linear in its rate, its rate scaling and the rates' key
+        between their whole steps."""
+        stage, name = self.envelopes[k].stage, f"voice.op{k + 1}"
+        keys = self.rated(times, middle)
+        keys = np.full_like(times, real(self.transposed)) if keys is None else keys
+        given = [self.number(f"{name}.eg.rate.{stage + 1}", times, middle)]
+        given += [self.number(f"{name}.rate_scaling", times, middle), keys]
+        places = [np.floor(each) for each in given]
+        parts = [each - place for each, place in zip(given, places, strict=True)]
+        # The cells of whole steps that they lie in, few of them.
+        cells = np.stack(places).astype(np.int64)
+        if (cells == cells[:, :1]).all():
+            cells, which = cells[:, :1], np.zeros(len(times), dtype=np.int64)
+        else:
+            cells, which = np.unique(cells, axis=1, return_inverse=True)
+        found = np.zeros_like(times)
+        for corner in itertools.product((0, 1), repeat=3):
+            share = np.ones_like(times)
+            for part, side in zip(parts, corner, strict=True):
+                share = share * (part if side else 1 - part)
+            if share.any():
+                at = [pace_at(*(int(step) + side for step, side in zip(cell, corner, strict=True))) for cell in cells.T]
+                found = found + share * np.array(at, dtype=Real)[which.ravel()]
+        return found
+
+    def pace(self, k: int, times: Array, middle: Real) -> Array:
+        """How fast an operator's envelope goes at times, in steps a sample."""
+        return self.operators[k].speeds(self.rate(k, times, middle), self.model.law) / self.model.rate
+
+    def gone(self, k: int, times: Array, middle: Real) -> Array:
+        """The progress that it makes from the voice's instant up to times."""
+        name = f"voice.op{k + 1}"
+        paced = (f"{name}.eg.rate.{self.envelopes[k].stage + 1}", f"{name}.rate_scaling")
+        if self.rated(times[:1], middle) is None and all(self.rests(number, self.now) for number in paced):
+            return self.pace(k, times[:1], middle)[0] * (times - self.now)
+        half = (times - self.now) / 2
+        nodes = self.now + half[:, None] * (1 + X[None])
+        return half * (self.pace(k, nodes.ravel(), middle).reshape(nodes.shape) @ W)
 
     def levels(self, k: int, keys: Array, times: Array, middle: Real) -> tuple[Array, Array, Array]:
         """An operator's s(OL) and scaling at keys, before lambda's limits; 32 lambda and the velocity's part, before
@@ -752,7 +1076,8 @@ class Voice:
         slide = (self.bent(times, middle) + self.keys.at(times, middle)) / 12
         swung = np.minimum(self.swing(times, middle), real(LIMIT)) * self.lfo.shape(times, middle)
         swung = between(self.number("voice.pitch_sensitivity", times, middle), swings_at) * swung
-        return self.pitch.at(times) + self.glided(times, middle), slide + swung
+        level = self.pitch.at(times) if self.bends is None else self.bends.at(times)
+        return level + self.glided(times, middle), slide + swung
 
     def stairs(self, step: int, middle: Real) -> int:
         """The steps that the bend's position lies up or down a whole STEP's staircase (MATH §2.4)."""
@@ -781,7 +1106,7 @@ class Voice:
         shifts = "voice.transpose" in self.lines or "part.note_shift" in self.lines
         if self.model.settings["scaling.rate_key"] == 1:
             return self.scaled(times, middle) if shifts or self.model.settings["scaling.key"] == 2 else None
-        still = self.pitch.slope == 0 and self.pitch.level == 0
+        still = self.pitch.free is None and self.pitch.slope == 0 and self.pitch.level == 0
         if still and not shifts and (self.glide is None or middle >= self.arrives()):
             return None
         return self.shifted(times, middle) + 12 * self.moved(times, middle)[0]
@@ -823,9 +1148,11 @@ class Voice:
         rated = self.rated(times, middle)
         if rated is not None:
             rows.append(np.floor(rated))
-            if self.model.law == 0:
-                both = zip(self.operators, self.envelopes, strict=True)
-                rows.extend(np.floor(op.paces(envelope.stage, rated) / 4) for op, envelope in both)
+        if self.model.law == 0 and (rated is not None or self.lines):
+            # One that rests at a whole quarter lies there but for its last places.
+            rows.extend(np.floor(self.rate(k, times, middle) / 4 + Real("1e-15")) for k in range(OPERATORS))
+        for chase in [*self.chases.values(), *([] if self.bends is None else [self.bends])]:
+            rows.extend(chase.cells(times))
         if self.lines:
             rows.extend(self.stepped(times, middle))
         if self.lines or self.model.settings["scaling.key"] == 2:
@@ -852,7 +1179,9 @@ class Voice:
         return found
 
     def corner(self, start: Real, end: Real, middle: Real) -> Real | None:
-        """The first corner of its laws within a step."""
+        """The first corner of its laws within a step, or one that is known to lie there."""
+        if self.pitch.free is None and start < self.pitch.end < end - LEAST:
+            return self.pitch.end
         edge = LEAST / 16
         times = np.concatenate([[start + edge], middle + (end - start) / 2 * X, [end - edge]])
         found = self.cells(times, middle)
@@ -910,7 +1239,7 @@ class Voice:
     def change(self, part: dict[str, float], glide: Real, *, whole: bool) -> None:
         """A new patch of its part's (MATH §4.7, §8.3, §8.5, §9.1), or new values of the part's parameters, whose
         numbers go to them in straight lines (§0.8)."""
-        old, here = self.operators, np.array([self.now], dtype=Real)
+        here = np.array([self.now], dtype=Real)
         before = [self.offset(k) for k in range(OPERATORS)]
         laws = [self.laws(k, self.scaled(here, self.now), here, self.now)[0][0] for k in range(OPERATORS)]
         if whole:
@@ -919,19 +1248,24 @@ class Voice:
             if value != self.part[name] and (name == "voice.feedback" or (in_lines(name) and not whole)):
                 self.lines.setdefault(name, Way(self.part[name])).turn(self.now, value, glide)
         self.take(part)
-        for k, (was, op) in enumerate(zip(old, self.operators, strict=True)):
+        self.pitch.free = self.pitch.here(self.now)
+        self.pitch.take(part)
+        if self.steady():
+            self.pitch.settle(self.now)
+        for k, op in enumerate(self.operators):
             law = self.laws(k, self.scaled(here, self.now), here, self.now)[0][0]
             if law != laws[k]:
                 self.ramps[k] = (self.now, law - before[k])
             switch, on = self.switches[k], float(op.on)
             # Its factor takes the whole glide from 0 to 1 (MATH §8.5).
             switch.turn(self.now, on, self.model.level_glide * abs(on - switch.at(here, self.now)[0]))
-            if (was.rates, was.rate_scaling, was.targets) != (op.rates, op.rate_scaling, op.targets):
+            if whole:
                 self.envelopes[k].change(op)
+            self.envelopes[k].operator = op
 
     def next_cut(self) -> Real:
         """The next instant at which one of its laws changes its form, as far as that is known."""
-        after = [self.pitch.end]
+        after = [self.pitch.end] if self.pitch.free is None else []
         if self.glide is not None:
             after.append(self.arrives())
         after.extend(ramp[0] + self.model.level_glide for ramp in self.ramps if ramp is not None)
@@ -943,10 +1277,12 @@ class Voice:
             after.append(self.fading + self.model.level_glide)
         still = np.array([self.now + LEAST], dtype=Real)
         if self.rated(still, still[0]) is None:
-            keys = np.full(1, real(self.transposed), dtype=Real)
-            for op, envelope in zip(self.operators, self.envelopes, strict=True):
-                speed = op.speeds(envelope.stage, keys, self.model.law)[0] / self.model.rate
-                after.extend(self.now + (goal - envelope.made) / speed for goal in envelope.goals())
+            for k, envelope in enumerate(self.envelopes):
+                name = f"voice.op{k + 1}"
+                numbers = (f"{name}.eg.rate.{envelope.stage + 1}", f"{name}.rate_scaling")
+                if envelope.free is None and all(self.rests(number, self.now) for number in numbers):
+                    speed = self.pace(k, still, still[0])[0]
+                    after.extend(self.now + (goal - envelope.made) / speed for goal in envelope.goals())
         return min((cut for cut in after if cut > self.now + LEAST), default=NEVER)
 
     # Its steps.
@@ -957,26 +1293,29 @@ class Voice:
         model, start = self.model, self.now
         half, middle = (end - start) / 2, (start + end) / 2
         times, short = middle + half * X, end - start <= LEAST
+        self.set_out(middle)
         found = None if short else self.corner(start, end, middle)
         if found is not None:
             return found
         steady, slide = self.moved(times, middle)
         lam = np.stack([slide if op.fixed else steady + slide for op in self.operators])
         speeds = self.frequencies(times, middle) * np.exp2(lam) / model.rate
-        key = self.rated(times, middle)
         progress, checks = [], [speeds]
-        for op, envelope in zip(self.operators, self.envelopes, strict=True):
-            keys = np.full_like(times, real(self.transposed)) if key is None else key
-            paces = op.speeds(envelope.stage, keys, model.law) / model.rate
-            made, last = envelope.made + half * (UNTIL @ paces), envelope.made + half * (W @ paces)
-            for goal in envelope.goals():
+        for k, envelope in enumerate(self.envelopes):
+            paces = self.pace(k, times, middle)
+            chased = k in self.chases
+            before = Real(0) if chased else envelope.made
+            made, last = before + half * (UNTIL @ paces), before + half * (W @ paces)
+            for goal in () if chased else envelope.goals():
                 if not short and last - goal > 1e-13 * max(goal, 1):
                     return start + half * (1 + self.meeting(envelope.made, goal, half * paces))
             progress.append((made, last))
             checks.append(paces)
         gains, sizes = self.gains(times, middle, [made for made, _ in progress])
-        # A gain so small counts for nothing, and its own last places for less.
-        sizes = np.maximum(sizes, NOTHING)
+        # A gain so small counts for nothing, and its own last places for less, and what the last places of the instants
+        # move it by has no smaller step.
+        moves = np.ptp(gains, axis=1) / (end - start)
+        sizes = np.maximum(sizes, np.maximum(4 * np.finfo(Real).eps * middle * moves / TAIL, NOTHING))
         own = self.turns[:, :, None] + half * model.pitched[:, :, None] * (speeds @ UNTIL.T)[None]
         fed = self.fed(gains, times, middle)
         if fed is not None and not short:
@@ -999,6 +1338,31 @@ class Voice:
         largest = float(np.abs(gains[self.graph.carriers]).max(axis=1).sum() * np.abs(loud).max())
         return Step(times, carriers * loud, ends - np.floor(ends), lagged, [last for _, last in progress], largest)
 
+    def steady(self) -> bool:
+        """Whether every number of its pitch envelope rests from where it is on."""
+        return all(
+            self.rests(f"voice.pitch_eg.{name}.{i}", self.now) for name in ("rate", "level") for i in (1, 2, 3, 4)
+        )
+
+    def set_out(self, middle: Real) -> None:
+        """Has each envelope whose target is on its way about an instant go toward it from where it is, and the others
+        toward their own."""
+        self.bends = None if self.steady() else PitchChase(self, middle)
+        if self.bends is None:
+            self.pitch.settle(self.now)
+        self.chases = {}
+        for k, envelope in enumerate(self.envelopes):
+            while not self.target_rests(k, envelope.stage):
+                self.chases[k] = chase = Chase(self, k, middle)
+                if not chase.over():
+                    break
+                # One that jumps to its target, and is over there, makes way for the next at once.
+                envelope.free, envelope.ended = (chase.own, chase.counted, chase.moved), True
+                envelope.finish(lambda k=k: self.offset(k))
+            else:
+                self.chases.pop(k, None)
+                envelope.settle()
+
     @staticmethod
     def meeting(made: Real, goal: Real, paces: Array) -> Real:
         """The place on a step, from -1 to 1, at which a progress comes to a goal, by the polynomial of its speed."""
@@ -1014,8 +1378,8 @@ class Voice:
 
     def gains(self, times: Array, middle: Real, progress: list[Array]) -> tuple[Array, Array]:
         """The operators' gains (MATH §3.4, §7.2, §8.5), and the size whose last places each has: the most that it comes
-        to while it is switched on, and for a lambda below 1, a difference of numbers of up to 127, that of so large a
-        one."""
+        to while it is switched on, and for a lambda below 1, a difference of numbers of up to 127, and for the level
+        of a target below 1 on its way, that of so large a one."""
         limit = real(LIMIT)
         swung, controlled, bias, wave = self.attenuated(times, middle)
         bias = np.maximum(bias, 0)
@@ -1023,14 +1387,18 @@ class Voice:
         kept = np.log2(1 - bias - depths * (1 - wave) / 2)
         found, sizes, switched = [], [], []
         for k, envelope in enumerate(self.envelopes):
+            chase = self.chases.get(k)
+            own = envelope.levels(progress[k]) if chase is None else chase.levels(progress[k], times)
             offset, share = self.offsets(k, times, middle)
-            level = envelope.levels(progress[k]) + offset
+            level = own + offset
             taken = between(self.number(f"voice.op{k + 1}.amplitude_sensitivity", times, middle), lowers_at)
             if taken.any():
                 level = level + taken * kept
             found.append(np.exp2(level / 256 - 14))
-            faint = 127 * found[-1] / np.where(share > 0, share, 1)
-            sizes.append(np.where(share < 1, faint, found[-1]).max())
+            size = found[-1]
+            for part in [share] if chase is None else [share, chase.share(times)]:
+                size = np.where(part < 1, 127 * size / np.where(part > 0, part, 1), size)
+            sizes.append(size.max())
             switched.append(self.switches[k].at(times, middle))
         return np.stack(found) * np.stack(switched), np.array(sizes, dtype=Real)
 
@@ -1171,15 +1539,15 @@ def in_lines(name: str) -> bool:
     last = name.rsplit(".", 1)[-1]
     if last in ("algorithm", "wave", "sync", "mode", "on", "left_curve", "right_curve", "speed", "delay"):
         return False
-    return not (".eg." in name or "pitch_eg" in name or "assign" in name or last in ("rate_scaling", "portamento_time"))
+    return not ("assign" in name or last == "portamento_time")
 
 
 class Model:
     """A part as MATH has it."""
 
-    def __init__(self, scenario: Scenario) -> None:
-        """One before its input."""
-        self.scenario, self.rate = scenario, scenario.rate
+    def __init__(self, scenario: Scenario, slip: float = 0) -> None:
+        """One before its input, by itself where the steps moved by those that wait are off."""
+        self.scenario, self.rate, self.slip = scenario, scenario.rate, Slip(slip)
         self.settings = SETTINGS | scenario.settings
         self.half = Real(self.settings["output.kernel_s"]) * self.rate
         self.end = scenario.length + self.half + 1
@@ -1196,9 +1564,9 @@ class Model:
         self.volume, self.expression, self.gain = Way(1.0), Way(1.0), Way(self.settings["output.gain"])
         self.foot, self.previous, self.notes = False, None, 0
         # Of each variant, what moves each operator's pitch and its level, as factors.
-        self.pitched = np.ones((VARIANTS, OPERATORS), dtype=Real)
-        self.louder = np.ones((VARIANTS, OPERATORS), dtype=Real)
-        for k in range(OPERATORS):
+        self.pitched = np.ones((1 if slip else VARIANTS, OPERATORS), dtype=Real)
+        self.louder = np.ones_like(self.pitched)
+        for k in range(0 if slip else OPERATORS):
             self.pitched[1 + k, k] = self.louder[1 + OPERATORS + k, k] = np.exp2(Real(MOVED))
 
     def patched(self, index: int) -> dict[str, float]:
@@ -1213,13 +1581,21 @@ class Model:
         elif kind == "gain":
             self.gain.turn(at, numbers[0], self.level_glide)
 
-    def outputs(self, checks: list[int]) -> list[tuple[float, float]]:
-        """The outputs that stand for samples and their bounds."""
+    def sums(self, checks: list[int]) -> tuple[Array, float]:
+        """The outputs that stand for samples in each variant, and the most that the carriers' gains come to."""
         voices = self.voices()
         cuts = sorted(self.cuts())
-        sums = np.zeros((VARIANTS, len(checks)), dtype=Real)
+        sums = np.zeros((len(self.pitched), len(checks)), dtype=Real)
         most = sum(self.follow(voice, events, cuts, (np.array(checks, dtype=Real), sums)) for voice, events in voices)
+        return sums, most
+
+    def outputs(self, checks: list[int]) -> list[tuple[float, float]]:
+        """The outputs that stand for samples and their bounds."""
+        sums, most = self.sums(checks)
         slopes = np.abs(sums[1:] - sums[0]).sum(axis=0) / MOVED
+        if self.slip.met:
+            late, _ = Model(self.scenario, SLIP).sums(checks)
+            slopes += 256 * np.abs(late[0] - sums[0]) / SLIP
         return [(float(sums[0, n]), float(slopes[n] * ROUNDINGS + SMALL * most)) for n in range(len(checks))]
 
     def voices(self) -> list[tuple[Voice, list[Event]]]:
@@ -1286,8 +1662,13 @@ class Model:
                 away = instants[near][:, None] - step.times[None]
                 sums[:, near] += half * np.einsum("cn,vn->vc", kernel(away, self.half) * W, step.outputs)
             most, length = max(most, step.largest), 2 * (end - voice.now)
+            if voice.bends is not None:
+                voice.bends.arrive(end)
             voice.now, voice.turns, voice.lagged = end, step.turns, step.lagged
-            for envelope, made in zip(voice.envelopes, step.progress, strict=True):
+            for k, (envelope, made) in enumerate(zip(voice.envelopes, step.progress, strict=True)):
+                if k in voice.chases:
+                    voice.chases[k].arrive(made, end)
+                    continue
                 close = (goal for goal in envelope.goals() if abs(goal - made) <= 1e-12 * max(goal, 1))
                 envelope.made = next(close, made)
             voice.pass_ends()
@@ -1552,6 +1933,180 @@ class Draft(Scenario):
         self.move("tune", drawn.whole(-90, 90))
         self.move("a4", 430 + 20 * drawn.share())
 
+    def targets(self) -> None:
+        """New values of the envelopes' rates, levels and rate scalings while notes sound, in every segment, while they
+        hold and at rest, some while others are on their way, and at times another patch among them."""
+        drawn = self.drawn
+        self.settings |= {"eg.rate_law": self.number % 2, "scaling.rate_key": drawn.whole(0, 1)}
+        self.settings["control.glide_s"] = drawn.pick([0.002, 0.005, 0.01])
+        if self.number % 4 == 1:
+            self.settings["eg.attack_jump"] = 0
+        if self.number % 3 == 0:
+            self.part |= {f"voice.pitch_eg.rate.{i}": drawn.whole(60, 90) for i in (1, 2, 3, 4)}
+            self.part |= {f"voice.pitch_eg.level.{i}": drawn.whole(40, 60) for i in (1, 2, 3, 4)}
+        self.part |= {f"voice.op{k}.eg.rate.{i}": drawn.whole(65, 99) for k in range(1, 7) for i in (1, 2, 3, 4)}
+        self.part |= {f"voice.op{k}.eg.level.4": drawn.pick([0, 0, 40, 60]) for k in range(1, 7)}
+        for index in range(5):
+            patch = dict(self.patches[-1]) if self.patches else {}
+            if self.number % 3 == 0:
+                kind = drawn.pick(["level", "level", "rate"])
+                patch[f"voice.pitch_eg.{kind}.{drawn.whole(1, 4)}"] = 40 + 20 * drawn.share() if kind == "level" else 70
+            for _ in range(5):
+                name, i = f"voice.op{drawn.whole(1, 6)}", drawn.whole(1, 4)
+                if drawn.whole(0, 3) == 0:
+                    patch[f"{name}.eg.rate.{i}"] = drawn.whole(50, 110)
+                elif drawn.whole(0, 6) == 0:
+                    patch[f"{name}.rate_scaling"] = 7 * drawn.share()
+                elif drawn.whole(0, 6) == 0:
+                    patch[f"{name}.output_level"] = drawn.whole(50, 90)
+                else:
+                    patch[f"{name}.eg.level.{i}"] = drawn.pick(
+                        [99 * drawn.share(), drawn.whole(40, 99), drawn.share(), 0]
+                    )
+            self.patches.append(patch)
+            self.move("patch" if index == 3 and self.number % 4 == 1 else "values", index)
+        samples = sorted(event[0] for event in self.events if event[1] in ("values", "patch"))
+        kinds = [event[1] for event in self.events if event[1] in ("values", "patch")]
+        self.events = [event for event in self.events if event[1] not in ("values", "patch")]
+        self.events += [(at, kind, (index,)) for index, (at, kind) in enumerate(zip(samples, kinds, strict=True))]
+
+    def rested(self, k: int, beside: float = 0.25) -> float:
+        """A level a quarter of a step above the DX7's floor, or as far beside it as is said, of an operator that the
+        velocity does not move."""
+        self.part[f"voice.op{k}.velocity_sensitivity"] = 0
+        offset = 4304 - 16 * (15 + 2 * (127 - float(curve_at(int(self.part[f"voice.op{k}.output_level"])))))
+        found = {step: float(target_at(step)) + offset for step in range(1, 100)}
+        low = next(step for step in range(1, 99) if found[step] <= 16 < found[step + 1])
+        return low + (16 + beside - found[low]) / (found[low + 1] - found[low])
+
+    def waits(self) -> None:
+        """Segments that move by less than a step and wait, some of them down to the DX7's floor, or that go on below
+        it, before one that is heard, and some that rise and are over where they meet their target, their targets and
+        their rates set out on lines meanwhile, some by less than a step again and some by a few, with a jump at a
+        rise's start and without."""
+        drawn = self.drawn
+        self.settings |= {"eg.rate_law": self.number % 2, "scaling.rate_key": drawn.whole(0, 1)}
+        self.settings |= {"eg.attack_jump": int(self.number % 3 > 0)}
+        self.settings["control.glide_s"] = drawn.pick([0.002, 0.005, 0.01])
+        steps = [0, 0, 0.005, -0.005, 0.02, -0.02]
+        for k in range(1, 7):
+            name, low, high = f"voice.op{k}.eg", drawn.whole(3, 24), drawn.whole(60, 97)
+            beside = [level + drawn.pick(steps) for level in (low, high)]
+            floor = self.rested(k) if drawn.whole(0, 2) == 0 else None
+            levels = drawn.pick(
+                [
+                    [high, beside[1], low, 0],
+                    [low, beside[0], high, low],
+                    [high, low, beside[0], high],
+                    [high, beside[1]] * 2,
+                    [low, high, beside[0], high],
+                    [low, high, beside[0], high],
+                ]
+            )
+            if floor is not None:
+                levels = [floor, max(floor - drawn.whole(1, 3), 0), high, floor]
+            self.part |= {f"{name}.level.{i}": level for i, level in enumerate(levels, 1)}
+            self.part |= {f"{name}.rate.{i}": drawn.whole(70, 90) for i in (1, 2, 3, 4)}
+        for index in range(6):
+            patch = dict(self.patches[-1]) if self.patches else {}
+            for _ in range(4):
+                name, i = f"voice.op{drawn.whole(1, 6)}.eg", drawn.pick([1, 2, 2, 2, 3, 4])
+                if drawn.whole(0, 3) == 0:
+                    patch[f"{name}.rate.{i}"] = drawn.whole(60, 99)
+                else:
+                    level = patch.get(f"{name}.level.{i}", self.part[f"{name}.level.{i}"])
+                    patch[f"{name}.level.{i}"] = max(level + drawn.pick([*steps, 1, -1, 2, -2, 8, -8]), 0)
+            self.patches.append(patch)
+            self.move("values", index)
+        samples = sorted(event[0] for event in self.events if event[1] == "values")
+        self.events = [event for event in self.events if event[1] != "values"]
+        self.events += [(at, "values", (index,)) for index, at in enumerate(samples)]
+
+    def faint(self, k: int) -> tuple[list[float], list[float]]:
+        """The first three levels of an operator and how far they go, below a level of 1: of one that waits about the
+        DX7's floor, where only the loudest have such a level, or that holds one that goes to silence, or comes from
+        there or from near it."""
+        drawn, course = self.drawn, (k // 2 + self.number) % 3
+        self.part |= {f"voice.op{k}.output_level": 99, f"voice.op{k}.velocity_sensitivity": 7}
+        if course == 0:
+            low, high = (2 ** ((16 + beside - 4240 - float(target_at(1))) / 256) for beside in (-0.25, 0.25))
+            up = self.number % 2
+            return [high, low if up else high, 80], [0, (2 * up - 1) * high * drawn.share(), 0]
+        level = 1 - drawn.share() / 2 if course == 1 else (1 - self.number % 2) / 1024
+        way = -level if course == 1 else 1 - drawn.share() / 2
+        # Without the jump none leaves silence, not even where its target sets out from there.
+        still = level == 0 and self.settings["eg.attack_jump"] == 0
+        return [level] * 3, [0, way, 0] if still else [0, 0, way]
+
+    def about_the_floor(
+        self, k: int, course: str, last: float, patch: dict[str, float]
+    ) -> tuple[list[float], list[float], float]:
+        """The first two levels of an operator and how far they go, and its last, of segments that come down to the
+        DX7's floor, a level or less from above it or from within a step, or that wait there for a target that rises
+        through it; without the jump from below it, at a rate on its way."""
+        drawn, jumps, floor = self.drawn, self.settings["eg.attack_jump"], self.rested(k)
+        levels = [floor + (drawn.share() if course == "beside" else 0), max(floor - 2, 1)]
+        ways = [0 if jumps else -drawn.share(), -drawn.share()]
+        last = last if jumps else drawn.whole(1, 9)
+        if course == "past":
+            levels[1], ways[1], last = self.rested(k, -0.25), 2 * drawn.share(), 0 if jumps else last
+        if not jumps:
+            patch[f"voice.op{k}.eg.rate.1"] = drawn.whole(50, 99)
+            levels[0] = self.rested(k, -0.25) if course == "down" else levels[0]
+        return levels, ways, last
+
+    def meets(self) -> None:
+        """Segments that come to targets on their way, some hundreds of steps from where they start or by less than one,
+        and are over there, or wait at the DX7's floor before one that is heard: every level of every operator sets out
+        at once, for so long that all of them are on their way to the end. Some rise by the jump alone, some come to
+        that floor by a few steps, wait there for a target that rises through it or rise below it for longer than they
+        wait, and at times the first operator, a carrier in every algorithm, is so loud that its attack passes its knee.
+        In the last ones every other operator has levels below 1. The levels of some pitch envelopes go as well."""
+        drawn = self.drawn
+        jumps = self.number % 3 > 0
+        self.settings |= {"eg.rate_law": self.number % 2, "scaling.rate_key": drawn.whole(0, 1)}
+        self.settings |= {"eg.attack_jump": int(jumps), "control.glide_s": drawn.pick([0.03, 0.05])}
+        if self.number > 8:
+            self.settings["control.glide_s"] = 0.01
+        patch: dict[str, float] = {}
+        for k in range(1, 7):
+            name, top = f"voice.op{k}.eg", drawn.whole(72, 92)
+            levels = [top, top + drawn.pick([-7, -5, -3, -2, 2, 4]), top + drawn.whole(-7, 5), drawn.pick([0, 50, 90])]
+            ways = [drawn.whole(-6, 5) + drawn.share() for _ in levels]
+            course = drawn.pick(["far"] * 3 + ["near"] * 2 + ["down", "past", "beside"])
+            if self.number > 8 and k % 2:
+                levels[:3], ways[:3] = self.faint(k)
+                # From silence, where the first are of a level of 0.
+                levels[3], ways[3] = (levels[3], ways[3]) if levels[0] > 0 else (0, 0)
+            elif k == 1 and self.number % 2 == 0:
+                self.part |= {f"voice.op{k}.output_level": 99, f"voice.op{k}.velocity_sensitivity": 0}
+                levels[0], ways[0] = 112, -4 * drawn.share()
+            elif course == "near":
+                # Between an odd level and the next lie 64 steps.
+                way = drawn.share() / 4
+                levels[:2], ways[:2] = [top | 1, (top | 1) + (1 + 3 * drawn.share()) / 256], [way, way]
+            elif course != "far":
+                levels[:2], ways[:2], levels[3] = self.about_the_floor(k, course, levels[3], patch)
+            slow = k == 2 and self.number > 8 and not jumps
+            if slow:
+                # One whose target leaves it behind on its way up, though that lies below the jump's level.
+                levels, ways = [50] * 4, [45, 0, 0, 0]
+            own = {1: 50} if slow else {2: 80} if levels[0] == 0 and not jumps else {}
+            for i, (level, way) in enumerate(zip(levels, ways, strict=True), 1):
+                self.part[f"{name}.level.{i}"], patch[f"{name}.level.{i}"] = level, max(level + way, 0)
+                rate = 99 if levels[0] < 1 and i < 3 else drawn.whole(66, 92)
+                self.part[f"{name}.rate.{i}"] = own.get(i, rate)
+        if self.number % 3 == 2:
+            # The pitch envelope's too, which come to levels near one another, some going faster than it does.
+            for i in range(1, 5):
+                name = f"voice.pitch_eg.level.{i}"
+                self.part |= {f"voice.pitch_eg.rate.{i}": 99, name: 50 + 2 * drawn.share()}
+                patch[name] = 50 + drawn.pick([3, 20]) * (2 * drawn.share() - 1)
+        self.patches.append(patch)
+        if self.number > 8:
+            self.events = [(at, kind, (*on[:1], 127) if kind == "on" else on) for at, kind, on in self.events]
+        self.events.append((drawn.whole(1 if self.number < 9 else 3, 120 if jumps else 4), "values", (0,)))
+
 
 KINDS = ("tremolo", "vibrato", "glides", "rates", "scaling", "lag", "ends", "volumes", "changes")
 
@@ -1568,15 +2123,25 @@ def run(scenario: Scenario) -> list[str]:
     return lines
 
 
-def main() -> None:
-    """Write the file, or the lines of the scenarios that are named."""
+def drafts() -> list[Scenario]:
+    """Every scenario."""
     drawn = Drawn(splitmix64(SEED))
     scenarios: list[Scenario] = [Draft(drawn, kind, number) for number in range(6) for kind in KINDS]
     scenarios += [Draft(drawn, kind, number) for kind in ("fast", "share", "rides") for number in range(3)]
     scenarios += [Draft(drawn, "numbers", number) for number in range(12)]
-    names = sys.argv[1:]
+    scenarios += [Draft(drawn, "targets", number) for number in range(12)]
+    scenarios += [Draft(drawn, "waits", number) for number in range(12)]
+    # Drawn apart, so that they leave the others as they are.
+    others = Drawn(splitmix64(SEED ^ 1))
+    scenarios += [Draft(others, "meets", number) for number in range(13)]
     for scenario in scenarios:
         del scenario.drawn
+    return scenarios
+
+
+def main() -> None:
+    """Write the file, or the lines of the scenarios that are named."""
+    scenarios, names = drafts(), sys.argv[1:]
     with ProcessPoolExecutor(max_workers=4) as pool:
         found = pool.map(run, [scenario for scenario in scenarios if not names or scenario.name in names])
         text = HEADER + "\n".join(itertools.chain.from_iterable(found)) + "\n"

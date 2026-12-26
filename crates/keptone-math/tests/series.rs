@@ -305,6 +305,30 @@ fn what_has_no_series_says_so() {
     }
 }
 
+/// How far a series has gone since −1 rounds by how far that is: it takes nothing from the size of
+/// what it starts at, and has twice what the series leaves out, at the place and at −1.
+#[test]
+fn what_a_series_has_moved_by_is_told_beside_any_size() {
+    let mut random = SplitMix64(0x6d6f_7665);
+    for case in 0..500 {
+        let (sine, cosine) = Series::waves(random.unit(), 0.5 * random.unit());
+        let series = sine.times(&Series::line(random.unit(), random.unit())).plus(&cosine);
+        let moved = series.since_start();
+        assert_eq!(
+            (moved.at(-1.0), moved.rest()),
+            (0.0, 2.0 * series.rest()),
+            "case {case}"
+        );
+        assert_eq!(series.raised(1e9).since_start(), moved, "case {case}");
+        for s in [-0.75, -0.1, 0.4, 1.0] {
+            let expected = series.at(s) - series.at(-1.0);
+            let bound = 16.0 * U * series.largest(1.0);
+            assert!((moved.at(s) - expected).abs() <= bound, "case {case} at {s}");
+        }
+    }
+    assert_eq!(Series::still(7.0).since_start(), Series::ZERO);
+}
+
 /// Where a series first lies outside of a cell between two numbers, from a place on: it stays
 /// inside up to there, and it is outside right after, or it touches the end there.
 fn assert_leaves(series: &Series, low: f64, high: f64, from: f64, expected: Option<f64>) {

@@ -212,7 +212,7 @@ struct Piece {
 
 /// The level of a target L, the envelope's own part of T(L), E(L) − 4256; none for an
 /// L at or below 0, whose target is −∞ (MATH §3.3, §4.6).
-fn target(level: f64) -> Option<f64> {
+pub(crate) fn target(level: f64) -> Option<f64> {
     envelope_level(level).map(|envelope| total(envelope, 0.0))
 }
 
@@ -292,6 +292,36 @@ pub struct Envelope {
     origin: f64,
 }
 
+/// Where an envelope has come to on a stretch of time toward a target on its way (MATH §4.7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Arrived {
+    /// Its own part of the level, none where it is silent.
+    pub level: Option<f64>,
+    /// Whether that is its target's.
+    pub met: bool,
+    /// The steps by which its level, as the DX7 takes it, has moved since its segment began.
+    pub moved: f64,
+    /// Whether its segment is over.
+    pub over: bool,
+}
+
+/// Where an envelope is, from which it goes on toward a target on its way (MATH §4.7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Whereabouts {
+    /// Its own part of the level, none where it is silent.
+    pub level: Option<f64>,
+    /// The offset at its segment's start.
+    pub offset: f64,
+    /// The progress that its segment has made.
+    pub counted: f64,
+    /// The steps by which its level, as the DX7 takes it, has moved since the segment began.
+    pub moved: f64,
+    /// The progress for which its segment waits where it does not move, none where it holds.
+    pub wait: Option<f64>,
+    /// Whether a rise from below [`JUMP`] starts there.
+    pub jumps: bool,
+}
+
 impl Envelope {
     /// The envelope of a voice that has had no note, or whose note has ended
     /// (MATH §4.5): resting at L4's level at an offset, from an instant on, as
@@ -356,6 +386,11 @@ impl Envelope {
     /// ([`Envelope::run`]).
     pub(crate) fn runs_at(&self, key: f64) -> bool {
         same(self.piece.key, key)
+    }
+
+    /// The rates' key at whose speed its piece runs.
+    pub(crate) const fn key(&self) -> f64 {
+        self.piece.key
     }
 
     /// Its progress a sample, which holds still while the rates' key does.
@@ -431,12 +466,7 @@ impl Envelope {
     /// key.
     #[must_use]
     pub fn paces(&self, parameters: &Parameters) -> (f64, f64) {
-        let index = match self.stage {
-            Stage::Segment(segment) => usize::from(segment),
-            Stage::Held => 2,
-            Stage::Resting => 3,
-        };
-        (parameters.rates[index], parameters.rate_scaling)
+        (parameters.rates[self.index()], parameters.rate_scaling)
     }
 
     /// Its level at a progress of its piece as the DX7 takes it, no lower than its floor.
@@ -457,6 +487,61 @@ impl Envelope {
             self.freeze(at);
             self.settle(at, key, parameters, settings);
         }
+    }
+
+    /// Where it is at an instant.
+    pub(crate) fn whereabouts(&self, at: Instant, settings: &Settings) -> Whereabouts {
+        let progress = self.progress(at);
+        let waits = |segment: u8| if settings.waits { wait(segment == 0, 0.0) } else { 0.0 };
+        Whereabouts {
+            level: self.piece.law.settled(progress),
+            offset: self.offset,
+            counted: finite(self.counted + progress),
+            moved: self.moved(progress),
+            wait: match self.stage {
+                Stage::Segment(segment) => Some(waits(segment)),
+                Stage::Held | Stage::Resting => None,
+            },
+            jumps: settings.attack_jump,
+        }
+    }
+
+    /// Goes on, from where it has come to over a stretch of time from an instant to another on which
+    /// it made a progress toward a target on its way, toward that target where it is now; its
+    /// segment ends there where it is over.
+    pub(crate) fn arrive(
+        &mut self,
+        (from, to): (Instant, Instant),
+        (progress, arrived): (f64, Arrived),
+        (parameters, settings, key): (&Parameters, &Settings, f64),
+    ) {
+        self.counted = finite(self.counted + finite(self.progress(from) + progress));
+        self.path = arrived.moved;
+        let level = if arrived.met {
+            target(parameters.levels[self.index()])
+        } else {
+            arrived.level
+        };
+        self.anchor(to, level, parameters, settings, key);
+        if arrived.over {
+            self.piece.end = Some(0.0);
+        }
+    }
+
+    /// The index of the level toward which it goes, or at which it holds, and of its rate.
+    pub(crate) const fn index(&self) -> usize {
+        match self.stage {
+            Stage::Segment(0) => 0,
+            Stage::Segment(1) => 1,
+            Stage::Segment(2) | Stage::Held => 2,
+            Stage::Segment(_) | Stage::Resting => 3,
+        }
+    }
+
+    /// Goes on from an instant at the speed of its rate and its rate scaling as they are now.
+    pub(crate) fn repace(&mut self, at: Instant, key: f64, parameters: &Parameters, settings: &Settings) {
+        self.freeze(at);
+        self.settle(at, key, parameters, settings);
     }
 
     /// Its progress over a stretch of time from an instant to another, along which the rates' key
@@ -624,11 +709,7 @@ impl Envelope {
     /// elsewhere its own level's law, the DX7 falling or holding still; its wait
     /// counting what it has counted before.
     fn anchor(&mut self, at: Instant, from: Option<f64>, parameters: &Parameters, settings: &Settings, key: f64) {
-        let index = match self.stage {
-            Stage::Segment(segment) => usize::from(segment),
-            Stage::Held => 2,
-            Stage::Resting => 3,
-        };
+        let index = self.index();
         let to = target(parameters.levels[index]);
         let rho = speed(
             rate(parameters.rates[index], parameters.rate_scaling, key),

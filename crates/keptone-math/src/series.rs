@@ -297,6 +297,16 @@ impl Series {
         self
     }
 
+    /// What it has moved by since s = −1, where it is 0: its terms from s¹ on, and their sum there
+    /// taken off, so that it rounds by how far it goes and not by how large it is.
+    #[must_use]
+    pub fn since_start(mut self) -> Self {
+        self.terms[0] = 0.0;
+        self.terms[0] = -self.at(-1.0);
+        self.rest *= 2.0;
+        self
+    }
+
     /// It times a number.
     #[must_use]
     pub fn scaled(mut self, by: f64) -> Self {

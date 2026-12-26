@@ -74,6 +74,11 @@ impl Span {
         }
     }
 
+    /// A series of a brief stretch where a longer one's cells are chosen, along its slope.
+    pub fn soon(&self, x: &Series) -> f64 {
+        x.slope_at(0.0).mul_add(AHEAD / self.half() - 1.0, x.middle())
+    }
+
     /// Asks for it to end at so much of s, where that is nearer than its end.
     pub fn before_end(&self, s: f64) -> Result<(), Shorter> {
         let place = Quantum::nearest((1.0 + s).mul_add(self.half(), self.start));

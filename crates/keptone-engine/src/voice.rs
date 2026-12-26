@@ -53,6 +53,7 @@ use crate::random::{self, Streams};
 use crate::time::{Instant, Quantum};
 use crate::tuning::{Place, Tuning};
 
+mod chase;
 mod course;
 mod laws;
 mod span;
@@ -634,9 +635,9 @@ impl State {
         (transposed, finite(self.scaling + finite(moved)))
     }
 
-    /// Takes what it keeps of its numbers to where they have come on their way (MATH §0.8): its
-    /// key after transposition, the scaling key of its onset and its operators' offsets there.
-    fn follow(&mut self, slopes: &Slopes, context: &Context<'_>) {
+    /// Takes its key after transposition, the scaling key of its onset and its operators' offsets to
+    /// where its numbers on their way have them ([`State::follow`]).
+    fn shift(&mut self, slopes: &Slopes, context: &Context<'_>) {
         let Some(note) = self.note else {
             return;
         };
@@ -1064,7 +1065,7 @@ impl Voice {
             }
             if *left == 0 {
                 self.state.skip(until - place);
-                self.follow(quantum.at(until), context);
+                self.follow((quantum.at(place), quantum.at(until)), context, None);
                 if until >= Quantum::END && self.is_over(quantum, until, context) {
                     self.end(quantum.at(until));
                 }
@@ -1079,22 +1080,24 @@ impl Voice {
                 scale: &self.scale,
             };
             let own = self.lines.context(context);
-            place = course.go_on(quantum, (place, end), &own, (desk, left), &mut give);
-            self.follow(quantum.at(place), context);
+            let start = place;
+            place = course.go_on(quantum, (start, end), &own, (desk, left), &mut give);
+            self.follow((quantum.at(start), quantum.at(place)), context, Some(desk));
             if self.is_over(quantum, place, context) {
                 self.end(quantum.at(place));
             }
         }
     }
 
-    /// Takes its numbers that are on their way to an instant to which it has come, and with them
-    /// what it keeps of them.
-    fn follow(&mut self, at: Instant, context: &Context<'_>) {
+    /// Takes its numbers that are on their way to an instant to which it has come from another, and
+    /// with them what it keeps of them ([`State::follow`]).
+    fn follow(&mut self, (from, at): (Instant, Instant), context: &Context<'_>, desk: Option<&Desk>) {
         if !self.lines.any() {
             return;
         }
         self.lines.take(at, context);
-        self.state.follow(self.lines.slopes(), &self.lines.context(context));
+        let (slopes, now) = (self.lines.slopes(), self.lines.context(context));
+        self.state.follow((from, at), (slopes, &now), desk);
     }
 
     /// Whether its note is over at a place in a quantum to which it has come (MATH §13.3): its

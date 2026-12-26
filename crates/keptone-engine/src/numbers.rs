@@ -92,16 +92,15 @@ pub mod voice {
     pub const COUNT: usize = 25;
 }
 
-/// The operators' numbers that act on a sounding note at once so far, and the voice's: those of
-/// the envelopes, of the pitch envelope, of the LFO's speed and delay and of the portamento, by
-/// which a speed or a target changes and nothing jumps.
+/// Whether a number goes to its new value in a line, by its place in a voice of so many operators:
+/// all but the LFO's speed and delay and the portamento's time, which act at once so far.
 const fn goes(place: usize, operators: usize) -> bool {
-    if place < operators * operator::COUNT {
-        place % operator::COUNT > operator::RATE_SCALING
-    } else {
-        let place = place - operators * operator::COUNT;
-        place >= voice::FEEDBACK && !matches!(place, voice::LFO_SPEED | voice::LFO_DELAY | voice::PORTAMENTO_TIME)
-    }
+    let others = operators * operator::COUNT;
+    place < others
+        || !matches!(
+            place - others,
+            voice::LFO_SPEED | voice::LFO_DELAY | voice::PORTAMENTO_TIME
+        )
 }
 
 /// How much each number of a voice moves a sample.

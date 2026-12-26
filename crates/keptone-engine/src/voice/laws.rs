@@ -22,10 +22,11 @@ use keptone_math::{MinMax, exp2};
 use keptone_model::voice::{Curve, Wave};
 
 use crate::control::{self, SATURATION};
-use crate::eg::{self, RateLaw};
+use crate::eg::{self, RateLaw, envelope};
 use crate::feedback;
 use crate::level::{self, HIGHEST_OFFSET};
 use crate::lfo::{Fading, Lfo};
+use crate::peg;
 use crate::pitch::{self, FixedDetune, TransposeOctave};
 use crate::positions::{Depths, Hands};
 use crate::steps::scale_value;
@@ -343,6 +344,43 @@ pub(super) fn speed(span: &Span, rate: &Series, (clock_hz, law): (f64, RateLaw))
     }
 }
 
+/// Where an operator's envelope goes, as its own part of the level, E(L) − 4256 (MATH §3.3, §4.6).
+pub(super) enum Goal {
+    /// Silence, that of a level at or below 0.
+    Silence,
+    /// That of a level of 1 or more.
+    Level(Series),
+    /// That of a level between 0 and 1, whose gain is so much of the gain of a level of 1, whose own
+    /// part of the level comes first.
+    Faint(f64, Series),
+}
+
+/// The target of an envelope's level (MATH §3.3, [`envelope::target`]).
+pub(super) fn goal(span: &Span, level: &Series) -> Result<Goal, Shorter> {
+    let at = |step: f64| envelope::target(step).unwrap_or(0.0);
+    if span.is_below(level, 0.0)? || (level.holds() && level.middle() <= 0.0) {
+        Ok(Goal::Silence)
+    } else if span.is_below(level, 1.0)? {
+        Ok(Goal::Faint(at(1.0), *level))
+    } else {
+        span.steps(level, at).map(Goal::Level)
+    }
+}
+
+/// The level of the pitch envelope, in octaves (MATH §5, [`peg::level`]).
+pub(super) fn pitch_goal(span: &Span, level: &Series) -> Result<Series, Shorter> {
+    span.steps(level, peg::level)
+}
+
+/// The speed of the pitch envelope, in octaves a second (MATH §5, [`peg::speed`]).
+pub(super) fn pitch_speed(span: &Span, rate: &Series) -> Result<Series, Shorter> {
+    if span.is_below(rate, 0.0)? {
+        Ok(rate.exp2().scaled(peg::speed(0.0)))
+    } else {
+        span.steps(rate, peg::speed)
+    }
+}
+
 /// What an operator's offset is made of (MATH §3.2), but for its key.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Offset {
@@ -436,15 +474,16 @@ mod tests {
     use keptone_model::voice::{Curve, Wave};
 
     use super::{
-        Given, Offset, bend, depth, detune, fade, fixed_pitch, glide, kappa, rate, ratio, sensitivity, speed,
-        transposed, tuned, wave,
+        Given, Goal, Offset, bend, depth, detune, fade, fixed_pitch, glide, goal, kappa, pitch_goal, pitch_speed, rate,
+        ratio, sensitivity, speed, transposed, tuned, wave,
     };
     use crate::compile::{CompiledController, CompiledFunction};
     use crate::control::{self, Limited};
-    use crate::eg::{self, RateLaw};
+    use crate::eg::{self, RateLaw, envelope};
     use crate::feedback;
     use crate::level::{self, Side};
     use crate::lfo::Lfo;
+    use crate::peg;
     use crate::pitch::{self, FixedDetune, TransposeOctave};
     use crate::positions::{Depths, Hands, Way, Ways};
     use crate::random::value;
@@ -637,11 +676,11 @@ mod tests {
     }
 
     /// One of the three things that the controllers give, at an instant and over a stretch.
-    type Goal = (&'static str, fn(&Depths) -> Limited, fn(&Given) -> &Twice);
+    type Assigned = (&'static str, fn(&Depths) -> Limited, fn(&Given) -> &Twice);
 
     #[test]
     fn what_the_controllers_give_goes_as_it_is_at_each_instant() {
-        let goals: [Goal; 3] = [
+        let goals: [Assigned; 3] = [
             ("the pitch's depth", |depths| depths.pitch, |given| &given.pitch),
             ("the amplitude's", |depths| depths.amplitude, |given| &given.amplitude),
             ("the EG bias", |depths| depths.bias, |given| &given.bias),
@@ -744,6 +783,53 @@ mod tests {
             let law = |span: &Span| kappa(span, &value.over(span));
             let there = |place| feedback::kappa(value.at(place));
             followed(&format!("{value:?}"), law, there, roundings(4.0) + 4.0 * value.slip())
+        });
+    }
+
+    #[test]
+    fn an_envelope_s_target_goes_as_it_is_at_each_instant() {
+        // By the steps from the target of a level of 1 on, and below it by the share of its gain, less 1.
+        let one = envelope::target(1.0).expect("a level");
+        many("targets", 6000, |drawn, _| {
+            let level = drawn.moving(-5.0, 104.0);
+            let law = |span: &Span| {
+                goal(span, &level.over(span)).map(|goal| match goal {
+                    Goal::Silence => Series::still(-1.0),
+                    Goal::Faint(_, share) => share.raised(-1.0),
+                    Goal::Level(own) => own.raised(-one),
+                })
+            };
+            let there = |place| match envelope::target(level.at(place)) {
+                None => -1.0,
+                Some(own) if own < one => keptone_math::exp2m1((own - one) / 256.0),
+                Some(own) => own - one,
+            };
+            followed(
+                &format!("{level:?}"),
+                law,
+                there,
+                roundings(4300.0) + 400.0 * level.slip(),
+            )
+        });
+        many("the pitch's levels", 6000, |drawn, _| {
+            let level = drawn.moving(-5.0, 104.0);
+            let law = |span: &Span| pitch_goal(span, &level.over(span));
+            followed(
+                &format!("{level:?}"),
+                law,
+                |place| peg::level(level.at(place)),
+                roundings(5.0) + level.slip(),
+            )
+        });
+        many("the pitch's speeds", 6000, |drawn, _| {
+            let rate = drawn.moving(-5.0, 104.0);
+            let law = |span: &Span| pitch_speed(span, &rate.over(span));
+            followed(
+                &format!("{rate:?}"),
+                law,
+                |place| peg::speed(rate.at(place)),
+                roundings(13.0) + 2.0 * rate.slip(),
+            )
         });
     }
 

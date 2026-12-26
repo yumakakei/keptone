@@ -73,9 +73,11 @@ impl Scenario {
         let sample = |word: &str| word.parse().expect("a sample");
         match name {
             "setting" => {
-                let value = match words[1].strip_prefix('=') {
-                    Some(bits) => Value::Number(number(bits)),
-                    None => Value::Choice(words[1].parse().expect("a choice")),
+                let value = match (words[1].strip_prefix('='), words[1]) {
+                    (Some(bits), _) => Value::Number(number(bits)),
+                    (None, "on") => Value::Switch(true),
+                    (None, "off") => Value::Switch(false),
+                    (None, choice) => Value::Choice(choice.parse().expect("a choice")),
                 };
                 let setting = settings::number_of(words[0]).expect("a setting");
                 assert!(self.settings.set(setting, value), "{}", words[0]);
@@ -262,4 +264,19 @@ fn glides_that_move_the_rates_agree_with_the_exact_signal() {
 #[test]
 fn numbers_on_their_way_agree_with_the_exact_signal() {
     scenarios_agree("numbers");
+}
+
+#[test]
+fn envelopes_toward_targets_on_their_way_agree_with_the_exact_signal() {
+    scenarios_agree("targets");
+}
+
+#[test]
+fn segments_that_meet_targets_on_their_way_agree_with_the_exact_signal() {
+    scenarios_agree("meets");
+}
+
+#[test]
+fn segments_that_wait_agree_with_the_exact_signal() {
+    scenarios_agree("waits");
 }

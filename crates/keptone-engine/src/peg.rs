@@ -268,6 +268,27 @@ impl PitchEnvelope {
         self.piece.start.after(distance / self.piece.step)
     }
 
+    /// The index of the level toward which it goes, or at which it holds, and of its rate.
+    pub(crate) const fn index(&self) -> usize {
+        match self.stage {
+            Stage::Segment(0) => 0,
+            Stage::Segment(1) => 1,
+            Stage::Segment(2) | Stage::Held => 2,
+            Stage::Segment(_) | Stage::Resting => 3,
+        }
+    }
+
+    /// Goes on at an instant from a level to which it has come toward a target on its way, or from
+    /// the target where it has met that, toward the target where it is now.
+    pub(crate) fn arrive(&mut self, at: Instant, (from, met): (f64, bool), parameters: &Parameters, sample_rate: f64) {
+        let from = if met {
+            level(parameters.levels[self.index()])
+        } else {
+            from
+        };
+        self.anchor(at, from, parameters, sample_rate);
+    }
+
     /// Ends its segment at [`PitchEnvelope::end`] and starts what follows there:
     /// after segment 0 or 1 the next, from the target reached; after segment 2
     /// the hold at L3, and after segment 3 the rest at L4. Nothing where it
@@ -326,11 +347,7 @@ impl PitchEnvelope {
     /// Anchors its law at an instant, from a level there toward its target at its
     /// speed, and its end where the level reaches the target.
     fn anchor(&mut self, at: Instant, from: f64, parameters: &Parameters, sample_rate: f64) {
-        let index = match self.stage {
-            Stage::Segment(segment) => usize::from(segment),
-            Stage::Held => 2,
-            Stage::Resting => 3,
-        };
+        let index = self.index();
         let to = level(parameters.levels[index]);
         let end = matches!(self.stage, Stage::Segment(_)).then(|| finite(to - from).abs());
         self.piece = Piece {

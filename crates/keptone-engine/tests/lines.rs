@@ -11,9 +11,10 @@
 //! new values at every sample, all of them there at once and each where the line has it in the
 //! middle of that sample and the next, so that in that middle the two notes have the same numbers.
 //! What a law takes of them there is the same, and what it adds up over the time before differs by
-//! what the steps leave of the lines' curvature. And who has a new value at once: a note that starts
-//! after it, and whatever sounds where a patch comes as a whole. `tests/signal.rs` holds what a note
-//! makes of its numbers on their way to its exact values.
+//! what the steps leave of the lines' curvature; an envelope that goes toward a level on its way lies
+//! no further from the one that goes toward its steps than these are high. And who has a new value at once:
+//! a note that starts after it, and whatever sounds where a patch comes as a whole. `tests/signal.rs`
+//! holds what a note makes of its numbers on their way to its exact values.
 
 mod common;
 
@@ -56,12 +57,26 @@ fn sounds(parameter: PartParameter) -> bool {
     voice && matches!(parameter.kind(), Takes::Number(_))
 }
 
+/// Whether it is one by which the envelopes go, toward it or at its speed.
+fn paces(parameter: PartParameter) -> bool {
+    let name = parameter.name();
+    sounds(parameter) && (name.contains("eg.") || name.contains("rate_scaling"))
+}
+
+/// Whether it is one toward which they go.
+fn targets(parameter: PartParameter) -> bool {
+    paces(parameter) && parameter.name().contains(".level.")
+}
+
 /// Whether it goes to its new value in a line.
 fn goes(parameter: PartParameter) -> bool {
-    let name = parameter.name();
     let at_once = ["voice.lfo.speed", "voice.lfo.delay", "function.portamento_time"];
-    let envelopes = name.contains("eg.") || name.contains("rate_scaling");
-    sounds(parameter) && !envelopes && !at_once.contains(&&*name)
+    sounds(parameter) && !at_once.contains(&&*parameter.name())
+}
+
+/// Whether it is one that does besides those of the envelopes.
+fn goes_besides(parameter: PartParameter) -> bool {
+    goes(parameter) && !paces(parameter)
 }
 
 /// Settings as drawn, but for one voice, lines of a length and the glide of an offset that changes at an
@@ -178,14 +193,25 @@ fn on_circle(a: f64, b: f64) -> f64 {
     (turns - turns.round()).abs()
 }
 
+/// Has a part's envelopes come to where they hold within some samples. A segment on its way ends where its
+/// level meets its target, over which a target that goes the other way in steps may pass.
+fn hold(part: &mut Part) {
+    let voice = &mut part.patch.voice;
+    let operators = voice.operators.iter_mut().map(|operator| &mut operator.envelope.rates);
+    for rates in operators.chain([&mut voice.pitch_envelope.rates]) {
+        rates[..3].fill(value(99.0));
+    }
+}
+
 /// Plays a note of a drawn part to which new values of some of its numbers come, one in so many of those that
 /// may move and each of these in one of the notes, in lines and in steps, and gives how far apart they come at
 /// the most, and the names of the parameters that moved.
-fn played(note: usize, (one_in, may): (u64, fn(PartParameter) -> bool)) -> (Apart, Vec<String>) {
+fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParameter) -> bool)) -> (Apart, Vec<String>) {
     let mut random = Random(8000 + u64::try_from(note).expect("a note"));
     let drawn = random.0;
     let [lines, steps] = [f64::from(LENGTH) / RATE, 0.0].map(|seconds| settings(&mut Random(drawn), (seconds, 0.0)));
-    let from = drawn_part(&mut random);
+    let mut from = drawn_part(&mut random);
+    ready(&mut from);
     let (to, moved) = renewed(&mut random, &from, may, |random, index| {
         random.one_in(one_in) || index % DRAWN == note
     });
@@ -271,9 +297,21 @@ fn played(note: usize, (one_in, may): (u64, fn(PartParameter) -> bool)) -> (Apar
 #[test]
 fn a_line_is_what_its_steps_come_to() {
     for note in 0..DRAWN {
-        let (apart, moved) = played(note, (6, goes));
+        let (apart, moved) = played(note, |_| {}, (6, goes_besides));
         println!("note {note}: {apart:?} by {moved:?}");
         let within = apart.level <= 2.0 && apart.pitch <= 1e-9 && apart.phase <= 1e-2 && apart.output <= 1e-3;
+        assert!(within, "note {note}: {apart:?} by {moved:?}");
+    }
+}
+
+#[test]
+fn an_envelope_goes_toward_a_line_as_toward_its_steps() {
+    // The pitch envelope's level lies up to 0.38 octaves from its next step at the ends of its scale, so that
+    // half of one of the 4800 is some 4 thousandths; its phase then grows apart for as long as a note sounds.
+    for note in 0..DRAWN {
+        let (apart, moved) = played(note, hold, (3, paces));
+        println!("note {note}: {apart:?} by {moved:?}");
+        let within = apart.level <= 2.0 && apart.pitch <= 4e-3;
         assert!(within, "note {note}: {apart:?} by {moved:?}");
     }
 }
@@ -384,7 +422,7 @@ fn a_patch_as_a_whole_is_there_at_once_and_leaves_the_tunes_on_their_way() {
     for seed in 8040..8048 {
         let mut random = Random(seed);
         let settings = settings(&mut random, (0.1, 0.0));
-        let (mut from, mut to) = parts(&mut random, goes);
+        let (mut from, mut to) = parts(&mut random, goes_besides);
         // Its envelopes hold when the patch comes, whose law for a level on its way is another matter.
         for part in [&mut from, &mut to] {
             for operator in &mut part.patch.voice.operators {
@@ -429,6 +467,47 @@ fn a_patch_as_a_whole_is_there_at_once_and_leaves_the_tunes_on_their_way() {
             }
         }
     }
+}
+
+#[test]
+fn a_silent_voice_goes_on_to_where_its_numbers_come() {
+    // One that asks for more panels than it may take is silent for the rest of a quantum (MATH §11.2), but
+    // its envelopes are where those of the same voice with enough of them are once their numbers rest and
+    // they have come there.
+    let mut short = 0;
+    for seed in 8140..8156 {
+        let mut random = Random(seed);
+        let heard = settings(&mut random, (0.01, 0.002));
+        let mut silent = heard.clone();
+        let panels = settings::number_of("voice.max_panels").expect("a setting");
+        assert!(silent.set(panels, Value::Integer(1)));
+        let mut from = drawn_part(&mut random);
+        let may: fn(PartParameter) -> bool = if seed % 2 == 0 { paces } else { targets };
+        let (mut to, _) = renewed(&mut random, &from, may, |_, _| true);
+        for part in [&mut from, &mut to] {
+            hold(part);
+            // Less than an octave apart, which the pitch envelope goes in some 4000 samples.
+            for level in &mut part.patch.voice.pitch_envelope.levels {
+                *level = value(level.get().mul_add(0.2, 40.0));
+            }
+        }
+        let [expected, given] = [&heard, &silent].map(|settings| {
+            let mut engine = engine(settings, &from);
+            let mut patches = [CompiledPart::new(&to, engine.configuration())];
+            let output = render(&mut engine, &mut patches, &[(0, on(57)), (2000, VALUES)], 7000);
+            (output, numbers(&engine))
+        });
+        let apart = |(a, b): (&f64, &f64)| (a - b).abs() > 1e-3;
+        short += u32::from(given.0[2000..2480].iter().zip(&expected.0[2000..2480]).any(apart));
+        for (k, (given, expected)) in given.1.iter().zip(&expected.1).enumerate() {
+            let label = format!("seed {seed}, operator {}: {given:?}, {expected:?}", k + 1);
+            assert!((given.0 - expected.0).abs() <= 1e-9, "{label}");
+            // One that falls toward silence goes on without end.
+            let [a, b] = [given.1, expected.1].map(|level| level.unwrap_or(0.0).at_least(0.0));
+            assert!((a - b).abs() <= 1e-9, "{label}");
+        }
+    }
+    assert!(short >= 8, "only {short} are short of panels");
 }
 
 #[test]

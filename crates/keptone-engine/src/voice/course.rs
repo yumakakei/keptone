@@ -25,17 +25,19 @@ use keptone_model::voice::Mode;
 use crate::binary64::finite;
 use crate::configuration::{AlgorithmScope, Modulation, RateKey, ScalingKey};
 use crate::control::{Limited, SATURATION, amplitude_sensitivity, pitch_sensitivity, trembles};
-use crate::eg::END;
-use crate::eg::envelope::{Going, Stage};
+use crate::eg::envelope::{Arrived, Going, Stage};
+use crate::eg::{END, PER_HALVING};
 use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::panels::{Edge, Feeding, Hint, Loops, Nodes, Signal, Stretch, Turns};
 use crate::level::FULL_SCALE;
-use crate::numbers::{operator as of, voice as own};
+use crate::numbers::{Slopes, operator as of, voice as own};
+use crate::peg::PitchEnvelope;
 use crate::pitch::frequency;
 use crate::portamento::Portamento;
 use crate::positions::{Way, movement};
 use crate::time::{Instant, Quantum};
 
+use super::chase::{self, Chase, Chased, Level};
 use super::laws::{self, Given};
 use super::span::{Shorter, Span, Twice};
 use super::{Context, Scale, State, glide, offset_of};
@@ -75,8 +77,11 @@ pub struct Desk {
     signals: Vec<Signal>,
     /// What each loop feeds back.
     feedings: Vec<Feeding>,
-    /// The progress that each envelope makes over it where the rates' key moves.
-    progress: Vec<Option<f64>>,
+    /// How each envelope goes over it.
+    went: Vec<Went>,
+    /// Where the pitch envelope has come to at its end where its target or its speed is on its way,
+    /// and whether it has met the target.
+    pitched: Option<(f64, bool)>,
     /// The graph's.
     nodes: Nodes,
 }
@@ -89,10 +94,28 @@ impl Desk {
         Some(Self {
             signals: filled(operators, Signal::SILENT)?,
             feedings: filled(operators, Feeding::NONE)?,
-            progress: filled(operators, None)?,
+            went: filled(operators, Went::ALONG)?,
+            pitched: None,
             nodes: Nodes::new(operators, half)?,
         })
     }
+}
+
+/// How an operator's envelope goes over a stretch.
+#[derive(Debug, Clone, Copy)]
+struct Went {
+    /// The progress that it makes, where its speed moves or its target does.
+    made: Option<f64>,
+    /// How it is at the end where its target is on its way (MATH §4.7).
+    arrived: Option<Arrived>,
+}
+
+impl Went {
+    /// Along the piece of law that it is in, at its speed.
+    const ALONG: Self = Self {
+        made: None,
+        arrived: None,
+    };
 }
 
 /// What the operators keep of their amplitudes over a stretch (MATH §7.2).
@@ -165,6 +188,9 @@ struct Moving {
     scaling: Option<Series>,
     /// What the operators keep of their amplitudes.
     kept: Kept,
+    /// Where the pitch envelope comes to, where its target or its speed is on its way
+    /// ([`Desk::pitched`]).
+    pitched: Option<(f64, bool)>,
 }
 
 /// Of a pitch over a stretch, how the phase bends beside a steady one at the middle's pitch, in
@@ -184,6 +210,13 @@ fn bend(pitch: &Series, span: &Span) -> Result<Option<Series>, Shorter> {
 }
 
 impl Context<'_> {
+    /// Whether the target of the pitch envelope or its speed there is on its way, by their index.
+    fn pitches(&self, index: usize) -> bool {
+        [own::PITCH_RATES, own::PITCH_LEVELS]
+            .iter()
+            .any(|place| self.slope(place + index) != 0.0)
+    }
+
     /// One of the voice's own numbers over a stretch, which is so much at its start (MATH §0.8).
     fn over(&self, span: &Span, place: usize, value: f64) -> Series {
         span.line((value, self.slope(place)))
@@ -247,7 +280,9 @@ impl State {
                 operator.ramp.and_then(|ramp| ramp.end(glide)),
             ]
         });
-        let motion = [self.motion.envelope.corner(), self.motion.portamento.end()];
+        // One on its way ends its stretches itself.
+        let corner = Some(&self.motion.envelope).filter(|envelope| !context.pitches(envelope.index()));
+        let motion = [corner.and_then(PitchEnvelope::corner), self.motion.portamento.end()];
         let ways = context.hands().into_iter().flat_map(|hands| {
             let ways = hands.ways;
             let all = ways.part.iter().chain(ways.own).chain([ways.bend, ways.per_note]);
@@ -351,18 +386,11 @@ impl State {
     /// What moves over a stretch.
     fn moving(&self, span: &Span, context: &Context<'_>) -> Result<Moving, Shorter> {
         let configuration = context.configuration;
-        let (at, place) = (span.quantum.at(span.start), self.place(context));
+        let place = self.place(context);
         let keys = self.bent(span, context)?;
         let (swung, kept) = self.swung(span, context)?;
         let kept = Kept::of(kept.as_ref(), span)?;
-        let envelope = &self.motion.envelope;
-        let turn = envelope.corner().map(|corner| span.quantum.place(corner));
-        let climb = if turn.is_none_or(|turn| turn > span.start) {
-            envelope.slope()
-        } else {
-            0.0
-        };
-        let level = span.line((envelope.level(at), climb));
+        let (level, pitched) = self.pitch_envelope(span, context)?;
         // The note's key after transposition, where that moves, how far A4 goes, and the pitch of
         // the key in a tuning of Scala's files where either moves.
         let key = self.shifting(span, context)?;
@@ -438,7 +466,38 @@ impl State {
             rates,
             scaling,
             kept,
+            pitched,
         })
+    }
+
+    /// The level of its pitch envelope over a stretch (MATH §5), and where it comes to where its
+    /// target or its speed is on its way.
+    fn pitch_envelope(&self, span: &Span, context: &Context<'_>) -> Result<(Series, Option<(f64, bool)>), Shorter> {
+        let envelope = &self.motion.envelope;
+        let (at, index) = (span.quantum.at(span.start), envelope.index());
+        if !context.pitches(index) {
+            let turn = envelope.corner().map(|corner| span.quantum.place(corner));
+            let rises = if turn.is_none_or(|turn| turn > span.start) {
+                envelope.slope()
+            } else {
+                0.0
+            };
+            return Ok((span.line((envelope.level(at), rises)), None));
+        }
+        let parameters = &context.patch.pitch_envelope;
+        let level = context.over(span, own::PITCH_LEVELS + index, parameters.levels[index]);
+        let rate = context.over(span, own::PITCH_RATES + index, parameters.rates[index]);
+        let pace = laws::pitch_speed(span, &rate)?.scaled(span.half() / context.configuration.sample_rate);
+        let whole = pace.integral();
+        let made = whole.raised(-whole.at(-1.0));
+        span.holds(&made, FURTHEST)?;
+        let (level, met) = chase::pitched(
+            span,
+            envelope.level(at),
+            &laws::pitch_goal(span, &level)?,
+            (&made, &pace),
+        )?;
+        Ok((level, Some((level.at(1.0), met))))
     }
 
     /// The key of its note after its transposition and its part's note shift over a stretch, none
@@ -519,45 +578,70 @@ impl State {
         })
     }
 
-    /// An operator's envelope over a stretch, its own part of the level in octaves of gain less
-    /// [`UNITY`], none where it is silent; and the progress that it makes where the rates' key
-    /// moves it.
+    /// An operator's envelope over a stretch: its own part of the level in octaves of gain less
+    /// [`UNITY`] and what the gain is multiplied by beside, none where it is silent; and how it
+    /// goes.
     fn envelope(
         &self,
         k: usize,
         moving: &Moving,
         span: &Span,
         context: &Context<'_>,
-    ) -> Result<(Option<Series>, Option<f64>), Shorter> {
+    ) -> Result<(Level, Went), Shorter> {
         let (parameters, settings) = (&context.patch.operators[k].envelope, &context.configuration.envelope);
         let envelope = &self.operators[k].envelope;
-        let (going, from, next) = envelope.going(span.quantum.at(span.start));
-        let still = |level: Option<f64>| level.map(|level| Series::still((level - UNITY) / 256.0));
-        if let (Going::Still(level), None) = (going, next) {
-            return Ok((still(level), None));
+        let (at, index) = (span.quantum.at(span.start), envelope.index());
+        let (going, from, next) = envelope.going(at);
+        let octaves = |level: Series| level.raised(-UNITY).scaled(1.0 / 256.0);
+        let still = |level: Option<f64>| level.map(|level| (octaves(Series::still(level)), None));
+        let targets = context.moves(k, of::LEVELS + index);
+        if let (Going::Still(level), None, false) = (going, next, targets) {
+            return Ok((still(level), Went::ALONG));
+        }
+        let half = span.half();
+        // Its speed, where that moves: by its rate and its rate scaling, or by the rates' key.
+        let paced = context.moves(k, of::RATES + index) || context.moves(k, of::RATE_SCALING);
+        let of = |place, value| context.of(span, k, place, value);
+        let scaling = of(of::RATE_SCALING, parameters.rate_scaling);
+        let key = moving.rates.filter(|_| scaling != Series::ZERO);
+        let (progress, pace, made) = if paced || key.is_some() {
+            let key = key.unwrap_or_else(|| Series::still(self.rates_key(at, self.motion, context)));
+            let rate = laws::rate(span, &of(of::RATES + index, parameters.rates[index]), &scaling, &key)?;
+            let speed = laws::speed(span, &rate, (settings.clock_hz, settings.rate_law))?;
+            let pace = speed.scaled(half / settings.sample_rate);
+            let whole = pace.integral();
+            span.holds(&whole, f64::MAX)?;
+            if !(whole.rest() <= REST * whole.largest(1.0).at_least(1.0) || span.is_least()) {
+                return Err(Shorter::Half);
+            }
+            let before = whole.at(-1.0);
+            (whole.raised(from - before), pace, Some(whole.at(1.0) - before))
+        } else {
+            let step = envelope.step();
+            let progress = Series::line(step.mul_add(half, from), step * half);
+            (progress, Series::still(step * half), None)
+        };
+        if targets {
+            let made = progress.raised(-from);
+            let chase = Chase {
+                span,
+                from: envelope.whereabouts(at, settings),
+                goal: laws::goal(span, &of(of::LEVELS + index, parameters.levels[index]))?,
+                made: &made,
+                pace: &pace,
+            };
+            let Chased { level, end } = chase.over()?;
+            let went = Went {
+                made: Some(made.at(1.0)),
+                arrived: Some(end),
+            };
+            return Ok((level.map(|(level, factor)| (octaves(level), factor)), went));
         }
         // A released note's level falls out of reach.
         let next = self
             .silence(k, going, moving, context)
             .filter(|&goal| goal > from)
             .map_or(next, |goal| Some(next.map_or(goal, |next| next.at_most(goal))));
-        let half = span.half();
-        let rates = moving.rates.filter(|_| parameters.rate_scaling != 0.0);
-        let (progress, made) = if let Some(key) = rates {
-            let (rate, scaling) = envelope.paces(parameters);
-            let rate = laws::rate(span, &Series::still(rate), &Series::still(scaling), &key)?;
-            let speed = laws::speed(span, &rate, (settings.clock_hz, settings.rate_law))?;
-            let whole = speed.scaled(half / settings.sample_rate).integral();
-            span.holds(&whole, f64::MAX)?;
-            if !(whole.rest() <= REST * whole.largest(1.0).at_least(1.0) || span.is_least()) {
-                return Err(Shorter::Half);
-            }
-            let before = whole.at(-1.0);
-            (whole.raised(from - before), Some(whole.at(1.0) - before))
-        } else {
-            let step = envelope.step();
-            (Series::line(step.mul_add(half, from), step * half), None)
-        };
         // Up to where its law changes its form, which the pace takes it to if it goes on so.
         if let Some(goal) = next
             && progress.at(1.0) > goal
@@ -574,14 +658,14 @@ impl State {
             Going::Still(level) => still(level),
             Going::Line { level, up } => {
                 let sign = if up { 1.0 } else { -1.0 };
-                Some(progress.scaled(sign / 256.0).raised((level - UNITY) / 256.0))
+                Some((octaves(progress.scaled(sign).raised(level)), None))
             }
             Going::Curve { top, distance } => {
-                let falling = progress.scaled(-crate::eg::PER_HALVING).exp2();
-                Some(falling.scaled(-distance / 256.0).raised((top - UNITY) / 256.0))
+                let falling = progress.scaled(-PER_HALVING).exp2();
+                Some((octaves(falling.scaled(-distance).raised(top)), None))
             }
         };
-        Ok((level, made))
+        Ok((level, Went { made, arrived: None }))
     }
 
     /// The progress at which a released operator's level falls to [`END`]'s, none where it does not
@@ -660,18 +744,21 @@ impl State {
         Ok(target.map(|(target, level)| (target.plus(&left.scaled(-ramp.difference)).scaled(1.0 / 256.0), level)))
     }
 
-    /// An operator's gain over a stretch, 0 where it is silent, and the progress of its envelope
-    /// where the rates' key moves it.
+    /// An operator's gain over a stretch, 0 where it is silent, and how its envelope goes.
     fn gain_over(
         &self,
         k: usize,
         moving: &Moving,
         span: &Span,
         context: &Context<'_>,
-    ) -> Result<(Series, Option<f64>), Shorter> {
-        let (level, made) = self.envelope(k, moving, span, context)?;
-        let (Some(level), Some((offset, factor))) = (level, self.offset(k, moving, span, context)?) else {
-            return Ok((Series::ZERO, made));
+    ) -> Result<(Series, Went), Shorter> {
+        let (level, went) = self.envelope(k, moving, span, context)?;
+        let (Some((level, share)), Some((offset, factor))) = (level, self.offset(k, moving, span, context)?) else {
+            return Ok((Series::ZERO, went));
+        };
+        let factor = match (share, factor) {
+            (Some(share), Some(factor)) => Some(share.times(&factor)),
+            (share, factor) => share.or(factor),
         };
         let mut octaves = level.plus(&offset);
         let operator = &context.patch.operators[k];
@@ -687,13 +774,13 @@ impl State {
             match moving.kept {
                 Kept::All => {}
                 Kept::Octaves(kept) => octaves = octaves.plus(&kept.times(&share)),
-                Kept::Nothing if !raises => return Ok((Series::ZERO, made)),
+                Kept::Nothing if !raises => return Ok((Series::ZERO, went)),
                 // What is left of its amplitude, over so short a time, is lost in the rounding
                 // of what it has when it keeps all of it.
                 Kept::Near(most) if !raises => {
                     let left = share.middle().mul_add(most, keptone_math::log2(2.0 * span.half()));
                     if left <= FADED || span.is_least() {
-                        return Ok((Series::ZERO, made));
+                        return Ok((Series::ZERO, went));
                     }
                     return Err(Shorter::Half);
                 }
@@ -712,12 +799,12 @@ impl State {
             octaves = Series::still(octaves.middle().clamp(-LOUDEST, LOUDEST));
         }
         if octaves.middle() < FAINTEST || (factor.holds() && factor.middle() == 0.0) {
-            return Ok((Series::ZERO, made));
+            return Ok((Series::ZERO, went));
         }
         let gain = octaves.exp2().times(&factor);
         // One that moves too far has a rest without a bound, which its size takes in.
         if (gain.rest() < f64::INFINITY && gain.rest() <= GAIN_REST * gain.largest(1.0)) || span.is_least() {
-            return Ok((gain, made));
+            return Ok((gain, went));
         }
         Err(Shorter::Half)
     }
@@ -823,6 +910,50 @@ pub(super) struct Course<'a> {
     pub(super) scale: &'a Scale,
 }
 
+impl State {
+    /// Takes what it keeps of its numbers to where they have come on their way (MATH §0.8), over a
+    /// stretch from an instant to another that a desk has worked out, or over one that is silent,
+    /// which none has: its key after transposition, the scaling key of its onset and its operators'
+    /// offsets there, and its envelopes to the targets and the speeds that they have there.
+    pub(super) fn follow(
+        &mut self,
+        (from, to): (Instant, Instant),
+        (slopes, context): (&Slopes, &Context<'_>),
+        desk: Option<&Desk>,
+    ) {
+        self.shift(slopes, context);
+        let rate = context.configuration.sample_rate;
+        let (moved, index) = (slopes.moved_of_voice(), self.motion.envelope.index());
+        if moved.any([own::PITCH_RATES + index, own::PITCH_LEVELS + index].into_iter()) {
+            let parameters = &context.patch.pitch_envelope;
+            match desk.and_then(|desk| desk.pitched) {
+                Some(arrived) => self.motion.envelope.arrive(to, arrived, parameters, rate),
+                None => self.motion.envelope.change(to, parameters, rate),
+            }
+        }
+        let (key, settings) = (
+            self.rates_key(to, self.motion, context),
+            &context.configuration.envelope,
+        );
+        for (k, compiled) in context.patch.operators.iter().enumerate() {
+            let (envelope, parameters) = (&mut self.operators[k].envelope, &compiled.envelope);
+            let (moved, index) = (slopes.moved(k), envelope.index());
+            let paced = moved.any([of::RATES + index, of::RATE_SCALING].into_iter());
+            match desk.map(|desk| desk.went[k]) {
+                Some(Went {
+                    made: Some(made),
+                    arrived: Some(arrived),
+                }) => envelope.arrive((from, to), (made, arrived), (parameters, settings, key)),
+                Some(_) if paced => envelope.repace(to, key, parameters, settings),
+                None if paced || moved.any(core::iter::once(of::LEVELS + index)) => {
+                    envelope.change(to, parameters, settings, key);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl Course<'_> {
     /// Takes the voice over one stretch from a place in a quantum, up to another at the latest:
     /// `give` takes its output at the nodes of each panel, the panel's start in the quantum and
@@ -867,9 +998,11 @@ impl Course<'_> {
         let Desk {
             signals,
             feedings,
-            progress,
+            went,
+            pitched,
             nodes,
         } = desk;
+        *pitched = moving.pitched;
         let loudness = loudness(self.scale, self.plan, &span, context);
         let stretch = Stretch {
             half: span.half(),
@@ -892,11 +1025,16 @@ impl Course<'_> {
             let turns = &signals[k].turns;
             operator.phase = turns.end(span.end - start);
             operator.step = turns.speed_at_end(span.half());
-            if let (Some(made), Some(key)) = (progress[k], &moving.rates) {
+            // One whose target is on its way goes on from there with its voice's numbers
+            // ([`State::follow`]).
+            if let Went {
+                made: Some(made),
+                arrived: None,
+            } = went[k]
+            {
                 let parameters = &context.patch.operators[k].envelope;
-                operator
-                    .envelope
-                    .carry((from, to), made, key.at(1.0), (parameters, settings));
+                let key = moving.rates.map_or(operator.envelope.key(), |key| key.at(1.0));
+                operator.envelope.carry((from, to), made, key, (parameters, settings));
             }
         }
         span.end
@@ -922,8 +1060,8 @@ impl Course<'_> {
         let state = &*self.state;
         let moving = state.moving(span, context)?;
         for (k, signal) in desk.signals.iter_mut().enumerate().take(context.patch.operators.len()) {
-            let (gain, made) = state.gain_over(k, &moving, span, context)?;
-            desk.progress[k] = made;
+            let (gain, went) = state.gain_over(k, &moving, span, context)?;
+            desk.went[k] = went;
             *signal = Signal {
                 turns: state.turns(k, &moving, span, context)?,
                 gain,
