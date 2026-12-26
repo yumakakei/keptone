@@ -193,6 +193,41 @@ fn the_laws_of_a_voice_leave_out_less_than_a_rounding() {
     }
 }
 
+/// What a series leaves out falls with how far its function moves over the stretch, by w in its
+/// exponent, its turns or its operand. Terms that go into the rest lie below 2⁻⁶⁴ and, from the
+/// second power on, below (2πw)²: no more than 2⁻³¹ · 2πw, and those after them add no more than
+/// they do; and what goes there beside lies below 25 · 2⁻⁶⁴w: below 2⁻²⁸w together. Below 2⁻⁶⁰ the
+/// first power goes there too, with twice 2πw at the most. So a law of which such a function is a
+/// part finds a stretch on which that leaves out as little of the whole as the law asks for.
+#[test]
+fn a_function_that_hardly_moves_leaves_hardly_anything_out() {
+    for halvings in 4..=1000 {
+        let way = f64::from_bits((1023 - halvings) << 52);
+        let most = if halvings <= 60 {
+            way / 268_435_456.0
+        } else {
+            13.0 * way
+        };
+        for sign in [1.0, -1.0] {
+            let logarithm = Series::line(1.0, sign * way).log2().expect("a logarithm");
+            let (sine, cosine) = Series::waves(0.1, sign * way);
+            for (name, series) in [
+                ("2 to it", Series::line(1.0, sign * way).exp2()),
+                ("a power of 2", Series::power(1.0, sign * way)),
+                ("its logarithm", logarithm),
+                ("its sine", sine),
+                ("its cosine", cosine),
+            ] {
+                assert!(
+                    series.rest() <= most,
+                    "{name} over 2^-{halvings}: {:e} of {most:e}",
+                    series.rest()
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn an_integral_is_its_function_s() {
     let mut random = SplitMix64(0x696e_7465);

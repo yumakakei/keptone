@@ -622,6 +622,63 @@ fn a_voice_ends_once_its_carriers_have_ended() {
     assert!(ended > 2000, "{ended}");
 }
 
+/// An envelope that falls toward silence goes on far below the DX7's floor, and one whose target
+/// is then a level just above 0 rises to it from there by the law of an attack, where
+/// `eg.attack_jump` is off (MATH §4.3, §4.6): however little a gain that is, down to the least that
+/// binary64 holds, a quantum on its way takes no more panels than one for every few octaves that it
+/// moves by, which are some hundreds where it comes up from the lowest.
+#[test]
+fn a_rise_from_far_below_the_floor_takes_no_more_panels_than_another() {
+    // OP1 sounds throughout, and OP2 falls to silence from the key-off on.
+    let mut patch = held(true);
+    patch.voice.algorithm = Algorithm::new(32).expect("an algorithm");
+    patch.voice.operators[0].envelope.levels[3] = value(99.0);
+    for operator in &mut patch.voice.operators[2..] {
+        operator.on = false;
+    }
+    let jumps = [("eg.attack_jump", Value::Switch(false))];
+    let rig = Rig::new(&jumps, &patch);
+    let silent = rig.context();
+    let offset = rig.offset(1, 60.0, 100.0).expect("an offset");
+    let mut desk = Desk::new(6, 240.0).expect("memory");
+    let mut lowest = 0.0_f64;
+    for (down, target) in [(70, 1e-9), (100, 1e-12), (400, 1e-60), (1000, 1e-150), (1200, 1e-290)] {
+        patch.voice.operators[1].envelope.levels[3] = value(target);
+        let faint = Rig::new(&jumps, &patch);
+        let faint = faint.context();
+        let mut voice = new_voice();
+        voice.key_on(Instant::at(0), note(60.0, 100.0, 0.0), Portamento::Still, 0, &silent);
+        let (released, changed) = (20, 20 + down);
+        let level = |voice: &Voice, at: Instant| voice.probe(1, at, &faint).and_then(|probe| probe.level);
+        for number in 0..changed + 100 {
+            let at = Instant::at(number * Quantum::LENGTH);
+            if number == released {
+                voice.key_off(at, &silent);
+            }
+            if number == changed {
+                let from = level(&voice, at).expect("a level");
+                lowest = lowest.at_most(from);
+                voice.change(at, &silent, &faint);
+                let to = total(envelope_level(target).expect("a level"), offset);
+                assert!(from < to - 256.0, "{down}: {from} from {to}");
+            }
+            let context = if number < changed { &silent } else { &faint };
+            let mut left = 1000;
+            let whole = (0.0, Quantum::END);
+            voice.sound(
+                Quantum::of(at.sample()),
+                whole,
+                context,
+                (&mut desk, &mut left),
+                |_, _| {},
+            );
+            let taken = 1000 - left;
+            assert!(taken <= 200, "{down} quanta down, quantum {number}: {taken} panels");
+        }
+    }
+    assert!(lowest < -256.0 * 900.0, "{lowest}");
+}
+
 #[test]
 fn the_carriers_sum_is_normalised_by_their_count() {
     let mut patch = held(true);

@@ -715,7 +715,8 @@ impl State {
             return Ok((Series::ZERO, made));
         }
         let gain = octaves.exp2().times(&factor);
-        if gain.rest() <= GAIN_REST * gain.largest(1.0) || span.is_least() {
+        // One that moves too far has a rest without a bound, which its size takes in.
+        if (gain.rest() < f64::INFINITY && gain.rest() <= GAIN_REST * gain.largest(1.0)) || span.is_least() {
             return Ok((gain, made));
         }
         Err(Shorter::Half)

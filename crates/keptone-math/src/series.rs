@@ -15,7 +15,7 @@
 use core::f64::consts::{LN_2, LOG2_E, TAU};
 
 use crate::panel::{COUNT, Values};
-use crate::{MinMax, exp2, log2, sin_cos2pi};
+use crate::{MinMax, exp2, exp2m1, log2, sin_cos2pi};
 
 /// The highest power that a series keeps.
 pub const ORDER: usize = 24;
@@ -335,7 +335,7 @@ impl Series {
     }
 
     /// 2 to it: eₙ = (ln 2/n) Σ jqⱼeₙ₋ⱼ over its terms qⱼ. What it leaves out follows from how
-    /// large the exponential is on wider discs, by Cauchy's estimate, and from its own rest.
+    /// far the exponential moves on wider discs, by Cauchy's estimate, and from its own rest.
     #[must_use]
     pub fn exp2(&self) -> Self {
         let first = exp2(self.terms[0]);
@@ -352,6 +352,8 @@ impl Series {
         }
         let slopes = &slopes[1..self.count];
         let steep = slopes.iter().fold(0.0, |sum: f64, slope| sum + slope.abs());
+        // What counts for nothing, beside how far it moves.
+        let least = LEAST * steep.at_most(1.0);
         let mut small = 0;
         for n in 1..=ORDER {
             let back = power.terms[n.saturating_sub(slopes.len())..n].iter().rev();
@@ -363,7 +365,7 @@ impl Series {
             power.count = n + 1;
             // Once as many terms as it looks back on are small, and the slopes add up to no more
             // than n, those after them are smaller.
-            small = if power.terms[n].abs() <= LEAST * first {
+            small = if power.terms[n].abs() <= least * first {
                 small + 1
             } else {
                 0
@@ -372,17 +374,18 @@ impl Series {
                 break;
             }
         }
-        // On a disc of radius R it is no larger than 2^(Σ|qⱼ|Rʲ).
+        // On a disc of radius R it lies no further from its value in the middle than
+        // 2^(Σ|qⱼ|Rʲ) from 1.
         let moving = |radius: f64| self.largest(radius) - self.rest - self.terms[0].abs();
         let left = RADII.iter().fold(f64::INFINITY, |least, (radius, powers)| {
             let size = moving(*radius);
             if size < 900.0 {
-                least.at_most(exp2(size) * powers)
+                least.at_most(exp2m1(size) * powers)
             } else {
                 least
             }
         });
-        let cut = first * LEAST.mul_add(WHOLE[ORDER], left);
+        let cut = first * least.mul_add(WHOLE[ORDER], left);
         power.rest = (power.largest(1.0) + cut).mul_add(factor, cut);
         power.shortened()
     }
@@ -400,6 +403,8 @@ impl Series {
         if moving(1.0) + self.rest > 0.5 * first {
             return None;
         }
+        // What counts for nothing, beside how far it moves.
+        let least = LEAST * (moving(1.0) / first);
         // k times each term: rₙ·n·log₂ e = r₀·mₙ + Σ mⱼrₙ₋ⱼ.
         let mut slopes = [0.0_f64; ORDER + 1];
         let back = self.count - 1;
@@ -411,7 +416,7 @@ impl Series {
             slopes[n] = (WHOLE[n] * LOG2_E).mul_add(self.terms[n], -sum) / first;
             logarithm.terms[n] = slopes[n] * INVERSES[n];
             logarithm.count = n + 1;
-            small = if n >= back && slopes[n].abs() <= LEAST {
+            small = if n >= back && slopes[n].abs() <= least {
                 small + 1
             } else {
                 0
@@ -420,11 +425,12 @@ impl Series {
                 break;
             }
         }
-        // On a disc where the rest of it stays below half of its first term, its logarithm lies
-        // within 1 of the first's.
+        // On a disc where the others of its terms add up to a share x of its first, no more than
+        // a half, its logarithm lies within −log₂(1 − x) ≤ 2x of the first's.
         let left = RADII.iter().fold(f64::INFINITY, |least, (radius, powers)| {
-            if moving(*radius) <= 0.5 * first {
-                least.at_most(*powers)
+            let share = moving(*radius) / first;
+            if share <= 0.5 {
+                least.at_most(2.0 * share * powers)
             } else {
                 least
             }
@@ -433,7 +439,7 @@ impl Series {
         logarithm.rest = if back == 0 {
             near
         } else {
-            near + left + LEAST * WHOLE[ORDER]
+            near + left + least * WHOLE[ORDER]
         };
         Some(logarithm.shortened())
     }
