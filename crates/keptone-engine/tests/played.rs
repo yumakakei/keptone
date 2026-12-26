@@ -34,9 +34,9 @@ struct Hands<'a> {
 }
 
 impl Player for Hands<'_> {
-    fn event(&mut self) -> Option<Kind> {
+    fn event(&mut self) -> Option<Event> {
         self.asked += 1;
-        self.events.next().map(|&(_, kind)| kind)
+        self.events.next().map(|&(_, kind)| Event::at(0, kind))
     }
 
     fn compiled(&mut self, index: usize) -> Option<CompiledPart> {
@@ -73,10 +73,7 @@ fn listed(
         let within: Vec<Event> = events
             .iter()
             .filter(|(at, _)| (from..to).contains(at))
-            .map(|&(at, kind)| Event {
-                offset: u32::try_from(at - from).expect("a short block"),
-                kind,
-            })
+            .map(|&(at, kind)| Event::at(u32::try_from(at - from).expect("a short block"), kind))
             .collect();
         let (mut left, mut right) = (vec![0.0; size(to - from)], vec![0.0; size(to - from)]);
         engine.render_notes(
@@ -178,15 +175,15 @@ fn what_is_asked_for_acts_after_what_comes_with_the_block() {
         ..Notes::ALL
     };
     let events = [(0, Kind::NoteOff { notes })];
-    let start = Event {
-        offset: 0,
-        kind: Kind::NoteOn {
+    let start = Event::at(
+        0,
+        Kind::NoteOn {
             channel: 0,
             key: Key::new(60).expect("a key"),
             velocity: 100.0,
             id: Some(1),
         },
-    };
+    );
     let mut engine = Engine::new(&Settings::new(), 48_000.0, &[Part::initial(true)]).expect("an engine");
     let mut hands = Hands {
         events: events.iter(),

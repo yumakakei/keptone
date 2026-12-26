@@ -1183,14 +1183,8 @@ fn no_tuning_leaves_the_engine_s() {
     impl Player for Empty {}
     let mut engine = prepared(&[], &[Part::initial(true)]);
     let mut other = engine.clone();
-    let start = Event {
-        offset: 0,
-        kind: on(60),
-    };
-    let none = Event {
-        offset: 5,
-        kind: Kind::Tuning,
-    };
+    let start = Event::at(0, on(60));
+    let none = Event::at(5, Kind::Tuning);
     let [mut given, mut expected] = [[0.0; 400]; 2];
     engine.render_notes(&[start, none], &mut [], &mut [&mut given], &mut Empty);
     other.render_notes(&[start], &mut [], &mut [&mut expected], &mut Empty);

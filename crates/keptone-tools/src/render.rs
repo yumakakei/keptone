@@ -596,27 +596,24 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
         let mut events = Vec::with_capacity(3);
         let at = |sample: u64| u32::try_from(sample - done).unwrap_or(u32::MAX);
         if done == 0 {
-            events.push(Event {
-                offset: 0,
-                kind: Kind::Tuning,
-            });
-            events.push(Event {
-                offset: 0,
-                kind: Kind::NoteOn {
+            events.push(Event::at(0, Kind::Tuning));
+            events.push(Event::at(
+                0,
+                Kind::NoteOn {
                     channel: options.channel,
                     key: options.note,
                     velocity: options.velocity,
                     id: None,
                 },
-            });
+            ));
         }
         if (done..done + length).contains(&release) {
-            events.push(Event {
-                offset: at(release),
-                kind: Kind::NoteOff {
+            events.push(Event::at(
+                at(release),
+                Kind::NoteOff {
                     notes: Notes::on(options.channel, options.note),
                 },
-            });
+            ));
         }
         let span = usize::try_from(length).map_err(|_| Error::Memory)?;
         samples

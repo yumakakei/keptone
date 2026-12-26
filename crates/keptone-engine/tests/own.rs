@@ -13,8 +13,9 @@
 //! part that has the patch, one signal within the bounds of both renders' roundings
 //! ([`common::beside`]). Notes with positions of the four controllers, which add to their
 //! part's (docs/MATH.md §7.1), beside a part whose controllers lie at the sums; and their
-//! volumes (§14), beside their outputs without. The other notes of their part as they
-//! were; and which notes the engine asks for, and when.
+//! volumes (§14), beside their outputs without. Notes that modulations take beyond their part's
+//! numbers while these go along a host's lines (§0.8), beside a part that lies as far beyond. The
+//! other notes of their part as they were; and which notes the engine asks for, and when.
 
 mod common;
 
@@ -27,6 +28,7 @@ use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
 use keptone_math::MinMax;
 use keptone_model::function::{Polyphony, PortamentoMode};
+use keptone_model::id::{Area, Kind as Takes, PartParameter};
 use keptone_model::part::{NoteShift, Part};
 use keptone_model::settings::{self, Settings, Value};
 use keptone_model::voice::{Curve, Value as Parameter, Wave};
@@ -383,6 +385,226 @@ fn a_mono_part_s_keys_sound_with_their_own_patches() {
                 &[part, first, silent, last],
             ),
             (first, &others, &[part, silent, last]),
+            &format!("seed {seed}"),
+        );
+    }
+}
+
+/// What a modulation adds to numbers, by their parameters.
+type Amounts = Vec<(PartParameter, f64)>;
+
+/// What a modulation of a note adds to the numbers of its voice, some to each but FB, and to the LFO's speed and
+/// delay only where the note has an LFO of its own; and no ratio below 0, whose phase the bounds do not tell.
+fn amounts(random: &mut Random, own_lfo: bool) -> Amounts {
+    let mut found = Vec::new();
+    for parameter in PartParameter::all().filter(|parameter| parameter.area() == Area::Voice) {
+        let name = parameter.name();
+        let takes = name != "voice.feedback" && (own_lfo || !matches!(&*name, "voice.lfo.speed" | "voice.lfo.delay"));
+        if let (Takes::Number(most), true) = (parameter.kind(), takes) {
+            let amount = 0.2 * most * (random.unit() - 0.5);
+            found.push((
+                parameter,
+                if name.ends_with(".coarse") {
+                    amount.abs()
+                } else {
+                    amount
+                },
+            ));
+        }
+    }
+    found
+}
+
+/// A part so far from one toward another in the numbers of its voice, with what else the other has, and with amounts
+/// added.
+fn between(from: &Part, to: &Part, share: f64, amounts: &[(PartParameter, f64)]) -> Part {
+    let mut part = to.clone();
+    let numbers = PartParameter::all().filter(|parameter| matches!(parameter.kind(), Takes::Number(_)));
+    for parameter in numbers.filter(|parameter| parameter.area() == Area::Voice) {
+        let [from, to] = [from, to].map(|part| part.value(parameter).expect("a value"));
+        let own = amounts.iter().find(|(of, _)| *of == parameter);
+        let value = (to - from).mul_add(share, from) + own.map_or(0.0, |(_, amount)| *amount);
+        assert!(part.set_value(parameter, value), "{}", parameter.name());
+    }
+    part
+}
+
+/// The two ends of a host's line, whose FB is one, as a part's and as a note's with amounts added.
+fn along(random: &mut Random, own_lfo: bool, mono: bool) -> ([Part; 2], [Amounts; 2]) {
+    let [mut from, mut to]: [Part; 2] = patches(random);
+    to.patch.voice.feedback = from.patch.voice.feedback;
+    for part in [&mut from, &mut to] {
+        // The phase of a note's own LFO starts with it.
+        part.patch.voice.lfo.sync = true;
+        // One that is heard, at a speed that moves.
+        if own_lfo {
+            let voice = &mut part.patch.voice;
+            (voice.lfo.wave, voice.lfo.delay) = (Wave::Triangle, value(0.0));
+            (voice.lfo.pitch_depth, voice.pitch_sensitivity) = (value(40.0), value(5.0));
+        }
+        part.function.portamento_time = value(40.0);
+        part.function.polyphony = if mono { Polyphony::Mono } else { Polyphony::Poly };
+    }
+    if own_lfo {
+        (from.patch.voice.lfo.speed, to.patch.voice.lfo.speed) = (value(50.0), value(95.0));
+    }
+    ([from, to], [0; 2].map(|_| amounts(random, own_lfo)))
+}
+
+/// Two renders of notes along a host's line, which goes from sample 1000 to 3500: of notes with patches of their own
+/// and of a part that has what they have.
+fn assert_alike_along(
+    settings: &[(&str, Value)],
+    (first, events, changes): (&Part, &[(u64, Kind)], Changes<'_>),
+    (start, others): (&Part, &[(u64, Kind)]),
+    parts: [&[&Part]; 2],
+    label: &str,
+) -> bool {
+    let mut engines = [first, start].map(|part| prepared(settings, core::slice::from_ref(part)));
+    let changes = changes(&engines[0]);
+    let none: &[Change] = &[];
+    let mut inputs = [0, 1].map(|n| Input {
+        host: Host::along(3500),
+        events: [events, others][n],
+        changes: [&changes, none][n],
+        parts: parts[n]
+            .iter()
+            .map(|part| CompiledPart::new(part, engines[n].configuration()))
+            .collect(),
+    });
+    let [engine, other] = &mut engines;
+    let played = [parts[1], &[start]].concat();
+    let label = format!("{label}, {settings:?}");
+    assert_one_signal([engine, other], inputs.each_mut(), (0, 6000), (&played, 2), &label)
+}
+
+/// The pedal of the portamento, down from the start.
+const PRESSED: (u64, Kind) = (
+    0,
+    Kind::Portamento {
+        to: To::Channel(0),
+        on: true,
+    },
+);
+
+/// New values of the first part, those of one of its render's parts.
+const fn values(index: usize) -> Kind {
+    Kind::Values { part: 0, index }
+}
+
+#[test]
+fn notes_with_patches_of_their_own_go_along_a_host_s_line_as_their_part_does() {
+    // A note from before the line, and one that starts on the way and glides from it.
+    let mut random = Random(0x0068_6F73_7465_6431);
+    let mut told = 0;
+    for seed in 0..CASES {
+        let own_lfo = seed % 2 == 1;
+        let ([from, to], [amounts, _]) = along(&mut random, own_lfo, false);
+        let settings = [
+            ("lfo.scope", Value::Choice(u8::from(own_lfo))),
+            ("scaling.key", Value::Choice(u8::try_from(seed % 3).expect("a choice"))),
+        ];
+        let own = [0.0, 1.0].map(|share| between(&from, &to, share, &amounts));
+        let events = [
+            PRESSED,
+            (100, on(57, 1)),
+            (1000, values(0)),
+            (1700, off(1)),
+            (2000, on(62, 2)),
+            (4500, off(2)),
+        ];
+        told += u64::from(assert_alike_along(
+            &settings,
+            (&from, &events, &|engine| {
+                let [first, last] = [0, 1].map(|n| Some(patch(engine, &own[n])));
+                vec![
+                    (100, 0, of(1), first),
+                    (1000, 0, of(1), last.clone()),
+                    (2000, 0, of(2), last),
+                ]
+            }),
+            (&own[0], &events),
+            [&[&to], &[&own[1]]],
+            &format!("seed {seed}"),
+        ));
+    }
+    assert!(4 * told >= CASES, "{told}");
+}
+
+#[test]
+fn a_legato_on_a_host_s_line_takes_the_next_key_s_patch_there() {
+    // The next key's numbers lie elsewhere at once, as a whole patch's, and go along the line from there.
+    let mut random = Random(0x0068_6F73_7465_6432);
+    let mut told = 0;
+    for seed in 0..CASES {
+        let own_lfo = seed % 2 == 1;
+        let ([from, to], [first, mut second]) = along(&mut random, own_lfo, true);
+        // The keys transpose alike, so that the part's patch that stands for the second's moves no glide.
+        for ((parameter, amount), (_, before)) in second.iter_mut().zip(&first) {
+            if parameter.name() == "voice.transpose" {
+                *amount = *before;
+            }
+        }
+        let settings = [("lfo.scope", Value::Choice(u8::from(own_lfo)))];
+        let part = |share: f64, amounts| between(&from, &to, share, amounts);
+        let own = [part(0.0, &first), part(1.0, &first), part(1.0, &second)];
+        let there = part(0.4, &second);
+        let events = [
+            PRESSED,
+            (100, on(57, 1)),
+            (1000, values(0)),
+            (2000, on(62, 2)),
+            (4500, Kind::NoteOff { notes: Notes::ALL }),
+        ];
+        let others = [
+            events[0],
+            events[1],
+            events[2],
+            (2000, exchange(1)),
+            (2000, values(2)),
+            events[3],
+            events[4],
+        ];
+        told += u64::from(assert_alike_along(
+            &settings,
+            (&from, &events, &|engine| {
+                let [a, b, c] = [0, 1, 2].map(|n| Some(patch(engine, &own[n])));
+                vec![(100, 0, of(1), a), (1000, 0, of(1), b), (2000, 0, of(2), c)]
+            }),
+            (&own[0], &others),
+            [&[&to], &[&own[1], &there, &own[2]]],
+            &format!("seed {seed}"),
+        ));
+    }
+    assert!(4 * told >= CASES, "{told}");
+}
+
+#[test]
+fn a_note_s_own_speed_and_delay_move_its_own_lfo_from_its_start() {
+    // Without LFO SYNC its phase goes on from the part's, whose speed changes there in the other render.
+    let mut random = Random(0x006F_776E_5F6C_666F);
+    let settings = [("lfo.scope", Value::Choice(1))];
+    for seed in 0..CASES {
+        let [mut part, _]: [Part; 2] = patches(&mut random);
+        let lfo = &mut part.patch.voice.lfo;
+        (lfo.sync, lfo.speed, lfo.delay) = (seed % 2 == 0, value(60.0), value(10.0));
+        (lfo.pitch_depth, part.patch.voice.pitch_sensitivity) = (value(60.0), value(5.0));
+        if part.patch.voice.lfo.wave == Wave::SampleAndHold {
+            part.patch.voice.lfo.wave = Wave::Triangle;
+        }
+        let mut own = part.clone();
+        (own.patch.voice.lfo.speed, own.patch.voice.lfo.delay) = (value(83.5), value(30.0));
+        let events = [(700, on(57, 7)), (4000, off(7))];
+        let others = [(700, exchange(0)), events[0], events[1]];
+        compare(
+            &settings,
+            &part,
+            (
+                &events,
+                &|engine| vec![(700, 0, of(7), Some(patch(engine, &own)))],
+                &[&own],
+            ),
+            (&part, &others, &[&own]),
             &format!("seed {seed}"),
         );
     }

@@ -24,8 +24,8 @@ use keptone_math::eft::two_product;
 use keptone_math::{MinMax, exp2, exp2m1, log2, log2p1, sin2pi};
 use keptone_model::voice::Wave;
 
-use crate::binary64::{count_f64, finite, floor_count, scaled};
-use crate::positions::Way;
+use crate::binary64::{count_f64, finite, floor_count, same, scaled};
+use crate::positions::{Pace, Way};
 use crate::random;
 use crate::steps::{lerp, scale_value};
 use crate::time::Instant;
@@ -209,9 +209,6 @@ impl Stage {
 pub struct Clock {
     /// The engine's sample rate.
     pub sample_rate: f64,
-    /// The samples that SPEED or DELAY takes to a new value in a line (MATH §0.8), none where it
-    /// is there at once.
-    pub glide: f64,
     /// The most whole steps of either that a line is followed through at a time.
     pub steps: u64,
 }
@@ -314,7 +311,7 @@ impl Fade {
     /// depth where that rests at no delay.
     fn new(at: Instant, (stage, passed): (Stage, f64), delay: Way, clock: &Clock) -> Self {
         let lengths = stages(delay.target());
-        let full = lengths.is_none() && delay.end(clock.glide).is_none_or(|end| end <= at);
+        let full = lengths.is_none() && delay.end().is_none_or(|end| end <= at);
         let (wait, rise) = lengths.unwrap_or((0.0, 0.0));
         Self {
             stage: if full { Stage::Full } else { stage },
@@ -331,7 +328,7 @@ impl Fade {
     /// does, or the rise after it once the wait's share reaches 1, or the full depth once the
     /// rise's does, a stage that rounds to no length at all being over at once.
     fn at(&self, at: Instant, clock: &Clock) -> (Stage, f64) {
-        if self.stage != Stage::Full && self.delay.end(clock.glide).is_some_and(|end| at < end) {
+        if self.stage != Stage::Full && self.delay.end().is_some_and(|end| at < end) {
             self.along(at, clock)
         } else {
             self.rested(clock).resting(at)
@@ -340,7 +337,7 @@ impl Fade {
 
     /// It from where its DELAY comes to rest on, itself where that has.
     fn rested(&self, clock: &Clock) -> Self {
-        match self.delay.end(clock.glide) {
+        match self.delay.end() {
             Some(end) if self.stage != Stage::Full && end > self.start => {
                 let resting = Way::still(self.delay.target());
                 Self::new(end, self.along(end, clock), resting, clock)
@@ -373,7 +370,7 @@ impl Fade {
     fn along(&self, at: Instant, clock: &Clock) -> (Stage, f64) {
         let samples = at.samples_since(self.start).at_least(0.0);
         let (mut stage, mut passed) = (self.stage, self.passed);
-        let line = self.delay.course(self.start, clock.glide, 0.0);
+        let line = self.delay.course(self.start, 0.0);
         follow(line, samples, clock.steps, |cell| {
             let (mut part, mut left) = (cell.part, cell.samples);
             while stage != Stage::Full {
@@ -538,7 +535,7 @@ impl Phase {
     /// ([`Phase::along`]). Where the step reaches 2⁵³ turns, the phase stands still, binary64
     /// holding no fraction of a turn there, and so do its wraps.
     fn at(&self, at: Instant, clock: &Clock) -> (f64, u64) {
-        match self.speed.end(clock.glide) {
+        match self.speed.end() {
             Some(end) if end > self.start => {
                 let there = self.along(if at < end { at } else { end }, clock);
                 if at <= end {
@@ -566,7 +563,7 @@ impl Phase {
     fn along(&self, at: Instant, clock: &Clock) -> (f64, u64) {
         let samples = at.samples_since(self.start).at_least(0.0);
         let (mut turns, mut draws) = (self.turns, self.draws);
-        let line = self.speed.course(self.start, clock.glide, 0.0);
+        let line = self.speed.course(self.start, 0.0);
         follow(line, samples, clock.steps, |cell| {
             let (low, high) = (frequency(cell.whole), frequency(cell.whole + 1.0));
             let octaves = log2(high / low);
@@ -598,6 +595,15 @@ impl Phase {
             (0.0, whole, carry + 1.0)
         }
     }
+}
+
+/// The way of a number from an instant on, to a new value.
+fn turned(mut way: Way, at: Instant, to: f64, pace: Pace) -> Way {
+    if pace.samples <= 0.0 {
+        return Way::still(to);
+    }
+    way.turn(at, to, pace);
+    way
 }
 
 /// An LFO (MATH §6): its phase, the values that it draws, and its delay's fade.
@@ -666,24 +672,31 @@ impl Lfo {
     }
 
     /// The LFO of a voice under `lfo.scope = voice` from the key-on of the
-    /// part's m-th note (MATH §6.5): its delay starting there; with LFO SYNC
-    /// its phase starting at 0 there, at the speed that the part has or goes to, and without it
-    /// the part's phase, which no key-on resets, the same law from the same start; and its
-    /// sample-and-hold values from the note's own
-    /// stream from the part's voices', its c-th value since the key-on, from 0,
-    /// of index c + 1 (MATH §6.3).
+    /// part's m-th note (MATH §6.5), at the note's own speed and DELAY, which may be others than its
+    /// part's: its delay starting there; with LFO SYNC its phase starting at 0 there, and without it
+    /// going on from the part's, which no key-on resets, where the note has the part's speed by the
+    /// same law from the same start; along with the part's speed and DELAY where these go along a
+    /// host's lines, and without LFO SYNC along with the speed on any (§0.8); and its
+    /// sample-and-hold values from the note's own stream from the part's voices', its c-th value
+    /// since the key-on, from 0, of index c + 1 (§6.3).
     #[must_use]
-    pub fn of_voice(part: &Self, at: Instant, sync: bool, delay: f64, stream: u64, note: u64) -> Self {
+    pub fn of_voice(part: &Self, at: Instant, sync: bool, (speed, delay): (f64, f64), stream: u64, note: u64) -> Self {
         let clock = part.clock;
+        let shared = &part.phase.speed;
         let (phase, base) = if sync {
-            let speed = Way::still(part.phase.speed.target());
-            (Phase::new(at, (0.0, 0), speed, &clock), 0)
+            (Phase::new(at, (0.0, 0), shared.joined().ending(speed), &clock), 0)
         } else {
-            (part.phase, 0_u64.wrapping_sub(part.draws(at)))
+            let phase = if same(speed, shared.target()) {
+                part.phase
+            } else {
+                Phase::new(at, part.phase.at(at, &clock), shared.ending(speed), &clock)
+            };
+            (phase, 0_u64.wrapping_sub(part.draws(at)))
         };
+        let own = part.fade.delay.joined().ending(delay);
         Self {
             phase,
-            fade: Fade::new(at, (Stage::Waiting, 0.0), Way::still(delay), &clock),
+            fade: Fade::new(at, (Stage::Waiting, 0.0), own, &clock),
             seed: random::Streams::note(stream, note),
             base,
             clock,
@@ -692,28 +705,33 @@ impl Lfo {
 
     /// Another speed from an instant on, to which it goes in a line, or which it has at once: the
     /// phase goes on without a jump (MATH §0.8, §6.1).
-    pub fn set_speed(&mut self, at: Instant, speed: f64, glides: bool) {
+    pub fn set_speed(&mut self, at: Instant, speed: f64, pace: Pace) {
         let there = self.phase.at(at, &self.clock);
-        let way = self.turned(self.phase.speed, at, speed, glides);
+        let way = turned(self.phase.speed, at, speed, pace);
         self.phase = Phase::new(at, there, way, &self.clock);
     }
 
     /// Another DELAY from an instant on, to which it goes in a line, or which it has at once (MATH
     /// §0.8, §6.5): the share of its stage that has passed goes on at the length that the stage
     /// has at each instant. At a DELAY of 0 or below the delay is over.
-    pub fn set_delay(&mut self, at: Instant, delay: f64, glides: bool) {
+    pub fn set_delay(&mut self, at: Instant, delay: f64, pace: Pace) {
         let there = self.fade.at(at, &self.clock);
-        let way = self.turned(self.fade.delay, at, delay, glides);
+        let way = turned(self.fade.delay, at, delay, pace);
         self.fade = Fade::new(at, there, way, &self.clock);
     }
 
-    /// The way of one of its numbers from an instant on, to a new value.
-    fn turned(&self, mut way: Way, at: Instant, to: f64, glides: bool) -> Way {
-        if glides {
-            way.turn(at, to, self.clock.glide);
-            way
-        } else {
-            Way::still(to)
+    /// What a whole patch gives it at an instant: a speed and a DELAY that are there at once, what was
+    /// on its way to a value with it; or, of a voice's own, that go along with its part's where these
+    /// go along a host's line (MATH §0.8).
+    pub fn take(&mut self, at: Instant, part: Option<&Self>, (speed, delay): (f64, f64)) {
+        let way =
+            |of: fn(&Self) -> Way, to: f64| part.map_or_else(|| Way::still(to), |part| of(part).joined().ending(to));
+        let (speed, delay) = (way(|lfo| lfo.phase.speed, speed), way(|lfo| lfo.fade.delay, delay));
+        if self.phase.speed != speed {
+            self.phase = Phase::new(at, self.phase.at(at, &self.clock), speed, &self.clock);
+        }
+        if self.fade.delay != delay {
+            self.fade = Fade::new(at, self.fade.at(at, &self.clock), delay, &self.clock);
         }
     }
 
@@ -722,7 +740,7 @@ impl Lfo {
     pub fn settle(&mut self, at: Instant) {
         // Up to there, or to where one comes to rest on the way from where it starts.
         let over = |way: &Way, start: Instant| {
-            let end = way.end(self.clock.glide)?;
+            let end = way.end()?;
             Some(if end > at {
                 (at, *way)
             } else {
@@ -742,7 +760,7 @@ impl Lfo {
     #[must_use]
     pub fn passed(&self, at: Instant) -> u64 {
         let steps = |way: &Way, start: Instant| {
-            let (_, slope) = way.course(start, self.clock.glide, 0.0);
+            let (_, slope) = way.course(start, 0.0);
             floor_count((slope * at.samples_since(start)).abs())
         };
         steps(&self.phase.speed, self.phase.start).saturating_add(steps(&self.fade.delay, self.fade.start))
@@ -750,18 +768,18 @@ impl Lfo {
 
     /// The instants at which its speed and its DELAY come to rest, of those that are on their way.
     pub(crate) fn ends(&self) -> [Option<Instant>; 2] {
-        [&self.phase.speed, &self.fade.delay].map(|way| way.end(self.clock.glide))
+        [&self.phase.speed, &self.fade.delay].map(Way::end)
     }
 
     /// Its speed at an instant and the slope of that a sample, on the side of its end on which a
     /// place so many samples later lies.
     pub(crate) fn speed(&self, at: Instant, middle: f64) -> (f64, f64) {
-        self.phase.speed.course(at, self.clock.glide, middle)
+        self.phase.speed.course(at, middle)
     }
 
     /// The same of its DELAY.
     pub(crate) fn delay(&self, at: Instant, middle: f64) -> (f64, f64) {
-        self.fade.delay.course(at, self.clock.glide, middle)
+        self.fade.delay.course(at, middle)
     }
 
     /// The stage of its delay at an instant and the share of it that has passed.

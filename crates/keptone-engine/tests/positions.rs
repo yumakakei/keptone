@@ -13,7 +13,7 @@
 
 use keptone_engine::compile::{CompiledController, CompiledFunction};
 use keptone_engine::control::Limited;
-use keptone_engine::positions::{Depths, Hands, Way, Ways};
+use keptone_engine::positions::{Depths, Hands, Pace, Way, Ways};
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
 
@@ -37,7 +37,6 @@ fn function(controllers: [CompiledController; 4], bend_range: f64, bend_step: f6
 /// The ways of a scenario: its part's four, its note's four, the bend's and the per-note pitch's.
 struct Scenario {
     function: CompiledFunction,
-    length: f64,
     ways: [Way; 10],
 }
 
@@ -54,15 +53,19 @@ impl Scenario {
                 per_note: &self.ways[9],
                 moving: true,
             },
-            length: self.length,
         })
     }
+}
+
+/// A line over so many samples.
+const fn over(samples: f64) -> Pace {
+    Pace { samples, hosted: false }
 }
 
 /// A way from a value to another from a sample on, over so many samples.
 fn way(start: u64, from: f64, to: f64, length: f64) -> Way {
     let mut way = Way::still(from);
-    way.turn(Instant::at(start), to, length);
+    way.turn(Instant::at(start), to, over(length));
     way
 }
 
@@ -110,7 +113,6 @@ fn what_the_controllers_give_on_their_way_lies_within_its_bounds() {
             let length = x[18];
             scenario = Some(Scenario {
                 function: function(controllers, x[16], x[17]),
-                length,
                 ways: core::array::from_fn(|k| {
                     let at = 19 + 3 * k;
                     way(count(x[at]), x[at + 1], x[at + 2], length)
@@ -146,22 +148,43 @@ fn what_the_controllers_give_on_their_way_lies_within_its_bounds() {
 fn a_way_turns_from_where_it_is() {
     let at = |sample| Instant::at(sample);
     let mut way = Way::still(0.25);
-    assert_eq!((way.end(8.0), way.target()), (None, 0.25));
-    way.turn(at(100), 1.25, 8.0);
-    assert_eq!(way.at(at(102), 8.0), 0.5);
-    assert_eq!(way.at(Instant::new(103, 0.5).expect("an instant"), 8.0), 0.6875);
-    assert_eq!((way.end(8.0), way.target()), (Some(at(108)), 1.25));
+    assert_eq!((way.end(), way.target()), (None, 0.25));
+    way.turn(at(100), 1.25, over(8.0));
+    assert_eq!(way.at(at(102)), 0.5);
+    assert_eq!(way.at(Instant::new(103, 0.5).expect("an instant")), 0.6875);
+    assert_eq!((way.end(), way.target()), (Some(at(108)), 1.25));
     // To where it goes already it goes on.
-    way.turn(at(104), 1.25, 8.0);
-    assert_eq!((way.at(at(106), 8.0), way.end(8.0)), (1.0, Some(at(108))));
-    // To another value it turns, over a whole way's length.
-    way.turn(at(106), 0.0, 8.0);
-    assert_eq!((way.at(at(106), 8.0), way.at(at(110), 8.0)), (1.0, 0.5));
-    assert_eq!((way.end(8.0), way.at(at(500), 8.0)), (Some(at(114)), 0.0));
+    way.turn(at(104), 1.25, over(100.0));
+    assert_eq!((way.at(at(106)), way.end()), (1.0, Some(at(108))));
+    // To another value it turns, over a length of its own.
+    way.turn(at(106), 0.0, over(16.0));
+    assert_eq!((way.at(at(106)), way.at(at(110))), (1.0, 0.75));
+    assert_eq!((way.end(), way.at(at(500))), (Some(at(122)), 0.0));
     // Over no length it is there at once.
     let mut sudden = Way::still(0.0);
-    sudden.turn(at(7), 0.5, 0.0);
-    assert_eq!((sudden.at(at(7), 0.0), sudden.end(0.0)), (0.5, None));
+    sudden.turn(at(7), 0.5, Pace::AT_ONCE);
+    assert_eq!((sudden.at(at(7)), sudden.end()), (0.5, None));
+}
+
+/// A host's line is every note's: one that starts on the way takes it from there on, moved by how far
+/// its own value lies from the part's, and of any other line the value to which that goes.
+#[test]
+fn a_note_joins_a_host_s_line_alone() {
+    let at = |sample| Instant::at(sample);
+    let mut way = Way::still(1.0);
+    way.turn(at(0), 3.0, over(8.0));
+    assert_eq!(way.joined(), Way::still(3.0));
+    way.turn(at(4), 6.0, Pace::hosted(16.0));
+    assert_eq!(way.joined(), way);
+    let own = way.ending(6.5);
+    assert_eq!([4, 12, 20, 21].map(|n| way.at(at(n))), [2.0, 4.0, 6.0, 6.0]);
+    assert_eq!([4, 12, 20, 21].map(|n| own.at(at(n))), [2.5, 4.5, 6.5, 6.5]);
+    // What is no number of samples has the line there at once.
+    for none in [0.0, -1.0, f64::NAN, f64::NEG_INFINITY] {
+        let mut way = Way::still(1.0);
+        way.turn(at(0), 3.0, Pace::hosted(none));
+        assert_eq!((way.at(at(0)), way.end()), (3.0, None), "{none}");
+    }
 }
 
 #[test]
@@ -194,7 +217,6 @@ fn positions_that_rest_give_what_the_controllers_do() {
     let hands = Hands {
         function: &function,
         ways,
-        length: 96.0,
     };
     assert_eq!(hands.at(Instant::at(5)), (expected, 0.0));
 }

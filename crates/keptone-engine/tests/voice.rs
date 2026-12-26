@@ -31,10 +31,11 @@ use keptone_engine::eg::envelope::{Envelope, Stage};
 use keptone_engine::eg::{END, rate, speed};
 use keptone_engine::level::{distance, envelope as envelope_level, gain, keyboard_scaling, offset, total};
 use keptone_engine::lfo::{Clock, Lfo};
+use keptone_engine::numbers::Paths;
 use keptone_engine::peg;
 use keptone_engine::pitch::{TwelveTet, detune, transposed_key};
 use keptone_engine::portamento::Portamento;
-use keptone_engine::positions::{Depths, Way, Ways};
+use keptone_engine::positions::{Depths, Pace, Way, Ways};
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::{Instant, Quantum};
 use keptone_engine::tuning::Tuning;
@@ -55,7 +56,6 @@ const RATE: f64 = 48_000.0;
 /// What an engine at that rate says of its LFOs at the defaults.
 const CLOCK: Clock = Clock {
     sample_rate: RATE,
-    glide: 480.0,
     steps: 1 << 20,
 };
 
@@ -94,6 +94,9 @@ fn fraction(step: f64, samples: u64) -> f64 {
     let part = (high - high.floor()) + low;
     part - part.floor()
 }
+
+/// No number of a part's that goes along a host's line.
+static RESTING: Paths = Paths::NONE;
 
 /// Gains of 1 that hold still.
 const STILL: Gains<'static> = Gains {
@@ -198,6 +201,7 @@ impl Rig {
             master_tune: self.master_tune,
             streams: self.streams,
             slopes: None,
+            hosted: &RESTING,
         }
     }
 
@@ -1204,8 +1208,8 @@ fn a_change_moves_the_switches_and_the_voice_s_own_lfo() {
         ..rigs[0].context()
     };
     voice.change(change, &rigs[0].context(), &new);
-    own.set_speed(change, rigs[1].patch.lfo.speed, false);
-    own.set_delay(change, rigs[1].patch.lfo.delay, false);
+    own.set_speed(change, rigs[1].patch.lfo.speed, Pace::AT_ONCE);
+    own.set_delay(change, rigs[1].patch.lfo.delay, Pace::AT_ONCE);
     modulation_follows(&rigs[1], &mut voice, 3001, 9000, |at| {
         (own.fade(at), own.wave(at, Wave::Triangle))
     });

@@ -13,7 +13,7 @@
 
 use keptone_engine::compile::{CompiledController, CompiledFunction};
 use keptone_engine::control;
-use keptone_engine::positions::{Depths, Hands, Way, Ways};
+use keptone_engine::positions::{Depths, Hands, Pace, Way, Ways};
 use keptone_engine::time::Instant;
 
 use super::Random;
@@ -35,6 +35,11 @@ pub struct Hand {
     pub volume: Way,
     /// The length of a way in samples.
     pub length: f64,
+}
+
+/// A line over so many samples.
+const fn over(samples: f64) -> Pace {
+    Pace { samples, hosted: false }
 }
 
 impl Hand {
@@ -68,7 +73,7 @@ impl Hand {
         };
         let mut way = |low: f64, high: f64| {
             let mut way = Way::still(Self::value(random, low, high));
-            way.turn(Instant::at(0), Self::value(random, low, high), length);
+            way.turn(Instant::at(0), Self::value(random, low, high), over(length));
             way
         };
         Self {
@@ -107,13 +112,13 @@ impl Hand {
 
     /// An event at a sample that gives one of them another value.
     pub fn touch(&mut self, random: &mut Random, at: Instant) {
-        let length = self.length;
+        let pace = over(self.length);
         match random.index(11) {
-            place @ 0..=3 => self.part[place].turn(at, Self::value(random, 0.0, 1.0), length),
-            place @ 4..=7 => self.own[place - 4].turn(at, Self::value(random, 0.0, 1.0), length),
-            8 => self.bend.turn(at, Self::value(random, -1.0, 1.0), length),
-            9 => self.volume.turn(at, Self::value(random, 0.0, 1.3), length),
-            _ => self.per_note.turn(at, Self::value(random, -3.0, 3.0), length),
+            j @ 0..=3 => self.part[j].turn(at, Self::value(random, 0.0, 1.0), pace),
+            j @ 4..=7 => self.own[j - 4].turn(at, Self::value(random, 0.0, 1.0), pace),
+            8 => self.bend.turn(at, Self::value(random, -1.0, 1.0), pace),
+            9 => self.volume.turn(at, Self::value(random, 0.0, 1.3), pace),
+            _ => self.per_note.turn(at, Self::value(random, -3.0, 3.0), pace),
         }
     }
 
@@ -133,7 +138,6 @@ impl Hand {
         Hands {
             function: &self.function,
             ways: self.ways(),
-            length: self.length,
         }
     }
 

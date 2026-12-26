@@ -46,9 +46,10 @@ use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusa
 use crate::control;
 use crate::graph::evaluation::copied;
 use crate::lfo::{Clock, Lfo};
+use crate::numbers::{self, Paths};
 use crate::pitch::transposed_key;
-use crate::portamento::{Glide, Glissando, Portamento, Unit};
-use crate::positions::{Depths, Way, Ways, movement, resting};
+use crate::portamento::{self, Glide, Glissando, Portamento, Unit};
+use crate::positions::{Depths, Pace, Way, Ways, resting};
 use crate::random::Streams;
 use crate::time::{Instant, Quantum};
 use crate::tuning::{Place, Tuning};
@@ -264,8 +265,8 @@ pub enum Kind {
     },
     /// New values of a part's parameters (MATH §0.8): a compiled part, found and exchanged with
     /// the part's own as [`Kind::Patch`] has it, but each number in it that differs from the
-    /// part's reaches the notes that sound in a straight line over `control.glide_s`, and the
-    /// rest at the event's instant.
+    /// part's reaches the notes that sound in a straight line, or every note along a host's
+    /// ([`Event::over`]), and the rest at the event's instant.
     Values {
         /// The part.
         part: usize,
@@ -313,6 +314,22 @@ pub struct Event {
     pub offset: u32,
     /// What it does.
     pub kind: Kind,
+    /// Over how many samples the numbers that it gives new values go to them, where a host draws
+    /// the lines (§0.8); where it says nothing, over `control.glide_s`, and the output's gain over
+    /// `param.level_glide_s`.
+    pub over: Option<f64>,
+}
+
+impl Event {
+    /// One at a sample, whose new values come at once from whoever gives them.
+    #[must_use]
+    pub const fn at(offset: u32, kind: Kind) -> Self {
+        Self {
+            offset,
+            kind,
+            over: None,
+        }
+    }
 }
 
 /// The notes that an event names (MATH §13.2): those of a channel, of a key and of an
@@ -392,6 +409,14 @@ impl Own<'_> {
         volume: 1.0,
         patch: None,
     };
+
+    /// What the note takes of its part, with its own patch where it has one.
+    fn of<'c>(&'c self, part: &Context<'c>) -> Context<'c> {
+        Context {
+            patch: self.patch.unwrap_or(part.patch),
+            ..*part
+        }
+    }
 }
 
 /// Whoever gives the engine its events, as the engine calls it while it renders
@@ -400,11 +425,11 @@ impl Own<'_> {
 /// the note at the sample of its start, or while a mono part held its key in silence, is
 /// there from the voice's start (MATH §0.3).
 pub trait Player {
-    /// The next of the events that act at the first sample of the block, none once each has
-    /// been given. The engine asks for the first as the block begins and for each of the
-    /// others once the one before it has acted, so that whoever has them can make them as it
-    /// goes, however many there are, and keeps no list of them.
-    fn event(&mut self) -> Option<Kind> {
+    /// The next of the events that act at the first sample of the block, whatever their offsets,
+    /// none once each has been given. The engine asks for the first as the block begins and for
+    /// each of the others once the one before it has acted, so that whoever has them can make
+    /// them as it goes, however many there are, and keeps no list of them.
+    fn event(&mut self) -> Option<Event> {
         None
     }
 
@@ -583,8 +608,8 @@ impl Kept {
     }
 
     /// Looks where the last of its ways comes to rest after an instant.
-    fn look(&mut self, function: &CompiledFunction, length: f64, at: Instant) {
-        self.moving = resting(function, (&self.positions, Some(&self.per_note)), length, at);
+    fn look(&mut self, function: &CompiledFunction, at: Instant) {
+        self.moving = resting(function, (&self.positions, Some(&self.per_note)), at);
     }
 
     /// Takes the patch that a note has of its own, or none, the part's then being the one
@@ -698,7 +723,7 @@ impl Slot {
     fn change(
         &mut self,
         at: Instant,
-        (patch, whole): (Option<&CompiledPatch>, bool),
+        (patch, pace): (Option<&CompiledPatch>, Option<Pace>),
         old: &Context<'_>,
         (new, controls): (&Context<'_>, &Controls),
     ) {
@@ -706,10 +731,9 @@ impl Slot {
         let depths = kept.summed(controls);
         let given = kept.given(patch.unwrap_or(new.patch), depths, new);
         let before = kept.context(old);
-        if whole {
-            voice.change(at, &before, &given);
-        } else {
-            voice.turn(at, &before, &given);
+        match pace {
+            Some(pace) => voice.turn(at, &before, &given, pace),
+            None => voice.change(at, &before, &given),
         }
         kept.take(patch);
         kept.depths = depths;
@@ -717,15 +741,20 @@ impl Slot {
 
     /// Changes what its part gives its voice at an instant, from `old` to `new`, its note's
     /// own patch staying where it plays one: a whole patch or new values, likewise.
-    fn follow(&mut self, at: Instant, old: &Context<'_>, (new, whole): (&Context<'_>, bool), controls: &Controls) {
+    fn follow(
+        &mut self,
+        at: Instant,
+        old: &Context<'_>,
+        (new, pace): (&Context<'_>, Option<Pace>),
+        controls: &Controls,
+    ) {
         let Self { voice, kept, .. } = self;
         let depths = kept.summed(controls);
         let patch = if kept.plays { &kept.patch } else { new.patch };
         let (before, after) = (kept.context(old), kept.given(patch, depths, new));
-        if whole {
-            voice.change(at, &before, &after);
-        } else {
-            voice.turn(at, &before, &after);
+        match pace {
+            Some(pace) => voice.turn(at, &before, &after, pace),
+            None => voice.change(at, &before, &after),
         }
         kept.depths = depths;
     }
@@ -791,6 +820,8 @@ impl Slot {
 struct Controls {
     /// The part as the engine takes it.
     compiled: CompiledPart,
+    /// Its numbers that go along a host's lines, which every note follows (MATH §0.8).
+    hosted: Paths,
     /// Its LFO (MATH §6.5).
     lfo: Lfo,
     /// Its random streams (MATH §6.3).
@@ -825,7 +856,6 @@ struct Controls {
 fn part_lfo(compiled: &CompiledPart, streams: Streams, configuration: &Configuration) -> Lfo {
     let clock = Clock {
         sample_rate: configuration.sample_rate,
-        glide: movement(configuration),
         steps: configuration.max_panels,
     };
     let lfo = &compiled.patch.lfo;
@@ -835,11 +865,12 @@ fn part_lfo(compiled: &CompiledPart, streams: Streams, configuration: &Configura
 impl Controls {
     /// Those of a part whose engine is prepared or reset, from the engine's first
     /// sample on: its LFO at phase 0, every controller, the bend and the pedals at
-    /// rest, and no note played yet.
-    fn new(compiled: CompiledPart, streams: Streams, configuration: &Configuration) -> Self {
+    /// rest, and no note played yet, or no memory for them.
+    fn new(compiled: CompiledPart, streams: Streams, configuration: &Configuration) -> Option<Self> {
         let lfo = part_lfo(&compiled, streams, configuration);
         let mut controls = Self {
             lfo,
+            hosted: Paths::new(compiled.patch.operators.len())?,
             compiled,
             streams,
             positions: [Way::still(0.0); 4],
@@ -856,13 +887,14 @@ impl Controls {
             previous: None,
         };
         controls.settle();
-        controls
+        Some(controls)
     }
 
     /// Takes them back to [`Controls::new`]'s, the compiled part as it is.
     fn reset(&mut self, configuration: &Configuration) {
         let Self {
             compiled,
+            hosted,
             lfo,
             streams,
             positions,
@@ -879,6 +911,7 @@ impl Controls {
             depths: _,
             bend: _,
         } = self;
+        hosted.clear();
         *lfo = part_lfo(compiled, *streams, configuration);
         *positions = [Way::still(0.0); 4];
         *position = Way::still(0.0);
@@ -891,19 +924,6 @@ impl Controls {
         *foot = false;
         *previous = None;
         self.settle();
-    }
-
-    /// A key after a patch's transposition and the part's note shift, in the tuning (MATH
-    /// §2.1), as its voices take it.
-    fn place<'t>(&self, key: f64, transpose: f64, configuration: &Configuration, tuning: &'t Tuning) -> Place<'t> {
-        let key = transposed_key(
-            key,
-            transpose,
-            self.compiled.note_shift,
-            configuration.transpose_octave,
-            tuning.period(),
-        );
-        Place::new(key, tuning)
     }
 
     /// What its voices take from it.
@@ -924,6 +944,7 @@ impl Controls {
             },
             master_tune: shared.master_tune,
             slopes: None,
+            hosted: &self.hosted,
             streams: self.streams,
             gains: Gains {
                 output: &shared.gain,
@@ -943,32 +964,34 @@ impl Controls {
     }
 
     /// Moves a controller to a position from an instant on (MATH §7.1).
-    fn move_to(&mut self, controller: Controller, position: f64, at: Instant, length: f64) {
+    fn move_to(&mut self, controller: Controller, position: f64, (at, pace): (Instant, Pace)) {
         if let Some(way) = self.positions.get_mut(controller.index()) {
-            way.turn(at, position, length);
+            way.turn(at, position, pace);
             self.settle();
-            self.look(length, at);
+            self.look(at);
         }
     }
 
     /// Moves the bend to a position from an instant on.
-    fn bend_to(&mut self, position: f64, at: Instant, length: f64) {
-        self.position.turn(at, position, length);
+    fn bend_to(&mut self, position: f64, (at, pace): (Instant, Pace)) {
+        self.position.turn(at, position, pace);
         self.settle();
-        self.look(length, at);
+        self.look(at);
     }
 
     /// Looks where the last of its ways comes to rest after an instant.
-    fn look(&mut self, length: f64, at: Instant) {
+    fn look(&mut self, at: Instant) {
         let function = &self.compiled.patch.function;
         let bends = function.bend_range != 0.0 || function.bend_step != 0.0;
         let bend = bends.then_some(&self.position);
-        self.moving = resting(function, (&self.positions, bend), length, at);
+        self.moving = resting(function, (&self.positions, bend), at);
     }
 
-    /// Lets go of its ways where the last has come to rest by an instant.
+    /// Lets go of its ways where the last has come to rest by an instant, and of the host's lines
+    /// that have.
     fn rest(&mut self, at: Instant) {
         self.moving = self.moving.filter(|&end| end > at);
+        self.hosted.rest(at);
     }
 }
 
@@ -1060,69 +1083,124 @@ fn nearest(key: f64) -> u8 {
     u8::try_from(floor_count((key + 0.5).clamp(0.0, 127.0))).unwrap_or(0)
 }
 
-/// The glide of a part's portamento at an instant from so many keys from a note's key (MATH
-/// §7.3): with glissando of the tuning's keys; otherwise of 12-TET's scale, twelve to an
-/// octave (§2.6), in octaves, under `tuning.modulation = pitch`, and of the tuning's under
-/// `keys`; at
-/// the speed of the function data's TIME, and none at TIME 0 or below.
-fn glide(function: &CompiledFunction, configuration: &Configuration, at: Instant, keys: f64) -> Portamento {
-    let Some(speed) = function.portamento_speed else {
-        return Portamento::Still;
-    };
-    let rate = configuration.sample_rate;
-    if function.glissando {
-        return Portamento::Glissando(Glissando::new(at, keys, speed, rate));
+/// Where a note's pitch goes, and how: what it takes of its numbers as they are at an instant,
+/// where some may be on their way (MATH §0.8).
+#[derive(Debug, Clone, Copy)]
+struct Toward {
+    /// Its TRANSPOSE.
+    transpose: f64,
+    /// Its part's note shift.
+    note_shift: f64,
+    /// The speed of its portamento, none at a TIME of 0 or below (§7.3).
+    speed: Option<f64>,
+    /// Whether that is a glissando.
+    glissando: bool,
+}
+
+impl Toward {
+    /// That of a voice, by what it takes of its part where it has come to ([`Voice::there`]).
+    const fn of(context: &Context<'_>) -> Self {
+        let CompiledPatch {
+            transpose, function, ..
+        } = context.patch;
+        Self {
+            transpose: *transpose,
+            note_shift: context.note_shift,
+            speed: function.portamento_speed,
+            glissando: function.glissando,
+        }
     }
-    Portamento::Glide(match configuration.modulation {
-        Modulation::Pitch => Glide::new(at, keys / 12.0, speed, Unit::Octaves, rate),
-        Modulation::Keys => Glide::new(at, keys, speed, Unit::Keys, rate),
-    })
-}
 
-/// How far a glide of a part's portamento ([`glide`]) has to go from one key to another, in
-/// the tuning's keys with glissando and under `tuning.modulation = keys`, and otherwise in
-/// those of 12-TET's scale at the two keys' pitches.
-fn apart(function: &CompiledFunction, configuration: &Configuration, from: Place<'_>, to: Place<'_>) -> f64 {
-    finite(if function.glissando || configuration.modulation == Modulation::Keys {
-        from.key() - to.key()
-    } else {
-        from.measured() - to.measured()
-    })
-}
+    /// That of a note that starts at an instant, by what its part gives it, whose numbers that go
+    /// along a host's lines it has as they are there.
+    fn starting(context: &Context<'_>, at: Instant) -> Self {
+        let there = |own, to| context.hosted.there((context.patch.operators.len(), own), to, at);
+        Self {
+            transpose: there(numbers::voice::TRANSPOSE, context.patch.transpose),
+            note_shift: there(numbers::voice::NOTE_SHIFT, context.note_shift),
+            speed: portamento::speed(there(
+                numbers::voice::PORTAMENTO_TIME,
+                context.patch.function.portamento_time,
+            )),
+            glissando: context.patch.function.glissando,
+        }
+    }
 
-/// The glide with which a voice's pitch goes on at an instant from where its
-/// portamento has left it toward another target, a key after transposition
-/// (MATH §7.3): a glissando keeps its progress, its glide and its key heard
-/// moved by the change of target; otherwise the glide starts from the pitch
-/// there, the key heard where a glissando was turned off, as `glide` gives it.
-/// None at TIME 0 or below, nor for a voice that has had no note.
-fn moved(
-    function: &CompiledFunction,
-    configuration: &Configuration,
-    at: Instant,
-    voice: &Voice,
-    context: &Context<'_>,
-    to: Place<'_>,
-) -> Portamento {
-    let place = Place::new(voice.transposed(), context.tuning);
-    match voice.portamento(at, context) {
-        Some(_) if function.portamento_speed.is_none() => Portamento::Still,
-        None => Portamento::Still,
-        Some(Portamento::Glissando(mut glissando)) if function.glissando => {
-            glissando.retarget(at, finite(place.key() - to.key()), place);
-            Portamento::Glissando(glissando)
+    /// A key after transposition, in the tuning (MATH §2.1).
+    fn place<'t>(&self, key: f64, configuration: &Configuration, tuning: &'t Tuning) -> Place<'t> {
+        let key = transposed_key(
+            key,
+            self.transpose,
+            self.note_shift,
+            configuration.transpose_octave,
+            tuning.period(),
+        );
+        Place::new(key, tuning)
+    }
+
+    /// The glide of its portamento at an instant from so many keys from its key (MATH
+    /// §7.3): with glissando of the tuning's keys; otherwise of 12-TET's scale, twelve to an
+    /// octave (§2.6), in octaves, under `tuning.modulation = pitch`, and of the tuning's under
+    /// `keys`; at the speed of its TIME, and none at TIME 0 or below.
+    fn glide(&self, configuration: &Configuration, at: Instant, keys: f64) -> Portamento {
+        let Some(speed) = self.speed else {
+            return Portamento::Still;
+        };
+        let rate = configuration.sample_rate;
+        if self.glissando {
+            return Portamento::Glissando(Glissando::new(at, keys, speed, rate));
         }
-        Some(portamento) if function.glissando => {
-            let from = finite(place.key() + portamento.reached(at, place));
-            glide(function, configuration, at, finite(from - to.key()))
+        Portamento::Glide(match configuration.modulation {
+            Modulation::Pitch => Glide::new(at, keys / 12.0, speed, Unit::Octaves, rate),
+            Modulation::Keys => Glide::new(at, keys, speed, Unit::Keys, rate),
+        })
+    }
+
+    /// How far such a glide has to go from one key to another, in the tuning's keys with
+    /// glissando and under `tuning.modulation = keys`, and otherwise in those of 12-TET's scale at
+    /// the two keys' pitches.
+    fn apart(&self, configuration: &Configuration, from: Place<'_>, to: Place<'_>) -> f64 {
+        finite(if self.glissando || configuration.modulation == Modulation::Keys {
+            from.key() - to.key()
+        } else {
+            from.measured() - to.measured()
+        })
+    }
+
+    /// The glide with which a voice's pitch goes on at an instant from where its
+    /// portamento has left it toward another target, a key after transposition
+    /// (MATH §7.3): a glissando keeps its progress, its glide and its key heard
+    /// moved by the change of target; otherwise the glide starts from the pitch
+    /// there, the key heard where a glissando was turned off, as [`Toward::glide`] gives it.
+    /// None at TIME 0 or below, nor for a voice that has had no note.
+    fn moved(
+        &self,
+        configuration: &Configuration,
+        at: Instant,
+        voice: &Voice,
+        context: &Context<'_>,
+        to: Place<'_>,
+    ) -> Portamento {
+        let place = Place::new(voice.transposed(), context.tuning);
+        match voice.portamento(at, context) {
+            Some(_) if self.speed.is_none() => Portamento::Still,
+            None => Portamento::Still,
+            Some(Portamento::Glissando(mut glissando)) if self.glissando => {
+                glissando.retarget(at, finite(place.key() - to.key()), place);
+                Portamento::Glissando(glissando)
+            }
+            Some(portamento) if self.glissando => {
+                let from = finite(place.key() + portamento.reached(at, place));
+                self.glide(configuration, at, finite(from - to.key()))
+            }
+            Some(_) => voice.heard(at, context).map_or(Portamento::Still, |from| {
+                let to = match configuration.modulation {
+                    Modulation::Pitch => to.measured(),
+                    Modulation::Keys => to.key(),
+                };
+                self.glide(configuration, at, finite(from - to))
+            }),
         }
-        Some(_) => voice.heard(at, context).map_or(Portamento::Still, |from| {
-            let to = match configuration.modulation {
-                Modulation::Pitch => to.measured(),
-                Modulation::Keys => to.key(),
-            };
-            glide(function, configuration, at, finite(from - to))
-        }),
     }
 }
 
@@ -1216,7 +1294,7 @@ impl Engine {
             };
             let streams = Streams::of(configuration.lfo_seed, u64::try_from(index).unwrap_or(u64::MAX));
             let slots = slots(&configuration, &compiled.patch).ok()?;
-            let controls = Controls::new(compiled, streams, &configuration);
+            let controls = Controls::new(compiled, streams, &configuration)?;
             let mono = Mono {
                 keys: room::empty(256 * 128)?,
                 up: None,
@@ -1428,11 +1506,11 @@ impl Engine {
             while let Some(event) = events.get(next)
                 && (last || usize::try_from(event.offset).is_ok_and(|offset| offset <= index))
             {
-                self.happen(&event.kind, at, patches, &mut caller);
+                self.happen((&event.kind, event.over), at, patches, &mut caller);
                 next += 1;
             }
-            while let Some(kind) = waiting {
-                self.happen(&kind, at, patches, &mut caller);
+            while let Some(event) = waiting {
+                self.happen((&event.kind, event.over), at, patches, &mut caller);
                 waiting = caller.player.event();
             }
             // The samples up to the next event, the block's last where it lies beyond the block,
@@ -1519,16 +1597,30 @@ impl Engine {
     }
 
     /// An event at an instant, the voices that it changes taken up to there first.
-    fn happen(&mut self, kind: &Kind, at: Instant, patches: &mut [CompiledPart], caller: &mut Caller<'_>) {
+    fn happen(
+        &mut self,
+        (kind, over): (&Kind, Option<f64>),
+        at: Instant,
+        patches: &mut [CompiledPart],
+        caller: &mut Caller<'_>,
+    ) {
         let place = Quantum::of(self.sample).place(at);
         if self.sound(place, |part, compiled, slot| kind.reaches(part, compiled, slot)) {
             self.leave(caller);
         }
-        self.act(kind, at, patches, caller);
+        self.act((kind, over), at, patches, caller);
     }
 
     /// Has an event act at an instant.
-    fn act(&mut self, kind: &Kind, at: Instant, patches: &mut [CompiledPart], caller: &mut Caller<'_>) {
+    fn act(
+        &mut self,
+        (kind, over): (&Kind, Option<f64>),
+        at: Instant,
+        patches: &mut [CompiledPart],
+        caller: &mut Caller<'_>,
+    ) {
+        let pace = over.map_or_else(|| Pace::own(&self.configuration), Pace::hosted);
+        let from = (at, pace);
         match *kind {
             Kind::NoteOn {
                 channel,
@@ -1552,29 +1644,25 @@ impl Engine {
                 controller,
                 position,
             } => {
-                let length = movement(&self.configuration);
                 for part in self.reached(to) {
                     let PartState { controls, slots, .. } = part;
-                    controls.move_to(controller, position, at, length);
+                    controls.move_to(controller, position, from);
                     slots.each(|_, slot| slot.settle(controls));
                 }
             }
             Kind::Bend { to, position } => {
-                let length = movement(&self.configuration);
                 for part in self.reached(to) {
-                    part.controls.bend_to(position, at, length);
+                    part.controls.bend_to(position, from);
                 }
             }
             Kind::PartVolume { to, position } => {
-                let length = movement(&self.configuration);
                 for part in self.reached(to) {
-                    part.controls.volume.turn(at, position, length);
+                    part.controls.volume.turn(at, position, pace);
                 }
             }
             Kind::Expression { to, position } => {
-                let length = movement(&self.configuration);
                 for part in self.reached(to) {
-                    part.controls.expression.turn(at, position, length);
+                    part.controls.expression.turn(at, position, pace);
                 }
             }
             Kind::Portamento { to, on } => {
@@ -1589,38 +1677,37 @@ impl Engine {
                     }
                 }
             }
-            Kind::PerNote { ref notes, keys } => self.pitch_notes(notes, None, keys, at),
-            Kind::Pitch { ref notes, pitch, keys } => self.pitch_notes(notes, Some(pitch), keys, at),
+            Kind::PerNote { ref notes, keys } => self.pitch_notes(notes, None, keys, from),
+            Kind::Pitch { ref notes, pitch, keys } => self.pitch_notes(notes, Some(pitch), keys, from),
             Kind::NoteController {
                 ref notes,
                 controller,
                 position,
-            } => self.touch_notes(notes, controller, position, at),
+            } => self.touch_notes(notes, controller, position, from),
             Kind::Volume { ref notes, volume } => {
-                let length = movement(&self.configuration);
                 for part in &mut self.parts {
                     // A slot that plays is awake.
                     part.slots.each(|_, slot| {
                         if slot.named(notes) {
-                            slot.voice.move_volume(at, volume, length);
+                            slot.voice.move_volume(at, volume, pace);
                         }
                     });
                 }
             }
-            Kind::Modulation { part, ref notes } => self.modulate(part, notes, at, caller),
+            Kind::Modulation { part, ref notes } => self.modulate(part, notes, from, caller),
             Kind::Gain { gain } => {
-                let glide = finite(self.configuration.level_glide_s * self.configuration.sample_rate);
-                self.shared.gain.turn(at, gain, glide);
+                let glide = || Pace::over(self.configuration.level_glide_s, &self.configuration);
+                self.shared.gain.turn(at, gain, over.map_or_else(glide, Pace::hosted));
             }
-            Kind::A4 { hz } => self.set_a4(hz, at),
-            Kind::MasterTune { cents } => self.tune(cents, at),
-            Kind::Tuning => self.retune(at, caller),
+            Kind::A4 { hz } => self.set_a4(hz, from),
+            Kind::MasterTune { cents } => self.tune(cents, from),
+            Kind::Tuning => self.retune(from, caller),
             Kind::Patch { part, index } | Kind::Values { part, index } => {
-                let whole = matches!(kind, Kind::Patch { .. });
+                let pace = matches!(kind, Kind::Values { .. }).then_some(pace);
                 if let Some(given) = patches.get_mut(index) {
-                    self.exchange(part, (given, whole), at, caller);
+                    self.exchange(part, given, (at, pace), caller);
                 } else if let Some(mut given) = caller.player.compiled(index) {
-                    self.exchange(part, (&mut given, whole), at, caller);
+                    self.exchange(part, &mut given, (at, pace), caller);
                     caller.player.replaced(index, given);
                 }
             }
@@ -1643,7 +1730,7 @@ impl Engine {
         let key = self.key(&note, caller);
         for part in 0..self.parts.len() {
             let takes = self.parts[part].controls.compiled.takes(note.channel, nearest(key));
-            if takes && self.sounds(part, &note, caller) {
+            if takes && self.sounds(part, &note, at, caller) {
                 self.note_on(part, (note, key), velocity, at, caller);
             }
         }
@@ -1694,7 +1781,7 @@ impl Engine {
     /// The per-note pitch, in keys, of the notes that an event at an instant names (MATH
     /// §2.4), of the voices that play them, from their own keys or from a pitch in the place
     /// of those (§2.1), to which it moves from there on (§7.1).
-    fn pitch_notes(&mut self, notes: &Notes, pitch: Option<f64>, keys: f64, at: Instant) {
+    fn pitch_notes(&mut self, notes: &Notes, pitch: Option<f64>, keys: f64, (at, pace): (Instant, Pace)) {
         let Self {
             configuration,
             shared,
@@ -1717,9 +1804,8 @@ impl Engine {
                     };
                     let to = finite(pitch.map_or(0.0, from) + keys);
                     voice.set_per_note(to, &context);
-                    let (kept, length) = (&mut slot.kept, movement(configuration));
-                    kept.per_note.turn(at, to, length);
-                    kept.look(&controls.compiled.patch.function, length, at);
+                    slot.kept.per_note.turn(at, to, pace);
+                    slot.kept.look(&controls.compiled.patch.function, at);
                 }
             });
         }
@@ -1727,15 +1813,14 @@ impl Engine {
 
     /// The position of a controller of their own of the notes that an event at an instant
     /// names, of the voices that play them, to which it moves from there on (MATH §7.1).
-    fn touch_notes(&mut self, notes: &Notes, controller: Controller, position: f64, at: Instant) {
-        let length = movement(&self.configuration);
+    fn touch_notes(&mut self, notes: &Notes, controller: Controller, position: f64, (at, pace): (Instant, Pace)) {
         for PartState { controls, slots, .. } in &mut self.parts {
             slots.each(|_, slot| {
                 if slot.named(notes)
                     && let Some(way) = slot.kept.positions.get_mut(controller.index())
                 {
-                    way.turn(at, position, length);
-                    slot.kept.look(&controls.compiled.patch.function, length, at);
+                    way.turn(at, position, pace);
+                    slot.kept.look(&controls.compiled.patch.function, at);
                     slot.settle(controls);
                 }
             });
@@ -1744,7 +1829,7 @@ impl Engine {
 
     /// The patches of the notes that an event names in a part, at an instant from which
     /// their voices play them ([`Voice::change`]).
-    fn modulate(&mut self, part: usize, notes: &Notes, at: Instant, caller: &mut Caller<'_>) {
+    fn modulate(&mut self, part: usize, notes: &Notes, (at, pace): (Instant, Pace), caller: &mut Caller<'_>) {
         let Self {
             configuration,
             shared,
@@ -1760,55 +1845,63 @@ impl Engine {
                 && let Some(note) = slot.note
             {
                 let patch = caller.player.own(part, &note).patch;
-                slot.change(at, (patch, false), &context, (&context, controls));
+                slot.change(at, (patch, Some(pace)), &context, (&context, controls));
             }
         });
     }
 
     /// The master tune, in cents, from an instant on, which every part gives its voices.
-    fn tune(&mut self, cents: f64, at: Instant) {
+    fn tune(&mut self, cents: f64, (at, pace): (Instant, Pace)) {
         let master_tune = core::mem::replace(&mut self.shared.master_tune, finite(cents / 1200.0));
         for PartState { controls, slots, .. } in &mut self.parts {
+            let mut hosted = core::mem::replace(&mut controls.hosted, Paths::NONE);
+            let new = controls.context(&self.configuration, &self.shared);
+            hosted.follow((at, pace), (&Context { master_tune, ..new }, &new));
+            controls.hosted = hosted;
             let new = controls.context(&self.configuration, &self.shared);
             let previous = Context { master_tune, ..new };
             // A slot that plays is awake, and no other takes anything of it.
-            slots.each(|_, slot| slot.follow(at, &previous, (&new, false), controls));
+            slots.each(|_, slot| slot.follow(at, &previous, (&new, Some(pace)), controls));
         }
     }
 
     /// The player's tuning in the place of the one in use at an instant (MATH §2.1): every
     /// voice's pitch takes it there, its phases going on, and with it what goes by the pitch,
     /// the rates' key and the scaling key of `scaling.key = pitch` ([`Voice::change`]).
-    fn retune(&mut self, at: Instant, caller: &mut Caller<'_>) {
+    fn retune(&mut self, from: (Instant, Pace), caller: &mut Caller<'_>) {
         let Some(given) = caller.player.tuning() else {
             return;
         };
         core::mem::swap(&mut self.shared.tuning, given);
-        self.take_tuning(given, at);
+        self.take_tuning(given, from);
     }
 
     /// `tuning.a4_hz` at an instant (MATH §2.1), which moves what goes by it as a new tuning
     /// does.
-    fn set_a4(&mut self, hz: f64, at: Instant) {
+    fn set_a4(&mut self, hz: f64, from: (Instant, Pace)) {
         if !(hz > 0.0 && hz.is_finite()) {
             return;
         }
         // A tuning has no memory of its own ([`Tuning`]).
         let old = self.shared.tuning.clone();
         self.shared.tuning.set_a4(hz);
-        self.take_tuning(&old, at);
+        self.take_tuning(&old, from);
     }
 
     /// Takes every voice from an old tuning to the one in use at an instant.
-    fn take_tuning(&mut self, old: &Tuning, at: Instant) {
+    fn take_tuning(&mut self, old: &Tuning, (at, pace): (Instant, Pace)) {
         for PartState { controls, slots, .. } in &mut self.parts {
+            let mut hosted = core::mem::replace(&mut controls.hosted, Paths::NONE);
+            let new = controls.context(&self.configuration, &self.shared);
+            hosted.follow((at, pace), (&Context { tuning: old, ..new }, &new));
+            controls.hosted = hosted;
             let new = controls.context(&self.configuration, &self.shared);
             let previous = Context { tuning: old, ..new };
             for index in 0..slots.len() {
                 if slots[index].voice.note().is_some()
                     && let Some(slot) = slots.wake(index)
                 {
-                    slot.follow(at, &previous, (&new, false), controls);
+                    slot.follow(at, &previous, (&new, Some(pace)), controls);
                 }
             }
         }
@@ -1817,13 +1910,13 @@ impl Engine {
     /// Whether a note sounds in a part (MATH §2.1): where the tuning gives its key after
     /// transposition a pitch, or that key lies between two, or the note has a pitch of its
     /// own.
-    fn sounds(&self, part: usize, note: &Played, caller: &mut Caller<'_>) -> bool {
+    fn sounds(&self, part: usize, note: &Played, at: Instant, caller: &mut Caller<'_>) -> bool {
         let tuning = &self.shared.tuning;
         tuning.full() || caller.player.pitch(note).is_some() || {
-            let transpose = self.transpose(part, &caller.player.own(part, note));
-            let controls = &self.parts[part].controls;
-            let key = f64::from(note.key.get());
-            let place = controls.place(key, transpose, &self.configuration, tuning);
+            let own = caller.player.own(part, note);
+            let context = self.parts[part].controls.context(&self.configuration, &self.shared);
+            let toward = Toward::starting(&own.of(&context), at);
+            let place = toward.place(f64::from(note.key.get()), &self.configuration, tuning);
             tuning.sounds(place.key())
         }
     }
@@ -1840,8 +1933,8 @@ impl Engine {
     fn exchange(
         &mut self,
         part: usize,
-        (given, whole): (&mut CompiledPart, bool),
-        at: Instant,
+        given: &mut CompiledPart,
+        (at, pace): (Instant, Option<Pace>),
         caller: &mut Caller<'_>,
     ) {
         let Some(state) = self.parts.get_mut(part) else {
@@ -1851,18 +1944,35 @@ impl Engine {
         let (before, bend) = (controls.depths, controls.bend);
         core::mem::swap(&mut controls.compiled, given);
         controls.settle();
-        let length = movement(&self.configuration);
-        controls.look(length, at);
+        controls.look(at);
         let old: &CompiledPart = given;
-        // The part's LFO takes new values in lines where a note sounds.
-        let glides = !whole && (0..slots.len()).any(|index| !slots[index].free());
+        // The part's LFO takes new values along a host's lines, or in its own where a note sounds.
+        let sounds = (0..slots.len()).any(|index| !slots[index].free());
         let (was, is) = (&old.patch.lfo, &controls.compiled.patch.lfo);
-        if !same(was.speed, is.speed) {
-            controls.lfo.set_speed(at, is.speed, glides);
+        if let Some(pace) = pace {
+            let line = if pace.hosted || sounds { pace } else { Pace::AT_ONCE };
+            if !same(was.speed, is.speed) {
+                controls.lfo.set_speed(at, is.speed, line);
+            }
+            if !same(was.delay, is.delay) {
+                controls.lfo.set_delay(at, is.delay, line);
+            }
+        } else {
+            controls.lfo.take(at, None, (is.speed, is.delay));
         }
-        if !same(was.delay, is.delay) {
-            controls.lfo.set_delay(at, is.delay, glides);
+        let mut hosted = core::mem::replace(&mut controls.hosted, Paths::NONE);
+        if let Some(pace) = pace {
+            let new = controls.context(&self.configuration, &self.shared);
+            let previous = Context {
+                patch: &old.patch,
+                note_shift: old.note_shift,
+                ..new
+            };
+            hosted.follow((at, pace), (&previous, &new));
+        } else {
+            hosted.leave(controls.compiled.patch.operators.len());
         }
+        controls.hosted = hosted;
         let switched = old.patch.function.mono != controls.compiled.patch.function.mono;
         let new = controls.context(&self.configuration, &self.shared);
         let previous = Context {
@@ -1878,13 +1988,13 @@ impl Engine {
             if slots[index].voice.note().is_some()
                 && let Some(slot) = slots.wake(index)
             {
-                slot.kept.look(&controls.compiled.patch.function, length, at);
+                slot.kept.look(&controls.compiled.patch.function, at);
                 let asked = slot.note.filter(|_| slot.kept.plays && slot.playing());
                 if let Some(note) = asked {
                     let patch = caller.player.own(part, &note).patch;
-                    slot.change(at, (patch, whole), &previous, (&new, controls));
+                    slot.change(at, (patch, pace), &previous, (&new, controls));
                 } else {
-                    slot.follow(at, &previous, (&new, whole), controls);
+                    slot.follow(at, &previous, (&new, pace), controls);
                 }
             }
         }
@@ -1937,17 +2047,12 @@ impl Engine {
         };
         if let Some(slot) = slot {
             let own = caller.player.own(part, &note);
-            let portamento = self.poly_glide(part, slot, key, self.transpose(part, &own), at);
+            let portamento = self.poly_glide(part, slot, key, &own, at);
             let before = self.start(part, slot, (note, key), velocity, at, portamento, &own);
             if let Some(before) = before {
                 self.over(before, caller);
             }
         }
-    }
-
-    /// The TRANSPOSE that a note plays in a part: its own patch's, or the part's.
-    fn transpose(&self, part: usize, own: &Own<'_>) -> f64 {
-        own.patch.unwrap_or(&self.parts[part].controls.compiled.patch).transpose
     }
 
     /// The glide with which a poly part's note starts in a slot at an instant
@@ -1958,7 +2063,7 @@ impl Engine {
     /// whether the pedal holds it, it releases or it is silent, gliding from
     /// where it is to the note's pitch. None otherwise, nor from a part or a
     /// slot that has had no note.
-    fn poly_glide(&mut self, part: usize, slot: usize, key: f64, transpose: f64, at: Instant) -> Portamento {
+    fn poly_glide(&mut self, part: usize, slot: usize, key: f64, own: &Own<'_>, at: Instant) -> Portamento {
         let Self {
             configuration,
             shared,
@@ -1966,36 +2071,33 @@ impl Engine {
             ..
         } = self;
         let PartState { controls, slots, .. } = &mut parts[part];
-        let function = &controls.compiled.patch.function;
-        if !controls.foot || function.portamento_speed.is_none() {
+        let context = controls.context(configuration, shared);
+        let toward = Toward::starting(&own.of(&context), at);
+        if !controls.foot || toward.speed.is_none() {
             return Portamento::Still;
         }
         let tuning = &shared.tuning;
-        let target = controls.place(key, transpose, configuration, tuning);
-        if !function.follow {
+        let target = toward.place(key, configuration, tuning);
+        if !controls.compiled.patch.function.follow {
             return controls.previous.map_or(Portamento::Still, |from| {
-                glide(
-                    function,
-                    configuration,
-                    at,
-                    apart(function, configuration, Place::new(from, tuning), target),
-                )
+                let keys = toward.apart(configuration, Place::new(from, tuning), target);
+                toward.glide(configuration, at, keys)
             });
         }
-        let context = controls.context(configuration, shared);
         for other in (0..slots.len()).filter(|&other| other != slot) {
             let held = &slots[other];
             let up = held.voice.note().is_some() && held.fading.is_none() && !(held.playing() && held.down);
             if up && let Some(held) = slots.wake(other) {
                 let (voice, context) = held.voiced(&context);
-                let target = controls.place(key, context.patch.transpose, configuration, tuning);
-                let portamento = moved(function, configuration, at, voice, &context, target);
+                let toward = Toward::of(&voice.there(&context));
+                let target = toward.place(key, configuration, tuning);
+                let portamento = toward.moved(configuration, at, voice, &context, target);
                 voice.retarget(at, key, None, portamento, &context);
             }
         }
         let slot = &slots[slot];
         let context = slot.kept.context(&context);
-        moved(function, configuration, at, &slot.voice, &context, target)
+        toward.moved(configuration, at, &slot.voice, &context, target)
     }
 
     /// A key pressed in a mono part at an instant (MATH §7.3): held, a key
@@ -2086,7 +2188,7 @@ impl Engine {
         while gone
             && let Some(next) = self.mono_next(part, caller)
             && self.parts[part].mono.sounding != Some(next)
-            && !self.sounds(part, &next, caller)
+            && !self.sounds(part, &next, at, caller)
         {
             self.mono_let_go(part, |held| *held == next, caller);
         }
@@ -2126,14 +2228,14 @@ impl Engine {
                 return;
             };
             let own = caller.player.own(part, &note);
-            let portamento = self.mono_glide(part, key, self.transpose(part, &own), true, at);
+            let portamento = self.mono_glide(part, key, &own, true, at);
             let before = self.start(part, slot, (note, key), held.velocity, at, portamento, &own);
             if let Some(before) = before {
                 self.over(before, caller);
             }
         } else {
             let own = caller.player.own(part, &note);
-            let portamento = self.mono_glide(part, key, self.transpose(part, &own), false, at);
+            let portamento = self.mono_glide(part, key, &own, false, at);
             let Self {
                 configuration,
                 shared,
@@ -2146,7 +2248,7 @@ impl Engine {
             if let Some(first) = slots.wake(0) {
                 first.kept.begin(&own);
                 if first.kept.plays || own.patch.is_some() {
-                    first.change(at, (own.patch, true), &context, (&context, controls));
+                    first.change(at, (own.patch, None), &context, (&context, controls));
                 }
                 first.settle(controls);
                 first.voice.set_volume(own.volume);
@@ -2166,7 +2268,7 @@ impl Engine {
     /// last pitch, while the foot switch is on; a legato glides under fingered
     /// whatever the foot switch, and under full time while it is on. None at
     /// TIME 0 or below, nor from a voice that has had no note.
-    fn mono_glide(&self, part: usize, key: f64, transpose: f64, first: bool, at: Instant) -> Portamento {
+    fn mono_glide(&self, part: usize, key: f64, own: &Own<'_>, first: bool, at: Instant) -> Portamento {
         let state = &self.parts[part];
         let controls = &state.controls;
         let function = &controls.compiled.patch.function;
@@ -2176,9 +2278,15 @@ impl Engine {
         }
         let slot = &state.slots[0];
         let context = controls.context(&self.configuration, &self.shared);
+        // A legato without another patch leaves the voice's numbers on their ways.
+        let toward = if first || slot.kept.plays || own.patch.is_some() {
+            Toward::starting(&own.of(&context), at)
+        } else {
+            Toward::of(&slot.voice.there(&slot.kept.context(&context)))
+        };
         let context = slot.kept.context(&context);
-        let target = controls.place(key, transpose, &self.configuration, &self.shared.tuning);
-        moved(function, &self.configuration, at, &slot.voice, &context, target)
+        let target = toward.place(key, &self.configuration, &self.shared.tuning);
+        toward.moved(&self.configuration, at, &slot.voice, &context, target)
     }
 
     /// The slot in which a mono part's key sounds with a key event at an
@@ -2238,7 +2346,7 @@ impl Engine {
         // the positions of the note that it now plays.
         held.kept.begin(own);
         if !fresh && (held.kept.plays || own.patch.is_some()) {
-            held.change(at, (own.patch, true), &context, (&context, controls));
+            held.change(at, (own.patch, None), &context, (&context, controls));
         } else {
             held.kept.take(own.patch);
         }

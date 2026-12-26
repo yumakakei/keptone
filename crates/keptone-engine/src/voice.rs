@@ -44,11 +44,11 @@ use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::panels::{Hint, Loops};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
-use crate::numbers::{Lines, Slopes, operator as of, voice as own};
+use crate::numbers::{Lines, Paths, Slopes, operator as of, voice as own};
 use crate::peg::{self, PitchEnvelope};
 use crate::pitch::{detune, transposed_key};
 use crate::portamento::{Glide, Glissando, Portamento, Unit};
-use crate::positions::{Depths, Hands, Way, Ways, movement};
+use crate::positions::{Depths, Hands, Pace, Way, Ways};
 use crate::random::{self, Streams};
 use crate::time::{Instant, Quantum};
 use crate::tuning::{Place, Tuning};
@@ -126,6 +126,8 @@ pub struct Context<'a> {
     /// How much the numbers of the patch, the note shift and the two tunes move a sample, none
     /// where each rests (MATH §0.8).
     pub slopes: Option<&'a Slopes>,
+    /// Those of them that go along a host's lines, which a note that starts follows (§0.8).
+    pub hosted: &'a Paths,
     /// The part's random streams (MATH §6.3).
     pub streams: Streams,
     /// What scales the part's output and all of the engine's (MATH §14).
@@ -148,7 +150,7 @@ impl<'a> Context<'a> {
     /// The numbers of a voice that its patch does not hold, by the last places of
     /// [`crate::numbers::voice`].
     pub(crate) const fn others(&self) -> [f64; 3] {
-        [self.note_shift, self.master_tune, self.tuning.a4()]
+        [self.note_shift, self.master_tune, self.tuning.a4_hz()]
     }
 
     /// How much one of the voice's own numbers moves a sample.
@@ -159,14 +161,12 @@ impl<'a> Context<'a> {
     /// What moves the controllers, none where each has come to rest and so has what the function
     /// data say of them.
     fn hands(&self) -> Option<Hands<'a>> {
-        let configuration = self.configuration;
         let reach = own::BEND_RANGE..=own::BEND_STEP;
         let ranges = own::RANGES..own::RANGES + 4;
         let moving = self.ways.moving || reach.chain(ranges).any(|place| self.slope(place) != 0.0);
-        moving.then(|| Hands {
+        moving.then_some(Hands {
             function: &self.patch.function,
             ways: self.ways,
-            length: movement(configuration),
         })
     }
 
@@ -1071,7 +1071,7 @@ impl Voice {
                 }
                 break;
             }
-            let end = self.lines.end(quantum, (place, until), movement(context.configuration));
+            let end = self.lines.end(quantum, (place, until));
             let mut course = Course {
                 state: &mut self.state,
                 plan: &self.plan,
@@ -1234,7 +1234,8 @@ impl Voice {
     /// `graph.algorithm_scope = voice` the voice takes its part's graph, the
     /// feedback state of each operator whose component that alters starting
     /// anew where it sounds (§8.3). Nothing for a voice without room for the
-    /// patch.
+    /// patch. The numbers that go along a host's lines it has as they are there, and goes
+    /// along with them (§0.8).
     pub fn key_on(&mut self, at: Instant, note: Note, portamento: Portamento, nth: u64, context: &Context<'_>) {
         let state = &mut self.state;
         let scoped = context.configuration.algorithm_scope == AlgorithmScope::Voice;
@@ -1244,7 +1245,9 @@ impl Voice {
         if !state.holds(context) || (takes && !self.plan.has_room_for(&context.patch.plan)) {
             return;
         }
-        self.lines.clear();
+        self.lines.start(at, context);
+        let plan = &context.patch.plan;
+        let context = &self.lines.context(context);
         let (patch, configuration) = (context.patch, context.configuration);
         let ended = state.ended.take();
         let fresh = state.note.is_none() || ended.is_some();
@@ -1269,7 +1272,8 @@ impl Voice {
         state.motion.portamento = portamento;
         state.lfo = (configuration.lfo_scope == LfoScope::Voice).then(|| {
             let lfo = &patch.lfo;
-            Lfo::of_voice(context.lfo, at, lfo.sync, lfo.delay, context.streams.voices, nth)
+            let own = (lfo.speed, lfo.delay);
+            Lfo::of_voice(context.lfo, at, lfo.sync, own, context.streams.voices, nth)
         });
         for (k, (operator, compiled)) in state.operators.iter_mut().zip(&patch.operators).enumerate() {
             operator.offset = offset_of(compiled, state.scaling, note.velocity);
@@ -1309,9 +1313,9 @@ impl Voice {
         // What the key-on does to its feedback.
         if takes {
             if !fresh {
-                patch.plan.changed(&self.plan, |loops| self.loops.renew(loops));
+                plan.changed(&self.plan, |loops| self.loops.renew(loops));
             }
-            self.plan.copy_from(&patch.plan);
+            self.plan.copy_from(plan);
         }
         if fresh {
             self.loops.reset();
@@ -1391,6 +1395,19 @@ impl Voice {
         }))
     }
 
+    /// The LFO of its own that `lfo.scope = voice` gives it from its first note on (MATH §6.5).
+    #[must_use]
+    pub const fn own_lfo(&self) -> Option<&Lfo> {
+        self.state.lfo.as_ref()
+    }
+
+    /// What it takes of its part where it has come to: its numbers that are on their way as they
+    /// are there (MATH §0.8).
+    #[must_use]
+    pub fn there<'c>(&'c self, context: &Context<'c>) -> Context<'c> {
+        self.lines.context(context)
+    }
+
     /// Its portamento at an instant (MATH §7.3), taken there from where it is,
     /// as the walk takes it, so that a glissando that goes on toward another
     /// target keeps its progress; none before its first note.
@@ -1456,39 +1473,40 @@ impl Voice {
     /// the voice keeps its graph (§8.3). What was on its way to a new value is there (§0.8).
     /// Nothing for a voice that has had no note, nor for one without room for either patch.
     pub fn change(&mut self, at: Instant, old: &Context<'_>, new: &Context<'_>) {
-        self.take_up(at, (old, new), true);
+        self.take_up(at, (old, new), None);
     }
 
     /// New values of its part's parameters at an instant, or of its note's own, the part's context
     /// before them, `old`, and after them, `new` (MATH §0.8): each number that differs goes to its
-    /// new value in a straight line over `control.glide_s`, from where it is, and the rest is there
-    /// at once, as [`Voice::change`] has it. For a voice that does not sound all of it is.
-    pub fn turn(&mut self, at: Instant, old: &Context<'_>, new: &Context<'_>) {
-        self.take_up(at, (old, new), false);
+    /// new value in a straight line from where it is, and the rest is there at once, as
+    /// [`Voice::change`] has it. For a voice that does not sound all of it is.
+    pub fn turn(&mut self, at: Instant, old: &Context<'_>, new: &Context<'_>, pace: Pace) {
+        self.take_up(at, (old, new), Some(pace));
     }
 
-    /// A change of its part's context at an instant, of a whole patch or of its numbers.
-    fn take_up(&mut self, at: Instant, (old, new): (&Context<'_>, &Context<'_>), whole: bool) {
+    /// A change of its part's context at an instant, of its numbers at a pace, or of a whole patch,
+    /// which has none.
+    fn take_up(&mut self, at: Instant, (old, new): (&Context<'_>, &Context<'_>), pace: Option<Pace>) {
         let mut lines = core::mem::replace(&mut self.lines, Lines::NONE);
         let some = lines.any();
         // Nothing moves of a voice that does not sound.
         let sounds = self.state.sounds(old) && self.state.sounds(new);
-        let length = if sounds { movement(new.configuration) } else { 0.0 };
-        lines.turn(at, (old, new), length, whole);
+        let line = pace.unwrap_or_else(|| Pace::own(new.configuration));
+        lines.turn(at, (old, new), sounds.then_some(line), pace.is_none());
         let was = if some { lines.before(old) } else { *old };
         let plans = (&old.patch.plan, &new.patch.plan);
-        self.change_between(at, (&was, &lines.context(new)), plans, whole);
+        self.change_between(at, (&was, &lines.context(new)), plans, pace);
         self.lines = lines;
     }
 
     /// A change between two of its part's contexts at an instant, whose plans come apart, by a
-    /// whole patch ([`Voice::change`]) or by new values ([`Voice::turn`]).
+    /// whole patch, with no pace ([`Voice::change`]), or by new values ([`Voice::turn`]).
     fn change_between(
         &mut self,
         at: Instant,
         (old, new): (&Context<'_>, &Context<'_>),
         (old_plan, new_plan): (&Plan, &Plan),
-        whole: bool,
+        pace: Option<Pace>,
     ) {
         if self.state.note.is_none() || !self.state.holds(old) || !self.state.holds(new) {
             return;
@@ -1516,11 +1534,15 @@ impl Voice {
         state.move_between(at, (before, after), (old, new));
         if let Some(lfo) = state.lfo.as_mut() {
             let (was, is) = (&old.patch.lfo, &new.patch.lfo);
-            if !same(was.speed, is.speed) {
-                lfo.set_speed(at, is.speed, !whole);
-            }
-            if !same(was.delay, is.delay) {
-                lfo.set_delay(at, is.delay, !whole);
+            if let Some(pace) = pace {
+                if !same(was.speed, is.speed) {
+                    lfo.set_speed(at, is.speed, pace);
+                }
+                if !same(was.delay, is.delay) {
+                    lfo.set_delay(at, is.delay, pace);
+                }
+            } else {
+                lfo.take(at, Some(new.lfo), (is.speed, is.delay));
             }
         }
         if configuration.algorithm_scope == AlgorithmScope::Patch
@@ -1574,10 +1596,10 @@ impl Voice {
         self.scale.volume = Way::still(volume);
     }
 
-    /// Gives its note another volume at an instant, to which it goes in a straight line over
-    /// so many samples (MATH §7.1, §14).
-    pub fn move_volume(&mut self, at: Instant, volume: f64, length: f64) {
-        self.scale.volume.turn(at, volume, length);
+    /// Gives its note another volume at an instant, to which it goes in a straight line (MATH
+    /// §7.1, §14).
+    pub fn move_volume(&mut self, at: Instant, volume: f64, pace: Pace) {
+        self.scale.volume.turn(at, volume, pace);
     }
 
     /// Starts its fade at an instant, another part having taken it (MATH

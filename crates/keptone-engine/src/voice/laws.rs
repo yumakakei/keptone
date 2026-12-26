@@ -230,7 +230,7 @@ impl Given {
                 continue;
             }
             // A part's position and its note's, at most 1.
-            let sum = span.way(part, hands.length).plus(&span.way(own, hands.length));
+            let sum = span.way(part).plus(&span.way(own));
             let position = if span.is_below(&sum, 1.0)? {
                 sum
             } else {
@@ -585,7 +585,7 @@ mod tests {
     use crate::peg;
     use crate::pitch::{self, FixedDetune, TransposeOctave};
     use crate::portamento;
-    use crate::positions::{Depths, Hands, Way, Ways};
+    use crate::positions::{Depths, Hands, Pace, Way, Ways};
     use crate::random::value;
     use crate::time::{Instant, Quantum};
     use crate::tuning::Tuning;
@@ -744,13 +744,17 @@ mod tests {
         assert!(stretches > least, "{label}: hardly a corner");
     }
 
-    /// What an engine says of its LFOs, whose numbers take so many samples to a new value.
-    const fn clock(sample_rate: f64, glide: f64) -> Clock {
+    /// What an engine says of its LFOs.
+    const fn clock(sample_rate: f64) -> Clock {
         Clock {
             sample_rate,
-            glide,
             steps: 1 << 20,
         }
+    }
+
+    /// A line over so many samples.
+    const fn over(samples: f64) -> Pace {
+        Pace { samples, hosted: false }
     }
 
     /// 2⁻⁴⁸ of a size, some 32 roundings of it.
@@ -815,7 +819,7 @@ mod tests {
                 // Positions on their way through the whole quantum, the part's and the note's own.
                 let mut way = |low: f64, high: f64| {
                     let mut way = Way::still(drawn.within(low, high));
-                    way.turn(Instant::at(0), drawn.within(low, high), 20.0);
+                    way.turn(Instant::at(0), drawn.within(low, high), over(20.0));
                     way
                 };
                 let part: [Way; 4] = core::array::from_fn(|_| way(-0.2, 1.4));
@@ -830,7 +834,6 @@ mod tests {
                         per_note: &rest,
                         moving: true,
                     },
-                    length: 20.0,
                 };
                 let ranges = controllers.map(|controller| Series::still(controller.range));
                 let over = |span: &Span| Given::over(span, &hands, &ranges);
@@ -861,12 +864,13 @@ mod tests {
         let mapped = Tuning::scala(Some(&scale), Some(&mapping), 440.0);
         let mut moved = [0, 0];
         many("keys with A4 on its way", 30_000, |drawn, _| {
-            let (key, a4) = (drawn.moving(20.0, 100.0), drawn.moving(8.0, 10.0));
-            let within = roundings(40.0) + key.slip() + a4.slip();
+            let (key, a4) = (drawn.moving(20.0, 100.0), drawn.moving(256.0, 1024.0));
+            let within = roundings(40.0) + key.slip() + a4.slip() / 256.0 * core::f64::consts::LOG2_E;
             let law = |span: &Span| {
                 let there = a4.at(span.start);
                 let tuning = mapped.with_a4(there);
-                tuned(span, (&tuning, &a4.over(span).raised(-there)), &key.over(span))
+                let gone = a4.over(span).scaled(1.0 / there).log2().ok_or(Shorter::Half)?;
+                tuned(span, (&tuning, &gone), &key.over(span))
             };
             let there = |place| mapped.with_a4(a4.at(place)).pitch(key.at(place));
             moved[usize::from((48.0..=72.0).contains(&key.at(8.0)))] += 1;
@@ -1042,7 +1046,7 @@ mod tests {
             // From a cycle in some thousand samples to some in a sample.
             let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 2.0));
             let numbers = (drawn.within(0.0, 99.0), drawn.within(-5.0, 60.0));
-            let mut lfo = Lfo::new(Instant::at(0), numbers, clock(rate, 0.0), n, 0);
+            let mut lfo = Lfo::new(Instant::at(0), numbers, clock(rate), n, 0);
             lfo.key_on(Instant::at(0), drawn.unit() < 0.5);
             let shape = drawn.of(&WAVES);
             let within = roundings(4.0) + 64.0 * lfo.step() * (Quantum::GRAIN + f64::EPSILON * Quantum::END);
@@ -1072,9 +1076,9 @@ mod tests {
         many("waves of moving speeds", 20_000, |drawn, n| {
             let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 0.0));
             let [from, to] = [0, 1].map(|_| drawn.within(-3.0, 104.0));
-            let clock = clock(rate, drawn.within(2.0, 40.0));
-            let mut lfo = Lfo::new(Instant::at(0), (from, 0.0), clock, n, 0);
-            lfo.set_speed(Instant::at(0), to, true);
+            let pace = over(drawn.within(2.0, 40.0));
+            let mut lfo = Lfo::new(Instant::at(0), (from, 0.0), clock(rate), n, 0);
+            lfo.set_speed(Instant::at(0), to, pace);
             let shape = drawn.of(&WAVES);
             let step = crate::lfo::frequency(from.at_least(to)) / rate;
             let within = roundings(8.0) + 64.0 * step * (Quantum::GRAIN + f64::EPSILON * 100.0 * Quantum::END);
@@ -1087,11 +1091,11 @@ mod tests {
         many("fades of moving delays", 6000, |drawn, n| {
             let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, -4.0));
             let [from, to] = [0, 1].map(|_| drawn.within(1.0, 60.0));
-            let clock = clock(rate, drawn.within(2.0, 40.0));
-            let mut lfo = Lfo::new(Instant::at(0), (30.0, from), clock, n, 0);
+            let pace = over(drawn.within(2.0, 40.0));
+            let mut lfo = Lfo::new(Instant::at(0), (30.0, from), clock(rate), n, 0);
             lfo.key_on(Instant::at(0), true);
-            lfo.set_delay(Instant::at(0), to, false);
-            lfo.set_delay(Instant::at(0), from, true);
+            lfo.set_delay(Instant::at(0), to, Pace::AT_ONCE);
+            lfo.set_delay(Instant::at(0), from, pace);
             let at = |place| Quantum::of(0).at(place);
             let shortest = 256.0 / 18.0 / 372.3 * rate;
             let within = roundings(4.0) + 64.0 / shortest * Quantum::GRAIN;
@@ -1108,7 +1112,7 @@ mod tests {
         for n in 0..500_u64 {
             let mut drawn = Drawn(n * 1_000_003);
             let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 0.0));
-            let mut lfo = Lfo::new(Instant::at(0), (30.0, drawn.within(-5.0, 99.0)), clock(rate, 0.0), 1, 0);
+            let mut lfo = Lfo::new(Instant::at(0), (30.0, drawn.within(-5.0, 99.0)), clock(rate), 1, 0);
             lfo.key_on(Instant::at(0), true);
             let mut start = 0.0_f64;
             while start < Quantum::END {
@@ -1172,9 +1176,9 @@ mod tests {
             let rate = 48_000.0 * keptone_math::exp2(drawn.within(-14.0, 1.0));
             let (from, to) = (drawn.within(0.01, 12.0), drawn.of(&[0.0, 0.0, -2.5]));
             let glide = drawn.within(2.0, 15.0);
-            let mut lfo = Lfo::new(Instant::at(0), (30.0, from), clock(rate, glide), 1, 0);
+            let mut lfo = Lfo::new(Instant::at(0), (30.0, from), clock(rate), 1, 0);
             lfo.key_on(Instant::at(0), true);
-            lfo.set_delay(Instant::at(0), to, true);
+            lfo.set_delay(Instant::at(0), to, over(glide));
             let label = format!("the fade of {lfo:?}");
             let known = |span: &Span| {
                 let ends = lfo.ends().into_iter().flatten().map(|at| span.quantum.place(at));

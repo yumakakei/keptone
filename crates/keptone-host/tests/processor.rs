@@ -163,7 +163,7 @@ fn engine_of(sounding: &[Part], events: &[(u32, Kind)], parts: &[&Part], samples
         .iter()
         .map(|part| CompiledPart::new(part, engine.configuration()))
         .collect();
-    let events: Vec<Event> = events.iter().map(|&(offset, kind)| Event { offset, kind }).collect();
+    let events: Vec<Event> = events.iter().map(|&(offset, kind)| Event::at(offset, kind)).collect();
     let (mut left, mut right) = (vec![0.0; samples], vec![0.0; samples]);
     engine.render(&events, &mut parts, &mut [&mut left, &mut right]);
     left

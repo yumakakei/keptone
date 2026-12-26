@@ -85,12 +85,10 @@ fn render(
             cents: tuned.unwrap_or(0.0),
         };
         let mut within: Vec<Event> = Vec::new();
-        within.extend(cuts.then_some(Event { offset: 0, kind: again }));
+        within.extend(cuts.then_some(Event::at(0, again)));
         let given_there = events.iter().filter(|(at, _)| (first..first + length).contains(at));
-        within.extend(given_there.map(|&(at, kind)| Event {
-            offset: u32::try_from(at - first).expect("a short block"),
-            kind,
-        }));
+        within
+            .extend(given_there.map(|&(at, kind)| Event::at(u32::try_from(at - first).expect("a short block"), kind)));
         let size = usize::try_from(length).expect("a short block");
         // What a channel held before is overwritten, silence too.
         let (mut left, mut right) = (vec![7.0; size], vec![7.0; size]);
@@ -553,7 +551,7 @@ fn an_event_beyond_its_block_acts_at_the_block_s_last_sample_in_silence() {
     // Two events of a silent block of 100 samples, one of them beyond it, against
     // the same events at its last sample.
     let (engine, _) = runner(&[]);
-    let event = |offset, kind| Event { offset, kind };
+    let event = |offset, kind| Event::at(offset, kind);
     let given = [(250, 251), (99, 99)].map(|(first, second)| {
         let mut engine = engine.clone();
         let (mut left, mut right) = (vec![7.0; 100], vec![7.0; 100]);

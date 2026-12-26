@@ -269,10 +269,7 @@ fn rendered(
         let length = (end - done).min(512);
         let mut now = Vec::new();
         while let Some((at, kind)) = events.next_if(|(at, _)| *at < done + length) {
-            now.push(Event {
-                offset: u32::try_from(at - done).unwrap_or(u32::MAX),
-                kind,
-            });
+            now.push(Event::at(u32::try_from(at - done).unwrap_or(u32::MAX), kind));
         }
         let count = usize::try_from(length).unwrap_or(512);
         engine.render(&now, &mut patches, &mut [&mut left[..count], &mut right[..count]]);

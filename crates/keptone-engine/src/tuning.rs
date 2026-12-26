@@ -195,10 +195,10 @@ impl Tuning {
         }
     }
 
-    /// log₂ of A4's frequency in hertz.
+    /// A4's frequency in hertz.
     #[must_use]
-    pub const fn a4(&self) -> f64 {
-        self.equal.a4()
+    pub const fn a4_hz(&self) -> f64 {
+        self.equal.a4_hz()
     }
 
     /// How much of an octave a key's pitch moves for each that A4 does (MATH §2.1): all of it, but
@@ -223,15 +223,11 @@ impl Tuning {
         }
     }
 
-    /// It with A4 at a frequency whose log₂ in hertz is so much, a copy, which has no memory of its
-    /// own.
-    pub(crate) fn with_a4(&self, a4: f64) -> Self {
-        let equal = TwelveTet::of(a4);
-        let mut mapped = self.mapped.clone();
-        if let Some(mapped) = &mut mapped {
-            mapped.draw(equal);
-        }
-        Self { equal, mapped }
+    /// It with A4 at another frequency in hertz, a copy, which has no memory of its own.
+    pub(crate) fn with_a4(&self, a4_hz: f64) -> Self {
+        let mut there = self.clone();
+        there.set_a4(a4_hz);
+        there
     }
 
     /// The key whose pitch its keyboard mapping measures the others from, kᵣ (MATH §2.6), A4's

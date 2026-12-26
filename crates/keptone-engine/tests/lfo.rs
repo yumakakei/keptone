@@ -21,6 +21,7 @@
 use std::collections::HashSet;
 
 use keptone_engine::lfo::{Clock, Lfo, frequency, shape, stages};
+use keptone_engine::positions::Pace;
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
 use keptone_math::MinMax;
@@ -212,24 +213,28 @@ fn the_frequency_the_waves_and_the_stages_within_their_bounds() {
     println!("{frequencies} frequencies, {shapes} shapes, {delays} delays, the worst error {worst:.3} of its bound");
 }
 
-/// An LFO's settings at a rate, its numbers taking so many samples to a new value.
-fn clock(sample_rate: f64, glide: f64) -> Clock {
+/// An LFO's settings at a rate.
+fn clock(sample_rate: f64) -> Clock {
     Clock {
         sample_rate,
-        glide,
         steps: 1 << 20,
     }
+}
+
+/// A line over so many samples.
+const fn over(samples: f64) -> Pace {
+    Pace { samples, hosted: false }
 }
 
 /// An LFO from sample 0 on at a rate, a speed, a stream's seed and an index before its values, whose numbers are at
 /// their new values at once.
 fn lfo(rate: f64, speed: f64, stream: u64, base: u64) -> Lfo {
-    Lfo::new(Instant::at(0), (speed, 0.0), clock(rate, 0.0), stream, base)
+    Lfo::new(Instant::at(0), (speed, 0.0), clock(rate), stream, base)
 }
 
 /// A key-on at a DELAY that it has from there on.
 fn key_on(lfo: &mut Lfo, at: Instant, sync: bool, delay: f64) {
-    lfo.set_delay(at, delay, false);
+    lfo.set_delay(at, delay, Pace::AT_ONCE);
     lfo.key_on(at, sync);
 }
 
@@ -253,11 +258,11 @@ fn the_lfo_runs_its_scenarios_as_the_references_do() {
             }
             "speed" => {
                 let state = run.as_mut().expect("a scenario first");
-                state.set_speed(Instant::at(sample(x[0])), x[1], false);
+                state.set_speed(Instant::at(sample(x[0])), x[1], Pace::AT_ONCE);
             }
             "delay" => {
                 let state = run.as_mut().expect("a scenario first");
-                state.set_delay(Instant::at(sample(x[0])), x[1], false);
+                state.set_delay(Instant::at(sample(x[0])), x[1], Pace::AT_ONCE);
             }
             "sample" => {
                 let state = run.as_ref().expect("a scenario first");
@@ -301,14 +306,14 @@ fn an_lfo_goes_along_the_lines_of_its_speed_and_its_delay() {
     // As its engine has it, which takes it on at the end of every quantum, and as it goes on from its last
     // event alone.
     let mut run: Option<[Lfo; 2]> = None;
-    let mut now = 0;
+    let (mut now, mut pace) = (0, Pace::AT_ONCE);
     let (mut read, mut fading, mut worst_phase, mut worst_fade) = (0, 0, 0.0_f64, 0.0_f64);
     for (word, bits) in lines() {
         let x: Vec<f64> = bits.iter().copied().map(float).collect();
         if word == "lines" {
-            let mut lfo = Lfo::new(Instant::at(0), (x[2], x[3]), clock(x[0], x[1]), bits[4], 0);
+            let mut lfo = Lfo::new(Instant::at(0), (x[2], x[3]), clock(x[0]), bits[4], 0);
             lfo.key_on(Instant::at(0), true);
-            (run, now) = (Some([lfo; 2]), 0);
+            (run, now, pace) = (Some([lfo; 2]), 0, over(x[1]));
             continue;
         }
         if !matches!(word.as_str(), "toward" | "read") {
@@ -322,8 +327,8 @@ fn an_lfo_goes_along_the_lines_of_its_speed_and_its_delay() {
         }
         for lfo in [settled, alone] {
             if word == "toward" {
-                lfo.set_speed(at, x[1], true);
-                lfo.set_delay(at, x[2], true);
+                lfo.set_speed(at, x[1], pace);
+                lfo.set_delay(at, x[2], pace);
                 continue;
             }
             // The first key-on drew a value.
@@ -360,12 +365,11 @@ fn an_lfo_goes_along_the_lines_of_its_speed_and_its_delay() {
 fn an_lfo_stands_still_over_more_steps_than_it_may_follow() {
     let clock = Clock {
         sample_rate: 48_000.0,
-        glide: 100.0,
         steps: 1000,
     };
     let run = |to: f64| {
         let mut lfo = Lfo::new(Instant::at(0), (0.0, 0.0), clock, 1, 0);
-        lfo.set_speed(Instant::at(0), to, true);
+        lfo.set_speed(Instant::at(0), to, over(100.0));
         lfo
     };
     // Ten steps a sample are followed for a hundred samples, and a few more for less.
@@ -386,35 +390,125 @@ fn an_lfo_stands_still_over_more_steps_than_it_may_follow() {
 fn a_voice_s_own_lfo_starts_at_the_new_speed() {
     let clock = Clock {
         sample_rate: 48_000.0,
-        glide: 1000.0,
         steps: 1000,
     };
     let mut part = Lfo::new(Instant::at(0), (60.0, 0.0), clock, 1, 0);
-    part.set_speed(Instant::at(0), 99.0, true);
+    part.set_speed(Instant::at(0), 99.0, over(1000.0));
     let (start, later) = (Instant::at(500), Instant::at(900));
-    let own = |sync| Lfo::of_voice(&part, start, sync, 0.0, 2, 3);
+    let own = |sync| Lfo::of_voice(&part, start, sync, (99.0, 0.0), 2, 3);
     let gone = frequency(99.0) * 400.0 / 48_000.0;
     let turns = own(true).turns(later);
     assert!((turns - gone).abs() <= 1e-15, "{turns}, {gone}");
     assert_eq!(own(false).turns(later).to_bits(), part.turns(later).to_bits());
 }
 
+/// Where the part's speed and its DELAY go along a host's lines, a voice's own LFO goes along them from its
+/// start on: as one that starts there at what they are at that instant and has as many samples left to
+/// their ends, or to its own, which lies as far from the part's all the way; and without LFO SYNC from
+/// the part's phase there.
+#[test]
+fn a_voice_s_own_lfo_goes_along_a_host_s_lines() {
+    let clock = Clock {
+        sample_rate: 48_000.0,
+        steps: 1000,
+    };
+    let hosted = Pace {
+        samples: 1000.0,
+        hosted: true,
+    };
+    let (first, start) = (Instant::at(0), Instant::at(400));
+    let mut part = Lfo::new(first, (60.0, 5.0), clock, 1, 0);
+    part.set_speed(first, 99.0, hosted);
+    part.set_delay(first, 15.0, hosted);
+    for (speed, delay) in [(99.0, 15.0), (80.0, 12.0)] {
+        let [own, along] = [true, false].map(|sync| Lfo::of_voice(&part, start, sync, (speed, delay), 2, 3));
+        let there = (60.0 + 0.4 * 39.0 + (speed - 99.0), 5.0 + 0.4 * 10.0 + (delay - 15.0));
+        let mut expected = Lfo::new(start, there, clock, 1, 0);
+        expected.key_on(start, true);
+        expected.set_speed(start, speed, over(600.0));
+        expected.set_delay(start, delay, over(600.0));
+        let mut fading = 0;
+        for sample in (400..20_000).step_by(7).map(Instant::at) {
+            let turns = expected.turns(sample);
+            for apart in [
+                own.turns(sample) - turns,
+                along.turns(sample) - part.turns(start) - turns,
+            ] {
+                assert!((apart - apart.round()).abs() <= 1e-12, "{sample:?}: {apart}");
+            }
+            let [a, b] = [&own, &expected].map(|lfo| lfo.fade(sample));
+            assert!((a - b).abs() <= 1e-12, "{sample:?}: {a}, {b}");
+            fading += u32::from(a > 0.0 && a < 1.0);
+        }
+        assert!(fading > 0, "never fades");
+    }
+}
+
+/// What a legato on such a line gives a voice's own LFO, another key's speed and DELAY, has it go along the
+/// line too, from as far beside where the part's is there as they lie from the part's ends; and a whole
+/// patch, which ends the lines, has both there at once. Its phase and its fade go on.
+#[test]
+fn a_legato_and_a_whole_patch_give_a_voice_s_own_lfo_its_speeds() {
+    let clock = Clock {
+        sample_rate: 48_000.0,
+        steps: 1000,
+    };
+    let hosted = Pace {
+        samples: 1000.0,
+        hosted: true,
+    };
+    let (first, then) = (Instant::at(0), Instant::at(400));
+    let mut part = Lfo::new(first, (60.0, 25.0), clock, 1, 0);
+    part.set_speed(first, 99.0, hosted);
+    part.set_delay(first, 35.0, hosted);
+    let mut before = Lfo::new(first, (70.0, 30.0), clock, 1, 0);
+    before.key_on(first, true);
+    // One that is on its way to the values that it is given, of which each has to be there at once.
+    before.set_speed(first, 80.0, over(700.0));
+    before.set_delay(first, 32.0, over(700.0));
+    for shared in [Some(&part), None] {
+        let mut given = before;
+        given.take(then, shared, (80.0, 32.0));
+        let mut expected = before;
+        if shared.is_some() {
+            expected.set_speed(then, 60.0 + 0.4 * 39.0 - 19.0, Pace::AT_ONCE);
+            expected.set_delay(then, 25.0 + 0.4 * 10.0 - 3.0, Pace::AT_ONCE);
+            expected.set_speed(then, 80.0, over(600.0));
+            expected.set_delay(then, 32.0, over(600.0));
+        } else {
+            // By way of others, since a value that is given again leaves it on its way.
+            for (speed, delay) in [(1.0, 1.0), (80.0, 32.0)] {
+                expected.set_speed(then, speed, Pace::AT_ONCE);
+                expected.set_delay(then, delay, Pace::AT_ONCE);
+            }
+        }
+        let mut fading = 0;
+        for sample in (400..30_000).step_by(7).map(Instant::at) {
+            let apart = given.turns(sample) - expected.turns(sample);
+            assert!((apart - apart.round()).abs() <= 1e-12, "{sample:?}: {apart}");
+            let [a, b] = [&given, &expected].map(|lfo| lfo.fade(sample));
+            assert!((a - b).abs() <= 1e-12, "{sample:?}: {a}, {b}");
+            fading += u32::from(a > 0.0 && a < 1.0);
+        }
+        assert!(fading > 0, "never fades");
+    }
+}
+
 /// A key-on starts the delay again and leaves DELAY on its way: from there on the fade is that of an
 /// LFO whose DELAY sets out from there for as long as is left.
 #[test]
 fn a_key_on_starts_a_delay_on_its_way() {
-    let clock = |glide| Clock {
+    let clock = Clock {
         sample_rate: 48_000.0,
-        glide,
         steps: 1000,
     };
     let start = Instant::at(400);
-    let mut given = Lfo::new(Instant::at(0), (30.0, 10.0), clock(1000.0), 1, 0);
-    given.set_delay(Instant::at(0), 40.0, true);
+    let mut given = Lfo::new(Instant::at(0), (30.0, 10.0), clock, 1, 0);
+    given.set_delay(Instant::at(0), 40.0, over(1000.0));
     given.key_on(start, true);
-    let mut expected = Lfo::new(start, (30.0, 22.0), clock(600.0), 1, 0);
+    let mut expected = Lfo::new(start, (30.0, 22.0), clock, 1, 0);
     expected.key_on(start, true);
-    expected.set_delay(start, 40.0, true);
+    expected.set_delay(start, 40.0, over(600.0));
     let (mut fading, mut full) = (0, 0);
     for sample in (400..60_000).step_by(7) {
         let [a, b] = [&given, &expected].map(|lfo| lfo.fade(Instant::at(sample)));
@@ -432,14 +526,13 @@ fn a_key_on_starts_a_delay_on_its_way() {
 fn numbers_beyond_2_53_have_no_steps_to_follow() {
     let clock = Clock {
         sample_rate: 48_000.0,
-        glide: 1000.0,
         steps: 1000,
     };
     for (far, way) in [(2e16, 64.0), (2e16, -64.0), (1e300, 0.0), (-2e16, 64.0), (-1e300, 0.0)] {
         let mut lfo = Lfo::new(Instant::at(0), (far, far), clock, 1, 0);
         lfo.key_on(Instant::at(0), false);
-        lfo.set_speed(Instant::at(0), far + way, true);
-        lfo.set_delay(Instant::at(0), far + way, true);
+        lfo.set_speed(Instant::at(0), far + way, over(1000.0));
+        lfo.set_delay(Instant::at(0), far + way, over(1000.0));
         for at in [1, 500, 1000, 2000].map(Instant::at) {
             let expected = if far > 0.0 { 0.0 } else { 1.0 };
             assert_eq!(
@@ -514,15 +607,15 @@ fn the_lfo_gives_these_exactly() {
     // none; a key-on without LFO SYNC leaves the phase as it was.
     key_on(&mut lfo, Instant::at(300_000), false, 99.0);
     assert_eq!(lfo.fade(Instant::at(300_001)), 0.0);
-    lfo.set_delay(Instant::at(300_002), 0.0, false);
+    lfo.set_delay(Instant::at(300_002), 0.0, Pace::AT_ONCE);
     assert_eq!(lfo.fade(Instant::at(300_002)), 1.0);
     key_on(&mut lfo, Instant::at(300_003), false, 0.0);
     assert_eq!(lfo.fade(Instant::at(300_003)), 1.0);
-    let synced = Lfo::new(Instant::at(100), (99.0, 0.0), clock(rate, 0.0), seed, 0);
+    let synced = Lfo::new(Instant::at(100), (99.0, 0.0), clock(rate), seed, 0);
     assert_eq!(lfo.turns(Instant::at(300_004)), synced.turns(Instant::at(300_004)));
     // A change of speed carries the phase over without a jump.
     let before = lfo.turns(Instant::at(400_000));
-    lfo.set_speed(Instant::at(400_000), 0.0, false);
+    lfo.set_speed(Instant::at(400_000), 0.0, Pace::AT_ONCE);
     assert_eq!(lfo.turns(Instant::at(400_000)), before);
     // Where a sample's advance is whole, from 2⁵² up to 2⁵³ turns, the phase
     // stays at 0 and the count is the advance times the samples, modulo 2⁶⁴,

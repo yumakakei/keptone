@@ -20,7 +20,7 @@
 
 use keptone_engine::compile::{CompiledPart, Compiler};
 use keptone_engine::configuration::{Configuration, Refusal};
-use keptone_engine::engine::{Controller, Ended, Engine, Kind, Notes, Own, Played, Player, To};
+use keptone_engine::engine::{Controller, Ended, Engine, Event, Kind, Notes, Own, Played, Player, To};
 use keptone_engine::tuning::Tuning;
 use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::Part;
@@ -838,7 +838,7 @@ impl Playing<'_> {
 }
 
 impl Player for Playing<'_> {
-    fn event(&mut self) -> Option<Kind> {
+    fn event(&mut self) -> Option<Event> {
         loop {
             if let Some(kind) = self.hands.pop() {
                 if let Kind::NoteOn { channel, key, id, .. } = kind {
@@ -849,7 +849,7 @@ impl Player for Playing<'_> {
                         place: self.hands.given,
                     });
                 }
-                return Some(kind);
+                return Some(Event::at(0, kind));
             }
             if self.hands.fresh {
                 self.hands.tell();
@@ -863,7 +863,7 @@ impl Player for Playing<'_> {
                         .is_none_or(|message| changes_values_alone(&message)))
                 && let Some(kind) = self.hands.settle()
             {
-                return Some(kind);
+                return Some(Event::at(0, kind));
             }
             if !more {
                 return None;

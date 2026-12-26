@@ -77,7 +77,9 @@ pub fn transposed_key(key: f64, transpose: f64, note_shift: f64, octave: Transpo
 /// and twelve keys to the octave.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TwelveTet {
-    /// log₂ of A4's frequency in hertz, within 0.81 ulp of it (`keptone_math::log2`).
+    /// A4's frequency in hertz.
+    a4_hz: f64,
+    /// Its log₂, within 0.81 ulp of it (`keptone_math::log2`).
     a4: f64,
 }
 
@@ -92,12 +94,13 @@ impl TwelveTet {
     /// above 0 (MATH §17).
     #[must_use]
     pub fn new(a4_hz: f64) -> Self {
-        Self { a4: log2(a4_hz) }
+        Self { a4_hz, a4: log2(a4_hz) }
     }
 
-    /// 12-TET with A4 at a frequency whose log₂ in hertz is so much.
-    pub(crate) const fn of(a4: f64) -> Self {
-        Self { a4 }
+    /// A4's frequency in hertz.
+    #[must_use]
+    pub const fn a4_hz(&self) -> f64 {
+        self.a4_hz
     }
 
     /// log₂ of A4's frequency in hertz.

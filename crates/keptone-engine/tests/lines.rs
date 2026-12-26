@@ -12,9 +12,10 @@
 //! middle of that sample and the next, so that in that middle the two notes have the same numbers.
 //! What a law takes of them there is the same, and what it adds up over the time before differs by
 //! what the steps leave of the lines' curvature; an envelope that goes toward a level on its way lies
-//! no further from the one that goes toward its steps than these are high. And who has a new value at once:
-//! a note that starts after it, and whatever sounds where a patch comes as a whole. `tests/signal.rs`
-//! holds what a note makes of its numbers on their way to its exact values.
+//! no further from the one that goes toward its steps than these are high. So it is of the lines that a
+//! host draws, along which a note goes that starts on the way as well. And who has a new value at once:
+//! of any other line a note that starts after it, and whatever sounds where a patch comes as a whole.
+//! `tests/signal.rs` holds what a note makes of its numbers on their way to its exact values.
 
 mod common;
 
@@ -25,8 +26,11 @@ use common::scenario::{settings_of, value};
 use common::{Random, scales};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
+use keptone_engine::lfo::{frequency, stages};
 use keptone_engine::time::Instant;
+use keptone_engine::voice::Probe;
 use keptone_math::{MinMax, log2, sin2pi};
+use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::id::{Area, Kind as Takes, PartParameter};
 use keptone_model::part::{NoteShift, Part};
 use keptone_model::settings::{self, Settings, Value};
@@ -196,6 +200,42 @@ fn on_circle(a: f64, b: f64) -> f64 {
     (turns - turns.round()).abs()
 }
 
+impl Apart {
+    /// Not at all.
+    const NONE: Self = Self {
+        level: 0.0,
+        pitch: 0.0,
+        phase: 0.0,
+        output: 0.0,
+    };
+
+    /// Takes in how far apart the notes of two engines' first voices lie in the middle of a sample.
+    fn take(&mut self, engines: &[Engine; 2], sample: u32) {
+        let probed = |n: usize, fraction: f64| -> [Probe; 6] {
+            let at = Instant::at(u64::from(sample)).after(fraction).expect("an instant");
+            let voice = engines[n].voice_at(0, 0, at).expect("the voice");
+            let context = engines[n].context_of(0, 0).expect("its context");
+            core::array::from_fn(|k| voice.probe(k, at, &context).expect("a probe"))
+        };
+        // An envelope's level below 1 makes no T above 112, some 88 dB below full scale, and falls
+        // from there to silence in a line of its gain, whose steps are of any height.
+        let level = |probe: &Probe| probe.level.unwrap_or(0.0).at_least(112.0);
+        let [line, steps] = [0, 1].map(|n| probed(n, 0.5));
+        for (k, (a, b)) in line.iter().zip(&steps).enumerate() {
+            self.pitch = self.pitch.at_least((a.pitch - b.pitch).abs());
+            self.phase = self.phase.at_least(on_circle(a.phase, b.phase));
+            let mut apart = (level(a) - level(b)).abs();
+            if apart > 1.0 {
+                // How far the line's lies outside of where the steps' goes within SHIFT.
+                let [before, after] = [0.5 - SHIFT, 0.5 + SHIFT].map(|fraction| level(&probed(1, fraction)[k]));
+                let (low, high) = (before.at_most(after), before.at_least(after));
+                apart = (low - level(a)).at_least(level(a) - high).at_least(0.0);
+            }
+            self.level = self.level.at_least(apart);
+        }
+    }
+}
+
 /// Has a part's envelopes come to where they hold within some samples. A segment on its way ends where its
 /// level meets its target, over which a target that goes the other way in steps may pass.
 fn hold(part: &mut Part) {
@@ -206,13 +246,27 @@ fn hold(part: &mut Part) {
     }
 }
 
+/// How far apart in samples a segment may end that comes to a level in lines and in steps: two steps of T at the
+/// 14 steps a sample at which one falls at rate 99, as [`hold`] has them go.
+const SHIFT: f64 = 0.15;
+
+/// The sample at which a note starts that finds its part's numbers on a host's lines.
+const JOINED: u32 = START + 1207;
+
 /// Plays a note of a drawn part to which new values of some of its numbers come, one in so many of those that
 /// may move and each of these in one of the notes, in lines and in steps, and gives how far apart they come at
-/// the most, and the names of the parameters that moved.
-fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParameter) -> bool)) -> (Apart, Vec<String>) {
+/// the most, and the names of the parameters that moved. The lines are the voice's own, or a host's, on whose
+/// way the note starts, in the voice of one that sounds or in one that has had none.
+fn played(
+    note: usize,
+    ready: fn(&mut Part),
+    (one_in, may): (u64, fn(PartParameter) -> bool),
+    hosted: bool,
+) -> (Apart, Vec<String>) {
     let mut random = Random(8000 + u64::try_from(note).expect("a note"));
     let drawn = random.0;
-    let [lines, steps] = [f64::from(LENGTH) / RATE, 0.0].map(|seconds| settings(&mut Random(drawn), (seconds, 0.0)));
+    let own = if hosted { 0.003 } else { f64::from(LENGTH) / RATE };
+    let [lines, steps] = [own, 0.0].map(|seconds| settings(&mut Random(drawn), (seconds, 0.0)));
     let mut from = drawn_part(&mut random);
     ready(&mut from);
     let (to, moved) = renewed(&mut random, &from, may, |random, index| {
@@ -236,15 +290,14 @@ fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParamet
         .map(|n| compiled(&there((f64::from(n) + 0.5) / f64::from(LENGTH))))
         .collect();
     cut.push(whole[0].clone());
+    // And as the line has it at the sample at which a note joins it.
+    cut.push(compiled(&there(f64::from(JOINED - START) / f64::from(LENGTH))));
     let mut patches = [whole, cut];
     let key = 36 + u8::try_from(random.below(48)).expect("a key");
-    let released = START + u32::try_from(random.below(u64::from(LENGTH))).expect("a sample");
-    let mut apart = Apart {
-        level: 0.0,
-        pitch: 0.0,
-        phase: 0.0,
-        output: 0.0,
-    };
+    let second = if hosted { JOINED } else { START - 200 };
+    let left = START + LENGTH - second.max(START);
+    let released = second.max(START) + u32::try_from(random.below(u64::from(left))).expect("a sample");
+    let mut apart = Apart::NONE;
     let held: Vec<(u64, Kind)> = hands().into_iter().map(|kind| (0, kind)).collect();
     for engine in &mut engines {
         render(engine, &mut [], &held, u64::from(NOTE));
@@ -252,10 +305,16 @@ fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParamet
     for sample in NOTE..START + LENGTH + 600 {
         let mut common = Vec::new();
         if sample == NOTE {
-            let to = To::Part(0);
-            common.extend([Kind::Portamento { to, on: true }, on(key)]);
+            common.push(Kind::Portamento {
+                to: To::Part(0),
+                on: true,
+            });
+            // Every other note that joins a host's line is its voice's first.
+            if !hosted || note.is_multiple_of(2) {
+                common.push(on(key));
+            }
         }
-        if sample == START - 200 {
+        if sample == second {
             // Another key, to which the portamento glides from the one before, so near where its time is
             // short that it comes there meanwhile.
             let far = if from.function.portamento_time.get() < 10.0 {
@@ -275,9 +334,19 @@ fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParamet
                 index: usize::try_from(step).expect("a step"),
             })
         });
+        let joins = Kind::Values {
+            part: 0,
+            index: usize::try_from(LENGTH + 1).expect("a step"),
+        };
         let given: [f64; 2] = core::array::from_fn(|n| {
-            let kinds = common.iter().copied().chain(values[n]);
-            let events: Vec<Event> = kinds.map(|kind| Event { offset: 0, kind }).collect();
+            let first = (hosted && sample == second && n == 1).then_some(joins);
+            let kinds = first.into_iter().chain(common.iter().copied()).chain(values[n]);
+            let mut events: Vec<Event> = kinds.map(|kind| Event::at(0, kind)).collect();
+            if hosted && n == 0 {
+                for event in &mut events {
+                    event.over = matches!(event.kind, Kind::Values { .. }).then_some(f64::from(LENGTH));
+                }
+            }
             let (mut left, mut right) = ([0.0], [0.0]);
             engines[n].render(&events, &mut patches[n], &mut [&mut left, &mut right]);
             left[0]
@@ -287,18 +356,7 @@ fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParamet
         if sample % 5 != 0 || (sample + 1) % 16 == 0 || engines.iter().any(|engine| engine.sounding() == 0) {
             continue;
         }
-        let at = Instant::at(u64::from(sample)).after(0.5).expect("an instant");
-        let voices = [0, 1].map(|n| engines[n].voice_at(0, 0, at).expect("the voice"));
-        let contexts = [0, 1].map(|n| engines[n].context_of(0, 0).expect("its context"));
-        for k in 0..6 {
-            let [a, b] = [0, 1].map(|n| voices[n].probe(k, at, &contexts[n]).expect("a probe"));
-            apart.pitch = apart.pitch.at_least((a.pitch - b.pitch).abs());
-            apart.phase = apart.phase.at_least(on_circle(a.phase, b.phase));
-            // An envelope's level below 1 makes no T above 112, some 88 dB below full scale, and falls
-            // from there to silence in a line of its gain, whose steps are of any height.
-            let [a, b] = [a.level, b.level].map(|level| level.unwrap_or(0.0).at_least(112.0));
-            apart.level = apart.level.at_least((a - b).abs());
-        }
+        apart.take(&engines, sample);
     }
     (apart, moved)
 }
@@ -306,12 +364,14 @@ fn played(note: usize, ready: fn(&mut Part), (one_in, may): (u64, fn(PartParamet
 // What an event finds, it finds half a sample's way from where the steps have it: a segment that begins
 // at a key-off takes its level and its offset as they are there. So the levels lie half a step of the
 // highest apart at the most: a level or a depth crosses its scale in 4800 samples, and moves T by some 190
-// steps for each of the 99 at the steepest.
+// steps for each of the 99 at the steepest. A segment that comes to such a level ends as much earlier or
+// later as it takes to go half a step of it, and leaves the next as far ahead or behind, which rises ten times as
+// fast as it fell: SHIFT.
 
 #[test]
 fn a_line_is_what_its_steps_come_to() {
     for note in 0..DRAWN {
-        let (apart, moved) = played(note, |_| {}, (6, others));
+        let (apart, moved) = played(note, |_| {}, (6, others), false);
         println!("note {note}: {apart:?} by {moved:?}");
         let within = apart.level <= 2.0 && apart.pitch <= 1e-9 && apart.phase <= 1e-2 && apart.output <= 1e-3;
         assert!(within, "note {note}: {apart:?} by {moved:?}");
@@ -323,7 +383,7 @@ fn an_envelope_goes_toward_a_line_as_toward_its_steps() {
     // The pitch envelope's level lies up to 0.38 octaves from its next step at the ends of its scale, so that
     // half of one of the 4800 is some 4 thousandths; its phase then grows apart for as long as a note sounds.
     for note in 0..DRAWN {
-        let (apart, moved) = played(note, hold, (3, paces));
+        let (apart, moved) = played(note, hold, (3, paces), false);
         println!("note {note}: {apart:?} by {moved:?}");
         let within = apart.level <= 2.0 && apart.pitch <= 4e-3;
         assert!(within, "note {note}: {apart:?} by {moved:?}");
@@ -365,23 +425,51 @@ fn an_lfo_and_a_glide_go_along_a_line_as_along_its_steps() {
     // some hundredths of a turn.
     for note in 0..DRAWN {
         let ready = [swing, swing_by_keys, swing_there, swing_there_by_keys][note % 4];
-        let (apart, moved) = played(note, ready, (1, times));
+        let (apart, moved) = played(note, ready, (1, times), false);
         println!("note {note}: {apart:?} by {moved:?}");
         let within = apart.level <= 2.0 && apart.pitch <= 1e-5 && apart.phase <= 3e-2;
         assert!(within, "note {note}: {apart:?} by {moved:?}");
     }
 }
 
+#[test]
+fn a_note_goes_along_a_host_s_line_from_where_it_joins_it() {
+    // The same bounds as for the lines of the notes' own, on which such a note does not start.
+    for note in 0..DRAWN {
+        let ready = [swing, swing_by_keys, swing_there, swing_there_by_keys][note % 4];
+        let told = |(apart, moved): (Apart, Vec<String>), pitch: f64, phase: f64| {
+            println!("note {note}: {apart:?} by {moved:?}");
+            let within = apart.level <= 2.0 && apart.pitch <= pitch && apart.phase <= phase;
+            assert!(within, "note {note}: {apart:?} by {moved:?}");
+        };
+        told(played(note, |_| {}, (6, others), true), 1e-9, 1e-2);
+        told(played(note, hold, (3, targets), true), 4e-3, f64::INFINITY);
+        told(played(note, ready, (1, times), true), 1e-5, 3e-2);
+    }
+}
+
 /// Renders up to a sample, each event at its own, and gives the left channel.
 fn render(engine: &mut Engine, patches: &mut [CompiledPart], events: &[(u64, Kind)], end: u64) -> Vec<f64> {
+    let events: Vec<(u64, Kind, Option<f64>)> = events.iter().map(|&(at, kind)| (at, kind, None)).collect();
+    render_over(engine, patches, &events, end)
+}
+
+/// The same, each event with the samples of a host's line where it has one.
+fn render_over(
+    engine: &mut Engine,
+    patches: &mut [CompiledPart],
+    events: &[(u64, Kind, Option<f64>)],
+    end: u64,
+) -> Vec<f64> {
     let start = engine.sample();
     let length = usize::try_from(end - start).expect("a short render");
     let events: Vec<Event> = events
         .iter()
-        .filter(|(at, _)| (start..end).contains(at))
-        .map(|&(at, kind)| Event {
+        .filter(|(at, ..)| (start..end).contains(at))
+        .map(|&(at, kind, over)| Event {
             offset: u32::try_from(at - start).expect("a sample"),
             kind,
+            over,
         })
         .collect();
     let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
@@ -508,7 +596,7 @@ fn a_patch_as_a_whole_is_there_at_once_and_leaves_the_tunes_on_their_way() {
             }
             // The lines of the tunes are on their way from the 1100th sample and the 1150th on.
             let gone = |from: u32| (f64::from(u32::try_from(end).expect("a sample") - from) / 4800.0).at_most(1.0);
-            let tunes = 0.05_f64.mul_add(gone(1100), log2(450.0 / 440.0) * gone(1150));
+            let tunes = 0.05_f64.mul_add(gone(1100), log2((10.0_f64 / 440.0).mul_add(gone(1150), 1.0)));
             for (k, (a, b)) in numbers(&engines[0]).iter().zip(&numbers(&engines[1])).enumerate() {
                 let fixed = last.patch.voice.operators[k].mode == Mode::Fixed;
                 let apart = b.0 - a.0 - if fixed { 0.0 } else { tunes };
@@ -679,6 +767,327 @@ fn a_switch_alone_takes_an_output_along_its_line() {
         assert!(
             (given - exact).abs() <= bound,
             "sample {n}: {given:e} against {exact:e}"
+        );
+    }
+}
+
+/// An engine's settings but for the seconds of the lines and of the glides.
+fn seconds(lines: f64, glides: f64) -> Settings {
+    let mut settings = Settings::new();
+    for (name, seconds) in [("control.glide_s", lines), ("param.level_glide_s", glides)] {
+        let number = settings::number_of(name).expect("a setting");
+        assert!(settings.set(number, Value::Number(seconds)), "{name}");
+    }
+    settings
+}
+
+/// Every event that gives a number a new value takes the samples that a host says, as many as a setting gives
+/// the lines that come without: a note that sounds goes along both alike.
+#[test]
+fn a_host_s_line_takes_the_samples_that_the_host_says() {
+    let mut from = Part::initial(true);
+    let voice = &mut from.patch.voice;
+    (voice.lfo.wave, voice.lfo.speed) = (Wave::Triangle, value(60.0));
+    voice.pitch_sensitivity = value(4.0);
+    for operator in &mut voice.operators {
+        (operator.output_level, operator.amplitude_sensitivity) = (value(80.0), value(2.0));
+    }
+    for controller in [
+        &mut from.function.modulation_wheel,
+        &mut from.function.foot_controller,
+        &mut from.function.breath_controller,
+        &mut from.function.aftertouch,
+    ] {
+        controller.range = value(60.0);
+        (controller.assign.pitch, controller.assign.amplitude) = (true, true);
+    }
+    let mut to = from.clone();
+    to.patch.voice.operators[0].output_level = value(60.0);
+    to.patch.voice.lfo.speed = value(80.0);
+    (to.patch.voice.transpose, to.note_shift) = (value(29.0), NoteShift::new(-3.0).expect("a shift"));
+    let (notes, part) = (Notes::ALL, To::Part(0));
+    let (controller, position) = (Controller::Foot, 0.8);
+    let kinds = [
+        VALUES,
+        Kind::Controller {
+            to: part,
+            controller,
+            position,
+        },
+        Kind::Bend { to: part, position },
+        Kind::PartVolume { to: part, position },
+        Kind::Expression { to: part, position },
+        Kind::NoteController {
+            notes,
+            controller,
+            position,
+        },
+        Kind::PerNote { notes, keys: 1.5 },
+        Kind::Pitch {
+            notes,
+            pitch: 8.1,
+            keys: 0.5,
+        },
+        Kind::Volume { notes, volume: 0.3 },
+        Kind::A4 { hz: 452.0 },
+        Kind::MasterTune { cents: -70.0 },
+        Kind::Gain { gain: 0.3 },
+    ];
+    let samples = 1440.0;
+    for kind in kinds {
+        let gain = matches!(kind, Kind::Gain { .. });
+        let long = if gain {
+            (0.003, samples / RATE)
+        } else {
+            (samples / RATE, 0.002)
+        };
+        let [hosted, own, short] =
+            [((0.003, 0.002), Some(samples)), (long, None), ((0.003, 0.002), None)].map(|((lines, glides), over)| {
+                let mut engine = engine(&seconds(lines, glides), &from);
+                let mut patches = [CompiledPart::new(&to, engine.configuration())];
+                render_over(
+                    &mut engine,
+                    &mut patches,
+                    &[(0, on(57), None), (3000, kind, over)],
+                    6000,
+                )
+            });
+        assert_alike(&hosted, &own, &format!("{kind:?}"));
+        let most = |given: &[f64]| {
+            let apart = given.iter().zip(&short).map(|(a, b)| (a - b).abs());
+            apart.fold(0.0, |most: f64, apart| most.at_least(apart))
+        };
+        assert!(most(&hosted) > 1e-3, "{kind:?}: the setting's own lines are as long");
+    }
+}
+
+/// The tunes along a host's lines, which a note finds on their way at its start, each on its scale: A4 in hertz
+/// and the master tune in cents.
+#[test]
+fn the_tunes_go_along_a_host_s_lines_on_their_scales() {
+    let events = [
+        (1000, Kind::A4 { hz: 460.0 }, Some(4000.0)),
+        (1500, Kind::MasterTune { cents: 90.0 }, Some(2000.0)),
+        (2000, on(57), None),
+        // A whole patch leaves them.
+        (2400, Kind::Patch { part: 0, index: 0 }, None),
+        // A value of the plugin's own, which ends the host's line: a note after it has it at its start.
+        (3000, Kind::MasterTune { cents: 30.0 }, None),
+        (3001, on(64), None),
+    ];
+    let mut engine = engine(&seconds(0.01, 0.002), &Part::initial(true));
+    let mut patches = [CompiledPart::new(&Part::initial(true), engine.configuration())];
+    let pitch = |engine: &Engine, slot| {
+        let at = Instant::at(engine.sample());
+        let (voice, context) = (engine.voice_at(0, slot, at), engine.context_of(0, slot));
+        let (voice, context) = (voice.expect("the voice"), context.expect("its context"));
+        voice.probe(0, at, &context).expect("a probe").pitch
+    };
+    let a4 = |sample: f64| log2(20.0_f64.mul_add(((sample - 1000.0) / 4000.0).at_most(1.0), 440.0));
+    for sample in [2001, 2500, 2999, 3002, 3240, 3481, 4000, 4999, 5000, 6000] {
+        render_over(&mut engine, &mut patches, &events, sample);
+        let now = f64::from(u32::try_from(sample).expect("a sample"));
+        let hosted = |now: f64| 90.0 * ((now - 1500.0) / 2000.0).at_most(1.0);
+        let own = ((now - 3000.0) / 480.0).clamp(0.0, 1.0);
+        let cents = if sample <= 3000 {
+            hosted(now)
+        } else {
+            (30.0 - hosted(3000.0)).mul_add(own, hosted(3000.0))
+        };
+        let first = (57.0 - 69.0) / 12.0 + a4(now) + cents / 1200.0;
+        assert!((pitch(&engine, 0) - first).abs() <= 1e-13, "{sample}");
+        if sample > 3001 {
+            let second = (64.0 - 69.0) / 12.0 + a4(now) + 30.0 / 1200.0;
+            assert!((pitch(&engine, 1) - second).abs() <= 1e-13, "{sample}");
+        }
+    }
+}
+
+/// A part's numbers come off a host's lines where a value of the plugin's own or a whole patch gives them others: a
+/// note that starts from there on has these from its start.
+#[test]
+fn what_comes_at_once_ends_a_host_s_line() {
+    for seed in 8180..8188 {
+        let mut random = Random(seed);
+        let settings = settings(&mut random, (0.1, 0.002));
+        let [mut from, mut to] = [0; 2].map(|_| drawn_part(&mut random));
+        for part in [&mut from, &mut to] {
+            part.patch.voice.lfo.sync = true;
+            if part.patch.voice.lfo.wave == Wave::SampleAndHold {
+                part.patch.voice.lfo.wave = Wave::Triangle;
+            }
+        }
+        // One toward whose value the line goes already would go on.
+        let (last, _) = renewed(&mut random, &to, sounds, |_, _| true);
+        from.note_shift = to.note_shift;
+        let mut expected = engine(&settings, &last);
+        let expected = render(&mut expected, &mut [], &[(1500, on(57))], 4000);
+        for new in [Kind::Values { part: 0, index: 1 }, PATCH] {
+            let mut given = engine(&settings, &from);
+            let mut patches = [&to, &last].map(|part| CompiledPart::new(part, given.configuration()));
+            let events = [(1000, VALUES, Some(4000.0)), (1200, new, None), (1500, on(57), None)];
+            let output = render_over(&mut given, &mut patches, &events, 4000);
+            assert_alike(&output, &expected, &format!("seed {seed}, {new:?}"));
+        }
+    }
+}
+
+/// A glide starts from the pitch heard, whatever the numbers that the voice's pitch goes by do: where TRANSPOSE is
+/// on its way, a legato of a mono part and the follow of a poly one take the voice from where it is.
+#[test]
+fn a_glide_starts_from_the_pitch_heard_while_transpose_moves() {
+    for (mono, follow, over) in [
+        (true, false, None),
+        (true, false, Some(4000.0)),
+        (true, true, None),
+        (true, true, Some(4000.0)),
+        (false, true, None),
+        (false, true, Some(4000.0)),
+    ] {
+        let mut from = Part::initial(true);
+        let function = &mut from.function;
+        function.portamento_time = value(50.0);
+        if follow {
+            function.portamento_mode = PortamentoMode::Follow;
+        }
+        if mono {
+            function.polyphony = Polyphony::Mono;
+        }
+        // A release long enough for a poly part's note to be heard as the next starts.
+        from.patch.voice.operators[0].envelope.rates[3] = value(20.0);
+        let mut to = from.clone();
+        to.patch.voice.transpose = value(48.0);
+        let mut engine = engine(&seconds(0.05, 0.002), &from);
+        let mut patches = [CompiledPart::new(&to, engine.configuration())];
+        let mut events = vec![
+            (
+                0,
+                Kind::Portamento {
+                    to: To::Part(0),
+                    on: true,
+                },
+                None,
+            ),
+            (0, on(50), None),
+            (3000, VALUES, over),
+            (4000, on(57), None),
+        ];
+        if !mono {
+            events.insert(3, (3900, Kind::NoteOff { notes: Notes::ALL }, None));
+        }
+        let pitch = |engine: &Engine| {
+            let at = Instant::at(engine.sample());
+            let (voice, context) = (engine.voice_at(0, 0, at), engine.context_of(0, 0));
+            let (voice, context) = (voice.expect("the voice"), context.expect("its context"));
+            voice.probe(0, at, &context).expect("a probe").pitch
+        };
+        let label = format!("mono {mono}, follow {follow}, over {over:?}");
+        render_over(&mut engine, &mut patches, &events, 4000);
+        let before = pitch(&engine);
+        render_over(&mut engine, &mut patches, &events, 4001);
+        // A sample moves TRANSPOSE by a hundredth of a key at the most, and the glide by less than another.
+        assert!(
+            (pitch(&engine) - before).abs() < 2e-3,
+            "{label}: {before}, {}",
+            pitch(&engine)
+        );
+        // And to the key, wherever TRANSPOSE has come to.
+        render_over(&mut engine, &mut patches, &events, 200_000);
+        let there = (57.0 + 24.0 - 69.0) / 12.0 + log2(440.0);
+        assert!((pitch(&engine) - there).abs() <= 1e-12, "{label}: {}", pitch(&engine));
+    }
+}
+
+/// A note that starts on the way of a host's line glides from the pitch of the key before, as far as its own lies
+/// from that where the line has come to.
+#[test]
+fn a_note_glides_from_the_key_before_while_a_host_s_line_shifts_it() {
+    let mut from = Part::initial(true);
+    from.function.portamento_time = value(50.0);
+    let [mut transposed, mut shifted] = [from.clone(), from.clone()];
+    transposed.patch.voice.transpose = value(48.0);
+    shifted.note_shift = NoteShift::new(24.0).expect("a note shift");
+    for (to, label) in [(transposed, "TRANSPOSE"), (shifted, "the note shift")] {
+        let mut engine = engine(&seconds(0.05, 0.002), &from);
+        let mut patches = [CompiledPart::new(&to, engine.configuration())];
+        let pedal = Kind::Portamento {
+            to: To::Part(0),
+            on: true,
+        };
+        let events = [
+            (0, pedal, None),
+            (0, on(50), None),
+            (3000, VALUES, Some(4000.0)),
+            (5000, on(57), None),
+        ];
+        render_over(&mut engine, &mut patches, &events, 5001);
+        let at = Instant::at(engine.sample());
+        let (voice, context) = (engine.voice_at(0, 1, at), engine.context_of(0, 1));
+        let (voice, context) = (voice.expect("the voice"), context.expect("its context"));
+        let pitch = voice.probe(0, at, &context).expect("a probe").pitch;
+        let before = (50.0 - 69.0) / 12.0 + log2(440.0);
+        assert!((pitch - before).abs() < 2e-3, "{label}: {pitch}, {before}");
+    }
+}
+
+/// An engine that is reset plays with what the lines went to from its first sample on.
+#[test]
+fn a_reset_ends_a_host_s_line() {
+    let mut random = Random(8280);
+    let settings = settings(&mut random, (0.01, 0.002));
+    let [from, to] = [0; 2].map(|_| drawn_part(&mut random));
+    let [mut given, mut expected] = [&from, &to].map(|part| engine(&settings, part));
+    let mut patches = [CompiledPart::new(&to, given.configuration())];
+    let events = [(0, on(57), None), (500, VALUES, Some(4000.0))];
+    render_over(&mut given, &mut patches, &events, 1000);
+    given.reset();
+    let [given, expected] = [&mut given, &mut expected].map(|engine| render(engine, &mut [], &[(100, on(60))], 3000));
+    assert_alike(&given, &expected, "after a reset");
+}
+
+/// A patch as a whole ends the lines of the LFO's speed and its delay too, a host's among them, the part's and a
+/// note's own, though it has the values to which they go.
+#[test]
+fn a_patch_as_a_whole_ends_the_lines_of_the_lfo() {
+    for (scope, over) in [(0, None), (0, Some(4000.0)), (1, None), (1, Some(4000.0))] {
+        let mut settings = seconds(0.1, 0.002);
+        let number = settings::number_of("lfo.scope").expect("a setting");
+        assert!(settings.set(number, Value::Choice(scope)));
+        let mut from = Part::initial(true);
+        (from.patch.voice.lfo.speed, from.patch.voice.lfo.delay) = (value(20.0), value(30.0));
+        let mut to = from.clone();
+        (to.patch.voice.lfo.speed, to.patch.voice.lfo.delay) = (value(80.0), value(60.0));
+        let mut engine = engine(&settings, &from);
+        let mut patches = [&to, &to].map(|part| CompiledPart::new(part, engine.configuration()));
+        let events = [(0, on(57), None), (1000, VALUES, over), (1200, PATCH, None)];
+        render_over(&mut engine, &mut patches, &events, 1201);
+        let voice = |engine: &Engine| engine.voice_at(0, 0, Instant::at(engine.sample())).expect("the voice");
+        let told = |engine: &Engine, at: u64| {
+            let at = Instant::at(at);
+            let context = engine.context_of(0, 0).expect("a context");
+            let own = voice(engine).own_lfo().copied();
+            let lfo = own.unwrap_or(*context.lfo);
+            (lfo.turns(at), lfo.fade(at))
+        };
+        let (start, _) = told(&engine, 1200);
+        // A cycle at the speed of 80 lasts 1.3 thousand samples and more.
+        let (later, _) = told(&engine, 1700);
+        let gone = frequency(80.0) * 500.0 / RATE;
+        assert!(
+            (later - start - gone).abs() <= 1e-12,
+            "scope {scope}, over {over:?}: {start}, {later}, {gone}"
+        );
+        // The delay's share so far went on at the length of its first stage at 30 up to the line and along it, and
+        // goes on at the length at 60 from the patch on.
+        let (first, second) = stages(60.0).expect("a delay");
+        let full = |n: u64| told(&engine, n).1 >= 1.0;
+        let rises = |n: u64| told(&engine, n).1 > 0.0;
+        let begins = (1200..200_000).find(|&n| rises(n)).expect("a rise");
+        let ends = (begins..400_000).find(|&n| full(n)).expect("its end");
+        let rise = f64::from(u32::try_from(ends - begins).expect("a rise"));
+        assert!(
+            (rise - second * RATE).abs() <= 2.0,
+            "scope {scope}, over {over:?}: {rise} of {first} and {second}"
         );
     }
 }

@@ -79,6 +79,9 @@ pub struct Host {
     pub tunings: Vec<Tuning>,
     /// The notes that have ended, each with the host sample at which it did.
     pub over: Vec<(u64, Played)>,
+    /// The sample at which the host's lines end along which its parts' new values come, none where
+    /// they come without.
+    pub hosted: Option<u64>,
     /// The host sample from which it renders.
     from: u64,
 }
@@ -150,6 +153,14 @@ impl Host {
         }
     }
 
+    /// One whose parts' new values come along a host's lines, which end at a sample.
+    pub fn along(end: u64) -> Self {
+        Self {
+            hosted: Some(end),
+            ..Self::default()
+        }
+    }
+
     /// Renders so many samples from the engine's next, the events and the changes at
     /// samples counted from the engine's first, each of which lies in the render or is
     /// passed over; gives the left channel.
@@ -191,7 +202,18 @@ impl Host {
                     notes: *notes,
                 });
             }
-            let now: Vec<Event> = kinds.into_iter().map(|kind| Event { offset: 0, kind }).collect();
+            let line = |kind: &Kind| {
+                let end = self.hosted.filter(|_| matches!(kind, Kind::Values { .. }))?;
+                Some(f64::from(u32::try_from(end - pair[0]).expect("a line's length")))
+            };
+            let now: Vec<Event> = kinds
+                .into_iter()
+                .map(|kind| Event {
+                    offset: 0,
+                    over: line(&kind),
+                    kind,
+                })
+                .collect();
             let length = usize::try_from(pair[1] - pair[0]).expect("a short render");
             let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
             self.from = pair[0];

@@ -32,6 +32,7 @@ use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::level;
 use keptone_engine::lfo::{Clock, Lfo};
 use keptone_engine::portamento::{self, Glide, Glissando, Unit};
+use keptone_engine::positions::Pace;
 use keptone_engine::random::{self, Streams};
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Place;
@@ -52,7 +53,6 @@ const RATE: f64 = 48_000.0;
 /// What an engine at that rate says of its LFOs at the defaults.
 const CLOCK: Clock = Clock {
     sample_rate: RATE,
-    glide: 480.0,
     steps: 1 << 20,
 };
 
@@ -125,10 +125,7 @@ fn render_with(
         let within: Vec<Event> = events
             .iter()
             .filter(|(at, _)| (first..first + length).contains(at))
-            .map(|&(at, kind)| Event {
-                offset: u32::try_from(at - first).expect("a short block"),
-                kind,
-            })
+            .map(|&(at, kind)| Event::at(u32::try_from(at - first).expect("a short block"), kind))
             .collect();
         let range = index(done)..index(done + length);
         let [left, right] = &mut channels;
@@ -873,7 +870,7 @@ fn events_act_at_their_samples_within_the_block() {
         let [rest, _] = render(&mut engine, &[], 500);
         left.into_iter().chain(rest).collect::<Vec<_>>()
     };
-    let event = |offset, kind| Event { offset, kind };
+    let event = |offset, kind| Event::at(offset, kind);
     // Two notes at the most.
     let part = Part::initial(true);
     let bound = 2.0 * between_renders(&[part], prepared(&[], &[]).configuration(), 510);
@@ -932,15 +929,15 @@ fn the_output_has_a_band_at_every_rate_and_by_every_setting() {
     }
     for rate in [1000.0, 1234.57, 4000.0] {
         let mut engine = Engine::new(&Settings::new(), rate, &[Part::initial(true)]).expect("an engine");
-        let on = Event {
-            offset: 0,
-            kind: Kind::NoteOn {
+        let on = Event::at(
+            0,
+            Kind::NoteOn {
                 channel: 0,
                 key: Key::new(36).expect("a key"),
                 velocity: 100.0,
                 id: None,
             },
-        };
+        );
         let mut output = vec![0.0; 400];
         engine.render(&[on], &mut [], &mut [&mut output]);
         // Operator 1's sine at 65 Hz, whole, at full scale once its attack is over.
@@ -2071,8 +2068,8 @@ fn a_patch_change_carries_the_part_s_parameters_and_function_data() {
     let numbers = (initial.patch.lfo.speed, initial.patch.lfo.delay);
     let mut lfo = Lfo::new(Instant::at(0), numbers, CLOCK, streams.part, 0);
     lfo.key_on(Instant::at(10), initial.patch.lfo.sync);
-    lfo.set_speed(Instant::at(1000), 70.0, false);
-    lfo.set_delay(Instant::at(1000), 30.0, false);
+    lfo.set_speed(Instant::at(1000), 70.0, Pace::AT_ONCE);
+    lfo.set_delay(Instant::at(1000), 30.0, Pace::AT_ONCE);
     let part_lfo = engine.context(0).expect("a part").lfo;
     for n in [1000, 1001, 1300, 5000, 20_000] {
         let at = Instant::at(n);

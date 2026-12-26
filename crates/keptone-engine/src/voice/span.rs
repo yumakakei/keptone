@@ -97,8 +97,8 @@ impl Span {
     }
 
     /// A way over it, as the side of its end on which the middle lies has it.
-    pub fn way(&self, way: &Way, length: f64) -> Series {
-        self.line(way.course(self.quantum.at(self.start), length, self.half()))
+    pub fn way(&self, way: &Way) -> Series {
+        self.line(way.course(self.quantum.at(self.start), self.half()))
     }
 
     /// Asks for a shorter one where a series, or what it may leave out, is larger than a number

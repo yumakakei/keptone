@@ -102,10 +102,7 @@ fn play(
         let now: Vec<Event> = events
             .iter()
             .filter(|(at, _)| (first..first + length).contains(at))
-            .map(|&(at, kind)| Event {
-                offset: u32::try_from(at - first).expect("a short block"),
-                kind,
-            })
+            .map(|&(at, kind)| Event::at(u32::try_from(at - first).expect("a short block"), kind))
             .collect();
         let count = usize::try_from(length).expect("a short block");
         let (mut left, mut right) = (vec![0.0; count], vec![0.0; count]);
@@ -432,20 +429,14 @@ fn a_choke_reaches_the_voices_that_a_part_had_before_it_played_mono() {
     )];
     let (mut left, mut right) = ([0.0], [0.0]);
     let change = [
-        Event {
-            offset: 0,
-            kind: Kind::Patch { part: 0, index: 0 },
-        },
-        Event {
-            offset: 0,
-            kind: on(0, 72, 100.0, Some(3)),
-        },
-        Event {
-            offset: 0,
-            kind: Kind::Choke {
+        Event::at(0, Kind::Patch { part: 0, index: 0 }),
+        Event::at(0, on(0, 72, 100.0, Some(3))),
+        Event::at(
+            0,
+            Kind::Choke {
                 notes: Notes::on(0, key(64)),
             },
-        },
+        ),
     ];
     engine.render(&change, &mut patches, &mut [&mut left, &mut right]);
     assert!(engine.fading(0, 1) && !engine.fading(0, 0) && voice(&engine, 0).held());
@@ -569,10 +560,7 @@ fn a_mono_part_s_notes_end_as_their_keys_and_its_voice_leave_them() {
         &part(80.0),
         engine.configuration(),
     )];
-    let change = [Event {
-        offset: 0,
-        kind: Kind::Patch { part: 0, index: 0 },
-    }];
+    let change = [Event::at(0, Kind::Patch { part: 0, index: 0 })];
     let (mut left, mut right) = ([0.0], [0.0]);
     let mut ends = Vec::new();
     engine.render_notes(

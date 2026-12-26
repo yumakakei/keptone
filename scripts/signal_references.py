@@ -259,19 +259,35 @@ def kappa_at(step: int) -> Real:
     return Real(2.0 ** (step - 8)) if step > 0 else Real(0)
 
 
+@dataclass(frozen=True)
+class Pace:
+    """Over how many samples a number goes to a new value, and whether the line is a host's (MATH §0.8)."""
+
+    samples: Real
+    hosted: bool = False
+
+
 class Way:
     """A number that moves in straight lines (MATH §7.1)."""
 
     def __init__(self, start: float) -> None:
         """One at rest."""
         self.pieces = [(-NEVER, real(start), real(start), Real(0))]
+        # Of each piece, whether a host draws it.
+        self.hosted = [False]
 
-    def turn(self, at: Real, to: float | Fraction, length: Real) -> None:
+    def turn(self, at: Real, to: float | Fraction, pace: Pace) -> None:
         """Has it go to a number from an instant on, but where it goes there already."""
         to = real(to)
         if self.pieces[-1][2] == to:
             return
-        self.pieces.append((Real(at), self.at(np.array([at], dtype=Real), Real(at))[0], to, length))
+        self.pieces.append((Real(at), self.at(np.array([at], dtype=Real), Real(at))[0], to, pace.samples))
+        self.hosted.append(pace.hosted)
+
+    def joined(self, at: Real) -> Way:
+        """What a note that starts there takes of it: a host's line as it goes on, of any other where it goes."""
+        found = self.until(at)
+        return found if found.hosted[-1] else Way(found.pieces[-1][2])
 
     def at(self, times: Array, middle: Real) -> Array:
         """It at times on the line that holds an instant."""
@@ -284,6 +300,7 @@ class Way:
         """It as it is up to an instant."""
         found = Way(0.0)
         found.pieces = [piece for piece in self.pieces if piece[0] <= at]
+        found.hosted = self.hosted[: len(found.pieces)]
         return found
 
     def course(self, at: Real) -> tuple[Real, Real]:
@@ -594,9 +611,10 @@ class Chase:
             # The DX7 has it start from its floor.
             self.own = floor
         self.form = "falls" if self.own > there else "rises"
+        self.meets = self.own == there or abs(self.own - there) <= self.MET
         if not np.isfinite(self.own) and not np.isfinite(jump):
             return  # From silence a rise that does not jump never leaves it.
-        if self.own == there or abs(self.own - there) <= self.MET:
+        if self.meets:
             self.own = there
             climb = NEVER if there < jump else pace * max(Real(1), (4352 - there - self.offset) / 256)
             self.form = "falls" if steep < -pace else "rises" if steep > climb else "rides"
@@ -678,8 +696,12 @@ class Chase:
         return rows
 
     def over(self) -> bool:
-        """Whether its segment is over where the step starts."""
-        return bool(self.envelope.goes and self.cells(np.array([self.start + LEAST / 16], dtype=Real))[-1][0])
+        """Whether its segment is over where the step starts: one that has met its target there is, once it has waited,
+        whatever the target does from there on."""
+        if not self.envelope.goes:
+            return False
+        waits = self.left(np.zeros(1, dtype=Real), np.array([self.own], dtype=Real))[0] > 0
+        return bool((self.meets and not waits) or self.cells(np.array([self.start + LEAST / 16], dtype=Real))[-1][0])
 
     def arrive(self, progress: Real, end: Real) -> None:
         """Leaves the envelope where it has come to at the step's end."""
@@ -918,12 +940,12 @@ class Swing:
         whole = int(np.floor(turns))
         return turns - whole, last.draws + whole
 
-    def change(self, at: Real, part: dict[str, float], glide: Real) -> None:
+    def change(self, at: Real, part: dict[str, float], pace: Pace) -> None:
         """New values of its speed and its DELAY."""
         self.go(at)
         there, last = self.turned(at), self.fades[-1]
-        self.speed.turn(at, part["voice.lfo.speed"], glide)
-        self.delay.turn(at, part["voice.lfo.delay"], glide)
+        self.speed.turn(at, part["voice.lfo.speed"], pace)
+        self.delay.turn(at, part["voice.lfo.delay"], pace)
         self.phases.append(self.turning(at, *there))
         self.fades.append(self.fading(at, last.stage, last.at(at)))
 
@@ -934,7 +956,7 @@ class Swing:
             self.phases.append(self.turning(at, Real(0), self.turned(at)[1] + 1))
         self.fades.append(self.fading(at, 0, Real(0)))
 
-    def own(self, at: Real, seed: int, changes: list[tuple[Real, dict[str, float], Real]]) -> Swing:
+    def own(self, at: Real, seed: int, changes: list[tuple[Real, dict[str, float], Pace]]) -> Swing:
         """That of a voice that starts there under `lfo.scope = voice`, which takes changes after its start."""
         voice = Swing.__new__(Swing)
         voice.__dict__.update(self.__dict__)
@@ -942,10 +964,10 @@ class Swing:
         voice.phases = [each for each in self.phases if each.start <= at]
         voice.fades = [Fading(Real(0), 2, Real(1), Real(1), Real(0))]
         if self.sync:
-            voice.speed = Way(float(voice.speed.pieces[-1][2]))
+            voice.speed = self.speed.joined(at)
             voice.phases = [voice.turning(at, Real(0), 0)]
         voice.base = 0 if self.sync else -voice.turned(at)[1]
-        voice.delay = Way(float(voice.delay.pieces[-1][2]))
+        voice.delay = self.delay.joined(at)
         voice.fades.append(voice.fading(at, 0, Real(0)))
         for change in changes:
             voice.change(*change)
@@ -1024,20 +1046,24 @@ class Voice:
         self.model, self.key, self.velocity, self.now = model, key, velocity, Real(at)
         self.keys, self.volume = Way(0.0), Way(1.0)
         self.own = {name: Way(0.0) for name in CONTROLLERS}
-        self.pitch = PitchEnvelope(model.part, self.now, model.rate)
         self.lfo = model.swing
         self.swung: list[Real] = []
         if model.settings["lfo.scope"] == 1:
             changes = [change for change in model.changes if change[0] > at]
             self.lfo = model.swing.own(self.now, drawn_value(streams(0, 0)[1], model.notes + 1), changes)
             self.swung = sorted(self.lfo.cuts(model.end))
-        self.lines: dict[str, Way] = {}
-        self.tune, self.a4 = Way(model.tune), Way(model.a4)
+        # The numbers that go along a host's lines it has as they are there, and goes along with them.
+        self.lines = {name: way.joined(self.now) for name, way in model.hosted.items()}
+        self.tune, self.a4 = model.tune.joined(self.now), model.a4.joined(self.now)
         self.take(model.part)
+        here = np.array([self.now], dtype=Real)
+        there = model.part | {name: float(way.at(here, self.now)[0]) for name, way in self.lines.items()}
+        self.began = self.key + Fraction(there["voice.transpose"]) - 24 + Fraction(there["part.note_shift"])
+        self.pitch = PitchEnvelope(there, self.now, model.rate)
         self.glide = None
-        glides = model.part["function.portamento_time"] > 0
-        if model.foot and glides and model.previous not in (None, self.transposed):
-            self.glide = (self.now, real(model.previous - self.transposed) / 12)
+        glides = there["function.portamento_time"] > 0
+        if model.foot and glides and model.previous not in (None, self.began):
+            self.glide = (self.now, real(model.previous - self.began) / 12)
         self.turns = np.zeros_like(model.pitched)
         self.lagged = np.zeros(len(model.pitched), dtype=Real)
         self.ramps: list[tuple[Real, Real] | None] = [None] * OPERATORS
@@ -1048,9 +1074,15 @@ class Voice:
         self.bends: PitchChase | None = None
         jump = Real(1716) if model.settings["eg.attack_jump"] else -NEVER
         self.envelopes = [
-            Envelope(op, self.offset(k), jump, model.slip, lambda stage, k=k: self.target_rests(k, stage))
-            for k, op in enumerate(self.operators)
+            Envelope(
+                Operator(there, k), self.offset(k), jump, model.slip, lambda stage, k=k: self.target_rests(k, stage)
+            )
+            for k in range(OPERATORS)
         ]
+        for envelope, op in zip(self.envelopes, self.operators, strict=True):
+            envelope.operator = op
+        self.pitch.free = None if self.steady() else self.pitch.here(self.now)
+        self.pitch.take(model.part)
         self.pass_ends()
 
     def take(self, part: dict[str, float]) -> None:
@@ -1071,7 +1103,7 @@ class Voice:
 
     def frequencies(self, times: Array, middle: Real) -> Array:
         """Its operators' frequencies in hertz, but for what moves its pitch as a whole (MATH §2.2, §2.3)."""
-        key = self.a4.at(times, middle) + (self.shifted(times, middle) - 69) / 12
+        key = np.log2(self.a4.at(times, middle)) + (self.shifted(times, middle) - 69) / 12
         found = []
         for k, op in enumerate(self.operators):
             coarse, fine, detune = (
@@ -1369,13 +1401,13 @@ class Voice:
 
     def act(self, kind: str, numbers: tuple[float, ...]) -> None:
         """An event that reaches it, at the instant to which it has come."""
-        glide = self.model.control_glide
+        kind, numbers, pace = self.model.taken(kind, numbers)
         if kind in ("patch", "values"):
-            self.change(self.model.patched(int(numbers[0])), glide, whole=kind == "patch")
+            self.change(self.model.patched(int(numbers[0])), pace, whole=kind == "patch")
         elif kind == "tune":
-            self.tune.turn(self.now, Fraction(numbers[0]) / 1200, glide)
+            self.tune.turn(self.now, Fraction(numbers[0]) / 1200, pace)
         elif kind == "a4":
-            self.a4.turn(self.now, mpmath.log(mpmath.mpf(numbers[0]), 2), glide)
+            self.a4.turn(self.now, numbers[0], pace)
         elif numbers[0] != self.key:
             return
         elif kind == "off" and not self.released:
@@ -1386,14 +1418,14 @@ class Voice:
         elif kind == "choke" and self.fading is None:
             self.fading = self.now
         elif kind == "per-note":
-            self.keys.turn(self.now, numbers[1], glide)
+            self.keys.turn(self.now, numbers[1], pace)
         elif kind == "volume":
-            self.volume.turn(self.now, numbers[1], glide)
+            self.volume.turn(self.now, numbers[1], pace)
         elif kind.startswith("own-"):
-            self.own[kind[4:]].turn(self.now, numbers[1], glide)
+            self.own[kind[4:]].turn(self.now, numbers[1], pace)
         self.pass_ends()
 
-    def change(self, part: dict[str, float], glide: Real, *, whole: bool) -> None:
+    def change(self, part: dict[str, float], pace: Pace, *, whole: bool) -> None:
         """A new patch of its part's (MATH §4.7, §8.3, §8.5, §9.1), or new values of the part's parameters, whose
         numbers go to them in straight lines (§0.8)."""
         here = np.array([self.now], dtype=Real)
@@ -1406,7 +1438,7 @@ class Voice:
             self.lines = {name: way for name, way in self.lines.items() if name == "voice.feedback"}
         for name, value in part.items():
             if value != self.part[name] and (name == "voice.feedback" or (in_lines(name) and not whole)):
-                self.lines.setdefault(name, Way(self.part[name])).turn(self.now, value, glide)
+                self.lines.setdefault(name, Way(self.part[name])).turn(self.now, value, pace)
         self.take(part)
         self.pitch.free = self.pitch.here(self.now)
         self.pitch.take(part)
@@ -1418,7 +1450,7 @@ class Voice:
                 self.ramps[k] = (self.now, law - before[k])
             switch, on = self.switches[k], float(op.on)
             # Its factor takes the whole glide from 0 to 1 (MATH §8.5).
-            switch.turn(self.now, on, self.model.level_glide * abs(on - switch.at(here, self.now)[0]))
+            switch.turn(self.now, on, Pace(self.model.level_glide * abs(on - switch.at(here, self.now)[0])))
             if whole:
                 self.envelopes[k].change(op)
             self.envelopes[k].operator = op
@@ -1723,10 +1755,12 @@ class Model:
         self.onset, self.lag = Real(0.9), Real(1.5 / 49096.0) * self.rate
         self.swing = Swing(self.part, self.rate, streams(0, 0)[0])
         self.positions = {name: Way(0.0) for name in CONTROLLERS}
-        self.bend, self.tune, self.a4 = Way(0.0), Fraction(0), mpmath.log(440, 2)
+        self.bend, self.tune, self.a4 = Way(0.0), Way(0.0), Way(440.0)
         self.volume, self.expression, self.gain = Way(1.0), Way(1.0), Way(self.settings["output.gain"])
         self.foot, self.previous, self.notes = False, None, 0
-        self.changes: list[tuple[Real, dict[str, float], Real]] = []
+        self.changes: list[tuple[Real, dict[str, float], Pace]] = []
+        # The numbers that go along a host's lines, which every note follows (MATH §0.8).
+        self.hosted: dict[str, Way] = {}
         # Of each variant, what moves each operator's pitch and its level, as factors.
         self.pitched = np.ones((1 if slip else VARIANTS, OPERATORS), dtype=Real)
         self.louder = np.ones_like(self.pitched)
@@ -1737,13 +1771,47 @@ class Model:
         """The part with one of the scenario's patches."""
         return INIT | self.scenario.part | self.scenario.patches[index]
 
+    def taken(self, kind: str, numbers: tuple[float, ...]) -> tuple[str, tuple[float, ...], Pace]:
+        """An event's kind and its numbers, and how what it gives new values goes to them: along a host's line, whose
+        samples come first, or in one of the notes' own."""
+        if kind.startswith("line "):
+            return kind.removeprefix("line "), numbers[1:], Pace(Real(numbers[0]), hosted=True)
+        return kind, numbers, Pace(self.level_glide if kind == "gain" else self.control_glide)
+
     def moves(self, at: Real, kind: str, numbers: tuple[float, ...]) -> None:
         """An event of the part's own."""
+        kind, numbers, pace = self.taken(kind, numbers)
         ways = {"bend": self.bend, "part-volume": self.volume, "expression": self.expression, **self.positions}
-        if kind in ways:
-            ways[kind].turn(at, numbers[0], self.control_glide)
-        elif kind == "gain":
-            self.gain.turn(at, numbers[0], self.level_glide)
+        if kind in ways | {"gain": self.gain}:
+            (ways | {"gain": self.gain})[kind].turn(at, numbers[0], pace)
+        elif kind == "on":
+            self.swing.key_on(at)
+        elif kind in ("patch", "values"):
+            # A note sounds that started before, or the line is a host's, or the LFO has them at once.
+            sounds = any(other == "on" and start < at for start, other, _ in self.scenario.events)
+            glides = kind == "values" and (sounds or pace.hosted)
+            self.changes.append((at, self.patched(int(numbers[0])), pace if glides else Pace(Real(0))))
+            self.swing.change(*self.changes[-1])
+
+    def take(self, at: Real, kind: str, numbers: tuple[float, ...]) -> None:
+        """What an event leaves of the part for the notes that start after it."""
+        kind, numbers, pace = self.taken(kind, numbers)
+        if kind == "foot":
+            self.foot = numbers[0] != 0
+        elif kind == "tune":
+            self.tune.turn(at, Fraction(numbers[0]) / 1200, pace)
+        elif kind == "a4":
+            self.a4.turn(at, numbers[0], pace)
+        elif kind in ("patch", "values"):
+            part = self.patched(int(numbers[0]))
+            if kind == "patch":
+                self.hosted = {}
+            for name in [name for name, value in part.items() if value != self.part[name] and in_lines(name)]:
+                if pace.hosted:
+                    self.hosted.setdefault(name, Way(self.part[name])).turn(at, part[name], pace)
+                else:
+                    self.hosted.pop(name, None)
+            self.part = part
 
     def sums(self, checks: list[int]) -> tuple[Array, float]:
         """The outputs that stand for samples in each variant, and the most that the carriers' gains come to."""
@@ -1768,28 +1836,13 @@ class Model:
         events = self.scenario.events
         for sample, kind, numbers in events:
             self.moves(Real(sample), kind, numbers)
-            if kind == "on":
-                self.swing.key_on(Real(sample))
-            elif kind in ("patch", "values"):
-                # A note sounds that started before, or the LFO has them at once.
-                sounds = any(other == "on" and start < sample for start, other, _ in events)
-                glide = self.control_glide if kind == "values" and sounds else Real(0)
-                self.changes.append((Real(sample), self.patched(int(numbers[0])), glide))
-                self.swing.change(*self.changes[-1])
         voices = []
         for place, (sample, kind, numbers) in enumerate(events):
-            if kind == "foot":
-                self.foot = numbers[0] != 0
-            elif kind in ("patch", "values"):
-                self.part = self.patched(int(numbers[0]))
-            elif kind == "tune":
-                self.tune = Fraction(numbers[0]) / 1200
-            elif kind == "a4":
-                self.a4 = mpmath.log(mpmath.mpf(numbers[0]), 2)
-            elif kind == "on":
+            self.take(Real(sample), kind, numbers)
+            if kind == "on":
                 voice = Voice(self, sample, int(numbers[0]), numbers[1])
                 voices.append((voice, events[place + 1 :]))
-                self.previous, self.notes = voice.transposed, self.notes + 1
+                self.previous, self.notes = voice.began, self.notes + 1
         return voices
 
     def cuts(self) -> list[Real]:
@@ -2307,6 +2360,20 @@ class Draft(Scenario):
             whole = index == 3 and self.number % 4 == 1
             self.events.append((sample, "patch" if whole else "values", (index,)))
 
+    def hosted(self) -> None:
+        """The same three kinds of new values, most of them along a host's lines, each as long as the host says, and a
+        note that starts while they are on their way."""
+        getattr(self, ("numbers", "targets", "speeds")[self.number % 3])()
+        drawn, moved = self.drawn, ("values", "wheel", "breath", "bend", "tune", "a4")
+        for place, (sample, kind, numbers) in enumerate(self.events):
+            if kind in moved and drawn.whole(0, 3):
+                samples = drawn.whole(40, 1200) if drawn.whole(0, 2) else 40 + 1000 * drawn.share()
+                self.events[place] = (sample, f"line {kind}", (samples, *numbers))
+        first = min(sample for sample, kind, _ in self.events if kind == "line values")
+        self.events.append((first + drawn.whole(1, 300), "on", (75, 110)))
+        self.move("gain", 0.2 + drawn.share())
+        self.events[-1] = (self.events[-1][0], "line gain", (drawn.whole(40, 900), *self.events[-1][2]))
+
 
 KINDS = ("tremolo", "vibrato", "glides", "rates", "scaling", "lag", "ends", "volumes", "changes")
 
@@ -2335,6 +2402,8 @@ def drafts() -> list[Scenario]:
     others = Drawn(splitmix64(SEED ^ 1))
     scenarios += [Draft(others, "meets", number) for number in range(13)]
     scenarios += [Draft(drawn, "speeds", number) for number in range(12)]
+    others = Drawn(splitmix64(SEED ^ 2))
+    scenarios += [Draft(others, "hosted", number) for number in range(12)]
     for scenario in scenarios:
         del scenario.drawn
     return scenarios

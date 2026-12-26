@@ -135,21 +135,21 @@ fn everything(parts: &[Part], options: &Options, samples: u64) -> (Vec<f64>, usi
     let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
     let key = options.note;
     let events = [
-        Event {
-            offset: 0,
-            kind: Kind::NoteOn {
+        Event::at(
+            0,
+            Kind::NoteOn {
                 channel: 0,
                 key,
                 velocity: options.velocity,
                 id: None,
             },
-        },
-        Event {
-            offset: hold_samples(options),
-            kind: Kind::NoteOff {
+        ),
+        Event::at(
+            hold_samples(options),
+            Kind::NoteOff {
                 notes: Notes::on(0, key),
             },
-        },
+        ),
     ];
     engine.render(&events, &mut [], &mut [&mut left, &mut right]);
     let latency = usize::try_from(engine.latency()).expect("a latency");

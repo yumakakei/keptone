@@ -12,8 +12,9 @@
 //! biases, vibratos whose fade rises after a delay, glides, bends and per-note pitches, pitch
 //! envelopes and glides that move the rates' key, envelopes faster than their scales, level
 //! scalings that follow the whole pitch, loops whose gain passes 1 or stays where a share of the
-//! feedback lags, notes that end by themselves or are choked, volumes, and new patches while
-//! notes sound, their events at any samples. Each output is the integral of the
+//! feedback lags, notes that end by themselves or are choked, volumes, new patches while
+//! notes sound, and new values of the parameters, in the notes' own lines or along a host's, on
+//! whose way notes start, their events at any samples. Each output is the integral of the
 //! signal times the output's kernel, computed by `scripts/signal_references.py` in another
 //! way than the engine's, and lies within the bound that the script follows from the
 //! roundings of the engine's pitches and levels (`tests/data/signal.txt`), whether the
@@ -35,7 +36,8 @@ use keptone_model::settings::{self, Settings, Value};
 const U: f64 = f64::EPSILON / 2.0;
 
 /// A scenario of the references: its rate, its length, its settings, its part, those that
-/// its events bring in, its events at samples, and its outputs, each the sample whose
+/// its events bring in, its events at samples, each with the samples of a host's line where it goes
+/// along one, and its outputs, each the sample whose
 /// instant it stands for, its value and its bound.
 struct Scenario {
     name: String,
@@ -44,7 +46,7 @@ struct Scenario {
     settings: Settings,
     part: Part,
     patches: Vec<Part>,
-    events: Vec<(u64, Kind)>,
+    events: Vec<(u64, Kind, Option<f64>)>,
     outputs: Vec<(u64, f64, f64)>,
 }
 
@@ -89,8 +91,14 @@ impl Scenario {
             }
             "patch" => self.patches.push(self.part.clone()),
             "event" => {
-                let numbers: Vec<f64> = words[2..].iter().map(|word| number(word)).collect();
-                self.events.push((sample(words[0]), kind(words[1], &numbers)));
+                // Along a host's line, whose samples come before the event's own numbers.
+                let (name, over, numbers) = match words[1..] {
+                    ["line", name, samples, ref numbers @ ..] => (name, Some(number(samples)), numbers),
+                    [name, ref numbers @ ..] => (name, None, numbers),
+                    [] => panic!("{} has an event of nothing", self.name),
+                };
+                let numbers: Vec<f64> = numbers.iter().map(|word| number(word)).collect();
+                self.events.push((sample(words[0]), kind(name, &numbers), over));
             }
             _ => self
                 .outputs
@@ -118,10 +126,11 @@ impl Scenario {
             let within: Vec<Event> = self
                 .events
                 .iter()
-                .filter(|(at, _)| (done..done + taken).contains(at))
-                .map(|&(at, kind)| Event {
+                .filter(|(at, ..)| (done..done + taken).contains(at))
+                .map(|&(at, kind, over)| Event {
                     offset: u32::try_from(at - done).expect("a short block"),
                     kind,
+                    over,
                 })
                 .collect();
             let range = index(done)..index(done + taken);
@@ -133,9 +142,9 @@ impl Scenario {
 
     /// Asserts that each output of a render lies within its bound of the exact one, but for
     /// the binary64 nearest to it that the reference gives and the subtraction, u of its
-    /// magnitude; gives the worst error over its bound.
-    fn holds(&self, out: &[f64], blocks: &str) -> f64 {
-        let mut worst = 0.0_f64;
+    /// magnitude; gives the largest error, and the worst over its bound.
+    fn holds(&self, out: &[f64], blocks: &str) -> [f64; 2] {
+        let mut worst = [0.0_f64; 2];
         for &(sample, exact, bound) in &self.outputs {
             let given = out[usize::try_from(sample).expect("a short render")];
             let (error, bound) = ((given - exact).abs(), bound + U * exact.abs());
@@ -144,7 +153,7 @@ impl Scenario {
                 "{} {blocks}, sample {sample}: {given:e} against {exact:e}, {error:e} > {bound:e}",
                 self.name
             );
-            worst = worst.at_least(error / bound);
+            worst = [worst[0].at_least(error), worst[1].at_least(error / bound)];
         }
         worst
     }
@@ -178,14 +187,14 @@ fn scenarios_agree(kind: &str) {
         ("in one block", |_| u64::MAX),
         ("sample by sample", |_| 1),
     ];
-    let (mut worst, mut checked, mut heard) = (0.0_f64, 0, 0);
+    let (mut largest, mut worst, mut checked, mut heard) = (0.0_f64, 0.0_f64, 0, 0);
     let scenarios = references(kind);
     assert!(scenarios.len() >= 3, "{kind}");
     for (seed, scenario) in (0..).zip(&scenarios) {
         let mut random = Random(seed);
         for (blocks, block) in &lengths {
-            let error = scenario.holds(&scenario.render(|| block(&mut random)), blocks);
-            worst = worst.at_least(error);
+            let [error, share] = scenario.holds(&scenario.render(|| block(&mut random)), blocks);
+            (largest, worst) = (largest.at_least(error), worst.at_least(share));
         }
         checked += scenario.outputs.len();
         heard += scenario
@@ -194,7 +203,9 @@ fn scenarios_agree(kind: &str) {
             .filter(|(_, exact, _)| exact.abs() > 1e-3)
             .count();
     }
-    println!("{kind}: {checked} outputs, {heard} of them above 1e-3, the worst {worst:.3} of its bound");
+    println!(
+        "{kind}: {checked} outputs, {heard} of them above 1e-3, within {largest:.1e}, the worst {worst:.3} of its bound"
+    );
     assert!(
         checked > 20 * scenarios.len() && 3 * heard > checked,
         "{heard} of {checked} heard"
@@ -284,4 +295,9 @@ fn segments_that_wait_agree_with_the_exact_signal() {
 #[test]
 fn lfos_and_glides_at_speeds_on_their_way_agree_with_the_exact_signal() {
     scenarios_agree("speeds");
+}
+
+#[test]
+fn notes_along_a_host_s_lines_agree_with_the_exact_signal() {
+    scenarios_agree("hosted");
 }

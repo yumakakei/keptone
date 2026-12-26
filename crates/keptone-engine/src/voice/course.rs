@@ -36,7 +36,7 @@ use crate::numbers::{Slopes, operator as of, voice as own};
 use crate::peg::PitchEnvelope;
 use crate::pitch::frequency;
 use crate::portamento::Portamento;
-use crate::positions::{Way, movement};
+use crate::positions::Way;
 use crate::time::{Instant, Quantum};
 
 use super::chase::{self, Chase, Chased, Level};
@@ -294,7 +294,7 @@ impl State {
     /// envelope, the arrival or the next step of its portamento, the corners of its LFO's fade, and
     /// the ends of its operators' switches and of their offsets' ramps.
     fn known_end(&self, quantum: Quantum, (start, end): (f64, f64), context: &Context<'_>) -> f64 {
-        let (glide, movement) = (glide(context), movement(context.configuration));
+        let glide = glide(context);
         let operators = self.operators.iter().flat_map(|operator| {
             [
                 operator.switch.end(glide),
@@ -308,7 +308,7 @@ impl State {
         let ways = context.hands().into_iter().flat_map(|hands| {
             let ways = hands.ways;
             let all = ways.part.iter().chain(ways.own).chain([ways.bend, ways.per_note]);
-            all.map(move |way| way.end(movement))
+            all.map(Way::end)
         });
         // A delay of the LFO that is on its way ends its stages itself as well.
         let (at, lfo) = (quantum.at(start), self.lfo(context));
@@ -329,10 +329,9 @@ impl State {
         let Some(hands) = context.hands() else {
             return Ok(Series::still(self.keys(span.quantum.at(span.start), context)));
         };
-        let way = |way: &Way| span.way(way, hands.length);
         let range = context.over(span, own::BEND_RANGE, hands.function.bend_range);
         let step = context.over(span, own::BEND_STEP, hands.function.bend_step);
-        Ok(laws::bend(span, &way(hands.ways.bend), &range, &step)?.plus(&way(hands.ways.per_note)))
+        Ok(laws::bend(span, &span.way(hands.ways.bend), &range, &step)?.plus(&span.way(hands.ways.per_note)))
     }
 
     /// What the LFO makes of its pitch over a stretch, σ(PMS)·D·ℓ in octaves (MATH §2.4), and what
@@ -473,7 +472,12 @@ impl State {
         // The note's key after transposition, where that moves, how far A4 goes, and the pitch of
         // the key in a tuning of Scala's files where either moves.
         let key = self.shifting(span, context)?;
-        let a4 = context.over(span, own::A4, 0.0);
+        let a4 = if context.slope(own::A4) == 0.0 {
+            Series::ZERO
+        } else {
+            let share = context.slope(own::A4) / context.tuning.a4_hz();
+            span.line((1.0, share)).log2().ok_or(Shorter::Half)?
+        };
         let there = |key: &Series| laws::tuned(span, (context.tuning, &a4), key);
         let either = key.is_some() || !a4.holds();
         let at_key = key.unwrap_or_else(|| Series::still(place.key()));
@@ -1008,14 +1012,13 @@ fn feed(
 /// expression and the output's gain (MATH §14), and what normalises it.
 fn loudness(scale: &Scale, plan: &Plan, span: &Span, context: &Context<'_>) -> Series {
     let configuration = context.configuration;
-    let length = movement(configuration);
     let squared = |way: &Way| {
-        let factor = span.way(way, length);
+        let factor = span.way(way);
         factor.times(&factor)
     };
     let mut loudness = span
-        .way(&scale.volume, length)
-        .times(&span.way(context.gains.output, glide(context)))
+        .way(&scale.volume)
+        .times(&span.way(context.gains.output))
         .times(&squared(context.gains.volume))
         .times(&squared(context.gains.expression));
     if let Some(start) = scale.fading {
@@ -1182,11 +1185,9 @@ impl Course<'_> {
 
     /// The ends of the ways that scale its output after a place.
     fn ways_end(&self, quantum: Quantum, (start, end): (f64, f64), context: &Context<'_>) -> f64 {
-        let length = movement(context.configuration);
         let gains = &context.gains;
-        let ways = [&self.scale.volume, gains.volume, gains.expression];
-        let ways = ways.into_iter().filter_map(|way| way.end(length));
-        let ways = ways.chain(gains.output.end(glide(context)));
+        let ways = [&self.scale.volume, gains.volume, gains.expression, gains.output];
+        let ways = ways.into_iter().filter_map(Way::end);
         let glide = glide(context);
         let fade = self.scale.fading.and_then(|start| start.after(glide));
         ways.chain(fade)

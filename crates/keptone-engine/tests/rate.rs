@@ -133,10 +133,7 @@ fn render_to(engine: &mut Engine, events: &[(u64, Kind)], to: u64) {
     let within: Vec<Event> = events
         .iter()
         .filter(|(at, _)| (first..=to).contains(at))
-        .map(|&(at, kind)| Event {
-            offset: u32::try_from(at - first).expect("a short block"),
-            kind,
-        })
+        .map(|&(at, kind)| Event::at(u32::try_from(at - first).expect("a short block"), kind))
         .collect();
     let length = usize::try_from(to + 1 - first).expect("a short block");
     let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);

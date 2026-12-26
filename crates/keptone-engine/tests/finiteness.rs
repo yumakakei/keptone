@@ -27,6 +27,7 @@ use keptone_engine::engine::{Engine, Event, Kind};
 use keptone_engine::lfo::{Clock, Lfo};
 use keptone_engine::peg::{Parameters, PitchEnvelope, level};
 use keptone_engine::portamento::Glissando;
+use keptone_engine::positions::Pace;
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Place;
 use keptone_math::sin2pi;
@@ -50,10 +51,7 @@ fn render_finite(
         let within: Vec<Event> = events
             .iter()
             .filter(|(at, _)| (done..done + length).contains(at))
-            .map(|&(at, kind)| Event {
-                offset: u32::try_from(at - done).expect("a short block"),
-                kind,
-            })
+            .map(|&(at, kind)| Event::at(u32::try_from(at - done).expect("a short block"), kind))
             .collect();
         let size = usize::try_from(length).expect("a short block");
         let (mut left, mut right) = (vec![0.0; size], vec![0.0; size]);
@@ -100,10 +98,7 @@ fn an_operator_beyond_the_loudest_gain_is_held_there() {
     operator.envelope.rates[1] = value(70.0);
     let settings = settings_of(&[("output.gain", Value::Number(1.0 / loudest(1)))]);
     let mut engine = Engine::new(&settings, RATE, core::slice::from_ref(&part)).expect("an engine");
-    let on = Event {
-        offset: 0,
-        kind: kind("on", &[69.0, 100.0]),
-    };
+    let on = Event::at(0, kind("on", &[69.0, 100.0]));
     let latency = usize::try_from(engine.latency()).expect("a short latency");
     let (mut left, mut right) = (vec![0.0; latency + 3000], vec![0.0; latency + 3000]);
     engine.render(&[on], &mut [], &mut [&mut left, &mut right]);
@@ -219,13 +214,12 @@ fn steps_beyond_binary64_take_its_largest_number() {
     for wave in [Wave::Triangle, Wave::Sine, Wave::SampleAndHold] {
         let clock = Clock {
             sample_rate: rate,
-            glide: 0.0,
             steps: 1,
         };
         let mut lfo = Lfo::new(start, (99.0, 0.0), clock, 3, 0);
         assert_eq!((lfo.turns(start).to_bits(), lfo.turns(later).to_bits()), (0, 0));
         assert!(lfo.wave(start, wave).is_finite() && lfo.wave(later, wave).is_finite());
-        lfo.set_speed(later, 50.0, false);
+        lfo.set_speed(later, 50.0, Pace::AT_ONCE);
         assert_eq!(lfo.turns(later).to_bits(), 0);
         assert!(lfo.wave(later, wave).is_finite());
     }

@@ -26,15 +26,53 @@ use crate::configuration::Configuration;
 use crate::control::{self, Limited, Source};
 use crate::time::Instant;
 
-/// The length in samples of the way that an event gives a position (MATH §7.1),
-/// `control.glide_s` at the engine's rate.
-pub(crate) fn movement(configuration: &Configuration) -> f64 {
-    finite(configuration.control_glide_s * configuration.sample_rate)
+/// How a number goes to a new value (MATH §0.8).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pace {
+    /// The samples that it takes, in a straight line; in none it is there at once.
+    pub samples: f64,
+    /// Whether the line is a host's, which every note follows: one that starts on the way joins it
+    /// where it is, and has the new value from its start of any other.
+    pub hosted: bool,
 }
 
-/// The way of a position, or of another number that a player moves, from where it was at an
-/// event's instant to the value that the event gave it: a straight line over so many samples,
-/// `control.glide_s` at the engine's rate, and that value from then on (MATH §7.1).
+impl Pace {
+    /// There at once.
+    pub const AT_ONCE: Self = Self {
+        samples: 0.0,
+        hosted: false,
+    };
+
+    /// That of a new value that comes at once, in a line over `control.glide_s` (MATH §7.1).
+    #[must_use]
+    pub fn own(configuration: &Configuration) -> Self {
+        Self::over(configuration.control_glide_s, configuration)
+    }
+
+    /// The same over so many seconds.
+    #[must_use]
+    pub fn over(seconds: f64, configuration: &Configuration) -> Self {
+        Self {
+            samples: finite(seconds * configuration.sample_rate),
+            hosted: false,
+        }
+    }
+
+    /// That of a line which a host draws over so many samples.
+    #[must_use]
+    pub const fn hosted(samples: f64) -> Self {
+        Self {
+            // A number of samples that is none has its line there at once.
+            samples: if samples > 0.0 { samples } else { 0.0 },
+            hosted: true,
+        }
+    }
+}
+
+/// The way of a position, or of another number that a player or a host moves, from where it was at
+/// an event's instant to the value that the event gave it: a straight line over so many samples,
+/// `control.glide_s` at the engine's rate or as many as the host says (MATH §0.8), and that value
+/// from then on (§7.1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Way {
     /// The event's instant.
@@ -43,6 +81,8 @@ pub struct Way {
     from: f64,
     /// Where it goes.
     to: f64,
+    /// How it goes there.
+    pace: Pace,
 }
 
 impl Way {
@@ -53,6 +93,7 @@ impl Way {
             start: Instant::at(0),
             from: value,
             to: value,
+            pace: Pace::AT_ONCE,
         }
     }
 
@@ -63,22 +104,23 @@ impl Way {
     }
 
     /// Whether it rests from the first, a way of no length or between a value and itself.
-    fn rests(&self, length: f64) -> bool {
-        length <= 0.0 || self.from.to_bits() == self.to.to_bits()
+    fn rests(&self) -> bool {
+        self.pace.samples <= 0.0 || self.from.to_bits() == self.to.to_bits()
     }
 
-    /// Where it is at an instant, for a length in samples: x₀ + (x₁ − x₀)·Δ/G, Δ the samples
-    /// since the event, and x₁ from Δ = G on.
+    /// Where it is at an instant: x₀ + (x₁ − x₀)·Δ/G, Δ the samples since the event and G its
+    /// length, and x₁ from Δ = G on.
     ///
     /// Δ is exact at a sample's instant below 2⁵³ samples and else within u(|Δ| + 1/2); the
     /// quotient, the difference and the fused step round within u of themselves each: within
     /// u(3|x₁ − x₀| + |x|) of its exact value, and |x₁ − x₀|u/(2G) more within a sample.
     #[must_use]
-    pub fn at(&self, at: Instant, length: f64) -> f64 {
-        if self.rests(length) {
+    pub fn at(&self, at: Instant) -> f64 {
+        if self.rests() {
             return self.to;
         }
         let gone = at.samples_since(self.start).at_least(0.0);
+        let length = self.pace.samples;
         if gone >= length {
             return self.to;
         }
@@ -87,36 +129,54 @@ impl Way {
 
     /// An event at an instant that gives it another value, toward which it goes from where it
     /// is there. One that gives it the value toward which it goes already leaves it on its way.
-    pub fn turn(&mut self, at: Instant, to: f64, length: f64) {
+    pub fn turn(&mut self, at: Instant, to: f64, pace: Pace) {
         if self.to.to_bits() == to.to_bits() {
             return;
         }
         *self = Self {
             start: at,
-            from: self.at(at, length),
+            from: self.at(at),
             to,
+            pace,
         };
     }
 
     /// The instant at which it comes to rest, none where it rests from the first, or where the
     /// instant lies beyond what a u64 counts.
     #[must_use]
-    pub fn end(&self, length: f64) -> Option<Instant> {
-        if self.rests(length) {
+    pub fn end(&self) -> Option<Instant> {
+        if self.rests() {
             return None;
         }
-        self.start.after(length)
+        self.start.after(self.pace.samples)
     }
 
     /// Its value at an instant and its slope a sample from there on, on the side of its end on
     /// which a place so many samples later lies.
     #[must_use]
-    pub fn course(&self, from: Instant, length: f64, middle: f64) -> (f64, f64) {
-        match self.end(length) {
+    pub fn course(&self, from: Instant, middle: f64) -> (f64, f64) {
+        match self.end() {
             Some(end) if middle < end.samples_since(from) => {
-                (self.at(from, length), finite(finite(self.to - self.from) / length))
+                (self.at(from), finite(finite(self.to - self.from) / self.pace.samples))
             }
             _ => (self.to, 0.0),
+        }
+    }
+
+    /// What a note that starts takes of it: a host's line where it is, and of another the value to
+    /// which it goes.
+    #[must_use]
+    pub const fn joined(&self) -> Self {
+        if self.pace.hosted { *self } else { Self::still(self.to) }
+    }
+
+    /// It with another value at its end, moved by as much all along.
+    #[must_use]
+    pub fn ending(&self, to: f64) -> Self {
+        Self {
+            from: finite(self.from + finite(to - self.to)),
+            to,
+            ..*self
         }
     }
 }
@@ -202,7 +262,6 @@ pub struct Ways<'a> {
 pub(crate) fn resting(
     function: &CompiledFunction,
     (positions, other): (&[Way; 4], Option<&Way>),
-    length: f64,
     at: Instant,
 ) -> Option<Instant> {
     let acts = |controller: &CompiledController| {
@@ -213,7 +272,7 @@ pub(crate) fn resting(
         .filter(|(_, controller)| acts(controller))
         .map(|(way, _)| way)
         .chain(other)
-        .filter_map(|way| way.end(length).filter(|&end| end > at))
+        .filter_map(|way| way.end().filter(|&end| end > at))
         .reduce(|last, end| if end > last { end } else { last })
 }
 
@@ -232,16 +291,13 @@ impl Ways<'_> {
     };
 }
 
-/// What moves the controllers of a voice ([`Ways`]), with the function data by which they act
-/// and the length of a way.
+/// What moves the controllers of a voice ([`Ways`]), with the function data by which they act.
 #[derive(Debug, Clone, Copy)]
 pub struct Hands<'a> {
     /// The function data.
     pub function: &'a CompiledFunction,
     /// The ways.
     pub ways: Ways<'a>,
-    /// The length of a way in samples, `control.glide_s` at the engine's rate.
-    pub length: f64,
 }
 
 impl Hands<'_> {
@@ -256,12 +312,12 @@ impl Hands<'_> {
             per_note,
             ..
         } = self.ways;
-        let there = |ways: &[Way; 4]| ways.map(|way| way.at(at, self.length));
+        let there = |ways: &[Way; 4]| ways.map(|way| way.at(at));
         let depths = Depths::new(self.function, &there(part), &there(own));
         let CompiledFunction {
             bend_range, bend_step, ..
         } = *self.function;
-        let bent = control::bend(bend.at(at, self.length), bend_range, bend_step);
-        (depths, finite(bent + per_note.at(at, self.length)))
+        let bent = control::bend(bend.at(at), bend_range, bend_step);
+        (depths, finite(bent + per_note.at(at)))
     }
 }
