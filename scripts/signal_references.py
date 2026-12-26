@@ -60,6 +60,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "signal.txt"
 SEED = 0x7369676E616C
 RATES = (44100, 48000, 96000)
+HIGH_RATES = (384000, 768000)
 CHECKS = 20
 OPERATORS = 6
 NODES = 32
@@ -2374,6 +2375,16 @@ class Draft(Scenario):
         self.move("gain", 0.2 + drawn.share())
         self.events[-1] = (self.events[-1][0], "line gain", (drawn.whole(40, 900), *self.events[-1][2]))
 
+    def high(self) -> None:
+        """Every law that moves a voice at the highest rates, in turn, over as long a time as at the others, so that a
+        sample is a small part of whatever moves and the kernel is thousands of them long."""
+        drawn = self.drawn
+        self.rate = HIGH_RATES[self.number % 2]
+        self.length *= self.rate // 48000
+        self.events = drawn.notes(self.length, 2)
+        self.first = int(self.events[0][2][0])
+        getattr(self, ("vibrato", "tremolo", "numbers", "lag", "hosted", "targets", "glides", "speeds")[self.number])()
+
 
 KINDS = ("tremolo", "vibrato", "glides", "rates", "scaling", "lag", "ends", "volumes", "changes")
 
@@ -2404,6 +2415,8 @@ def drafts() -> list[Scenario]:
     scenarios += [Draft(drawn, "speeds", number) for number in range(12)]
     others = Drawn(splitmix64(SEED ^ 2))
     scenarios += [Draft(others, "hosted", number) for number in range(12)]
+    others = Drawn(splitmix64(SEED ^ 3))
+    scenarios += [Draft(others, "high", number) for number in range(8)]
     for scenario in scenarios:
         del scenario.drawn
     return scenarios

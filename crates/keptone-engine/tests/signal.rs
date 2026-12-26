@@ -7,19 +7,18 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! A part's output against its exact values under everything that moves its voices
-//! (docs/MATH.md §0.2, §11.1, §16): scenarios of six operators under every kind of
-//! graph, at 44.1, 48 and 96 kHz and with kernels of two lengths, with tremolos and EG
-//! biases, vibratos whose fade rises after a delay, glides, bends and per-note pitches, pitch
-//! envelopes and glides that move the rates' key, envelopes faster than their scales, level
-//! scalings that follow the whole pitch, loops whose gain passes 1 or stays where a share of the
-//! feedback lags, notes that end by themselves or are choked, volumes, new patches while
+//! (docs/MATH.md §0.2, §11.1, §16): scenarios of six operators under every kind of graph, at
+//! 44.1, 48 and 96 kHz, and at 384 and 768 kHz, and with kernels of two lengths, with tremolos
+//! and EG biases, vibratos whose fade rises after a delay, glides, bends and per-note pitches,
+//! pitch envelopes and glides that move the rates' key, envelopes faster than their scales,
+//! level scalings that follow the whole pitch, loops whose gain passes 1 or stays where a share
+//! of the feedback lags, notes that end by themselves or are choked, volumes, new patches while
 //! notes sound, and new values of the parameters, in the notes' own lines or along a host's, on
 //! whose way notes start, their events at any samples. Each output is the integral of the
-//! signal times the output's kernel, computed by `scripts/signal_references.py` in another
-//! way than the engine's, and lies within the bound that the script follows from the
-//! roundings of the engine's pitches and levels (`tests/data/signal.txt`), whether the
-//! host asks for the render in one block, sample by sample or in blocks of random lengths
-//! (§0.3).
+//! signal times the output's kernel, computed by `scripts/signal_references.py` in another way
+//! than the engine's, and lies within the bound that the script follows from the roundings of
+//! the engine's pitches and levels (`tests/data/signal.txt`), whether the host asks for the
+//! render in one block, sample by sample or in blocks of random lengths (§0.3).
 
 mod common;
 
@@ -300,4 +299,9 @@ fn lfos_and_glides_at_speeds_on_their_way_agree_with_the_exact_signal() {
 #[test]
 fn notes_along_a_host_s_lines_agree_with_the_exact_signal() {
     scenarios_agree("hosted");
+}
+
+#[test]
+fn notes_at_384_and_768_khz_agree_with_the_exact_signal() {
+    scenarios_agree("high");
 }

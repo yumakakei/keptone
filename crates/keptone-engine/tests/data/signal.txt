@@ -20513,3 +20513,1204 @@ output 2249 bf8018ba60f1f336 3d35d7dfce7d9433
 output 2262 bf797b973b6fd952 3d1415ea5e3650cb
 output 2289 3f759ebfb12938b1 3d330ecdaf5d9433
 output 2375 3f73b41f967641fa 3d3642ac9d7d9433
+scenario high-0 384000 16472
+setting control.glide_s =0000000000000000
+setting lfo.scope 0
+with voice.op1.eg.rate.1 4052400000000000
+with voice.op1.eg.rate.2 4056400000000000
+with voice.op1.eg.rate.3 4050000000000000
+with voice.op1.eg.rate.4 404b000000000000
+with voice.op1.eg.level.1 4056c00000000000
+with voice.op1.eg.level.2 4053c00000000000
+with voice.op1.eg.level.3 4052800000000000
+with voice.op1.output_level 4051400000000000
+with voice.op1.velocity_sensitivity 4000000000000000
+with voice.op1.coarse 4010000000000000
+with voice.op1.fine 4018000000000000
+with voice.op1.detune 4024000000000000
+with voice.op2.eg.rate.1 4057400000000000
+with voice.op2.eg.rate.2 4055800000000000
+with voice.op2.eg.rate.3 4051c00000000000
+with voice.op2.eg.rate.4 4040000000000000
+with voice.op2.eg.level.1 404f000000000000
+with voice.op2.eg.level.2 4052000000000000
+with voice.op2.eg.level.3 4054c00000000000
+with voice.op2.output_level 404a800000000000
+with voice.op2.velocity_sensitivity 0000000000000000
+with voice.op2.coarse 4014000000000000
+with voice.op2.fine 4040000000000000
+with voice.op2.detune 402a000000000000
+with voice.op3.eg.rate.1 4055000000000000
+with voice.op3.eg.rate.2 4047800000000000
+with voice.op3.eg.rate.3 4055c00000000000
+with voice.op3.eg.rate.4 4043000000000000
+with voice.op3.eg.level.1 4056800000000000
+with voice.op3.eg.level.2 4057c00000000000
+with voice.op3.eg.level.3 4050800000000000
+with voice.op3.output_level 4048000000000000
+with voice.op3.velocity_sensitivity 3ff0000000000000
+with voice.op3.coarse 4008000000000000
+with voice.op3.fine 4037000000000000
+with voice.op3.detune 401c000000000000
+with voice.op3.mode 3ff0000000000000
+with voice.op4.eg.rate.1 4049800000000000
+with voice.op4.eg.rate.2 404e800000000000
+with voice.op4.eg.rate.3 4054400000000000
+with voice.op4.eg.rate.4 4050000000000000
+with voice.op4.eg.level.1 4051000000000000
+with voice.op4.eg.level.2 4058000000000000
+with voice.op4.eg.level.3 4056400000000000
+with voice.op4.output_level 4052c00000000000
+with voice.op4.velocity_sensitivity 4008000000000000
+with voice.op4.coarse 3ff0000000000000
+with voice.op4.fine 4014000000000000
+with voice.op4.detune 401c000000000000
+with voice.op4.mode 3ff0000000000000
+with voice.op5.eg.rate.1 4053000000000000
+with voice.op5.eg.rate.2 4056000000000000
+with voice.op5.eg.rate.3 4053c00000000000
+with voice.op5.eg.rate.4 404a800000000000
+with voice.op5.eg.level.1 404e000000000000
+with voice.op5.eg.level.2 4052800000000000
+with voice.op5.eg.level.3 4055000000000000
+with voice.op5.output_level 4047800000000000
+with voice.op5.velocity_sensitivity 3ff0000000000000
+with voice.op5.coarse 0000000000000000
+with voice.op5.fine 4026000000000000
+with voice.op5.detune 4000000000000000
+with voice.op6.eg.rate.1 4053000000000000
+with voice.op6.eg.rate.2 4048000000000000
+with voice.op6.eg.rate.3 4053000000000000
+with voice.op6.eg.rate.4 4050c00000000000
+with voice.op6.eg.level.1 4051400000000000
+with voice.op6.eg.level.2 4058000000000000
+with voice.op6.eg.level.3 4052800000000000
+with voice.op6.output_level 404a800000000000
+with voice.op6.velocity_sensitivity 4008000000000000
+with voice.op6.coarse 4008000000000000
+with voice.op6.fine 4010000000000000
+with voice.op6.detune 3ff0000000000000
+with voice.algorithm 4008000000000000
+with voice.feedback 4008000000000000
+with voice.lfo.speed 4052800000000000
+with voice.lfo.wave 0000000000000000
+with voice.lfo.sync 0000000000000000
+with voice.lfo.delay 4000000000000000
+with voice.lfo.pitch_depth 4038000000000000
+with voice.pitch_sensitivity 401c000000000000
+event 0 on 4047800000000000 4058000000000000
+event 1790 on 4049800000000000 4050800000000000
+event 3368 off 4047800000000000
+event 3396 wheel 3fe80f2a00000000
+event 8545 own-wheel 4047800000000000 3fe3360e00000000
+event 13486 off 4049800000000000
+event 16252 wheel 3fe48b7800000000
+output 0 3ec9942d698bc6ab 3ccbd4b8157d2af2
+output 700 bf6f6c31a39d5791 3ce0d2ff8f43eabc
+output 711 bf64bf9d4140dd5a 3ce13e05a0c3eabc
+output 758 3f709e610ea1b3b9 3ce2b99bd943eabc
+output 783 3f808ef384c9e9ca 3ce31e65a543eabc
+output 1795 3f78c90809dd4bb7 3ce887d6ff43eabc
+output 2782 bf9e61b833295df5 3cd7ea8a0e87d579
+output 2972 3f8ba32a7a9cfc02 3cf9418d13a1f55e
+output 3423 bf8a848270f77bf7 3cd9062d6e87d579
+output 3437 bf89a1d0f8a7472c 3cd96d480e87d579
+output 3482 bf81dd0ea7025a1b 3cee4b29cf43eabc
+output 3820 3f84a6be7fd19158 3cf25b8656a1f55e
+output 6443 3f8c0d295ea2f56d 3cff9e4b88a1f55e
+output 6553 3f9a5341e470de57 3d01cae3e7d0faaf
+output 7852 3fa8eaf238e96fd8 3ce3260e8b43eabc
+output 8450 3fa931a098bf406d 3cfe6ee299a1f55e
+output 8615 3fafbca30758af48 3d07736538d0faaf
+output 8923 3fb0a1111effd291 3cf7461751a1f55e
+output 9560 3f9b4312f7de72db 3d05236909d0faaf
+output 10009 3fa5a49d316e1a49 3ce5f8371343eabc
+output 12991 3f9d0787586dec47 3cfc0fe309a1f55e
+output 13438 3fa0e99449cf39a8 3ce5a65e0b43eabc
+output 13546 3fa19131a0d64a6e 3cf07f3ab9a1f55e
+output 13782 3fa07ecb6b642e66 3cfd508d99a1f55e
+output 14738 3f8bfaaf3816917a 3d00d8991850faaf
+output 16015 3f91c6e2072aa5d1 3cf9544bcba1f55e
+output 16261 3f937cc1b7c64b1f 3ce0d4ce2f43eabc
+scenario high-1 768000 30800
+setting lfo.scope 0
+with voice.op1.eg.rate.1 404f800000000000
+with voice.op1.eg.rate.2 4055400000000000
+with voice.op1.eg.rate.3 4055800000000000
+with voice.op1.eg.rate.4 404c800000000000
+with voice.op1.eg.level.1 4058c00000000000
+with voice.op1.eg.level.2 4050c00000000000
+with voice.op1.eg.level.3 4053800000000000
+with voice.op1.output_level 404e800000000000
+with voice.op1.velocity_sensitivity 3ff0000000000000
+with voice.op1.coarse 0000000000000000
+with voice.op1.fine 3ff0000000000000
+with voice.op1.detune 4008000000000000
+with voice.op2.eg.rate.1 404a000000000000
+with voice.op2.eg.rate.2 4055000000000000
+with voice.op2.eg.rate.3 404b800000000000
+with voice.op2.eg.rate.4 4048800000000000
+with voice.op2.eg.level.1 4052400000000000
+with voice.op2.eg.level.2 4051800000000000
+with voice.op2.eg.level.3 4054400000000000
+with voice.op2.output_level 4048000000000000
+with voice.op2.velocity_sensitivity 4008000000000000
+with voice.op2.coarse 4010000000000000
+with voice.op2.fine 4042800000000000
+with voice.op2.detune 401c000000000000
+with voice.op3.eg.rate.1 404b800000000000
+with voice.op3.eg.rate.2 4047800000000000
+with voice.op3.eg.rate.3 4052c00000000000
+with voice.op3.eg.rate.4 404f000000000000
+with voice.op3.eg.level.1 4056c00000000000
+with voice.op3.eg.level.2 4055400000000000
+with voice.op3.eg.level.3 4050400000000000
+with voice.op3.output_level 4046800000000000
+with voice.op3.velocity_sensitivity 0000000000000000
+with voice.op3.coarse 4000000000000000
+with voice.op3.fine 4010000000000000
+with voice.op3.detune 4000000000000000
+with voice.op4.eg.rate.1 4050800000000000
+with voice.op4.eg.rate.2 404c000000000000
+with voice.op4.eg.rate.3 4058800000000000
+with voice.op4.eg.rate.4 404a000000000000
+with voice.op4.eg.level.1 4053400000000000
+with voice.op4.eg.level.2 4054c00000000000
+with voice.op4.eg.level.3 4051c00000000000
+with voice.op4.output_level 4050400000000000
+with voice.op4.velocity_sensitivity 4000000000000000
+with voice.op4.coarse 3ff0000000000000
+with voice.op4.fine 4039000000000000
+with voice.op4.detune 401c000000000000
+with voice.op4.mode 3ff0000000000000
+with voice.op5.eg.rate.1 4049800000000000
+with voice.op5.eg.rate.2 4052c00000000000
+with voice.op5.eg.rate.3 404c000000000000
+with voice.op5.eg.rate.4 4050000000000000
+with voice.op5.eg.level.1 4056400000000000
+with voice.op5.eg.level.2 4058400000000000
+with voice.op5.eg.level.3 4051000000000000
+with voice.op5.output_level 404e800000000000
+with voice.op5.velocity_sensitivity 4000000000000000
+with voice.op5.coarse 4000000000000000
+with voice.op5.fine 4042000000000000
+with voice.op5.detune 4014000000000000
+with voice.op5.mode 3ff0000000000000
+with voice.op6.eg.rate.1 4055c00000000000
+with voice.op6.eg.rate.2 4053400000000000
+with voice.op6.eg.rate.3 404c800000000000
+with voice.op6.eg.rate.4 4045800000000000
+with voice.op6.eg.level.1 4055c00000000000
+with voice.op6.eg.level.2 4055000000000000
+with voice.op6.eg.level.3 4054c00000000000
+with voice.op6.output_level 404c000000000000
+with voice.op6.velocity_sensitivity 4008000000000000
+with voice.op6.coarse 3ff0000000000000
+with voice.op6.fine 4042000000000000
+with voice.op6.detune 3ff0000000000000
+with voice.op6.mode 3ff0000000000000
+with voice.algorithm 4026000000000000
+with voice.feedback 4008000000000000
+with voice.lfo.speed 4053c00000000000
+with voice.lfo.wave 3ff0000000000000
+with voice.lfo.sync 3ff0000000000000
+with voice.lfo.delay 0000000000000000
+with voice.lfo.amplitude_depth 4034000000000000
+with voice.op1.amplitude_sensitivity 4000000000000000
+with voice.op2.amplitude_sensitivity 4000000000000000
+with voice.op3.amplitude_sensitivity 3ff0000000000000
+with voice.op4.amplitude_sensitivity 4000000000000000
+with voice.op5.amplitude_sensitivity 3ff0000000000000
+with voice.op6.amplitude_sensitivity 4000000000000000
+with function.breath_controller.range 404a800000000000
+with function.breath_controller.assign.amplitude 3ff0000000000000
+with function.aftertouch.range 4026000000000000
+with function.aftertouch.assign.eg_bias 3ff0000000000000
+with function.foot_controller.range 404b800000000000
+with function.foot_controller.assign.eg_bias 3ff0000000000000
+event 0 on 404b000000000000 4053c00000000000
+event 148 on 404f800000000000 405e000000000000
+event 7706 own-aftertouch 404b000000000000 3fdb70fc00000000
+event 13537 aftertouch 3fbc459000000000
+event 13814 breath 3fd2dc0400000000
+event 16316 pedal 3fdf654800000000
+event 21261 off 404b000000000000
+event 27183 breath 3fedfa4000000000
+event 27502 off 404f800000000000
+output 35 3f1339175f365197 3cb9b007e60e33b5
+output 139 3f33d45fbac95599 3cba06604b2e33b5
+output 217 3f477b442df04258 3cbaa03b7cae33b5
+output 906 3f7591be446ad81c 3cc0385c945719da
+output 970 3f77787485f2ac6a 3cc077bfac5719da
+output 1812 3f84f66eb41fb05c 3cc31bbc2c5719da
+output 4309 bf4df95b6c8eff77 3cc75931f75719da
+output 5517 bf3fdc31615442a1 3cd679f56d0b8ced
+output 5638 3f31a2cee0819674 3cd38ed2b64b8ced
+output 5780 3f5201e1553c35eb 3cd3370c3eab8ced
+output 5950 3f61a5296ea14e30 3cd04ab6412b8ced
+output 7748 bf703d7736a32010 3ce15e924f15c677
+output 9431 3f7065a004cfeaca 3cdaa5b1f02b8ced
+output 10118 3f83a5d5847c639e 3cd63083da2b8ced
+output 13537 bf5eaf447adf2693 3cd06f0fdbab8ced
+output 13841 bf64559b5623182c 3cc82a7d745719da
+output 14720 bee7f883016cc5a2 3cdb948fad2b8ced
+output 15458 3f725e29dd48ad4a 3cdac299262b8ced
+output 16374 3f7cbb203ca8a897 3cce87708c5719da
+output 16513 3f7c3db6917223c1 3cc9d1f0d45719da
+output 18591 3f617825a4a7e686 3cd0efbdfa2b8ced
+output 19591 3f73e7e08cf56b7e 3cd9a8ba922b8ced
+output 19648 3f744231c285f5c7 3cdb1dcb4c2b8ced
+output 21344 3f4d129e86a34654 3ce2ccbbaab5c677
+output 27244 bf6088701fb31533 3cea01d9cf95c677
+output 27516 bf6ff32fb3e522c2 3ce53cd8de15c677
+output 28311 bf7d409d9761ff4e 3cdae3868c2b8ced
+output 28498 bf7d5fc4fe0c5ede 3cd783a5c02b8ced
+output 29429 bf759577c5cd93a1 3cdaeffe342b8ced
+scenario high-2 384000 17064
+setting output.kernel_s =3f60624dd2f1a9fc
+setting lfo.scope 0
+setting scaling.key 0
+setting control.glide_s =3f60624dd2f1a9fc
+with voice.op1.eg.rate.1 4056400000000000
+with voice.op1.eg.rate.2 404b000000000000
+with voice.op1.eg.rate.3 4057400000000000
+with voice.op1.eg.rate.4 4045000000000000
+with voice.op1.eg.level.1 4050c00000000000
+with voice.op1.eg.level.2 4050c00000000000
+with voice.op1.eg.level.3 4051800000000000
+with voice.op1.output_level 4044000000000000
+with voice.op1.velocity_sensitivity 3ff0000000000000
+with voice.op1.coarse 4000000000000000
+with voice.op1.fine 3ff0000000000000
+with voice.op1.detune 4018000000000000
+with voice.op2.eg.rate.1 404a000000000000
+with voice.op2.eg.rate.2 4054000000000000
+with voice.op2.eg.rate.3 4051000000000000
+with voice.op2.eg.rate.4 404e000000000000
+with voice.op2.eg.level.1 404f000000000000
+with voice.op2.eg.level.2 404f000000000000
+with voice.op2.eg.level.3 4055c00000000000
+with voice.op2.output_level 4053400000000000
+with voice.op2.velocity_sensitivity 3ff0000000000000
+with voice.op2.coarse 4000000000000000
+with voice.op2.fine 4039000000000000
+with voice.op2.detune 4000000000000000
+with voice.op3.eg.rate.1 404c800000000000
+with voice.op3.eg.rate.2 4054400000000000
+with voice.op3.eg.rate.3 4054000000000000
+with voice.op3.eg.rate.4 4047800000000000
+with voice.op3.eg.level.1 4051000000000000
+with voice.op3.eg.level.2 4053c00000000000
+with voice.op3.eg.level.3 4052000000000000
+with voice.op3.output_level 4046000000000000
+with voice.op3.velocity_sensitivity 4008000000000000
+with voice.op3.coarse 4010000000000000
+with voice.op3.fine 403e000000000000
+with voice.op3.detune 4024000000000000
+with voice.op4.eg.rate.1 4052c00000000000
+with voice.op4.eg.rate.2 4057000000000000
+with voice.op4.eg.rate.3 4049000000000000
+with voice.op4.eg.rate.4 404d800000000000
+with voice.op4.eg.level.1 4058800000000000
+with voice.op4.eg.level.2 4056000000000000
+with voice.op4.eg.level.3 4050400000000000
+with voice.op4.output_level 404e000000000000
+with voice.op4.velocity_sensitivity 4008000000000000
+with voice.op4.coarse 3ff0000000000000
+with voice.op4.fine 4030000000000000
+with voice.op4.detune 3ff0000000000000
+with voice.op4.mode 3ff0000000000000
+with voice.op5.eg.rate.1 4056c00000000000
+with voice.op5.eg.rate.2 4053800000000000
+with voice.op5.eg.rate.3 404c000000000000
+with voice.op5.eg.rate.4 4051400000000000
+with voice.op5.eg.level.1 4058000000000000
+with voice.op5.eg.level.2 4055400000000000
+with voice.op5.eg.level.3 4057800000000000
+with voice.op5.output_level 404b000000000000
+with voice.op5.velocity_sensitivity 4008000000000000
+with voice.op5.coarse 0000000000000000
+with voice.op5.fine 4000000000000000
+with voice.op5.detune 4014000000000000
+with voice.op6.eg.rate.1 4057800000000000
+with voice.op6.eg.rate.2 4051000000000000
+with voice.op6.eg.rate.3 4051000000000000
+with voice.op6.eg.rate.4 4044800000000000
+with voice.op6.eg.level.1 4058800000000000
+with voice.op6.eg.level.2 4053800000000000
+with voice.op6.eg.level.3 4050800000000000
+with voice.op6.output_level 4050000000000000
+with voice.op6.velocity_sensitivity 4000000000000000
+with voice.op6.coarse 4010000000000000
+with voice.op6.fine 4008000000000000
+with voice.op6.detune 4022000000000000
+with voice.algorithm 403f000000000000
+with voice.feedback 4014000000000000
+with voice.lfo.speed 4050000000000000
+with voice.lfo.wave 4000000000000000
+with voice.lfo.sync 3ff0000000000000
+with voice.lfo.delay 4030000000000000
+with voice.lfo.amplitude_depth 4045000000000000
+with voice.lfo.pitch_depth 404d000000000000
+with voice.op1.amplitude_sensitivity 4000000000000000
+with voice.op2.amplitude_sensitivity 3ff0000000000000
+with voice.op3.amplitude_sensitivity 4000000000000000
+with voice.op4.amplitude_sensitivity 0000000000000000
+with voice.op5.amplitude_sensitivity 0000000000000000
+with voice.op6.amplitude_sensitivity 3ff0000000000000
+with function.breath_controller.range 4044000000000000
+with function.breath_controller.assign.amplitude 3ff0000000000000
+with function.pitch_bend_range 4028000000000000
+patch
+with voice.op5.right_depth 3fe066fe00000000
+with voice.op3.coarse 3ffa8ee800000000
+with voice.op3.amplitude_sensitivity 3ff8f07200000000
+with function.pitch_bend_range 400d19cc00000000
+with function.pitch_bend_step 4008000000000000
+patch
+with voice.op5.right_depth 3fe066fe00000000
+with voice.op3.coarse 3ffa8ee800000000
+with voice.op3.amplitude_sensitivity 3ff8f07200000000
+with function.pitch_bend_range 400d19cc00000000
+with function.pitch_bend_step 400a2b4200000000
+with voice.op1.velocity_sensitivity 3ff3ca8600000000
+with voice.op6.left_depth 404a000000000000
+with voice.op1.detune 4026000000000000
+with function.modulation_wheel.range 4045e3a6c0000000
+patch
+with voice.op5.right_depth 3fe066fe00000000
+with voice.op3.coarse 3ffa8ee800000000
+with voice.op3.amplitude_sensitivity 3ff8f07200000000
+with function.pitch_bend_range 400d19cc00000000
+with function.pitch_bend_step 400a2b4200000000
+with voice.op1.velocity_sensitivity 3ff3ca8600000000
+with voice.op6.left_depth 404a000000000000
+with voice.op1.detune 4026000000000000
+with function.modulation_wheel.range 4045e3a6c0000000
+with voice.op3.detune 4023d19080000000
+with voice.op2.break_point 4033000000000000
+with voice.op1.fine 4050000000000000
+with part.note_shift c018e12400000000
+with voice.lfo.pitch_depth 3ff0000000000000
+patch
+with voice.op5.right_depth 3fe066fe00000000
+with voice.op3.coarse 3ffa8ee800000000
+with voice.op3.amplitude_sensitivity 3ff0000000000000
+with function.pitch_bend_range 400d19cc00000000
+with function.pitch_bend_step 400a2b4200000000
+with voice.op1.velocity_sensitivity 3ff3ca8600000000
+with voice.op6.left_depth 404a000000000000
+with voice.op1.detune 4026000000000000
+with function.modulation_wheel.range 4045e3a6c0000000
+with voice.op3.detune 4023d19080000000
+with voice.op2.break_point 4033000000000000
+with voice.op1.fine 4050000000000000
+with part.note_shift c018e12400000000
+with voice.lfo.pitch_depth 3ff0000000000000
+with voice.op4.output_level 40530d27b8000000
+with voice.op2.amplitude_sensitivity 3fdf2e5800000000
+with voice.lfo.amplitude_depth 402a1de240000000
+with function.breath_controller.range 4057c00000000000
+event 0 on 4049800000000000 4051c00000000000
+event 1751 values 0000000000000000
+event 1828 values 3ff0000000000000
+event 4783 on 4044800000000000 404d000000000000
+event 7741 off 4044800000000000
+event 9058 bend bfe5515c00000000
+event 9087 breath 3fe8e82400000000
+event 10013 tune c032000000000000
+event 12429 values 4000000000000000
+event 12689 a4 407b9cbab0000000
+event 13246 values 4008000000000000
+event 15525 wheel 3fc6b0a800000000
+output 90 3f7c5e8ec8bc97ff 3cd07eaf7b12d83e
+output 370 3f73e8941f82ab79 3cd37ff8ab12d83e
+output 1070 3f8537f686495919 3cd6afe3d312d83e
+output 1761 3f62dd8d797179d5 3cd7c06e3e12d83e
+output 1869 3f61dbc433f861ef 3ce07afb9e096c1f
+output 4805 bf546e269aa3bcb2 3cf3e48dd1c4b610
+output 5237 3fa3669ec507c46e 3ceb5139c7896c1f
+output 5279 3fa34db025ff28ba 3cf63dae9bc4b610
+output 5417 3f9c16affe9d759c 3d05b0bc50e25b08
+output 7782 bfa04fd849d53d01 3d122e1f84f12d84
+output 8692 bfa2476f6fe56419 3cf47c77d3c4b610
+output 8756 bf9ea60b9bd4f634 3d0faf34bce25b08
+output 8909 3f7637458421c962 3d1e85f7bdf12d84
+output 9087 3fa879e50603e76d 3d113196a0f12d84
+output 9090 3fa8acedce16baa8 3d10b05ff5f12d84
+output 10068 3f2823790657eef6 3d207b2fe23c16c2
+output 10610 3fab46fe9256c447 3d123887e2f12d84
+output 10801 3f9bcfa2139436b7 3d204960e93896c2
+output 10963 bf5408122e9ba4e5 3d1ea437a3892d84
+output 11741 3fa629ad2c95e89a 3d1af1cdcaf12d84
+output 12461 bf905f29dcdb925f 3d1e98a765712d84
+output 12729 bfa1249cfc327890 3d0249158de25b08
+output 12873 bf996fed5e166bc4 3d19febcd2f12d84
+output 13084 3f2584ab161432c2 3d23b8c5f23916c2
+output 13331 3fa0578b5601fa53 3d21ee0852f896c2
+output 14804 bf9ced54d1b2a22d 3d09a4339be25b08
+output 15527 3fa2857b84f935e2 3d1c905c11f12d84
+output 15624 3fa56679c0325484 3d134702a4f12d84
+output 15643 3fa5c745fe401245 3d113ff1e8f12d84
+output 16149 3f90d3aa2be39121 3d2363892c3896c2
+output 16726 bfa5f98b0619b648 3d09c445b3e25b08
+output 16780 bfa6973dd680ddfb 3cf98da28fc4b610
+scenario high-3 768000 30928
+setting control.glide_s =3f613404ea4a8c15
+with voice.op1.eg.rate.1 4057800000000000
+with voice.op1.eg.rate.2 4052400000000000
+with voice.op1.eg.rate.3 4057c00000000000
+with voice.op1.eg.rate.4 4050800000000000
+with voice.op1.eg.level.1 4051800000000000
+with voice.op1.eg.level.2 404e800000000000
+with voice.op1.eg.level.3 4057800000000000
+with voice.op1.output_level 4046800000000000
+with voice.op1.velocity_sensitivity 4008000000000000
+with voice.op1.coarse 4010000000000000
+with voice.op1.fine 402e000000000000
+with voice.op1.detune 4026000000000000
+with voice.op2.eg.rate.1 4057800000000000
+with voice.op2.eg.rate.2 404b000000000000
+with voice.op2.eg.rate.3 404f800000000000
+with voice.op2.eg.rate.4 4047800000000000
+with voice.op2.eg.level.1 4054400000000000
+with voice.op2.eg.level.2 4053800000000000
+with voice.op2.eg.level.3 4058400000000000
+with voice.op2.output_level 4051000000000000
+with voice.op2.velocity_sensitivity 4008000000000000
+with voice.op2.coarse 4014000000000000
+with voice.op2.fine 4014000000000000
+with voice.op2.detune 402a000000000000
+with voice.op3.eg.rate.1 4049800000000000
+with voice.op3.eg.rate.2 4050c00000000000
+with voice.op3.eg.rate.3 4052000000000000
+with voice.op3.eg.rate.4 404b000000000000
+with voice.op3.eg.level.1 4053400000000000
+with voice.op3.eg.level.2 4050c00000000000
+with voice.op3.eg.level.3 4058000000000000
+with voice.op3.output_level 4051c00000000000
+with voice.op3.velocity_sensitivity 4008000000000000
+with voice.op3.coarse 0000000000000000
+with voice.op3.fine 4039000000000000
+with voice.op3.detune 4028000000000000
+with voice.op4.eg.rate.1 4055000000000000
+with voice.op4.eg.rate.2 404b800000000000
+with voice.op4.eg.rate.3 4052000000000000
+with voice.op4.eg.rate.4 4042800000000000
+with voice.op4.eg.level.1 4052c00000000000
+with voice.op4.eg.level.2 4051000000000000
+with voice.op4.eg.level.3 4051000000000000
+with voice.op4.output_level 4058000000000000
+with voice.op4.velocity_sensitivity 3ff0000000000000
+with voice.op4.coarse 4000000000000000
+with voice.op4.fine 4041800000000000
+with voice.op4.detune 4014000000000000
+with voice.op5.eg.rate.1 404b800000000000
+with voice.op5.eg.rate.2 4053c00000000000
+with voice.op5.eg.rate.3 4052400000000000
+with voice.op5.eg.rate.4 404c000000000000
+with voice.op5.eg.level.1 4051400000000000
+with voice.op5.eg.level.2 4056c00000000000
+with voice.op5.eg.level.3 4056000000000000
+with voice.op5.output_level 4054c00000000000
+with voice.op5.velocity_sensitivity 3ff0000000000000
+with voice.op5.coarse 3ff0000000000000
+with voice.op5.fine 403d000000000000
+with voice.op5.detune 402c000000000000
+with voice.op6.eg.rate.1 4053400000000000
+with voice.op6.eg.rate.2 404b000000000000
+with voice.op6.eg.rate.3 404e800000000000
+with voice.op6.eg.rate.4 4047000000000000
+with voice.op6.eg.level.1 4050800000000000
+with voice.op6.eg.level.2 4054c00000000000
+with voice.op6.eg.level.3 404e800000000000
+with voice.op6.output_level 4054c00000000000
+with voice.op6.velocity_sensitivity 4000000000000000
+with voice.op6.coarse 0000000000000000
+with voice.op6.fine 3ff0000000000000
+with voice.op6.detune 4028000000000000
+with voice.algorithm 3ff0000000000000
+with voice.feedback 4018000000000000
+patch
+with voice.feedback 4018000000000000
+event 0 on 404e800000000000 4058000000000000
+event 6589 on 4047800000000000 405f800000000000
+event 12731 patch 0000000000000000
+event 21119 off 404e800000000000
+event 24305 off 4047800000000000
+output 67 3f4d4c774e8d1dfb 3cb799538696bbbe
+output 1740 3f6c9241a64bb47f 3cc294c744cb5ddf
+output 6657 3f2f36eb0d488048 3cf21d1716b16bbc
+output 7136 bf7361ae925dfdb8 3d00724ab4ccb5de
+output 9886 3f86a50d4233b4b7 3d0673597cccb5de
+output 11381 bf8fed7715bc1ce2 3d03c55794ccb5de
+output 12778 bf51fbb384dc8f30 3d1081a8388e5aef
+output 13184 bf5284cf5e60a2e7 3d1929f3801e5aef
+output 14477 3f538d9b08272ba2 3d13b19b40de5aef
+output 17509 3f8c5fe41a0c2edd 3cfef6ba24996bbc
+output 18243 3f87fed910c2031f 3d14003724665aef
+output 18823 3f98e7dfc3f62156 3d0e2b9730ccb5de
+output 19370 3f93c6254513c3a8 3d03abb95eccb5de
+output 21208 bf552d83f02f92da 3d04e7d616fcb5de
+output 21647 3f941e970ae3912f 3d1b85910ee65aef
+output 21716 3f98fe3c147f0bfc 3d09d1efabccb5de
+output 22384 bf847ac6fe229eba 3d1671a1e7e65aef
+output 24380 bf7beeda0fb807aa 3d16afc985265aef
+output 24581 bf9562b89e472f4e 3d14d9c429e65aef
+output 24936 bf9af8d485398731 3d237b6529332d77
+output 25364 bf927d79a6ded8d2 3d14d761f7e65aef
+output 26084 3f6886685146a27c 3d2cccc876c32d77
+output 29320 3f692ff9825a60b8 3d063d411cccb5de
+output 30444 bf9324e3fada5520 3d06cf0238ccb5de
+output 30728 3f6fc1f9fab7b69b 3d2807b1b02b2d77
+scenario high-4 384000 18944
+setting eg.rate_law 0
+setting scaling.rate_key 0
+setting control.glide_s =3f747ae147ae147b
+with voice.op1.eg.rate.1 4052c00000000000
+with voice.op1.eg.rate.2 4057800000000000
+with voice.op1.eg.rate.3 4055800000000000
+with voice.op1.eg.rate.4 4051000000000000
+with voice.op1.eg.level.1 4054800000000000
+with voice.op1.eg.level.2 4050c00000000000
+with voice.op1.eg.level.3 4054800000000000
+with voice.op1.output_level 4044000000000000
+with voice.op1.velocity_sensitivity 0000000000000000
+with voice.op1.coarse 3ff0000000000000
+with voice.op1.fine 4034000000000000
+with voice.op1.detune 4008000000000000
+with voice.op1.mode 3ff0000000000000
+with voice.op2.eg.rate.1 4052c00000000000
+with voice.op2.eg.rate.2 4058400000000000
+with voice.op2.eg.rate.3 4050c00000000000
+with voice.op2.eg.rate.4 4056c00000000000
+with voice.op2.eg.level.1 4055000000000000
+with voice.op2.eg.level.2 4050800000000000
+with voice.op2.eg.level.3 4052000000000000
+with voice.op2.output_level 404a800000000000
+with voice.op2.velocity_sensitivity 3ff0000000000000
+with voice.op2.coarse 4008000000000000
+with voice.op2.fine 4032000000000000
+with voice.op2.detune 4008000000000000
+with voice.op2.mode 3ff0000000000000
+with voice.op3.eg.rate.1 4052000000000000
+with voice.op3.eg.rate.2 4052c00000000000
+with voice.op3.eg.rate.3 4054400000000000
+with voice.op3.eg.rate.4 4050c00000000000
+with voice.op3.eg.level.1 4052800000000000
+with voice.op3.eg.level.2 4051000000000000
+with voice.op3.eg.level.3 4051800000000000
+with voice.op3.output_level 4050800000000000
+with voice.op3.velocity_sensitivity 4000000000000000
+with voice.op3.coarse 4008000000000000
+with voice.op3.fine 4035000000000000
+with voice.op3.detune 4028000000000000
+with voice.op4.eg.rate.1 4058000000000000
+with voice.op4.eg.rate.2 4050800000000000
+with voice.op4.eg.rate.3 4056400000000000
+with voice.op4.eg.rate.4 4057800000000000
+with voice.op4.eg.level.1 4057400000000000
+with voice.op4.eg.level.2 4054800000000000
+with voice.op4.eg.level.3 4055800000000000
+with voice.op4.output_level 404a800000000000
+with voice.op4.velocity_sensitivity 3ff0000000000000
+with voice.op4.coarse 4008000000000000
+with voice.op4.fine 4022000000000000
+with voice.op4.detune 4018000000000000
+with voice.op5.eg.rate.1 4053000000000000
+with voice.op5.eg.rate.2 4050c00000000000
+with voice.op5.eg.rate.3 4053800000000000
+with voice.op5.eg.rate.4 4057000000000000
+with voice.op5.eg.level.1 4052c00000000000
+with voice.op5.eg.level.2 4053400000000000
+with voice.op5.eg.level.3 404e800000000000
+with voice.op5.output_level 404b800000000000
+with voice.op5.velocity_sensitivity 3ff0000000000000
+with voice.op5.coarse 4008000000000000
+with voice.op5.fine 4014000000000000
+with voice.op5.detune 4026000000000000
+with voice.op5.mode 3ff0000000000000
+with voice.op6.eg.rate.1 4054800000000000
+with voice.op6.eg.rate.2 4054000000000000
+with voice.op6.eg.rate.3 4051400000000000
+with voice.op6.eg.rate.4 4058800000000000
+with voice.op6.eg.level.1 4053800000000000
+with voice.op6.eg.level.2 4055000000000000
+with voice.op6.eg.level.3 4056400000000000
+with voice.op6.output_level 4049000000000000
+with voice.op6.velocity_sensitivity 4008000000000000
+with voice.op6.coarse 0000000000000000
+with voice.op6.fine 4041000000000000
+with voice.op6.detune 4018000000000000
+with voice.algorithm 4010000000000000
+with voice.feedback 4000000000000000
+with voice.op1.eg.level.4 404e000000000000
+with voice.op2.eg.level.4 404e000000000000
+with voice.op3.eg.level.4 4044000000000000
+with voice.op4.eg.level.4 0000000000000000
+with voice.op5.eg.level.4 4044000000000000
+with voice.op6.eg.level.4 404e000000000000
+patch
+with voice.op3.eg.level.2 40579fd0e4000000
+with voice.op2.eg.level.4 3fe408a000000000
+with voice.op5.eg.rate.1 4051000000000000
+with voice.op3.eg.rate.1 4055c00000000000
+with voice.op3.eg.level.4 0000000000000000
+patch
+with voice.op3.eg.level.2 40579fd0e4000000
+with voice.op2.eg.level.4 3fe408a000000000
+with voice.op5.eg.rate.1 4051000000000000
+with voice.op3.eg.rate.1 4055c00000000000
+with voice.op3.eg.level.4 0000000000000000
+with voice.op3.eg.level.3 4053400000000000
+with voice.op4.eg.level.1 3fda048800000000
+with voice.op3.eg.level.1 0000000000000000
+with voice.op5.eg.rate.4 4052400000000000
+with voice.op1.eg.level.3 40345091d0000000
+patch
+with voice.op3.eg.level.2 40579fd0e4000000
+with voice.op2.eg.level.4 3fe408a000000000
+with voice.op5.eg.rate.1 4051000000000000
+with voice.op3.eg.rate.1 4052000000000000
+with voice.op3.eg.level.4 0000000000000000
+with voice.op3.eg.level.3 4053400000000000
+with voice.op4.eg.level.1 3fda048800000000
+with voice.op3.eg.level.1 3feb62e400000000
+with voice.op5.eg.rate.4 4052400000000000
+with voice.op1.eg.level.3 404c800000000000
+with voice.op4.eg.rate.3 404d800000000000
+with voice.op6.eg.level.3 0000000000000000
+patch
+with voice.op3.eg.level.2 40579fd0e4000000
+with voice.op2.eg.level.4 3fe408a000000000
+with voice.op5.eg.rate.1 4051000000000000
+with voice.op3.eg.rate.1 4052000000000000
+with voice.op3.eg.level.4 3fd79ee800000000
+with voice.op3.eg.level.3 4053400000000000
+with voice.op4.eg.level.1 3fda048800000000
+with voice.op3.eg.level.1 3feb62e400000000
+with voice.op5.eg.rate.4 4052400000000000
+with voice.op1.eg.level.3 404c800000000000
+with voice.op4.eg.rate.3 404d800000000000
+with voice.op6.eg.level.3 0000000000000000
+with voice.op1.eg.level.4 4055c00000000000
+with voice.op1.eg.rate.3 405a400000000000
+with voice.op6.eg.rate.1 4050c00000000000
+with voice.op4.eg.level.4 404d800000000000
+patch
+with voice.op3.eg.level.2 40579fd0e4000000
+with voice.op2.eg.level.4 3fe408a000000000
+with voice.op5.eg.rate.1 4051000000000000
+with voice.op3.eg.rate.1 4052000000000000
+with voice.op3.eg.level.4 3fd79ee800000000
+with voice.op3.eg.level.3 4053400000000000
+with voice.op4.eg.level.1 3fda048800000000
+with voice.op3.eg.level.1 3feb62e400000000
+with voice.op5.eg.rate.4 4052400000000000
+with voice.op1.eg.level.3 404c800000000000
+with voice.op4.eg.rate.3 404d800000000000
+with voice.op6.eg.level.3 0000000000000000
+with voice.op1.eg.level.4 0000000000000000
+with voice.op1.eg.rate.3 405a400000000000
+with voice.op6.eg.rate.1 4050c00000000000
+with voice.op4.eg.level.4 404d800000000000
+with voice.op4.eg.level.2 0000000000000000
+with voice.op2.eg.level.1 4045000000000000
+with voice.op1.eg.level.1 3feceb8400000000
+with voice.op2.eg.rate.3 404c800000000000
+event 0 on 4045800000000000 4049000000000000
+event 601 line values 407f100000000000 0000000000000000
+event 745 on 4052c00000000000 405b800000000000
+event 3800 line values 407ca00000000000 3ff0000000000000
+event 4858 on 4046000000000000 404d800000000000
+event 4944 line values 4083280000000000 4000000000000000
+event 5253 values 4008000000000000
+event 6288 off 4045800000000000
+event 6425 line values 4091680000000000 4010000000000000
+event 7170 off 4046000000000000
+event 9672 line gain 4081c00000000000 3fe6bd0866666666
+output 78 3f6e2b3e1e87b283 3cb4423c42463a6d
+output 605 3f2ddf41242b64bc 3cc0f21457031d36
+output 633 bf4fcd39f1cc7f5a 3cc207326b231d36
+output 765 bf5c5bf621c37f9c 3cbd17815c463a6d
+output 1783 3f5b05dcc3171657 3cf47946fd6463a7
+output 2807 3f63de67172c3434 3cf83fd0ce6463a7
+output 2816 3f741beea795c3fd 3cfb1baec06463a7
+output 3800 3f8d32e8e2641bc0 3cf3ef66cc6463a7
+output 4667 bf82ef9239b17d9d 3ce6abf1a8c8c74e
+output 4900 3f71a55722e9e269 3d087db34bf231d3
+output 4972 3f8677176c33971b 3cffb467196463a7
+output 5255 3f6ae5af400ee37c 3cff489616a463a7
+output 5281 3f7fb248bec0e9d2 3d0489897f7231d3
+output 6334 3f776119d06720a3 3d04dca2083231d3
+output 6479 3f824f94c9d48538 3d036ec8cbb231d3
+output 6571 bf6d4b7307469a18 3cfae4c36ea463a7
+output 6675 3f35a01f571c16b3 3d0719ee9cee31d3
+output 7215 3f81761606fe1c0a 3ccbb830db231d36
+output 8330 3f73f67ac393ce7d 3cf9a32dffe463a7
+output 9738 bf59ccc37c6ec0d4 3d022ae2c81231d3
+output 10090 3f44b5e67ff8cabf 3d110a659d8518ea
+output 10837 3f660a12b51d1b93 3d107da59f4918ea
+output 11345 3f6a45d1ca656972 3d05542c7bd231d3
+output 11661 bf7122aa5dd917f6 3cfca57de16463a7
+output 12485 3f69adfa7f7fdebe 3cfb66ed9a2463a7
+output 15064 bf66dbe43638f202 3cfe79fff76463a7
+output 15682 3f54204c02a6bb92 3d05ef63d0d231d3
+output 15862 3f425481713dfe3b 3d0950a9114231d3
+output 16562 bf65afd56b09f8cd 3ce115656e48c74e
+output 16904 bf5b615e05757bd6 3d05e6ecc1e231d3
+output 18113 bf4d0f539570f3eb 3d0873bf61c231d3
+scenario high-5 768000 41232
+setting eg.rate_law 1
+setting scaling.rate_key 0
+setting control.glide_s =3f60624dd2f1a9fc
+setting eg.attack_jump off
+with voice.op1.eg.rate.1 4054000000000000
+with voice.op1.eg.rate.2 4053400000000000
+with voice.op1.eg.rate.3 4054c00000000000
+with voice.op1.eg.rate.4 4054400000000000
+with voice.op1.eg.level.1 4051000000000000
+with voice.op1.eg.level.2 4056000000000000
+with voice.op1.eg.level.3 4058800000000000
+with voice.op1.output_level 4051800000000000
+with voice.op1.velocity_sensitivity 4008000000000000
+with voice.op1.coarse 3ff0000000000000
+with voice.op1.fine 4018000000000000
+with voice.op1.detune 4020000000000000
+with voice.op2.eg.rate.1 4056400000000000
+with voice.op2.eg.rate.2 4058800000000000
+with voice.op2.eg.rate.3 4054c00000000000
+with voice.op2.eg.rate.4 4051c00000000000
+with voice.op2.eg.level.1 4053000000000000
+with voice.op2.eg.level.2 4054000000000000
+with voice.op2.eg.level.3 4050c00000000000
+with voice.op2.output_level 4044000000000000
+with voice.op2.velocity_sensitivity 4000000000000000
+with voice.op2.coarse 4000000000000000
+with voice.op2.fine 4043800000000000
+with voice.op2.detune 4024000000000000
+with voice.op3.eg.rate.1 4057400000000000
+with voice.op3.eg.rate.2 4055800000000000
+with voice.op3.eg.rate.3 4053800000000000
+with voice.op3.eg.rate.4 4057800000000000
+with voice.op3.eg.level.1 4050800000000000
+with voice.op3.eg.level.2 404e000000000000
+with voice.op3.eg.level.3 4055400000000000
+with voice.op3.output_level 4053800000000000
+with voice.op3.velocity_sensitivity 4000000000000000
+with voice.op3.coarse 4000000000000000
+with voice.op3.fine 4010000000000000
+with voice.op3.detune 4026000000000000
+with voice.op4.eg.rate.1 4053800000000000
+with voice.op4.eg.rate.2 4058800000000000
+with voice.op4.eg.rate.3 4056000000000000
+with voice.op4.eg.rate.4 4055000000000000
+with voice.op4.eg.level.1 4055800000000000
+with voice.op4.eg.level.2 4057800000000000
+with voice.op4.eg.level.3 4053c00000000000
+with voice.op4.output_level 4048800000000000
+with voice.op4.velocity_sensitivity 3ff0000000000000
+with voice.op4.coarse 4008000000000000
+with voice.op4.fine 4020000000000000
+with voice.op4.detune 4018000000000000
+with voice.op5.eg.rate.1 4050400000000000
+with voice.op5.eg.rate.2 4052400000000000
+with voice.op5.eg.rate.3 4054c00000000000
+with voice.op5.eg.rate.4 4054c00000000000
+with voice.op5.eg.level.1 4058c00000000000
+with voice.op5.eg.level.2 4052000000000000
+with voice.op5.eg.level.3 4050400000000000
+with voice.op5.output_level 4053000000000000
+with voice.op5.velocity_sensitivity 0000000000000000
+with voice.op5.coarse 4014000000000000
+with voice.op5.fine 4034000000000000
+with voice.op5.detune 4000000000000000
+with voice.op6.eg.rate.1 4051000000000000
+with voice.op6.eg.rate.2 4056000000000000
+with voice.op6.eg.rate.3 4058000000000000
+with voice.op6.eg.rate.4 4052000000000000
+with voice.op6.eg.level.1 4051800000000000
+with voice.op6.eg.level.2 4053400000000000
+with voice.op6.eg.level.3 4057000000000000
+with voice.op6.output_level 404f000000000000
+with voice.op6.velocity_sensitivity 0000000000000000
+with voice.op6.coarse 4010000000000000
+with voice.op6.fine 403d000000000000
+with voice.op6.detune 0000000000000000
+with voice.algorithm 4030000000000000
+with voice.feedback 3ff0000000000000
+with voice.op1.eg.level.4 4044000000000000
+with voice.op2.eg.level.4 404e000000000000
+with voice.op3.eg.level.4 0000000000000000
+with voice.op4.eg.level.4 404e000000000000
+with voice.op5.eg.level.4 0000000000000000
+with voice.op6.eg.level.4 0000000000000000
+patch
+with voice.op3.rate_scaling 400ba86b00000000
+with voice.op1.eg.level.4 0000000000000000
+with voice.op6.eg.level.4 0000000000000000
+with voice.op2.eg.rate.1 404a000000000000
+with voice.op1.eg.rate.3 4058000000000000
+patch
+with voice.op3.rate_scaling 3fb55da000000000
+with voice.op1.eg.level.4 0000000000000000
+with voice.op6.eg.level.4 0000000000000000
+with voice.op2.eg.rate.1 404a000000000000
+with voice.op1.eg.rate.3 4058000000000000
+with voice.op3.eg.level.3 404b800000000000
+with voice.op3.eg.level.2 4057800000000000
+with voice.op6.eg.level.3 0000000000000000
+patch
+with voice.op3.rate_scaling 3fb55da000000000
+with voice.op1.eg.level.4 0000000000000000
+with voice.op6.eg.level.4 0000000000000000
+with voice.op2.eg.rate.1 404a000000000000
+with voice.op1.eg.rate.3 4058000000000000
+with voice.op3.eg.level.3 404b800000000000
+with voice.op3.eg.level.2 4057800000000000
+with voice.op6.eg.level.3 0000000000000000
+with voice.op1.eg.rate.2 4053000000000000
+with voice.op4.eg.level.3 4050000000000000
+with voice.op2.eg.level.3 0000000000000000
+with voice.op4.eg.level.2 40559e8cb0000000
+with voice.op5.eg.rate.4 4050c00000000000
+patch
+with voice.op3.rate_scaling 3fb55da000000000
+with voice.op1.eg.level.4 0000000000000000
+with voice.op6.eg.level.4 405248de30000000
+with voice.op2.eg.rate.1 404a000000000000
+with voice.op1.eg.rate.3 4058000000000000
+with voice.op3.eg.level.3 404b800000000000
+with voice.op3.eg.level.2 4057800000000000
+with voice.op6.eg.level.3 0000000000000000
+with voice.op1.eg.rate.2 4053000000000000
+with voice.op4.eg.level.3 4050000000000000
+with voice.op2.eg.level.3 0000000000000000
+with voice.op4.eg.level.2 40559e8cb0000000
+with voice.op5.eg.rate.4 4050c00000000000
+with voice.op3.eg.level.1 0000000000000000
+with voice.op5.eg.level.1 3fc5255800000000
+with voice.op5.eg.rate.3 4052400000000000
+patch
+with voice.op3.rate_scaling 400d8ecb80000000
+with voice.op1.eg.level.4 0000000000000000
+with voice.op6.eg.level.4 405248de30000000
+with voice.op2.eg.rate.1 404a000000000000
+with voice.op1.eg.rate.3 4058000000000000
+with voice.op3.eg.level.3 3fd8459000000000
+with voice.op3.eg.level.2 4057800000000000
+with voice.op6.eg.level.3 0000000000000000
+with voice.op1.eg.rate.2 4053000000000000
+with voice.op4.eg.level.3 0000000000000000
+with voice.op2.eg.level.3 0000000000000000
+with voice.op4.eg.level.2 40559e8cb0000000
+with voice.op5.eg.rate.4 4050c00000000000
+with voice.op3.eg.level.1 0000000000000000
+with voice.op5.eg.level.1 3fc5255800000000
+with voice.op5.eg.rate.3 4052400000000000
+with voice.op2.eg.level.1 40508543d8000000
+with voice.op1.eg.level.1 3fe033d400000000
+event 0 on 404e000000000000 4055000000000000
+event 8400 values 0000000000000000
+event 8572 on 404e800000000000 404d000000000000
+event 11935 values 3ff0000000000000
+event 20665 values 4000000000000000
+event 23160 off 404e800000000000
+event 25429 patch 4008000000000000
+event 38755 values 4010000000000000
+output 63 3f13d53ed88a95af 3ccae35244942a14
+output 3402 3fafb3f7edb97921 3ce7648f83a90a85
+output 3754 3faf43983e950aab 3cec0b4fc3a90a85
+output 7825 bfaedc8d0c247b65 3d0233876cea42a1
+output 8313 bf927bfbe1753246 3d1f9d9249f52151
+output 8490 3fa30c2351803661 3d172de856752151
+output 8652 3facbcb7d5a04bae 3d0b468c6cea42a1
+output 9389 3faba34fd5be2a5e 3d11f6e29e752151
+output 9572 3fa534bbb71c69fe 3d1ae3be54752151
+output 11975 3fb6958ddd3b59bb 3d2adc92b3ba90a8
+output 12410 3f92a1f40047c696 3d22124fb5fa90a8
+output 12805 bfb8c47b7854ec6b 3d1b8c3111752151
+output 13930 3fa9aa75ee5e118a 3d37770d125d4854
+output 14536 3fb9a3dfff3a6c2a 3d25181fecba90a8
+output 15846 bfaba11379fcb891 3d2e6fce5eba90a8
+output 16118 bfb365dcfa039c62 3d3595dc03dd4854
+output 16605 bfa402e634908fd4 3d117c307c752151
+output 17659 3fb14fab1683972e 3d409452d2aea42a
+output 20679 bfb199aec3f54aa6 3d453fe10eaea42a
+output 23237 bf1a43feabf8bfff 3d4718ddc6b4942a
+output 25443 3fa2da16f22f8835 3d3b1af3dddd4854
+output 31036 3fae72a3a85d55ad 3d09c2b0eeea42a1
+output 33175 bf87fd3cfac6add5 3d3d50cc277d4854
+output 36584 3faedd2c11bf2fce 3d187fe7a8752151
+output 37011 3fa38bf6be799c59 3d32d00b7fdd4854
+output 37892 bfae9b00811219f1 3d16cce325752151
+output 38770 3f571c9bd6c1e255 3d3a3a6fc3614854
+output 39401 3fafcd2f2db91cde 3ceb118773a90a85
+scenario high-6 384000 14112
+setting control.glide_s =0000000000000000
+setting output.kernel_s =3f60624dd2f1a9fc
+with voice.op1.eg.rate.1 4053000000000000
+with voice.op1.eg.rate.2 4052800000000000
+with voice.op1.eg.rate.3 404d800000000000
+with voice.op1.eg.rate.4 4050c00000000000
+with voice.op1.eg.level.1 4054c00000000000
+with voice.op1.eg.level.2 4056400000000000
+with voice.op1.eg.level.3 4050c00000000000
+with voice.op1.output_level 4051c00000000000
+with voice.op1.velocity_sensitivity 3ff0000000000000
+with voice.op1.coarse 4008000000000000
+with voice.op1.fine 403b000000000000
+with voice.op1.detune 402c000000000000
+with voice.op2.eg.rate.1 4053000000000000
+with voice.op2.eg.rate.2 4055400000000000
+with voice.op2.eg.rate.3 404c000000000000
+with voice.op2.eg.rate.4 403f000000000000
+with voice.op2.eg.level.1 4050000000000000
+with voice.op2.eg.level.2 4052c00000000000
+with voice.op2.eg.level.3 4058c00000000000
+with voice.op2.output_level 404e000000000000
+with voice.op2.velocity_sensitivity 3ff0000000000000
+with voice.op2.coarse 3ff0000000000000
+with voice.op2.fine 403f000000000000
+with voice.op2.detune 4020000000000000
+with voice.op3.eg.rate.1 404b000000000000
+with voice.op3.eg.rate.2 404b000000000000
+with voice.op3.eg.rate.3 4053800000000000
+with voice.op3.eg.rate.4 4051800000000000
+with voice.op3.eg.level.1 4050400000000000
+with voice.op3.eg.level.2 4053400000000000
+with voice.op3.eg.level.3 4057000000000000
+with voice.op3.output_level 4050c00000000000
+with voice.op3.velocity_sensitivity 4008000000000000
+with voice.op3.coarse 4008000000000000
+with voice.op3.fine 402e000000000000
+with voice.op3.detune 4028000000000000
+with voice.op4.eg.rate.1 4057400000000000
+with voice.op4.eg.rate.2 404e800000000000
+with voice.op4.eg.rate.3 404f000000000000
+with voice.op4.eg.rate.4 4048000000000000
+with voice.op4.eg.level.1 4050c00000000000
+with voice.op4.eg.level.2 4053800000000000
+with voice.op4.eg.level.3 4057000000000000
+with voice.op4.output_level 4047000000000000
+with voice.op4.velocity_sensitivity 4000000000000000
+with voice.op4.coarse 4014000000000000
+with voice.op4.fine 4033000000000000
+with voice.op4.detune 4008000000000000
+with voice.op5.eg.rate.1 4057c00000000000
+with voice.op5.eg.rate.2 4055c00000000000
+with voice.op5.eg.rate.3 4058c00000000000
+with voice.op5.eg.rate.4 404c800000000000
+with voice.op5.eg.level.1 4053c00000000000
+with voice.op5.eg.level.2 4054000000000000
+with voice.op5.eg.level.3 4052400000000000
+with voice.op5.output_level 4044000000000000
+with voice.op5.velocity_sensitivity 4008000000000000
+with voice.op5.coarse 4008000000000000
+with voice.op5.fine 4030000000000000
+with voice.op5.detune 4000000000000000
+with voice.op5.mode 3ff0000000000000
+with voice.op6.eg.rate.1 404b800000000000
+with voice.op6.eg.rate.2 404e800000000000
+with voice.op6.eg.rate.3 404a800000000000
+with voice.op6.eg.rate.4 4045000000000000
+with voice.op6.eg.level.1 4054c00000000000
+with voice.op6.eg.level.2 4058000000000000
+with voice.op6.eg.level.3 4053000000000000
+with voice.op6.output_level 4050800000000000
+with voice.op6.velocity_sensitivity 3ff0000000000000
+with voice.op6.coarse 4008000000000000
+with voice.op6.fine 4042800000000000
+with voice.op6.detune 402a000000000000
+with voice.algorithm 403d000000000000
+with voice.feedback 4000000000000000
+with function.portamento_time 403e000000000000
+with function.pitch_bend_range 4008000000000000
+with function.pitch_bend_step 0000000000000000
+event 0 foot 3ff0000000000000
+event 0 on 404a000000000000 404c000000000000
+event 500 on 4051800000000000 4059000000000000
+event 2919 on 4048000000000000 4054400000000000
+event 5768 off 404a000000000000
+event 6523 bend bfd9a12800000000
+event 6566 per-note 404a000000000000 bff08e5c00000000
+event 7275 bend bfcdeb5000000000
+event 9810 bend bfe9233400000000
+event 12372 tune 404d000000000000
+output 19 3f5cb9a733126c23 3ce03080f123458d
+output 30 3f668f54c8537242 3ce05c2e4063458d
+output 209 3f85f93f4b1b8f1b 3ce205139c63458d
+output 510 bf8906794fb6bacd 3ce652a67263458d
+output 2953 3f967e12b458f994 3d0bb112c818d163
+output 3798 3f2b4e1ad2cbf616 3d1975c190b668b2
+output 3872 3fa2ec5258003821 3cfd4c029631a2c6
+output 5259 bfb0ebf4942ea505 3d272eb8c0463459
+output 5311 bfb72bd1b436732f 3d2dc622ca463459
+output 5320 bfb831863278ebc3 3d2cbbb3c7463459
+output 5835 bfa4f4f13899243a 3d2885e88bc63459
+output 5915 bfa6997bd874a7c2 3d3439fe36e31a2c
+output 6276 bfa2febfb503837f 3d2a949971463459
+output 6607 bf73799e801b85c4 3d259e2f97763459
+output 6642 bf85013337a25e63 3d11d9066a0c68b2
+output 7318 3f971ac8d61eb41f 3d36d4f7cd231a2c
+output 8264 3fa249e5cc0f6b8b 3d3742c0b5231a2c
+output 9894 3fbbc5d923ee6274 3d3fb2ea93a31a2c
+output 10456 bfbe56b2f800b448 3d3832434c231a2c
+output 10493 bfc1983603adb3b4 3d35cb7f1b231a2c
+output 11107 bfa334c6701881ad 3d3795e863e31a2c
+output 11231 bf8c56ef59baf66e 3d42e1d97ea98d16
+output 11477 bf81940ebf444eda 3d46ef7282298d16
+output 11705 3fa66fef3d572bb8 3d46442c99118d16
+output 11747 3fb74426a41e9f58 3d3aaf8232a31a2c
+output 11798 3fbb7a6e3c24e804 3d335109b3231a2c
+output 12117 bf9054c37ead437c 3d37d7f53fc31a2c
+output 12408 3f6ecd2966848238 3d2a456b66163459
+output 12999 bf85de21d38b81b2 3d3624d3e2c31a2c
+output 13107 bf9af4baea35f208 3d43603b1a118d16
+scenario high-7 768000 40416
+setting lfo.scope 0
+setting control.glide_s =3f747ae147ae147b
+setting scaling.rate_key 0
+setting scaling.key 2
+with voice.op1.eg.rate.1 4057000000000000
+with voice.op1.eg.rate.2 404d800000000000
+with voice.op1.eg.rate.3 4058c00000000000
+with voice.op1.eg.rate.4 404c000000000000
+with voice.op1.eg.level.1 4056c00000000000
+with voice.op1.eg.level.2 4055800000000000
+with voice.op1.eg.level.3 4057000000000000
+with voice.op1.output_level 4052000000000000
+with voice.op1.velocity_sensitivity 4000000000000000
+with voice.op1.coarse 4008000000000000
+with voice.op1.fine 4033000000000000
+with voice.op1.detune 4024000000000000
+with voice.op2.eg.rate.1 4056c00000000000
+with voice.op2.eg.rate.2 4054800000000000
+with voice.op2.eg.rate.3 4052c00000000000
+with voice.op2.eg.rate.4 4049800000000000
+with voice.op2.eg.level.1 4056800000000000
+with voice.op2.eg.level.2 4058000000000000
+with voice.op2.eg.level.3 4054000000000000
+with voice.op2.output_level 4050400000000000
+with voice.op2.velocity_sensitivity 4008000000000000
+with voice.op2.coarse 4000000000000000
+with voice.op2.fine 4041000000000000
+with voice.op2.detune 4014000000000000
+with voice.op3.eg.rate.1 4058000000000000
+with voice.op3.eg.rate.2 4055000000000000
+with voice.op3.eg.rate.3 4051000000000000
+with voice.op3.eg.rate.4 4050000000000000
+with voice.op3.eg.level.1 4050400000000000
+with voice.op3.eg.level.2 4058400000000000
+with voice.op3.eg.level.3 4050c00000000000
+with voice.op3.output_level 404d000000000000
+with voice.op3.velocity_sensitivity 3ff0000000000000
+with voice.op3.coarse 4010000000000000
+with voice.op3.fine 4040000000000000
+with voice.op3.detune 4020000000000000
+with voice.op4.eg.rate.1 4054800000000000
+with voice.op4.eg.rate.2 404f800000000000
+with voice.op4.eg.rate.3 4058400000000000
+with voice.op4.eg.rate.4 404e800000000000
+with voice.op4.eg.level.1 4056400000000000
+with voice.op4.eg.level.2 4050c00000000000
+with voice.op4.eg.level.3 4054c00000000000
+with voice.op4.output_level 4053800000000000
+with voice.op4.velocity_sensitivity 3ff0000000000000
+with voice.op4.coarse 4010000000000000
+with voice.op4.fine 403a000000000000
+with voice.op4.detune 0000000000000000
+with voice.op5.eg.rate.1 4053000000000000
+with voice.op5.eg.rate.2 4052400000000000
+with voice.op5.eg.rate.3 404d000000000000
+with voice.op5.eg.rate.4 4048000000000000
+with voice.op5.eg.level.1 4055000000000000
+with voice.op5.eg.level.2 4055800000000000
+with voice.op5.eg.level.3 4051400000000000
+with voice.op5.output_level 4052000000000000
+with voice.op5.velocity_sensitivity 4000000000000000
+with voice.op5.coarse 0000000000000000
+with voice.op5.fine 4042000000000000
+with voice.op5.detune 4000000000000000
+with voice.op6.eg.rate.1 404b800000000000
+with voice.op6.eg.rate.2 4056c00000000000
+with voice.op6.eg.rate.3 4056c00000000000
+with voice.op6.eg.rate.4 4051800000000000
+with voice.op6.eg.level.1 4057c00000000000
+with voice.op6.eg.level.2 4051400000000000
+with voice.op6.eg.level.3 404f800000000000
+with voice.op6.output_level 4045000000000000
+with voice.op6.velocity_sensitivity 4000000000000000
+with voice.op6.coarse 4000000000000000
+with voice.op6.fine 403d000000000000
+with voice.op6.detune 4000000000000000
+with voice.algorithm 4018000000000000
+with voice.feedback 4008000000000000
+with voice.lfo.speed 4045800000000000
+with voice.lfo.wave 3ff0000000000000
+with voice.lfo.sync 0000000000000000
+with voice.lfo.delay 0000000000000000
+with voice.lfo.pitch_depth 4037000000000000
+with voice.pitch_sensitivity 4008000000000000
+with voice.lfo.amplitude_depth 4050400000000000
+with function.portamento_time 4040000000000000
+with voice.op1.amplitude_sensitivity 4000000000000000
+with voice.op2.amplitude_sensitivity 4000000000000000
+with voice.op3.amplitude_sensitivity 0000000000000000
+with voice.op4.amplitude_sensitivity 4000000000000000
+with voice.op5.amplitude_sensitivity 4000000000000000
+with voice.op6.amplitude_sensitivity 4008000000000000
+patch
+with voice.lfo.speed 4051c00000000000
+with function.portamento_time 401b4b57c0000000
+patch
+with voice.lfo.speed 40513768d0000000
+with function.portamento_time 401b4b57c0000000
+with voice.lfo.delay 40127dee00000000
+patch
+with voice.lfo.speed 4030000000000000
+with function.portamento_time 404868b748000000
+with voice.lfo.delay 40127dee00000000
+patch
+with voice.lfo.speed 404bb15718000000
+with function.portamento_time 4013d28640000000
+with voice.lfo.delay 4020328a00000000
+patch
+with voice.lfo.speed 4030000000000000
+with function.portamento_time 4013d28640000000
+with voice.lfo.delay 400f569000000000
+event 0 foot 3ff0000000000000
+event 0 on 4048000000000000 4059000000000000
+event 247 on 4051800000000000 4056800000000000
+event 7342 values 0000000000000000
+event 17072 values 3ff0000000000000
+event 22734 values 4000000000000000
+event 23925 values 4008000000000000
+event 36135 values 4010000000000000
+output 30 3f54c33664e4ca25 3cd9b3fdb569703c
+output 53 3f65544f2348a443 3cda2e39d869703c
+output 275 3fa7d0cf7d6f84b8 3ce226003734b81e
+output 2287 3fbc89484b6b8c97 3d0f6dfd29cd2e08
+output 6996 bfa62902139ee2e2 3d20f0bb5bf34b82
+output 7416 bfb8d006df29d35f 3d13af1472e69704
+output 7615 bfb17f9355c2f5b8 3d166d9358e69704
+output 9525 3f9ef1c0bb84cf87 3d0dc65916cd2e08
+output 11225 3f6f145574ab70ac 3d229415f22b4b82
+output 14778 3faba67ae2c676ed 3d325c40d779a5c1
+output 15254 3f8f5d3b27f5d938 3d386d03a479a5c1
+output 16315 3f823ac558778a6a 3d0d14b251cd2e08
+output 16493 3f6d81b7d7858a79 3d17957f0af69704
+output 17099 bf931dfd76757c08 3d35c815fdd9a5c1
+output 18381 bf93f765bc891875 3d19249909e69704
+output 20258 3f8cc45c6758de07 3d18cd6254269704
+output 21825 bfa17f4d3bd6a98f 3d232d402ff34b82
+output 22796 3fa3d28c16d9f19f 3d31f766b539a5c1
+output 23863 bfb88d117f8b75a3 3d303b186739a5c1
+output 23973 bfb873b9011f55d9 3d2c0ef6fd734b82
+output 24477 3fb27c31073da706 3d250ce5bb734b82
+output 26447 3fb2a07590ad3439 3d207feb30734b82
+output 27708 3fa5238c96a157e0 3d42493bdc3cd2e0
+output 36140 3fa3f0a10d41f5f7 3d40f9d7123cd2e0
+output 37385 bf912f6aabfac53f 3d30a90f66b9a5c1
+output 37524 3fa7901480e412a8 3d48e0d5541cd2e0
+output 38427 bfb009d506d8e769 3d46c80eac5cd2e0
