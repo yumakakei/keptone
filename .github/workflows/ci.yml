@@ -15,9 +15,9 @@
 # documentation with every warning of rustdoc an error, and the tests in the dev
 # and the release profile. The x86-64 builds are for x86-64-v3, the macOS ones
 # for Apple silicon, macOS 26.0 and later. ci/setup.sh, before it, installs the
-# pinned LLVM, and ci/clap.sh fetches what a test compiles with its Clang beside
-# the files that lie here: the headers of CLAP, against which the declarations of
-# keptone-clap are held.
+# pinned LLVM, and ci/clap.sh and ci/vst3.sh fetch what tests compile with its
+# Clang beside the files that lie here: the headers of CLAP and of VST 3's C API,
+# against which the declarations of keptone-clap and of keptone-vst3 are held.
 #
 # The targets job builds the workspace for x86-64-v4, with vectors of 512 bits,
 # and tests the build where the runner has AVX-512 (ci/targets.sh). The levels no
@@ -106,6 +106,9 @@ jobs:
       - name: Fetch CLAP's headers for the tests
         run: bash ci/clap.sh
 
+      - name: Fetch VST 3's header for the tests
+        run: bash ci/vst3.sh
+
       - name: Check and test
         run: bash ci/rust.sh
 
@@ -133,6 +136,9 @@ jobs:
 
       - name: Fetch CLAP's headers for the tests
         run: bash ci/clap.sh
+
+      - name: Fetch VST 3's header for the tests
+        run: bash ci/vst3.sh
 
       - name: Build for x86-64-v4, and test where the runner has it
         run: bash ci/targets.sh test

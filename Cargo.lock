@@ -81,5 +81,9 @@ name = "keptone-ui"
 version = "0.1.0"
 
 [[package]]
+name = "keptone-vst3"
+version = "0.1.0"
+
+[[package]]
 name = "mutos-math"
 version = "0.1.0"

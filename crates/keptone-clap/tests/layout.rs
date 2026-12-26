@@ -7,110 +7,24 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The declarations of `keptone_clap::abi` against CLAP's own headers, in `thirdparty/clap`
-//! (`ci/clap.sh` fetches them; docs/DESIGN.md §7): the size and the alignment of every structure,
-//! the offset and the type of each of its fields, a function's with its arguments and its result,
-//! and the value of every constant, as Rust has them, are written into a C23 program, which Clang
-//! (`KEPTONE_CLANG`, else `clang` on PATH) compiles against the headers, and which compares, as it
-//! runs, the strings and what the headers declare as variables.
+//! (`ci/clap.sh` fetches them; docs/DESIGN.md §7), by a program in C ([`declared`]): the layout and
+//! the types of every structure and of every table of functions, and the value of every constant.
 
-use core::ffi::{CStr, c_char, c_void};
+mod declared;
+
+use core::ffi::CStr;
 use core::mem::offset_of;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::process::Command;
 
+use declared::{C, pointer_to};
 use keptone_clap::abi;
 
-/// A type as C writes it: a declarator, what stands about a name, of the type, or of the type as
-/// a constant.
-trait C {
-    fn declare(declarator: &str, constant: bool) -> String;
-}
-
-/// The types that have names in C.
-macro_rules! named {
-    ($($rust:ty => $name:literal),* $(,)?) => {
-        $(impl C for $rust {
-            fn declare(declarator: &str, constant: bool) -> String {
-                format!("{}{} {declarator}", $name, if constant { " const" } else { "" })
-            }
-        })*
-    };
-}
-
-named! {
-    () => "void",
-    c_void => "void",
-    bool => "bool",
-    // CLAP has no `int8_t`, so that this is `char` where that has a sign.
-    i8 => "char",
-    u8 => "uint8_t",
-    u16 => "uint16_t",
-    u32 => "uint32_t",
-    u64 => "uint64_t",
-    i16 => "int16_t",
-    i32 => "int32_t",
-    i64 => "int64_t",
-    f32 => "float",
-    f64 => "double",
+declared::named! {
     abi::EventTransport => "clap_event_transport_t",
 }
 
-/// A pointer's qualifier.
-const fn qualified(constant: bool) -> &'static str {
-    if constant { "const " } else { "" }
-}
-
-impl<T: C> C for *const T {
-    fn declare(declarator: &str, constant: bool) -> String {
-        T::declare(&format!("*{}{declarator}", qualified(constant)), true)
-    }
-}
-
-impl<T: C> C for *mut T {
-    fn declare(declarator: &str, constant: bool) -> String {
-        T::declare(&format!("*{}{declarator}", qualified(constant)), false)
-    }
-}
-
-impl<T: C, const N: usize> C for [T; N] {
-    fn declare(declarator: &str, constant: bool) -> String {
-        T::declare(&format!("({declarator})[{N}]"), constant)
-    }
-}
-
-/// The functions of so many arguments.
-macro_rules! functions {
-    ($(($($argument:ident),*)),* $(,)?) => {
-        $(impl<$($argument: C,)* R: C> C for Option<unsafe extern "C" fn($($argument),*) -> R> {
-            fn declare(declarator: &str, constant: bool) -> String {
-                let arguments: Vec<String> = vec![$($argument::declare("", false)),*];
-                let arguments = if arguments.is_empty() { "void".to_owned() } else { arguments.join(", ") };
-                R::declare(&format!("(*{}{declarator})({arguments})", qualified(constant)), false)
-            }
-        })*
-    };
-}
-
-functions! { (), (A), (A, B), (A, B, D), (A, B, D, E), (A, B, D, E, F) }
-
-/// The type of a field, as a pointer to it in C.
-fn pointer_to<S, T: C>(_: impl Fn(&S) -> &T) -> String {
-    T::declare("*", false)
-}
-
-/// The associations of a generic selection that take a field's type: its own, and where `char` has
-/// no sign, so that Rust has one type for it and for `uint8_t`, that with the one name in the
-/// place of the other beside it.
-fn associations(pointer: &str) -> String {
-    const UNSIGNED: bool = c_char::MIN == 0;
-    let own = format!("{pointer}: 1");
-    if UNSIGNED && pointer.contains("uint8_t") {
-        format!("{own}, {}: 1", pointer.replace("uint8_t", "char"))
-    } else {
-        own
-    }
-}
+declared::functions! { "C": (), (A), (A, B), (A, B, D), (A, B, D, E), (A, B, D, E, F) }
 
 /// The assertions of a structure and of its fields, each by its name here and there.
 macro_rules! structures {
@@ -118,25 +32,19 @@ macro_rules! structures {
         $(
             impl C for abi::$rust {
                 fn declare(declarator: &str, constant: bool) -> String {
-                    format!("{}{} {declarator}", $name, if constant { " const" } else { "" })
+                    declared::name($name, declarator, constant)
                 }
             }
         )*
         /// Writes them all.
         fn structures($program: &mut String) {
             $(
-                writeln!($program, "static_assert(sizeof({0}) == {1});", $name, size_of::<abi::$rust>()).expect("text");
-                writeln!($program, "static_assert(alignof({0}) == {1});", $name, align_of::<abi::$rust>()).expect("text");
+                $program.push_str(&declared::sized::<abi::$rust>($name));
                 $(
                     let there = [$($there,)? stringify!($field)][0];
-                    let offset = offset_of!(abi::$rust, $field);
-                    writeln!($program, "static_assert(offsetof({0}, {there}) == {offset});", $name).expect("text");
-                    let own = associations(&pointer_to(|structure: &abi::$rust| &structure.$field));
-                    writeln!(
-                        $program,
-                        "static_assert(_Generic(&(({0} *)0)->{there}, {own}, default: 0));",
-                        $name
-                    ).expect("text");
+                    $program.push_str(&declared::placed($name, there, offset_of!(abi::$rust, $field)));
+                    let pointer = pointer_to(|structure: &abi::$rust| &structure.$field);
+                    $program.push_str(&declared::typed($name, there, &pointer));
                 )*
             )*
         }
@@ -337,36 +245,5 @@ fn the_declarations_are_the_headers() {
     program.push_str("static_assert(_Generic(&clap_entry, const clap_plugin_entry_t *: 1, default: 0));\n");
     comparisons(&mut program);
     let headers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../thirdparty/clap/include");
-    assert!(
-        headers.join("clap/clap.h").exists(),
-        "CLAP's headers are missing: fetch them with ci/clap.sh"
-    );
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let (source, compiled) = (directory.join("layout.c"), directory.join("layout.exe"));
-    std::fs::write(&source, program).expect("a file");
-    let clang = std::env::var_os("KEPTONE_CLANG").unwrap_or_else(|| "clang".into());
-    let made = Command::new(clang)
-        .args([
-            "-std=c23",
-            "-Wall",
-            "-Wextra",
-            "-Wpedantic",
-            "-Wconversion",
-            "-Werror",
-            "-isystem",
-        ])
-        .arg(headers)
-        .arg("-o")
-        .arg(&compiled)
-        .arg(&source)
-        .output()
-        .expect("clang runs");
-    let said = String::from_utf8_lossy(&made.stderr);
-    assert!(
-        made.status.success(),
-        "the declarations differ from the headers:\n{said}"
-    );
-    let ran = Command::new(&compiled).output().expect("the program runs");
-    let differ = String::from_utf8_lossy(&ran.stdout);
-    assert!(ran.status.success(), "these differ from the headers':\n{differ}");
+    declared::assert_holds(&program, &headers, "ci/clap.sh");
 }

@@ -6,12 +6,19 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
-# It serves the tests alone, which take a few of its files
-# (docs/DEPENDENCIES.md): ci/submodule.sh fetches those, from the URL here and
-# at the commit that the submodule records, and nothing else.
+# Both serve the tests alone, which take a few of their files
+# (docs/DEPENDENCIES.md): ci/submodule.sh fetches those, from the URLs here and
+# at the commits that the submodules record, and nothing else.
 
 # CLAP, under the MIT license (its LICENSE): a test holds the declarations of its
 # interface that keptone-clap has against its headers (ci/clap.sh).
 [submodule "thirdparty/clap"]
 	path = thirdparty/clap
 	url = https://github.com/free-audio/clap.git
+
+# Steinberg's C API of VST 3, under the BSD 3-clause license (its LICENSE.txt): a
+# test holds the declarations of its interfaces that keptone-vst3 has against its
+# header (ci/vst3.sh).
+[submodule "thirdparty/vst3_c_api"]
+	path = thirdparty/vst3_c_api
+	url = https://github.com/steinbergmedia/vst3_c_api.git
