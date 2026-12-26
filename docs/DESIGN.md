@@ -431,7 +431,7 @@ The floating-point environment is never changed (MATH §0.2). Subnormals are avo
 ### 10.1 Baselines
 
 - **x86-64:** builds target x86-64-v3 (AVX2, FMA, BMI2), as ADLplug-Next's do. FMA in hardware makes the portable form's `mul_add` fast. Every x86-64 machine a DAW runs on in 2026 has it. An x86-64-v4 build (AVX-512, all 512 bits) is offered as well. Runtime dispatch picks AVX-512 forms in the v3 build too when the processor has them. Wherever Rust code is compiled for AVX-512, it takes vectors of 512 bits: every x86-64 build turns LLVM's `prefer-256-bit` tuning off (`.cargo/config.toml`), which x86-64-v4 and Intel's processors otherwise imply, and rustc's warning that it does not know that feature is expected.
-- **AArch64:** NEON, which has FMA. Apple M-series builds target macOS 26 (kiral's choice).
+- **AArch64:** NEON, which has FMA. The builds for macOS are for macOS 27.0 and later, which every Mac with Apple silicon can run [APPLE-MACOS-27].
 
 ### 10.2 Forms
 

@@ -9,7 +9,7 @@
 # LLD links on every system, as it will the C23 and C++26 of the project:
 # lld-link for Windows, and on the other systems Clang as the linker driver with
 # -fuse-ld=lld (ld.lld on Linux, ld64.lld on macOS). macOS builds are for macOS
-# 26.0 and later, on Apple silicon.
+# 27.0 and later, on Apple silicon (docs/DESIGN.md §10.1).
 #
 # On x86-64 the builds are for x86-64-v3 (AVX2, FMA, BMI1, BMI2, F16C, LZCNT and
 # MOVBE; docs/DESIGN.md §10.1). With FMA in hardware f64::mul_add is one
@@ -46,4 +46,4 @@ linker = "clang"
 rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 [env]
-MACOSX_DEPLOYMENT_TARGET = "26.0"
+MACOSX_DEPLOYMENT_TARGET = "27.0"

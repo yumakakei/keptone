@@ -22,7 +22,9 @@
 #   - Ubuntu: the packages of apt.llvm.org, whose signing key is checked by its
 #     fingerprint. What apt.llvm.org offers for a release is a snapshot of its
 #     branch, rebuilt often, so its version can run ahead of the archives'.
-# On macOS, SDKROOT names the SDK for whatever runs Clang as a linker (cargo).
+# On macOS, SDKROOT names the SDK for whatever runs Clang as a linker (cargo). The
+# .tbd files of the macOS 27 SDK name a target, arm64e.x1, that ld64.lld reads
+# from 23.1.3 on: an older LLD links nothing against that SDK.
 #
 # To move to another version of LLVM or of a validator, change the values below;
 # each pin is the latest release at the time it is set, pluginval's a preliminary

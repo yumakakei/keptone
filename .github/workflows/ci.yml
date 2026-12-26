@@ -14,10 +14,12 @@
 # (rust-toolchain.toml): its layout, clippy with every warning an error, the
 # documentation with every warning of rustdoc an error, and the tests in the dev
 # and the release profile. The x86-64 builds are for x86-64-v3, the macOS ones
-# for Apple silicon, macOS 26.0 and later. ci/setup.sh, before it, installs the
-# pinned LLVM, and ci/clap.sh and ci/vst3.sh fetch what tests compile with its
-# Clang beside the files that lie here: the headers of CLAP and of VST 3's C API,
-# against which the declarations of keptone-clap and of keptone-vst3 are held.
+# for Apple silicon, macOS 27.0 and later, and run on nothing older; GitHub names
+# its image of that system by its Xcode, xcode-27. ci/setup.sh, before it,
+# installs the pinned LLVM, and ci/clap.sh and ci/vst3.sh fetch what tests compile
+# with its Clang beside the files that lie here: the headers of CLAP and of VST
+# 3's C API, against which the declarations of keptone-clap and of keptone-vst3
+# are held.
 #
 # The targets job builds the workspace for x86-64-v4, with vectors of 512 bits,
 # and tests the build where the runner has AVX-512 (ci/targets.sh). The levels no
@@ -87,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025-vs2026, ubuntu-26.04, macos-26]
+        os: [windows-2025-vs2026, ubuntu-26.04, xcode-27]
 
     steps:
       - name: Check out
@@ -202,7 +204,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025-vs2026, ubuntu-26.04, macos-26]
+        os: [windows-2025-vs2026, ubuntu-26.04, xcode-27]
 
     steps:
       - name: Check out

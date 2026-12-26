@@ -55,7 +55,7 @@ bundle() {  # library, bundle, its identifier
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleSignature</key><string>????</string>
   <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>LSMinimumSystemVersion</key><string>27.0</string>
 </dict>
 </plist>
 PLIST
