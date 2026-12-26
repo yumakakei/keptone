@@ -179,8 +179,10 @@ fn answered(plugin: &Plugin, group: u8, requested: Requested) -> (Option<Vec<u8>
     let (_, sent, status) = block(plugin, &[(5, message)], 32);
     assert!(status.attend && sent.messages.is_empty());
     let attention = plugin.attend().expect("a word");
-    let (_, mut sent, _) = block(plugin, &[], 32);
+    let (_, mut sent, status) = block(plugin, &[], 32);
     assert_eq!(attention.asks.contains(&Ask::Process), !sent.messages.is_empty());
+    // An answer that has been sent goes back to the main thread to be freed.
+    assert_eq!(status.attend, !sent.messages.is_empty());
     let dump = sent.messages.pop().map(|(time, to, dump)| {
         assert_eq!((time, to), (0, group));
         dump
@@ -416,7 +418,8 @@ fn a_state_that_is_loaded_sounds_from_the_next_block_on() {
     assert_eq!(attention.asks, [Ask::Values, Ask::Process]);
     plugin.reset().expect("an active plugin");
     let (given, _, status) = block(&plugin, &[(0, on(60))], 2000);
-    assert!(status.attend && !status.quiet);
+    // Nothing of it goes back to the main thread, which has told the host of it as it was loaded.
+    assert!(!status.attend && !status.quiet);
     assert_one(&given, &alone(&first, &[(0, on(60))], 2000));
     assert_eq!(saved(&plugin), first);
     // Two at once, of which the last alone sounds, by files that tune it; its settings are
@@ -542,20 +545,44 @@ fn each_change_that_no_parameter_names_is_told_by_itself() {
 }
 
 #[test]
-fn the_last_state_passes_those_that_wait() {
-    // More than lie between the threads, before any block: the first block takes those that lie
-    // there, and the second the last of all.
-    let plugin = Plugin::new();
-    plugin.activate(RATE).expect("an active plugin");
-    let text = state::write(&State::new());
-    for _ in 0..60 {
-        plugin.load(text.as_bytes()).expect("a state");
+fn a_value_that_comes_after_a_state_holds_whatever_waits() {
+    // The host's next call takes the state that was loaded last, and then the value that comes
+    // with it: where answers wait, which only a block can give the host, where the state came
+    // after many others, and where nobody has attended to what went before.
+    let (speed, feedback) = (named("voice.lfo.speed"), named("voice.feedback"));
+    let speeds = [10.0, 20.0, 30.0];
+    let states = speeds.map(|value| {
+        let mut state = State::new();
+        let Parameter::Part(part, of) = speed else {
+            panic!("a part's")
+        };
+        assert!(state.parts_mut()[usize::from(part)].set_value(of, value));
+        state::write(&state)
+    });
+    let request = syx::write_request(channel(0), Requested::Voice);
+    for (answers, loads) in [(0, 1), (1, 1), (20, 1), (0, 61), (1, 61)] {
+        let plugin = Plugin::new();
+        plugin.activate(RATE).expect("an active plugin");
+        block(&plugin, &vec![(0, sysex(&request)); answers], 16);
+        plugin.attend().expect("a word");
+        for round in 0..40 {
+            for load in 0..loads {
+                plugin.load(states[(round + load) % 3].as_bytes()).expect("a state");
+            }
+            let value = [0.5, 6.0, 3.25][round % 3];
+            if round % 2 == 0 {
+                plugin.flush(&&[(0, set(feedback, value))][..]).expect("a flush");
+            } else {
+                block(&plugin, &[(0, set(feedback, value))], 16);
+            }
+            let expected = [Some(speeds[(round + loads - 1) % 3]), Some(value)];
+            let label = format!("{answers} answers, {loads} states, round {round}");
+            assert_eq!([speed, feedback].map(|of| plugin.value(of)), expected, "{label}");
+            // And they are what sounds.
+            block(&plugin, &[], 16);
+            assert_eq!([speed, feedback].map(|of| plugin.value(of)), expected, "{label}");
+        }
     }
-    block(&plugin, &[], 16);
-    plugin.attend().expect("a word");
-    let feedback = named("voice.feedback");
-    block(&plugin, &[(0, set(feedback, 6.0))], 16);
-    assert_eq!(plugin.value(feedback), Some(6.0));
 }
 
 #[test]

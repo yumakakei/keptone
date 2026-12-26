@@ -67,6 +67,24 @@ fn threads_leave_and_read_whole_values() {
 }
 
 #[test]
+fn a_reader_may_have_a_value_for_its_own() {
+    // What it leaves in its place comes back to the writer, which writes over it, once each of the
+    // three slots has been the writer's.
+    let (mut writer, mut reader) = mailbox([(); 3].map(|()| None::<Box<u32>>));
+    let mut came_back = Vec::new();
+    for number in 0..6 {
+        writer.write(|slot| came_back.push(slot.replace(Box::new(number))));
+        let other = Some(Box::new(100 + number));
+        assert_eq!(
+            reader.read(|slot| core::mem::replace(slot, other)),
+            Some(Some(Box::new(number)))
+        );
+    }
+    let came_back: Vec<u32> = came_back.into_iter().flatten().map(|value| *value).collect();
+    assert_eq!(came_back, [100, 101, 102]);
+}
+
+#[test]
 fn a_value_left_half_written_is_written_over() {
     let (mut writer, mut reader) = mailbox([[0; 2]; 3]);
     writer.write(|value| *value = [1, 1]);

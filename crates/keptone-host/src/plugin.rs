@@ -15,11 +15,14 @@
 //! format allows, has the second call refused, and none waits. While the plugin is not active
 //! there is no audio half, and the main one owns everything.
 //!
-//! What the main thread gives acts at the first sample of the block in which the audio thread
-//! finds it, and goes back to be freed; the values come back at the end of a block that changed
-//! them, the latest alone, with the number of the state from which they went on, so that the main
-//! thread knows which of its own they are older than; and the system-exclusive messages come as
-//! they came. Nothing on the audio thread's way allocates, frees, waits or calls the system.
+//! A state that the main thread gives, the latest alone, acts at the first sample of the block in
+//! which the audio thread finds it, before anything that comes with the block, or in the flush
+//! that does; what it replaces stays in its place until the main thread writes over it. An answer
+//! to a dump request goes to the host with the next block, and its memory back to be freed. The
+//! values come back at the end of a block that changed them, the latest alone, in a place that
+//! came with the state from which they went on, so that none is older than the state that the main
+//! thread gave last; and the system-exclusive messages come as they came. Nothing on the audio
+//! thread's way allocates, frees, waits or calls the system.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -44,8 +47,7 @@ use crate::processor::Processor;
 use crate::sysex::{options, refused};
 use crate::values::{Naming, Values};
 
-/// How many states and messages lie between the threads at most; those after them wait with the
-/// main one.
+/// How many answers lie between the threads at most; those after them wait with the main one.
 const BETWEEN: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 /// How many bytes of a system-exclusive message one slot of their ring holds.
@@ -135,23 +137,21 @@ pub struct Status {
     pub attend: bool,
 }
 
-/// A state's values, in the place of those that sound, its tuning and its number; and where the
-/// audio thread leaves its values from then on, in slots with as much room as these have.
+/// A state's values, in the place of those that sound, and its tuning; and where the audio
+/// thread leaves its values from then on, in slots with as much room as these have.
 #[derive(Debug)]
 struct Sounding {
-    number: u64,
     values: Values,
     tuning: Option<Tuning>,
     leaves: Writer<Shown>,
 }
 
-/// What the main thread gives the audio thread, and the audio thread gives back.
+/// A system-exclusive message for the host, which the main thread gives the audio thread, and the
+/// audio thread gives back.
 #[derive(Debug)]
-enum Given {
-    /// Another state.
-    State(Box<Sounding>),
-    /// A system-exclusive message for the host.
-    Message { group: u8, bytes: Vec<u8> },
+struct Answer {
+    group: u8,
+    bytes: Vec<u8>,
 }
 
 /// What the audio thread leaves of its values at the end of a block, which went on from those of
@@ -257,8 +257,8 @@ impl Plugin {
         let (Some(mut main), Some(mut audio)) = (open(&self.main), open(&self.audio)) else {
             return Err(Error::Busy);
         };
-        if let Some(audio) = audio.take() {
-            main.deactivate(&audio);
+        if audio.take().is_some() {
+            main.deactivate();
         }
         Ok(())
     }
@@ -388,16 +388,17 @@ struct Active {
     /// The settings with which the engine was prepared.
     settings: Settings,
     latency: u64,
-    /// What it gives, those that wait for room, and what comes back.
-    given: Sender<Given>,
-    waiting: VecDeque<Given>,
-    returned: Receiver<Given>,
+    /// The states that it gives, the latest alone.
+    states: Writer<Option<Box<Sounding>>>,
+    /// The answers that it gives, those that wait for room, and those that come back.
+    answers: Sender<Answer>,
+    waiting: VecDeque<Answer>,
+    returned: Receiver<Answer>,
     shown: Reader<Shown>,
     pieces: Receiver<Piece>,
     /// The message whose pieces are coming.
     message: Vec<u8>,
-    /// The number of the state given last, and the counts of the values seen last.
-    number: u64,
+    /// The counts of the values seen last.
     renewals: u64,
     lost: u64,
 }
@@ -405,9 +406,9 @@ struct Active {
 impl Active {
     /// Sends what waits, as far as there is room.
     fn send(&mut self) {
-        while let Some(given) = self.waiting.pop_front() {
-            if let Err(given) = self.given.send(given) {
-                self.waiting.push_front(given);
+        while let Some(answer) = self.waiting.pop_front() {
+            if let Err(answer) = self.answers.send(answer) {
+                self.waiting.push_front(answer);
                 return;
             }
         }
@@ -430,45 +431,42 @@ impl Main {
         let slots = NonZeroUsize::new(bytes.div_ceil(BYTES)).unwrap_or(NonZeroUsize::MIN);
         // Each slot of a ring is a `Mutex` about a piece.
         room::take::<Mutex<Option<Piece>>>(slots.get()).ok_or(Refusal::Memory)?;
-        let (given, taken) = ring(BETWEEN).ok_or(Refusal::Memory)?;
+        let (states, given) = mailbox([None, None, None]);
+        let (answers, taken) = ring(BETWEEN).ok_or(Refusal::Memory)?;
         let (returns, returned) = ring(BETWEEN).ok_or(Refusal::Memory)?;
         let (sends, pieces) = ring(slots).ok_or(Refusal::Memory)?;
         let (leaves, shown) = Shown::mailbox(processor.values());
         self.active = Some(Active {
             settings,
             latency: processor.engine().latency(),
-            given,
+            states,
+            answers,
             waiting: VecDeque::new(),
             returned,
             shown,
             pieces,
             message: Vec::new(),
-            number: 0,
             renewals: 0,
             lost: 0,
         });
         Ok(Audio {
             processor,
-            given: taken,
-            held: None,
+            states: given,
+            answers: taken,
             returns,
             leaves,
             pieces: sends,
-            number: 0,
             lost: 0,
             left: [0; 3],
             gather: Gather::new(bytes).ok_or(Refusal::Memory)?,
         })
     }
 
-    /// Takes the values from the audio thread's half, as it is no more.
-    fn deactivate(&mut self, audio: &Audio) {
+    /// Reads the messages and the values that the audio thread's half left last, as it is no
+    /// more.
+    fn deactivate(&mut self) {
         self.attend_messages();
-        if let Some(active) = self.active.take()
-            && active.number == audio.number
-        {
-            self.values.set_from(audio.processor.values());
-        }
+        self.active = None;
     }
 
     /// The tuning of the state's files, none where the settings ask for 12-TET.
@@ -630,17 +628,11 @@ impl Main {
         let Some(active) = &mut self.active else {
             return;
         };
-        active.number = active.number.wrapping_add(1);
-        active.waiting.retain(|given| !matches!(given, Given::State(_)));
         let (leaves, shown) = Shown::mailbox(&values);
         active.shown = shown;
-        active.waiting.push_back(Given::State(Box::new(Sounding {
-            number: active.number,
-            values,
-            tuning,
-            leaves,
-        })));
-        active.send();
+        let state = Box::new(Sounding { values, tuning, leaves });
+        // What lay there, a state that none took or the values that one replaced, is freed here.
+        active.states.write(|slot| *slot = Some(state));
         self.told.ask(Ask::Process);
         if differ(&active.settings, self.state.settings()) {
             self.told.ask(Ask::Restart);
@@ -703,7 +695,7 @@ impl Main {
         let answer = answer(request, group, &self.saved(), &self.values);
         if let (Some((bytes, lost)), Some(active)) = (answer, &mut self.active) {
             self.told.reports.extend(lost);
-            active.waiting.push_back(Given::Message { group, bytes });
+            active.waiting.push_back(Answer { group, bytes });
             active.send();
             self.told.ask(Ask::Process);
         }
@@ -714,14 +706,11 @@ impl Main {
 #[derive(Debug)]
 struct Audio {
     processor: Processor,
-    given: Receiver<Given>,
-    /// A message for the host that came where none could be sent.
-    held: Option<Given>,
-    returns: Sender<Given>,
+    states: Reader<Option<Box<Sounding>>>,
+    answers: Receiver<Answer>,
+    returns: Sender<Answer>,
     leaves: Writer<Shown>,
     pieces: Sender<Piece>,
-    /// The number of the state from which its values went on.
-    number: u64,
     /// How many messages were lost.
     lost: u64,
     /// The processor's counts of changes and of renewals, and the messages lost, at the values
@@ -748,29 +737,33 @@ impl Audio {
         self.finish(input, returned)
     }
 
-    /// Takes what the main thread gave, as far as there is room to give back what it leaves; a
-    /// message for the host only where there is an output for it. Whether something goes back.
-    fn take(&mut self, mut output: Option<&mut dyn Output>) -> bool {
-        let mut returned = false;
-        while self.returns.room() > 0 {
-            let Some(mut given) = self.held.take().or_else(|| self.given.receive()) else {
-                break;
-            };
-            match (&mut given, &mut output) {
-                (Given::State(state), _) => {
-                    if self.processor.exchange(&mut state.values, state.tuning.take()) {
-                        self.number = state.number;
-                        core::mem::swap(&mut self.leaves, &mut state.leaves);
-                    }
-                }
-                (Given::Message { group, bytes }, Some(output)) => output.sysex(0, *group, bytes),
-                (Given::Message { .. }, None) => {
-                    self.held = Some(given);
-                    break;
-                }
+    /// Takes the state that the main thread gave last, whatever else waits, so that what comes
+    /// with the same call changes its values and not those before them; and sends the host the
+    /// answers that wait, where there is an output for them, as far as there is room to give them
+    /// back. Whether something goes back.
+    fn take(&mut self, output: Option<&mut dyn Output>) -> bool {
+        let Self {
+            processor,
+            states,
+            leaves,
+            ..
+        } = self;
+        states.read(|state| {
+            if let Some(state) = state
+                && processor.exchange(&mut state.values, state.tuning.take())
+            {
+                core::mem::swap(leaves, &mut state.leaves);
             }
-            // There is room for it.
-            returned = self.returns.send(given).is_ok();
+        });
+        let mut returned = false;
+        if let Some(output) = output {
+            while self.returns.room() > 0
+                && let Some(answer) = self.answers.receive()
+            {
+                output.sysex(0, answer.group, &answer.bytes);
+                // There is room for it.
+                returned = self.returns.send(answer).is_ok();
+            }
         }
         returned
     }

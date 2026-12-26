@@ -88,12 +88,17 @@ impl<T> Writer<T> {
 
 impl<T> Reader<T> {
     /// Gives `take` the latest value that the writer has left, and what it makes of it; none
-    /// where the writer has left none since the last.
-    pub fn read<R>(&mut self, take: impl FnOnce(&T) -> R) -> Option<R> {
+    /// where the writer has left none since the last. The value lies in the reader's slot, so that
+    /// `take` may have it for its own and leave another there, which the writer comes to write
+    /// over.
+    pub fn read<R>(&mut self, take: impl FnOnce(&mut T) -> R) -> Option<R> {
         if self.shared.middle.load(Ordering::Relaxed) & FRESH == 0 {
             return None;
         }
         self.own = self.shared.exchange(self.own, 0);
-        self.shared.slot(self.own).and_then(open).map(|slot| take(&slot))
+        self.shared
+            .slot(self.own)
+            .and_then(open)
+            .map(|mut slot| take(&mut slot))
     }
 }
