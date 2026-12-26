@@ -202,7 +202,7 @@ A test of each of these crates keeps its declarations true to the format's own h
 
 ### 7.1 CLAP
 
-`keptone-clap` declares the ABI of the headers in `thirdparty/clap` [CLAP]. The plugin's identifier is `jp.yumakakei.keptone`: a host keeps it in its projects to find the plugin again, so that it never changes. The extensions implemented:
+`keptone-clap` declares the ABI of the headers in `thirdparty/clap` [CLAP]. The extensions implemented:
 
 - params (with modulation per note), state, and note-ports (the dialects of CLAP, MIDI 1.0, MPE and MIDI 2.0), whose channels, MIDI 2.0's groups among them, reach the parts that receive them (§6.4);
 - audio-ports with `CLAP_AUDIO_PORT_SUPPORTS_64BITS` and `CLAP_AUDIO_PORT_PREFERS_64BITS`: one output port, stereo, or mono as `output.channels` says (MATH §14);
@@ -227,7 +227,7 @@ What a format cannot say Keptone does not make up. Where one has less than binar
 
 **VST3.**
 
-- **One object** is the component, its processor and its controller. Steinberg's usual form has two, which a host may keep in two processes and which then tell each other of every value. Keptone's values move by its messages and its program changes too (§5), and with one object they have one owner in every format; a host that would part the two is not served. The class's identifier is `84895621-bf18-524d-be03-f9a08f1781b8`, the UUID of version 5 [RFC-9562] of `keptone.yumakakei.jp` among the domain names: a host keeps it in its projects, so that it never changes.
+- **One object** is the component, its processor and its controller. Steinberg's usual form has two, which a host may keep in two processes and which then tell each other of every value. Keptone's values move by its messages and its program changes too (§5), and with one object they have one owner in every format; a host that would part the two is not served.
 - **A host's curve.** A parameter's automation comes as points, and the curve goes from each to the next in a straight line [VST3-CHANGES]. The engine takes every such line as it is, from one point's instant to the other's (MATH §0.8), so that a note follows the curve and not steps of it, however long the host's blocks are. The first line of a block begins at the last sample of the block before, which has been rendered by then: so the engine runs one sample behind the host, and the host is told of one sample more of latency. A jump of the curve is a new value that comes at once, and goes to the notes that sound over `control.glide_s` as any other; so does a knob that the user turns, which hosts send as such jumps. A jump is a line of one sample that is more than sixteen times as steep as the curve before it and after it. At a block's last sample, where the host has not said yet how the curve goes on, it is one that is so much steeper than what came before and goes at least 1/1024 of the parameter's way. A curve that a host gives sample by sample has lines as short, but they are as steep as each other. What takes whole values alone has each at its point.
 - **Values.** A number goes from 0 to 1 as it goes from one end of its scale to the other, so that a line of the host's is one of the parameter's. The value $`n`$ of a parameter that takes the whole values 0 to $`N`$ is $`n/N`$ to the host, and a host's $`x`$ means $`\mathrm{min}(N, \lfloor x(N + 1)\rfloor)`$ [VST3-PARAMETERS]. A number of the host's that is the one that it was given changes nothing, so that no value moves by the rounding of the way there and back; and beyond the scale's end it is as §7.4 has it. The identifiers are those of §7.4, and a parameter's path becomes the units under which a host shows it.
 - **MIDI's controllers** reach a VST3 plugin as changes of parameters, which the plugin names for each when the host asks. Each of the 16 channels so has one for each of the 128 controllers, for its pressure and for its bend, 2080 in the area 7 of the identifiers, which no host automates; and those that say what MIDI 2.0's registered controllers do have theirs as well. What comes goes to the decoder of §7.5 as a position in binary64, and along the host's lines where it comes in lines, so that nothing takes it back to steps of seven bits. The parts that receive the channel where a line begins follow it to its end, or to where another line begins that moves the same, such as one of a second channel that a part receives as well. Of the part's own parameter that it moves (§7.4) the host is told where the line reaches the value.
@@ -238,7 +238,7 @@ What a format cannot say Keptone does not make up. Where one has less than binar
 - **Audio and state.** One output, as the CLAP plugin has it, in binary64 or in binary32 as the host asks. Where a host has not called it for a while, its continuous count of samples says for how long, if it has one, and these go by in the engine (§5). The component's state is the native one (§11.1), and the controller has none of its own.
 - VST 3 is under the MIT license since its version 3.8 [VST3-MIT], and the header of its C API under the terms of the BSD 3-clause license: both go with the AGPL.
 
-**AUv2.** The Audio Unit is an instrument, `aumu` `Kptn` `Yuma`, that takes MIDI, MIDI 2.0's packets and system-exclusive messages. It is macOS's alone: what needs CoreFoundation lies in a file of its own, and the rest is tested on every system. A ramp that a host schedules is a host's line as VST3's are, from its first sample to its last. A value of the host's in binary32 that is the parameter's own, so rounded, changes nothing.
+**AUv2.** The Audio Unit is an instrument that takes MIDI, MIDI 2.0's packets and system-exclusive messages. It is macOS's alone: what needs CoreFoundation lies in a file of its own, and the rest is tested on every system. A ramp that a host schedules is a host's line as VST3's are, from its first sample to its last. A value of the host's in binary32 that is the parameter's own, so rounded, changes nothing.
 
 The CI validates both with pluginval [PLUGINVAL], which holds Steinberg's validator for VST3, and the Audio Unit with `auval`, as it does the CLAP plugin with clap-validator.
 
@@ -325,6 +325,30 @@ LV2: not planned (CLAP and VST3 cover the Linux hosts in use). AAX: no. AUv3: on
 - **The zones that Keptone starts with** are the first group's, `midi.mpe_lower` and `midi.mpe_upper` member channels, none by default: a host that sends MPE without saying so needs them set.
 - **What is passed over**: the pan and the fine and coarse tuning of a channel until a part has laws for them (M9b); every other controller, registered or not, relative or not, which names nothing that Keptone has; and MIDI 2.0's system-exclusive messages of eight bits, its flex data and the messages of its streams.
 
+### 7.6 Names and places
+
+A host finds a plugin again by the identifier that it has kept in a project, and a user finds a folder by its name. So these are the same wherever Keptone is known by them, and never change:
+
+| What | Name |
+| --- | --- |
+| The plugin | Keptone |
+| Its maker, where a person reads the name, as in a host's list and in the Start menu of Windows, whose folder it names | Yuma Kakei |
+| The maker in a path | `yumakakei` |
+| CLAP's identifier | `jp.yumakakei.keptone` |
+| VST3's class | `84895621-bf18-524d-be03-f9a08f1781b8`, the UUID of version 5 [RFC-9562] of `keptone.yumakakei.jp` among the domain names |
+| The Audio Unit's type, subtype and manufacturer | `aumu` `Kptn` `YmKk`, the last the same in each of the maker's Audio Units |
+| The bundles on macOS | `jp.yumakakei.keptone`, with `.clap`, `.vst3` or `.component` after it |
+
+What a project needs lies in the project (§11.1). What is a user's whatever the project lies in one folder, inside the maker's, where each system keeps such files:
+
+| System | Folder |
+| --- | --- |
+| Windows | `%APPDATA%\yumakakei\Keptone` |
+| macOS | `~/Library/Application Support/yumakakei/Keptone` |
+| Linux | `$XDG_CONFIG_HOME/yumakakei/Keptone`, with `~/.config` where the variable is not set or names no absolute path [XDG-BASEDIR] |
+
+`settings.json` there has the settings of the editor, in the JSON subset of §11.1, and `themes/` the themes that the user has imported (UI.md §6b). The main thread alone reads and writes them. The folder is made once there is something to keep in it, and where a host is kept from it by the system, every setting has its default.
+
 ## 8. Editor (GUI) and rendering
 
 What the editor shows and how it behaves is specified in `docs/UI.md`. This section fixes the architecture underneath it.
@@ -395,7 +419,7 @@ Only the subset used is declared. `unsafe` stays inside each backend file.
 - **Frames are drawn only when something changed:** a parameter, telemetry, an animation or a resize. Damage rectangles limit the redraw. Animation frames come from the host's timer (CLAP `timer-support` / `posix-fd-support`) or the platform's display link, at most at the display's refresh rate. An idle editor uses no GPU time.
 - **HiDPI:** scale sources per system, the device-pixel grid and the tests are specified in `docs/UI.md` §2.5.
 - **Failure:** if device creation fails, the device is lost (`DXGI_ERROR_DEVICE_REMOVED`, `VK_ERROR_DEVICE_LOST`, a Metal command buffer error) or a backend is denylisted, the editor switches to `cpu.rs` without closing and says so in the status bar.
-- **Choice:** `ui.renderer = auto | cpu | d3d11 | metal | vulkan`. `auto` tries d3d11 → cpu on Windows, metal → cpu on macOS, and vulkan → cpu on Linux. The setting is per user (a global settings file), not per project.
+- **Choice:** `ui.renderer = auto | cpu | d3d11 | metal | vulkan`. `auto` tries d3d11 → cpu on Windows, metal → cpu on macOS, and vulkan → cpu on Linux. The setting is the user's, not a project's (§7.6).
 
 The editor is optional to the processor. The host's generic parameter UI works from milestone M5 on.
 
@@ -691,7 +715,7 @@ These are recorded here and settled by the author (and GRØVeN where it is their
 16. ~~Antiderivative antialiasing of any order~~ — **decided: none** (2026-12-24; item 18).
 17. ~~Oversampling by factors other than powers of two~~ — **decided: no oversampling** (2026-12-24; MATH §10).
 18. ~~Antiderivative antialiasing~~ — **decided: none** (2026-12-24; MATH §10). It averages an operator's output over a kernel in time, a box of a sample or a tent of two, in closed form where the phase is linear within a sample [PARKER-ADAA, BILBAO-ADAA], and a modulator or the relaxation's lag bends it there. Measured at 48 kHz against renders at 64 times the rate and more, each note held 0.2 s, the conformance patches `pair`, `layered`, `feedback` and `loop2` at M = 2 lie at −68.7, −56.0, −17.0 and −40.6 dB under the tent, against −120.0, −118.4, −40.4 and −75.2 dB as point samples, and a self-loop at FB 6 under the relaxation's lag, OP6 alone at OL 99 on algorithm 32 at M = 1, at −28.8 dB against −74.3 dB; the kernels leave less only where the phase is linear, in a self-loop solved without lag, −52.7 dB against −38.3 dB at FB 7 with its loop gain held below 1, and cost 20 to 35 % more. They lower a modulator's index besides, by 3.5 % at 10 kHz under the tent at an engine rate of 96 kHz, which no equaliser of the output undoes.
-19. ~~The plugin's identifier~~ — **decided: `jp.yumakakei.keptone`** (2026-12-23; §7.1).
+19. ~~The plugin's identifier~~ — **decided: `jp.yumakakei.keptone`** (2026-12-23; §7.6).
 20. **The standalone program** (§7.2): whether the audio and MIDI devices of each system are reached through functions declared by hand, as the other functions of the systems are, or through a library. After M9.
 21. **The pressure of single keys on the DX1** (§11.7): whether M9b gives a law to each operator's sensitivity to it, with the rates at which its effect decays and releases [DX1-SERVICE].
 

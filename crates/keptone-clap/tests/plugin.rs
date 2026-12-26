@@ -64,15 +64,11 @@ fn the_library_says_what_it_holds() {
     assert_eq!(text(descriptor.id), "jp.yumakakei.keptone");
     assert_eq!(text(descriptor.name), "Keptone");
     assert_eq!(text(descriptor.version), env!("CARGO_PKG_VERSION"));
-    for raw in [
-        descriptor.vendor,
-        descriptor.url,
-        descriptor.manual_url,
-        descriptor.support_url,
-        descriptor.description,
-    ] {
-        assert_ne!(text(raw), "");
-    }
+    assert_eq!(text(descriptor.vendor), "Yuma Kakei");
+    let page = "https://github.com/yumakakei/keptone";
+    assert_eq!([descriptor.url, descriptor.manual_url].map(text), [page; 2]);
+    assert_eq!(text(descriptor.support_url), format!("{page}/issues"));
+    assert_ne!(text(descriptor.description), "");
     // SAFETY: the features, a null pointer after the last.
     let features = unsafe { descriptor.features.cast::<[*const core::ffi::c_char; 4]>().read() };
     assert_eq!(

@@ -105,7 +105,8 @@ fn the_library_says_what_it_holds() {
     // SAFETY: the factory's function.
     let made = written(|info| unsafe { table.get_factory_info.expect("a factory")(raw, info) }).expect("a word");
     assert_eq!(text(&made.vendor), "Yuma Kakei");
-    assert_eq!((text(&made.url).is_empty(), made.flags), (false, 1 << 4));
+    assert_eq!(text(&made.url), "https://github.com/yumakakei/keptone");
+    assert_eq!(made.flags, 1 << 4);
     // SAFETY: as above.
     assert_eq!(unsafe { table.count_classes.expect("a factory")(raw) }, 1);
     // The bytes of the class's identifier lie as those of a UUID, or as COM has them.

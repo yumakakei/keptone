@@ -22,20 +22,24 @@ static DESCRIPTOR: Shared<abi::PluginDescriptor> = Shared(abi::PluginDescriptor 
     vendor: c"Yuma Kakei".as_ptr(),
     url: PAGE.as_ptr(),
     manual_url: PAGE.as_ptr(),
-    support_url: c"https://github.com/yumasansansan/keptone/issues".as_ptr(),
+    support_url: ISSUES.as_ptr(),
     version: VERSION.as_ptr(),
     description: c"A six-operator FM synthesizer that reads the patches of the DX7's family".as_ptr(),
     features: FEATURES.0.as_ptr(),
 });
 
 const ID: &CStr = c"jp.yumakakei.keptone";
-const PAGE: &CStr = c"https://github.com/yumasansansan/keptone";
+const PAGE: &CStr = ended(concat!(env!("CARGO_PKG_REPOSITORY"), "\0"));
+const ISSUES: &CStr = ended(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues\0"));
+const VERSION: &CStr = ended(concat!(env!("CARGO_PKG_VERSION"), "\0"));
 
-/// The crate's version, as a string that ends.
-const VERSION: &CStr = match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
-    Ok(version) => version,
-    Err(_) => c"",
-};
+/// A text of the crate's manifest, which has been given its end, as C has it.
+const fn ended(text: &str) -> &CStr {
+    match CStr::from_bytes_with_nul(text.as_bytes()) {
+        Ok(text) => text,
+        Err(_) => c"",
+    }
+}
 
 /// The features, a null pointer after the last.
 static FEATURES: Shared<[*const c_char; abi::FEATURES.len() + 1]> = Shared({

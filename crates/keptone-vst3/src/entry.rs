@@ -27,7 +27,7 @@ pub const CLASS: Tuid = abi::uid([0x8489_5621, 0xbf18_524d, 0xbe03_f9a0, 0x8f17_
 
 const NAME: &str = "Keptone";
 const VENDOR: &str = "Yuma Kakei";
-const PAGE: &str = "https://github.com/yumasansansan/keptone";
+const PAGE: &str = env!("CARGO_PKG_REPOSITORY");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The factory's table.

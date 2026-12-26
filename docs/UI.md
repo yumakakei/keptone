@@ -459,7 +459,7 @@ The built-in themes are theme **files**, `assets/themes/*.keptone-theme`, embedd
 
 - the file format and its parser;
 - an "Import theme…" command and drag-and-drop of a theme file;
-- a user theme folder;
+- a user theme folder (DESIGN §7.6);
 - an "Export current theme" command, so a user starts from a built-in.
 
 That is a small addition if the UI is built on themes from the start. It would be a large one later, because retrofitting means hunting for hard-coded colours. So external themes are in M8b.
