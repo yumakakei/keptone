@@ -394,11 +394,13 @@ fn numbers() -> Vec<(&'static str, i64)> {
 fn comparisons(program: &mut String) {
     program.push_str("int main(void) {\n    int differ = 0;\n");
     for (name, value) in numbers() {
-        // Some of them have no sign there.
-        let either = value & 0xffff_ffff;
+        // Those of 32 bits are compared by these, since C gives some of them a sign that Rust does not:
+        // what an enumeration has beyond `int` is negative on Windows, and on the other systems is not.
+        let bits = value & 0xffff_ffff;
         writeln!(
             program,
-            "    if ((long long)Steinberg_{name} != {value}LL && (long long)Steinberg_{name} != {either}LL) \
+            "    if ((long long)Steinberg_{name} != {value}LL \
+             && (sizeof(Steinberg_{name}) != 4 || (uint32_t)Steinberg_{name} != {bits}U)) \
              differ += puts(\"{name}\") >= 0;"
         )
         .expect("text");

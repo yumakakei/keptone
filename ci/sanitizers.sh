@@ -57,7 +57,7 @@ esac
 watched() {
   local flags=$1
   shift
-  cargo "+$toolchain" --config "target.$target.rustflags=[$flags]" test --locked --target "$target" \
+  cargo "+$toolchain" --config "target.$target.rustflags=[$flags]" test --locked --no-fail-fast --target "$target" \
     --target-dir target/sanitizers -p keptone-rt -p keptone-host -p keptone-clap -p keptone-vst3 \
     --test ring --test mailbox --test plugin --test sessions "$@"
 }

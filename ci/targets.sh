@@ -69,7 +69,7 @@ for build in "${builds[@]}"; do
     if [[ "${1:-}" == test ]]; then
         lacking=$(missing "${needs[@]}")
         if [[ -z $lacking ]]; then
-            cargo test "${arguments[@]}"
+            cargo test "${arguments[@]}" --no-fail-fast
         else
             echo "note: the processor lacks $lacking, of ${needs[*]}; the build is not tested"
             cpus=$(rustc --print target-cpus)
