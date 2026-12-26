@@ -499,7 +499,7 @@ pub(crate) fn crossing((value, slope): (f64, f64), bound: f64, magnitude: f64, l
     let near = AT * magnitude;
     let [first, last] = [value, end].map(|value| bound - value);
     let meets = first.abs() > near && last.abs() > near && (first > 0.0) != (last > 0.0);
-    meets.then(|| first / slope)
+    meets.then_some(first / slope)
 }
 
 /// What [`Hands`] give from an instant on, in τ, the samples from there.
