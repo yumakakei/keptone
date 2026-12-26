@@ -29,7 +29,7 @@ English | [日本語](README.ja.md)
 
 ## Where it stands
 
-Milestones M0 to M5b of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are done. Keptone builds as a CLAP plugin ([below](#building-and-testing)), without an editor of its own so far, and `keptone-tools render` renders a patch's notes offline (DESIGN §11.5).
+Milestones M0 to M5c of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are done. Keptone builds as a CLAP plugin ([below](#building-and-testing)), without an editor of its own so far, and `keptone-tools render` renders a patch's notes offline (DESIGN §11.5).
 
 - **M0**, the workspace: thirteen crates under the project's lints, the toolchains, the CI on Windows, Ubuntu and macOS, and the specification.
 - **M1**, `keptone-math`: the sine and cosine of a phase in turns, the exponential of base 2, sinc and the solver of Kepler's equation, tested against CORE-MATH's correctly rounded functions and against mpmath.
@@ -38,13 +38,14 @@ Milestones M0 to M5b of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are don
 - **M4**, antialiasing of a voice taken in samples: a multiple of the host's rate inside, jumps and corners band-limited, and a self-loop's harmonics cut at the Nyquist frequency. M5c has put an integral in the place of all of it.
 - **M5a**, `keptone-host` and `keptone-clap`: a CLAP plugin that plays, and the processor behind it, which knows no plugin format. It takes notes by their identifiers, note expressions, MIDI 1.0, MIDI 2.0 and MPE, and the system-exclusive messages of voices; its parameters move by automation and by modulation, for a part or for a single note; and its state holds a memory of voices, from which program changes select. What it runs on the audio thread allocates nothing and waits for nothing: on every push the CI watches that with LLVM's RealtimeSanitizer, and has clap-validator validate the plugin on the three systems.
 - **M5b**, the DX7's family: the performances and the system set-ups of the DX1, the DX5, the TX7, the DX7II, the DX7s and the TX802 become Keptone's parts and its own set-up. A memory of performances stands beside that of voices, and a program change selects from either; a change of one parameter changes what it names alone; and what nothing has changed goes back to an instrument byte for byte (DESIGN §11.7).
+- **M5c**, the output as an integral of the continuous signal. A voice is cut into stretches in which none of its laws changes its form, each stretch into panels as long as a bound of their error allows, and one filter takes what every voice gives there to the host's samples (MATH §11): nothing folds back into the band, however deep the modulation is and whatever the sample rate. What a player, a host or a message changes goes in a straight line, on which every law follows it: the controllers, the bend, and every number of a patch while its notes sound (MATH §0.8). In 144 scenarios at 44.1 to 768 kHz in which everything that can move a voice does, the output lies within 1.3·10⁻¹³ of its exact value; and the notes of the conformance patches lie −276 dB or less from their renders at twice the rate.
 
-Under way is **M5c**, the output as an integral of the continuous signal. A voice is cut into stretches in which none of its laws changes its form, each stretch into panels as long as a bound of their error allows, and one filter takes what every voice gives there to the host's samples (MATH §11). In 63 scenarios in which everything that can move a voice does, the output lies within 1.3·10⁻¹³ of its exact value, and the notes of the conformance patches, rendered at 44.1 to 192 kHz, lie −277 dB or less from their renders at twice the rate. What is left of it: a parameter that changes while a note sounds is to move in a line, as the controllers do, and a voice is to take less time.
+**M6** is next, the VST3 and AUv2 plugins, in crates of their own, `keptone-vst3` and `keptone-auv2`, written in Rust as the CLAP plugin is. A standalone program comes after them.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |
 | `mutos-math` | The elementary functions of [MUTOS](https://github.com/yumakakei/mutos), a copy of its crate: the sine of a phase in turns, the exponential and the logarithm, each within 0.51 ulp of the exact value | M5 |
-| `keptone-math` | The numerical methods in binary64: sinc, the solver of Kepler's equation, power series with a bound of their rest, the rule of a panel and the output's kernel | M1, M3, M5 |
+| `keptone-math` | The numerical methods in binary64: sinc, the solver of Kepler's equation, power series with a bound of their rest, the rules of a panel and the output's kernel | M1, M3, M5 |
 | `keptone-model` | The typed patch model, the operator graph and the DX7's algorithms, and the parsers of DX7 SysEx and `.syx` files, the native state and Scala tunings | M2, M3 |
 | `keptone-engine` | Voices, envelopes, the LFO, the operator graph, feedback and the output | M3, M5 |
 | `keptone-tools` | The command line: offline rendering, the measures of how far two rates' renders lie apart and of zipper noise, `.syx` tools, benchmarks | M3 on |
@@ -57,8 +58,6 @@ Under way is **M5c**, the output as an integral of the continuous signal. A voic
 | `keptone-platform` | The editor's window on Win32, AppKit, X11 and Wayland | M8a |
 | `keptone-render` | The editor's scene, and its renderers: CPU (the reference), Direct3D 11, Metal, Vulkan | M8a |
 | `keptone-ui` | The editor | M8b |
-
-The VST3 and AUv2 plugins come in M6, in crates of their own, `keptone-vst3` and `keptone-auv2`, written in Rust as the CLAP plugin is. A standalone program comes after them.
 
 ## The specification
 
