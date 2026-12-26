@@ -79,6 +79,7 @@ dependencies = [
  "keptone-engine",
  "keptone-host",
  "keptone-model",
+ "keptone-vst3",
  "libfuzzer-sys",
 ]
 
@@ -111,6 +112,17 @@ version = "0.1.0"
 [[package]]
 name = "keptone-sys"
 version = "0.1.0"
+
+[[package]]
+name = "keptone-vst3"
+version = "0.1.0"
+dependencies = [
+ "keptone-engine",
+ "keptone-host",
+ "keptone-math",
+ "keptone-model",
+ "keptone-rt",
+]
 
 [[package]]
 name = "libc"

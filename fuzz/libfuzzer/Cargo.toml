@@ -15,9 +15,10 @@
 # that it is up to date.
 #
 # A target is one of the parsers of keptone-model, one of the decoders of
-# keptone-host, or keptone-clap's plugin as a host calls it, given what libFuzzer
-# makes up, and held to the property of it that its crate's mutation tests check
-# (tests/properties/ of each). The lints are the workspace's.
+# keptone-host, or the plugin of keptone-clap or of keptone-vst3 as a host calls
+# it, given what libFuzzer makes up, and held to the property of it that its
+# crate's mutation tests check (tests/properties/ of each). The lints are the
+# workspace's.
 
 [package]
 name = "keptone-fuzz"
@@ -39,6 +40,7 @@ keptone-clap = { path = "../../crates/keptone-clap" }
 keptone-engine = { path = "../../crates/keptone-engine" }
 keptone-host = { path = "../../crates/keptone-host" }
 keptone-model = { path = "../../crates/keptone-model" }
+keptone-vst3 = { path = "../../crates/keptone-vst3" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
@@ -86,6 +88,13 @@ bench = false
 [[bin]]
 name = "syx"
 path = "fuzz_targets/syx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vst3"
+path = "fuzz_targets/vst3.rs"
 test = false
 doc = false
 bench = false

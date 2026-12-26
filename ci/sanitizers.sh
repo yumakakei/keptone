@@ -10,19 +10,19 @@
 #   ci/sanitizers.sh setup
 #   ci/sanitizers.sh [realtime | address | thread]...
 #
-# Runs the tests that drive the CLAP plugin through its binary interface as a
-# host does (crates/keptone-clap/tests/plugin.rs and sessions.rs: each kind of
-# event, and sessions drawn at random on one thread and on two at once), and
-# those of what goes between the threads (keptone-host's plugin.rs, keptone-rt's
-# ring.rs and mailbox.rs), under LLVM's sanitizers, each in a build of its own,
-# on Linux for x86-64 (docs/DESIGN.md §9.2, §13.2); all of them where none is
-# named:
+# Runs the tests that drive the CLAP plugin and the VST3 one through their binary
+# interfaces as a host does (tests/plugin.rs and tests/sessions.rs of
+# keptone-clap and of keptone-vst3: each kind of event, and sessions drawn at
+# random on one thread and on two at once), and those of what goes between the
+# threads (keptone-host's plugin.rs, keptone-rt's ring.rs and mailbox.rs), under
+# LLVM's sanitizers, each in a build of its own, on Linux for x86-64
+# (docs/DESIGN.md §9.2, §13.2); all of them where none is named:
 #
 # - realtime: RealtimeSanitizer, which stops a test where a function of the
 #   audio thread allocates, locks or calls the system. The build sets the
-#   configuration `keptone_rtsan`, which marks those functions
-#   (crates/keptone-clap/src/lib.rs). One of the tests is a canary that
-#   allocates in the plugin's `process` and has to be reported;
+#   configuration `keptone_rtsan`, which marks those functions (src/lib.rs of
+#   the two crates). One of each plugin's tests is a canary that allocates in
+#   its `process` and has to be reported;
 # - address: AddressSanitizer, with its search for leaks;
 # - thread: ThreadSanitizer.
 #
@@ -58,7 +58,7 @@ watched() {
   local flags=$1
   shift
   cargo "+$toolchain" --config "target.$target.rustflags=[$flags]" test --locked --target "$target" \
-    --target-dir target/sanitizers -p keptone-rt -p keptone-host -p keptone-clap \
+    --target-dir target/sanitizers -p keptone-rt -p keptone-host -p keptone-clap -p keptone-vst3 \
     --test ring --test mailbox --test plugin --test sessions "$@"
 }
 

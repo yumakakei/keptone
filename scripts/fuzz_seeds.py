@@ -36,8 +36,9 @@ integers past 64 bits. fuzz/seeds/state/ holds native states, written by native_
 docs/MATH.md §17 alone: the state that Keptone starts in, a state of random values in three parts and a memory of three
 voices, and a state of one part (state_seeds). fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number
 and the message's three, or eight a packet of MIDI 2.0's, after four that say how the decoder starts (midi_seeds).
-fuzz/seeds/plugin/ holds what a host calls of the plugin, a byte for each call and what it needs after it
-(plugin_seeds). The script writes the same bytes every time.
+fuzz/seeds/plugin/ holds what a host calls of the CLAP plugin, a byte for each call and what it needs after it
+(plugin_seeds), and fuzz/seeds/vst3/ what one calls of the VST3 plugin (vst3_seeds). The script writes the same bytes
+every time.
 """
 
 import sys
@@ -216,6 +217,7 @@ def main() -> int:
     write(SEEDS / "midi", midi_seeds())
     arranged = [performance, performance_edit, system, edit, tx802_universal(14, b"LM  8952PM", *packed)]
     write(SEEDS / "plugin", plugin_seeds(voice, arranged))
+    write(SEEDS / "vst3", vst3_seeds(voice, arranged))
     return 0
 
 
@@ -717,14 +719,15 @@ def midi_seeds() -> dict[str, bytes]:
 
 
 def plugin_seeds(voice: bytes, arranged: list[bytes]) -> dict[str, bytes]:
-    """The seeds of the plugin target, the calls of a host in the form in which the property that it checks reads them
-    (`drive` in crates/keptone-clap/tests/properties/mod.rs): four bytes of settings, and then a byte for each call, a
-    block's with its count of events in the low four bits, and what the call needs. One plays notes with expressions,
-    values and modulation to their ends; one sends MIDI's messages, an MPE zone's among them, and one MIDI 2.0's and a
-    request in packets; one a voice's dump and requests for it; one saves, loads, activates and asks between the blocks;
-    one gives values that a host may give by mistake and those of a part that is off, and loads states whose numbers lie
-    beyond their scales; and one sends the dumps of a performance of the DX1's, of the DX7II's, of its system set-up, of
-    the TX802's and of its memory's, changes of them, a program that selects one, and requests for them all."""
+    """The seeds of the plugin target, the calls of a CLAP host in the form in which the property that it checks reads
+    them (`drive` in crates/keptone-clap/tests/properties/mod.rs): four bytes of settings, and then a byte for each
+    call, a block's with its count of events in the low four bits, and what the call needs. One plays notes with
+    expressions, values and modulation to their ends; one sends MIDI's messages, an MPE zone's among them, and one MIDI
+    2.0's and a request in packets; one a voice's dump and requests for it; one saves, loads, activates and asks
+    between the blocks; one gives values that a host may give by mistake and those of a part that is off, and loads
+    states whose numbers lie beyond their scales; and one sends the dumps of a performance of the DX1's, of the
+    DX7II's, of its system set-up, of the TX802's and of its memory's, changes of them, a program that selects one, and
+    requests for them all."""
 
     def block(samples: int, *events: bytes, kind: int = 0) -> bytes:
         return bytes((kind | len(events), samples)) + b"".join(events)
@@ -785,6 +788,117 @@ def plugin_seeds(voice: bytes, arranged: list[bytes]) -> dict[str, bytes]:
         "notes.bin": bytes((3, 1, 0, 3)) + played,
         "midi.bin": bytes((1, 1, 8, 1)) + block(200, *messages) + block(200),
         "packets.bin": bytes((1, 1, 0, 1)) + packets + attend + block(200),
+        "dumps.bin": bytes((2, 0, 0, 0)) + dumps,
+        "states.bin": bytes((0, 2, 6, 4)) + states,
+        "values.bin": bytes((1, 1, 0, 0)) + values,
+        "performances.bin": bytes((2, 2, 0xE0, 1)) + performed,
+    }
+
+
+def vst3_seeds(voice: bytes, arranged: list[bytes]) -> dict[str, bytes]:
+    """The seeds of the vst3 target, the calls of a VST3 host in the form in which the property that it checks reads
+    them (`drive` in crates/keptone-vst3/tests/properties/mod.rs): four bytes of settings, and then a byte for each
+    call, a block's with its count of curves in the low two bits and of events in the three above them, and what the
+    call needs. One plays notes with expressions to their ends; one moves the parts' parameters and MIDI's controllers
+    along curves, by jumps and by points of every kind, and selects programs; one sends a voice's dump, with its ends
+    and without them, and requests for it; one saves, loads, activates and asks between the blocks; one gives values
+    that a host may give by mistake, and loads states whose numbers lie beyond their scales; and one sends the dumps of
+    a performance of the DX1's, of the DX7II's, of its system set-up, of the TX802's and of its memory's, changes of
+    them, a program that selects one, and requests for them all."""
+
+    def block(samples: int, curves: tuple[bytes, ...] = (), events: tuple[bytes, ...] = (), kind: int = 0) -> bytes:
+        return bytes((kind | len(events) << 2 | len(curves), samples)) + b"".join(curves + events)
+
+    def sampled(at: int) -> int:
+        """The byte that stands for a sample of a block, or for the one before its first."""
+        return at + 1
+
+    def curve(place: int, *points: tuple[int, int], count: int = 0) -> bytes:
+        given = b"".join(bytes((sampled(at), step)) for at, step in points)
+        return place.to_bytes(2, "little") + bytes((count or len(points),)) + given
+
+    def midi(number: int, channel: int = 0) -> int:
+        """The place that stands for a channel's controller, its pressure and its bend from 128 on, or, from 256 on, its
+        registered ones."""
+        return 1 << 13 | channel << 8 | number if number < 256 else 1 << 15 | channel << 8 | number >> 1
+
+    def on(at: int, name: int, key: int, step: int = 200, tuning: int = 40) -> bytes:
+        return bytes((0, sampled(at), name, 0, key, step, tuning))
+
+    def off(at: int, name: int, key: int) -> bytes:
+        return bytes((2, sampled(at), name, 0, key))
+
+    def expression(at: int, name: int, kind: int, step: int) -> bytes:
+        return bytes((4, sampled(at), name, kind, step))
+
+    def sysex(at: int, message: bytes) -> bytes:
+        return bytes((5, sampled(at), 255)) + len(message).to_bytes(2, "little") + message
+
+    meet, again, reset, restart, look, load = (bytes((call,)) for call in range(0xD0, 0xD6))
+    played = block(
+        200, events=(on(0, 1, 60), on(50, 2, 67, 120, 60), expression(60, 1, 2, 90), expression(90, 2, 4, 160))
+    )
+    pressed = bytes((3, sampled(60), 1, 0, 60, 150))
+    played += block(120, events=(expression(0, 1, 0, 120), pressed, expression(99, 1, 9, 100)), kind=0x40)
+    played += (
+        block(250, events=(on(10, 1, 60), off(99, 2, 67))) + block(250) * 4 + reset + block(9, events=(on(0, 3, 48),))
+    )
+    # The gain, OP6's level and the algorithm of the part that is on, and OP6's level of the one that is off.
+    gain, level, algorithm, other = 0, 3 + 16, 3 + 134, 3 + 233 + 16
+    moved = block(200, (curve(level, (50, 150), (199, 60)), curve(gain, (9, 90))), (on(0, 1, 60),))
+    moved += block(200, (curve(level, (99, 60), (100, 180), (199, 40)), curve(algorithm, (3, 45), (90, 199))))
+    moved += block(1, (curve(level, (0, 42)), curve(other, (0, 190)))) + block(0, (curve(level, (0, 100)),))
+    moved += block(250, (curve(midi(1), (0, 40), (249, 200)), curve(midi(0x81), (80, 120), (81, 200), (200, 120))))
+    moved += block(250, (curve(midi(0x80), (5, 200)), curve(midi(64), (1, 200)), curve(midi(7), (9, 100), (240, 200))))
+    moved += block(99, (curve(midi(0), (0, 41)), curve(midi(32), (1, 43)), curve(midi(0x82), (2, 45))), (on(9, 2, 67),))
+    moved += block(99, (curve(midi(0x100), (0, 60)), curve(midi(0x106), (1, 90)), curve(midi(101), (3, 40))))
+    moved += block(
+        99, (curve(midi(74, 5), (0, 90)), curve(midi(120), (50, 40)), curve(level, (90, 60), (2, 90), count=0xF2))
+    )
+    asked = bytes((0xF0, 0x43, 0x20, 0x00, 0xF7))
+    dumps = block(64, events=(on(0, 1, 57), sysex(20, voice), sysex(40, asked))) + block(100) + block(98)
+    dumps += block(
+        98, events=(on(0, 2, 59), sysex(0, bytes((0xF0, 0x43, 0x10, 0x01, 0x06, 0x05, 0xF7))), sysex(5, voice[1:-1]))
+    )
+    states = look + bytes((9, 1)) + block(80, events=(on(0, 1, 72),)) + again + block(80) + restart + bytes((2,))
+    states += block(30, events=(on(5, 4, 36),)) + load + bytes((2, 0)) + b"{}" + meet + bytes((0xCF,))
+    states += block(4, events=(on(0, 1, 99),)) + look + bytes((240, 0)) + restart + bytes((0,)) + block(40)
+
+    def shown(place: int, step: int) -> bytes:
+        return bytes((0xD6,)) + place.to_bytes(2, "little") + bytes((step,))
+
+    def put(place: int, step: int) -> bytes:
+        return bytes((0xE0,)) + place.to_bytes(2, "little") + bytes((step,))
+
+    values = b"".join(
+        shown(place, step)
+        for place in (gain, level, algorithm, other, midi(1), midi(0x82))
+        for step in (90, 0, 247, *range(248, 255))
+    )
+    values += again + block(60, (curve(level, (0, 248), (5, 249), (9, 250)),), (on(0, 1, 60, 248), on(9, 2, 64, 249)))
+    for step in (247, 0, 251, 252, 248):
+        values += put(level, step) + look + level.to_bytes(2, "little")
+    values += put(level, 160) + put(gain, 251) + block(99, events=(on(0, 3, 60),), kind=0x40) + block(98) + again
+    dx1, dx7ii, system, tx802, memory = arranged
+    # A key shift of the side A's, a split point of the DX7II's, its first receive channel and a voice of the TX802's.
+    of = [change(0, 0x04, 29, 30), change(3, 0x19, 7, 60), change(3, 0x19, 66, 2)]
+    of.append(bytes((0xF0, 0x43, 0x10, 0x1A, 16, 0, 5, 0xF7)))
+    performed = block(64, events=(on(0, 1, 57), sysex(10, dx1), sysex(20, of[0]), on(21, 2, 64), sysex(40, dx7ii)))
+    performed += block(
+        64, events=(sysex(0, of[1]), sysex(9, system), sysex(18, of[2]), on(20, 3, 72), sysex(50, tx802))
+    )
+    performed += block(64, (curve(midi(0x82), (30, 42)),), (sysex(0, of[3]), sysex(9, memory), on(31, 4, 48)))
+    names = (b"8973PE", b"8973PM", b"8973S ", b"8952PE", b"8952PM", b"8952S ")
+    formats = [b"\x01", b"\x02", *(b"\x7eLM  " + name for name in names)]
+    asks = tuple(sysex(place, request(0, *asked_for)) for place, asked_for in enumerate(formats))
+    # Few enough at once for the room that there is for them on their way to the main thread.
+    for some in (asks[:4], asks[4:]):
+        performed += block(20, events=some) + block(70)
+    performed += again + block(60, events=(on(0, 5, 60),))
+    return {
+        "notes.bin": bytes((3, 1, 0, 3)) + played,
+        "curves.bin": bytes((1, 1, 0, 1)) + moved,
+        "zone.bin": bytes((1, 1, 8, 1)) + moved,
         "dumps.bin": bytes((2, 0, 0, 0)) + dumps,
         "states.bin": bytes((0, 2, 6, 4)) + states,
         "values.bin": bytes((1, 1, 0, 0)) + values,

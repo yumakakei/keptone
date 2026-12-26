@@ -13,86 +13,19 @@
 //! the audio thread never calls the allocator, which ends the test where it does: that it would
 //! a canary shows. What a session gives does not hang on the blocks in which it is rendered.
 
+mod drawn;
 mod properties;
 mod simulator;
 
-use std::path::Path;
 use std::process::Command;
 
+use drawn::{Random, configured, dumps};
 use keptone_clap::abi;
 use keptone_host::parameters::Parameter;
 use keptone_model::settings::{self, Value};
-use keptone_model::state::{self, State};
-use keptone_model::system::{Block, ProgramSelect};
-use keptone_model::syx::{self, Options};
+use keptone_model::state;
 use properties::assert_sound;
 use simulator::{Event, Format, Role, Simulator, clumsily, header};
-
-/// The outputs of a `SplitMix64` generator, one after another.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, count: u32) -> u32 {
-        u32::try_from(self.next() % u64::from(count)).expect("below 32 bits")
-    }
-
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
-        of[usize::try_from(self.below(u32::try_from(of.len()).expect("a few"))).expect("a place")]
-    }
-
-    fn byte(&mut self, count: u32) -> u8 {
-        u8::try_from(self.below(count)).expect("a byte")
-    }
-
-    /// From one number to another.
-    fn within(&mut self, least: f64, most: f64) -> f64 {
-        f64::from(self.below(1 << 20)) / 1_048_575.0 * (most - least) + least
-    }
-
-    /// A number of a range or beyond it, or one that is none.
-    fn number(&mut self, least: f64, most: f64) -> f64 {
-        match self.below(40) {
-            0 => f64::NAN,
-            1 => f64::INFINITY,
-            2 => -1.0e300,
-            3 => 1.0e18,
-            4 | 5 => self.within(3.0 * least - 2.0 * most, 3.0 * most - 2.0 * least),
-            _ => self.within(least, most),
-        }
-    }
-}
-
-/// The system-exclusive messages of the seeds of the reader's fuzzing.
-fn dumps() -> Vec<Vec<u8>> {
-    let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/syx");
-    let names = [
-        "voice.syx",
-        "bank.syx",
-        "supplement.syx",
-        "keys.syx",
-        "messages.syx",
-        "performance.syx",
-        "performances.syx",
-        "dx7ii.syx",
-        "tx802.syx",
-    ];
-    names
-        .iter()
-        .flat_map(|name| {
-            let bytes = std::fs::read(seeds.join(name)).expect("a seed");
-            syx::read(&bytes, Options::default())
-                .map(|message| bytes[message.offset..message.offset + message.length].to_vec())
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
 
 /// The first two words of a packet of MIDI 2.0's drawn at random: most often of a message of a
 /// key's own, or of a channel, on a few channels of two groups, or any.
@@ -182,29 +115,6 @@ fn events(random: &mut Random, samples: u32, dumps: &[Vec<u8>]) -> Vec<Event> {
         events.sort_by_key(|event| event.header().time);
     }
     events
-}
-
-/// A state of settings drawn among those that a plugin is likely to have, small enough to render
-/// at once.
-fn configured(random: &mut Random) -> State {
-    let mut state = State::new();
-    let mut set = |name: &str, value| {
-        let number = settings::number_of(name).expect("a setting");
-        assert!(state.set_setting(number, value), "{name}");
-    };
-    set("voice.count", Value::Integer(random.pick(&[1, 2, 6, 16])));
-    set("part.count", Value::Integer(random.pick(&[1, 2, 3])));
-    set("output.kernel_s", Value::Number(random.pick(&[0.005, 0.002])));
-    set("voice.max_panels", Value::Integer(random.pick(&[16, 256])));
-    set("output.channels", Value::Choice(random.pick(&[0, 0, 1])));
-    set("lfo.scope", Value::Choice(random.pick(&[0, 1])));
-    set("expression.notes", Value::Integer(random.pick(&[0, 3, 256])));
-    set("midi.mpe_lower", Value::Integer(random.pick(&[0, 0, 7])));
-    set("syx.report_bytes", Value::Integer(random.pick(&[0, 300, 262_144])));
-    set("syx.accept_bad_checksum", Value::Switch(random.below(2) == 0));
-    state.system.program_select = random.pick(&[ProgramSelect::Voice, ProgramSelect::Performance]);
-    state.system.receive_block = random.pick(&[Block::FIRST, Block::new(2.0).expect("a block")]);
-    state
 }
 
 /// Drives a third of the sessions, from one on.
