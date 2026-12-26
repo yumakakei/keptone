@@ -62,58 +62,9 @@ def grid(low: mpmath.mpf, high: mpmath.mpf) -> list[mpmath.mpf]:
     return [low + (high - low) * mpmath.mpf(i) / POINTS for i in range(POINTS + 1)]
 
 
-def half_ulp(v: mpmath.mpf) -> mpmath.mpf:
-    """Half the spacing of binary64 at |v|."""
-    return mpmath.mpf(2) ** (mpmath.floor(mpmath.log(abs(v), 2)) - 53)
-
-
 def show(what: str, value: mpmath.mpf) -> None:
     """One line of the report."""
     print(f"  {what}: {mpmath.nstr(value, 4)}")
-
-
-def sine(c: Coefficients) -> tuple[mpmath.mpf, mpmath.mpf]:
-    """The sine of Kepler's solver, c1 t + t^3 P(t^2) for |t| <= 1/8: its error in ulp, and relative in u."""
-    cs = [c[f"SIN_2PI_{k}"] for k in range(3, 16, 2)]
-    c1 = c["SIN_2PI_1_HI"] + c["SIN_2PI_1_LO"]
-    tail = steps = error = mpmath.mpf(0)
-    for t in grid(mpmath.mpf(0), mpmath.mpf(1) / 8)[1:]:
-        p, rounding, slope = horner(cs, t * t)
-        ratio = abs(t**3 * p / (c1 * t + t**3 * p))
-        tail, steps = max(tail, ratio), max(steps, rounding + slope)
-        error = max(error, ratio * (rounding + slope + 3))
-    print("sin 2 pi t, |t| <= 1/8:")
-    show("the tail t^3 P beside the result, at most", tail)
-    show("P from Horner's steps, the rounding of t^2 included, within (u)", steps)
-    show("the tail, with t^2 and the two fused steps that add it, within (u)", steps + 3)
-    show("the error of the tail beside the result, at most (u)", error)
-    show("error, at most (ulp)", error + mpmath.mpf(0.5))
-    show("relative error, at most (u)", error + 1)
-    return error + mpmath.mpf(0.5), error + 1
-
-
-def cosine(c: Coefficients) -> tuple[mpmath.mpf, mpmath.mpf]:
-    """Its cosine, 1 + c2 t^2 + t^4 Q(t^2) for |t| <= 1/8: its error in ulp, and relative in u."""
-    cs = [c[f"COS_2PI_{k}"] for k in range(4, 17, 2)]
-    fourth = steps = error = mpmath.mpf(0)
-    for t in grid(mpmath.mpf(0), mpmath.mpf(1) / 8):
-        q, rounding, slope = horner(cs, t * t)
-        size = abs(t**4 * q)
-        fourth, steps = max(fourth, size), max(steps, rounding + slope)
-        error = max(error, size * (rounding + slope + 4))
-    additions = 2 * half_ulp(fourth) / U
-    total = error + additions
-    least = mpmath.cos(mpmath.pi / 4)
-    print("cos 2 pi t, |t| <= 1/8:")
-    show("t^4 Q, at most", fourth)
-    show("Q from Horner's steps, the rounding of t^2 included, within (u)", steps)
-    show("t^4 Q, with t^2 rounded and squared and the two products, within (u)", steps + 4)
-    show("its error, at most (u)", error)
-    show("the two additions below 2^-6, at most (u)", additions)
-    show("before the final addition, at most (u)", total)
-    show("error, the result being at least cos(pi/4), at most (ulp)", total + mpmath.mpf(0.5))
-    show("relative error, at most (u)", (total + mpmath.mpf(0.5)) / least)
-    return total + mpmath.mpf(0.5), (total + mpmath.mpf(0.5)) / least
 
 
 def sinc_series(c: Coefficients) -> None:
@@ -167,14 +118,38 @@ def bluestein(sine_relative: mpmath.mpf) -> None:
     show("a product's error over the product of the sizes (u)", (2 + u) * u / u)
 
 
+def fed(sine_relative: mpmath.mpf, largest: float = 0.95) -> None:
+    """The sine that hears itself (lanes.rs): what is left of its equation at a result, y - sin(phase + beta y), over
+    the phases and the differences delta = beta y that |beta| up to a number has."""
+    sines = [mpmath.mpf((-1) ** k) / mpmath.factorial(2 * k + 1) for k in range(1, 9)]
+    cosines = [mpmath.mpf((-1) ** k) / mpmath.factorial(2 * k) for k in range(1, 10)]
+    points, worst = 256, mpmath.mpf(0)
+    for i in range(points + 1):
+        delta = mpmath.mpf(largest) * i / points
+        square, turned, fallen = delta**2, mpmath.sin(delta), mpmath.cos(delta) - 1
+        value, rounding, moved = horner(sines, square)
+        # delta^3 P by two products and P's own, and the sum with delta; delta^2 Q by P's like and a product.
+        of_turned = abs(delta * square * value) * (2 + rounding + moved) + turned
+        value, rounding, moved = horner(cosines, square)
+        of_fallen = abs(fallen) * (2 + rounding + moved)
+        for j in range(points):
+            sine, cosine = mpmath.sin(2 * mpmath.pi * j / points), mpmath.cos(2 * mpmath.pi * j / points)
+            total = sine * mpmath.cos(delta) + cosine * turned
+            if delta > largest * abs(total):
+                continue
+            given = [sine_relative * abs(x) for x in (sine, cosine)]
+            error = given[0] * mpmath.cos(delta) + given[1] * turned + abs(cosine) * of_turned
+            error += abs(sine) * of_fallen + abs(sine * fallen) + abs(total - sine) + abs(total)
+            # The last step's sum, and what it leaves out: 9.3 (2^-14)^4 and (2^-14)^4/24.
+            last = abs(total) + (mpmath.mpf("9.3") + mpmath.mpf(1) / 24) / 8
+            worst = max(worst, error + (1 + largest) * last)
+    print(f"The sine that hears itself, |beta| <= {largest}, in u:")
+    show("what is left of its equation", worst)
+
+
 def main() -> int:
     """Print the report."""
     c = coefficients()
-    sin_ulp, sin_relative = sine(c)
-    cos_ulp, cos_relative = cosine(c)
-    print("The sine and the cosine of the solver of Kepler's equation, either kernel:")
-    show("error, at most (ulp)", max(sin_ulp, cos_ulp))
-    show("relative error, at most (u)", max(sin_relative, cos_relative))
     sinc_series(c)
     # What follows takes sin2pi and cos2pi, mutos-math's, within 0.503 ulp of their exact values, at
     # most 1.006u of them.
@@ -182,6 +157,7 @@ def main() -> int:
     sinc_beyond(sine_relative)
     fourier(sine_relative)
     bluestein(sine_relative)
+    fed(sine_relative)
     return 0
 
 

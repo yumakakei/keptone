@@ -10,7 +10,7 @@
 //! delay-free solution of a loop through several operators (§9.6), a search for the
 //! root of one equation inside a bracket, which the graph's evaluation asks for at
 //! each instant at which it takes the loop. A self-loop's solution is Kepler's
-//! equation's (§9.4, `keptone_math::lanes::kepler`), and what lags is
+//! equation's (§9.4, `keptone_math::lanes::sin2pi_fed`), and what lags is
 //! `crate::graph::evaluation::flow`'s (§9.5).
 //!
 //! Each function documents its error against the law's exact value at its binary64

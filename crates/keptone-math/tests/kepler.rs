@@ -13,29 +13,25 @@
 //! computed in double-double, with a sine of its own (`common::sin2pi_dd`),
 //! so that its own error, about 10⁻³⁰, does not count. The same holds beyond
 //! the grid, nearer the cusp, up to β = 1 − 2⁻⁵² and at β = 1, and at its
-//! smallest phases, binary64's least number among them. The solver at many phases at
-//! once ([`keptone_math::lanes::kepler`]) meets the same bound at the same points.
+//! smallest phases, binary64's least number among them.
 
 mod common;
 
 use common::{Dd, SplitMix64, residual_ratio, sin2pi_dd};
 use keptone_math::kepler::solve;
-use keptone_math::{MinMax, lanes, sin2pi};
+use keptone_math::sin2pi;
 
-/// The largest residual ratio and iteration count found, a histogram of the counts, and
-/// the largest residual ratio of the solver at many phases at once.
+/// The largest residual ratio and iteration count found, and a histogram of the counts.
 #[derive(Debug, Default)]
 struct Record {
     ratio: f64,
     at: (f64, f64),
     iterations: u64,
     counts: [u64; 17],
-    at_once: f64,
 }
 
 impl Record {
-    /// Solves the equation at each of some phases with one β, one at a time and all at
-    /// once.
+    /// Solves the equation at each of some phases with one β.
     fn take(&mut self, phases: &[f64], beta: f64) {
         for &phase in phases {
             let solution = solve(phase, beta);
@@ -48,27 +44,18 @@ impl Record {
             let index = usize::try_from(solution.iterations.min(16)).expect("at most 16");
             self.counts[index] += 1;
         }
-        let mut turns = phases.to_vec();
-        lanes::kepler(&mut turns, &vec![beta; phases.len()]);
-        for (&phase, &turns) in phases.iter().zip(&turns) {
-            let ratio = residual_ratio(phase, beta, turns);
-            assert!(ratio.is_finite(), "{turns:e} at a phase of {phase:e} and {beta}");
-            self.at_once = self.at_once.at_least(ratio);
-        }
     }
 
     /// Says what it found, and asserts that it lies within the bounds.
     fn assert(&self, what: &str) {
         println!(
-            "{what}: worst residual {:.3} of the bound at (phase, beta) = {:?}, {:.3} at many phases at once; \
-             iterations at most {}, counts {:?}",
+            "{what}: worst residual {:.3} of the bound at (phase, beta) = {:?}; iterations at most {}, counts {:?}",
             self.ratio,
             self.at,
-            self.at_once,
             self.iterations,
             &self.counts[..=usize::try_from(self.iterations).expect("small")]
         );
-        assert!(self.ratio <= 1.0 && self.at_once <= 1.0, "{self:?}");
+        assert!(self.ratio <= 1.0, "{self:?}");
         assert!(self.iterations <= 8, "{self:?}");
     }
 }

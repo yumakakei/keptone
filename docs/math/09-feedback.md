@@ -68,8 +68,22 @@ Safeguarded Newton on $`h(\Theta) - \Phi`$:
 - Stop when $`\left|\text{step}\right| \le 2u\,\mathrm{max}(1, \left|\Theta\right|)`$, with $`u = 2^{-53}`$. Every step narrows the bracket, so that the search ends at any input, at the latest where no number is left inside it; no setting cuts it short, which would leave a solution as far off as its starter.
 - β = 1 is solved so too: its solution is unique (§9.3), the residual's form holds there, and $`h' = 2\,\sin^2(\Theta/2)`$ vanishes only at the cusp, which Φ = 0 gives exactly.
 - A negative β (§9.1) is solved as its magnitude half a turn away: $`\Theta = \Psi + \pi`$, with $`\Psi - \left|\beta\right|\sin\,\Psi = \Phi - \pi`$, so that $`y = -g\,\sin\,\Psi`$.
-- `keptone-math::kepler` works in turns, $`\Theta = 2\pi\tau`$ and $`\Phi = 2\pi\varphi`$, whose reduction is exact; Newton's iteration and the stopping rule carry over as they are. On the way it takes the sine and the cosine by two minimax polynomials of its own on an eighth of a turn, designed with [SOLLYA] with certified bounds in the comments, within $`1.46u`$ and $`0.85u`$ of themselves, so that many phases go side by side; the output takes §12.1's sine of the solution.
+- `keptone-math::kepler` works in turns, $`\Theta = 2\pi\tau`$ and $`\Phi = 2\pi\varphi`$, whose reduction is exact; Newton's iteration and the stopping rule carry over as they are. The sines and the cosine on the way are §12.1's.
 - The tests record the distribution of iteration counts and fail if any case in the test grid needs more than 8.
+
+**At many phases at once**, a panel's nodes, the engine wants not Θ but the sine $`y = \sin\,\Theta`$, which hears itself β radians deep: $`y = \sin(\Phi + \beta y)`$ (`keptone-math::lanes`). With $`\delta = \Theta - \Phi = \beta y`$ the equation is
+
+```math
+f(\delta) = \delta - \beta\,\sin(\Phi + \delta) = 0,\qquad \left|\delta\right| \le \left|\beta\right|,
+```
+
+for a β of either sign. The sine and the cosine of Φ are taken once, by §12.1; those of $`\Phi + \delta`$ follow from them and from those of δ, whose Taylor polynomials up to $`\delta^{17}`$ and $`\delta^{18}`$ leave out less than $`0.04u`$ for $`\left|\delta\right| \le 0.95`$. The first δ is Halley's step from 0, $`x/(1 + x^2/2)`$ with $`x = \beta\,\sin\,\Phi/(1 - \beta\,\cos\,\Phi)`$. Each step after it is that of the inverse function's series in Newton's $`t = -f/f'`$,
+
+```math
+t\left(1 - \frac{a}{2}\,t + \left(\frac{a^2}{2} - \frac{b}{6}\right)t^2\right),\qquad a = \frac{f''}{f'},\quad b = \frac{f'''}{f'},
+```
+
+which asks for no other sine: $`f' = 1 - \beta\,\cos\,\Theta`$, $`f'' = \beta\,\sin\,\Theta`$ and $`f''' = \beta\,\cos\,\Theta`$. For $`\left|\beta\right| \le 0.95`$ a step leaves at most 9.3 times its own fourth power, so that one of $`2^{-14}`$ or less is the last: the first where $`\left|\beta\right|`$ is up to 0.17, the second up to 0.81 and the third beyond that, wherever it was tried. The sine at the last step's end follows from that at its start. What is left of the equation there, $`y - \sin(\Phi + \beta y)`$, is at most $`8.8u`$ (`scripts/rounding_bounds.py`), and $`y`$ errs by that over $`1 - \beta\,\cos\,\Theta`$. A β beyond 0.95, which only a `feedback.relaxation_onset` (§9.5) above that feeds back at once, takes the solver above, and leaves $`17u`$ at most.
 
 ### 9.5 The lag of the feedback
 

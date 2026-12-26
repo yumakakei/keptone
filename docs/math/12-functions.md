@@ -25,7 +25,7 @@ These are bounds of the distance from the exact value, of which rounding alone m
 
 Each function takes its argument apart, exactly, into a place of a table and a rest so small that a polynomial of a few terms gives what it adds. The table has the function's value at the place as two binary64, and the largest terms are taken as their rounded sum and what that leaves: only the last sum of all rounds at the size of the result, and what comes before it errs by a few thousandths of that.
 
-The engine takes the sine at many values at once as well, by kernels in assembly for the instructions that the processor has (DESIGN §10), and §9.4's solutions of Kepler's equation, for which the compiler sets the values side by side in the processor's vectors, both sides of each choice computed and one of them taken (`keptone_math::lanes`). Each value's result meets the bound of the function of one value, wherever it lies and whatever lies beside it.
+The engine takes the sine at many values at once as well, by kernels in assembly for the instructions that the processor has (DESIGN §10), and §9.4's sine that hears itself, for which the compiler sets the values side by side in the processor's vectors, both sides of each choice computed and one of them taken (`keptone_math::lanes`). Each value's result meets the function's bound, wherever it lies and whatever lies beside it.
 
 ### 12.1 sin and cos of turns
 

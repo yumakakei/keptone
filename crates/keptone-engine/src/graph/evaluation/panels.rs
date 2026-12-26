@@ -23,7 +23,7 @@ use keptone_math::lanes::{self, Level};
 use keptone_math::panel::{self, COUNT, Ellipse, Rule, Values};
 use keptone_math::room::filled;
 use keptone_math::series::Series;
-use keptone_math::{MinMax, exp2, exp2m1, kepler, log2, sin_cos2pi};
+use keptone_math::{MinMax, exp2, exp2m1, log2, sin_cos2pi};
 
 use super::flow::Flow;
 use super::{Loop, Plan, Stage};
@@ -872,7 +872,7 @@ impl Plan {
             }
             return;
         }
-        let place = 2.0 * stretch.half;
+        let (place, level) = (2.0 * stretch.half, nodes.level);
         self.at_place(stretch, (place, 1.0), nodes, flows, |flow, stage, there, outputs| {
             let feeding = &stretch.feedings[stage.to];
             if let Some(flow) = flow {
@@ -881,7 +881,7 @@ impl Plan {
                 return;
             }
             let start = (loops.given[stage.to], feeding.at_once.at(1.0));
-            let given = self.solved(stretch, stage, there, start, outputs);
+            let given = self.solved(stretch, stage, there, start, (outputs, level));
             loops.keep(stage.to, given, given);
             loops.known[stage.to] = *feeding != Feeding::NONE;
         });
@@ -1056,15 +1056,9 @@ impl Plan {
             for ((beta, gain), kappa) in betas.iter_mut().zip(&gains).zip(&kappas) {
                 *beta = TAU * gain * kappa;
             }
-            // Below 0 the operator is solved half a turn away.
-            for (turns, beta) in turns.iter_mut().zip(&mut betas) {
-                *turns = reduced(*turns + if *beta < 0.0 { 0.5 } else { 0.0 });
-            }
-            let magnitudes = betas.map(f64::abs);
-            lanes::kepler(&mut turns, &magnitudes);
-            lanes::sin2pi(level, &mut turns);
-            for ((output, sine), (gain, beta)) in outputs[k].iter_mut().zip(&turns).zip(gains.iter().zip(&betas)) {
-                *output = gain * if *beta < 0.0 { -sine } else { *sine };
+            lanes::sin2pi_fed(level, &mut turns, &betas);
+            for ((output, sine), gain) in outputs[k].iter_mut().zip(&turns).zip(&gains) {
+                *output = gain * sine;
             }
             return;
         }
@@ -1073,7 +1067,7 @@ impl Plan {
         let mut found = 0.0;
         for (i, node) in rule.nodes.iter().enumerate() {
             let there = (length.mul_add(*node, start), s[i], i);
-            found = self.solved(stretch, stage, there, (found, kappas[i]), outputs);
+            found = self.solved(stretch, stage, there, (found, kappas[i]), (outputs, level));
         }
     }
 
@@ -1087,18 +1081,16 @@ impl Plan {
         stage: &Loop,
         there: (f64, f64, usize),
         (start, share): (f64, f64),
-        outputs: &mut [Values],
+        (outputs, level): (&mut [Values], Level),
     ) -> f64 {
         if let &[k] = self.order(stage) {
             // As at the nodes of a panel ([`Plan::closed`]).
             let ((place, s, i), signal) = (there, &stretch.signals[k]);
             let own = signal.turns.along(place) + signal.turns.bend.at(s);
-            let turns = self.modulators(k).fold(own, |sum, from| sum + outputs[from][i]);
+            let mut sine = [self.modulators(k).fold(own, |sum, from| sum + outputs[from][i])];
             let gain = signal.gain.at(s);
-            let beta = TAU * gain * share;
-            let (away, gain) = if beta < 0.0 { (0.5, -gain) } else { (0.0, gain) };
-            let solution = kepler::solve(turns + away, beta.abs());
-            outputs[k][i] = finite(gain * sin_cos2pi(solution.turns).0);
+            lanes::sin2pi_fed(level, &mut sine, &[TAU * gain * share]);
+            outputs[k][i] = finite(gain * sine[0]);
             return outputs[k][i];
         }
         let bound = stretch.signals[stage.from].gain.at(there.1).abs();

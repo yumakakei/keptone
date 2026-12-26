@@ -141,6 +141,17 @@ pub fn residual_ratio(phase: f64, beta: f64, turns: f64) -> f64 {
     value.value().abs() / bound
 }
 
+/// How much y differs from sin(2πφ + βy), for |βy| up to some units, in u = 2⁻⁵³: the sine of the sum in
+/// double-double, from those of its parts, cos 2πφ as 1 − 2 sin² πφ.
+pub fn left_of_fed(phase: f64, beta: f64, y: f64) -> f64 {
+    let r = phase - phase.round_ties_even();
+    let half = sin2pi_dd(0.5 * r);
+    let cosine = Dd(1.0, 0.0).add(half.mul(half).mul(Dd(-2.0, 0.0)));
+    let heard = Dd(beta, 0.0).mul(Dd(y, 0.0));
+    let value = sin2pi_dd(r).mul(series(heard, 0)).add(cosine.mul(series(heard, 1)));
+    Dd(y, 0.0).add(value.neg()).value() / (f64::EPSILON / 2.0)
+}
+
 /// Σ (−1)ᵏ θ^(2k+first)/(2k+first)!: the cosine for first = 0, the sine for 1.
 fn series(theta: Dd, first: u32) -> Dd {
     let square = theta.mul(theta);

@@ -84,7 +84,7 @@ fuzz/
   libfuzzer/        cargo-fuzz crate (nightly; outside the workspace)
   dict/  seeds/  regressions/<target>/
 bench/baselines.toml
-scripts/            Python (ruff-checked): mpmath references, Sollya drivers, fuzz seeds, conformance patches
+scripts/            Python (ruff-checked): mpmath references, fuzz seeds, conformance patches
 ci/                 setup.sh  submodule.sh  core-math.sh  clap.sh  mutos-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  plugins.sh  fuzz.sh  sanitizers.sh
 thirdparty/         git submodules, pinned commits (§12)
 docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  DEPENDENCIES.md
@@ -410,7 +410,7 @@ The floating-point environment is never changed (MATH §0.2). Subnormals are avo
 
 ### 10.2 Forms
 
-Every kernel has a **portable form** in plain Rust: the reference, written so the compiler can vectorise it (fixed chunks, lanes as independent sums). The solver of Kepler's equation, which the engine takes at many phases at once, has its own in `keptone_math::lanes`, without a branch on a value, held to the contract of the solver of one phase (MATH §9.4). A form in assembly is added only with a measurement showing the portable form is slower, recorded in the kernel's comment (rates, processor, clock), as kiral does. It is held to the kernel's contract against the high-precision references that the portable form is held to (MATH §0.2), at every level of the processor, and under Intel SDE for levels no runner has (`ci/emulated.sh`).
+Every kernel has a **portable form** in plain Rust: the reference, written so the compiler can vectorise it (fixed chunks, lanes as independent sums). The sine that hears itself, which the engine takes at many phases at once, is written so in `keptone_math::lanes`, without a branch on a value (MATH §9.4). A form in assembly is added only with a measurement showing the portable form is slower, recorded in the kernel's comment (rates, processor, clock), as kiral does. It is held to the kernel's contract against the high-precision references that the portable form is held to (MATH §0.2), at every level of the processor, and under Intel SDE for levels no runner has (`ci/emulated.sh`).
 
 The sine of many values at once has its kernels already, those of mutos-math for AVX2, AVX-512 and NEON, which are written as §10.3 says (MATH §12). The engine takes the level that `mutos_math::level::Level::best` prefers on the processor at hand, once, as it is prepared.
 
@@ -428,7 +428,7 @@ kiral and ADLplug-Next keep assembly in `.S` files assembled by Clang through a 
 These are listed in expected order of benefit, and are to be measured first:
 
 - The operators at a panel's nodes, but for their sines: phase and gain.
-- The solution of Kepler's equation at them.
+- The sine that hears itself at them (MATH §9.4).
 - The power series of a lagging loop's operators.
 - The output's sum over the grid, and the spreading of the nodes onto it.
 
@@ -578,7 +578,6 @@ Dependencies are kept to the minimum for their own sake, not banned. Each one is
 | MTS-ESP client | submodule | optional feature | 0BSD | dynamic tuning (loads the user's `libMTS`) |
 | libfuzzer-sys | crates.io | fuzz/libfuzzer only (nightly) | (MIT OR Apache-2.0) AND NCSA | coverage-guided fuzzing |
 | Python: mpmath, numpy, scipy | pip | scripts/ only | BSD | high-precision references, filter checks |
-| Sollya | tool | scripts/ only | CeCILL-C | coefficient design and error certificates |
 
 ### 12.3 Testing tools
 

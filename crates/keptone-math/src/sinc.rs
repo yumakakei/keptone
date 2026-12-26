@@ -9,7 +9,7 @@
 //! sinc u = sin(πu)/(πu) (docs/MATH.md §12.2), which the output's kernel is made of.
 
 use crate::coefficients::{
-    PI_0_HI, PI_0_LO, SINC_TAYLOR_2, SINC_TAYLOR_4, SINC_TAYLOR_6, SINC_TAYLOR_8, SINC_TAYLOR_10, SINC_TAYLOR_12,
+    PI_HI, PI_LO, SINC_TAYLOR_2, SINC_TAYLOR_4, SINC_TAYLOR_6, SINC_TAYLOR_8, SINC_TAYLOR_10, SINC_TAYLOR_12,
 };
 use crate::eft::two_product;
 use crate::sin2pi;
@@ -58,8 +58,8 @@ pub fn sinc(u: f64) -> f64 {
         return 0.0;
     }
     let sine = sin2pi(0.5 * u);
-    let (pi_u, pi_u_lo) = two_product(PI_0_HI, u);
-    let pi_u_lo = PI_0_LO.mul_add(u, pi_u_lo);
+    let (pi_u, pi_u_lo) = two_product(PI_HI, u);
+    let pi_u_lo = PI_LO.mul_add(u, pi_u_lo);
     let quotient = sine / pi_u;
     let remainder = (-quotient).mul_add(pi_u, sine);
     quotient + (-quotient).mul_add(pi_u_lo, remainder) / pi_u

@@ -43,26 +43,25 @@
 
 use core::f64::consts::{PI, TAU};
 
-use crate::MinMax;
 use crate::coefficients::{
     KEPLER_0_HI, KEPLER_0_LO, KEPLER_2, KEPLER_4, KEPLER_6, KEPLER_8, KEPLER_10, KEPLER_12, KEPLER_14, KEPLER_16,
     KEPLER_18, KEPLER_20,
 };
 use crate::eft::{two_product, two_sum};
-use crate::trig::{past_a_quarter, sin_kernel};
+use crate::{MinMax, sin_cos2pi, sin2pi};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
-pub(crate) const U: f64 = f64::EPSILON / 2.0;
+const U: f64 = f64::EPSILON / 2.0;
 
 /// 1/(2π): where |Θ| = 1 in turns, below which the stopping rule is absolute.
-pub(crate) const ONE_RADIAN: f64 = 1.0 / TAU;
+const ONE_RADIAN: f64 = 1.0 / TAU;
 
 /// 2⁶⁰⁰ and 2⁻²⁰⁰, which scale the starter's cube root at the cusp.
 const TWO_TO_600: f64 = f64::from_bits(0x6570_0000_0000_0000);
 const TWO_TO_MINUS_200: f64 = f64::from_bits(0x3370_0000_0000_0000);
 
 /// 1/4, below which the residual takes the polynomial of 2πτ − sin 2πτ.
-pub(crate) const CUSP_BELOW: f64 = 0.25;
+const CUSP_BELOW: f64 = 0.25;
 
 /// A solution of Kepler's equation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,17 +171,15 @@ fn residual(tau: f64, reduced: f64, beta: f64, epsilon: f64, complement: f64) ->
 }
 
 /// [`residual`] for τ in [1/4, 1/2].
-#[inline]
-pub(crate) fn residual_past(tau: f64, reduced: f64, beta: f64, epsilon: f64) -> (f64, f64) {
-    let (sine, cosine) = past_a_quarter(tau);
+fn residual_past(tau: f64, reduced: f64, beta: f64, epsilon: f64) -> (f64, f64) {
+    let (sine, cosine) = sin_cos2pi(tau);
     let (gap, gap_lo) = two_sum(tau, -reduced);
     let value = (-epsilon).mul_add(sine, gap) + gap_lo;
     (value, (-beta).mul_add(cosine, 1.0))
 }
 
 /// [`residual`] for τ in [0, 1/4).
-#[inline]
-pub(crate) fn residual_below(tau: f64, reduced: f64, beta: f64, epsilon: f64, complement: f64) -> (f64, f64) {
+fn residual_below(tau: f64, reduced: f64, beta: f64, epsilon: f64, complement: f64) -> (f64, f64) {
     // 2πτ − sin 2πτ = τ³Q(τ²), Q's constant term a double-double; τ³, τ³Q and
     // ετ³Q as double-doubles, then (1 − β)τ − r + ετ³Q summed exactly but for
     // the low parts, which are a few hundredths of the result at most.
@@ -198,8 +195,7 @@ pub(crate) fn residual_below(tau: f64, reduced: f64, beta: f64, epsilon: f64, co
     let (gap, gap_lo) = two_sum(linear, -reduced);
     let (sum, sum_lo) = two_sum(gap, lift);
     let value = sum + (sum_lo + (gap_lo + (linear_lo + lift_lo)));
-    // τ/2 lies below 1/8, where sin2pi takes its kernel as it is.
-    let half = sin_kernel(0.5 * tau);
+    let half = sin2pi(0.5 * tau);
     (value, (2.0 * beta * half).mul_add(half, complement))
 }
 
@@ -242,8 +238,7 @@ fn markley(mean: f64, eccentricity: f64) -> f64 {
 
 /// [`markley`]'s starter from his cubic, and whether |q| falls below binary64's
 /// normal numbers, where the cubic gives none.
-#[inline]
-pub(crate) fn cubic_starter(mean: f64, eccentricity: f64) -> (f64, bool) {
+fn cubic_starter(mean: f64, eccentricity: f64) -> (f64, bool) {
     let e = eccentricity;
     let pi_squared = PI * PI;
     let alpha = (3.0 * pi_squared + 1.6 * PI * (PI - mean) / (1.0 + e)) / (pi_squared - 6.0);

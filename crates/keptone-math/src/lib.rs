@@ -21,10 +21,10 @@
 //! - [`log2`], the logarithm of base 2, and [`log2p1`], log₂(1 + x) without the
 //!   rounding of 1 + x.
 //!
-//! Beside them stand [`sinc`], within 2 ulp; the sine and the solver of Kepler's
-//! equation at many values at once, in [`lanes`]; and the lesser and the greater of
-//! two numbers with −0 below +0, which every crate takes in place of `f64::min` and
-//! `f64::max`, in [`MinMax`].
+//! Beside them stand [`sinc`], within 2 ulp; the sine at many values at once, and the
+//! sine that hears itself, in [`lanes`]; and the lesser and the greater of two numbers
+//! with −0 below +0, which every crate takes in place of `f64::min` and `f64::max`, in
+//! [`MinMax`].
 //!
 //! What the output is made of: the solver of Kepler's equation, the feedback
 //! operator of MATH §9, [`kepler::solve`], whose residual is within
@@ -40,14 +40,13 @@
 //! within what a preparation may have, in [`room`].
 //!
 //! These functions use `f64::mul_add` where a fused operation is the more accurate,
-//! and never change the floating-point environment. The polynomials of this crate
-//! were designed by Sollya with binary64 coefficients and their approximation errors
-//! certified ([`coefficients`] says by how much), so that what remains of each
-//! contract is the rounding of the evaluation, which each function's documentation
-//! bounds to first order in u = 2⁻⁵³ (Horner's scheme with fused steps as in
-//! \[HIGHAM\] §5.1), with the constants that `scripts/rounding_bounds.py` computes
-//! from the coefficients. The tests compare the elementary functions with CORE-MATH's
-//! correctly rounded ones, and the rest with references computed by mpmath.
+//! and never change the floating-point environment. [`coefficients`] says how much a
+//! polynomial's own error is at the most, so that what remains of each contract is the
+//! rounding of the evaluation, which each function's documentation bounds to first
+//! order in u = 2⁻⁵³ (Horner's scheme with fused steps as in \[HIGHAM\] §5.1), with
+//! the constants that `scripts/rounding_bounds.py` computes. The tests compare the
+//! elementary functions with CORE-MATH's correctly rounded ones, and the rest with
+//! references computed by mpmath.
 #![forbid(unsafe_code)]
 
 pub mod coefficients;
@@ -63,7 +62,6 @@ pub mod room;
 pub mod series;
 mod sinc;
 mod spreading;
-mod trig;
 
 pub use minmax::MinMax;
 pub use mutos_math::{cos2pi, exp2, exp2m1, log2, log2p1, sin_cos_2pi as sin_cos2pi, sin2pi};
