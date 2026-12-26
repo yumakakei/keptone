@@ -18,9 +18,9 @@
 //!
 //! The oracle is a C program, `tests/oracle/core_math_oracle.c`, that the test
 //! compiles with Clang (`KEPTONE_CLANG`, else `clang` on PATH) and the six
-//! files of CORE-MATH it calls, from `thirdparty/core-math` (`ci/core-math.sh`
-//! fetches them), and talks to through pipes: inputs on its standard input, the
-//! correctly rounded results on its standard output.
+//! files of CORE-MATH it calls, from `thirdparty/core-math`, and talks to through
+//! pipes: inputs on its standard input, the correctly rounded results on its
+//! standard output.
 //!
 //! The release profile takes 10⁸ random inputs for each function, the dev
 //! profile 10⁶; `KEPTONE_ORACLE_INPUTS` sets the number (ci/emulated.sh takes
@@ -509,13 +509,6 @@ fn oracle() -> &'static Path {
             core_math.join("log2/log2.c"),
             core_math.join("log2p1/log2p1.c"),
         ];
-        for source in &functions {
-            assert!(
-                source.exists(),
-                "{} is missing: fetch CORE-MATH with ci/core-math.sh",
-                source.display()
-            );
-        }
         let directory = Path::new(env!("CARGO_TARGET_TMPDIR"));
         let filter = directory.join("core_math_oracle.o");
         let output = directory.join(if cfg!(windows) {

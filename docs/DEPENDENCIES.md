@@ -30,12 +30,19 @@ The fuzz targets, a crate outside the workspace (`fuzz/libfuzzer`), take libfuzz
 | find-msvc-tools, jobserver, libc, shlex | 0.1.15, 0.1.35, 0.2.191, 2.0.1 | MIT OR Apache-2.0 | cc's own. |
 | cfg-if, getrandom, r-efi | 1.0.5, 0.4.3, 6.0.0 | MIT OR Apache-2.0; r-efi MIT OR Apache-2.0 OR LGPL-2.1-or-later | In `Cargo.lock` for builds on other systems; none is built on Linux, where the fuzzing runs. |
 
+## Files
+
+What the repository has of another project's, as that has it:
+
+| Files | Commit | Where | License | Why |
+| --- | --- | --- | --- | --- |
+| Seven files of CORE-MATH and its license | [CORE-MATH](https://gitlab.inria.fr/core-math/core-math)'s `35c1dd0e08b9ea28a55dcf9378869806e4efe37f`, the latest on 2026-11-16 | `thirdparty/core-math`, at their places there and as they are; the tests of `keptone-math` only | MIT | Its `cr_sinpi`, `cr_cospi`, `cr_exp2`, `cr_exp2m1`, `cr_log2` and `cr_log2p1` round correctly for every input, which makes them the reference that `sin2pi`, `cos2pi`, `exp2`, `exp2m1`, `log2` and `log2p1` are measured against (MATH §16). The tests compile its six files, with the header that `log2p1.c` includes, and a filter of the project's own, `crates/keptone-math/tests/oracle/core_math_oracle.c`, with Clang, and talk to the program through pipes, so that no Rust calls C. They are here, 230 KB of a repository of some 500 MB, so that the tests run whether or not its server answers. Nothing of it is built into Keptone. |
+
 ## Submodules
 
 | Dependency | Commit | Where | License | Why |
 | --- | --- | --- | --- | --- |
-| CORE-MATH | `35c1dd0e08b9ea28a55dcf9378869806e4efe37f`, the latest on 2026-11-16 | `thirdparty/core-math` (`.gitmodules`); the tests of `keptone-math` only | MIT | Its `cr_sinpi`, `cr_cospi`, `cr_exp2`, `cr_exp2m1`, `cr_log2` and `cr_log2p1` round correctly for every input, which makes them the reference that `sin2pi`, `cos2pi`, `exp2`, `exp2m1`, `log2` and `log2p1` are measured against (MATH §16). The tests compile its six files, with the header that `log2p1.c` includes, and a filter of the project's own, `crates/keptone-math/tests/oracle/core_math_oracle.c`, with Clang, and talk to the program through pipes, so that no Rust calls C. `ci/core-math.sh` fetches those files and the license alone, at the recorded commit, in a shallow, partial and sparse fetch; `git submodule update --init` fetches all of CORE-MATH. Nothing of it is built into Keptone. |
-| CLAP | `e0657772aac32bb40ab383d9bc2e342ee77aab6a`, the tag 1.2.11, the latest release on 2026-12-24 | `thirdparty/clap` (`.gitmodules`); the tests of `keptone-clap` only | MIT | Its headers say what a host and a plugin say to each other. `keptone-clap` declares by hand what it takes of them, and `crates/keptone-clap/tests/layout.rs` writes each structure's size, alignment and offsets, the types of its fields and of its functions, and every constant's value, as Rust has them, into a C23 program that Clang compiles against these headers (DESIGN §7). `ci/clap.sh` fetches the headers and the license alone, as `ci/core-math.sh` fetches CORE-MATH's files (`ci/submodule.sh`). Nothing of it is built into Keptone. |
+| CLAP | `e0657772aac32bb40ab383d9bc2e342ee77aab6a`, the tag 1.2.11, the latest release on 2026-12-24 | `thirdparty/clap` (`.gitmodules`); the tests of `keptone-clap` only | MIT | Its headers say what a host and a plugin say to each other. `keptone-clap` declares by hand what it takes of them, and `crates/keptone-clap/tests/layout.rs` writes each structure's size, alignment and offsets, the types of its fields and of its functions, and every constant's value, as Rust has them, into a C23 program that Clang compiles against these headers (DESIGN §7). `ci/clap.sh` fetches the headers and the license alone, at the recorded commit, in a shallow, partial and sparse fetch (`ci/submodule.sh`); `git submodule update --init` fetches all of CLAP. Nothing of it is built into Keptone. |
 
 ## Scripts
 

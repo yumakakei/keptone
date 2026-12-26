@@ -12,9 +12,11 @@
 # subset of docs/UI.md §6b; the PNG renderings of the editor mockups; the
 # mockups' canvas sources, kept as the design tool wrote them; the fuzz
 # targets' seed inputs and regressions, bytes of the formats they are fed to;
-# and the conformance patches, native states of docs/STATE-FORMAT.md. Every
-# other file names them at its top. The license texts are in LICENSES/, and
-# `reuse lint` checks the repository in the CI.
+# and the conformance patches, native states of docs/STATE-FORMAT.md. The files
+# of CORE-MATH, kept as they are there, name their copyright holders and give
+# the text of their license, whose name is here. Every other file names both at
+# its top. The license texts are in LICENSES/, and `reuse lint` checks the
+# repository in the CI.
 
 version = 1
 
@@ -32,3 +34,8 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Yuma Kakei <yumasansansan@gmail.com>"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+path = "thirdparty/core-math/**"
+precedence = "aggregate"
+SPDX-License-Identifier = "MIT"

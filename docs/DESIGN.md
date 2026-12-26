@@ -85,8 +85,8 @@ fuzz/
   dict/  seeds/  regressions/<target>/
 bench/baselines.toml
 scripts/            Python (ruff-checked): mpmath references, fuzz seeds, conformance patches
-ci/                 setup.sh  submodule.sh  core-math.sh  clap.sh  mutos-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  plugins.sh  fuzz.sh  sanitizers.sh
-thirdparty/         git submodules, pinned commits (§12)
+ci/                 setup.sh  submodule.sh  clap.sh  mutos-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  plugins.sh  fuzz.sh  sanitizers.sh
+thirdparty/         git submodules, pinned commits, and CORE-MATH's files (§12)
 docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  DEPENDENCIES.md
   math/             MATH.md's sections, a file each
   mockups/          editor mockups (HTML, PNG) and their README
@@ -598,7 +598,7 @@ Dependencies are kept to the minimum for their own sake, not banned. Each one is
 | CLAP headers | submodule | keptone-clap's layout test, for which `ci/clap.sh` fetches them | MIT | the ABI's source of truth |
 | VST 3 C API | submodule | keptone-vst3's layout test | BSD-3-Clause | the same for VST 3 |
 | FreeType, HarfBuzz | submodules | keptone-ui | FreeType (FTL or GPLv2), HarfBuzz (Old MIT) | text. Record which FreeType license option is taken, and why, in DEPENDENCIES.md |
-| CORE-MATH | submodule | tests only: the few files they compile, which `ci/core-math.sh` fetches | MIT | correctly rounded oracle |
+| CORE-MATH | the few files that the tests compile, as they are at a pinned commit | tests only | MIT | correctly rounded oracle |
 | MTS-ESP client | submodule | optional feature | 0BSD | dynamic tuning (loads the user's `libMTS`) |
 | libfuzzer-sys | crates.io | fuzz/libfuzzer only (nightly) | (MIT OR Apache-2.0) AND NCSA | coverage-guided fuzzing |
 | Python: mpmath, numpy, scipy | pip | scripts/ only | BSD | high-precision references, filter checks |
@@ -624,7 +624,7 @@ As kiral and JPEG-Unround:
 
 GitHub Actions, plain git checkout, no third-party actions:
 
-1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in the dev profile, which checks arithmetic for overflow and holds the debug assertions at the first level of optimization, and in the release's, at every level the runner has, with the files of CORE-MATH and the headers of CLAP that `ci/core-math.sh` and `ci/clap.sh` fetch for them, and in the release's the note of every conformance patch at four rates against its render at twice each (MATH §16.1), and the zipper noise of every destination against its baselines in `bench/baselines.toml` (MATH §16.2).
+1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in the dev profile, which checks arithmetic for overflow and holds the debug assertions at the first level of optimization, and in the release's, at every level the runner has, with the headers of CLAP that `ci/clap.sh` fetches for them, and in the release's the note of every conformance patch at four rates against its render at twice each (MATH §16.1), and the zipper noise of every destination against its baselines in `bench/baselines.toml` (MATH §16.2).
 2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**: SDE runs on a machine of one's own.
 3. **plugins** (`ci/plugins.sh`): each format's plugin built and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 one with pluginval at strictness 10 (M6a), and the AUv2 one with that and with auval (M6b).
 4. **sanitizers** (`ci/sanitizers.sh`), by the pinned nightly toolchain, on Ubuntu:
