@@ -28,7 +28,6 @@
 
 use keptone_math::MinMax;
 use keptone_math::eft::two_product;
-use keptone_math::panel::Values;
 use keptone_math::room::filled;
 use keptone_model::voice::Mode;
 
@@ -1054,7 +1053,7 @@ impl Voice {
         (from, until): (f64, f64),
         context: &Context<'_>,
         (desk, left): (&mut Desk, &mut u64),
-        mut give: impl FnMut((f64, f64), &Values),
+        mut give: impl FnMut((f64, f64), &[f64]),
     ) {
         let mut place = from;
         while place < until && self.state.sounds(context) {

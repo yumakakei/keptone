@@ -18,7 +18,6 @@
 
 use std::f64::consts::LOG2_E;
 
-use keptone_math::panel::Values;
 use keptone_math::room::filled;
 use keptone_math::series::Series;
 use keptone_math::{MinMax, exp2};
@@ -1101,7 +1100,7 @@ impl Course<'_> {
         (start, until): (f64, f64),
         context: &Context<'_>,
         (desk, left): (&mut Desk, &mut u64),
-        mut give: impl FnMut((f64, f64), &Values),
+        mut give: impl FnMut((f64, f64), &[f64]),
     ) -> f64 {
         self.state.pass(quantum, start, context);
         // Where a speed of the LFO's is on its way, its phase follows from every whole step that it

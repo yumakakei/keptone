@@ -16,7 +16,7 @@
 
 use core::f64::consts::TAU;
 
-use keptone_math::panel::{self, Values};
+use keptone_math::panel::{Rule, Values};
 use keptone_math::room::{empty, filled};
 use keptone_math::series::{ORDER, Series};
 use keptone_math::{MinMax, exp2, log2, sin_cos2pi};
@@ -689,10 +689,15 @@ impl Flow {
         }
     }
 
-    /// A flowing operator's output at the nodes of a panel that starts at a place in the stretch
-    /// and is so long, all of it within the steps kept.
-    pub(super) fn at_nodes(&self, k: usize, (start, length): (f64, f64), out: &mut Values) {
-        let (nodes, rests) = (panel::nodes(), panel::rests());
+    /// A flowing operator's output at a rule's nodes of a panel that starts at a place in the
+    /// stretch and is so long, all of it within the steps kept.
+    pub(super) fn at_nodes<const N: usize>(
+        &self,
+        Rule { nodes, rests, .. }: &Rule<N>,
+        k: usize,
+        (start, length): (f64, f64),
+        out: &mut Values,
+    ) {
         let mut from = 0;
         for (step, kept) in self.steps.iter().zip(self.of(k)) {
             // Each node from the step's start, so that it rounds as the step is long.
@@ -758,7 +763,7 @@ fn horner(terms: &Terms, x: f64) -> f64 {
 mod tests {
     use core::f64::consts::TAU;
 
-    use keptone_math::panel::{self, COUNT};
+    use keptone_math::panel::{COUNT, OF_32};
     use keptone_math::series::{ORDER, Series};
     use keptone_math::{MinMax, cos2pi, sin2pi};
     use keptone_model::graph::{Edge, Graph, Kind};
@@ -932,9 +937,9 @@ mod tests {
                 }
                 let length = to - from;
                 let mut values = [f64::NAN; COUNT];
-                flow.at_nodes(0, (from, length), &mut values);
-                for (value, node) in values.iter().zip(panel::nodes()) {
-                    let exact = sin2pi(speed.mul_add(length.mul_add(*node, from), 0.1));
+                flow.at_nodes(&OF_32, 0, (from, length), &mut values);
+                for (value, node) in values.iter().zip(OF_32.nodes) {
+                    let exact = sin2pi(speed.mul_add(length.mul_add(node, from), 0.1));
                     assert!(
                         (value - exact).abs() <= 64.0 * U * (1.0 + 16.0 * speed),
                         "{value} for {exact}"

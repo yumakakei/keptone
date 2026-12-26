@@ -28,7 +28,7 @@
 //! What the output is made of: the solver of Kepler's equation, the feedback
 //! operator of MATH §9, [`kepler::solve`], whose residual is within
 //! 4u max(1, |Φ|); a function's power series on a stretch of time with a bound of
-//! what it leaves out (MATH §12.10), in [`series`]; the rule of 32 nodes on a
+//! what it leaves out (MATH §12.10), in [`series`]; the rules of 8 to 64 nodes on a
 //! panel, with the bound of what it leaves out (MATH §12.8), in [`panel`]; and the
 //! output's kernel, a low-pass filter that takes a signal's values at any instants
 //! to the host's samples, with the bound of its response (MATH §12.9), in

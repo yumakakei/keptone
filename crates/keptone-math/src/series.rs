@@ -14,7 +14,6 @@
 
 use core::f64::consts::{LN_2, LOG2_E, TAU};
 
-use crate::panel::{COUNT, Values};
 use crate::{MinMax, exp2, exp2m1, log2, sin_cos2pi};
 
 /// The highest power that a series keeps.
@@ -161,8 +160,8 @@ impl Series {
 
     /// Σ cₖsᵏ at each of a panel's nodes, given by their s.
     #[must_use]
-    pub fn at_nodes(&self, s: &Values) -> Values {
-        let mut values = [0.0_f64; COUNT];
+    pub fn at_nodes<const N: usize>(&self, s: &[f64; N]) -> [f64; N] {
+        let mut values = [0.0_f64; N];
         for term in self.terms().iter().rev() {
             for (value, s) in values.iter_mut().zip(s) {
                 *value = value.mul_add(*s, *term);

@@ -6,16 +6,16 @@
 # license, in the machine-readable form of the REUSE specification: the GNU
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
-"""Write the rule of the output's panels for keptone-math: 32 Gauss-Legendre nodes on [0, 1] and what goes with them.
+"""Write the rules of the output's panels for keptone-math: 8 to 64 Gauss-Legendre nodes on [0, 1] and their weights.
 
     python3 scripts/panel_rule.py
 
-The nodes are the roots of the Legendre polynomial P_32 moved from [-1, 1] to [0, 1], each as two binary64, and the
-weights the integrals over [0, 1] of the polynomials of degree 31 that are 1 at one node and 0 at the others
-(docs/MATH.md section 12.8).
+The nodes of the rule of n are the roots of the Legendre polynomial P_n moved from [-1, 1] to [0, 1], each as two
+binary64, and the weights the integrals over [0, 1] of the polynomials of degree n - 1 that are 1 at one node and 0 at
+the others (docs/MATH.md section 12.8).
 
-The nodes, and the weights 1/((1 - t^2) P_32'(t)^2) at them, come from Newton's iteration at 120 digits from Chebyshev's
-estimates of the roots, and are checked against mpmath's own rule and by the monomials up to degree 63, which the rule
+The nodes, and the weights 1/((1 - t^2) P_n'(t)^2) at them, come from Newton's iteration at 120 digits from Chebyshev's
+estimates of the roots, and are checked against mpmath's own rules and by the monomials up to degree 2n - 1, which each
 integrates exactly. Every number is the binary64 nearest to its value at 120 digits, every one of which lies farther
 from a tie than 2^-100 of itself, which the script checks, so that the rounding is the correct one. It writes
 crates/keptone-math/src/panel_rule.rs, the same every time.
@@ -30,7 +30,7 @@ import mpmath
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "crates" / "keptone-math" / "src" / "panel_rule.rs"
-N = 32
+SIZES = range(8, 65, 8)
 DIGITS = 120
 
 # The head of the file written, which names its copyright holder and license as
@@ -46,9 +46,11 @@ HEADER = """\
 //
 // Written by scripts/panel_rule.py with mpmath; do not edit.
 
-//! The rule of the output's panels, as [`crate::panel`] takes it: the 32
+//! The rules of the output's panels, as [`crate::panel`] takes them: 8 to 64
 //! Gauss\u2013Legendre nodes on [0, 1] and their weights, every one the binary64
 //! nearest to its value.
+
+use crate::panel::Rule;
 """
 
 
@@ -123,21 +125,19 @@ def bits(value: float) -> str:
 
 def render() -> str:
     """The Rust source."""
-    pairs = rule(N)
-    check(N, pairs)
-    nodes, weights = [x for x, _ in pairs], [w for _, w in pairs]
     lines = [HEADER]
-
-    def vector(name: str, doc: str, values: list[mpmath.mpf]) -> None:
-        lines.append(doc)
-        lines.append(f"pub(crate) static {name}: [f64; {N}] = [")
-        lines.extend(f"    f64::from_bits(0x{bits(nearest(x))})," for x in values)
-        lines.extend(["];", ""])
-
-    vector("NODES", "/// The nodes on [0, 1], ascending.", nodes)
-    left = [x - mpmath.mpf(nearest(x)) for x in nodes]
-    vector("RESTS", "/// What the binary64 of each node leaves of it.", left)
-    vector("WEIGHTS", "/// The weights, whose exact values sum to 1.", weights)
+    for n in SIZES:
+        pairs = rule(n)
+        check(n, pairs)
+        nodes, weights = [x for x, _ in pairs], [w for _, w in pairs]
+        left = [x - mpmath.mpf(nearest(x)) for x in nodes]
+        lines.append(f"/// The rule of {n} nodes.")
+        lines.append(f"pub static OF_{n}: Rule<{n}> = Rule {{")
+        for name, values in (("nodes", nodes), ("rests", left), ("weights", weights)):
+            lines.append(f"    {name}: [")
+            lines.extend(f"        f64::from_bits(0x{bits(nearest(x))})," for x in values)
+            lines.append("    ],")
+        lines.extend(["};", ""])
     return "\n".join(lines).rstrip("\n") + "\n"
 
 

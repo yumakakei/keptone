@@ -34,7 +34,6 @@
 //! awake and the output has given all that it held is passed over at once.
 
 use keptone_math::kernel::Kernel;
-use keptone_math::panel::Values;
 use keptone_math::room;
 use keptone_model::dx7ii::Index;
 use keptone_model::part;
@@ -780,7 +779,7 @@ impl Slot {
             return None;
         }
         let context = self.kept.context(context);
-        let mut give = |panel: (f64, f64), values: &Values| grid.add(panel, values);
+        let mut give = |panel: (f64, f64), values: &[f64]| grid.add(panel, values);
         self.voice
             .sound(quantum, (from, until), &context, (desk, &mut self.left), &mut give);
         self.free().then(|| {

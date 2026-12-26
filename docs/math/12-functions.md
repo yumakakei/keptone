@@ -61,23 +61,23 @@ E = \left\|x\right\|_2(\rho\hat{B}_\infty + \delta\delta'\sqrt{LJ}) + \delta'\sq
 
 $`\hat{A}_\infty`$ and $`\hat{B}_\infty`$ the largest $`\lvert\hat{A}_j\rvert`$ and $`\lvert\hat{B}_j\rvert`$ as the transform computes them, each $`\lvert z\rvert`$ taken at most $`\lvert\mathrm{Re}\,z\rvert + \lvert\mathrm{Im}\,z\rvert`$, and the bins are within $`E + \sigma(\sqrt{N\lceil K/N\rceil}\left\|x\right\|_2 + E)`$ of their exact values in the 2-norm, whose own is at most $`\sqrt{N\lceil K/N\rceil}\left\|x\right\|_2`$ by Parseval's identity. The largest $`\lvert B_j\rvert`$, a sum of a chirp's $`J`$ values, is some $`2.2\sqrt{N}`$, where $`\left\|\overline{w}\right\|_1 = J`$ would overstate it by $`\sqrt{N}`$, and the largest $`\lvert A_j\rvert`$ is a few $`\left\|x\right\|_2`$ for an input that does not follow the chirp: for $`N`$ from 1000 to 768 000 and $`K`$ a tenth of it, the bound lies between $`565u`$ and $`1079u`$ of $`\sqrt{N}\left\|x\right\|_2`$, the 2-norm of the whole transform. $`\left\|x\right\|_2`$ is taken from its computed sum of squares, raised by $`(N + 4)u`$ and by the squares that underflow; results below binary64's normal numbers add at most $`2^{-1070}\sqrt{L}(1 + \hat{A}_\infty + \hat{B}_\infty)`$; the bound is raised by $`2^{-40}`$ of itself for its own roundings; and it is $`+\infty`$ where $`(N + 4)u`$ passes $`2^{-10}`$, beyond which its analysis does not hold, and where the input is not finite. The bins are finite wherever $`\sum_n\lvert x_n\rvert`$ is below binary64's largest number over $`2LJ`$.
 
-### 12.8 The rule of a panel
+### 12.8 The rules of a panel
 
-A panel is an interval inside which a function is analytic. Its integral over the panel is taken from its values at the 32 Gauss–Legendre nodes $`x_j`$, moved to $`[0, 1]`$, with their weights $`w_j`$ (`keptone-math::panel`),
+A panel is an interval inside which a function is analytic. Its integral over the panel is taken from its values at $`n`$ Gauss–Legendre nodes $`x_j`$, moved to $`[0, 1]`$, with their weights $`w_j`$, for $`n = 8, 16, \ldots, 64`$ (`keptone-math::panel`),
 
 ```math
 \int_0^1 f\,\mathrm{d}x \approx \sum_j w_j f(x_j),
 ```
 
-which is exact for polynomials of degree 63 at most. The weights are the binary64 nearest to their values, and each node is the sum of two, the nearest to it and the nearest to the rest (`scripts/panel_rule.py`): on a panel of 16 samples a node's rounding alone would move it by up to $`8u`$ of a sample, and an integral by as much times its integrand's slope.
+which is exact for polynomials of degree $`2n - 1`$ at most. The weights are the binary64 nearest to their values, and each node is the sum of two, the nearest to it and the nearest to the rest (`scripts/panel_rule.py`): on a panel of 16 samples a node's rounding alone would move it by up to $`8u`$ of a sample, and an integral by as much times its integrand's slope.
 
-What the rule leaves out of another function follows from how large it is off the real line. Let $`\lvert f\rvert \le M`$ inside the ellipse with foci at 0 and 1 whose semiaxes sum to $`\rho/2`$, $`\rho \gt 1`$: it reaches $`(\rho + 1/\rho)/4`$ from 1/2 along the real line and $`(\rho - 1/\rho)/4`$ across it. Then $`f`$'s Chebyshev coefficients on the panel are at most $`2M\rho^{-k}`$ in size [TREFETHEN-GAUSS (4.7)], and the rule takes $`T_k`$ exactly for $`k \lt 64`$ and for odd $`k`$, and errs by at most $`2 + 2/(k^2 - 1)`$ of the others on $`[-1, 1]`$ [TREFETHEN-GAUSS (5.6)]. So the integral over the panel errs by at most
+What the rule leaves out of another function follows from how large it is off the real line. Let $`\lvert f\rvert \le M`$ inside the ellipse with foci at 0 and 1 whose semiaxes sum to $`\rho/2`$, $`\rho \gt 1`$: it reaches $`(\rho + 1/\rho)/4`$ from 1/2 along the real line and $`(\rho - 1/\rho)/4`$ across it. Then $`f`$'s Chebyshev coefficients on the panel are at most $`2M\rho^{-k}`$ in size [TREFETHEN-GAUSS (4.7)], and the rule takes $`T_k`$ exactly for $`k \lt 2n`$ and for odd $`k`$, and errs by at most $`2 + 2/(k^2 - 1)`$ of the others on $`[-1, 1]`$ [TREFETHEN-GAUSS (5.6)]. So the integral over the panel errs by at most
 
 ```math
-\left(2 + \frac{2}{4095}\right)\frac{M\rho^{-64}}{1 - \rho^{-2}}.
+\left(2 + \frac{2}{4n^2 - 1}\right)\frac{M\rho^{-2n}}{1 - \rho^{-2}}.
 ```
 
-Any $`\rho`$ gives a bound, and the least of several is taken: a larger ellipse makes the power smaller and $`M`$ larger.
+Any $`\rho`$ gives a bound. A larger ellipse makes the power smaller and $`M`$ larger.
 
 ### 12.9 The output's kernel
 

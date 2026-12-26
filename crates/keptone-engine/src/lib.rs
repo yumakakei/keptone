@@ -34,7 +34,7 @@
 //!   several operators;
 //! - [`graph`]: the order in which a voice evaluates its operators, a graph's strongly
 //!   connected components, for any graph, and in [`graph::evaluation`] their evaluation
-//!   over a stretch of time, in panels of 32 nodes, with the lag of what loops feed back;
+//!   over a stretch of time, in panels of 8 to 64 nodes, with the lag of what loops feed back;
 //! - [`level`]: the level curve, an operator's offset from its output level, its keyboard
 //!   level scaling and the key's velocity, the envelope's part of an operator's total
 //!   level, the total level and its gain;

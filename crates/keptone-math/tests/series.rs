@@ -17,7 +17,7 @@ mod common;
 use std::f64::consts::TAU;
 
 use common::SplitMix64;
-use keptone_math::panel::nodes;
+use keptone_math::panel::OF_40;
 use keptone_math::series::{ORDER, Series};
 use keptone_math::{MinMax, exp2, log2, log2p1, sin2pi};
 
@@ -293,8 +293,8 @@ fn sizes_hold_on_discs() {
     for _ in 0..300 {
         let (sine, cosine) = Series::line(random.unit(), 0.4 * random.unit()).waves();
         let series = sine.times(&Series::power(1.0, random.unit())).plus(&cosine);
-        let at_nodes = series.at_nodes(nodes());
-        for (s, value) in nodes().iter().zip(at_nodes) {
+        let at_nodes = series.at_nodes(&OF_40.nodes);
+        for (s, value) in OF_40.nodes.iter().zip(at_nodes) {
             assert!((value - series.at(*s)).abs() <= 4.0 * U * series.largest(1.0));
         }
         for radius in [0.25, 1.0, 2.0] {

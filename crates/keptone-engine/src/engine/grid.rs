@@ -12,7 +12,7 @@
 
 use keptone_math::MinMax;
 use keptone_math::kernel::{self, Cell, Kernel, POINTS, WIDTH};
-use keptone_math::panel::{COUNT, Values, nodes, rests, weights};
+use keptone_math::panel::{self, COUNT, Values};
 use keptone_math::room::{empty, filled};
 
 use crate::binary64::finite;
@@ -42,9 +42,9 @@ pub(super) struct Grid {
     points: Vec<f64>,
     /// Where in the room the earliest point is that an output of this quantum takes.
     first: usize,
-    /// The panels of this quantum so far, each its start and its length, with the sum of what the
-    /// voices give at its nodes.
-    panels: Vec<((f64, f64), Values)>,
+    /// The panels of this quantum so far, each its start and its length and the count of its nodes,
+    /// with the sum of what the voices give at them.
+    panels: Vec<((f64, f64), usize, Values)>,
     /// What the nodes of this quantum's panels give between each two of its points, the last cell
     /// from the quantum's end on.
     cells: Vec<Cell>,
@@ -109,15 +109,21 @@ impl Grid {
         self.sounding == 0
     }
 
-    /// Adds what a voice gives at the nodes of a panel, its start in the quantum and its length.
-    pub(super) fn add(&mut self, panel: (f64, f64), values: &Values) {
+    /// Adds what a voice gives at the nodes of a panel, its start in the quantum and its length, as
+    /// many as its rule has.
+    pub(super) fn add(&mut self, panel: (f64, f64), values: &[f64]) {
         let same = |of: (f64, f64)| of.0.to_bits() == panel.0.to_bits() && of.1.to_bits() == panel.1.to_bits();
-        if let Some((_, sums)) = self.panels.iter_mut().find(|(of, _)| same(*of)) {
+        let shared = |(of, count, _): &&mut (_, usize, _)| *count == values.len() && same(*of);
+        if let Some((.., sums)) = self.panels.iter_mut().find(shared) {
             for (sum, value) in sums.iter_mut().zip(values) {
                 *sum = finite(*sum + *value);
             }
         } else if self.panels.len() < SHARED {
-            self.panels.push((panel, *values));
+            let mut kept = [0.0; COUNT];
+            for (kept, value) in kept.iter_mut().zip(values) {
+                *kept = *value;
+            }
+            self.panels.push((panel, values.len(), kept));
         } else {
             self.spread(panel, values);
         }
@@ -129,16 +135,17 @@ impl Grid {
     /// A node lies at start + length·x; the point before it, and its place between that and the
     /// next, from −1 to 1, are taken from the start's own distance to the point, which is exact,
     /// so that the place rounds as a quarter of a sample does and not as the whole quantum.
-    fn spread(&mut self, (start, length): (f64, f64), values: &Values) {
+    fn spread(&mut self, (start, length): (f64, f64), values: &[f64]) {
         const PITCH: f64 = 0.25;
+        let [nodes, rests, weights] = panel::parts(values.len());
         let (mut cells, mut places) = ([0.0; COUNT], [0.0; COUNT]);
-        for ((cell, place), (node, rest)) in cells.iter_mut().zip(&mut places).zip(nodes().iter().zip(rests())) {
+        for ((cell, place), (node, rest)) in cells.iter_mut().zip(&mut places).zip(nodes.iter().zip(rests)) {
             *cell = (length.mul_add(*node, start) / PITCH).floor();
             let from = cell.mul_add(-PITCH, start);
             let after = length.mul_add(*rest, length.mul_add(*node, from));
             *place = (2.0 / PITCH).mul_add(after, -1.0).at_least(-1.0).at_most(1.0);
         }
-        for ((cell, place), (weight, value)) in cells.iter().zip(places).zip(weights().iter().zip(values)) {
+        for ((cell, place), (weight, value)) in cells.iter().zip(places).zip(weights.iter().zip(values)) {
             if let Some(cell) = self.cells.get_mut(index_of(*cell)) {
                 cell.add(place, finite(length * weight * value));
             }
@@ -149,8 +156,8 @@ impl Grid {
     pub(super) fn give(&mut self, outputs: &mut [f64; SAMPLES]) {
         if !self.panels.is_empty() {
             let mut panels = core::mem::take(&mut self.panels);
-            for (panel, values) in &panels {
-                self.spread(*panel, values);
+            for (panel, count, values) in &panels {
+                self.spread(*panel, &values[..*count]);
             }
             panels.clear();
             self.panels = panels;
@@ -201,5 +208,3 @@ impl Grid {
 fn index_of(point: f64) -> usize {
     point.clamp(0.0, Quantum::END * 4.0) as usize
 }
-
-const _: () = assert!(COUNT == 32);

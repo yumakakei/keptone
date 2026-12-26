@@ -12,16 +12,16 @@
 //! digits; how many panels a stretch takes, and what it does where fewer are left; and a loop
 //! that another operator modulates.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{LOG2_E, PI, TAU};
 
 use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::feedback;
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::graph::evaluation::panels::{Feeding, Hint, Loops, Nodes, Signal, Stretch, Turns};
-use keptone_math::panel::{nodes, weights};
+use keptone_math::panel::parts;
 use keptone_math::series::Series;
-use keptone_math::{MinMax, cos2pi, exp2, sin2pi, sinc};
+use keptone_math::{MinMax, cos2pi, exp2, log2, sin2pi, sinc};
 use keptone_model::graph::{Edge, Graph, Kind};
 use keptone_model::voice::Algorithm;
 
@@ -128,7 +128,8 @@ fn a_graph_over_a_stretch_has_the_integrals_of_its_exact_sum() {
                 reached = start + length;
                 panels += 1;
                 for (sum, frequency) in sums.iter_mut().zip(FREQUENCIES) {
-                    for ((node, weight), value) in nodes().iter().zip(weights()).zip(values) {
+                    let [nodes, _, weights] = parts(values.len());
+                    for ((node, weight), value) in nodes.iter().zip(weights).zip(values) {
                         *sum += length * weight * value * cos2pi(frequency * length.mul_add(*node, start));
                     }
                 }
@@ -192,7 +193,8 @@ fn side_by_side(signals: &[Signal], left: &mut u64, weights_of: &[f64]) -> (Vec<
         |(start, length), values| {
             panels += 1;
             for (sum, frequency) in sums.iter_mut().zip(weights_of) {
-                for ((node, weight), value) in nodes().iter().zip(weights()).zip(values) {
+                let [nodes, _, weights] = parts(values.len());
+                for ((node, weight), value) in nodes.iter().zip(weights).zip(values) {
                     *sum += length * weight * value * cos2pi(frequency * length.mul_add(*node, start));
                 }
             }
@@ -236,6 +238,147 @@ fn a_sine_takes_the_panels_that_its_product_with_the_kernel_asks_for() {
         }
     }
     println!("the worst error of a sine's integral {worst:.3} of its bound");
+}
+
+/// The fewest nodes by which the bound of §11.2 has the integral of a stretch whose carrier turns so
+/// fast, modulated so deeply by one that turns as fast, both in turns: over the panels of one
+/// length, the rules and the heights of the ellipse, each within a 1/32 of an octave of ρ.
+fn fewest_nodes((speed, depth): (f64, f64), length: f64) -> f64 {
+    let grown = |radians: f64| radians * LOG2_E + log2(exp2(-2.0 * radians * LOG2_E) + 1.0) - 1.0;
+    let far = 2.0 / PI * (1.0 + log2(PI * 240.0) / LOG2_E);
+    // log₂ of what is left out over ε of a panel by an ellipse.
+    let left_out = |panel: f64, ratio: f64| {
+        let (height, reach) = (
+            0.25 * panel * (ratio - 1.0 / ratio),
+            0.25 * panel * (ratio + 1.0 / ratio),
+        );
+        let own = TAU * speed * height;
+        let heard = if depth > 0.0 {
+            depth * (exp2(own * LOG2_E) - exp2(-own * LOG2_E)) / 2.0
+        } else {
+            0.0
+        };
+        grown(PI * height)
+            + 18.0 * (height / 240.0) * (height / 240.0) * LOG2_E
+            + log2(2.0 * reach + panel + far)
+            + grown(own + TAU * heard)
+    };
+    let holds = |count: u32, nodes: u32| {
+        let panel = length / f64::from(count);
+        (2..=256).any(|k| {
+            let ratio = exp2(f64::from(k) / 32.0);
+            let rule = 1.0 - 2.0 * f64::from(nodes) * log2(ratio) - log2(1.0 - 1.0 / (ratio * ratio));
+            left_out(panel, ratio) + rule <= -50.0
+        })
+    };
+    let rules = (8..=64).step_by(8);
+    let of = |count: u32| {
+        rules
+            .clone()
+            .find(|&nodes| holds(count, nodes))
+            .map(|nodes| f64::from(count * nodes))
+    };
+    let first = (1..).find_map(|count| of(count).map(|nodes| (count, nodes)));
+    let (first, nodes) = first.expect("a cut");
+    (first + 1..=first + 3).filter_map(of).fold(nodes, f64::at_most)
+}
+
+/// A voice's stretches take hardly more nodes than the bound of their panels asks for (§11.2), found
+/// from what the stretches before asked for: of a carrier by itself and one modulated, at speeds that
+/// double from one to the next and halve again, over stretches of one length and of two in turns,
+/// from the tenth that is like the ones before it on.
+#[test]
+fn a_voice_s_stretches_take_hardly_more_nodes_than_their_bound_asks_for() {
+    let (plan, ..) = plan_of(4);
+    let feedings = [Feeding::NONE; 6];
+    let (mut worst, mut sums) = (0.0_f64, [0.0_f64; 2]);
+    for depth in [0.0, 0.05, 0.5, 3.0] {
+        for lengths in [[16.0, 16.0], [5.0, 5.0], [0.7, 0.7], [16.0, 1.5], [6.0, 0.1]] {
+            let mut hint = Hint::NONE;
+            let mut loops = Loops::new(6).expect("room");
+            let mut room = Nodes::new(6, 240.0).expect("room");
+            for step in (0_i32..=7).chain((0..7).rev()) {
+                let speed = 0.01 * exp2(f64::from(step));
+                let mut sines = [[0.0; 3]; 6];
+                (sines[0], sines[1]) = ([0.1, speed, 1.0], [0.3, speed, depth]);
+                let signals = steady(&sines);
+                let mut taken = [0.0_f64; 2];
+                for n in 0..60 {
+                    let half = lengths[n % 2] / 2.0;
+                    let stretch = Stretch {
+                        half,
+                        signals: &signals,
+                        feedings: &feedings,
+                        lag: 1.0,
+                    };
+                    let (one, mut left, mut nodes) = (Series::still(1.0), u64::MAX, 0);
+                    let give = |_: (f64, f64), values: &[f64]| nodes += values.len();
+                    plan.over(
+                        &stretch,
+                        (0.0, &one),
+                        (&mut loops, &mut hint),
+                        &mut room,
+                        &mut left,
+                        give,
+                    );
+                    if n >= 10 {
+                        taken[n % 2] += f64::from(u32::try_from(nodes).expect("few")) / 25.0;
+                    }
+                }
+                for (taken, length) in taken.iter().zip(lengths) {
+                    let fewest = fewest_nodes((speed, depth), length);
+                    let label = format!("{speed} turns, {depth} deep, {length} of {lengths:?}: {taken} for {fewest}");
+                    assert!(taken <= &fewest.mul_add(1.25, 8.0), "{label}");
+                    worst = worst.at_least((taken - 8.0) / fewest);
+                    sums = [sums[0] + taken, sums[1] + fewest];
+                }
+            }
+        }
+    }
+    println!(
+        "at the worst {worst:.3} of the fewest and 8 more; in all {:.3}",
+        sums[0] / sums[1]
+    );
+    assert!(sums[0] <= 1.05 * sums[1], "{sums:?}");
+}
+
+/// A voice that asked for more panels than were left finds its next ones as a new voice does, once it
+/// asks for no more than any other: a carrier by itself, and one whose loop lags.
+#[test]
+fn a_voice_that_asked_for_too_much_goes_on_as_a_new_one() {
+    let (plan, _, taker) = plan_of(4);
+    for lagged in [0.0, 0.4] {
+        let mut feedings = [Feeding::NONE; 6];
+        feedings[taker].lagged = Series::still(lagged);
+        let mut hint = Hint::NONE;
+        let played = |hint: &mut Hint, speed: f64, mut left: u64| {
+            let mut sines = [[0.0; 3]; 6];
+            (sines[0], sines[taker]) = ([0.1, speed, 1.0], [0.3, speed, 0.5]);
+            let (signals, one) = (steady(&sines), Series::still(1.0));
+            let stretch = Stretch {
+                half: 8.0,
+                signals: &signals,
+                feedings: &feedings,
+                lag: 1.5,
+            };
+            let mut loops = Loops::new(6).expect("room");
+            let mut room = Nodes::new(6, 240.0).expect("room");
+            let (mut nodes, mut whole) = (0, 0.0);
+            let give = |(_, length): (f64, f64), values: &[f64]| {
+                nodes += values.len();
+                whole += length;
+            };
+            plan.over(&stretch, (0.0, &one), (&mut loops, hint), &mut room, &mut left, give);
+            (nodes, whole)
+        };
+        for _ in 0..3 {
+            let (_, whole) = played(&mut hint, 1e9, 1000);
+            assert!(whole < 1.0, "{whole} samples, {lagged} late");
+            let [(given, whole), (new, _)] = [&mut hint, &mut { Hint::NONE }].map(|hint| played(hint, 0.02, 1000));
+            assert_eq!(whole, 16.0, "{lagged} late");
+            assert!(given <= new, "{given} nodes for {new}, {lagged} late");
+        }
+    }
 }
 
 /// A stretch takes its panels from those that are left: as many as it asks for where there are
@@ -367,7 +510,8 @@ fn a_lagging_loop_hears_what_lies_outside_of_it() {
             &mut room,
             &mut left,
             |(_, length), values| {
-                let values = weights().iter().zip(values).map(|(weight, value)| weight * value);
+                let [_, _, weights] = parts(values.len());
+                let values = weights.iter().zip(values).map(|(weight, value)| weight * value);
                 sum += length * values.sum::<f64>();
             },
         );
@@ -520,7 +664,7 @@ fn what_passes_0_in_the_middle_of_a_stretch_is_not_nothing() {
         &mut room,
         &mut left,
         |(start, length), values| {
-            for (node, value) in nodes().iter().zip(values) {
+            for (node, value) in parts(values.len())[0].iter().zip(values) {
                 let place = length.mul_add(*node, start);
                 let s = place / 8.0 - 1.0;
                 let turns = 0.05f64.mul_add(place, 0.1);

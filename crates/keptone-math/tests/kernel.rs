@@ -19,7 +19,7 @@ use std::f64::consts::{LN_2, PI, TAU};
 
 use common::SplitMix64;
 use keptone_math::kernel::{Cell, Kernel, POINTS, Refusal, WIDTH};
-use keptone_math::panel::{COUNT, nodes, rests, weights};
+use keptone_math::panel::OF_32;
 use keptone_math::{MinMax, cos2pi, eft, room, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -248,12 +248,13 @@ fn sines_come_through_the_grid_as_the_response_has_them() {
         let mut grid = vec![0.0; POINTS * samples + 2 * WIDTH];
         for panel in 0..samples / length {
             let start = real(panel * length);
-            for i in 0..COUNT {
-                let (step, less) = eft::two_product(f * real(length), nodes()[i]);
-                let turns = (f.mul_add(start, phase) % 1.0 + step % 1.0) + f.mul_add(real(length) * rests()[i], less);
-                let value = real(length) * weights()[i] * sin2pi(turns);
-                let (below, between) = placed(real(POINTS * length) * nodes()[i]);
-                let between = between + 2.0 * real(POINTS * length) * rests()[i];
+            for i in 0..OF_32.nodes.len() {
+                let (step, less) = eft::two_product(f * real(length), OF_32.nodes[i]);
+                let turns =
+                    (f.mul_add(start, phase) % 1.0 + step % 1.0) + f.mul_add(real(length) * OF_32.rests[i], less);
+                let value = real(length) * OF_32.weights[i] * sin2pi(turns);
+                let (below, between) = placed(real(POINTS * length) * OF_32.nodes[i]);
+                let between = between + 2.0 * real(POINTS * length) * OF_32.rests[i];
                 let first = POINTS * panel * length + format!("{below}").parse::<usize>().expect("a point") + WIDTH - 7;
                 for (point, weight) in grid[first..first + WIDTH].iter_mut().zip(spread(between)) {
                     *point = weight.mul_add(value, *point);
