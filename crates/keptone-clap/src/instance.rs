@@ -331,6 +331,8 @@ impl Instance {
         let Piece { wide, narrow } = &mut *piece;
         let frames = usize::try_from(block.frames_count).unwrap_or(0);
         let mut attend = false;
+        // A host that does not count its samples gives -1.
+        self.plugin.arrive(u64::try_from(block.steady_time).ok());
         let (mut from, mut next) = (0, 0);
         let quiet = loop {
             let until = (from + FRAMES).min(frames);

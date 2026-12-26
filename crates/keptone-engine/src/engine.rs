@@ -1399,6 +1399,14 @@ impl Engine {
         self.silent() && !self.shared.gain.moves(at) && !self.parts.iter().any(|part| part.controls.moves(at))
     }
 
+    /// Lets so many samples go by of which nobody asks for the output, where that gives 0 (MATH
+    /// §13.4), as a render of them without an event would; where it does not, none go by.
+    pub fn pass(&mut self, samples: u64) {
+        if self.silent() {
+            self.sample = self.sample.saturating_add(samples);
+        }
+    }
+
     /// Whether its output gives 0 until an event comes (MATH §13.4): every slot of every part
     /// rests, and nothing of what the voices have given is left for the output.
     fn silent(&self) -> bool {

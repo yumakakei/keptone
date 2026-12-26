@@ -26,7 +26,7 @@ use core::cell::{Cell, RefCell, UnsafeCell};
 use core::ffi::{CStr, c_char, c_void};
 use core::hint::black_box;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::backtrace::Backtrace;
 use std::ffi::CString;
@@ -689,6 +689,8 @@ pub struct Simulator {
     /// The plugin's functions.
     table: abi::Plugin,
     pub channels: u32,
+    /// The steady count of the samples that have gone by, below 0 where the host has none.
+    pub steady: AtomicI64,
 }
 
 // SAFETY: the pointers are the plugin's and the host's own, whose functions the interface has the
@@ -744,6 +746,7 @@ impl Simulator {
             plugin,
             table,
             channels: 2,
+            steady: AtomicI64::new(-1),
         }
     }
 
@@ -889,7 +892,7 @@ impl Simulator {
         let (status, sent) = with_room(room, |out_events| {
             with_events(events, |in_events| {
                 let block = abi::Process {
-                    steady_time: -1,
+                    steady_time: self.steady.load(Ordering::Relaxed),
                     frames_count: samples,
                     transport: ptr::null(),
                     audio_inputs: ptr::null(),
@@ -904,6 +907,7 @@ impl Simulator {
                 audio(|| unsafe { process(self.plugin, &raw const block) })
             })
         });
+        self.sleep(u64::from(samples));
         // It does not say of any channel that its samples are all one value.
         assert!(status == abi::PROCESS_ERROR || output.constant_mask == 0);
         let channels = match format {
@@ -914,6 +918,15 @@ impl Simulator {
                 .collect(),
         };
         Block { channels, sent, status }
+    }
+
+    /// Lets so many samples go by without a block, where it counts them.
+    pub fn sleep(&self, samples: u64) {
+        let steady = self.steady.load(Ordering::Relaxed);
+        if steady >= 0 {
+            let later = steady.saturating_add(i64::try_from(samples).unwrap_or(i64::MAX));
+            self.steady.store(later, Ordering::Relaxed);
+        }
     }
 
     /// Renders a block in 64 bits, with room for whatever the plugin sends.

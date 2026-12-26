@@ -128,6 +128,12 @@ impl Processor {
         self.engine.quiet() && !self.hands.fresh && !self.hands.unsettled()
     }
 
+    /// Lets so many samples go by for which a host let it sleep, in which its LFOs, its oscillators
+    /// and its silent voices' glides go on ([`Engine::pass`]).
+    pub fn pass(&mut self, samples: u64) {
+        self.engine.pass(samples);
+    }
+
     /// Renders a block into the output's channels, as long as the shortest of them, each of the
     /// messages that come with it acting at its sample, in their order: one whose sample lies
     /// beyond the block at the block's last, and one that comes after one of a later sample at

@@ -337,6 +337,14 @@ impl Plugin {
         Some(open(&self.audio)?.as_mut()?.process(input, output, channels))
     }
 
+    /// Tells it at which sample of the host's steady count its next block begins, where the host
+    /// has one: the samples since its last block's end, for which it slept, go by in the engine. On
+    /// the audio thread. None where there is no half of it, or where another thread is in it.
+    pub fn arrive(&self, time: Option<u64>) -> Option<()> {
+        open(&self.audio)?.as_mut()?.arrive(time);
+        Some(())
+    }
+
     /// Takes the values that messages set where no sample is rendered: on the audio thread while
     /// the plugin is active, and else on the main one. None where another thread is in the half
     /// that it calls.
@@ -364,6 +372,8 @@ impl Plugin {
         let audio = audio.as_mut()?;
         audio.processor.reset();
         audio.gather.reset();
+        // The host may count from elsewhere now.
+        audio.due = None;
         Some(())
     }
 }
@@ -459,6 +469,7 @@ impl Main {
             lost: 0,
             left: [0; 3],
             gather: Gather::new(bytes).ok_or(Refusal::Memory)?,
+            due: None,
         })
     }
 
@@ -719,6 +730,9 @@ struct Audio {
     /// The system-exclusive messages that come in packets, whose pieces go to the main thread
     /// once the last has come.
     gather: Gather,
+    /// The sample of the host's steady count at which its next block begins where it lets the plugin
+    /// sleep for none, if it has such a count.
+    due: Option<u64>,
 }
 
 impl Audio {
@@ -726,7 +740,19 @@ impl Audio {
     fn process(&mut self, input: &dyn Input, output: &mut dyn Output, channels: &mut [&mut [f64]]) -> Status {
         let returned = self.take(Some(output));
         self.processor.process(input, output, channels);
+        let samples = channels.iter().map(|channel| channel.len()).min().unwrap_or(0);
+        let samples = u64::try_from(samples).unwrap_or(u64::MAX);
+        self.due = self.due.map(|due| due.saturating_add(samples));
         self.finish(input, returned)
+    }
+
+    /// Takes the sample of the host's steady count at which the next block begins, where there is
+    /// one, and lets the samples that it left out go by.
+    fn arrive(&mut self, time: Option<u64>) {
+        if let (Some(time), Some(due)) = (time, self.due) {
+            self.processor.pass(time.saturating_sub(due));
+        }
+        self.due = time;
     }
 
     /// Takes the values that messages set where no sample is rendered, and those of a state that

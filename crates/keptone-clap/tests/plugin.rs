@@ -16,7 +16,7 @@
 mod simulator;
 
 use core::ffi::CStr;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicI64, Ordering};
 use std::path::Path;
 
 use keptone_clap::{abi, clap_entry};
@@ -772,6 +772,60 @@ fn a_plugin_that_sleeps_is_woken_for_what_changes() {
     assert_eq!(status(400), abi::PROCESS_CONTINUE);
     assert_eq!(status(400), abi::PROCESS_SLEEP);
     host.deactivate();
+}
+
+#[test]
+fn the_time_for_which_a_plugin_sleeps_goes_by() {
+    // A note whose pitch follows an LFO that no key starts anew, after a sleep.
+    let mut state = pair();
+    let voice = &mut state.parts_mut()[0].patch.voice;
+    voice.lfo.sync = false;
+    voice.lfo.speed = keptone_model::voice::Value::new(40.0).expect("a speed");
+    voice.lfo.pitch_depth = keptone_model::voice::Value::new(99.0).expect("a depth");
+    voice.pitch_sensitivity = keptone_model::voice::Value::new(7.0).expect("a sensitivity");
+    let text = state::write(&state);
+    let slept = 10_000;
+    let played = |steady, rest: &dyn Fn(&Simulator)| {
+        let mut host = Simulator::new();
+        host.steady = AtomicI64::new(steady);
+        assert!(host.load(text.as_bytes(), 4096, usize::MAX));
+        assert!(host.activate(RATE));
+        assert_eq!(host.block(&[], 256).status, abi::PROCESS_SLEEP);
+        rest(&host);
+        let note = Event::note(abi::EVENT_NOTE_ON, 0, 1, [0, 60], 1.0);
+        let mut block = host.block(&[note], 3000);
+        host.deactivate();
+        block.channels.swap_remove(0)
+    };
+    let asked = |host: &Simulator| drop(host.block(&[], slept));
+    let asleep = |host: &Simulator| host.sleep(u64::from(slept));
+    let differ = |a: &[f64], b: &[f64]| a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1e-3);
+    let expected = played(0, &asked);
+    assert_one(&played(0, &asleep), &expected, 1e-9);
+    assert_one(&played(1 << 40, &asleep), &expected, 1e-9);
+    let twice = |host: &Simulator| {
+        host.sleep(4000);
+        host.block(&[], 100);
+        host.sleep(u64::from(slept) - 4100);
+    };
+    assert_one(&played(0, &twice), &expected, 1e-9);
+    // A host without a count cannot say for how long.
+    let still = played(-1, &asleep);
+    assert!(differ(&still, &expected));
+    // After a reset, from which on everything starts anew, it may count from elsewhere.
+    let elsewhere = |host: &Simulator| {
+        host.block(&[], 100);
+        host.reset();
+        host.sleep(1 << 20);
+        host.block(&[], 256);
+    };
+    assert_one(&played(0, &elsewhere), &still, 1e-9);
+    let back = |host: &Simulator| {
+        host.reset();
+        host.steady.store(5, Ordering::Relaxed);
+        host.block(&[], 256);
+    };
+    assert_one(&played(1000, &back), &still, 1e-9);
 }
 
 #[test]

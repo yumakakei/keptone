@@ -411,6 +411,54 @@ fn notes_come_out_of_silence_as_if_it_had_been_computed() {
 }
 
 #[test]
+fn samples_that_nobody_asks_for_go_by_as_silence_does() {
+    // Of the same notes, the stretches from where nothing sounds to the next event are asked for by
+    // one engine's host, and let go by of the other's, some in one step of which nothing goes by.
+    let (engine, patches) = runner(&[]);
+    let (events, _, samples) = out_of_silences();
+    let bound = runner_s_bound(&engine, samples);
+    let (mut asked, mut unasked) = (engine.clone(), engine);
+    let (mut own, mut others) = (patches.clone(), patches);
+    let expected = render(&mut asked, (&events, &mut own), (0, samples), 512, false);
+    let (mut given, mut passed) = (Vec::new(), 0);
+    while unasked.sample() < samples {
+        let from = unasked.sample();
+        let next = events.iter().map(|&(at, _)| at).find(|&at| at >= from);
+        let next = next.unwrap_or(samples).min(samples);
+        unasked.pass(next - from);
+        let gone = unasked.sample() - from;
+        passed += gone;
+        given.resize(given.len() + usize::try_from(gone).expect("a short render"), [0.0; 2]);
+        let from = unasked.sample();
+        let to = (from + 16).min(samples);
+        given.extend(render(&mut unasked, (&events, &mut others), (from, to), 16, false));
+    }
+    assert_frames(&given, &expected, bound, "a host that asks for no silence");
+    assert!(2 * passed > samples, "{passed} of {samples}");
+    // While a note sounds none go by.
+    render(
+        &mut unasked,
+        (&[(samples, on(0, 60))], &mut others),
+        (samples, samples + 10),
+        10,
+        false,
+    );
+    unasked.pass(1000);
+    assert_eq!(unasked.sample(), samples + 10);
+    // A line that is on its way where nothing sounds goes on over them.
+    let (mut engine, mut patches) = runner(&[]);
+    let bend = Kind::Bend {
+        to: To::Channel(0),
+        position: 0.3,
+    };
+    render(&mut engine, (&[(0, bend)], &mut patches), (0, 16), 16, false);
+    engine.pass(463);
+    assert!(engine.sample() == 479 && !engine.quiet());
+    engine.pass(1);
+    assert!(engine.quiet());
+}
+
+#[test]
 fn an_engine_that_has_fallen_quiet_stays_so_until_a_note_comes() {
     // Short notes, whose operators are switched off, so that their voices end with their
     // keys, and blocks of every length after them: the engine is not quiet before its output

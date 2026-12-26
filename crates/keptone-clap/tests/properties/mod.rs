@@ -14,6 +14,8 @@
 
 #![allow(dead_code, unreachable_pub, reason = "each of the tests takes some of it")]
 
+use core::sync::atomic::AtomicI64;
+
 use keptone_clap::abi;
 use keptone_host::parameters::Parameter;
 use keptone_model::id::ParameterId;
@@ -291,6 +293,8 @@ fn look(host: &Simulator, drawn: u16) {
 pub fn drive(input: &[u8]) {
     let mut bytes = Bytes(input);
     let mut host = Simulator::new();
+    // Every second one counts the samples for which it lets the plugin sleep.
+    host.steady = AtomicI64::new(i64::from(input.len().is_multiple_of(2)) - 1);
     let state = bytes.state();
     assert!(host.load(state::write(&state).as_bytes(), 1 << 16, usize::MAX));
     let mut active = host.activate(48_000.0);
@@ -309,6 +313,8 @@ pub fn drive(input: &[u8]) {
                 let block = host.render(&events, samples, format, room);
                 assert_sound(&block, "a block");
                 if block.status == abi::PROCESS_SLEEP {
+                    // For up to an hour, by the block's length.
+                    host.sleep(1 << (samples % 28));
                     let asleep = host.block(&[cut(samples)], 4);
                     assert_eq!(asleep.status, abi::PROCESS_SLEEP);
                     assert!(asleep.channels.iter().flatten().all(|&sample| sample == 0.0));
