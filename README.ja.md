@@ -26,7 +26,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## 現状
 
-計画（[docs/DESIGN.md](docs/DESIGN.md) §16）のマイルストーン M0 から M5c までが完了しました．Keptone は CLAP プラグインとしてビルドできます（方法は[ビルドとテスト](#ビルドとテスト)を参照してください）．専用のエディターは，まだありません．`keptone-tools render`（DESIGN §11.5）を使うと，パッチのノートをオフラインでレンダリングすることもできます．
+計画（[docs/DESIGN.md](docs/DESIGN.md) §16）のマイルストーン M0 から M5c までが完了しました．Keptone は CLAP プラグインと VST3 プラグインとしてビルドできます（方法は[ビルドとテスト](#ビルドとテスト)を参照してください）．専用のエディターは，まだありません．`keptone-tools render`（DESIGN §11.5）を使うと，パッチのノートをオフラインでレンダリングすることもできます．
 
 - **M0**：ワークスペース．プロジェクトの lint 設定を適用した 13 のクレート，ツールチェーン，Windows・Ubuntu・macOS での CI，そして仕様．
 - **M1**：`keptone-math`．turn 単位で表した位相の正弦と余弦，2 を底とする指数関数，sinc，ケプラー方程式のソルバー．CORE-MATH の正しく丸められた関数や mpmath と比較してテストしています．
@@ -37,7 +37,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - **M5b**：DX7 の同系機．DX1，DX5，TX7，DX7II，DX7s，TX802 のパフォーマンスとシステム設定を，Keptone のパートと Keptone 自身の設定として読み込みます．音色のメモリと並んでパフォーマンスのメモリがあり，プログラムチェンジでどちらからでも選べます．1 つのパラメーターを変更するメッセージは，そのパラメーターだけを変えます．何も変えていないデータは，書き出すとバイト単位で元どおりになります（DESIGN §11.7）．
 - **M5c**：連続時間の信号を積分して，出力のサンプルを計算する方式．ボイスを，どの法則も形を変えない区間に分け，それぞれの区間を，誤差の上限が許すかぎり長いパネルに分けます．すべてのボイスがパネルの上で出した値を，1 つのフィルターでホストのサンプルに変えます（MATH §11）．変調がどれほど深くても，サンプルレートがいくつであっても，帯域の中に折り返す成分はありません．演奏者やホスト，メッセージが変えた値は直線に沿って動き，どの法則もその直線をたどります．コントローラーやベンドだけでなく，鳴っているノートのパッチの数値もすべて同じです（MATH §0.8）．ボイスを動かすものをすべて動かした 153 の場面（44.1 kHz から 768 kHz）で，出力は厳密な値から 1.3·10⁻¹³ 以内に収まっています．適合性テスト用パッチのノートをレンダリングすると，2 倍のレートでのレンダリングとの差は −276 dB 以下です．
 
-次は **M6** で，VST3 と AUv2 のプラグインを作ります．それぞれ独立したクレート（`keptone-vst3` と `keptone-auv2`）とし，CLAP プラグインと同じように Rust で書きます．スタンドアロン版は，その後で作ります．
+現在は **M6** を進めています．VST3 と AUv2 のプラグインを，それぞれ独立したクレートとして，CLAP プラグインと同じように Rust で書きます．VST3 プラグインの `keptone-vst3` は，すでに動きます．ホストが描いたオートメーションの直線を，ブロックの長さによらず，binary64 のままサンプルごとにたどります．検証には pluginval と，そこに含まれる Steinberg のバリデーターを使っています（DESIGN §7.2）．続いて Audio Unit の `keptone-auv2` を作り，スタンドアロン版はその後で作ります．
 
 | クレート | 実装する内容 | マイルストーン |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 | `keptone-rt` | オーディオスレッドとメインスレッドをつなぐキュー | M5 |
 | `keptone-host` | プラグイン形式に依存しないプロセッサー（パラメーター，イベント，スレッド，状態） | M5 |
 | `keptone-clap` | CLAP プラグイン（ABI は手で宣言） | M5 |
+| `keptone-vst3` | VST3 プラグイン（ABI は手で宣言） | M6a |
 | `keptone-cpu` | プロセッサーの機能と，使用するカーネルのレベル | M7 |
 | `keptone-kernels` | 内側のループをベクトル化したアセンブリ（アーキテクチャと命令セットのレベルごとに用意） | M7 |
 | `keptone-sys` | OS の関数（手で宣言） | 必要に応じて |
@@ -82,9 +83,9 @@ bash ci/vst3.sh
 bash ci/rust.sh
 ```
 
-`bash ci/plugins.sh` は，プラグインをビルドし，そのシステムのホストが読み込む形にして `target/plugins/` に置きます．CLAP プラグインの `Keptone.clap` は，Linux では `~/.clap/`，macOS では `~/Library/Audio/Plug-Ins/CLAP/`，Windows では `%LOCALAPPDATA%\Programs\Common\CLAP\` にコピーして使います．[clap-validator](https://github.com/free-audio/clap-validator) がある場合は，`bash ci/plugins.sh <clap-validator>` で CLAP プラグインの検証も行えます．CI でも push のたびに 3 つのシステムでビルドと検証を行っており，できたプラグインは実行結果とともに 2 週間保存しています．
+`bash ci/plugins.sh` は，プラグインをビルドし，そのシステムのホストが読み込む形にして `target/plugins/` に置きます．CLAP プラグインの `Keptone.clap` は，Linux では `~/.clap/`，macOS では `~/Library/Audio/Plug-Ins/CLAP/`，Windows では `%LOCALAPPDATA%\Programs\Common\CLAP\` にコピーして使います．VST3 プラグインの `Keptone.vst3` は，どのシステムでもディレクトリです．Linux では `~/.vst3/`，macOS では `~/Library/Audio/Plug-Ins/VST3/`，Windows では `%LOCALAPPDATA%\Programs\Common\VST3\` にコピーします．[clap-validator](https://github.com/free-audio/clap-validator) と [pluginval](https://github.com/Tracktion/pluginval) がある場合は，`bash ci/plugins.sh <clap-validator> <pluginval>` で両方のプラグインの検証も行えます．CI でも push のたびに 3 つのシステムでビルドと検証を行っており，できたプラグインは実行結果とともに 2 週間保存しています．
 
-`ci/clap.sh` と `ci/vst3.sh` は，`keptone-clap` と `keptone-vst3` のテストが宣言と照合する，CLAP と VST 3 の C API のヘッダーを取得します．どちらも，`thirdparty/` のサブモジュールが記録しているコミットから取得します．全体が必要な場合は，`git submodule update --init` を使います．`bash ci/mutos-math.sh` は，`crates/mutos-math` が，取り込み元のコミットにある MUTOS のクレートと同じであることを確かめます．`ci/rust.sh` は，コードの整形，clippy（警告はすべてエラー扱い），ドキュメントを検査し，dev と release の両方のプロファイルでテストを実行します．`bash ci/targets.sh test` は，512 ビット幅のベクトルを使う x86-64-v4 向けにワークスペースをビルドし，プロセッサーが AVX-512 を備えていればテストも行います．`bash ci/emulated.sh <sde64>` は，[Intel SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) で Haswell，Alder Lake，Arrow Lake，Skylake-SP，Ice Lake-SP，Sapphire Rapids をエミュレートしてテストを実行します．`bash ci/python.sh` は `scripts/` を ruff で検査し，`reuse lint` はすべてのファイルについて著作権とライセンスの表記を確認します．`bash ci/fuzz.sh setup` は，ファジング用にバージョンを固定した nightly のツールチェーンと cargo-fuzz をインストールします．`bash ci/fuzz.sh <秒数> <コーパス> <クラッシュ>` は，`keptone-model` の各パーサー，`keptone-host` の各デコーダー，そしてホストから呼び出されるプラグイン全体を x86-64 の Linux 上で，libFuzzer を使って指定した秒数だけファジングします．CI では，push のたびに 1 分ずつ，毎日 30 分ずつ，このファジングを行っています．`bash ci/sanitizers.sh` は，ホストと同じようにプラグインを動かすテストを，LLVM のサニタイザーで検査しながら実行します．リアルタイム処理，アドレス，スレッドの 3 種類があり，ツールチェーンとシステムはファジングと同じです．
+`ci/clap.sh` と `ci/vst3.sh` は，`keptone-clap` と `keptone-vst3` のテストが宣言と照合する，CLAP と VST 3 の C API のヘッダーを取得します．どちらも，`thirdparty/` のサブモジュールが記録しているコミットから取得します．全体が必要な場合は，`git submodule update --init` を使います．`bash ci/mutos-math.sh` は，`crates/mutos-math` が，取り込み元のコミットにある MUTOS のクレートと同じであることを確かめます．`ci/rust.sh` は，コードの整形，clippy（警告はすべてエラー扱い），ドキュメントを検査し，dev と release の両方のプロファイルでテストを実行します．`bash ci/targets.sh test` は，512 ビット幅のベクトルを使う x86-64-v4 向けにワークスペースをビルドし，プロセッサーが AVX-512 を備えていればテストも行います．`bash ci/emulated.sh <sde64>` は，[Intel SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html) で Haswell，Alder Lake，Arrow Lake，Skylake-SP，Ice Lake-SP，Sapphire Rapids をエミュレートしてテストを実行します．`bash ci/python.sh` は `scripts/` を ruff で検査し，`reuse lint` はすべてのファイルについて著作権とライセンスの表記を確認します．`bash ci/fuzz.sh setup` は，ファジング用にバージョンを固定した nightly のツールチェーンと cargo-fuzz をインストールします．`bash ci/fuzz.sh <秒数> <コーパス> <クラッシュ>` は，`keptone-model` の各パーサー，`keptone-host` の各デコーダー，そしてホストから呼び出される各プラグインの全体を x86-64 の Linux 上で，libFuzzer を使って指定した秒数だけファジングします．CI では，push のたびに 1 分ずつ，毎日 30 分ずつ，このファジングを行っています．`bash ci/sanitizers.sh` は，ホストと同じようにプラグインを動かすテストを，LLVM のサニタイザーで検査しながら実行します．リアルタイム処理，アドレス，スレッドの 3 種類があり，ツールチェーンとシステムはファジングと同じです．
 
 ## ライセンス
 

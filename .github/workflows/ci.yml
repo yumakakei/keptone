@@ -40,8 +40,9 @@
 #
 # The plugins job builds the plugins in the release profile on each of the three
 # systems, puts them into the form in which hosts look for them there
-# (ci/plugins.sh), has clap-validator, whose pinned release ci/setup.sh fetches,
-# validate the CLAP plugin, and keeps them as an artifact of the run.
+# (ci/plugins.sh), has clap-validator and pluginval, whose pinned releases
+# ci/setup.sh fetches, validate the CLAP plugin and the VST3 one, and keeps them
+# as an artifact of the run.
 #
 # The sanitizers job drives the plugins through their binary interfaces, as their
 # tests do, under LLVM's sanitizers of real-time contexts, of addresses and of
@@ -213,11 +214,11 @@ jobs:
           git checkout --quiet --detach "$GITHUB_SHA"
           git log -1 --format='%H %s'
 
-      - name: Set up the toolchain and the validator
-        run: bash ci/setup.sh clap-validator
+      - name: Set up the toolchain and the validators
+        run: bash ci/setup.sh validators
 
       - name: Build the plugins, and validate them
-        run: bash ci/plugins.sh clap-validator
+        run: bash ci/plugins.sh clap-validator pluginval
 
       # In an archive of tar's, which keeps what a file may do, as an artifact by
       # itself does not.

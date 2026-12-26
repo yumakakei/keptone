@@ -8,24 +8,26 @@
 # (LICENSES/AGPL-3.0-or-later.txt). It follows kiral's ci/setup.sh, and through
 # it JPEG-Unround's and ADLplug-Next's, by the same author.
 #
-#   ci/setup.sh [clap-validator]
+#   ci/setup.sh [validators]
 #
 # Sets up a GitHub Actions runner to build and test Keptone: Clang, LLD and the
 # LLVM tools of one pinned version, first on PATH for the later steps, and the
-# latest stable Rust; and on PATH as well, where it is asked for, clap-validator,
-# from the archives of a pinned release, checked by their SHA-256. Clang is the
-# linker driver and LLD the linker on every system (.cargo/config.toml), and
-# Clang compiles the C of the tests. The runner images carry an older LLVM, or
-# none, so the toolchain is fetched every time:
+# latest stable Rust; and on PATH as well, where they are asked for, the
+# validators of the plugins, clap-validator and pluginval, each from the archives
+# of a pinned release, checked by their SHA-256. Clang is the linker driver and
+# LLD the linker on every system (.cargo/config.toml), and Clang compiles the C
+# of the tests. The runner images carry an older LLVM, or none, so the toolchain
+# is fetched every time:
 #   - Windows and macOS: LLVM's release archives, checked by their SHA-256.
 #   - Ubuntu: the packages of apt.llvm.org, whose signing key is checked by its
 #     fingerprint. What apt.llvm.org offers for a release is a snapshot of its
 #     branch, rebuilt often, so its version can run ahead of the archives'.
 # On macOS, SDKROOT names the SDK for whatever runs Clang as a linker (cargo).
 #
-# To move to another version of LLVM or of clap-validator, change the values
-# below; each pin is the latest release at the time it is set. GitHub lists the
-# SHA-256 of release archives as the asset's digest.
+# To move to another version of LLVM or of a validator, change the values below;
+# each pin is the latest release at the time it is set, pluginval's a preliminary
+# one, since the stable one before it does not hold Steinberg's validator for
+# VST3. GitHub lists the SHA-256 of release archives as the asset's digest.
 set -euo pipefail
 
 llvm_major=23
@@ -41,6 +43,11 @@ validator_build=127-g152b982
 validator_linux_sha256=49edadcfb407ea0dd946ce418300e853fbd2660fa4b0d00e4f19ff8eef24ad90
 validator_windows_sha256=d935c3af0a45c3911ea2e900f4aa5d6709dac82bb485f0c4ce28648ab2cd0c10
 validator_macos_sha256=bbec8cd7d18274e549d5d8c12ece3cec54be966129388dd2e742b9957f2ba9f1
+
+pluginval_release=v2.0.0-beta3
+pluginval_linux_sha256=2e23d311c8c2664457b11be8f6cf4ed29cfdc08765c71c43934a1ed3360f118f
+pluginval_windows_sha256=da158e918b60430c6a5223cd99cc2e746bda604e583258c400898caf4e95c523
+pluginval_macos_sha256=d13c260110e9a1d375e9130e79d20439dcdc9f7d0cfcad74a29197dd78d84ac3
 
 # Pipelines below are written so that no command stops reading early: with
 # pipefail, a writer killed by SIGPIPE would fail the script.
@@ -151,8 +158,31 @@ setup_validator() {  # system sha256
   "$validator_bin/clap-validator" --version
 }
 
+# Fetches pluginval's release for a system: a zip with the program, which on macOS
+# lies in an application's bundle. On Linux it needs three libraries of the
+# system's.
+setup_pluginval() {  # system sha256
+  local archive=pluginval_$1.zip
+  local temp=$RUNNER_TEMP
+  if [ "$RUNNER_OS" = Windows ]; then
+    temp=$(cygpath --unix "$temp")
+  fi
+  pluginval_bin=$temp/pluginval
+  mkdir -p "$pluginval_bin"
+  download "https://github.com/Tracktion/pluginval/releases/download/$pluginval_release/$archive" \
+    "$temp/$archive" "$2"
+  extract_zip "$temp/$archive" "$pluginval_bin"
+  rm -f "$temp/$archive"
+  case "$RUNNER_OS" in
+    Linux) sudo apt-get install -y -qq --no-install-recommends libasound2t64 libfontconfig1 libfreetype6 ;;
+    macOS) pluginval_bin=$pluginval_bin/pluginval.app/Contents/MacOS ;;
+  esac
+  "$pluginval_bin/pluginval" --version
+}
+
 llvm_bin=
 validator_bin=
+pluginval_bin=
 case "${RUNNER_OS:-}" in
   Linux) setup_linux ;;
   Windows) setup_windows ;;
@@ -169,10 +199,19 @@ case "$version" in
 esac
 case "${1:-}-$RUNNER_OS" in
   -*) ;;
-  clap-validator-Linux) setup_validator ubuntu-22.04 "$validator_linux_sha256" ;;
-  clap-validator-Windows) setup_validator windows "$validator_windows_sha256" ;;
-  clap-validator-macOS) setup_validator macos-universal "$validator_macos_sha256" ;;
-  *) echo "error: there is no $1 to set up" >&2; exit 1 ;;
+  validators-Linux)
+    setup_validator ubuntu-22.04 "$validator_linux_sha256"
+    setup_pluginval Linux "$pluginval_linux_sha256"
+    ;;
+  validators-Windows)
+    setup_validator windows "$validator_windows_sha256"
+    setup_pluginval Windows "$pluginval_windows_sha256"
+    ;;
+  validators-macOS)
+    setup_validator macos-universal "$validator_macos_sha256"
+    setup_pluginval macOS "$pluginval_macos_sha256"
+    ;;
+  *) echo "error: there are no $1 to set up" >&2; exit 1 ;;
 esac
 # Rust: the latest stable, which rust-toolchain.toml names. A runner's rustup
 # holds the stable of its image, which "stable" would take as it is, older than
@@ -187,7 +226,7 @@ case "$RUNNER_OS" in
 esac
 
 # The runner puts each line before the ones before it, so that LLVM's comes first.
-for directory in "$validator_bin" "$llvm_bin"; do
+for directory in "$pluginval_bin" "$validator_bin" "$llvm_bin"; do
   if [ -z "$directory" ]; then
     continue
   elif [ "$RUNNER_OS" = Windows ]; then
