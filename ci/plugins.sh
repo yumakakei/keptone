@@ -14,13 +14,17 @@
 # target/plugins/ (docs/DESIGN.md §7, §13.2). The CLAP plugin is Keptone.clap:
 # the shared library itself on Linux and on Windows, and on macOS a bundle that
 # holds it. The VST3 plugin is Keptone.vst3, on every system a directory that
-# holds the library in one of the system and its processor. The bundles of macOS
-# are signed by no one in particular ("ad hoc"), as macOS asks of whatever runs
-# on Apple silicon.
+# holds the library in one of the system and its processor. The Audio Unit is
+# Keptone.component, a bundle that macOS alone has. The bundles of macOS are
+# signed by no one in particular ("ad hoc"), as macOS asks of whatever runs on
+# Apple silicon.
 #
 # Each library may export the functions that hosts look for and nothing else of
 # Keptone's, which LLVM's tools tell. Given clap-validator and pluginval, the
-# plugins have to pass every test of theirs as well.
+# plugins have to pass every test of theirs as well, and the Audio Unit those of
+# the system's own validator, auval: for these it is put where the system looks
+# for Audio Units, among the user's own, in the place of a Keptone.component that
+# lies there.
 set -euo pipefail
 
 system=$(uname -s)
@@ -34,10 +38,10 @@ build() {  # crate
   cargo rustc --release --locked -p "$1" --lib --crate-type cdylib
 }
 
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+
 # Puts a crate's library for macOS into a bundle.
-bundle() {  # library, bundle, its identifier
-  local version
-  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+bundle() {  # library, bundle, its identifier, and what else its list of properties has
   mkdir -p "$2/Contents/MacOS"
   cp "$1" "$2/Contents/MacOS/Keptone"
   printf 'BNDL????' > "$2/Contents/PkgInfo"
@@ -55,13 +59,39 @@ bundle() {  # library, bundle, its identifier
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleSignature</key><string>????</string>
   <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>27.0</string>
+  <key>LSMinimumSystemVersion</key><string>27.0</string>${4:-}
 </dict>
 </plist>
 PLIST
   plutil -lint "$2/Contents/Info.plist"
   codesign --force --sign - "$2"
   codesign --verify --strict "$2"
+}
+
+# What the system reads of an Audio Unit before it loads it (docs/DESIGN.md §7.6):
+# its codes, its maker's name and its own, its version as a number and the function
+# that makes an instance.
+component_keys() {
+  local major minor patch
+  IFS=. read -r major minor patch <<< "$version"
+  cat << PLIST
+
+  <key>AudioComponents</key>
+  <array>
+    <dict>
+      <key>type</key><string>aumu</string>
+      <key>subtype</key><string>Kptn</string>
+      <key>manufacturer</key><string>YmKk</string>
+      <key>name</key><string>Yuma Kakei: Keptone</string>
+      <key>description</key><string>Keptone</string>
+      <key>version</key><integer>$((major << 16 | minor << 8 | patch))</integer>
+      <key>factoryFunction</key><string>KeptoneFactory</string>
+      <key>sandboxSafe</key><true/>
+      <key>tags</key>
+      <array><string>Synthesizer</string></array>
+    </dict>
+  </array>
+PLIST
 }
 
 # Fails where a library exports anything else than these names, and says what.
@@ -87,6 +117,7 @@ build keptone-clap
 build keptone-vst3
 clap=$out/Keptone.clap
 vst3=$out/Keptone.vst3
+component=$out/Keptone.component
 case "$system" in
   Linux)
     library=$vst3/Contents/$(uname -m)-linux/Keptone.so
@@ -99,8 +130,11 @@ case "$system" in
   Darwin)
     bundle target/release/libkeptone_clap.dylib "$clap" jp.yumakakei.keptone.clap
     bundle target/release/libkeptone_vst3.dylib "$vst3" jp.yumakakei.keptone.vst3
+    build keptone-auv2
+    bundle target/release/libkeptone_auv2.dylib "$component" jp.yumakakei.keptone.component "$(component_keys)"
     exports "$clap/Contents/MacOS/Keptone" clap_entry
     exports "$vst3/Contents/MacOS/Keptone" GetPluginFactory bundleEntry bundleExit
+    exports "$component/Contents/MacOS/Keptone" KeptoneFactory
     ;;
   MINGW* | MSYS*)
     library=$vst3/Contents/x86_64-win/Keptone.vst3
@@ -115,12 +149,28 @@ case "$system" in
     exit 1
     ;;
 esac
-echo "$clap"
-echo "$vst3"
+ls -d "$out"/*
 
 if [ $# -gt 0 ]; then
   "$1" validate "$clap"
 fi
 if [ $# -gt 1 ]; then
   "$2" validate --strictness-level 10 --skip-gui-tests "$vst3"
+fi
+if [ $# -gt 1 ] && [ "$system" = Darwin ]; then
+  installed=$HOME/Library/Audio/Plug-Ins/Components/Keptone.component
+  mkdir -p "$(dirname "$installed")"
+  rm -rf "$installed"
+  cp -R "$component" "$installed"
+  # The process that knows which there are is started again as someone asks for one,
+  # and may take a while to look.
+  killall -9 AudioComponentRegistrar || true
+  for _ in {1..15}; do
+    if auval -s aumu 2>&1 | grep Kptn > /dev/null; then
+      break
+    fi
+    sleep 2
+  done
+  auval -strict -v aumu Kptn YmKk
+  "$2" validate --strictness-level 10 --skip-gui-tests "$installed"
 fi

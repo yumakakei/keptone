@@ -43,8 +43,8 @@
 # The plugins job builds the plugins in the release profile on each of the three
 # systems, puts them into the form in which hosts look for them there
 # (ci/plugins.sh), has clap-validator and pluginval, whose pinned releases
-# ci/setup.sh fetches, validate the CLAP plugin and the VST3 one, and keeps them
-# as an artifact of the run.
+# ci/setup.sh fetches, validate the CLAP plugin and the others, and macOS's own
+# auval the Audio Unit as well, and keeps them as an artifact of the run.
 #
 # The sanitizers job drives the plugins through their binary interfaces, as their
 # tests do, under LLVM's sanitizers of real-time contexts, of addresses and of
