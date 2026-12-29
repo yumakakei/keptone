@@ -11,8 +11,10 @@
 //! and the last one at the end; and a value that a panic left half written is written over.
 
 use core::hint::black_box;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use keptone_rt::mailbox;
 
@@ -37,6 +39,8 @@ fn a_reader_has_the_latest_value_once() {
 fn threads_leave_and_read_whole_values() {
     let count: u64 = if cfg!(debug_assertions) { 100_000 } else { 2_000_000 };
     let (mut writer, mut reader) = mailbox([(); 3].map(|()| [0_u64; 40]));
+    let (start, begun) = (Instant::now(), AtomicBool::new(false));
+    let begun = &begun;
     thread::scope(|scope| {
         scope.spawn(move || {
             for number in 1..=count {
@@ -45,6 +49,11 @@ fn threads_leave_and_read_whole_values() {
                         *black_box(place) = number;
                     }
                 });
+                // The first is read before the others come, however the system lets the threads run.
+                while !begun.load(Ordering::Relaxed) {
+                    assert!(start.elapsed() < Duration::from_mins(1), "the reader is gone");
+                    thread::yield_now();
+                }
             }
         });
         let (mut last, mut seen) = (0, 0);
@@ -57,6 +66,7 @@ fn threads_leave_and_read_whole_values() {
                 Some(number) => {
                     assert!(number > last, "{number} after {last}");
                     (last, seen) = (number, seen + 1);
+                    begun.store(true, Ordering::Relaxed);
                 }
                 None => thread::yield_now(),
             }

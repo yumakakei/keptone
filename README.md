@@ -49,7 +49,7 @@ Milestones M0 to M5c of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are don
 | `keptone-model` | The typed patch model, the operator graph and the DX7's algorithms, and the parsers of DX7 SysEx and `.syx` files, the native state and Scala tunings | M2, M3 |
 | `keptone-engine` | Voices, envelopes, the LFO, the operator graph, feedback and the output | M3, M5 |
 | `keptone-tools` | The command line: offline rendering, the measures of how far two rates' renders lie apart and of zipper noise, `.syx` tools, benchmarks | M3 on |
-| `keptone-rt` | The queues between the audio thread and the main thread | M5 |
+| `keptone-rt` | The queues between the audio thread and the others | M5, M6b |
 | `keptone-host` | The processor, independent of the plugin format: parameters, events, threads, state | M5 |
 | `keptone-clap` | The CLAP plugin, its ABI declared by hand | M5 |
 | `keptone-vst3` | The VST3 plugin, its ABI declared by hand | M6a |

@@ -14,8 +14,9 @@
 # interfaces as a host does (tests/plugin.rs and tests/sessions.rs of
 # keptone-clap and of keptone-vst3: each kind of event, and sessions drawn at
 # random on one thread and on two at once), and those of what goes between the
-# threads (keptone-host's plugin.rs, keptone-rt's ring.rs and mailbox.rs), under
-# LLVM's sanitizers, each in a build of its own, on Linux for x86-64
+# threads (keptone-host's plugin.rs, keptone-rt's ring.rs, many.rs and
+# mailbox.rs), under LLVM's sanitizers, each in a build of its own, on Linux for
+# x86-64
 # (docs/DESIGN.md §9.2, §13.2); all of them where none is named:
 #
 # - realtime: RealtimeSanitizer, which stops a test where a function of the
@@ -59,7 +60,7 @@ watched() {
   shift
   cargo "+$toolchain" --config "target.$target.rustflags=[$flags]" test --locked --no-fail-fast --target "$target" \
     --target-dir target/sanitizers -p keptone-rt -p keptone-host -p keptone-clap -p keptone-vst3 \
-    --test ring --test mailbox --test plugin --test sessions "$@"
+    --test ring --test mailbox --test many --test plugin --test sessions "$@"
 }
 
 if [ $# -eq 0 ]; then

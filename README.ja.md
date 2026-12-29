@@ -46,7 +46,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 | `keptone-model` | 型付きのパッチモデル，オペレーターのグラフと DX7 のアルゴリズム，パーサー（DX7 の SysEx・`.syx` ファイル，ネイティブ形式の状態，Scala 形式のチューニング） | M2，M3 |
 | `keptone-engine` | ボイス，エンベロープ，LFO，オペレーターのグラフ，フィードバック，出力 | M3，M5 |
 | `keptone-tools` | コマンドラインツール（オフラインレンダリング，2 つのレートのレンダリングの差とジッパーノイズの測定，`.syx` の操作，ベンチマーク） | M3 以降 |
-| `keptone-rt` | オーディオスレッドとメインスレッドをつなぐキュー | M5 |
+| `keptone-rt` | オーディオスレッドとほかのスレッドをつなぐキュー | M5，M6b |
 | `keptone-host` | プラグイン形式に依存しないプロセッサー（パラメーター，イベント，スレッド，状態） | M5 |
 | `keptone-clap` | CLAP プラグイン（ABI は手で宣言） | M5 |
 | `keptone-vst3` | VST3 プラグイン（ABI は手で宣言） | M6a |
