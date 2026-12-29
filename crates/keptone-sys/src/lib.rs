@@ -13,6 +13,12 @@
 //! sound, and the functions here are safe to call.
 //!
 //! The crate gains each function with the first milestone that needs it. So far:
-//! [`memory`], the memory that is there to be taken.
+//! [`memory`], the memory that is there to be taken; and for an Audio Unit
+//! [`foundation`], CoreFoundation's objects, and on macOS `audio_toolbox`, what
+//! it calls of `AudioToolbox`, whose functions take pointers and say what these
+//! have to be.
 
+#[cfg(target_os = "macos")]
+pub mod audio_toolbox;
+pub mod foundation;
 pub mod memory;

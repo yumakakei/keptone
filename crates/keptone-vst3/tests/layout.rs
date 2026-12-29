@@ -48,7 +48,7 @@ macro_rules! field {
     ($program:ident, $rust:ident, $name:expr, $field:ident $(, $there:literal)?) => {
         let there = None$(.or(Some($there)))?.map_or_else(|| camel(stringify!($field)), str::to_owned);
         $program.push_str(&declared::placed($name, &there, offset_of!(abi::$rust, $field)));
-        let pointer = pointer_to(|structure: &abi::$rust| &structure.$field);
+        let pointer = pointer_to(|structure: &abi::$rust| structure.$field);
         $program.push_str(&declared::typed($name, &there, &pointer));
     };
 }
@@ -98,7 +98,7 @@ macro_rules! interfaces {
                 let name = concat!("struct Steinberg_", $name);
                 $program.push_str(&declared::sized::<abi::$rust>(name));
                 $program.push_str(&declared::placed(name, "lpVtbl", offset_of!(abi::$rust, vtbl)));
-                $program.push_str(&declared::typed(name, "lpVtbl", &pointer_to(|one: &abi::$rust| &one.vtbl)));
+                $program.push_str(&declared::typed(name, "lpVtbl", &pointer_to(|one: &abi::$rust| one.vtbl)));
                 let name = concat!("struct Steinberg_", $name, "Vtbl");
                 $program.push_str(&declared::sized::<abi::$table>(name));
                 assert_eq!(offset_of!(abi::$table, unknown), 0);
@@ -444,5 +444,5 @@ fn the_declarations_are_the_header() {
     unions(&mut program);
     comparisons(&mut program);
     let headers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../thirdparty/vst3_c_api");
-    declared::assert_holds(&program, &headers, "ci/vst3.sh");
+    declared::assert_holds(&program, Some((&headers, "ci/vst3.sh")));
 }

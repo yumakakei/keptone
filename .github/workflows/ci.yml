@@ -19,7 +19,7 @@
 # installs the pinned LLVM, and ci/clap.sh and ci/vst3.sh fetch what tests compile
 # with its Clang beside the files that lie here: the headers of CLAP and of VST
 # 3's C API, against which the declarations of keptone-clap and of keptone-vst3
-# are held.
+# are held. Those of keptone-auv2 are held against the SDK of the runner's macOS.
 #
 # The targets job builds the workspace for x86-64-v4, with vectors of 512 bits,
 # and tests the build where the runner has AVX-512 (ci/targets.sh). The levels no

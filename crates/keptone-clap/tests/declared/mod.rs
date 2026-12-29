@@ -111,7 +111,7 @@ pub fn function(
 }
 
 /// The type of a field, as a pointer to it in C.
-pub fn pointer_to<S, T: C>(_: impl Fn(&S) -> &T) -> String {
+pub fn pointer_to<S, T: C>(_: impl Fn(&S) -> T) -> String {
     T::declare("*", false)
 }
 
@@ -145,28 +145,24 @@ pub fn placed(name: &str, field: &str, offset: usize) -> String {
 /// The assertion of a field's type, given as a pointer to it.
 pub fn typed(name: &str, field: &str, pointer: &str) -> String {
     let own = associations(pointer);
-    format!("static_assert(_Generic(&(({name} *)0)->{field}, {own}, default: 0));\n")
+    format!("static_assert(_Generic((typeof((({name} *)0)->{field}) *)0, {own}, default: 0));\n")
 }
 
-/// Compiles a program against headers, which lie there once a script has fetched them, and runs it:
-/// its assertions hold, and it finds nothing that differs.
-pub fn assert_holds(program: &str, headers: &Path, script: &str) {
-    assert!(headers.exists(), "the headers are missing: fetch them with {script}");
+/// Compiles a program against headers, which lie in a directory once a script has fetched them, or are
+/// the system's own, and runs it: its assertions hold, and it finds nothing that differs.
+pub fn assert_holds(program: &str, headers: Option<(&Path, &str)>) {
+    let mut options = Vec::new();
+    if let Some((headers, script)) = headers {
+        assert!(headers.exists(), "the headers are missing: fetch them with {script}");
+        options = vec!["-isystem".as_ref(), headers.as_os_str()];
+    }
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let (source, compiled) = (directory.join("layout.c"), directory.join("layout.exe"));
     std::fs::write(&source, program).expect("a file");
     let clang = std::env::var_os("KEPTONE_CLANG").unwrap_or_else(|| "clang".into());
     let made = Command::new(clang)
-        .args([
-            "-std=c23",
-            "-Wall",
-            "-Wextra",
-            "-Wpedantic",
-            "-Wconversion",
-            "-Werror",
-            "-isystem",
-        ])
-        .arg(headers)
+        .args(["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Wconversion", "-Werror"])
+        .args(options)
         .arg("-o")
         .arg(&compiled)
         .arg(&source)

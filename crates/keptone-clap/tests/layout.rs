@@ -43,7 +43,7 @@ macro_rules! structures {
                 $(
                     let there = [$($there,)? stringify!($field)][0];
                     $program.push_str(&declared::placed($name, there, offset_of!(abi::$rust, $field)));
-                    let pointer = pointer_to(|structure: &abi::$rust| &structure.$field);
+                    let pointer = pointer_to(|structure: &abi::$rust| structure.$field);
                     $program.push_str(&declared::typed($name, there, &pointer));
                 )*
             )*
@@ -245,5 +245,5 @@ fn the_declarations_are_the_headers() {
     program.push_str("static_assert(_Generic(&clap_entry, const clap_plugin_entry_t *: 1, default: 0));\n");
     comparisons(&mut program);
     let headers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../thirdparty/clap/include");
-    declared::assert_holds(&program, &headers, "ci/clap.sh");
+    declared::assert_holds(&program, Some((&headers, "ci/clap.sh")));
 }
