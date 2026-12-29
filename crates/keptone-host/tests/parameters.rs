@@ -36,8 +36,11 @@ fn every_parameter_has_a_place_and_an_identifier() {
     assert_eq!(Parameter::at(Parameter::count(PARTS), PARTS), None);
     assert_eq!(Parameter::at(usize::MAX, PARTS), None);
     assert_eq!((Parameter::count(0), Parameter::at(3, 0)), (3, None));
+    assert_eq!(all().collect::<Vec<_>>(), Parameter::all(PARTS).collect::<Vec<_>>());
+    assert_eq!(Parameter::all(0).count(), 3);
     let mut identifiers = HashSet::new();
-    for parameter in all() {
+    for (place, parameter) in all().enumerate() {
+        assert_eq!(parameter.place(), place, "{parameter:?}");
         assert!(identifiers.insert(parameter.id()), "{parameter:?}");
         assert_eq!(Parameter::of(parameter.id(), PARTS), Some(parameter));
     }
@@ -296,6 +299,13 @@ fn a_host_is_shown_the_nearer_end_and_giving_it_back_changes_nothing() {
     let limit = of(0, "part.note_limit");
     assert_eq!((limit.shown(1000.0), limit.taken(1000.0, 128.0)), (128.0, None));
     assert_eq!(limit.taken(1000.0, 127.0), Some(127.0));
+    // No tuning has a frequency that is not above 0.
+    for given in [0.0, -0.0, -1.0, -1e300] {
+        assert_eq!(Parameter::A4.taken(440.0, given), None);
+        assert_eq!(Parameter::A4.taken_narrowed(440.0, given), None);
+    }
+    assert_eq!(Parameter::A4.taken(440.0, 1e-300), Some(1e-300));
+    assert_eq!(Parameter::Gain.taken(0.5, -1.0), Some(-1.0));
 }
 
 #[test]
@@ -402,4 +412,47 @@ fn a_normalized_value_that_comes_back_changes_nothing() {
     }
     // Without the rule the way there and back would move many.
     assert!(rounded > 1000, "{rounded}");
+}
+
+#[test]
+fn a_value_of_32_bits_that_comes_back_changes_nothing() {
+    let mut rounded = 0;
+    for parameter in all() {
+        let (least, most) = parameter.range();
+        for value in values(parameter).into_iter().chain([least + (most - least) / 7.3]) {
+            let value = if parameter.is_number() { value } else { value.floor() };
+            let narrow = parameter.narrowed(value);
+            // The nearest to what the host is shown.
+            let shown = parameter.shown(value);
+            let away = |narrow: f32| (f64::from(narrow) - shown).abs();
+            let others = [narrow.next_down(), narrow.next_up()];
+            assert!(
+                others.iter().all(|&other| away(narrow) <= away(other)),
+                "{parameter:?}: {value}"
+            );
+            assert_eq!(
+                parameter.taken_narrowed(value, f64::from(narrow)),
+                None,
+                "{parameter:?}: {value}"
+            );
+            rounded += u32::from(away(narrow) > 0.0);
+            // Any other is taken as one of 64 bits is, though it lie next to that or, on a line's
+            // way, between two of 32.
+            let between = f64::midpoint(f64::from(narrow), f64::from(narrow.next_up()));
+            for given in [f64::from(others[0]), f64::from(others[1]), between, least, most] {
+                if (given - f64::from(narrow)).abs() > 0.0 {
+                    let expected = parameter.taken(value, given);
+                    assert_eq!(
+                        parameter.taken_narrowed(value, given),
+                        expected,
+                        "{parameter:?}: {value}"
+                    );
+                }
+            }
+        }
+        for nonsense in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(parameter.taken_narrowed(most, nonsense), None);
+        }
+    }
+    assert!(rounded > 500, "{rounded}");
 }

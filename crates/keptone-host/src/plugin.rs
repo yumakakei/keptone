@@ -149,6 +149,8 @@ struct Sounding {
     values: Values,
     tuning: Option<Tuning>,
     leaves: Writer<Shown>,
+    /// The state's number.
+    number: u64,
 }
 
 /// A system-exclusive message for the host, which the main thread gives the audio thread, and the
@@ -220,6 +222,7 @@ impl Plugin {
             main: Mutex::new(Main {
                 values: Values::of(&state),
                 state,
+                states: 0,
                 active: None,
                 told: Attention::default(),
                 banks: [0; 256],
@@ -283,27 +286,61 @@ impl Plugin {
     /// [`Error::Busy`], and [`Error::State`] for a text that is no state's, which leaves the
     /// plugin as it was.
     pub fn load(&self, text: &[u8]) -> Result<(), Error> {
+        self.load_before(text, |_, _| ())
+    }
+
+    /// The same, calling a function with the state's values and its number, of the states that the plugin
+    /// is given, once the text has read as one, and before the audio thread can find them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Plugin::load`].
+    pub fn load_before(&self, text: &[u8], found: impl FnOnce(&Values, u64)) -> Result<(), Error> {
         let mut main = open(&self.main).ok_or(Error::Busy)?;
-        main.load(text).map_err(Error::State)
+        main.load(text, found).map_err(Error::State)
+    }
+
+    /// What a function says of the values as they are now, and of the number of the state from which they
+    /// went on, of those that the plugin was given: on the main thread. None where another thread is in its
+    /// half.
+    #[must_use]
+    pub fn read<T>(&self, says: impl FnOnce(&Values, u64) -> T) -> Option<T> {
+        let mut main = open(&self.main)?;
+        main.look();
+        Some(says(&main.values, main.states))
+    }
+
+    /// The same of the values that sound, as the last call of the audio thread's half has left them: on that
+    /// thread. None where there is no half of it, or where another thread is in it.
+    #[must_use]
+    pub fn sounding<T>(&self, says: impl FnOnce(&Values, u64) -> T) -> Option<T> {
+        let audio = open(&self.audio)?;
+        let audio = audio.as_ref()?;
+        Some(says(audio.processor.values(), audio.number))
     }
 
     /// The value of a parameter, none where nothing has it: on the main thread.
     #[must_use]
     pub fn value(&self, parameter: Parameter) -> Option<f64> {
-        let mut main = open(&self.main)?;
-        main.look();
-        main.values.value(parameter)
+        self.read(|values, _| values.value(parameter))?
     }
 
-    /// Has the main thread's half show a normalized value that the host says a parameter has, as a
-    /// format does that gives the audio thread's half its values apart: on the main thread, and never
-    /// for what sounds while the plugin is active, whose value the host sends with a block. None
-    /// where another thread is in its half.
-    pub fn show(&self, parameter: Parameter, value: f64) -> Option<()> {
+    /// Has the main thread's half show the values that messages give parameters, as a format does that
+    /// gives the audio thread's half its values apart: on the main thread, and never for what sounds
+    /// while the plugin is active, whose values the host sends with a block. None where another thread
+    /// is in its half.
+    pub fn show(&self, input: &dyn Input) -> Option<()> {
         let mut main = open(&self.main)?;
         main.look();
-        main.values.set_normalized(parameter, value);
+        main.show(input);
         Some(())
+    }
+
+    /// The value of one of the state's settings by its name: on the main thread.
+    #[must_use]
+    pub fn setting(&self, name: &str) -> Option<Value> {
+        let main = open(&self.main)?;
+        main.state.settings().get(settings::number_of(name)?)
     }
 
     /// What a host sees of it: on the main thread.
@@ -384,18 +421,7 @@ impl Plugin {
         if let Some(audio) = open(&self.audio)?.as_mut() {
             return Some(audio.flush(input));
         }
-        let mut main = open(&self.main)?;
-        for place in 0..input.count() {
-            match input.message(place).1 {
-                Some(Message::Set { parameter, value }) => {
-                    main.values.set(parameter, value);
-                }
-                Some(Message::Normalized { parameter, value, .. }) => {
-                    main.values.set_normalized(parameter, value);
-                }
-                _ => {}
-            }
-        }
+        open(&self.main)?.show(input);
         Some(Status {
             quiet: true,
             attend: false,
@@ -420,8 +446,9 @@ impl Plugin {
 #[derive(Debug)]
 struct Main {
     /// The state as it was given last, whose settings, texts and names hold, and whose values
-    /// were the first of those below.
+    /// were the first of those below; and how many the plugin has been given, which is its number.
     state: State,
+    states: u64,
     /// The values as the main thread has heard of them last.
     values: Values,
     /// What it shares with the audio thread's half, while there is one.
@@ -519,6 +546,7 @@ impl Main {
             left: [0; 4],
             gather: Gather::new(bytes).ok_or(Refusal::Memory)?,
             due: None,
+            number: self.states,
         })
     }
 
@@ -676,8 +704,18 @@ impl Main {
         saved
     }
 
-    /// Takes a state from its text.
-    fn load(&mut self, text: &[u8]) -> Result<(), state::Error> {
+    /// Takes the values that messages give parameters.
+    fn show(&mut self, input: &dyn Input) {
+        for place in 0..input.count() {
+            if let Some(message) = input.message(place).1 {
+                self.values.take(&message);
+            }
+        }
+    }
+
+    /// Takes a state from its text, and calls a function with its values before the audio thread can
+    /// find them.
+    fn load(&mut self, text: &[u8], found: impl FnOnce(&Values, u64)) -> Result<(), state::Error> {
         let depth = usize::try_from(count(self.state.settings(), "json.max_depth")).unwrap_or(usize::MAX);
         let (state, findings) = state::read(text, depth)?;
         self.told
@@ -691,8 +729,10 @@ impl Main {
             }));
         self.values = Values::of(&state);
         self.state = state;
+        self.states = self.states.wrapping_add(1);
         self.told.ask(Ask::Values);
         self.told.ask(Ask::Programs);
+        found(&self.values, self.states);
         self.give_state();
         Ok(())
     }
@@ -711,7 +751,12 @@ impl Main {
         };
         let (leaves, shown) = Shown::mailbox(&values);
         active.shown = shown;
-        let state = Box::new(Sounding { values, tuning, leaves });
+        let state = Box::new(Sounding {
+            values,
+            tuning,
+            leaves,
+            number: self.states,
+        });
         // What lay there, a state that none took or the values that one replaced, is freed here.
         active.states.write(|slot| *slot = Some(state));
         self.told.ask(Ask::Process);
@@ -819,6 +864,8 @@ struct Audio {
     /// The sample of the host's steady count at which its next block begins where it lets the plugin
     /// sleep for none, if it has such a count.
     due: Option<u64>,
+    /// The number of the state from which its values went on.
+    number: u64,
 }
 
 impl Audio {
@@ -858,6 +905,7 @@ impl Audio {
             processor,
             states,
             leaves,
+            number,
             ..
         } = self;
         states.read(|state| {
@@ -865,6 +913,7 @@ impl Audio {
                 && processor.exchange(&mut state.values, state.tuning.take())
             {
                 core::mem::swap(leaves, &mut state.leaves);
+                *number = state.number;
             }
         });
         let Some(output) = output else {

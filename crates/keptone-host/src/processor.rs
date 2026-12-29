@@ -373,9 +373,9 @@ impl Hands {
         kind
     }
 
-    /// Has a word of the host's change a parameter's value, and the engine take it where it does.
-    fn set(&mut self, parameter: Parameter, word: impl FnOnce(&mut Values) -> bool) {
-        if word(&mut self.values) {
+    /// Has a message change a parameter's value, and the engine take it where it does.
+    fn set(&mut self, parameter: Parameter, message: &Message<'_>) {
+        if self.values.take(message) {
             self.changes = self.changes.wrapping_add(1);
             self.moved(parameter);
         }
@@ -694,13 +694,9 @@ impl Playing<'_> {
                 expression,
                 value,
             } => self.hands.express(notes, expression, value),
-            Message::Set { parameter, value } => {
-                self.hands.set(parameter, |values| values.set(parameter, value));
-            }
-            Message::Normalized { parameter, value, .. } => {
-                self.hands
-                    .set(parameter, |values| values.set_normalized(parameter, value));
-            }
+            Message::Set { parameter, .. }
+            | Message::Normalized { parameter, .. }
+            | Message::Narrowed { parameter, .. } => self.hands.set(parameter, &message),
             Message::Moved {
                 channel,
                 moved,
@@ -1030,6 +1026,7 @@ fn is_value(message: &Message<'_>) -> bool {
     match message {
         Message::Set { parameter, .. }
         | Message::Normalized { parameter, .. }
+        | Message::Narrowed { parameter, .. }
         | Message::Modulate { parameter, .. } => {
             !matches!(parameter, Parameter::Part(_, of) if of.area() == Area::Controller)
         }
@@ -1075,6 +1072,7 @@ fn changes_values_alone(message: &Message<'_>) -> bool {
         Message::Expression { .. }
         | Message::Set { .. }
         | Message::Normalized { .. }
+        | Message::Narrowed { .. }
         | Message::Modulate { .. }
         | Message::Moved { .. }
         | Message::Program { .. }

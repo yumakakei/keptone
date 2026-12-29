@@ -20,6 +20,7 @@ use keptone_model::id::{Area, Kind, ParameterId, PartParameter, SystemParameter}
 use keptone_model::part::Part;
 use keptone_model::settings::{self, SPECS};
 
+use crate::io::narrowed;
 use crate::text;
 
 /// A parameter that a host sees.
@@ -48,8 +49,14 @@ impl Parameter {
         OF_NO_PART.len() + usize::from(parts) * PartParameter::COUNT
     }
 
-    /// The one at a place among those that a host sees of so many parts: those of no part, and
-    /// then each part's in the order of their identifiers.
+    /// Those that a host sees of so many parts: those of no part, and then each part's in the order of
+    /// their identifiers.
+    pub fn all(parts: u16) -> impl Iterator<Item = Self> {
+        let of = |part| PartParameter::all().map(move |parameter| Self::Part(part, parameter));
+        OF_NO_PART.into_iter().chain((0..parts).flat_map(of))
+    }
+
+    /// The one at a place among them.
     #[must_use]
     pub fn at(place: usize, parts: u16) -> Option<Self> {
         let Some(place) = place.checked_sub(OF_NO_PART.len()) else {
@@ -60,6 +67,19 @@ impl Parameter {
             .filter(|&part| part < parts)?;
         let parameter = PartParameter::all().nth(place % PartParameter::COUNT)?;
         Some(Self::Part(part, parameter))
+    }
+
+    /// Its place among those that a host sees ([`Parameter::at`]).
+    #[must_use]
+    pub fn place(self) -> usize {
+        match self {
+            Self::Gain => 0,
+            Self::A4 => 1,
+            Self::MasterTune => 2,
+            Self::Part(part, parameter) => {
+                OF_NO_PART.len() + usize::from(part) * PartParameter::COUNT + parameter.index()
+            }
+        }
     }
 
     /// The one that an identifier names of so many parts.
@@ -166,14 +186,15 @@ impl Parameter {
     }
 
     /// What a value that a host gives changes one to, none where it changes nothing: where it is
-    /// not finite, where it is the one that it has already, and where it is the end of the
-    /// range that the host was shown for one beyond it, which some hosts write back as they
-    /// were given it. Of a parameter that takes whole values alone it is the number's integer
+    /// not finite, or a frequency for A4 that is not above 0, where it is the one that it has already,
+    /// and where it is the end of the range that the host was shown for one beyond it, which some hosts
+    /// write back as they were given it. Of a parameter that takes whole values alone it is the number's integer
     /// part, as CLAP defines a stepped parameter's value, or the next one where the number falls
     /// 2⁻¹⁰ short of it at most, by a host's roundings; and within the range.
     #[must_use]
     pub fn taken(self, value: f64, given: f64) -> Option<f64> {
-        if !given.is_finite() || same(given, self.shown(value)) {
+        let none = !given.is_finite() || (self == Self::A4 && given <= 0.0);
+        if none || same(given, self.shown(value)) {
             return None;
         }
         let given = if self.is_number() {
@@ -223,6 +244,23 @@ impl Parameter {
             return None;
         }
         Some(self.plain(given)).filter(|&given| !same(given, value))
+    }
+
+    /// A value as a format has it whose values are of 32 bits: the nearest to the one that a host is
+    /// shown.
+    #[must_use]
+    pub fn narrowed(self, value: f64) -> f32 {
+        narrowed(self.shown(value))
+    }
+
+    /// What a value of such a format that a host gives changes one to, as [`Parameter::taken`] has it:
+    /// none for the one that the host was given for it.
+    #[must_use]
+    pub fn taken_narrowed(self, value: f64, given: f64) -> Option<f64> {
+        if same(given, f64::from(self.narrowed(value))) {
+            return None;
+        }
+        self.taken(value, given)
     }
 
     /// Its name, which says enough by itself, the part's number before it from the second part

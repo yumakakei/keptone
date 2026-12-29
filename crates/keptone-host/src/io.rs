@@ -168,6 +168,16 @@ pub enum Message<'a> {
         /// Over how many samples a number goes there in the host's own line, where it draws one.
         over: Option<f64>,
     },
+    /// The same as a format has it whose values are of 32 bits ([`Parameter::narrowed`]), which
+    /// lies between two of these inside a line of the host's.
+    Narrowed {
+        /// The parameter.
+        parameter: Parameter,
+        /// The value.
+        value: f64,
+        /// As a normalized one's.
+        over: Option<f64>,
+    },
     /// A position from 0 to 1 of what a message of MIDI's moves, in binary64, where a format has
     /// such messages as changes of parameters.
     Moved {
@@ -222,7 +232,9 @@ impl Message<'_> {
     #[must_use]
     pub fn over(&self) -> Option<f64> {
         match *self {
-            Self::Normalized { parameter, over, .. } => over.filter(|_| parameter.is_number()),
+            Self::Normalized { parameter, over, .. } | Self::Narrowed { parameter, over, .. } => {
+                over.filter(|_| parameter.is_number())
+            }
             Self::Moved { moved, over, .. } => over.filter(|_| moved.glides()),
             _ => None,
         }

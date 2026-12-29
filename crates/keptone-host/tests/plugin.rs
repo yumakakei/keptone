@@ -481,17 +481,15 @@ fn a_value_that_the_main_thread_is_shown_is_not_the_one_that_sounds() {
     // its own, which come back with the next that it changes.
     let plugin = Plugin::new();
     let (level, feedback) = (named("voice.op1.output_level"), named("voice.feedback"));
-    let normalized = |parameter: Parameter, value| parameter.normalized(value);
-    plugin
-        .show(level, normalized(level, 49.5))
-        .expect("no one else calls it");
-    assert_eq!(plugin.value(level), Some(49.5));
-    let half = Message::Normalized {
-        parameter: feedback,
-        value: normalized(feedback, 3.5),
+    let normalized = |parameter: Parameter, value| Message::Normalized {
+        parameter,
+        value: parameter.normalized(value),
         over: Some(7.0),
     };
-    plugin.flush(&&[(0, half)][..]).expect("a flush");
+    let show = |message| plugin.show(&&[(0, message)][..]).expect("no one else calls it");
+    show(normalized(level, 49.5));
+    assert_eq!(plugin.value(level), Some(49.5));
+    plugin.flush(&&[(0, normalized(feedback, 3.5))][..]).expect("a flush");
     assert_eq!(plugin.value(feedback), Some(3.5));
     plugin.activate(RATE).expect("an active plugin");
     let sounding = |plugin: &Plugin| {
@@ -503,7 +501,7 @@ fn a_value_that_the_main_thread_is_shown_is_not_the_one_that_sounds() {
         plugin.value(level)
     };
     assert_eq!(sounding(&plugin), Some(49.5));
-    plugin.show(level, 0.0).expect("no one else calls it");
+    show(set(level, 0.0));
     assert_eq!(plugin.value(level), Some(0.0));
     assert_eq!(
         saved(&plugin).parts()[0].patch.voice.operators[0].output_level.get(),
@@ -512,18 +510,73 @@ fn a_value_that_the_main_thread_is_shown_is_not_the_one_that_sounds() {
     assert_eq!(sounding(&plugin), Some(49.5));
     // What the main thread is shown comes after what the audio thread left before.
     block(&plugin, &[(0, set(feedback, 1.0))], 16);
-    plugin
-        .show(level, normalized(level, 24.75))
-        .expect("no one else calls it");
+    show(normalized(level, 24.75));
     assert_eq!(plugin.value(level), Some(24.75));
     // Its own number that comes back changes nothing, and nor does no number.
     plugin.load(state::write(&furnished(&[])).as_bytes()).expect("a state");
     let value = plugin.value(level).expect("a value");
-    plugin
-        .show(level, normalized(level, value))
-        .expect("no one else calls it");
-    plugin.show(level, f64::NAN).expect("no one else calls it");
+    show(normalized(level, value));
+    show(set(level, f64::NAN));
+    // Several at once, one after another, of 32 bits among them; and none of what sounds.
+    let narrow = |value: f32| Message::Narrowed {
+        parameter: level,
+        value: f64::from(value),
+        over: None,
+    };
+    show(narrow(level.narrowed(value)));
+    show(Message::Program { channel: 0, program: 3 });
     assert_eq!(plugin.value(level), Some(value));
+    let messages = [(0, narrow(12.5)), (9, set(feedback, 2.0)), (3, narrow(0.1))];
+    plugin.show(&&messages[..]).expect("no one else calls it");
+    assert_eq!(
+        [level, feedback].map(|parameter| plugin.value(parameter)),
+        [Some(f64::from(0.1_f32)), Some(2.0)]
+    );
+}
+
+#[test]
+fn a_state_is_seen_before_it_sounds() {
+    // By a function that is called once it has read, and not where it does not read.
+    let plugin = Plugin::new();
+    plugin.activate(RATE).expect("an active plugin");
+    let parameter = named("voice.op1.output_level");
+    let mut state = State::new();
+    if let Parameter::Part(_, of) = parameter {
+        assert!(state.parts_mut()[0].set_value(of, 12.25));
+    }
+    assert!(state.set_setting(number("syx.report_bytes"), Value::Integer(4321)));
+    let mut seen = Vec::new();
+    plugin
+        .load_before(state::write(&state).as_bytes(), |values, number| {
+            seen.push((values.value(parameter), number));
+            // Until then nothing has come to the audio thread, whose values are of the state before.
+            block(&plugin, &[(0, on(60)), (3, set(parameter, 50.0))], 16);
+            seen.extend(plugin.sounding(|values, number| (values.value(parameter), number)));
+        })
+        .expect("a state");
+    assert_eq!(seen, [(Some(12.25), 1), (Some(50.0), 0)]);
+    assert!(plugin.load_before(b"{}", |_, _| unreachable!("no state")).is_err());
+    let read = |plugin: &Plugin| plugin.read(|values, number| (values.value(parameter), number));
+    let sounding = |plugin: &Plugin| plugin.sounding(|values, number| (values.value(parameter), number));
+    assert_eq!(read(&plugin), Some((Some(12.25), 1)));
+    let setting = |name| plugin.setting(name);
+    assert_eq!(
+        ["syx.report_bytes", "syx.none"].map(setting),
+        [Some(Value::Integer(4321)), None]
+    );
+    // The number goes with the values: to the audio thread with its next call, whichever that is, and with
+    // each engine.
+    assert_eq!(sounding(&plugin), Some((Some(50.0), 0)));
+    block(&plugin, &[], 16);
+    assert_eq!(sounding(&plugin), Some((Some(12.25), 1)));
+    plugin.load(state::write(&state).as_bytes()).expect("a state");
+    plugin.flush(&&[][..]).expect("a flush");
+    assert_eq!(sounding(&plugin), Some((Some(12.25), 2)));
+    plugin.deactivate().expect("no one else calls it");
+    assert_eq!((sounding(&plugin), read(&plugin)), (None, Some((Some(12.25), 2))));
+    plugin.load(state::write(&State::new()).as_bytes()).expect("a state");
+    plugin.activate(RATE).expect("an active plugin");
+    assert_eq!(sounding(&plugin), Some((Some(99.0), 3)));
 }
 
 #[test]

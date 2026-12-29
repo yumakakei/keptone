@@ -15,6 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use keptone_host::io::Message;
 use keptone_host::plugin::{Ask, Error, Plugin, Shape};
 use keptone_rt::open;
 
@@ -255,7 +256,14 @@ impl Instance {
     /// for what the plugin says of itself: what sounds changes with a block.
     pub(crate) fn show(&self, target: Target, value: f64) -> Tresult {
         let shown = match target {
-            Target::Own(parameter) => self.plugin.show(parameter, value),
+            Target::Own(parameter) => {
+                let message = Message::Normalized {
+                    parameter,
+                    value,
+                    over: None,
+                };
+                self.plugin.show(&[(0, message)].as_slice())
+            }
             Target::Attention => Some(()),
             _ => open(&self.main).map(|mut main| {
                 main.set.insert(target.id(), value.clamp(0.0, 1.0));

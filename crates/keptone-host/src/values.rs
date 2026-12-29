@@ -27,6 +27,7 @@ use keptone_model::syx::{Instrument, KeptDump, KeptPerformance, KeptSetup, Perfo
 use keptone_model::voice::Name;
 use keptone_sys::memory;
 
+use crate::io::Message;
 use crate::parameters::Parameter;
 use crate::sysex::{Changed, Rules};
 
@@ -212,12 +213,29 @@ impl Values {
         value.is_some_and(|value| self.put(parameter, value))
     }
 
+    /// The same of a value of a format's that has them in 32 bits ([`Parameter::taken_narrowed`]).
+    pub fn set_narrowed(&mut self, parameter: Parameter, given: f64) -> bool {
+        let value = self.value(parameter);
+        let value = value.and_then(|value| parameter.taken_narrowed(value, given));
+        value.is_some_and(|value| self.put(parameter, value))
+    }
+
+    /// Takes the value that a message gives a parameter, and says whether that changed anything: as the
+    /// message's format has values, and none of any other message.
+    pub(crate) fn take(&mut self, message: &Message<'_>) -> bool {
+        match *message {
+            Message::Set { parameter, value } => self.set(parameter, value),
+            Message::Normalized { parameter, value, .. } => self.set_normalized(parameter, value),
+            Message::Narrowed { parameter, value, .. } => self.set_narrowed(parameter, value),
+            _ => false,
+        }
+    }
+
     /// Gives a parameter another value, and says whether it takes it.
     fn put(&mut self, parameter: Parameter, value: f64) -> bool {
         match parameter {
             Parameter::Gain => self.gain = value,
-            Parameter::A4 if value > 0.0 => self.a4_hz = value,
-            Parameter::A4 => return false,
+            Parameter::A4 => self.a4_hz = value,
             Parameter::MasterTune => match MasterTune::new(value) {
                 Some(tune) => self.system.master_tune = tune,
                 None => return false,

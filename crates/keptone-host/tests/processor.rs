@@ -1166,6 +1166,18 @@ fn along(name: &str, value: f64, over: impl Into<Option<f64>>) -> Message<'stati
     }
 }
 
+/// A message whose value is a normalized one, as a format has it whose values are of 32 bits.
+fn narrowed(message: Message<'static>) -> Message<'static> {
+    match message {
+        Message::Normalized { parameter, value, over } => Message::Narrowed {
+            parameter,
+            value: parameter.plain(value),
+            over,
+        },
+        _ => message,
+    }
+}
+
 #[test]
 fn a_host_s_lines_are_the_engine_s() {
     // Of one part's numbers those that go there over as many samples do so together, and those that
@@ -1246,7 +1258,8 @@ fn a_host_s_lines_are_the_engine_s() {
     ];
     let parts = [&one, &two, &three, &wider, &four];
     let expected = engine_along(std::slice::from_ref(&part), &events, &parts, 4000);
-    for block in [1, 7, 480, 4000] {
+    let narrow = messages.map(|(at, message)| (at, narrowed(message)));
+    for (messages, block) in [(messages, 1), (narrow, 7), (messages, 480), (narrow, 4000)] {
         let mut processor = processor(part.clone());
         let (given, said) = render(&mut processor, &messages, 4000, block);
         assert_one(&given, &expected);
