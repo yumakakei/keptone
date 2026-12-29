@@ -8,7 +8,7 @@
 
 [package]
 name = "keptone-auv2"
-description = "Keptone as an Audio Unit: the ABI declared by hand"
+description = "Keptone as an Audio Unit: the ABI declared by hand, the component's functions and the instance behind them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,7 +17,18 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+keptone-engine = { path = "../keptone-engine" }
+keptone-host = { path = "../keptone-host" }
+keptone-math = { path = "../keptone-math" }
+keptone-model = { path = "../keptone-model" }
+keptone-rt = { path = "../keptone-rt" }
 keptone-sys = { path = "../keptone-sys" }
+
+# A program of its own, whose function runs on the main thread: the loop that turns the timers is that
+# thread's on macOS, and the harness gives each test another.
+[[test]]
+name = "timer"
+harness = false
 
 [lints]
 workspace = true

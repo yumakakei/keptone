@@ -6,6 +6,11 @@ version = 4
 name = "keptone-auv2"
 version = "0.1.0"
 dependencies = [
+ "keptone-engine",
+ "keptone-host",
+ "keptone-math",
+ "keptone-model",
+ "keptone-rt",
  "keptone-sys",
 ]
 
