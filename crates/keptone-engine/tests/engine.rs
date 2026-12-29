@@ -2333,6 +2333,30 @@ fn audible(algorithm: u8, feedback: f64) -> Part {
 }
 
 #[test]
+fn a_loop_below_a_silent_carrier_is_not_heard() {
+    // Algorithm 2, whose OP1 is silent and alone hears OP2, some 16 kHz fast: whatever FB OP2 hears
+    // itself by, the output is that of the other stack.
+    let part = |fb: f64| {
+        let mut part = audible(2, fb);
+        let [first, second, ..] = &mut part.patch.voice.operators;
+        first.output_level = value(0.0);
+        (second.output_level, second.coarse) = (value(99.0), value(31.0));
+        part
+    };
+    let events = [(0, on(0, 72, 100.0))];
+    let samples = 2400;
+    let mut engine = prepared(&[], &[part(0.0)]);
+    let [still, _] = render(&mut engine, &events, samples);
+    assert!(still.iter().any(|x| x.abs() > 0.1));
+    // What the roundings of the stack that is heard come to.
+    let bound = between_renders(&[part(0.0)], engine.configuration(), samples);
+    for fb in [4.0, 5.0, 6.0, 7.0] {
+        let [heard, _] = render(&mut prepared(&[], &[part(fb)]), &events, samples);
+        assert_renders(&heard, &still, bound, &format!("FB {fb}"));
+    }
+}
+
+#[test]
 fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
     // Under output.carrier_normalization = count, algorithm 1 at FB 6, whose
     // self-loop is delay-free and keeps no state, two

@@ -524,6 +524,64 @@ fn a_lagging_loop_hears_what_lies_outside_of_it() {
     }
 }
 
+/// A loop that a silent carrier alone hears asks for nothing of the panels, one of which so holds more of
+/// its steps than are kept at once. It goes on through them all the same, and what the other carriers
+/// give is what they give without it.
+#[test]
+fn a_loop_that_nobody_hears_leaves_the_others_as_they_are() {
+    // On algorithm 2 the first operator hears the second, which hears itself, and the third is a carrier.
+    let (plan, _, taker) = plan_of(1);
+    let run = |heard: f64, lagged: f64| {
+        let mut sines = [[0.0; 3]; 6];
+        sines[0] = [0.4, 0.01, heard];
+        sines[taker] = [0.1, 0.7, 2.0];
+        sines[2] = [0.2, 0.05, 1.0];
+        let mut feedings = [Feeding::NONE; 6];
+        feedings[taker].lagged = Series::still(lagged);
+        let stretch = Stretch {
+            half: 8.0,
+            signals: &steady(&sines),
+            feedings: &feedings,
+            lag: 1.5,
+        };
+        let mut loops = Loops::new(6).expect("room");
+        loops.set(taker, 0.3);
+        let mut room = Nodes::new(6, 240.0).expect("room");
+        let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+        let (mut sum, mut whole, mut panels) = (0.0, 0.0, 0);
+        plan.over(
+            &stretch,
+            (0.0, &one),
+            (&mut loops, &mut hint),
+            &mut room,
+            &mut left,
+            |(start, length), values| {
+                assert!((start - whole).abs() <= 16.0 * U, "{start} after {whole}");
+                let weights = parts(values.len())[2];
+                sum += length
+                    * weights
+                        .iter()
+                        .zip(values)
+                        .map(|(weight, value)| weight * value)
+                        .sum::<f64>();
+                (whole, panels) = (start + length, panels + 1);
+            },
+        );
+        assert_eq!(whole, 16.0);
+        (sum, loops.lagged(taker), u64::MAX - left - panels)
+    };
+    let (alone, ..) = run(0.0, 0.0);
+    // A sine's own integral over 16 samples.
+    let exact = (cos2pi(0.2) - cos2pi(0.2 + 0.05 * 16.0)) / (TAU * 0.05);
+    assert!((alone - exact).abs() <= 64.0 * U, "{alone} for {exact}");
+    let (given, unheard, steps) = run(0.0, 0.5);
+    assert!(steps > 100, "{steps} steps");
+    assert!((given - alone).abs() <= 64.0 * U, "{given} for {alone}");
+    let (_, heard, _) = run(1.0, 0.5);
+    let [unheard, heard] = [unheard, heard].map(|lagged| lagged.expect("a loop that is known"));
+    assert!((unheard - heard).abs() <= 1e-12, "{unheard} for {heard}");
+}
+
 /// A lag shorter than a sample, whose loop is run in steps of its own time: a stretch of 4
 /// samples with a lag of 0.4 leaves its loop where one of 16 with a lag of 1.6 leaves it, whose
 /// operators turn four times as slowly, a case like those of the references.

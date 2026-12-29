@@ -413,6 +413,9 @@ struct Round {
 pub struct Flow {
     /// The steps, in their order.
     steps: Vec<Step>,
+    /// Where the last of them ends, in samples from the stretch's start, whether or not it has been let
+    /// go of; none before the first.
+    reached: Option<f64>,
     /// What they keep, every operator's at each step, after those of the steps let go of.
     kept: Vec<Kept>,
     /// How many steps let go of lie before them there.
@@ -446,6 +449,7 @@ impl Flow {
     pub fn new(operators: usize) -> Option<Self> {
         Some(Self {
             steps: empty(STEPS)?,
+            reached: None,
             kept: filled(operators.checked_mul(STEPS)?, Kept::NONE)?,
             gone: 0,
             taken: filled(operators, false)?,
@@ -517,7 +521,7 @@ impl Flow {
             }
         }
         self.steps.clear();
-        self.gone = 0;
+        (self.gone, self.reached) = (0, None);
         let count = self.lagged.len().min(lagged.len()).min(given.len());
         self.lagged[..count].copy_from_slice(&lagged[..count]);
         self.given[..count].copy_from_slice(&given[..count]);
@@ -546,8 +550,8 @@ impl Flow {
     }
 
     /// Where its steps end, in samples from the stretch's start, none before the first.
-    pub(super) fn reached(&self) -> Option<f64> {
-        self.steps.last().map(|step| step.end)
+    pub(super) const fn reached(&self) -> Option<f64> {
+        self.reached
     }
 
     /// Whether it holds as many steps as it has room for.
@@ -565,7 +569,7 @@ impl Flow {
     /// Takes a step from the last one's end, up to the stretch's end at most, and gives how long
     /// it would have been: 0, and no step, where binary64 does not hold what it works out.
     pub(super) fn step(&mut self, stretch: &Stretch<'_>) -> f64 {
-        let (start, whole) = (self.reached().unwrap_or(0.0), 2.0 * stretch.half);
+        let (start, whole) = (self.reached.unwrap_or(0.0), 2.0 * stretch.half);
         self.expand(stretch, start);
         // Beyond some stretches' lengths it says no more.
         let length = (self.furthest() * self.unit).at_most(4.0 * whole);
@@ -596,6 +600,7 @@ impl Flow {
             end,
             halves: 2.0 / length,
         });
+        self.reached = Some(end);
         length
     }
 
