@@ -145,7 +145,7 @@ impl Kernel {
     /// and a cut; none where the memory cannot be had.
     fn designed(end: f64, cut: f64) -> Option<(f64, Vec<f64>)> {
         let last = whole(end)?;
-        let reach = last.checked_add(PAST)?.checked_next_multiple_of(LANES)?;
+        let reach = reach_of(last)?;
         let mut kernel = room::empty(last.checked_add(1)?)?;
         kernel.push(Pair::of(2.0 * cut));
         let whole_window = bessel(Pair::of(0.25 * WINDOW * WINDOW));
@@ -193,6 +193,13 @@ impl Kernel {
     #[must_use]
     pub fn reach(&self) -> usize {
         self.taps.len() / 2
+    }
+
+    /// The same for a kernel of a half length of so many host samples that is not made; none where no
+    /// count holds it.
+    #[must_use]
+    pub fn reach_at(half: f64) -> Option<usize> {
+        reach_of(whole(4.0 * half)?)
     }
 
     /// ℓ, its half length in host samples.
@@ -271,6 +278,12 @@ fn sides(values: &[f64]) -> (&[[f64; LANES]], &[[f64; LANES]]) {
 /// The sum of the magnitudes of values.
 fn magnitude(values: &[f64]) -> f64 {
     values.iter().map(|value| value.abs()).sum()
+}
+
+/// How many steps the taps of a kernel reach whose window ends after so many: as many as the filter that
+/// undoes the spreading adds, up to a count that fills the vectors.
+fn reach_of(last: usize) -> Option<usize> {
+    last.checked_add(PAST)?.checked_next_multiple_of(LANES)
 }
 
 /// The whole part of a number from 0 on as a count, none where a count does not hold it.

@@ -88,7 +88,12 @@ impl Grid {
     /// gives the 16 outputs from there on, the last of them the kernel's reach before the last
     /// point that is whole.
     pub(super) fn latency(&self) -> usize {
-        SAMPLES + self.kernel.reach() / POINTS
+        Self::latency_of(self.kernel.reach())
+    }
+
+    /// The same for a kernel of a reach.
+    pub(super) const fn latency_of(reach: usize) -> usize {
+        SAMPLES + reach / POINTS
     }
 
     /// The kernel.

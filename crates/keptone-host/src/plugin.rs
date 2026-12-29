@@ -331,7 +331,7 @@ impl Plugin {
     }
 
     /// The same at a host's rate, for a host that asks before it activates the plugin: as an
-    /// activation would have it, and 0 where it would be refused.
+    /// activation has it that there is memory for, and 0 where the settings or the rate are refused.
     #[must_use]
     pub fn latency_at(&self, host_rate: f64) -> Option<u64> {
         let main = open(&self.main)?;
@@ -339,11 +339,7 @@ impl Plugin {
             return Some(active.latency);
         }
         let configuration = Configuration::new(main.state.settings(), host_rate);
-        Some(
-            configuration
-                .and_then(|configuration| Engine::latency_of(&configuration))
-                .unwrap_or(0),
-        )
+        Some(configuration.map_or(0, |configuration| Engine::latency_of(&configuration)))
     }
 
     /// The name of what a program change on a channel selects, by its number across MIDI 2.0's

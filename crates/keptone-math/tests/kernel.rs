@@ -298,6 +298,7 @@ fn an_output_is_the_taps_times_the_grid() {
         let kernel = Kernel::new(half).expect("a kernel");
         let taps = kernel.taps();
         assert_eq!(taps.len(), 2 * kernel.reach() + 1);
+        assert_eq!(Kernel::reach_at(kernel.half()), Some(kernel.reach()));
         assert!(
             taps.iter()
                 .zip(taps.iter().rev())
