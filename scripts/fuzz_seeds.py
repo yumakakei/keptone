@@ -37,8 +37,8 @@ docs/MATH.md §17 alone: the state that Keptone starts in, a state of random val
 voices, and a state of one part (state_seeds). fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number
 and the message's three, or eight a packet of MIDI 2.0's, after four that say how the decoder starts (midi_seeds).
 fuzz/seeds/plugin/ holds what a host calls of the CLAP plugin, a byte for each call and what it needs after it
-(plugin_seeds), and fuzz/seeds/vst3/ what one calls of the VST3 plugin (vst3_seeds). The script writes the same bytes
-every time.
+(plugin_seeds), fuzz/seeds/vst3/ what one calls of the VST3 plugin (vst3_seeds), and fuzz/seeds/auv2/ what one calls of
+the Audio Unit (auv2_seeds). The script writes the same bytes every time.
 """
 
 import sys
@@ -218,6 +218,7 @@ def main() -> int:
     arranged = [performance, performance_edit, system, edit, tx802_universal(14, b"LM  8952PM", *packed)]
     write(SEEDS / "plugin", plugin_seeds(voice, arranged))
     write(SEEDS / "vst3", vst3_seeds(voice, arranged))
+    write(SEEDS / "auv2", auv2_seeds(voice, arranged))
     return 0
 
 
@@ -899,6 +900,101 @@ def vst3_seeds(voice: bytes, arranged: list[bytes]) -> dict[str, bytes]:
         "notes.bin": bytes((3, 1, 0, 3)) + played,
         "curves.bin": bytes((1, 1, 0, 1)) + moved,
         "zone.bin": bytes((1, 1, 8, 1)) + moved,
+        "dumps.bin": bytes((2, 0, 0, 0)) + dumps,
+        "states.bin": bytes((0, 2, 6, 4)) + states,
+        "values.bin": bytes((1, 1, 0, 0)) + values,
+        "performances.bin": bytes((2, 2, 0xE0, 1)) + performed,
+    }
+
+
+def auv2_seeds(voice: bytes, arranged: list[bytes]) -> dict[str, bytes]:
+    """The seeds of the auv2 target, the calls of a host of Audio Units in the form in which the property that it checks
+    reads them (`drive` in crates/keptone-auv2/tests/properties/mod.rs): four bytes of settings, and then a byte for
+    each call, a render's with its count of what the host says before it in the low three bits, and what the call needs.
+    One plays notes by MIDI's messages, by packets and by the interface's own functions; one moves parameters by values
+    and along lines that go through several renders; one sends a voice's dump and requests for it; one saves, loads,
+    prepares and asks between the renders; one gives values that a host may give by mistake, and loads states whose
+    numbers lie beyond their scales; and one sends the dumps of a performance of the DX1's, of the DX7II's, of its
+    system set-up, of the TX802's and of its memory's, changes of them, a program that selects one, and requests for
+    them all."""
+
+    def render(frames: int, *said: bytes, kind: int = 0) -> bytes:
+        return bytes((kind | len(said), frames)) + b"".join(said)
+
+    def midi(at: int, *message: int) -> bytes:
+        return bytes((0, at, *message, *(0,) * (3 - len(message))))
+
+    def packets(at: int, *words: int) -> bytes:
+        given = b"".join(word.to_bytes(4, "big") for word in words)
+        return bytes((3, at)) + len(given).to_bytes(2, "little") + given
+
+    def sysex(message: bytes) -> bytes:
+        return bytes((4, 0)) + len(message).to_bytes(2, "little") + message
+
+    def step(at: int, place: int, value: int) -> bytes:
+        return bytes((5, at)) + place.to_bytes(2, "little") + bytes((value,))
+
+    def line(start: int, frames: int, place: int, first: int, last: int) -> bytes:
+        return bytes((6, 0)) + place.to_bytes(2, "little") + bytes((start % 256, frames, first, last))
+
+    def on(at: int, pitch: int, velocity: int = 190, group: int = 0) -> bytes:
+        return bytes((8, at, group, pitch, velocity))
+
+    def off(at: int, name: int, group: int = 0) -> bytes:
+        return bytes((9, at, group, name))
+
+    def value(place: int, given: int, at: int = 0) -> bytes:
+        return bytes((0xC0 | at,)) + place.to_bytes(2, "little") + bytes((given,))
+
+    def put(place: int, given: int) -> bytes:
+        return bytes((0xE0,)) + place.to_bytes(2, "little") + bytes((given,))
+
+    again, reset, prepare, look, load = (bytes((call,)) for call in range(0xD1, 0xD6))
+    # The gain, OP6's level and the algorithm of the part that is on, and OP6's level of the one that is off.
+    gain, level, algorithm, other = 0, 3 + 16, 3 + 134, 3 + 242 + 16
+    played = render(200, midi(0, 0x90, 60, 100), midi(50, 0x90, 67, 90), midi(120, 0xB0, 1, 99), midi(150, 0xE0, 0, 90))
+    played += render(200, on(10, 116), on(90, 121, 100), off(150, 1), midi(180, 0x80, 60, 0), kind=0x80)
+    played += render(250, packets(9, 0x20904050, 0x40904800, 0xC0000000, 0x40B00100, 0x80000000), off(99, 2))
+    played += render(250) * 4 + render(9, on(0, 100), kind=0x18) + bytes((0xD0, 0)) + midi(3, 0x90, 72, 70)
+    played += render(99, midi(0, 0xB0, 64, 127), midi(20, 0x80, 72, 0)) + reset + render(20)
+    moved = render(200, midi(0, 0x90, 60, 100), line(20, 250, level, 118, 60), step(99, algorithm, 90))
+    moved += value(gain, 90) + render(100, line(-180 % 256, 250, level, 118, 60), step(50, other, 190))
+    moved += value(level, 150, 1) + value(level, 160) + value(algorithm, 45) + render(1)
+    moved += render(250, midi(30, 0xB0, 7, 64), midi(60, 0xB0, 5, 30), line(5, 1, gain, 90, 40), midi(9, 0xC0, 3))
+    moved += render(0, line(0, 9, level, 160, 40)) + render(99, line(0, 9, level, 160, 40), line(9, 90, level, 40, 200))
+    asked = bytes((0xF0, 0x43, 0x20, 0x00, 0xF7))
+    dumps = render(64, midi(0, 0x90, 57, 99), sysex(voice), sysex(asked)) + render(100) + render(98)
+    wide = [0x30010000 | len(asked[1:-1]) << 16 | asked[1] << 8 | asked[2], asked[3] << 24]
+    dumps += render(98, sysex(bytes((0xF0, 0x43, 0x10, 0x01, 0x06, 0x05, 0xF7))), packets(5, *wide)) + render(64) * 2
+    states = look + bytes((9, 1)) + render(80, midi(0, 0x90, 72, 90)) + again + render(80) + prepare + bytes((2,))
+    states += render(30, midi(5, 0x90, 36, 90)) + load + bytes((2, 0)) + b"{}" + look + bytes((240, 0))
+    states += value(level, 90) + prepare + bytes((7,)) + render(40) + bytes((0xD6, 14, 0, 0, 0, 1, 0, 0))
+    values = b"".join(
+        value(place, step, at)
+        for at, place in enumerate((gain, level, algorithm, other, 1, 2))
+        for step in (90, 0, 247, *range(248, 255))
+    )
+    values += again + render(60, line(0, 50, level, 248, 90), line(0, 50, gain, 90, 249), on(0, 248), on(0, 90, 249))
+    for given in (247, 0, 251, 252, 248):
+        values += put(level, given) + look + level.to_bytes(2, "little")
+    values += put(level, 160) + put(gain, 251) + render(99, midi(0, 0x90, 60, 90)) + render(98) + again
+    dx1, dx7ii, system, tx802, memory = arranged
+    # A key shift of the side A's, a split point of the DX7II's, its first receive channel and a voice of the TX802's.
+    of = [change(0, 0x04, 29, 30), change(3, 0x19, 7, 60), change(3, 0x19, 66, 2)]
+    of.append(bytes((0xF0, 0x43, 0x10, 0x1A, 16, 0, 5, 0xF7)))
+    performed = render(64, midi(0, 0x90, 57, 99), sysex(dx1), sysex(of[0]), midi(21, 0x91, 64, 99), sysex(dx7ii))
+    performed += render(64, sysex(of[1]), sysex(system), sysex(of[2]), midi(20, 0x90, 72, 99), sysex(tx802))
+    performed += render(64, midi(30, 0xC0, 1), sysex(of[3]), sysex(memory), midi(31, 0x90, 48, 99))
+    names = (b"8973PE", b"8973PM", b"8973S ", b"8952PE", b"8952PM", b"8952S ")
+    formats = [b"\x01", b"\x02", *(b"\x7eLM  " + name for name in names)]
+    asks = [sysex(request(0, *asked_for)) for asked_for in formats]
+    # Few enough at once for the room that there is for them on their way to the main thread.
+    for some in (asks[:4], asks[4:]):
+        performed += render(20, *some) + render(70)
+    performed += again + render(60, midi(0, 0x90, 60, 99))
+    return {
+        "notes.bin": bytes((3, 1, 0, 3)) + played,
+        "lines.bin": bytes((1, 1, 0, 1)) + moved,
         "dumps.bin": bytes((2, 0, 0, 0)) + dumps,
         "states.bin": bytes((0, 2, 6, 4)) + states,
         "values.bin": bytes((1, 1, 0, 0)) + values,

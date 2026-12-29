@@ -28,7 +28,8 @@ use keptone_model::id::Kind;
 use keptone_model::settings::{self, Value};
 use keptone_model::state;
 use keptone_vst3::abi;
-use properties::{assert_sound, channels};
+use properties::assert_sound;
+use properties::bytes::channels;
 use simulator::{Curve, Event, Format, Host, Terms, clumsily, curve};
 
 /// The area of the identifiers of what is MIDI's, and that by which the plugin asks for the main thread.
@@ -183,7 +184,7 @@ fn sessions(first: u64) {
                 assert!(host.activate(random.pick(&[44_100.0, 48_000.0, 96_000.0])), "{label}");
                 active = true;
                 let (current, _) = state::read(&host.save(4096, usize::MAX).expect("a state"), 64).expect("a state");
-                host.channels = channels(&current);
+                host.channels = usize::from(channels(&current));
             }
             match random.below(30) {
                 0 => {

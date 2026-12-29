@@ -38,7 +38,7 @@ on:
         description: How long to fuzz each target
         type: choice
         default: '30'
-        options: ['1', '5', '10', '30', '45']
+        options: ['1', '5', '10', '30']
 
 permissions:
   contents: read
@@ -57,7 +57,7 @@ jobs:
   fuzz:
     name: fuzz (ubuntu-26.04)
     runs-on: ubuntu-26.04
-    # Room for six targets of the longest choice, with the replays, merges and
+    # Room for nine targets of the longest choice, with the replays, merges and
     # setup, within the six hours that a hosted runner allows a job.
     timeout-minutes: 350
     env:

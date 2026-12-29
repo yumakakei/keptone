@@ -15,10 +15,10 @@
 # that it is up to date.
 #
 # A target is one of the parsers of keptone-model, one of the decoders of
-# keptone-host, or the plugin of keptone-clap or of keptone-vst3 as a host calls
-# it, given what libFuzzer makes up, and held to the property of it that its
-# crate's mutation tests check (tests/properties/ of each). The lints are the
-# workspace's.
+# keptone-host, or the plugin of keptone-auv2, of keptone-clap or of keptone-vst3
+# as a host calls it, given what libFuzzer makes up, and held to the property of
+# it that its crate's mutation tests check (tests/properties/ of each). The lints
+# are the workspace's.
 
 [package]
 name = "keptone-fuzz"
@@ -36,12 +36,21 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
+keptone-auv2 = { path = "../../crates/keptone-auv2" }
 keptone-clap = { path = "../../crates/keptone-clap" }
 keptone-engine = { path = "../../crates/keptone-engine" }
 keptone-host = { path = "../../crates/keptone-host" }
 keptone-model = { path = "../../crates/keptone-model" }
+keptone-sys = { path = "../../crates/keptone-sys" }
 keptone-vst3 = { path = "../../crates/keptone-vst3" }
 libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "auv2"
+path = "fuzz_targets/auv2.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "json"

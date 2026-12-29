@@ -54,6 +54,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "keptone-auv2"
+version = "0.1.0"
+dependencies = [
+ "keptone-engine",
+ "keptone-host",
+ "keptone-math",
+ "keptone-model",
+ "keptone-rt",
+ "keptone-sys",
+]
+
+[[package]]
 name = "keptone-clap"
 version = "0.1.0"
 dependencies = [
@@ -75,10 +87,12 @@ dependencies = [
 name = "keptone-fuzz"
 version = "0.1.0"
 dependencies = [
+ "keptone-auv2",
  "keptone-clap",
  "keptone-engine",
  "keptone-host",
  "keptone-model",
+ "keptone-sys",
  "keptone-vst3",
  "libfuzzer-sys",
 ]

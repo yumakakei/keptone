@@ -16,11 +16,13 @@
 
 use core::cell::Cell;
 
+use bytes::{Bytes, channels};
 use keptone_host::parameters::Parameter;
-use keptone_model::settings::{self, Value};
-use keptone_model::state::{self, State};
-use keptone_model::system::{Block as Voices, ProgramSelect};
+use keptone_model::state;
 use keptone_vst3::abi;
+
+#[path = "../../../keptone-clap/tests/bytes/mod.rs"]
+pub mod bytes;
 
 use crate::simulator::{ANY, Block, Curve, Event, Format, Host, Terms};
 
@@ -72,58 +74,7 @@ pub fn assert_sound(block: &Block, label: &str) {
     }
 }
 
-/// An input's bytes, 0 after the last.
-struct Bytes<'a>(&'a [u8]);
-
 impl Bytes<'_> {
-    fn byte(&mut self) -> u8 {
-        let Some((&byte, rest)) = self.0.split_first() else {
-            return 0;
-        };
-        self.0 = rest;
-        byte
-    }
-
-    fn array<const N: usize>(&mut self) -> [u8; N] {
-        [(); N].map(|()| self.byte())
-    }
-
-    /// So many, as far as there are.
-    fn take(&mut self, count: usize) -> &[u8] {
-        let (taken, rest) = self.0.split_at(count.min(self.0.len()));
-        self.0 = rest;
-        taken
-    }
-
-    /// A normalized number in the steps of a byte and some beyond its ends; one that a host may give by
-    /// mistake, which is none, one without end, the largest there are, the least or a 0 from below; or
-    /// any at all.
-    fn number(&mut self) -> f64 {
-        match self.byte() {
-            248 => f64::NAN,
-            249 => f64::INFINITY,
-            250 => f64::NEG_INFINITY,
-            251 => f64::MAX,
-            252 => f64::MIN,
-            253 => f64::from_bits(1),
-            254 => -0.0,
-            255 => f64::from_bits(u64::from_le_bytes(self.array())),
-            step => (f64::from(step) - 40.0) / 160.0,
-        }
-    }
-
-    /// The same in 32 bits.
-    #[expect(clippy::cast_possible_truncation, reason = "the nearest of 32 bits")]
-    #[expect(clippy::as_conversions, reason = "no other conversion rounds a binary64 to 32 bits")]
-    fn small(&mut self) -> f32 {
-        self.number() as f32
-    }
-
-    /// A number that names something, −1 for any.
-    fn name(&mut self) -> i8 {
-        i8::from_le_bytes(self.array())
-    }
-
     /// A sample of a block of so many, or one just about it.
     fn sample(&mut self, samples: u8) -> i32 {
         i32::from(self.byte()) % (i32::from(samples) + 3) - 1
@@ -143,7 +94,9 @@ impl Bytes<'_> {
     fn curve(&mut self, samples: u8) -> Curve {
         let id = self.parameter();
         let count = self.byte();
-        let mut points: Vec<(i32, f64)> = (0..count % 6).map(|_| (self.sample(samples), self.number())).collect();
+        let mut points: Vec<(i32, f64)> = (0..count % 6)
+            .map(|_| (self.sample(samples), self.number(0.0, 1.0)))
+            .collect();
         if count < 0xf0 {
             points.sort_by_key(|&(at, _)| at);
         }
@@ -159,22 +112,19 @@ impl Bytes<'_> {
         match kind % 8 {
             0 | 1 => {
                 let place = place(self);
-                Event::tuned(sample, id, place, self.small(), 100.0 * self.small())
+                Event::tuned(sample, id, place, self.small(0.0, 1.0), 100.0 * self.small(0.0, 1.0))
             }
             2 => Event::off(sample, id, place(self)),
             3 => {
                 let place = place(self);
-                Event::pressure(sample, id, place, self.small())
+                Event::pressure(sample, id, place, self.small(0.0, 1.0))
             }
             4 => {
                 let types = [0, 1, 2, 3, 4, 5, 6, 100_000, 100_001, 202_001, 202_002, 202_003];
                 let type_id = types[usize::from(self.byte()) % types.len()];
-                Event::expression(sample, type_id, id, self.number())
+                Event::expression(sample, type_id, id, self.number(0.0, 1.0))
             }
-            5 | 6 => {
-                let count = usize::from(u16::from_le_bytes(self.array()));
-                Event::sysex(sample, self.take(count))
-            }
+            5 | 6 => Event::sysex(sample, self.counted()),
             // What says nothing to Keptone, or nothing at all.
             _ => {
                 let mut other = Event::off(sample, id, [0, 60]);
@@ -182,46 +132,6 @@ impl Bytes<'_> {
                 other
             }
         }
-    }
-
-    /// A state of settings that make an engine small enough to prepare and to render at once.
-    fn state(&mut self) -> State {
-        let [voices, parts, flags, notes] = self.array();
-        let mut state = State::new();
-        let on = |bit: u8| u64::from(flags >> bit & 1);
-        let choice = |bit: u8| Value::Choice(flags >> bit & 1);
-        for (name, value) in [
-            ("voice.count", Value::Integer(1 + u64::from(voices % 4))),
-            ("part.count", Value::Integer(1 + u64::from(parts % 3))),
-            ("output.kernel_s", Value::Number(if on(0) == 1 { 0.002 } else { 0.005 })),
-            ("output.channels", choice(1)),
-            ("lfo.scope", choice(2)),
-            ("midi.mpe_lower", Value::Integer(5 * on(3))),
-            ("syx.accept_bad_checksum", Value::Switch(on(4) == 0)),
-            ("syx.report_bytes", Value::Integer(300 * on(5))),
-            ("expression.notes", Value::Integer(u64::from(notes % 5))),
-            ("voice.max_panels", Value::Integer(16)),
-        ] {
-            let number = settings::number_of(name).expect("a setting");
-            assert!(state.set_setting(number, value), "{name}");
-        }
-        if on(6) == 1 {
-            state.system.program_select = ProgramSelect::Performance;
-        }
-        if on(7) == 1 {
-            state.system.receive_block = Voices::SECOND;
-        }
-        state
-    }
-}
-
-/// The channels of the output that a state's settings ask for.
-pub fn channels(state: &State) -> usize {
-    let number = settings::number_of("output.channels").expect("a setting");
-    if state.settings().get(number) == Some(Value::Choice(1)) {
-        1
-    } else {
-        2
     }
 }
 
@@ -270,7 +180,7 @@ pub fn drive(input: &[u8]) {
     host.take(&state::write(&state));
     let mut active = host.activate(48_000.0);
     assert!(active);
-    host.channels = channels(&state);
+    host.channels = usize::from(channels(&state));
     let (mut spent, mut foreign) = (0, false);
     while !bytes.0.is_empty() && spent < MOST {
         let call = bytes.byte();
@@ -322,7 +232,7 @@ pub fn drive(input: &[u8]) {
                 active = host.activate(rate);
                 assert!(active);
                 let saved = host.save(1 << 16, usize::MAX).expect("a state");
-                host.channels = channels(&state::read(&saved, 64).expect("a state").0);
+                host.channels = usize::from(channels(&state::read(&saved, 64).expect("a state").0));
             }
             0xd4 => look(&host, u16::from_le_bytes(bytes.array())),
             0xd5 => {
@@ -330,7 +240,7 @@ pub fn drive(input: &[u8]) {
                 foreign |= host.load(bytes.take(count), 1 << 16, usize::MAX, abi::OK);
             }
             0xd6..=0xdf => {
-                let (id, given) = (bytes.parameter(), bytes.number());
+                let (id, given) = (bytes.parameter(), bytes.number(0.0, 1.0));
                 let shown = host.show(id, given);
                 assert!(shown == abi::OK || shown == abi::INVALID_ARGUMENT);
                 assert!((0.0..=1.0).contains(&host.value(id)));
@@ -339,7 +249,7 @@ pub fn drive(input: &[u8]) {
                 let saved = host.save(1 << 16, usize::MAX).expect("a state");
                 let (mut state, _) = state::read(&saved, 64).expect("a state");
                 let place = usize::from(u16::from_le_bytes(bytes.array()));
-                let number = 200.0 * bytes.number();
+                let number = 200.0 * bytes.number(0.0, 1.0);
                 if let Some(Parameter::Part(part, parameter)) = Parameter::at(place, 2)
                     && let Some(part) = state.parts_mut().get_mut(usize::from(part))
                 {

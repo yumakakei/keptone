@@ -16,12 +16,15 @@
 
 use core::sync::atomic::AtomicI64;
 
+use bytes::{Bytes, channels};
 use keptone_clap::abi;
 use keptone_host::parameters::Parameter;
 use keptone_model::id::ParameterId;
-use keptone_model::settings::{self, Value};
+use keptone_model::settings::Value;
 use keptone_model::state::{self, State};
-use keptone_model::system::{Block, ProgramSelect};
+
+#[path = "../bytes/mod.rs"]
+pub mod bytes;
 
 use crate::simulator::{Block as Rendered, Event, Format, Role, Simulator, header};
 
@@ -57,51 +60,7 @@ pub fn assert_sound(block: &Rendered, label: &str) {
     assert!(times.is_sorted(), "{label}: {times:?}");
 }
 
-/// An input's bytes, 0 after the last.
-struct Bytes<'a>(&'a [u8]);
-
 impl Bytes<'_> {
-    fn byte(&mut self) -> u8 {
-        let Some((&byte, rest)) = self.0.split_first() else {
-            return 0;
-        };
-        self.0 = rest;
-        byte
-    }
-
-    fn array<const N: usize>(&mut self) -> [u8; N] {
-        [(); N].map(|()| self.byte())
-    }
-
-    /// So many, as far as there are.
-    fn take(&mut self, count: usize) -> &[u8] {
-        let (taken, rest) = self.0.split_at(count.min(self.0.len()));
-        self.0 = rest;
-        taken
-    }
-
-    /// A number of a range and half as much again beyond it, in the steps of a byte; one that a host
-    /// may give by mistake, which is none, one without end, the largest there are, the least or a 0
-    /// from below; or any at all.
-    fn number(&mut self, least: f64, most: f64) -> f64 {
-        match self.byte() {
-            248 => f64::NAN,
-            249 => f64::INFINITY,
-            250 => f64::NEG_INFINITY,
-            251 => f64::MAX,
-            252 => f64::MIN,
-            253 => f64::from_bits(1),
-            254 => -0.0,
-            255 => f64::from_bits(u64::from_le_bytes(self.array())),
-            step => least + (most - least) * (f64::from(step) - 40.0) / 160.0,
-        }
-    }
-
-    /// A number that names something, −1 for any.
-    fn name(&mut self) -> i8 {
-        i8::from_le_bytes(self.array())
-    }
-
     /// A parameter's identifier, by its place among those of two parts, or any at all.
     fn parameter(&mut self) -> (u32, (f64, f64)) {
         let place = usize::from(u16::from_le_bytes(self.array()));
@@ -155,10 +114,7 @@ impl Bytes<'_> {
                 Event::modulation(time, id, notes, self.number(least - most, most - least))
             }
             6 => Event::midi(time, self.array()),
-            7 => {
-                let count = usize::from(u16::from_le_bytes(self.array()));
-                Event::sysex(time, self.take(count))
-            }
+            7 => Event::sysex(time, self.counted()),
             // Of a channel's message or a system-exclusive one's most often, which have two words.
             9 => {
                 let [one, other] = [self.array(), self.array()].map(u32::from_be_bytes);
@@ -178,46 +134,6 @@ impl Bytes<'_> {
         let mut events: Vec<Event> = (0..count).map(|_| self.event(samples)).collect();
         events.sort_by_key(|event| event.header().time);
         events
-    }
-
-    /// A state of settings that make an engine small enough to prepare and to render at once.
-    fn state(&mut self) -> State {
-        let [voices, parts, flags, notes] = self.array();
-        let mut state = State::new();
-        let on = |bit: u8| u64::from(flags >> bit & 1);
-        let choice = |bit: u8| Value::Choice(flags >> bit & 1);
-        for (name, value) in [
-            ("voice.count", Value::Integer(1 + u64::from(voices % 4))),
-            ("part.count", Value::Integer(1 + u64::from(parts % 3))),
-            ("output.kernel_s", Value::Number(if on(0) == 1 { 0.002 } else { 0.005 })),
-            ("output.channels", choice(1)),
-            ("lfo.scope", choice(2)),
-            ("midi.mpe_lower", Value::Integer(5 * on(3))),
-            ("syx.accept_bad_checksum", Value::Switch(on(4) == 0)),
-            ("syx.report_bytes", Value::Integer(300 * on(5))),
-            ("expression.notes", Value::Integer(u64::from(notes % 5))),
-            ("voice.max_panels", Value::Integer(16)),
-        ] {
-            let number = settings::number_of(name).expect("a setting");
-            assert!(state.set_setting(number, value), "{name}");
-        }
-        if on(6) == 1 {
-            state.system.program_select = ProgramSelect::Performance;
-        }
-        if on(7) == 1 {
-            state.system.receive_block = Block::SECOND;
-        }
-        state
-    }
-}
-
-/// The channels of the output that a state's settings ask for.
-fn channels(state: &State) -> u32 {
-    let number = settings::number_of("output.channels").expect("a setting");
-    if state.settings().get(number) == Some(Value::Choice(1)) {
-        1
-    } else {
-        2
     }
 }
 
@@ -299,7 +215,7 @@ pub fn drive(input: &[u8]) {
     assert!(host.load(state::write(&state).as_bytes(), 1 << 16, usize::MAX));
     let mut active = host.activate(48_000.0);
     assert!(active);
-    host.channels = channels(&state);
+    host.channels = u32::from(channels(&state));
     let (mut spent, mut foreign) = (0, false);
     while !bytes.0.is_empty() && spent < MOST {
         let call = bytes.byte();
@@ -344,7 +260,7 @@ pub fn drive(input: &[u8]) {
                 active = host.activate(rate);
                 assert!(active);
                 let saved = host.save(1 << 16, usize::MAX).expect("a state");
-                host.channels = channels(&state::read(&saved, 64).expect("a state").0);
+                host.channels = u32::from(channels(&state::read(&saved, 64).expect("a state").0));
             }
             0xd4 => {
                 look(&host, u16::from_le_bytes(bytes.array()));

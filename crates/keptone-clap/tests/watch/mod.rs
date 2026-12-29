@@ -89,7 +89,8 @@ fn watch(call: &str) {
     if CLUMSY.get() && cfg!(keptone_rtsan) {
         return;
     }
-    if WATCHED.replace(false) {
+    // One that panics allocates as it says why, and the process ends with that by itself.
+    if !std::thread::panicking() && WATCHED.replace(false) {
         let trace = Backtrace::force_capture();
         eprintln!("the audio thread {call}:\n{trace}");
         std::process::abort();
