@@ -9,7 +9,7 @@
 #
 #   ci/plugins.sh [<clap-validator> [<pluginval>]]
 #
-# Builds Keptone's plugins as a user has them, in the release profile, and puts
+# Builds Keptone's plugins as a user has them, in the dist profile, and puts
 # each into the form in which hosts look for it on this system, in
 # target/plugins/ (docs/DESIGN.md §7, §13.2). The CLAP plugin is Keptone.clap:
 # the shared library itself on Linux and on Windows, and on macOS a bundle that
@@ -35,7 +35,7 @@ mkdir -p "$out"
 # Builds a crate as a shared library, which it is here alone: whatever else builds
 # it, a test, a sanitizer's or a fuzzer's build, links it as any other.
 build() {  # crate
-  cargo rustc --release --locked -p "$1" --lib --crate-type cdylib
+  cargo rustc --profile dist --locked -p "$1" --lib --crate-type cdylib
 }
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
@@ -122,16 +122,16 @@ case "$system" in
   Linux)
     library=$vst3/Contents/$(uname -m)-linux/Keptone.so
     mkdir -p "$(dirname "$library")"
-    cp target/release/libkeptone_clap.so "$clap"
-    cp target/release/libkeptone_vst3.so "$library"
+    cp target/dist/libkeptone_clap.so "$clap"
+    cp target/dist/libkeptone_vst3.so "$library"
     exports "$clap" clap_entry
     exports "$library" GetPluginFactory ModuleEntry ModuleExit
     ;;
   Darwin)
-    bundle target/release/libkeptone_clap.dylib "$clap" jp.yumakakei.keptone.clap
-    bundle target/release/libkeptone_vst3.dylib "$vst3" jp.yumakakei.keptone.vst3
+    bundle target/dist/libkeptone_clap.dylib "$clap" jp.yumakakei.keptone.clap
+    bundle target/dist/libkeptone_vst3.dylib "$vst3" jp.yumakakei.keptone.vst3
     build keptone-auv2
-    bundle target/release/libkeptone_auv2.dylib "$component" jp.yumakakei.keptone.component "$(component_keys)"
+    bundle target/dist/libkeptone_auv2.dylib "$component" jp.yumakakei.keptone.component "$(component_keys)"
     exports "$clap/Contents/MacOS/Keptone" clap_entry
     exports "$vst3/Contents/MacOS/Keptone" GetPluginFactory bundleEntry bundleExit
     exports "$component/Contents/MacOS/Keptone" KeptoneFactory
@@ -139,8 +139,8 @@ case "$system" in
   MINGW* | MSYS*)
     library=$vst3/Contents/x86_64-win/Keptone.vst3
     mkdir -p "$(dirname "$library")"
-    cp target/release/keptone_clap.dll "$clap"
-    cp target/release/keptone_vst3.dll "$library"
+    cp target/dist/keptone_clap.dll "$clap"
+    cp target/dist/keptone_vst3.dll "$library"
     exports "$clap" clap_entry
     exports "$library" GetPluginFactory InitDll ExitDll
     ;;

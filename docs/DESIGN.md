@@ -453,7 +453,7 @@ The audio thread: a format's `process` and everything it calls; and of an Audio 
 
 - Arithmetic is binary64, so it cannot overflow.
 - Indexing uses `get` with explicit fallbacks, or iterators.
-- `debug_assert!` documents invariants. Release builds do not unwind: `panic = "abort"` in the release profile, so a bug shows as a crash, never as unwinding through C frames.
+- `debug_assert!` documents invariants. Release builds do not unwind: `panic = "abort"` in the release profile and in that of the plugins (§13.1), so a bug shows as a crash, never as unwinding through C frames.
 
 ### 9.4 Subnormals
 
@@ -651,6 +651,7 @@ As kiral and JPEG-Unround:
 - `rustfmt` with 120 columns.
 - LLD on every system: `lld-link` on Windows; Clang as the linker driver with `-fuse-ld=lld` elsewhere.
 - LLVM pinned in `ci/setup.sh` (LLVM 23.1.x as in kiral, checked by SHA-256).
+- The plugins are built in a profile of their own, `dist`, the release's with the code of all crates compiled as one (`lto = "fat"`, `codegen-units = 1`): voices of moderate depth then take a sixteenth less of a processor, and the build half a minute more. The tests take the release's, since each of some ninety test programs would take that half a minute.
 - C23 with Clang, extensions off, for the project's C, which only its tests compile: the oracle of CORE-MATH and the layout tests (§7). The project has no C++ of its own.
 - Every signal and every coefficient is computed in Rust, which never contracts floating-point operations on its own: its FMAs are those of explicit `mul_add`s and of the assembly kernels (§10). The tests' oracle compiles CORE-MATH's files with contraction off (`-ffp-contract=off`), one of the two settings that its README allows.
 
@@ -660,7 +661,7 @@ GitHub Actions, plain git checkout, no third-party actions:
 
 1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in the dev profile, which checks arithmetic for overflow and holds the debug assertions at the first level of optimization, and in the release's, at every level the runner has, with the headers of CLAP and of VST 3 that `ci/clap.sh` and `ci/vst3.sh` fetch for them and, on macOS, those of the Audio Unit in the system's SDK, and in the release's the note of every conformance patch at four rates against its render at twice each (MATH §16.1), and the zipper noise of every destination against its baselines in `bench/baselines.toml` (MATH §16.2).
 2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**: SDE runs on a machine of one's own.
-3. **plugins** (`ci/plugins.sh`): each format's plugin built and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 one with pluginval at strictness 10 (M6a), and the AUv2 one with that and with auval (M6b). The Audio Unit is spared one of pluginval's tests, "Discrete parameter state restoration", whose outcome its host leaves to chance: whenever JUCE, by which pluginval hosts Audio Units, has set a state, it tells itself of every parameter's value, hears of them later, on another thread and as they were when it told, and takes one that comes late for the parameter's in the place of the one that it has read since. The tests of `keptone-auv2` ask the same of every parameter, on every system.
+3. **plugins** (`ci/plugins.sh`): each format's plugin built in the `dist` profile (§13.1) and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 one with pluginval at strictness 10 (M6a), and the AUv2 one with that and with auval (M6b). The Audio Unit is spared one of pluginval's tests, "Discrete parameter state restoration", whose outcome its host leaves to chance: whenever JUCE, by which pluginval hosts Audio Units, has set a state, it tells itself of every parameter's value, hears of them later, on another thread and as they were when it told, and takes one that comes late for the parameter's in the place of the one that it has read since. The tests of `keptone-auv2` ask the same of every parameter, on every system.
 4. **sanitizers** (`ci/sanitizers.sh`), by the pinned nightly toolchain, on Ubuntu:
    - RTSan on a host simulator that drives a plugin's `process` through its ABI with random events;
    - ASan and TSan on the same simulator, which calls the plugin from the threads that a host uses;

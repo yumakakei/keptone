@@ -60,3 +60,10 @@ opt-level = 1
 
 [profile.release]
 panic = "abort"
+
+# What a user has: every crate's code compiled as one, by which voices of moderate depth take a sixteenth less of a
+# processor than by the release profile, and the build some half a minute more.
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+lto = "fat"
