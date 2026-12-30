@@ -266,14 +266,14 @@ fn once<T>(before: Option<&T>) -> Result<(), String> {
 }
 
 /// An argument as text, which every option's value but a file's is.
-fn text(argument: &OsString) -> Result<&str, String> {
+pub(crate) fn text(argument: &OsString) -> Result<&str, String> {
     argument
         .to_str()
         .ok_or_else(|| format!("{} is not text", argument.to_string_lossy()))
 }
 
 /// An option's whole number within a range.
-fn number(name: &str, text: &str, range: core::ops::RangeInclusive<usize>) -> Result<usize, String> {
+pub(crate) fn number(name: &str, text: &str, range: core::ops::RangeInclusive<usize>) -> Result<usize, String> {
     decimal(text)
         .and_then(|value| usize::try_from(value).ok())
         .filter(|value| range.contains(value))
@@ -281,7 +281,7 @@ fn number(name: &str, text: &str, range: core::ops::RangeInclusive<usize>) -> Re
 }
 
 /// An option's finite binary64 that a test takes.
-fn real(name: &str, text: &str, takes: impl Fn(f64) -> bool) -> Result<f64, String> {
+pub(crate) fn real(name: &str, text: &str, takes: impl Fn(f64) -> bool) -> Result<f64, String> {
     text.parse::<f64>()
         .ok()
         .filter(|value| value.is_finite() && takes(*value))
@@ -474,8 +474,18 @@ pub(crate) fn whole(count: f64) -> u64 {
     count as u64
 }
 
+/// A count of samples as binary64.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a count that memory holds is far below 2⁵³"
+)]
+pub(crate) const fn real_of(count: usize) -> f64 {
+    count as f64
+}
+
 /// The first sample at or after so many seconds at a rate.
-fn sample_at(seconds: f64, rate: f64) -> u64 {
+pub(crate) fn sample_at(seconds: f64, rate: f64) -> u64 {
     whole((seconds * rate).ceil())
 }
 
@@ -531,7 +541,14 @@ fn tuning_of(settings: &Settings, files: &state::Tuning, a4_hz: f64) -> Tuning {
 }
 
 /// What gives the engine the tuning in which a note plays (docs/MATH.md §2.1).
-struct Tuned(Tuning);
+pub(crate) struct Tuned(Tuning);
+
+impl Tuned {
+    /// That of settings, a state's Scala files with them, A4 at `a4_hz` hertz.
+    pub(crate) fn of(settings: &Settings, files: &state::Tuning, a4_hz: f64) -> Self {
+        Self(tuning_of(settings, files, a4_hz))
+    }
+}
 
 impl Player for Tuned {
     fn tuning(&mut self) -> Option<&mut Tuning> {
@@ -539,8 +556,33 @@ impl Player for Tuned {
     }
 }
 
-/// The frames of [`frames`], as many as a WAV file holds where `wav`.
-fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, Error> {
+/// What a patch's file and the options give the engine.
+#[derive(Debug, Clone)]
+pub(crate) struct Given {
+    /// The settings.
+    pub(crate) settings: Settings,
+    /// The parts.
+    pub(crate) parts: Vec<Part>,
+    /// A state's Scala files.
+    pub(crate) files: state::Tuning,
+    /// What reading the patch found, each as text.
+    pub(crate) findings: Vec<String>,
+}
+
+impl Given {
+    /// A part by itself under the settings of the options.
+    pub(crate) fn of(part: Part, options: &Options) -> Result<Self, Error> {
+        Ok(Self {
+            settings: configured(Settings::new(), &options.settings)?,
+            parts: vec![part],
+            files: state::Tuning::default(),
+            findings: Vec::new(),
+        })
+    }
+}
+
+/// What a patch's file gives the engine, as the options have it read.
+pub(crate) fn given(source: Source<'_>, options: &Options) -> Result<Given, Error> {
     let defaults = configured(Settings::new(), &options.settings)?;
     let (settings, parts, files, findings) = match source {
         Source::Syx(bytes) => {
@@ -558,8 +600,24 @@ fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, 
             (settings, state.parts().to_vec(), state.tuning, findings)
         }
     };
+    Ok(Given {
+        settings,
+        parts,
+        files,
+        findings,
+    })
+}
+
+/// The frames of [`frames`], as many as a WAV file holds where `wav`.
+fn rendered(source: Source<'_>, options: &Options, wav: bool) -> Result<Frames, Error> {
+    let Given {
+        settings,
+        parts,
+        files,
+        findings,
+    } = given(source, options)?;
     let mut engine = Engine::new(&settings, options.rate, &parts).map_err(Error::Refused)?;
-    let mut player = Tuned(tuning_of(&settings, &files, engine.configuration().a4_hz));
+    let mut player = Tuned::of(&settings, &files, engine.configuration().a4_hz);
     let stereo = engine.configuration().channels == Channels::Stereo;
     let channels: u16 = if stereo { 2 } else { 1 };
     // The output's frames from its sample of the latency, the first that the

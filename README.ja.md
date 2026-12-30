@@ -67,6 +67,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - [docs/UI.md](docs/UI.md)：エディター．[docs/mockups/](docs/mockups/README.md) にモックアップが，[assets/themes/](assets/themes/) に 3 つの組み込みテーマがあります．
 - [docs/REFERENCES.md](docs/REFERENCES.md)：出典．文書とコードは，[LEVIEN-EG] のようなキーで引用します．
 - [docs/VERIFICATION.md](docs/VERIFICATION.md)：暫定的に採用した値の一覧です．それぞれ，その値を使うマイルストーンを完了する前に，独立した出典と照合します．
+- [docs/LOAD.md](docs/LOAD.md)：プロセッサーのコアを発音にどれだけ使うかを，アルゴリズムと変調の深さごとに示した表です．
 - [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)：Keptone が依存するもの，その理由，ライセンス，バージョン．
 
 ## ビルドとテスト

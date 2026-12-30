@@ -78,7 +78,7 @@ crates/
   keptone-render/     scene renderers: cpu (reference), d3d11, metal, vulkan (§8.2)
   keptone-ui/         editor: state, layout, widgets, graph editor, text shaping (docs/UI.md)
   keptone-sys/        operating-system calls declared by hand (time, memory, thread hints, dlopen for MTS-ESP)
-  keptone-tools/      CLI: render, reference, compare, syx inspect/convert, bench, replay
+  keptone-tools/      CLI: render, rates, bench; to come: syx inspect/convert, replay
 conformance/        the patches that the tests render at every rate (MATH §16)
 fuzz/
   libfuzzer/        cargo-fuzz crate (nightly; outside the workspace)
@@ -87,7 +87,8 @@ bench/baselines.toml
 scripts/            Python (ruff-checked): mpmath references, fuzz seeds, conformance patches
 ci/                 setup.sh  submodule.sh  clap.sh  vst3.sh  mutos-math.sh  rust.sh  targets.sh  emulated.sh  python.sh  plugins.sh  fuzz.sh  sanitizers.sh
 thirdparty/         git submodules, pinned commits, and CORE-MATH's files (§12)
-docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  DEPENDENCIES.md
+docs/               DESIGN.md  MATH.md  UI.md  REFERENCES.md  VERIFICATION.md  STATE-FORMAT.md  LOAD.md
+                    DEPENDENCIES.md
   math/             MATH.md's sections, a file each
   mockups/          editor mockups (HTML, PNG) and their README
 assets/themes/      the built-in themes (*.keptone-theme), embedded in keptone-ui
@@ -477,7 +478,7 @@ The sine of many values at once has its kernels already, those of mutos-math for
 kiral and ADLplug-Next keep assembly in `.S` files assembled by Clang through a preprocessor header that papers over ELF, Mach-O and COFF. Rust now offers a better tool for that job: **naked functions** (`#[unsafe(naked)]` with `naked_asm!`, stable since Rust 1.88) [RUST-ASM]. The compiler turns a naked function into global assembly and emits the symbol, section, visibility and mangling right for each object format. So:
 
 - **Kernels:** naked functions, one Rust file per architecture and instruction level, for example `keptone-kernels/src/x86_64/avx2.rs` or `aarch64/neon.rs`. Each is declared `extern "sysv64"` on x86-64 on every system, as kiral's kernels are, so one ABI holds on Linux, macOS and Windows; and `extern "C"` on AArch64. AArch64 kernels never touch `x18`, the platform register on Apple and Windows. The architecture is still isolated by file: `#[cfg(target_arch)]` appears only on `mod` declarations, never inside a function. This removes `build.rs`, the external `clang`/`llvm-ar`/`llvm-nm` steps and the `common.h` macros. Where an instruction needs the assembler's permission (AArch64 extensions), the kernel states it with `.arch_extension` inside the template, not with `#[target_feature]` on the naked function. If indirect-branch tracking is ever enabled for x86-64 builds, kernels begin with `endbr64`; the constant that writes it lives in one place, as kiral's `KIRAL_BRANCH_TARGET` does.
-- **`asm!` inside ordinary functions:** only for small things the compiler cannot express. Example: reading the timestamp counter in `keptone-tools bench`. It is **never** used to change MXCSR/FPCR outside a block that restores them, because that is undefined behaviour in Rust [RUST-SETCSR].
+- **`asm!` inside ordinary functions:** only for small things the compiler cannot express, of which there is none so far. It is **never** used to change MXCSR/FPCR outside a block that restores them, because that is undefined behaviour in Rust [RUST-SETCSR].
 - **Intrinsics (`core::arch`)** are not used. That keeps the project's earlier line: the portable form leaves optimisation to the compiler, and the hand-written form says exactly what runs.
 - **`.S` files** remain allowed where a naked function cannot do the job (none is known). They would follow kiral's `build.rs` pattern.
 
@@ -615,6 +616,12 @@ A performance of an instrument of the family becomes parts (§6.4), and its syst
 
 - The rest of a set-up is kept. The protect comes by its parameter change alone since the DX7s and the TX802 leave it out of their dumps [DX7S-MANUAL] [TX802-SYSEX], and since a file that holds a set-up would otherwise close the memories to the next. The DX7II's table of 64 program changes is that of those it sends; the TX802's tables of control and program changes, and its switches of what it receives on which channel, wait for M9b.
 - **A request** for a performance or a system set-up is answered with what the parts and Keptone's set-up give back, and a request for the performances of a memory with those of Keptone's from the first place on, as many as the format has: an initial one where the place holds none of the format's instrument, which is reported. The initial system set-up is the DX7II's own [DX7II-MANUAL]; the TX802's, which no document gives, has every message received on the channels of its performance, its tables at what they name themselves and the performances' table off.
+
+### 11.8 What voices cost
+
+`keptone-tools bench` tells the share of real time that voices take on the processor at hand, on one thread. The patch, the velocity, the channel, the settings, the rate and the blocks are given as `keptone-tools render` takes them (§11.5). It holds `--voices N` notes, 16 by default, from the first sample on, each two keys above the one before from `--note K` on, 40 by default, and from the first again after the highest, `voice.count` being raised to as many. `--seconds S` of them, 1 by default, are rendered `--rounds N` times, 5 by default, each block timed by itself, and of its times the least counts, so that what else the machine does in a round is not taken for the engine's. Printed are how many voices sound at the end, the sum of the blocks' times over the time that they last, and the largest share that one block takes of its own time, since a host has to have each block in time.
+
+`--table`, in the place of a file, times VOICE INIT by each of the 32 algorithms at six depths of modulation, and by two of them with faster modulators: the table of [LOAD.md](LOAD.md), which says what it means and on which processor it was made. How fast a machine is decides no test.
 
 ## 12. Dependencies
 

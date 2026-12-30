@@ -70,6 +70,7 @@ Milestones M0 to M6b of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are don
 - [docs/UI.md](docs/UI.md): the editor. [docs/mockups/](docs/mockups/README.md) shows it, and [assets/themes/](assets/themes/) holds its three built-in themes.
 - [docs/REFERENCES.md](docs/REFERENCES.md): the sources, which the documents and the code cite by key, such as [LEVIEN-EG].
 - [docs/VERIFICATION.md](docs/VERIFICATION.md): the values taken provisionally, each to be checked against an independent source before the milestone that uses it closes.
+- [docs/LOAD.md](docs/LOAD.md): how much of a processor's core voices take, by algorithm and by depth of modulation.
 - [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md): what Keptone depends on, why, under which license, and at which version.
 
 ## Building and testing
