@@ -74,21 +74,32 @@ $`\hat{A}_\infty`$ and $`\hat{B}_\infty`$ the largest $`\lvert\hat{A}_j\rvert`$ 
 
 ### 12.8 The rules of a panel
 
-A panel is an interval inside which a function is analytic. Its integral over the panel is taken from its values at $`n`$ Gauss–Legendre nodes $`x_j`$, moved to $`[0, 1]`$, with their weights $`w_j`$, for $`n = 8, 16, \ldots, 64`$ (`keptone-math::panel`),
+A panel is an interval inside which a function is analytic. Its integral over the panel is taken from its values at $`n`$ nodes $`x_j`$ on $`[0, 1]`$ with weights $`w_j`$ (`keptone-math::panel`),
 
 ```math
-\int_0^1 f\,\mathrm{d}x \approx \sum_j w_j f(x_j),
+\int_0^1 f\,\mathrm{d}x \approx \sum_j w_j f(x_j).
 ```
 
-which is exact for polynomials of degree $`2n - 1`$ at most. The weights are the binary64 nearest to their values, and each node is the sum of two, the nearest to it and the nearest to the rest (`scripts/panel_rule.py`): on a panel of 16 samples a node's rounding alone would move it by up to $`8u`$ of a sample, and an integral by as much times its integrand's slope.
-
-What the rule leaves out of another function follows from how large it is off the real line. Let $`\lvert f\rvert \le M`$ inside the ellipse with foci at 0 and 1 whose semiaxes sum to $`\rho/2`$, $`\rho \gt 1`$: it reaches $`(\rho + 1/\rho)/4`$ from 1/2 along the real line and $`(\rho - 1/\rho)/4`$ across it. Then $`f`$'s Chebyshev coefficients on the panel are at most $`2M\rho^{-k}`$ in size [TREFETHEN-GAUSS (4.7)], and the rule takes $`T_k`$ exactly for $`k \lt 2n`$ and for odd $`k`$, and errs by at most $`2 + 2/(k^2 - 1)`$ of the others on $`[-1, 1]`$ [TREFETHEN-GAUSS (5.6)]. So the integral over the panel errs by at most
+- **Up to 56 nodes**, $`n = 8, 16, \ldots, 56`$, they are Gauss–Legendre's: $`x_j = (1 + t_j)/2`$ with the roots $`t_j`$ of the Legendre polynomial $`P_n`$, and with the weights by which polynomials of degree $`2n - 1`$ at most are integrated exactly.
+- **From 64 on**, $`n = 64, 72, 80, 96, 112, 128`$, a polynomial takes them inwards [HALE-TREFETHEN (4.3)]: $`x_j = (1 + g(t_j))/2`$, each weight times $`g'(t_j)`$, with arcsin's series up to $`t^9`$ scaled to give 1 at 1,
 
 ```math
-\left(2 + \frac{2}{4n^2 - 1}\right)\frac{M\rho^{-2n}}{1 - \rho^{-2}}.
+g(t) = \frac{40320\,t + 6720\,t^3 + 3024\,t^5 + 1800\,t^7 + 1225\,t^9}{53089}.
 ```
 
-Any $`\rho`$ gives a bound. A larger ellipse makes the power smaller and $`M`$ larger.
+  Gauss–Legendre's nodes crowd toward a panel's ends and lie $`\pi/2`$ times as far apart in its middle as even ones would, where a wave needs them as much as anywhere; moved, they lie no more than 1.2 times as far apart.
+
+The weights are the binary64 nearest to their values, and each node is the sum of two, the nearest to it and the nearest to the rest (`scripts/panel_rule.py`): on a panel of 16 samples a node's rounding alone would move it by up to $`8u`$ of a sample, and an integral by as much times its integrand's slope.
+
+What a rule leaves out of another function follows from how large it is off the real line. Let $`\lvert f\rvert \le M`$ inside the ellipse with foci at 0 and 1 whose semiaxes sum to $`\rho/2`$, $`\rho \gt 1`$: it reaches $`(\rho + 1/\rho)/4`$ from 1/2 along the real line and $`(\rho - 1/\rho)/4`$ across it. Then $`f`$'s Chebyshev coefficients on the panel are at most $`2M\rho^{-k}`$ in size [TREFETHEN-GAUSS (4.7)], and Gauss–Legendre's rule takes $`T_k`$ exactly for $`k \lt 2n`$ and for odd $`k`$, and errs by at most $`2 + 2/(k^2 - 1)`$ of the others on $`[-1, 1]`$ [TREFETHEN-GAUSS (5.6)]. So the integral over the panel errs by at most
+
+```math
+\varepsilon M,\qquad \varepsilon = \gamma\left(2 + \frac{2}{4n^2 - 1}\right)\frac{\rho^{-2n}}{1 - \rho^{-2}},
+```
+
+$`\gamma = 1`$. A rule whose nodes $`g`$ moves is Gauss–Legendre's for $`f((1 + g(t))/2)\,g'(t)`$ [HALE-TREFETHEN (Theorem 2.2)]. So the same holds of it with the ρ of an ellipse and with $`M`$ the size of $`f`$ on what $`g`$ makes of that ellipse, $`\gamma`$ being the largest that $`\lvert g'\rvert`$ is there. What $`g`$ makes of the ellipse $`53089/40320 = 1.317`$ times as high as $`h`$ lies within $`h`$ of the real line and within $`1/2 + 3.6h^2`$ of the panel's middle along it, for the heights $`h`$ that are taken, 0.11, 0.14 and 0.18 of the panel's length, and $`\gamma \le 2.56`$: the script checks it at points of the ellipses as close to one another as $`g`$'s slope asks for. Of a function that grows fast off the real line, as a deeply modulated wave does, a region so low so tells as much as an ellipse 1.3 times as high.
+
+Any region gives a bound. A higher one makes the power of ρ smaller and $`M`$ larger. Of a sine by itself the rule of 128 nodes leaves out less than $`2^{-53}`$ up to 69 turns on a panel, by these bounds, and as many nodes that stay would up to 60.
 
 ### 12.9 The output's kernel
 

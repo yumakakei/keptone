@@ -14,6 +14,7 @@
 
 use core::f64::consts::{LN_2, LOG2_E, TAU};
 
+use crate::panel::Eight;
 use crate::{MinMax, exp2, exp2m1, log2, sin_cos2pi};
 
 /// The highest power that a series keeps.
@@ -63,6 +64,19 @@ const WHOLE: [f64; ORDER + 1] = {
     }
     numbers
 };
+
+/// Σ cₖsᵏ at eight places by Horner's rule, the terms from the constant up.
+#[inline]
+#[must_use]
+pub fn horner(terms: &[f64], s: &Eight) -> Eight {
+    let Some((&last, terms)) = terms.split_last() else {
+        return [0.0; 8];
+    };
+    let from_the_last = terms.iter().rev();
+    from_the_last.fold([last; 8], |sums, &term| {
+        core::array::from_fn(|i| sums[i].mul_add(s[i], term))
+    })
+}
 
 /// A function of s on [−1, 1]: Σ cₖsᵏ up to s²⁴ and what it differs from that by, no more than a
 /// bound anywhere there. A bound that is not finite says nothing of the function.
@@ -156,18 +170,6 @@ impl Series {
     #[must_use]
     pub fn at(&self, s: f64) -> f64 {
         self.terms().iter().rev().fold(0.0, |sum, term| sum.mul_add(s, *term))
-    }
-
-    /// Σ cₖsᵏ at each of a panel's nodes, given by their s.
-    #[must_use]
-    pub fn at_nodes<const N: usize>(&self, s: &[f64; N]) -> [f64; N] {
-        let mut values = [0.0_f64; N];
-        for term in self.terms().iter().rev() {
-            for (value, s) in values.iter_mut().zip(s) {
-                *value = value.mul_add(*s, *term);
-            }
-        }
-        values
     }
 
     /// Σ|cₖ|Rᵏ and the rest: no smaller than the function on the disc of a radius R ≤ 1 about 0,

@@ -18,6 +18,7 @@
 
 use std::f64::consts::LOG2_E;
 
+use keptone_math::panel::Eight;
 use keptone_math::room::filled;
 use keptone_math::series::Series;
 use keptone_math::{MinMax, exp2};
@@ -30,7 +31,7 @@ use crate::eg::envelope::{Arrived, Going, Stage};
 use crate::eg::{END, PER_HALVING};
 use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::flow::Waiting;
-use crate::graph::evaluation::panels::{Edge, Feeding, Hint, Loops, Nodes, Signal, Stretch, Turns};
+use crate::graph::evaluation::panels::{Edge, Feeding, Hint, Loops, Nodes, Panel, Signal, Stretch, Turns};
 use crate::level::FULL_SCALE;
 use crate::numbers::{Slopes, operator as of, voice as own};
 use crate::peg::PitchEnvelope;
@@ -1144,7 +1145,7 @@ impl Course<'_> {
         (start, until): (f64, f64),
         context: &Context<'_>,
         (desk, left): (&mut Desk, &mut u64),
-        give: impl FnMut((f64, f64), &[f64]),
+        give: impl FnMut(&Panel, &[Eight]),
     ) -> Option<f64> {
         let under = match desk.under {
             Some(under) => under,

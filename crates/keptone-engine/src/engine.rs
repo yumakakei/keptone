@@ -34,6 +34,7 @@
 //! awake and the output has given all that it held is passed over at once.
 
 use keptone_math::kernel::Kernel;
+use keptone_math::panel::Eight;
 use keptone_math::room;
 use keptone_model::dx7ii::Index;
 use keptone_model::part;
@@ -45,6 +46,7 @@ use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusa
 use crate::control;
 use crate::graph::evaluation::copied;
 use crate::graph::evaluation::flow::abreast::{SIDE, Steps};
+use crate::graph::evaluation::panels::Panel;
 use crate::lfo::{Clock, Lfo};
 use crate::numbers::{self, Paths};
 use crate::pitch::transposed_key;
@@ -780,7 +782,7 @@ impl Slot {
         (desk, grid): (&mut Desk, &mut Grid),
     ) -> bool {
         let context = self.kept.context(context);
-        let give = |panel: (f64, f64), values: &[f64]| grid.add(panel, values);
+        let give = |panel: &Panel, values: &[Eight]| grid.add(panel, values);
         let (place, left) = (&mut self.now, &mut self.left);
         let there = self.voice.go_on(quantum, (place, until), &context, (desk, left), give);
         if there {

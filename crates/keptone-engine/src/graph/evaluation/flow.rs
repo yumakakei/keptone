@@ -20,11 +20,14 @@
 
 pub mod abreast;
 
-use keptone_math::MinMax;
-use keptone_math::panel::{Rule, Values};
-use keptone_math::room::{empty, filled};
-use keptone_math::series::ORDER;
+use core::hint::select_unpredictable;
 
+use keptone_math::MinMax;
+use keptone_math::panel::{Eight, Rule};
+use keptone_math::room::{empty, filled};
+use keptone_math::series::{ORDER, horner};
+
+use super::bound::{HUGE, Reach, Tried, each, larger, within};
 use super::panels::Stretch;
 use super::{Plan, Run, Stage};
 use crate::binary64::count_f64;
@@ -61,44 +64,10 @@ const WHOLE: Terms = {
     numbers
 };
 
-/// How far off the real line a step tells how large its outputs are, in its lengths. Its terms, 2⁻⁵⁶
+/// How far from its start a step tells how large its outputs are, in its lengths. Its terms, 2⁻⁵⁶
 /// at a step's length, are as large as the gain at 5.04 times that, where the series no longer
-/// converges; up to four times they tell what the function is.
-const HEIGHT: f64 = 4.0;
-
-/// The size from which on something off the real line is as good as not bounded, 2¹⁰⁰⁰.
-const LARGEST: f64 = f64::from_bits((1023 + 1000) << 52);
-
-/// The places of a part of a step above which its outputs are looked at.
-const PLACES: [f64; 4] = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
-
-/// How much larger than at the largest of its [`PLACES`] an output may be between them. Its terms
-/// fall as those of a wave of 1.95 radians a step do, a third of which lies between two of them, and
-/// such a wave is no larger there than 1/cos(1.95/6) = 1.055 times what it is at the nearer one.
-const MORE: f64 = 1.06;
-
-/// How large the imaginary part of Σ aₙzⁿ is at places so high off the real line, and how large the sum
-/// itself, at the most.
-#[inline]
-fn off_the_line(terms: &Terms, places: &[f64; PLACES.len()], height: f64) -> (f64, f64) {
-    // The value at x + iy is b₀ − xb₁ + iyb₁ with bₙ = aₙ + 2xbₙ₊₁ − (x² + y²)bₙ₊₂.
-    let twice = places.map(|x| 2.0 * x);
-    let squares = places.map(|x| -x.mul_add(x, height * height));
-    let (mut now, mut last) = ([0.0_f64; PLACES.len()], [0.0_f64; PLACES.len()]);
-    for term in terms.iter().rev() {
-        let next = core::array::from_fn(|i| twice[i].mul_add(now[i], squares[i].mul_add(last[i], *term)));
-        (last, now) = (now, next);
-    }
-    let (mut across, mut whole) = (0.0_f64, 0.0_f64);
-    for ((now, last), place) in now.iter().zip(&last).zip(places) {
-        let (real, imaginary) = (last.mul_add(-place, *now), height * last);
-        // What binary64 does not hold is as good as not bounded.
-        let size = real.mul_add(real, imaginary * imaginary).sqrt();
-        whole = whole.at_least(if size < LARGEST { size } else { LARGEST });
-        across = across.at_least(if size < LARGEST { imaginary.abs() } else { LARGEST });
-    }
-    (across, whole)
-}
+/// converges; up to so many times they tell what the function is.
+pub(super) const FURTHEST: f64 = 4.3;
 
 /// A step of a flow.
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +78,8 @@ struct Step {
     end: f64,
     /// How long its series would have let it go, in samples.
     length: f64,
+    /// How fast an output that others take changes at its start, the fastest one, a sample.
+    slope: f64,
 }
 
 /// An operator of the flow.
@@ -326,15 +297,18 @@ impl Flow {
             self.gone = 0;
         }
         let first = (self.gone + self.steps.len()) * count;
+        let mut slope = 0.0;
         for k in self.links.iter().map(|link| link.operator) {
             if self.taken[k] {
                 self.kept[first + k] = output(k);
+                slope = larger(self.kept[first + k][1].abs() / self.unit, slope);
             }
         }
         self.steps.push(Step {
             start: self.reached,
             end,
             length,
+            slope,
         });
         self.reached = end;
         self.left = self.left.saturating_sub(1);
@@ -346,42 +320,32 @@ impl Flow {
 
     /// A flowing operator's output at a rule's nodes of a panel that starts at a place in the
     /// stretch and is so long, all of it within the steps kept.
-    pub(super) fn at_nodes<const N: usize>(
-        &self,
-        Rule { nodes, rests, .. }: &Rule<N>,
-        k: usize,
-        (start, length): (f64, f64),
-        out: &mut Values,
-    ) {
-        let mut from = 0;
-        for (step, terms) in self.steps.iter().zip(self.of(k)) {
-            if from == N {
-                break;
-            }
-            // Each node from the step's start, so that it rounds as the step is long.
-            let before = start - step.start;
-            let within = |node: &f64| length.mul_add(*node, start) <= step.end;
-            let to = from + nodes[from..].partition_point(within);
-            // Four nodes side by side, of which the step takes its own.
-            for first in (from - from % 4..to).step_by(4) {
-                let places: [f64; 4] = core::array::from_fn(|i| {
-                    length.mul_add(nodes[first + i], length.mul_add(rests[first + i], before)) / self.unit
-                });
-                let mut values = [0.0_f64; 4];
-                for term in terms.iter().rev() {
-                    for (value, place) in values.iter_mut().zip(&places) {
-                        *value = value.mul_add(*place, *term);
-                    }
+    ///
+    /// Eight nodes at a time, by the terms of each step that any of them lies on: each keeps what the last step
+    /// that starts before it gives, on whose end a node may lie by a rounding on either side.
+    pub(super) fn at_nodes(&self, rule: &Rule, k: usize, (start, length): (f64, f64), out: &mut [Eight]) {
+        // A power of 2.
+        let units = 1.0 / self.unit;
+        let mut steps = self
+            .steps
+            .iter()
+            .zip(self.of(k))
+            .filter(|(step, _)| step.end > start)
+            .peekable();
+        for ((out, nodes), rests) in out.iter_mut().zip(rule.nodes).zip(rule.rests) {
+            *out = [0.0; 8];
+            while let Some((step, terms)) = steps.peek() {
+                // Each node from the step's start, so that it rounds as the step is long.
+                let before = start - step.start;
+                let places = each(|i| units * length.mul_add(nodes[i], length.mul_add(rests[i], before)));
+                let values = horner(*terms, &places);
+                *out = each(|i| select_unpredictable(places[i] >= 0.0, values[i], out[i]));
+                if places[7] <= units * (step.end - step.start) {
+                    break;
                 }
-                for (i, value) in values.iter().enumerate() {
-                    if (from..to).contains(&(first + i)) {
-                        out[first + i] = *value;
-                    }
-                }
+                steps.next();
             }
-            from = to;
         }
-        out[from..].fill(0.0);
     }
 
     /// The terms of an operator's output at each step.
@@ -390,32 +354,138 @@ impl Flow {
         self.kept[self.gone * count..].iter().skip(k).step_by(count)
     }
 
-    /// How large the imaginary part of a flowing operator's output, and its size, are above a
-    /// part of the stretch, at heights that `height` gives for places in it and that are the
-    /// largest in its middle.
-    pub(super) fn above(&self, k: usize, (from, to): (f64, f64), height: impl Fn(f64) -> f64) -> (f64, f64) {
-        let middle = f64::midpoint(from, to);
-        let (mut imaginary, mut size) = (0.0_f64, 0.0_f64);
-        for (step, terms) in self.steps.iter().zip(self.of(k)) {
-            if step.start >= to {
-                break;
-            }
-            let (start, end) = (step.start.at_least(from), step.end.at_most(to));
-            if start > end {
-                continue;
-            }
-            // What is analytic is the largest on the edge of where it is looked at: above all of the
-            // part where the height is the largest above it.
-            let height = height(middle.clamp(start, end));
-            if height > HEIGHT * step.length {
-                return (f64::INFINITY, f64::INFINITY);
-            }
-            let places = PLACES.map(|share| share.mul_add(end - start, start - step.start) / self.unit);
-            let (across, whole) = off_the_line(terms, &places, height / self.unit);
-            (imaginary, size) = (imaginary.at_least(across), size.at_least(whole));
-        }
-        (MORE * imaginary, MORE * size)
+    /// Its steps from the one under a place on: how far after the place each starts, how long it could have been,
+    /// had it gone as far as its series let it, and its place among those kept.
+    pub(super) fn steps_from(&self, place: f64) -> impl Iterator<Item = (f64, f64, usize)> + '_ {
+        let first = self.steps.partition_point(|step| step.end <= place);
+        let steps = self.steps[first..].iter().enumerate();
+        steps.map(move |(i, step)| (step.start - place, step.length, first + i))
     }
+
+    /// How fast an output that others take changes at either end of a step, the fastest one, a sample.
+    pub(super) fn fastest(&self, step: usize) -> f64 {
+        let slope = |step: usize| self.steps.get(step).map_or(0.0, |step| step.slope);
+        let [start, end] = [slope(step), slope(step + 1)];
+        if start > end { start } else { end }
+    }
+
+    /// Which steps lie under a panel.
+    pub(super) fn under(&self, (from, to): (f64, f64)) -> Under {
+        let first = self.steps.partition_point(|step| step.end <= from);
+        let count = self.steps[first..].partition_point(|step| step.start < to);
+        Under { first, count }
+    }
+
+    /// A step's terms of a flowing operator, by its place among those kept.
+    fn terms(&self, k: usize, step: usize) -> &Terms {
+        &self.kept[(self.gone + step) * self.taken.len() + k]
+    }
+
+    /// How large a flowing operator's output is in the region about each of several panels, which its terms'
+    /// own sizes tell on each step that a panel comes over: |Σ aₙzⁿ| ≤ Σ|aₙ||z|ⁿ. Where the region goes on
+    /// beyond the panel's ends, the series of the steps there do.
+    pub(super) fn sizes(&self, k: usize, tried: &Tried) -> Eight {
+        let mut sizes = [0.0; 8];
+        self.above(tried, |place, _, radii, seen| {
+            let terms = self.terms(k, place);
+            let size = terms.iter().rev().fold([0.0_f64; 8], |sum, term| {
+                let size = term.abs();
+                each(|i| sum[i].mul_add(radii[i], size))
+            });
+            sizes = each(|i| larger(sizes[i], within(size[i], HUGE) * seen[i]));
+        });
+        sizes
+    }
+
+    /// How far such an output goes there from what it is in the panel's middle, by how large its slope is: along the
+    /// line and then across it.
+    pub(super) fn reach(&self, k: usize, tried: &Tried) -> Reach {
+        let Tried {
+            middles,
+            heights,
+            reaches,
+            ..
+        } = tried;
+        let units = 1.0 / self.unit;
+        let (mut slopes, mut middle) = ([0.0; 8], [0.0; 8]);
+        self.above(tried, |place, step, radii, seen| {
+            let terms = self.terms(k, place);
+            let slope = terms
+                .iter()
+                .zip(&WHOLE)
+                .skip(1)
+                .rev()
+                .fold([0.0_f64; 8], |sum, (term, power)| {
+                    let slope = power * term.abs();
+                    each(|i| sum[i].mul_add(radii[i], slope))
+                });
+            slopes = each(|i| larger(slopes[i], within(units * slope[i], HUGE) * seen[i]));
+            let here: [bool; 8] = core::array::from_fn(|i| middles[i] >= step.start && middles[i] < step.end);
+            if here != [false; 8] {
+                let own = horner(terms, &each(|i| units * (middles[i] - step.start)));
+                middle = each(|i| if here[i] { own[i] } else { middle[i] });
+            }
+        });
+        Reach {
+            across: each(|i| heights[i] * slopes[i]),
+            along: each(|i| (heights[i] + reaches[i]) * slopes[i]),
+            middle,
+        }
+    }
+
+    /// Goes over the steps that any of several panels comes over: gives each one's place among those kept, the
+    /// furthest from its start that the region about each panel goes there, in units, and what a bound at
+    /// that radius counts for: once, not at all where the panel lies elsewhere, and as [`HUGE`] where the
+    /// step tells nothing so far off.
+    fn above(&self, tried: &Tried, mut take: impl FnMut(usize, &Step, &Eight, &Eight)) {
+        let Tried {
+            middles,
+            lengths,
+            heights,
+            reaches,
+            under,
+        } = tried;
+        let units = 1.0 / self.unit;
+        let first = under.iter().fold(usize::MAX, |first, under| first.min(under.first));
+        let last = under.iter().fold(0, |last, under| last.max(under.first + under.count));
+        let [start, end] = [-0.5_f64, 0.5].map(|side| each(|i| side.mul_add(lengths[i], middles[i])));
+        let beyond = each(|i| 0.5f64.mul_add(-lengths[i], reaches[i]));
+        for (place, step) in self.steps.iter().enumerate().take(last).skip(first) {
+            let furthest = each(|i| {
+                let before = beyond[i] - (start[i] - step.start);
+                let before = if step.start > start[i] { 0.0 } else { before };
+                let after = if step.end < end[i] {
+                    step.end
+                } else {
+                    end[i] + beyond[i]
+                };
+                larger(before, after - step.start)
+            });
+            let radii = each(|i| heights[i].mul_add(heights[i], furthest[i] * furthest[i]).sqrt());
+            let seen = each(|i| {
+                let tells = if radii[i] <= FURTHEST * step.length { 1.0 } else { HUGE };
+                if step.start < end[i] && step.end > start[i] {
+                    tells
+                } else {
+                    0.0
+                }
+            });
+            take(place, step, &radii.map(|radius| units * radius), &seen);
+        }
+    }
+}
+
+/// Which of a flow's steps lie under a panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Under {
+    /// The first of them, by its place among those kept, and how many they are.
+    first: usize,
+    count: usize,
+}
+
+impl Under {
+    /// None.
+    pub(super) const NONE: Self = Self { first: 0, count: 0 };
 }
 
 /// Where a flow's next step leads.
@@ -457,12 +527,13 @@ mod tests {
     use core::f64::consts::TAU;
 
     use keptone_math::lanes::Level;
-    use keptone_math::panel::{COUNT, OF_32};
+    use keptone_math::panel::{Eight, RULES};
     use keptone_math::series::Series;
     use keptone_math::{MinMax, cos2pi, exp2, log2, sin2pi};
     use keptone_model::graph::{Edge, Graph, Kind};
 
     use super::super::super::components;
+    use super::super::bound::{HUGE, Tried};
     use super::super::panels::{Feeding, Signal, Turns};
     use super::abreast::{Abreast, SIDE, Steps};
     use super::{Flow, GOAL, Plan, STEPS, Stretch, Waiting};
@@ -493,12 +564,25 @@ mod tests {
         room.take(Waiting { stretch, flow }, Level::best());
     }
 
+    /// sin 2πz(t) and its size at a point off the real line, z(x + iy) = 0.1 + fx + ify.
+    fn wave(speed: f64, (x, y): (f64, f64)) -> [f64; 3] {
+        let (turns, up) = (speed.mul_add(x, 0.1), TAU * speed * y);
+        let shrunk = exp2(-up * core::f64::consts::LOG2_E);
+        let (sinh, cosh) = (0.5 * (1.0 / shrunk - shrunk), f64::midpoint(1.0 / shrunk, shrunk));
+        let (re, im) = (sin2pi(turns) * cosh, cos2pi(turns) * sinh);
+        [re, im, re.mul_add(re, im * im).sqrt()]
+    }
+
     /// A flow of one operator, which feeds nothing back, over a stretch of 16 samples: what it
-    /// gives at the nodes of panels, and how large it says that this is above them, against the
-    /// wave itself, sin 2πz(t) with z(x + iy) = 0.1 + fx + ify.
+    /// gives at the nodes of panels, and what it says of how large this is about them and of how far it goes
+    /// there from what it is in their middles, against the wave itself.
     #[test]
-    fn a_flow_s_steps_hold_a_wave_and_bound_it_above_a_panel() {
+    fn a_flow_s_steps_hold_a_wave_and_bound_it_about_a_panel() {
         let plan = looped();
+        let rule = RULES
+            .iter()
+            .find(|rule| rule.count() == 32)
+            .expect("a rule of 32 nodes");
         for speed in [0.3, 0.07, 3.0] {
             let signals = [Signal {
                 turns: Turns {
@@ -516,7 +600,7 @@ mod tests {
             };
             let mut flow = Flow::new(1).expect("room");
             flow.begin((&plan, &[true]), &stretch, [&[0.0], &[0.0]], u64::MAX);
-            let (mut from, mut least) = (0.0, f64::INFINITY);
+            let (mut from, mut least) = (0.0, [f64::INFINITY; 3]);
             while from < 16.0 {
                 let to = 5.3f64.mul_add(1.0 / speed, from).at_most(16.0);
                 if flow.reached() < to {
@@ -524,43 +608,116 @@ mod tests {
                     assert!(flow.reached() >= to && flow.left() > 0);
                 }
                 let length = to - from;
-                let mut values = [f64::NAN; COUNT];
-                flow.at_nodes(&OF_32, 0, (from, length), &mut values);
-                for (value, node) in values.iter().zip(OF_32.nodes) {
-                    let exact = sin2pi(speed.mul_add(length.mul_add(node, from), 0.1));
+                let mut values = [[f64::NAN; 8]; 4];
+                flow.at_nodes(rule, 0, (from, length), &mut values);
+                for (value, node) in values.as_flattened().iter().zip(rule.nodes.as_flattened()) {
+                    let exact = sin2pi(speed.mul_add(length.mul_add(*node, from), 0.1));
                     assert!(
                         (value - exact).abs() <= 64.0 * U * (1.0 + 16.0 * speed),
                         "{value} for {exact}"
                     );
                 }
-                // An arc above the panel, highest above its middle.
-                for most in [0.02, 0.3, 0.9] {
-                    let arc = |x: f64| {
-                        let off = 1.6 * (x - from) / length - 0.8;
-                        (most / speed) * off.mul_add(-off, 1.0).sqrt()
-                    };
-                    let (across, whole) = flow.above(0, (from, to), arc);
-                    let sizes = (0..=200).map(|k| {
-                        let x = length.mul_add(f64::from(k) / 200.0, from);
-                        let (turns, up) = (speed.mul_add(x, 0.1), TAU * speed * arc(x));
-                        let shrunk = exp2(-up * core::f64::consts::LOG2_E);
-                        let (wave, risen) = (sin2pi(turns), 0.5 * (1.0 / shrunk - shrunk));
-                        ((cos2pi(turns) * risen).abs(), wave.mul_add(wave, risen * risen).sqrt())
-                    });
-                    let (im, size) = sizes.fold((0.0, 0.0), |(im, size): (f64, f64), (a, b)| {
-                        (im.at_least(a), size.at_least(b))
-                    });
-                    assert!(
-                        across >= im && whole >= size,
-                        "{speed}, {most}: {across} for {im}, {whole} for {size}"
-                    );
-                    least = least.at_most(im / across);
+                // Eight at once, of two panels: all of it and its first third, each of four heights and
+                // reaching beyond its ends by as much.
+                let lengths: Eight = core::array::from_fn(|i| if i < 4 { length } else { length / 3.0 });
+                let middles = lengths.map(|length| 0.5f64.mul_add(length, from));
+                let heights: Eight = core::array::from_fn(|i| [0.02, 0.1, 0.3, 0.45][i % 4] / speed);
+                let tried = Tried {
+                    middles,
+                    lengths,
+                    heights,
+                    reaches: core::array::from_fn(|i| 0.5f64.mul_add(lengths[i], 0.7 * heights[i])),
+                    under: lengths.map(|length| flow.under((from, from + length))),
+                };
+                let (sizes, reach) = (flow.sizes(0, &tried), flow.reach(0, &tried));
+                for i in 0..8 {
+                    let [middle, ..] = wave(speed, (middles[i], 0.0));
+                    assert!((reach.middle[i] - middle).abs() <= 64.0 * U * (1.0 + 16.0 * speed));
+                    // All around the region's edge, where a function without poles is the largest.
+                    let mut most = [0.0_f64; 3];
+                    for k in 0..=400 {
+                        let share = f64::from(k - 200) / 200.0;
+                        for (x, y) in [(share, 1.0), (1.0, share), (-1.0, share)] {
+                            let point = (tried.reaches[i].mul_add(x, middles[i]), heights[i] * y);
+                            let [re, im, size] = wave(speed, point);
+                            let own = [size, im.abs(), (re - middle).abs()];
+                            most = core::array::from_fn(|n| most[n].at_least(own[n]));
+                        }
+                    }
+                    let told = [sizes[i], reach.across[i], reach.along[i]];
+                    for n in 0..3 {
+                        assert!(
+                            told[n] >= most[n] && told[n] < HUGE,
+                            "{speed}, {i}: {told:?} for {most:?}"
+                        );
+                        least[n] = least[n].at_most(most[n] / told[n]);
+                    }
                 }
                 flow.forget(to);
                 from = to;
             }
-            println!("{speed} turns a sample: the largest imaginary part at least {least:.3} of its bound");
-            assert!(least > 0.4, "{speed}: {least}");
+            println!("{speed} turns a sample: at least {least:.3?} of what is told");
+            // A step's terms by their sizes alone tell the less, the further from its start it is.
+            assert!(
+                least[0] > 0.12 && least[1] > 0.04 && least[2] > 0.006,
+                "{speed}: {least:?}"
+            );
+        }
+    }
+
+    /// Where a region reaches further from a step than its series tell, it says nothing of the size there; and of
+    /// steps under which no panel lies nothing is taken.
+    #[test]
+    fn a_step_tells_nothing_of_what_lies_far_from_it() {
+        let plan = looped();
+        let signals = [Signal {
+            turns: Turns {
+                start: (0.1, 0.0),
+                speed: (0.3, 0.0),
+                bend: Series::ZERO,
+            },
+            gain: Series::power(1.0, -8.0),
+        }];
+        let stretch = Stretch {
+            half: 8.0,
+            signals: &signals,
+            feedings: &[Feeding::NONE],
+            lag: 1.5,
+        };
+        let mut flow = Flow::new(1).expect("room");
+        flow.begin((&plan, &[true]), &stretch, [&[0.0], &[0.0]], u64::MAX);
+        go(&mut flow, stretch);
+        assert!(flow.steps.len() > 6);
+        let step = flow.steps[3];
+        let (length, middle) = (step.end - step.start, f64::midpoint(step.start, step.end));
+        let tried = |heights: Eight| Tried {
+            middles: [middle; 8],
+            lengths: [length; 8],
+            heights,
+            reaches: [0.5 * length; 8],
+            under: [flow.under((step.start, step.end)); 8],
+        };
+        let sizes = flow.sizes(
+            0,
+            &tried(core::array::from_fn(|i| if i < 4 { 4.1 } else { 4.4 } * step.length)),
+        );
+        assert!(sizes[..4].iter().all(|size| *size < HUGE) && sizes[4..].iter().all(|size| *size >= HUGE));
+        // The gain falls by an octave a sample: the first step's own size would be far larger.
+        let [size, ..] = flow.sizes(0, &tried([0.0; 8]));
+        let gain = |place: f64| exp2(8.0 - place);
+        let own = gain(step.start);
+        assert!(size >= 0.5 * own && size <= 6.0 * own, "{size} for {own}");
+        // And where a region goes on before the panel, it is larger there.
+        let beyond: Eight = core::array::from_fn(|i| [0.0, 0.7, 1.3, 1.9, 2.4, 2.7, 3.0, 3.1][i] * step.length);
+        let mut further = tried([0.0; 8]);
+        further.reaches = beyond.map(|beyond| 0.5f64.mul_add(length, beyond));
+        for (beyond, size) in beyond.into_iter().zip(flow.sizes(0, &further)) {
+            let most = (0..=100).fold(0.0_f64, |most, n| {
+                let place = (f64::from(n) / 100.0).mul_add(-beyond, step.start);
+                most.at_least((gain(place) * sin2pi(0.3f64.mul_add(place, 0.1))).abs())
+            });
+            println!("{beyond} before, {size} for {most}");
+            assert!(size >= most && size < HUGE, "{beyond} before, {size} for {most}");
         }
     }
 

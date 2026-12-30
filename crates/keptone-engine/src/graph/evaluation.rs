@@ -24,7 +24,9 @@
 //! sum's order is fixed (MATH §8.2). tests/stretches.rs holds every algorithm to
 //! exact integrals (`scripts/stretch_references.py`).
 
+mod bound;
 pub mod flow;
+mod look;
 pub mod panels;
 
 use keptone_math::room::empty;
@@ -92,6 +94,37 @@ struct Loop {
     kappa: f64,
 }
 
+/// The least operator of those that each operator of a graph hangs together with: that hear one another, however
+/// far off, or lie on loops, given by the operators that their closing edges join, since the steps of all
+/// loops are taken together.
+fn hanging_together(graph: &Graph, loops: &[(usize, usize)]) -> Vec<usize> {
+    let heard = graph.edges().iter().map(|edge| (edge.from, edge.to));
+    let looped = loops.windows(2).map(|loops| (loops[0].1, loops[1].1));
+    let joined: Vec<(usize, usize)> = heard.chain(looped).collect();
+    let mut least: Vec<usize> = (0..graph.operators()).collect();
+    let mut changes = true;
+    while changes {
+        changes = false;
+        for &(a, b) in &joined {
+            let of_both = least[a].min(least[b]);
+            changes |= least[a] != of_both || least[b] != of_both;
+            (least[a], least[b]) = (of_both, of_both);
+        }
+    }
+    least
+}
+
+/// What an operator is to the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Role {
+    /// Whether the voice's output has it.
+    carries: bool,
+    /// Whether another hears it, or it itself, but for a stage's feedback edge.
+    modulates: bool,
+    /// Which of the plan's parts it lies in.
+    part: usize,
+}
+
 /// A copy of a vector's values with room for as many as the vector has room for, taken now, so
 /// that the copy holds what the original would without allocating later: a derived clone takes
 /// only the room that the values fill.
@@ -117,6 +150,11 @@ pub struct Plan {
     runs: Vec<Run>,
     /// The carriers, ascending.
     carriers: Vec<usize>,
+    /// What each operator is to the others.
+    roles: Vec<Role>,
+    /// The stages of operators that hear one another, however far off, each a run: nothing in one of
+    /// these parts hangs on another.
+    parts: Vec<Run>,
 }
 
 impl Clone for Plan {
@@ -127,6 +165,8 @@ impl Clone for Plan {
             modulators: copied(&self.modulators, self.modulators.capacity()),
             runs: copied(&self.runs, self.runs.capacity()),
             carriers: copied(&self.carriers, self.carriers.capacity()),
+            roles: copied(&self.roles, self.roles.capacity()),
+            parts: copied(&self.parts, self.parts.capacity()),
         }
     }
 }
@@ -197,9 +237,37 @@ impl Plan {
                 len: modulators.len() - start,
             });
         }
+        let heard = |k: usize| {
+            modulators
+                .iter()
+                .any(|modulator| modulator.from == k && !modulator.feedback)
+        };
+        let least = hanging_together(graph, &closing);
+        let of = |stage: &Stage| match stage {
+            Stage::Operator(k) => least[*k],
+            Stage::Feedback(stage) => least[stage.to],
+            Stage::Silent(operators) => operators.of(&members).first().map_or(0, |k| least[*k]),
+        };
+        // Each part's stages stay in their order.
+        stages.sort_by_key(of);
+        let (mut parts, mut part) = (Vec::with_capacity(stages.len()), vec![0; count]);
+        for run in stages.chunk_by(|a, b| of(a) == of(b)) {
+            let start = parts.last().map_or(0, |run: &Run| run.start + run.len);
+            for k in (0..count).filter(|k| least[*k] == of(&run[0])) {
+                part[k] = parts.len();
+            }
+            parts.push(Run { start, len: run.len() });
+        }
+        let role = |k: usize| Role {
+            carries: graph.carriers().contains(&k),
+            modulates: heard(k),
+            part: part[k],
+        };
         Self {
             stages,
             members,
+            roles: (0..count).map(role).collect(),
+            parts,
             modulators,
             runs,
             carriers: graph.carriers().to_vec(),
@@ -220,6 +288,8 @@ impl Plan {
         plan.modulators = empty(edges)?;
         plan.runs = empty(operators)?;
         plan.carriers = empty(operators)?;
+        plan.roles = empty(operators)?;
+        plan.parts = empty(operators)?;
         Some(plan)
     }
 
@@ -231,6 +301,8 @@ impl Plan {
             modulators: Vec::new(),
             runs: Vec::new(),
             carriers: Vec::new(),
+            roles: Vec::new(),
+            parts: Vec::new(),
         }
     }
 
@@ -243,6 +315,8 @@ impl Plan {
             && other.modulators.len() <= self.modulators.capacity()
             && other.runs.len() <= self.runs.capacity()
             && other.carriers.len() <= self.carriers.capacity()
+            && other.roles.len() <= self.roles.capacity()
+            && other.parts.len() <= self.parts.capacity()
     }
 
     /// Takes it back to [`Plan::room`]'s: no graph, its room kept.
@@ -253,12 +327,16 @@ impl Plan {
             modulators,
             runs,
             carriers,
+            roles,
+            parts,
         } = self;
         stages.clear();
         members.clear();
         modulators.clear();
         runs.clear();
         carriers.clear();
+        roles.clear();
+        parts.clear();
     }
 
     /// Copies another plan into its own room, neither allocating nor freeing
@@ -278,6 +356,10 @@ impl Plan {
         self.runs.extend_from_slice(&other.runs);
         self.carriers.clear();
         self.carriers.extend_from_slice(&other.carriers);
+        self.roles.clear();
+        self.roles.extend_from_slice(&other.roles);
+        self.parts.clear();
+        self.parts.extend_from_slice(&other.parts);
         true
     }
 
@@ -303,6 +385,12 @@ impl Plan {
     #[must_use]
     pub fn carriers(&self) -> &[usize] {
         &self.carriers
+    }
+
+    /// The stages of some of its parts that follow one another.
+    fn stages_of(&self, (from, to): (usize, usize)) -> &[Stage] {
+        let start = |part: usize| self.parts.get(part).map_or(self.stages.len(), |run| run.start);
+        &self.stages[start(from)..start(to)]
     }
 
     /// A feedback stage's operators in their order of evaluation.
@@ -388,21 +476,24 @@ fn same_operators(a: &[usize], b: &[usize]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use keptone_model::graph::Graph;
+    use keptone_model::graph::{Edge, Graph, Kind};
     use keptone_model::voice::Algorithm;
 
     use super::super::components;
     use super::Plan;
+    use crate::compile::FeedbackEdge;
 
     impl Plan {
         /// Where each of its vectors lies in memory, and its room.
-        pub(crate) fn places(&self) -> [(usize, usize); 5] {
+        pub(crate) fn places(&self) -> [(usize, usize); 7] {
             [
                 (self.stages.as_ptr().addr(), self.stages.capacity()),
                 (self.members.as_ptr().addr(), self.members.capacity()),
                 (self.modulators.as_ptr().addr(), self.modulators.capacity()),
                 (self.runs.as_ptr().addr(), self.runs.capacity()),
                 (self.carriers.as_ptr().addr(), self.carriers.capacity()),
+                (self.roles.as_ptr().addr(), self.roles.capacity()),
+                (self.parts.as_ptr().addr(), self.parts.capacity()),
             ]
         }
     }
@@ -424,5 +515,60 @@ mod tests {
         let mut bare = Plan::empty();
         assert!(!bare.copy_from(&room));
         assert_eq!(bare, Plan::empty());
+    }
+
+    /// The parts of the 32 algorithms, as many as the instruments' charts draw apart from one another, and of
+    /// a graph with two loops that hear nothing of one another, which lie in one part all the same: no edge
+    /// goes from one to another, and each one's stages follow one another.
+    #[test]
+    fn a_plan_s_parts_hear_nothing_of_one_another() {
+        const APART: [usize; 32] = [
+            2, 2, 2, 2, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 3, 3, 4, 3, 3, 3, 4, 4, 5, 6,
+        ];
+        let algorithms = (0..).map_while(Algorithm::from_step);
+        let mut graphs: Vec<(Graph, usize)> = algorithms
+            .zip(APART)
+            .map(|(algorithm, apart)| (Graph::of_algorithm(algorithm, true), apart))
+            .collect();
+        let edge = |from, to, kind| Edge { from, to, kind };
+        let edges = [
+            edge(1, 0, Kind::Modulation),
+            edge(1, 1, Kind::Feedback),
+            edge(3, 2, Kind::Modulation),
+            edge(3, 3, Kind::Feedback),
+        ];
+        graphs.push((Graph::new(5, edges, [0, 2, 4]).expect("a graph"), 2));
+        assert_eq!(graphs.len(), 33);
+        for (n, (graph, apart)) in graphs.iter().enumerate() {
+            let feedback = graph.edges().iter().filter(|edge| edge.kind == Kind::Feedback);
+            let feedback: Vec<FeedbackEdge> = feedback
+                .map(|edge| FeedbackEdge {
+                    from: edge.from,
+                    to: edge.to,
+                    kappa: 1.0,
+                })
+                .collect();
+            let plan = Plan::new(graph, &components(graph), &feedback);
+            assert_eq!(plan.parts.len(), *apart, "graph {n}");
+            for edge in graph.edges() {
+                assert_eq!(plan.roles[edge.from].part, plan.roles[edge.to].part, "graph {n}");
+            }
+            let mut next = 0;
+            for (part, run) in plan.parts.iter().enumerate() {
+                assert!(run.start == next && run.len > 0, "graph {n}");
+                next += run.len;
+                let own = plan.stages_of((part, part + 1));
+                assert_eq!(own.len(), run.len);
+                for stage in own {
+                    let of = match stage {
+                        super::Stage::Operator(k) => core::slice::from_ref(k),
+                        super::Stage::Feedback(stage) => plan.order(stage),
+                        super::Stage::Silent(operators) => operators.of(&plan.members),
+                    };
+                    assert!(of.iter().all(|k| plan.roles[*k].part == part), "graph {n}");
+                }
+            }
+            assert_eq!(next, plan.stages.len());
+        }
     }
 }

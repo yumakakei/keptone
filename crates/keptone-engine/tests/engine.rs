@@ -951,16 +951,18 @@ fn events_act_at_their_samples_within_the_block() {
     assert!(next.iter().any(|value| value.abs() > 0.1));
 }
 
-/// A voice that asks for more panels than it may take is silent, and its phases go on at their speeds, as
-/// far as those of the same note in an engine that lets it take them: once over the time that there is,
-/// whatever events cut a quantum.
+/// A voice that asks for many times the panels that it may take is silent, and its phases go on at their
+/// speeds, as far as those of the same note in an engine that lets it take them: once over the time that
+/// there is, whatever events cut a quantum.
 #[test]
 fn a_voice_beyond_its_panels_goes_on_once_over_the_time() {
     let mut part = Part::initial(true);
     for (k, operator) in (1_u8..).zip(&mut part.patch.voice.operators) {
         operator.output_level = value(99.0);
-        operator.coarse = value(f64::from(5 * k));
+        operator.coarse = value(f64::from(25 + k));
     }
+    // One carrier, which hears all others.
+    part.patch.voice.algorithm = Algorithm::new(18).expect("an algorithm");
     // Events that reach the voice and leave its pitch as it is.
     let still = Kind::Bend {
         to: To::Channel(0),
@@ -2467,6 +2469,33 @@ fn a_sounding_voice_keeps_its_graph_under_the_voice_scope() {
         assert_eq!(sounds(&engine, 0, 0), sounds(&unchanged, 0, 0), "sample {n}");
     }
     assert!(!sounds(&engine, 0, 0));
+}
+
+/// A graph that comes while a note sounds takes panels of its own, also where those of the graph before did for
+/// quanta to come: algorithm 1, whose stack of four asks for many times the nodes that the stacks of three of
+/// algorithm 3 do.
+#[test]
+fn a_graph_that_comes_under_a_note_takes_its_own_panels() {
+    let events = [(10, on(0, 42, 100.0)), (1100, patch(0, 0))];
+    let samples = 2000;
+    let parts = [3, 1].map(|algorithm| {
+        let mut part = audible(algorithm, 0.0);
+        for operator in &mut part.patch.voice.operators {
+            operator.output_level = value(94.0);
+        }
+        part
+    });
+    let mut engine = prepared(&[], &parts[..1]);
+    let mut patches = [compiled(&engine, &parts[1])];
+    let [heard, _] = patched(&mut engine, &events, &mut patches, samples);
+    let [old, new] = [0, 1].map(|n| {
+        let [out, _] = render(&mut prepared(&[], &parts[n..=n]), &events[..1], samples);
+        out
+    });
+    let bound = between_renders(&parts, engine.configuration(), samples);
+    let from = whole(&engine, 1100);
+    assert_renders(&heard[from..], &new[from..], bound, "the new graph");
+    assert!(differ(&old[from..], &new[from..], 0.1));
 }
 
 #[test]

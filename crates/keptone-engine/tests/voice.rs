@@ -717,7 +717,7 @@ fn the_carriers_sum_is_normalised_by_their_count() {
                 &context,
                 (&mut desk, &mut left),
                 |_, values| {
-                    given.extend_from_slice(values);
+                    given.extend_from_slice(values.as_flattened());
                 },
             );
         }

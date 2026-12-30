@@ -28,6 +28,7 @@
 
 use keptone_math::MinMax;
 use keptone_math::eft::two_product;
+use keptone_math::panel::Eight;
 use keptone_math::room::filled;
 use keptone_model::voice::Mode;
 
@@ -40,7 +41,7 @@ use crate::control::{kept, lowering, modulation};
 use crate::eg::END;
 use crate::eg::envelope::{self, ENDS, Envelope, SILENT, Stage};
 use crate::graph::evaluation::Plan;
-use crate::graph::evaluation::panels::{Hint, Loops};
+use crate::graph::evaluation::panels::{Hint, Loops, Panel};
 use crate::level::{distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::numbers::{Lines, Paths, Slopes, operator as of, voice as own};
@@ -997,7 +998,7 @@ impl Voice {
             loops: Loops::new(operators)?,
             plan: Plan::room(operators)?,
             scale: Scale::NONE,
-            hint: Hint::NONE,
+            hint: Hint::new(operators)?,
             lines: Lines::new(operators)?,
         })
     }
@@ -1036,7 +1037,7 @@ impl Voice {
         loops.reset();
         plan.clear();
         *scale = Scale::NONE;
-        *hint = Hint::NONE;
+        hint.renew();
         lines.clear();
     }
 
@@ -1047,7 +1048,7 @@ impl Voice {
         (from, until): (f64, f64),
         context: &Context<'_>,
         (desk, left): (&mut Desk, &mut u64),
-        mut give: impl FnMut((f64, f64), &[f64]),
+        mut give: impl FnMut(&Panel, &[Eight]),
     ) {
         let mut place = from;
         while !self.go_on(quantum, (&mut place, until), context, (desk, left), &mut give) {
@@ -1071,7 +1072,7 @@ impl Voice {
         (place, until): (&mut f64, f64),
         context: &Context<'_>,
         (desk, left): (&mut Desk, &mut u64),
-        mut give: impl FnMut((f64, f64), &[f64]),
+        mut give: impl FnMut(&Panel, &[Eight]),
     ) -> bool {
         while *place < until && self.state.sounds(context) {
             if self.scale.fading.is_some() && glide(context) <= 0.0 {
@@ -1339,8 +1340,8 @@ impl Voice {
         }
         if fresh {
             self.loops.reset();
-            self.hint = Hint::NONE;
         }
+        self.hint.renew();
     }
 
     /// The note's key-off at an instant, once neither its key nor the sustain
@@ -1572,6 +1573,7 @@ impl Voice {
             // The new graph, and the feedback of each stage that it alters anew.
             new_plan.changed(old_plan, |loops| self.loops.renew(loops));
             self.plan.copy_from(new_plan);
+            self.hint.renew();
         }
     }
 

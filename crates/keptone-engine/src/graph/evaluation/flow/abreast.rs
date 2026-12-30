@@ -569,9 +569,9 @@ impl Steps {
 mod tests {
     use keptone_math::lanes::Level;
     use keptone_math::series::{ORDER, Series};
-    use keptone_math::{MinMax, exp2, sin2pi};
+    use keptone_math::{exp2, sin2pi};
 
-    use super::super::{HEIGHT, LARGEST, MORE, PLACES, Terms, WHOLE, off_the_line};
+    use super::super::{Terms, WHOLE};
     use super::{Rows, Side, Working, folded};
 
     /// u = 2⁻⁵³.
@@ -666,54 +666,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// The value of terms at a point off the real line.
-    fn complex(terms: &Terms, (x, y): (f64, f64)) -> (f64, f64) {
-        terms.iter().rev().fold((0.0, 0.0), |(re, im): (f64, f64), term| {
-            (re.mul_add(x, (-im).mul_add(y, *term)), re.mul_add(y, im * x))
-        })
-    }
-
-    /// How large terms are at some places so high is within a hair of the most that they are between
-    /// the places: of waves of up to 1.9 radians a step, over parts of a step.
-    #[test]
-    fn a_step_tells_how_large_its_outputs_are_off_the_real_line() {
-        let (mut imaginary, mut size) = ([f64::INFINITY, 0.0_f64], [f64::INFINITY, 0.0_f64]);
-        for (speed, rate) in [(0.3, 0.0), (0.3, 0.5), (0.3, -0.5), (0.27, 1.0), (0.15, 0.0)] {
-            for step in 0..32 {
-                let [terms] = operators([(f64::from(step) / 32.0, speed, 0.0, rate)]);
-                for (from, to) in [(0.0, 1.0), (0.3, 0.7), (0.9, 1.0)] {
-                    let places = PLACES.map(|share| share.mul_add(to - from, from));
-                    for tenths in 1..=40 {
-                        let height = HEIGHT * f64::from(tenths) / 40.0;
-                        let (across, whole) = off_the_line(&terms, &places, height);
-                        let points =
-                            (0..=21).map(|k| complex(&terms, ((to - from).mul_add(f64::from(k) / 21.0, from), height)));
-                        let most = points.fold((0.0, 0.0), |(across, whole): (f64, f64), (re, im)| {
-                            (
-                                across.at_least(im.abs()),
-                                whole.at_least(re.mul_add(re, im * im).sqrt()),
-                            )
-                        });
-                        for (worst, share) in [(&mut imaginary, across / most.0), (&mut size, whole / most.1)] {
-                            *worst = [worst[0].at_most(share), worst[1].at_least(share)];
-                        }
-                    }
-                }
-            }
-        }
-        println!("of the largest imaginary parts {imaginary:.4?}, of the largest sizes {size:.4?}");
-        for [least, most] in [imaginary, size] {
-            assert!(
-                MORE * least >= 1.0 && most <= 1.0 + 256.0 * U,
-                "{imaginary:?}, {size:?}"
-            );
-        }
-        // 1 + z² is 0 at i; and sizes beyond binary64 are the largest.
-        let mut terms = [0.0; ORDER + 1];
-        (terms[0], terms[2]) = (1.0, 1.0);
-        assert_eq!(off_the_line(&terms, &[0.0; 4], 1.0), (0.0, 0.0));
-        assert_eq!(off_the_line(&[1e300; ORDER + 1], &PLACES, 1e9), (LARGEST, LARGEST));
     }
 }

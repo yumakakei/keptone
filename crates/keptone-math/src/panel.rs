@@ -6,113 +6,80 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The rules of a panel (docs/MATH.md §12.8): 8, 16 and so on up to 64 Gauss–Legendre nodes on
-//! [0, 1] and their weights, by which a function's values at the nodes give its integral over the
-//! panel, with the bound of what the function's own course between the nodes leaves out.
+//! The rules of a panel (docs/MATH.md §12.8): 8 to 128 nodes on [0, 1] and their weights, by which a
+//! function's values at the nodes give its integral over the panel, and the regions about the panel by
+//! which what a rule leaves out is bounded.
+//!
+//! Those of up to 56 nodes are Gauss–Legendre's, whose nodes crowd toward a panel's ends and leave gaps
+//! in its middle that ask for more of them. In those of 64 and more a polynomial g moves them inwards,
+//! arcsin's series up to t⁹ scaled to give 1 at 1,
+//! (40320t + 6720t³ + 3024t⁵ + 1800t⁷ + 1225t⁹)/53089 \[HALE-TREFETHEN (4.3)\].
 //!
 //! The nodes and the weights are the binary64 nearest to their values, which
 //! `scripts/panel_rule.py` computes with mpmath.
 
-pub use crate::panel_rule::{OF_8, OF_16, OF_24, OF_32, OF_40, OF_48, OF_56, OF_64};
+pub use crate::panel_rule::{REGIONS, RULES};
 
 /// The most nodes that a rule has.
-pub const COUNT: usize = 64;
+pub const COUNT: usize = 128;
 
-/// How many rules there are.
-pub const RULES: usize = COUNT / 8;
+/// Eight numbers side by side: the nodes of a panel come by eights, so that the compiler keeps
+/// what is worked out at eight of them in the processor's vectors from step to step.
+pub type Eight = [f64; 8];
 
 /// Room for a value at each of a panel's nodes, whatever its rule.
-pub type Values = [f64; COUNT];
+pub type Values = [Eight; COUNT / 8];
 
-/// The nodes of a rule by its place among them, from 0 on: 8 of the first, 8 more of each after it.
-#[must_use]
-pub const fn count(rule: usize) -> usize {
-    8 * (rule + 1)
-}
-
-/// A rule of N nodes.
+/// A rule: as many nodes as a multiple of 8, and what goes with each.
 #[derive(Debug, PartialEq)]
-pub struct Rule<const N: usize> {
+pub struct Rule {
+    /// Whether its nodes are moved by g.
+    pub moved: bool,
     /// The nodes on [0, 1], ascending, each the binary64 nearest to its value.
-    pub nodes: [f64; N],
+    pub nodes: &'static [Eight],
     /// What each of the nodes leaves of its value, the binary64 nearest to it, within 2⁻¹⁰⁶ of a
     /// panel. On a panel of many samples a node's own rounding would move it by several u of a
     /// sample, and an integral with it by as much of its integrand's slope.
-    pub rests: [f64; N],
+    pub rests: &'static [Eight],
     /// The weights wⱼ, each the binary64 nearest to its value, the exact values summing to 1: the
     /// integral over [0, 1] is Σ wⱼvⱼ of the values vⱼ at the nodes.
-    pub weights: [f64; N],
+    pub weights: &'static [Eight],
 }
 
-impl<const N: usize> Rule<N> {
-    /// Its nodes, what each leaves of its value, and its weights.
-    const fn parts(&self) -> [&[f64]; 3] {
-        [&self.nodes, &self.rests, &self.weights]
-    }
-}
-
-/// The nodes of the rule that has so many, what each of them leaves of its value, and the weights;
-/// those of the most nodes for a count that no rule has.
-#[must_use]
-pub const fn parts(count: usize) -> [&'static [f64]; 3] {
-    match count {
-        8 => OF_8.parts(),
-        16 => OF_16.parts(),
-        24 => OF_24.parts(),
-        32 => OF_32.parts(),
-        40 => OF_40.parts(),
-        48 => OF_48.parts(),
-        56 => OF_56.parts(),
-        _ => OF_64.parts(),
-    }
-}
-
-/// The ellipse about [0, 1] with its foci at 0 and 1 and with semiaxes that sum to half of a ratio
-/// ρ > 1, and the bound that follows for a function analytic inside it, by how large it is there.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ellipse {
-    /// Its semiaxis along the real line, (ρ + 1/ρ)/4: it reaches from 1/2 less this to 1/2 more.
-    pub half_width: f64,
-    /// Its semiaxis across the real line, (ρ − 1/ρ)/4: the largest imaginary part inside it.
-    pub height: f64,
-    /// What each rule's integral leaves out at most of a function that is no larger than 1 inside
-    /// it, by the rule's place ([`count`]).
-    pub integrals: [f64; RULES],
-}
-
-impl Ellipse {
-    /// The ellipse of a ratio ρ > 1.
-    ///
-    /// Moved to [−1, 1], a function of size at most 1 inside it has Chebyshev coefficients
-    /// |aₖ| ≤ 2ρ⁻ᵏ \[TREFETHEN-GAUSS (4.7)\]. The rule of n nodes integrates every Tₖ of k < 2n and
-    /// every odd one exactly, and errs by 2 + 2/(k² − 1) at most of the others
-    /// \[TREFETHEN-GAUSS (5.6)\], so that on [0, 1], half as long, it errs by
-    /// (2 + 2/(4n² − 1))ρ⁻²ⁿ/(1 − ρ⁻²) at most. The bound is raised by 2⁻⁴⁰ of itself for the
-    /// roundings of this function.
+impl Rule {
+    /// How many nodes it has.
     #[must_use]
-    pub const fn new(ratio: f64) -> Self {
-        const RAISED: f64 = 1.0 + f64::from_bits((1023 - 40) << 52);
-        let inverse = 1.0 / ratio;
-        let mut sixteenth = inverse;
-        let mut squarings = 0;
-        while squarings < 4 {
-            sixteenth *= sixteenth;
-            squarings += 1;
-        }
-        let mut integrals = [0.0; RULES];
-        // ρ⁻²ⁿ and 2n of the rule of n nodes.
-        let (mut power, mut twice) = (1.0, 0.0);
-        let mut rule = 0;
-        while rule < RULES {
-            power *= sixteenth;
-            twice += 16.0;
-            integrals[rule] = RAISED * (2.0 + 2.0 / (twice * twice - 1.0)) * power / (1.0 - inverse * inverse);
-            rule += 1;
-        }
-        Self {
-            half_width: 0.25 * (ratio + inverse),
-            height: 0.25 * (ratio - inverse),
-            integrals,
-        }
+    pub const fn count(&self) -> usize {
+        8 * self.nodes.len()
     }
+}
+
+/// A region about a panel off the real line, and what the rules of one kind leave out of the integral of a
+/// function that is analytic inside it, by how large that is there.
+///
+/// For the rules whose nodes stay it is an ellipse with its foci at the panel's ends. Moved to [−1, 1], a
+/// function of size at most 1 inside the ellipse whose semiaxes there sum to ρ has Chebyshev
+/// coefficients |aₖ| ≤ 2ρ⁻ᵏ \[TREFETHEN-GAUSS (4.7)\]. The rule of n nodes integrates every Tₖ of k < 2n
+/// and every odd one exactly, and errs by 2 + 2/(k² − 1) at most of the others \[TREFETHEN-GAUSS (5.6)\],
+/// so that on [0, 1], half as long, it errs by (2 + 2/(4n² − 1))ρ⁻²ⁿ/(1 − ρ⁻²) at most.
+///
+/// A rule whose nodes g moves is that rule for f(g(t))g′(t) \[HALE-TREFETHEN (Theorem 2.2)\]. Its region is a
+/// rectangle that holds what g makes of an ellipse 53089/40320 times as high as itself, on which g's
+/// slope is at most 2.56 and multiplies the bound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Region {
+    /// How high it is, in lengths of the panel: the largest imaginary part inside it.
+    pub height: f64,
+    /// How far it reaches from the panel's middle along the real line, in the same.
+    pub half_width: f64,
+    /// About how many nodes more of its rules leave out an octave less.
+    pub nodes: f64,
+    /// Whether it tells of the rules whose nodes g moves, or of the others.
+    pub moved: bool,
+    /// What each rule leaves out at the most of the integral over [0, 1] of a function that is no
+    /// larger than 1 inside it, by the rule's place among [`RULES`]: ∞ where the region says nothing
+    /// of the rule.
+    pub left_out: [f64; RULES.len()],
+    /// The least of these.
+    pub least: f64,
 }

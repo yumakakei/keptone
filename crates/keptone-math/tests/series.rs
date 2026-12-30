@@ -17,8 +17,7 @@ mod common;
 use std::f64::consts::TAU;
 
 use common::SplitMix64;
-use keptone_math::panel::OF_40;
-use keptone_math::series::{ORDER, Series};
+use keptone_math::series::{ORDER, Series, horner};
 use keptone_math::{MinMax, exp2, log2, log2p1, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -285,7 +284,7 @@ fn an_integral_is_its_function_s() {
     }
 }
 
-/// The sizes: at the nodes as at each of them, no larger than `largest` on a disc, and the
+/// The values at several places side by side as at each of them; and the sizes: no larger than `largest` on a disc, and the
 /// steepest course no smaller than a difference's.
 #[test]
 fn sizes_hold_on_discs() {
@@ -293,8 +292,8 @@ fn sizes_hold_on_discs() {
     for _ in 0..300 {
         let (sine, cosine) = Series::line(random.unit(), 0.4 * random.unit()).waves();
         let series = sine.times(&Series::power(1.0, random.unit())).plus(&cosine);
-        let at_nodes = series.at_nodes(&OF_40.nodes);
-        for (s, value) in OF_40.nodes.iter().zip(at_nodes) {
+        let places: [f64; 8] = std::array::from_fn(|_| 2.0_f64.mul_add(random.unit(), -1.0));
+        for (s, value) in places.iter().zip(horner(series.terms(), &places)) {
             assert!((value - series.at(*s)).abs() <= 4.0 * U * series.largest(1.0));
         }
         for radius in [0.25, 1.0, 2.0] {

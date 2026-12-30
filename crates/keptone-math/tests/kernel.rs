@@ -18,8 +18,8 @@ mod common;
 use std::f64::consts::{LN_2, PI, TAU};
 
 use common::SplitMix64;
-use keptone_math::kernel::{Cell, Kernel, POINTS, Refusal, WIDTH};
-use keptone_math::panel::OF_32;
+use keptone_math::kernel::{Cell, Kernel, POINTS, Refusal, Run, WIDTH};
+use keptone_math::panel::RULES;
 use keptone_math::{MinMax, cos2pi, eft, room, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -55,10 +55,12 @@ fn placed(x: f64) -> (f64, f64) {
     (below, 2.0 * (x - below) - 1.0)
 }
 
-/// The weights with which a value at a place between two points is spread.
+/// The weights with which a value at a place between two points is spread: the first of eight, whose others
+/// go to a cell that there is not.
 fn spread(between: f64) -> [f64; WIDTH] {
     let (mut cell, mut points) = (Cell::EMPTY, [0.0; WIDTH]);
-    cell.add(between, 1.0);
+    let which = std::array::from_fn(|i| i.min(1));
+    Cell::add_to(std::slice::from_mut(&mut cell), &which, &[between; 8], &[1.0; 8]);
     cell.spread(&mut points);
     points
 }
@@ -80,6 +82,60 @@ fn a_value_s_weights_are_the_spreading_s() {
         }
     }
     println!("the weights lie within {worst:.2} u of the spreading");
+}
+
+/// Many values between the same two points, by eights in cells of their own or in a run beside one: at each
+/// point the sum of what each of them gives alone.
+#[test]
+fn many_values_are_spread_as_each_of_them() {
+    let mut random = SplitMix64(0x72_756e);
+    let mut worst = 0.0_f64;
+    for count in 1..=16 {
+        let eights: Vec<[[f64; 8]; 2]> = (0..count)
+            .map(|_| {
+                let places = std::array::from_fn(|_| 2.0_f64.mul_add(random.unit(), -1.0));
+                [places, std::array::from_fn(|_| 2.0_f64.mul_add(random.unit(), -1.0))]
+            })
+            .collect();
+        let (mut run, mut cells) = (Run::EMPTY, [Cell::EMPTY; 3]);
+        for (n, [places, values]) in eights.iter().enumerate() {
+            if n % 2 == 0 {
+                run.add(places, values);
+            } else {
+                // Each to one of two cells, of which the second is told apart below.
+                let which = std::array::from_fn(|i| 1 + i % 2);
+                Cell::add_to(&mut cells, &which, places, values);
+            }
+        }
+        cells[0].add_run(&run);
+        let mut given = [[0.0; WIDTH]; 3];
+        for (cell, points) in cells.iter().zip(&mut given) {
+            cell.spread(points);
+        }
+        let (mut exact, mut sizes) = ([[(0.0, 0.0); WIDTH]; 3], [0.0; 3]);
+        for (n, [places, values]) in eights.iter().enumerate() {
+            for (i, (place, value)) in places.iter().zip(values).enumerate() {
+                let own = if n % 2 == 0 { 0 } else { 1 + i % 2 };
+                sizes[own] += value.abs();
+                for ((sum, rest), weight) in exact[own].iter_mut().zip(spread(*place)) {
+                    let (product, less) = eft::two_product(*value, weight);
+                    let (next, error) = eft::two_sum(*sum, product);
+                    (*sum, *rest) = (next, *rest + error + less);
+                }
+            }
+        }
+        // Each value's weight within 2.1u alone and beside the others, and the sums' own roundings: of
+        // at most 16 additions, and of 2 more for a run.
+        for ((given, exact), size) in given.iter().zip(&exact).zip(sizes) {
+            for (given, (sum, rest)) in given.iter().zip(exact) {
+                let error = (given - sum - rest).abs();
+                let bound = (2.0 * 2.6 + 18.0) * U * size;
+                assert!(error <= bound, "{count}: {error} beyond {bound}");
+                worst = worst.at_least(if size > 0.0 { error / bound } else { 0.0 });
+            }
+        }
+    }
+    println!("runs of up to 128 values within {worst:.3} of the bound");
 }
 
 /// What the taps and the weights make of a value at t before an output's instant: Σ qₘφ(4t − m),
@@ -235,6 +291,11 @@ fn sines_come_through_the_grid_as_the_response_has_them() {
     let samples = 2 * margin + 32;
     let (mut errors, mut beyond) = ((0.0_f64, 0.0_f64), 0.0_f64);
     let grain = f64::from_bits((1023 - 24) << 52);
+    let rule = RULES
+        .iter()
+        .find(|rule| rule.count() == 32)
+        .expect("a rule of 32 nodes");
+    let [nodes, rests, weights] = [rule.nodes, rule.rests, rule.weights].map(<[_]>::as_flattened);
     for case in 0..60 {
         let within = case % 2 == 0;
         let f = if within {
@@ -248,13 +309,12 @@ fn sines_come_through_the_grid_as_the_response_has_them() {
         let mut grid = vec![0.0; POINTS * samples + 2 * WIDTH];
         for panel in 0..samples / length {
             let start = real(panel * length);
-            for i in 0..OF_32.nodes.len() {
-                let (step, less) = eft::two_product(f * real(length), OF_32.nodes[i]);
-                let turns =
-                    (f.mul_add(start, phase) % 1.0 + step % 1.0) + f.mul_add(real(length) * OF_32.rests[i], less);
-                let value = real(length) * OF_32.weights[i] * sin2pi(turns);
-                let (below, between) = placed(real(POINTS * length) * OF_32.nodes[i]);
-                let between = between + 2.0 * real(POINTS * length) * OF_32.rests[i];
+            for i in 0..rule.count() {
+                let (step, less) = eft::two_product(f * real(length), nodes[i]);
+                let turns = (f.mul_add(start, phase) % 1.0 + step % 1.0) + f.mul_add(real(length) * rests[i], less);
+                let value = real(length) * weights[i] * sin2pi(turns);
+                let (below, between) = placed(real(POINTS * length) * nodes[i]);
+                let between = between + 2.0 * real(POINTS * length) * rests[i];
                 let first = POINTS * panel * length + format!("{below}").parse::<usize>().expect("a point") + WIDTH - 7;
                 for (point, weight) in grid[first..first + WIDTH].iter_mut().zip(spread(between)) {
                     *point = weight.mul_add(value, *point);

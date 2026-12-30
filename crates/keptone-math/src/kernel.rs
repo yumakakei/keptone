@@ -18,6 +18,7 @@
 use core::f64::consts::{FRAC_1_PI, TAU};
 
 use crate::eft::{fast_two_sum, two_product, two_sum};
+use crate::panel::Eight;
 use crate::spreading::{SPREAD, UNDOING};
 use crate::{MinMax, room, sin_cos2pi};
 
@@ -55,18 +56,30 @@ impl Cell {
     /// One with nothing in it.
     pub const EMPTY: Self = Self([0.0; WIDTH]);
 
-    /// Adds a value at a place, from −1 to 1. Each vsᵐ is within mu of itself: four of them by at
-    /// most three products, and each four after them by one with s⁴.
+    /// Adds eight values at their places, from −1 to 1, each to one of some cells, and none where there is no
+    /// such one. Each vsᵐ is within mu of itself: four of them by at most three products, and each four after
+    /// them by one with s⁴.
     #[inline]
-    pub fn add(&mut self, place: f64, value: f64) {
-        let square = place * place;
-        let fourth = square * square;
-        let mut powers = [value, value * place, value * square, value * (square * place)];
-        for sums in self.0.as_chunks_mut::<4>().0 {
-            for (sum, power) in sums.iter_mut().zip(&mut powers) {
-                *sum += *power;
-                *power *= fourth;
+    pub fn add_to(cells: &mut [Self], which: &[usize; 8], places: &Eight, values: &Eight) {
+        let squares: Eight = core::array::from_fn(|i| places[i] * places[i]);
+        let nodes = places.iter().zip(&squares).zip(values);
+        for (which, ((&place, &square), &value)) in which.iter().zip(nodes) {
+            let Some(cell) = cells.get_mut(*which) else {
+                continue;
+            };
+            let ([odd, second], fourth) = ([[1.0, place, 1.0, place], [1.0, 1.0, square, square]], square * square);
+            let mut powers: [f64; 4] = core::array::from_fn(|m| value * (odd[m] * second[m]));
+            for sums in cell.0.as_chunks_mut::<4>().0 {
+                *sums = core::array::from_fn(|m| sums[m] + powers[m]);
+                powers = powers.map(|power| power * fourth);
             }
+        }
+    }
+
+    /// Adds what values at places side by side have come to.
+    pub fn add_run(&mut self, run: &Run) {
+        for (own, [a, b, c, d]) in self.0.iter_mut().zip(run.0) {
+            *own += (a + b) + (c + d);
         }
     }
 
@@ -83,6 +96,30 @@ impl Cell {
         }
         for (point, given) in points.iter_mut().zip(given) {
             *point += given;
+        }
+    }
+}
+
+/// Many values that lie between the same two points of the grid, as they are added up side by side before a
+/// [`Cell`] takes them: Σ vsᵐ over every fourth of them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Run([[f64; 4]; WIDTH]);
+
+impl Run {
+    /// One with nothing in it.
+    pub const EMPTY: Self = Self([[0.0; 4]; WIDTH]);
+
+    /// Adds eight values at their places, from −1 to 1. Each vsᵐ is within mu of itself: s² and as many
+    /// products as it is raised by, and one more for an odd m.
+    #[inline]
+    pub fn add(&mut self, places: &Eight, values: &Eight) {
+        let squares: Eight = core::array::from_fn(|i| places[i] * places[i]);
+        let mut powers: [Eight; 2] = [*values, core::array::from_fn(|i| values[i] * places[i])];
+        for sums in self.0.as_chunks_mut::<2>().0 {
+            for (sum, power) in sums.iter_mut().zip(&mut powers) {
+                *sum = core::array::from_fn(|i| sum[i] + (power[i] + power[i + 4]));
+                *power = core::array::from_fn(|i| power[i] * squares[i]);
+            }
         }
     }
 }

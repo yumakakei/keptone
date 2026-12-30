@@ -10,13 +10,12 @@
 //! spread onto a grid of four points a sample, and a sum over the grid is the integral of the
 //! voices' sound times the kernel about each of the host's samples.
 
-use keptone_math::MinMax;
-use keptone_math::kernel::{self, Cell, Kernel, POINTS, WIDTH};
-use keptone_math::panel::{self, COUNT, Values};
+use keptone_math::kernel::{self, Cell, Kernel, POINTS, Run, WIDTH};
+use keptone_math::panel::{COUNT, Eight, Values};
 use keptone_math::room::{empty, filled};
 
 use crate::binary64::finite;
-use crate::time::Quantum;
+use crate::graph::evaluation::panels::Panel;
 
 /// The host's samples of a quantum.
 pub(super) const SAMPLES: usize = 16;
@@ -42,12 +41,13 @@ pub(super) struct Grid {
     points: Vec<f64>,
     /// Where in the room the earliest point is that an output of this quantum takes.
     first: usize,
-    /// The panels of this quantum so far, each its start and its length and the count of its nodes,
-    /// with the sum of what the voices give at them.
-    panels: Vec<((f64, f64), usize, Values)>,
+    /// The panels of this quantum so far, with the sum of what the voices give at the nodes of each.
+    panels: Vec<(Panel, Values)>,
     /// What the nodes of this quantum's panels give between each two of its points, the last cell
     /// from the quantum's end on.
     cells: Vec<Cell>,
+    /// Whether any voice has given anything in this quantum.
+    has_some: bool,
     /// The quanta from this one on whose outputs take what the grid holds.
     sounding: usize,
 }
@@ -67,6 +67,7 @@ impl Grid {
             cells: filled(STEP + 1, Cell::EMPTY).ok_or(kernel::Refusal::Memory)?,
             kernel,
             first: 0,
+            has_some: false,
             sounding: 0,
         })
     }
@@ -106,7 +107,7 @@ impl Grid {
         self.points.fill(0.0);
         self.panels.clear();
         self.cells.fill(Cell::EMPTY);
-        (self.first, self.sounding) = (0, 0);
+        (self.first, self.sounding, self.has_some) = (0, 0, false);
     }
 
     /// Whether nothing that it holds reaches an output.
@@ -114,21 +115,26 @@ impl Grid {
         self.sounding == 0
     }
 
-    /// Adds what a voice gives at the nodes of a panel, its start in the quantum and its length, as
-    /// many as its rule has.
-    pub(super) fn add(&mut self, panel: (f64, f64), values: &[f64]) {
-        let same = |of: (f64, f64)| of.0.to_bits() == panel.0.to_bits() && of.1.to_bits() == panel.1.to_bits();
-        let shared = |(of, count, _): &&mut (_, usize, _)| *count == values.len() && same(*of);
-        if let Some((.., sums)) = self.panels.iter_mut().find(shared) {
-            for (sum, value) in sums.iter_mut().zip(values) {
-                *sum = finite(*sum + *value);
+    /// Adds what a voice gives at the nodes of a panel.
+    pub(super) fn add(&mut self, panel: &Panel, values: &[Eight]) {
+        self.has_some = true;
+        // Voices share only panels that come of a quantum cut into a few.
+        if panel.length < 2.0 {
+            self.spread(panel, values);
+            return;
+        }
+        let shared = |(other, _): &&mut (Panel, Values)| {
+            let places = |panel: &Panel| [panel.start.to_bits(), panel.length.to_bits()];
+            core::ptr::eq(other.rule, panel.rule) && places(other) == places(panel)
+        };
+        if let Some((_, sums)) = self.panels.iter_mut().find(shared) {
+            for (sums, values) in sums.iter_mut().zip(values) {
+                *sums = core::array::from_fn(|i| finite(sums[i] + values[i]));
             }
         } else if self.panels.len() < SHARED {
-            let mut kept = [0.0; COUNT];
-            for (kept, value) in kept.iter_mut().zip(values) {
-                *kept = *value;
-            }
-            self.panels.push((panel, values.len(), kept));
+            let mut kept = [[0.0; 8]; COUNT / 8];
+            kept[..values.len()].copy_from_slice(values);
+            self.panels.push((*panel, kept));
         } else {
             self.spread(panel, values);
         }
@@ -140,29 +146,52 @@ impl Grid {
     /// A node lies at start + length·x; the point before it, and its place between that and the
     /// next, from −1 to 1, are taken from the start's own distance to the point, which is exact,
     /// so that the place rounds as a quarter of a sample does and not as the whole quantum.
-    fn spread(&mut self, (start, length): (f64, f64), values: &[f64]) {
+    fn spread(&mut self, panel: &Panel, values: &[Eight]) {
         const PITCH: f64 = 0.25;
-        let [nodes, rests, weights] = panel::parts(values.len());
-        let (mut cells, mut places) = ([0.0; COUNT], [0.0; COUNT]);
-        for ((cell, place), (node, rest)) in cells.iter_mut().zip(&mut places).zip(nodes.iter().zip(rests)) {
-            *cell = (length.mul_add(*node, start) / PITCH).floor();
-            let from = cell.mul_add(-PITCH, start);
-            let after = length.mul_add(*rest, length.mul_add(*node, from));
-            *place = (2.0 / PITCH).mul_add(after, -1.0).at_least(-1.0).at_most(1.0);
-        }
-        for ((cell, place), (weight, value)) in cells.iter().zip(places).zip(weights.iter().zip(values)) {
-            if let Some(cell) = self.cells.get_mut(index_of(*cell)) {
-                cell.add(place, finite(length * weight * value));
+        let &Panel { start, length, rule } = panel;
+        let nodes = rule.nodes.iter().zip(rule.rests);
+        // Where a panel is short beside the grid's steps, many of its nodes lie between the same two points.
+        let (mut run, mut within) = (Run::EMPTY, None);
+        for ((nodes, rests), (weights, values)) in nodes.zip(rule.weights.iter().zip(values)) {
+            let cells: Eight = core::array::from_fn(|i| (length.mul_add(nodes[i], start) / PITCH).floor());
+            let places = core::array::from_fn(|i| {
+                let from = cells[i].mul_add(-PITCH, start);
+                let after = length.mul_add(rests[i], length.mul_add(nodes[i], from));
+                let place = (2.0 / PITCH).mul_add(after, -1.0);
+                let place = if place > -1.0 { place } else { -1.0 };
+                if place < 1.0 { place } else { 1.0 }
+            });
+            let shares = core::array::from_fn(|i| length * weights[i] * values[i]);
+            let which = indices(&cells);
+            let own = (which[0] == which[7]).then_some(which[0]);
+            if own != within {
+                self.end_run(&mut run, within);
+                within = own;
             }
+            if own.is_some() {
+                run.add(&places, &shares);
+            } else {
+                Cell::add_to(&mut self.cells, &which, &places, &shares);
+            }
+        }
+        self.end_run(&mut run, within);
+    }
+
+    /// Gives a cell what a run of values between its two points has come to, if there is one, and empties that.
+    fn end_run(&mut self, run: &mut Run, cell: Option<usize>) {
+        if let Some(cell) = cell.and_then(|cell| self.cells.get_mut(cell)) {
+            cell.add_run(run);
+            *run = Run::EMPTY;
         }
     }
 
     /// Ends the quantum: gives its outputs and goes on to the next.
     pub(super) fn give(&mut self, outputs: &mut [f64; SAMPLES]) {
-        if !self.panels.is_empty() {
+        if self.has_some {
+            self.has_some = false;
             let mut panels = core::mem::take(&mut self.panels);
-            for (panel, count, values) in &panels {
-                self.spread(*panel, &values[..*count]);
+            for (panel, values) in &panels {
+                self.spread(panel, values);
             }
             panels.clear();
             self.panels = panels;
@@ -203,13 +232,11 @@ impl Grid {
     }
 }
 
-/// A point of a quantum as an index, from 0 to 64.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a whole binary64 from 0 to 64 converts exactly"
-)]
-fn index_of(point: f64) -> usize {
-    point.clamp(0.0, Quantum::END * 4.0) as usize
+/// Points of a quantum as indices, whole numbers from 0 to 64: the lowest bits of the binary64 2⁵² above
+/// each.
+#[inline]
+fn indices(points: &Eight) -> [usize; 8] {
+    const WHOLE: f64 = f64::from_bits((1023 + 52) << 52);
+    let bits = points.map(|point| (point + WHOLE).to_bits() & 0x7f);
+    bits.map(|bits| usize::try_from(bits).unwrap_or(usize::MAX))
 }
