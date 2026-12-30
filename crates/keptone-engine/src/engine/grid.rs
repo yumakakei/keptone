@@ -13,6 +13,7 @@
 use keptone_math::kernel::{self, Cell, Kernel, POINTS, Run, WIDTH};
 use keptone_math::panel::{COUNT, Eight, Values};
 use keptone_math::room::{empty, filled};
+use keptone_math::sums::Sums;
 
 use crate::binary64::finite;
 use crate::graph::evaluation::panels::Panel;
@@ -23,24 +24,18 @@ pub(super) const SAMPLES: usize = 16;
 /// The points that a quantum goes on by.
 const STEP: usize = SAMPLES * POINTS;
 
-/// The points before a quantum's start that its nodes reach.
-const BEFORE: usize = WIDTH / 2 - 1;
-
 /// The panels that voices share in a quantum and that are spread but once.
 const SHARED: usize = 32;
-
-/// How often the grid moves back to the start of its room.
-const LAPS: usize = 32;
 
 /// The grid with the kernel over it.
 #[derive(Debug, Clone)]
 pub(super) struct Grid {
-    /// The kernel.
+    /// The kernel, and its sums over the points that are whole.
     kernel: Kernel,
-    /// The points, in a room for [`LAPS`] quanta more than an output takes.
+    sums: Sums,
+    /// The points that a quantum's nodes reach, from the seventh before its start on. No later quantum reaches the
+    /// first [`STEP`] of them, up to the eighth before its end.
     points: Vec<f64>,
-    /// Where in the room the earliest point is that an output of this quantum takes.
-    first: usize,
     /// The panels of this quantum so far, with the sum of what the voices give at the nodes of each.
     panels: Vec<(Panel, Values)>,
     /// What the nodes of this quantum's panels give between each two of its points, the last cell
@@ -56,33 +51,15 @@ impl Grid {
     /// One for a kernel so many samples long on either side.
     pub(super) fn new(half: f64) -> Result<Self, kernel::Refusal> {
         let kernel = Kernel::new(half)?;
-        let taken = Self::taken(&kernel);
-        let room = STEP
-            .checked_mul(LAPS)
-            .and_then(|laps| laps.checked_add(taken))
-            .ok_or(kernel::Refusal::Memory)?;
         Ok(Self {
-            points: filled(room, 0.0).ok_or(kernel::Refusal::Memory)?,
+            sums: Sums::new(&kernel, STEP).ok_or(kernel::Refusal::Memory)?,
+            points: filled(STEP + WIDTH, 0.0).ok_or(kernel::Refusal::Memory)?,
             panels: empty(SHARED).ok_or(kernel::Refusal::Memory)?,
             cells: filled(STEP + 1, Cell::EMPTY).ok_or(kernel::Refusal::Memory)?,
             kernel,
-            first: 0,
             has_some: false,
             sounding: 0,
         })
-    }
-
-    /// The points that a quantum's outputs and its nodes take together: from the first tap of the
-    /// earliest output, whose last tap is 60 points before the latest one's, to the last weight of
-    /// a node at the quantum's end.
-    fn taken(kernel: &Kernel) -> usize {
-        2 * kernel.reach() + 1 + (STEP - POINTS) + WIDTH + BEFORE
-    }
-
-    /// Where a quantum's start lies among the points that it takes: the latest output's last tap
-    /// is the last point that no later quantum reaches, [`BEFORE`] + 1 before the quantum's end.
-    fn start(&self) -> usize {
-        2 * self.kernel.reach() + (STEP - POINTS) + BEFORE + 1 - STEP
     }
 
     /// The output's latency in samples: a quantum is computed once its last sample has come, and
@@ -105,9 +82,10 @@ impl Grid {
     /// Takes it back to silence.
     pub(super) fn reset(&mut self) {
         self.points.fill(0.0);
+        self.sums.clear();
         self.panels.clear();
         self.cells.fill(Cell::EMPTY);
-        (self.first, self.sounding, self.has_some) = (0, 0, false);
+        (self.sounding, self.has_some) = (0, false);
     }
 
     /// Whether nothing that it holds reaches an output.
@@ -196,39 +174,30 @@ impl Grid {
             panels.clear();
             self.panels = panels;
             // Each cell onto the points about it, 8 before and 8 after what lies in it.
-            let origin = self.first + self.start() - BEFORE;
-            let about = (origin..).zip(&mut self.cells);
-            for (from, cell) in about.filter(|(_, cell)| **cell != Cell::EMPTY) {
-                if let Some(points) = self.points[from..].first_chunk_mut() {
-                    cell.spread(points);
+            for (from, cell) in self.cells.iter_mut().enumerate() {
+                if *cell != Cell::EMPTY {
+                    if let Some(points) = self.points[from..].first_chunk_mut() {
+                        cell.spread(points);
+                    }
+                    *cell = Cell::EMPTY;
                 }
-                *cell = Cell::EMPTY;
             }
-            // What this quantum's nodes reach goes through every output's taps.
-            self.sounding = Self::taken(&self.kernel).div_ceil(STEP) + 1;
+            // The next quantum's first points, which its nodes reach as well, count no longer than its own last ones.
+            self.sounding = self.sums.lasts();
         }
         if self.sounding == 0 {
             outputs.fill(0.0);
             return;
         }
-        let taps = 2 * self.kernel.reach() + 1;
-        for (n, output) in outputs.iter_mut().enumerate() {
-            let from = self.first + n * POINTS;
-            *output = finite(self.kernel.output(&self.points[from..from + taps]));
+        self.sums.give(&self.points[..STEP], outputs);
+        for output in outputs {
+            // What is no number comes of sums beyond binary64.
+            *output = if output.is_nan() { 0.0 } else { finite(*output) };
         }
         self.sounding -= 1;
-        // On to the next quantum, the room's start once its end has come.
-        self.first += STEP;
-        let taken = Self::taken(&self.kernel);
-        if self.sounding == 0 {
-            self.points.fill(0.0);
-            self.first = 0;
-        } else if self.first + taken > self.points.len() {
-            self.points.copy_within(self.first.., 0);
-            let kept = self.points.len() - self.first;
-            self.points[kept..].fill(0.0);
-            self.first = 0;
-        }
+        // On to the next quantum, which reaches the last points as well.
+        self.points.copy_within(STEP.., 0);
+        self.points[WIDTH..].fill(0.0);
     }
 }
 
@@ -239,4 +208,66 @@ fn indices(points: &Eight) -> [usize; 8] {
     const WHOLE: f64 = f64::from_bits((1023 + 52) << 52);
     let bits = points.map(|point| (point + WHOLE).to_bits() & 0x7f);
     bits.map(|bits| usize::try_from(bits).unwrap_or(usize::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use keptone_math::panel::RULES;
+
+    use super::*;
+
+    /// Values at binary64's end, whose sums it does not hold, give outputs all the same, and none once they are gone.
+    #[test]
+    fn sums_beyond_binary64_give_numbers() {
+        let mut grid = Grid::new(240.0).expect("a grid");
+        let rule = &RULES[0];
+        let panel = Panel {
+            start: 0.0,
+            length: 16.0,
+            rule,
+        };
+        let mut outputs = [0.0; SAMPLES];
+        for quantum in 0..40 {
+            if quantum < 3 {
+                let values: Vec<Eight> = (0..rule.nodes.len())
+                    .map(|_| core::array::from_fn(|i| if i % 3 == 0 { f64::MIN } else { f64::MAX }))
+                    .collect();
+                grid.add(&panel, &values);
+            }
+            grid.give(&mut outputs);
+            assert!(
+                outputs.iter().all(|output| output.is_finite()),
+                "{quantum}: {outputs:?}"
+            );
+        }
+        assert!(grid.is_silent());
+        assert!(outputs.iter().all(|output| *output == 0.0), "{outputs:?}");
+    }
+
+    /// The outputs go on for just as long as one of them takes anything that the grid holds, whatever the number of the
+    /// kernel's taps: where a grid is kept from its rest, the last quantum before that gives something yet, and the next
+    /// one nothing but roundings.
+    #[test]
+    fn a_quantum_sounds_as_long_as_the_kernel_meets_its_points() {
+        let panel = Panel {
+            start: 0.0,
+            length: 16.0,
+            rule: &RULES[0],
+        };
+        for half in [46.0, 100.0, 220.5, 228.0, 232.0, 236.0, 240.0, 480.0] {
+            let mut grid = Grid::new(half).expect("a grid");
+            grid.add(&panel, &vec![[1.0; 8]; panel.rule.nodes.len()]);
+            let mut outputs = [0.0; SAMPLES];
+            grid.give(&mut outputs);
+            let rest = grid.sounding;
+            grid.sounding += 1;
+            let gives: Vec<bool> = (0..=rest)
+                .map(|_| {
+                    grid.give(&mut outputs);
+                    outputs.iter().any(|output| output.abs() > 1e-30)
+                })
+                .collect();
+            assert_eq!(gives[rest - 1..], [true, false], "{half}");
+        }
+    }
 }

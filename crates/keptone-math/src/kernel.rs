@@ -13,7 +13,7 @@
 //! I₀(36√(1 − (t/ℓ)²))/I₀(36) with t and its half length ℓ in host samples. An output is
 //! ∫ h(n − τ)S(τ) dτ, and its integral's nodes lie anywhere; so each value is first spread onto a
 //! grid of quarters of a sample, by [`Cell`], and an output is a sum of [`Kernel`]'s taps times
-//! the grid's values, whose taps hold the kernel and undo the spreading within the band.
+//! the grid's values ([`crate::sums`]), whose taps hold the kernel and undo the spreading within the band.
 
 use core::f64::consts::{FRAC_1_PI, TAU};
 
@@ -35,9 +35,8 @@ const WINDOW: f64 = 36.0;
 /// to less than 2⁻⁶⁰ of the kernel.
 const PAST: usize = 8;
 
-/// The count of the sums that each side of an output is added up in: the taps reach a multiple of
-/// it on either side.
-const LANES: usize = 16;
+/// The taps reach a multiple of so many steps on either side, four samples.
+const REACHES: usize = 16;
 
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
@@ -137,8 +136,7 @@ pub enum Refusal {
 /// The kernel of a half length, as the taps that take the grid's values to an output.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kernel {
-    /// The taps from −[`Kernel::reach`] to it, symmetric, as many as twice a multiple of
-    /// [`LANES`] and one.
+    /// The taps from −[`Kernel::reach`] to it, symmetric.
     taps: Vec<f64>,
     /// The filter's cut c, in cycles a host sample.
     cut: f64,
@@ -266,50 +264,6 @@ impl Kernel {
     pub fn taps(&self) -> &[f64] {
         &self.taps
     }
-
-    /// The output at an instant of the grid: the sum of the taps times the grid's values about it,
-    /// `grid` those from [`Kernel::reach`] steps before the instant to as many after it. A slice of
-    /// another length gives 0.
-    ///
-    /// Each side is taken from its end to the middle, in 16 sums, so that the many small terms are
-    /// added up before the few large ones, and all of them by pairs.
-    #[must_use]
-    pub fn output(&self, grid: &[f64]) -> f64 {
-        if grid.len() != self.taps.len() {
-            return 0.0;
-        }
-        let (mut before, mut after) = ([0.0; LANES], [0.0; LANES]);
-        let ((taps, last_taps), (values, last_values)) = (sides(&self.taps), sides(grid));
-        let outer = taps.iter().zip(values).zip(last_taps.iter().zip(last_values).rev());
-        for ((taps, values), (last_taps, last_values)) in outer {
-            for (sum, (tap, value)) in before.iter_mut().zip(taps.iter().zip(values)) {
-                *sum = tap.mul_add(*value, *sum);
-            }
-            for (sum, (tap, value)) in after.iter_mut().zip(last_taps.iter().zip(last_values)) {
-                *sum = tap.mul_add(*value, *sum);
-            }
-        }
-        for (sum, other) in before.iter_mut().zip(after) {
-            *sum += other;
-        }
-        let mut count = LANES;
-        while count > 1 {
-            count /= 2;
-            let (low, high) = before.split_at_mut(count);
-            for (sum, other) in low.iter_mut().zip(high) {
-                *sum += *other;
-            }
-        }
-        let middle = self.reach();
-        self.taps[middle].mul_add(grid[middle], before[0])
-    }
-}
-
-/// The values before the middle one and those after it, in runs of 16.
-fn sides(values: &[f64]) -> (&[[f64; LANES]], &[[f64; LANES]]) {
-    let (before, from) = values.split_at(values.len() / 2);
-    let after = from.get(1..).unwrap_or_default();
-    (before.as_chunks().0, after.as_chunks().0)
 }
 
 /// The sum of the magnitudes of values.
@@ -317,10 +271,10 @@ fn magnitude(values: &[f64]) -> f64 {
     values.iter().map(|value| value.abs()).sum()
 }
 
-/// How many steps the taps of a kernel reach whose window ends after so many: as many as the filter that
-/// undoes the spreading adds, up to a count that fills the vectors.
+/// How many steps the taps of a kernel reach whose window ends after so many: as many more as the filter that
+/// undoes the spreading adds.
 fn reach_of(last: usize) -> Option<usize> {
-    last.checked_add(PAST)?.checked_next_multiple_of(LANES)
+    last.checked_add(PAST)?.checked_next_multiple_of(REACHES)
 }
 
 /// The whole part of a number from 0 on as a count, none where a count does not hold it.

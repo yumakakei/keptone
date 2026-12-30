@@ -20,6 +20,7 @@ use std::f64::consts::{LN_2, PI, TAU};
 use common::SplitMix64;
 use keptone_math::kernel::{Cell, Kernel, POINTS, Refusal, Run, WIDTH};
 use keptone_math::panel::RULES;
+use keptone_math::sums::{LEAST, Sums};
 use keptone_math::{MinMax, cos2pi, eft, room, sin2pi};
 
 /// u = 2⁻⁵³.
@@ -278,11 +279,23 @@ fn the_transition_is_the_window_s() {
     assert!(lines.len() > 40);
 }
 
+/// The outputs over a grid of whole blocks: at each fourth point the sum whose last tap lies there.
+fn outputs(kernel: &Kernel, grid: &[f64]) -> Vec<f64> {
+    let mut sums = Sums::new(kernel, LEAST).expect("the sums");
+    let mut outputs = vec![0.0; grid.len() / POINTS];
+    for (points, outputs) in grid.chunks(LEAST).zip(outputs.chunks_mut(LEAST / POINTS)) {
+        sums.give(points, outputs);
+    }
+    outputs
+}
+
 /// Sines of any frequency through panels of 8 host samples and more, the grid and the taps: each
 /// phase as the exact sum of what the panel's start and the node have, taken modulo 1, so that the
 /// values are within u or two of the sine's.
 #[test]
 fn sines_come_through_the_grid_as_the_response_has_them() {
+    // The point of the first sample: a sample's taps are to end at the fourth of four points.
+    const ORIGIN: usize = WIDTH + POINTS - 1;
     let mut random = SplitMix64(0x6772_6964);
     let kernel = Kernel::new(40.0).expect("a kernel");
     let reach = kernel.reach();
@@ -306,7 +319,7 @@ fn sines_come_through_the_grid_as_the_response_has_them() {
         // A frequency and a phase whose products with whole samples are exact.
         let (f, phase) = ((f / grain).floor() * grain, (random.unit() / grain).floor() * grain);
         let length = if within { 8 } else { 2 };
-        let mut grid = vec![0.0; POINTS * samples + 2 * WIDTH];
+        let mut grid = vec![0.0; (POINTS * samples + 2 * WIDTH).next_multiple_of(LEAST)];
         for panel in 0..samples / length {
             let start = real(panel * length);
             for i in 0..rule.count() {
@@ -315,15 +328,16 @@ fn sines_come_through_the_grid_as_the_response_has_them() {
                 let value = real(length) * weights[i] * sin2pi(turns);
                 let (below, between) = placed(real(POINTS * length) * nodes[i]);
                 let between = between + 2.0 * real(POINTS * length) * rests[i];
-                let first = POINTS * panel * length + format!("{below}").parse::<usize>().expect("a point") + WIDTH - 7;
+                let first =
+                    POINTS * panel * length + format!("{below}").parse::<usize>().expect("a point") + ORIGIN - 7;
                 for (point, weight) in grid[first..first + WIDTH].iter_mut().zip(spread(between)) {
                     *point = weight.mul_add(value, *point);
                 }
             }
         }
+        let outputs = outputs(&kernel, &grid);
         for sample in margin..margin + 32 {
-            let middle = POINTS * sample + WIDTH;
-            let given = kernel.output(&grid[middle - reach..=middle + reach]);
+            let given = outputs[(POINTS * sample + ORIGIN + reach) / POINTS];
             let exact = if within {
                 sin2pi(f.mul_add(real(sample), phase))
             } else {
@@ -352,33 +366,14 @@ fn sines_come_through_the_grid_as_the_response_has_them() {
 }
 
 #[test]
-fn an_output_is_the_taps_times_the_grid() {
-    let mut random = SplitMix64(0x0064_6f74);
+fn the_taps_are_symmetric() {
     for half in [11.5, 12.25, 19.5, 27.0, 31.9] {
         let kernel = Kernel::new(half).expect("a kernel");
         let taps = kernel.taps();
         assert_eq!(taps.len(), 2 * kernel.reach() + 1);
         assert_eq!(Kernel::reach_at(kernel.half()), Some(kernel.reach()));
-        assert!(
-            taps.iter()
-                .zip(taps.iter().rev())
-                .all(|(tap, other)| tap.to_bits() == other.to_bits()),
-            "half length {half}"
-        );
-        let grid: Vec<f64> = (0..taps.len() + 5).map(|_| random.unit() - 0.5).collect();
-        let plain: f64 = taps.iter().zip(&grid).map(|(tap, value)| tap * value).sum();
-        let given = kernel.output(&grid[..taps.len()]);
-        assert!(
-            (given - plain).abs() <= 1e-14,
-            "half length {half}: {given}, not {plain}"
-        );
-        for length in [taps.len() + 5, taps.len() - 1, 33, 7, 0] {
-            assert_eq!(
-                kernel.output(&grid[..length]),
-                0.0,
-                "half length {half}, {length} values"
-            );
-        }
+        let same = |(tap, other): (&f64, &f64)| tap.to_bits() == other.to_bits();
+        assert!(taps.iter().zip(taps.iter().rev()).all(same), "half length {half}");
     }
 }
 

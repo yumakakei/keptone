@@ -33,7 +33,8 @@
 //! panel, with the bound of what it leaves out (MATH §12.8), in [`panel`]; and the
 //! output's kernel, a low-pass filter that takes a signal's values at any instants
 //! to the host's samples, with the bound of its response (MATH §12.9), in
-//! [`kernel`]. And what these and the tools stand on: the error-free
+//! [`kernel`], and its sums over a grid, a block of them at a time, in [`sums`].
+//! And what these and the tools stand on: the error-free
 //! transformations, in [`eft`]; the discrete Fourier transform, and the first bins
 //! of a transform of any length with a bound of their error (MATH §12.6, §12.7), in
 //! [`fft`]; and the memory that tables, designs and the voices of the engine take
@@ -62,6 +63,7 @@ pub mod room;
 pub mod series;
 mod sinc;
 mod spreading;
+pub mod sums;
 
 pub use minmax::MinMax;
 pub use mutos_math::{cos2pi, exp2, exp2m1, log2, log2p1, sin_cos_2pi as sin_cos2pi, sin2pi};
