@@ -84,7 +84,8 @@ fn counted_in(bytes: usize, freed: usize) -> bool {
 static ALLOCATOR: Watch = Watch;
 
 /// Ends the process, and says where, if the thread may not call an allocator; but leaves the
-/// canary to the sanitizer, where the tests are built for it.
+/// canary to the sanitizer, where the tests are built for it. It ends with a status and not by a
+/// signal, since a desktop reports that as a crash, and the canary ends so in every run.
 fn watch(call: &str) {
     if CLUMSY.get() && cfg!(keptone_rtsan) {
         return;
@@ -93,7 +94,7 @@ fn watch(call: &str) {
     if !std::thread::panicking() && WATCHED.replace(false) {
         let trace = Backtrace::force_capture();
         eprintln!("the audio thread {call}:\n{trace}");
-        std::process::abort();
+        std::process::exit(1);
     }
 }
 
