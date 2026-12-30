@@ -23,8 +23,8 @@
 #
 # The targets job builds the workspace for x86-64-v4, with vectors of 512 bits,
 # and tests the build where the runner has AVX-512 (ci/targets.sh). The levels no
-# runner can be counted on to have are tested under Intel's SDE, on a machine of
-# one's own (ci/emulated.sh).
+# runner can be counted on to have are tested once a day under Intel's SDE, by a
+# workflow of its own (levels.yml).
 #
 # The python job checks scripts/ with ruff (ci/python.sh), and the reuse job
 # checks with reuse lint, from Ubuntu's reuse package, that every file names its

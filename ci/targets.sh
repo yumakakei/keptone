@@ -7,7 +7,7 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
-#   ci/targets.sh [test]
+#   ci/targets.sh [test | bench [<argument of keptone-tools bench>...]]
 #
 # Builds the workspace for the levels of x86-64 offered beside the default one.
 # The default build is for x86-64-v3 (.cargo/config.toml), which ci/rust.sh
@@ -22,15 +22,17 @@
 # scripts, which run here, are built for this processor; the builds go to
 # target/targets/.
 #
-# With `test`, each build's tests run too, where the processor has what the
-# build needs: AVX-512 F, BW, CD, DQ and VL besides x86-64-v3's AVX2, FMA, BMI1,
-# BMI2, F16C, LZCNT and MOVBE. Which of them it has, LLVM finds, as it finds
-# them for -C target-cpu=native: from CPUID, and from XGETBV, which says
-# whether the operating system keeps the registers that a feature needs.
-# /proc/cpuinfo would not do: MSYS2's, on Windows, lists no LZCNT for an Intel
-# processor, which has it (an Intel Xeon Platinum 8573C's, among them). Where
-# the processor lacks one of them, the build is not tested, and the features
-# that it lacks and the processor that LLVM names are printed.
+# With `test`, each build's tests run too, and with `bench` keptone-tools prints
+# what voices cost by it as the plugins are built (docs/LOAD.md), and nothing
+# else is built, where the processor has what the build needs: AVX-512 F, BW,
+# CD, DQ and VL besides x86-64-v3's AVX2, FMA, BMI1, BMI2, F16C, LZCNT and
+# MOVBE. Which of them it has, LLVM finds, as it finds them for -C
+# target-cpu=native: from CPUID, and from XGETBV, which says whether the
+# operating system keeps the registers that a feature needs. /proc/cpuinfo would
+# not do: MSYS2's, on Windows, lists no LZCNT for an Intel processor, which has
+# it (an Intel Xeon Platinum 8573C's, among them). Where the processor lacks one
+# of them, nothing of the build runs, and the features that it lacks and the
+# processor that LLVM names are printed.
 set -euo pipefail
 
 case "$(uname -s)" in
@@ -62,18 +64,22 @@ for build in "${builds[@]}"; do
     rest=${build#* }
     flags=${rest%]*}]
     read -r -a needs <<<"${rest##*] }"
-    arguments=(--release --locked --workspace --target "$triple" --target-dir target/targets
+    arguments=(--locked --target "$triple" --target-dir target/targets
         --config "target.$triple.rustflags=$flags")
     echo "== x86-64-$name: $flags"
-    cargo build "${arguments[@]}" --all-targets
-    if [[ "${1:-}" == test ]]; then
+    if [[ "${1:-}" != bench ]]; then
+        cargo build --release "${arguments[@]}" --workspace --all-targets
+    fi
+    if [[ -n "${1:-}" ]]; then
         lacking=$(missing "${needs[@]}")
-        if [[ -z $lacking ]]; then
-            cargo test "${arguments[@]}" --no-fail-fast
-        else
-            echo "note: the processor lacks $lacking, of ${needs[*]}; the build is not tested"
+        if [[ -n $lacking ]]; then
+            echo "note: the processor lacks $lacking, of ${needs[*]}; nothing of the build runs"
             cpus=$(rustc --print target-cpus)
             grep -m 1 -w native <<<"$cpus" || echo "note: rustc names no host processor"
+        elif [[ $1 == bench ]]; then
+            cargo run --profile dist "${arguments[@]}" -p keptone-tools -- bench --table "${@:2}"
+        else
+            cargo test --release "${arguments[@]}" --workspace --no-fail-fast
         fi
     fi
 done

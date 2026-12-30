@@ -76,7 +76,7 @@ for model in "${models[@]}"; do
             flags='["-C", "target-cpu=x86-64-v4"]'
         fi
         echo "== $model, the build for x86-64-$build"
-        if ! cargo test "${arguments[@]}" --target-dir "$target_dir" \
+        if ! cargo test "${arguments[@]}" --no-fail-fast --target-dir "$target_dir" \
             --config "target.$triple.rustflags=$flags" \
             --config "target.$triple.runner=[\"$sde\", \"-$model\", \"-chip_check_exe_only\", \"1\", \"--\"]" \
             -- --test-threads 4; then

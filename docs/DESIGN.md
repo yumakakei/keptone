@@ -61,7 +61,8 @@ The project's analysis of Dexed 1.1.0 and AV Dexed found these classes of defect
 ```
 Cargo.toml  Cargo.lock  rust-toolchain.toml  rustfmt.toml  clippy.toml  ruff.toml  .cargo/config.toml
 REUSE.toml  LICENSE  LICENSES/  README.md  README.ja.md  .gitignore  .gitattributes  .gitmodules
-.github/workflows/ci.yml  fuzz.yml  # the CI jobs of §13.2 (fuzz.yml the daily fuzzing), each running a script of ci/
+.github/workflows/ci.yml  fuzz.yml  levels.yml  # the CI jobs of §13.2 (fuzz.yml the daily fuzzing, levels.yml the daily
+                    tests at every level of instructions), each running a script of ci/
 crates/
   keptone-cpu/        processor features and the level in effect (as kiral-cpu)
   mutos-math/         MUTOS's elementary functions, a copy of its crate (docs/DEPENDENCIES.md)
@@ -667,7 +668,7 @@ As kiral and JPEG-Unround:
 GitHub Actions, plain git checkout, no third-party actions:
 
 1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in the dev profile, which checks arithmetic for overflow and holds the debug assertions at the first level of optimization, and in the release's, at every level the runner has, with the headers of CLAP and of VST 3 that `ci/clap.sh` and `ci/vst3.sh` fetch for them and, on macOS, those of the Audio Unit in the system's SDK, and in the release's the note of every conformance patch at four rates against its render at twice each (MATH §16.1), and the zipper noise of every destination against its baselines in `bench/baselines.toml` (MATH §16.2).
-2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**: SDE runs on a machine of one's own.
+2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**, daily (`.github/workflows/levels.yml`): the tests under Intel's SDE (`ci/emulated.sh`) as the first processors with all of x86-64-v3 and of x86-64-v4, a later one without AVX-512 and two later ones with it, at each of which mutos-math's kernels for its level run. **loads**, with it: what voices cost on each system's runner, by either build (§11.8), printed and asked for nothing.
 3. **plugins** (`ci/plugins.sh`): each format's plugin built in the `dist` profile (§13.1) and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 one with pluginval at strictness 10 (M6a), and the AUv2 one with that and with auval (M6b). The Audio Unit is spared one of pluginval's tests, "Discrete parameter state restoration", whose outcome its host leaves to chance: whenever JUCE, by which pluginval hosts Audio Units, has set a state, it tells itself of every parameter's value, hears of them later, on another thread and as they were when it told, and takes one that comes late for the parameter's in the place of the one that it has read since. The tests of `keptone-auv2` ask the same of every parameter, on every system.
 4. **sanitizers** (`ci/sanitizers.sh`), by the pinned nightly toolchain, on Ubuntu:
    - RTSan on a host simulator that drives a plugin's `process` through its ABI with random events;

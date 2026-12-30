@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Keptone. The SPDX lines name its copyright holder and its
+# license, in the machine-readable form of the REUSE specification: the GNU
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
+#
+# Every level of instructions, once a day and whenever it is started by hand.
+#
+# The emulated job runs the workspace's tests under Intel's Software Development
+# Emulator (ci/emulated.sh), as processors that no runner can be counted on to be:
+# the first ones with all of x86-64-v3 and with all of x86-64-v4, one of today's
+# without AVX-512, and two later ones with it. The emulator reports through CPUID
+# what each of them has, so that the kernels of mutos-math that Keptone takes there
+# are the ones that run, and stops at any instruction that it would not have run.
+# ci/setup.sh fetches the emulator's pinned release from Intel.
+#
+# The loads job prints what voices cost on each system's runner (docs/LOAD.md), by
+# the default build and, where the runner has AVX-512, by the one for x86-64-v4 as
+# well. The runners are virtual machines that share their processors with others,
+# so that no number of theirs is asked for: the job fails only where a build does.
+
+name: Levels
+
+on:
+  schedule:
+    - cron: '37 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  emulated:
+    name: emulated ${{ matrix.model }} (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    # An emulated program takes some tens of times as long as it would by itself.
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [hsw, arl, skx, icx, spr]
+
+    steps:
+      - name: Check out
+        run: |
+          git config --global core.autocrlf false
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='%H %s'
+
+      - name: Set up the toolchain and the emulator
+        run: bash ci/setup.sh emulator
+
+      - name: Fetch CLAP's headers for the tests
+        run: bash ci/clap.sh
+
+      - name: Fetch VST 3's header for the tests
+        run: bash ci/vst3.sh
+
+      - name: Test as another processor
+        run: bash ci/emulated.sh "$KEPTONE_SDE" "${{ matrix.model }}"
+
+  loads:
+    name: loads (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025-vs2026, ubuntu-26.04, xcode-27]
+
+    steps:
+      - name: Check out
+        run: |
+          git config --global core.autocrlf false
+          git -c init.defaultBranch=main init --quiet --object-format=sha1 --ref-format=reftable
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='%H %s'
+
+      - name: Set up the toolchain
+        run: bash ci/setup.sh
+
+      - name: What voices cost by the default build
+        run: cargo run --profile dist --locked -p keptone-tools -- bench --table --seconds 0.1 --rounds 5
+
+      - name: What they cost by the build for x86-64-v4
+        if: ${{ runner.os != 'macOS' }}
+        run: bash ci/targets.sh bench --seconds 0.1 --rounds 5

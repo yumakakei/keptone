@@ -8,16 +8,18 @@
 # (LICENSES/AGPL-3.0-or-later.txt). It follows kiral's ci/setup.sh, and through
 # it JPEG-Unround's and ADLplug-Next's, by the same author.
 #
-#   ci/setup.sh [validators]
+#   ci/setup.sh [validators | emulator]
 #
 # Sets up a GitHub Actions runner to build and test Keptone: Clang, LLD and the
 # LLVM tools of one pinned version, first on PATH for the later steps, and the
 # latest stable Rust; and on PATH as well, where they are asked for, the
 # validators of the plugins, clap-validator and pluginval, each from the archives
-# of a pinned release, checked by their SHA-256. Clang is the linker driver and
-# LLD the linker on every system (.cargo/config.toml), and Clang compiles the C
-# of the tests. The runner images carry an older LLVM, or none, so the toolchain
-# is fetched every time:
+# of a pinned release, checked by their SHA-256; or, on Linux, Intel's Software
+# Development Emulator, whose program KEPTONE_SDE names, from the archive of a
+# pinned release, checked by the SHA-512 that Intel gives with it. Clang is the
+# linker driver and LLD the linker on every system (.cargo/config.toml), and
+# Clang compiles the C of the tests. The runner images carry an older LLVM, or
+# none, so the toolchain is fetched every time:
 #   - Windows and macOS: LLVM's release archives, checked by their SHA-256.
 #   - Ubuntu: the packages of apt.llvm.org, whose signing key is checked by its
 #     fingerprint. What apt.llvm.org offers for a release is a snapshot of its
@@ -26,10 +28,11 @@
 # .tbd files of the macOS 27 SDK name a target, arm64e.x1, that ld64.lld reads
 # from 23.1.3 on: an older LLD links nothing against that SDK.
 #
-# To move to another version of LLVM or of a validator, change the values below;
-# each pin is the latest release at the time it is set, pluginval's a preliminary
-# one, since the stable one before it does not hold Steinberg's validator for
-# VST3. GitHub lists the SHA-256 of release archives as the asset's digest.
+# To move to another version of LLVM, of a validator or of the emulator, change the
+# values below; each pin is the latest release at the time it is set, pluginval's a
+# preliminary one, since the stable one before it does not hold Steinberg's
+# validator for VST3. GitHub lists the SHA-256 of release archives as the asset's
+# digest, and Intel the SHA-512 on the emulator's download page.
 set -euo pipefail
 
 llvm_major=23
@@ -51,20 +54,26 @@ pluginval_linux_sha256=2e23d311c8c2664457b11be8f6cf4ed29cfdc08765c71c43934a1ed33
 pluginval_windows_sha256=da158e918b60430c6a5223cd99cc2e746bda604e583258c400898caf4e95c523
 pluginval_macos_sha256=d13c260110e9a1d375e9130e79d20439dcdc9f7d0cfcad74a29197dd78d84ac3
 
+emulator_archive=sde-external-10.17.0-2026-12-02-lin.tar.xz
+emulator_page=934942
+emulator_sha512=c40737e352de1d62a466965b0960d7a6a4a9932cf6bca32e78e41a462c37ba6a7f2a6977346bf8573e31b103d63cebff3080b9d02e5aa78b86807279fafa5855
+
 # Pipelines below are written so that no command stops reading early: with
 # pipefail, a writer killed by SIGPIPE would fail the script.
 
-download() {  # url file sha256
+# Fetches a file and checks it by its SHA-256 or, where that is given, its SHA-512,
+# whose hexadecimal digits are twice as many.
+download() {  # url file digest
   curl --fail --location --silent --show-error --retry 3 --retry-all-errors --output "$2" "$1"
-  local actual
-  if command -v sha256sum > /dev/null; then
-    actual=$(sha256sum "$2")
+  local bits=$((${#3} * 4)) actual
+  if command -v "sha${bits}sum" > /dev/null; then
+    actual=$("sha${bits}sum" "$2")
   else
-    actual=$(shasum -a 256 "$2")
+    actual=$(shasum -a "$bits" "$2")
   fi
   actual=${actual%% *}
   if [ "$actual" != "$3" ]; then
-    echo "error: $2 has SHA-256 $actual, expected $3" >&2
+    echo "error: $2 has SHA-$bits $actual, expected $3" >&2
     exit 1
   fi
 }
@@ -182,6 +191,20 @@ setup_pluginval() {  # system sha256
   "$pluginval_bin/pluginval" --version
 }
 
+# Fetches Intel's emulator. It traces the programs that it runs, which Ubuntu lets
+# only a parent of theirs do unless told otherwise.
+setup_emulator() {
+  local archive=$RUNNER_TEMP/$emulator_archive
+  local directory=$RUNNER_TEMP/emulator
+  download "https://downloadmirror.intel.com/$emulator_page/$emulator_archive" "$archive" "$emulator_sha512"
+  mkdir -p "$directory"
+  tar -x -J -f "$archive" -C "$directory" --strip-components 1
+  rm -f "$archive"
+  echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope > /dev/null
+  echo "KEPTONE_SDE=$directory/sde64" >> "$GITHUB_ENV"
+  "$directory/sde64" -version
+}
+
 llvm_bin=
 validator_bin=
 pluginval_bin=
@@ -213,7 +236,8 @@ case "${1:-}-$RUNNER_OS" in
     setup_validator macos-universal "$validator_macos_sha256"
     setup_pluginval macOS "$pluginval_macos_sha256"
     ;;
-  *) echo "error: there are no $1 to set up" >&2; exit 1 ;;
+  emulator-Linux) setup_emulator ;;
+  *) echo "error: there is no $1 to set up on $RUNNER_OS" >&2; exit 1 ;;
 esac
 # Rust: the latest stable, which rust-toolchain.toml names. A runner's rustup
 # holds the stable of its image, which "stable" would take as it is, older than
