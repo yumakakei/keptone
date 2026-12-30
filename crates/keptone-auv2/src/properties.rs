@@ -362,8 +362,9 @@ impl Unit {
         ]))
     }
 
-    /// Takes such a dictionary of an instance of this component.
-    fn set_class_info(&self, info: Dictionary) -> OsStatus {
+    /// Takes such a dictionary of an instance of this component, and says whether the preset has another
+    /// name with it.
+    fn set_class_info(&self, info: Dictionary) -> Result<bool, OsStatus> {
         let codes = [
             (preset::KIND, KIND),
             (preset::SUBTYPE, SUBTYPE),
@@ -373,7 +374,7 @@ impl Unit {
             .iter()
             .all(|&(key, code)| info.number(key) == Some(code.cast_signed()));
         let (Some(state), true) = (info.data(STATE), own) else {
-            return error::INVALID_PROPERTY_VALUE;
+            return Err(error::INVALID_PROPERTY_VALUE);
         };
         self.load(&state, info.text(preset::NAME))
     }
@@ -396,13 +397,14 @@ impl Unit {
                 // SAFETY: a dictionary of the host's, or null.
                 let info = unsafe { Dictionary::of(info) };
                 drop(main);
-                let result = self.set_class_info(info);
-                if result == abi::OK {
-                    self.tell(&[(property::PRESENT_PRESET, scope::GLOBAL)]);
-                    self.tell(&changes);
-                    self.attend();
+                match self.set_class_info(info) {
+                    Ok(true) => changes.push((property::PRESENT_PRESET, scope::GLOBAL)),
+                    Ok(false) => {}
+                    Err(error) => return error,
                 }
-                return result;
+                self.tell(&changes);
+                self.attend();
+                return abi::OK;
             }
             property::SAMPLE_RATE => {
                 // SAFETY: as many bytes as a rate has.
@@ -444,8 +446,7 @@ impl Unit {
                 if asked.number < 0 {
                     // SAFETY: a text of the host's, or null.
                     let name = unsafe { foundation::read(asked.name) };
-                    main.preset = name.unwrap_or_else(|| UNTITLED.to_owned());
-                    Ok(true)
+                    Ok(main.rename(name.unwrap_or_else(|| UNTITLED.to_owned())))
                 } else {
                     Err(error::INVALID_PROPERTY_VALUE)
                 }

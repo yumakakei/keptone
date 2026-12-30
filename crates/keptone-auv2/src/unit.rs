@@ -385,25 +385,22 @@ impl Unit {
         self.plugin.save()
     }
 
-    /// Takes a state from its text, and the name of the preset that it is.
-    pub(crate) fn load(&self, text: &[u8], preset: Option<String>) -> OsStatus {
+    /// Takes a state from its text, and the name of the preset that it is, and says whether that is
+    /// another than before.
+    pub(crate) fn load(&self, text: &[u8], preset: Option<String>) -> Result<bool, OsStatus> {
         let mut main = self.main();
-        let Some(cells) = self.cells() else {
-            return error::CANNOT_DO_IN_CURRENT_CONTEXT;
-        };
+        let cells = self.cells().ok_or(error::CANNOT_DO_IN_CURRENT_CONTEXT)?;
         let renew = |values: &Values, state| cells.renew((values, state));
-        if self.plugin.load_before(text, renew).is_err() {
-            return error::INVALID_PROPERTY_VALUE;
-        }
-        if let Some(preset) = preset {
-            main.preset = preset;
-        }
+        self.plugin
+            .load_before(text, renew)
+            .map_err(|_| error::INVALID_PROPERTY_VALUE)?;
+        let renamed = preset.is_some_and(|preset| main.rename(preset));
         if !main.is_initialized() {
             // Nobody renders, and the parts are those of the state.
             self.lead(None);
         }
         self.waits.store(true, Ordering::Release);
-        abi::OK
+        Ok(renamed)
     }
 
     /// Does what waits for the main thread, if anything does, and tells the host of it.
@@ -412,7 +409,7 @@ impl Unit {
             return;
         }
         let mut main = self.main();
-        let (mut values, mut restart) = (self.stale.swap(false, Ordering::AcqRel), false);
+        let (values, mut restart) = (self.stale.swap(false, Ordering::AcqRel), false);
         let mut changes = Vec::new();
         if self.fails.swap(false, Ordering::AcqRel) {
             changes.push((property::LAST_RENDER_ERROR, scope::GLOBAL));
@@ -420,11 +417,12 @@ impl Unit {
         // There is no log in which to write the reports.
         for ask in self.plugin.attend().map_or(Vec::new(), |attention| attention.asks) {
             match ask {
-                Ask::Values => values = true,
                 Ask::Changed => changes.push((property::CLASS_INFO, scope::GLOBAL)),
                 Ask::Restart => restart = true,
-                // An Audio Unit has no names for programs, and a host renders as it likes.
-                Ask::Programs | Ask::Process => {}
+                // Whoever sets a state knows that it has other values, and what a message has changed the
+                // render says, once the host reads it. An Audio Unit has no names for programs, and a host
+                // renders as it likes.
+                Ask::Values | Ask::Programs | Ask::Process => {}
             }
         }
         changes.extend(self.changes(&mut main));
@@ -576,6 +574,12 @@ impl Unit {
 }
 
 impl Main {
+    /// Gives the preset a name, and says whether that is another than it had.
+    pub(crate) fn rename(&mut self, name: String) -> bool {
+        let before = core::mem::replace(&mut self.preset, name);
+        before != self.preset
+    }
+
     /// Whether the instance is initialized.
     pub(crate) const fn is_initialized(&self) -> bool {
         self.others.is_some()

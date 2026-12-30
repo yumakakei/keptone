@@ -992,11 +992,16 @@ fn a_state_is_the_dictionary_of_a_preset() {
     assert_eq!(name(&host), "Untitled");
     assert_eq!(host.load(state::write(&state).as_bytes(), "Brass, fünf"), Ok(()));
     assert_eq!(name(&host), "Brass, fünf");
-    let told = host.told_properties();
-    for property in [property::PRESENT_PRESET, property::CLASS_INFO] {
-        assert!(told.contains(&(property, scope::GLOBAL)), "{property}");
-    }
-    assert_eq!(host.told_values(), [abi::ANY_PARAMETER]);
+    // The host is told what is another with it, and not of the values, which it reads anew by itself. One that
+    // keeps them by what it is told would else put one that comes late in the place of a later one.
+    let whole = (property::CLASS_INFO, scope::GLOBAL);
+    let renamed = (property::PRESENT_PRESET, scope::GLOBAL);
+    assert_eq!(
+        (host.told_properties(), host.told_values()),
+        (vec![whole, renamed], vec![])
+    );
+    assert_eq!(host.load(state::write(&state).as_bytes(), "Brass, fünf"), Ok(()));
+    assert_eq!((host.told_properties(), host.told_values()), (vec![whole], vec![]));
     // What it is saved as has the codes of the component, and goes into another instance.
     let whole = host.save_whole().expect("a dictionary");
     // SAFETY: a dictionary that is held here.
@@ -1043,8 +1048,11 @@ fn a_state_is_the_dictionary_of_a_preset() {
     let own = foundation::text("Piano").expect("a text");
     let named = |number, name| AuPreset { number, name };
     let set = |preset: AuPreset| other.set(property::PRESENT_PRESET, scope::GLOBAL, 0, &preset);
-    assert_eq!(set(named(-1, own.raw())), Ok(()));
-    assert_eq!(name(&other), "Piano");
+    other.told_properties();
+    for told in [vec![renamed], vec![]] {
+        assert_eq!(set(named(-1, own.raw())), Ok(()));
+        assert_eq!((name(&other), other.told_properties()), ("Piano".to_owned(), told));
+    }
     assert_eq!(set(named(0, own.raw())), Err(error::INVALID_PROPERTY_VALUE));
     assert_eq!(set(named(-1, ptr::null())), Ok(()));
     assert_eq!(name(&other), "Untitled");
