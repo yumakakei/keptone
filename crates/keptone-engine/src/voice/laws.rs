@@ -216,9 +216,11 @@ pub(super) struct Given {
 impl Given {
     /// What they give where nothing moves them.
     pub fn still(depths: Depths) -> Self {
-        let Depths { pitch, amplitude, bias } = depths;
-        let [pitch, amplitude, bias] = [pitch, amplitude, bias].map(Twice::still);
-        Self { pitch, amplitude, bias }
+        Self {
+            pitch: Twice::still(depths.pitch),
+            amplitude: Twice::still(depths.amplitude),
+            bias: Twice::still(depths.bias),
+        }
     }
 
     /// What they give where something does, their ranges so much there.
@@ -258,23 +260,23 @@ impl Given {
 }
 
 /// The fade w of an LFO's delay (MATH §6.4), on the side of each of its corners on which the middle
-/// lies.
-pub(super) fn fade(span: &Span, lfo: &Lfo) -> Result<Series, Shorter> {
+/// lies; none where it is full.
+pub(super) fn fade(span: &Span, lfo: &Lfo) -> Result<Option<Series>, Shorter> {
     let (at, middle) = (span.quantum.at(span.start), span.half());
     let (delay, slope) = lfo.delay(at, middle);
     if slope == 0.0 {
         let fading = lfo.fading(at);
         return Ok(if fading.full.is_none_or(|full| middle >= full) {
-            Series::still(1.0)
+            None
         } else if fading.rise.is_some_and(|rise| middle < rise) {
-            Series::ZERO
+            Some(Series::ZERO)
         } else {
-            span.line((fading.depth, 1.0 / fading.length))
+            Some(span.line((fading.depth, 1.0 / fading.length)))
         });
     }
     if span.is_least() {
         // Where DELAY comes to 0 its stages pass all but at once.
-        return Ok(Series::still(lfo.fade(at)));
+        return Ok(Some(Series::still(lfo.fade(at))));
     }
     // DELAY is on its way: a stage's share passes at 1 over the length that the stage has there.
     let delay = span.line((delay, slope));
@@ -285,12 +287,12 @@ pub(super) fn fade(span: &Span, lfo: &Lfo) -> Result<Series, Shorter> {
         let gone = octaves.scaled(-1.0).exp2().scaled(middle).integral();
         let share = gone.raised(passed - gone.at(-1.0));
         if span.is_below(&share, 1.0)? {
-            return Ok(if stage == Stage::Rising { share } else { Series::ZERO });
+            return Ok(Some(if stage == Stage::Rising { share } else { Series::ZERO }));
         }
         // It is over where the stretch starts.
         (stage, passed) = (stage.next(), 0.0);
     }
-    Ok(Series::still(1.0))
+    Ok(None)
 }
 
 /// The speed κ of the portamento (MATH §7.3, [`portamento::speed`]) of a TIME on its way, in octaves
@@ -762,6 +764,11 @@ mod tests {
         size * 16.0 * f64::EPSILON
     }
 
+    /// The fade as a series, also where it is full.
+    fn faded(span: &Span, lfo: &Lfo) -> Result<Series, Shorter> {
+        Ok(fade(span, lfo)?.unwrap_or(Series::still(1.0)))
+    }
+
     #[test]
     fn depths_and_bends_go_as_they_are_at_each_instant() {
         many("depths", 40_000, |drawn, _| {
@@ -1102,7 +1109,7 @@ mod tests {
             let label = format!("the fade of {lfo:?}");
             followed(
                 &label,
-                |span: &Span| known(span, &lfo).and_then(|()| fade(span, &lfo)),
+                |span: &Span| known(span, &lfo).and_then(|()| faded(span, &lfo)),
                 |place| lfo.fade(at(place)),
                 within,
             )
@@ -1124,7 +1131,7 @@ mod tests {
                     .filter(|&place| place > start)
                     .fold(Quantum::END, f64::at_most);
                 let span = Span { quantum, start, end };
-                let series = fade(&span, &lfo).expect("a delay that rests");
+                let series = faded(&span, &lfo).expect("a delay that rests");
                 for s in [-1.0_f64, 0.0, 1.0] {
                     let there = lfo.fade(quantum.at((1.0 + s).mul_add(span.half(), start)));
                     assert!(
@@ -1185,7 +1192,11 @@ mod tests {
                 let end = ends.filter(|&place| place > span.start).fold(span.end, f64::at_most);
                 if end < span.end { Err(Shorter::To(end)) } else { Ok(()) }
             };
-            let last = come(&label, |span| known(span).and_then(|()| fade(span, &lfo)), Series::rest);
+            let last = come(
+                &label,
+                |span| known(span).and_then(|()| faded(span, &lfo)),
+                Series::rest,
+            );
             assert_eq!(last, Series::still(1.0), "{label}");
             let time = |span: &Span| {
                 // A voice asks for it on the way alone, and ends a stretch where that is over.

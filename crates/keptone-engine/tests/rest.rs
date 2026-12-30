@@ -23,6 +23,7 @@ mod common;
 
 use common::beside::Beside;
 use common::roundings::{assert_renders, between_renders, differ};
+use common::scenario::settings_of;
 use common::{Drawn, Random, drawn, says_the_same, scales, state};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
@@ -164,6 +165,23 @@ impl Scaled {
         let configuration = self.engine.configuration();
         Beside::new(&patches, configuration, samples, configuration.voice_count)
     }
+}
+
+/// Falls of a gain by 52 octaves in 15 samples, which no one series holds, from a level far beyond the scale: notes
+/// from every place of a quantum on, so that some of their falls lie within one.
+#[test]
+fn a_fall_through_a_quantum_is_the_same_wherever_it_is_cut() {
+    let mut part = Part::initial(true);
+    let operator = &mut part.patch.voice.operators[0];
+    operator.output_level = value(400.0);
+    operator.envelope.levels = [99.0, 0.0, 0.0, 0.0].map(value);
+    operator.envelope.rates = [137.0, 137.0, 99.0, 99.0].map(value);
+    let settings = settings_of(&[("output.gain", Value::Number(1e-12))]);
+    let mut engine = Engine::new(&settings, RATE, core::slice::from_ref(&part)).expect("an engine");
+    let bound = between_renders([&part], engine.configuration(), 600);
+    let notes = (0..16).flat_map(|n| [(601 * n, on(0, 60)), (601 * n + 500, off(0, 60))]);
+    let events: Vec<(u64, Kind)> = notes.collect();
+    assert_the_same(&mut engine, (&events, &[]), 10_000, (512, 1), (bound, "a fall"));
 }
 
 /// Renders drawn parts of so many seeds from one on in blocks, beside engines that

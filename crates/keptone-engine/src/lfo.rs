@@ -339,17 +339,6 @@ impl Fade {
         }
     }
 
-    /// It from where its DELAY comes to rest on, itself where that has.
-    fn rested(&self, clock: &Clock) -> Self {
-        match self.delay.end() {
-            Some(end) if self.stage != Stage::Full && end > self.start => {
-                let resting = Way::still(self.delay.target());
-                Self::new(end, self.at(end, clock), resting, clock)
-            }
-            _ => *self,
-        }
-    }
-
     /// The same where DELAY rests.
     fn resting(&self, at: Instant) -> (Stage, f64) {
         let samples = at.samples_since(self.start).at_least(0.0);
@@ -419,9 +408,20 @@ impl Fade {
         }
     }
 
-    /// Its form from an instant on where DELAY rests: as [`Fade::resting`] takes its stages, with
-    /// the samples from the instant to their ends.
-    fn fading(&self, at: Instant) -> Fading {
+    /// Its form from an instant on, as from where its DELAY comes to rest.
+    fn fading(&self, at: Instant, clock: &Clock) -> Fading {
+        match self.delay.end() {
+            Some(end) if self.stage != Stage::Full && end > self.start => {
+                let resting = Way::still(self.delay.target());
+                Self::new(end, self.at(end, clock), resting, clock).form(at)
+            }
+            _ => self.form(at),
+        }
+    }
+
+    /// The same where DELAY rests: as [`Fade::resting`] takes its stages, with the samples from the
+    /// instant to their ends.
+    fn form(&self, at: Instant) -> Fading {
         const FULL: Fading = Fading {
             depth: 1.0,
             rise: None,
@@ -840,7 +840,7 @@ impl Lfo {
     /// end.
     #[must_use]
     pub fn fading(&self, at: Instant) -> Fading {
-        self.fade.rested(&self.clock).fading(at)
+        self.fade.fading(at, &self.clock)
     }
 
     /// Its phase's advance a sample, f/fₑ in turns, at the speed that it has or goes to: from 2⁵³

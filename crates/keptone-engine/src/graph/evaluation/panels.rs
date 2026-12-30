@@ -288,6 +288,9 @@ pub struct Nodes {
     /// About how many turns a sample the carriers' phases make at the most on the stretch, and how many more for
     /// each unit a sample by which what the flow gives changes, once a look has asked for them.
     pub(super) speed: Option<[f64; 2]>,
+    /// Whether anything takes each one's output on the stretch: the voice's own, or an operator that gives
+    /// something and is taken itself.
+    pub(super) heard: Vec<bool>,
     /// Whether the flow gives it.
     pub(super) flowing: Vec<bool>,
     /// Whether that gives any.
@@ -298,8 +301,8 @@ pub struct Nodes {
     alone: Abreast<1>,
     /// How far the panels of a stretch in which a loop flows have come, in samples from its start.
     pub(super) from: f64,
-    /// The plan's parts that these are of, from one up to another, whether the flow gives any of what they
-    /// have, and whether that is all of them together until it is known to do.
+    /// The plan's parts that these are of, from one up to another, whether the flow gives any of what is heard
+    /// of them, and whether that is all of them together until it is known to do.
     pub(super) parts: (usize, usize),
     pub(super) stepped: bool,
     pub(super) together: bool,
@@ -328,6 +331,7 @@ impl Nodes {
             most: filled(operators, Most::NONE)?,
             speeds: filled(operators, 0.0)?,
             speed: None,
+            heard: filled(operators, false)?,
             flowing: filled(operators, false)?,
             flows: false,
             flow: Flow::new(operators)?,
@@ -400,6 +404,30 @@ impl Plan {
         feeding.lags() || !feeding.at_once.holds() || feeding.at_once.largest(1.0) > least
     }
 
+    /// Marks the operators whose outputs anything takes on a stretch, from the carriers on to what they hear:
+    /// one that gives nothing hears nobody, and on a loop each hears the others.
+    fn hears(&self, stretch: &Stretch<'_>, heard: &mut [bool]) {
+        for (heard, role) in heard.iter_mut().zip(&self.roles) {
+            *heard = role.carries;
+        }
+        for stage in self.stages.iter().rev() {
+            let order = match stage {
+                Stage::Operator(k) => core::slice::from_ref(k),
+                Stage::Feedback(stage) => self.order(stage),
+                Stage::Silent(_) => continue,
+            };
+            let taken = order.iter().any(|k| heard[*k]);
+            for &k in order {
+                heard[k] = taken;
+                if taken && !is_nothing(&stretch.signals[k].gain) {
+                    for from in self.modulators(k) {
+                        heard[from] = true;
+                    }
+                }
+            }
+        }
+    }
+
     /// Marks the operators whose outputs the flow gives: those on a loop that it takes
     /// ([`Plan::is_stepped`]), and those that one of these hears, however far off. Whether there are
     /// any.
@@ -440,6 +468,7 @@ impl Plan {
     pub fn begin(&self, stretch: &Stretch<'_>, loops: &mut Loops, nodes: &mut Nodes, left: u64) {
         nodes.flows = false;
         self.enter(stretch, loops, nodes);
+        self.hears(stretch, &mut nodes.heard);
         nodes.flows = self.flows(stretch, &mut nodes.flowing);
         if nodes.flows {
             let Nodes { flow, flowing, .. } = nodes;
@@ -462,7 +491,10 @@ impl Plan {
     /// Has a stretch's panels start anew for some of its parts.
     pub(super) fn take_parts(&self, parts: (usize, usize), nodes: &mut Nodes) {
         let own = |k: &usize| (parts.0..parts.1).contains(&self.roles[*k].part);
-        nodes.stepped = nodes.flows && (0..self.roles.len()).filter(own).any(|k| nodes.flowing[k]);
+        nodes.stepped = nodes.flows
+            && (0..self.roles.len())
+                .filter(own)
+                .any(|k| nodes.flowing[k] && nodes.heard[k]);
         (nodes.parts, nodes.from, nodes.coming, nodes.speed) = (parts, 0.0, Coming::NONE, None);
     }
 
@@ -488,13 +520,7 @@ impl Plan {
             *left = nodes.flow.left();
         }
         'parts: loop {
-            if !self.sounds(stretch, nodes.parts) {
-                // Nobody hears its loops, which go on all the same.
-                if nodes.stepped && nodes.flow.reached() < whole && *left > 0 {
-                    nodes.flow.forget(nodes.flow.reached());
-                    nodes.flow.allow(*left);
-                    return false;
-                }
+            if nodes.from < whole && !self.sounds(stretch, nodes.parts) {
                 // It counts as a panel, so that the stretches of a voice that gives nothing come to an end too.
                 *left = left.saturating_sub(1);
                 nodes.from = whole;
@@ -538,6 +564,12 @@ impl Plan {
                 break;
             }
             self.take_parts((next, next + 1), nodes);
+        }
+        // Loops that nobody hears go on all the same.
+        if nodes.flows && nodes.flow.reached() < whole && *left > 0 {
+            nodes.flow.forget(nodes.flow.reached());
+            nodes.flow.allow(*left);
+            return false;
         }
         self.leave(stretch, loops, nodes);
         true
@@ -651,6 +683,7 @@ impl Plan {
             turns,
             places,
             fed,
+            heard,
             flowing,
             flows,
             flow,
@@ -668,6 +701,8 @@ impl Plan {
         let s = &places[..count];
         for stage in self.stages_of(*parts) {
             match stage {
+                Stage::Operator(k) if !heard[*k] => {}
+                Stage::Feedback(stage) if !heard[stage.to] => {}
                 Stage::Operator(k) => {
                     if let Some((flow, flowing)) = flow
                         && flowing[*k]

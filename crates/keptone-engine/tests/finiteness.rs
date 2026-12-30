@@ -33,7 +33,7 @@ use keptone_engine::tuning::Place;
 use keptone_math::sin2pi;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
-use keptone_model::voice::Wave;
+use keptone_model::voice::{Voice, Wave};
 
 /// Renders the events over so many samples from the engine's next, in blocks
 /// of random lengths, the compiled parts given, and asserts that every sample
@@ -83,19 +83,29 @@ fn render_drawn(drawn: Drawn) {
 /// The samples of a drawn render.
 const SAMPLES: u64 = 3000;
 
-/// An operator whose level lies beyond what binary64 holds has the loudest gain that its sums leave
-/// room for, 2⁹⁶⁰ (§11.2), wherever its envelope goes meanwhile: its output is the sine of its phase
-/// at that gain, each phase within the bound of [`turns`].
+/// An operator whose level lies beyond what binary64 holds, or that the amplitude modulation raises beyond
+/// 2⁹⁶⁰, has the loudest gain that its sums leave room for, 2⁹⁶⁰ (§11.2), wherever its envelope goes
+/// meanwhile: its output is the sine of its phase at that gain, each phase within the bound of [`turns`].
 #[test]
 fn an_operator_beyond_the_loudest_gain_is_held_there() {
+    held_at_the_loudest(|voice| voice.operators[0].output_level = value(30_000.0));
+    // By some 990 octaves, all through the first half of the slowest square.
+    held_at_the_loudest(|voice| {
+        voice.operators[0].amplitude_sensitivity = value(-479.0);
+        (voice.lfo.amplitude_depth, voice.lfo.speed, voice.lfo.wave) = (value(99.0), value(0.0), Wave::Square);
+    });
+}
+
+/// Holds the output of VOICE INIT with a change to the sine at the loudest gain.
+fn held_at_the_loudest(change: impl Fn(&mut Voice)) {
     const RATE: f64 = 48_000.0;
     let loudest = |sign: u64| f64::from_bits((1023 + sign * 960) << 52);
     let mut part = Part::initial(true);
     let operator = &mut part.patch.voice.operators[0];
-    operator.output_level = value(30_000.0);
     // Down from the start on, by half a step a sample.
     operator.envelope.levels = [99.0, 0.0, 0.0, 99.0].map(value);
     operator.envelope.rates[1] = value(70.0);
+    change(&mut part.patch.voice);
     let settings = settings_of(&[("output.gain", Value::Number(1.0 / loudest(1)))]);
     let mut engine = Engine::new(&settings, RATE, core::slice::from_ref(&part)).expect("an engine");
     let on = Event::at(0, kind("on", &[69.0, 100.0]));

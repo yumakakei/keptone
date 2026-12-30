@@ -948,6 +948,89 @@ fn a_loop_that_begins_to_lag_takes_no_panel_of_the_stretches_before() {
     }
 }
 
+/// What nobody hears leaves what sounds as it is: operators above one that gives nothing, whatever they do, and
+/// those of a loop that only such a one hears, while what gives nothing itself is 0 to those that hear it.
+#[test]
+fn what_nobody_hears_changes_nothing() {
+    let run = |algorithm: u8, silent: usize, deep: f64| {
+        let (plan, _, taker) = plan_of(algorithm);
+        let mut sines = [
+            [0.1, 0.021, 0.9],
+            [0.3, 0.034, 0.8],
+            [0.6, 0.012, 0.7],
+            [0.7, 0.045, 0.6],
+            [0.2, 0.026, 0.8],
+            [0.4, 0.017, 0.5],
+        ];
+        // The operators above the silent one, and the loop, which lies above it as well.
+        for sine in &mut sines[silent + 1..] {
+            sine[2] = deep;
+        }
+        sines[silent][2] = 0.0;
+        let mut feedings = [Feeding::NONE; 6];
+        feedings[taker] = Feeding {
+            at_once: Series::still(0.02),
+            lagged: Series::still(0.2 * deep),
+        };
+        let stretch = Stretch {
+            half: 8.0,
+            signals: &steady(&sines),
+            feedings: &feedings,
+            lag: 1.5,
+        };
+        let mut loops = Loops::new(6).expect("room");
+        let mut room = Nodes::new(6, 240.0).expect("room");
+        // Something of the last stretch at the nodes, which nobody is to take.
+        let (one, mut hint) = (Series::still(1.0), Hint::NONE);
+        let mut own = [[0.3, 0.02, 1.0]; 6];
+        own[silent][2] = 0.5;
+        let before = Stretch {
+            signals: &steady(&own),
+            ..stretch
+        };
+        run(
+            &plan,
+            &before,
+            (0.0, &one),
+            (&mut loops, &mut hint),
+            &mut room,
+            &mut { u64::MAX },
+            |_, _| {},
+        );
+        let (mut sums, mut count) = ([0.0; 3], 0);
+        run(
+            &plan,
+            &stretch,
+            (0.0, &one),
+            (&mut loops, &mut hint),
+            &mut room,
+            &mut { u64::MAX },
+            |panel, values| {
+                count += values.len();
+                for (place, weight, value) in nodes(panel, values) {
+                    for (sum, frequency) in sums.iter_mut().zip(FREQUENCIES) {
+                        *sum += weight * value * cos2pi(frequency * place);
+                    }
+                }
+            },
+        );
+        (sums, count)
+    };
+    // On algorithm 1 the operators 6, 5 and 4 one above the other lie above the third, a carrier, and on
+    // algorithm 16 the fourth hears nobody but the fifth hears the sixth, which hears itself.
+    for (algorithm, silent) in [(0, 2), (0, 3), (0, 4), (15, 4)] {
+        let [(faint, few), (loud, many)] = [0.1, 30.0].map(|deep| run(algorithm, silent, deep));
+        assert!(faint[0].abs() > 0.1, "{faint:?}");
+        for (faint, loud) in faint.iter().zip(loud) {
+            assert!(
+                (faint - loud).abs() <= 64.0 * U,
+                "{algorithm}, {silent}: {faint} and {loud}"
+            );
+        }
+        assert_eq!(few, many, "{algorithm}, {silent}");
+    }
+}
+
 /// Two loops that hear nothing of one another, whose steps are taken together, and a carrier beside them: the sum of
 /// what each gives by itself.
 #[test]

@@ -284,6 +284,53 @@ fn an_integral_is_its_function_s() {
     }
 }
 
+/// Sums, differences and multiples of series are those of their terms, with what either leaves out, and have nothing
+/// after their last term; and a factor that is no finite number leaves nothing that a bound tells of.
+#[test]
+fn sums_and_multiples_are_those_of_the_terms() {
+    let mut random = SplitMix64(0x7375_6d73);
+    let term = |series: &Series, k: usize| series.terms().get(k).copied().unwrap_or(0.0);
+    let full = Series::power(1.0, 8.0);
+    assert_eq!(full.terms().len(), ORDER + 1);
+    for _ in 0..300 {
+        let (long, _) = Series::line(random.unit(), 0.3_f64.mul_add(random.unit(), 0.1)).waves();
+        let short = Series::power(random.unit() + 0.1, 0.01_f64.mul_add(random.unit(), 0.01));
+        let by = 4.0_f64.mul_add(random.unit(), -2.0);
+        assert!(long.terms().len() > short.terms().len() && long.rest() > 0.0 && short.rest() > 0.0);
+        for (one, other) in [(&long, &short), (&short, &long)] {
+            let (sum, difference) = (one.plus(other), one.less(other));
+            let (raised, scaled) = (one.raised(by), one.scaled(by));
+            for k in 0..=ORDER {
+                assert_eq!(term(&sum, k), term(one, k) + term(other, k));
+                assert_eq!(term(&difference, k), term(one, k) - term(other, k));
+                assert_eq!(term(&raised, k), term(one, k) + if k == 0 { by } else { 0.0 });
+                assert_eq!(term(&scaled, k), by * term(one, k));
+            }
+            let count = one.terms().len();
+            assert_eq!(
+                [&sum, &difference].map(|series| series.terms().len()),
+                [long.terms().len(); 2]
+            );
+            assert_eq!([&raised, &scaled].map(|series| series.terms().len()), [count; 2]);
+            assert_eq!([sum.rest(), difference.rest()], [one.rest() + other.rest(); 2]);
+            assert_eq!([raised.rest(), scaled.rest()], [one.rest(), by.abs() * one.rest()]);
+            // Beside one that has them all a term after the last would show.
+            for series in [&raised, &scaled] {
+                let beside = series.plus(&full);
+                assert_eq!(beside.terms()[count..], full.terms()[count..]);
+            }
+        }
+    }
+    let beyond = Series::line(1e300, 1e300).scaled(1e300);
+    assert_eq!(beyond.largest(1.0), f64::INFINITY);
+    assert_eq!(beyond.scaled(0.0), Series::ZERO);
+    for by in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let nothing = Series::line(1.0, 1.0).scaled(by);
+        assert_eq!((nothing.rest(), nothing.holds()), (f64::INFINITY, true), "{by}");
+        assert_eq!(nothing.plus(&full).terms()[1..], full.terms()[1..], "{by}");
+    }
+}
+
 /// The values at several places side by side as at each of them; and the sizes: no larger than `largest` on a disc, and the
 /// steepest course no smaller than a difference's.
 #[test]

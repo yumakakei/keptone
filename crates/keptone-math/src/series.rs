@@ -248,57 +248,69 @@ impl Series {
     }
 
     /// It and another.
+    #[inline]
     #[must_use]
     pub fn plus(&self, other: &Self) -> Self {
-        let (longer, shorter) = if self.count >= other.count {
-            (self, other)
-        } else {
-            (other, self)
-        };
-        let mut sum = *longer;
-        for (term, more) in sum.terms.iter_mut().zip(shorter.terms()) {
-            *term += *more;
+        // Those after the last are 0, so that all are added in the processor's vectors.
+        Self {
+            terms: core::array::from_fn(|k| self.terms[k] + other.terms[k]),
+            count: self.count.max(other.count),
+            rest: self.rest + other.rest,
         }
-        sum.rest = self.rest + other.rest;
-        sum
     }
 
     /// It less another.
+    #[inline]
     #[must_use]
     pub fn less(&self, other: &Self) -> Self {
-        self.plus(&other.scaled(-1.0))
+        Self {
+            terms: core::array::from_fn(|k| self.terms[k] - other.terms[k]),
+            count: self.count.max(other.count),
+            rest: self.rest + other.rest,
+        }
     }
 
     /// It and a number.
+    #[inline]
     #[must_use]
-    pub const fn raised(mut self, by: f64) -> Self {
-        self.terms[0] += by;
-        self
+    pub fn raised(&self, by: f64) -> Self {
+        Self {
+            terms: core::array::from_fn(|k| self.terms[k] + if k == 0 { by } else { 0.0 }),
+            count: self.count,
+            rest: self.rest,
+        }
     }
 
     /// What it has moved by since s = −1, where it is 0: its terms from s¹ on, and their sum there
     /// taken off, so that it rounds by how far it goes and not by how large it is.
     #[must_use]
-    pub fn since_start(mut self) -> Self {
-        self.terms[0] = 0.0;
-        self.terms[0] = -self.at(-1.0);
-        self.rest *= 2.0;
-        self
+    pub fn since_start(&self) -> Self {
+        // c₁ − (c₂ − (c₃ − …)).
+        let gone = self.terms()[1..].iter().rev().fold(0.0, |sum, term| term - sum);
+        Self {
+            terms: core::array::from_fn(|k| if k == 0 { gone } else { self.terms[k] }),
+            count: self.count,
+            rest: 2.0 * self.rest,
+        }
     }
 
-    /// It times a number.
+    /// It times a number. One that is not finite leaves nothing that a bound tells of.
+    #[inline]
     #[must_use]
-    pub fn scaled(mut self, by: f64) -> Self {
+    pub fn scaled(&self, by: f64) -> Self {
         if by == 0.0 {
             return Self::ZERO;
-        } else if by.to_bits() == 1.0_f64.to_bits() {
-            return self;
+        } else if !by.is_finite() {
+            return Self {
+                rest: f64::INFINITY,
+                ..Self::still(by * self.terms[0])
+            };
         }
-        for term in &mut self.terms[..self.count] {
-            *term *= by;
+        Self {
+            terms: core::array::from_fn(|k| by * self.terms[k]),
+            count: self.count,
+            rest: self.rest * by.abs(),
         }
-        self.rest *= by.abs();
-        self
     }
 
     /// Its product with another.
@@ -322,7 +334,8 @@ impl Series {
         }
         product.count = (self.count + other.count - 1).min(ORDER + 1);
         product.rest = left + self.largest(1.0) * other.rest + self.rest * other.largest(1.0);
-        product.shortened()
+        product.shorten();
+        product
     }
 
     /// What the terms from s²⁵ on of a function add up to at the most that lies no further from its
@@ -384,7 +397,8 @@ impl Series {
         }
         let cut = first * least.mul_add(WHOLE[ORDER], self.beyond(1.0));
         power.rest = (power.largest(1.0) + cut).mul_add(factor, cut);
-        power.shortened()
+        power.shorten();
+        power
     }
 
     /// sin 2π and cos 2π of it: sₙ = (2π/n) Σ jqⱼcₙ₋ⱼ and cₙ = −(2π/n) Σ jqⱼsₙ₋ⱼ over its terms qⱼ.
@@ -427,8 +441,11 @@ impl Series {
             left = least.mul_add(WHOLE[ORDER], self.beyond(TAU * LOG2_E));
         }
         let rest = TAU.mul_add(self.rest, left);
-        (sines.rest, cosines.rest) = (rest, rest);
-        (sines.shortened(), cosines.shortened())
+        for wave in [&mut sines, &mut cosines] {
+            wave.rest = rest;
+            wave.shorten();
+        }
+        (sines, cosines)
     }
 
     /// log₂ of it, none where its first term is not above 0 or where the others may take it
@@ -482,7 +499,8 @@ impl Series {
         } else {
             near + left + least * WHOLE[ORDER]
         };
-        Some(logarithm.shortened())
+        logarithm.shorten();
+        Some(logarithm)
     }
 
     /// Its integral from 0.
@@ -497,12 +515,12 @@ impl Series {
         }
         whole.count = (self.count + 1).min(ORDER + 1);
         whole.rest += self.rest;
-        whole.shortened()
+        whole.shorten();
+        whole
     }
 
-    /// It without its last terms where they are 0, or below 2⁻⁶⁴ of its size together, which its
-    /// rest takes in.
-    fn shortened(mut self) -> Self {
+    /// Leaves its last terms to its rest where they are 0, or below 2⁻⁶⁴ of its size together.
+    fn shorten(&mut self) {
         let least = LEAST
             * self
                 .terms()
@@ -519,6 +537,5 @@ impl Series {
             // 0 times a rest without a bound, among others.
             self.rest = f64::INFINITY;
         }
-        self
     }
 }

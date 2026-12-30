@@ -276,6 +276,7 @@ impl Plan {
         let Nodes {
             far_out,
             most,
+            heard: taken,
             flowing,
             flows,
             flow,
@@ -295,6 +296,9 @@ impl Plan {
                     continue;
                 }
             };
+            if !taken[order[0]] {
+                continue;
+            }
             if *flows && flowing[order[0]] {
                 for &k in order.iter().filter(|k| flow.is_taken(**k)) {
                     if self.roles[k].carries {
@@ -801,7 +805,7 @@ mod tests {
             let [always, anywhere, there] = [Holds::Always, Holds::Anywhere, Holds::There]
                 .map(|holds| case.plan.grown(&stretch, &tried, &mut nodes, holds));
             let told = [there, anywhere, always];
-            let heard = (0..6).filter(|k| case.plan.roles[*k].modulates);
+            let heard = (0..6).filter(|k| case.plan.roles[*k].modulates && nodes.heard[*k]);
             let heard: Vec<(usize, Reach)> = heard.map(|k| (k, nodes.far_out[k])).collect();
             let known = case.feedings.iter().all(|feeding| *feeding == Feeding::NONE);
             let gains: Vec<f64> = case.plan.carriers().iter().map(|k| nodes.most[*k].gain[0]).collect();

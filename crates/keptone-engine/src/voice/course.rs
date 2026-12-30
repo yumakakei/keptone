@@ -411,7 +411,8 @@ impl State {
         let fade = laws::fade(span, lfo)?;
         let wave = laws::wave(span, lfo, patch.lfo.wave)?;
         let depth = |depth: &Series, controllers: &Twice| {
-            let own = laws::depth(span, depth)?.times(&fade);
+            let own = laws::depth(span, depth)?;
+            let own = if let Some(fade) = &fade { own.times(fade) } else { own };
             laws::saturated(span, &own.plus(controllers))
         };
         let swung = if swings {
@@ -550,14 +551,15 @@ impl State {
         let fixed = slid.plus(&swung);
         // How far the pitch of its key lies from where it is at the start, how far it does from the
         // reference key's, and the key of 12-TET's scale at the key's pitch and so many octaves.
-        let (rise, apart) = if let (Some(tuning), Some(tuned)) = (place.tuning(), tuned) {
+        let (rise, apart) = if !either {
+            (None, None)
+        } else if let (Some(tuning), Some(tuned)) = (place.tuning(), tuned) {
             let rise = tuned.raised(-tuning.pitch(place.key()));
             let leaning = a4.scaled(tuning.leans(tuning.reference()));
             (Some(rise), Some(rise.less(&leaning)))
         } else {
             let shifted = key.map(|key| key.raised(-place.key()).scaled(1.0 / 12.0));
-            let rise = shifted.map_or(a4, |shifted| shifted.plus(&a4));
-            (either.then_some(rise), shifted)
+            (Some(shifted.map_or(a4, |shifted| shifted.plus(&a4))), shifted)
         };
         let measured = |octaves: &Series| {
             let octaves = apart.map_or(*octaves, |apart| octaves.plus(&apart));
@@ -579,6 +581,7 @@ impl State {
             },
         };
         let rates = match configuration.rate_key {
+            RateKey::Frequency if level.holds() && glided.holds() && apart.is_none_or(|apart| apart.holds()) => None,
             RateKey::Frequency => going(measured(&level.plus(&glided))),
             RateKey::Level => scaling,
         };
@@ -874,19 +877,38 @@ impl State {
         Ok(target.map(|(target, level)| (target.plus(&left.scaled(-ramp.difference)).scaled(1.0 / 256.0), level)))
     }
 
-    /// An operator's gain over a stretch where its envelope alone moves it, and that along a line in
-    /// the level that does not end there or not at all: a power of 2. None where anything else
-    /// has a part in it, or where that is not near enough.
-    fn plain_gain(&self, k: usize, moving: &Moving, span: &Span, context: &Context<'_>) -> Option<Series> {
+    /// An operator's gain over a stretch where its envelope moves it along a line in the level that does
+    /// not end there, or not at all: a power of 2, times what the amplitude modulation leaves, which is
+    /// `left` for the next operators that take as much of that. Whether it is that: not where anything else has a
+    /// part in it, or where a power of 2 is not near enough.
+    fn plain_gain(
+        &self,
+        k: usize,
+        (moving, span): (&Moving, &Span),
+        context: &Context<'_>,
+        left: &mut Option<(f64, Series)>,
+        gain: &mut Series,
+    ) -> bool {
         let (operator, compiled) = (&self.operators[k], &context.patch.operators[k]);
         let at = span.quantum.at(span.start);
         let places = of::RATES..=of::AMPLITUDE_SENSITIVITY;
         let moves = context.slopes.is_some_and(|slopes| slopes.moves(k, places)) || moving.scaling.is_some();
-        let whole = matches!(moving.kept, Kept::All) || compiled.amplitude_sensitivity == 0.0;
         let (factor, slope) = operator.switch.line(at, glide(context), span.half());
-        if moves || !whole || slope != 0.0 || operator.ramp.is_some() {
-            return None;
+        if moves || slope != 0.0 || operator.ramp.is_some() {
+            return false;
         }
+        let share = taken(compiled.amplitude_sensitivity, context);
+        let left = match &moving.kept {
+            Kept::All => None,
+            _ if share == 0.0 => None,
+            Kept::Octaves(kept) if share > 0.0 => {
+                if left.as_ref().is_none_or(|(own, _)| own.to_bits() != share.to_bits()) {
+                    *left = Some((share, kept.scaled(share).exp2()));
+                }
+                left.as_ref().map(|(_, left)| left)
+            }
+            _ => return false,
+        };
         let (going, from, next) = operator.envelope.going(at);
         let made = operator.envelope.step() * span.half();
         let (level, slope) = match going {
@@ -894,39 +916,44 @@ impl State {
             Going::Line { level, up } if moving.rates.is_none() || compiled.envelope.rate_scaling == 0.0 => {
                 let ends = |goal: Option<f64>| goal.is_some_and(|goal| 2.0f64.mul_add(made, from) > goal);
                 if ends(next) || ends(self.silence(k, going, moving, context)) {
-                    return None;
+                    return false;
                 }
                 let sign: f64 = if up { 1.0 } else { -1.0 };
                 (Some(sign.mul_add(from + made, level)), sign * made)
             }
-            _ => return None,
+            _ => return false,
         };
-        let (Some(level), Some(offset)) = (level, self.offset_law(k, at, self.motion, context)) else {
-            return Some(Series::ZERO);
-        };
-        let octaves = (level - UNITY + offset) / 256.0;
+        let octaves = level
+            .zip(self.offset_law(k, at, self.motion, context))
+            .map(|(level, offset)| (level - UNITY + offset) / 256.0);
         // A switch that rests has a factor of 0 or 1.
-        if octaves < FAINTEST || factor == 0.0 {
-            return Some(Series::ZERO);
+        let Some(octaves) = octaves.filter(|octaves| *octaves >= FAINTEST && factor != 0.0) else {
+            *gain = Series::ZERO;
+            return true;
+        };
+        *gain = Series::power(exp2(octaves.at_most(LOUDEST)), slope / 256.0);
+        if let Some(left) = left {
+            *gain = gain.times(left);
         }
-        let gain = Series::power(exp2(octaves.at_most(LOUDEST)), slope / 256.0);
-        (octaves + slope.abs() / 256.0 <= LOUDEST && gain.rest() <= GAIN_REST * gain.middle()).then_some(gain)
+        octaves + slope.abs() / 256.0 <= LOUDEST && gain.rest() <= GAIN_REST * gain.middle()
     }
 
-    /// An operator's gain over a stretch, 0 where it is silent, and how its envelope goes.
+    /// An operator's gain over a stretch, 0 where it is silent, into its place; and how its envelope goes.
     fn gain_over(
         &self,
         k: usize,
-        moving: &Moving,
-        span: &Span,
+        (moving, span): (&Moving, &Span),
         context: &Context<'_>,
-    ) -> Result<(Series, Went), Shorter> {
-        if let Some(gain) = self.plain_gain(k, moving, span, context) {
-            return Ok((gain, Went::ALONG));
+        left: &mut Option<(f64, Series)>,
+        gain: &mut Series,
+    ) -> Result<Went, Shorter> {
+        if self.plain_gain(k, (moving, span), context, left, gain) {
+            return Ok(Went::ALONG);
         }
+        *gain = Series::ZERO;
         let (level, went) = self.envelope(k, moving, span, context)?;
         let (Some((level, share)), Some((offset, factor))) = (level, self.offset(k, moving, span, context)?) else {
-            return Ok((Series::ZERO, went));
+            return Ok(went);
         };
         let factor = match (share, factor) {
             (Some(share), Some(factor)) => Some(share.times(&factor)),
@@ -940,19 +967,19 @@ impl State {
         } else {
             Series::still(operator.amplitude_sensitivity)
         };
-        let share = share.scaled(context.configuration.am_max_steps / 8.0 / 256.0);
+        let share = share.scaled(taken(1.0, context));
         if share != Series::ZERO {
             let raises = span.is_below(&share, 0.0)?;
             match moving.kept {
                 Kept::All => {}
                 Kept::Octaves(kept) => octaves = octaves.plus(&kept.times(&share)),
-                Kept::Nothing if !raises => return Ok((Series::ZERO, went)),
+                Kept::Nothing if !raises => return Ok(went),
                 // What is left of its amplitude, over so short a time, is lost in the rounding
                 // of what it has when it keeps all of it.
                 Kept::Near(most) if !raises => {
                     let left = share.middle().mul_add(most, keptone_math::log2(2.0 * span.half()));
                     if left <= FADED || span.is_least() {
-                        return Ok((Series::ZERO, went));
+                        return Ok(went);
                     }
                     return Err(Shorter::Half);
                 }
@@ -971,15 +998,21 @@ impl State {
             octaves = Series::still(octaves.middle().clamp(-LOUDEST, LOUDEST));
         }
         if octaves.middle() < FAINTEST || (factor.holds() && factor.middle() == 0.0) {
-            return Ok((Series::ZERO, went));
+            return Ok(went);
         }
-        let gain = octaves.exp2().times(&factor);
+        *gain = octaves.exp2().times(&factor);
         // One that moves too far has a rest without a bound, which its size takes in.
         if (gain.rest() < f64::INFINITY && gain.rest() <= GAIN_REST * gain.largest(1.0)) || span.is_least() {
-            return Ok((gain, went));
+            return Ok(went);
         }
         Err(Shorter::Half)
     }
+}
+
+/// The octaves of gain that an octave of what the amplitude modulation leaves takes of an operator of a
+/// sensitivity (MATH §7.2).
+fn taken(sensitivity: f64, context: &Context<'_>) -> f64 {
+    sensitivity * (context.configuration.am_max_steps / 8.0 / 256.0)
 }
 
 /// What a voice's loops feed back over a stretch, from its operators' gains there (MATH §9.5):
@@ -1270,13 +1303,10 @@ impl Course<'_> {
     fn work_out(&self, span: &Span, context: &Context<'_>, desk: &mut Desk) -> Result<Moving, Shorter> {
         let state = &*self.state;
         let moving = state.moving(span, context)?;
+        let mut left = None;
         for (k, signal) in desk.signals.iter_mut().enumerate().take(context.patch.operators.len()) {
-            let (gain, went) = state.gain_over(k, &moving, span, context)?;
-            desk.went[k] = went;
-            *signal = Signal {
-                turns: state.turns(k, &moving, span, context)?,
-                gain,
-            };
+            desk.went[k] = state.gain_over(k, (&moving, span), context, &mut left, &mut signal.gain)?;
+            signal.turns = state.turns(k, &moving, span, context)?;
             if !signal.is_held(span.half()) {
                 return Err(Shorter::Never);
             }
