@@ -10,9 +10,9 @@
 //! graph's strongly connected components in their order of evaluation, a [`Plan`].
 //! [`panels`] runs it over a stretch of time in which no law changes its form: the
 //! operators' outputs at the nodes of the panels into which the stretch is cut, an
-//! operator on no loop by y = g sin 2π(θ + μ), a loop by its delay-free solution
-//! (§9.4, §9.6), and how long a panel may be. [`flow`] gives the operators of a loop
-//! that lags, and those that it hears (§9.5).
+//! operator on no loop by y = g sin 2π(θ + μ), one that hears itself but faintly by its
+//! delay-free solution (§9.4), and how long a panel may be. [`flow`] gives the operators
+//! of every other loop, and those that it hears (§9.5, §9.6).
 //!
 //! A plan keeps its stages, their operators and the operators' modulators in flat
 //! vectors, so that a voice can copy its part's into one whose room it took when the

@@ -424,35 +424,142 @@ fn a_modulated_loop_is_known_at_a_stretch_s_end() {
     // 0.01x², x the time from the start, 4 + 4s.
     let along = Series::line(4.0, 4.0);
     signals[0].turns.bend = along.times(&along).scaled(0.01);
-    let fed = || Feeding {
-        at_once: Series::still(0.25),
-        lagged: Series::ZERO,
-    };
-    let feedings = [Feeding::NONE, fed(), fed()];
-    let stretch = Stretch {
-        half: 4.0,
-        signals: &signals,
-        feedings: &feedings,
-        lag: 1.0,
-    };
-    let mut loops = Loops::new(3).expect("room");
-    let mut room = Nodes::new(3, 240.0).expect("room");
-    let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
-    plan.over(
-        &stretch,
-        (0.0, &one),
-        (&mut loops, &mut hint),
-        &mut room,
-        &mut left,
-        |_, _| {},
-    );
-    // β = 2π·0.25·0.4 = 0.63 and 0.79, so that the iterations come so much as near each time.
-    let solved = |gain: f64, turns: f64| (0..200).fold(0.0, |y: f64, _| gain * sin2pi(0.25f64.mul_add(y, turns)));
-    let first = solved(0.4, 0.2 + 0.4 + 0.3 * sin2pi(0.1 + 0.8 + 0.64));
-    for (k, exact) in [(1, first), (2, solved(0.5, 0.35 + 0.16 + first))] {
-        let given = loops.given(k).expect("a loop that is known");
-        assert!((given - exact).abs() <= 32.0 * U, "{k}: {given} for {exact}");
-        assert_eq!(loops.lagged(k), Some(given));
+    // Loop gains of 2π·0.25·0.4 = 0.63 and 0.79, which the flow takes, and of 0.25 and 0.31, which it
+    // leaves to the panels' nodes.
+    for kappas in [[0.25, 0.25], [0.1, 0.1], [0.1, 0.25], [0.25, 0.1]] {
+        let [first, second] = kappas.map(|kappa| Feeding {
+            at_once: Series::still(kappa),
+            lagged: Series::ZERO,
+        });
+        let feedings = [Feeding::NONE, first, second];
+        let stretch = Stretch {
+            half: 4.0,
+            signals: &signals,
+            feedings: &feedings,
+            lag: 1.0,
+        };
+        // The loops' outputs at a place, from iterations that come as much nearer each time as the loop
+        // gain is small.
+        let solved =
+            |gain: f64, turns: f64, kappa: f64| (0..200).fold(0.0, |y: f64, _| gain * sin2pi(kappa.mul_add(y, turns)));
+        let exact = |x: f64| {
+            let modulator = 0.3 * sin2pi((0.01 * x).mul_add(x, 0.1f64.mul_add(x, 0.1)));
+            let first = solved(0.4, 0.05f64.mul_add(x, 0.2) + modulator, kappas[0]);
+            [first, solved(0.5, 0.02f64.mul_add(x, 0.35) + first, kappas[1])]
+        };
+        let mut loops = Loops::new(3).expect("room");
+        let mut room = Nodes::new(3, 240.0).expect("room");
+        let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+        plan.over(
+            &stretch,
+            (0.0, &one),
+            (&mut loops, &mut hint),
+            &mut room,
+            &mut left,
+            |(start, length), values| {
+                for (node, value) in parts(values.len())[0].iter().zip(values) {
+                    let [_, sum] = exact(length.mul_add(*node, start));
+                    assert!((value - sum).abs() <= 32.0 * U, "{kappas:?}: {value} for {sum}");
+                }
+            },
+        );
+        for (k, exact) in (1..).zip(exact(8.0)) {
+            let given = loops.given(k).expect("a loop that is known");
+            assert!(
+                (given - exact).abs() <= 32.0 * U,
+                "{kappas:?}, {k}: {given} for {exact}"
+            );
+            assert_eq!(loops.lagged(k), Some(given));
+        }
+    }
+}
+
+/// A loop that begins to feed something back, late and at once, has been fed back until then what it gives
+/// by itself: one operator's, and the last's of the three on algorithm 4's.
+#[test]
+fn a_loop_that_begins_has_heard_what_it_gives_without_itself() {
+    for (algorithm, order) in [(0, &[5_usize][..]), (3, &[5, 4, 3])] {
+        let (plan, giver, taker) = plan_of(algorithm);
+        assert_eq!((order[0], order[order.len() - 1]), (taker, giver));
+        let sines = [0.05, 0.6, 0.15, 0.3, 0.45, 0.2].map(|turns| [turns, 0.01, 0.4]);
+        let mut feedings = [Feeding::NONE; 6];
+        feedings[taker] = Feeding {
+            at_once: Series::still(0.1),
+            lagged: Series::still(0.2),
+        };
+        let signals = steady(&sines);
+        let run = |loops: &mut Loops, feedings: &[Feeding]| {
+            let stretch = Stretch {
+                half: 0.5,
+                signals: &signals,
+                feedings,
+                lag: 1.5,
+            };
+            let mut room = Nodes::new(6, 240.0).expect("room");
+            let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+            plan.over(
+                &stretch,
+                (0.0, &one),
+                (loops, &mut hint),
+                &mut room,
+                &mut left,
+                |_, _| {},
+            );
+            loops.lagged(taker)
+        };
+        // After a stretch in which nothing is fed back.
+        let mut begun = Loops::new(6).expect("room");
+        assert_eq!(run(&mut begun, &[Feeding::NONE; 6]), None);
+        let mut known = Loops::new(6).expect("room");
+        known.set(
+            taker,
+            order.iter().fold(0.0, |heard, &k| 0.4 * sin2pi(sines[k][0] + heard)),
+        );
+        let [begun, known] = [begun, known].map(|mut loops| run(&mut loops, &feedings).expect("a loop that is known"));
+        assert!(
+            (begun - known).abs() <= 8.0 * U,
+            "algorithm {}: {begun} for {known}",
+            algorithm + 1
+        );
+    }
+}
+
+/// Loops whose gain comes near to 1 ask for few nodes, their steps being short near one phase of
+/// each turn alone: the loop of algorithm 4 and the operator that hears itself on algorithm 1 below
+/// three others, over a voice's stretches from one phase to the next.
+#[test]
+fn a_loop_near_a_gain_of_1_asks_for_few_nodes() {
+    for (algorithm, gain, over, most) in [(3, 0.386, 3, 160.0), (0, 2.0, 1, 1200.0)] {
+        let (plan, _, taker) = plan_of(algorithm);
+        let mut feedings = [Feeding::NONE; 6];
+        feedings[taker].at_once = Series::still((0..over).fold(0.89, |kappa, _| kappa / (TAU * gain)));
+        let mut loops = Loops::new(6).expect("room");
+        let mut room = Nodes::new(6, 240.0).expect("room");
+        let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+        let mut nodes = 0;
+        for stretch in 0..100 {
+            let start = f64::from(stretch) * 0.088;
+            let sines = [0.0, 0.13, 0.26, 0.39, 0.52, 0.65].map(|turns| [(start + turns) % 1.0, 0.0055, gain]);
+            let stretch = Stretch {
+                half: 8.0,
+                signals: &steady(&sines),
+                feedings: &feedings,
+                lag: 1.5,
+            };
+            plan.over(
+                &stretch,
+                (0.0, &one),
+                (&mut loops, &mut hint),
+                &mut room,
+                &mut left,
+                |_, values| {
+                    nodes += values.len();
+                },
+            );
+        }
+        let count = f64::from(u32::try_from(nodes).expect("few")) / 100.0;
+        println!("algorithm {}: {count} nodes a stretch", algorithm + 1);
+        assert!(count < most, "algorithm {}: {count} nodes a stretch", algorithm + 1);
     }
 }
 

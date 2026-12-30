@@ -6,13 +6,14 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The feedback's lag over a stretch of time (docs/MATH.md §9.5, §9.6): what each lagging loop
-//! feeds back follows τẎ = −Y + y, y the loop's output, which itself takes Y. Every operator on
-//! such a loop, and every one that a loop hears, is an analytic function of the time over the
-//! stretch, so that from Y at an instant each function's power series there follows, term by
-//! term, to the 24th; a step goes as far as the last terms allow, and Y at its end starts the
-//! next. The steps' series are what a panel's nodes take of these operators, and tell how large
-//! they are off the real line (§11.2).
+//! The graph's loops over a stretch of time (docs/MATH.md §9.5, §9.6). What a loop feeds back late
+//! follows τẎ = −Y + y, y the loop's output, which itself takes Y. Every operator on a loop, and
+//! every one that a loop hears, is an analytic function of the time over the stretch, so that from Y
+//! at an instant each function's power series there follows, term by term, to the 24th; a step goes
+//! as far as the last terms allow, and Y at its end starts the next. The steps' series are what a
+//! panel's nodes take of these operators, and tell how large they are off the real line (§11.2). Of
+//! loops of which nothing lags, in which Y has no part, it takes those that a panel's nodes would find
+//! costly.
 
 use core::f64::consts::TAU;
 
@@ -407,8 +408,8 @@ struct Round {
     ends: Option<(usize, usize)>,
 }
 
-/// The steps of a stretch's lagging loops, those that the panel on its way needs, and what they
-/// are worked out on.
+/// The steps of a stretch's loops, those that the panel on its way needs, and what they are worked out
+/// on.
 #[derive(Debug, Clone)]
 pub struct Flow {
     /// The steps, in their order.

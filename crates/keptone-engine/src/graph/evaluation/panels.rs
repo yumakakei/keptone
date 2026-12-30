@@ -28,7 +28,6 @@ use keptone_math::{MinMax, exp2, exp2m1, log2, sin_cos2pi};
 use super::flow::Flow;
 use super::{Loop, Plan, Stage};
 use crate::binary64::{count_f64, finite, floor_count};
-use crate::feedback::{self, Fed};
 use crate::time::Quantum;
 
 /// x − round(x), exactly.
@@ -184,6 +183,12 @@ const GOAL: f64 = f64::from_bits((1023 - 50) << 52);
 
 /// The radians off the real line from which on nothing is bounded.
 const FAR: f64 = 300.0;
+
+/// The loop gain of what an operator hears of itself at once from which on the flow takes it, as it
+/// does whatever lags. The nearer it is to 1, the closer to the real line lie the phases at which the
+/// operator's sine turns back on itself, and panels that are to do for every phase grow short, where
+/// the flow's steps are short at these phases alone.
+const LOUD: f64 = 0.5;
 
 /// The size at which an output at a node is held, 2¹⁰⁰⁰, so that what sums of them come to stays
 /// within binary64 (MATH §0.5).
@@ -395,7 +400,7 @@ pub struct Nodes {
     outputs: Vec<Values>,
     /// How large its output's imaginary part may be off the real line.
     imaginary: Vec<f64>,
-    /// Whether the flow of the lagging loops gives it.
+    /// Whether the flow gives it.
     flowing: Vec<bool>,
     /// That flow.
     flow: Flow,
@@ -463,9 +468,22 @@ impl Plan {
         })
     }
 
-    /// Marks the operators whose outputs the flow of the lagging loops gives: those on a loop
-    /// that lags, and those that one hears, however far off. Whether there are any.
-    pub(super) fn flows(&self, feedings: &[Feeding], flowing: &mut [bool]) -> bool {
+    /// Whether the flow takes a loop by itself: one that lags; one through several operators that feeds
+    /// anything back, whose output would else have to be looked for at each node; and an operator that
+    /// hears itself with a loop gain above [`LOUD`].
+    fn is_stepped(&self, stretch: &Stretch<'_>, stage: &Loop) -> bool {
+        let feeding = &stretch.feedings[stage.to];
+        let least = match self.order(stage) {
+            &[k] => LOUD / TAU / stretch.signals[k].gain.largest(1.0),
+            _ => 0.0,
+        };
+        feeding.lags() || feeding.at_once.largest(1.0) > least
+    }
+
+    /// Marks the operators whose outputs the flow gives: those on a loop that it takes
+    /// ([`Plan::is_stepped`]), and those that one of these hears, however far off. Whether there are
+    /// any.
+    pub(super) fn flows(&self, stretch: &Stretch<'_>, flowing: &mut [bool]) -> bool {
         flowing.fill(false);
         let mut any = false;
         for stage in self.stages.iter().rev() {
@@ -479,7 +497,7 @@ impl Plan {
                 }
                 Stage::Feedback(stage) => {
                     let order = self.order(stage);
-                    if feedings[stage.to].lags() || order.iter().any(|k| flowing[*k]) {
+                    if self.is_stepped(stretch, stage) || order.iter().any(|k| flowing[*k]) {
                         any = true;
                         for &k in order {
                             flowing[k] = true;
@@ -710,7 +728,7 @@ impl Plan {
     ) {
         let whole = 2.0 * stretch.half;
         self.enter(stretch, loops, nodes);
-        if self.flows(stretch.feedings, &mut nodes.flowing) {
+        if self.flows(stretch, &mut nodes.flowing) {
             self.along(stretch, (place, loudness), (loops, hint), nodes, left, take);
             return;
         }
@@ -751,7 +769,7 @@ impl Plan {
         }
     }
 
-    /// The panels of one length into which a stretch is cut in which nothing lags, how many and by
+    /// The panels of one length into which a stretch is cut in which nothing flows, how many and by
     /// which rule: the fewest for which one of up to 64 nodes does, since a longer panel takes fewer
     /// nodes a sample than a shorter one. None where more than are left are asked for.
     fn cut(&self, stretch: &Stretch<'_>, nodes: &mut Nodes, hint: &mut Hint, left: u64) -> Option<(u64, usize)> {
@@ -772,7 +790,7 @@ impl Plan {
         }
     }
 
-    /// Runs the graph over a stretch in which a loop lags ([`Plan::over`]): panel after panel,
+    /// Runs the graph over a stretch in which a loop flows ([`Plan::over`]): panel after panel,
     /// each as long as its bound allows, the loops' steps taken as far as it goes, each of which
     /// counts as a panel does.
     fn along(
@@ -849,9 +867,7 @@ impl Plan {
             Stage::Operator(_) | Stage::Silent(_) => false,
         };
         if self.stages.iter().any(begins) {
-            self.at_place(stretch, (0.0, -1.0), nodes, false, |_, stage, _, outputs| {
-                let there = (0.0, -1.0, 0);
-                let given = self.chained(stretch, stage, there, 0.0, outputs).1;
+            self.at_place(stretch, (0.0, -1.0), nodes, (false, false), |_, stage, given| {
                 if !loops.known[stage.to] {
                     loops.keep(stage.to, given, given);
                 }
@@ -859,8 +875,7 @@ impl Plan {
         }
     }
 
-    /// What its loops keep at a stretch's end; `flows` says whether the flow of the lagging ones
-    /// has gone there.
+    /// What its loops keep at a stretch's end; `flows` says whether the flow has gone there.
     fn leave(&self, stretch: &Stretch<'_>, loops: &mut Loops, nodes: &mut Nodes, flows: bool) {
         let feeds =
             |stage: &Stage| matches!(stage, Stage::Feedback(stage) if stretch.feedings[stage.to] != Feeding::NONE);
@@ -872,34 +887,36 @@ impl Plan {
             }
             return;
         }
-        let (place, level) = (2.0 * stretch.half, nodes.level);
-        self.at_place(stretch, (place, 1.0), nodes, flows, |flow, stage, there, outputs| {
+        let place = (2.0 * stretch.half, 1.0);
+        self.at_place(stretch, place, nodes, (flows, true), |flow, stage, given| {
             let feeding = &stretch.feedings[stage.to];
             if let Some(flow) = flow {
                 let (lagged, given) = flow.ends(stage.to, stage.from);
                 loops.keep(stage.to, if feeding.lags() { lagged } else { given }, given);
                 return;
             }
-            let start = (loops.given[stage.to], feeding.at_once.at(1.0));
-            let given = self.solved(stretch, stage, there, start, (outputs, level));
             loops.keep(stage.to, given, given);
             loops.known[stage.to] = *feeding != Feeding::NONE;
         });
     }
 
     /// Goes through its operators up to its last loop at a place in a stretch, given in samples and
-    /// in s, with `close` for each loop, which is given the flow where that has gone there and gives
-    /// the loop its operators' outputs, the first of each one's.
+    /// in s, and gives `keep` each loop and its output there, with the flow where that has gone there.
+    /// Of the others only operators that hear themselves feed anything back, if they are to.
     fn at_place(
         &self,
         stretch: &Stretch<'_>,
-        (place, s): (f64, f64),
+        place: (f64, f64),
         nodes: &mut Nodes,
-        flows: bool,
-        mut close: impl FnMut(Option<&Flow>, &Loop, (f64, f64, usize), &mut [Values]),
+        (flows, fed): (bool, bool),
+        mut keep: impl FnMut(Option<&Flow>, &Loop, f64),
     ) {
         let Nodes {
-            outputs, flowing, flow, ..
+            outputs,
+            flowing,
+            flow,
+            level,
+            ..
         } = nodes;
         let flowed = |k: usize| (flows && flowing[k]).then_some(&*flow);
         let is_loop = |stage: &Stage| matches!(stage, Stage::Feedback(_));
@@ -907,23 +924,22 @@ impl Plan {
         for stage in &self.stages[..count] {
             match stage {
                 Stage::Operator(k) => {
-                    outputs[*k][0] = if let Some(flow) = flowed(*k) {
-                        flow.last(*k)
-                    } else {
-                        let signal = &stretch.signals[*k];
-                        let own = signal.turns.along(place) + signal.turns.bend.at(s);
-                        let turns = self.modulators(*k).fold(own, |sum, from| sum + outputs[from][0]);
-                        finite(signal.gain.at(s) * sin_cos2pi(turns).0)
+                    outputs[*k][0] = match flowed(*k) {
+                        Some(flow) => flow.last(*k),
+                        None => self.output((stretch, *level), *k, place, 0.0, outputs),
                     };
                 }
                 Stage::Feedback(stage) => {
                     let flow = flowed(stage.to);
-                    if let Some(flow) = flow {
-                        for &k in self.order(stage) {
-                            outputs[k][0] = flow.last(k);
-                        }
+                    let feeding = &stretch.feedings[stage.to];
+                    let share = if fed { feeding.at_once.at(place.1) } else { 0.0 };
+                    for &k in self.order(stage) {
+                        outputs[k][0] = match flow {
+                            Some(flow) => flow.last(k),
+                            None => self.output((stretch, *level), k, place, share, outputs),
+                        };
                     }
-                    close(flow, stage, (place, s, 0), outputs);
+                    keep(flow, stage, outputs[stage.from][0]);
                 }
                 Stage::Silent(operators) => {
                     for &k in operators.of(&self.members) {
@@ -978,7 +994,8 @@ impl Plan {
                     } else if is_nothing(&stretch.feedings[stage.to].at_once) {
                         self.chain(rule, stretch, order, (panel, &s), (outputs, *level));
                     } else {
-                        self.closed(rule, stretch, stage, (panel, &s), (outputs, *level));
+                        // Alone on its loop, or the flow would have it.
+                        self.closed(rule, stretch, stage.to, (panel, &s), (outputs, *level));
                     }
                 }
                 Stage::Silent(operators) => {
@@ -1033,119 +1050,52 @@ impl Plan {
         }
     }
 
-    /// A loop's outputs at a panel's nodes where nothing that it feeds back lags: its delay-free
-    /// solution at each (MATH §9.4, §9.6).
+    /// The outputs of an operator that hears itself at a panel's nodes, where nothing of that lags: its
+    /// delay-free solution at each (MATH §9.4).
     fn closed<const N: usize>(
         &self,
         rule: &Rule<N>,
         stretch: &Stretch<'_>,
-        stage: &Loop,
+        k: usize,
         (panel, s): ((f64, f64), &[f64; N]),
         (outputs, level): (&mut [Values], Level),
     ) {
-        let order = self.order(stage);
-        let mut kappas = [1.0; N];
-        scale(&mut kappas, &stretch.feedings[stage.to].at_once, s);
-        if let &[k] = order {
-            let signal = &stretch.signals[k];
-            let mut turns = [0.0; N];
-            signal.turns.at_nodes(rule, panel, s, &mut turns);
-            self.hear(k, outputs, &mut turns);
-            let gains = signal.gain.at_nodes(s);
-            let mut betas = [0.0; N];
-            for ((beta, gain), kappa) in betas.iter_mut().zip(&gains).zip(&kappas) {
-                *beta = TAU * gain * kappa;
-            }
-            lanes::sin2pi_fed(level, &mut turns, &betas);
-            for ((output, sine), gain) in outputs[k].iter_mut().zip(&turns).zip(&gains) {
-                *output = gain * sine;
-            }
-            return;
+        let signal = &stretch.signals[k];
+        let mut turns = [0.0; N];
+        signal.turns.at_nodes(rule, panel, s, &mut turns);
+        self.hear(k, outputs, &mut turns);
+        let gains = signal.gain.at_nodes(s);
+        let mut betas = [1.0; N];
+        scale(&mut betas, &stretch.feedings[k].at_once, s);
+        for (beta, gain) in betas.iter_mut().zip(&gains) {
+            *beta *= TAU * gain;
         }
-        // Each node by itself, from where the one before it was solved.
-        let (start, length) = panel;
-        let mut found = 0.0;
-        for (i, node) in rule.nodes.iter().enumerate() {
-            let there = (length.mul_add(*node, start), s[i], i);
-            found = self.solved(stretch, stage, there, (found, kappas[i]), (outputs, level));
+        lanes::sin2pi_fed(level, &mut turns, &betas);
+        for ((output, sine), gain) in outputs[k].iter_mut().zip(&turns).zip(&gains) {
+            *output = gain * sine;
         }
     }
 
-    /// A loop's output at a place in a stretch, given in samples and in s, of which it feeds back
-    /// so many turns a unit at once, its delay-free solution looked for from a start (MATH §9.4,
-    /// §9.6); its operators' outputs with it, into the i-th place of theirs, where those of the
-    /// operators that it hears are.
-    fn solved(
+    /// An operator's output at a place in a stretch, given in samples and in s, which hears so many
+    /// turns a unit of itself at once and the first of its modulators' values.
+    fn output(
         &self,
-        stretch: &Stretch<'_>,
-        stage: &Loop,
-        there: (f64, f64, usize),
-        (start, share): (f64, f64),
-        (outputs, level): (&mut [Values], Level),
+        (stretch, level): (&Stretch<'_>, Level),
+        k: usize,
+        (place, s): (f64, f64),
+        share: f64,
+        outputs: &[Values],
     ) -> f64 {
-        if let &[k] = self.order(stage) {
-            // As at the nodes of a panel ([`Plan::closed`]).
-            let ((place, s, i), signal) = (there, &stretch.signals[k]);
-            let own = signal.turns.along(place) + signal.turns.bend.at(s);
-            let mut sine = [self.modulators(k).fold(own, |sum, from| sum + outputs[from][i])];
-            let gain = signal.gain.at(s);
-            lanes::sin2pi_fed(level, &mut sine, &[TAU * gain * share]);
-            outputs[k][i] = finite(gain * sine[0]);
-            return outputs[k][i];
+        let signal = &stretch.signals[k];
+        let own = signal.turns.along(place) + signal.turns.bend.at(s);
+        let turns = self.modulators(k).fold(own, |sum, from| sum + outputs[from][0]);
+        let gain = signal.gain.at(s);
+        if share == 0.0 {
+            return finite(gain * sin_cos2pi(turns).0);
         }
-        let bound = stretch.signals[stage.from].gain.at(there.1).abs();
-        let solved = feedback::fixed_point(start.clamp(-bound, bound), bound, share, |given| {
-            let (turns, value, slope) = self.chained(stretch, stage, there, share * given, outputs);
-            Fed {
-                turns,
-                value,
-                slope: finite(slope * share),
-            }
-        });
-        self.chained(stretch, stage, there, share * solved, outputs);
-        solved
-    }
-
-    /// A loop's operators' outputs at a place with so many turns fed back to it, as
-    /// [`Plan::solved`] has them: the phase of the one that it enters, the loop's output, and that
-    /// one's slope in the turns.
-    fn chained(
-        &self,
-        stretch: &Stretch<'_>,
-        stage: &Loop,
-        (place, s, i): (f64, f64, usize),
-        fed: f64,
-        outputs: &mut [Values],
-    ) -> (f64, f64, f64) {
-        let (mut entered, mut last) = (0.0, (0.0, 0.0));
-        // The slopes of the loop's operators, a few of them at most.
-        let mut slopes: [(usize, f64); 16] = [(usize::MAX, 0.0); 16];
-        for (position, &k) in self.order(stage).iter().enumerate() {
-            let signal = &stretch.signals[k];
-            let own = signal.turns.along(place) + signal.turns.bend.at(s);
-            let (mut turns, mut slope) = if k == stage.to { (own + fed, 1.0) } else { (own, 0.0) };
-            for from in self.modulators(k) {
-                turns += outputs[from][i];
-                slope += slopes
-                    .iter()
-                    .find(|(of, _)| *of == from)
-                    .map_or(0.0, |(_, slope)| *slope);
-            }
-            let (sine, cosine) = sin_cos2pi(turns);
-            let gain = signal.gain.at(s);
-            outputs[k][i] = finite(gain * sine);
-            let slope = finite(TAU * gain * cosine * slope);
-            if let Some(slot) = slopes.get_mut(position) {
-                *slot = (k, slope);
-            }
-            if k == stage.to {
-                entered = turns;
-            }
-            if k == stage.from {
-                last = (outputs[k][i], slope);
-            }
-        }
-        (entered, last.0, last.1)
+        let mut sine = [turns];
+        lanes::sin2pi_fed(level, &mut sine, &[TAU * gain * share]);
+        finite(gain * sine[0])
     }
 }
 

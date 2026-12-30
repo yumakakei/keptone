@@ -306,7 +306,7 @@ pub struct Configuration {
     pub algorithm_scope: AlgorithmScope,
     /// `graph.operators`.
     pub operators: usize,
-    /// The most panels that a voice takes in a quantum, a step of a lagging loop counting as one
+    /// The most panels that a voice takes in a quantum, a step of a loop's flow counting as one
     /// (MATH §11.2): `voice.max_panels`.
     pub max_panels: u64,
     /// Half the length of the output's kernel in seconds (MATH §11.1): `output.kernel_s`.
