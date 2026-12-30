@@ -1076,6 +1076,38 @@ fn a_state_comes_after_what_was_set_before_it() {
 }
 
 #[test]
+fn a_state_gives_back_every_value_whatever_the_host_has_set_since() {
+    // Of the parts one has a supplement, whose parameters there are then as well.
+    let mut state = pair();
+    state.parts_mut()[1].patch.supplement = Some(supplement());
+    for ready in [false, true] {
+        let host = Host::new();
+        host.take(&state::write(&state));
+        if ready {
+            assert_eq!(host.activate(RATE), Ok(()));
+        }
+        let parameters = host.parameters();
+        let of_a_supplement = PartParameter::of_name("supplement.op1.scaling_mode").expect("a parameter");
+        assert!(parameters.contains(&Parameter::Part(1, of_a_supplement).id().bits()));
+        for (place, id) in parameters.into_iter().enumerate() {
+            let (info, name) = host.parameter(id).expect("a parameter");
+            // Two values that lie well apart, and between the whole ones where a parameter takes no others,
+            // which alone knows for which of them it takes them.
+            let share = f32::from(u8::try_from(place * 37 % 100).expect("a small number")) / 250.0;
+            let [first, second] =
+                [0.1, 0.5].map(|from| (from + share).mul_add(info.max_value - info.min_value, info.min_value));
+            assert_eq!(host.move_at(id, first, 0), Ok(()), "{name}");
+            let (set, whole) = (host.value(id), host.save_whole().expect("a dictionary"));
+            for value in [first, second] {
+                assert_eq!(host.move_at(id, value, 0), Ok(()), "{name}");
+                assert_eq!(host.load_whole(&whole), Ok(()), "{name}");
+                assert_eq!(host.value(id), set, "{name}: {value}");
+            }
+        }
+    }
+}
+
+#[test]
 fn what_a_message_moves_is_told() {
     let host = active(&pair());
     let wheel = id(WHEEL);

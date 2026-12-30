@@ -172,5 +172,10 @@ if [ $# -gt 1 ] && [ "$system" = Darwin ]; then
     sleep 2
   done
   auval -strict -v aumu Kptn YmKk
-  "$2" validate --strictness-level 10 --skip-gui-tests "$installed"
+  # Whenever pluginval's host for Audio Units, which is JUCE's, has set a state, it tells itself of every
+  # value. It hears of them later, on another thread and as they were then, and takes one that comes late
+  # for the parameter's in the place of the one that it has just read. This one test looks where that shows,
+  # and fails by chance; keptone-auv2's own ask the same of every parameter.
+  "$2" validate --strictness-level 10 --skip-gui-tests \
+    --disabled-tests "Discrete parameter state restoration" "$installed"
 fi
