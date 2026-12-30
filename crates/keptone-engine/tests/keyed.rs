@@ -169,16 +169,18 @@ impl Scenario {
         for (sample, values) in &self.checks {
             // Through the sample, or up to it where it is the last of its quantum, with which the
             // voices go on to the quantum's end.
-            let last = sample % 16 == 15;
+            let division = engine.configuration().division;
+            let last = (sample + 1).is_multiple_of(16 * division);
             if last && self.events.iter().any(|(at, _)| at == sample) {
                 continue;
             }
             let count = sample + u64::from(!last) - engine.sample();
             host.render(&mut engine, (&self.events, &[]), &mut [], count);
-            let voice = engine.voice_at(0, slot, Instant::at(*sample)).expect("the note's slot");
+            let at = Instant::of(*sample, division);
+            let voice = engine.voice_at(0, slot, at).expect("the note's slot");
             let context = engine.context_of(0, slot).expect("its part");
             for (k, values) in values.chunks(5).enumerate() {
-                let probe = voice.probe(k, Instant::at(*sample), &context).expect("the note");
+                let probe = voice.probe(k, at, &context).expect("the note");
                 let [high, low, phase, _, turns] = values[..] else {
                     panic!("five numbers of an operator")
                 };

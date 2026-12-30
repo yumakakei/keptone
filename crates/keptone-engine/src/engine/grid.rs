@@ -15,14 +15,9 @@ use keptone_math::panel::{COUNT, Eight, Values};
 use keptone_math::room::{empty, filled};
 use keptone_math::sums::Sums;
 
-use crate::binary64::finite;
+use crate::binary64::{count_f64, finite};
 use crate::graph::evaluation::panels::Panel;
-
-/// The host's samples of a quantum.
-pub(super) const SAMPLES: usize = 16;
-
-/// The points that a quantum goes on by.
-const STEP: usize = SAMPLES * POINTS;
+use crate::time::Quantum;
 
 /// The panels that voices share in a quantum and that are spread but once.
 const SHARED: usize = 32;
@@ -33,8 +28,12 @@ pub(super) struct Grid {
     /// The kernel, and its sums over the points that are whole.
     kernel: Kernel,
     sums: Sums,
+    /// How many of the host's samples one of the engine's holds, how many a quantum, and the points that this goes on by.
+    division: f64,
+    samples: usize,
+    step: usize,
     /// The points that a quantum's nodes reach, from the seventh before its start on. No later quantum reaches the
-    /// first [`STEP`] of them, up to the eighth before its end.
+    /// first [`Grid::step`] of them, up to the eighth before its end.
     points: Vec<f64>,
     /// The panels of this quantum so far, with the sum of what the voices give at the nodes of each.
     panels: Vec<(Panel, Values)>,
@@ -48,30 +47,50 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    /// One for a kernel so many samples long on either side.
-    pub(super) fn new(half: f64) -> Result<Self, kernel::Refusal> {
+    /// One for a kernel so many of the host's samples long on either side, where one of the engine's holds so many.
+    pub(super) fn new(half: f64, division: u64) -> Result<Self, kernel::Refusal> {
         let kernel = Kernel::new(half)?;
-        Ok(Self {
-            sums: Sums::new(&kernel, STEP).ok_or(kernel::Refusal::Memory)?,
-            points: filled(STEP + WIDTH, 0.0).ok_or(kernel::Refusal::Memory)?,
-            panels: empty(SHARED).ok_or(kernel::Refusal::Memory)?,
-            cells: filled(STEP + 1, Cell::EMPTY).ok_or(kernel::Refusal::Memory)?,
+        Self::over(kernel, division).ok_or(kernel::Refusal::Memory)
+    }
+
+    /// One for a kernel; none where the memory cannot be had.
+    fn over(kernel: Kernel, division: u64) -> Option<Self> {
+        let samples = Self::samples_of(division)?;
+        let step = samples.checked_mul(POINTS)?;
+        Some(Self {
+            sums: Sums::new(&kernel, step)?,
+            points: filled(step.checked_add(WIDTH)?, 0.0)?,
+            panels: empty(SHARED)?,
+            cells: filled(step.checked_add(1)?, Cell::EMPTY)?,
             kernel,
+            division: count_f64(division),
+            samples,
+            step,
             has_some: false,
             sounding: 0,
         })
     }
 
-    /// The output's latency in samples: a quantum is computed once its last sample has come, and
-    /// gives the 16 outputs from there on, the last of them the kernel's reach before the last
+    /// The host's samples in a quantum.
+    fn samples_of(division: u64) -> Option<usize> {
+        usize::try_from(Quantum::LENGTH.checked_mul(division)?).ok()
+    }
+
+    /// The same of its own, and as many outputs as each quantum gives.
+    pub(super) const fn samples(&self) -> usize {
+        self.samples
+    }
+
+    /// The output's latency in the host's samples: a quantum is computed once its last sample has come, and
+    /// gives as many outputs from there on as it has samples, the last of them the kernel's reach before the last
     /// point that is whole.
     pub(super) fn latency(&self) -> usize {
-        Self::latency_of(self.kernel.reach())
+        self.samples + self.kernel.reach() / POINTS
     }
 
     /// The same for a kernel of a reach.
-    pub(super) const fn latency_of(reach: usize) -> usize {
-        SAMPLES + reach / POINTS
+    pub(super) fn latency_of(reach: usize, division: u64) -> Option<usize> {
+        Self::samples_of(division)?.checked_add(reach / POINTS)
     }
 
     /// The kernel.
@@ -119,27 +138,29 @@ impl Grid {
     }
 
     /// Puts a panel's values into the cells between the grid's points, each times its weight and
-    /// the panel's length.
+    /// the panel's length in the host's samples.
     ///
     /// A node lies at start + length·x; the point before it, and its place between that and the
     /// next, from −1 to 1, are taken from the start's own distance to the point, which is exact,
     /// so that the place rounds as a quarter of a sample does and not as the whole quantum.
     fn spread(&mut self, panel: &Panel, values: &[Eight]) {
-        const PITCH: f64 = 0.25;
+        // The points' distance and those that lie in a sample, powers of 2.
+        let (pitch, per_sample) = (0.25 / self.division, 4.0 * self.division);
         let &Panel { start, length, rule } = panel;
+        let share = length * self.division;
         let nodes = rule.nodes.iter().zip(rule.rests);
         // Where a panel is short beside the grid's steps, many of its nodes lie between the same two points.
         let (mut run, mut within) = (Run::EMPTY, None);
         for ((nodes, rests), (weights, values)) in nodes.zip(rule.weights.iter().zip(values)) {
-            let cells: Eight = core::array::from_fn(|i| (length.mul_add(nodes[i], start) / PITCH).floor());
+            let cells: Eight = core::array::from_fn(|i| (length.mul_add(nodes[i], start) * per_sample).floor());
             let places = core::array::from_fn(|i| {
-                let from = cells[i].mul_add(-PITCH, start);
+                let from = cells[i].mul_add(-pitch, start);
                 let after = length.mul_add(rests[i], length.mul_add(nodes[i], from));
-                let place = (2.0 / PITCH).mul_add(after, -1.0);
+                let place = (2.0 * per_sample).mul_add(after, -1.0);
                 let place = if place > -1.0 { place } else { -1.0 };
                 if place < 1.0 { place } else { 1.0 }
             });
-            let shares = core::array::from_fn(|i| length * weights[i] * values[i]);
+            let shares = core::array::from_fn(|i| share * weights[i] * values[i]);
             let which = indices(&cells);
             let own = (which[0] == which[7]).then_some(which[0]);
             if own != within {
@@ -164,7 +185,7 @@ impl Grid {
     }
 
     /// Ends the quantum: gives its outputs and goes on to the next.
-    pub(super) fn give(&mut self, outputs: &mut [f64; SAMPLES]) {
+    pub(super) fn give(&mut self, outputs: &mut [f64]) {
         if self.has_some {
             self.has_some = false;
             let mut panels = core::mem::take(&mut self.panels);
@@ -189,24 +210,23 @@ impl Grid {
             outputs.fill(0.0);
             return;
         }
-        self.sums.give(&self.points[..STEP], outputs);
+        self.sums.give(&self.points[..self.step], outputs);
         for output in outputs {
             // What is no number comes of sums beyond binary64.
             *output = if output.is_nan() { 0.0 } else { finite(*output) };
         }
         self.sounding -= 1;
         // On to the next quantum, which reaches the last points as well.
-        self.points.copy_within(STEP.., 0);
+        self.points.copy_within(self.step.., 0);
         self.points[WIDTH..].fill(0.0);
     }
 }
 
-/// Points of a quantum as indices, whole numbers from 0 to 64: the lowest bits of the binary64 2⁵² above
-/// each.
+/// Points of a quantum as indices, whole numbers from 0 on: the lowest bits of the binary64 2⁵² above each.
 #[inline]
 fn indices(points: &Eight) -> [usize; 8] {
     const WHOLE: f64 = f64::from_bits((1023 + 52) << 52);
-    let bits = points.map(|point| (point + WHOLE).to_bits() & 0x7f);
+    let bits = points.map(|point| (point + WHOLE).to_bits() & ((1 << 52) - 1));
     bits.map(|bits| usize::try_from(bits).unwrap_or(usize::MAX))
 }
 
@@ -219,14 +239,15 @@ mod tests {
     /// Values at binary64's end, whose sums it does not hold, give outputs all the same, and none once they are gone.
     #[test]
     fn sums_beyond_binary64_give_numbers() {
-        let mut grid = Grid::new(240.0).expect("a grid");
+        let mut grid = Grid::new(240.0, 2).expect("a grid");
         let rule = &RULES[0];
         let panel = Panel {
             start: 0.0,
             length: 16.0,
             rule,
         };
-        let mut outputs = [0.0; SAMPLES];
+        let mut outputs = vec![0.0; grid.samples()];
+        assert_eq!(outputs.len(), 32);
         for quantum in 0..40 {
             if quantum < 3 {
                 let values: Vec<Eight> = (0..rule.nodes.len())
@@ -254,10 +275,14 @@ mod tests {
             length: 16.0,
             rule: &RULES[0],
         };
-        for half in [46.0, 100.0, 220.5, 228.0, 232.0, 236.0, 240.0, 480.0] {
-            let mut grid = Grid::new(half).expect("a grid");
+        let kernels = [46.0, 100.0, 220.5, 228.0, 232.0, 236.0, 240.0, 480.0].map(|half| (half, 1));
+        for (half, division) in kernels
+            .into_iter()
+            .chain([(240.0, 2), (480.0, 2), (960.0, 4), (3840.0, 16)])
+        {
+            let mut grid = Grid::new(half, division).expect("a grid");
             grid.add(&panel, &vec![[1.0; 8]; panel.rule.nodes.len()]);
-            let mut outputs = [0.0; SAMPLES];
+            let mut outputs = vec![0.0; grid.samples()];
             grid.give(&mut outputs);
             let rest = grid.sounding;
             grid.sounding += 1;
@@ -267,7 +292,7 @@ mod tests {
                     outputs.iter().any(|output| output.abs() > 1e-30)
                 })
                 .collect();
-            assert_eq!(gives[rest - 1..], [true, false], "{half}");
+            assert_eq!(gives[rest - 1..], [true, false], "{half} by {division}");
         }
     }
 }

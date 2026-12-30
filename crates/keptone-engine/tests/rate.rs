@@ -144,7 +144,7 @@ fn render_to(engine: &mut Engine, events: &[(u64, Kind)], to: u64) {
 /// voices go on to the quantum's end: whether the voices can be read there with the events of the
 /// sample.
 fn stand(engine: &mut Engine, events: &[(u64, Kind)], sample: u64) -> bool {
-    let last = sample % 16 == 15;
+    let last = (sample + 1).is_multiple_of(16 * engine.configuration().division);
     render_to(engine, events, if last { sample - 1 } else { sample });
     !(last && events.iter().any(|(at, _)| *at == sample))
 }
@@ -184,6 +184,17 @@ const NAMES: [&str; 6] = [
     "OP2's pitch",
 ];
 
+/// The instant of a host's sample.
+fn instant(engine: &Engine, sample: f64) -> Instant {
+    Instant::of(integer(sample), engine.configuration().division)
+}
+
+/// How far an instant lies after a place in the host's samples: its whole samples' distance, exactly, and its fraction.
+fn past(engine: &Engine, at: Instant, place: f64) -> f64 {
+    let division = real(engine.configuration().division);
+    (real(at.sample()) * division - place) + at.fraction() * division
+}
+
 /// A check against the voice in its slot at its sample: its stage where the
 /// reference gives one, and each value within its bound, but for the binary64
 /// nearest to the exact value that the reference gives, within u/2 of it, and
@@ -192,7 +203,7 @@ const NAMES: [&str; 6] = [
 /// compared in samples, the engine's instant a whole sample and a fraction, so
 /// that their difference loses nothing to its magnitude.
 fn read(engine: &Engine, x: &[f64], label: &str) -> (Read, [f64; 6]) {
-    let at = Instant::at(integer(x[0]));
+    let at = instant(engine, x[0]);
     let slot = usize::try_from(integer(x[1])).expect("a slot");
     let context = engine.context(0).expect("a part");
     let voice = engine.voice_at(0, slot, at).expect("a voice that has come there");
@@ -207,7 +218,7 @@ fn read(engine: &Engine, x: &[f64], label: &str) -> (Read, [f64; 6]) {
         );
     }
     let since = controls.pitch_since;
-    let start = (real(since.sample()) - x[5]) + since.fraction() + x[5];
+    let start = past(engine, since, x[5]) + x[5];
     let read = Read {
         values: [
             controls.pitch_envelope,
@@ -227,7 +238,7 @@ fn read(engine: &Engine, x: &[f64], label: &str) -> (Read, [f64; 6]) {
             continue;
         }
         let difference = if k == 1 {
-            ((real(since.sample()) - reference) + since.fraction()).abs()
+            past(engine, since, reference).abs()
         } else {
             (value - reference).abs()
         };
@@ -411,7 +422,7 @@ struct Levels {
 /// subtraction, u of the reference's magnitude; gives what it read and each
 /// value's error over its bound.
 fn read_levels(engine: &Engine, x: &[f64], label: &str) -> (Levels, [f64; 4]) {
-    let at = Instant::at(integer(x[0]));
+    let at = instant(engine, x[0]);
     let slot = usize::try_from(integer(x[1])).expect("a slot");
     let context = engine.context(0).expect("a part");
     let voice = engine.voice_at(0, slot, at).expect("a voice that has come there");
@@ -450,14 +461,14 @@ fn read_levels(engine: &Engine, x: &[f64], label: &str) -> (Levels, [f64; 4]) {
             }
         }
         if !y[4].is_nan() {
-            let since = probe.since;
-            let difference = ((real(since.sample()) - y[3]) + since.fraction()).abs();
+            let since = past(engine, probe.since, y[3]);
+            let difference = since.abs();
             let bound = y[4] + U * y[3].abs();
             assert!(
                 difference <= bound,
                 "{name}'s piece's start: {difference:e} > {bound:e}"
             );
-            read.values[2 * k + 1] = (real(since.sample()) - y[3]) + since.fraction() + y[3];
+            read.values[2 * k + 1] = since + y[3];
             read.references[2 * k + 1] = y[3];
             read.bounds[2 * k + 1] = y[4];
             if bound > 0.0 {

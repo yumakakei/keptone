@@ -12,8 +12,8 @@
 //!
 //! Its voices' sound is a function of time that their laws and the events define (§0.3), and an
 //! output is that sound's integral times the output's kernel about the output's instant (§11.1).
-//! The engine takes the time in quanta of 16 samples, counted from its first sample on, whatever
-//! blocks the host asks for: the events of a quantum act each at its sample, up to which the
+//! The engine takes the time in quanta of 16 samples at a rate of its own, the host's over a power of 2, counted from its
+//! first sample on, whatever blocks the host asks for: the events of a quantum act each at its sample, up to which the
 //! voices that it reaches are taken on first, and once the quantum's last sample has come every
 //! voice is taken to its end and the outputs up to a latency before it are whole.
 //!
@@ -40,7 +40,7 @@ use keptone_model::dx7ii::Index;
 use keptone_model::part;
 use keptone_model::settings::Settings;
 
-use crate::binary64::{finite, floor_count, same};
+use crate::binary64::{count_f64, finite, floor_count, same};
 use crate::compile::{CompiledFunction, CompiledPart, CompiledPatch};
 use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control;
@@ -59,7 +59,7 @@ use crate::voice::{Context, Desk, Gains, Note, Voice};
 
 mod grid;
 mod slots;
-use grid::{Grid, SAMPLES};
+use grid::Grid;
 use slots::Slots;
 
 /// One of MIDI's 128 keys.
@@ -1277,9 +1277,9 @@ pub struct Engine {
     parts: Vec<PartState>,
     /// The sample that it comes to next, from 0.
     sample: u64,
-    /// The outputs that are whole, from the last sample of the quantum before this one on: those
-    /// that the samples up to this one's last but one give.
-    ready: [f64; SAMPLES],
+    /// The outputs that are whole, one for each of the host's samples in a quantum, from the last sample of the one
+    /// before on: those that the samples up to this one's last but one give.
+    ready: Vec<f64>,
     /// What its voices' sound is spread onto.
     grid: Grid,
     /// Where its voices' laws are worked out, of as many as go on side by side.
@@ -1323,7 +1323,7 @@ impl Engine {
     ///
     /// [`Refusal::Memory`] where the memory cannot be had.
     pub fn prepared(configuration: Configuration, parts: &[part::Part]) -> Result<Self, Refusal> {
-        let grid = Grid::new(configuration.kernel_half()).map_err(|_| Refusal::Memory)?;
+        let grid = Grid::new(configuration.kernel_half(), configuration.division).map_err(|_| Refusal::Memory)?;
         let mut index = 0;
         let built = room::each(configuration.part_count, || {
             let compiled = match parts.get(index) {
@@ -1345,7 +1345,11 @@ impl Engine {
         let parts = built.ok_or(Refusal::Memory)?;
         let slots: usize = parts.iter().map(|part| part.slots.len()).sum();
         let desks = room::each(slots.clamp(1, SIDE), || {
-            Desk::new(configuration.operators, configuration.kernel_half())
+            Desk::new(
+                configuration.operators,
+                configuration.kernel_half(),
+                count_f64(configuration.division),
+            )
         });
         Ok(Self {
             shared: Shared {
@@ -1356,8 +1360,8 @@ impl Engine {
             desks: desks.ok_or(Refusal::Memory)?,
             steps: Steps::new(configuration.operators).ok_or(Refusal::Memory)?,
             queue: room::empty(slots).ok_or(Refusal::Memory)?,
+            ready: room::filled(grid.samples(), 0.0).ok_or(Refusal::Memory)?,
             grid,
-            ready: [0.0; SAMPLES],
             configuration,
             parts,
             sample: 0,
@@ -1395,7 +1399,7 @@ impl Engine {
         }
         shared.gain = Way::still(shared.gain.target());
         *sample = 0;
-        *ready = [0.0; SAMPLES];
+        ready.fill(0.0);
         grid.reset();
         *pool = 0;
         *order = 0;
@@ -1408,10 +1412,16 @@ impl Engine {
         &self.configuration
     }
 
-    /// The sample that it comes to next, from 0.
+    /// The host's sample that it comes to next, from 0.
     #[must_use]
     pub const fn sample(&self) -> u64 {
         self.sample
+    }
+
+    /// The instant of that sample.
+    #[must_use]
+    pub fn now(&self) -> Instant {
+        Instant::of(self.sample, self.configuration.division)
     }
 
     /// The output's latency in samples (MATH §11.1), which the host is told: the output of that
@@ -1428,7 +1438,7 @@ impl Engine {
     pub fn latency_of(configuration: &Configuration) -> u64 {
         let reach = Kernel::reach_at(configuration.kernel_half());
         let latency = reach
-            .map(Grid::latency_of)
+            .and_then(|reach| Grid::latency_of(reach, configuration.division))
             .and_then(|latency| u64::try_from(latency).ok());
         latency.unwrap_or(u64::MAX)
     }
@@ -1444,7 +1454,7 @@ impl Engine {
     /// has ended (MATH §0.8, §7.1), so that a note that comes to it later finds none on its way.
     #[must_use]
     pub fn quiet(&self) -> bool {
-        let at = Instant::at(self.sample);
+        let at = self.now();
         self.silent() && !self.shared.gain.moves(at) && !self.parts.iter().any(|part| part.controls.moves(at))
     }
 
@@ -1492,7 +1502,7 @@ impl Engine {
     #[must_use]
     pub fn voice_at(&self, part: usize, slot: usize, at: Instant) -> Option<Voice> {
         let held = self.parts.get(part)?.slots.get(slot)?;
-        let quantum = Quantum::of(self.sample);
+        let quantum = Quantum::of(self.now().sample());
         let since = at.samples_since(Instant::at(quantum.start()));
         if !(held.now..=Quantum::END).contains(&since) {
             return None;
@@ -1578,7 +1588,7 @@ impl Engine {
         let mut waiting = caller.player.event();
         loop {
             caller.offset = u32::try_from(index).unwrap_or(u32::MAX);
-            let at = Instant::at(self.sample);
+            let at = self.now();
             while let Some(event) = events.get(next)
                 && place(event) <= index
             {
@@ -1603,11 +1613,13 @@ impl Engine {
                     }
                 }
             } else {
-                let place = usize::try_from(self.sample % Quantum::LENGTH).unwrap_or(0);
-                run = run.min(SAMPLES - place);
+                let samples = self.ready.len();
+                let place = u64::try_from(samples).map_or(0, |samples| self.sample % samples);
+                let place = usize::try_from(place).unwrap_or(0);
+                run = run.min(samples - place);
                 for step in 0..run {
                     // An output of this quantum's last sample is whole once that has come.
-                    let place = (place + step + 1) % SAMPLES;
+                    let place = (place + step + 1) % samples;
                     if place == 0 {
                         caller.offset = u32::try_from(index + step).unwrap_or(u32::MAX);
                         self.finish(&mut caller);
@@ -1628,7 +1640,7 @@ impl Engine {
     /// whether a note has ended on the way. As many go on side by side as there are desks, one on each,
     /// so that the steps of their loops can be taken together.
     fn sound(&mut self, until: f64, reaches: impl Fn(usize, &CompiledPart, &Slot) -> bool) -> bool {
-        let quantum = Quantum::of(self.sample);
+        let quantum = Quantum::of(self.now().sample());
         let Self {
             configuration,
             shared,
@@ -1689,7 +1701,8 @@ impl Engine {
             self.leave(caller);
         }
         self.grid.give(&mut self.ready);
-        let at = Instant::at(Quantum::of(self.sample).start().saturating_add(Quantum::LENGTH));
+        let quantum = Quantum::of(self.now().sample());
+        let at = Instant::at(quantum.start().saturating_add(Quantum::LENGTH));
         let panels = self.configuration.max_panels;
         for part in &mut self.parts {
             part.controls.rest(at);
@@ -1711,7 +1724,7 @@ impl Engine {
         patches: &mut [CompiledPart],
         caller: &mut Caller<'_>,
     ) {
-        let place = Quantum::of(self.sample).place(at);
+        let place = Quantum::of(at.sample()).place(at);
         if self.sound(place, |part, compiled, slot| kind.reaches(part, compiled, slot)) {
             self.leave(caller);
         }
@@ -1726,6 +1739,8 @@ impl Engine {
         patches: &mut [CompiledPart],
         caller: &mut Caller<'_>,
     ) {
+        // In the engine's samples.
+        let over = over.map(|over| over / count_f64(self.configuration.division));
         let pace = over.map_or_else(|| Pace::own(&self.configuration), Pace::hosted);
         let from = (at, pace);
         match *kind {

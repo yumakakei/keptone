@@ -94,7 +94,7 @@ pub fn turns(voice: &VoiceData, configuration: &Configuration, samples: u64) -> 
             Mode::Ratio => pitch::ratio(operator.coarse.get(), operator.fine.get()),
             Mode::Fixed => 1.0,
         };
-        let increment = ratio * HIGHEST_HZ / configuration.sample_rate;
+        let increment = ratio * HIGHEST_HZ / configuration.host_rate();
         increment * taken.mul_add(INCREMENT, EDGES) + f64::EPSILON
     };
     voice.operators.iter().map(bound).collect()

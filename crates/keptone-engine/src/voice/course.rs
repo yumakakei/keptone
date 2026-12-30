@@ -96,10 +96,10 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// One for voices of so many operators before a kernel so many samples long on either side,
-    /// none where the memory cannot be had.
+    /// One for voices of so many operators before a kernel so many host samples long on either side, where one of the
+    /// engine's samples holds so many of them; none where the memory cannot be had.
     #[must_use]
-    pub fn new(operators: usize, half: f64) -> Option<Self> {
+    pub fn new(operators: usize, half: f64, division: f64) -> Option<Self> {
         Some(Self {
             under: None,
             signals: filled(operators, Signal::SILENT)?,
@@ -107,7 +107,7 @@ impl Desk {
             went: filled(operators, Went::ALONG)?,
             pitched: None,
             glided: None,
-            nodes: Nodes::new(operators, half)?,
+            nodes: Nodes::new(operators, half, division)?,
         })
     }
 

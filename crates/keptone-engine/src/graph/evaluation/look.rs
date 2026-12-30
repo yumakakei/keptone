@@ -647,7 +647,7 @@ mod tests {
                 feedings: &feedings,
                 lag: 1.5,
             };
-            let mut nodes = Nodes::new(6, 240.0).expect("room");
+            let mut nodes = Nodes::new(6, 240.0, 1.0).expect("room");
             let mut loops = Loops::new(6).expect("room");
             self.plan.begin(&stretch, &mut loops, &mut nodes, u64::MAX);
             let before = hint.kept.first().map_or(0, |kept| kept.left);

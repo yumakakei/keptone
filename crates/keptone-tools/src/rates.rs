@@ -91,7 +91,7 @@ fn grid(rate: f64) -> Result<usize, Error> {
 
 /// The highest frequency in hertz that the output's kernel of a configuration passes whole.
 pub(crate) fn passband(configuration: &Configuration) -> f64 {
-    let rate = configuration.sample_rate;
+    let rate = configuration.host_rate();
     Kernel::new(configuration.kernel_half()).map_or(0.0, |kernel| kernel.passband() * rate)
 }
 
@@ -122,7 +122,7 @@ pub fn apart(first: &Frames, second: &Frames) -> Result<f64, Error> {
     let both = [first, second];
     let mut steps = 1;
     for frames in both {
-        let grid = grid(frames.configuration.sample_rate)?;
+        let grid = grid(frames.configuration.host_rate())?;
         let taken = frames.samples.len() / usize::from(frames.channels);
         // The frames before the latency lie at the circle's end.
         steps = steps.max(taken.max(1).div_ceil(grid));
@@ -135,7 +135,7 @@ pub fn apart(first: &Frames, second: &Frames) -> Result<f64, Error> {
     for channel in 0..usize::from(first.channels) {
         let mut spectra = Vec::with_capacity(2);
         for frames in both {
-            let rate = frames.configuration.sample_rate;
+            let rate = frames.configuration.host_rate();
             let length = grid(rate)?.checked_mul(steps).ok_or(Error::Memory)?;
             let bins = spectrum(frames, channel, length, count).ok_or(Error::Memory)?;
             spectra.push(

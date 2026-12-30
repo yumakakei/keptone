@@ -121,7 +121,7 @@ trait Along {
 impl Along for Voice {
     fn advance(&mut self, from: Instant, context: &Context<'_>) {
         thread_local! {
-            static DESK: RefCell<Desk> = RefCell::new(Desk::new(6, 240.0).expect("memory"));
+            static DESK: RefCell<Desk> = RefCell::new(Desk::new(6, 240.0, 1.0).expect("memory"));
         }
         let quantum = Quantum::of(from.sample());
         let place = quantum.place(from);
@@ -657,7 +657,7 @@ fn a_rise_from_far_below_the_floor_takes_no_more_panels_than_another() {
     let rig = Rig::new(&jumps, &patch);
     let silent = rig.context();
     let offset = rig.offset(1, 60.0, 100.0).expect("an offset");
-    let mut desk = Desk::new(6, 240.0).expect("memory");
+    let mut desk = Desk::new(6, 240.0, 1.0).expect("memory");
     let mut lowest = 0.0_f64;
     for (down, target) in [(70, 1e-9), (100, 1e-12), (400, 1e-60), (1000, 1e-150), (1200, 1e-290)] {
         patch.voice.operators[1].envelope.levels[3] = value(target);
@@ -707,7 +707,7 @@ fn the_carriers_sum_is_normalised_by_their_count() {
         let mut voice = new_voice();
         voice.key_on(Instant::at(0), note(57.0, 100.0, 0.0), Portamento::Still, 0, &context);
         // What it gives at the nodes of its panels, the same ones under each choice.
-        let mut desk = Desk::new(6, 240.0).expect("memory");
+        let mut desk = Desk::new(6, 240.0, 1.0).expect("memory");
         let (mut given, mut left) = (Vec::new(), u64::MAX);
         for first in (0..160).step_by(16) {
             let whole = (0.0, Quantum::END);
@@ -792,7 +792,7 @@ fn a_voice_without_room_for_its_patch_does_nothing() {
     voice.key_on(Instant::at(0), note(60.0, 100.0, 0.0), Portamento::Still, 0, &context);
     assert!(voice.note().is_none() && !voice.held());
     let mut given = 0;
-    let (mut desk, mut left) = (Desk::new(6, 240.0).expect("memory"), u64::MAX);
+    let (mut desk, mut left) = (Desk::new(6, 240.0, 1.0).expect("memory"), u64::MAX);
     let whole = (0.0, Quantum::END);
     voice.sound(Quantum::of(0), whole, &context, (&mut desk, &mut left), |_, _| {
         given += 1;

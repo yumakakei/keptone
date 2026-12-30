@@ -166,7 +166,7 @@ impl<'a> Run<'a> {
             case,
             loops: Loops::new(6).expect("room"),
             hint: Hint::NONE,
-            room: Nodes::new(6, 240.0).expect("room"),
+            room: Nodes::new(6, 240.0, 1.0).expect("room"),
             left: u64::MAX,
             sums: [0.0; 3],
             panels: 0,
@@ -341,7 +341,7 @@ fn side_by_side(signals: &[Signal], left: &mut u64, weights_of: &[f64], hint: &m
         lag: 1.0,
     };
     let mut loops = Loops::new(signals.len()).expect("room");
-    let mut room = Nodes::new(signals.len(), 240.0).expect("room");
+    let mut room = Nodes::new(signals.len(), 240.0, 1.0).expect("room");
     let one = Series::still(1.0);
     let (mut sums, mut panels, mut reached) = (vec![0.0_f64; weights_of.len()], 0, 0.0);
     run(
@@ -464,7 +464,7 @@ fn a_voice_s_stretches_take_few_nodes() {
         for lengths in [[16.0, 16.0], [5.0, 5.0], [0.7, 0.7], [16.0, 1.5], [6.0, 0.1]] {
             let mut hint = Hint::NONE;
             let mut loops = Loops::new(6).expect("room");
-            let mut room = Nodes::new(6, 240.0).expect("room");
+            let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
             for step in (0_i32..=7).chain((0..7).rev()) {
                 let speed = 0.01 * exp2(f64::from(step));
                 let mut sines = [[0.0; 3]; 6];
@@ -531,7 +531,7 @@ fn a_voice_that_asked_for_too_much_goes_on_as_a_new_one() {
                 lag: 1.5,
             };
             let mut loops = Loops::new(6).expect("room");
-            let mut room = Nodes::new(6, 240.0).expect("room");
+            let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
             let (mut nodes, mut whole) = (0, 0.0);
             let give = |panel: &Panel, values: &[Eight]| {
                 nodes += count(values);
@@ -646,7 +646,7 @@ fn a_modulated_loop_is_known_at_a_stretch_s_end() {
             [first, solved(0.5, 0.02f64.mul_add(x, 0.35) + first, kappas[1])]
         };
         let mut loops = Loops::new(3).expect("room");
-        let mut room = Nodes::new(3, 240.0).expect("room");
+        let mut room = Nodes::new(3, 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         run(
             &plan,
@@ -694,7 +694,7 @@ fn a_loop_that_begins_has_heard_what_it_gives_without_itself() {
                 feedings,
                 lag: 1.5,
             };
-            let mut room = Nodes::new(6, 240.0).expect("room");
+            let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
             let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
             run(
                 &plan,
@@ -734,7 +734,7 @@ fn a_loop_near_a_gain_of_1_asks_for_few_nodes() {
         let mut feedings = [Feeding::NONE; 6];
         feedings[taker].at_once = Series::still((0..over).fold(0.89, |kappa, _| kappa / (TAU * gain)));
         let mut loops = Loops::new(6).expect("room");
-        let mut room = Nodes::new(6, 240.0).expect("room");
+        let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         let mut nodes = 0;
         for stretch in 0..100 {
@@ -806,7 +806,7 @@ fn a_lagging_loop_hears_what_lies_outside_of_it() {
         };
         let mut loops = Loops::new(signals.len()).expect("room");
         loops.set(0, 0.3);
-        let mut room = Nodes::new(signals.len(), 240.0).expect("room");
+        let mut room = Nodes::new(signals.len(), 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         let mut sum = 0.0;
         run(
@@ -853,7 +853,7 @@ fn a_loop_that_nobody_hears_leaves_the_others_as_they_are() {
         };
         let mut loops = Loops::new(6).expect("room");
         loops.set(taker, 0.3);
-        let mut room = Nodes::new(6, 240.0).expect("room");
+        let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         let (mut sum, mut whole, mut panels) = (0.0, 0.0, 0);
         run(
@@ -919,7 +919,7 @@ fn a_loop_that_begins_to_lag_takes_no_panel_of_the_stretches_before() {
             lag: 1.5,
         };
         let sum = |loops: &mut Loops, hint: &mut Hint| {
-            let mut room = Nodes::new(6, 240.0).expect("room");
+            let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
             let (one, mut left, mut sum) = (Series::still(1.0), u64::MAX, 0.0);
             run(
                 &plan,
@@ -979,7 +979,7 @@ fn what_nobody_hears_changes_nothing() {
             lag: 1.5,
         };
         let mut loops = Loops::new(6).expect("room");
-        let mut room = Nodes::new(6, 240.0).expect("room");
+        let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
         // Something of the last stretch at the nodes, which nobody is to take.
         let (one, mut hint) = (Series::still(1.0), Hint::NONE);
         let mut own = [[0.3, 0.02, 1.0]; 6];
@@ -1077,7 +1077,7 @@ fn loops_apart_from_one_another_go_on_side_by_side() {
             lag: 1.5,
         };
         let mut loops = Loops::new(5).expect("room");
-        let mut room = Nodes::new(5, 240.0).expect("room");
+        let mut room = Nodes::new(5, 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         let (mut sums, mut panels) = ([0.0; 3], 0);
         run(
@@ -1145,7 +1145,7 @@ fn a_lag_shorter_than_a_sample_runs_as_one_drawn_out() {
         };
         let mut loops = Loops::new(6).expect("room");
         loops.set(taker, 0.3);
-        let mut room = Nodes::new(6, 240.0).expect("room");
+        let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         run(
             &plan,
@@ -1185,7 +1185,7 @@ fn a_lagging_loop_s_steps_count_as_panels() {
     };
     let sounded = |left: &mut u64| {
         let mut loops = Loops::new(6).expect("room");
-        let mut room = Nodes::new(6, 240.0).expect("room");
+        let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
         let (one, mut hint) = (Series::still(1.0), Hint::NONE);
         let (mut panels, mut reached) = (0, 0.0);
         run(
@@ -1245,7 +1245,7 @@ fn a_share_that_rises_from_0_is_heard_from_its_start() {
         lag: 1.0,
     };
     let mut loops = Loops::new(1).expect("room");
-    let mut room = Nodes::new(1, 240.0).expect("room");
+    let mut room = Nodes::new(1, 240.0, 1.0).expect("room");
     let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
     // 0.2 of its output at the end, a loop gain of 0.75.
     let exact = |place: f64| {
@@ -1301,7 +1301,7 @@ fn what_passes_0_in_the_middle_of_a_stretch_is_not_nothing() {
         lag: 1.0,
     };
     let mut loops = Loops::new(1).expect("room");
-    let mut room = Nodes::new(1, 240.0).expect("room");
+    let mut room = Nodes::new(1, 240.0, 1.0).expect("room");
     let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
     let mut most = 0.0_f64;
     run(

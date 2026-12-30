@@ -248,7 +248,8 @@ impl Plan {
     /// one of a stretch, of the sum of its carriers' largest gains, by the region about each that is tried,
     /// over what the rule leaves out of 1 there. ∞ where a region tells nothing.
     ///
-    /// The rule leaves out so much of the integrand's size inside a region (`keptone_math::panel`), a
+    /// With every length in the host's samples, of which one here holds D: the rule leaves out so much of the
+    /// integrand's size inside a region (`keptone_math::panel`), a
     /// samples wide on either side of its middle and b high; the integrand is the output's
     /// kernel h times the sum. |h(z)| ≤ cosh(πb)·e^(18(b/ℓ)²)·min(1, 1/(π|z|)), ℓ half its
     /// length, its window I₀(36√(1 − (z/ℓ)²))/I₀(36) being the largest above its middle. So
@@ -257,15 +258,17 @@ impl Plan {
     /// out, the kernel's growth and the sum's.
     pub(super) fn left_out(&self, stretch: &Stretch<'_>, tried: &Tried, nodes: &mut Nodes, holds: Holds) -> Eight {
         let grown = self.grown(stretch, tried, nodes, holds);
-        let per_half = 1.0 / nodes.half;
+        let (per_half, division) = (1.0 / nodes.half, nodes.division);
         let radians = tried.heights.map(|height| {
+            let height = height * division;
             let above_the_kernel = height * per_half;
             PI * height + 18.0 * above_the_kernel * above_the_kernel
         });
         let [_, cosh] = hyperbolic(&radians.map(|radians| within(radians, FAR)));
         let far = nodes.far;
         each(|i| {
-            let size = cosh[i] * (2.0f64.mul_add(tried.reaches[i], tried.lengths[i]) + far) * grown[i];
+            let near = 2.0f64.mul_add(tried.reaches[i], tried.lengths[i]) * division;
+            let size = cosh[i] * (near + far) * grown[i];
             if radians[i] <= FAR { size } else { f64::INFINITY }
         })
     }
@@ -783,7 +786,7 @@ mod tests {
         for number in 0..240 {
             let case = Case::new(&mut random, number);
             let stretch = case.stretch();
-            let mut nodes = Nodes::new(6, 240.0).expect("room");
+            let mut nodes = Nodes::new(6, 240.0, 1.0).expect("room");
             case.plan
                 .begin(&stretch, &mut Loops::new(6).expect("room"), &mut nodes, u64::MAX);
             assert!(!nodes.flows, "{number}");
@@ -863,5 +866,77 @@ mod tests {
             worst.iter().all(|worst| *worst > 0.9) && seen > 1000 && sharper > 0.3 * f64::from(seen),
             "{worst:?}, {sharper}"
         );
+    }
+
+    /// What panels leave out is one and the same whether a signal's time is counted in the host's samples or in
+    /// fours of them, and of a carrier that stands still it is what the kernel makes of it: its size above the line
+    /// times how long the panel and twice its region are, with what the panels far from the output come to.
+    #[test]
+    fn what_is_left_out_is_of_the_host_s_samples() {
+        let mut random = Random(0x686f_7374);
+        let bound = |speeds: &[f64; 6], division: f64, [middles, lengths, heights]: [Eight; 3]| {
+            let graph = Graph::of_algorithm(Algorithm::from_step(4).expect("the fifth"), false);
+            let plan = Plan::new(&graph, &components(&graph), &[]);
+            let signals: Vec<Signal> = speeds
+                .iter()
+                .map(|speed| Signal {
+                    turns: Turns {
+                        start: (0.2, 0.0),
+                        speed: (speed * division, 0.0),
+                        bend: Series::ZERO,
+                    },
+                    gain: Series::still(0.6),
+                })
+                .collect();
+            let stretch = Stretch {
+                half: 8.0 / division,
+                signals: &signals,
+                feedings: &[Feeding::NONE; 6],
+                lag: 1.5 / division,
+            };
+            let mut nodes = Nodes::new(6, 240.0, division).expect("room");
+            plan.begin(&stretch, &mut Loops::new(6).expect("room"), &mut nodes, u64::MAX);
+            for (most, signal) in nodes.most.iter_mut().zip(&signals) {
+                *most = Most::of(signal, stretch.half);
+            }
+            let tried = Tried {
+                middles: middles.map(|middle| middle / division),
+                lengths: lengths.map(|length| length / division),
+                heights: heights.map(|height| height / division),
+                reaches: lengths.map(|length| 0.7 * length / division),
+                under: [Under::NONE; WIDE],
+            };
+            plan.left_out(&stretch, &tried, &mut nodes, Holds::Anywhere)
+        };
+        for case in 0..40 {
+            let lengths: Eight = core::array::from_fn(|_| 16.0 * exp2(-5.0 * random.unit()));
+            let middles = lengths.map(|length| random.between(0.5 * length, 16.0 - 0.5 * length));
+            let places = [
+                middles,
+                lengths,
+                lengths.map(|length| length * random.between(0.05, 0.5)),
+            ];
+            let still = case % 2 == 0;
+            let speeds = core::array::from_fn(|_| if still { 0.0 } else { 0.1 * random.unit() });
+            let [one, four] = [1.0, 4.0].map(|division| bound(&speeds, division, places));
+            for i in 0..WIDE {
+                assert!(
+                    (four[i] / one[i] - 1.0).abs() < 1e-12,
+                    "{case}, {i}: {} and {}",
+                    one[i],
+                    four[i]
+                );
+                if still {
+                    let radians = PI * places[2][i] + 18.0 * (places[2][i] / 240.0) * (places[2][i] / 240.0);
+                    let far = 2.0 / PI * (1.0 + LN_2 * log2(PI * 240.0));
+                    let exact = f64::midpoint(grown(radians), grown(-radians)) * (2.4 * lengths[i] + far);
+                    assert!(
+                        (1.0 - 1e-12..1.0 + 1e-5).contains(&(one[i] / exact)),
+                        "{case}, {i}: {} for {exact}",
+                        one[i]
+                    );
+                }
+            }
+        }
     }
 }

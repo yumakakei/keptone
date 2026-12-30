@@ -308,8 +308,9 @@ pub struct Nodes {
     pub(super) together: bool,
     /// The next panels from there on.
     pub(super) coming: Coming,
-    /// Half the length of the output's kernel in samples.
+    /// Half the length of the output's kernel in the host's samples, and how many of these a sample holds.
     pub(super) half: f64,
+    pub(super) division: f64,
     /// What the panels far from an output's instant come to in its integral, together.
     pub(super) far: f64,
     /// The processor's level of instructions, whose kernels take the sines.
@@ -317,10 +318,10 @@ pub struct Nodes {
 }
 
 impl Nodes {
-    /// Room for so many operators before a kernel so many samples long on either side
-    /// (`keptone_math::kernel`), none where the memory cannot be had.
+    /// Room for so many operators before a kernel so many host samples long on either side
+    /// (`keptone_math::kernel`), a sample here holding so many of them; none where the memory cannot be had.
     #[must_use]
-    pub fn new(operators: usize, half: f64) -> Option<Self> {
+    pub fn new(operators: usize, half: f64, division: f64) -> Option<Self> {
         Some(Self {
             outputs: filled(operators, EMPTY)?,
             sum: EMPTY,
@@ -342,6 +343,7 @@ impl Nodes {
             together: false,
             coming: Coming::NONE,
             half,
+            division,
             far: 2.0 / PI * (1.0 + LN_2 * log2(PI * half)),
             level: Level::best(),
         })
@@ -1007,7 +1009,7 @@ mod tests {
         };
         let taken = |mut left: u64| {
             let mut loops = Loops::new(1).expect("room");
-            let mut nodes = Nodes::new(1, 240.0).expect("room");
+            let mut nodes = Nodes::new(1, 240.0, 1.0).expect("room");
             let (mut hint, mut panels) = (Hint::NONE, 0);
             let one = Series::still(1.0);
             let mut steps = 0;

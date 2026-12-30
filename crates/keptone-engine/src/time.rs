@@ -12,12 +12,12 @@
 
 use keptone_math::MinMax;
 
-/// An instant of MATH §0.1: an engine sample n and a fraction η of one, from 0
-/// up to 1, at t = (n + η)/fₑ. Instants order by their samples and then by
+/// An instant of MATH §0.1: a sample m at the engine's rate and a fraction η of one, from 0
+/// up to 1, at t = (m + η)/fₑ. Instants order by their samples and then by
 /// their fractions, as their times do.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct Instant {
-    /// The engine sample n.
+    /// The engine's sample m.
     sample: u64,
     /// The fraction η of a sample after it, 0 ≤ η < 1.
     fraction: f64,
@@ -49,7 +49,17 @@ impl Instant {
         (0.0..1.0).contains(&fraction).then_some(Self { sample, fraction })
     }
 
-    /// The engine sample n.
+    /// The instant of a host's sample where one of the engine's holds so many of them, a power of 2 (MATH §0.1):
+    /// exactly, as the fraction is a whole number of them over that power.
+    #[must_use]
+    pub fn of(host_sample: u64, division: u64) -> Self {
+        Self {
+            sample: host_sample / division,
+            fraction: samples(host_sample % division) / samples(division),
+        }
+    }
+
+    /// The engine's sample m.
     #[must_use]
     pub const fn sample(self) -> u64 {
         self.sample
@@ -61,10 +71,10 @@ impl Instant {
         self.fraction
     }
 
-    /// The samples from an earlier instant to this one, (n − n₀) + (η − η₀),
+    /// The samples from an earlier instant to this one, (m − m₀) + (η − η₀),
     /// below 0 where this one is the earlier.
     ///
-    /// n − n₀ is exact below 2⁵³ samples, η − η₀ within u/2 of itself, the two
+    /// m − m₀ is exact below 2⁵³ samples, η − η₀ within u/2 of itself, the two
     /// fractions lying from 0 up to 1, and the sum within u of itself: within
     /// u(|Δ| + 1/2) of the exact count Δ below 2⁵³ samples, which last
     /// centuries at every rate.
@@ -101,8 +111,8 @@ impl Instant {
 /// 2⁴⁹, the places of a sample.
 const PLACES: f64 = f64::from_bits((1023 + 49) << 52);
 
-/// A stretch of [`Quantum::LENGTH`] samples of the host's from a multiple of that many on, which
-/// the engine computes at once (MATH §11). An instant has a place in it, the samples from its
+/// A stretch of [`Quantum::LENGTH`] of the engine's samples from a multiple of that many on, which
+/// it computes at once (MATH §11). An instant has a place in it, the samples from its
 /// start as the nearest multiple of 2⁻⁴⁹, so that binary64 holds every place in it and every
 /// difference of two exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

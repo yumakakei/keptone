@@ -29,7 +29,7 @@
 //!   [`eg::envelope`] the envelope that runs its segments by them, timed as the DX7's,
 //!   through its key events, holds and live changes;
 //! - [`engine`]: the engine, its parts and their slots, the stream of timed events that is
-//!   its input, and its output, rendered in quanta of 16 samples;
+//!   its input, and its output, rendered in quanta of a third of a millisecond;
 //! - [`feedback`]: the feedback's strength κ, and the delay-free solution of a loop through
 //!   several operators;
 //! - [`graph`]: the order in which a voice evaluates its operators, a graph's strongly

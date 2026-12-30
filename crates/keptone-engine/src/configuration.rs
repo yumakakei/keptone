@@ -17,9 +17,11 @@ use core::fmt;
 
 use keptone_model::settings::{self, Settings, Value};
 
+use crate::binary64::count_f64;
 use crate::eg::RateLaw;
 use crate::eg::envelope;
 use crate::pitch::{FixedDetune, TransposeOctave};
+use crate::time::Quantum;
 
 /// A setting's value by its name, none where there is no such setting.
 fn value(settings: &Settings, name: &str) -> Option<Value> {
@@ -273,8 +275,10 @@ pub enum RateKey {
 /// The engine's configuration, fixed when it is prepared.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Configuration {
-    /// The host's sample rate fₛ, at which the engine counts its time.
+    /// The engine's rate fₑ, at which its laws count time: the host's over [`Configuration::division`] (MATH §0.1).
     pub sample_rate: f64,
+    /// D, how many of the host's samples one of the engine's holds, a power of 2.
+    pub division: u64,
     /// `tuning.a4_hz`.
     pub a4_hz: f64,
     /// `tuning.transpose_octave`.
@@ -335,14 +339,42 @@ pub struct Configuration {
 /// 72/π (MATH §12.9).
 const NO_BAND: f64 = 72.0 * core::f64::consts::FRAC_1_PI;
 
+/// The least rate at which the engine counts time where the host's is no lower.
+const LEAST_RATE: f64 = 40_000.0;
+
+/// Half the length of the output's kernel in host samples (MATH §11.1), [`Configuration::kernel_half`]'s.
+fn kernel_half(kernel_s: f64, host_rate: f64) -> f64 {
+    let half = kernel_s * host_rate;
+    if half > NO_BAND { half } else { 2.0 * NO_BAND }
+}
+
+/// How many of a host's samples one of the engine's holds: the largest power of 2 that leaves it [`LEAST_RATE`] and by
+/// which a quantum is no longer than half the output's kernel, so that this alone says how much memory an output takes;
+/// or 1.
+fn division(host_rate: f64, kernel_half: f64) -> u64 {
+    // No memory holds a kernel as long as a quantum of more.
+    let powers = (0..57).map(|power| 1 << power);
+    let longest = kernel_half / Quantum::END;
+    let fits = |division: &u64| {
+        let division = count_f64(*division);
+        host_rate / division >= LEAST_RATE && division <= longest
+    };
+    powers.take_while(fits).last().unwrap_or(1)
+}
+
 impl Configuration {
+    /// The host's sample rate fₛ.
+    #[must_use]
+    pub fn host_rate(&self) -> f64 {
+        self.sample_rate * count_f64(self.division)
+    }
+
     /// Half the length of the output's kernel in host samples (MATH §11.1): `output.kernel_s` at
     /// the host's rate, or 144/π, which leaves half of the band up to the Nyquist frequency, where
     /// so many would leave none, as at a rate below 4.6 kHz at the default.
     #[must_use]
     pub fn kernel_half(&self) -> f64 {
-        let half = self.kernel_s * self.sample_rate;
-        if half > NO_BAND { half } else { 2.0 * NO_BAND }
+        kernel_half(self.kernel_s, self.host_rate())
     }
 
     /// The configuration of a host rate and a set of settings, or the reason it
@@ -360,8 +392,12 @@ impl Configuration {
         if let Some(refusal) = refused(settings) {
             return Err(refusal);
         }
+        let kernel_s = number(settings, "output.kernel_s", 0.005);
+        let division = division(host_rate, kernel_half(kernel_s, host_rate));
+        let sample_rate = host_rate / count_f64(division);
         Ok(Self {
-            sample_rate: host_rate,
+            sample_rate,
+            division,
             a4_hz: number(settings, "tuning.a4_hz", 440.0),
             transpose_octave: match choice(settings, "tuning.transpose_octave") {
                 0 => TransposeOctave::Keys,
@@ -381,7 +417,7 @@ impl Configuration {
                 1 => FreePhaseStart::Zero,
                 _ => FreePhaseStart::Random,
             },
-            envelope: envelope(settings, host_rate),
+            envelope: envelope(settings, sample_rate),
             level_glide_s: number(settings, "param.level_glide_s", 0.002),
             control_glide_s: number(settings, "control.glide_s", 0.01),
             scaling_key: match choice(settings, "scaling.key") {
@@ -405,7 +441,7 @@ impl Configuration {
             },
             operators: count(settings, "graph.operators", 6),
             max_panels: integer(settings, "voice.max_panels", 1_048_576),
-            kernel_s: number(settings, "output.kernel_s", 0.005),
+            kernel_s,
             feedback: Feedback::new(settings),
             voice_count: count(settings, "voice.count", 16),
             steal: match choice(settings, "voice.steal") {

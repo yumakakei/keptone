@@ -345,6 +345,10 @@ fn instants_count_their_samples() {
     assert_eq!(start.after(0.75), Some(Instant::at(11)));
     assert_eq!(start.after(-3.0), Some(start));
     assert_eq!(Instant::at(12).samples_since(start), 1.75);
+    // Of the host's samples, one by itself and eight in one.
+    assert_eq!(Instant::of(37, 1), Instant::at(37));
+    assert_eq!(Some(Instant::of(37, 8)), Instant::new(4, 0.625));
+    assert_eq!(Instant::of(40, 8), Instant::at(5));
     assert_eq!(start.samples_since(Instant::at(12)), -1.75);
     assert_eq!(start.after(f64::INFINITY), None);
     assert_eq!(Instant::at(u64::MAX).after(1.0), None);

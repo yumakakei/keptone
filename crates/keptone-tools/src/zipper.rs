@@ -353,7 +353,7 @@ fn compared(render: &[f64], reference: &[f64], configuration: &Configuration) ->
     let passband = passband(configuration);
     let (mut residual, mut total) = (0.0_f64, 0.0_f64);
     for (index, (a, b)) in ours.iter().zip(&theirs).enumerate() {
-        if bin(index) / bin(length) * configuration.sample_rate > passband {
+        if bin(index) / bin(length) * configuration.host_rate() > passband {
             break;
         }
         residual += norm((a.0 - b.0, a.1 - b.1));

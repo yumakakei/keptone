@@ -153,7 +153,7 @@ The lints follow kiral and JPEG-Unround exactly: `unsafe_op_in_unsafe_fn = forbi
 
 ### 6.2 Render loop (audio thread)
 
-The output is the integral of a signal in continuous time (MATH §11), and the engine takes the time in quanta of 16 samples, whatever the host's blocks. Until a quantum's last sample has come its events are taken as they come, each at its sample; then every voice is taken to the quantum's end and the 16 outputs are given that are whole from then on, a latency after the instants that they stand for.
+The output is the integral of a signal in continuous time (MATH §11), and the engine takes the time in quanta of some third of a millisecond, whatever the host's blocks: 16 samples at 44.1 and 48 kHz, and at a multiple of these rates as many times more (MATH §11.1), so that a higher rate asks for more nodes and more outputs, but not for the laws to be worked out more often. Until a quantum's last sample has come its events are taken as they come, each at its sample; then every voice is taken to the quantum's end and its outputs are given, as many as it has samples, that are whole from then on, a latency after the instants that they stand for.
 
 Two voices have nothing to do with each other but the sum that they enter. So each is taken only as far as something asks for it: an event takes on to its instant the voices that it reaches, and an event that starts or steals a note takes all of them, as the allocation looks at them (MATH §13.2). Everything else waits for the quantum's end.
 
@@ -161,7 +161,7 @@ The events of a block come with it, each at its sample; or the engine asks its c
 
 1. A voice is cut into **stretches**, each as far as none of its laws changes its form, and over a stretch each operator's phase and gain, each loop's κ and what scales the voice's output are power series in time (MATH §11.3). What moves the pitch is worked out once for the operators in the ratio mode and once for those in the fixed mode. A stretch in which nothing moves but the phases and the envelopes is what most of a note is made of, and costs a few series.
 2. The stretch is cut into **panels** of 8 to 128 nodes, for each part of the graph that hears nothing of the others by itself, as long as a bound of what their rule leaves out allows (MATH §11.2): the voice keeps how many turns of its fastest carrier its last panels came over, and while its laws are at rest the panel itself. At a panel's nodes the operators are evaluated in the order of the graph's components, each at all of them at once, so that the values lie side by side in the processor's vectors, 4 of them on AVX2, 8 on AVX-512, 2 on NEON (§10.2); the operators on and above a loop that lags, that runs through several operators or that comes near to a gain of 1 come from its flow (MATH §9.5).
-3. The carriers' sum at each node, scaled by the volumes, the fades and the output's gain, is spread onto one grid of 4 points a sample, which every voice adds to; voices whose panels are the same, as those of a quantum without a corner are, are spread together. The outputs are then sums over the grid, all of a quantum's taken together (MATH §12.9): their cost does not grow with the voices.
+3. The carriers' sum at each node, scaled by the volumes, the fades and the output's gain, is spread onto one grid of 4 points a sample, which every voice adds to; voices whose panels are the same, as those of a quantum without a corner are, are spread together. The outputs are then sums over the grid, all of a quantum's taken together (MATH §12.9): their cost does not grow with the voices, and grows with the host's rate and not with its square.
 
 What does not sound costs nothing (MATH §13.4). A slot whose voice's note has ended takes no part in the loop until an event changes it, so that the loop's work grows with the voices that sound and not with `voice.count`; and while no voice sounds and the grid holds 0, the loop passes over the samples up to the next event at once.
 
@@ -208,7 +208,7 @@ A test of each of these crates keeps its declarations true to the format's own h
 
 - params (with modulation per note), state, and note-ports (the dialects of CLAP, MIDI 1.0, MPE and MIDI 2.0), whose channels, MIDI 2.0's groups among them, reach the parts that receive them (§6.4);
 - audio-ports with `CLAP_AUDIO_PORT_SUPPORTS_64BITS` and `CLAP_AUDIO_PORT_PREFERS_64BITS`: one output port, stereo, or mono as `output.channels` says (MATH §14);
-- latency (the output's, $`N_{\mathrm{lat}}`$ host samples, MATH §10.1), tail, voice-info and thread-check; gui (§8), with timer-support and posix-fd-support where the platform layer needs them; and preset-load and state-context with the library (M8b).
+- latency (the output's, $`N_{\mathrm{lat}}`$ host samples, MATH §11.1), tail, voice-info and thread-check; gui (§8), with timer-support and posix-fd-support where the platform layer needs them; and preset-load and state-context with the library (M8b).
 
 Two extensions are left out. The mode of render tells a plugin whether the host renders in real time: Keptone computes its output by the same laws, within the same bounds of error, either way (MATH §0.2), and the extension's header asks a plugin that the mode does not change not to implement it [CLAP]. And note-name names keys, which Keptone does not.
 
