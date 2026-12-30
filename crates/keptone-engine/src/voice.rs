@@ -1040,13 +1040,7 @@ impl Voice {
         lines.clear();
     }
 
-    /// Takes it on from a place in a quantum to another, from where it has come: `give` takes
-    /// its output at the nodes of each panel of that time, the panel's start in the quantum and
-    /// its length. It ends on the way where its note does (MATH §13.3), at the instant at which
-    /// its last carrier falls below [`END`]'s level or at which its fade is over, and is silent
-    /// from there on. Of the panels that may still be taken in the quantum so many are left: a
-    /// stretch of time that asks for more is silent (MATH §11.2), and so is what is left of the
-    /// quantum once they are gone, over which its phases go on at their speeds there.
+    /// Takes it on from a place in a quantum to another ([`Voice::go_on`]) by itself.
     pub fn sound(
         &mut self,
         quantum: Quantum,
@@ -1056,21 +1050,45 @@ impl Voice {
         mut give: impl FnMut((f64, f64), &[f64]),
     ) {
         let mut place = from;
-        while place < until && self.state.sounds(context) {
+        while !self.go_on(quantum, (&mut place, until), context, (desk, left), &mut give) {
+            desk.step();
+        }
+    }
+
+    /// Takes it on from a place in a quantum to another, from where it has come: `give` takes
+    /// its output at the nodes of each panel of that time, the panel's start in the quantum and
+    /// its length. It ends on the way where its note does (MATH §13.3), at the instant at which
+    /// its last carrier falls below [`END`]'s level or at which its fade is over, and is silent
+    /// from there on. Of the panels that may still be taken in the quantum so many are left: a
+    /// stretch of time that asks for more is silent (MATH §11.2), and so is what is left of the
+    /// quantum once they are gone, over which its phases go on at their speeds there.
+    ///
+    /// Whether it has come there. Otherwise its loops wait for steps on its desk ([`Desk::waiting`]),
+    /// after which it is to go on.
+    pub fn go_on(
+        &mut self,
+        quantum: Quantum,
+        (place, until): (&mut f64, f64),
+        context: &Context<'_>,
+        (desk, left): (&mut Desk, &mut u64),
+        mut give: impl FnMut((f64, f64), &[f64]),
+    ) -> bool {
+        while *place < until && self.state.sounds(context) {
             if self.scale.fading.is_some() && glide(context) <= 0.0 {
                 // It is over where it begins.
-                self.end(quantum.at(place));
+                self.end(quantum.at(*place));
                 break;
             }
             if *left == 0 {
-                self.state.skip(until - place);
-                self.follow((quantum.at(place), quantum.at(until)), context, None);
+                self.state.skip(until - *place);
+                self.follow((quantum.at(*place), quantum.at(until)), context, None);
                 if until >= Quantum::END && self.is_over(quantum, until, context) {
                     self.end(quantum.at(until));
                 }
                 break;
             }
-            let end = self.lines.end(quantum, (place, until));
+            let start = *place;
+            let end = self.lines.end(quantum, (start, until));
             let mut course = Course {
                 state: &mut self.state,
                 plan: &self.plan,
@@ -1079,16 +1097,19 @@ impl Voice {
                 scale: &self.scale,
             };
             let own = self.lines.context(context);
-            let start = place;
-            place = course.go_on(quantum, (start, end), &own, (desk, left), &mut give);
-            self.follow((quantum.at(start), quantum.at(place)), context, Some(desk));
+            let Some(end) = course.go_on(quantum, (start, end), &own, (desk, left), &mut give) else {
+                return false;
+            };
+            *place = end;
+            self.follow((quantum.at(start), quantum.at(end)), context, Some(desk));
             if let Some(lfo) = self.state.lfo.as_mut() {
-                lfo.settle(quantum.at(place));
+                lfo.settle(quantum.at(end));
             }
-            if self.is_over(quantum, place, context) {
-                self.end(quantum.at(place));
+            if self.is_over(quantum, end, context) {
+                self.end(quantum.at(end));
             }
         }
+        true
     }
 
     /// Takes its numbers that are on their way to an instant to which it has come from another, and

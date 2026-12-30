@@ -18,6 +18,7 @@ use keptone_engine::compile::FeedbackEdge;
 use keptone_engine::feedback;
 use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
+use keptone_engine::graph::evaluation::flow::abreast::{SIDE, Steps};
 use keptone_engine::graph::evaluation::panels::{Feeding, Hint, Loops, Nodes, Signal, Stretch, Turns};
 use keptone_math::panel::parts;
 use keptone_math::series::Series;
@@ -72,61 +73,110 @@ fn plan_of(algorithm: u8) -> (Plan, usize, usize) {
     (Plan::new(&graph, &components(&graph), &feedback), edge.from, edge.to)
 }
 
-#[test]
-fn a_graph_over_a_stretch_has_the_integrals_of_its_exact_sum() {
-    // Of graphs without feedback, with loops solved at once and with loops that lag.
-    let mut worst = [[0.0_f64; 2]; 3];
-    for (n, row) in rows().iter().enumerate() {
-        let (algorithm, length, lag) = (row[0], row[1], row[2]);
-        let half = length / 2.0;
+/// A line of the references: a graph and what it does over a stretch.
+struct Case {
+    row: Vec<f64>,
+    /// The algorithm from 0 on.
+    algorithm: u8,
+    plan: Plan,
+    /// The operators that the loop's feedback edge leaves and enters.
+    giver: usize,
+    taker: usize,
+    signals: Vec<Signal>,
+    feedings: Vec<Feeding>,
+}
+
+impl Case {
+    fn new(row: Vec<f64>) -> Self {
+        let half = row[1] / 2.0;
         let algorithm = (0..32)
-            .find(|step| f64::from(*step).to_bits() == algorithm.to_bits())
+            .find(|step| f64::from(*step).to_bits() == row[0].to_bits())
             .expect("an algorithm");
         let (plan, giver, taker) = plan_of(algorithm);
-        let signals: Vec<Signal> = row[3..33]
-            .as_chunks::<5>()
-            .0
-            .iter()
-            .map(|&[start, speed, bend, size, rate]| {
-                let along = Series::line(half, half);
-                Signal {
-                    turns: Turns {
-                        start: (start, 0.0),
-                        speed: (speed, 0.0),
-                        bend: along.times(&along).scaled(bend),
-                    },
-                    gain: Series::power(size, rate),
-                }
-            })
-            .collect();
+        let operators = row[3..33].as_chunks::<5>().0.iter();
+        let signals = operators.map(|&[start, speed, bend, size, rate]| {
+            let along = Series::line(half, half);
+            Signal {
+                turns: Turns {
+                    start: (start, 0.0),
+                    speed: (speed, 0.0),
+                    bend: along.times(&along).scaled(bend),
+                },
+                gain: Series::power(size, rate),
+            }
+        });
+        let signals = signals.collect();
         let mut feedings = vec![Feeding::NONE; 6];
         feedings[taker] = Feeding {
             at_once: Series::line(row[33], row[34]),
             lagged: Series::line(row[35], row[36]),
         };
-        let stretch = Stretch {
-            half,
-            signals: &signals,
-            feedings: &feedings,
-            lag,
+        Self {
+            row,
+            algorithm,
+            plan,
+            giver,
+            taker,
+            signals,
+            feedings,
+        }
+    }
+
+    fn stretch(&self) -> Stretch<'_> {
+        Stretch {
+            half: self.row[1] / 2.0,
+            signals: &self.signals,
+            feedings: &self.feedings,
+            lag: self.row[2],
+        }
+    }
+}
+
+/// A case on its way: the integrals up to where its panels have come.
+struct Run<'a> {
+    case: &'a Case,
+    loops: Loops,
+    hint: Hint,
+    room: Nodes,
+    left: u64,
+    sums: [f64; 3],
+    panels: usize,
+    reached: f64,
+}
+
+impl<'a> Run<'a> {
+    /// One that has begun.
+    fn new(case: &'a Case) -> Self {
+        let mut run = Self {
+            case,
+            loops: Loops::new(6).expect("room"),
+            hint: Hint::NONE,
+            room: Nodes::new(6, 240.0).expect("room"),
+            left: u64::MAX,
+            sums: [0.0; 3],
+            panels: 0,
+            reached: 0.0,
         };
-        let mut loops = Loops::new(6).expect("room");
-        loops.set(taker, row[37]);
-        let mut room = Nodes::new(6, 240.0).expect("room");
-        let mut left = u64::MAX;
-        let (mut sums, mut panels, mut reached) = ([0.0_f64; 3], 0, 0.0);
+        run.loops.set(case.taker, case.row[37]);
+        case.plan
+            .begin(&case.stretch(), &mut run.loops, &mut run.room, run.left);
+        run
+    }
+
+    /// Takes it on until it waits for steps: whether it has come to its end.
+    fn go_on(&mut self) -> bool {
         let one = Series::still(1.0);
-        let mut hint = Hint::NONE;
-        plan.over(
-            &stretch,
+        let (sums, panels, reached) = (&mut self.sums, &mut self.panels, &mut self.reached);
+        self.case.plan.over(
+            &self.case.stretch(),
             (0.0, &one),
-            (&mut loops, &mut hint),
-            &mut room,
-            &mut left,
+            (&mut self.loops, &mut self.hint),
+            &mut self.room,
+            &mut self.left,
             |(start, length), values| {
-                assert_eq!(start.to_bits(), f64::to_bits(reached));
-                reached = start + length;
-                panels += 1;
+                assert_eq!(start.to_bits(), reached.to_bits());
+                *reached = start + length;
+                *panels += 1;
                 for (sum, frequency) in sums.iter_mut().zip(FREQUENCIES) {
                     let [nodes, _, weights] = parts(values.len());
                     for ((node, weight), value) in nodes.iter().zip(weights).zip(values) {
@@ -134,25 +184,114 @@ fn a_graph_over_a_stretch_has_the_integrals_of_its_exact_sum() {
                     }
                 }
             },
-        );
-        assert_eq!(reached.to_bits(), length.to_bits());
-        let gains: f64 = plan.carriers().iter().map(|k| signals[*k].gain.largest(1.0)).sum();
-        let kind = usize::from(n >= 64) + usize::from(n >= 112);
+        )
+    }
+
+    /// Holds what it came to against the exact values: of what kind of loops it is, none that sounds,
+    /// one solved at once or one that lags, and the errors of its integrals and of its loop's output.
+    fn judged(&self) -> (usize, [f64; 2]) {
+        let Self { case, loops, .. } = self;
+        let (row, length) = (&case.row, case.row[1]);
+        assert_eq!(self.reached.to_bits(), length.to_bits());
+        let gain = |k: usize| case.signals[k].gain.largest(1.0);
+        let gains: f64 = case.plan.carriers().iter().map(|k| gain(*k)).sum();
+        let still = |series: &Series| series.holds() && series.middle() == 0.0;
+        let feeding = &case.feedings[case.taker];
+        let kind = match (still(&feeding.at_once), still(&feeding.lagged)) {
+            (true, true) => 0,
+            (false, true) => 1,
+            _ => 2,
+        };
         let error = (0..3)
-            .map(|i| ((sums[i] - row[38 + 2 * i]) - row[39 + 2 * i]).abs() / (gains * length.at_least(1.0)))
+            .map(|i| ((self.sums[i] - row[38 + 2 * i]) - row[39 + 2 * i]).abs() / (gains * length.at_least(1.0)))
             .fold(0.0, f64::at_least);
-        let fed = (loops.given(taker).unwrap_or(row[44]) - row[44]).abs() / signals[giver].gain.largest(1.0);
+        let given = loops.given(case.taker);
+        let fed = (given.unwrap_or(row[44]) - row[44]).abs() / gain(case.giver);
         let label = format!(
-            "case {n}, algorithm {}, {length:.3} samples in {panels} panels",
-            algorithm + 1
+            "algorithm {}, {length:.3} samples in {} panels",
+            case.algorithm + 1,
+            self.panels
         );
         let within = if kind == 2 { LAGGING } else { SOLVED };
         assert!(error <= within * U, "{label}: {:.1}u", error / U);
-        assert_eq!(loops.given(taker).is_none(), kind == 0, "{label}");
+        assert_eq!(given.is_none(), kind == 0, "{label}");
         assert!(fed <= within * U, "{label}: the loop {:.1}u", fed / U);
-        worst[kind] = [worst[kind][0].at_least(error / U), worst[kind][1].at_least(fed / U)];
+        (kind, [error / U, fed / U])
     }
-    println!("the worst errors of the integrals and of the loops' outputs, in u: {worst:.1?}");
+}
+
+/// The worst errors of the integrals and of the loops' outputs, of graphs without feedback, with loops
+/// solved at once and with loops that lag.
+#[derive(Default)]
+struct Worst([[f64; 2]; 3], usize);
+
+impl Worst {
+    fn take(&mut self, (kind, errors): (usize, [f64; 2])) {
+        let worst = &mut self.0[kind];
+        *worst = [worst[0].at_least(errors[0]), worst[1].at_least(errors[1])];
+        self.1 += 1;
+    }
+}
+
+#[test]
+fn a_graph_over_a_stretch_has_the_integrals_of_its_exact_sum() {
+    let mut worst = Worst::default();
+    for row in rows() {
+        let case = Case::new(row);
+        let mut run = Run::new(&case);
+        while !run.go_on() {
+            run.room.step(case.stretch());
+        }
+        worst.take(run.judged());
+    }
+    println!("the worst errors, in u: {:.1?} of {}", worst.0, worst.1);
+}
+
+/// The same where the steps of the loops are taken side by side, up to eight of one kind at once, each
+/// with a stretch, a lag and laws of its own.
+#[test]
+fn graphs_side_by_side_have_the_integrals_of_their_exact_sums() {
+    let mut cases: Vec<Case> = rows().into_iter().map(Case::new).collect();
+    // Those whose loops are alike come after one another.
+    cases.sort_by_key(|case| (case.giver, case.taker));
+    let mut next = cases.iter().map(Run::new);
+    let mut lanes: [Option<Run<'_>>; SIDE] = core::array::from_fn(|_| None);
+    let mut steps = Steps::new(6).expect("room");
+    let mut worst = Worst::default();
+    loop {
+        for lane in &mut lanes {
+            while let Some(run) = lane.take().or_else(|| next.next()) {
+                let run = lane.insert(run);
+                if run.room.waiting(run.case.stretch()).is_some() || !run.go_on() {
+                    break;
+                }
+                worst.take(run.judged());
+                *lane = None;
+            }
+        }
+        let waiting = lanes.iter_mut().flatten();
+        if !steps.take(waiting.filter_map(|run| run.room.waiting(run.case.stretch()))) {
+            break;
+        }
+    }
+    assert_eq!(worst.1, cases.len());
+    println!("the worst errors, in u: {:.1?}", worst.0);
+}
+
+/// Runs a plan over a stretch by itself, the steps of its loops taken as it waits for them.
+fn run(
+    plan: &Plan,
+    stretch: &Stretch<'_>,
+    scale: (f64, &Series),
+    (loops, hint): (&mut Loops, &mut Hint),
+    room: &mut Nodes,
+    left: &mut u64,
+    mut give: impl FnMut((f64, f64), &[f64]),
+) {
+    plan.begin(stretch, loops, room, *left);
+    while !plan.over(stretch, scale, (loops, hint), room, left, &mut give) {
+        room.step(*stretch);
+    }
 }
 
 /// The signals of steady sines: each one's phase at the start, its speed in turns a sample and
@@ -184,7 +323,8 @@ fn side_by_side(signals: &[Signal], left: &mut u64, weights_of: &[f64]) -> (Vec<
     let mut room = Nodes::new(6, 240.0).expect("room");
     let (one, mut hint) = (Series::still(1.0), Hint::NONE);
     let (mut sums, mut panels) = (vec![0.0_f64; weights_of.len()], 0);
-    plan.over(
+    run(
+        &plan,
         &stretch,
         (0.0, &one),
         (&mut loops, &mut hint),
@@ -313,7 +453,8 @@ fn a_voice_s_stretches_take_hardly_more_nodes_than_their_bound_asks_for() {
                     };
                     let (one, mut left, mut nodes) = (Series::still(1.0), u64::MAX, 0);
                     let give = |_: (f64, f64), values: &[f64]| nodes += values.len();
-                    plan.over(
+                    run(
+                        &plan,
                         &stretch,
                         (0.0, &one),
                         (&mut loops, &mut hint),
@@ -368,7 +509,15 @@ fn a_voice_that_asked_for_too_much_goes_on_as_a_new_one() {
                 nodes += values.len();
                 whole += length;
             };
-            plan.over(&stretch, (0.0, &one), (&mut loops, hint), &mut room, &mut left, give);
+            run(
+                &plan,
+                &stretch,
+                (0.0, &one),
+                (&mut loops, hint),
+                &mut room,
+                &mut left,
+                give,
+            );
             (nodes, whole)
         };
         for _ in 0..3 {
@@ -450,7 +599,8 @@ fn a_modulated_loop_is_known_at_a_stretch_s_end() {
         let mut loops = Loops::new(3).expect("room");
         let mut room = Nodes::new(3, 240.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
-        plan.over(
+        run(
+            &plan,
             &stretch,
             (0.0, &one),
             (&mut loops, &mut hint),
@@ -497,7 +647,8 @@ fn a_loop_that_begins_has_heard_what_it_gives_without_itself() {
             };
             let mut room = Nodes::new(6, 240.0).expect("room");
             let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
-            plan.over(
+            run(
+                &plan,
                 &stretch,
                 (0.0, &one),
                 (loops, &mut hint),
@@ -546,7 +697,8 @@ fn a_loop_near_a_gain_of_1_asks_for_few_nodes() {
                 feedings: &feedings,
                 lag: 1.5,
             };
-            plan.over(
+            run(
+                &plan,
                 &stretch,
                 (0.0, &one),
                 (&mut loops, &mut hint),
@@ -610,7 +762,8 @@ fn a_lagging_loop_hears_what_lies_outside_of_it() {
         let mut room = Nodes::new(signals.len(), 240.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         let mut sum = 0.0;
-        plan.over(
+        run(
+            &plan,
             &stretch,
             (0.0, &one),
             (&mut loops, &mut hint),
@@ -656,7 +809,8 @@ fn a_loop_that_nobody_hears_leaves_the_others_as_they_are() {
         let mut room = Nodes::new(6, 240.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         let (mut sum, mut whole, mut panels) = (0.0, 0.0, 0);
-        plan.over(
+        run(
+            &plan,
             &stretch,
             (0.0, &one),
             (&mut loops, &mut hint),
@@ -722,7 +876,8 @@ fn a_lag_shorter_than_a_sample_runs_as_one_drawn_out() {
         loops.set(taker, 0.3);
         let mut room = Nodes::new(6, 240.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
-        plan.over(
+        run(
+            &plan,
             &stretch,
             (0.0, &one),
             (&mut loops, &mut hint),
@@ -762,7 +917,8 @@ fn a_lagging_loop_s_steps_count_as_panels() {
         let mut room = Nodes::new(6, 240.0).expect("room");
         let (one, mut hint) = (Series::still(1.0), Hint::NONE);
         let (mut panels, mut reached) = (0, 0.0);
-        plan.over(
+        run(
+            &plan,
             &stretch,
             (0.0, &one),
             (&mut loops, &mut hint),
@@ -788,6 +944,62 @@ fn a_lagging_loop_s_steps_count_as_panels() {
         fewer < panels && short < 16.0 && left == 0,
         "{fewer} panels up to {short}, {left} left"
     );
+}
+
+/// An operator that begins to hear itself, at once, by a share that rises from 0 at a stretch's start, gives what its
+/// equation has from there on.
+#[test]
+fn a_share_that_rises_from_0_is_heard_from_its_start() {
+    let edge = Edge {
+        from: 0,
+        to: 0,
+        kind: Kind::Feedback,
+    };
+    let graph = Graph::new(1, [edge], [0]).expect("a graph");
+    let feedback = [FeedbackEdge {
+        from: 0,
+        to: 0,
+        kappa: 1.0,
+    }];
+    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    let signals = steady(&[[0.1, 0.05, 0.6]]);
+    let feedings = [Feeding {
+        at_once: Series::line(0.1, 0.1),
+        lagged: Series::ZERO,
+    }];
+    let stretch = Stretch {
+        half: 8.0,
+        signals: &signals,
+        feedings: &feedings,
+        lag: 1.0,
+    };
+    let mut loops = Loops::new(1).expect("room");
+    let mut room = Nodes::new(1, 240.0).expect("room");
+    let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
+    // 0.2 of its output at the end, a loop gain of 0.75.
+    let exact = |place: f64| {
+        let (turns, share) = (0.05f64.mul_add(place, 0.1), 0.0125 * place);
+        (0..300).fold(0.0, |y: f64, _| 0.6 * sin2pi(share.mul_add(y, turns)))
+    };
+    let mut count = 0;
+    run(
+        &plan,
+        &stretch,
+        (0.0, &one),
+        (&mut loops, &mut hint),
+        &mut room,
+        &mut left,
+        |(start, length), values| {
+            for (node, value) in parts(values.len())[0].iter().zip(values) {
+                let place = length.mul_add(*node, start);
+                assert!((value - exact(place)).abs() <= 32.0 * U, "at {place}: {value}");
+                count += 1;
+            }
+        },
+    );
+    assert!(count >= 16, "{count} nodes");
+    let given = loops.given(0).expect("a loop that is known");
+    assert!((given - exact(16.0)).abs() <= 32.0 * U, "{given} at the end");
 }
 
 /// An operator whose gain and whose feedback both pass 0 in the middle of a stretch gives what
@@ -822,7 +1034,8 @@ fn what_passes_0_in_the_middle_of_a_stretch_is_not_nothing() {
     let mut room = Nodes::new(1, 240.0).expect("room");
     let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
     let mut most = 0.0_f64;
-    plan.over(
+    run(
+        &plan,
         &stretch,
         (0.0, &one),
         (&mut loops, &mut hint),

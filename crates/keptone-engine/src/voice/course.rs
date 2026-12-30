@@ -29,6 +29,7 @@ use crate::control::{Limited, SATURATION, amplitude_sensitivity, pitch_sensitivi
 use crate::eg::envelope::{Arrived, Going, Stage};
 use crate::eg::{END, PER_HALVING};
 use crate::graph::evaluation::Plan;
+use crate::graph::evaluation::flow::Waiting;
 use crate::graph::evaluation::panels::{Edge, Feeding, Hint, Loops, Nodes, Signal, Stretch, Turns};
 use crate::level::FULL_SCALE;
 use crate::numbers::{Slopes, operator as of, voice as own};
@@ -71,9 +72,12 @@ const LOUDEST: f64 = 960.0;
 /// tremolo takes it to nothing: 2⁻⁵⁸.
 const FADED: f64 = -58.0;
 
-/// Where a voice's laws are worked out, and what gives its output from them: one for all voices.
+/// Where a voice's laws are worked out, and what gives its output from them: one for each voice that
+/// goes on beside others.
 #[derive(Debug, Clone)]
 pub struct Desk {
+    /// The stretch whose loops wait for steps, none where no voice waits.
+    under: Option<Under>,
     /// What each operator does over a stretch.
     signals: Vec<Signal>,
     /// What each loop feeds back.
@@ -96,6 +100,7 @@ impl Desk {
     #[must_use]
     pub fn new(operators: usize, half: f64) -> Option<Self> {
         Some(Self {
+            under: None,
             signals: filled(operators, Signal::SILENT)?,
             feedings: filled(operators, Feeding::NONE)?,
             went: filled(operators, Went::ALONG)?,
@@ -103,6 +108,44 @@ impl Desk {
             glided: None,
             nodes: Nodes::new(operators, half)?,
         })
+    }
+
+    /// The flow of the voice's loops, where it waits for steps.
+    pub fn waiting(&mut self) -> Option<Waiting<'_>> {
+        let stretch = self.under.as_ref()?.stretch(&self.signals, &self.feedings);
+        self.nodes.waiting(stretch)
+    }
+
+    /// Takes the steps for which the voice waits by themselves.
+    pub fn step(&mut self) {
+        if let Some(under) = &self.under {
+            self.nodes.step(under.stretch(&self.signals, &self.feedings));
+        }
+    }
+}
+
+/// A stretch whose laws are worked out.
+#[derive(Debug, Clone, Copy)]
+struct Under {
+    /// Where it lies.
+    span: Span,
+    /// What scales the output over it.
+    loudness: Series,
+    /// The rates' key at its end, where it moves.
+    key: Option<f64>,
+    /// The lag of what a loop feeds back late, in samples.
+    lag: f64,
+}
+
+impl Under {
+    /// The same as its graph has it.
+    fn stretch<'a>(&self, signals: &'a [Signal], feedings: &'a [Feeding]) -> Stretch<'a> {
+        Stretch {
+            half: self.span.half(),
+            signals,
+            feedings,
+            lag: self.lag,
+        }
     }
 }
 
@@ -1093,21 +1136,59 @@ impl Course<'_> {
     /// Takes the voice over one stretch from a place in a quantum, up to another at the latest:
     /// `give` takes its output at the nodes of each panel, the panel's start in the quantum and
     /// its length. Of the panels that may still be taken so many are left: none where binary64
-    /// does not hold what a law of the voice gives. Gives the place that it has come to.
+    /// does not hold what a law of the voice gives. Gives the place that it has come to, none where
+    /// its loops wait for steps on the way ([`Desk::waiting`]), after which it goes on from there.
     pub(super) fn go_on(
         &mut self,
         quantum: Quantum,
         (start, until): (f64, f64),
         context: &Context<'_>,
         (desk, left): (&mut Desk, &mut u64),
-        mut give: impl FnMut((f64, f64), &[f64]),
-    ) -> f64 {
+        give: impl FnMut((f64, f64), &[f64]),
+    ) -> Option<f64> {
+        let under = match desk.under {
+            Some(under) => under,
+            None => match self.begin(quantum, (start, until), context, (desk, left)) {
+                Some(under) => under,
+                None => return Some(start),
+            },
+        };
+        let Desk {
+            signals,
+            feedings,
+            nodes,
+            ..
+        } = &mut *desk;
+        let over = self.plan.over(
+            &under.stretch(signals, feedings),
+            (start, &under.loudness),
+            (self.loops, self.hint),
+            nodes,
+            left,
+            give,
+        );
+        desk.under = (!over).then_some(under);
+        over.then(|| {
+            self.end(&under, context, desk);
+            under.span.end
+        })
+    }
+
+    /// Begins a stretch from a place in a quantum, up to another at the latest: its laws and its loops
+    /// on the desk. None where binary64 does not hold them.
+    fn begin(
+        &mut self,
+        quantum: Quantum,
+        (start, until): (f64, f64),
+        context: &Context<'_>,
+        (desk, left): (&mut Desk, &mut u64),
+    ) -> Option<Under> {
         self.state.pass(quantum, start, context);
         // Where a speed of the LFO's is on its way, its phase follows from every whole step that it
         // has passed since the LFO's own start.
         *left = left.saturating_sub(self.state.lfo(context).passed(quantum.at(start)));
         if *left == 0 {
-            return start;
+            return None;
         }
         let end = self.state.known_end(quantum, (start, until), context);
         let end = self.ways_end(quantum, (start, end), context);
@@ -1132,54 +1213,43 @@ impl Course<'_> {
                 Err(Shorter::Never) => *left = 0,
             }
             if *left == 0 {
-                return start;
+                return None;
             }
         };
         self.hint.length = if halved { 4.0 * span.half() } else { f64::INFINITY };
-        let Desk {
-            signals,
-            feedings,
-            went,
-            pitched,
-            glided,
-            nodes,
-        } = desk;
-        (*pitched, *glided) = (moving.pitched, moving.glided);
-        let loudness = loudness(self.scale, self.plan, &span, context);
-        let stretch = Stretch {
-            half: span.half(),
-            signals,
-            feedings,
+        (desk.pitched, desk.glided) = (moving.pitched, moving.glided);
+        let under = Under {
+            span,
+            loudness: loudness(self.scale, self.plan, &span, context),
+            key: moving.rates.map(|key| key.at(1.0)),
             lag: context.configuration.feedback.tau_s * context.configuration.sample_rate,
         };
-        self.plan.over(
-            &stretch,
-            (start, &loudness),
-            (self.loops, self.hint),
-            nodes,
-            left,
-            &mut give,
-        );
-        // Its laws at the stretch's end.
-        let (from, to) = (quantum.at(start), quantum.at(span.end));
+        let stretch = under.stretch(&desk.signals, &desk.feedings);
+        self.plan.begin(&stretch, self.loops, &mut desk.nodes, *left);
+        Some(under)
+    }
+
+    /// Takes the voice's own laws to the end of a stretch that lies on the desk.
+    fn end(&mut self, under: &Under, context: &Context<'_>, desk: &Desk) {
+        let &Under { span, key, .. } = under;
+        let (from, to) = (span.quantum.at(span.start), span.quantum.at(span.end));
         let settings = &context.configuration.envelope;
-        for (k, operator) in self.state.operators.iter_mut().enumerate().take(signals.len()) {
-            let turns = &signals[k].turns;
-            operator.phase = turns.end(span.end - start);
+        for (k, operator) in self.state.operators.iter_mut().enumerate().take(desk.signals.len()) {
+            let turns = &desk.signals[k].turns;
+            operator.phase = turns.end(span.end - span.start);
             operator.step = turns.speed_at_end(span.half());
             // One whose target is on its way goes on from there with its voice's numbers
             // ([`State::follow`]).
             if let Went {
                 made: Some(made),
                 arrived: None,
-            } = went[k]
+            } = desk.went[k]
             {
                 let parameters = &context.patch.operators[k].envelope;
-                let key = moving.rates.map_or(operator.envelope.key(), |key| key.at(1.0));
+                let key = key.unwrap_or(operator.envelope.key());
                 operator.envelope.carry((from, to), made, key, (parameters, settings));
             }
         }
-        span.end
     }
 
     /// The ends of the ways that scale its output after a place.

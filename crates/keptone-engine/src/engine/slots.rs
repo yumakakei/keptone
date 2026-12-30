@@ -13,8 +13,7 @@
 //! §13.4), so that the engine passes the slot over, sample after sample,
 //! whatever its number. Whatever changes a slot wakes it: a slot is given to be
 //! changed by [`Slots::wake`] alone, and the engine's own work of a sample, by
-//! [`Slots::each`], takes the slots that are awake, in their order, in which
-//! their voices are summed (§14).
+//! [`Slots::each`] and [`Slots::at`], takes the slots that are awake.
 
 use core::ops::Deref;
 
@@ -73,6 +72,11 @@ impl Slots {
                 visit(index, slot);
             }
         }
+    }
+
+    /// One that is awake, by its index.
+    pub(super) fn at(&mut self, slot: usize) -> Option<&mut Slot> {
+        self.items.get_mut(slot)
     }
 
     /// Each slot that is awake, in their order, those that `rests` says to rest

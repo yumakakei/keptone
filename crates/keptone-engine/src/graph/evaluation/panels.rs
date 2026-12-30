@@ -25,7 +25,8 @@ use keptone_math::room::filled;
 use keptone_math::series::Series;
 use keptone_math::{MinMax, exp2, exp2m1, log2, sin_cos2pi};
 
-use super::flow::Flow;
+use super::flow::abreast::Abreast;
+use super::flow::{Flow, Waiting};
 use super::{Loop, Plan, Stage};
 use crate::binary64::{count_f64, finite, floor_count};
 use crate::time::Quantum;
@@ -34,6 +35,15 @@ use crate::time::Quantum;
 #[inline]
 fn reduced(turns: f64) -> f64 {
     turns - turns.round_ties_even()
+}
+
+/// start + speed·x modulo 1, start and speed each the sum of two binary64: as two more, the first no
+/// further from 0 than half a turn.
+#[inline]
+fn placed(start: (f64, f64), speed: (f64, f64), x: f64) -> (f64, f64) {
+    let (high, low) = two_product(speed.0, x);
+    let (sum, error) = two_sum(start.0, reduced(high));
+    (reduced(sum), error + speed.1.mul_add(x, low) + start.1)
 }
 
 /// An operator's phase over a stretch, in turns.
@@ -58,9 +68,18 @@ impl Turns {
 
     /// The same as two binary64, the first no further from 0 than half a turn.
     fn placed(&self, x: f64) -> (f64, f64) {
-        let (high, low) = two_product(self.speed.0, x);
-        let (sum, error) = two_sum(self.start.0, reduced(high));
-        (reduced(sum), error + self.speed.1.mul_add(x, low) + self.start.1)
+        placed(self.start, self.speed, x)
+    }
+
+    /// The same of several operators, each at a place of its own.
+    pub(super) fn abreast<const W: usize>(turns: [&Self; W], places: &[f64; W]) -> [f64; W] {
+        // Number by number, so that the processor's vectors take them side by side.
+        let start = [turns.map(|turns| turns.start.0), turns.map(|turns| turns.start.1)];
+        let speed = [turns.map(|turns| turns.speed.0), turns.map(|turns| turns.speed.1)];
+        core::array::from_fn(|i| {
+            let (first, rest) = placed((start[0][i], start[1][i]), (speed[0][i], speed[1][i]), places[i]);
+            first + rest
+        })
     }
 
     /// The phase at the stretch's end, so many samples from its start, as two binary64.
@@ -402,8 +421,14 @@ pub struct Nodes {
     imaginary: Vec<f64>,
     /// Whether the flow gives it.
     flowing: Vec<bool>,
-    /// That flow.
+    /// Whether that gives any.
+    flows: bool,
+    /// The flow.
     flow: Flow,
+    /// What its steps are worked out on where they are taken by themselves.
+    alone: Abreast<1>,
+    /// How far the panels of a stretch in which a loop flows have come, in samples from its start.
+    from: f64,
     /// Half the length of the output's kernel in samples.
     half: f64,
     /// What the panels far from an output's instant come to in its integral, together.
@@ -421,11 +446,26 @@ impl Nodes {
             outputs: filled(operators, [0.0; COUNT])?,
             imaginary: filled(operators, 0.0)?,
             flowing: filled(operators, false)?,
+            flows: false,
             flow: Flow::new(operators)?,
+            alone: Abreast::new(operators)?,
+            from: 0.0,
             half,
             far: 2.0 / PI * (1.0 + LN_2 * log2(PI * half)),
             level: Level::best(),
         })
+    }
+
+    /// The flow, where it waits for steps over a stretch that has begun.
+    pub fn waiting<'a>(&'a mut self, stretch: Stretch<'a>) -> Option<Waiting<'a>> {
+        let flow = &mut self.flow;
+        Some(Waiting { stretch, flow }).filter(Waiting::wants)
+    }
+
+    /// Takes the steps for which its flow waits over a stretch by itself.
+    pub fn step(&mut self, stretch: Stretch<'_>) {
+        let Self { flow, alone, level, .. } = self;
+        alone.take(Waiting { stretch, flow }, *level);
     }
 }
 
@@ -556,23 +596,17 @@ impl Plan {
     /// The rule with the fewest nodes for which a panel of a stretch, and those like it, are short
     /// enough, by the height that the hint says, which learns from it: what [`Plan::left_out`] has is
     /// the same for every rule but for its ε. None where no rule does.
-    fn rule(
-        &self,
-        stretch: &Stretch<'_>,
-        panel: (f64, f64),
-        flowing: bool,
-        nodes: &mut Nodes,
-        hint: &mut Hint,
-    ) -> Option<usize> {
+    fn rule(&self, stretch: &Stretch<'_>, panel: (f64, f64), nodes: &mut Nodes, hint: &mut Hint) -> Option<usize> {
         let Nodes {
             imaginary,
-            flowing: which,
+            flowing,
+            flows,
             flow,
             half,
             far,
             ..
         } = nodes;
-        let flow = flowing.then_some((&*flow, which.as_slice()));
+        let flow = flows.then_some((&*flow, flowing.as_slice()));
         let length = panel.1;
         let mut by = |height: f64| {
             let ellipse = Ellipse::new(ratio(height / length));
@@ -712,11 +746,27 @@ impl Plan {
         if gains > 0.0 { sum / gains } else { 0.0 }
     }
 
-    /// Runs the graph over a stretch that starts at a place in its [`Quantum`] and ends at
-    /// another, from what its loops keep to what they keep at its end: `take` is given each
-    /// panel, its start in the quantum and its length, and the carriers' sum at its nodes times
-    /// the loudness. Of the panels that may still be taken so many are left: a stretch that asks
-    /// for more is silent, and none are left then.
+    /// Begins a stretch from what its loops keep, for which so many panels may still be taken
+    /// ([`Plan::over`]).
+    pub fn begin(&self, stretch: &Stretch<'_>, loops: &mut Loops, nodes: &mut Nodes, left: u64) {
+        nodes.flows = false;
+        self.enter(stretch, loops, nodes);
+        nodes.flows = self.flows(stretch, &mut nodes.flowing);
+        if nodes.flows {
+            let Nodes { flow, flowing, .. } = nodes;
+            flow.begin((self, flowing), stretch, [&loops.lagged, &loops.given], left);
+            nodes.from = 0.0;
+        }
+    }
+
+    /// Runs the graph over a stretch that it has begun ([`Plan::begin`]) and that starts at a place in
+    /// its [`Quantum`]: `take` is given each panel, its start in the quantum and its length, and the
+    /// carriers' sum at its nodes times the loudness. Of the panels that may still be taken so many are
+    /// left: a stretch that asks for more is silent, and none are left then.
+    ///
+    /// Whether it has come to the stretch's end, where its loops keep what they have there. Otherwise it
+    /// waits for steps of the loops' flow, by itself ([`Nodes::step`]) or beside those of others
+    /// ([`super::flow::abreast::Steps`]), and is to go on after them.
     pub fn over(
         &self,
         stretch: &Stretch<'_>,
@@ -725,12 +775,14 @@ impl Plan {
         nodes: &mut Nodes,
         left: &mut u64,
         mut take: impl FnMut((f64, f64), &[f64]),
-    ) {
+    ) -> bool {
         let whole = 2.0 * stretch.half;
-        self.enter(stretch, loops, nodes);
-        if self.flows(stretch, &mut nodes.flowing) {
-            self.along(stretch, (place, loudness), (loops, hint), nodes, left, take);
-            return;
+        if nodes.flows {
+            let over = self.along(stretch, (place, loudness), hint, nodes, left, take);
+            if over {
+                self.leave(stretch, loops, nodes);
+            }
+            return over;
         }
         let (count, rule) = self.cut(stretch, nodes, hint, *left).unwrap_or((0, 0));
         *left = if count == 0 { 0 } else { *left - count };
@@ -742,17 +794,18 @@ impl Plan {
                 Quantum::nearest(whole * count_f64(index) / count_f64(count))
             };
             let give = |values: &[f64]| take((place + from, to - from), values);
-            self.by_rule(rule, (stretch, (from, to - from), false), nodes, loudness, give);
+            self.by_rule(rule, (stretch, (from, to - from)), nodes, loudness, give);
             from = to;
         }
-        self.leave(stretch, loops, nodes, false);
+        self.leave(stretch, loops, nodes);
+        true
     }
 
     /// Gives what [`Plan::at_nodes`] has at the nodes of a rule, by its place.
     fn by_rule(
         &self,
         rule: usize,
-        panel: (&Stretch<'_>, (f64, f64), bool),
+        panel: (&Stretch<'_>, (f64, f64)),
         nodes: &mut Nodes,
         loudness: &Series,
         give: impl FnOnce(&[f64]),
@@ -781,7 +834,7 @@ impl Plan {
                 hint.forget();
                 return None;
             }
-            if let Some(rule) = self.rule(stretch, (0.0, whole / count), false, nodes, hint) {
+            if let Some(rule) = self.rule(stretch, (0.0, whole / count), nodes, hint) {
                 return Some((floor_count(count), rule));
             }
             // What the bounds say may not be enough once or twice, and then the search goes on by itself.
@@ -790,51 +843,37 @@ impl Plan {
         }
     }
 
-    /// Runs the graph over a stretch in which a loop flows ([`Plan::over`]): panel after panel,
-    /// each as long as its bound allows, the loops' steps taken as far as it goes, each of which
-    /// counts as a panel does.
+    /// Runs the graph over a stretch in which a loop flows ([`Plan::over`]) as far as the loops' steps
+    /// go, each of which counts as a panel does: panel after panel, each as long as its bound allows.
     fn along(
         &self,
         stretch: &Stretch<'_>,
         (place, loudness): (f64, &Series),
-        (loops, hint): (&mut Loops, &mut Hint),
+        hint: &mut Hint,
         nodes: &mut Nodes,
         left: &mut u64,
         mut take: impl FnMut((f64, f64), &[f64]),
-    ) {
+    ) -> bool {
         let whole = 2.0 * stretch.half;
-        let Nodes { flow, flowing, .. } = nodes;
-        flow.begin((self, flowing), stretch, [&loops.lagged, &loops.given]);
-        let mut from = 0.0;
-        while from < whole {
-            if *left == 0 {
-                break;
-            }
-            *left -= 1;
+        *left = nodes.flow.left();
+        while nodes.from < whole {
+            let from = nodes.from;
             // So long that the rest takes panels as long.
             let (rest, mut longest) = (whole - from, f64::INFINITY);
             let found = loop {
                 let mut length = rest / (rest / hint.many.longest().at_most(longest)).ceil().at_least(1.0);
-                let mut spent = false;
-                while !spent && nodes.flow.reached().is_none_or(|reached| reached < from + length) {
-                    if nodes.flow.is_full() {
-                        length = nodes.flow.reached().unwrap_or(from) - from;
-                        break;
-                    }
-                    spent = *left == 0;
-                    if !spent {
-                        *left -= 1;
-                        // None was taken, or even sixteen times as long they would take more than
-                        // are left.
-                        let step = nodes.flow.step(stretch);
-                        let rest = whole - nodes.flow.reached().unwrap_or(0.0);
-                        spent = 16.0 * step * count_f64(*left) < rest;
-                    }
-                }
-                if spent {
+                if *left == 0 {
                     break None;
                 }
-                if let Some(rule) = self.rule(stretch, (from, length), true, nodes, hint) {
+                let reached = nodes.flow.reached();
+                if reached < from + length {
+                    if !nodes.flow.is_full() {
+                        nodes.flow.allow(*left);
+                        return false;
+                    }
+                    length = reached - from;
+                }
+                if let Some(rule) = self.rule(stretch, (from, length), nodes, hint) {
                     break Some((length, rule));
                 }
                 if length <= Quantum::GRAIN {
@@ -848,15 +887,16 @@ impl Plan {
                 hint.forget();
                 break;
             };
+            *left -= 1;
             let to = Quantum::nearest(from + length)
                 .at_least(from + Quantum::GRAIN)
                 .at_most(whole);
             let give = |values: &[f64]| take((place + from, to - from), values);
-            self.by_rule(rule, (stretch, (from, to - from), true), nodes, loudness, give);
+            self.by_rule(rule, (stretch, (from, to - from)), nodes, loudness, give);
             nodes.flow.forget(to);
-            from = to;
+            nodes.from = to;
         }
-        self.leave(stretch, loops, nodes, true);
+        true
     }
 
     /// What its loops that begin to feed something back at a stretch's start have fed back late up
@@ -867,7 +907,7 @@ impl Plan {
             Stage::Operator(_) | Stage::Silent(_) => false,
         };
         if self.stages.iter().any(begins) {
-            self.at_place(stretch, (0.0, -1.0), nodes, (false, false), |_, stage, given| {
+            self.at_place(stretch, (0.0, -1.0), nodes, false, |_, stage, given| {
                 if !loops.known[stage.to] {
                     loops.keep(stage.to, given, given);
                 }
@@ -875,8 +915,8 @@ impl Plan {
         }
     }
 
-    /// What its loops keep at a stretch's end; `flows` says whether the flow has gone there.
-    fn leave(&self, stretch: &Stretch<'_>, loops: &mut Loops, nodes: &mut Nodes, flows: bool) {
+    /// What its loops keep at a stretch's end.
+    fn leave(&self, stretch: &Stretch<'_>, loops: &mut Loops, nodes: &mut Nodes) {
         let feeds =
             |stage: &Stage| matches!(stage, Stage::Feedback(stage) if stretch.feedings[stage.to] != Feeding::NONE);
         if !self.stages.iter().any(feeds) {
@@ -888,7 +928,7 @@ impl Plan {
             return;
         }
         let place = (2.0 * stretch.half, 1.0);
-        self.at_place(stretch, place, nodes, (flows, true), |flow, stage, given| {
+        self.at_place(stretch, place, nodes, true, |flow, stage, given| {
             let feeding = &stretch.feedings[stage.to];
             if let Some(flow) = flow {
                 let (lagged, given) = flow.ends(stage.to, stage.from);
@@ -901,24 +941,26 @@ impl Plan {
     }
 
     /// Goes through its operators up to its last loop at a place in a stretch, given in samples and
-    /// in s, and gives `keep` each loop and its output there, with the flow where that has gone there.
-    /// Of the others only operators that hear themselves feed anything back, if they are to.
+    /// in s, and gives `keep` each loop and its output there, with the flow where that gives it, whose
+    /// last step ends there. Of the others only operators that hear themselves feed anything back, if
+    /// they are to.
     fn at_place(
         &self,
         stretch: &Stretch<'_>,
         place: (f64, f64),
         nodes: &mut Nodes,
-        (flows, fed): (bool, bool),
+        fed: bool,
         mut keep: impl FnMut(Option<&Flow>, &Loop, f64),
     ) {
         let Nodes {
             outputs,
             flowing,
+            flows,
             flow,
             level,
             ..
         } = nodes;
-        let flowed = |k: usize| (flows && flowing[k]).then_some(&*flow);
+        let flowed = |k: usize| (*flows && flowing[k]).then_some(&*flow);
         let is_loop = |stage: &Stage| matches!(stage, Stage::Feedback(_));
         let count = self.stages.iter().rposition(is_loop).map_or(0, |last| last + 1);
         for stage in &self.stages[..count] {
@@ -951,22 +993,23 @@ impl Plan {
     }
 
     /// The carriers' sum at a rule's nodes of a panel, which starts at a place in a stretch and is so
-    /// long; whether the flow gives the operators that it holds.
+    /// long.
     fn at_nodes<const N: usize>(
         &self,
         rule: &Rule<N>,
-        (stretch, panel, flowing): (&Stretch<'_>, (f64, f64), bool),
+        (stretch, panel): (&Stretch<'_>, (f64, f64)),
         nodes: &mut Nodes,
         loudness: &Series,
     ) -> [f64; N] {
         let Nodes {
             outputs,
-            flowing: which,
+            flowing,
+            flows,
             flow,
             level,
             ..
         } = nodes;
-        let flow = flowing.then_some((&*flow, which.as_slice()));
+        let flow = flows.then_some((&*flow, flowing.as_slice()));
         let (start, length) = panel;
         let first = start / stretch.half - 1.0;
         let s = rule.nodes.map(|node| (length / stretch.half).mul_add(node, first));
@@ -1165,23 +1208,31 @@ mod tests {
             let mut nodes = Nodes::new(1, 240.0).expect("room");
             let (mut hint, mut panels) = (Hint::NONE, 0);
             let one = Series::still(1.0);
-            plan.over(
+            let mut steps = 0;
+            plan.begin(&stretch, &mut loops, &mut nodes, left);
+            while !plan.over(
                 &stretch,
                 (0.0, &one),
                 (&mut loops, &mut hint),
                 &mut nodes,
                 &mut left,
                 |_, _| panels += 1,
-            );
-            (panels, nodes.flow.reached(), left)
+            ) {
+                let before = nodes.flow.left();
+                nodes.step(stretch);
+                steps += before - nodes.flow.left();
+            }
+            (panels, steps, nodes.flow.reached(), left)
         };
-        let (panels, _, left) = taken(1 << 20);
+        let (panels, steps, _, left) = taken(1 << 20);
         let asked = (1 << 20) - left;
         assert!(panels > 100 && left > 0, "{panels}, {left} left");
-        let (panels, reached, left) = taken(asked / 20);
+        // Each panel and each step is one of those that it may take.
+        assert_eq!(asked, panels + steps);
+        let (panels, _, reached, left) = taken(asked / 20);
         assert_eq!((panels, left), (0, 0));
-        assert!(reached.expect("a step") < 0.01, "{reached:?}");
-        let (panels, _, left) = taken(asked / 2);
+        assert!(reached > 0.0 && reached < 0.01, "{reached}");
+        let (panels, _, _, left) = taken(asked / 2);
         assert!(panels > 40 && left == 0, "{panels}, {left} left");
     }
 }

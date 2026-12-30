@@ -27,8 +27,7 @@
 use crate::kepler::solve;
 
 pub use mutos_math::level::Level;
-use mutos_math::slices::sin_cos_2pi;
-pub use mutos_math::slices::sin2pi;
+pub use mutos_math::slices::{exp2, log2, sin_cos_2pi as sin_cos2pi, sin2pi};
 
 /// How many values a pass takes, whose working numbers lie on the stack.
 const PASS: usize = 64;
@@ -101,7 +100,7 @@ fn pass(level: Level, phases: &mut [f64], betas: &[f64]) {
     let [mut sines, mut cosines, mut deltas, mut results] = [[0.0; PASS]; 4];
     let (sines, cosines) = (&mut sines[..count], &mut cosines[..count]);
     let (deltas, results) = (&mut deltas[..count], &mut results[..count]);
-    sin_cos_2pi(level, phases, sines, cosines);
+    sin_cos2pi(level, phases, sines, cosines);
     let mut others = 0_u64;
     for i in 0..count {
         let beta = betas[i];

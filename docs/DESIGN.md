@@ -155,7 +155,7 @@ The lints follow kiral and JPEG-Unround exactly: `unsafe_op_in_unsafe_fn = forbi
 
 The output is the integral of a signal in continuous time (MATH §11), and the engine takes the time in quanta of 16 samples, whatever the host's blocks. Until a quantum's last sample has come its events are taken as they come, each at its sample; then every voice is taken to the quantum's end and the 16 outputs are given that are whole from then on, a latency after the instants that they stand for.
 
-Two voices have nothing to do with each other but the sum that they enter. So each is taken by itself, and only as far as something asks for it: an event takes on to its instant the voices that it reaches, and an event that starts or steals a note takes all of them, as the allocation looks at them (MATH §13.2). Everything else waits for the quantum's end.
+Two voices have nothing to do with each other but the sum that they enter. So each is taken only as far as something asks for it: an event takes on to its instant the voices that it reaches, and an event that starts or steals a note takes all of them, as the allocation looks at them (MATH §13.2). Everything else waits for the quantum's end.
 
 The events of a block come with it, each at its sample; or the engine asks its caller for those of the block's first sample, each once the one before it has acted (`engine::Player`). The processor renders so, a block from each sample at which a host's events lie to the next: it makes each event from the host's as it is asked for, so that nothing has to hold them, however many a host sends at one sample.
 
@@ -165,7 +165,9 @@ The events of a block come with it, each at its sample; or the engine asks its c
 
 What does not sound costs nothing (MATH §13.4). A slot whose voice's note has ended takes no part in the loop until an event changes it, so that the loop's work grows with the voices that sound and not with `voice.count`; and while no voice sounds and the grid holds 0, the loop passes over the samples up to the next event at once.
 
-A panel's result meets its bounds of error whatever its length and wherever the events cut the time. The vectors hold one voice's nodes and not several voices: one voice gains by them what sixteen do, voices of different graphs need no order among themselves, and no voice waits for another's corner. Each part adds its voices in the order of its slots (MATH §13.2), and the parts come in the order of their indices (MATH §14).
+A panel's result meets its bounds of error whatever its length and wherever the events cut the time. At the nodes the vectors hold one voice and not several: one voice gains by them what sixteen do, and no voice waits for another's corner.
+
+The steps of the loops' flow are the one thing that is worked out for several voices at once. Each term of a step's series waits for the one before it, so that over one loop the vectors would be all but idle, while those of eight loops fill them and take about twice as long together as one does. So up to eight voices are under way at a time, each with a desk (`voice::Desk`) that holds its stretch's laws and its flow's steps. A voice whose panels have come to where its steps end waits. Once every voice that is under way waits, all of them take steps side by side, those whose loops are alike together, each from its own instant, with its own pitches, gains and lag and as long as its own terms let it be (`graph::evaluation::flow::abreast`); and as soon as one of them has all that its stretch asks for, or that it has room for, it goes on with its panels. A voice that has come to where it is to go leaves its desk to the next. Those that asked for the most in the last quantum go first, so that the others fill the places beside them. In what order the voices' panels come to the grid is therefore not fixed; each order gives the sum within the same bound (MATH §14).
 
 ### 6.3 Determinism
 

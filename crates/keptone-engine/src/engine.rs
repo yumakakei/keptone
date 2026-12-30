@@ -44,6 +44,7 @@ use crate::compile::{CompiledFunction, CompiledPart, CompiledPatch};
 use crate::configuration::{Channels, Configuration, LfoScope, Modulation, Refusal, Retrigger, Steal};
 use crate::control;
 use crate::graph::evaluation::copied;
+use crate::graph::evaluation::flow::abreast::{SIDE, Steps};
 use crate::lfo::{Clock, Lfo};
 use crate::numbers::{self, Paths};
 use crate::pitch::transposed_key;
@@ -667,6 +668,8 @@ struct Slot {
     now: f64,
     /// The panels that its voice may still take in the quantum.
     left: u64,
+    /// Those that it took in the last, by which the voices go on that take the most first.
+    asked: u64,
 }
 
 impl Slot {
@@ -684,6 +687,7 @@ impl Slot {
             fading: None,
             now: 0.0,
             left: 0,
+            asked: 0,
         }
     }
 
@@ -700,6 +704,7 @@ impl Slot {
             fading,
             now,
             left,
+            asked,
         } = self;
         voice.reset(at);
         kept.reset();
@@ -709,7 +714,7 @@ impl Slot {
         *started = 0;
         *released = 0;
         *fading = None;
-        (*now, *left) = (0.0, 0);
+        (*now, *left, *asked) = (0.0, 0, 0);
     }
 
     /// Its voice and what it takes from its part.
@@ -766,27 +771,29 @@ impl Slot {
     }
 
     /// Takes its voice on to a place in a quantum, what it gives added to the output's grid.
-    /// Where its note has ended on the way, whether it counted in the pool, which a voice that
-    /// fades out does no more.
-    fn sound(
+    /// Whether it has come there, or waits for steps of its loops ([`Voice::go_on`]).
+    fn go_on(
         &mut self,
         quantum: Quantum,
         until: f64,
         context: &Context<'_>,
         (desk, grid): (&mut Desk, &mut Grid),
-    ) -> Option<bool> {
-        let from = core::mem::replace(&mut self.now, until);
-        if self.free() || from >= until {
-            return None;
-        }
+    ) -> bool {
         let context = self.kept.context(context);
-        let mut give = |panel: (f64, f64), values: &[f64]| grid.add(panel, values);
-        self.voice
-            .sound(quantum, (from, until), &context, (desk, &mut self.left), &mut give);
-        self.free().then(|| {
-            self.sustained = false;
-            self.fading.take().is_none()
-        })
+        let give = |panel: (f64, f64), values: &[f64]| grid.add(panel, values);
+        let (place, left) = (&mut self.now, &mut self.left);
+        let there = self.voice.go_on(quantum, (place, until), &context, (desk, left), give);
+        if there {
+            self.now = until;
+        }
+        there
+    }
+
+    /// Lets go of what its note had where that has just ended: whether the note counted in the pool,
+    /// which a voice that fades out does no more.
+    fn is_over(&mut self) -> bool {
+        self.sustained = false;
+        self.fading.take().is_none()
     }
 
     /// Whether its voice plays a note, until it ends and no other part takes it, that an
@@ -1273,8 +1280,13 @@ pub struct Engine {
     ready: [f64; SAMPLES],
     /// What its voices' sound is spread onto.
     grid: Grid,
-    /// Where its voices' laws are worked out.
-    desk: Desk,
+    /// Where its voices' laws are worked out, of as many as go on side by side.
+    desks: Vec<Desk>,
+    /// Where the steps of these voices' loops are worked out.
+    steps: Steps,
+    /// The voices that are still to go on, each how much it asked for last, its part and its slot, with
+    /// room for all.
+    queue: Vec<(u64, usize, usize)>,
     /// How many voices sound, as the pool of MATH §13.1 counts them.
     pool: usize,
     /// The order of the notes that have started and the keys that have been
@@ -1328,17 +1340,24 @@ impl Engine {
             index += 1;
             Some(PartState { controls, slots, mono })
         });
+        let parts = built.ok_or(Refusal::Memory)?;
+        let slots: usize = parts.iter().map(|part| part.slots.len()).sum();
+        let desks = room::each(slots.clamp(1, SIDE), || {
+            Desk::new(configuration.operators, configuration.kernel_half())
+        });
         Ok(Self {
             shared: Shared {
                 tuning: Tuning::equal(configuration.a4_hz),
                 master_tune: 0.0,
                 gain: Way::still(configuration.output_gain),
             },
-            desk: Desk::new(configuration.operators, configuration.kernel_half()).ok_or(Refusal::Memory)?,
+            desks: desks.ok_or(Refusal::Memory)?,
+            steps: Steps::new(configuration.operators).ok_or(Refusal::Memory)?,
+            queue: room::empty(slots).ok_or(Refusal::Memory)?,
             grid,
             ready: [0.0; SAMPLES],
             configuration,
-            parts: built.ok_or(Refusal::Memory)?,
+            parts,
             sample: 0,
             pool: 0,
             order: 0,
@@ -1362,7 +1381,9 @@ impl Engine {
             ready,
             grid,
             // Working room, written before it is read.
-            desk: _,
+            desks: _,
+            steps: _,
+            queue: _,
             pool,
             order,
             given,
@@ -1474,7 +1495,7 @@ impl Engine {
         if !(held.now..=Quantum::END).contains(&since) {
             return None;
         }
-        let (mut voice, mut desk, mut left) = (held.voice.clone(), self.desk.clone(), held.left);
+        let (mut voice, mut desk, mut left) = (held.voice.clone(), self.desks.first()?.clone(), held.left);
         let span = (held.now, quantum.place(at));
         voice.sound(
             quantum,
@@ -1602,32 +1623,61 @@ impl Engine {
     }
 
     /// Takes the voices that it is told to on to a place in the quantum of its next sample:
-    /// whether a note has ended on the way.
+    /// whether a note has ended on the way. As many go on side by side as there are desks, one on each,
+    /// so that the steps of their loops can be taken together.
     fn sound(&mut self, until: f64, reaches: impl Fn(usize, &CompiledPart, &Slot) -> bool) -> bool {
         let quantum = Quantum::of(self.sample);
         let Self {
             configuration,
             shared,
             parts,
-            desk,
+            desks,
+            steps,
+            queue,
             grid,
             pool,
             ..
         } = self;
-        let mut ended = false;
+        queue.clear();
         for (index, part) in parts.iter_mut().enumerate() {
             let PartState { controls, slots, .. } = part;
-            let context = controls.context(configuration, shared);
-            slots.each(|_, slot| {
-                if reaches(index, &controls.compiled, slot)
-                    && let Some(counted) = slot.sound(quantum, until, &context, (desk, grid))
-                {
-                    *pool = pool.saturating_sub(usize::from(counted));
-                    ended = true;
+            slots.each(|place, slot| {
+                if !slot.free() && slot.now < until && reaches(index, &controls.compiled, slot) {
+                    queue.push((slot.asked, index, place));
                 }
             });
         }
-        ended
+        // Those that ask for the most go first, so that others fill the places beside them.
+        queue.sort_unstable();
+        let mut next = || queue.pop().map(|(_, part, slot)| (part, slot));
+        let mut under = [None; SIDE];
+        let mut ended = false;
+        loop {
+            for (under, desk) in under.iter_mut().zip(desks.iter_mut()) {
+                if desk.waiting().is_some() {
+                    continue;
+                }
+                // One voice after another, up to one that waits.
+                while let Some((part, place)) = under.take().or_else(&mut next) {
+                    let PartState { controls, slots, .. } = &mut parts[part];
+                    let context = controls.context(configuration, shared);
+                    let Some(slot) = slots.at(place) else {
+                        continue;
+                    };
+                    if !slot.go_on(quantum, until, &context, (desk, grid)) {
+                        *under = Some((part, place));
+                        break;
+                    }
+                    if slot.free() {
+                        *pool = pool.saturating_sub(usize::from(slot.is_over()));
+                        ended = true;
+                    }
+                }
+            }
+            if !steps.take(desks.iter_mut().filter_map(Desk::waiting)) {
+                return ended;
+            }
+        }
     }
 
     /// Ends the quantum of its next sample: takes every voice to its end, and the outputs that
@@ -1644,6 +1694,7 @@ impl Engine {
             part.controls.lfo.settle(at);
             part.slots.settle(|slot| {
                 slot.kept.rest(at);
+                slot.asked = panels.saturating_sub(slot.left);
                 (slot.now, slot.left) = (0.0, panels);
                 slot.free()
             });

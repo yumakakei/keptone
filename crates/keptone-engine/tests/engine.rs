@@ -23,7 +23,7 @@
 
 mod common;
 
-use common::Host;
+use common::{Host, on_circle};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::{Configuration, Refusal};
 use keptone_engine::control::{self, Limited, Source};
@@ -949,6 +949,47 @@ fn events_act_at_their_samples_within_the_block() {
     let at_seven = block(&[event(7, on(0, 60, 100.0)), event(7, on(0, 64, 100.0))]);
     assert_renders(&late, &at_seven, bound, "an event after a later one");
     assert!(next.iter().any(|value| value.abs() > 0.1));
+}
+
+/// A voice that asks for more panels than it may take is silent, and its phases go on at their speeds, as
+/// far as those of the same note in an engine that lets it take them: once over the time that there is,
+/// whatever events cut a quantum.
+#[test]
+fn a_voice_beyond_its_panels_goes_on_once_over_the_time() {
+    let mut part = Part::initial(true);
+    for (k, operator) in (1_u8..).zip(&mut part.patch.voice.operators) {
+        operator.output_level = value(99.0);
+        operator.coarse = value(f64::from(5 * k));
+    }
+    // Events that reach the voice and leave its pitch as it is.
+    let still = Kind::Bend {
+        to: To::Channel(0),
+        position: 0.0,
+    };
+    let events = [(3, on(0, 60, 100.0)), (37, still), (41, still), (46, still)];
+    let engines = [1, 1 << 20].map(|panels| {
+        let changes = [("voice.max_panels", Value::Integer(panels))];
+        let mut engine = prepared(&changes, core::slice::from_ref(&part));
+        let [out, _] = render(&mut engine, &events, 600);
+        (engine, out)
+    });
+    let [(silent, nothing), (sounding, something)] = &engines;
+    // The first panel after a corner of a law may be short enough for one to do.
+    let loudest = |out: &[f64]| out.iter().fold(0.0, |most: f64, sample| most.at_least(sample.abs()));
+    assert!(loudest(something) > 0.1 && loudest(nothing) < 0.02 * loudest(something));
+    let at = Instant::at(600);
+    for k in 0..6 {
+        let [given, expected] = [silent, sounding].map(|engine| {
+            let voice = engine.voice_at(0, 0, at).expect("the voice");
+            let context = engine.context_of(0, 0).expect("the slot");
+            voice.probe(k, at, &context).expect("a probe").phase
+        });
+        // Some 600 samples of up to a sixth of a turn, each within a few u.
+        assert!(
+            on_circle(given, expected) < 1e-11,
+            "operator {k}: {given}, not {expected}"
+        );
+    }
 }
 
 #[test]

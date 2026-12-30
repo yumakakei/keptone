@@ -752,7 +752,7 @@ pub fn pitch_rate(keys: f64, sample_rate: f64) -> f64 {
 
 /// The rooms of an engine that it writes before it reads them, which hold what was in
 /// them last and are no part of its state: the fields of each type.
-const ROOMS: [(&str, &[&str]); 1] = [("Engine", &["desk"])];
+const ROOMS: [(&str, &[&str]); 1] = [("Engine", &["desks", "steps", "queue"])];
 
 /// The state of an engine or of a part of one, as its `Debug` gives it, line by line,
 /// but for its [`ROOMS`].

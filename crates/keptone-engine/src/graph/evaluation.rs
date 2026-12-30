@@ -56,10 +56,8 @@ struct Run {
 impl Run {
     /// Its entries of a vector, none where it lies beyond the vector.
     fn of<T>(self, values: &[T]) -> &[T] {
-        self.start
-            .checked_add(self.len)
-            .and_then(|end| values.get(self.start..end))
-            .unwrap_or(&[])
+        let from = values.get(self.start..).unwrap_or(&[]);
+        from.get(..self.len).unwrap_or(&[])
     }
 }
 
