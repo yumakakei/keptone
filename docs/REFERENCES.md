@@ -126,7 +126,7 @@ Status tags:
 | BASEVIEW | RustAudio, *baseview*. https://github.com/RustAudio/baseview | context | Prior art for per-OS plugin windows in Rust (not taken as a dependency). |
 | RTSAN | LLVM, *RealtimeSanitizer*. https://clang.llvm.org/docs/RealtimeSanitizer.html ; in rustc, unstable, since 1.93: *The Rust Unstable Book*, sanitizer. https://doc.rust-lang.org/unstable-book/compiler-flags/sanitizer.html ; https://github.com/rust-lang/rust/pull/147935 | method | Checking that the audio thread never allocates, locks or makes system calls. |
 | RUST-ASM | The Rust Reference, *Inline assembly*. https://doc.rust-lang.org/reference/inline-assembly.html ; *Stabilizing naked functions* (Rust 1.88). https://blog.rust-lang.org/2025/07/03/stabilizing-naked-functions | spec | The assembly policy (DESIGN §10). |
-| CARGO-FUZZ | *Rust Fuzz Book* / cargo-fuzz (libFuzzer; nightly toolchain). https://rust-fuzz.github.io/book/ | method | Coverage-guided fuzzing of the parsers and the processor, in a crate outside the workspace. |
+| CARGO-FUZZ | *Rust Fuzz Book* / cargo-fuzz (libFuzzer). https://rust-fuzz.github.io/book/ ; *The rustc book*, the platform `x86_64-unknown-linux-gnuasan`. https://doc.rust-lang.org/rustc/platform-support/x86_64-unknown-linux-gnuasan.html | method | Coverage-guided fuzzing of the parsers and the processor, in a crate outside the workspace. |
 
 ## 6b. MIDI (MATH §7.1, §14, DESIGN §7.5)
 

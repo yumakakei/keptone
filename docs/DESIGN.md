@@ -82,7 +82,7 @@ crates/
   keptone-tools/      CLI: render, rates, bench; to come: syx inspect/convert, replay
 conformance/        the patches that the tests render at every rate (MATH §16)
 fuzz/
-  libfuzzer/        cargo-fuzz crate (nightly; outside the workspace)
+  libfuzzer/        cargo-fuzz crate (outside the workspace)
   dict/  seeds/  regressions/<target>/
 bench/baselines.toml
 scripts/            Python (ruff-checked): mpmath references, fuzz seeds, conformance patches
@@ -447,7 +447,7 @@ The audio thread: a format's `process` and everything it calls; and of an Audio 
 
 ### 9.2 Checking it
 
-- RealtimeSanitizer [RTSAN] watches random sessions of a host simulator, which drives the plugin through its ABI. The functions of the audio thread, `process` among them, are marked as real-time contexts by rustc's `#[sanitize(realtime = "nonblocking")]`, an unstable attribute, which only the build for the sanitizer has (`cfg(keptone_rtsan)`, `ci/sanitizers.sh`), by the pinned nightly toolchain.
+- RealtimeSanitizer [RTSAN] watches random sessions of a host simulator, which drives the plugin through its ABI. The functions of the audio thread, `process` among them, are marked as real-time contexts by rustc's `#[sanitize(realtime = "nonblocking")]`, an unstable attribute, which only the build for the sanitizer has (`cfg(keptone_rtsan)`, `ci/sanitizers.sh`); `RUSTC_BOOTSTRAP` has the stable toolchain take it there.
 - An allocator of the tests' own passes every call on to the system's, and aborts where the audio thread allocates or frees. The simulator always runs with it, on every system, Windows, which has no RealtimeSanitizer, among them, and in the fuzz targets of the plugins, `plugin` of the CLAP one, `vst3` of the VST3 one and `auv2` of the Audio Unit, whose inputs are the calls of a host with their events, states and streams: for any bytes every sample is finite, what the plugin gives a host beside them lies in the block and is of its format, a plugin that says that it sleeps gives silence, the host sees values within their ranges, and a state that is saved loads as itself.
 - A canary that allocates inside `process` must be reported by each of the two, as ADLplug-Next's `tests/sanitizers/realtime_canary.cc` is, so that the silence of the real run means something.
 
@@ -642,12 +642,12 @@ Dependencies are kept to the minimum for their own sake, not banned. Each one is
 | FreeType, HarfBuzz | submodules | keptone-ui | FreeType (FTL or GPLv2), HarfBuzz (Old MIT) | text. Record which FreeType license option is taken, and why, in DEPENDENCIES.md |
 | CORE-MATH | the few files that the tests compile, as they are at a pinned commit | tests only | MIT | correctly rounded oracle |
 | MTS-ESP client | submodule | optional feature | 0BSD | dynamic tuning (loads the user's `libMTS`) |
-| libfuzzer-sys | crates.io | fuzz/libfuzzer only (nightly) | (MIT OR Apache-2.0) AND NCSA | coverage-guided fuzzing |
+| libfuzzer-sys | crates.io | fuzz/libfuzzer only | (MIT OR Apache-2.0) AND NCSA | coverage-guided fuzzing |
 | Python: mpmath, numpy, scipy | pip | scripts/ only | BSD | high-precision references, filter checks |
 
 ### 12.3 Testing tools
 
-These are not dependencies of the product: clap-validator, pluginval, auval, Intel SDE, Miri, and cargo-fuzz (nightly).
+These are not dependencies of the product: clap-validator, pluginval, auval, Intel SDE, Miri, and cargo-fuzz.
 
 ## 13. Build, toolchain and CI
 
@@ -670,11 +670,11 @@ GitHub Actions, plain git checkout, no third-party actions:
 1. **rust** (Linux, Windows, macOS): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; the documentation with every rustdoc warning an error; tests in the dev profile, which checks arithmetic for overflow and holds the debug assertions at the first level of optimization, and in the release's, at every level the runner has, with the headers of CLAP and of VST 3 that `ci/clap.sh` and `ci/vst3.sh` fetch for them and, on macOS, those of the Audio Unit in the system's SDK, and in the release's the note of every conformance patch at four rates against its render at twice each (MATH §16.1), and the zipper noise of every destination against its baselines in `bench/baselines.toml` (MATH §16.2).
 2. **targets**: the x86-64-v4 build, tested where the runner has AVX-512. The v3 build is the default one (§10.1), which the rust job builds and tests. **emulated**, daily (`.github/workflows/levels.yml`): the tests under Intel's SDE (`ci/emulated.sh`) as the first processors with all of x86-64-v3 and of x86-64-v4, a later one without AVX-512 and two later ones with it, at each of which mutos-math's kernels for its level run. **loads**, with it: what voices cost on each system's runner, by either build (§11.8), printed and asked for nothing.
 3. **plugins** (`ci/plugins.sh`): each format's plugin built in the `dist` profile (§13.1) and put into its bundle on the systems that have the format, and validated there: the CLAP plugin with clap-validator (M5a), the VST3 one with pluginval at strictness 10 (M6a), and the AUv2 one with that and with auval (M6b). The Audio Unit is spared one of pluginval's tests, "Discrete parameter state restoration", whose outcome its host leaves to chance: whenever JUCE, by which pluginval hosts Audio Units, has set a state, it tells itself of every parameter's value, hears of them later, on another thread and as they were when it told, and takes one that comes late for the parameter's in the place of the one that it has read since. The tests of `keptone-auv2` ask the same of every parameter, on every system.
-4. **sanitizers** (`ci/sanitizers.sh`), by the pinned nightly toolchain, on Ubuntu:
+4. **sanitizers** (`ci/sanitizers.sh`), on Ubuntu:
    - RTSan on a host simulator that drives a plugin's `process` through its ABI with random events;
-   - ASan and TSan on the same simulator, which calls the plugin from the threads that a host uses;
+   - ASan and TSan on the same simulator, which calls the plugin from the threads that a host uses, by the stable toolchain's two platforms that have the one or the other in whatever is built for them, the standard library among it;
    - Miri on the simulator over short sessions, for the `unsafe` of `keptone-clap`.
-5. **fuzz**: on push, every libFuzzer target for a minute; daily, for thirty minutes each (`.github/workflows/fuzz.yml`), carrying on from the corpus the last daily run kept as an artifact. Earlier crashes are replayed first (ADLplug-Next's `ci/fuzz.sh` behaviour). A pinned nightly toolchain and cargo-fuzz build the targets with the address sanitizer, overflow checks and debug assertions; each target holds its parser to the same property as the parser's mutation tests.
+5. **fuzz**: on push, every libFuzzer target for a minute; daily, for thirty minutes each (`.github/workflows/fuzz.yml`), carrying on from the corpus the last daily run kept as an artifact. Earlier crashes are replayed first (ADLplug-Next's `ci/fuzz.sh` behaviour). cargo-fuzz builds the targets with the address sanitizer, for the same platform as the sanitizers job, and with overflow checks and debug assertions; each target holds its parser to the same property as the parser's mutation tests.
 6. **reuse**: `reuse lint`. **python**: `ruff`.
 
 ## 14. Legal hygiene

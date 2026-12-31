@@ -37,6 +37,16 @@ linker = "lld-link"
 linker = "clang"
 rustflags = ["-C", "link-arg=-fuse-ld=lld", "-C", "target-cpu=x86-64-v3", "-C", "target-feature=-prefer-256-bit"]
 
+# Linux with LLVM's address sanitizer, or with its thread sanitizer, in whatever is
+# built for it, the standard library among it (ci/fuzz.sh, ci/sanitizers.sh).
+[target.x86_64-unknown-linux-gnuasan]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld", "-C", "target-cpu=x86-64-v3", "-C", "target-feature=-prefer-256-bit"]
+
+[target.x86_64-unknown-linux-gnutsan]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld", "-C", "target-cpu=x86-64-v3", "-C", "target-feature=-prefer-256-bit"]
+
 [target.aarch64-unknown-linux-gnu]
 linker = "clang"
 rustflags = ["-C", "link-arg=-fuse-ld=lld"]

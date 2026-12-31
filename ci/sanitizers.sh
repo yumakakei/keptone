@@ -26,20 +26,19 @@
 # - address: AddressSanitizer, with its search for leaks;
 # - thread: ThreadSanitizer.
 #
-# The sanitizers are options that only a nightly rustc takes: the toolchain is
-# the one that ci/fuzz.sh pins for the fuzzing, which `setup` installs, as a CI
-# runner needs, with the standard library's sources. ThreadSanitizer takes what
-# it does not see ordered for a race, and the library that comes with the
-# toolchain is not built for it; so the library is built with the tests there, in
-# the dev profile, since the release's aborts on a panic, which cargo cannot give
-# a standard library that tests unwind through.
+# The stable toolchain has a platform for each of the last two, Linux for x86-64
+# with the sanitizer in whatever is built for it, the standard library among it,
+# in which ThreadSanitizer has to see what orders the threads: `setup` installs
+# both, as a CI runner needs. RealtimeSanitizer is an option of rustc's, and what
+# marks a function for it an attribute, that are unstable still: for that build
+# alone RUSTC_BOOTSTRAP has the stable rustc take them, as it takes them when it
+# compiles itself.
 set -euo pipefail
 
-toolchain=$(sed -n 's/^toolchain=//p' ci/fuzz.sh)
-target=x86_64-unknown-linux-gnu
+linux=x86_64-unknown-linux-gnu
 
 if [ "${1:-}" = setup ]; then
-  rustup toolchain install "$toolchain" --profile minimal --component rust-src --no-self-update
+  rustup target add "${linux}asan" "${linux}tsan"
   exit 0
 fi
 
@@ -51,14 +50,12 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 
-# The tests, built with these options of rustc's beside those of
-# .cargo/config.toml, each a string of TOML with a comma after it, and with
-# options of cargo's.
+# The tests, built for a platform, with options of cargo's.
 watched() {
-  local flags=$1
+  local platform=$1
   shift
-  cargo "+$toolchain" --config "target.$target.rustflags=[$flags]" test --locked --no-fail-fast --target "$target" \
-    --target-dir target/sanitizers -p keptone-rt -p keptone-host -p keptone-clap -p keptone-vst3 -p keptone-auv2 \
+  cargo test --release --locked --no-fail-fast --target "$platform" --target-dir target/sanitizers \
+    -p keptone-rt -p keptone-host -p keptone-clap -p keptone-vst3 -p keptone-auv2 \
     --test ring --test mailbox --test many --test plugin --test sessions "$@"
 }
 
@@ -68,9 +65,12 @@ fi
 for sanitizer; do
   echo "== $sanitizer"
   case "$sanitizer" in
-    realtime) watched '"-Zsanitizer=realtime", "--cfg", "keptone_rtsan",' --release ;;
-    address) watched '"-Zsanitizer=address",' --release ;;
-    thread) watched '"-Zsanitizer=thread",' -Zbuild-std ;;
+    realtime)
+      RUSTC_BOOTSTRAP=1 watched "$linux" \
+        --config "target.$linux.rustflags=['-Zsanitizer=realtime', '--cfg', 'keptone_rtsan']"
+      ;;
+    address) watched "${linux}asan" ;;
+    thread) watched "${linux}tsan" ;;
     *)
       echo "error: no sanitizer $sanitizer: realtime, address or thread" >&2
       exit 2

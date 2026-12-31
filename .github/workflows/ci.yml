@@ -36,9 +36,9 @@
 # keptone-host and each format's plugin as a host calls it with libFuzzer for a
 # minute, on Ubuntu, from its seed inputs and the inputs that once made it fail
 # (ci/fuzz.sh): the targets, outside the workspace (fuzz/libfuzzer), are built by
-# a pinned nightly toolchain and cargo-fuzz with the address sanitizer. An input
-# that fails is kept as an artifact of the run. The long fuzzing, once a day, is
-# a workflow of its own (fuzz.yml).
+# cargo-fuzz with the address sanitizer. An input that fails is kept as an
+# artifact of the run. The long fuzzing, once a day, is a workflow of its own
+# (fuzz.yml).
 #
 # The plugins job builds the plugins as users have them on each of the three
 # systems, puts them into the form in which hosts look for them there
@@ -48,7 +48,7 @@
 #
 # The sanitizers job drives the plugins through their binary interfaces, as their
 # tests do, under LLVM's sanitizers of real-time contexts, of addresses and of
-# threads, on Ubuntu, by the same nightly toolchain (ci/sanitizers.sh).
+# threads, on Ubuntu (ci/sanitizers.sh).
 #
 # The checkout is plain git, the submodules' files included (ci/submodule.sh), and
 # ci/setup.sh installs a pinned LLVM toolchain, as in kiral, JPEG-Unround and

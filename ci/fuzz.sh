@@ -12,19 +12,22 @@
 #   ci/fuzz.sh <seconds> <corpora> <crashes> [<earlier crashes>]
 #
 # Fuzzes every target of fuzz/libfuzzer with libFuzzer, each for <seconds>, on
-# Linux for x86-64. cargo-fuzz builds the targets with the nightly toolchain
-# pinned below, as it builds them by default: optimized, with debug assertions,
-# overflow checks and the address sanitizer. libFuzzer itself, which
+# Linux for x86-64. cargo-fuzz builds the targets, optimized, with debug
+# assertions, overflow checks and what tells libFuzzer the code that an input
+# reaches. The address sanitizer, an option that rustc takes from cargo-fuzz in no
+# stable release, comes with the platform that they are built for: the stable
+# toolchain has one that is Linux for x86-64 with the sanitizer in whatever is
+# built for it, the standard library among it. libFuzzer itself, which
 # libfuzzer-sys compiles from the sources it carries, is compiled by Clang, as
 # the project's own C and C++ are.
 #
-# `setup` installs that toolchain and the cargo-fuzz pinned below, as a CI
-# runner needs; a machine of one's own needs it once. The pins are the latest
-# releases at the time they are set (docs/DEPENDENCIES.md).
+# `setup` installs that platform's standard library and the cargo-fuzz pinned
+# below, as a CI runner needs; a machine of one's own needs it once. The pin is
+# the latest release at the time it is set (docs/DEPENDENCIES.md).
 #
 # Before anything is built for fuzzing, the fuzz crate's layout and lints are
-# checked as the workspace's are (ci/rust.sh), by the stable toolchain, and so
-# is its Cargo.lock, which must not need to change.
+# checked as the workspace's are (ci/rust.sh), and so is its Cargo.lock, which
+# must not need to change.
 #
 # A target runs on a corpus of its own in <corpora>/<target>/, given first,
 # which it grows and which may carry over from an earlier run; on its seed
@@ -47,11 +50,11 @@
 # still run, and the run ends by itself with what it found kept.
 set -euo pipefail
 
-toolchain=nightly-2026-11-16
+platform=x86_64-unknown-linux-gnuasan
 cargo_fuzz=0.13.2
 
 if [ "${1:-}" = setup ]; then
-  rustup toolchain install "$toolchain" --profile minimal --no-self-update
+  rustup target add "$platform"
   cargo install cargo-fuzz --version "$cargo_fuzz" --locked
   cargo fuzz --version
   exit 0
@@ -79,7 +82,7 @@ if [ "$version" != "cargo-fuzz $cargo_fuzz" ]; then
   echo "error: $version, where ci/fuzz.sh pins $cargo_fuzz: bash ci/fuzz.sh setup installs it" >&2
   exit 1
 fi
-rustc "+$toolchain" --version
+rustc --version
 
 # The fuzz crate, checked as the workspace is, and built with every target in
 # it. Clang compiles libFuzzer, for libfuzzer-sys's build script.
@@ -93,9 +96,9 @@ cargo clippy --manifest-path "$manifest" --all-targets --locked -- -D warnings
 # given again here, so that the targets are linked by LLD and built for
 # x86-64-v3, as the rest of the project is.
 RUSTFLAGS="-C link-arg=-fuse-ld=lld -C target-cpu=x86-64-v3 -C target-feature=-prefer-256-bit" \
-  cargo "+$toolchain" fuzz build --fuzz-dir fuzz/libfuzzer
-build=fuzz/libfuzzer/target/x86_64-unknown-linux-gnu/release
-mapfile -t targets < <(cargo "+$toolchain" fuzz list --fuzz-dir fuzz/libfuzzer)
+  cargo fuzz build --fuzz-dir fuzz/libfuzzer --target "$platform" --sanitizer none
+build=fuzz/libfuzzer/target/$platform/release
+mapfile -t targets < <(cargo fuzz list --fuzz-dir fuzz/libfuzzer)
 if [ ${#targets[@]} -eq 0 ]; then
   echo "error: fuzz/libfuzzer has no fuzz targets" >&2
   exit 1

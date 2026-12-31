@@ -8,11 +8,11 @@
 #
 # The fuzz targets of Keptone, which cargo-fuzz builds and libFuzzer runs: a
 # crate outside the workspace, the root of a workspace of its own, since it is
-# built by a nightly toolchain and takes libfuzzer-sys from crates.io, neither of
-# which the workspace does (docs/DESIGN.md §3, §12). ci/fuzz.sh runs it, with
-# the toolchain and the cargo-fuzz it pins, and docs/DEPENDENCIES.md says why
-# each crate here is taken. Cargo.lock pins each of them, and ci/fuzz.sh checks
-# that it is up to date.
+# built with libFuzzer's instrumentation and takes libfuzzer-sys from crates.io,
+# neither of which the workspace does (docs/DESIGN.md §3, §12). ci/fuzz.sh runs
+# it, with the cargo-fuzz that it pins, and docs/DEPENDENCIES.md says why each
+# crate here is taken. Cargo.lock pins each of them, and ci/fuzz.sh checks that
+# it is up to date.
 #
 # A target is one of the parsers of keptone-model, one of the decoders of
 # keptone-host, or the plugin of keptone-auv2, of keptone-clap or of keptone-vst3
