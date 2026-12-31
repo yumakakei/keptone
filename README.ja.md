@@ -72,7 +72,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## ビルドとテスト
 
-最新の stable の Rust と，Clang および LLD を使います．どのシステムでも，リンクは Clang をドライバーとして LLD で行います（`.cargo/config.toml`）．CI では LLVM のバージョンを 23.1.5 に固定しています（`ci/setup.sh`）．x86-64 向けのビルドは x86-64-v3（AVX2，FMA，BMI2）を対象とし，AVX-512 向けにコンパイルするコードは，すべて 512 ビット幅のベクトルを使います．macOS 向けのビルドは，Apple シリコンと macOS 27 以降を対象としています．
+最新の stable の Rust と，Clang および LLD を使います．どのシステムでも，リンクは Clang をドライバーとして LLD で行います（`.cargo/config.toml`）．CI では LLVM 23 を使い，そのリリースを `ci/setup.sh` で固定しています．x86-64 向けのビルドは x86-64-v3（AVX2，FMA，BMI2）を対象とし，AVX-512 向けにコンパイルするコードは，すべて 512 ビット幅のベクトルを使います．macOS 向けのビルドは，Apple シリコンと macOS 27 以降を対象としています．
 
 ```bash
 cargo build --release --locked

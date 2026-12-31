@@ -165,7 +165,7 @@ jobs:
         run: |
           # The latest release when the pin was set; pipx comes with the
           # runner, and keeps ruff apart from the system's Python.
-          pipx install ruff==0.17.5
+          pipx install ruff==0.17.8
 
       - name: Check the scripts
         run: bash ci/python.sh

@@ -29,17 +29,19 @@
 # from 23.1.3 on: an older LLD links nothing against that SDK.
 #
 # To move to another version of LLVM, of a validator or of the emulator, change the
-# values below; each pin is the latest release at the time it is set, pluginval's a
-# preliminary one, since the stable one before it does not hold Steinberg's
-# validator for VST3. GitHub lists the SHA-256 of release archives as the asset's
-# digest, and Intel the SHA-512 on the emulator's download page.
+# values below; each pin is the latest release at the time it is set: LLVM's the
+# latest with an archive for the system, which not every release has, and
+# pluginval's a preliminary one, since the stable one before it does not hold
+# Steinberg's validator for VST3. GitHub lists the SHA-256 of release archives as
+# the asset's digest, and Intel the SHA-512 on the emulator's download page.
 set -euo pipefail
 
 llvm_major=23
-llvm_release=23.1.5
-windows_archive=clang+llvm-$llvm_release-x86_64-pc-windows-msvc.tar.zst
-windows_sha256=b2be33385ddc86e83511417a060de927ae8b09d1f3017cc3cdce5c73cd5029d7
-macos_archive=LLVM-$llvm_release-macOS-ARM64.tar.zst
+windows_release=23.1.7
+windows_archive=clang+llvm-$windows_release-x86_64-pc-windows-msvc.tar.zst
+windows_sha256=525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322
+macos_release=23.1.5
+macos_archive=LLVM-$macos_release-macOS-ARM64.tar.zst
 macos_sha256=503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
 apt_key_fingerprint=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 
@@ -78,9 +80,9 @@ download() {  # url file digest
   fi
 }
 
-release_url() {  # archive
-  local name=${1//+/%2B}
-  echo "https://github.com/llvm/llvm-project/releases/download/llvmorg-$llvm_release/$name"
+release_url() {  # release archive
+  local name=${2//+/%2B}
+  echo "https://github.com/llvm/llvm-project/releases/download/llvmorg-$1/$name"
 }
 
 # Extracts a release archive, leaving out the static libraries at the top of
@@ -118,13 +120,13 @@ setup_linux() {
 setup_windows() {
   local temp
   temp=$(cygpath --unix "$RUNNER_TEMP")
-  download "$(release_url "$windows_archive")" "$temp/$windows_archive" "$windows_sha256"
+  download "$(release_url "$windows_release" "$windows_archive")" "$temp/$windows_archive" "$windows_sha256"
   extract "$temp/$windows_archive" "$temp/llvm" tar .lib
   llvm_bin=$temp/llvm/bin
 }
 
 setup_macos() {
-  download "$(release_url "$macos_archive")" "$RUNNER_TEMP/$macos_archive" "$macos_sha256"
+  download "$(release_url "$macos_release" "$macos_archive")" "$RUNNER_TEMP/$macos_archive" "$macos_sha256"
   extract "$RUNNER_TEMP/$macos_archive" "$RUNNER_TEMP/llvm" gtar .a
   rm -rf "$RUNNER_TEMP/llvm/include/c++"
   llvm_bin=$RUNNER_TEMP/llvm/bin

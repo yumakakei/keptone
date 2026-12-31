@@ -75,7 +75,7 @@ Milestones M0 to M6b of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are don
 
 ## Building and testing
 
-The latest stable Rust, and Clang and LLD: Clang drives the link and LLD links on every system (`.cargo/config.toml`). The CI pins LLVM 23.1.5 (`ci/setup.sh`). The builds for x86-64 are for x86-64-v3 (AVX2, FMA, BMI2), and wherever they compile code for AVX-512, it takes vectors of 512 bits. The builds for macOS are for Apple silicon and macOS 27 and later.
+The latest stable Rust, and Clang and LLD: Clang drives the link and LLD links on every system (`.cargo/config.toml`). The CI takes LLVM 23, at the releases that `ci/setup.sh` pins. The builds for x86-64 are for x86-64-v3 (AVX2, FMA, BMI2), and wherever they compile code for AVX-512, it takes vectors of 512 bits. The builds for macOS are for Apple silicon and macOS 27 and later.
 
 ```bash
 cargo build --release --locked
