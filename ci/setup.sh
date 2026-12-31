@@ -56,7 +56,7 @@ pluginval_macos_sha256=d13c260110e9a1d375e9130e79d20439dcdc9f7d0cfcad74a29197dd7
 
 emulator_archive=sde-external-10.17.0-2026-12-02-lin.tar.xz
 emulator_page=934942
-emulator_sha512=c40737e352de1d62a466965b0960d7a6a4a9932cf6bca32e78e41a462c37ba6a7f2a6977346bf8573e31b103d63cebff3080b9d02e5aa78b86807279fafa5855
+emulator_sha512=9c6d0d012648cb50eadb63d9fcb5813ae0d5dd253ac86201618e88742dfe5a30d6d184c8255243cb8a2047d6c36c772f40aa6fca5676c2858c30ef6b667cda43
 
 # Pipelines below are written so that no command stops reading early: with
 # pipefail, a writer killed by SIGPIPE would fail the script.
