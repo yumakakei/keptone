@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -146,7 +146,7 @@ pub fn part(random: &mut Random) -> Part {
 /// Settings drawn among those that change what a voice's laws take: the rates' and the
 /// levels' keys, the envelopes' laws and the LFO's scope.
 pub fn settings(random: &mut Random) -> Settings {
-    let mut settings = Settings::new();
+    let mut settings = super::by_sample();
     let choices = [
         ("scaling.key", 3),
         ("scaling.rate_key", 2),

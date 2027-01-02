@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -16,14 +16,14 @@
 
 mod common;
 
-use common::Random;
 use common::roundings::{assert_renders, between_renders};
+use common::{Random, by_sample};
 use keptone_engine::engine::{Ended, Engine, Event, Key, Kind, Notes, Played, To};
 use keptone_engine::time::Instant;
 use keptone_engine::voice::Voice;
 use keptone_model::function::Polyphony;
 use keptone_model::part::{NoteLimit, Part};
-use keptone_model::settings::{self, Settings, Value};
+use keptone_model::settings::{self, Value};
 use keptone_model::voice::Value as Parameter;
 
 /// The host's rate.
@@ -57,7 +57,7 @@ fn mono() -> Part {
 
 /// An engine of point samples at the host's rate, for some changes of its settings.
 fn prepared(changes: &[(&str, Value)], parts: &[Part]) -> Engine {
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     let plain = [];
     for &(name, value) in plain.iter().chain(changes) {
         assert!(

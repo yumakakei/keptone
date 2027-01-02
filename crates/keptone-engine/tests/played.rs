@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -14,12 +14,11 @@
 mod common;
 
 use common::beside::Beside;
-use common::{Random, scales};
+use common::{Random, by_sample, scales};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Ended, Engine, Event, Key, Kind, Notes, Played, Player};
 use keptone_engine::voice::Voice;
 use keptone_model::part::Part;
-use keptone_model::settings::Settings;
 
 /// A player that has the events of one sample, in their order, and compiled parts.
 struct Hands<'a> {
@@ -183,7 +182,7 @@ fn what_is_asked_for_acts_after_what_comes_with_the_block() {
     let events = [(0, Kind::NoteOff { notes }), (0, on(64))];
     let start = Event::at(0, on(60));
     let given = [false, true].map(|empty| {
-        let mut engine = Engine::new(&Settings::new(), 48_000.0, &[Part::initial(true)]).expect("an engine");
+        let mut engine = Engine::new(&by_sample(), 48_000.0, &[Part::initial(true)]).expect("an engine");
         let mut hands = Hands {
             events: events.iter(),
             parts: Vec::new(),
@@ -206,7 +205,7 @@ fn what_is_asked_for_acts_after_what_comes_with_the_block() {
     });
     let [(first, ended), (second, then)] = given;
     assert_eq!(ended, then);
-    let engine = Engine::new(&Settings::new(), 48_000.0, &[Part::initial(true)]).expect("an engine");
+    let engine = Engine::new(&by_sample(), 48_000.0, &[Part::initial(true)]).expect("an engine");
     let beside = Beside::anywhere(&[&Part::initial(true).patch.voice], engine.configuration(), 4000, 2);
     for (n, (&first, &second)) in first.iter().zip(&second).enumerate() {
         beside.assert_outputs([first, second], &format!("sample {n}"));
@@ -239,7 +238,7 @@ fn a_sample_takes_as_many_events_as_there_are() {
         }
         events.push((0, Kind::Patch { part: 0, index: 7 }));
     }
-    let mut engine = Engine::new(&Settings::new(), 48_000.0, &[Part::initial(true)]).expect("an engine");
+    let mut engine = Engine::new(&by_sample(), 48_000.0, &[Part::initial(true)]).expect("an engine");
     let mut hands = Hands {
         events: events.iter(),
         parts: Vec::new(),

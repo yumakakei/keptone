@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -83,4 +83,4 @@ The same with `--rate R`, for four of the table's patches, every COARSE being 1:
 - **A loop through several operators** at the full level is another matter: its gain grows as the third power of the level in algorithm 4 and as the second in algorithm 6, and with it how suddenly the outputs turn. There a core plays two voices of algorithm 4 and twenty of algorithm 6.
 - **Fast modulators** ask for work in proportion to their ratio where they are deep: a stack of four at COARSE 14 takes a third of the core at OL 80, and more than four cores at the full level. Such a signal's harmonics reach far into the megahertz, and sixteen voices of it can only be rendered offline.
 - **A higher rate** costs little up to 192 kHz, as the laws are worked out as often at every rate ([MATH §11.1](math/11-output-integral.md)). Beyond it the band up to half the rate asks for more nodes and outputs than most patches do: at 768 kHz sixteen voices of moderate depth take a third of the core.
-- **Short blocks.** The work comes in quanta of 0.2 to 0.4 ms, 16 samples at 44.1 and 48 kHz. A host whose blocks are shorter than that finds all of a quantum's work in one of them, and little in those between.
+- **Short blocks.** The work comes in quanta of 0.4 to 0.8 ms, 32 samples at 44.1 and 48 kHz. A host whose blocks are shorter than that finds all of a quantum's work in one of them, and little in those between; `engine.quantum_s` makes them shorter for more work, or longer for less.

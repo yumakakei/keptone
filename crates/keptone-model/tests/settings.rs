@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -130,22 +130,22 @@ fn numbers_names_and_ids() {
     }
     assert_eq!(settings.get(beyond()), None);
     // A setting added later takes the next number, whatever its section.
-    assert_eq!(settings::number_of("json.max_depth"), Some(27));
-    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(28));
-    assert_eq!(settings::number_of("scaling.key"), Some(29));
-    assert_eq!(settings::number_of("tuning.modulation"), Some(30));
-    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(31));
-    assert_eq!(settings::number_of("scaling.rate_key"), Some(32));
-    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(33));
-    assert_eq!(settings::number_of("control.glide_s"), Some(34));
-    assert_eq!(settings::number_of("expression.pressure"), Some(35));
-    assert_eq!(settings::number_of("expression.brightness"), Some(36));
-    assert_eq!(settings::number_of("expression.vibrato"), Some(37));
-    assert_eq!(settings::number_of("expression.expression"), Some(38));
-    assert_eq!(settings::number_of("midi.mpe_lower"), Some(39));
-    assert_eq!(settings::number_of("midi.mpe_upper"), Some(40));
-    assert_eq!(settings::number_of("expression.notes"), Some(41));
-    assert_eq!(settings::number_of("syx.report_bytes"), Some(42));
+    assert_eq!(settings::number_of("json.max_depth"), Some(28));
+    assert_eq!(settings::number_of("tuning.transpose_octave"), Some(29));
+    assert_eq!(settings::number_of("scaling.key"), Some(30));
+    assert_eq!(settings::number_of("tuning.modulation"), Some(31));
+    assert_eq!(settings::number_of("feedback.relaxation_onset"), Some(32));
+    assert_eq!(settings::number_of("scaling.rate_key"), Some(33));
+    assert_eq!(settings::number_of("syx.export_out_of_range"), Some(34));
+    assert_eq!(settings::number_of("control.glide_s"), Some(35));
+    assert_eq!(settings::number_of("expression.pressure"), Some(36));
+    assert_eq!(settings::number_of("expression.brightness"), Some(37));
+    assert_eq!(settings::number_of("expression.vibrato"), Some(38));
+    assert_eq!(settings::number_of("expression.expression"), Some(39));
+    assert_eq!(settings::number_of("midi.mpe_lower"), Some(40));
+    assert_eq!(settings::number_of("midi.mpe_upper"), Some(41));
+    assert_eq!(settings::number_of("expression.notes"), Some(42));
+    assert_eq!(settings::number_of("syx.report_bytes"), Some(43));
 }
 
 /// The number after the last setting's.

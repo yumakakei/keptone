@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -111,7 +111,7 @@ impl Beside {
     /// Asserts what [`Beside::assert_states`] does of the voice of one slot.
     #[track_caller]
     pub fn assert_slot(&self, part: usize, slot: usize, engines: [&Engine; 2], label: &str) {
-        let at = Instant::at(engines[0].sample());
+        let at = Instant::of(engines[0].sample(), engines[0].configuration().division);
         {
             let contexts = engines.map(|engine| engine.context_of(part, slot).expect("a slot"));
             self.each_operator((part, slot), engines, label, |voices, k, turns| {
@@ -136,7 +136,7 @@ impl Beside {
         label: &str,
         check: impl Fn([&Voice; 2], usize, f64) -> Option<String>,
     ) {
-        let at = Instant::at(engines[0].sample());
+        let at = Instant::of(engines[0].sample(), engines[0].configuration().division);
         let voices = engines.map(|engine| engine.voice_at(part, slot, at).expect("a slot"));
         let voices = [&voices[0], &voices[1]];
         let sounds = voices.map(|voice| voice.note().is_some() && voice.ending().is_none());

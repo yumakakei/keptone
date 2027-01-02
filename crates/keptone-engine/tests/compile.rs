@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -54,42 +54,60 @@ fn configured(settings: &Settings) -> Configuration {
     Configuration::new(settings, 48_000.0).expect("a configuration")
 }
 
-/// The engine's own rate is the host's over the largest power of 2 that leaves 40 kHz, where a quantum of 16 of its
-/// samples is no longer than half the output's kernel, and a host's slower one itself.
+/// The engine's own rate is the host's over the largest power of 2 by which a quantum of 16 of its samples lasts no longer
+/// than its setting lets it and is no longer than half the output's kernel, and a host's slower one itself.
 #[test]
 fn the_engine_counts_time_at_a_rate_that_a_power_of_2_divides() {
     for (rate, division) in [
         (1e-3, 1),
         (8000.0, 1),
-        (44_100.0, 1),
-        (48_000.0, 1),
-        (79_999.0, 1),
-        (80_000.0, 2),
-        (88_200.0, 2),
-        (96_000.0, 2),
-        (176_400.0, 4),
-        (192_000.0, 4),
-        (384_000.0, 8),
-        (705_600.0, 16),
-        (768_000.0, 16),
+        (39_999.0, 1),
+        (44_100.0, 2),
+        (48_000.0, 2),
+        (79_999.0, 2),
+        (88_200.0, 4),
+        (96_000.0, 4),
+        (176_400.0, 8),
+        (192_000.0, 8),
+        (384_000.0, 16),
+        (705_600.0, 32),
+        (768_000.0, 32),
         (1e300, 1 << 56),
     ] {
         let configuration = Configuration::new(&settings(), rate).expect("a configuration");
         let (own, host) = (configuration.sample_rate, configuration.host_rate());
         assert_eq!((configuration.division, host), (division, rate));
         assert_eq!(configuration.envelope.sample_rate, own);
-        assert!(own <= rate && (rate < 40_000.0 || rate > 1e200 || (40_000.0..80_000.0).contains(&own)));
+        assert!(own <= rate && (rate < 40_000.0 || rate > 1e200 || (20_000.0..40_000.0).contains(&own)));
+    }
+    // By the setting, whose quantum is never of fewer than 16 of the host's samples.
+    for (quantum, rate, division) in [
+        (1e-9, 48_000.0, 1),
+        (0.000_33, 48_000.0, 1),
+        (0.000_34, 48_000.0, 1),
+        (0.000_66, 48_000.0, 1),
+        (0.000_67, 48_000.0, 2),
+        (0.001_34, 48_000.0, 4),
+        (0.004, 48_000.0, 8),
+        (1.0, 48_000.0, 8),
+        (0.000_34, 768_000.0, 16),
+    ] {
+        let mut settings = settings();
+        assert!(set(&mut settings, "engine.quantum_s", Value::Number(quantum)));
+        let configuration = Configuration::new(&settings, rate).expect("a configuration");
+        assert_eq!(configuration.division, division, "{quantum} at {rate}");
     }
     // By half a kernel's length in the host's samples, which is never less than 45.8.
     for (half, rate, division) in [
-        (3840.0, 768_000.0, 16),
+        (3840.0, 768_000.0, 32),
+        (511.0, 768_000.0, 16),
         (255.0, 768_000.0, 8),
         (64.1, 768_000.0, 4),
         (63.9, 768_000.0, 2),
         (1.0, 768_000.0, 2),
         (1.0, 1e300, 2),
         (1000.0, 1e300, 32),
-        (1.0, 48_000.0, 1),
+        (1.0, 48_000.0, 2),
     ] {
         let mut settings = settings();
         assert!(set(&mut settings, "output.kernel_s", Value::Number(half / rate)));
@@ -101,9 +119,9 @@ fn the_engine_counts_time_at_a_rate_that_a_power_of_2_divides() {
 #[test]
 fn the_configuration_reads_every_setting_it_takes() {
     let configuration = configured(&settings());
-    assert_eq!((configuration.sample_rate, configuration.division), (48_000.0, 1));
+    assert_eq!((configuration.sample_rate, configuration.division), (24_000.0, 2));
     assert_eq!(configuration.a4_hz, 440.0);
-    assert_eq!(configuration.envelope.sample_rate, 48_000.0);
+    assert_eq!(configuration.envelope.sample_rate, 24_000.0);
     assert_eq!(configuration.envelope.clock_hz, 49_096.0);
     assert!(configuration.envelope.attack_jump);
     assert_eq!(configuration.level_glide_s, 0.002);

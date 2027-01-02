@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -1521,9 +1521,9 @@ fn what_comes_without_samples_is_there_before_the_next_note() {
         value,
     };
     let modulated = modulate("controller.bend", None, 0.5);
-    // A line's samples, and those to the end of the quantum of 16 in which it ends, to which the
+    // A line's samples, and those to the end of the quantum of 32 in which it ends, to which the
     // engine is awake after any event that changes something.
-    let line = 480..=496;
+    let line = 480..=512;
     for (message, samples) in [
         (None, 0..=0),
         (Some(bend(0.0)), 0..=0),
@@ -1532,9 +1532,9 @@ fn what_comes_without_samples_is_there_before_the_next_note() {
         (Some(modulated), line),
         (Some(modulated), 0..=0),
         // Which take no line where nothing sounds.
-        (Some(level(50.0)), 0..=16),
+        (Some(level(50.0)), 0..=32),
         (Some(level(50.0)), 0..=0),
-        (Some(gain(0.25)), 0..=16),
+        (Some(gain(0.25)), 0..=32),
         (Some(gain(0.25)), 0..=0),
     ] {
         let messages: Vec<(u32, Message<'_>)> = message.into_iter().map(|message| (0, message)).collect();

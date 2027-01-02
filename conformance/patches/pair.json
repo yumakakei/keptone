@@ -17,6 +17,7 @@
     "graph.algorithm_scope": "patch",
     "graph.operators": 6,
     "feedback.tau_s": 0.00003055238715985009,
+    "engine.quantum_s": 0.0008,
     "output.kernel_s": 0.005,
     "voice.max_panels": 1048576,
     "voice.count": 16,

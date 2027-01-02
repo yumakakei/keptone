@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -15,6 +15,7 @@
 
 mod common;
 
+use common::by_sample;
 use common::roundings::{assert_renders, between_renders, whole_loop};
 use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Engine, Event, Key, Kind, Notes};
@@ -94,7 +95,7 @@ fn notes_that_sound_together_sound_as_each_does_by_itself() {
         part(3, 0, 82.0, 0.8),
         part(4, 31, 75.0, 0.0),
     ];
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     for (name, value) in [("part.count", 5), ("voice.count", 32)] {
         let number = settings::number_of(name).expect("a setting");
         assert!(settings.set(number, Value::Integer(value)), "{name}");

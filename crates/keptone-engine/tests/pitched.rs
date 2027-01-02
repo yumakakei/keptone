@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -18,7 +18,7 @@
 mod common;
 
 use common::beside::{Input, assert_one_signal};
-use common::{Host, Random, near, sounding_part};
+use common::{Host, Random, by_sample, near, sounding_part};
 use keptone_engine::engine::{Engine, Key, Kind, Notes, To};
 use keptone_engine::pitch::TwelveTet;
 use keptone_engine::tuning::Tuning;
@@ -28,7 +28,7 @@ use keptone_model::dx7ii::Index;
 use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::part::{KeyFilter, NoteShift, Part};
 use keptone_model::scala::{Mapping, Scale, parse_kbm, parse_scl};
-use keptone_model::settings::{self, Settings, Value};
+use keptone_model::settings::{self, Value};
 use keptone_model::voice::Value as Parameter;
 
 /// The host's rate.
@@ -68,7 +68,7 @@ fn seven_steps() -> Tuning {
 
 /// An engine for some changes of its settings.
 fn prepared(changes: &[(&str, Value)], parts: &[Part]) -> Engine {
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     for &(name, value) in changes {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),

@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 This file is part of Keptone. The SPDX lines name its copyright
@@ -19,7 +19,7 @@ specification: the GNU Affero General Public License, version 3 or any later ver
 | time | seconds | $`t`$ |
 | host sample rate | Hz | $`f_{\mathrm{s}}`$ |
 | sample index at the host's rate, from the engine's first | integer, `u64` | $`n`$, $`t_n = n / f_{\mathrm{s}}`$ |
-| the engine's rate, at which its laws count time: the host's over $`D`$, the largest power of 2 that leaves 40 kHz and by which a quantum is no longer than half the output's kernel (§11.1), or 1 | Hz | $`f_{\mathrm{e}} = f_{\mathrm{s}}/D`$ |
+| the engine's rate, at which its laws count time: the host's over $`D`$, the largest power of 2 by which a quantum of 16 of the engine's samples lasts no longer than `engine.quantum_s` and is no longer than half the output's kernel (§11.1), or 1 | Hz | $`f_{\mathrm{e}} = f_{\mathrm{s}}/D`$ |
 | instant | a sample at the engine's rate and a binary64 fraction of one | $`(m, \eta)`$, $`t = (m + \eta)/f_{\mathrm{e}}`$, $`0 \le \eta \lt 1`$; $`t_n`$ exactly, by $`m = \lfloor n/D \rfloor`$ and $`\eta = n/D - m`$ |
 | frequency | Hz | $`f`$ |
 | pitch | octaves (log₂ Hz) | $`p = \log_2\,f`$ |

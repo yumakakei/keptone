@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -17,7 +17,7 @@ mod common;
 
 use core::f64::consts::LN_2;
 
-use common::{Host, on_circle};
+use common::{Host, by_sample, on_circle};
 use keptone_engine::engine::{Engine, Key, Kind, Notes, To};
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Tuning;
@@ -25,7 +25,7 @@ use keptone_math::MinMax;
 use keptone_model::function::Polyphony;
 use keptone_model::part::Part;
 use keptone_model::scala::{parse_kbm, parse_scl};
-use keptone_model::settings::{self, Settings, Value};
+use keptone_model::settings::{self, Value};
 use keptone_model::voice::{Mode, Value as Parameter};
 
 /// u = 2⁻⁵³, binary64's unit roundoff.
@@ -88,7 +88,7 @@ impl Scenario {
         let scale = text(fields[2]).map(|text| parse_scl(&text).expect("a scale"));
         let mapping = text(fields[3]).map(|text| parse_kbm(&text).expect("a mapping"));
         let [rate, glide] = [4, 5].map(|at| number(fields[at]));
-        let mut settings = Settings::new();
+        let mut settings = by_sample();
         for (name, value) in [
             ("tuning.modulation", Value::Choice(1)),
             ("control.glide_s", Value::Number(glide)),

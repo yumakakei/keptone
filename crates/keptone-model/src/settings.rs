@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -150,7 +150,7 @@ const fn expression(name: &'static str, default: u8) -> Spec {
 }
 
 /// How many settings there are.
-pub const COUNT: usize = 43;
+pub const COUNT: usize = 44;
 
 /// Every setting, in the order of MATH §17's table; a setting's place is its
 /// number.
@@ -174,6 +174,7 @@ pub const SPECS: [Spec; COUNT] = [
     choice("graph.algorithm_scope", &["patch", "voice"]),
     count("graph.operators", 1, 6),
     number("feedback.tau_s", Bounds::Positive, 1.5 / 49096.0),
+    number("engine.quantum_s", Bounds::Positive, 0.000_8),
     number("output.kernel_s", Bounds::Positive, 0.005),
     count("voice.max_panels", 1, 1_048_576),
     count("voice.count", 1, 16),
@@ -218,7 +219,7 @@ pub const SPECS: [Spec; COUNT] = [
 pub const A4_HZ: u16 = 0;
 
 /// The number of `output.gain`, which a host has among its parameters as well.
-pub const OUTPUT_GAIN: u16 = 22;
+pub const OUTPUT_GAIN: u16 = 23;
 
 /// The number of a setting of a name, if one has it.
 #[must_use]

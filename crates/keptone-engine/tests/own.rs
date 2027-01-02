@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -21,7 +21,7 @@ mod common;
 
 use common::beside::{self, Beside, Input};
 use common::roundings::STEPS;
-use common::{CONTROLLERS, Change, Host, Random, near, says_the_same, sounding_part};
+use common::{CONTROLLERS, Change, Host, Random, by_sample, near, says_the_same, sounding_part};
 use keptone_engine::compile::{CompiledPart, CompiledPatch};
 use keptone_engine::engine::{Controller, Engine, Key, Kind, Notes, To};
 use keptone_engine::time::Instant;
@@ -30,7 +30,7 @@ use keptone_math::MinMax;
 use keptone_model::function::{Polyphony, PortamentoMode};
 use keptone_model::id::{Area, Kind as Takes, PartParameter};
 use keptone_model::part::{NoteShift, Part};
-use keptone_model::settings::{self, Settings, Value};
+use keptone_model::settings::{self, Value};
 use keptone_model::voice::{Curve, Value as Parameter, Wave};
 
 /// The host's rate.
@@ -48,7 +48,7 @@ fn key(number: u8) -> Key {
 
 /// An engine whose positions are there at once, for some changes of its settings.
 fn prepared(changes: &[(&str, Value)], parts: &[Part]) -> Engine {
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     for &(name, value) in [("control.glide_s", Value::Number(0.0))].iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),

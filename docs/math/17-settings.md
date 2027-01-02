@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 This file is part of Keptone. The SPDX lines name its copyright
@@ -31,6 +31,7 @@ Every setting is stored in the plugin's state. Two of them, `output.gain` and `t
 | `graph.algorithm_scope` | patch | patch / voice | 8.3 |
 | `graph.operators` | 6 | ≥ 1 | 8.4 |
 | `feedback.tau_s` | 1.5/49096 | > 0 | 9.5 |
+| `engine.quantum_s` | 0.0008 | > 0 | 11.1 |
 | `output.kernel_s` | 0.005 | > 0 | 11.1 |
 | `voice.max_panels` | 1048576 | ≥ 1 | 11.2 |
 | `voice.count` | 16 | ≥ 1 | 13.1 |

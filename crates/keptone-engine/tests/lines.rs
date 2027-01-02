@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -23,7 +23,7 @@ use core::f64::consts::TAU;
 
 use common::roundings::{KERNEL, turns};
 use common::scenario::{settings_of, value};
-use common::{Random, scales};
+use common::{Random, by_sample, scales};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_engine::lfo::{frequency, stages};
@@ -672,7 +672,7 @@ fn a_silent_voice_s_glide_goes_on_at_its_new_time() {
             (2000, VALUES),
         ];
         let [expected, given, still] = [(1 << 20, true), (1, true), (1, false)].map(|(panels, moves)| {
-            let mut settings = Settings::new();
+            let mut settings = by_sample();
             let number = settings::number_of("voice.max_panels").expect("a setting");
             assert!(settings.set(number, Value::Integer(panels)));
             if panels == 1 {
@@ -702,7 +702,7 @@ fn a_silent_voice_s_glide_goes_on_at_its_new_time() {
 fn a_speed_far_beyond_its_scale_leaves_a_voice_silent_on_its_way() {
     // Each whole step that it passes ends a stretch, where the LFO is found by all those that it has passed in
     // the quantum, which count against the voice's panels (MATH §11.2): some 5000 in each here.
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     for (name, value) in [
         ("control.glide_s", Value::Number(0.02)),
         ("voice.max_panels", Value::Integer(10_000)),
@@ -773,7 +773,7 @@ fn a_switch_alone_takes_an_output_along_its_line() {
 
 /// An engine's settings but for the seconds of the lines and of the glides.
 fn seconds(lines: f64, glides: f64) -> Settings {
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     for (name, seconds) in [("control.glide_s", lines), ("param.level_glide_s", glides)] {
         let number = settings::number_of(name).expect("a setting");
         assert!(settings.set(number, Value::Number(seconds)), "{name}");

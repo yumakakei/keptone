@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -15,6 +15,7 @@
 
 use core::fmt;
 
+use keptone_math::MinMax;
 use keptone_model::settings::{self, Settings, Value};
 
 use crate::binary64::count_f64;
@@ -339,27 +340,23 @@ pub struct Configuration {
 /// 72/π (MATH §12.9).
 const NO_BAND: f64 = 72.0 * core::f64::consts::FRAC_1_PI;
 
-/// The least rate at which the engine counts time where the host's is no lower.
-const LEAST_RATE: f64 = 40_000.0;
-
 /// Half the length of the output's kernel in host samples (MATH §11.1), [`Configuration::kernel_half`]'s.
 fn kernel_half(kernel_s: f64, host_rate: f64) -> f64 {
     let half = kernel_s * host_rate;
     if half > NO_BAND { half } else { 2.0 * NO_BAND }
 }
 
-/// How many of a host's samples one of the engine's holds: the largest power of 2 that leaves it [`LEAST_RATE`] and by
-/// which a quantum is no longer than half the output's kernel, so that this alone says how much memory an output takes;
-/// or 1.
-fn division(host_rate: f64, kernel_half: f64) -> u64 {
+/// How many of a host's samples one of the engine's holds: the largest power of 2 by which a quantum lasts no longer than
+/// `engine.quantum_s` and is no longer than half the output's kernel, so that this alone says how much memory an output
+/// takes; or 1.
+fn division(host_rate: f64, quantum_s: f64, kernel_half: f64) -> u64 {
     // No memory holds a kernel as long as a quantum of more.
     let powers = (0..57).map(|power| 1 << power);
-    let longest = kernel_half / Quantum::END;
-    let fits = |division: &u64| {
-        let division = count_f64(*division);
-        host_rate / division >= LEAST_RATE && division <= longest
-    };
-    powers.take_while(fits).last().unwrap_or(1)
+    let longest = (quantum_s * host_rate).at_most(kernel_half) / Quantum::END;
+    powers
+        .take_while(|&division| count_f64(division) <= longest)
+        .last()
+        .unwrap_or(1)
 }
 
 impl Configuration {
@@ -393,7 +390,8 @@ impl Configuration {
             return Err(refusal);
         }
         let kernel_s = number(settings, "output.kernel_s", 0.005);
-        let division = division(host_rate, kernel_half(kernel_s, host_rate));
+        let quantum_s = number(settings, "engine.quantum_s", 0.000_8);
+        let division = division(host_rate, quantum_s, kernel_half(kernel_s, host_rate));
         let sample_rate = host_rate / count_f64(division);
         Ok(Self {
             sample_rate,

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -23,7 +23,7 @@ use core::cell::RefCell;
 use core::f64::consts::LOG10_2;
 
 use common::roundings::STEPS;
-use common::{levels_near, near, on_circle};
+use common::{by_sample, levels_near, near, on_circle};
 use keptone_engine::compile::CompiledPatch;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::control::{Limited, amplitude_sensitivity, kept, lowering, modulation};
@@ -61,7 +61,7 @@ const CLOCK: Clock = Clock {
 
 /// Settings at their defaults but for positions that are there at once, and for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     let plain = [("control.glide_s", Value::Number(0.0))];
     for &(name, value) in plain.iter().chain(changes) {
         assert!(

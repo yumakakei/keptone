@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -24,14 +24,14 @@ mod common;
 use common::beside::Beside;
 use common::roundings::{assert_renders, between_renders, differ};
 use common::scenario::settings_of;
-use common::{Drawn, Random, drawn, says_the_same, scales, state};
+use common::{Drawn, Random, by_sample, drawn, says_the_same, scales, state};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, To};
 use keptone_math::MinMax;
 use keptone_model::function::Polyphony;
 use keptone_model::part::Part;
-use keptone_model::settings::{self, Settings, Value};
+use keptone_model::settings::{self, Value};
 use keptone_model::voice::{Algorithm, Value as Parameter, Voice as VoiceData, Wave};
 
 /// The host rate of the tests that draw none.
@@ -363,7 +363,7 @@ fn out_of_silences() -> (Vec<(u64, Kind)>, Vec<u64>, u64) {
 /// plays note after note, in settings changed so, with the compiled parts that its input
 /// brings in ([`brought`]).
 fn runner(changes: &[(&str, Value)]) -> (Engine, Vec<CompiledPart>) {
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     for &(name, value) in [("voice.count", Value::Integer(2))].iter().chain(changes) {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
@@ -486,7 +486,7 @@ fn an_engine_that_has_fallen_quiet_stays_so_until_a_note_comes() {
         operator.on = false;
     }
     part.patch.voice.operators[0].on = true;
-    let mut engine = Engine::new(&Settings::new(), RATE, core::slice::from_ref(&part)).expect("an engine");
+    let mut engine = Engine::new(&by_sample(), RATE, core::slice::from_ref(&part)).expect("an engine");
     let rings = 3 * engine.latency();
     let mut from = 0;
     for length in 1..60 {
@@ -526,7 +526,7 @@ fn an_engine_is_not_quiet_while_a_number_is_on_its_way() {
     later.patch.voice.lfo.delay = value(80.0);
     let mut louder = part.clone();
     louder.patch.voice.operators[1].output_level = value(70.0);
-    let mut engine = Engine::new(&Settings::new(), RATE, core::slice::from_ref(&part)).expect("an engine");
+    let mut engine = Engine::new(&by_sample(), RATE, core::slice::from_ref(&part)).expect("an engine");
     let mut patches = [&faster, &later, &louder].map(|part| CompiledPart::new(part, engine.configuration()));
     let choke = Kind::Choke {
         notes: Notes::on(0, key(60)),
@@ -603,7 +603,7 @@ fn an_engine_is_not_quiet_while_a_number_is_on_its_way() {
         assert!(other.quiet(), "{lengths:?}");
     }
     // The gain's own line begins where a note sounds, and outlasts it.
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     let glide = settings::number_of("param.level_glide_s").expect("a setting");
     assert!(settings.set(glide, Value::Number(0.1)));
     let mut engine = Engine::new(&settings, RATE, core::slice::from_ref(&part)).expect("an engine");
@@ -683,7 +683,7 @@ fn a_patch_reaches_the_voices_that_do_not_sound() {
         voice.operators[2].on = third;
         part
     };
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     let count = settings::number_of("voice.count").expect("a setting");
     assert!(settings.set(count, Value::Integer(1)));
     let notes = [
@@ -860,7 +860,7 @@ fn a_reset_engine_s_state_is_that_of_one_just_prepared() {
         operator.output_level = value(99.0);
         operator.coarse = value(8.0);
     }
-    let engine = Engine::new(&Settings::new(), RATE, core::slice::from_ref(&part)).expect("an engine");
+    let engine = Engine::new(&by_sample(), RATE, core::slice::from_ref(&part)).expect("an engine");
     let notes = [(0, on(0, 76)), (1608, on(0, 60))];
     assert_state_resets(&engine, (&notes, &[]), 1610, "within a quantum");
     // Numbers on their way back to what they were: a part's own, the two tunes.

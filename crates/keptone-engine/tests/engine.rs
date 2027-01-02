@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -23,7 +23,7 @@
 
 mod common;
 
-use common::{Host, on_circle};
+use common::{Host, by_sample, on_circle};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::configuration::{Configuration, Refusal};
 use keptone_engine::control::{self, Limited, Source};
@@ -58,7 +58,7 @@ const CLOCK: Clock = Clock {
 
 /// Settings at their defaults but for some changes.
 fn settings(changes: &[(&str, Value)]) -> Settings {
-    let mut settings = Settings::new();
+    let mut settings = by_sample();
     for &(name, value) in changes {
         assert!(
             settings.set(settings::number_of(name).expect("a setting"), value),
@@ -1039,7 +1039,7 @@ fn the_output_has_a_band_at_every_rate_and_by_every_setting() {
         );
     }
     for rate in [1000.0, 1234.57, 4000.0] {
-        let mut engine = Engine::new(&Settings::new(), rate, &[Part::initial(true)]).expect("an engine");
+        let mut engine = Engine::new(&by_sample(), rate, &[Part::initial(true)]).expect("an engine");
         let on = Event::at(
             0,
             Kind::NoteOn {

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -46,12 +46,12 @@ fn every_parameter_has_a_place_and_an_identifier() {
     }
     // The settings' that a host sees are two, by the numbers that never change, and the system
     // set-up's one; a part beyond those that there are has none.
-    let bits = [0, 22, 0x5000_0000].map(|bits| ParameterId::from_bits(bits).expect("an identifier"));
+    let bits = [0, 23, 0x5000_0000].map(|bits| ParameterId::from_bits(bits).expect("an identifier"));
     assert_eq!(
         bits.map(|id| Parameter::of(id, PARTS)),
         [Parameter::A4, Parameter::Gain, Parameter::MasterTune].map(Some)
     );
-    for bits in [1, 21, 0x5000_0001, 0x1000_3000, 0x4000_300a, 0x1000_0091] {
+    for bits in [1, 22, 0x5000_0001, 0x1000_3000, 0x4000_300a, 0x1000_0091] {
         let id = ParameterId::from_bits(bits).expect("an identifier");
         assert_eq!(Parameter::of(id, PARTS), None, "{bits:#x}");
     }

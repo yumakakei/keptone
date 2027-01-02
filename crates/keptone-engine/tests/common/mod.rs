@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -358,6 +358,16 @@ pub enum Drawing {
     Share,
 }
 
+/// The defaults with quanta so short that one of the engine's samples is one of the host's at 48 kHz, as tests need it that
+/// look at the engine sample by sample.
+#[must_use]
+pub fn by_sample() -> Settings {
+    let mut settings = Settings::new();
+    let number = number_of("engine.quantum_s").expect("a setting");
+    assert!(settings.set(number, Value::Number(0.000_4)), "a number above 0");
+    settings
+}
+
 /// Settings drawn within their bounds, each one in three at its default: those that the engine
 /// does not compute yet at its values (DESIGN §16), and the counts small enough for a quick
 /// render.
@@ -369,6 +379,8 @@ pub fn drawn_settings(random: &mut Random) -> Settings {
             "graph.operators" => Value::Integer(6),
             "voice.count" => Value::Integer(1 + random.below(8)),
             "voice.max_panels" => Value::Integer(1 + random.below(64)),
+            // Of its own draw, so that the others are what they were.
+            "engine.quantum_s" => Value::Number([1e-9, 0.000_4, 0.000_8, 0.005][Random(random.0).index(4)]),
             _ if random.one_in(3) => continue,
             _ => match spec.kind {
                 SettingKind::Switch => Value::Switch(random.one_in(2)),
