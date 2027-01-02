@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -20,7 +20,6 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use keptone_math::lanes::Level;
 use keptone_tools::bench;
 use keptone_tools::rates;
 use keptone_tools::render::{self, Input, Options, Source};
@@ -192,7 +191,7 @@ fn timed_patch(options: &bench::Options) -> Result<(), String> {
         options.patch.rate,
         100.0 * load.mean,
         100.0 * load.heaviest,
-        Level::best().name()
+        keptone_kernels::level().name()
     );
     Ok(())
 }

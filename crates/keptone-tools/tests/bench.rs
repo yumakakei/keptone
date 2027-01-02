@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -7,10 +7,13 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! What voices of a patch cost (docs/DESIGN.md §11.8): the arguments, the notes that are held, whose every one
-//! sounds, and a time that is one. How long it is depends on the machine, and nothing here asks for that.
+//! sounds, a time that is one, and the level of instructions that it is of. How long it is depends on the machine, and
+//! nothing here asks for that.
 
 use std::ffi::OsString;
+use std::process::Command;
 
+use keptone_kernels::Level;
 use keptone_model::syx::{self, Channel};
 use keptone_model::voice::Voice;
 use keptone_tools::bench::{self, COLUMNS, Load, Options};
@@ -140,4 +143,26 @@ fn a_cell_plays_what_it_names() {
     let deep = bench::cell((1, 14.0), (99.0, 7.0), &options).expect("a load");
     assert_eq!((light.sounding, deep.sounding), (4, 4));
     assert!(deep.mean > 3.0 * light.mean, "{deep:?} beside {light:?}");
+}
+
+/// The level whose kernels are timed stands after the times: the one that the environment names, and the processor's
+/// best where it names none that this one has.
+#[test]
+fn the_level_that_is_timed_is_the_one_that_the_environment_names() {
+    let channel = Channel::new(0).expect("a channel");
+    let dump = syx::write_voice(&Voice::init(), channel, syx::Export::default()).0;
+    let input = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("bench-test-voice.syx");
+    std::fs::write(&input, dump).expect("a file");
+    let best = Level::best().name();
+    for (asked, level) in [("portable", "portable"), (best, best), ("none of these", best)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_keptone-tools"))
+            .arg("bench")
+            .arg(&input)
+            .args(["--seconds", "0.01", "--rounds", "1", "--voices", "1"])
+            .env("KEPTONE_ISA", asked)
+            .output()
+            .expect("the binary");
+        let line = String::from_utf8(output.stdout).expect("text");
+        assert!(line.trim_end().ends_with(&format!("({level})")), "{asked}: {line}");
+    }
 }

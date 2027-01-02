@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -22,6 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 keptone-engine = { path = "../keptone-engine" }
+keptone-kernels = { path = "../keptone-kernels" }
 keptone-math = { path = "../keptone-math" }
 keptone-model = { path = "../keptone-model" }
 

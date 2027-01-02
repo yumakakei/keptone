@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 このファイルは README.md の日本語版で，Keptone の一部です．SPDX の行は，著作権者とライセンスを REUSE 仕様の機械可読な形式で示しています．ライセンスは GNU Affero General Public License バージョン 3 またはそれ以降のバージョン（LICENSES/AGPL-3.0-or-later.txt）です．
@@ -39,7 +39,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - **M6a**：`keptone-vst3`．CLAP プラグインと同じように Rust で書いた VST3 プラグインです．インターフェースは手で宣言し，テストで Steinberg のヘッダーと照合しています．ホストのオートメーションは，どのようなブロックに区切られていても，ホストが描いた直線のとおりにサンプルごとに動きます．MIDI のコントローラーの値は，binary64 のままパートに届きます．音色とパフォーマンスのメモリは，ホストからはプログラムの一覧として見えます（DESIGN §7.2）．CI では，三つのシステムで，最も厳しい設定の pluginval と，そこに含まれる Steinberg のバリデーターにプラグインを検証させています．
 - **M6b**：`keptone-auv2`．macOS 用の Audio Unit です．ホストは，どのスレッドからでも呼び出すことができ，そのためにレンダリングが待たされることはありません．ホストが指定したランプを直線のまま鳴らし，MIDI 2.0 のパケットや，キーとキーの間の高さのノートも受け付けます．CI では，macOS の `auval` と pluginval に検証させています．
 
-次は **M7** です．とくに変調の深い音色で，ボイスの計算を軽くします．また，プロセッサーの命令セットの世代ごとにコードを用意し，1 つのプロセッサーで何ボイスまで鳴らせるかを表にまとめます（DESIGN §16）．スタンドアロン版は，その後で作ります．
+現在は **M7** を進めています．とくに変調の深い音色で，ボイスの計算を軽くします．測定して Rust のコードより良くなる計算には，AVX2，AVX-512，NEON のカーネルをアセンブリで用意します（DESIGN §10）．ボイスの負荷は [docs/LOAD.md](docs/LOAD.md) にまとめています．スタンドアロン版は，その後で作ります．
 
 | クレート | 実装する内容 | マイルストーン |
 | --- | --- | --- |
@@ -53,8 +53,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 | `keptone-clap` | CLAP プラグイン（ABI は手で宣言） | M5 |
 | `keptone-vst3` | VST3 プラグイン（ABI は手で宣言） | M6a |
 | `keptone-auv2` | Audio Unit（ABI は手で宣言） | M6b |
-| `keptone-cpu` | プロセッサーの機能と，使用するカーネルのレベル | M7 |
-| `keptone-kernels` | 内側のループをベクトル化したアセンブリ（アーキテクチャと命令セットのレベルごとに用意） | M7 |
+| `keptone-kernels` | 内側のループ（移植性のある Rust の形と，測定で効果を確かめたアセンブリのカーネル） | M7 |
 | `keptone-sys` | OS の関数（手で宣言） | 必要に応じて |
 | `keptone-platform` | Win32，AppKit，X11，Wayland 上のエディターのウィンドウ | M8a |
 | `keptone-render` | エディターのシーンとそのレンダラー（基準となる CPU 版，Direct3D 11，Metal，Vulkan） | M8a |

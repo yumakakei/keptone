@@ -79,6 +79,7 @@ dependencies = [
 name = "keptone-engine"
 version = "0.1.0"
 dependencies = [
+ "keptone-kernels",
  "keptone-math",
  "keptone-model",
 ]
@@ -106,6 +107,13 @@ dependencies = [
  "keptone-model",
  "keptone-rt",
  "keptone-sys",
+]
+
+[[package]]
+name = "keptone-kernels"
+version = "0.1.0"
+dependencies = [
+ "mutos-math",
 ]
 
 [[package]]

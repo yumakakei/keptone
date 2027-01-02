@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -8,13 +8,16 @@
 
 [package]
 name = "keptone-kernels"
-description = "Vector forms of Keptone's inner loops, in assembly, per architecture and level of the instruction set"
+description = "Keptone's inner loops: portable forms, and kernels in assembly per architecture and level of the instruction set"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+mutos-math = { path = "../mutos-math" }
 
 [lints]
 workspace = true

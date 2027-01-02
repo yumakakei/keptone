@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -533,7 +533,7 @@ impl Steps {
             one: Abreast::new(operators)?,
             four: Abreast::new(operators)?,
             eight: Abreast::new(operators)?,
-            level: Level::best(),
+            level: keptone_kernels::level(),
         })
     }
 

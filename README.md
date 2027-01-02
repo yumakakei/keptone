@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -42,7 +42,7 @@ Milestones M0 to M6b of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are don
 - **M6a**, `keptone-vst3`: a VST3 plugin, written in Rust as the CLAP one is, its interface declared by hand and held against Steinberg's headers in the tests. A host's automation sounds as the lines that the host draws, sample by sample and in whatever blocks they come; MIDI's controllers reach the parts in binary64; and the memories of voices and of performances are the host's lists of programs (DESIGN §7.2). The CI has pluginval at its highest strictness, and Steinberg's own validator within it, check the plugin on the three systems.
 - **M6b**, `keptone-auv2`: an Audio Unit for macOS. A host may call it from any thread, and no render waits for that; it plays a host's ramps as the lines that they are, MIDI 2.0's packets, and notes that lie between the keys. The CI has macOS's `auval` and pluginval check it.
 
-**M7** comes next: less work for each voice, above all where the modulation is deep; code for each level of a processor's instructions; and a table of how many voices a processor plays (DESIGN §16). A standalone program comes later.
+**M7** is under way: less work for each voice, above all where the modulation is deep; kernels in assembly for AVX2, AVX-512 and NEON, wherever one is measured to gain over plain Rust (DESIGN §10); and a report of what voices cost a processor ([docs/LOAD.md](docs/LOAD.md)). A standalone program comes later.
 
 | Crate | What it is to hold | Milestone |
 | --- | --- | --- |
@@ -56,8 +56,7 @@ Milestones M0 to M6b of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are don
 | `keptone-clap` | The CLAP plugin, its ABI declared by hand | M5 |
 | `keptone-vst3` | The VST3 plugin, its ABI declared by hand | M6a |
 | `keptone-auv2` | The Audio Unit, its ABI declared by hand | M6b |
-| `keptone-cpu` | The processor's features, and the level of the kernels in effect | M7 |
-| `keptone-kernels` | Vector forms of the inner loops, in assembly, per architecture and level | M7 |
+| `keptone-kernels` | The inner loops, each in a portable form and, where it gains by them, as kernels in assembly | M7 |
 | `keptone-sys` | The operating systems' functions, declared by hand | as needed |
 | `keptone-platform` | The editor's window on Win32, AppKit, X11 and Wayland | M8a |
 | `keptone-render` | The editor's scene, and its renderers: CPU (the reference), Direct3D 11, Metal, Vulkan | M8a |
