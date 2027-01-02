@@ -23,7 +23,8 @@
 //! Which of them run is a matter of the processor's level of instructions, [`level`], a
 //! value of mutos-math's that whoever prepares an engine asks for once and hands on.
 //!
-//! [`operator`] has an operator at a panel's nodes, and [`grid`] the output's grid.
+//! [`operator`] has an operator at a panel's nodes, [`terms`] the power series of a loop's operators, and [`grid`] the
+//! output's grid.
 #![deny(unsafe_code)]
 
 #[expect(unsafe_code, reason = "kernels in assembly and their calls")]
@@ -31,6 +32,7 @@ mod arch;
 pub mod grid;
 mod numbers;
 pub mod operator;
+pub mod terms;
 mod turns;
 
 pub use mutos_math::level::Level;

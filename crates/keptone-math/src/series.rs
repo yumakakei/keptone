@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -18,7 +18,7 @@ use crate::panel::Eight;
 use crate::{MinMax, exp2, exp2m1, log2, sin_cos2pi};
 
 /// The highest power that a series keeps.
-pub const ORDER: usize = 24;
+pub use keptone_kernels::terms::ORDER;
 
 /// A share of a series' size below which its last terms are left to its bound, 2⁻⁶⁴.
 const LEAST: f64 = f64::from_bits((1023 - 64) << 52);

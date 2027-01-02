@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use keptone_kernels::grid::{self, Cell, Laid};
 use keptone_kernels::operator::{self, Operator};
+use keptone_kernels::terms::{ORDER, Waves};
 use keptone_kernels::{Eight, Level};
 use keptone_math::MinMax;
 use keptone_math::panel::{COUNT, RULES};
@@ -32,7 +33,7 @@ struct Loop {
 }
 
 /// The loops, in the order of docs/DESIGN.md §10.4.
-const LOOPS: [Loop; 3] = [
+const LOOPS: [Loop; 6] = [
     Loop {
         name: "An operator at 128 nodes",
         call: |level| operator(level, 128, &[]),
@@ -40,6 +41,18 @@ const LOOPS: [Loop; 3] = [
     Loop {
         name: "An operator at 32 nodes, its pitch on the move",
         call: |level| operator(level, 32, &[0.01, 0.02, -0.003, 0.000_4]),
+    },
+    Loop {
+        name: "The terms of a loop's operator, of eight flows",
+        call: terms::<8>,
+    },
+    Loop {
+        name: "The same of four",
+        call: terms::<4>,
+    },
+    Loop {
+        name: "The same of one",
+        call: terms::<1>,
     },
     Loop {
         name: "128 nodes into 15 cells of the grid",
@@ -129,6 +142,36 @@ fn operator(level: Level, nodes: u8, bend: &'static [f64]) -> Call {
         operator::outputs(level, &operator, black_box(&mut out));
     };
     (f64::from(nodes), Box::new(call))
+}
+
+/// [`Waves::go_on`]: the 24 terms after the constants of two operators of which each turns the other's phase.
+fn terms<const W: usize>(level: Level) -> Call {
+    let mut numbers = Numbers(3);
+    let waves = || {
+        let mut waves = Waves::<W>::NONE;
+        waves.gain.rows[0] = [0.9; W];
+        waves
+    };
+    let (mut one, mut other) = (waves(), waves());
+    let mut turn = 0;
+    let starts: Vec<[f64; W]> = (0..32).map(|_| core::array::from_fn(|_| numbers.next())).collect();
+    let call = move || {
+        turn = (turn + 1) % starts.len();
+        let cosines = starts[turn].map(|sine| (1.0 - sine * sine).sqrt());
+        one.start(&starts[turn], &cosines);
+        other.start(&cosines, &starts[turn]);
+        for n in 1..=ORDER {
+            let phases = other.output()[n - 1].map(|heard| 0.05 * heard);
+            one.go_on(level, n, &phases);
+            let phases = one.output()[n].map(|heard| 0.05 * heard);
+            other.go_on(level, n, &phases);
+        }
+        black_box(&mut other);
+    };
+    (
+        2.0 * 24.0 * f64::from(u8::try_from(W).unwrap_or(u8::MAX)),
+        Box::new(call),
+    )
 }
 
 /// [`grid::into_cells`]: the longest rule over 3.8 samples, as where the modulation is deep, at other places each time.

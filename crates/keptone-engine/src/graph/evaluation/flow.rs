@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -41,17 +41,6 @@ pub(super) const STEPS: usize = 64;
 /// How small a step leaves the last two terms of each output, of the operator's largest gain over
 /// the stretch: 2⁻⁵⁶.
 const GOAL: f64 = f64::from_bits((1023 - 56) << 52);
-
-/// 1/n for n from 1 to 24, and 0 for 0.
-const INVERSES: Terms = {
-    let mut inverses = [0.0; ORDER + 1];
-    let mut n = 1;
-    while n <= ORDER {
-        inverses[n] = 1.0 / WHOLE[n];
-        n += 1;
-    }
-    inverses
-};
 
 /// n for n from 0 to 24.
 const WHOLE: Terms = {

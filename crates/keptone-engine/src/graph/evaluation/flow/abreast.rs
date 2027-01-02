@@ -16,24 +16,19 @@
 
 use core::f64::consts::TAU;
 
+use keptone_kernels::terms::{INVERSES, Rows, Side, Terms as Local, Waves};
 use keptone_math::lanes::{self, Level};
 use keptone_math::room::filled;
 use keptone_math::series::{ORDER, Series};
 use keptone_math::{MinMax, sin_cos2pi};
 
 use super::super::panels::Turns;
-use super::{Ahead, INVERSES, Link, Terms, WHOLE, Waiting};
+use super::{Ahead, Link, Terms, Waiting};
 use crate::binary64::finite;
 use crate::feedback::{self, Fed};
 
 /// How many flows go on side by side at the most.
 pub const SIDE: usize = 8;
-
-/// A number of each flow.
-type Side<const W: usize> = [f64; W];
-
-/// The terms of a power series of each flow, from the constants up.
-type Rows<const W: usize> = [Side<W>; ORDER + 1];
 
 /// ab + c.
 #[inline]
@@ -53,93 +48,26 @@ fn times<const W: usize>(a: &Side<W>, b: &Side<W>) -> Side<W> {
     core::array::from_fn(|i| a[i] * b[i])
 }
 
-/// A number times each.
-#[inline]
-fn scaled<const W: usize>(a: &Side<W>, by: f64) -> Side<W> {
-    a.map(|a| by * a)
-}
-
-/// The terms before the n-th, but for the first and for the middle one of an odd number of them: those
-/// below the middle and those above it.
-#[inline]
-fn halves<const W: usize>(terms: &Rows<W>, n: usize) -> (&[Side<W>], &[Side<W>]) {
-    let half = n.saturating_sub(1) / 2;
-    (&terms[1..=half], &terms[n - half..n])
-}
-
-/// Σ aⱼcₙ₋ⱼ and Σ aⱼsₙ₋ⱼ for j from 1 to n − 1, each in two sums side by side from the middle outwards, so
-/// that the products that take the (n − 1)-th terms come last and what lies before them is there when
-/// these are.
-#[inline]
-fn folded<const W: usize>(a: &Rows<W>, [cosines, sines]: [&Rows<W>; 2], n: usize) -> [Side<W>; 2] {
-    let middle = |wave: &Rows<W>| {
-        if n > 0 && n.is_multiple_of(2) {
-            times(&a[n / 2], &wave[n / 2])
-        } else {
-            [0.0; W]
-        }
-    };
-    let (mut c0, mut s0, mut c1, mut s1) = (middle(cosines), middle(sines), [0.0; W], [0.0; W]);
-    let [(low, high), cosines, sines] = [a, cosines, sines].map(|terms| halves(terms, n));
-    let lows = low.iter().zip(cosines.0).zip(sines.0).rev();
-    let highs = high.iter().zip(cosines.1).zip(sines.1);
-    for (((a, c), s), ((b, d), t)) in lows.zip(highs) {
-        c0 = fused(a, d, &c0);
-        c1 = fused(b, c, &c1);
-        s0 = fused(a, t, &s0);
-        s1 = fused(b, s, &s1);
+/// Takes the terms of a stretch's series about a place s of it in each flow, a unit of time a share of
+/// the stretch's half length.
+fn set<const W: usize>(local: &mut Local<W>, series: [&Series; W], s: &Side<W>, share: &Side<W>) {
+    let terms = series.map(Series::terms);
+    let count = terms.iter().fold(1, |most, terms| most.max(terms.len()));
+    // Beside the terms that a series has, and those of the last time, there are to be 0s.
+    let last = core::mem::replace(&mut local.count, count).max(count);
+    for (k, row) in local.rows[..last].iter_mut().enumerate() {
+        *row = terms.map(|terms| terms.get(k).copied().unwrap_or(0.0));
     }
-    [added(&c0, &c1), added(&s0, &s1)]
-}
-
-/// A function of each flow's about its instant, in its unit of time.
-#[derive(Debug, Clone, Copy)]
-#[repr(C, align(64))]
-pub(super) struct Local<const W: usize> {
-    /// The terms.
-    pub(super) terms: Rows<W>,
-    /// How many there are from the constants on, 1 at least: in every flow those after them are 0.
-    count: usize,
-}
-
-impl<const W: usize> Local<W> {
-    /// 0.
-    const NONE: Self = Self {
-        terms: [[0.0; W]; ORDER + 1],
-        count: 1,
-    };
-
-    /// Takes those of a stretch's series about a place s of it in each flow, a unit of time a share of
-    /// the stretch's half length.
-    pub(super) fn set(&mut self, series: [&Series; W], s: &Side<W>, share: &Side<W>) {
-        let terms = series.map(Series::terms);
-        let count = terms.iter().fold(1, |most, terms| most.max(terms.len()));
-        // Beside the terms that a series has, and those of the last time, there are to be 0s.
-        let last = core::mem::replace(&mut self.count, count).max(count);
-        for (k, row) in self.terms[..last].iter_mut().enumerate() {
-            *row = terms.map(|terms| terms.get(k).copied().unwrap_or(0.0));
-        }
-        let terms = &mut self.terms;
-        for first in 0..count - 1 {
-            for k in (first..count - 1).rev() {
-                terms[k] = fused(&terms[k + 1], s, &terms[k]);
-            }
-        }
-        let mut power = *share;
-        for row in &mut terms[1..count] {
-            *row = times(row, &power);
-            power = times(&power, share);
+    let terms = &mut local.rows;
+    for first in 0..count - 1 {
+        for k in (first..count - 1).rev() {
+            terms[k] = fused(&terms[k + 1], s, &terms[k]);
         }
     }
-
-    /// The n-th terms of its product with a function of others, but for what its constant terms give.
-    #[inline]
-    fn beside(&self, n: usize, others: &Rows<W>) -> Side<W> {
-        let mut sum = [0.0; W];
-        for j in (1..self.count.min(n + 1)).rev() {
-            sum = fused(&self.terms[j], &others[n - j], &sum);
-        }
-        sum
+    let mut power = *share;
+    for row in &mut terms[1..count] {
+        *row = times(row, &power);
+        power = times(&power, share);
     }
 }
 
@@ -149,21 +77,8 @@ impl<const W: usize> Local<W> {
 pub(super) struct Working<const W: usize> {
     /// The terms of its phase but for what it hears within its loop.
     pub(super) turns: Local<W>,
-    /// Its gain's.
-    pub(super) gain: Local<W>,
-    /// 2πn times the n-th term of its whole phase.
-    slopes: Rows<W>,
-    /// Its cosine's terms and its sine's.
-    waves: [Rows<W>; 2],
-    /// Its output's.
-    pub(super) output: Rows<W>,
-    /// What a term of its whole phase gives the same term of its output, 2πg times the cosine's
-    /// constant term.
-    slope: Side<W>,
-    /// What the terms before the n-th give the n-th ones of its two waves.
-    beside: [Side<W>; 2],
-    /// What they give its output's.
-    rest: Side<W>,
+    /// Its gain's, and those of its waves and of its output.
+    pub(super) waves: Waves<W>,
     /// How much its output grows with the phase of the operator that its loop enters.
     through: Side<W>,
     /// Its output where each flow's step ends.
@@ -173,49 +88,21 @@ pub(super) struct Working<const W: usize> {
 impl<const W: usize> Working<W> {
     pub(super) const NONE: Self = Self {
         turns: Local::NONE,
-        gain: Local::NONE,
-        slopes: [[0.0; W]; ORDER + 1],
-        waves: [[[0.0; W]; ORDER + 1]; 2],
-        output: [[0.0; W]; ORDER + 1],
-        slope: [0.0; W],
-        beside: [[0.0; W]; 2],
-        rest: [0.0; W],
+        waves: Waves::NONE,
         through: [0.0; W],
         end: [0.0; W],
     };
 
     /// The constant terms, from the phases.
     pub(super) fn start(&mut self, turns: &Side<W>, level: Level) {
-        let [cosines, sines] = &mut self.waves;
-        lanes::sin_cos2pi(level, turns, &mut sines[0], &mut cosines[0]);
-        let gain = &self.gain.terms[0];
-        self.output[0] = times(gain, &sines[0]).map(finite);
-        self.slope = scaled(&times(gain, &cosines[0]), TAU);
-    }
-
-    /// Readies the n-th terms, n from 1 on, by what those before them give.
-    #[inline]
-    pub(super) fn ready(&mut self, n: usize) {
-        let [cosines, sines] = &self.waves;
-        let [cosine, sine] = folded(&self.slopes, [cosines, sines], n);
-        self.beside = [scaled(&sine, -INVERSES[n]), scaled(&cosine, INVERSES[n])];
-        self.rest = fused(&self.gain.terms[0], &self.beside[1], &self.gain.beside(n, sines));
-    }
-
-    /// The n-th terms, from the phases'.
-    #[inline]
-    pub(super) fn go_on(&mut self, n: usize, turns: &Side<W>) {
-        let angle = scaled(turns, TAU);
-        self.output[n] = fused(&self.slope, turns, &self.rest);
-        self.slopes[n] = scaled(&angle, WHOLE[n]);
-        let [cosines, sines] = &mut self.waves;
-        cosines[n] = fused(&sines[0].map(|sine| -sine), &angle, &self.beside[0]);
-        sines[n] = fused(&cosines[0], &angle, &self.beside[1]);
+        let [mut sines, mut cosines] = [[0.0; W]; 2];
+        lanes::sin_cos2pi(level, turns, &mut sines, &mut cosines);
+        self.waves.start(&sines, &cosines);
     }
 
     /// The output's terms of one flow.
     fn of(&self, flow: usize) -> Terms {
-        core::array::from_fn(|n| self.output[n][flow])
+        self.waves.output().each_ref().map(|row| row[flow])
     }
 }
 
@@ -286,7 +173,7 @@ impl<const W: usize> Abreast<W> {
         let shares = steps.map(|step| step.map_or(0.0, |step| step.share));
         for link in &first.flow.links {
             let working = &mut self.working[link.operator];
-            working.end = at(&working.output, &shares);
+            working.end = at(working.waves.output(), &shares);
         }
         for (to, _) in first.flow.rounds.iter().filter_map(|round| round.ends) {
             let returned = &mut self.returned[to];
@@ -314,7 +201,10 @@ impl<const W: usize> Abreast<W> {
         let (mut sizes, mut held) = ([[0.0_f64; W]; 2], [0.0; W]);
         for link in &given[0].flow.links {
             let goals = given.map(|lane| lane.flow.goals[link.operator]);
-            for (sizes, terms) in sizes.iter_mut().zip(&self.working[link.operator].output[ORDER - 1..]) {
+            for (sizes, terms) in sizes
+                .iter_mut()
+                .zip(&self.working[link.operator].waves.output()[ORDER - 1..])
+            {
                 for (((size, held), term), goal) in sizes.iter_mut().zip(&mut held).zip(terms).zip(&goals) {
                     *held += 0.0 * term;
                     if *goal > 0.0 {
@@ -347,16 +237,16 @@ impl<const W: usize> Abreast<W> {
                 let k = link.operator;
                 let signals = lanes.map(|lane| &lane.stretch.signals[k]);
                 let working = &mut self.working[k];
-                working.gain.set(signals.map(|signal| &signal.gain), &s, &share);
+                set(&mut working.waves.gain, signals.map(|signal| &signal.gain), &s, &share);
                 let turns = &mut working.turns;
-                turns.set(signals.map(|signal| &signal.turns.bend), &s, &share);
+                set(turns, signals.map(|signal| &signal.turns.bend), &s, &share);
                 let own = Turns::abreast(signals.map(|signal| &signal.turns), &starts);
-                turns.terms[0] = added(&turns.terms[0], &own);
-                turns.terms[1] = fused(&signals.map(|signal| signal.turns.speed.0), &units, &turns.terms[1]);
+                turns.rows[0] = added(&turns.rows[0], &own);
+                turns.rows[1] = fused(&signals.map(|signal| signal.turns.speed.0), &units, &turns.rows[1]);
                 turns.count = turns.count.max(2);
                 for &from in link.outside.of(&flow.heard) {
                     if let Ok([own, heard]) = self.working.get_disjoint_mut([k, from]) {
-                        for (turns, heard) in own.turns.terms.iter_mut().zip(&heard.output) {
+                        for (turns, heard) in own.turns.rows.iter_mut().zip(heard.waves.output()) {
                             *turns = added(turns, heard);
                         }
                         own.turns.count = ORDER + 1;
@@ -365,8 +255,8 @@ impl<const W: usize> Abreast<W> {
             }
             if let Some((to, from)) = round.ends {
                 let feedings = lanes.map(|lane| &lane.stretch.feedings[to]);
-                self.fed[0].set(feedings.map(|feeding| &feeding.at_once), &s, &share);
-                self.fed[1].set(feedings.map(|feeding| &feeding.lagged), &s, &share);
+                set(&mut self.fed[0], feedings.map(|feeding| &feeding.at_once), &s, &share);
+                set(&mut self.fed[1], feedings.map(|feeding| &feeding.lagged), &s, &share);
                 let ring = Ring {
                     links,
                     heard: &flow.heard,
@@ -377,12 +267,10 @@ impl<const W: usize> Abreast<W> {
             } else {
                 for link in links {
                     let working = &mut self.working[link.operator];
-                    let turns = working.turns.terms[0];
+                    let turns = working.turns.rows[0];
                     working.start(&turns, level);
                     for n in 1..=ORDER {
-                        working.ready(n);
-                        let turns = working.turns.terms[n];
-                        working.go_on(n, &turns);
+                        working.waves.go_on(level, n, &working.turns.rows[n]);
                     }
                 }
             }
@@ -395,7 +283,7 @@ impl<const W: usize> Abreast<W> {
     fn go_round(&mut self, ring: Ring<'_>, lanes: &[&Waiting<'_>; W], level: Level) {
         let Ring { to, from, .. } = ring;
         let rate = lanes.map(|lane| lane.flow.unit / lane.stretch.lag);
-        let [first, late] = [self.fed[0].terms[0], self.fed[1].terms[0]];
+        let [first, late] = [self.fed[0].rows[0], self.fed[1].rows[0]];
         let lagged = lanes.map(|lane| lane.flow.lagged[to]);
         self.returned[to].terms[0] = lagged;
         let mut back = times(&late, &lagged);
@@ -418,30 +306,37 @@ impl<const W: usize> Abreast<W> {
         }
         let slope = if at_once { self.slope(ring) } else { [0.0; W] };
         let over: Side<W> = core::array::from_fn(|i| 1.0 / (1.0 - slope[i] * first[i]));
-        let mut given = self.working[from].output[0];
+        let mut given = self.working[from].waves.output()[0];
         for n in 1..=ORDER {
             let returned = &mut self.returned[to].terms;
             returned[n] = core::array::from_fn(|i| (given[i] - returned[n - 1][i]) * (INVERSES[n] * rate[i]));
             let mut back = fused(&late, &returned[n], &self.fed[1].beside(n, returned));
             if at_once {
-                back = added(&back, &self.fed[0].beside(n, &self.working[from].output));
+                back = added(&back, &self.fed[0].beside(n, self.working[from].waves.output()));
             }
             for link in ring.links {
                 let turns = self.entering(ring, link, n, &back);
-                let working = &mut self.working[link.operator];
-                working.ready(n);
-                working.go_on(n, &turns);
+                self.working[link.operator].waves.go_on(level, n, &turns);
             }
-            given = self.working[from].output[n];
+            given = self.working[from].waves.output()[n];
             if at_once {
                 // Without its own n-th term first, and then with what that makes.
                 given = times(&given, &over);
-                back = fused(&first, &given, &back);
-                for link in ring.links {
-                    let turns = self.entering(ring, link, n, &back);
-                    self.working[link.operator].go_on(n, &turns);
-                }
+                self.add(ring, n, &times(&first, &given));
             }
+        }
+    }
+
+    /// Adds to the n-th terms of a loop's operators what so much more that comes back to the one that the loop enters gives
+    /// them.
+    fn add(&mut self, ring: Ring<'_>, n: usize, back: &Side<W>) {
+        for link in ring.links {
+            let mut entered = if link.operator == ring.to { *back } else { [0.0; W] };
+            for &from in link.within.of(ring.heard) {
+                entered = added(&entered, &self.working[from].through);
+            }
+            let working = &mut self.working[link.operator];
+            working.through = working.waves.add(n, &entered);
         }
     }
 
@@ -449,9 +344,9 @@ impl<const W: usize> Abreast<W> {
     /// that the loop enters.
     #[inline]
     fn entering(&self, ring: Ring<'_>, link: &Link, n: usize, back: &Side<W>) -> Side<W> {
-        let mut turns = self.working[link.operator].turns.terms[n];
+        let mut turns = self.working[link.operator].turns.rows[n];
         for &from in link.within.of(ring.heard) {
-            turns = added(&turns, &self.working[from].output[n]);
+            turns = added(&turns, &self.working[from].waves.output()[n]);
         }
         if link.operator == ring.to {
             turns = added(&turns, back);
@@ -468,7 +363,7 @@ impl<const W: usize> Abreast<W> {
                 entered = added(&entered, &self.working[from].through);
             }
             let working = &mut self.working[link.operator];
-            working.through = times(&working.slope, &entered).map(finite);
+            working.through = times(working.waves.slope(), &entered).map(finite);
         }
         self.working[ring.from].through
     }
@@ -476,13 +371,13 @@ impl<const W: usize> Abreast<W> {
     /// The output of a flow's loop at the instant, of which so many turns a unit come back at once
     /// beside those that come back late, looked for from a value of it (MATH §9.6).
     fn solve(&mut self, ring: Ring<'_>, flow: usize, (first, late): (f64, f64), start: f64) -> f64 {
-        let bound = self.working[ring.from].gain.terms[0][flow].abs();
-        let own = self.working[ring.to].turns.terms[0][flow] + late;
+        let bound = self.working[ring.from].waves.gain.rows[0][flow].abs();
+        let own = self.working[ring.to].turns.rows[0][flow] + late;
         feedback::fixed_point(start.clamp(-bound, bound), bound, first, |given| {
             for link in ring.links {
-                let (mut turns, mut entered) = (self.working[link.operator].turns.terms[0][flow], 0.0);
+                let (mut turns, mut entered) = (self.working[link.operator].turns.rows[0][flow], 0.0);
                 for &from in link.within.of(ring.heard) {
-                    turns += self.working[from].output[0][flow];
+                    turns += self.working[from].waves.output()[0][flow];
                     entered += self.working[from].through[flow];
                 }
                 if link.operator == ring.to {
@@ -491,14 +386,14 @@ impl<const W: usize> Abreast<W> {
                 }
                 let working = &mut self.working[link.operator];
                 let (sine, cosine) = sin_cos2pi(turns);
-                let gain = working.gain.terms[0][flow];
-                working.output[0][flow] = finite(gain * sine);
+                let gain = working.waves.gain.rows[0][flow];
+                working.waves.constants()[flow] = finite(gain * sine);
                 working.through[flow] = finite(TAU * (gain * cosine) * entered);
             }
             let working = &self.working[ring.from];
             Fed {
                 turns: first.mul_add(given, own),
-                value: working.output[0][flow],
+                value: working.waves.output()[0][flow],
                 slope: finite(working.through[flow] * first),
             }
         })
@@ -571,41 +466,11 @@ mod tests {
     use keptone_math::series::{ORDER, Series};
     use keptone_math::{exp2, sin2pi};
 
-    use super::super::{Terms, WHOLE};
-    use super::{Rows, Side, Working, folded};
+    use super::super::Terms;
+    use super::{Side, Working, set};
 
     /// u = 2⁻⁵³.
     const U: f64 = f64::EPSILON / 2.0;
-
-    /// The outputs of a `SplitMix64` generator as numbers of [−1, 1).
-    struct Random(u64);
-
-    impl Random {
-        fn number(&mut self) -> f64 {
-            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            f64::from(u32::try_from((z ^ (z >> 31)) >> 33).expect("31 bits")) / f64::from(1 << 30) - 1.0
-        }
-    }
-
-    #[test]
-    fn a_folded_sum_has_every_product_once() {
-        let mut random = Random(1);
-        for n in 0..=ORDER {
-            let mut rows = || -> Rows<4> { core::array::from_fn(|_| core::array::from_fn(|_| random.number())) };
-            let (a, waves) = (rows(), [rows(), rows()]);
-            let given = folded(&a, [&waves[0], &waves[1]], n);
-            for (given, wave) in given.iter().zip(&waves) {
-                for i in 0..4 {
-                    let products = (1..n).map(|j| a[j][i] * wave[n - j][i]);
-                    let (sum, sizes) = products.fold((0.0, 0.0), |(sum, sizes), x: f64| (sum + x, sizes + x.abs()));
-                    let error = (given[i] - sum).abs();
-                    assert!(error <= 2.0 * WHOLE[n] * U * sizes, "{n}, {i}: {} for {sum}", given[i]);
-                }
-            }
-        }
-    }
 
     /// The laws of an operator about an instant: its phase there, its frequency in turns a unit of time
     /// and how much that grows in one, and its gain's rate in octaves.
@@ -625,19 +490,17 @@ mod tests {
         let mut working = Working::NONE;
         // The gains over two units of time about the instant.
         let gains = laws.map(|(.., rate)| Series::power(1.0, rate));
-        working.gain.set(gains.each_ref(), &[0.0; W], &[1.0; W]);
+        set(&mut working.waves.gain, gains.each_ref(), &[0.0; W], &[1.0; W]);
         // Its phase as a line and what bends it.
         let turns = laws.map(|(start, speed, bend, _)| {
             let along = Series::line(0.0, 1.0);
             Series::line(start, speed).plus(&along.times(&along).scaled(0.5 * bend))
         });
-        working.turns.set(turns.each_ref(), &[0.0; W], &[1.0; W]);
-        let starts: Side<W> = working.turns.terms[0];
+        set(&mut working.turns, turns.each_ref(), &[0.0; W], &[1.0; W]);
+        let starts: Side<W> = working.turns.rows[0];
         working.start(&starts, Level::best());
         for n in 1..=ORDER {
-            working.ready(n);
-            let turns = working.turns.terms[n];
-            working.go_on(n, &turns);
+            working.waves.go_on(Level::best(), n, &working.turns.rows[n]);
         }
         core::array::from_fn(|i| working.of(i))
     }

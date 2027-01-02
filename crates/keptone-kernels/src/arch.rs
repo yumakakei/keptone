@@ -18,6 +18,7 @@ use core::mem::MaybeUninit;
 use crate::grid::{self, Cell, Laid, ROUND};
 use crate::numbers::{NUMBERS, Numbers};
 use crate::operator::{self, NEAR, Operator};
+use crate::terms::{INVERSES, ORDER, Side, TURNS, Waves};
 use crate::{Eight, Level};
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
@@ -192,6 +193,40 @@ pub fn outputs(level: Level, operator: &Operator<'_>, out: &mut [Eight]) -> bool
     // slices, which have them, of the turns that nobody adds the one vector, the terms of both series from the second to the
     // last one, and the numbers; it writes so many bytes of the outputs and works in the memory that it is given, which has
     // room for what so many nodes ask for.
+    unsafe { machine::run(kernel, &raw const given) };
+    true
+}
+
+/// What the kernels of [`Waves::go_on`] are given, by whose places they know it.
+#[repr(C)]
+struct GoOn {
+    /// The waves, of as many flows as the kernel is for, and as many of the phases' terms.
+    waves: *mut f64,
+    phases: *const f64,
+    n: usize,
+    /// 1/n and 2πn.
+    inverse: f64,
+    turns: f64,
+}
+
+/// [`Waves::go_on`] by the kernel of a level: whether there is one for so many flows and it has done it.
+#[inline]
+pub fn go_on<const W: usize>(level: Level, waves: &mut Waves<W>, n: usize, phases: &Side<W>) -> bool {
+    let Some(kernel) = machine::go_on(level.set(), W) else {
+        return false;
+    };
+    assert!((1..=ORDER).contains(&n), "a term after the constant ones");
+    let given = GoOn {
+        waves: (&raw mut *waves).cast(),
+        phases: (&raw const *phases).cast(),
+        n,
+        inverse: INVERSES[n],
+        turns: TURNS[n],
+    };
+    // SAFETY: the kernel is one of a level that this processor has, as who holds a level knows, and one for so many flows,
+    // whose waves it knows by the places of their rows. n being no more than the last term's number, it reads and writes
+    // rows of these alone, of the gain's too, whose terms it takes no further than to the n-th one, and reads so many
+    // numbers of the phases' terms.
     unsafe { machine::run(kernel, &raw const given) };
     true
 }

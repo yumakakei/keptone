@@ -10,7 +10,7 @@
 
 use mutos_math::level::Set;
 
-use super::{IntoCells, Outputs};
+use super::{GoOn, IntoCells, Outputs};
 #[path = "../x86_64/run.rs"]
 mod run;
 pub use run::run;
@@ -25,5 +25,10 @@ pub fn into_cells(_: Set) -> Option<Kernel<IntoCells>> {
 
 /// None.
 pub fn outputs(_: Set) -> Option<Kernel<Outputs>> {
+    None
+}
+
+/// None.
+pub fn go_on(_: Set, _: usize) -> Option<Kernel<GoOn>> {
     None
 }

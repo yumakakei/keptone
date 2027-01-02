@@ -17,10 +17,11 @@ mod run;
 #[cfg(test)]
 #[path = "run_checked.rs"]
 mod run;
+mod terms;
 
 use mutos_math::level::Set;
 
-use super::{IntoCells, Outputs};
+use super::{GoOn, IntoCells, Outputs};
 pub use run::run;
 
 /// A kernel, which takes a pointer to what it is given.
@@ -39,5 +40,14 @@ pub fn outputs(set: Set) -> Option<Kernel<Outputs>> {
     match set {
         Set::Portable => None,
         Set::Neon => Some(operator::neon),
+    }
+}
+
+/// That of [`crate::terms::Waves::go_on`] for so many flows.
+pub fn go_on(set: Set, flows: usize) -> Option<Kernel<GoOn>> {
+    match (set, flows) {
+        (Set::Neon, 8) => Some(terms::eight),
+        (Set::Neon, 4) => Some(terms::four),
+        _ => None,
     }
 }

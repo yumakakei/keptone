@@ -497,7 +497,8 @@ Where the modulation is deep, most of a voice's time goes into the operators at 
 | The spreading of a panel's nodes: into the cells of the grid | §12.9 | AVX2, AVX-512, NEON |
 | The cells onto the grid's points | §12.9 | to be measured |
 | The output's sum over the grid | §12.9 | to be measured |
-| The power series of a loop's operators, for several voices side by side, and what they give at a panel's nodes | §9.5 | to be measured |
+| The power series of a loop's operators, for four voices or eight side by side | §9.5 | AVX2, AVX-512, NEON |
+| What these give at a panel's nodes | §9.5 | to be measured |
 | The bound of what a panel's rule leaves out | §11.2 | to be measured |
 | The power series of the laws over a stretch | §12.10 | to be measured |
 
