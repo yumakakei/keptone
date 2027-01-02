@@ -23,12 +23,15 @@
 //! Which of them run is a matter of the processor's level of instructions, [`level`], a
 //! value of mutos-math's that whoever prepares an engine asks for once and hands on.
 //!
-//! [`grid`] has the loops of the output's grid.
+//! [`operator`] has an operator at a panel's nodes, and [`grid`] the output's grid.
 #![deny(unsafe_code)]
 
 #[expect(unsafe_code, reason = "kernels in assembly and their calls")]
 mod arch;
 pub mod grid;
+mod numbers;
+pub mod operator;
+mod turns;
 
 pub use mutos_math::level::Level;
 
@@ -50,6 +53,12 @@ pub fn level() -> Level {
 /// The level of a name, where this processor has it, or else the best that it has.
 fn chosen(name: Option<&str>) -> Level {
     name.and_then(Level::named).unwrap_or_else(Level::best)
+}
+
+/// Eight numbers by their places.
+#[inline]
+fn each(of: impl FnMut(usize) -> f64) -> Eight {
+    core::array::from_fn(of)
 }
 
 #[cfg(test)]

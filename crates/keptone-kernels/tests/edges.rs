@@ -13,6 +13,7 @@ use std::ffi::{c_int, c_void};
 use std::ops::{Deref, DerefMut};
 
 use keptone_kernels::grid::{Cell, Laid, into_cells};
+use keptone_kernels::operator::{Operator, outputs};
 use keptone_kernels::{Eight, Level};
 
 /// The system's memory pages are no larger on any of its architectures here.
@@ -114,6 +115,36 @@ fn the_cells_loop_stays_within_its_slices() {
                 let mut cells = Edged::of(&[Cell::EMPTY; 8], at_end);
                 into_cells(level, &laid, &given, &mut cells);
                 assert!(cells[7] != Cell::EMPTY, "{}", level.name());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_operators_loop_stays_within_its_slices() {
+    for level in Level::available() {
+        for at_end in [false, true] {
+            for eights in [1, 2, 3, 15, 16, 17] {
+                let values = rising(eights);
+                let [nodes, rests, places, heard] = [0, 1, 2, 3].map(|_| Edged::of(&values, at_end));
+                for (terms, step) in [(1, 0.1), (2, 3.0), (25, 0.1), (32, 3.0)] {
+                    let terms = Edged::of(&vec![0.01; terms], at_end);
+                    for heard in [None, Some(&heard[..])] {
+                        let operator = Operator {
+                            nodes: &nodes,
+                            rests: &rests,
+                            places: &places,
+                            start: (0.1, 0.0),
+                            step: (step, 0.0),
+                            bend: &terms,
+                            heard,
+                            gain: &terms,
+                        };
+                        let mut out = Edged::of(&vec![[7.0; 8]; eights], at_end);
+                        outputs(level, &operator, &mut out);
+                        assert!(out.iter().flatten().all(|out| out.abs() < 1.0), "{}", level.name());
+                    }
+                }
             }
         }
     }

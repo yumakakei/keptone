@@ -25,7 +25,7 @@ These are bounds of the distance from the exact value, of which rounding alone m
 
 Each function takes its argument apart, exactly, into a place of a table and a rest so small that a polynomial of a few terms gives what it adds. The table has the function's value at the place as two binary64, and the largest terms are taken as their rounded sum and what that leaves: only the last sum of all rounds at the size of the result, and what comes before it errs by a few thousandths of that.
 
-The engine takes the sine at many values at once as well, by kernels in assembly for the instructions that the processor has (DESIGN §10), and §9.4's sine that hears itself, for which the compiler sets the values side by side in the processor's vectors, both sides of each choice computed and one of them taken (`keptone_math::lanes`). Each value's result meets the function's bound, wherever it lies and whatever lies beside it.
+The engine takes the sine and the cosine, $`2^z`$ and $`\log_2 x`$ at many values at once as well, by kernels in assembly for the instructions that the processor has (DESIGN §10), an operator's output at the nodes of a panel (§12.1), and §9.4's sine that hears itself, for which the compiler sets the values side by side in the processor's vectors, both sides of each choice computed and one of them taken (`keptone_math::lanes`). Each value's result meets the function's bound, wherever it lies and whatever lies beside it.
 
 ### 12.1 sin and cos of turns
 
@@ -36,6 +36,8 @@ $`\mathrm{sin2pi}(x) = \sin\,2\pi x`$. x less its nearest whole number is $`i/12
 ```
 
 whose last bracket, two polynomials of three terms in $`t^2`$, is at most 0.0003 in size. `cos2pi` is the sine a quarter of a turn on, and one reduction serves where both are asked for.
+
+**At a panel's nodes** (§11.2) an operator's output $`g\,\sin\,2\pi\theta`$ is worked out as a whole (`keptone-kernels::operator`), so that it is rounded once. Its phase is what it has at the panel's start, its step $`\delta`$ over the panel times the node's place, what a moving pitch bends it by, $`\sum_{k \lt n} b_k s^k`$, and what the other operators add: all but the start, the last of these and the largest part of the second are small and summed first, and a step of more than half a turn is taken with its product's rounding and less the product's nearest whole number. So the phase that the sine takes is within $`u\,(2 + \left|\theta\right| + (n + 4)\sum_k\left|b_k\right|)`$ of $`\theta`$. Of the sum above $`h`$, the rounded $`S + Dt`$, and $`l`$, all that is left, give $`gh + gl`$ in two fused steps: within 0.51 units in the last place of $`g`$ times the sine of that phase, where the table has the 128ths of a turn, and within 0.78 where it has the 16ths, which the registers of AVX-512 hold, so that no lane waits for the memory, and the polynomials have five terms. Phases that may come to $`2^{44}`$ turns or more come less their whole turns.
 
 ### 12.2 sinc
 

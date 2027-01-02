@@ -491,8 +491,8 @@ Where the modulation is deep, most of a voice's time goes into the operators at 
 
 | Loop | MATH | Kernels |
 | --- | --- | --- |
-| The sine, or the sine and the cosine, of many phases, and powers of 2 and logarithms of many values | §12.1, §12.3, §12.4 | mutos-math's, for AVX2, AVX-512 and NEON |
-| An operator at a panel's nodes: its phase, what it hears, its gain | §8.2, §11.2 | to be measured |
+| The sine and the cosine of many phases, and powers of 2 and logarithms of many values | §12.1, §12.3, §12.4 | mutos-math's, for AVX2, AVX-512 and NEON |
+| An operator at a panel's nodes: its phase, what it hears, its sine, its gain | §12.1 | AVX2, AVX-512, NEON |
 | The sine that hears itself, at many phases | §9.4 | to be measured |
 | The spreading of a panel's nodes: into the cells of the grid | §12.9 | AVX2, AVX-512, NEON |
 | The cells onto the grid's points | §12.9 | to be measured |

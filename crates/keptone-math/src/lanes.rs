@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -8,9 +8,10 @@
 
 //! Functions at many values at once (docs/MATH.md §9.4, §12.1).
 //!
-//! The sine is `mutos-math`'s, which takes a slice in batches by kernels in assembly for
-//! the [`Level`] of instructions that it is given, within the bound of [`crate::sin2pi`]. Who
-//! takes it asks for the level once, off the audio thread ([`Level::best`]).
+//! The sine with the cosine, the power of 2 and the logarithm are `mutos-math`'s, which takes a
+//! slice in batches by kernels in assembly for the [`Level`] of instructions that it is given,
+//! within the bounds of the functions of one value. Who takes them asks for the level once, off
+//! the audio thread (`keptone_kernels::level`).
 //!
 //! [`sin2pi_fed`] is the sine that hears itself. It is written so that no value's way depends
 //! on a branch: the compiler then takes the values side by side in the processor's vectors, as
@@ -18,16 +19,14 @@
 //! and whatever lies beside it. The values whose β lies near 1 take the solver of Kepler's
 //! equation at one value ([`crate::kepler::solve`]).
 //!
-//! On an i7-1360P's performance core, x86-64-v3, a sine takes 0.65 ns a value where
-//! [`crate::sin2pi`] takes 1.6 (32 values at a time, the best of 7 runs of 4000 at 4.9 GHz).
-//! One that hears itself takes 4.7 ns for |β| up to 0.17, 7.3 up to 0.81 and 9.7 beyond, where
+//! On an i7-1360P's performance core, x86-64-v3, one that hears itself takes 4.7 ns for |β| up to 0.17, 7.3 up to 0.81 and 9.7 beyond, where
 //! the solution of Kepler's equation and its sine take 129 to 151 one at a time (32 values at a
 //! time, the best of 9 runs of 4000 at 3.8 GHz).
 
 use crate::kepler::solve;
 
 pub use mutos_math::level::Level;
-pub use mutos_math::slices::{exp2, log2, sin_cos_2pi as sin_cos2pi, sin2pi};
+pub use mutos_math::slices::{exp2, log2, sin_cos_2pi as sin_cos2pi};
 
 /// How many values a pass takes, whose working numbers lie on the stack.
 const PASS: usize = 64;

@@ -15,6 +15,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use keptone_kernels::grid::{self, Cell, Laid};
+use keptone_kernels::operator::{self, Operator};
 use keptone_kernels::{Eight, Level};
 use keptone_math::MinMax;
 use keptone_math::panel::{COUNT, RULES};
@@ -31,10 +32,20 @@ struct Loop {
 }
 
 /// The loops, in the order of docs/DESIGN.md §10.4.
-const LOOPS: [Loop; 1] = [Loop {
-    name: "128 nodes into 15 cells of the grid",
-    call: cells,
-}];
+const LOOPS: [Loop; 3] = [
+    Loop {
+        name: "An operator at 128 nodes",
+        call: |level| operator(level, 128, &[]),
+    },
+    Loop {
+        name: "An operator at 32 nodes, its pitch on the move",
+        call: |level| operator(level, 32, &[0.01, 0.02, -0.003, 0.000_4]),
+    },
+    Loop {
+        name: "128 nodes into 15 cells of the grid",
+        call: cells,
+    },
+];
 
 /// The shortest time, in seconds, that is taken from the clock.
 const SHORTEST: f64 = 50e-6;
@@ -93,6 +104,31 @@ impl Numbers {
     fn eights(&mut self, count: usize) -> Vec<Eight> {
         (0..count).map(|_| core::array::from_fn(|_| self.next())).collect()
     }
+}
+
+/// [`operator::outputs`] by a rule of so many nodes, over some turns, for an operator that hears another one and is bent so.
+fn operator(level: Level, nodes: u8, bend: &'static [f64]) -> Call {
+    let mut numbers = Numbers(2);
+    let rule = RULES.iter().find(|rule| rule.count() == usize::from(nodes));
+    let rule = rule.unwrap_or(&RULES[RULES.len() - 1]);
+    let heard: Vec<Vec<Eight>> = (0..32).map(|_| numbers.eights(rule.nodes.len())).collect();
+    let places = numbers.eights(rule.nodes.len());
+    let (mut out, mut turn) = ([[0.0; 8]; COUNT / 8], 0);
+    let call = move || {
+        turn = (turn + 1) % heard.len();
+        let operator = Operator {
+            nodes: rule.nodes,
+            rests: rule.rests,
+            places: &places,
+            start: (0.2, 1e-17),
+            step: (black_box(3.7), 1e-17),
+            bend,
+            heard: Some(&heard[turn]),
+            gain: &[0.7],
+        };
+        operator::outputs(level, &operator, black_box(&mut out));
+    };
+    (f64::from(nodes), Box::new(call))
 }
 
 /// [`grid::into_cells`]: the longest rule over 3.8 samples, as where the modulation is deep, at other places each time.

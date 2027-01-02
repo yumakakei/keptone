@@ -9,7 +9,7 @@
 //! The grid of the output (docs/MATH.md §12.9): values at any instants go into the cells between its points, by whose
 //! sums they all reach the points at once.
 
-use crate::{Eight, Level, arch};
+use crate::{Eight, Level, arch, each};
 
 /// How many sums a cell has, as many as the points of the grid that a value reaches.
 pub const WIDTH: usize = 16;
@@ -80,12 +80,6 @@ pub fn into_cells(level: Level, laid: &Laid<'_>, values: &[Eight], cells: &mut [
             in_rust(&laid, &values[own], cells);
         }
     }
-}
-
-/// Eight numbers by their places.
-#[inline]
-fn each(of: impl FnMut(usize) -> f64) -> Eight {
-    core::array::from_fn(of)
 }
 
 /// The portable form of [`into_cells`] for up to [`MOST`] nodes, of which the slices have as many each.

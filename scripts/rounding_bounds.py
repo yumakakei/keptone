@@ -178,6 +178,30 @@ def spreading() -> None:
     show("what a value gives a point, beside its size (u)", mpmath.mpf(worst))
 
 
+def outputs() -> None:
+    """An operator's output g (h + l) beside g sin of its phase, h the rounded S + D t and l all else: what the product
+    of S and the cosine's polynomial errs by, and that of the sine's and h - S, and the roundings of l and of g l. A
+    polynomial's last step rounds by u of it, as its first coefficient does; the others, t^2 times smaller, give a tenth
+    of that at the most."""
+    print("An operator's output, beside that of its phase, in units of its last place:")
+    for count, points in ((128, 64), (16, 512)):
+        worst = 0.0
+        for n in range(count):
+            angle = 2 * math.pi * n / count
+            sine, slope = math.sin(angle), 2 * math.pi * math.cos(angle)
+            for k in range(-points, points + 1):
+                t = k / points / (2 * count)
+                if t == 0.0 or (n % (count // 2) == 0 and k == 0):
+                    continue
+                turn = 2 * math.pi * t
+                even, odd = abs(sine * (math.cos(turn) - 1)), abs(slope * t * (math.sin(turn) / turn - 1))
+                # A product's polynomial 2.1, t^2 1, the product 1, their sum 1/2 each and that of l 1.
+                rest = 5.6 * (even + odd)
+                small = abs(sine * (math.cos(turn) - 1) + slope * t * (math.sin(turn) / turn - 1))
+                worst = max(worst, (rest + small) / abs(math.sin(angle + turn)))
+        show(f"by a table of {count} parts of a turn", mpmath.mpf(0.5 + worst))
+
+
 def main() -> int:
     """Print the report."""
     c = coefficients()
@@ -190,6 +214,7 @@ def main() -> int:
     bluestein(sine_relative)
     fed(sine_relative)
     spreading()
+    outputs()
     return 0
 
 

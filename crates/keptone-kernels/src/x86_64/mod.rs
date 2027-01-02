@@ -9,6 +9,7 @@
 //! The kernels for x86-64: functions of `extern "sysv64"`, the same on every system.
 
 mod cells;
+mod operator;
 #[cfg(not(test))]
 mod run;
 #[cfg(test)]
@@ -17,7 +18,7 @@ mod run;
 
 use mutos_math::level::Set;
 
-use super::IntoCells;
+use super::{IntoCells, Outputs};
 pub use run::run;
 
 /// A kernel, which takes a pointer to what it is given.
@@ -30,5 +31,14 @@ pub fn into_cells(set: Set) -> Option<Kernel<IntoCells>> {
         Set::Portable => None,
         Set::Avx512 | Set::Avx512Intel => Some(cells::avx512),
         Set::Avx2 | Set::Avx2Zen3 | Set::Avx512Halves | Set::Avx512Vl => Some(cells::avx2),
+    }
+}
+
+/// That of [`crate::operator::outputs`].
+pub fn outputs(set: Set) -> Option<Kernel<Outputs>> {
+    match set {
+        Set::Portable => None,
+        Set::Avx512 | Set::Avx512Intel => Some(operator::avx512),
+        Set::Avx2 | Set::Avx2Zen3 | Set::Avx512Halves | Set::Avx512Vl => Some(operator::avx2),
     }
 }

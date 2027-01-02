@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -128,7 +128,7 @@ const _: () = assert!(2.0 * REGIONS[REGIONS.len() - 1].half_width <= DISCS[1]);
 pub(super) struct Most {
     /// The turns a sample, and how many of them a moving pitch adds.
     pub(super) speed: [f64; 2],
-    bend: [f64; 2],
+    pub(super) bend: [f64; 2],
     /// The gain, and how much it changes in a sample.
     pub(super) gain: [f64; 2],
     pub(super) slope: [f64; 2],

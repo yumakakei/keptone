@@ -15,7 +15,9 @@
 
 use core::mem::MaybeUninit;
 
-use crate::grid::{Cell, Laid, MOST, ROUND};
+use crate::grid::{self, Cell, Laid, ROUND};
+use crate::numbers::{NUMBERS, Numbers};
+use crate::operator::{self, NEAR, Operator};
 use crate::{Eight, Level};
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
@@ -30,7 +32,7 @@ mod machine;
 
 /// How many numbers [`IntoCells`]'s kernels keep between their two passes: of each node seven, and of one row of them eight
 /// more, where the mark after the last node stands.
-const KEPT: usize = 7 * MOST + 8;
+const KEPT: usize = 7 * grid::MOST + 8;
 
 /// Memory in which a kernel works, of any content, as it reads only what it has written.
 #[repr(C, align(64))]
@@ -56,7 +58,7 @@ struct IntoCells {
     round: f64,
 }
 
-/// [`crate::grid::into_cells`] by the kernel of a level, for 1 to [`MOST`] nodes and a cell or more: whether the level has one
+/// [`crate::grid::into_cells`] by the kernel of a level, for 1 to [`grid::MOST`] nodes and a cell or more: whether the level has one
 /// and has done it.
 pub fn into_cells(level: Level, laid: &Laid<'_>, values: &[Eight], cells: &mut [Cell]) -> bool {
     let Some(kernel) = machine::into_cells(level.set()) else {
@@ -67,7 +69,7 @@ pub fn into_cells(level: Level, laid: &Laid<'_>, values: &[Eight], cells: &mut [
         return false;
     };
     assert!(
-        (1..=MOST / 8).contains(&count)
+        (1..=grid::MOST / 8).contains(&count)
             && [laid.nodes, laid.rests, laid.weights]
                 .iter()
                 .all(|own| own.len() == count),
@@ -91,6 +93,105 @@ pub fn into_cells(level: Level, laid: &Laid<'_>, values: &[Eight], cells: &mut [
     // SAFETY: the kernel is one of a level that this processor has, as who holds a level knows. It reads so many bytes of the
     // four slices, which have them, reads and writes the cells up to the last one, whatever the numbers are, and works in
     // the memory that it is given, which has room for what so many nodes ask for.
+    unsafe { machine::run(kernel, &raw const given) };
+    true
+}
+
+/// How many numbers [`Outputs`]'s kernels keep: of each node four, and a few of the kernels' own.
+const KEPT_OF_OUTPUTS: usize = 4 * operator::MOST + 8;
+
+/// How many terms a series may have for [`Outputs`]'s kernels.
+const MOST_TERMS: usize = 32;
+
+/// Turns that nobody adds.
+static NOTHING: Eight = [0.0; 8];
+
+/// What the kernels of [`crate::operator::outputs`] are given, by whose places they know it.
+#[repr(C)]
+struct Outputs {
+    nodes: *const Eight,
+    rests: *const Eight,
+    places: *const Eight,
+    heard: *const Eight,
+    out: *mut Eight,
+    /// How many bytes each of these has, 64 or more; of the turns that others add 64 alone where there are none.
+    bytes: usize,
+    work: *mut Work<KEPT_OF_OUTPUTS>,
+    numbers: *const Numbers,
+    /// The terms of the bend and of the gain, and how many there are of each.
+    bend: *const f64,
+    bends: usize,
+    gain: *const f64,
+    gains: usize,
+    /// Whether the step is more than half a turn, 1 or 0.
+    goes_far: u64,
+    start: f64,
+    step: f64,
+    step_rest: f64,
+    /// The bend's first term with the start's rest.
+    bend_first: f64,
+    /// Whether others add any turns, 1 or 0.
+    hears: usize,
+    gain_first: f64,
+}
+
+/// [`crate::operator::outputs`] by the kernel of a level: whether the level has one and has done it, which takes 1 to
+/// [`operator::MOST`] nodes, no fewer than there are outputs in any slice, and series of 1 to [`MOST_TERMS`] terms.
+#[inline]
+pub fn outputs(level: Level, operator: &Operator<'_>, out: &mut [Eight]) -> bool {
+    let Operator {
+        nodes,
+        rests,
+        places,
+        start,
+        step,
+        bend,
+        heard,
+        gain,
+    } = *operator;
+    let count = out.len();
+    let others = heard.unwrap_or(nodes);
+    let (Some(kernel), Some(bend_first), Some(gain_first)) =
+        (machine::outputs(level.set()), bend.first(), gain.first())
+    else {
+        return false;
+    };
+    let fits = count.wrapping_sub(1) < operator::MOST / 8
+        && nodes.len() >= count
+        && rests.len() >= count
+        && places.len() >= count
+        && others.len() >= count
+        && bend.len() <= MOST_TERMS
+        && gain.len() <= MOST_TERMS;
+    if !fits {
+        return false;
+    }
+    let mut work = Work(MaybeUninit::uninit());
+    let given = Outputs {
+        nodes: nodes.as_ptr(),
+        rests: rests.as_ptr(),
+        places: places.as_ptr(),
+        heard: heard.map_or(&raw const NOTHING, <[Eight]>::as_ptr),
+        out: out.as_mut_ptr(),
+        bytes: size_of_val(out),
+        work: &raw mut work,
+        numbers: &raw const NUMBERS,
+        bend: bend.as_ptr(),
+        bends: bend.len(),
+        gain: gain.as_ptr(),
+        gains: gain.len(),
+        goes_far: u64::from(step.0.abs() > NEAR),
+        start: start.0,
+        step: step.0,
+        step_rest: step.1,
+        bend_first: bend_first + start.1,
+        hears: usize::from(heard.is_some()),
+        gain_first: *gain_first,
+    };
+    // SAFETY: the kernel is one of a level that this processor has, as who holds a level knows. It reads so many bytes of the
+    // slices, which have them, of the turns that nobody adds the one vector, the terms of both series from the second to the
+    // last one, and the numbers; it writes so many bytes of the outputs and works in the memory that it is given, which has
+    // room for what so many nodes ask for.
     unsafe { machine::run(kernel, &raw const given) };
     true
 }

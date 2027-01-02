@@ -10,6 +10,7 @@
 //! to v15, whose low halves the calling convention keeps.
 
 mod cells;
+mod operator;
 #[cfg(not(test))]
 #[path = "../x86_64/run.rs"]
 mod run;
@@ -19,7 +20,7 @@ mod run;
 
 use mutos_math::level::Set;
 
-use super::IntoCells;
+use super::{IntoCells, Outputs};
 pub use run::run;
 
 /// A kernel, which takes a pointer to what it is given.
@@ -30,5 +31,13 @@ pub fn into_cells(set: Set) -> Option<Kernel<IntoCells>> {
     match set {
         Set::Portable => None,
         Set::Neon => Some(cells::neon),
+    }
+}
+
+/// That of [`crate::operator::outputs`].
+pub fn outputs(set: Set) -> Option<Kernel<Outputs>> {
+    match set {
+        Set::Portable => None,
+        Set::Neon => Some(operator::neon),
     }
 }

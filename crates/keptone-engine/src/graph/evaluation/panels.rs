@@ -18,6 +18,7 @@
 
 use core::f64::consts::{LN_2, PI, TAU};
 
+use keptone_kernels::operator::{self, Operator};
 use keptone_math::eft::{two_product, two_sum};
 use keptone_math::lanes::{self, Level};
 use keptone_math::panel::{COUNT, Eight, RULES, Rule, Values};
@@ -75,6 +76,12 @@ impl Turns {
     /// The same as two binary64, the first no further from 0 than half a turn.
     fn placed(&self, x: f64) -> (f64, f64) {
         placed(self.start, self.speed, x)
+    }
+
+    /// Its start and its step over a panel that starts at a place in samples and is so long, each as two binary64.
+    fn over(&self, (start, length): (f64, f64)) -> ((f64, f64), (f64, f64)) {
+        let (step, less) = two_product(self.speed.0, length);
+        (self.placed(start), (step, self.speed.1.mul_add(length, less)))
     }
 
     /// The same of several operators, each at a place of its own.
@@ -291,6 +298,8 @@ pub struct Nodes {
     /// Whether anything takes each one's output on the stretch: the voice's own, or an operator that gives
     /// something and is taken itself.
     pub(super) heard: Vec<bool>,
+    /// Whether each one's phases on the stretch are of so many turns that its loop would not tell their parts.
+    vast: Vec<bool>,
     /// Whether the flow gives it.
     pub(super) flowing: Vec<bool>,
     /// Whether that gives any.
@@ -333,6 +342,7 @@ impl Nodes {
             speeds: filled(operators, 0.0)?,
             speed: None,
             heard: filled(operators, false)?,
+            vast: filled(operators, false)?,
             flowing: filled(operators, false)?,
             flows: false,
             flow: Flow::new(operators)?,
@@ -478,6 +488,12 @@ impl Plan {
         }
         for (most, signal) in nodes.most.iter_mut().zip(stretch.signals) {
             *most = Most::of(signal, stretch.half);
+        }
+        let Nodes { vast, most, .. } = &mut *nodes;
+        for (k, vast) in vast.iter_mut().enumerate() {
+            let own = 2.0 * stretch.half * most[k].bend[0];
+            let turns = self.modulators(k).fold(own, |sum, from| sum + most[from].gain[0]);
+            *vast = turns >= operator::LARGEST;
         }
         nodes.together = self.parts.len() > 1;
         self.take_parts((0, self.parts.len()), nodes);
@@ -674,7 +690,7 @@ impl Plan {
     /// long.
     fn at_nodes<'a>(
         &self,
-        rule: &Rule,
+        rule: &'static Rule,
         (stretch, panel): (&Stretch<'_>, (f64, f64)),
         nodes: &'a mut Nodes,
         loudness: &Series,
@@ -686,6 +702,7 @@ impl Plan {
             places,
             fed,
             heard,
+            vast,
             flowing,
             flows,
             flow,
@@ -701,6 +718,16 @@ impl Plan {
             *s = share.mul_add(*node, first);
         }
         let s = &places[..count];
+        let mut there = There {
+            rule,
+            stretch,
+            panel,
+            s,
+            vast,
+            outputs,
+            turns,
+            level: *level,
+        };
         for stage in self.stages_of(*parts) {
             match stage {
                 Stage::Operator(k) if !heard[*k] => {}
@@ -710,17 +737,11 @@ impl Plan {
                         && flowing[*k]
                     {
                         if flow.is_taken(*k) {
-                            flow.at_nodes(rule, *k, panel, &mut outputs[*k][..count]);
+                            flow.at_nodes(rule, *k, panel, &mut there.outputs[*k][..count]);
                         }
                         continue;
                     }
-                    self.chain(
-                        rule,
-                        stretch,
-                        core::slice::from_ref(k),
-                        (panel, s),
-                        (outputs, turns, *level),
-                    );
+                    self.plain(*k, &mut there);
                 }
                 Stage::Feedback(stage) => {
                     let order = self.order(stage);
@@ -728,18 +749,20 @@ impl Plan {
                         && flowing[stage.to]
                     {
                         for &k in order.iter().filter(|k| flow.is_taken(**k)) {
-                            flow.at_nodes(rule, k, panel, &mut outputs[k][..count]);
+                            flow.at_nodes(rule, k, panel, &mut there.outputs[k][..count]);
                         }
                     } else if is_nothing(&stretch.feedings[stage.to].at_once) {
-                        self.chain(rule, stretch, order, (panel, s), (outputs, turns, *level));
+                        for &k in order {
+                            self.plain(k, &mut there);
+                        }
                     } else {
                         // Alone on its loop, or the flow would have it.
-                        self.closed(rule, stretch, stage.to, (panel, s), (outputs, turns, fed, *level));
+                        self.closed(stage.to, &mut there, fed);
                     }
                 }
                 Stage::Silent(operators) => {
                     for &k in operators.of(&self.members) {
-                        outputs[k][..count].fill([0.0; 8]);
+                        there.outputs[k][..count].fill([0.0; 8]);
                     }
                 }
             }
@@ -770,53 +793,62 @@ impl Plan {
         sum.as_chunks::<8>().0
     }
 
-    /// The outputs of operators that feed nothing back at a panel's nodes, one after another.
-    fn chain(
-        &self,
-        rule: &Rule,
-        stretch: &Stretch<'_>,
-        order: &[usize],
-        (panel, s): ((f64, f64), &[Eight]),
-        (outputs, turns, level): (&mut [Values], &mut Values, Level),
-    ) {
-        for &k in order {
-            let signal = &stretch.signals[k];
-            if is_nothing(&signal.gain) {
-                outputs[k][..s.len()].fill([0.0; 8]);
-                continue;
-            }
-            let sines = self.phases(rule, signal, k, (panel, s), (outputs, turns));
-            lanes::sin2pi(level, sines);
-            let output = outputs[k].as_flattened_mut();
-            if signal.gain.holds() {
-                let gain = signal.gain.middle();
-                for (output, sine) in output.iter_mut().zip(&*sines) {
-                    *output = gain * sine;
-                }
-            } else {
-                let gain = signal.gain.terms();
-                for ((output, sines), s) in outputs[k].iter_mut().zip(sines.as_chunks::<8>().0).zip(s) {
-                    let gain = horner(gain, s);
-                    *output = each(|i| gain[i] * sines[i]);
-                }
-            }
+    /// The outputs at a panel's nodes of an operator that hears nothing of itself.
+    fn plain(&self, k: usize, there: &mut There<'_>) {
+        let signal = &there.stretch.signals[k];
+        if is_nothing(&signal.gain) {
+            there.outputs[k][..there.s.len()].fill([0.0; 8]);
+            return;
         }
+        if there.vast[k] {
+            self.vast(k, there);
+            return;
+        }
+        let Some((out, others)) = apart(there.outputs, k) else {
+            return;
+        };
+        let count = there.s.len();
+        let (start, step) = signal.turns.over(there.panel);
+        let operator = Operator {
+            nodes: there.rule.nodes,
+            rests: there.rule.rests,
+            places: there.s,
+            start,
+            step,
+            bend: signal.turns.bend.terms(),
+            heard: together(self.modulators(k).map(others), &mut there.turns[..count]),
+            gain: signal.gain.terms(),
+        };
+        operator::outputs(there.level, &operator, &mut out[..count]);
     }
 
-    /// An operator's phases at a panel's nodes, with what its modulators give but for a feedback edge's: `s`
-    /// are the nodes' places in the stretch.
-    fn phases<'a>(
-        &self,
-        rule: &Rule,
-        signal: &Signal,
-        k: usize,
-        ((start, length), s): ((f64, f64), &[Eight]),
-        (outputs, turns): (&[Values], &'a mut Values),
-    ) -> &'a mut [f64] {
+    /// The same where its phases are of so many turns that the loop would not tell their parts: they come by themselves, less
+    /// their whole turns.
+    #[cold]
+    fn vast(&self, k: usize, there: &mut There<'_>) {
+        for turns in self.phases(k, there) {
+            *turns = reduced(*turns);
+        }
+        let count = there.s.len();
+        let gain = there.stretch.signals[k].gain.terms();
+        let operator = Operator::hearing(there.rule.nodes, there.s, &there.turns[..count], gain);
+        operator::outputs(there.level, &operator, &mut there.outputs[k][..count]);
+    }
+
+    /// An operator's phases at a panel's nodes, with what its modulators give but for a feedback edge's.
+    fn phases<'a>(&self, k: usize, there: &'a mut There<'_>) -> &'a mut [f64] {
+        let There {
+            rule,
+            stretch,
+            panel,
+            s,
+            outputs,
+            turns,
+            ..
+        } = there;
+        let signal = &stretch.signals[k];
         let own = &signal.turns;
-        let (first, rest) = own.placed(start);
-        let (step, less) = two_product(own.speed.0, length);
-        let less = own.speed.1.mul_add(length, less);
+        let ((first, rest), (step, less)) = own.over(*panel);
         // What a moving pitch adds, its first terms in the same loop as all else.
         let (terms, further) = own.bend.terms().split_at(own.bend.terms().len().min(5));
         let terms: [f64; 5] = core::array::from_fn(|k| terms.get(k).copied().unwrap_or(0.0));
@@ -842,7 +874,7 @@ impl Plan {
             }
         }
         if !further.is_empty() {
-            for (turns, s) in turns.as_chunks_mut::<8>().0.iter_mut().zip(s) {
+            for (turns, s) in turns.as_chunks_mut::<8>().0.iter_mut().zip(*s) {
                 let more = horner(further, s);
                 *turns = each(|i| {
                     let square = s[i] * s[i];
@@ -860,26 +892,20 @@ impl Plan {
 
     /// The outputs of an operator that hears itself at a panel's nodes, where nothing of that lags: its
     /// delay-free solution at each (MATH §9.4).
-    fn closed(
-        &self,
-        rule: &Rule,
-        stretch: &Stretch<'_>,
-        k: usize,
-        (panel, s): ((f64, f64), &[Eight]),
-        (outputs, turns, [gains, betas], level): (&mut [Values], &mut Values, &mut [Values; 2], Level),
-    ) {
-        let signal = &stretch.signals[k];
-        let sines = self.phases(rule, signal, k, (panel, s), (outputs, turns));
+    fn closed(&self, k: usize, there: &mut There<'_>, [gains, betas]: &mut [Values; 2]) {
+        let (s, level, stretch) = (there.s, there.level, there.stretch);
+        let sines = self.phases(k, there);
         // One whose share moves the flow takes.
-        let (gain, share) = (signal.gain.terms(), stretch.feedings[k].at_once.middle());
+        let (gain, share) = (stretch.signals[k].gain.terms(), stretch.feedings[k].at_once.middle());
         for ((gains, betas), s) in gains.iter_mut().zip(&mut *betas).zip(s) {
             *gains = horner(gain, s);
             *betas = gains.map(|gain| TAU * (gain * share));
         }
         let betas = &betas[..s.len()];
         lanes::sin2pi_fed(level, sines, betas.as_flattened());
-        let values = sines.iter().zip(gains.as_flattened());
-        for (output, (sine, gain)) in outputs[k].as_flattened_mut().iter_mut().zip(values) {
+        let values = there.turns.as_flattened().iter().zip(gains.as_flattened());
+        let output = there.outputs[k][..s.len()].as_flattened_mut();
+        for (output, (sine, gain)) in output.iter_mut().zip(values) {
             *output = gain * sine;
         }
     }
@@ -907,6 +933,53 @@ impl Plan {
     }
 }
 
+/// What the operators are worked out from at a panel's nodes, and where their outputs go.
+struct There<'a> {
+    rule: &'static Rule,
+    stretch: &'a Stretch<'a>,
+    /// The panel's start in the stretch and its length, in samples.
+    panel: (f64, f64),
+    /// The nodes' places in the stretch.
+    s: &'a [Eight],
+    /// Whether each one's phases are of so many turns that its loop would not tell their parts.
+    vast: &'a [bool],
+    outputs: &'a mut [Values],
+    /// Room for an operator's phases.
+    turns: &'a mut Values,
+    level: Level,
+}
+
+/// An operator's outputs, to be written, and those of each other one.
+fn apart<'a>(outputs: &'a mut [Values], k: usize) -> Option<(&'a mut Values, impl Fn(usize) -> &'a Values)> {
+    let (before, from_it) = outputs.split_at_mut(k);
+    let (own, after) = from_it.split_first_mut()?;
+    let (before, after): (&[Values], &[Values]) = (before, after);
+    Some((
+        own,
+        move |from: usize| {
+            if from < k { &before[from] } else { &after[from - k - 1] }
+        },
+    ))
+}
+
+/// The sum of what several operators give at so many eights of nodes as there is room for, which that of one alone does not
+/// need; none where there is nobody.
+fn together<'a>(mut given: impl Iterator<Item = &'a Values>, sum: &'a mut [Eight]) -> Option<&'a [Eight]> {
+    let first = given.next()?;
+    let Some(second) = given.next() else {
+        return Some(&first[..sum.len()]);
+    };
+    for ((sum, first), second) in sum.iter_mut().zip(first).zip(second) {
+        *sum = each(|i| first[i] + second[i]);
+    }
+    for more in given {
+        for (sum, more) in sum.iter_mut().zip(more) {
+            *sum = each(|i| sum[i] + more[i]);
+        }
+    }
+    Some(sum)
+}
+
 /// Whether a series is 0 throughout, with nothing left out.
 pub(super) fn is_nothing(series: &Series) -> bool {
     series.holds() && series.middle() == 0.0 && series.rest() == 0.0
@@ -920,14 +993,14 @@ fn each(of: impl FnMut(usize) -> f64) -> Eight {
 
 #[cfg(test)]
 mod tests {
-    use keptone_math::MinMax;
     use keptone_math::eft::{two_product, two_sum};
     use keptone_math::panel::RULES;
     use keptone_math::series::Series;
+    use keptone_math::{MinMax, sin2pi};
     use keptone_model::graph::{Edge, Graph, Kind};
 
     use super::super::super::components;
-    use super::{EMPTY, Feeding, Hint, Loops, Nodes, Plan, Signal, Stretch, Turns, reduced};
+    use super::{EMPTY, Feeding, Hint, Level, Loops, Nodes, Plan, Signal, Stretch, There, Turns, reduced};
     use crate::compile::FeedbackEdge;
 
     /// An operator's phases at a panel's nodes lie within 2u of a turn of the exact ones, however many turns it
@@ -953,8 +1026,23 @@ mod tests {
             let gain = Series::still(1.0);
             for rule in &RULES {
                 let (mut turns_there, places) = (EMPTY, [[0.0; 8]; 16]);
-                let there = ((from, length), &places[..rule.nodes.len()]);
-                let given = plan.phases(rule, &Signal { turns, gain }, 0, there, (&[], &mut turns_there));
+                let (signals, feedings) = ([Signal { turns, gain }], [Feeding::NONE]);
+                let mut there = There {
+                    rule,
+                    stretch: &Stretch {
+                        half: 8.0,
+                        signals: &signals,
+                        feedings: &feedings,
+                        lag: 1.0,
+                    },
+                    panel: (from, length),
+                    s: &places[..rule.nodes.len()],
+                    vast: &[false],
+                    outputs: &mut [],
+                    turns: &mut turns_there,
+                    level: Level::PORTABLE,
+                };
+                let given = plan.phases(0, &mut there);
                 let nodes = rule.nodes.as_flattened().iter().zip(rule.rests.as_flattened());
                 for (given, (node, rest)) in given.iter().zip(nodes) {
                     // The place, then the turns up to there, each as two numbers.
@@ -971,6 +1059,70 @@ mod tests {
         }
         println!("{worst} u at the most");
         assert!(worst > 0.1 && worst <= 2.0, "{worst}");
+    }
+
+    /// An operator that others turn by more turns than its loop tells the parts of gives the sine of its phase as binary64
+    /// has it all the same, and others are left to the loop.
+    #[test]
+    fn a_phase_of_vast_turns_keeps_its_part_of_one() {
+        let heard = Edge {
+            from: 1,
+            to: 0,
+            kind: Kind::Modulation,
+        };
+        let graph = Graph::new(2, [heard], [0]).expect("a graph");
+        let plan = Plan::new(&graph, &components(&graph), &[]);
+        let rule = &RULES[3];
+        for (gain, is_vast) in [
+            (4.0, false),
+            (17_592_186_044_416.0, true),
+            (1.1e15, true),
+            (1e300, true),
+        ] {
+            let signal = |gain: f64, speed: f64| Signal {
+                turns: Turns {
+                    start: (0.3, 0.0),
+                    speed: (speed, 0.0),
+                    bend: Series::line(0.01, 0.01),
+                },
+                gain: Series::still(gain),
+            };
+            let signals = [signal(0.5, 0.2), signal(gain, 0.3)];
+            let stretch = Stretch {
+                half: 8.0,
+                signals: &signals,
+                feedings: &[Feeding::NONE; 2],
+                lag: 1.0,
+            };
+            let mut nodes = Nodes::new(2, 240.0, 1.0).expect("room");
+            plan.begin(&stretch, &mut Loops::new(2).expect("room"), &mut nodes, 1 << 20);
+            assert_eq!(nodes.vast, [is_vast, false], "{gain}");
+            let places = [[0.25; 8]; 16];
+            let count = rule.nodes.len();
+            let Nodes {
+                outputs, turns, vast, ..
+            } = &mut nodes;
+            let mut there = There {
+                rule,
+                stretch: &stretch,
+                panel: (1.0, 3.0),
+                s: &places[..count],
+                vast,
+                outputs,
+                turns,
+                level: Level::best(),
+            };
+            plan.plain(1, &mut there);
+            plan.plain(0, &mut there);
+            let given = there.outputs[0];
+            let phases = plan.phases(0, &mut there);
+            for (given, phase) in given.as_flattened().iter().zip(phases) {
+                let exact = 0.5 * sin2pi(*phase);
+                // Of less turns the loop's phase may be another one within its roundings.
+                let apart = if is_vast { 1e-15 } else { 1e-13 };
+                assert!((given - exact).abs() <= apart, "{gain}: {given} for {exact}");
+            }
+        }
     }
 
     /// A loop whose steps would take many times what is left takes one of them and no panel; one

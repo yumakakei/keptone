@@ -10,7 +10,7 @@
 
 use mutos_math::level::Set;
 
-use super::IntoCells;
+use super::{IntoCells, Outputs};
 #[path = "../x86_64/run.rs"]
 mod run;
 pub use run::run;
@@ -20,5 +20,10 @@ pub type Kernel<G> = unsafe extern "C" fn(given: *const G);
 
 /// None.
 pub fn into_cells(_: Set) -> Option<Kernel<IntoCells>> {
+    None
+}
+
+/// None.
+pub fn outputs(_: Set) -> Option<Kernel<Outputs>> {
     None
 }

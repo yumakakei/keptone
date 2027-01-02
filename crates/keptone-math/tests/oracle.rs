@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -10,11 +10,12 @@
 //! rounded `cr_sinpi`, `cr_cospi`, `cr_exp2`, `cr_exp2m1`, `cr_log2` and
 //! `cr_log2p1` (docs/MATH.md §16: within 1 ulp, on 10⁸ random inputs and the
 //! special points), in every form that Keptone takes: at one value, both of the
-//! sine and the cosine from one reduction, and the sine at many values at once, at
-//! each level of instructions that the processor has ([`keptone_math::lanes`]), on
-//! slices of every length up to 100. The functions are `mutos-math`'s, whose own
-//! tests hold them to bounds of 0.503 to 0.507 ulp of the exact value against its
-//! double-double arithmetic; here they meet references that come from elsewhere.
+//! sine and the cosine from one reduction, and the sine as an operator's outputs
+//! ([`keptone_kernels::operator`]), at each level of instructions that the
+//! processor has, on slices of every length up to 100. The functions are
+//! `mutos-math`'s, whose own tests hold them to bounds of 0.503 to 0.507 ulp of the
+//! exact value against its double-double arithmetic; here they meet references that
+//! come from elsewhere.
 //!
 //! The oracle is a C program, `tests/oracle/core_math_oracle.c`, that the test
 //! compiles with Clang (`KEPTONE_CLANG`, else `clang` on PATH) and the six
@@ -39,7 +40,8 @@ use std::thread;
 use common::{SplitMix64, ulp_error};
 use core::f64::consts::SQRT_2;
 
-use keptone_math::lanes::{self, Level};
+use keptone_kernels::Level;
+use keptone_kernels::operator::{self, Operator};
 use keptone_math::{cos2pi, exp2, exp2m1, log2, log2p1, sin_cos2pi, sin2pi};
 
 /// A form of a function of ours: at one value, or at each value of a slice in its place, at
@@ -73,13 +75,38 @@ struct Worst {
     not_correctly_rounded: u64,
 }
 
+/// The outputs of an operator of a gain of 1 whose phases these are, in their place: of phases out of its reach, whose
+/// size its numbers do not have, those less their whole turns.
+fn outputs(level: Level, phases: &mut [f64]) {
+    for phases in phases.chunks_mut(operator::MOST) {
+        let (mut heard, mut out) = ([[0.0; 8]; operator::MOST / 8], [[0.0; 8]; operator::MOST / 8]);
+        for (heard, phase) in heard.as_flattened_mut().iter_mut().zip(&*phases) {
+            *heard = if phase.abs() < operator::LARGEST {
+                *phase
+            } else {
+                phase - phase.round_ties_even()
+            };
+        }
+        let operator = Operator::hearing(
+            &[[0.0; 8]; operator::MOST / 8],
+            &[[0.0; 8]; operator::MOST / 8],
+            &heard,
+            &[1.0],
+        );
+        operator::outputs(level, &operator, &mut out[..phases.len().div_ceil(8)]);
+        for (phase, out) in phases.iter_mut().zip(out.as_flattened()) {
+            *phase = *out;
+        }
+    }
+}
+
 #[test]
 fn sin2pi_against_core_math() {
     compare(&Case {
         oracle: "sinpi",
         ours: &[
             ("sin2pi", Form::One(sin2pi)),
-            ("lanes::sin2pi", Form::Many(lanes::sin2pi)),
+            ("operator::outputs", Form::Many(outputs)),
         ],
         argument: |x| 2.0 * x,
         random: turns,
