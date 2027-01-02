@@ -17,6 +17,7 @@ use keptone_kernels::Level;
 use keptone_model::syx::{self, Channel};
 use keptone_model::voice::Voice;
 use keptone_tools::bench::{self, COLUMNS, Load, Options};
+use keptone_tools::loops;
 use keptone_tools::render::{Blocks, Error, Input, Source};
 
 /// The options that words give.
@@ -60,7 +61,8 @@ fn its_arguments_are_its_own_and_the_renderer_s() {
         (options.patch.blocks, options.patch.settings.len()),
         (Blocks::Fixed(64), 1)
     );
-    assert!(parse(&["--table", "--rounds", "2"]).expect("options").table);
+    let [table, loops] = ["--table", "--loops"].map(|asked| parse(&[asked, "--rounds", "2"]).expect("options"));
+    assert!(table.table && !table.loops && loops.loops && !loops.table && loops.rounds == 2);
     let named = |words: &[&str], name: &str| parse(words).is_err_and(|message| message.contains(name));
     assert!(named(&["--table", "--rate", "0"], "--rate") && named(&["in.syx", "--table"], "--table"));
     for refused in [
@@ -76,6 +78,8 @@ fn its_arguments_are_its_own_and_the_renderer_s() {
         &["in.syx", "--nothing", "1"],
         &["in.syx", "--table"],
         &["--table", "--state", "a.json"],
+        &["in.syx", "--loops"],
+        &["--loops", "--table"],
         &["--table", "--rate", "0"],
         &[],
     ] {
@@ -165,4 +169,33 @@ fn the_level_that_is_timed_is_the_one_that_the_environment_names() {
         let line = String::from_utf8(output.stdout).expect("text");
         assert!(line.trim_end().ends_with(&format!("({level})")), "{asked}: {line}");
     }
+}
+
+/// The inner loops' table has a line for each loop, with a time at every level of instructions.
+#[test]
+fn every_loop_has_a_time_at_every_level() {
+    let table = loops::table(1);
+    let cells = |line: &str| -> Vec<String> {
+        line.trim_matches('|')
+            .split('|')
+            .map(|cell| cell.trim().to_owned())
+            .collect()
+    };
+    let mut lines = table.lines();
+    let levels: Vec<String> = Level::available().map(|level| level.name().to_owned()).collect();
+    assert_eq!(cells(lines.next().expect("a head"))[1..], levels[..]);
+    assert_eq!(cells(lines.next().expect("a rule")).len(), levels.len() + 1);
+    let mut count = 0;
+    for line in lines {
+        let own = cells(line);
+        assert!(
+            own.len() == levels.len() + 1
+                && own[1..]
+                    .iter()
+                    .all(|time| time.parse::<f64>().is_ok_and(|time| time > 0.0)),
+            "{line}"
+        );
+        count += 1;
+    }
+    assert!(count > 0);
 }

@@ -21,6 +21,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use keptone_tools::bench;
+use keptone_tools::loops;
 use keptone_tools::rates;
 use keptone_tools::render::{self, Input, Options, Source};
 
@@ -163,7 +164,10 @@ fn run_bench(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let done = if options.table {
+    let done = if options.loops {
+        println!("{}", loops::table(options.rounds));
+        Ok(())
+    } else if options.table {
         timed_table(&options)
     } else {
         timed_patch(&options)

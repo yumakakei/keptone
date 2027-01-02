@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -18,7 +18,9 @@ mod common;
 use std::f64::consts::{LN_2, PI, TAU};
 
 use common::SplitMix64;
-use keptone_math::kernel::{Cell, Kernel, POINTS, Refusal, Run, WIDTH};
+use keptone_kernels::Level;
+use keptone_kernels::grid::{Laid, into_cells};
+use keptone_math::kernel::{Cell, Kernel, POINTS, Refusal, WIDTH, onto_points};
 use keptone_math::panel::RULES;
 use keptone_math::sums::{LEAST, Sums};
 use keptone_math::{MinMax, cos2pi, eft, room, sin2pi};
@@ -56,13 +58,27 @@ fn placed(x: f64) -> (f64, f64) {
     (below, 2.0 * (x - below) - 1.0)
 }
 
-/// The weights with which a value at a place between two points is spread: the first of eight, whose others
-/// go to a cell that there is not.
+/// Values at places between the same two points, from −1 at the first to 1 at the second, in their cell.
+fn celled(level: Level, places: &[[f64; 8]], values: &[[f64; 8]]) -> Cell {
+    let mut cell = Cell::EMPTY;
+    let laid = Laid {
+        nodes: places,
+        rests: &vec![[0.0; 8]; places.len()],
+        weights: &vec![[1.0; 8]; places.len()],
+        // From the cell's middle on, half a step for a node of 1.
+        start: 0.5,
+        length: 0.5,
+        share: 1.0,
+    };
+    into_cells(level, &laid, values, std::slice::from_mut(&mut cell));
+    cell
+}
+
+/// The weights with which a value at a place between two points is spread.
 fn spread(between: f64) -> [f64; WIDTH] {
-    let (mut cell, mut points) = (Cell::EMPTY, [0.0; WIDTH]);
-    let which = std::array::from_fn(|i| i.min(1));
-    Cell::add_to(std::slice::from_mut(&mut cell), &which, &[between; 8], &[1.0; 8]);
-    cell.spread(&mut points);
+    let (mut one, mut points) = ([0.0; 8], [0.0; WIDTH]);
+    one[0] = 1.0;
+    onto_points(&celled(Level::best(), &[[between; 8]], &[one]), &mut points);
     points
 }
 
@@ -75,7 +91,7 @@ fn a_value_s_weights_are_the_spreading_s() {
         for (weight, exact) in given.iter().zip(&line[1..]) {
             let error = (weight - exact).abs();
             assert!(
-                error <= 2.1 * U + 0.5 * U * exact,
+                error <= 2.2 * U + 0.5 * U * exact,
                 "at {}: {weight}, not {exact}",
                 line[0]
             );
@@ -85,58 +101,43 @@ fn a_value_s_weights_are_the_spreading_s() {
     println!("the weights lie within {worst:.2} u of the spreading");
 }
 
-/// Many values between the same two points, by eights in cells of their own or in a run beside one: at each
-/// point the sum of what each of them gives alone.
+/// Many values between the same two points, at every level of the processor's: at each point the sum of what each of them
+/// gives alone.
 #[test]
 fn many_values_are_spread_as_each_of_them() {
     let mut random = SplitMix64(0x72_756e);
-    let mut worst = 0.0_f64;
-    for count in 1..=16 {
-        let eights: Vec<[[f64; 8]; 2]> = (0..count)
-            .map(|_| {
-                let places = std::array::from_fn(|_| 2.0_f64.mul_add(random.unit(), -1.0));
-                [places, std::array::from_fn(|_| 2.0_f64.mul_add(random.unit(), -1.0))]
-            })
-            .collect();
-        let (mut run, mut cells) = (Run::EMPTY, [Cell::EMPTY; 3]);
-        for (n, [places, values]) in eights.iter().enumerate() {
-            if n % 2 == 0 {
-                run.add(places, values);
-            } else {
-                // Each to one of two cells, of which the second is told apart below.
-                let which = std::array::from_fn(|i| 1 + i % 2);
-                Cell::add_to(&mut cells, &which, places, values);
-            }
-        }
-        cells[0].add_run(&run);
-        let mut given = [[0.0; WIDTH]; 3];
-        for (cell, points) in cells.iter().zip(&mut given) {
-            cell.spread(points);
-        }
-        let (mut exact, mut sizes) = ([[(0.0, 0.0); WIDTH]; 3], [0.0; 3]);
-        for (n, [places, values]) in eights.iter().enumerate() {
-            for (i, (place, value)) in places.iter().zip(values).enumerate() {
-                let own = if n % 2 == 0 { 0 } else { 1 + i % 2 };
-                sizes[own] += value.abs();
-                for ((sum, rest), weight) in exact[own].iter_mut().zip(spread(*place)) {
+    for level in Level::available() {
+        let mut worst = 0.0_f64;
+        for count in 1..=18 {
+            let mut eights = || -> Vec<[f64; 8]> {
+                (0..count)
+                    .map(|_| std::array::from_fn(|_| 2.0_f64.mul_add(random.unit(), -1.0)))
+                    .collect()
+            };
+            let (places, values) = (eights(), eights());
+            let mut given = [0.0; WIDTH];
+            onto_points(&celled(level, &places, &values), &mut given);
+            let (mut exact, mut size) = ([(0.0, 0.0); WIDTH], 0.0);
+            for (place, value) in places.as_flattened().iter().zip(values.as_flattened()) {
+                size += value.abs();
+                for ((sum, rest), weight) in exact.iter_mut().zip(spread(*place)) {
                     let (product, less) = eft::two_product(*value, weight);
                     let (next, error) = eft::two_sum(*sum, product);
                     (*sum, *rest) = (next, *rest + error + less);
                 }
             }
-        }
-        // Each value's weight within 2.1u alone and beside the others, and the sums' own roundings: of
-        // at most 16 additions, and of 2 more for a run.
-        for ((given, exact), size) in given.iter().zip(&exact).zip(sizes) {
+            // Each value's weight within 2.2u and half a unit more alone and beside the others, and as many roundings of
+            // the sums as there are values that go in together, and a few.
+            let together = 8.0 * f64::from(u32::try_from(count.min(16)).expect("a few"));
+            let bound = (2.0 * 2.7 + together + 4.0) * U * size;
             for (given, (sum, rest)) in given.iter().zip(exact) {
                 let error = (given - sum - rest).abs();
-                let bound = (2.0 * 2.6 + 18.0) * U * size;
-                assert!(error <= bound, "{count}: {error} beyond {bound}");
-                worst = worst.at_least(if size > 0.0 { error / bound } else { 0.0 });
+                assert!(error <= bound, "{}, {count}: {error} beyond {bound}", level.name());
+                worst = worst.at_least(error / bound);
             }
         }
+        println!("{}: up to 144 values within {worst:.3} of the bound", level.name());
     }
-    println!("runs of up to 128 values within {worst:.3} of the bound");
 }
 
 /// What the taps and the weights make of a value at t before an output's instant: Σ qₘφ(4t − m),

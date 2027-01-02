@@ -22,10 +22,19 @@
 //!
 //! Which of them run is a matter of the processor's level of instructions, [`level`], a
 //! value of mutos-math's that whoever prepares an engine asks for once and hands on.
-//! The loops come in milestone M7 (docs/DESIGN.md §16).
+//!
+//! [`grid`] has the loops of the output's grid.
 #![deny(unsafe_code)]
 
+#[expect(unsafe_code, reason = "kernels in assembly and their calls")]
+mod arch;
+pub mod grid;
+
 pub use mutos_math::level::Level;
+
+/// Eight numbers side by side. What is worked out of many values is so over eight at a time, as many as the widest vectors
+/// hold, two of AVX2's or four of NEON's.
+pub type Eight = [f64; 8];
 
 /// The level of instructions whose kernels an engine runs: the one that the variable
 /// `KEPTONE_ISA` of the environment names, `portable` among them, where this processor has

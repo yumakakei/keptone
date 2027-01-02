@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -10,7 +10,9 @@
 //! spread onto a grid of four points a sample, and a sum over the grid is the integral of the
 //! voices' sound times the kernel about each of the host's samples.
 
-use keptone_math::kernel::{self, Cell, Kernel, POINTS, Run, WIDTH};
+use keptone_kernels::Level;
+use keptone_kernels::grid::{Laid, into_cells};
+use keptone_math::kernel::{self, Cell, Kernel, POINTS, WIDTH};
 use keptone_math::panel::{COUNT, Eight, Values};
 use keptone_math::room::{empty, filled};
 use keptone_math::sums::Sums;
@@ -18,6 +20,10 @@ use keptone_math::sums::Sums;
 use crate::binary64::{count_f64, finite};
 use crate::graph::evaluation::panels::Panel;
 use crate::time::Quantum;
+
+/// The grid's steps in a sample of the host's.
+const STEPS: f64 = 4.0;
+const _: () = assert!(POINTS == 4);
 
 /// The panels that voices share in a quantum and that are spread but once.
 const SHARED: usize = 32;
@@ -40,6 +46,8 @@ pub(super) struct Grid {
     /// What the nodes of this quantum's panels give between each two of its points, the last cell
     /// from the quantum's end on.
     cells: Vec<Cell>,
+    /// The processor's level of instructions, whose kernels put the nodes into the cells.
+    level: Level,
     /// Whether any voice has given anything in this quantum.
     has_some: bool,
     /// The quanta from this one on whose outputs take what the grid holds.
@@ -66,6 +74,7 @@ impl Grid {
             division: count_f64(division),
             samples,
             step,
+            level: keptone_kernels::level(),
             has_some: false,
             sounding: 0,
         })
@@ -138,50 +147,21 @@ impl Grid {
     }
 
     /// Puts a panel's values into the cells between the grid's points, each times its weight and
-    /// the panel's length in the host's samples.
-    ///
-    /// A node lies at start + length·x; the point before it, and its place between that and the
-    /// next, from −1 to 1, are taken from the start's own distance to the point, which is exact,
-    /// so that the place rounds as a quarter of a sample does and not as the whole quantum.
+    /// the panel's length in the host's samples. Binary64 holds every place of a quantum's
+    /// ([`Quantum::GRAIN`]) as steps of the grid, of which a sample has a power of 2, and its distance
+    /// from each of the grid's points.
     fn spread(&mut self, panel: &Panel, values: &[Eight]) {
-        // The points' distance and those that lie in a sample, powers of 2.
-        let (pitch, per_sample) = (0.25 / self.division, 4.0 * self.division);
         let &Panel { start, length, rule } = panel;
         let share = length * self.division;
-        let nodes = rule.nodes.iter().zip(rule.rests);
-        // Where a panel is short beside the grid's steps, many of its nodes lie between the same two points.
-        let (mut run, mut within) = (Run::EMPTY, None);
-        for ((nodes, rests), (weights, values)) in nodes.zip(rule.weights.iter().zip(values)) {
-            let cells: Eight = core::array::from_fn(|i| (length.mul_add(nodes[i], start) * per_sample).floor());
-            let places = core::array::from_fn(|i| {
-                let from = cells[i].mul_add(-pitch, start);
-                let after = length.mul_add(rests[i], length.mul_add(nodes[i], from));
-                let place = (2.0 * per_sample).mul_add(after, -1.0);
-                let place = if place > -1.0 { place } else { -1.0 };
-                if place < 1.0 { place } else { 1.0 }
-            });
-            let shares = core::array::from_fn(|i| share * weights[i] * values[i]);
-            let which = indices(&cells);
-            let own = (which[0] == which[7]).then_some(which[0]);
-            if own != within {
-                self.end_run(&mut run, within);
-                within = own;
-            }
-            if own.is_some() {
-                run.add(&places, &shares);
-            } else {
-                Cell::add_to(&mut self.cells, &which, &places, &shares);
-            }
-        }
-        self.end_run(&mut run, within);
-    }
-
-    /// Gives a cell what a run of values between its two points has come to, if there is one, and empties that.
-    fn end_run(&mut self, run: &mut Run, cell: Option<usize>) {
-        if let Some(cell) = cell.and_then(|cell| self.cells.get_mut(cell)) {
-            cell.add_run(run);
-            *run = Run::EMPTY;
-        }
+        let laid = Laid {
+            nodes: rule.nodes,
+            rests: rule.rests,
+            weights: rule.weights,
+            start: start * self.division * STEPS,
+            length: share * STEPS,
+            share,
+        };
+        into_cells(self.level, &laid, values, &mut self.cells);
     }
 
     /// Ends the quantum: gives its outputs and goes on to the next.
@@ -198,7 +178,7 @@ impl Grid {
             for (from, cell) in self.cells.iter_mut().enumerate() {
                 if *cell != Cell::EMPTY {
                     if let Some(points) = self.points[from..].first_chunk_mut() {
-                        cell.spread(points);
+                        kernel::onto_points(cell, points);
                     }
                     *cell = Cell::EMPTY;
                 }
@@ -220,14 +200,6 @@ impl Grid {
         self.points.copy_within(self.step.., 0);
         self.points[WIDTH..].fill(0.0);
     }
-}
-
-/// Points of a quantum as indices, whole numbers from 0 on: the lowest bits of the binary64 2⁵² above each.
-#[inline]
-fn indices(points: &Eight) -> [usize; 8] {
-    const WHOLE: f64 = f64::from_bits((1023 + 52) << 52);
-    let bits = points.map(|point| (point + WHOLE).to_bits() & ((1 << 52) - 1));
-    bits.map(|bits| usize::try_from(bits).unwrap_or(usize::MAX))
 }
 
 #[cfg(test)]

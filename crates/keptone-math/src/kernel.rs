@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -12,21 +12,19 @@
 //! The kernel is an ideal low-pass filter's under a Kaiser window, h(t) = 2c sinc(2ct) ·
 //! I₀(36√(1 − (t/ℓ)²))/I₀(36) with t and its half length ℓ in host samples. An output is
 //! ∫ h(n − τ)S(τ) dτ, and its integral's nodes lie anywhere; so each value is first spread onto a
-//! grid of quarters of a sample, by [`Cell`], and an output is a sum of [`Kernel`]'s taps times
+//! grid of quarters of a sample, by way of its [`Cell`], and an output is a sum of [`Kernel`]'s taps times
 //! the grid's values ([`crate::sums`]), whose taps hold the kernel and undo the spreading within the band.
 
 use core::f64::consts::{FRAC_1_PI, TAU};
 
 use crate::eft::{fast_two_sum, two_product, two_sum};
-use crate::panel::Eight;
 use crate::spreading::{SPREAD, UNDOING};
 use crate::{MinMax, room, sin_cos2pi};
 
+pub use keptone_kernels::grid::{Cell, WIDTH};
+
 /// How many points the grid has a host sample.
 pub const POINTS: usize = 4;
-
-/// How many of the grid's points a value is spread onto.
-pub const WIDTH: usize = 16;
 
 /// β of the kernel's window.
 const WINDOW: f64 = 36.0;
@@ -41,85 +39,23 @@ const REACHES: usize = 16;
 /// u = 2⁻⁵³.
 const U: f64 = f64::EPSILON / 2.0;
 
-/// What lies between two points of the grid, p and p + 1: Σ vsᵐ of the values v at their places s,
-/// from −1 at p to 1 at p + 1, for m from 0 to 15.
+/// Spreads what a cell holds onto the points p − 7 to p + 8.
 ///
-/// A value is spread onto the 16 points about it, p − 7 to p + 8, with the weights
-/// φ(d) = I₀(43√(1 − (d/8)²))/I₀(43) at each point's distance d in steps, 0 from 8 steps on (MATH
-/// §12.9). Between p and p + 1 each weight is a polynomial of degree 15 in the value's place,
-/// within 2⁻⁶² of φ, so that these sums hold all that any number of values there give the points.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Cell([f64; WIDTH]);
-
-impl Cell {
-    /// One with nothing in it.
-    pub const EMPTY: Self = Self([0.0; WIDTH]);
-
-    /// Adds eight values at their places, from −1 to 1, each to one of some cells, and none where there is no
-    /// such one. Each vsᵐ is within mu of itself: four of them by at most three products, and each four after
-    /// them by one with s⁴.
-    #[inline]
-    pub fn add_to(cells: &mut [Self], which: &[usize; 8], places: &Eight, values: &Eight) {
-        let squares: Eight = core::array::from_fn(|i| places[i] * places[i]);
-        let nodes = places.iter().zip(&squares).zip(values);
-        for (which, ((&place, &square), &value)) in which.iter().zip(nodes) {
-            let Some(cell) = cells.get_mut(*which) else {
-                continue;
-            };
-            let ([odd, second], fourth) = ([[1.0, place, 1.0, place], [1.0, 1.0, square, square]], square * square);
-            let mut powers: [f64; 4] = core::array::from_fn(|m| value * (odd[m] * second[m]));
-            for sums in cell.0.as_chunks_mut::<4>().0 {
-                *sums = core::array::from_fn(|m| sums[m] + powers[m]);
-                powers = powers.map(|power| power * fourth);
-            }
+/// A value between p and p + 1 goes to the 16 points about it with the weights φ(d) = I₀(43√(1 − (d/8)²))/I₀(43) at each
+/// point's distance d in steps, 0 from 8 steps on (MATH §12.9). There each weight is a polynomial of degree 15 in the
+/// value's place, within 2⁻⁶² of φ, so that a cell's sums hold all that any number of values give the points. What a value
+/// v gives a point is within 2.2u|v| of its share, beside φ's largest value, 1: the powers' roundings, the coefficients'
+/// and those of the fused steps, from the highest power down.
+#[inline]
+pub fn onto_points(cell: &Cell, points: &mut [f64; WIDTH]) {
+    let mut given = [0.0_f64; WIDTH];
+    for (coefficients, sum) in SPREAD.iter().zip(&cell.0).rev() {
+        for (given, coefficient) in given.iter_mut().zip(coefficients) {
+            *given = coefficient.mul_add(*sum, *given);
         }
     }
-
-    /// Adds what values at places side by side have come to.
-    pub fn add_run(&mut self, run: &Run) {
-        for (own, [a, b, c, d]) in self.0.iter_mut().zip(run.0) {
-            *own += (a + b) + (c + d);
-        }
-    }
-
-    /// Spreads what it holds onto the points p − 7 to p + 8. What a value v gives a
-    /// point is within 2.1u|v| of its share, beside φ's largest value, 1: the powers' roundings,
-    /// the coefficients' and those of the fused steps, from the highest power down.
-    #[inline]
-    pub fn spread(&self, points: &mut [f64; WIDTH]) {
-        let mut given = [0.0_f64; WIDTH];
-        for (coefficients, sum) in SPREAD.iter().zip(&self.0).rev() {
-            for (given, coefficient) in given.iter_mut().zip(coefficients) {
-                *given = coefficient.mul_add(*sum, *given);
-            }
-        }
-        for (point, given) in points.iter_mut().zip(given) {
-            *point += given;
-        }
-    }
-}
-
-/// Many values that lie between the same two points of the grid, as they are added up side by side before a
-/// [`Cell`] takes them: Σ vsᵐ over every fourth of them.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Run([[f64; 4]; WIDTH]);
-
-impl Run {
-    /// One with nothing in it.
-    pub const EMPTY: Self = Self([[0.0; 4]; WIDTH]);
-
-    /// Adds eight values at their places, from −1 to 1. Each vsᵐ is within mu of itself: s² and as many
-    /// products as it is raised by, and one more for an odd m.
-    #[inline]
-    pub fn add(&mut self, places: &Eight, values: &Eight) {
-        let squares: Eight = core::array::from_fn(|i| places[i] * places[i]);
-        let mut powers: [Eight; 2] = [*values, core::array::from_fn(|i| values[i] * places[i])];
-        for sums in self.0.as_chunks_mut::<2>().0 {
-            for (sum, power) in sums.iter_mut().zip(&mut powers) {
-                *sum = core::array::from_fn(|i| sum[i] + (power[i] + power[i + 4]));
-                *power = core::array::from_fn(|i| power[i] * squares[i]);
-            }
-        }
+    for (point, given) in points.iter_mut().zip(given) {
+        *point += given;
     }
 }
 

@@ -120,6 +120,7 @@ dependencies = [
 name = "keptone-math"
 version = "0.1.0"
 dependencies = [
+ "keptone-kernels",
  "mutos-math",
 ]
 

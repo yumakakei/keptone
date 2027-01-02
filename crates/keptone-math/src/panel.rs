@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -19,13 +19,10 @@
 //! `scripts/panel_rule.py` computes with mpmath.
 
 pub use crate::panel_rule::{REGIONS, RULES};
-
 /// The most nodes that a rule has.
 pub const COUNT: usize = 128;
 
-/// Eight numbers side by side: the nodes of a panel come by eights, so that the compiler keeps
-/// what is worked out at eight of them in the processor's vectors from step to step.
-pub type Eight = [f64; 8];
+pub use keptone_kernels::Eight;
 
 /// Room for a value at each of a panel's nodes, whatever its rule.
 pub type Values = [Eight; COUNT / 8];

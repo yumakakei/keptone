@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -12,13 +12,14 @@
 # Emulator (ci/emulated.sh), as processors that no runner can be counted on to be:
 # the first ones with all of x86-64-v3 and with all of x86-64-v4, one of today's
 # without AVX-512, and two later ones with it. The emulator reports through CPUID
-# what each of them has, so that the kernels of mutos-math that Keptone takes there
-# are the ones that run, and stops at any instruction that it would not have run.
+# what each of them has, so that the kernels that Keptone takes there are the ones
+# that run, and stops at any instruction that it would not have run.
 # ci/setup.sh fetches the emulator's pinned release from Intel.
 #
 # The loads job prints what voices cost on each system's runner (docs/LOAD.md), by
 # the default build and, where the runner has AVX-512, by the one for x86-64-v4 as
-# well. The runners are virtual machines that share their processors with others,
+# well, and what the engine's inner loops take there at each level of instructions.
+# The runners are virtual machines that share their processors with others,
 # so that no number of theirs is asked for: the job fails only where a build does.
 
 name: Levels
@@ -97,6 +98,9 @@ jobs:
       - name: What voices cost by the default build
         run: cargo run --profile dist --locked -p keptone-tools -- bench --table --seconds 0.1 --rounds 5
 
-      - name: What they cost by the build for x86-64-v4
+      - name: What the inner loops take at each level of instructions
+        run: cargo run --profile dist --locked -p keptone-tools -- bench --loops --rounds 200
+
+      - name: What voices cost by the build for x86-64-v4
         if: ${{ runner.os != 'macOS' }}
         run: bash ci/targets.sh bench --seconds 0.1 --rounds 5

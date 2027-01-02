@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! What voices of a patch cost, `keptone-tools bench` (docs/DESIGN.md §11.8): the share of real time that the
-//! engine takes for them on the processor at hand, on one thread.
+//! engine takes for them on the processor at hand, on one thread. What its inner loops take is [`crate::loops`]'.
 //!
 //! The notes start together at the first sample and are held. Each block is timed by itself in several rounds, of
 //! which the least counts, so that what else the machine does in one of them is not taken for the engine's; the load
@@ -30,10 +30,12 @@ use crate::render::{self, Error, Given, Source, Tuned};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     /// The patch, the first note's key, the velocity, the rate, the settings and the blocks, as
-    /// [`render::parse_options`] reads them; none where the table is asked for (`--table`).
+    /// [`render::parse_options`] reads them; none where a table is asked for.
     pub patch: render::Options,
-    /// Whether the table of the 32 algorithms is asked for, and not a patch of a file.
+    /// Whether the table of the 32 algorithms is asked for (`--table`), and not a patch of a file.
     pub table: bool,
+    /// Whether that of the inner loops is (`--loops`).
+    pub loops: bool,
     /// How many notes are held (`--voices`).
     pub voices: usize,
     /// The seconds of them that are timed (`--seconds`).
@@ -44,7 +46,7 @@ pub struct Options {
 
 /// The command's usage, which an error in its arguments prints.
 pub const USAGE: &str = "\
-usage: keptone-tools bench (<voice.syx> | --state <state.json> | --table) [options]
+usage: keptone-tools bench (<voice.syx> | --state <state.json> | --table | --loops) [options]
 
   --voices N           the notes held, each two keys above the one before (16)
   --seconds S          the seconds of them that are timed (1)
@@ -54,7 +56,8 @@ usage: keptone-tools bench (<voice.syx> | --state <state.json> | --table) [optio
                        as keptone-tools render takes them
 
 --table times VOICE INIT by each algorithm with every operator at one level, and by two
-of them with the modulators at higher ratios.";
+of them with the modulators at higher ratios. --loops times the engine's inner loops
+at each level of instructions that the processor has.";
 
 /// The options that `keptone-tools bench`'s arguments give, those after the command's name.
 ///
@@ -63,7 +66,8 @@ of them with the modulators at higher ratios.";
 /// A message naming what the arguments lack or what of theirs does not read, as [`render::parse`] gives it, and
 /// where they give what only a render to a file has.
 pub fn parse(arguments: &[OsString]) -> Result<Options, String> {
-    let (mut table, mut file, mut voices, mut seconds, mut rounds) = (false, false, 16, 1.0, 5);
+    let (mut table, mut loops, mut file) = (false, false, false);
+    let (mut voices, mut seconds, mut rounds) = (16, 1.0, 5);
     // The rest are the renderer's.
     let mut patch: Vec<OsString> = vec!["--note".into(), "40".into()];
     let mut rest = arguments.iter();
@@ -71,6 +75,7 @@ pub fn parse(arguments: &[OsString]) -> Result<Options, String> {
         let mut value = |name: &str| rest.next().ok_or_else(|| format!("{name} wants a value"));
         match argument.to_str() {
             Some("--table") => table = true,
+            Some("--loops") => loops = true,
             Some(name @ "--voices") => voices = render::number(name, render::text(value(name)?)?, 1..=usize::MAX)?,
             Some(name @ "--rounds") => rounds = render::number(name, render::text(value(name)?)?, 1..=usize::MAX)?,
             Some(name @ "--seconds") => seconds = render::real(name, render::text(value(name)?)?, |s| s > 0.0)?,
@@ -87,9 +92,9 @@ pub fn parse(arguments: &[OsString]) -> Result<Options, String> {
             }
         }
     }
-    if table {
-        if file {
-            return Err("--table takes no file".to_owned());
+    if table || loops {
+        if file || table == loops {
+            return Err("a file, --table or --loops, one of them alone".to_owned());
         }
         // In the place of a file, which it does not read.
         patch.push(OsString::new());
@@ -97,6 +102,7 @@ pub fn parse(arguments: &[OsString]) -> Result<Options, String> {
     Ok(Options {
         patch: render::parse_options(&patch)?,
         table,
+        loops,
         voices,
         seconds,
         rounds,
