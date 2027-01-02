@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -20,7 +20,7 @@
 //! none where the pointer is null; it is given the interface's own pointer first, and called on the
 //! threads that the headers say: the main one, or that which processes.
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{CStr, c_char, c_void};
 use core::fmt;
 
 #[cfg(windows)]
@@ -175,7 +175,7 @@ pub const MANY_INSTANCES: i32 = i32::MAX;
 
 /// The category of a component that processes audio, `kVstAudioEffectClass` of the C++ API's
 /// `ivstaudioprocessor.h`, which the C API's header leaves out.
-pub const AUDIO_EFFECT_CLASS: &core::ffi::CStr = c"Audio Module Class";
+pub const AUDIO_EFFECT_CLASS: &CStr = c"Audio Module Class";
 
 /// A class, with more of it.
 #[repr(C)]
@@ -228,9 +228,9 @@ pub struct PClassInfoW {
 /// The component does without a controller where a host asks for nothing but its sound.
 pub const SIMPLE_MODE_SUPPORTED: u32 = 1 << 1;
 /// An instrument that is a synthesizer.
-pub const INSTRUMENT_SYNTH: &core::ffi::CStr = c"Instrument|Synth";
+pub const INSTRUMENT_SYNTH: &CStr = c"Instrument|Synth";
 /// The version of the interface that these declarations follow.
-pub const SDK_VERSION: &core::ffi::CStr = c"VST 3.8.1";
+pub const SDK_VERSION: &CStr = c"VST 3.8.1";
 
 /// The factory of a library's classes, whose functions are called from any thread.
 #[repr(C)]
@@ -773,10 +773,209 @@ pub const IS_PROGRAM_CHANGE: i32 = 1 << 15;
 /// The identifier that is no parameter's.
 pub const NO_PARAMETER: u32 = u32::MAX;
 
-/// A view, of which Keptone has none so far.
+/// The edges of a view, in the pixels of its windows' system.
 #[repr(C)]
-#[derive(Debug)]
-pub struct IPlugView([u8; 0]);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ViewRect {
+    /// The left one.
+    pub left: i32,
+    /// The upper one.
+    pub top: i32,
+    /// The right one, which is beyond the last pixel.
+    pub right: i32,
+    /// The lower one, as the right one.
+    pub bottom: i32,
+}
+
+/// The name of the view that a controller has.
+pub const EDITOR: &CStr = c"editor";
+/// The windows of Windows'.
+pub const HWND: &CStr = c"HWND";
+/// The views of AppKit's.
+pub const NS_VIEW: &CStr = c"NSView";
+/// The windows of X11's, the pointer to one of which is its number.
+pub const X11_EMBED_WINDOW_ID: &CStr = c"X11EmbedWindowID";
+/// The surfaces of a host that is a compositor of Wayland's, the pointer to one of which is libwayland's.
+pub const WAYLAND_SURFACE_ID: &CStr = c"WaylandSurfaceID";
+
+/// A view in a window of the host's, whose functions are the main thread's.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IPlugViewVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// Whether it can lie in a kind of windows.
+    pub is_platform_type_supported: method!(*const c_char => Tresult),
+    /// Puts it into a window of a kind.
+    pub attached: method!(*mut c_void, *const c_char => Tresult),
+    /// Takes it out of that.
+    pub removed: method!(=> Tresult),
+    /// Gives it a turn of the wheel, and hears whether it had a use for it.
+    pub on_wheel: method!(f32 => Tresult),
+    /// The same with a key that goes down: its character, its code and what is held beside it.
+    pub on_key_down: method!(Char16, i16, i16 => Tresult),
+    /// The same with one that comes up.
+    pub on_key_up: method!(Char16, i16, i16 => Tresult),
+    /// Asks for its size.
+    pub get_size: method!(*mut ViewRect => Tresult),
+    /// Says that its window has another.
+    pub on_size: method!(*mut ViewRect => Tresult),
+    /// Says whether it hears the keys now.
+    pub on_focus: method!(u8 => Tresult),
+    /// Gives it what the host puts it in, or takes that away.
+    pub set_frame: method!(*mut IPlugFrame => Tresult),
+    /// Whether it can have another size.
+    pub can_resize: method!(=> Tresult),
+    /// Changes a size into one that it can have.
+    pub check_size_constraint: method!(*mut ViewRect => Tresult),
+}
+
+/// The identifier of [`IPlugView`].
+pub const IPLUG_VIEW: Tuid = uid([0x5bc3_2507, 0xd060_49ea, 0xa615_1b52, 0x2b75_5b29]);
+
+/// See [`IPlugViewVtbl`].
+pub type IPlugView = Interface<IPlugViewVtbl>;
+
+/// What a host puts a view in.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IPlugFrameVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// Asks for another size of a view, which the host then gives it.
+    pub resize_view: method!(*mut IPlugView, *mut ViewRect => Tresult),
+}
+
+/// The identifier of [`IPlugFrame`].
+pub const IPLUG_FRAME: Tuid = uid([0x367f_af01, 0xafa9_4693, 0x8d4d_a2a0, 0xed08_82a3]);
+
+/// See [`IPlugFrameVtbl`].
+pub type IPlugFrame = Interface<IPlugFrameVtbl>;
+
+/// Whom a run loop calls once a file has something to read.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IEventHandlerVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// Tells it of the file, by its descriptor.
+    pub on_fd_is_set: method!(i32 => ()),
+}
+
+/// See [`IEventHandlerVtbl`].
+pub type IEventHandler = Interface<IEventHandlerVtbl>;
+
+/// Whom a run loop calls time and again.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ITimerHandlerVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// Calls it.
+    pub on_timer: method!(=> ()),
+}
+
+/// The identifier of [`ITimerHandler`].
+pub const ITIMER_HANDLER: Tuid = uid([0x10bd_d94f, 0x4142_4774, 0x821f_ad8f, 0xeca7_2ca9]);
+
+/// See [`ITimerHandlerVtbl`].
+pub type ITimerHandler = Interface<ITimerHandlerVtbl>;
+
+/// The run loop of the main thread that a host on Linux has for its plugins, as that system has none.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IRunLoopVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// Has it call a handler whenever a file of a descriptor has something to read.
+    pub register_event_handler: method!(*mut IEventHandler, i32 => Tresult),
+    /// Has it call that no more.
+    pub unregister_event_handler: method!(*mut IEventHandler => Tresult),
+    /// Has it call a handler each time that so many milliseconds have gone by.
+    pub register_timer: method!(*mut ITimerHandler, u64 => Tresult),
+    /// Has it call that no more.
+    pub unregister_timer: method!(*mut ITimerHandler => Tresult),
+}
+
+/// The identifier of [`IRunLoop`].
+pub const IRUN_LOOP: Tuid = uid([0x18c3_5366, 0x9776_4f1a, 0x9c5b_8385, 0x7a87_1389]);
+
+/// See [`IRunLoopVtbl`].
+pub type IRunLoop = Interface<IRunLoopVtbl>;
+
+/// What a host is to its plugins, as they are initialized.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IHostApplicationVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// Its name.
+    pub get_name: method!(*mut Char16 => Tresult),
+    /// Makes an object of a class, or gives the one that there is, by the interface of an identifier. Neither
+    /// identifier is written to, though the format does not say so.
+    pub create_instance: method!(*mut c_char, *mut c_char, *mut *mut c_void => Tresult),
+}
+
+/// The identifier of [`IHostApplication`].
+pub const IHOST_APPLICATION: Tuid = uid([0x58e5_95cc, 0xdb2d_4969, 0x8b6a_af8c, 0x36a6_64e5]);
+
+/// See [`IHostApplicationVtbl`].
+pub type IHostApplication = Interface<IHostApplicationVtbl>;
+
+/// A host that is a compositor of Wayland's to its plugins, whose functions are the main thread's. The header of
+/// the format's C API has neither this one nor the next.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IWaylandHostVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// Opens a connection to it, `wl_display`.
+    pub open_wayland_connection: method!(=> *mut c_void),
+    /// Closes one.
+    pub close_wayland_connection: method!(*mut c_void => Tresult),
+}
+
+/// The identifier of [`IWaylandHost`], and of the class by which a host has it.
+pub const IWAYLAND_HOST: Tuid = uid([0x5e95_82ee, 0x8659_4652, 0xb213_678e, 0x7f1a_705e]);
+
+/// See [`IWaylandHostVtbl`].
+pub type IWaylandHost = Interface<IWaylandHostVtbl>;
+
+/// What such a host puts a view in, another interface of its [`IPlugFrame`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IWaylandFrameVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// The surface of which the view's is to be a part, `wl_surface`, on a connection of the view's.
+    pub get_wayland_surface: method!(*mut c_void => *mut c_void),
+    /// The one by which menus open, `xdg_surface`, and where it lies about the view.
+    pub get_parent_surface: method!(*mut ViewRect, *mut c_void => *mut c_void),
+    /// The window that has the view in it, `xdg_toplevel`.
+    pub get_parent_toplevel: method!(*mut c_void => *mut c_void),
+}
+
+/// The identifier of [`IWaylandFrame`].
+pub const IWAYLAND_FRAME: Tuid = uid([0x809f_aec6, 0x231c_4ffa, 0x98ed_046c, 0x6e9e_2003]);
+
+/// See [`IWaylandFrameVtbl`].
+pub type IWaylandFrame = Interface<IWaylandFrameVtbl>;
+
+/// A view that takes the scale of its windows from its host.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IPlugViewContentScaleSupportVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// Gives it one, 1 for a display of the usual density.
+    pub set_content_scale_factor: method!(f32 => Tresult),
+}
+
+/// The identifier of [`IPlugViewContentScaleSupport`].
+pub const IPLUG_VIEW_CONTENT_SCALE_SUPPORT: Tuid = uid([0x65ed_9690, 0x8ac4_4525, 0x8aad_ef7a, 0x72ea_703f]);
+
+/// See [`IPlugViewContentScaleSupportVtbl`].
+pub type IPlugViewContentScaleSupport = Interface<IPlugViewContentScaleSupportVtbl>;
 
 /// The part of a plugin that has its parameters, whose functions are the main thread's.
 #[repr(C)]
@@ -844,6 +1043,8 @@ pub const ICOMPONENT_HANDLER: Tuid = uid([0x93a0_bea3, 0x0bd0_45db, 0x8e89_0b0c,
 /// See [`IComponentHandlerVtbl`].
 pub type IComponentHandler = Interface<IComponentHandlerVtbl>;
 
+/// The plugin is to be made anew with its state.
+pub const RELOAD_COMPONENT: i32 = 1;
 /// The buses are others: the host deactivates the plugin, asks for them and activates it.
 pub const IO_CHANGED: i32 = 1 << 1;
 /// The host is to ask for the values of the parameters.
@@ -874,6 +1075,47 @@ pub const ICOMPONENT_HANDLER2: Tuid = uid([0xf040_b4b3, 0xa360_45ec, 0xabcd_c045
 
 /// See [`IComponentHandler2Vtbl`].
 pub type IComponentHandler2 = Interface<IComponentHandler2Vtbl>;
+
+/// What gives a plugin the host's own menus.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IComponentHandler3Vtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// The menu of a parameter for a view, or that of the plugin where that is null, whose holder the plugin is then.
+    pub create_context_menu: method!(*mut IPlugView, *const u32 => *mut IContextMenu),
+}
+
+/// The identifier of [`IComponentHandler3`].
+pub const ICOMPONENT_HANDLER3: Tuid = uid([0x69f1_1617, 0xd26b_400d, 0xa4b6_b964, 0x7b6e_bbab]);
+
+/// See [`IComponentHandler3Vtbl`].
+pub type IComponentHandler3 = Interface<IComponentHandler3Vtbl>;
+
+/// A menu of the host's, to which a plugin may add entries of its own, as Keptone does not.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct IContextMenuVtbl {
+    /// The functions of [`FUnknown`].
+    pub unknown: FUnknownVtbl,
+    /// How many entries it has.
+    pub get_item_count: method!(=> i32),
+    /// The one at a place, and whoever does what it is there for: neither this nor what adds one and takes one away is
+    /// called, and what they take is written here as pointers to nothing in particular.
+    pub get_item: method!(i32, *mut c_void, *mut *mut c_void => Tresult),
+    /// Adds one.
+    pub add_item: method!(*const c_void, *mut c_void => Tresult),
+    /// Takes one away.
+    pub remove_item: method!(*const c_void, *mut c_void => Tresult),
+    /// Shows it at a place from the view's upper left corner on, by the measure of the view's sizes.
+    pub popup: method!(i32, i32 => Tresult),
+}
+
+/// The identifier of [`IContextMenu`].
+pub const ICONTEXT_MENU: Tuid = uid([0x2e93_c863, 0x0c9c_4588, 0x97db_ecf5, 0xad17_817d]);
+
+/// See [`IContextMenuVtbl`].
+pub type IContextMenu = Interface<IContextMenuVtbl>;
 
 /// The parameters to which MIDI's controllers belong.
 #[repr(C)]

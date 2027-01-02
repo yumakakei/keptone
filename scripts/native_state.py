@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # The members of a patch begin so, its digest's own aside (STATE-FORMAT.md §9).
-OF_PATCH = ("voice.", "supplement.", "fractional_scaling.", "patch.")
+OF_PATCH = ("voice.", "supplement.", "fractional_scaling.", "graph.", "patch.")
 DIGEST = "patch.sha256"
 
 # The minus sign that the documents write before a number.
@@ -181,6 +181,9 @@ def kind(cell: str) -> tuple:
     if found is None:
         raise ValueError(f"values that say nothing: {cell}")
     least, most = (int(found[2].replace(MINUS, "-")), int(found[3]))
+    if named := re.fullmatch(r', `"([^"`]*)"`', found[4]):
+        # And a value more, which has a name.
+        return ("numbered", least, most, named[1])
     return ("integer", least, most) if found[1] else ("number", float(least), float(most))
 
 
@@ -236,6 +239,29 @@ def part_members() -> list[Member]:
     )
     areas = (voice, function, supplement, own, controllers)
     return [member for area in areas for _, member in sorted(area, key=lambda row: row[0])]
+
+
+def operator_members(operator: int) -> list[Member]:
+    """The members of an operator after the sixth, by STATE-FORMAT.md §5.9's rule: those of §5.1's table in its order,
+    and its switch."""
+    rows = tables(ROOT / "docs" / "STATE-FORMAT.md")["5.1 The voice"][:21]
+    own = [Member(f"voice.op{operator}.{name[1:-1]}", kind(values), None, None) for _, name, values, _ in rows]
+    return [*own, Member(f"voice.op{operator}.on", ("switch",), None, None)]
+
+
+def is_further(name: str) -> bool:
+    """Whether a member is one of those."""
+    found = re.match(r"voice\.op(\d+)\.", name)
+    return found is not None and int(found[1]) > 6
+
+
+def graph_members(operators: int = 6) -> list[Member]:
+    """The factor of the edge between every pair of so many operators, by STATE-FORMAT.md §5.7's rule, in the order of
+    their IDs; a part has those that are not 1."""
+    ((name, values),) = tables(ROOT / "docs" / "STATE-FORMAT.md")["5.7 The factors of a graph's edges"]
+    pairs = [(n, m) for n in range(1, operators + 1) for m in range(1, operators + 1)]
+    names = [name[1:-1].replace("opN", f"op{n}").replace("opM", f"op{m}") for n, m in pairs]
+    return [Member(each, kind(values), None, None) for each in names]
 
 
 def system_members() -> list[Member]:
@@ -298,8 +324,9 @@ def initial_part(members: list[Member], *, first: bool) -> dict:
 def part(values: dict, later: dict) -> dict:
     """A part of its members' values, in the order of STATE-FORMAT.md §5, with the digest of its patch and the members
     of a later version after it."""
-    order = ("part.", "controller.", "function.", "voice.", "supplement.", "fractional_scaling.")
-    known = {name: value for beginning in order for name, value in values.items() if name.startswith(beginning)}
+    order = ("part.", "controller.", "function.", "voice.", "supplement.", "fractional_scaling.", "further", "graph.")
+    place = {name: "further" if is_further(name) else name for name in values}
+    known = {name: value for beginning in order for name, value in values.items() if place[name].startswith(beginning)}
     known[DIGEST] = digest(known | later)
     return known | later
 
@@ -307,6 +334,11 @@ def part(values: dict, later: dict) -> dict:
 def patch(values: dict, later: dict) -> dict:
     """A voice of the memory: a part's members' values but for those that are not its patch's (STATE-FORMAT.md §7.1)."""
     return part({name: value for name, value in values.items() if name.startswith(OF_PATCH)}, later)
+
+
+def alone(voice: dict) -> dict:
+    """A patch by itself (STATE-FORMAT.md §12): what a voice of the memory has, after its format and the version."""
+    return {"format": "keptone-patch", "version": 1} | voice
 
 
 def initial_state() -> dict:
@@ -334,17 +366,36 @@ def uniform(numbers: Iterator[int]) -> float:
 
 
 def random_value(numbers: Iterator[int], member_kind: tuple) -> object:
-    """A random value of a kind: a switch's, a choice's, an integer of its range, or a number (random_number)."""
+    """A random value of a kind: a switch's, a choice's, an integer of its range, without the name of one more where it
+    has one, or a number (random_number)."""
     if member_kind[0] == "switch":
         return bool(next(numbers) & 1)
     if member_kind[0] == "choice":
         return member_kind[1][next(numbers) % len(member_kind[1])]
     least, most = member_kind[1], member_kind[2]
-    if member_kind[0] == "integer":
+    if member_kind[0] in {"integer", "numbered"}:
         # The nearest binary64 of an integer of the range, which may round past
         # its end where the range passes 2^53: the end, which binary64 holds.
         return min(float(least + next(numbers) % (most - least + 1)), float(most))
     return random_number(numbers, least, most)
+
+
+def random_graph(numbers: Iterator[int], operators: int = 6) -> dict[str, list]:
+    """The members of a graph of so many operators that a user has drawn (STATE-FORMAT.md §5.8), of few edges or many,
+    in the order in which Keptone writes them, with places in some. Each edge that goes up or to its own operator feeds
+    back, so that no loop is without one that does."""
+    one_in = 2 + next(numbers) % 4
+    every = range(1, operators + 1)
+    edges = [(a, b) for b in every for a in every if next(numbers) % one_in == 0]
+    feeds_back = {(a, b) for a, b in edges if a <= b or next(numbers) % 4 == 0}
+    members = {
+        "graph.modulations": [[a, b] for a, b in edges if (a, b) not in feeds_back],
+        "graph.feedbacks": [[a, b] for a, b in edges if (a, b) in feeds_back],
+        "graph.carriers": [k for k in every if next(numbers) % 2],
+    }
+    if next(numbers) % 2:
+        members["graph.places"] = [[uniform(numbers) * 6, next(numbers) % 12 / 2] for _ in every]
+    return members
 
 
 def random_number(numbers: Iterator[int], least: float, most: float) -> float:

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -16,6 +16,7 @@
 //! envelopes' speeds do on the pitch, keeps its form as long as that stays in one cell of the law:
 //! the series of what moves tells where it first leaves the cell, and the stretch ends there.
 
+use core::ops::ControlFlow;
 use std::f64::consts::LOG2_E;
 
 use keptone_math::panel::Eight;
@@ -31,8 +32,11 @@ use crate::eg::envelope::{Arrived, Going, Stage};
 use crate::eg::{END, PER_HALVING};
 use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::flow::Waiting;
-use crate::graph::evaluation::panels::{Edge, Feeding, Hint, Loops, Nodes, Panel, Signal, Stretch, Turns};
+use crate::graph::evaluation::panels::{
+    Feeding, Hint, Loops, Nodes, Panel, Ring, Signal, Stretch, Turns, Weight, is_nothing,
+};
 use crate::level::FULL_SCALE;
+use crate::loop_gain::{self, LoopGain};
 use crate::numbers::{Slopes, operator as of, voice as own};
 use crate::peg::PitchEnvelope;
 use crate::pitch::frequency;
@@ -81,16 +85,21 @@ pub struct Desk {
     under: Option<Under>,
     /// What each operator does over a stretch.
     signals: Vec<Signal>,
-    /// What each loop feeds back.
+    /// What each edge carries by which loops close, by its place among the plan's.
     feedings: Vec<Feeding>,
+    /// What every other carries.
+    weights: Vec<Weight>,
+    /// How much an operator's output grows at the most over a stretch with one of those that its loops feed back, in
+    /// radians.
+    most: Vec<f64>,
+    /// How much it does over its course, where the loops' gain is worked out.
+    grown: Vec<Series>,
+    /// That gain.
+    gain: LoopGain,
     /// How each envelope goes over it.
     went: Vec<Went>,
-    /// Where the pitch envelope has come to at its end where its target or its speed is on its way,
-    /// and whether it has met the target.
-    pitched: Option<(f64, bool)>,
-    /// How far the portamento has come over it where its TIME is on its way, and whether that is
-    /// its next change ([`Portamento::carry`]).
-    glided: Option<(f64, bool)>,
+    /// What else moves over it.
+    moving: Moving,
     /// The graph's.
     nodes: Nodes,
 }
@@ -103,24 +112,31 @@ impl Desk {
         Some(Self {
             under: None,
             signals: filled(operators, Signal::SILENT)?,
-            feedings: filled(operators, Feeding::NONE)?,
+            feedings: filled(operators.checked_mul(operators)?, Feeding::NONE)?,
+            weights: filled(operators.checked_mul(operators)?, Weight::ONE)?,
+            most: filled(operators, 0.0)?,
+            grown: filled(operators, Series::ZERO)?,
+            gain: LoopGain::new(operators)?,
             went: filled(operators, Went::ALONG)?,
-            pitched: None,
-            glided: None,
+            moving: Moving::NOTHING,
             nodes: Nodes::new(operators, half, division)?,
         })
     }
 
     /// The flow of the voice's loops, where it waits for steps.
     pub fn waiting(&mut self) -> Option<Waiting<'_>> {
-        let stretch = self.under.as_ref()?.stretch(&self.signals, &self.feedings);
+        let stretch = self
+            .under
+            .as_ref()?
+            .stretch((&self.signals, &self.feedings, &self.weights));
         self.nodes.waiting(stretch)
     }
 
     /// Takes the steps for which the voice waits by themselves.
     pub fn step(&mut self) {
         if let Some(under) = &self.under {
-            self.nodes.step(under.stretch(&self.signals, &self.feedings));
+            self.nodes
+                .step(under.stretch((&self.signals, &self.feedings, &self.weights)));
         }
     }
 }
@@ -132,19 +148,18 @@ struct Under {
     span: Span,
     /// What scales the output over it.
     loudness: Series,
-    /// The rates' key at its end, where it moves.
-    key: Option<f64>,
     /// The lag of what a loop feeds back late, in samples.
     lag: f64,
 }
 
 impl Under {
     /// The same as its graph has it.
-    fn stretch<'a>(&self, signals: &'a [Signal], feedings: &'a [Feeding]) -> Stretch<'a> {
+    fn stretch<'a>(&self, (signals, feedings, weights): (&'a [Signal], &'a [Feeding], &'a [Weight])) -> Stretch<'a> {
         Stretch {
             half: self.span.half(),
             signals,
             feedings,
+            weights,
             lag: self.lag,
         }
     }
@@ -222,12 +237,13 @@ impl Kept {
 }
 
 /// What moves over a stretch beside the operators' own laws.
+#[derive(Debug, Clone)]
 struct Moving {
-    /// λ in the ratio mode and in the fixed mode at the middle, in octaves, and what it makes of an
-    /// operator's frequency and of its phase where it moves, of a mode that an operator has.
-    pitches: [(f64, Option<Bend>); 2],
-    /// λ in the two.
-    moved: [Series; 2],
+    /// λ in the ratio mode and in the fixed mode, in octaves.
+    pitches: [Series; 2],
+    /// What the two make of an operator's frequency and of its phase where they move, of a mode that an operator
+    /// has.
+    bends: [Option<Bend>; 2],
     /// How far the pitch of the note's key lies from where it is at the start, in octaves, where
     /// the key or A4 moves.
     rise: Option<Series>,
@@ -237,14 +253,30 @@ struct Moving {
     scaling: Option<Series>,
     /// What the operators keep of their amplitudes.
     kept: Kept,
-    /// Where the pitch envelope comes to, where its target or its speed is on its way
-    /// ([`Desk::pitched`]).
+    /// Where the pitch envelope has come to at the stretch's end, where its target or its speed is on its way, and
+    /// whether it has met the target.
     pitched: Option<(f64, bool)>,
-    /// How far the portamento comes where its TIME is on its way ([`Desk::glided`]).
+    /// How far the portamento has come over it where its TIME is on its way, and whether that is its next change
+    /// ([`Portamento::carry`]).
     glided: Option<(f64, bool)>,
 }
 
+impl Moving {
+    /// Nothing.
+    const NOTHING: Self = Self {
+        pitches: [Series::ZERO; 2],
+        bends: [None, None],
+        rise: None,
+        rates: None,
+        scaling: None,
+        kept: Kept::All,
+        pitched: None,
+        glided: None,
+    };
+}
+
 /// What a pitch that moves over a stretch makes of a frequency.
+#[derive(Debug, Clone)]
 struct Bend {
     /// 2 to the pitch less the middle's, by which the frequency goes.
     course: Series,
@@ -254,11 +286,12 @@ struct Bend {
 }
 
 impl Bend {
-    /// That of a pitch, none where it holds still.
-    fn of(pitch: &Series, span: &Span) -> Result<Option<Self>, Shorter> {
+    /// Puts that of a pitch in its place, none where it holds still.
+    fn put(pitch: &Series, span: &Span, place: &mut Option<Self>) -> Result<(), Shorter> {
+        *place = None;
         span.holds(pitch, FURTHEST)?;
         if pitch.holds() {
-            return Ok(None);
+            return Ok(());
         }
         let course = pitch.raised(-pitch.middle()).exp2();
         let whole = course.integral();
@@ -266,10 +299,11 @@ impl Bend {
             return Err(Shorter::Half);
         }
         let rest = whole.plus(&Series::line(0.0, -1.0));
-        Ok(Some(Self {
+        *place = Some(Self {
             course,
             turns: rest.raised(-rest.at(-1.0)),
-        }))
+        });
+        Ok(())
     }
 }
 
@@ -284,6 +318,13 @@ impl Context<'_> {
     /// One of the voice's own numbers over a stretch, which is so much at its start (MATH §0.8).
     fn over(&self, span: &Span, place: usize, value: f64) -> Series {
         span.line((value, self.slope(place)))
+    }
+
+    /// The factor of the edge from an operator to another over a stretch (MATH §8.4).
+    fn factor(&self, span: &Span, from: usize, to: usize) -> Weight {
+        let place = self.patch.operators.len() * from + to;
+        let slope = self.slopes.map_or(0.0, |slopes| slopes.factors[place]);
+        Weight::line(span.middled((self.patch.factors[place], slope)))
     }
 
     /// One of an operator's.
@@ -438,7 +479,7 @@ impl State {
 
     /// What its portamento adds over a stretch: octaves, or the keys through which it takes the
     /// note under `tuning.modulation = keys` (MATH §7.3); and how far it comes where its TIME is on
-    /// its way ([`Desk::glided`]).
+    /// its way ([`Moving::glided`]).
     fn glided(
         &self,
         through: bool,
@@ -505,13 +546,13 @@ impl State {
         Ok((if over { Series::ZERO } else { going }, Some((made.at(1.0), arrives))))
     }
 
-    /// What moves over a stretch.
-    fn moving(&self, span: &Span, context: &Context<'_>) -> Result<Moving, Shorter> {
+    /// Works out what moves over a stretch, where that is kept.
+    fn moves(&self, span: &Span, context: &Context<'_>, moving: &mut Moving) -> Result<(), Shorter> {
         let configuration = context.configuration;
         let place = self.place(context);
         let keys = self.bent(span, context)?;
         let (swung, kept) = self.swung(span, context)?;
-        let kept = Kept::of(kept.as_ref(), span)?;
+        moving.kept = Kept::of(kept.as_ref(), span)?;
         let (level, pitched) = self.pitch_envelope(span, context)?;
         // The note's key after transposition, where that moves, how far A4 goes, and the pitch of
         // the key in a tuning of Scala's files where either moves.
@@ -585,21 +626,15 @@ impl State {
             RateKey::Frequency => going(measured(&level.plus(&glided))),
             RateKey::Level => scaling,
         };
-        let pitch = |octaves: &Series, mode: Mode| {
-            let some = context.patch.operators.iter().any(|operator| operator.mode == mode);
-            let bend = if some { Bend::of(octaves, span)? } else { None };
-            Ok((octaves.middle(), bend))
-        };
-        Ok(Moving {
-            pitches: [pitch(&ratio, Mode::Ratio)?, pitch(&fixed, Mode::Fixed)?],
-            moved: [ratio, fixed],
-            rise,
-            rates,
-            scaling,
-            kept,
-            pitched,
-            glided: gone,
-        })
+        for (mode, pitch, bend) in [(Mode::Ratio, &ratio, 0), (Mode::Fixed, &fixed, 1)] {
+            if context.patch.operators.iter().any(|operator| operator.mode == mode) {
+                Bend::put(pitch, span, &mut moving.bends[bend])?;
+            }
+        }
+        moving.pitches = [ratio, fixed];
+        (moving.rise, moving.rates, moving.scaling) = (rise, rates, scaling);
+        (moving.pitched, moving.glided) = (pitched, gone);
+        Ok(())
     }
 
     /// The level of its pitch envelope over a stretch (MATH §5), and where it comes to where its
@@ -682,9 +717,9 @@ impl State {
         let rate = context.configuration.sample_rate;
         let (ratio, fixed) = super::rated(operator, rate);
         let start = self.operators[k].phase;
-        let (moved, common) = &moving.pitches[usize::from(fixed)];
+        let (moved, common) = (&moving.pitches[usize::from(fixed)], &moving.bends[usize::from(fixed)]);
         let Some((own, ratio)) = self.own_pitch(k, moving, span, context)? else {
-            let speed = frequency(ratio, finite(self.constant(k, context) + moved));
+            let speed = frequency(ratio, finite(self.constant(k, context) + moved.middle()));
             let bend = common.as_ref();
             return Ok(Turns {
                 start,
@@ -692,7 +727,7 @@ impl State {
                 bend: bend.map_or(Series::ZERO, |bend| bend.turns.scaled(speed * span.half())),
             });
         };
-        let pitch = own.plus(&moving.moved[usize::from(fixed)]);
+        let pitch = own.plus(moved);
         span.holds(&pitch, FURTHEST)?;
         span.holds(&ratio, f64::MAX)?;
         // Its frequency by that at the middle's pitch and a ratio of 1.
@@ -1015,73 +1050,245 @@ fn taken(sensitivity: f64, context: &Context<'_>) -> f64 {
     sensitivity * (context.configuration.am_max_steps / 8.0 / 256.0)
 }
 
-/// What a voice's loops feed back over a stretch, from its operators' gains there (MATH §9.5):
-/// nothing late below the onset, all of it late from a loop gain of 1 on, and between them a share
-/// that rises with the loop gain.
-fn feed(
-    plan: &Plan,
-    signals: &[Signal],
-    feedings: &mut [Feeding],
-    span: &Span,
-    context: &Context<'_>,
-) -> Result<(), Shorter> {
-    let onset = context.configuration.feedback.relaxation_onset;
-    // κ by an FB on its way (MATH §0.8), where the voice plays its part's graph.
+/// How large what moves over a stretch is, as far as it keeps its sign.
+fn sized(course: &Series, span: &Span) -> Result<Series, Shorter> {
+    let chosen = span.chosen();
+    let size = if course.at(chosen) < 0.0 {
+        course.scaled(-1.0)
+    } else {
+        *course
+    };
+    if size.middle() < size.around()
+        && !span.is_brief()
+        && let Some(s) = size.leaves(0.0, f64::INFINITY, chosen)
+    {
+        span.before_end(s)?;
+    }
+    Ok(size)
+}
+
+/// What the edges of a voice's graph carry over a stretch (MATH §8.4), and what its loops feed back,
+/// from its operators' gains there (§9.5, §9.6): nothing late below the onset, all of it late from a loop
+/// gain of 1 on, and between them a share that rises with the loop gain.
+fn feed(plan: &Plan, desk: &mut Desk, span: &Span, context: &Context<'_>) -> Result<(), Shorter> {
+    // κ by an FB and the factors by theirs on their way (MATH §0.8), where the voice plays its part's graph.
     let patched = context.configuration.algorithm_scope == AlgorithmScope::Patch;
     let moving = (patched && context.slope(own::FEEDBACK) != 0.0)
         .then(|| laws::kappa(span, &context.over(span, own::FEEDBACK, context.patch.feedback)))
         .transpose()?;
-    for Edge { to, order, kappa } in plan.loops() {
-        let kappa = moving.unwrap_or(Series::still(kappa));
-        if kappa == Series::ZERO {
-            feedings[to] = Feeding::NONE;
+    let kappa = moving.unwrap_or(Series::still(plan.kappa()));
+    let mut is_held = true;
+    for (weight, lead) in desk.weights.iter_mut().zip(plan.edges()) {
+        let factor = if patched {
+            context.factor(span, lead.from, lead.to)
+        } else {
+            Weight::line([lead.factor, 0.0])
+        };
+        *weight = if lead.is_fed {
+            Weight::of(&factor.series().times(&kappa))
+        } else {
+            factor
+        };
+        is_held &= weight.is_held();
+    }
+    for ring in plan.loops() {
+        let mut feeds = false;
+        for closing in ring.closing {
+            let at_once = kappa.times(&desk.weights[closing.edge].series());
+            feeds |= !is_nothing(&at_once);
+            desk.feedings[closing.edge] = Feeding {
+                at_once,
+                lagged: Series::ZERO,
+            };
+        }
+        if !feeds {
             continue;
         }
-        // B, the loop's gain in radians.
-        let gain = order.iter().fold(kappa, |product, &k| {
-            product.times(&signals[k].gain).scaled(core::f64::consts::TAU)
-        });
-        let most = gain.largest(1.0);
-        let chosen = span.chosen();
-        let there = gain.at(chosen);
-        let (sign, size) = (if there < 0.0 { -1.0 } else { 1.0 }, there.abs());
-        let rises = gain.slope_at(chosen) * sign > 0.0;
-        let above = |bound: f64| size > bound || (size >= bound && rises);
-        let (low, high) = if above(1.0) {
-            (1.0, f64::INFINITY)
-        } else if above(onset) {
-            (onset, 1.0)
+        let share = lagging(plan, &ring, desk, span, context)?;
+        for closing in ring.closing {
+            let feeding = &mut desk.feedings[closing.edge];
+            let Feeding { at_once, lagged } = feeding;
+            match &share {
+                Share::Nothing => {}
+                Share::Moving(share) => {
+                    *lagged = at_once.times(share);
+                    *at_once = at_once.less(lagged);
+                }
+                Share::All => *lagged = core::mem::replace(at_once, Series::ZERO),
+            }
+            is_held &= feeding.is_held();
+        }
+    }
+    if is_held { Ok(()) } else { Err(Shorter::Never) }
+}
+
+/// How much of what loops feed back lags over a stretch.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "it is asked for once a stretch, and where it is made"
+)]
+enum Share {
+    /// Nothing of it.
+    Nothing,
+    /// A share that moves with the loops' gain.
+    Moving(Series),
+    /// All of it.
+    All,
+}
+
+/// How large the gain of loops is at the most over a stretch that feed back one output, what each edge feeds back
+/// being known: by the most of everything that it is made of.
+fn most(plan: &Plan, ring: &Ring<'_>, desk: &mut Desk) -> f64 {
+    for &k in ring.order {
+        let back = ring.closing.iter().filter(|closing| closing.to == k);
+        let back = back.map(|closing| desk.feedings[closing.edge].at_once.largest(1.0));
+        let heard = plan.modulators(k).filter(|(heard, _)| ring.order.contains(heard));
+        let heard = heard.map(|(heard, edge)| desk.weights[edge].largest(1.0) * desk.most[heard]);
+        let entered: f64 = back.chain(heard).sum();
+        desk.most[k] = core::f64::consts::TAU * (entered * desk.signals[k].gain.largest(1.0));
+    }
+    ring.sources.first().map_or(0.0, |&source| desk.most[source])
+}
+
+/// Works out how much each output that some operators' loops feed back grows with each other one over a stretch,
+/// what each edge feeds back being known.
+fn grow(plan: &Plan, ring: &Ring<'_>, desk: &mut Desk, span: &Span) -> Result<(), Shorter> {
+    let Desk {
+        signals,
+        feedings,
+        weights,
+        grown,
+        gain: loops,
+        ..
+    } = desk;
+    // Along every way from one that is fed back, by one of its feedback edges first and then along others, each edge
+    // by its size.
+    let count = ring.sources.len();
+    for (column, &source) in ring.sources.iter().enumerate() {
+        for &k in ring.order {
+            let mut entered = Series::ZERO;
+            for closing in ring
+                .closing
+                .iter()
+                .filter(|closing| (closing.from, closing.to) == (source, k))
+            {
+                entered = entered.plus(&sized(&feedings[closing.edge].at_once, span)?);
+            }
+            for (heard, edge) in plan.modulators(k).filter(|(heard, _)| ring.order.contains(heard)) {
+                let weight = &weights[edge];
+                let through = if weight.holds() {
+                    grown[heard].scaled(weight.at(0.0).abs())
+                } else {
+                    grown[heard].times(&sized(&weight.series(), span)?)
+                };
+                entered = entered.plus(&through);
+            }
+            grown[k] = entered.times(&signals[k].gain).scaled(core::f64::consts::TAU);
+        }
+        for (row, &other) in ring.sources.iter().enumerate() {
+            loops.set(count, (row, column), grown[other]);
+        }
+    }
+    Ok(())
+}
+
+/// The share of what some operators' loops feed back that lags over a stretch, by their gain B (MATH §9.6),
+/// what each edge feeds back being known; or a shorter stretch over which it is one of these.
+fn lagging(
+    plan: &Plan,
+    ring: &Ring<'_>,
+    desk: &mut Desk,
+    span: &Span,
+    context: &Context<'_>,
+) -> Result<Share, Shorter> {
+    let onset = context.configuration.feedback.relaxation_onset;
+    let chosen = span.chosen();
+    let gain = if let (&[k], [own]) = (ring.order, ring.closing) {
+        // An operator that hears itself.
+        let entered = sized(&desk.feedings[own.edge].at_once, span)?;
+        entered.times(&desk.signals[k].gain).scaled(core::f64::consts::TAU)
+    } else if ring.sources.len() == 1 && most(plan, ring, desk) <= onset {
+        return Ok(Share::Nothing);
+    } else {
+        grow(plan, ring, desk, span)?;
+        if ring.sources.len() == 1 {
+            *desk.gain.first()
         } else {
-            (f64::NEG_INFINITY, onset)
-        };
-        if !span.is_brief() && most > onset {
-            // Between 0 and a bound B may change its sign, which changes nothing there.
-            let sized = gain.scaled(sign);
-            let least = if low.is_finite() { low } else { -high };
-            if let Some(s) = sized.leaves(least, high, chosen) {
+            match gain_of_several(&mut desk.gain, ring.sources.len(), span, onset)? {
+                ControlFlow::Continue(gain) => gain,
+                ControlFlow::Break(share) => return Ok(share),
+            }
+        }
+    };
+    let most = gain.largest(1.0);
+    let size = gain.at(chosen);
+    let rises = gain.slope_at(chosen) > 0.0;
+    let above = |bound: f64| size > bound || (size >= bound && rises);
+    let (low, high) = if above(1.0) {
+        (1.0, f64::INFINITY)
+    } else if above(onset) {
+        (onset, 1.0)
+    } else {
+        (f64::NEG_INFINITY, onset)
+    };
+    if !span.is_brief()
+        && most > onset
+        && let Some(s) = gain.leaves(low, high, chosen)
+    {
+        span.before_end(s)?;
+    }
+    Ok(if low >= 1.0 {
+        Share::All
+    } else if low.is_finite() {
+        Share::Moving(gain.raised(-onset).scaled(1.0 / (1.0 - onset)))
+    } else {
+        Share::Nothing
+    })
+}
+
+/// The gain of loops that feed back several outputs, from how much each of these grows with each other one over a
+/// stretch, or the share that lags where that is known without it.
+fn gain_of_several(
+    loops: &mut LoopGain,
+    count: usize,
+    span: &Span,
+    onset: f64,
+) -> Result<ControlFlow<Share, Series>, Shorter> {
+    let chosen = span.chosen();
+    // By the most and the least that each grows over the stretch first, as B rises with each of them.
+    if loops
+        .of(count, |grown| loop_gain::range(grown)[1])
+        .is_some_and(|most| most <= onset)
+    {
+        return Ok(ControlFlow::Break(Share::Nothing));
+    }
+    if loops.of(count, |grown| loop_gain::range(grown)[0]).is_none() {
+        return Ok(ControlFlow::Break(Share::All));
+    }
+    let minors = loops.minors(count);
+    let above = |minor: &Series| {
+        let there = minor.at(chosen);
+        there > 0.0 || (there == 0.0 && minor.slope_at(chosen) > 0.0)
+    };
+    if !minors.iter().all(above) {
+        // B is 1 until every minor is above 0.
+        for minor in minors
+            .iter()
+            .filter(|minor| minor.largest(1.0) < f64::INFINITY && !span.is_brief())
+        {
+            let (low, high) = if above(minor) {
+                (0.0, f64::INFINITY)
+            } else {
+                (f64::NEG_INFINITY, 0.0)
+            };
+            if let Some(s) = minor.leaves(low, high, chosen) {
                 span.before_end(s)?;
             }
         }
-        feedings[to] = if low >= 1.0 {
-            Feeding {
-                at_once: Series::ZERO,
-                lagged: kappa,
-            }
-        } else if low.is_finite() {
-            let share = gain.scaled(sign).raised(-onset).scaled(1.0 / (1.0 - onset));
-            let lagged = kappa.times(&share);
-            Feeding {
-                at_once: kappa.plus(&lagged.scaled(-1.0)),
-                lagged,
-            }
-        } else {
-            Feeding {
-                at_once: kappa,
-                lagged: Series::ZERO,
-            }
-        };
+        return Ok(ControlFlow::Break(Share::All));
     }
-    Ok(())
+    let gain = minors.last().map_or(Series::ZERO, |last| last.scaled(-1.0).raised(1.0));
+    Ok(ControlFlow::Continue(gain))
 }
 
 /// What scales a voice's output over a stretch: its note's volume, its fade, its part's volume and
@@ -1130,7 +1337,7 @@ impl State {
         let (moved, index) = (slopes.moved_of_voice(), self.motion.envelope.index());
         if moved.any([own::PITCH_RATES + index, own::PITCH_LEVELS + index].into_iter()) {
             let parameters = &context.patch.pitch_envelope;
-            match desk.and_then(|desk| desk.pitched) {
+            match desk.and_then(|desk| desk.moving.pitched) {
                 Some(arrived) => self.motion.envelope.arrive(to, arrived, parameters, rate),
                 None => self.motion.envelope.change(to, parameters, rate),
             }
@@ -1138,7 +1345,7 @@ impl State {
         if moved.any(core::iter::once(own::PORTAMENTO_TIME)) {
             let (function, place) = (&context.patch.function, self.place(context));
             let portamento = &mut self.motion.portamento;
-            match desk.and_then(|desk| desk.glided) {
+            match desk.and_then(|desk| desk.moving.glided) {
                 Some(gone) => portamento.carry((from, to), gone, function.portamento_speed, rate, place),
                 None => *portamento = retimed(*portamento, to, place, function, context.configuration),
             }
@@ -1190,11 +1397,12 @@ impl Course<'_> {
         let Desk {
             signals,
             feedings,
+            weights,
             nodes,
             ..
         } = &mut *desk;
         let over = self.plan.over(
-            &under.stretch(signals, feedings),
+            &under.stretch((signals, feedings, weights)),
             (start, &under.loudness),
             (self.loops, self.hint),
             nodes,
@@ -1234,9 +1442,9 @@ impl Course<'_> {
             end: end.at_most(tried),
         };
         let (mut halved, mut halvings) = (tried < end, 0);
-        let moving = loop {
+        loop {
             match self.work_out(&span, context, desk) {
-                Ok(moving) => break moving,
+                Ok(()) => break,
                 Err(Shorter::To(end)) => span.end = end.at_least(start + Quantum::GRAIN),
                 Err(Shorter::Half) => {
                     halved = true;
@@ -1249,23 +1457,21 @@ impl Course<'_> {
             if *left == 0 {
                 return None;
             }
-        };
+        }
         self.hint.length = if halved { 4.0 * span.half() } else { f64::INFINITY };
-        (desk.pitched, desk.glided) = (moving.pitched, moving.glided);
         let under = Under {
             span,
             loudness: loudness(self.scale, self.plan, &span, context),
-            key: moving.rates.map(|key| key.at(1.0)),
             lag: context.configuration.feedback.tau_s * context.configuration.sample_rate,
         };
-        let stretch = under.stretch(&desk.signals, &desk.feedings);
+        let stretch = under.stretch((&desk.signals, &desk.feedings, &desk.weights));
         self.plan.begin(&stretch, self.loops, &mut desk.nodes, *left);
         Some(under)
     }
 
     /// Takes the voice's own laws to the end of a stretch that lies on the desk.
     fn end(&mut self, under: &Under, context: &Context<'_>, desk: &Desk) {
-        let &Under { span, key, .. } = under;
+        let (span, key) = (under.span, desk.moving.rates.as_ref().map(|key| key.at(1.0)));
         let (from, to) = (span.quantum.at(span.start), span.quantum.at(span.end));
         let settings = &context.configuration.envelope;
         for (k, operator) in self.state.operators.iter_mut().enumerate().take(desk.signals.len()) {
@@ -1300,22 +1506,17 @@ impl Course<'_> {
     }
 
     /// Works out what the voice does over a stretch, into the desk.
-    fn work_out(&self, span: &Span, context: &Context<'_>, desk: &mut Desk) -> Result<Moving, Shorter> {
+    fn work_out(&self, span: &Span, context: &Context<'_>, desk: &mut Desk) -> Result<(), Shorter> {
         let state = &*self.state;
-        let moving = state.moving(span, context)?;
-        let mut left = None;
+        state.moves(span, context, &mut desk.moving)?;
+        let (moving, mut left) = (&desk.moving, None);
         for (k, signal) in desk.signals.iter_mut().enumerate().take(context.patch.operators.len()) {
-            desk.went[k] = state.gain_over(k, (&moving, span), context, &mut left, &mut signal.gain)?;
-            signal.turns = state.turns(k, &moving, span, context)?;
+            desk.went[k] = state.gain_over(k, (moving, span), context, &mut left, &mut signal.gain)?;
+            signal.turns = state.turns(k, moving, span, context)?;
             if !signal.is_held(span.half()) {
                 return Err(Shorter::Never);
             }
         }
-        feed(self.plan, &desk.signals, &mut desk.feedings, span, context)?;
-        if desk.feedings.iter().all(Feeding::is_held) {
-            Ok(moving)
-        } else {
-            Err(Shorter::Never)
-        }
+        feed(self.plan, desk, span, context)
     }
 }

@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 This file is part of Keptone. The SPDX lines name its copyright
@@ -150,5 +150,17 @@ n\,s_n = 2\pi\sum_{j=1}^{n} j\,q_j\,c_{n-j},\qquad n\,c_n = -2\pi\sum_{j=1}^{n} 
   and what is left out follows from how large the function is on a wider disc. Where it is at most $`M`$ in size for $`\left|s\right| \le R`$, its $`n`$-th term is at most $`MR^{-n}`$ (Cauchy's estimate), and all of them from $`s^{25}`$ on add up to at most $`MR^{-25}/(1 - 1/R)`$. For $`2^{q - q_0} - 1`$ that size is $`2`$ to $`\sum_{j \ge 1}\left|q_j\right|R^j`$, less 1, and for what the two waves move by $`\mathrm{e}`$ to $`2\pi`$ times that sum, less 1; for $`\log_2(m/m_0)`$ it is $`2x`$ where $`\sum_{j \ge 1}\left|m_j\right|R^j = xm_0`$ and $`x \le 1/2`$. The least over $`R`$ = 4, 8, 16 and 32 is taken. The terms end once as many as their sums look back on lie below $`2^{-64}`$ of how far the function moves, or of its size where it moves further than that. So a function that hardly moves leaves hardly anything out, however short the stretch, and one of which it is a small part finds a stretch that is short enough. The operand's own rest $`r`$ adds the power's largest size times $`r`$, for $`r \le 1`$, $`2r\log_2\mathrm{e}/m_0`$ to the logarithm and $`2\pi r`$ to a wave.
 - **Where nothing can be said** the bound is infinite: a power of 2 that moves too far, a logarithm of what comes within half of its middle value of 0. The stretch is then halved (§11.3). Each halving takes the $`n`$-th term down by $`2^n`$ and what is left out by $`2^{25}`$, so that a few of them are enough for any law on its scale.
 - **Sizes on wider discs.** $`\sum\left|c_k\right|R^k`$ and $`\sum k\left|c_k\right|R^{k-1}`$ bound the polynomial and its slope for $`\left|s\right| \le R`$: from them come the bounds of the panels (§11.2).
+
+### 12.11 Minors of a matrix of series
+
+How far loops are from a gain of 1 (§9.6) is told by the leading principal minors of $`I - M`$, $`M`$ a matrix of up to as many rows as operators are fed back, whose entries are functions over a stretch (§12.10). A quotient of such functions may leave nothing that can be said of it, so that they are found without one (`keptone-engine::loop_gain`), by Samuelson's way, which Berkowitz took for its want of divisions [BERKOWITZ]. The first $`r`$ rows and columns of $`M`$ are those before them, $`A`$, with a column $`C`$ on the right, a row $`R`$ below and a corner $`m`$; and the coefficients of their characteristic polynomial, from the highest power on, are those of $`A`$'s times the matrix of $`r + 1`$ rows and $`r`$ columns each of whose columns is
+
+```math
+1,\quad -m,\quad -RC,\quad -RAC,\quad -RA^2C,\quad \ldots,\quad -RA^{r-2}C
+```
+
+from its diagonal down. At 1 the polynomial is the minor, $`\det(I - M)`$ of these rows and columns. Each is a sum of products along closed ways through the matrix, none of which is large where the loops' gain is below 1, so that their roundings are some $`u`$ times as many as there are of them; and each has the bound of what it leaves out as every series does.
+
+Of numbers the same is found by elimination, which needs no exchange of rows: the minors are the products of its pivots, and as soon as one of these is not above 0 the largest eigenvalue is not below 1. So a stretch over which the largest of the entries leave $`B`$ below the onset, or the least of them already have an eigenvalue of 1 or more, as $`B`$ rises with each of them, asks for no series.
 
 Previous: [11. The output as an integral](11-output-integral.md) · Next: [13. Voices](13-voices.md)

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -22,7 +22,7 @@ use keptone_math::panel::{Eight, REGIONS};
 use keptone_math::series::{Series, horner};
 
 use super::flow::Under;
-use super::panels::{Nodes, Signal, Stretch, is_nothing};
+use super::panels::{Nodes, Signal, Stretch, Weight};
 use super::{Plan, Stage};
 
 /// How many bounds are taken side by side.
@@ -291,13 +291,7 @@ impl Plan {
         for stage in self.stages_of(*parts) {
             let (order, fed): (&[usize], _) = match stage {
                 Stage::Operator(k) => (core::slice::from_ref(k), None),
-                Stage::Feedback(stage) => (self.order(stage), Some(&stretch.feedings[stage.to].at_once)),
-                Stage::Silent(operators) => {
-                    for &k in operators.of(&self.members) {
-                        far_out[k] = Reach::NONE;
-                    }
-                    continue;
-                }
+                Stage::Feedback(stage) => (self.order(stage), self.heard_at_once(stretch, stage)),
             };
             if !taken[order[0]] {
                 continue;
@@ -315,15 +309,17 @@ impl Plan {
                 }
                 continue;
             }
-            let fed = fed.filter(|fed| !is_nothing(fed));
             for &k in order {
                 let largest = most[k].gain[0];
                 if largest == 0.0 {
                     far_out[k] = Reach::NONE;
                     continue;
                 }
-                let modulators = self.modulators(k);
-                let heard = modulators.fold(Reach::NONE, |sum, from| sum.and(&far_out[from]));
+                let modulators = self.modulators(k).map(|(from, edge)| (from, &stretch.weights[edge]));
+                let modulators = modulators.filter(|(_, weight)| !weight.is_nothing());
+                let heard = modulators.fold(Reach::NONE, |sum, (from, weight)| {
+                    sum.and(&about.carried(&far_out[from], weight))
+                });
                 let own = about.own(&most[k]);
                 let across = about.across(&own, &heard, fed);
                 worst = each(|i| larger(across[i], worst[i]));
@@ -372,6 +368,8 @@ struct Own {
 /// real part goes from sin φ by no more than min(Cr, 1 + |sin φ|) cosh d + |sin φ|(cosh d − 1).
 struct About<'a> {
     tried: &'a Tried,
+    /// How much s goes on in a sample.
+    per_half: f64,
     /// The panels' middles, in s.
     s: Eight,
     /// How far each region reaches from the stretch's middle, in s: which of the [`DISCS`] holds it.
@@ -386,8 +384,37 @@ impl<'a> About<'a> {
         let s = middles.map(|middle| middle.mul_add(per_half, -1.0));
         Self {
             tried,
+            per_half,
             s,
             radii: each(|i| reaches[i].mul_add(per_half, s[i].abs())),
+        }
+    }
+
+    /// How far what an edge carries of an output goes there. A factor c that moves, by c′ a sample at the most, goes
+    /// from what it is in the panel's middle by no more than it moves over the region's height and reach, and its
+    /// imaginary part is no larger than what it moves over the height.
+    #[inline]
+    fn carried(&self, own: &Reach, weight: &Weight) -> Reach {
+        if weight.holds() {
+            let weight = weight.at(0.0);
+            let size = weight.abs();
+            return Reach {
+                across: own.across.map(|across| size * across),
+                along: own.along.map(|along| size * along),
+                middle: own.middle.map(|middle| weight * middle),
+            };
+        }
+        let Tried { heights, reaches, .. } = self.tried;
+        let size = self.radii.map(|radius| weight.largest(radius));
+        let slope = self.radii.map(|radius| self.per_half * weight.steepest(radius));
+        let from_0 = own.middle.map(f64::abs);
+        Reach {
+            across: each(|i| size[i].mul_add(own.across[i], heights[i] * slope[i] * (from_0[i] + own.along[i]))),
+            along: each(|i| {
+                let moved = (heights[i] + reaches[i]) * slope[i];
+                size[i].mul_add(own.along[i], moved * (from_0[i] + own.across[i]))
+            }),
+            middle: each(|i| weight.at(self.s[i]) * own.middle[i]),
         }
     }
 
@@ -505,10 +532,11 @@ mod tests {
     use keptone_model::graph::{Edge, Graph, Kind};
     use keptone_model::voice::Algorithm;
 
-    use super::super::super::components;
     use super::super::panels::{Feeding, Loops, Turns};
     use super::*;
-    use crate::compile::FeedbackEdge;
+
+    /// What edges carry where every factor is 1.
+    const WHOLE: &[Weight] = &[Weight::ONE; 36];
 
     /// The outputs of a `SplitMix64` generator as numbers of [0, 1).
     struct Random(u64);
@@ -651,11 +679,16 @@ mod tests {
         [sine * 0.5 * (up + down), cosine * 0.5 * (up - down)]
     }
 
+    /// From which case on the edges' factors are most of what moves, and from which they hold and are large.
+    const MOVED: u32 = 360;
+    const LARGE: u32 = 480;
+
     /// A graph and what it does over a stretch of 16 samples.
     struct Case {
         plan: Plan,
         signals: Vec<Signal>,
         feedings: Vec<Feeding>,
+        weights: Vec<Weight>,
     }
 
     impl Case {
@@ -689,24 +722,23 @@ mod tests {
                 .iter()
                 .find(|edge| edge.kind == Kind::Feedback)
                 .expect("a loop");
-            let feedback = [FeedbackEdge {
-                from: edge.from,
-                to: edge.to,
-                kappa: 1.0,
-            }];
-            let plan = Plan::new(&graph, &components(&graph), &feedback);
+            let plan = Plan::new(&graph).expect("memory");
             let half = 8.0;
+            // Operators that all but stand still, whose phases move by what the edges' factors do.
+            let slow = (MOVED..LARGE).contains(&number);
             let signals: Vec<Signal> = (0..6)
                 .map(|_| {
                     let along = Series::line(half, half);
                     let gain = exp2(random.between(-6.0, 1.0));
                     // One time in three a moving pitch alone turns it, and in three beside its own.
-                    let bends = [0.0, 1e-3, 1e-2][random.index(3)];
+                    let bends = if slow { 0.0 } else { [0.0, 1e-3, 1e-2][random.index(3)] };
                     Signal {
                         turns: Turns {
                             start: (random.unit(), 0.0),
                             speed: (
-                                if bends > 2e-3 {
+                                if slow {
+                                    1e-4 * random.unit()
+                                } else if bends > 2e-3 {
                                     0.0
                                 } else {
                                     0.3 * random.unit() * random.unit()
@@ -727,16 +759,39 @@ mod tests {
                     }
                 })
                 .collect();
-            let mut feedings = vec![Feeding::NONE; 6];
+            let mut feeding = Feeding::NONE;
             if edge.from == edge.to && number % 4 != 0 {
                 // A loop gain below that from which on the flow takes it.
                 let share = 0.45 / TAU / signals[edge.to].gain.largest(1.0) * random.between(-1.0, 1.0);
-                feedings[edge.to].at_once = Series::still(share);
+                feeding.at_once = Series::still(share);
             }
+            let feedings = plan.fed((edge.from, edge.to), &feeding);
+            // Edges whose factors are 1 first, and then some that are not, two in three of which move, some that are
+            // nothing in the middle of the stretch and a multiple of 1 at its ends, and some that are such a multiple.
+            let mut drawn = || {
+                if slow {
+                    let size = random.between(-6.0, 6.0);
+                    let line = Series::line(0.0, 1.0);
+                    let other = if random.unit() < 0.5 { line } else { Series::still(1.0) };
+                    return Weight::of(&line.times(&other).scaled(size));
+                }
+                if number >= LARGE {
+                    return Weight::of(&Series::still(random.between(-6.0, 6.0)));
+                }
+                let (size, moves) = (random.between(-1.5, 1.5), [0.0, 0.4, 0.4][random.index(3)]);
+                let [first, second] = [(); 2].map(|()| Series::line(1.0, moves * random.between(-1.0, 1.0)));
+                Weight::of(&first.times(&second).scaled(size))
+            };
+            let weights = if number < 240 {
+                WHOLE.to_vec()
+            } else {
+                (0..plan.edges().count()).map(|_| drawn()).collect()
+            };
             Self {
                 plan,
                 signals,
                 feedings,
+                weights,
             }
         }
 
@@ -745,6 +800,7 @@ mod tests {
                 half: 8.0,
                 signals: &self.signals,
                 feedings: &self.feedings,
+                weights: &self.weights,
                 lag: 1.5,
             }
         }
@@ -756,8 +812,13 @@ mod tests {
             for stage in &self.plan.stages {
                 let (order, fed): (&[usize], f64) = match stage {
                     Stage::Operator(k) => (core::slice::from_ref(k), 0.0),
-                    Stage::Feedback(stage) => (self.plan.order(stage), self.feedings[stage.to].at_once.middle()),
-                    Stage::Silent(_) => continue,
+                    Stage::Feedback(stage) => {
+                        let fed = self
+                            .plan
+                            .own(stage)
+                            .map(|edge| self.feedings[edge.edge].at_once.middle());
+                        (self.plan.order(stage), fed.unwrap_or(0.0))
+                    }
                 };
                 for &k in order {
                     let Signal { turns, gain } = &self.signals[k];
@@ -765,7 +826,10 @@ mod tests {
                         [turns.start.0 + turns.speed.0 * z[0], turns.speed.0 * z[1]],
                         series(turns.bend.terms(), s),
                     );
-                    let phase = self.plan.modulators(k).fold(own, |sum, from| plus(sum, outputs[from]));
+                    let heard = self.plan.modulators(k);
+                    let phase = heard.fold(own, |sum, (from, edge)| {
+                        plus(sum, times(series(self.weights[edge].terms(), s), outputs[from]))
+                    });
                     let gain = series(gain.terms(), s);
                     outputs[k] = (0..if fed == 0.0 { 1 } else { 300 }).fold([0.0; 2], |output: Complex, _| {
                         times(gain, sine(plus(phase, [fed * output[0], fed * output[1]])))
@@ -777,13 +841,14 @@ mod tests {
     }
 
     /// The bound of the carriers' sum in the regions about panels, by the phases that there are, by any and by any
-    /// share of the carriers in their sum, against that sum all around each region's edge.
+    /// share of the carriers in their sum, against that sum all around each region's edge, with edges that carry all
+    /// of their operators' outputs and with factors of their own.
     #[test]
     fn a_region_holds_no_more_than_its_bound() {
         let mut random = Random(0x62_6f75_6e64);
         // Of the bound at the most, and how much less than any phases' that of the ones there is.
         let (mut worst, mut sharper, mut seen) = ([0.0_f64; 3], 0.0, 0);
-        for number in 0..240 {
+        for number in 0..LARGE + 120 {
             let case = Case::new(&mut random, number);
             let stretch = case.stretch();
             let mut nodes = Nodes::new(6, 240.0, 1.0).expect("room");
@@ -851,7 +916,11 @@ mod tests {
                     );
                     *worst = worst.at_least(if told < HUGE { exact / told } else { 0.0 });
                 }
-                assert!(told[0][i] <= told[1][i] * (1.0 + 1e-9) && told[1][i] <= told[2][i] * (1.0 + 1e-9));
+                // Where an edge's factor moves, it moves an output that lies at 0 in the middle where no phase is known,
+                // so that the phases may tell less than none.
+                let moves = !case.weights.iter().all(Weight::holds);
+                assert!(moves || told[0][i] <= told[1][i] * (1.0 + 1e-9));
+                assert!(told[1][i] <= told[2][i] * (1.0 + 1e-9));
                 if told[1][i] < HUGE {
                     sharper += log2(told[1][i] / told[0][i]);
                     seen += 1;
@@ -876,7 +945,7 @@ mod tests {
         let mut random = Random(0x686f_7374);
         let bound = |speeds: &[f64; 6], division: f64, [middles, lengths, heights]: [Eight; 3]| {
             let graph = Graph::of_algorithm(Algorithm::from_step(4).expect("the fifth"), false);
-            let plan = Plan::new(&graph, &components(&graph), &[]);
+            let plan = Plan::new(&graph).expect("memory");
             let signals: Vec<Signal> = speeds
                 .iter()
                 .map(|speed| Signal {
@@ -892,6 +961,7 @@ mod tests {
                 half: 8.0 / division,
                 signals: &signals,
                 feedings: &[Feeding::NONE; 6],
+                weights: WHOLE,
                 lag: 1.5 / division,
             };
             let mut nodes = Nodes::new(6, 240.0, division).expect("room");

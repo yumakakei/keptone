@@ -8,13 +8,23 @@
 
 [package]
 name = "keptone-render"
-description = "The scene Keptone's editor builds, and its renderers: CPU (the reference), Direct3D 11, Metal and Vulkan"
+description = "The scene Keptone's editor builds, and its renderers: CPU (the reference), Direct3D 12, Metal and Vulkan"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+keptone-math = { path = "../keptone-math" }
+keptone-platform = { path = "../keptone-platform" }
+keptone-sys = { path = "../keptone-sys" }
+
+# A program of its own, whose function runs on the main thread, the only one on which macOS has windows.
+[[test]]
+name = "in_a_view"
+harness = false
 
 [lints]
 workspace = true

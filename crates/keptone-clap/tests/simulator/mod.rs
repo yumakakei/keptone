@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -21,7 +21,7 @@ use core::cell::{RefCell, UnsafeCell};
 use core::ffi::{CStr, c_char, c_void};
 use core::hint::black_box;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, Ordering};
 use std::ffi::CString;
 use std::sync::Mutex;
 
@@ -38,6 +38,7 @@ pub enum Event {
     Note(abi::NoteEvent),
     Expression(abi::NoteExpressionEvent),
     Value(abi::ParamValueEvent),
+    Gesture(abi::ParamGestureEvent),
     Modulation(abi::ParamModEvent),
     Midi(abi::MidiEvent),
     Packet(abi::Midi2Event),
@@ -151,6 +152,7 @@ impl Event {
             Self::Note(event) => event.header,
             Self::Expression(event) => event.header,
             Self::Value(event) => event.header,
+            Self::Gesture(event) => event.header,
             Self::Modulation(event) => event.header,
             Self::Midi(event) => event.header,
             Self::Packet(event) => event.header,
@@ -167,6 +169,7 @@ impl Event {
             Self::Note(event) => &mut event.header,
             Self::Expression(event) => &mut event.header,
             Self::Value(event) => &mut event.header,
+            Self::Gesture(event) => &mut event.header,
             Self::Modulation(event) => &mut event.header,
             Self::Midi(event) => &mut event.header,
             Self::Packet(event) => &mut event.header,
@@ -186,6 +189,7 @@ impl Event {
             Self::Note(event) => ptr::from_ref(event).cast(),
             Self::Expression(event) => ptr::from_ref(event).cast(),
             Self::Value(event) => ptr::from_ref(event).cast(),
+            Self::Gesture(event) => ptr::from_ref(event).cast(),
             Self::Modulation(event) => ptr::from_ref(event).cast(),
             Self::Midi(event) => ptr::from_ref(event).cast(),
             Self::Packet(event) => ptr::from_ref(event).cast(),
@@ -208,6 +212,7 @@ impl Event {
         match header.kind {
             abi::EVENT_NOTE_END => Self::Note(read(raw, header)),
             abi::EVENT_PARAM_VALUE => Self::Value(read(raw, header)),
+            abi::EVENT_PARAM_GESTURE_BEGIN | abi::EVENT_PARAM_GESTURE_END => Self::Gesture(read(raw, header)),
             abi::EVENT_MIDI_SYSEX => {
                 let mut event: abi::SysexEvent = read(raw, header);
                 let length = usize::try_from(event.size).expect("a short message");
@@ -317,6 +322,21 @@ pub struct Seen {
     /// The parameters that there are no longer.
     pub cleared: Mutex<Vec<u32>>,
     pub lines: Mutex<Vec<(i32, String)>>,
+    /// Whether each editor whose window closed was to be taken down.
+    pub closed: Mutex<Vec<bool>>,
+    /// The sizes that the editor asked for, and whether the host gives none.
+    pub sizes: Mutex<Vec<[u32; 2]>>,
+    pub refuses: AtomicBool,
+    /// The plugin, where the host takes its editor down as soon as it hears of that, or of a key, or while it shows a menu.
+    pub destroys: AtomicPtr<abi::Plugin>,
+    /// The menus that it has shown, each by its parameter and its place, whether it has none for the editor, and how often it
+    /// was asked for that.
+    pub menus: Mutex<Vec<(u32, [i32; 2])>>,
+    pub has_no_menu: AtomicBool,
+    pub asked_for_menus: AtomicU32,
+    /// Whether the host takes the keys for which the editor has no use, and those that it has been handed.
+    pub takes_keys: AtomicBool,
+    pub keys: Mutex<Vec<abi::XkbKeyEvent>>,
 }
 
 impl Seen {
@@ -422,6 +442,76 @@ unsafe extern "C" fn rescan_ports(host: *const abi::Host, flags: u32) {
     unsafe { seen(host) }.ports.lock().expect("a list").push(flags);
 }
 
+unsafe extern "C" fn resize_editor(host: *const abi::Host, wide: u32, high: u32) -> bool {
+    // From any thread, but no audio thread has an editor.
+    assert_ne!(role(), Role::Audio);
+    // SAFETY: as above.
+    let seen = unsafe { seen(host) };
+    seen.sizes.lock().expect("a list").push([wide, high]);
+    !seen.refuses.load(Ordering::Relaxed)
+}
+
+unsafe extern "C" fn editor_closed(host: *const abi::Host, is_destroyed: bool) {
+    // From any thread, but no audio thread has an editor.
+    assert_ne!(role(), Role::Audio);
+    // SAFETY: as above.
+    let seen = unsafe { seen(host) };
+    seen.closed.lock().expect("a list").push(is_destroyed);
+    destroy_editor(seen);
+}
+
+unsafe extern "C" fn can_popup(host: *const abi::Host) -> bool {
+    on_main();
+    // SAFETY: as above.
+    let seen = unsafe { seen(host) };
+    seen.asked_for_menus.fetch_add(1, Ordering::Relaxed);
+    !seen.has_no_menu.load(Ordering::Relaxed)
+}
+
+unsafe extern "C" fn popup(
+    host: *const abi::Host,
+    target: *const abi::ContextMenuTarget,
+    _: i32,
+    x: i32,
+    y: i32,
+) -> bool {
+    on_main();
+    // SAFETY: the plugin's, which is there meanwhile.
+    let target = unsafe { target.read() };
+    assert_eq!(target.kind, abi::CONTEXT_MENU_TARGET_KIND_PARAM);
+    // SAFETY: as above.
+    let seen = unsafe { seen(host) };
+    seen.menus.lock().expect("a list").push((target.id, [x, y]));
+    // While it is there the host does whatever it does.
+    destroy_editor(seen);
+    true
+}
+
+unsafe extern "C" fn forward_key(host: *const abi::Host, key: *const abi::XkbKeyEvent) {
+    on_main();
+    // SAFETY: as above.
+    let seen = unsafe { seen(host) };
+    // SAFETY: the plugin's, which is there meanwhile.
+    seen.keys.lock().expect("a list").push(unsafe { key.read() });
+    destroy_editor(seen);
+}
+
+/// Takes the editor down, where the host is to.
+fn destroy_editor(seen: &Seen) {
+    let plugin = seen.destroys.load(Ordering::Relaxed).cast_const();
+    // SAFETY: a plugin that lives, or null.
+    let Some(table) = (unsafe { plugin.as_ref() }) else {
+        return;
+    };
+    let get = table.get_extension.expect("a plugin");
+    // SAFETY: the plugin's function, with the plugin and a string that ends.
+    let gui = unsafe { get(plugin, abi::EXT_GUI.as_ptr()) }.cast::<abi::PluginGui>();
+    // SAFETY: the type of that identifier.
+    let destroy = unsafe { &*gui }.destroy.expect("an editor");
+    // SAFETY: the plugin's function, with the plugin.
+    unsafe { destroy(plugin) };
+}
+
 unsafe extern "C" fn log(host: *const abi::Host, severity: i32, line: *const c_char) {
     // From any thread, but that the plugin allocates its lines.
     assert_ne!(role(), Role::Audio);
@@ -444,7 +534,7 @@ unsafe extern "C" fn is_audio_thread(_: *const abi::Host) -> bool {
 }
 
 /// The host's own extensions.
-unsafe extern "C" fn get_extension(_: *const abi::Host, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn get_extension(host: *const abi::Host, id: *const c_char) -> *const c_void {
     static PARAMS: abi::HostParams = abi::HostParams {
         rescan: Some(rescan_params),
         clear: Some(clear_param),
@@ -463,6 +553,22 @@ unsafe extern "C" fn get_extension(_: *const abi::Host, id: *const c_char) -> *c
     static VOICE_INFO: abi::HostVoiceInfo = abi::HostVoiceInfo {
         changed: Some(voices_changed),
     };
+    static GUI: abi::HostGui = abi::HostGui {
+        resize_hints_changed: None,
+        request_resize: Some(resize_editor),
+        request_show: None,
+        request_hide: None,
+        closed: Some(editor_closed),
+    };
+    static CONTEXT_MENU: abi::HostContextMenu = abi::HostContextMenu {
+        populate: None,
+        perform: None,
+        can_popup: Some(can_popup),
+        popup: Some(popup),
+    };
+    static KEYS: abi::HostGuiXkbKeyForwarding = abi::HostGuiXkbKeyForwarding {
+        forward_key: Some(forward_key),
+    };
     static LOG: abi::HostLog = abi::HostLog { log: Some(log) };
     static THREAD_CHECK: abi::HostThreadCheck = abi::HostThreadCheck {
         is_main_thread: Some(is_main_thread),
@@ -480,10 +586,17 @@ unsafe extern "C" fn get_extension(_: *const abi::Host, id: *const c_char) -> *c
         (&raw const LATENCY).cast()
     } else if id == abi::EXT_VOICE_INFO {
         (&raw const VOICE_INFO).cast()
+    } else if id == abi::EXT_GUI {
+        (&raw const GUI).cast()
+    } else if id == abi::EXT_CONTEXT_MENU {
+        (&raw const CONTEXT_MENU).cast()
     } else if id == abi::EXT_LOG {
         (&raw const LOG).cast()
     } else if id == abi::EXT_THREAD_CHECK {
         (&raw const THREAD_CHECK).cast()
+        // SAFETY: a host of this one's.
+    } else if id == abi::EXT_GUI_XKB_KEY_FORWARDING && unsafe { seen(host) }.takes_keys.load(Ordering::Relaxed) {
+        (&raw const KEYS).cast()
     } else {
         ptr::null()
     }
@@ -889,4 +1002,121 @@ pub fn string(text: &[c_char]) -> String {
     let bytes: Vec<u8> = text.iter().map(|character| character.to_ne_bytes()[0]).collect();
     let text = CStr::from_bytes_until_nul(&bytes).expect("a text that ends");
     text.to_str().expect("UTF-8").to_owned()
+}
+
+/// The plugin's editor, called as a host calls it.
+pub struct Gui<'a> {
+    pub plugin: &'a Simulator,
+    pub table: abi::PluginGui,
+}
+
+impl<'a> Gui<'a> {
+    pub fn of(plugin: &'a Simulator) -> Self {
+        // SAFETY: the type of that identifier.
+        let table = unsafe { plugin.extension(abi::EXT_GUI) };
+        Self {
+            plugin,
+            table: table.expect("an editor"),
+        }
+    }
+
+    pub fn raw(&self) -> *const abi::Plugin {
+        self.plugin.raw().0
+    }
+
+    pub fn supports(&self, api: Option<&CStr>, is_floating: bool) -> bool {
+        let api = api.map_or(ptr::null(), CStr::as_ptr);
+        // SAFETY: the plugin's function, with the plugin and a string that ends, or null.
+        unsafe { self.table.is_api_supported.unwrap()(self.raw(), api, is_floating) }
+    }
+
+    pub fn preferred(&self) -> Option<(&CStr, bool)> {
+        let (mut api, mut is_floating): (*const c_char, bool) = (ptr::null(), false);
+        // SAFETY: the plugin's function, with the plugin and room for both.
+        let given = unsafe { self.table.get_preferred_api.unwrap()(self.raw(), &raw mut api, &raw mut is_floating) };
+        // SAFETY: a constant of the plugin's.
+        given.then(|| (unsafe { CStr::from_ptr(api) }, is_floating))
+    }
+
+    pub fn create(&self, api: Option<&CStr>, is_floating: bool) -> bool {
+        let api = api.map_or(ptr::null(), CStr::as_ptr);
+        // SAFETY: as in `supports`.
+        unsafe { self.table.create.unwrap()(self.raw(), api, is_floating) }
+    }
+
+    pub fn destroy(&self) {
+        // SAFETY: the plugin's function, with the plugin.
+        unsafe { self.table.destroy.unwrap()(self.raw()) };
+    }
+
+    pub fn scale(&self, scale: f64) -> bool {
+        // SAFETY: as above.
+        unsafe { self.table.set_scale.unwrap()(self.raw(), scale) }
+    }
+
+    pub fn size(&self) -> Option<[u32; 2]> {
+        let [mut wide, mut high] = [0; 2];
+        // SAFETY: as above, with room for both.
+        unsafe { self.table.get_size.unwrap()(self.raw(), &raw mut wide, &raw mut high) }.then_some([wide, high])
+    }
+
+    pub fn can_resize(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { self.table.can_resize.unwrap()(self.raw()) }
+    }
+
+    pub fn hints(&self) -> Option<abi::GuiResizeHints> {
+        let mut hints = abi::GuiResizeHints {
+            can_resize_horizontally: false,
+            can_resize_vertically: false,
+            preserve_aspect_ratio: true,
+            aspect_ratio_width: 0,
+            aspect_ratio_height: 0,
+        };
+        // SAFETY: as above, with room for them.
+        unsafe { self.table.get_resize_hints.unwrap()(self.raw(), &raw mut hints) }.then_some(hints)
+    }
+
+    pub fn adjusted(&self, [mut wide, mut high]: [u32; 2]) -> Option<[u32; 2]> {
+        // SAFETY: as above, with a size to change.
+        unsafe { self.table.adjust_size.unwrap()(self.raw(), &raw mut wide, &raw mut high) }.then_some([wide, high])
+    }
+
+    pub fn resize(&self, [wide, high]: [u32; 2]) -> bool {
+        // SAFETY: as above.
+        unsafe { self.table.set_size.unwrap()(self.raw(), wide, high) }
+    }
+
+    pub fn set_parent(&self, api: &CStr, window: *mut c_void) -> bool {
+        let window = abi::Window {
+            api: api.as_ptr(),
+            ptr: window,
+        };
+        // SAFETY: as above, with a window.
+        unsafe { self.table.set_parent.unwrap()(self.raw(), &raw const window) }
+    }
+
+    pub fn set_transient(&self, api: &CStr, window: *mut c_void) -> bool {
+        let window = abi::Window {
+            api: api.as_ptr(),
+            ptr: window,
+        };
+        // SAFETY: as above.
+        unsafe { self.table.set_transient.unwrap()(self.raw(), &raw const window) }
+    }
+
+    pub fn suggest(&self, title: &CStr) {
+        // SAFETY: as above, with a string that ends.
+        unsafe { self.table.suggest_title.unwrap()(self.raw(), title.as_ptr()) };
+    }
+
+    pub fn show(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { self.table.show.unwrap()(self.raw()) }
+    }
+
+    pub fn hide(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { self.table.hide.unwrap()(self.raw()) }
+    }
 }

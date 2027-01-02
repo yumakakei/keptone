@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -90,10 +90,17 @@ impl Span {
         }
     }
 
-    /// A line in time over it, by its value and its slope a sample at its start.
-    pub fn line(&self, (value, slope): (f64, f64)) -> Series {
+    /// A line in time over it, by its value and its slope a sample at its start: its value in the middle and how far it
+    /// goes from there to the end.
+    pub fn middled(&self, (value, slope): (f64, f64)) -> [f64; 2] {
         let half = self.half();
-        Series::line(slope.mul_add(half, value), slope * half)
+        [slope.mul_add(half, value), slope * half]
+    }
+
+    /// The same as a series.
+    pub fn line(&self, line: (f64, f64)) -> Series {
+        let [middle, moved] = self.middled(line);
+        Series::line(middle, moved)
     }
 
     /// A way over it, as the side of its end on which the middle lies has it.

@@ -24,10 +24,19 @@ keptone-model = { path = "../keptone-model" }
 keptone-rt = { path = "../keptone-rt" }
 keptone-sys = { path = "../keptone-sys" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+keptone-platform = { path = "../keptone-platform" }
+keptone-ui = { path = "../keptone-ui" }
+
 # A program of its own, whose function runs on the main thread: the loop that turns the timers is that
 # thread's on macOS, and the harness gives each test another.
 [[test]]
 name = "timer"
+harness = false
+
+# As above, for the only thread on which macOS has windows.
+[[test]]
+name = "in_a_view"
 harness = false
 
 [lints]

@@ -42,56 +42,129 @@ const OF_NO_PART: [Parameter; 3] = [Parameter::Gain, Parameter::A4, Parameter::M
 /// The most voices of a part's note limit that a host's control reaches.
 const NOTE_LIMIT: f64 = 128.0;
 
-impl Parameter {
-    /// How many a host sees of so many parts.
+/// How far the parameters go that a host sees: so many parts, and so many operators in each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Extent {
+    parts: u16,
+    operators: usize,
+}
+
+impl Extent {
+    /// That of so many parts, each played by so many operators: of those that have parameters
+    /// ([`ParameterId::PARTS`], [`PartParameter::OPERATORS`]), and of the six operators of a voice at the least,
+    /// which every patch has.
     #[must_use]
-    pub fn count(parts: u16) -> usize {
-        OF_NO_PART.len() + usize::from(parts) * PartParameter::COUNT
+    pub fn new(parts: usize, operators: usize) -> Self {
+        Self {
+            parts: u16::try_from(parts).unwrap_or(u16::MAX).min(ParameterId::PARTS),
+            operators: operators.clamp(OF_A_VOICE, PartParameter::OPERATORS),
+        }
     }
 
-    /// Those that a host sees of so many parts: those of no part, and then each part's in the order of
-    /// their identifiers.
-    pub fn all(parts: u16) -> impl Iterator<Item = Self> {
-        let of = |part| PartParameter::all().map(move |parameter| Self::Part(part, parameter));
-        OF_NO_PART.into_iter().chain((0..parts).flat_map(of))
+    /// How many parts there are.
+    #[must_use]
+    pub const fn parts(self) -> u16 {
+        self.parts
+    }
+
+    /// How many operators each of them has.
+    #[must_use]
+    pub const fn operators(self) -> usize {
+        self.operators
+    }
+
+    /// How many parameters each of them has.
+    #[must_use]
+    pub fn of_a_part(self) -> usize {
+        PartParameter::count(self.operators)
+    }
+
+    /// Whether each of another one's parameters is one of its own.
+    pub(crate) const fn has(self, other: Self) -> bool {
+        self.parts >= other.parts && self.operators >= other.operators
+    }
+
+    /// The same with so many operators in each part at the least.
+    pub(crate) fn with_operators(self, least: usize) -> Self {
+        Self::new(usize::from(self.parts), self.operators.max(least))
+    }
+}
+
+/// How many operators a voice has, which every patch has.
+pub(crate) const OF_A_VOICE: usize = 6;
+
+impl Parameter {
+    /// How many a host sees.
+    #[must_use]
+    pub fn count(extent: Extent) -> usize {
+        OF_NO_PART.len() + usize::from(extent.parts) * extent.of_a_part()
+    }
+
+    /// Those that a host sees: those of no part, and then each part's in the order of their identifiers.
+    pub fn all(extent: Extent) -> impl Iterator<Item = Self> {
+        let of = move |part| PartParameter::all(extent.operators).map(move |parameter| Self::Part(part, parameter));
+        OF_NO_PART.into_iter().chain((0..extent.parts).flat_map(of))
     }
 
     /// The one at a place among them.
     #[must_use]
-    pub fn at(place: usize, parts: u16) -> Option<Self> {
+    pub fn at(place: usize, extent: Extent) -> Option<Self> {
         let Some(place) = place.checked_sub(OF_NO_PART.len()) else {
             return OF_NO_PART.get(place).copied();
         };
-        let part = u16::try_from(place / PartParameter::COUNT)
-            .ok()
-            .filter(|&part| part < parts)?;
-        let parameter = PartParameter::all().nth(place % PartParameter::COUNT)?;
+        let count = extent.of_a_part();
+        let part = u16::try_from(place / count).ok().filter(|&part| part < extent.parts)?;
+        let parameter = PartParameter::at(place % count, extent.operators)?;
         Some(Self::Part(part, parameter))
     }
 
-    /// Its place among those that a host sees ([`Parameter::at`]).
+    /// Its place among those that a host sees ([`Parameter::at`]), none where it is none of them.
     #[must_use]
-    pub fn place(self) -> usize {
+    pub fn place(self, extent: Extent) -> Option<usize> {
         match self {
-            Self::Gain => 0,
-            Self::A4 => 1,
-            Self::MasterTune => 2,
+            Self::Gain => Some(0),
+            Self::A4 => Some(1),
+            Self::MasterTune => Some(2),
             Self::Part(part, parameter) => {
-                OF_NO_PART.len() + usize::from(part) * PartParameter::COUNT + parameter.index()
+                let own = parameter.index(extent.operators).filter(|_| part < extent.parts)?;
+                Some(OF_NO_PART.len() + usize::from(part) * extent.of_a_part() + own)
             }
         }
     }
 
-    /// The one that an identifier names of so many parts.
+    /// How many operators a patch has at the least where it has this one.
+    pub(crate) fn operators(self) -> usize {
+        let Self::Part(_, own) = self else {
+            return OF_A_VOICE;
+        };
+        let edge = || own.edge().map(|(from, to)| from.max(to));
+        let last = own.of_operator().map(|(operator, _)| operator).or_else(edge);
+        last.map_or(OF_A_VOICE, |last| OF_A_VOICE.max(last + 1))
+    }
+
+    /// The one that an identifier names, however many parts and operators there are.
     #[must_use]
-    pub fn of(id: ParameterId, parts: u16) -> Option<Self> {
-        match (id.area(), id.number()) {
-            (Area::Setting, settings::OUTPUT_GAIN) => Some(Self::Gain),
-            (Area::Setting, settings::A4_HZ) => Some(Self::A4),
-            (Area::System, number) if number == SystemParameter::MASTER_TUNE.number() => Some(Self::MasterTune),
-            (area, number) => PartParameter::new(area, number)
-                .filter(|_| id.part() < parts)
-                .map(|parameter| Self::Part(id.part(), parameter)),
+    pub fn named(id: ParameterId) -> Option<Self> {
+        let of_no_part = OF_NO_PART.into_iter().find(|parameter| parameter.id() == id);
+        of_no_part.or_else(|| {
+            let parameter = PartParameter::new(id.area(), id.number())?;
+            Some(Self::Part(id.part(), parameter))
+        })
+    }
+
+    /// The one that an identifier names among those that a host sees.
+    #[must_use]
+    pub fn of(id: ParameterId, extent: Extent) -> Option<Self> {
+        Self::named(id).filter(|parameter| parameter.place(extent).is_some())
+    }
+
+    /// The number of the setting that it is, none where it is none.
+    #[must_use]
+    pub const fn setting(self) -> Option<u16> {
+        match self {
+            Self::Gain => Some(settings::OUTPUT_GAIN),
+            Self::A4 => Some(settings::A4_HZ),
+            Self::MasterTune | Self::Part(..) => None,
         }
     }
 
@@ -130,6 +203,7 @@ impl Parameter {
             Kind::Number(most) => (0.0, most),
             Kind::Signed(most) => (-most, most),
             Kind::Integer(least, most) => (f64::from(least), f64::from(most)),
+            Kind::Numbered(last, _) => (1.0, f64::from(last) + 1.0),
             Kind::Choice(names) => (
                 0.0,
                 f64::from(u32::try_from(names.len().saturating_sub(1)).unwrap_or(u32::MAX)),
@@ -146,15 +220,19 @@ impl Parameter {
         matches!(self.kind(), Kind::Number(_) | Kind::Signed(_))
     }
 
-    /// Whether a host may modulate it for single notes: a number of a voice, which a note can
-    /// take in a patch of its own, and not the LFO's speed and delay where the part's notes
+    /// Whether a host may modulate it for single notes: a number of a voice or the factor of an edge, which
+    /// a note can take in a patch of its own, and not the LFO's speed and delay where the part's notes
     /// share one LFO, which `lfo.scope = voice` ends (MATH §6.5).
     #[must_use]
     pub fn is_modulated_by_notes(self, lfo_per_voice: bool) -> bool {
         match self {
-            Self::Part(_, parameter) if parameter.area() == Area::Voice => {
-                self.is_number() && (lfo_per_voice || !matches!(parameter.number(), LFO_SPEED | LFO_DELAY))
-            }
+            Self::Part(_, parameter) => match parameter.area() {
+                Area::Voice => {
+                    self.is_number() && (lfo_per_voice || !matches!(parameter.number(), LFO_SPEED | LFO_DELAY))
+                }
+                Area::Graph => true,
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -190,6 +268,20 @@ impl Parameter {
     #[must_use]
     pub fn has_one_for(self, given: f64) -> bool {
         given.is_finite() && (self != Self::A4 || given > 0.0)
+    }
+
+    /// Whether it takes a value as it is: a number any finite one, A4 one above 0, and what takes whole
+    /// values alone one of these within its range.
+    #[must_use]
+    pub fn is_taken(self, given: f64) -> bool {
+        self.has_one_for(given) && (self.is_number() || same(given, whole(given)) && self.takes(given))
+    }
+
+    /// Whether a whole value is one of its own: any count from 0 on, and else one within the range that
+    /// a host is given.
+    fn takes(self, given: f64) -> bool {
+        let (least, most) = self.range();
+        self.kind() == Kind::Count && given >= 0.0 || (least..=most).contains(&given)
     }
 
     /// What a value that a host gives changes one to, none where it changes nothing: where it is
@@ -317,6 +409,7 @@ impl Parameter {
                 .and_then(|index| names.get(index))
                 .map_or(number, |name| (*name).to_owned()),
             Kind::Switch => if value > 0.5 { "on" } else { "off" }.to_owned(),
+            Kind::Numbered(last, name) if value > f64::from(last) => name.to_owned(),
             Kind::Count if value == 0.0 => "0 (none)".to_owned(),
             _ => match self.beside(value) {
                 Some(beside) => format!("{number} ({beside})"),
@@ -341,6 +434,7 @@ impl Parameter {
                 .position(|name| name.eq_ignore_ascii_case(word))
                 .and_then(|index| u32::try_from(index).ok())
                 .map(f64::from),
+            Kind::Numbered(last, name) if word.eq_ignore_ascii_case(name) => Some(f64::from(last) + 1.0),
             Kind::Switch if word.eq_ignore_ascii_case("on") => Some(1.0),
             Kind::Switch if word.eq_ignore_ascii_case("off") => Some(0.0),
             _ => self
@@ -370,12 +464,12 @@ impl Parameter {
         let Self::Part(_, parameter) = self else {
             return None;
         };
+        if matches!(parameter.of_operator(), Some((_, DETUNE))) {
+            let offset = value - 7.0;
+            let sign = if offset > 0.0 { "+" } else { "" };
+            return Some(format!("{sign}{}", text::number(offset)));
+        }
         match (parameter.area(), parameter.number()) {
-            (Area::Voice, number) if number < OPERATORS && number % OPERATOR == DETUNE => {
-                let offset = value - 7.0;
-                let sign = if offset > 0.0 { "+" } else { "" };
-                Some(format!("{sign}{}", text::number(offset)))
-            }
             (Area::Part, GROUP) => Some(format!("group {}", text::number(value + 1.0))),
             (Area::Part, CHANNEL) => Some(format!("channel {}", text::number(value + 1.0))),
             _ => None,
@@ -390,7 +484,7 @@ impl Parameter {
             return None;
         };
         match (parameter.area(), parameter.number()) {
-            (Area::Voice, number) if number < OPERATORS && number % OPERATOR == BREAK_POINT => Some(21),
+            _ if matches!(parameter.of_operator(), Some((_, BREAK_POINT))) => Some(21),
             (Area::Voice, TRANSPOSE) => Some(36),
             (Area::Part, LOWEST_KEY | HIGHEST_KEY) => Some(0),
             _ => None,
@@ -398,26 +492,24 @@ impl Parameter {
     }
 }
 
-/// The voice's numbers (docs/STATE-FORMAT.md §5.1): an operator's count of them and those of
-/// the six, the places of two among an operator's, and three of the voice's own.
-const OPERATOR: u16 = 21;
-const OPERATORS: u16 = 6 * OPERATOR;
-const BREAK_POINT: u16 = 8;
-const DETUNE: u16 = 20;
-const LFO_SPEED: u16 = 137;
-const LFO_DELAY: u16 = 138;
-const TRANSPOSE: u16 = 144;
+/// The voice's numbers (docs/STATE-FORMAT.md §5.1): two among an operator's, and three of the
+/// voice's own.
+const BREAK_POINT: u8 = 8;
+const DETUNE: u8 = 20;
+const LFO_SPEED: u32 = 137;
+const LFO_DELAY: u32 = 138;
+const TRANSPOSE: u32 = 144;
 
 /// Numbers of what a part has of its own (§5.5).
-const GROUP: u16 = 2;
-const CHANNEL: u16 = 3;
-const LOWEST_KEY: u16 = 4;
-const HIGHEST_KEY: u16 = 5;
+const GROUP: u32 = 2;
+const CHANNEL: u32 = 3;
+const LOWEST_KEY: u32 = 4;
+const HIGHEST_KEY: u32 = 5;
 
 /// The identifier of a setting.
 fn setting(number: u16) -> ParameterId {
     // Every setting's number is one of its area's.
-    ParameterId::new(Area::Setting, 0, number).unwrap_or(SystemParameter::MASTER_TUNE.id())
+    ParameterId::new(Area::Setting, 0, u32::from(number)).unwrap_or(SystemParameter::MASTER_TUNE.id())
 }
 
 /// Whether two values are one.
@@ -459,14 +551,15 @@ fn small(value: f64) -> i32 {
 
 /// A part's parameter in words, from its name that never changes (docs/STATE-FORMAT.md §5):
 /// `voice.op6.eg.rate.1` is `OP6 EG rate 1`. The supplement's say that they are, since the
-/// voice and the function data have parameters of the same words.
+/// voice and the function data have parameters of the same words, and the graph's, since two
+/// operators alone say little: `graph.op6.to.op5` is `Graph OP6 to OP5`.
 fn label(parameter: PartParameter) -> String {
     if (parameter.area(), parameter.number()) == (Area::Part, 0) {
         return "Part on".to_owned();
     }
     let name = parameter.name();
     let own = name.split_once('.').map_or("", |(_, own)| own);
-    let kept = if parameter.area() == Area::Supplement {
+    let kept = if matches!(parameter.area(), Area::Supplement | Area::Graph) {
         &name
     } else {
         own
@@ -482,7 +575,7 @@ fn word(word: &str) -> String {
         "assign" => "to".to_owned(),
         _ if word
             .strip_prefix("op")
-            .is_some_and(|number| number.parse::<u8>().is_ok()) =>
+            .is_some_and(|number| number.parse::<usize>().is_ok()) =>
         {
             word.to_ascii_uppercase()
         }
@@ -526,6 +619,7 @@ fn place(parameter: PartParameter) -> String {
         (Area::Supplement, [controller, _, ..]) => format!("Supplement/{}", own(controller)),
         (Area::Supplement, _) => "Supplement".to_owned(),
         (Area::Controller, _) => "Controllers".to_owned(),
+        (Area::Graph, _) => "Graph".to_owned(),
         _ => String::new(),
     }
 }

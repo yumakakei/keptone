@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -12,7 +12,7 @@
 //! operators' outputs at the nodes of the panels into which the stretch is cut, an
 //! operator on no loop by y = g sin 2π(θ + μ), one that hears itself but faintly by its
 //! delay-free solution (§9.4), and how long a panel may be. [`flow`] gives the operators
-//! of every other loop, and those that it hears (§9.5, §9.6).
+//! of every other loop, and those that these hear (§9.5, §9.6).
 //!
 //! A plan keeps its stages, their operators and the operators' modulators in flat
 //! vectors, so that a voice can copy its part's into one whose room it took when the
@@ -28,22 +28,65 @@ mod bound;
 pub mod flow;
 mod look;
 pub mod panels;
+mod planner;
 
-use keptone_math::room::empty;
-use keptone_model::graph::{Graph, Kind};
+use core::ops::Range;
 
-use super::Component;
-use crate::compile::FeedbackEdge;
+use keptone_math::room::{empty, filled};
+use keptone_math::series::Series;
+use keptone_model::graph::Graph;
 
-/// A modulator of an operator: the operator whose output adds to its phase, and
-/// whether the edge is its stage's feedback edge, whose term the stage's model
-/// gives.
+use self::panels::Ring;
+use crate::binary64::finite;
+use crate::loop_gain::LoopGain;
+
+pub use self::planner::Planner;
+
+/// What an edge carries of an operator's output beside its factor (MATH §8.4, §9.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Share {
+    /// All of it.
+    Whole,
+    /// κ: along a feedback edge that closes no loop.
+    Fed,
+    /// What its stage's loops feed back, at once and late: along one that does.
+    Returned,
+}
+
+/// A modulator of an operator: the operator whose output adds to its phase, and how much of it
+/// the edge carries.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Modulator {
     /// The operator that modulates.
     from: usize,
-    /// Whether the edge is the feedback edge of the stage that it lies in.
-    feedback: bool,
+    /// The edge's factor (MATH §8.4).
+    factor: f64,
+    /// What it carries beside.
+    share: Share,
+}
+
+/// An edge of a plan, by the operators that it goes from and to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lead {
+    /// The operator that it leaves.
+    pub from: usize,
+    /// The operator that it enters.
+    pub to: usize,
+    /// Its factor (MATH §8.4).
+    pub factor: f64,
+    /// Whether it carries κ of an output as well, as a feedback edge that closes no loop does.
+    pub is_fed: bool,
+}
+
+/// A feedback edge that closes loops of its stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closing {
+    /// The operator that it leaves.
+    pub from: usize,
+    /// The operator that it enters.
+    pub to: usize,
+    /// Its place among the plan's edges.
+    pub edge: usize,
 }
 
 /// A run of one of a plan's flat vectors: its start and its length.
@@ -56,10 +99,24 @@ struct Run {
 }
 
 impl Run {
+    /// That of some entries, put behind those that a vector has.
+    fn over<T: Clone>(into: &mut Vec<T>, entries: &[T]) -> Self {
+        let start = into.len();
+        into.extend_from_slice(entries);
+        Self {
+            start,
+            len: entries.len(),
+        }
+    }
+
     /// Its entries of a vector, none where it lies beyond the vector.
     fn of<T>(self, values: &[T]) -> &[T] {
-        let from = values.get(self.start..).unwrap_or(&[]);
-        from.get(..self.len).unwrap_or(&[])
+        values.get(self.places()).unwrap_or(&[])
+    }
+
+    /// Their places there.
+    const fn places(self) -> Range<usize> {
+        self.start..self.start + self.len
     }
 }
 
@@ -68,50 +125,22 @@ impl Run {
 enum Stage {
     /// An operator on no loop.
     Operator(usize),
-    /// A self-loop, or a loop through several operators closed by one
-    /// feedback edge (MATH §9.6).
+    /// Operators on loops among them, one that hears itself or several (MATH §9.6).
     Feedback(Loop),
-    /// Operators on loops that no model here solves, a component closed by
-    /// more than one feedback edge or by none, which none of the DX7's
-    /// algorithms has (MATH §8.1): they give nothing until user graphs come
-    /// (DESIGN §16, M8b). Its operators are a run of the plan's members.
-    Silent(Run),
 }
 
-/// A feedback stage: its operators in their order of evaluation, a run of the
-/// plan's members, each after its modulators but the feedback edge's, the
-/// operator that the edge enters, which indexes the stage's memory, the one
-/// that it leaves, whose output yᵇ feeds back, and the edge's κ.
+/// A feedback stage: its operators in their order of evaluation, each after those that it hears but
+/// along feedback edges; the feedback edges by which its loops close, by the operators that they leave and
+/// then by those that they enter; and the operators that they leave, ascending. Each is a run of the
+/// plan's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Loop {
-    /// The stage's operators in their order of evaluation.
+    /// The stage's operators, of the plan's members.
     order: Run,
-    /// The operator that the feedback edge enters.
-    to: usize,
-    /// The operator that it leaves.
-    from: usize,
-    /// The edge's κ.
-    kappa: f64,
-}
-
-/// The least operator of those that each operator of a graph hangs together with: that hear one another, however
-/// far off, or lie on loops, given by the operators that their closing edges join, since the steps of all
-/// loops are taken together.
-fn hanging_together(graph: &Graph, loops: &[(usize, usize)]) -> Vec<usize> {
-    let heard = graph.edges().iter().map(|edge| (edge.from, edge.to));
-    let looped = loops.windows(2).map(|loops| (loops[0].1, loops[1].1));
-    let joined: Vec<(usize, usize)> = heard.chain(looped).collect();
-    let mut least: Vec<usize> = (0..graph.operators()).collect();
-    let mut changes = true;
-    while changes {
-        changes = false;
-        for &(a, b) in &joined {
-            let of_both = least[a].min(least[b]);
-            changes |= least[a] != of_both || least[b] != of_both;
-            (least[a], least[b]) = (of_both, of_both);
-        }
-    }
-    least
+    /// Its feedback edges, of the plan's closing ones.
+    closing: Run,
+    /// The operators that these leave, of the plan's sources.
+    sources: Run,
 }
 
 /// What an operator is to the others.
@@ -119,7 +148,7 @@ fn hanging_together(graph: &Graph, loops: &[(usize, usize)]) -> Vec<usize> {
 struct Role {
     /// Whether the voice's output has it.
     carries: bool,
-    /// Whether another hears it, or it itself, but for a stage's feedback edge.
+    /// Whether another hears it, but for the edges by which its stage's loops close.
     modulates: bool,
     /// Which of the plan's parts it lies in.
     part: usize,
@@ -142,8 +171,12 @@ pub(crate) fn copied<T: Clone>(values: &[T], room: usize) -> Vec<T> {
 pub struct Plan {
     /// The components, in their order of evaluation.
     stages: Vec<Stage>,
-    /// The operators of the feedback and silent stages, each stage's a run.
+    /// The operators of the feedback stages, each stage's a run.
     members: Vec<usize>,
+    /// The feedback edges by which their loops close, each stage's a run.
+    closing: Vec<Closing>,
+    /// The operators that these leave, each stage's a run.
+    sources: Vec<usize>,
     /// The operators' modulators, each operator's a run, ascending.
     modulators: Vec<Modulator>,
     /// Each operator's run of modulators.
@@ -155,6 +188,8 @@ pub struct Plan {
     /// The stages of operators that hear one another, however far off, each a run: nothing in one of
     /// these parts hangs on another.
     parts: Vec<Run>,
+    /// The κ of every feedback edge (MATH §9.1).
+    kappa: f64,
 }
 
 impl Clone for Plan {
@@ -162,116 +197,25 @@ impl Clone for Plan {
         Self {
             stages: copied(&self.stages, self.stages.capacity()),
             members: copied(&self.members, self.members.capacity()),
+            closing: copied(&self.closing, self.closing.capacity()),
+            sources: copied(&self.sources, self.sources.capacity()),
             modulators: copied(&self.modulators, self.modulators.capacity()),
             runs: copied(&self.runs, self.runs.capacity()),
             carriers: copied(&self.carriers, self.carriers.capacity()),
             roles: copied(&self.roles, self.roles.capacity()),
             parts: copied(&self.parts, self.parts.capacity()),
+            kappa: self.kappa,
         }
     }
 }
 
 impl Plan {
-    /// The plan of a graph, its components in their order of evaluation
-    /// (`super::components`) and its feedback edges with their κ (MATH §9.1): a
-    /// self-loop is a stage of one operator, and a loop through several operators a
-    /// stage where one feedback edge closes it and its other edges leave no loop;
-    /// another loop is silent. A self-loop's edge that is no feedback edge, which no
-    /// algorithm has, is one of κ = 1, a modulation of unit gain.
+    /// The plan of a graph ([`Planner::plan`]), in room of its own, none where the memory cannot be had.
     #[must_use]
-    pub fn new(graph: &Graph, components: &[Component], feedback: &[FeedbackEdge]) -> Self {
-        let kappa = |from: usize, to: usize| {
-            feedback
-                .iter()
-                .find(|edge| edge.from == from && edge.to == to)
-                .map_or(1.0, |edge| edge.kappa)
-        };
-        let mut stages = Vec::with_capacity(components.len());
-        let mut members = Vec::new();
-        let mut closing = Vec::new();
-        let run = |operators: &[usize], members: &mut Vec<usize>| {
-            let start = members.len();
-            members.extend_from_slice(operators);
-            Run {
-                start,
-                len: operators.len(),
-            }
-        };
-        for component in components {
-            stages.push(match component {
-                Component::Operator(k) => Stage::Operator(*k),
-                Component::SelfLoop(k) => {
-                    closing.push((*k, *k));
-                    Stage::Feedback(Loop {
-                        order: run(&[*k], &mut members),
-                        to: *k,
-                        from: *k,
-                        kappa: kappa(*k, *k),
-                    })
-                }
-                Component::Loop(operators) => match loop_order(graph, operators) {
-                    Some((order, from, to)) => {
-                        closing.push((from, to));
-                        Stage::Feedback(Loop {
-                            order: run(&order, &mut members),
-                            to,
-                            from,
-                            kappa: kappa(from, to),
-                        })
-                    }
-                    None => Stage::Silent(run(operators, &mut members)),
-                },
-            });
-        }
+    pub fn new(graph: &Graph) -> Option<Self> {
         let count = graph.operators();
-        let mut modulators = Vec::new();
-        let mut runs = Vec::with_capacity(count);
-        for k in 0..count {
-            let start = modulators.len();
-            modulators.extend(graph.edges_to(k).iter().map(|edge| Modulator {
-                from: edge.from,
-                feedback: closing.contains(&(edge.from, edge.to)),
-            }));
-            runs.push(Run {
-                start,
-                len: modulators.len() - start,
-            });
-        }
-        let heard = |k: usize| {
-            modulators
-                .iter()
-                .any(|modulator| modulator.from == k && !modulator.feedback)
-        };
-        let least = hanging_together(graph, &closing);
-        let of = |stage: &Stage| match stage {
-            Stage::Operator(k) => least[*k],
-            Stage::Feedback(stage) => least[stage.to],
-            Stage::Silent(operators) => operators.of(&members).first().map_or(0, |k| least[*k]),
-        };
-        // Each part's stages stay in their order.
-        stages.sort_by_key(of);
-        let (mut parts, mut part) = (Vec::with_capacity(stages.len()), vec![0; count]);
-        for run in stages.chunk_by(|a, b| of(a) == of(b)) {
-            let start = parts.last().map_or(0, |run: &Run| run.start + run.len);
-            for k in (0..count).filter(|k| least[*k] == of(&run[0])) {
-                part[k] = parts.len();
-            }
-            parts.push(Run { start, len: run.len() });
-        }
-        let role = |k: usize| Role {
-            carries: graph.carriers().contains(&k),
-            modulates: heard(k),
-            part: part[k],
-        };
-        Self {
-            stages,
-            members,
-            roles: (0..count).map(role).collect(),
-            parts,
-            modulators,
-            runs,
-            carriers: graph.carriers().to_vec(),
-        }
+        let (mut planner, mut plan) = (Planner::room(count)?, Self::room(count)?);
+        planner.plan(graph, count, &mut plan).then_some(plan)
     }
 
     /// A plan with room for any plan of so many operators, empty: its memory
@@ -285,6 +229,8 @@ impl Plan {
         let edges = operators.checked_mul(operators)?;
         plan.stages = empty(operators)?;
         plan.members = empty(operators)?;
+        plan.closing = empty(edges)?;
+        plan.sources = empty(operators)?;
         plan.modulators = empty(edges)?;
         plan.runs = empty(operators)?;
         plan.carriers = empty(operators)?;
@@ -298,25 +244,32 @@ impl Plan {
         Self {
             stages: Vec::new(),
             members: Vec::new(),
+            closing: Vec::new(),
+            sources: Vec::new(),
             modulators: Vec::new(),
             runs: Vec::new(),
             carriers: Vec::new(),
             roles: Vec::new(),
             parts: Vec::new(),
+            kappa: 1.0,
         }
     }
 
-    /// Whether its room holds another plan: no vector of the other longer than
-    /// its own room.
+    /// Whether its room holds the plan of every graph of so many operators.
     #[must_use]
-    pub fn has_room_for(&self, other: &Self) -> bool {
-        other.stages.len() <= self.stages.capacity()
-            && other.members.len() <= self.members.capacity()
-            && other.modulators.len() <= self.modulators.capacity()
-            && other.runs.len() <= self.runs.capacity()
-            && other.carriers.len() <= self.carriers.capacity()
-            && other.roles.len() <= self.roles.capacity()
-            && other.parts.len() <= self.parts.capacity()
+    pub fn has_room_for(&self, operators: usize) -> bool {
+        let of_operators = [
+            self.stages.capacity(),
+            self.members.capacity(),
+            self.sources.capacity(),
+            self.runs.capacity(),
+            self.carriers.capacity(),
+            self.roles.capacity(),
+            self.parts.capacity(),
+        ];
+        let of_edges = [self.closing.capacity(), self.modulators.capacity()];
+        let edges = operators.saturating_mul(operators);
+        of_operators.iter().all(|room| *room >= operators) && of_edges.iter().all(|room| *room >= edges)
     }
 
     /// Takes it back to [`Plan::room`]'s: no graph, its room kept.
@@ -324,14 +277,20 @@ impl Plan {
         let Self {
             stages,
             members,
+            closing,
+            sources,
             modulators,
             runs,
             carriers,
             roles,
             parts,
+            kappa,
         } = self;
+        *kappa = 1.0;
         stages.clear();
         members.clear();
+        closing.clear();
+        sources.clear();
         modulators.clear();
         runs.clear();
         carriers.clear();
@@ -340,16 +299,20 @@ impl Plan {
     }
 
     /// Copies another plan into its own room, neither allocating nor freeing
-    /// memory, and tells whether it did: false, and nothing copied, where its
-    /// room does not hold the other ([`Plan::has_room_for`]).
+    /// memory, and tells whether it did: false, and nothing copied, where it has no
+    /// room for as many operators ([`Plan::has_room_for`]).
     pub fn copy_from(&mut self, other: &Self) -> bool {
-        if !self.has_room_for(other) {
+        if !self.has_room_for(other.operators()) {
             return false;
         }
         self.stages.clear();
         self.stages.extend_from_slice(&other.stages);
         self.members.clear();
         self.members.extend_from_slice(&other.members);
+        self.closing.clear();
+        self.closing.extend_from_slice(&other.closing);
+        self.sources.clear();
+        self.sources.extend_from_slice(&other.sources);
         self.modulators.clear();
         self.modulators.extend_from_slice(&other.modulators);
         self.runs.clear();
@@ -360,25 +323,96 @@ impl Plan {
         self.roles.extend_from_slice(&other.roles);
         self.parts.clear();
         self.parts.extend_from_slice(&other.parts);
+        self.kappa = other.kappa;
         true
     }
 
-    /// Gives every feedback stage's edge a κ (MATH §9.1, §9.6), at once.
-    pub fn set_kappa(&mut self, kappa: f64) {
-        for stage in &mut self.stages {
-            if let Stage::Feedback(stage) = stage {
-                stage.kappa = kappa;
+    /// Gives every feedback edge a κ (MATH §9.1, §9.6), at once.
+    pub const fn set_kappa(&mut self, kappa: f64) {
+        self.kappa = kappa;
+    }
+
+    /// The κ of its feedback edges.
+    #[must_use]
+    pub const fn kappa(&self) -> f64 {
+        self.kappa
+    }
+
+    /// Gives every edge its factor (MATH §8.4), by the operators that it goes from and to.
+    pub fn set_factors(&mut self, factor: impl Fn(usize, usize) -> f64) {
+        for (to, run) in self.runs.iter().enumerate() {
+            for modulator in &mut self.modulators[run.start..run.start + run.len] {
+                modulator.factor = factor(modulator.from, to);
             }
         }
     }
 
-    /// The operators that modulate an operator, ascending, but for the one whose output a
-    /// feedback stage feeds back to it.
-    pub fn modulators(&self, operator: usize) -> impl Iterator<Item = usize> + '_ {
-        self.modulators_of(operator)
-            .iter()
-            .filter(|modulator| !modulator.feedback)
-            .map(|modulator| modulator.from)
+    /// Its edges in their order.
+    pub fn edges(&self) -> impl Iterator<Item = Lead> + '_ {
+        let of = |(to, run): (usize, &Run)| {
+            let edges = run.of(&self.modulators).iter();
+            edges.map(move |modulator| Lead {
+                from: modulator.from,
+                to,
+                factor: modulator.factor,
+                is_fed: modulator.share == Share::Fed,
+            })
+        };
+        self.runs.iter().enumerate().flat_map(of)
+    }
+
+    /// The operators that modulate an operator, ascending, but for those whose outputs its
+    /// stage's loops feed back to it, each with the place of its edge among the plan's.
+    pub fn modulators(&self, operator: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let run = self.runs.get(operator).copied().unwrap_or(Run { start: 0, len: 0 });
+        let modulators = run.of(&self.modulators).iter().zip(run.start..);
+        modulators
+            .filter(|(modulator, _)| modulator.share != Share::Returned)
+            .map(|(modulator, edge)| (modulator.from, edge))
+    }
+
+    /// Its strongly connected components in their order of evaluation (MATH §8.2): each one's operators in theirs, and
+    /// whether they lie on loops.
+    pub fn components(&self) -> impl Iterator<Item = (&[usize], bool)> + '_ {
+        self.stages.iter().map(|stage| match stage {
+            Stage::Operator(k) => (core::slice::from_ref(k), false),
+            Stage::Feedback(stage) => (self.order(stage), true),
+        })
+    }
+
+    /// The operators of each component with loops, ascending, and the gain B of these (MATH §9.6), by how many radians
+    /// each operator's output is at the most, 2π times its gain: however large it is where one output alone is fed
+    /// back, and of several infinite where they move one another so far that there is no such number any more, which
+    /// is from 1 on. None where the memory cannot be had.
+    #[must_use]
+    pub fn loop_gains(&self, index: impl Fn(usize) -> f64) -> Option<Vec<(Vec<usize>, f64)>> {
+        let factors: Vec<f64> = self.edges().map(|lead| lead.factor.abs()).collect();
+        let mut grown: Vec<f64> = filled(self.operators(), 0.0)?;
+        let of = |ring: Ring<'_>| {
+            let count = ring.sources.len();
+            let mut gains = LoopGain::new(count)?;
+            for (column, &source) in ring.sources.iter().enumerate() {
+                for &k in ring.order {
+                    let fed = ring.closing.iter().filter(|own| (own.from, own.to) == (source, k));
+                    let fed: f64 = fed.map(|own| self.kappa.abs() * factors[own.edge]).sum();
+                    let heard = self.modulators(k).filter(|(heard, _)| ring.order.contains(heard));
+                    let entered = heard.fold(fed, |sum, (heard, edge)| factors[edge].mul_add(grown[heard], sum));
+                    grown[k] = finite(entered * index(k));
+                }
+                for (row, &other) in ring.sources.iter().enumerate() {
+                    gains.set(count, (row, column), Series::still(grown[other]));
+                }
+            }
+            let gain = if count == 1 {
+                gains.first().middle()
+            } else {
+                gains.of(count, Series::middle).unwrap_or(f64::INFINITY)
+            };
+            let mut operators = ring.order.to_vec();
+            operators.sort_unstable();
+            Some((operators, gain))
+        };
+        self.loops().map(of).collect()
     }
 
     /// Its carriers, ascending, whose outputs the voice's output sums.
@@ -398,11 +432,6 @@ impl Plan {
         stage.order.of(&self.members)
     }
 
-    /// Operator k's modulators, ascending.
-    fn modulators_of(&self, k: usize) -> &[Modulator] {
-        self.runs.get(k).map_or(&[], |run| run.of(&self.modulators))
-    }
-
     /// The number of its operators, which a voice's outputs and its memory
     /// hold.
     #[must_use]
@@ -410,61 +439,43 @@ impl Plan {
         self.runs.len()
     }
 
-    /// Gives, by the operator that each one's feedback edge enters, its loops whose component, its
-    /// operators and its feedback edge, the old plan does not have: those whose feedback starts
-    /// anew where a voice that sounds takes this plan in place of the old (MATH §8.3).
+    /// A feedback stage's edges by which its loops close.
+    fn closing(&self, stage: &Loop) -> &[Closing] {
+        stage.closing.of(&self.closing)
+    }
+
+    /// The operators that these leave.
+    fn sources(&self, stage: &Loop) -> &[usize] {
+        stage.sources.of(&self.sources)
+    }
+
+    /// The edge along which an operator that lies on no loop with others hears itself, none of a stage
+    /// of several.
+    fn own(&self, stage: &Loop) -> Option<&Closing> {
+        self.closing(stage).first().filter(|_| stage.order.len == 1)
+    }
+
+    /// Gives the operators whose outputs its loops feed back of every component, its operators and its
+    /// feedback edges, that the old plan does not have: those whose feedback starts anew where a voice
+    /// that sounds takes this plan in place of the old (MATH §8.3).
     pub fn changed(&self, old: &Plan, mut renew: impl FnMut(usize)) {
         for stage in &self.stages {
             if let Stage::Feedback(stage) = stage
                 && !kept(old, self, stage)
             {
-                renew(stage.to);
+                self.sources(stage).iter().copied().for_each(&mut renew);
             }
         }
     }
 }
 
-/// The operators that a loop's operators run through, in an order in which
-/// each comes after its modulators but the feedback edge's, with the feedback
-/// edge's ends: none where the loop is closed by more than one feedback edge,
-/// or by none, or where its other edges leave a loop.
-fn loop_order(graph: &Graph, operators: &[usize]) -> Option<(Vec<usize>, usize, usize)> {
-    let inside = |k: usize| operators.binary_search(&k).is_ok();
-    let mut closing = graph
-        .edges()
-        .iter()
-        .filter(|edge| edge.kind == Kind::Feedback && inside(edge.from) && inside(edge.to));
-    let edge = closing.next()?;
-    if closing.next().is_some() {
-        return None;
-    }
-    let (from, to) = (edge.from, edge.to);
-    // Kahn's order over the loop's other edges, the highest operator first
-    // among those whose modulators are all placed, as the components are.
-    let mut order = Vec::with_capacity(operators.len());
-    let mut placed = vec![false; operators.len()];
-    while order.len() < operators.len() {
-        let (index, &k) = operators.iter().enumerate().rev().find(|&(index, &k)| {
-            !placed[index]
-                && graph
-                    .edges_to(k)
-                    .iter()
-                    .filter(|modulator| inside(modulator.from) && (modulator.from, modulator.to) != (from, to))
-                    .all(|modulator| order.contains(&modulator.from))
-        })?;
-        placed[index] = true;
-        order.push(k);
-    }
-    Some((order, from, to))
-}
-
 /// Whether an old plan has a stage of a new plan's: a feedback stage of the
-/// same feedback edge on the same operators (MATH §8.3).
+/// same feedback edges on the same operators (MATH §8.3).
 fn kept(old: &Plan, new: &Plan, stage: &Loop) -> bool {
+    let joined = |closing: &Closing| (closing.from, closing.to);
     old.stages.iter().any(|before| {
         matches!(before, Stage::Feedback(before)
-            if before.to == stage.to
-                && before.from == stage.from
+            if old.closing(before).iter().map(joined).eq(new.closing(stage).iter().map(joined))
                 && same_operators(old.order(before), new.order(stage)))
     })
 }
@@ -479,16 +490,26 @@ mod tests {
     use keptone_model::graph::{Edge, Graph, Kind};
     use keptone_model::voice::Algorithm;
 
-    use super::super::components;
-    use super::Plan;
-    use crate::compile::FeedbackEdge;
+    use super::panels::Feeding;
+    use super::{Plan, Planner, Stage};
 
     impl Plan {
+        /// What its edges feed back where the one by which a loop closes from an operator to another does so much,
+        /// and the others nothing.
+        pub(super) fn fed(&self, (from, to): (usize, usize), feeding: &Feeding) -> Vec<Feeding> {
+            let mut feedings = vec![Feeding::NONE; self.modulators.len()];
+            let own = self.closing.iter().find(|edge| (edge.from, edge.to) == (from, to));
+            feedings[own.expect("a feedback edge").edge] = *feeding;
+            feedings
+        }
+
         /// Where each of its vectors lies in memory, and its room.
-        pub(crate) fn places(&self) -> [(usize, usize); 7] {
+        pub(crate) fn places(&self) -> [(usize, usize); 9] {
             [
                 (self.stages.as_ptr().addr(), self.stages.capacity()),
                 (self.members.as_ptr().addr(), self.members.capacity()),
+                (self.closing.as_ptr().addr(), self.closing.capacity()),
+                (self.sources.as_ptr().addr(), self.sources.capacity()),
                 (self.modulators.as_ptr().addr(), self.modulators.capacity()),
                 (self.runs.as_ptr().addr(), self.runs.capacity()),
                 (self.carriers.as_ptr().addr(), self.carriers.capacity()),
@@ -498,23 +519,136 @@ mod tests {
         }
     }
 
-    /// The plans of the 32 algorithms, copied one after another into the room of one: each
-    /// as it is, every vector where it was in memory with the room that it had.
+    /// The plans of the 32 algorithms, copied one after another into the room of one, and made one after another in the
+    /// room of another by one planner: each as it is, every vector where it was in memory with the room that it had. So
+    /// it is of a graph of fewer operators; one of more has no room.
     #[test]
-    fn a_plan_is_copied_into_the_room_of_another() {
-        let mut room = Plan::room(6).expect("memory");
-        let before = room.places();
-        for algorithm in (0..).map_while(Algorithm::from_step) {
-            let graph = Graph::of_algorithm(algorithm, true);
-            let plan = Plan::new(&graph, &components(&graph), &[]);
-            assert!(room.copy_from(&plan), "{algorithm:?}");
-            assert_eq!(room, plan, "{algorithm:?}");
-            assert_eq!(room.places(), before, "{algorithm:?}");
+    fn a_plan_is_copied_into_the_room_of_another_or_made_there() {
+        let mut rooms = [(); 2].map(|()| Plan::room(6).expect("memory"));
+        let mut planner = Planner::room(6).expect("memory");
+        let before = rooms.each_ref().map(Plan::places);
+        let algorithms = (0..).map_while(Algorithm::from_step);
+        let mut graphs: Vec<Graph> = algorithms
+            .map(|algorithm| Graph::of_algorithm(algorithm, true))
+            .collect();
+        graphs.push(Graph::new(2, [], [1]).expect("a graph"));
+        graphs.push(graphs[3].clone());
+        for (n, graph) in graphs.iter().enumerate() {
+            let plan = Plan::new(graph).expect("memory");
+            let [copy, made] = &mut rooms;
+            made.set_kappa(0.25);
+            assert!(
+                copy.copy_from(&plan) && planner.plan(graph, graph.operators(), made),
+                "graph {n}"
+            );
+            assert_eq!([&*copy, &*made], [&plan; 2], "graph {n}");
+            assert_eq!(rooms.each_ref().map(Plan::places), before, "graph {n}");
         }
         // One without room stays as it was.
         let mut bare = Plan::empty();
-        assert!(!bare.copy_from(&room));
+        assert!(!bare.copy_from(&rooms[0]) && !planner.plan(&graphs[0], 6, &mut bare));
         assert_eq!(bare, Plan::empty());
+        let more = Graph::new(7, [], [6]).expect("a graph");
+        let [_, made] = &mut rooms;
+        let last = made.clone();
+        let mut larger = Plan::room(7).expect("memory");
+        assert!(!planner.plan(&more, 7, made) && !planner.plan(&more, 7, &mut larger));
+        assert_eq!((&*made, larger.operators()), (&last, 0));
+    }
+
+    /// A plan holds no graph of so many operators for which one of its vectors is too short, as it would grow then.
+    #[test]
+    fn a_plan_with_room_has_it_in_every_vector() {
+        assert!(Plan::room(4).expect("memory").has_room_for(4));
+        let without = |narrow: fn(&mut Plan)| {
+            let mut plan = Plan::room(4).expect("memory");
+            narrow(&mut plan);
+            plan.has_room_for(4)
+        };
+        let of_operators: [fn(&mut Plan); 7] = [
+            |plan| plan.stages = Vec::with_capacity(3),
+            |plan| plan.members = Vec::with_capacity(3),
+            |plan| plan.sources = Vec::with_capacity(3),
+            |plan| plan.runs = Vec::with_capacity(3),
+            |plan| plan.carriers = Vec::with_capacity(3),
+            |plan| plan.roles = Vec::with_capacity(3),
+            |plan| plan.parts = Vec::with_capacity(3),
+        ];
+        let of_edges: [fn(&mut Plan); 2] = [
+            |plan| plan.closing = Vec::with_capacity(15),
+            |plan| plan.modulators = Vec::with_capacity(15),
+        ];
+        assert_eq!(of_operators.map(without), [false; 7]);
+        assert_eq!(of_edges.map(without), [false; 2]);
+    }
+
+    /// Of every graph of three operators a loop closes by the feedback edges between its own operators, in the order of those
+    /// that they leave and then of those that they enter, and by none that leads out of it; its operators come the highest
+    /// first of those that hear none without a place; and whoever an operator modulates at once is none of its loop's.
+    #[test]
+    fn a_loop_closes_by_the_feedback_edges_between_its_operators() {
+        let (mut planner, mut plan) = (Planner::room(3).expect("memory"), Plan::room(3).expect("memory"));
+        let (mut loops, mut out) = (0, 0);
+        for code in 0..3u32.pow(9) {
+            let kind = |place: u32| {
+                [None, Some(Kind::Modulation), Some(Kind::Feedback)]
+                    [usize::try_from(code / 3u32.pow(place) % 3).expect("a few")]
+            };
+            let place = |place: u32| usize::try_from(place).expect("a few");
+            let edges = (0..9).filter_map(|n| {
+                Some(Edge {
+                    from: place(n / 3),
+                    to: place(n % 3),
+                    kind: kind(n)?,
+                })
+            });
+            // One whose loops modulations alone close is none.
+            let Ok(graph) = Graph::new(3, edges, [0]) else { continue };
+            assert!(planner.plan(&graph, 3, &mut plan));
+            for stage in &plan.stages {
+                let Stage::Feedback(stage) = stage else { continue };
+                let own = plan.order(stage);
+                for (place, k) in own.iter().enumerate() {
+                    let (before, left) = own.split_at(place);
+                    let waits = |k: usize| {
+                        let heard = graph.edges_to(k).iter().filter(|edge| edge.kind == Kind::Modulation);
+                        let mut heard = heard.filter(|edge| own.contains(&edge.from));
+                        heard.any(|edge| !before.contains(&edge.from))
+                    };
+                    assert_eq!(left.iter().filter(|k| !waits(**k)).max(), Some(k), "{graph:?}: {own:?}");
+                }
+                for k in own {
+                    let mut edges = graph.edges().iter().filter(|edge| edge.from == *k);
+                    let modulates = edges.any(|edge| edge.kind == Kind::Modulation || !own.contains(&edge.to));
+                    assert_eq!(plan.roles[*k].modulates, modulates, "{graph:?}: {k}");
+                }
+                let back = graph
+                    .edges()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, edge)| edge.kind == Kind::Feedback);
+                let back = back.filter(|(_, edge)| own.contains(&edge.from));
+                let (within, leading): (Vec<_>, Vec<_>) = back.partition(|(_, edge)| own.contains(&edge.to));
+                let mut expected: Vec<(usize, usize, usize)> = within
+                    .iter()
+                    .map(|(place, edge)| (edge.from, edge.to, *place))
+                    .collect();
+                expected.sort_unstable();
+                assert_eq!(
+                    plan.closing(stage)
+                        .iter()
+                        .map(|own| (own.from, own.to, own.edge))
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{graph:?}"
+                );
+                let mut sources: Vec<usize> = expected.iter().map(|own| own.0).collect();
+                sources.dedup();
+                assert_eq!(plan.sources(stage), sources, "{graph:?}");
+                (loops, out) = (loops + 1, out + leading.len());
+            }
+        }
+        assert!(loops > 5_000 && out > 1_000, "{loops} {out}");
     }
 
     /// The parts of the 32 algorithms, as many as the instruments' charts draw apart from one another, and of
@@ -540,15 +674,7 @@ mod tests {
         graphs.push((Graph::new(5, edges, [0, 2, 4]).expect("a graph"), 2));
         assert_eq!(graphs.len(), 33);
         for (n, (graph, apart)) in graphs.iter().enumerate() {
-            let feedback = graph.edges().iter().filter(|edge| edge.kind == Kind::Feedback);
-            let feedback: Vec<FeedbackEdge> = feedback
-                .map(|edge| FeedbackEdge {
-                    from: edge.from,
-                    to: edge.to,
-                    kappa: 1.0,
-                })
-                .collect();
-            let plan = Plan::new(graph, &components(graph), &feedback);
+            let plan = Plan::new(graph).expect("memory");
             assert_eq!(plan.parts.len(), *apart, "graph {n}");
             for edge in graph.edges() {
                 assert_eq!(plan.roles[edge.from].part, plan.roles[edge.to].part, "graph {n}");
@@ -561,9 +687,8 @@ mod tests {
                 assert_eq!(own.len(), run.len);
                 for stage in own {
                     let of = match stage {
-                        super::Stage::Operator(k) => core::slice::from_ref(k),
-                        super::Stage::Feedback(stage) => plan.order(stage),
-                        super::Stage::Silent(operators) => operators.of(&plan.members),
+                        Stage::Operator(k) => core::slice::from_ref(k),
+                        Stage::Feedback(stage) => plan.order(stage),
                     };
                     assert!(of.iter().all(|k| plan.roles[*k].part == part), "graph {n}");
                 }

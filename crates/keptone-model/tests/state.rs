@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -20,16 +20,18 @@ mod common;
 
 use std::path::Path;
 
-use common::SplitMix64;
+use common::{SplitMix64, random_graph};
 use keptone_model::dx7ii::Offset;
+use keptone_model::graph::{self, Edge, Graph};
 use keptone_model::id::{Area, Kind, PartParameter, SystemParameter};
 use keptone_model::json::{self, DEFAULT_MAX_DEPTH};
+use keptone_model::part::Part;
 use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Bounds, SPECS};
 use keptone_model::state::{self, Finding, Performed, Place, ScalaFile, State, Stored, Tuning};
 use keptone_model::system::Block;
 use keptone_model::syx::{KeptPerformance, KeptSetup, PerformanceForm, SetupForm};
-use keptone_model::voice::{Name, Value};
+use keptone_model::voice::{Name, Operator, Value};
 
 /// A seed of the state target, which `scripts/native_state.py` wrote.
 fn seed(name: &str) -> Vec<u8> {
@@ -96,7 +98,7 @@ fn keptone_starts_in_the_state_of_the_document() {
 
 #[test]
 fn states_written_apart_come_back_byte_for_byte() {
-    for name in ["initial.json", "random.json", "single.json"] {
+    for name in ["further.json", "initial.json", "random.json", "single.json"] {
         let bytes = seed(name);
         assert_eq!(state::write(&read(&bytes)).as_bytes(), bytes, "{name}");
     }
@@ -112,6 +114,10 @@ fn states_written_apart_come_back_byte_for_byte() {
     assert!(scale.text().starts_with("! equal.scl"));
     assert!(random.tuning.keyboard_mapping.is_some());
     assert_eq!(read(&seed("single.json")).parts().len(), 1);
+    let further = read(&seed("further.json"));
+    let patches = [&further.parts()[0].patch, further.memory[0].value()];
+    assert_eq!(patches.map(Patch::operators), [9, 8]);
+    assert_eq!(patches[1].operator(6), &Operator::INITIAL);
 }
 
 /// A binary64 of [0, 1).
@@ -164,6 +170,7 @@ fn random_value(random: &mut SplitMix64, kind: Kind) -> f64 {
         Kind::Number(most) => number(random, 0.0, most),
         Kind::Signed(most) => number(random, -most, most),
         Kind::Integer(least, most) => integer(random, least, most),
+        Kind::Numbered(last, _) => integer(random, 1, last + 1),
         Kind::Count => count(random),
         Kind::Choice(names) => integer(random, 0, u32::try_from(names.len()).expect("a few names") - 1),
         Kind::Switch => integer(random, 0, 1),
@@ -214,7 +221,8 @@ fn random_performance(random: &mut SplitMix64) -> KeptPerformance {
 
 /// A state of random values: every setting, the system set-up, one to four parts
 /// and as many voices of the memory or none, patches with and without the
-/// supplements and the fractional scalings of `template`'s, names of any
+/// supplements and the fractional scalings of `template`'s, with and without a user's graph and operators after the
+/// sixth, names of any
 /// characters and of up to 29, and Scala files or none; and performances of the
 /// memory, one that is kept, and an instrument's system set-up, or none.
 fn random_state(random: &mut SplitMix64, template: &State) -> State {
@@ -229,10 +237,22 @@ fn random_state(random: &mut SplitMix64, template: &State) -> State {
         let patch = &template.parts()[(index + random.below(3)) % 3].patch;
         part.patch.supplement.clone_from(&patch.supplement);
         part.patch.fractional_scaling.clone_from(&patch.fractional_scaling);
-        for parameter in PartParameter::all() {
+        let operators = [6, 6, 6, 7, 9][random.below(5)];
+        for parameter in PartParameter::all(operators) {
             let value = random_value(random, parameter.kind());
             let has = parameter.area() != Area::Supplement || part.patch.supplement.is_some();
             assert_eq!(part.set_value(parameter, value), has, "{parameter} {value}");
+        }
+        if random.below(2) == 0 {
+            let operators = 6 + random.below(4);
+            assert!(part.patch.user_graph.draw(&random_graph(random, operators)));
+        }
+        if random.below(3) == 0 {
+            let count = random.below(operators + 2);
+            let places: Vec<[f64; 2]> = (0..count)
+                .map(|_| [(); 2].map(|()| random_value(random, Kind::Signed(8.0))))
+                .collect();
+            assert!(part.patch.user_graph.put(&places));
         }
         part.program = random_place(random);
         let length = random.below(30);
@@ -724,6 +744,310 @@ fn a_supplement_and_a_fractional_scaling_are_there_whole_or_not() {
     assert_eq!(offsets, [-128.0, -1.5, 0.0, 0.25, 127.0, 0.0].map(f64::to_bits));
 }
 
+/// A state has the factors that are not 1 alone: one without a member is 1, one that is given is what it says, and
+/// a 1 that is given is not written again.
+#[test]
+fn the_factors_of_edges_are_written_where_they_are_not_1() {
+    let digest = "      \"patch.sha256\": \"";
+    let text = initial_with(
+        digest,
+        &format!(
+            "{}{}{digest}",
+            member("graph.op6.to.op5", "-0.25"),
+            member("graph.op1.to.op1", "1")
+        ),
+    );
+    let (state, findings) = state::read(text.as_bytes(), 64).expect("a state");
+    assert_eq!(findings.len(), 1, "a digest of a patch without them: {findings:?}");
+    let factors = &state.parts()[0].patch.factors;
+    for (from, to) in (0..6).flat_map(|from| (0..6).map(move |to| (from, to))) {
+        let expected = if (from, to) == (5, 4) { -0.25 } else { 1.0 };
+        assert_eq!(factors.get(from, to).to_bits(), f64::to_bits(expected), "{from}, {to}");
+    }
+    let written = state::write(&state);
+    assert!(written.contains("\"graph.op6.to.op5\": -0.25,") && !written.contains("\"graph.op1.to.op1\""));
+    assert_eq!(written.matches(".to.op").count(), 1);
+    assert_eq!(read(written.as_bytes()), state);
+    // One that is no number, and one of an operator of which the patch says nothing else.
+    let text = initial_with(digest, &format!("{}{digest}", member("graph.op6.to.op5", "true")));
+    assert_eq!(refusal(&text).pointer, "/parts/0/graph.op6.to.op5");
+    for name in ["graph.op7.to.op5", "graph.op5.to.op7"] {
+        let error = refusal(&initial_with(digest, &format!("{}{digest}", member(name, "0.5"))));
+        let message = "the factor of an edge between operators of which the patch has not both";
+        assert_eq!(
+            (error.pointer, error.message),
+            (format!("/parts/0/{name}"), message.to_owned())
+        );
+    }
+    // One beyond those that have any is a later version's.
+    let text = initial_with(digest, &format!("{}{digest}", member("graph.op513.to.op5", "0.5")));
+    let (state, _) = state::read(text.as_bytes(), 64).expect("a state");
+    assert!(state::write(&state).contains("\"graph.op513.to.op5\": 0.5"));
+}
+
+/// The members of an operator by its number as a state has them, with a value of its output level: the others are as it
+/// starts.
+fn operator_members(number: usize, level: &str) -> String {
+    let every = (0..22).map(|field| PartParameter::of_an_operator(number - 1, field).expect("a parameter"));
+    let start = Part::initial(true);
+    let of = |parameter: PartParameter| {
+        let value = match (parameter.kind(), start.value(parameter).expect("a value")) {
+            _ if parameter.name().ends_with(".output_level") => level.to_owned(),
+            (Kind::Switch, value) => (value > 0.0).to_string(),
+            (Kind::Choice(names), value) => format!("\"{}\"", names[usize::from(value > 0.0)]),
+            (_, value) => value.to_string(),
+        };
+        member(&parameter.name(), &value)
+    };
+    every.map(of).collect()
+}
+
+/// A state has the operators after the sixth up to the last of which a patch says anything, each whole.
+#[test]
+fn operators_after_the_sixth_are_written_where_there_are_any() {
+    let digest = "      \"patch.sha256\": \"";
+    let initial = String::from_utf8(seed("initial.json")).expect("UTF-8");
+    assert!(!initial.contains("op7"));
+    let eight = operator_members(8, "50.5");
+    let text = initial_with(digest, &format!("{eight}{}{digest}", operator_members(7, "0")));
+    let (state, findings) = state::read(text.as_bytes(), 64).expect("a state");
+    assert_eq!(findings.len(), 1, "a digest of a patch without them: {findings:?}");
+    let patch = &state.parts()[0].patch;
+    assert_eq!((patch.operators(), patch.operator(7).output_level.get()), (8, 50.5));
+    assert_eq!(patch.operator(6), &Operator::INITIAL);
+    let written = state::write(&state);
+    // In the order of their numbers, before the digest, in which they are.
+    let places = [
+        "voice.op7.eg.rate.1",
+        "voice.op7.on",
+        "voice.op8.eg.rate.1",
+        "voice.op8.on",
+        "patch.sha256",
+    ];
+    let places = places.map(|name| written.find(&format!("\"{name}\"")).expect("a member"));
+    assert!(places.is_sorted(), "{places:?}");
+    assert_eq!(
+        written.matches("\"voice.op").count() - initial.matches("\"voice.op").count(),
+        44
+    );
+    assert_eq!(read(written.as_bytes()), state);
+    // Those that are as they start are there where the graph, a place or a factor is of them, and not by themselves.
+    let (mut state, _) = state::read(initial.as_bytes(), 64).expect("a state");
+    let has = |state: &State, number: usize| state::write(state).contains(&format!("\"voice.op{number}.on\""));
+    assert!(state.parts_mut()[0].patch.factors.set((8, 1), 0.5));
+    assert!(has(&state, 7) && has(&state, 9) && !has(&state, 10));
+    assert_eq!(read(state::write(&state).as_bytes()), state);
+    assert!(state.parts_mut()[0].patch.factors.set((8, 1), 1.0));
+    assert!(
+        state.parts_mut()[0]
+            .patch
+            .user_graph
+            .draw(&Graph::new(7, [], [6]).expect("a graph"))
+    );
+    assert!(has(&state, 7) && !has(&state, 8));
+    assert_eq!(read(state::write(&state).as_bytes()), state);
+    assert!(state.parts_mut()[0].patch.user_graph.put(&[[0.5, 1.0]; 8]));
+    assert!(has(&state, 8) && !has(&state, 9));
+    assert_eq!(read(state::write(&state).as_bytes()), state);
+}
+
+#[test]
+fn operators_that_are_not_whole_are_refused() {
+    let digest = "      \"patch.sha256\"";
+    let refused = |members: &str| {
+        let error = refusal(&initial_with(digest, &format!("{members}{digest}")));
+        (error.pointer, error.message)
+    };
+    let lacks = |name: &str| (format!("/parts/0/{name}"), "a member that the state lacks".to_owned());
+    let (seven, eight) = (operator_members(7, "1"), operator_members(8, "2"));
+    let without = |members: &str, name: &str| {
+        let lines = members.lines().filter(|line| !line.contains(&format!("\"{name}\"")));
+        lines.flat_map(|line| [line, "\n"]).collect::<String>()
+    };
+    // One member alone; one that is missing, the first, one in the middle and the last; and an operator left out.
+    assert_eq!(
+        refused(&member("voice.op7.mode", "\"ratio\"")),
+        lacks("voice.op7.eg.rate.1")
+    );
+    for name in ["voice.op7.eg.rate.1", "voice.op7.break_point", "voice.op7.on"] {
+        assert_eq!(refused(&without(&seven, name)), lacks(name));
+        assert_eq!(refused(&format!("{eight}{}", without(&seven, name))), lacks(name));
+    }
+    assert_eq!(
+        refused(&format!("{seven}{}", without(&eight, "voice.op8.on"))),
+        lacks("voice.op8.on")
+    );
+    assert_eq!(refused(&eight), lacks("voice.op7.eg.rate.1"));
+    assert_eq!(refused(&operator_members(8166, "1")), lacks("voice.op7.eg.rate.1"));
+    // A value that it does not take.
+    let (pointer, message) = refused(&operator_members(7, "\"loud\""));
+    assert_eq!(
+        (&*pointer, &*message),
+        ("/parts/0/voice.op7.output_level", "a value that is not a number")
+    );
+    // What is of an operator beyond those that have numbers is a later version's, and is kept.
+    let text = initial_with(digest, &format!("{}{digest}", member("voice.op8167.on", "true")));
+    let (state, _) = state::read(text.as_bytes(), 64).expect("a state");
+    assert_eq!(state.parts()[0].patch.operators(), 6);
+    assert!(state::write(&state).contains("\"voice.op8167.on\": true"));
+}
+
+/// The members of a user's graph, as the document names them (docs/STATE-FORMAT.md §5.8).
+const USER_GRAPH: [&str; 4] = ["graph.modulations", "graph.feedbacks", "graph.carriers", "graph.places"];
+
+/// A state has the graph that a user has drawn where it is not the initial one, or is played, whole or not at all.
+#[test]
+fn a_user_s_graph_is_written_where_there_is_one() {
+    let named: Vec<String> = tables()
+        .into_iter()
+        .filter(|(at, _)| at == "5.8 The graph that a user has drawn")
+        .map(|(_, cells)| cells[0].trim_matches('`').to_owned())
+        .collect();
+    assert_eq!(named, USER_GRAPH);
+    let [modulations, feedbacks, carriers, places] = USER_GRAPH;
+    let digest = "      \"patch.sha256\": \"";
+    let initial = String::from_utf8(seed("initial.json")).expect("UTF-8");
+    assert!(USER_GRAPH.iter().all(|name| !initial.contains(name)));
+    // One that is not played, its edges in any order and some of them twice.
+    let graph = [
+        member(modulations, "[[6, 5], [2, 1], [2, 1]]"),
+        member(feedbacks, "[[1, 2]]"),
+        member(carriers, "[5, 1]"),
+    ]
+    .concat();
+    let text = initial_with(digest, &format!("{graph}{digest}"));
+    let (state, findings) = state::read(text.as_bytes(), 64).expect("a state");
+    assert_eq!(findings.len(), 1, "a digest of a patch without it: {findings:?}");
+    let own = &state.parts()[0].patch.user_graph;
+    let edge = |from, to, kind| Edge { from, to, kind };
+    let expected = [
+        edge(1, 0, graph::Kind::Modulation),
+        edge(5, 4, graph::Kind::Modulation),
+        edge(0, 1, graph::Kind::Feedback),
+    ];
+    assert_eq!(*own.graph(), Graph::new(6, expected, [0, 4]).expect("a graph"));
+    assert!(!own.is_played() && own.places().is_empty());
+    let written = state::write(&state);
+    assert!(written.contains("\"voice.algorithm\": 1,") && !written.contains(places));
+    assert_eq!(read(written.as_bytes()), state);
+    // The initial one, played; and not played, but with places.
+    let text = initial_with("\"voice.algorithm\": 1", "\"voice.algorithm\": \"user\"");
+    let (state, _) = state::read(text.as_bytes(), 64).expect("a state");
+    assert!(state.parts()[0].patch.user_graph.is_played());
+    let written = state::write(&state);
+    assert!(written.contains("\"voice.algorithm\": \"user\",") && written.contains(modulations));
+    assert_eq!(read(written.as_bytes()), state);
+    let of_places = member(places, "[[0, 1], [1, 1], [2, 0.5], [0, 0], [-1, 0], [1e3, -0]]");
+    let text = initial_with(digest, &format!("{of_places}{digest}"));
+    let (state, _) = state::read(text.as_bytes(), 64).expect("a state");
+    let own = &state.parts()[0].patch.user_graph;
+    assert_eq!(
+        (own.places().len(), own.places()[0], own.places()[5]),
+        (6, [0.0, 1.0], [1e3, 0.0])
+    );
+    let written = state::write(&state);
+    assert!(written.contains(modulations) && read(written.as_bytes()) == state);
+    // Places of some of them, and of none, which are as if there were not the member.
+    for (of_places, count) in [("[[0, 1], [1, 1]]", 2), ("[]", 0)] {
+        let text = initial_with(digest, &format!("{}{digest}", member(places, of_places)));
+        let (state, _) = state::read(text.as_bytes(), 64).expect("a state");
+        assert_eq!(state.parts()[0].patch.user_graph.places().len(), count);
+        let written = state::write(&state);
+        assert_eq!(written.contains(places), count > 0);
+        assert_eq!(read(written.as_bytes()), state);
+    }
+    // Lines and places of an operator after the sixth, which the patch has.
+    let graph = [
+        member(modulations, "[[7, 1]]"),
+        member(feedbacks, "[[7, 7]]"),
+        member(carriers, "[1]"),
+        member(places, "[[0, 0], [1, 0], [2, 0], [3, 0], [4, 0], [5, 0], [0, 1]]"),
+    ]
+    .concat();
+    let text = initial_with(digest, &format!("{graph}{}{digest}", operator_members(7, "9")));
+    let (state, _) = state::read(text.as_bytes(), 64).expect("a state");
+    let own = &state.parts()[0].patch.user_graph;
+    assert_eq!(
+        (own.graph().operators(), own.graph().edges().len(), own.places().len()),
+        (7, 2, 7)
+    );
+    assert_eq!(read(state::write(&state).as_bytes()), state);
+}
+
+#[test]
+fn a_user_s_graph_that_is_none_is_refused() {
+    let digest = "      \"patch.sha256\"";
+    let refused = |values: [&str; 4]| {
+        let members = USER_GRAPH.iter().zip(values).filter(|(_, value)| !value.is_empty());
+        let members: String = members.map(|(name, value)| member(name, value)).collect();
+        let error = refusal(&initial_with(digest, &format!("{members}{digest}")));
+        (error.pointer, error.message)
+    };
+    let not_numbers = "an edge that is not the numbers of two operators";
+    let no_operator = "a number that none of the patch's operators has";
+    let no_place = "a place that is not two finite numbers";
+    let too_many = "places of more operators than the patch has";
+    let not_an_array = "a value that is not an array";
+    for (values, name, message) in [
+        (["[]", "", "", ""], "graph.feedbacks", "a member that the state lacks"),
+        (["[]", "[]", "", ""], "graph.carriers", "a member that the state lacks"),
+        (
+            ["", "", "[1]", ""],
+            "graph.modulations",
+            "a member that the state lacks",
+        ),
+        (["{}", "[]", "[1]", ""], "graph.modulations", not_an_array),
+        (["[]", "[]", "1", ""], "graph.carriers", not_an_array),
+        (["[[2, 1], [3]]", "[]", "[1]", ""], "graph.modulations/1", not_numbers),
+        (
+            ["[[2, 1], [3, 2, 1]]", "[]", "[1]", ""],
+            "graph.modulations/1",
+            not_numbers,
+        ),
+        (["[[2, \"1\"]]", "[]", "[1]", ""], "graph.modulations/0", not_numbers),
+        (["[2, 1]", "[]", "[1]", ""], "graph.modulations/0", not_numbers),
+        (["[]", "[[0, 1]]", "[1]", ""], "graph.feedbacks/0", no_operator),
+        (["[[1, 7]]", "[]", "[1]", ""], "graph.modulations/0", no_operator),
+        (["[[1.5, 1]]", "[]", "[1]", ""], "graph.modulations/0", no_operator),
+        (["[]", "[]", "[1, 7]", ""], "graph.carriers/1", no_operator),
+        (["[]", "[]", "[true]", ""], "graph.carriers/0", no_operator),
+        (
+            ["[[2, 1]]", "[[2, 1]]", "[1]", ""],
+            "graph.feedbacks",
+            "two edges from operator 2 to operator 1",
+        ),
+        (
+            ["[[1, 1]]", "[]", "[1]", ""],
+            "graph.modulations",
+            "a loop without a feedback edge: 1 \u{2192} 1",
+        ),
+        (
+            ["", "", "", "[[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]"],
+            "graph.places",
+            too_many,
+        ),
+        (
+            ["", "", "", "[[0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]"],
+            "graph.places/0",
+            no_place,
+        ),
+        (
+            ["", "", "", "[[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 1e400]]"],
+            "graph.places/5",
+            no_place,
+        ),
+        (["", "", "", "null"], "graph.places", not_an_array),
+    ] {
+        let expected = (format!("/parts/0/{name}"), message.to_owned());
+        assert_eq!(refused(values), expected, "{values:?}");
+    }
+    // The name of what comes after the algorithms is the one way to write it.
+    for wrong in ["33", "\"User\"", "0", "true"] {
+        let text = initial_with("\"voice.algorithm\": 1", &format!("\"voice.algorithm\": {wrong}"));
+        assert_eq!(refusal(&text).pointer, "/parts/0/voice.algorithm", "{wrong}");
+    }
+}
+
 #[test]
 fn a_fractional_scaling_s_members_are_refused_where_wrong() {
     let digest = "      \"patch.sha256\"";
@@ -877,6 +1201,123 @@ fn the_memory_holds_patches_as_the_parts_do() {
             ..
         }]
     ));
+}
+
+/// The patch of a text by itself, without a word on its digest.
+fn patch_of(bytes: &[u8]) -> Stored<Patch> {
+    let (patch, digests) = state::read_patch(bytes, DEFAULT_MAX_DEPTH).expect("a patch");
+    assert_eq!(digests, None);
+    patch
+}
+
+#[test]
+fn patches_by_themselves_come_back_byte_for_byte() {
+    for name in ["patch-further.json", "patch-initial.json", "patch-random.json"] {
+        let bytes = seed(name);
+        assert_eq!(state::write_patch(&patch_of(&bytes)).as_bytes(), bytes, "{name}");
+    }
+    assert_eq!(patch_of(&seed("patch-initial.json")), Stored::new(Patch::init()));
+    // As the memories of the states have them, but for what is beside the patch.
+    let further = read(&seed("further.json"));
+    assert_eq!(patch_of(&seed("patch-further.json")), further.memory[0]);
+    let random = read(&seed("random.json"));
+    assert_eq!(patch_of(&seed("patch-random.json")).value(), random.memory[2].value());
+}
+
+/// The digests that a text gives, one for each of its patches.
+fn digests_of(text: &str) -> Vec<String> {
+    let every = text.split("\"patch.sha256\": \"").skip(1);
+    every.map(|rest| rest[..64].to_owned()).collect()
+}
+
+#[test]
+fn any_patch_by_itself_comes_back_as_it_was() {
+    let mut random = SplitMix64(41);
+    let template = read(&seed("random.json"));
+    for _ in 0..20 {
+        let state = random_state(&mut random, &template);
+        // A state's text has its parts' digests first, each the same as where the patch is by itself.
+        let in_the_state = digests_of(&state::write(&state));
+        for (part, digest) in state.parts().iter().zip(in_the_state) {
+            let alone = Stored::new(part.patch.clone());
+            let written = state::write_patch(&alone);
+            assert_eq!(patch_of(written.as_bytes()), alone);
+            assert_eq!(digests_of(&written), [digest]);
+        }
+    }
+}
+
+#[test]
+fn a_text_that_is_no_patch_is_refused() {
+    let initial = String::from_utf8(seed("patch-initial.json")).expect("UTF-8");
+    for (from, to, pointer, message) in [
+        (
+            "keptone-patch",
+            "keptone-state",
+            "/format",
+            "a format other than keptone-patch",
+        ),
+        (
+            "\"version\": 1",
+            "\"version\": 0",
+            "/version",
+            "a version that is not an integer above 0",
+        ),
+        (
+            "  \"voice.op6.eg.rate.1\": 99,\n",
+            "",
+            "/voice.op6.eg.rate.1",
+            "a member that the patch lacks",
+        ),
+        (
+            "\"voice.op6.eg.rate.1\": 99",
+            "\"voice.op6.eg.rate.1\": 1e400",
+            "/voice.op6.eg.rate.1",
+            "a number that the parameter does not take",
+        ),
+        (
+            "\"patch.sha256\"",
+            "\"patch.sha\"",
+            "/patch.sha256",
+            "a member that the patch lacks",
+        ),
+    ] {
+        assert_eq!(initial.matches(from).count(), 1, "{from}");
+        let error = state::read_patch(initial.replace(from, to).as_bytes(), DEFAULT_MAX_DEPTH).expect_err(to);
+        assert_eq!((error.pointer.as_str(), error.message.as_str()), (pointer, message));
+    }
+    // Neither is taken for the other one.
+    assert!(state::read_patch(&seed("initial.json"), DEFAULT_MAX_DEPTH).is_err());
+    let error = refusal(&initial);
+    assert_eq!(
+        (error.pointer.as_str(), error.message.as_str()),
+        ("/format", "a format other than keptone-state")
+    );
+    // A digest that is not its own is told of, and written right.
+    let wrong = initial.replacen("\"voice.feedback\": 0", "\"voice.feedback\": 7", 1);
+    let (patch, digests) = state::read_patch(wrong.as_bytes(), DEFAULT_MAX_DEPTH).expect("a patch");
+    let [found, computed] = digests.expect("two digests");
+    assert!(initial.contains(&found) && found != computed);
+    assert!(state::write_patch(&patch).contains(&computed));
+}
+
+#[test]
+fn a_patch_by_itself_keeps_what_a_later_version_has() {
+    let initial = String::from_utf8(seed("patch-initial.json")).expect("UTF-8");
+    let later = initial.replacen(
+        "\"patch.sha256\"",
+        "\"later\": {\"a\": [1E2]},\n  \"part.on\": true,\n  \"voice.later\": 5,\n  \"patch.sha256\"",
+        1,
+    );
+    let (patch, digests) = state::read_patch(later.as_bytes(), DEFAULT_MAX_DEPTH).expect("a patch");
+    assert_eq!(patch.value(), &Patch::init());
+    // The one that belongs to the patch is in its digest, and what a part has beside its patch is none of it.
+    let [_, computed] = digests.expect("two digests");
+    let written = state::write_patch(&patch);
+    assert!(written.ends_with(&format!(
+        "  \"patch.sha256\": \"{computed}\",\n  \"later\": {{\n    \"a\": [1E2]\n  }},\n  \"part.on\": true,\n  \"voice.later\": 5\n}}\n"
+    )));
+    assert_eq!(patch_of(written.as_bytes()), patch);
 }
 
 /// The digits of a performance or a system set-up of so many bytes, all alike.
@@ -1197,6 +1638,7 @@ fn values_of(kind: Kind) -> String {
         Kind::Number(most) => format!("0 to {}", number(most)),
         Kind::Signed(most) => format!("\u{2212}{} to {}", number(most), number(most)),
         Kind::Integer(least, most) => format!("integers {least} to {most}"),
+        Kind::Numbered(last, name) => format!("integers 1 to {last}, `\"{name}\"`"),
         Kind::Count => "integers 0 to 18446744073709549568 that binary64 holds".to_owned(),
         Kind::Choice(names) => names
             .iter()
@@ -1219,17 +1661,17 @@ fn the_document_lists_every_member_by_its_name_and_number() {
     // The parameters, an operator's by the rule of their numbers.
     let mut listed = Vec::new();
     let voice = of("5.1 The voice");
-    for operator in 1..=6_u16 {
+    for operator in 1..=6_u32 {
         for cells in &voice[..21] {
-            let place: u16 = cells[0].parse().expect("a place");
+            let place: u32 = cells[0].parse().expect("a place");
             let name = format!("voice.op{operator}.{}", cells[1].trim_matches('`'));
             listed.push((Area::Voice, 21 * (6 - operator) + place, name, cells[2].clone()));
         }
     }
     let supplement = of("5.3 The supplement");
-    for operator in 1..=6_u16 {
+    for operator in 1..=6_u32 {
         for cells in &supplement[..2] {
-            let place: u16 = cells[0].parse().expect("a place");
+            let place: u32 = cells[0].parse().expect("a place");
             let name = format!("supplement.op{operator}.{}", cells[1].trim_matches('`'));
             listed.push((Area::Supplement, 2 * (operator - 1) + place, name, cells[2].clone()));
         }
@@ -1247,11 +1689,22 @@ fn the_document_lists_every_member_by_its_name_and_number() {
             listed.push((area, number, cells[1].trim_matches('`').to_owned(), cells[2].clone()));
         }
     }
+    // The edges' by the rule of theirs.
+    let [edge] = of("5.7 The factors of a graph's edges")[..] else {
+        panic!("one rule")
+    };
+    for (from, to) in (1..=6).flat_map(|from| (1..=6).map(move |to| (from, to))) {
+        let name = edge[0].trim_matches('`');
+        let name = name
+            .replace("opN", &format!("op{from}"))
+            .replace("opM", &format!("op{to}"));
+        listed.push((Area::Graph, 512 * (from - 1) + to - 1, name, edge[1].clone()));
+    }
     listed.sort_by_key(|(area, number, _, _)| (*area, *number));
     // No name holds what a JSON Pointer would escape.
     assert!(listed.iter().all(|(_, _, name, _)| !name.contains(['~', '/'])));
     assert!(SPECS.iter().all(|spec| !spec.name.contains(['~', '/'])));
-    let every: Vec<(Area, u16, String, String)> = PartParameter::all()
+    let every: Vec<(Area, u32, String, String)> = PartParameter::all(6)
         .map(|parameter| {
             (
                 parameter.area(),
@@ -1274,10 +1727,15 @@ fn the_document_lists_every_member_by_its_name_and_number() {
         .map(|parameter| (parameter.number(), parameter.name(), values_of(parameter.kind())))
         .collect();
     assert_eq!(system, parameters);
-    // The settings, in MATH §17's order, as each is written.
-    let settings: Vec<(String, String)> = of("3. Settings")
-        .iter()
-        .map(|cells| {
+}
+
+/// And the settings, in MATH §17's order, as each is written.
+#[test]
+fn the_document_lists_every_setting_as_it_is_written() {
+    let rows = tables();
+    let settings = rows.iter().filter(|(at, _)| at == "3. Settings");
+    let settings: Vec<(String, String)> = settings
+        .map(|(_, cells)| {
             assert_eq!(
                 cells[0].parse::<u16>().ok(),
                 settings::number_of(cells[1].trim_matches('`'))

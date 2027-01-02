@@ -25,7 +25,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use keptone_host::io;
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_host::values::Values;
 use keptone_math::room;
 use keptone_model::id::ParameterId;
@@ -85,24 +85,24 @@ fn shown(parameter: Parameter, values: &Values) -> f32 {
     parameter.narrowed(values.value(parameter).unwrap_or_else(|| parameter.range().0))
 }
 
-/// The cells of all parameters of so many parts.
+/// The cells of all parameters that a host sees.
 #[derive(Debug)]
 pub(crate) struct Cells {
     all: Vec<AtomicU64>,
-    parts: u16,
+    extent: Extent,
     /// The number of the state that the main thread has given last.
     state: AtomicU64,
 }
 
 impl Cells {
-    /// Those of so many parts, with the values of a state of this number; none where there is no memory
+    /// Those of these parameters, with the values of a state of this number; none where there is no memory
     /// for them.
-    pub(crate) fn of(values: &Values, state: u64, parts: u16) -> Option<Self> {
-        let mut all = room::empty(Parameter::count(parts))?;
-        all.extend(Parameter::all(parts).map(|of| AtomicU64::new(Held::sounding(shown(of, values), state).0)));
+    pub(crate) fn of(values: &Values, state: u64, extent: Extent) -> Option<Self> {
+        let mut all = room::empty(Parameter::count(extent))?;
+        all.extend(Parameter::all(extent).map(|of| AtomicU64::new(Held::sounding(shown(of, values), state).0)));
         Some(Self {
             all,
-            parts,
+            extent,
             state: AtomicU64::new(state),
         })
     }
@@ -118,20 +118,29 @@ impl Cells {
         self.all.len()
     }
 
-    /// The parameter of an identifier of the host's.
-    pub(crate) fn parameter(&self, id: u32) -> Option<Parameter> {
-        Parameter::of(ParameterId::from_bits(id)?, self.parts)
+    /// Which parameters they are for.
+    pub(crate) const fn extent(&self) -> Extent {
+        self.extent
     }
 
-    /// What the cell of a parameter holds.
+    /// The parameter of an identifier of the host's.
+    pub(crate) fn parameter(&self, id: u32) -> Option<Parameter> {
+        Parameter::of(ParameterId::from_bits(id)?, self.extent)
+    }
+
+    /// The cell of a parameter.
+    fn cell(&self, parameter: Parameter) -> Option<&AtomicU64> {
+        self.all.get(parameter.place(self.extent)?)
+    }
+
+    /// What it holds.
     pub(crate) fn held(&self, parameter: Parameter) -> Option<Held> {
-        let cell = self.all.get(parameter.place())?;
-        Some(Held(cell.load(Ordering::Acquire)))
+        Some(Held(self.cell(parameter)?.load(Ordering::Acquire)))
     }
 
     /// Has it hold something else in the place of what it held, if it holds that still.
     fn exchange(&self, parameter: Parameter, before: Held, after: Held) -> bool {
-        self.all.get(parameter.place()).is_some_and(|cell| {
+        self.cell(parameter).is_some_and(|cell| {
             cell.compare_exchange(before.0, after.0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         })
@@ -164,7 +173,7 @@ impl Cells {
     pub(crate) fn marks(&self) -> impl Iterator<Item = (Parameter, Held)> {
         let held = self.all.iter().map(|cell| Held(cell.load(Ordering::Acquire)));
         let marked = held.enumerate().filter(|(_, held)| held.frame().is_some());
-        marked.filter_map(|(place, held)| Some((Parameter::at(place, self.parts)?, held)))
+        marked.filter_map(|(place, held)| Some((Parameter::at(place, self.extent)?, held)))
     }
 
     /// Shows the value that a parameter has after a render that has moved it, whose values are those of
@@ -197,7 +206,7 @@ impl Cells {
     /// Shows the values that all parameters have after a render, but where the host has set another or
     /// the main thread has given another state.
     pub(crate) fn refresh(&self, (values, state): (&Values, u64)) {
-        for parameter in Parameter::all(self.parts) {
+        for parameter in Parameter::all(self.extent) {
             self.settle(parameter, None, (values, state));
         }
     }
@@ -206,7 +215,7 @@ impl Cells {
     /// host has set before it.
     pub(crate) fn renew(&self, (values, state): (&Values, u64)) {
         self.state.store(state, Ordering::Release);
-        for (parameter, cell) in Parameter::all(self.parts).zip(&self.all) {
+        for (parameter, cell) in Parameter::all(self.extent).zip(&self.all) {
             cell.store(Held::sounding(shown(parameter, values), state).0, Ordering::Release);
         }
     }
@@ -225,22 +234,28 @@ mod tests {
 
     use super::*;
 
-    const PARTS: u16 = 2;
     /// The number of the state with which the cells begin, the largest that they hold, so that the next
     /// one's is 0 for them.
     const STATE: u64 = 0x7fff_ffff;
 
+    /// Two parts of six operators.
+    fn extent() -> Extent {
+        Extent::new(2, 6)
+    }
+
     /// The cells of a new state's values, and one of their parameters.
     fn cells() -> (Cells, Values, Parameter) {
         let values = Values::of(&State::new());
-        let cells = Cells::of(&values, STATE, PARTS).expect("memory");
+        let cells = Cells::of(&values, STATE, extent()).expect("memory");
         let level = numbers().next().expect("a number");
         (cells, values, level)
     }
 
     /// The parameters of the first part that are numbers.
     fn numbers() -> impl Iterator<Item = Parameter> {
-        Parameter::all(1).skip(3).filter(|parameter| parameter.is_number())
+        Parameter::all(Extent::new(1, 6))
+            .skip(3)
+            .filter(|parameter| parameter.is_number())
     }
 
     /// Sets a value where none is to give way.
@@ -267,16 +282,16 @@ mod tests {
     fn of_part(part: u16) -> Parameter {
         Parameter::Part(
             part,
-            keptone_model::id::PartParameter::all().next().expect("a parameter"),
+            keptone_model::id::PartParameter::all(6).next().expect("a parameter"),
         )
     }
 
     #[test]
     fn a_new_state_s_values_are_shown() {
         let (cells, values, _) = cells();
-        assert_eq!(cells.count(), Parameter::count(PARTS));
+        assert_eq!(cells.count(), Parameter::count(extent()));
         for place in 0..cells.count() {
-            let parameter = Parameter::at(place, PARTS).expect("a parameter");
+            let parameter = Parameter::at(place, extent()).expect("a parameter");
             assert_eq!(cells.parameter(parameter.id().bits()), Some(parameter));
             let value = values.value(parameter).unwrap_or_else(|| parameter.initial());
             assert_eq!(cells.get(parameter), Some(parameter.narrowed(value)), "{parameter:?}");
@@ -324,7 +339,7 @@ mod tests {
         assert!(!cells.settle(level, cells.held(level), (&values, STATE)));
         assert_eq!((cells.get(level), marked(&cells)), (Some(99.0), vec![]));
         // One between the whole ones of a parameter that takes no others is the one below.
-        let wave = Parameter::at(3 + 142, PARTS).expect("a parameter");
+        let wave = Parameter::at(3 + 142, extent()).expect("a parameter");
         assert!(!wave.is_number() && wave.range().1 > 3.0, "{wave:?}");
         set(&cells, wave, 2.75, 0);
         assert_eq!((cells.get(wave), marked(&cells)), (Some(2.0), vec![(wave, 2.0, 0)]));
@@ -334,7 +349,9 @@ mod tests {
         assert_eq!(marked(&cells), [(wave, 2.0, 4)]);
         cells.settle(wave, cells.held(wave), (&values, STATE));
         // What the engine does not take, as it has no place for it, is shown as it is there.
-        let supplement = Parameter::all(1).find(|&of| values.value(of).is_none()).expect("one");
+        let supplement = Parameter::all(Extent::new(1, 6))
+            .find(|&of| values.value(of).is_none())
+            .expect("one");
         set(&cells, supplement, supplement.narrowed(supplement.range().1), 0);
         assert!(cells.settle(supplement, cells.held(supplement), (&values, STATE)));
         assert_eq!(cells.get(supplement), Some(supplement.narrowed(supplement.initial())));
@@ -447,7 +464,7 @@ mod tests {
         set(&cells, level, 7.0, 90);
         set(&cells, of_part(1), 3.0, 0);
         // All that they have a place for, at once.
-        let fewer = Cells::of(&values, STATE, 1).expect("memory");
+        let fewer = Cells::of(&values, STATE, Extent::new(1, 6)).expect("memory");
         fewer.inherit(&cells);
         assert_eq!((fewer.get(level), fewer.get(of_part(1))), (Some(7.0), None));
         assert_eq!(marked(&fewer), [(level, 7.0, 0)]);

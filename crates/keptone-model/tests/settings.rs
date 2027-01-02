@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -12,6 +12,7 @@
 //! are, and nothing else.
 
 use keptone_model::id::{Area, ParameterId};
+use keptone_model::json;
 use keptone_model::settings::{self, Bounds, Kind, SPECS, Settings, Value};
 
 /// The rows of MATH §17's table: each setting's name, default and values, as
@@ -69,6 +70,8 @@ fn number_of(text: &str) -> f64 {
 fn the_settings_that_a_host_sees_have_their_numbers() {
     assert_eq!(settings::number_of("tuning.a4_hz"), Some(settings::A4_HZ));
     assert_eq!(settings::number_of("output.gain"), Some(settings::OUTPUT_GAIN));
+    assert_eq!(settings::number_of("part.count"), Some(settings::PART_COUNT));
+    assert_eq!(settings::number_of("graph.operators"), Some(settings::OPERATORS));
 }
 
 #[test]
@@ -120,6 +123,7 @@ fn every_setting_of_math_17() {
 fn numbers_names_and_ids() {
     for (number, spec) in (0..).zip(SPECS) {
         assert_eq!(settings::number_of(spec.name), Some(number));
+        let number = u32::from(number);
         let id = ParameterId::new(Area::Setting, 0, number).expect("an ID");
         assert_eq!((id.area(), id.part(), id.number()), (Area::Setting, 0, number));
     }
@@ -236,4 +240,31 @@ fn each_setting_takes_its_values() {
         panic!("a number");
     };
     assert!(gain.is_sign_positive());
+}
+
+#[test]
+fn a_setting_is_read_as_it_is_written_and_nothing_else_is() {
+    let read = |spec: &settings::Spec, text: &str| spec.read(&json::parse(text.as_bytes(), 8).expect("a value"));
+    for spec in &SPECS {
+        let (every, others): (Vec<Value>, &[&str]) = match spec.kind {
+            Kind::Switch => (vec![Value::Switch(false), Value::Switch(true)], &["0", "1", "\"on\""]),
+            Kind::Choice(names) => {
+                let few = 0..u8::try_from(names.len()).expect("a few names");
+                // No other name, and no number of one.
+                let others: &[&str] = &["\"none of them\"", "\"\"", "0", "true"];
+                (few.map(Value::Choice).collect(), others)
+            }
+            Kind::Number(_) => ([0.1, -2.5e-300, 3.0].map(Value::Number).to_vec(), &["\"3\"", "false"]),
+            Kind::Count(_) | Kind::Seed => (
+                [0, 1, u64::MAX].map(Value::Integer).to_vec(),
+                &["-1", "0.5", "\"1\"", "true"],
+            ),
+        };
+        for value in every {
+            assert_eq!(spec.read(&spec.written(value)), Some(value), "{}", spec.name);
+        }
+        for other in others.iter().chain(&["null", "[]", "{}"]) {
+            assert_eq!(read(spec, other), None, "{} = {other}", spec.name);
+        }
+    }
 }

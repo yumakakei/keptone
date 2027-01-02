@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -42,7 +42,7 @@ use crate::eg::END;
 use crate::eg::envelope::{self, ENDS, Envelope, SILENT, Stage};
 use crate::graph::evaluation::Plan;
 use crate::graph::evaluation::panels::{Hint, Loops, Panel};
-use crate::level::{distance, gain, keyboard_scaling, offset};
+use crate::level::{self, distance, gain, keyboard_scaling, offset};
 use crate::lfo::Lfo;
 use crate::numbers::{Lines, Paths, Slopes, operator as of, voice as own};
 use crate::peg::{self, PitchEnvelope};
@@ -450,6 +450,24 @@ pub struct Probe {
     /// The instant at which its envelope's piece of law began, by the voice's
     /// last instant: its segment, its hold or its rest, or a change.
     pub since: Instant,
+}
+
+/// What an operator of a voice does at an instant, for whoever shows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Working {
+    /// Its gain g (MATH §3.4, §7.2, §8.5).
+    pub gain: f64,
+    /// Its level T less the one that its envelope's highest level would give it at the same
+    /// offset, E(99) + O − 4256 (MATH §3.3), in steps: −∞ where it is silent.
+    pub level: f64,
+}
+
+impl Working {
+    /// What one does that nobody hears.
+    pub const SILENT: Self = Self {
+        gain: 0.0,
+        level: f64::NEG_INFINITY,
+    };
 }
 
 /// What moves a voice's pitch at an instant, as MATH §16's suites read it
@@ -1212,6 +1230,39 @@ impl Voice {
         })
     }
 
+    /// The pitch of its note at an instant at or after its last sample's end, log₂ of its
+    /// frequency in hertz with all that moves it: that of an operator of the ratio 1 without a
+    /// detune (MATH §2.2–§2.5); none before its first note.
+    #[must_use]
+    pub fn pitch(&self, at: Instant, context: &Context<'_>) -> Option<f64> {
+        let (state, context) = (&self.state, &self.lines.context(context));
+        state.note?;
+        let key = finite(context.tuning.pitch(state.transposed) + context.master_tune);
+        let (moved, _) = state.moved_at(at, state.motion, context);
+        Some(finite(key + moved))
+    }
+
+    /// Gives a function what each of its operators does, by its index, at an instant at or after its
+    /// last sample's end, before its next sample, the envelopes by their pieces of law at its last
+    /// instant: nothing before its first note.
+    pub fn working(&self, at: Instant, context: &Context<'_>, mut each: impl FnMut(usize, Working)) {
+        let (state, context) = (&self.state, &self.lines.context(context));
+        if state.note.is_none() || !state.holds(context) {
+            return;
+        }
+        let (motion, kept) = (state.motion.at(at, context), state.kept_at(at, context));
+        for (k, operator) in state.operators.iter().enumerate().take(context.patch.operators.len()) {
+            let highest = state.offset_at(k, at, motion, context).zip(level::envelope(99.0));
+            let highest = highest.map(|(offset, highest)| level::total(highest, offset));
+            let own = state.level(k, operator, at, motion, context).zip(highest);
+            let own = Working {
+                gain: state.gain(k, operator, (at, kept), motion, context),
+                level: own.map_or(f64::NEG_INFINITY, |(own, highest)| finite(own - highest)),
+            };
+            each(k, own);
+        }
+    }
+
     /// What an operator gives at an instant at or after its last sample's end,
     /// before its next sample: its θ and its envelope's stage at its last
     /// instant, and its gain, level and pitch at the instant, the gain and the
@@ -1263,7 +1314,7 @@ impl Voice {
         // A graph is taken under voice scope at every key-on, and under patch
         // scope at a new voice's.
         let takes = scoped || state.note.is_none() || state.ended.is_some();
-        if !state.holds(context) || (takes && !self.plan.has_room_for(&context.patch.plan)) {
+        if !state.holds(context) || (takes && !self.plan.has_room_for(context.patch.plan.operators())) {
             return;
         }
         self.lines.start(at, context);
@@ -1568,7 +1619,7 @@ impl Voice {
         }
         if configuration.algorithm_scope == AlgorithmScope::Patch
             && old_plan != new_plan
-            && self.plan.has_room_for(new_plan)
+            && self.plan.has_room_for(new_plan.operators())
         {
             // The new graph, and the feedback of each stage that it alters anew.
             new_plan.changed(old_plan, |loops| self.loops.renew(loops));

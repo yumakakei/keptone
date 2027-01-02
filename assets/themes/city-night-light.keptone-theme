@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "name": "city-night",
+  "title": "City Night",
+  "variant": "light",
+  "colors": {
+    "ground": "#E6EAF4",
+    "panel": "#F6F8FD",
+    "panel_raised": "#E4E9F5",
+    "field": "#FFFFFF",
+    "canvas": "#EEF2FA",
+    "rule": "#C6CFE4",
+    "text": "#141A2C",
+    "text_secondary": "#4C5876",
+    "accent": "#8A5000",
+    "accent_ink": "#FFFFFF",
+    "edge": "#7481A6",
+    "bus": "#0A6B5A",
+    "node_carrier_fill": "#FFFFFF",
+    "node_modulator_fill": "#EEF2FA",
+    "node_carrier_border": "#5A6891",
+    "node_modulator_border": "#7784A8",
+    "row_selected": "#DDE4F3",
+    "plot_fill": "#C2CCE4",
+    "operators": ["#141A2C", "#8A5000", "#0A6B5A", "#2B55B8", "#B02A55", "#6B47C2"]
+  },
+  "geometry": {
+    "radius": 8,
+    "node_radius": 14,
+    "stroke": 1,
+    "stroke_strong": 2
+  },
+  "type": {
+    "ui": "Manrope",
+    "numerals": "DM Mono"
+  },
+  "style": {
+    "labels": "as-written",
+    "canvas": "skyline",
+    "numbers": "compact",
+    "meters": "bar"
+  }
+}

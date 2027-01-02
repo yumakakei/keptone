@@ -21,7 +21,7 @@
 use core::ffi::{c_char, c_void};
 use core::fmt;
 
-use keptone_sys::foundation::CfString;
+use keptone_sys::foundation::{CfString, CfUrl};
 
 /// A function of a selector's, with the arguments after the pointer to the instance.
 macro_rules! method {
@@ -263,6 +263,8 @@ pub mod property {
     pub const TAIL_TIME: u32 = 20;
     /// How the last render that failed did.
     pub const LAST_RENDER_ERROR: u32 = 22;
+    /// The editor.
+    pub const COCOA_UI: u32 = 31;
     /// The text of a parameter's value.
     pub const PARAMETER_STRING_FROM_VALUE: u32 = 33;
     /// The name of a clump of parameters.
@@ -541,6 +543,16 @@ pub struct AudioUnitParameterNameInfo {
     pub name: *const CfString,
 }
 
+/// The editor, by a class whose objects make views of it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AudioUnitCocoaViewInfo {
+    /// Where the bundle lies in which the class is, which the host releases.
+    pub bundle: *const CfUrl,
+    /// The names of such classes, of which there is one, which the host releases.
+    pub class: [*const CfString; 1],
+}
+
 /// The text of a parameter's value, which a host asks for.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -715,5 +727,9 @@ pub struct AudioUnitEvent {
 
 /// A parameter has another value.
 pub const PARAMETER_VALUE_CHANGE: u32 = 0;
+/// A user begins to move a parameter.
+pub const BEGIN_PARAMETER_CHANGE_GESTURE: u32 = 1;
+/// The user has moved it.
+pub const END_PARAMETER_CHANGE_GESTURE: u32 = 2;
 /// Any parameter, in the place of its identifier.
 pub const ANY_PARAMETER: u32 = u32::MAX;

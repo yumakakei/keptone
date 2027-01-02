@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -25,9 +25,10 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::thread;
 
+use keptone_host::edits::Edit;
 use keptone_host::io::Message;
 use keptone_host::parameters::Parameter;
-use keptone_host::plugin::{Ask, Plugin, Shape};
+use keptone_host::plugin::{Ask, Attention, Plugin, Shape};
 use keptone_host::values::Values;
 use keptone_math::room;
 use keptone_model::settings::Value;
@@ -90,6 +91,9 @@ pub(crate) struct Main {
     listeners: Vec<Listener>,
     /// What the host has been told of.
     seen: Option<Seen>,
+    /// Whether the host has initialized the instance, which is not that where the engine does not take the settings that
+    /// have come since.
+    is_wanted: bool,
 }
 
 /// What a host sees of the instance beside its values, and is told of where it changes.
@@ -159,8 +163,8 @@ impl Unit {
     /// One in the state in which Keptone starts; none where there is no memory for it.
     pub(crate) fn new() -> Option<Self> {
         let plugin = Plugin::new();
-        let parts = plugin.shape()?.parts;
-        let cells = plugin.read(|values, state| Cells::of(values, state, parts))??;
+        let extent = plugin.shape()?.extent;
+        let cells = plugin.read(|values, state| Cells::of(values, state, extent))??;
         let unit = Self {
             plugin,
             own: AtomicPtr::new(ptr::null_mut()),
@@ -173,6 +177,7 @@ impl Unit {
                 others: None,
                 listeners: Vec::new(),
                 seen: None,
+                is_wanted: false,
             }),
             ways: RwLock::new(Ways {
                 cells: Arc::new(cells),
@@ -229,7 +234,7 @@ impl Unit {
         };
         let mut changes = Vec::new();
         let (was, is) = (&before.shape, &now.shape);
-        if (was.parts, &was.supplements) != (is.parts, &is.supplements) {
+        if (was.extent, &was.supplements) != (is.extent, &is.supplements) {
             changes.push((property::PARAMETER_LIST, scope::GLOBAL));
             changes.push((property::PARAMETER_INFO, scope::GLOBAL));
         }
@@ -268,7 +273,8 @@ impl Unit {
         }
         let mut main = self.main();
         *renders = self.prepare(&mut main);
-        let result = if renders.is_some() {
+        main.is_wanted = renders.is_some();
+        let result = if main.is_wanted {
             abi::OK
         } else {
             error::FAILED_INITIALIZATION
@@ -282,10 +288,11 @@ impl Unit {
     /// Takes it down.
     pub(crate) fn uninitialize(&self) {
         let mut renders = patiently(&self.renders);
+        let mut main = self.main();
+        main.is_wanted = false;
         if renders.take().is_none() {
             return;
         }
-        let mut main = self.main();
         self.take_down(&mut main);
         let changes = self.changes(&mut main);
         drop((main, renders));
@@ -295,12 +302,13 @@ impl Unit {
     /// Takes it down and up again, as it is to be with other settings.
     fn restart(&self) {
         let mut renders = patiently(&self.renders);
-        if renders.take().is_none() {
+        let mut main = self.main();
+        if !main.is_wanted {
             return;
         }
-        let mut main = self.main();
+        *renders = None;
         self.take_down(&mut main);
-        // Where the engine does not take the settings, the instance is one that is not initialized.
+        // Where the engine does not take the settings, the instance is one that is not initialized, until others come.
         *renders = self.prepare(&mut main);
         let changes = self.changes(&mut main);
         drop((main, renders));
@@ -347,11 +355,11 @@ impl Unit {
         Some(renders)
     }
 
-    /// Has the host's word go to a render by a queue, or to none, and by cells for the parts that there
-    /// are now, which it gives.
+    /// Has the host's word go to a render by a queue, or to none, and by cells for the parameters that
+    /// there are now, which it gives.
     fn lead(&self, words: Option<Entrance<Word>>) -> Option<Arc<Cells>> {
-        let parts = self.plugin.shape()?.parts;
-        let cells = Arc::new(self.plugin.read(|values, state| Cells::of(values, state, parts))??);
+        let extent = self.plugin.shape()?.extent;
+        let cells = Arc::new(self.plugin.read(|values, state| Cells::of(values, state, extent))??);
         let mut ways = write(&self.ways);
         // What the host has set and no render has taken.
         cells.inherit(&ways.cells);
@@ -415,7 +423,13 @@ impl Unit {
             changes.push((property::LAST_RENDER_ERROR, scope::GLOBAL));
         }
         // There is no log in which to write the reports.
-        for ask in self.plugin.attend().map_or(Vec::new(), |attention| attention.asks) {
+        let Attention { asks, edits, .. } = self.plugin.attend().unwrap_or_default();
+        // Other parts and operators that a user has asked for are there at once where nobody renders.
+        let extent = self.plugin.shape().map(|shape| shape.extent);
+        if !main.is_initialized() && self.cells().map(|cells| cells.extent()) != extent {
+            self.lead(None);
+        }
+        for ask in asks {
             match ask {
                 Ask::Changed => changes.push((property::CLASS_INFO, scope::GLOBAL)),
                 Ask::Restart => restart = true,
@@ -427,12 +441,31 @@ impl Unit {
         }
         changes.extend(self.changes(&mut main));
         drop(main);
+        for edit in edits {
+            self.edit(edit);
+        }
         if values {
             told::values(self.own());
         }
         self.tell(&changes);
         if restart {
             self.restart();
+        }
+    }
+
+    /// Tells the host's listeners what a user does to a parameter in the editor. They read its value from
+    /// its cell, which has it as if the host had set it: the render knows it for what it is.
+    fn edit(&self, edit: Edit) {
+        let (own, id) = (self.own(), edit.parameter().id().bits());
+        match edit {
+            Edit::Begin(_) => told::gesture(own, id, true),
+            Edit::Value(parameter, value) => {
+                if let Some(ways) = read(&self.ways) {
+                    ways.cells.set(parameter, parameter.narrowed(value), 0, |_, _| ());
+                }
+                told::value(own, id);
+            }
+            Edit::End(_) => told::gesture(own, id, false),
         }
     }
 
@@ -583,5 +616,56 @@ impl Main {
     /// Whether the instance is initialized.
     pub(crate) const fn is_initialized(&self) -> bool {
         self.others.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keptone_model::id::PartParameter;
+    use keptone_model::settings;
+
+    use super::*;
+
+    #[test]
+    fn what_a_user_sets_of_the_project_holds_at_once() {
+        let unit = Unit::new().expect("memory");
+        let mut view = unit.plugin.view().expect("a view");
+        let level = |part| {
+            let own = PartParameter::of_name("voice.op1.output_level").expect("a parameter");
+            Parameter::Part(part, own).id().bits()
+        };
+        let mut set = |number, value| {
+            view.set(number, Value::Integer(value));
+            unit.waits.store(true, Ordering::Release);
+            unit.attend();
+        };
+        let voices = settings::number_of("voice.count").expect("a setting");
+        // Whether renders are to come or not, of which the one takes the instance down and up again.
+        for (is_wanted, value) in [(false, 40.0), (true, 50.0)] {
+            if is_wanted {
+                assert_eq!(unit.initialize(), abi::OK);
+            }
+            for parts in [3, 1, 2, 4] {
+                set(settings::PART_COUNT, u64::from(parts));
+                assert_eq!(patiently(&unit.renders).is_some(), is_wanted);
+                for part in 0..5 {
+                    let value = unit.value(level(part), scope::GLOBAL, 0);
+                    assert_eq!(value.is_ok(), part < parts, "{part} of {parts}");
+                }
+                assert_eq!(unit.set(level(parts - 1), scope::GLOBAL, 0, value, 0), Ok(()));
+                assert_eq!(unit.value(level(parts - 1), scope::GLOBAL, 0), Ok(value));
+            }
+            // One that the engine does not take leaves it unready, until another comes.
+            for (count, is_ready) in [(1 << 50, false), (1 << 51, false), (8, true), (16, true)] {
+                set(voices, count);
+                assert_eq!(patiently(&unit.renders).is_some(), is_wanted && is_ready, "{count}");
+            }
+        }
+        // It is not made ready where the host has taken it down meanwhile.
+        set(voices, 1 << 50);
+        unit.uninitialize();
+        set(voices, 16);
+        assert!(patiently(&unit.renders).is_none());
+        assert_eq!(unit.initialize(), abi::OK);
     }
 }

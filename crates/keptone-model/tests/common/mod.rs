@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -11,6 +11,8 @@
 //! not from the crate's.
 
 #![allow(dead_code, reason = "each test file takes what it needs of this module")]
+
+use keptone_model::graph::{Edge, Graph, Kind, Refusal};
 
 /// `SplitMix64`, the generator kiral's tests use: a 64-bit state advanced by a
 /// constant and mixed, so that a seed gives the same sequence on every system.
@@ -41,6 +43,34 @@ impl SplitMix64 {
     /// A uniform byte.
     pub fn byte(&mut self) -> u8 {
         self.next_u64().to_le_bytes()[0]
+    }
+}
+
+/// A graph of six operators drawn at random, of few edges or many, any of the operators carriers.
+pub fn random_graph(random: &mut SplitMix64, operators: usize) -> Graph {
+    let chance = 1 + random.below(3);
+    let mut edges = Vec::new();
+    for (from, to) in (0..operators).flat_map(|from| (0..operators).map(move |to| (from, to))) {
+        if random.below(operators) < chance {
+            let kind = if random.below(3) == 0 {
+                Kind::Feedback
+            } else {
+                Kind::Modulation
+            };
+            edges.push(Edge { from, to, kind });
+        }
+    }
+    let carriers: Vec<usize> = (0..operators).filter(|_| random.below(2) == 0).collect();
+    loop {
+        match Graph::new(operators, edges.iter().copied(), carriers.iter().copied()) {
+            Ok(graph) => return graph,
+            // One of each loop of modulations alone feeds back.
+            Err(Refusal::Loop(round)) => {
+                let closing = edges.iter_mut().find(|edge| **edge == round[0]);
+                closing.expect("one of its edges").kind = Kind::Feedback;
+            }
+            Err(refusal) => panic!("{refusal}"),
+        }
     }
 }
 

@@ -1,0 +1,20 @@
+{
+  "ui.theme": "",
+  "ui.later": {
+    "kept": [
+      1,
+      null,
+      "\u00e9"
+    ]
+  },
+  "ui.frame_rate": -1,
+  "ui.variant": "dim",
+  "ui.text.hinting": "none",
+  "ui.renderer": "gpu",
+  "ui.language": "de",
+  "ui.scale": "2",
+  "ui.size": [
+    1200,
+    0
+  ]
+}

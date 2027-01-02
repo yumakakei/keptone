@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -6,20 +6,18 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! A voice's graph over stretches of time (docs/MATH.md §8.2, §9, §11, §16): the DX7's 32
-//! algorithms with moving pitches and gains, their loops still, solved at once and lagging,
-//! against integrals of their carriers' sum that `scripts/stretch_references.py` computes to 26
-//! digits; how many panels a stretch takes, and what it does where fewer are left; and a loop
-//! that another operator modulates.
+//! A voice's graph over stretches of time (docs/MATH.md §8.2, §8.4, §9, §11, §16): the DX7's 32
+//! algorithms with moving pitches and gains, their loops still, solved at once and lagging, and
+//! their edges' factors 1 or their own, on their way or not, against integrals of their
+//! carriers' sum that `scripts/stretch_references.py` computes to 26 digits; how many panels a
+//! stretch takes, and what it does where fewer are left; and a loop that another operator
+//! modulates.
 
 use core::f64::consts::{LOG2_E, PI, TAU};
 
-use keptone_engine::compile::FeedbackEdge;
-use keptone_engine::feedback;
-use keptone_engine::graph::components;
 use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::graph::evaluation::flow::abreast::{SIDE, Steps};
-use keptone_engine::graph::evaluation::panels::{Feeding, Hint, Loops, Nodes, Panel, Signal, Stretch, Turns};
+use keptone_engine::graph::evaluation::panels::{Feeding, Hint, Loops, Nodes, Panel, Signal, Stretch, Turns, Weight};
 use keptone_math::panel::Eight;
 use keptone_math::series::Series;
 use keptone_math::{MinMax, cos2pi, exp2, log2, sin2pi, sinc};
@@ -34,11 +32,16 @@ const U: f64 = f64::EPSILON / 2.0;
 /// three times the most that these graphs' errors come to, 4.2. Each node's error is up to some
 /// hundreds of that, each operator passing its modulators' on by up to 4π, and they fall either
 /// way from node to node; a corner missed, a step too few or a panel too long gives thousands.
+/// The loop's output has the errors of that one instant: so it may lie as much further away as it moves
+/// more with its operators' phases than a lone sine does with its own, 2π of its gain a turn.
 const SOLVED: f64 = 12.0;
 
 /// The same where a loop lags, whose errors grow from step to step and fall otherwise with every
 /// change of the steps' lengths: some twice the most, 12.
 const LAGGING: f64 = 24.0;
+
+/// What edges carry where every factor is 1.
+const WHOLE: &[Weight] = &[Weight::ONE; 36];
 
 /// The frequencies of the integrals' weights, in cycles a sample.
 const FREQUENCIES: [f64; 3] = [0.0, 0.2, 0.45];
@@ -57,7 +60,7 @@ fn rows() -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// The plan of an algorithm from 0 on, its feedback edge at κ = 1.
+/// The plan of an algorithm from 0 on, and the operators that its feedback edge leaves and enters.
 fn plan_of(algorithm: u8) -> (Plan, usize, usize) {
     let graph = Graph::of_algorithm(Algorithm::from_step(algorithm).expect("an algorithm"), true);
     let edge = graph
@@ -65,12 +68,18 @@ fn plan_of(algorithm: u8) -> (Plan, usize, usize) {
         .iter()
         .find(|edge| edge.kind == Kind::Feedback)
         .expect("a loop");
-    let feedback = [FeedbackEdge {
-        from: edge.from,
-        to: edge.to,
-        kappa: feedback::kappa(7.0),
-    }];
-    (Plan::new(&graph, &components(&graph), &feedback), edge.from, edge.to)
+    (Plan::new(&graph).expect("memory"), edge.from, edge.to)
+}
+
+/// What a plan's edges feed back where those by which loops close from one operator to another do so much, and the
+/// others nothing.
+fn fed(plan: &Plan, given: &[((usize, usize), Feeding)]) -> Vec<Feeding> {
+    let mut feedings = vec![Feeding::NONE; plan.edges().count()];
+    for closing in plan.loops().flat_map(|ring| ring.closing) {
+        let own = given.iter().find(|(ends, _)| *ends == (closing.from, closing.to));
+        feedings[closing.edge] = own.map_or(Feeding::NONE, |(_, feeding)| *feeding);
+    }
+    feedings
 }
 
 /// What a panel has at each of its nodes: the node's place in the stretch, its weight in an integral over the
@@ -99,6 +108,7 @@ struct Case {
     taker: usize,
     signals: Vec<Signal>,
     feedings: Vec<Feeding>,
+    weights: Vec<Weight>,
 }
 
 impl Case {
@@ -121,11 +131,28 @@ impl Case {
             }
         });
         let signals = signals.collect();
-        let mut feedings = vec![Feeding::NONE; 6];
-        feedings[taker] = Feeding {
-            at_once: Series::line(row[33], row[34]),
-            lagged: Series::line(row[35], row[36]),
-        };
+        let feedings = fed(
+            &plan,
+            &[(
+                (giver, taker),
+                Feeding {
+                    at_once: Series::line(row[33], row[34]),
+                    lagged: Series::line(row[35], row[36]),
+                },
+            )],
+        );
+        // Those of the modulations in the plan's order, in which the loop's edge lies among them.
+        let mut factors = row[38..56].as_chunks::<3>().0.iter();
+        let weights = plan.edges().map(|lead| {
+            if (lead.from, lead.to) == (giver, taker) {
+                Weight::ONE
+            } else {
+                let &[factor, slope, curve] = factors.next().expect("a factor");
+                let square = Series::line(0.0, 1.0).times(&Series::line(0.0, curve));
+                Weight::of(&Series::line(factor, slope).plus(&square))
+            }
+        });
+        let weights = weights.collect();
         Self {
             row,
             algorithm,
@@ -134,6 +161,7 @@ impl Case {
             taker,
             signals,
             feedings,
+            weights,
         }
     }
 
@@ -142,6 +170,7 @@ impl Case {
             half: self.row[1] / 2.0,
             signals: &self.signals,
             feedings: &self.feedings,
+            weights: &self.weights,
             lag: self.row[2],
         }
     }
@@ -172,7 +201,7 @@ impl<'a> Run<'a> {
             panels: 0,
             reached: 0.0,
         };
-        run.loops.set(case.taker, case.row[37]);
+        run.loops.set(case.giver, case.row[37]);
         case.plan
             .begin(&case.stretch(), &mut run.loops, &mut run.room, run.left);
         run
@@ -215,17 +244,20 @@ impl<'a> Run<'a> {
         let gain = |k: usize| case.signals[k].gain.largest(1.0);
         let gains: f64 = case.plan.carriers().iter().map(|k| gain(*k)).sum();
         let still = |series: &Series| series.holds() && series.middle() == 0.0;
-        let feeding = &case.feedings[case.taker];
+        let edges = case.plan.edges().zip(&case.feedings);
+        let mut looped = edges.filter(|(lead, _)| (lead.from, lead.to) == (case.giver, case.taker));
+        let (_, feeding) = looped.next().expect("a loop");
         let kind = match (still(&feeding.at_once), still(&feeding.lagged)) {
             (true, true) => 0,
             (false, true) => 1,
             _ => 2,
         };
         let error = (0..3)
-            .map(|i| ((self.sums[i] - row[38 + 2 * i]) - row[39 + 2 * i]).abs() / (gains * length.at_least(1.0)))
+            .map(|i| ((self.sums[i] - row[56 + 2 * i]) - row[57 + 2 * i]).abs() / (gains * length.at_least(1.0)))
             .fold(0.0, f64::at_least);
-        let given = loops.given(case.taker);
-        let fed = (given.unwrap_or(row[44]) - row[44]).abs() / gain(case.giver);
+        let given = loops.given(case.giver);
+        let sways = (row[66] / TAU).at_least(1.0);
+        let fed = (given.unwrap_or(row[62]) - row[62]).abs() / (gain(case.giver) * sways);
         let label = format!(
             "algorithm {}, {length:.3} samples in {} panels",
             case.algorithm + 1,
@@ -332,12 +364,13 @@ fn steady(sines: &[[f64; 3]]) -> Vec<Signal> {
 /// them ends.
 fn side_by_side(signals: &[Signal], left: &mut u64, weights_of: &[f64], hint: &mut Hint) -> (Vec<f64>, u64, f64) {
     let graph = Graph::new(signals.len(), [], 0..signals.len()).expect("a graph");
-    let plan = Plan::new(&graph, &components(&graph), &[]);
+    let plan = Plan::new(&graph).expect("memory");
     let feedings = vec![Feeding::NONE; signals.len()];
     let stretch = Stretch {
         half: 8.0,
         signals,
         feedings: &feedings,
+        weights: WHOLE,
         lag: 1.0,
     };
     let mut loops = Loops::new(signals.len()).expect("room");
@@ -477,6 +510,7 @@ fn a_voice_s_stretches_take_few_nodes() {
                         half,
                         signals: &signals,
                         feedings: &feedings,
+                        weights: WHOLE,
                         lag: 1.0,
                     };
                     let (one, mut left, mut nodes) = (Series::still(1.0), u64::MAX, 0);
@@ -515,10 +549,13 @@ fn a_voice_s_stretches_take_few_nodes() {
 /// asks for no more than any other: a carrier by itself, and one whose loop lags.
 #[test]
 fn a_voice_that_asked_for_too_much_goes_on_as_a_new_one() {
-    let (plan, _, taker) = plan_of(4);
+    let (plan, source, taker) = plan_of(4);
     for lagged in [0.0, 0.4] {
-        let mut feedings = [Feeding::NONE; 6];
-        feedings[taker].lagged = Series::still(lagged);
+        let feeding = Feeding {
+            lagged: Series::still(lagged),
+            ..Feeding::NONE
+        };
+        let feedings = fed(&plan, &[((source, taker), feeding)]);
         let mut hint = Hint::NONE;
         let played = |hint: &mut Hint, speed: f64, mut left: u64| {
             let mut sines = [[0.0; 3]; 6];
@@ -528,6 +565,7 @@ fn a_voice_that_asked_for_too_much_goes_on_as_a_new_one() {
                 half: 8.0,
                 signals: &signals,
                 feedings: &feedings,
+                weights: WHOLE,
                 lag: 1.5,
             };
             let mut loops = Loops::new(6).expect("room");
@@ -612,12 +650,7 @@ fn a_modulated_loop_is_known_at_a_stretch_s_end() {
         edge(2, 2, Kind::Feedback),
     ];
     let graph = Graph::new(3, edges, [2]).expect("a graph");
-    let feedback = [1, 2].map(|k| FeedbackEdge {
-        from: k,
-        to: k,
-        kappa: 1.0,
-    });
-    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    let plan = Plan::new(&graph).expect("memory");
     let mut signals = steady(&[[0.1, 0.1, 0.3], [0.2, 0.05, 0.4], [0.35, 0.02, 0.5]]);
     // 0.01x², x the time from the start, 4 + 4s.
     let along = Series::line(4.0, 4.0);
@@ -629,11 +662,12 @@ fn a_modulated_loop_is_known_at_a_stretch_s_end() {
             at_once: Series::still(kappa),
             lagged: Series::ZERO,
         });
-        let feedings = [Feeding::NONE, first, second];
+        let feedings = fed(&plan, &[((1, 1), first), ((2, 2), second)]);
         let stretch = Stretch {
             half: 4.0,
             signals: &signals,
             feedings: &feedings,
+            weights: WHOLE,
             lag: 1.0,
         };
         // The loops' outputs at a place, from iterations that come as much nearer each time as the loop
@@ -673,25 +707,42 @@ fn a_modulated_loop_is_known_at_a_stretch_s_end() {
     }
 }
 
+/// What an edge carries is the series that it has been given, whether that bends or not.
+#[test]
+fn what_an_edge_carries_is_its_series() {
+    for terms in [[0.5, 0.0, 0.0], [0.5, -0.25, 0.0], [0.5, -0.25, 2.0]] {
+        let given = Series::bent(terms);
+        assert_eq!(Weight::of(&given).series(), given);
+    }
+}
+
 /// A loop that begins to feed something back, late and at once, has been fed back until then what it gives
-/// by itself: one operator's, and the last's of the three on algorithm 4's.
+/// by itself: one operator's, and the last's of the three on algorithm 4's, while what the edges between them
+/// carry is half at that moment and on its way.
 #[test]
 fn a_loop_that_begins_has_heard_what_it_gives_without_itself() {
     for (algorithm, order) in [(0, &[5_usize][..]), (3, &[5, 4, 3])] {
         let (plan, giver, taker) = plan_of(algorithm);
         assert_eq!((order[0], order[order.len() - 1]), (taker, giver));
         let sines = [0.05, 0.6, 0.15, 0.3, 0.45, 0.2].map(|turns| [turns, 0.01, 0.4]);
-        let mut feedings = [Feeding::NONE; 6];
-        feedings[taker] = Feeding {
-            at_once: Series::still(0.1),
-            lagged: Series::still(0.2),
-        };
+        let feedings = fed(
+            &plan,
+            &[(
+                (giver, taker),
+                Feeding {
+                    at_once: Series::still(0.1),
+                    lagged: Series::still(0.2),
+                },
+            )],
+        );
         let signals = steady(&sines);
+        let weights = [Weight::of(&Series::line(0.75, 0.25)); 36];
         let run = |loops: &mut Loops, feedings: &[Feeding]| {
             let stretch = Stretch {
                 half: 0.5,
                 signals: &signals,
                 feedings,
+                weights: &weights,
                 lag: 1.5,
             };
             let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
@@ -705,15 +756,17 @@ fn a_loop_that_begins_has_heard_what_it_gives_without_itself() {
                 &mut left,
                 |_, _| {},
             );
-            loops.lagged(taker)
+            loops.lagged(giver)
         };
         // After a stretch in which nothing is fed back.
         let mut begun = Loops::new(6).expect("room");
         assert_eq!(run(&mut begun, &[Feeding::NONE; 6]), None);
         let mut known = Loops::new(6).expect("room");
         known.set(
-            taker,
-            order.iter().fold(0.0, |heard, &k| 0.4 * sin2pi(sines[k][0] + heard)),
+            giver,
+            order
+                .iter()
+                .fold(0.0, |heard, &k| 0.4 * sin2pi(0.5f64.mul_add(heard, sines[k][0]))),
         );
         let [begun, known] = [begun, known].map(|mut loops| run(&mut loops, &feedings).expect("a loop that is known"));
         assert!(
@@ -730,9 +783,12 @@ fn a_loop_that_begins_has_heard_what_it_gives_without_itself() {
 #[test]
 fn a_loop_near_a_gain_of_1_asks_for_few_nodes() {
     for (algorithm, gain, over, most) in [(3, 0.386, 3, 160.0), (0, 2.0, 1, 1200.0)] {
-        let (plan, _, taker) = plan_of(algorithm);
-        let mut feedings = [Feeding::NONE; 6];
-        feedings[taker].at_once = Series::still((0..over).fold(0.89, |kappa, _| kappa / (TAU * gain)));
+        let (plan, giver, taker) = plan_of(algorithm);
+        let feeding = Feeding {
+            at_once: Series::still((0..over).fold(0.89, |kappa, _| kappa / (TAU * gain))),
+            ..Feeding::NONE
+        };
+        let feedings = fed(&plan, &[((giver, taker), feeding)]);
         let mut loops = Loops::new(6).expect("room");
         let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
@@ -744,6 +800,7 @@ fn a_loop_near_a_gain_of_1_asks_for_few_nodes() {
                 half: 8.0,
                 signals: &steady(&sines),
                 feedings: &feedings,
+                weights: WHOLE,
                 lag: 1.5,
             };
             run(
@@ -767,11 +824,6 @@ fn a_loop_near_a_gain_of_1_asks_for_few_nodes() {
 /// more of a phase.
 #[test]
 fn a_lagging_loop_hears_what_lies_outside_of_it() {
-    let feedback = |k: usize| FeedbackEdge {
-        from: k,
-        to: k,
-        kappa: 1.0,
-    };
     let looped = |k: usize| Edge {
         from: k,
         to: k,
@@ -796,12 +848,13 @@ fn a_lagging_loop_hears_what_lies_outside_of_it() {
         lagged: Series::still(0.4),
     };
     let ended = |graph: &Graph, signals: &[Signal]| {
-        let plan = Plan::new(graph, &components(graph), &[feedback(0)]);
-        let feedings = [feeding, Feeding::NONE];
+        let plan = Plan::new(graph).expect("memory");
+        let feedings = fed(&plan, &[((0, 0), feeding)]);
         let stretch = Stretch {
             half: 8.0,
             signals,
-            feedings: &feedings[..signals.len()],
+            feedings: &feedings,
+            weights: WHOLE,
             lag: 1.5,
         };
         let mut loops = Loops::new(signals.len()).expect("room");
@@ -837,22 +890,26 @@ fn a_lagging_loop_hears_what_lies_outside_of_it() {
 #[test]
 fn a_loop_that_nobody_hears_leaves_the_others_as_they_are() {
     // On algorithm 2 the first operator hears the second, which hears itself, and the third is a carrier.
-    let (plan, _, taker) = plan_of(1);
+    let (plan, source, taker) = plan_of(1);
     let run = |heard: f64, lagged: f64| {
         let mut sines = [[0.0; 3]; 6];
         sines[0] = [0.4, 0.01, heard];
         sines[taker] = [0.1, 0.7, 2.0];
         sines[2] = [0.2, 0.05, 1.0];
-        let mut feedings = [Feeding::NONE; 6];
-        feedings[taker].lagged = Series::still(lagged);
+        let feeding = Feeding {
+            lagged: Series::still(lagged),
+            ..Feeding::NONE
+        };
+        let feedings = fed(&plan, &[((source, taker), feeding)]);
         let stretch = Stretch {
             half: 8.0,
             signals: &steady(&sines),
             feedings: &feedings,
+            weights: WHOLE,
             lag: 1.5,
         };
         let mut loops = Loops::new(6).expect("room");
-        loops.set(taker, 0.3);
+        loops.set(source, 0.3);
         let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         let (mut sum, mut whole, mut panels) = (0.0, 0.0, 0);
@@ -875,7 +932,7 @@ fn a_loop_that_nobody_hears_leaves_the_others_as_they_are() {
             },
         );
         assert_eq!(whole, 16.0);
-        (sum, loops.lagged(taker), u64::MAX - left - panels)
+        (sum, loops.lagged(source), u64::MAX - left - panels)
     };
     let (alone, ..) = run(0.0, 0.0);
     // A sine's own integral over 16 samples.
@@ -893,7 +950,7 @@ fn a_loop_that_nobody_hears_leaves_the_others_as_they_are() {
 /// is what one gives that keeps nothing from the stretches before, whatever panels these took.
 #[test]
 fn a_loop_that_begins_to_lag_takes_no_panel_of_the_stretches_before() {
-    let (plan, _, taker) = plan_of(4);
+    let (plan, source, taker) = plan_of(4);
     let sines = [
         [0.1, 0.01, 0.8],
         [0.3, 0.012, 0.2],
@@ -916,6 +973,7 @@ fn a_loop_that_begins_to_lag_takes_no_panel_of_the_stretches_before() {
             half: 8.0,
             signals: &signals,
             feedings: &feedings,
+            weights: WHOLE,
             lag: 1.5,
         };
         let sum = |loops: &mut Loops, hint: &mut Hint| {
@@ -934,7 +992,7 @@ fn a_loop_that_begins_to_lag_takes_no_panel_of_the_stretches_before() {
                         .sum::<f64>();
                 },
             );
-            (sum, loops.lagged(taker))
+            (sum, loops.lagged(source))
         };
         let (given, end) = sum(&mut kept, &mut hint);
         let (expected, alone) = sum(&mut new, &mut { Hint::NONE });
@@ -953,7 +1011,7 @@ fn a_loop_that_begins_to_lag_takes_no_panel_of_the_stretches_before() {
 #[test]
 fn what_nobody_hears_changes_nothing() {
     let run = |algorithm: u8, silent: usize, deep: f64| {
-        let (plan, _, taker) = plan_of(algorithm);
+        let (plan, giver, taker) = plan_of(algorithm);
         let mut sines = [
             [0.1, 0.021, 0.9],
             [0.3, 0.034, 0.8],
@@ -967,15 +1025,21 @@ fn what_nobody_hears_changes_nothing() {
             sine[2] = deep;
         }
         sines[silent][2] = 0.0;
-        let mut feedings = [Feeding::NONE; 6];
-        feedings[taker] = Feeding {
-            at_once: Series::still(0.02),
-            lagged: Series::still(0.2 * deep),
-        };
+        let feedings = fed(
+            &plan,
+            &[(
+                (giver, taker),
+                Feeding {
+                    at_once: Series::still(0.02),
+                    lagged: Series::still(0.2 * deep),
+                },
+            )],
+        );
         let stretch = Stretch {
             half: 8.0,
             signals: &steady(&sines),
             feedings: &feedings,
+            weights: WHOLE,
             lag: 1.5,
         };
         let mut loops = Loops::new(6).expect("room");
@@ -1057,23 +1121,19 @@ fn loops_apart_from_one_another_go_on_side_by_side() {
             }
         }
         let graph = Graph::new(5, edges, own.iter().copied()).expect("a graph");
-        let feedback = [1, 3].map(|k| FeedbackEdge {
-            from: k,
-            to: k,
-            kappa: 1.0,
-        });
-        let plan = Plan::new(&graph, &components(&graph), &feedback);
+        let plan = Plan::new(&graph).expect("memory");
         let mut signals = steady(&sines);
         for k in [0, 2, 4] {
             if !own.contains(&k) {
                 signals[k].gain = Series::ZERO;
             }
         }
-        let feedings = [Feeding::NONE, feeding(0.3), Feeding::NONE, feeding(0.5), Feeding::NONE];
+        let feedings = fed(&plan, &[((1, 1), feeding(0.3)), ((3, 3), feeding(0.5))]);
         let stretch = Stretch {
             half: 8.0,
             signals: &signals,
             feedings: &feedings,
+            weights: WHOLE,
             lag: 1.5,
         };
         let mut loops = Loops::new(5).expect("room");
@@ -1132,19 +1192,25 @@ fn a_lag_shorter_than_a_sample_runs_as_one_drawn_out() {
         for signal in &mut signals {
             signal.turns.speed.0 /= drawn_out;
         }
-        let mut feedings = [Feeding::NONE; 6];
-        feedings[taker] = Feeding {
-            at_once: Series::still(0.05),
-            lagged: Series::still(0.4),
-        };
+        let feedings = fed(
+            &plan,
+            &[(
+                (giver, taker),
+                Feeding {
+                    at_once: Series::still(0.05),
+                    lagged: Series::still(0.4),
+                },
+            )],
+        );
         let stretch = Stretch {
             half: 2.0 * drawn_out,
             signals: &signals,
             feedings: &feedings,
+            weights: WHOLE,
             lag: 0.4 * drawn_out,
         };
         let mut loops = Loops::new(6).expect("room");
-        loops.set(taker, 0.3);
+        loops.set(giver, 0.3);
         let mut room = Nodes::new(6, 240.0, 1.0).expect("room");
         let (one, mut hint, mut left) = (Series::still(1.0), Hint::NONE, u64::MAX);
         run(
@@ -1156,7 +1222,7 @@ fn a_lag_shorter_than_a_sample_runs_as_one_drawn_out() {
             &mut left,
             |_, _| {},
         );
-        [loops.given(taker), loops.lagged(taker)].map(|value| value.expect("a loop that is known"))
+        [loops.given(giver), loops.lagged(giver)].map(|value| value.expect("a loop that is known"))
     };
     assert_eq!((giver, taker), (5, 5), "algorithm 5's loop is operator 6's own");
     let (short, long) = (ended(1.0), ended(4.0));
@@ -1170,17 +1236,23 @@ fn a_lag_shorter_than_a_sample_runs_as_one_drawn_out() {
 /// them for both sounds to its end, one with fewer falls silent on its way, and none is left.
 #[test]
 fn a_lagging_loop_s_steps_count_as_panels() {
-    let (plan, _, taker) = plan_of(4);
+    let (plan, giver, taker) = plan_of(4);
     let signals = steady(&[[0.1, 0.6, 1.9]; 6]);
-    let mut feedings = [Feeding::NONE; 6];
-    feedings[taker] = Feeding {
-        at_once: Series::still(0.05),
-        lagged: Series::still(0.4),
-    };
+    let feedings = fed(
+        &plan,
+        &[(
+            (giver, taker),
+            Feeding {
+                at_once: Series::still(0.05),
+                lagged: Series::still(0.4),
+            },
+        )],
+    );
     let stretch = Stretch {
         half: 8.0,
         signals: &signals,
         feedings: &feedings,
+        weights: WHOLE,
         lag: 1.5,
     };
     let sounded = |left: &mut u64| {
@@ -1227,12 +1299,7 @@ fn a_share_that_rises_from_0_is_heard_from_its_start() {
         kind: Kind::Feedback,
     };
     let graph = Graph::new(1, [edge], [0]).expect("a graph");
-    let feedback = [FeedbackEdge {
-        from: 0,
-        to: 0,
-        kappa: 1.0,
-    }];
-    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    let plan = Plan::new(&graph).expect("memory");
     let signals = steady(&[[0.1, 0.05, 0.6]]);
     let feedings = [Feeding {
         at_once: Series::line(0.1, 0.1),
@@ -1242,6 +1309,7 @@ fn a_share_that_rises_from_0_is_heard_from_its_start() {
         half: 8.0,
         signals: &signals,
         feedings: &feedings,
+        weights: WHOLE,
         lag: 1.0,
     };
     let mut loops = Loops::new(1).expect("room");
@@ -1282,12 +1350,7 @@ fn what_passes_0_in_the_middle_of_a_stretch_is_not_nothing() {
         kind: Kind::Feedback,
     };
     let graph = Graph::new(1, [edge], [0]).expect("a graph");
-    let feedback = [FeedbackEdge {
-        from: 0,
-        to: 0,
-        kappa: 1.0,
-    }];
-    let plan = Plan::new(&graph, &components(&graph), &feedback);
+    let plan = Plan::new(&graph).expect("memory");
     let mut signals = steady(&[[0.1, 0.05, 1.0]]);
     signals[0].gain = Series::line(0.0, 0.5);
     let feedings = [Feeding {
@@ -1298,6 +1361,7 @@ fn what_passes_0_in_the_middle_of_a_stretch_is_not_nothing() {
         half: 8.0,
         signals: &signals,
         feedings: &feedings,
+        weights: WHOLE,
         lag: 1.0,
     };
     let mut loops = Loops::new(1).expect("room");

@@ -55,4 +55,6 @@ opaque! {
     CfArray,
     /// Objects under texts.
     CfDictionary,
+    /// Where something lies.
+    CfUrl,
 }

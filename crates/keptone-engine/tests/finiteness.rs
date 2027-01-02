@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -21,7 +21,9 @@ use core::f64::consts::TAU;
 
 use common::roundings::{KERNEL, turns};
 use common::scenario::{kind, settings_of, value};
-use common::{Drawn, Random, drawn, drawn_at, drawn_with};
+use common::{
+    Drawn, Random, compiled_with, draw_factors, draw_operators, drawn, drawn_at, drawn_by, drawn_graph, drawn_with,
+};
 use keptone_engine::compile::CompiledPart;
 use keptone_engine::engine::{Engine, Event, Kind};
 use keptone_engine::lfo::{Clock, Lfo};
@@ -175,6 +177,76 @@ fn widened(seed: u64) -> impl Fn(&mut Settings) {
 fn drawn_renders_with_the_widened_settings_are_finite() {
     for seed in 73..=88 {
         render_drawn(drawn_with(seed, SAMPLES, widened(seed)));
+    }
+}
+
+/// The same where the edges between operators have factors of any magnitude as well (MATH §8.2), one in three of them
+/// 1, by a stream of the seed's own.
+#[test]
+fn drawn_renders_with_edges_of_any_factors_are_finite() {
+    let rate = |random: &mut Random| [8000.0, 48_000.0, 192_000.0][random.index(3)];
+    for seed in 113..=136 {
+        let mut own = Random(seed ^ 0x6a09_e667_f3bc_c908);
+        let factors = |part: &mut Part| {
+            draw_factors(part, &mut own, 6, |own| if own.one_in(3) { 1.0 } else { own.wild(1.0) });
+        };
+        render_drawn(drawn_by(seed, SAMPLES, (|_: &mut Settings| {}, rate), factors));
+    }
+}
+
+/// The same with graphs of the parts' own, of few edges and of many, whose loops any number of feedback edges close
+/// (MATH §9.6), with factors of any magnitude; each part has another from some event of the input on.
+#[test]
+fn drawn_renders_of_any_graphs_are_finite() {
+    let rate = |random: &mut Random| [8000.0, 48_000.0, 192_000.0][random.index(3)];
+    for seed in 137..=160 {
+        let mut own = Random(seed ^ 0xbb67_ae85_84ca_a73b);
+        let mut parts = Vec::new();
+        let factors = |part: &mut Part| {
+            draw_factors(part, &mut own, 6, |own| if own.one_in(2) { 1.0 } else { own.wild(1.0) });
+            parts.push(part.clone());
+        };
+        let mut drawn = drawn_by(seed, SAMPLES, (|_: &mut Settings| {}, rate), factors);
+        // The last two drawn are those that the engine plays first.
+        let count = drawn.patches.len();
+        let (first, later) = parts[parts.len() - count - 2..].split_at(2);
+        let mut with = |part: &Part| {
+            let graph = drawn_graph(&mut own, [2, 4, 8][usize::try_from(seed % 3).expect("a few")], 6);
+            compiled_with(part, &graph, drawn.engine.configuration())
+        };
+        let patches: Vec<CompiledPart> = later.iter().chain(first).map(&mut with).collect();
+        drawn.patches = patches;
+        let there = (0..2).map(|part| {
+            (
+                0,
+                Kind::Patch {
+                    part,
+                    index: count + part,
+                },
+            )
+        });
+        drawn.events = there.chain(drawn.events).collect();
+        render_drawn(drawn);
+    }
+}
+
+/// The same where the engine has fewer operators than a voice, or more, which parts have of their own beside their
+/// voices' six (MATH §8.4), and where they have more than are played.
+#[test]
+fn drawn_renders_of_any_number_of_operators_are_finite() {
+    let rate = |random: &mut Random| [8000.0, 48_000.0, 192_000.0][random.index(3)];
+    for (seed, count) in (161..=184).zip([1, 2, 5, 7, 8, 9, 12, 17].into_iter().cycle()) {
+        let settings = |settings: &mut Settings| {
+            let number = settings::number_of("graph.operators").expect("a setting");
+            assert!(settings.set(number, Value::Integer(count)));
+        };
+        let mut own = Random(seed ^ 0xa54f_f53a_5f1d_36f1);
+        let count = usize::try_from(count).expect("a few");
+        let more = |part: &mut Part| {
+            let operators = count.max(6) + own.index(3);
+            draw_operators(part, &mut own, operators);
+        };
+        render_drawn(drawn_by(seed, SAMPLES, (settings, rate), more));
     }
 }
 

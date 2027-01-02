@@ -16,5 +16,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+keptone-sys = { path = "../keptone-sys" }
+
+# A program of its own, whose function runs on the main thread, the only one on which macOS has windows.
+[[test]]
+name = "appkit"
+harness = false
+
 [lints]
 workspace = true

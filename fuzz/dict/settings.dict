@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Keptone. The SPDX lines name its copyright holder and its
+# license, in the machine-readable form of the REUSE specification: the GNU
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
+#
+# What libFuzzer may put into the inputs of the `settings` target (-dict): the names of the settings, what those of them
+# may be that have a few values, and numbers.
+
+ui_theme="\"ui.theme\""
+ui_variant="\"ui.variant\""
+ui_renderer="\"ui.renderer\""
+ui_frame_rate="\"ui.frame_rate\""
+ui_text_hinting="\"ui.text.hinting\""
+ui_text_subpixel="\"ui.text.subpixel\""
+ui_language="\"ui.language\""
+ui_scale="\"ui.scale\""
+ui_size="\"ui.size\""
+membrane="\"membrane\""
+city_night="\"city-night\""
+dark="\"dark\""
+light="\"light\""
+auto="\"auto\""
+cpu="\"cpu\""
+gpu="\"gpu\""
+unlimited="\"unlimited\""
+none="\"none\""
+slight="\"slight\""
+full="\"full\""
+rgb="\"rgb\""
+bgr="\"bgr\""
+vrgb="\"vrgb\""
+en="\"en\""
+ja="\"ja\""
+vbgr="\"vbgr\""
+object="{"
+object_end="}"
+colon=":"
+comma=","
+rate="59.94"
+zero="0"
+sides="[900, 600]"
+below="-1"
+beyond="1e999"
+null="null"

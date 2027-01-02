@@ -20,6 +20,8 @@
 # with its Clang beside the files that lie here: the headers of CLAP and of VST
 # 3's C API, against which the declarations of keptone-clap and of keptone-vst3
 # are held. Those of keptone-auv2 are held against the SDK of the runner's macOS.
+# On Ubuntu the tests of the editor's windows have a desktop of their own that
+# has no screen (ci/display.sh).
 #
 # The targets job builds the workspace for x86-64-v4, with vectors of 512 bits,
 # and tests the build where the runner has AVX-512 (ci/targets.sh). The levels no
@@ -44,7 +46,8 @@
 # systems, puts them into the form in which hosts look for them there
 # (ci/plugins.sh), has clap-validator and pluginval, whose pinned releases
 # ci/setup.sh fetches, validate the CLAP plugin and the others, and macOS's own
-# auval the Audio Unit as well, and keeps them as an artifact of the run.
+# auval the Audio Unit as well, and keeps them as an artifact of the run. On
+# Ubuntu pluginval opens the editor too, on a desktop like that of the tests.
 #
 # The sanitizers job drives the plugins through their binary interfaces, as their
 # tests do, under LLVM's sanitizers of real-time contexts, of addresses and of
@@ -112,8 +115,11 @@ jobs:
       - name: Fetch VST 3's header for the tests
         run: bash ci/vst3.sh
 
+      - name: Set up a desktop without a screen for the tests
+        run: bash ci/display.sh setup
+
       - name: Check and test
-        run: bash ci/rust.sh
+        run: bash ci/display.sh bash ci/rust.sh
 
   targets:
     name: x86-64-v4 (${{ matrix.os }})
@@ -219,8 +225,11 @@ jobs:
       - name: Set up the toolchain and the validators
         run: bash ci/setup.sh validators
 
+      - name: Set up a desktop without a screen for their editors
+        run: bash ci/display.sh setup
+
       - name: Build the plugins, and validate them
-        run: bash ci/plugins.sh clap-validator pluginval
+        run: bash ci/display.sh bash ci/plugins.sh clap-validator pluginval
 
       # In an archive of tar's, which keeps what a file may do, as an artifact by
       # itself does not.
@@ -256,8 +265,11 @@ jobs:
       - name: Set up the sanitizers
         run: bash ci/sanitizers.sh setup
 
+      - name: Set up a desktop without a screen for the editor
+        run: bash ci/display.sh setup
+
       - name: Watch the plugins
-        run: bash ci/sanitizers.sh
+        run: bash ci/display.sh bash ci/sanitizers.sh
 
   fuzz:
     name: fuzz (ubuntu-26.04)

@@ -14,7 +14,7 @@
     "text_secondary": "#A3ADC8",
     "accent": "#F4B76E",
     "accent_ink": "#241503",
-    "edge": "#4A5679",
+    "edge": "#616F9C",
     "bus": "#8FE3D0",
     "node_carrier_fill": "#1C2540",
     "node_modulator_fill": "#141B2F",
@@ -22,14 +22,7 @@
     "node_modulator_border": "#56638A",
     "row_selected": "#1C2540",
     "plot_fill": "#3A4670",
-    "operators": [
-      "#EEF1F8",
-      "#F4B76E",
-      "#8FE3D0",
-      "#9DB8FF",
-      "#F59BB6",
-      "#C9B2FF"
-    ]
+    "operators": ["#EEF1F8", "#F4B76E", "#8FE3D0", "#9DB8FF", "#F59BB6", "#C9B2FF"]
   },
   "geometry": {
     "radius": 8,

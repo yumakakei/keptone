@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -434,15 +434,11 @@ fn what_cannot_render_is_refused() {
     let source = single(&voice());
     let refused = |more: &[&str]| render::render(Source::Syx(&source), &options(more)).err();
     assert!(matches!(
-        refused(&["--set", "graph.operators=7"]),
+        refused(&["--set", "tuning.source=mts-esp"]),
         Some(Error::Refused(keptone_engine::configuration::Refusal::Setting {
-            name: "graph.operators",
+            name: "tuning.source",
             ..
         }))
-    ));
-    assert!(matches!(
-        refused(&["--set", "tuning.source=mts-esp"]),
-        Some(Error::Refused(_))
     ));
     assert_eq!(refused(&["--voice", "2"]), Some(Error::Single(2)));
     assert_eq!(

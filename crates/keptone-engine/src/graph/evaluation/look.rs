@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -87,9 +87,11 @@ pub struct Hint {
     /// How long a stretch is tried at first, in samples.
     pub(crate) length: f64,
     /// The panels kept, by the first of the parts that each is of, and what each operator did at the most then and
-    /// how much of its output it heard; none where there is no room for them.
+    /// how much of its output it heard, and the size of each edge's factor, by its place among the plan's; none
+    /// where there is no room for them.
     kept: Vec<Kept>,
     did: Vec<(Most, f64)>,
+    carried: Vec<f64>,
 }
 
 impl Hint {
@@ -99,6 +101,7 @@ impl Hint {
         length: f64::INFINITY,
         kept: Vec::new(),
         did: Vec::new(),
+        carried: Vec::new(),
     };
 
     /// The same with room for those of a graph of so many operators, none where the memory cannot be had.
@@ -107,6 +110,7 @@ impl Hint {
         Some(Self {
             kept: filled(operators, Kept::NONE)?,
             did: filled(operators, (Most::NONE, 0.0))?,
+            carried: filled(operators.checked_mul(operators)?, 0.0)?,
             ..Self::NONE
         })
     }
@@ -122,6 +126,7 @@ impl Hint {
         self.turns = Self::NONE.turns;
         self.kept.fill(Kept::NONE);
         self.did.fill((Most::NONE, 0.0));
+        self.carried.fill(0.0);
     }
 
     /// The rule of the panel kept that does for all of a stretch for some parts, if one does.
@@ -139,7 +144,12 @@ impl Hint {
             .filter(|(_, role)| (from..to).contains(&role.part));
         for (k, _) in own {
             let (most, fed) = &self.did[k];
-            if !nodes.most[k].is_within(most) || stretch.feedings[k].at_once.middle().abs() > *fed {
+            if !nodes.most[k].is_within(most) || plan.returned(stretch, k) > *fed {
+                return None;
+            }
+            let edges = plan.runs[k];
+            let mut carried = edges.of(stretch.weights).iter().zip(edges.of(&self.carried));
+            if carried.any(|(weight, carried)| !weight.holds() || weight.at(0.0).abs() > *carried) {
                 return None;
             }
         }
@@ -167,7 +177,10 @@ impl Hint {
         };
         for (k, role) in plan.roles.iter().enumerate() {
             if (from..to).contains(&role.part) {
-                self.did[k] = (nodes.most[k], stretch.feedings[k].at_once.middle().abs());
+                self.did[k] = (nodes.most[k], plan.returned(stretch, k));
+                for edge in plan.runs[k].places() {
+                    self.carried[edge] = stretch.weights[edge].at(0.0).abs();
+                }
             }
         }
     }
@@ -470,24 +483,34 @@ impl Cut {
 }
 
 impl Plan {
+    /// How many turns a unit of the outputs that an operator's loops feed back to it at once adds in the middle of
+    /// a stretch, each edge's by its size.
+    fn returned(&self, stretch: &Stretch<'_>, operator: usize) -> f64 {
+        let closing = self.closing.iter().filter(|edge| edge.to == operator);
+        closing
+            .map(|edge| stretch.feedings[edge.edge].at_once.middle().abs())
+            .sum()
+    }
+
     /// About how many turns a sample the carriers' phases make on a stretch at the most, where the outputs that
     /// the flow gives change by so much a sample.
-    fn speed(&self, nodes: &mut Nodes, flowing: f64) -> f64 {
+    fn speed(&self, stretch: &Stretch<'_>, nodes: &mut Nodes, flowing: f64) -> f64 {
         let mut fastest = 0.0;
         for stage in self.stages_of(nodes.parts) {
             let order: &[usize] = match stage {
                 Stage::Operator(k) => core::slice::from_ref(k),
                 Stage::Feedback(stage) => self.order(stage),
-                Stage::Silent(operators) => operators.of(&self.members),
             };
             for &k in order {
                 let own = &nodes.most[k];
                 nodes.speeds[k] = if nodes.flows && nodes.flowing[k] {
                     flowing
                 } else {
-                    let speed = self
-                        .modulators(k)
-                        .fold(own.speed[0], |sum, from| sum + nodes.speeds[from]);
+                    let speed = self.modulators(k).fold(own.speed[0], |sum, (from, edge)| {
+                        let weight = &stretch.weights[edge];
+                        let moved = weight.steepest(1.0) / stretch.half * nodes.most[from].gain[0];
+                        weight.largest(1.0).mul_add(nodes.speeds[from], sum) + moved
+                    });
                     if self.roles[k].carries && own.gain[0] > 0.0 && speed > fastest {
                         fastest = speed;
                     }
@@ -511,9 +534,9 @@ impl Plan {
             return Look::Found;
         }
         let speed = nodes.speed.unwrap_or_else(|| {
-            let still = self.speed(nodes, 0.0);
+            let still = self.speed(stretch, nodes, 0.0);
             let more = if nodes.stepped {
-                self.speed(nodes, 1.0) - still
+                self.speed(stretch, nodes, 1.0) - still
             } else {
                 0.0
             };
@@ -585,10 +608,8 @@ mod tests {
     use keptone_math::series::Series;
     use keptone_model::graph::{Edge, Graph, Kind};
 
-    use super::super::super::components;
-    use super::super::panels::{Feeding, Loops, Signal, Turns};
+    use super::super::panels::{Feeding, Loops, Signal, Turns, Weight};
     use super::*;
-    use crate::compile::FeedbackEdge;
 
     /// What a case does otherwise, and half the length of the stretch on which it does.
     type Change = (fn(&mut Case), f64);
@@ -603,15 +624,11 @@ mod tests {
             edge(5, 5, Kind::Feedback),
         ];
         let graph = Graph::new(6, edges, [0, 2, 4]).expect("a graph");
-        let feedback = [FeedbackEdge {
-            from: 5,
-            to: 5,
-            kappa: 1.0,
-        }];
-        Plan::new(&graph, &components(&graph), &feedback)
+        Plan::new(&graph).expect("memory")
     }
 
-    /// What six operators do over a stretch of half a length, their gains falling by so many octaves in a sample.
+    /// What six operators do over a stretch of half a length, their gains falling by so many octaves in a sample, and what
+    /// the edge of the second pair carries.
     #[derive(Clone)]
     struct Case {
         plan: Plan,
@@ -620,6 +637,7 @@ mod tests {
         fall: f64,
         bend: f64,
         fed: f64,
+        weight: Weight,
     }
 
     impl Case {
@@ -639,12 +657,20 @@ mod tests {
                     gain: Series::power(self.gains[k], -self.fall * half),
                 })
                 .collect();
-            let mut feedings = [Feeding::NONE; 6];
-            feedings[5].at_once = Series::still(self.fed);
+            let feedings = self.plan.fed(
+                (5, 5),
+                &Feeding {
+                    at_once: Series::still(self.fed),
+                    lagged: Series::ZERO,
+                },
+            );
+            let mut weights = [Weight::ONE; 36];
+            weights[self.plan.runs[2].start] = self.weight;
             let stretch = Stretch {
                 half,
                 signals: &signals,
                 feedings: &feedings,
+                weights: &weights,
                 lag: 1.5,
             };
             let mut nodes = Nodes::new(6, 240.0, 1.0).expect("room");
@@ -762,6 +788,7 @@ mod tests {
             fall: 0.012,
             bend: 0.0,
             fed: 0.1,
+            weight: Weight::line([0.9, 0.0]),
         };
         let mut hint = Hint::new(6).expect("room");
         let (anew, rule) = case.look(&mut hint, 8.0);
@@ -773,14 +800,15 @@ mod tests {
         case.speeds = case.speeds.map(|speed| 1.03 * speed);
         assert_eq!(case.look(&mut hint, 8.0), (false, rule));
         // Each does more in one way alone: it turns faster, bends more, is louder, changes faster, changes more for
-        // its size, and is heard more by itself.
-        let changes: [Change; 6] = [
+        // its size, and is heard more by itself or by another.
+        let changes: [Change; 7] = [
             (|case| case.speeds[3] *= 1.05, 8.0),
             (|case| (case.speeds[3], case.bend) = (0.005, 0.0001), 8.0),
             (|case| (case.gains[1], case.fall) = (0.6, 0.0), 8.0),
             (|case| (case.gains, case.fall) = ([0.5; 6], 0.014), 5.0),
             (|case| case.fall = 0.016, 8.0),
             (|case| case.fed = 0.12, 8.0),
+            (|case| case.weight = Weight::line([-0.95, 0.0]), 8.0),
         ];
         for (n, (change, half)) in changes.into_iter().enumerate() {
             let (mut other, mut hint) = (case.clone(), hint.clone());
@@ -789,6 +817,12 @@ mod tests {
             assert!(!other.look(&mut hint, half).0, "change {n}");
         }
         assert!(case.look(&mut hint.clone(), 8.5).0);
+        // An edge that carries less does no more, but one that moves asks for another look each time.
+        let (mut other, mut own) = (case.clone(), hint.clone());
+        other.weight = Weight::line([0.4, 0.0]);
+        assert!(!other.look(&mut own, 8.0).0);
+        other.weight = Weight::line([0.4, 0.1]);
+        assert!(other.look(&mut own, 8.0).0 && other.look(&mut own, 8.0).0);
         // After so many stretches another look is taken, since fewer nodes may do by then.
         let again = (0..100).find(|_| case.look(&mut hint, 8.0).0);
         assert_eq!(again, Some(61));

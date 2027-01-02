@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -7,7 +7,7 @@
 // (LICENSES/AGPL-3.0-or-later.txt).
 
 //! The extensions: the parameters, the state, the ports, the latency, the tail and the voices
-//! (docs/DESIGN.md §7.1, §7.4).
+//! (docs/DESIGN.md §7.1, §7.4), and the editor, which `gui` has.
 
 use core::ffi::{CStr, c_char, c_void};
 use core::ptr;
@@ -15,12 +15,12 @@ use core::ptr;
 use keptone_host::parameters::Parameter;
 use keptone_model::id::{Kind, ParameterId};
 
-use crate::abi;
 use crate::instance::Instance;
+use crate::{abi, gui};
 
 /// The table of an extension of the plugin's, null for one that it has not.
 pub(crate) fn table(id: &CStr) -> *const c_void {
-    let tables: [(&CStr, *const c_void); 7] = [
+    let tables: [(&CStr, *const c_void); 8] = [
         (abi::EXT_PARAMS, (&raw const PARAMS).cast()),
         (abi::EXT_STATE, (&raw const STATE).cast()),
         (abi::EXT_NOTE_PORTS, (&raw const NOTE_PORTS).cast()),
@@ -28,9 +28,11 @@ pub(crate) fn table(id: &CStr) -> *const c_void {
         (abi::EXT_LATENCY, (&raw const LATENCY).cast()),
         (abi::EXT_TAIL, (&raw const TAIL).cast()),
         (abi::EXT_VOICE_INFO, (&raw const VOICE_INFO).cast()),
+        (abi::EXT_GUI, (&raw const gui::TABLE).cast()),
     ];
-    let found = tables.into_iter().find(|(name, _)| *name == id);
-    found.map_or(ptr::null(), |(_, table)| table)
+    let mut tables = tables.into_iter();
+    let found = tables.find_map(|(name, table)| (name == id).then_some(table));
+    found.or_else(|| gui::draft(id)).unwrap_or(ptr::null())
 }
 
 static PARAMS: abi::PluginParams = abi::PluginParams {
@@ -93,7 +95,7 @@ unsafe extern "C" fn params_count(plugin: *const abi::Plugin) -> u32 {
         return 0;
     };
     instance.seen(&shape);
-    u32::try_from(Parameter::count(shape.parts)).unwrap_or(u32::MAX)
+    u32::try_from(Parameter::count(shape.extent)).unwrap_or(u32::MAX)
 }
 
 /// Main thread: what the parameter at a place is.
@@ -104,7 +106,7 @@ unsafe extern "C" fn params_get_info(plugin: *const abi::Plugin, place: u32, inf
         return false;
     };
     let place = usize::try_from(place).unwrap_or(usize::MAX);
-    let Some(parameter) = Parameter::at(place, shape.parts).filter(|_| !info.is_null()) else {
+    let Some(parameter) = Parameter::at(place, shape.extent).filter(|_| !info.is_null()) else {
         return false;
     };
     let mut flags = abi::PARAM_IS_AUTOMATABLE;
@@ -144,7 +146,7 @@ unsafe extern "C" fn params_get_info(plugin: *const abi::Plugin, place: u32, inf
 
 /// The parameter of an identifier, of those that an instance has.
 fn parameter(instance: &Instance, id: u32) -> Option<Parameter> {
-    Parameter::of(ParameterId::from_bits(id)?, instance.shape()?.parts)
+    Parameter::of(ParameterId::from_bits(id)?, instance.shape()?.extent)
 }
 
 /// Main thread: a parameter's value.
@@ -215,17 +217,18 @@ unsafe extern "C" fn params_text_to_value(
 }
 
 /// Audio thread while the plugin is active, and else the main one: the parameters' events, where
-/// no block is rendered. What they change is no one else's, so that nothing is sent back.
+/// no block is rendered. What goes back is what a user has moved in the editor, and nothing of what
+/// the host itself has.
 #[cfg_attr(keptone_rtsan, sanitize(realtime = "nonblocking"))]
 unsafe extern "C" fn params_flush(
     plugin: *const abi::Plugin,
     events: *const abi::InputEvents,
-    _: *const abi::OutputEvents,
+    sent: *const abi::OutputEvents,
 ) {
     // SAFETY: the host gives back what it was given.
     if let Some(instance) = unsafe { Instance::of(plugin) } {
-        // SAFETY: the host's events, until this returns.
-        unsafe { instance.flush(events) };
+        // SAFETY: the host's events, and its list for others, until this returns.
+        unsafe { instance.flush(events, sent) };
     }
 }
 

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -15,6 +15,8 @@
 //! and none is taken away.
 //! [`Settings`] holds a value of each, each one its [`Spec`] takes, so that no
 //! settings out of range can be made.
+
+use crate::json::{self, Number};
 
 /// The bounds of a setting that is a number: those of the values at which its
 /// law means something, beyond which its method cannot go (MATH §0.5).
@@ -84,6 +86,37 @@ pub struct Spec {
 }
 
 impl Spec {
+    /// A value of it as a state has it (docs/STATE-FORMAT.md): a switch's boolean, a choice's name, a number, or an integer,
+    /// written whole.
+    #[must_use]
+    pub fn written(&self, value: Value) -> json::Value {
+        match (self.kind, value) {
+            (_, Value::Switch(on)) => json::Value::Bool(on),
+            (Kind::Choice(names), Value::Choice(index)) => names
+                .get(usize::from(index))
+                .map_or(json::Value::Null, |name| json::Value::String((*name).to_owned())),
+            (_, Value::Number(value)) => Number::from_f64(value).map_or(json::Value::Null, json::Value::Number),
+            (_, Value::Integer(integer)) => json::Value::Number(Number::from_u64(integer)),
+            (_, Value::Choice(_)) => json::Value::Null,
+        }
+    }
+
+    /// What a value of JSON is for it, as [`Self::written`] writes it, if it is one of its kind; whether it takes it,
+    /// [`Self::takes`] says.
+    #[must_use]
+    pub fn read(&self, value: &json::Value) -> Option<Value> {
+        match self.kind {
+            Kind::Switch => value.as_bool().map(Value::Switch),
+            Kind::Choice(names) => value
+                .as_str()
+                .and_then(|name| names.iter().position(|known| *known == name))
+                .and_then(|index| u8::try_from(index).ok())
+                .map(Value::Choice),
+            Kind::Number(_) => value.as_f64().map(Value::Number),
+            Kind::Count(_) | Kind::Seed => value.as_u64().map(Value::Integer),
+        }
+    }
+
     /// Whether it takes a value.
     #[must_use]
     pub fn takes(&self, value: Value) -> bool {
@@ -219,6 +252,12 @@ pub const A4_HZ: u16 = 0;
 
 /// The number of `output.gain`, which a host has among its parameters as well.
 pub const OUTPUT_GAIN: u16 = 22;
+
+/// The number of `part.count`, by which a state has its parts.
+pub const PART_COUNT: u16 = 20;
+
+/// The number of `graph.operators`, by how many of which patches are played.
+pub const OPERATORS: u16 = 13;
 
 /// The number of a setting of a name, if one has it.
 #[must_use]

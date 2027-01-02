@@ -57,3 +57,5 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 [env]
 MACOSX_DEPLOYMENT_TARGET = "27.0"
+# The tests have no folder of a user's (docs/DESIGN.md §7.6), so that they neither read anybody's files nor write any.
+KEPTONE_FOLDER = "none"

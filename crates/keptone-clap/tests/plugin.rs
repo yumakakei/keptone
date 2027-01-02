@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -22,7 +22,7 @@ use std::path::Path;
 use keptone_clap::{abi, clap_entry};
 use keptone_engine::engine::{Key, Notes, Played};
 use keptone_host::io::{Expression, Message, Output};
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_host::plugin::Plugin;
 use keptone_model::id::{Kind, PartParameter};
 use keptone_model::settings::{self, Value};
@@ -88,7 +88,7 @@ fn an_instance_has_its_ports() {
     let host = Simulator::new();
     let (plugin, table) = host.raw();
     // SAFETY: no extension of that identifier, whose type is any.
-    assert!(unsafe { host.extension::<abi::PluginLatency>(c"clap.gui") }.is_none());
+    assert!(unsafe { host.extension::<abi::PluginLatency>(c"clap.render") }.is_none());
     // SAFETY: the plugin's function; null is no identifier.
     assert!(unsafe { table.get_extension.expect("a plugin")(plugin, core::ptr::null()) }.is_null());
     // SAFETY: the type of that identifier.
@@ -238,8 +238,8 @@ fn a_call_from_another_thread_is_told_of_once() {
 
 /// Every parameter that a host sees of two parts.
 fn parameters() -> Vec<Parameter> {
-    (0..Parameter::count(2))
-        .map(|place| Parameter::at(place, 2).expect("a parameter"))
+    (0..Parameter::count(Extent::new(2, 6)))
+        .map(|place| Parameter::at(place, Extent::new(2, 6)).expect("a parameter"))
         .collect()
 }
 
@@ -303,9 +303,9 @@ fn a_host_sees_every_parameter() {
     }
     // One that there is not, texts that say nothing, and rooms too small for one: a text is cut
     // between two characters.
-    assert!(host.value(id("part.on") | 7 << 12).is_none() && host.value(u32::MAX).is_none());
-    assert!(host.text(id("part.on") | 1 << 12, 1.0, 64).is_some());
-    assert!(host.text(id("part.on") | 2 << 12, 1.0, 64).is_none());
+    assert!(host.value(id("part.on") | 7 << 18).is_none() && host.value(u32::MAX).is_none());
+    assert!(host.text(id("part.on") | 1 << 18, 1.0, 64).is_some());
+    assert!(host.text(id("part.on") | 2 << 18, 1.0, 64).is_none());
     assert!(host.text(u32::MAX, 0.0, 64).is_none() && host.read(u32::MAX, "1").is_none());
     assert!(host.read(id("voice.algorithm"), "none").is_none());
     let level = id("voice.op1.output_level");
@@ -863,6 +863,34 @@ fn a_state_goes_through_streams_in_pieces() {
 }
 
 #[test]
+fn the_host_clears_what_it_knows_of_operators_that_are_no_more() {
+    let host = Simulator::new();
+    let extent = |operators| Extent::new(2, operators);
+    let six: Vec<u32> = Parameter::all(extent(6)).map(|own| own.id().bits()).collect();
+    assert_eq!(host.count(), u32::try_from(six.len()).expect("a few hundred"));
+    let number = settings::number_of("graph.operators").expect("a setting");
+    // Each has 22, and a factor for each that it goes to or comes from, all of them among the others'.
+    for (operators, gone) in [
+        (8, 0),
+        (7, 2 * (22 + 8 * 8 - 7 * 7)),
+        (6, 2 * (22 + 7 * 7 - 6 * 6)),
+        (3, 0),
+    ] {
+        let mut state = State::new();
+        assert!(state.set_setting(number, Value::Integer(operators)));
+        assert!(host.load(state::write(&state).as_bytes(), 4096, usize::MAX));
+        let most = usize::try_from(operators).expect("a few");
+        assert_eq!(
+            host.count(),
+            u32::try_from(Parameter::count(extent(most))).expect("a few hundred")
+        );
+        let cleared = Seen::list(&host.seen.cleared);
+        assert_eq!(cleared.len(), gone, "{operators}");
+        assert!(cleared.iter().all(|id| !six.contains(id)));
+    }
+}
+
+#[test]
 fn the_host_is_asked_for_what_has_changed() {
     let host = Simulator::new();
     let asks = |host: &Simulator| {
@@ -875,7 +903,10 @@ fn the_host_is_asked_for_what_has_changed() {
         ]
         .map(Seen::taken)
     };
-    assert_eq!(host.count(), u32::try_from(Parameter::count(2)).expect("a few hundred"));
+    assert_eq!(
+        host.count(),
+        u32::try_from(Parameter::count(Extent::new(2, 6))).expect("a few hundred")
+    );
     let mut state = pair();
     state.memory.push(Stored::new(state.parts()[0].patch.clone()));
     assert!(host.load(state::write(&state).as_bytes(), 4096, usize::MAX));
@@ -908,12 +939,18 @@ fn the_host_is_asked_for_what_has_changed() {
     assert!(host.load(state::write(&other).as_bytes(), 4096, usize::MAX));
     assert_eq!(asks(&host), [1, 1, 1, 0, 0]);
     assert_eq!(Seen::list(&host.seen.rescans), [abi::PARAM_RESCAN_VALUES]);
-    assert_eq!(host.count(), u32::try_from(Parameter::count(2)).expect("a few hundred"));
+    assert_eq!(
+        host.count(),
+        u32::try_from(Parameter::count(Extent::new(2, 6))).expect("a few hundred")
+    );
     host.deactivate();
     assert_eq!(Seen::list(&host.seen.rescans), [abi::PARAM_RESCAN_ALL]);
     assert_eq!(Seen::list(&host.seen.ports), [0b1100]);
     assert_eq!(Seen::list(&host.seen.cleared), []);
-    assert_eq!(host.count(), u32::try_from(Parameter::count(4)).expect("a few hundred"));
+    assert_eq!(
+        host.count(),
+        u32::try_from(Parameter::count(Extent::new(4, 6))).expect("a few hundred")
+    );
     // A note has an LFO of its own now, and may modulate its speed.
     let speed = (0..host.count())
         .filter_map(|place| host.info(place))
@@ -923,10 +960,13 @@ fn the_host_is_asked_for_what_has_changed() {
     // And back again, by which the parameters of two parts are no more.
     assert!(host.load(state::write(&state).as_bytes(), 4096, usize::MAX));
     let cleared = Seen::list(&host.seen.cleared);
-    assert_eq!(cleared.len(), 2 * PartParameter::COUNT);
+    assert_eq!(cleared.len(), 2 * PartParameter::OF_SIX);
     assert_eq!(
         cleared[0],
-        Parameter::at(Parameter::count(2), 4).expect("a parameter").id().bits()
+        Parameter::at(Parameter::count(Extent::new(2, 6)), Extent::new(4, 6))
+            .expect("a parameter")
+            .id()
+            .bits()
     );
     assert_eq!(
         Seen::list(&host.seen.rescans),
@@ -938,12 +978,12 @@ fn the_host_is_asked_for_what_has_changed() {
     assert_eq!(asks(&host)[4], 0);
     host.deactivate();
     // One that the engine does not take.
-    assert!(state.set_setting(number("graph.operators"), Value::Integer(7)));
+    assert!(state.set_setting(number("tuning.source"), Value::Choice(2)));
     assert!(host.load(state::write(&state).as_bytes(), 4096, usize::MAX));
     assert!(!host.activate(RATE));
     let lines = Seen::list(&host.seen.lines);
     assert!(
-        lines.iter().any(|(_, line)| line.contains("graph.operators")),
+        lines.iter().any(|(_, line)| line.contains("tuning.source")),
         "{lines:?}"
     );
 }

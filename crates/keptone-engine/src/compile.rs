@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -28,8 +28,7 @@ use crate::configuration::Configuration;
 use crate::control::{amplitude_sensitivity, pitch_sensitivity};
 use crate::eg::envelope;
 use crate::feedback::kappa;
-use crate::graph::components;
-use crate::graph::evaluation::Plan;
+use crate::graph::evaluation::{Plan, Planner};
 use crate::level::Side;
 use crate::numbers::{operator, voice as own};
 use crate::peg;
@@ -169,17 +168,6 @@ impl CompiledOperator {
     }
 }
 
-/// A feedback edge of a graph and its κ (MATH §9.1, §9.6).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FeedbackEdge {
-    /// The index of the operator whose output feeds back.
-    pub from: usize,
-    /// The index of the operator that it enters.
-    pub to: usize,
-    /// κ in turns per unit of output.
-    pub kappa: f64,
-}
-
 /// The LFO's parameters (MATH §6).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompiledLfo {
@@ -267,24 +255,29 @@ impl CompiledFunction {
     }
 }
 
-/// What a voice evaluates of an algorithm (MATH §8.2), κ aside: its graph with a feedback
-/// edge at every FB, κ being 0 at FB 0 (§8.1, §9.1), so that FB to or from 0 changes no
-/// component (§8.3).
-fn planned(algorithm: Algorithm) -> Plan {
-    let graph = Graph::of_algorithm(algorithm, true);
-    Plan::new(&graph, &components(&graph), &[])
+/// What a voice evaluates of a graph (MATH §8.2), κ aside, for so many operators and in the room of every
+/// graph of these. An algorithm's has its feedback edge at every FB, κ being 0 at FB 0 (§8.1, §9.1), so
+/// that FB to or from 0 changes no component (§8.3). None where the memory cannot be had.
+fn planned(graph: &Graph, planner: &mut Planner, operators: usize) -> Option<Plan> {
+    let mut plan = Plan::room(operators)?;
+    planner.plan(graph, operators, &mut plan).then_some(plan)
 }
 
 /// A part's compiled patch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledPatch {
-    /// The operators, OP1 first, by their indices in the graph.
+    /// The operators, OP1 first, by their indices in the graph: as many as its configuration has
+    /// (`graph.operators`, MATH §8.4).
     pub operators: Vec<CompiledOperator>,
-    /// What a voice evaluates at each engine sample (MATH §8.2, §9): the algorithm's
-    /// graph, with its feedback edge at every FB (§8.1).
+    /// What a voice evaluates at each instant (MATH §8.2, §9): the graph that the patch plays,
+    /// an algorithm's with its feedback edge at every FB (§8.1).
     pub plan: Plan,
     /// Its FB, whose κ the plan has (MATH §9.1).
     pub feedback: f64,
+    /// The factors of its graph's edges (MATH §8.4), of which the plan has those of the edges that
+    /// there are: for each ordered pair of its operators, N times the index of the one that the edge
+    /// leaves and that of the one that it enters.
+    pub factors: Vec<f64>,
     /// The pitch envelope's rates and levels (MATH §5).
     pub pitch_envelope: peg::Parameters,
     /// The LFO's parameters (MATH §6).
@@ -310,16 +303,17 @@ impl CompiledPatch {
     /// written, whatever `part.function_source` says (MATH §13.5).
     #[must_use]
     pub fn new(patch: &Patch, function: &Function, configuration: &Configuration) -> Self {
-        let mut plan = Plan::room(configuration.operators).unwrap_or_else(Plan::empty);
-        let own = planned(patch.voice.algorithm);
-        if !plan.copy_from(&own) {
-            plan = own;
-        }
-        Self::compiled(patch, function, configuration, (Vec::new(), plan))
+        let operators = configuration.operators;
+        let mut planner = Planner::room(operators);
+        let plan = planner
+            .as_mut()
+            .and_then(|planner| planned(&patch.graph(), planner, operators));
+        let plan = plan.unwrap_or_else(Plan::empty);
+        Self::compiled(patch, function, configuration, (Vec::new(), Vec::new(), plan))
     }
 
-    /// One of no operators, in the room of some, that a voice fills.
-    pub(crate) const fn empty(operators: Vec<CompiledOperator>) -> Self {
+    /// One of no operators, in the room of some and of their edges' factors, that a voice fills.
+    pub(crate) const fn empty(operators: Vec<CompiledOperator>, factors: Vec<f64>) -> Self {
         let none = CompiledController {
             range: 0.0,
             pitch: false,
@@ -330,6 +324,7 @@ impl CompiledPatch {
             operators,
             plan: Plan::empty(),
             feedback: 0.0,
+            factors,
             pitch_envelope: peg::Parameters {
                 rates: [0.0; 4],
                 levels: [0.0; 4],
@@ -364,10 +359,13 @@ impl CompiledPatch {
     pub(crate) fn copied(&self, configuration: &Configuration) -> Option<Self> {
         let mut operators = room::empty(configuration.operators)?;
         operators.extend_from_slice(&self.operators);
+        let mut factors = room::empty(configuration.operators.checked_mul(configuration.operators)?)?;
+        factors.extend_from_slice(&self.factors);
         let mut plan = Plan::room(configuration.operators)?;
         plan.copy_from(&self.plan).then_some(Self {
             operators,
             plan,
+            factors,
             ..*self
         })
     }
@@ -376,19 +374,13 @@ impl CompiledPatch {
     /// false, and as it was, where that does not hold the other, as the room of every
     /// patch of a configuration holds every other of it.
     pub(crate) fn copy_from(&mut self, other: &Self) -> bool {
-        if self.operators.capacity() < other.operators.len() || !self.plan.copy_from(&other.plan) {
-            return false;
+        let has_room = self.operators.capacity() >= other.operators.len()
+            && self.factors.capacity() >= other.factors.len()
+            && self.plan.copy_from(&other.plan);
+        if has_room {
+            self.copy_but_its_plan(other);
         }
-        let mut operators = core::mem::take(&mut self.operators);
-        operators.clear();
-        operators.extend_from_slice(&other.operators);
-        let plan = core::mem::replace(&mut self.plan, Plan::empty());
-        *self = Self {
-            operators,
-            plan,
-            ..*other
-        };
-        true
+        has_room
     }
 
     /// Copies another patch but for its plan into its own room, neither allocating nor freeing
@@ -398,35 +390,41 @@ impl CompiledPatch {
         operators.clear();
         let room = operators.capacity().min(other.operators.len());
         operators.extend_from_slice(&other.operators[..room]);
+        let mut factors = core::mem::take(&mut self.factors);
+        factors.clear();
+        let room = factors.capacity().min(other.factors.len());
+        factors.extend_from_slice(&other.factors[..room]);
         let plan = core::mem::replace(&mut self.plan, Plan::empty());
         *self = Self {
             operators,
             plan,
+            factors,
             ..*other
         };
     }
 
-    /// A patch and its function data compiled about its algorithm's plan, in the room of
-    /// `operators`.
+    /// A patch and its function data compiled about its graph's plan, in the rooms of
+    /// `operators` and of `factors`.
     fn compiled(
         patch: &Patch,
         function: &Function,
         configuration: &Configuration,
-        (mut operators, mut plan): (Vec<CompiledOperator>, Plan),
+        (mut operators, mut factors, mut plan): (Vec<CompiledOperator>, Vec<f64>, Plan),
     ) -> Self {
         let voice: &Voice = &patch.voice;
         operators.clear();
-        operators.extend(
-            voice
-                .operators
-                .iter()
-                .map(|operator| CompiledOperator::new(operator, configuration)),
-        );
+        let own = (0..configuration.operators).map(|k| patch.operator(k));
+        operators.extend(own.map(|operator| CompiledOperator::new(operator, configuration)));
         plan.set_kappa(kappa(voice.feedback.get()));
+        plan.set_factors(|from, to| patch.factors.get(from, to));
+        let count = operators.len();
+        factors.clear();
+        factors.extend((0..count).flat_map(|from| (0..count).map(move |to| patch.factors.get(from, to))));
         Self {
             operators,
             plan,
             feedback: voice.feedback.get(),
+            factors,
             pitch_envelope: peg::Parameters {
                 rates: voice.pitch_envelope.rates.map(keptone_model::voice::Value::get),
                 levels: voice.pitch_envelope.levels.map(keptone_model::voice::Value::get),
@@ -579,13 +577,16 @@ impl CompiledPart {
 
 /// What compiles a part where a change arrives, on the audio thread (docs/DESIGN.md §5,
 /// §6.1): the plans of the 32 algorithms in a configuration, made as the engine is
-/// prepared, so that compiling a part computes its numbers and copies a plan, whatever
-/// has changed, and neither allocates nor frees.
+/// prepared, and room for making that of a graph that a user has drawn, so that compiling
+/// a part computes its numbers and copies a plan or makes one, whatever has changed, and
+/// neither allocates nor frees.
 #[derive(Debug, Clone)]
 pub struct Compiler {
     configuration: Configuration,
     /// Each algorithm's plan, by its step.
     plans: Vec<Plan>,
+    /// Room for the making of others, none where the memory could not be had.
+    planner: Option<Planner>,
 }
 
 impl Compiler {
@@ -594,8 +595,18 @@ impl Compiler {
     pub fn new(configuration: &Configuration) -> Self {
         Self {
             configuration: *configuration,
-            plans: (0..).map_while(Algorithm::from_step).map(planned).collect(),
+            plans: Self::algorithms(configuration.operators).unwrap_or_default(),
+            planner: Planner::room(configuration.operators),
         }
+    }
+
+    /// The plans of the algorithms in a configuration of so many operators, none where the memory cannot be had.
+    fn algorithms(operators: usize) -> Option<Vec<Plan>> {
+        let mut planner = Planner::room(operators)?;
+        let every = (0..).map_while(Algorithm::from_step);
+        every
+            .map(|algorithm| planned(&Graph::of_algorithm(algorithm, true), &mut planner, operators))
+            .collect()
     }
 
     /// A part compiled as [`CompiledPart::new`] compiles it, into the room of one compiled
@@ -603,17 +614,26 @@ impl Compiler {
     /// room for the part's plan or its operators, as every part that
     /// [`CompiledPart::new`] gave has.
     #[must_use]
-    pub fn compile(&self, part: &Part, into: &mut CompiledPart) -> bool {
-        let voice = &part.patch.voice;
+    pub fn compile(&mut self, part: &Part, into: &mut CompiledPart) -> bool {
+        let (voice, user) = (&part.patch.voice, &part.patch.user_graph);
         let room = &mut into.patch;
-        let Some(plan) = self.plans.get(usize::from(voice.algorithm.step())) else {
+        let count = self.configuration.operators;
+        if room.operators.capacity() < count || room.factors.capacity() < count * count {
             return false;
+        }
+        let is_planned = if user.is_played() {
+            let planner = self.planner.as_mut();
+            planner.is_some_and(|planner| planner.plan(user.graph(), count, &mut room.plan))
+        } else {
+            let plan = self.plans.get(usize::from(voice.algorithm.step()));
+            plan.is_some_and(|plan| room.plan.copy_from(plan))
         };
-        if room.operators.capacity() < voice.operators.len() || !room.plan.copy_from(plan) {
+        if !is_planned {
             return false;
         }
         let rooms = (
             core::mem::take(&mut room.operators),
+            core::mem::take(&mut room.factors),
             core::mem::replace(&mut room.plan, Plan::empty()),
         );
         let patch = CompiledPatch::compiled(&part.patch, &part.function, &self.configuration, rooms);
@@ -624,6 +644,7 @@ impl Compiler {
 
 #[cfg(test)]
 mod tests {
+    use keptone_model::graph::{Edge, Graph, Kind};
     use keptone_model::part::Part;
     use keptone_model::settings::Settings;
     use keptone_model::voice::Algorithm;
@@ -638,14 +659,16 @@ mod tests {
     #[test]
     fn compiling_a_part_takes_no_memory() {
         let configuration = Configuration::new(&Settings::new(), 48_000.0).expect("a configuration");
-        let compiler = Compiler::new(&configuration);
+        let mut compiler = Compiler::new(&configuration);
         let mut part = Part::initial(true);
         // The algorithm of the fewest modulators.
         part.patch.voice.algorithm = Algorithm::new(32).expect("32");
+        assert!(part.patch.factors.set((1, 0), 0.25));
         let mut into = CompiledPart::new(&part, &configuration);
         let places = |patch: &CompiledPatch| {
-            let operators = &patch.operators;
-            (patch.plan.places(), operators.as_ptr().addr(), operators.capacity())
+            let (operators, factors) = (&patch.operators, &patch.factors);
+            let of = [operators.as_ptr().addr(), factors.as_ptr().addr()];
+            (patch.plan.places(), of, [operators.capacity(), factors.capacity()])
         };
         let mut copy = into.patch.copied(&configuration).expect("memory");
         assert_eq!(copy, into.patch);
@@ -653,17 +676,38 @@ mod tests {
         for algorithm in (0..).map_while(Algorithm::from_step) {
             part.patch.voice.algorithm = algorithm;
             part.patch.voice.oscillator_sync ^= true;
+            assert!(part.patch.factors.set((5, 4), f64::from(algorithm.number()) / 32.0));
             assert!(compiler.compile(&part, &mut into), "{algorithm:?}");
             assert!(copy.copy_from(&into.patch), "{algorithm:?}");
             assert_eq!(copy, into.patch, "{algorithm:?}");
             assert_eq!([&into.patch, &copy].map(places), before, "{algorithm:?}");
         }
-        // One without room stays as it was.
-        let mut bare = CompiledPatch {
-            operators: Vec::new(),
-            plan: Plan::empty(),
-            ..into.patch
-        };
-        assert!(!bare.copy_from(&copy) && bare.operators.is_empty() && bare.plan == Plan::empty());
+        // A graph that a user has drawn, which has as many edges as there can be.
+        let pairs = (0..6).flat_map(|from| (0..6).map(move |to| (from, to)));
+        let edges = pairs.map(|(from, to)| {
+            let kind = if from > to { Kind::Modulation } else { Kind::Feedback };
+            Edge { from, to, kind }
+        });
+        let graph = Graph::new(6, edges, 0..6).expect("a graph");
+        assert!(part.patch.user_graph.draw(&graph));
+        part.patch.play_user_graph();
+        assert!(compiler.compile(&part, &mut into) && copy.copy_from(&into.patch));
+        assert_eq!((&into, &copy), (&CompiledPart::new(&part, &configuration), &into.patch));
+        assert_eq!(into.patch.plan.edges().count(), 36);
+        assert_eq!([&into.patch, &copy].map(places), before);
+        // One without room for one of them stays as it was.
+        for lacks in 0..3 {
+            let room = into.patch.copied(&configuration).expect("memory");
+            let mut bare = CompiledPatch {
+                operators: if lacks == 0 { Vec::new() } else { room.operators },
+                factors: if lacks == 1 { Vec::new() } else { room.factors },
+                plan: if lacks == 2 { Plan::empty() } else { room.plan },
+                key_sync: !copy.key_sync,
+                ..into.patch
+            };
+            let before = bare.clone();
+            assert!(!bare.copy_from(&copy), "{lacks}");
+            assert_eq!(bare, before, "{lacks}");
+        }
     }
 }

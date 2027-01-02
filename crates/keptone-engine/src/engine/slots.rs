@@ -65,6 +65,13 @@ impl Slots {
         self.awake.len()
     }
 
+    /// The slots that are awake, in their order, with their indices.
+    pub(super) fn awakes(&self) -> impl Iterator<Item = (usize, &Slot)> {
+        self.awake
+            .iter()
+            .filter_map(|&index| Some((index, self.items.get(index)?)))
+    }
+
     /// Each slot that is awake, in their order, with its index.
     pub(super) fn each(&mut self, mut visit: impl FnMut(usize, &mut Slot)) {
         for &index in &self.awake {

@@ -15,6 +15,7 @@
 //! with the reason it is sound.
 //!
 //! - [`abi`]: the declarations;
+//! - [`editor`]: what an editor has of an instance;
 //! - [`factory`]: what the system calls to have an instance made, of the component whose codes are
 //!   [`KIND`], [`SUBTYPE`] and [`MANUFACTURER`];
 //! - [`foundation`]: the objects that an instance and its host give each other;
@@ -23,8 +24,9 @@
 //!   queue by which a host's word goes to the next render, and that render, which are the crate's own.
 //!
 //! What a host says is put to `keptone-host`, which knows no format, and what that says to a host is
-//! said in an Audio Unit's terms. But for the declarations' test and the system's two libraries the
-//! crate is the same on every system, on each of which it is tested.
+//! said in an Audio Unit's terms. But for the declarations' test, the system's two libraries and the
+//! editor, which only macOS has a host for, the crate is the same on every system, on each of which it
+//! is tested.
 //!
 //! The functions that may be called on the thread that renders are marked as such for LLVM's sanitizer
 //! of real-time contexts, by an attribute of rustc's that is unstable, which the build for it alone has
@@ -34,6 +36,7 @@
 pub mod abi;
 mod calls;
 mod cells;
+pub mod editor;
 mod entry;
 pub mod foundation;
 mod instance;
@@ -42,6 +45,11 @@ mod properties;
 mod render;
 pub mod told;
 mod unit;
+#[cfg(target_os = "macos")]
+mod view;
+#[cfg(not(target_os = "macos"))]
+#[path = "view/plain.rs"]
+mod view;
 mod words;
 
 pub use entry::{KIND, MANUFACTURER, SUBTYPE, factory};

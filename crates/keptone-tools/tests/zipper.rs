@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -122,8 +122,8 @@ fn what_cannot_be_measured_is_refused() {
     assert_eq!(of(&settings(0.0), 0.0016), Some(Error::Apart));
     assert_eq!(of(&settings(0.000_625), 0.00125), Some(Error::Apart));
     let mut refused = settings(0.0);
-    let number = settings::number_of("graph.operators").expect("a setting");
-    assert!(refused.set(number, Value::Integer(7)));
+    let number = settings::number_of("tuning.source").expect("a setting");
+    assert!(refused.set(number, Value::Choice(2)));
     assert!(matches!(of(&refused, 0.001), Some(Error::Refused(_))));
     let mut mute = settings(0.0);
     let number = settings::number_of("output.gain").expect("a setting");

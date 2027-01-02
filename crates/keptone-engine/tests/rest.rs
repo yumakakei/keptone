@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -144,7 +144,12 @@ impl Scaled {
     fn new(seed: u64, samples: u64) -> Self {
         let mut random = Random(seed);
         let settings = scales::settings(&mut random);
-        let parts: Vec<Part> = (0..3).map(|_| scales::part(&mut random)).collect();
+        let mut parts: Vec<Part> = (0..3).map(|_| scales::part(&mut random)).collect();
+        // The edges of every other have factors of their own.
+        let mut own = Random(!seed);
+        for part in parts.iter_mut().filter(|_| seed.is_multiple_of(2)) {
+            scales::factors(part, &mut own);
+        }
         let engine = Engine::new(&settings, RATE, &parts[..1]).expect("an engine");
         let patches = parts[1..]
             .iter()

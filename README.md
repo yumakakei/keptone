@@ -60,8 +60,8 @@ Milestones M0 to M6b of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are don
 | `keptone-kernels` | Vector forms of the inner loops, in assembly, per architecture and level | M7 |
 | `keptone-sys` | The operating systems' functions, declared by hand | as needed |
 | `keptone-platform` | The editor's window on Win32, AppKit, X11 and Wayland | M8a |
-| `keptone-render` | The editor's scene, and its renderers: CPU (the reference), Direct3D 11, Metal, Vulkan | M8a |
-| `keptone-ui` | The editor | M8b |
+| `keptone-render` | The editor's scene, and its renderers: CPU (the reference), Direct3D 12, Metal, Vulkan | M8a |
+| `keptone-ui` | The editor | M8a–M8e |
 
 ## The specification
 
@@ -75,7 +75,7 @@ Milestones M0 to M6b of the plan ([docs/DESIGN.md](docs/DESIGN.md) §16) are don
 
 ## Building and testing
 
-The latest stable Rust, and Clang and LLD: Clang drives the link and LLD links on every system (`.cargo/config.toml`). The CI takes LLVM 23, at the releases that `ci/setup.sh` pins. The builds for x86-64 are for x86-64-v3 (AVX2, FMA, BMI2), and wherever they compile code for AVX-512, it takes vectors of 512 bits. The builds for macOS are for Apple silicon and macOS 27 and later.
+The latest stable Rust, and Clang and LLD: Clang drives the link and LLD links on every system (`.cargo/config.toml`). On Linux and Windows the build compiles the editor's shaders with `dxc`, the DirectX Shader Compiler, the one on PATH or that `KEPTONE_DXC` names. The CI takes LLVM 23 and `dxc`, at the releases that `ci/setup.sh` pins. The builds for x86-64 are for x86-64-v3 (AVX2, FMA, BMI2), and wherever they compile code for AVX-512, it takes vectors of 512 bits. The builds for macOS are for Apple silicon and macOS 27 and later.
 
 ```bash
 cargo build --release --locked

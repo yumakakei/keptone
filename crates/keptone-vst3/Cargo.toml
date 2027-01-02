@@ -21,7 +21,17 @@ keptone-engine = { path = "../keptone-engine" }
 keptone-host = { path = "../keptone-host" }
 keptone-math = { path = "../keptone-math" }
 keptone-model = { path = "../keptone-model" }
+keptone-platform = { path = "../keptone-platform" }
 keptone-rt = { path = "../keptone-rt" }
+keptone-ui = { path = "../keptone-ui" }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+keptone-sys = { path = "../keptone-sys" }
+
+# A program of its own, whose function runs on the main thread, the only one on which macOS has windows.
+[[test]]
+name = "in_a_view"
+harness = false
 
 [lints]
 workspace = true

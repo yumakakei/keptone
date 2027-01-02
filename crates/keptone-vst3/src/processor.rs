@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -140,7 +140,7 @@ impl Instance {
         if said.missed {
             self.missed.store(true, Ordering::Release);
         }
-        if attend || said.missed {
+        if attend || said.missed || self.patience.pass(samples) {
             self.waits.store(true, Ordering::Release);
         }
         // The host tells the controller of it on the main thread. It is asked with every block until

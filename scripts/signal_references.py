@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cache
 from pathlib import Path
+from typing import NamedTuple
 
 import mpmath
 import numpy as np
@@ -62,9 +63,10 @@ SEED = 0x7369676E616C
 RATES = (44100, 48000, 96000)
 HIGH_RATES = (384000, 768000)
 CHECKS = 20
+# How many operators a voice has, and the setting that says how many are played.
 OPERATORS = 6
+PLAYED = "graph.operators"
 NODES = 32
-VARIANTS = 1 + 2 * OPERATORS
 MOVED = 2.0**-40
 ROUNDINGS = 8 * 16 * 2.0**-53
 SLIP = 2.0**-24
@@ -86,15 +88,16 @@ LIMIT = Fraction(255, 256)
 # The head of the file written, which names its copyright holder and license as
 # every file of the repository does.
 HEADER = """\
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/signal_references.py; do not edit.
 # Every number but a sample or a choice is the binary64 bits in hexadecimal:
 #   scenario name rate samples: a part of VOICE INIT, but for
-#   setting name choice, or setting name =number: a setting,
+#   setting name choice or count, or setting name =number: a setting,
 #   with name number: a parameter of the part,
-#   patch: the part again, but for the lines "with" that follow, which an event brings in,
+#   graph modulations / feedback edges / carriers: a graph of the part's own in its algorithm's place,
+#   patch: the part again, but for the lines that follow, which an event brings in,
 #   event sample kind numbers: its input,
 #   output sample value bound: the output that stands for an instant, a latency after it, as the
 #     binary64 nearest to its exact value, and the bound of keptone-engine's error
@@ -422,8 +425,15 @@ CONTROLLERS = {
 }
 
 
-def initial() -> dict[str, float]:
-    """The parameters that the laws here take, as VOICE INIT and Keptone's own function data have them."""
+def edge(giver: int, taker: int) -> str:
+    """The parameter that holds the factor of the edge between two operators (MATH §8.2)."""
+    return f"graph.op{giver + 1}.to.op{taker + 1}"
+
+
+@cache
+def initial(operators: int) -> dict[str, float]:
+    """The parameters that the laws here take, as VOICE INIT and Keptone's own function data have them, of so many
+    operators, those after the sixth as the second; and how many of them are played."""
     part = {f"voice.pitch_eg.rate.{i}": 99.0 for i in (1, 2, 3, 4)}
     part |= {f"voice.pitch_eg.level.{i}": 50.0 for i in (1, 2, 3, 4)}
     part |= {"voice.algorithm": 1.0, "voice.feedback": 0.0, "voice.pitch_sensitivity": 3.0, "voice.transpose": 24.0}
@@ -436,18 +446,20 @@ def initial() -> dict[str, float]:
         part |= {f"{name}.assign.eg_bias": 0.0}
     part |= {"function.modulation_wheel.range": 99.0, "function.modulation_wheel.assign.pitch": 1.0}
     zeros = ("break_point", "left_depth", "right_depth", "left_curve", "right_curve", "rate_scaling", "mode", "fine")
-    for k in range(1, OPERATORS + 1):
+    count = max(operators, OPERATORS)
+    for k in range(1, count + 1):
         name = f"voice.op{k}"
         part |= {f"{name}.eg.rate.{i}": 99.0 for i in (1, 2, 3, 4)}
         part |= {f"{name}.eg.level.{i}": 99.0 if i < 4 else 0.0 for i in (1, 2, 3, 4)}
         part |= {f"{name}.{zero}": 0.0 for zero in (*zeros, "amplitude_sensitivity", "velocity_sensitivity")}
         part |= {f"{name}.output_level": 99.0 if k == 1 else 0.0, f"{name}.coarse": 1.0, f"{name}.detune": 7.0}
         part |= {f"{name}.on": 1.0}
-    return part
+        part |= {edge(k - 1, taker): 1.0 for taker in range(count)}
+    return part | {PLAYED: operators}
 
 
-INIT = initial()
 SETTINGS: dict[str, float] = {
+    PLAYED: OPERATORS,
     "eg.rate_law": 0,
     "eg.attack_jump": 1,
     "param.level_glide_s": 0.002,
@@ -459,7 +471,7 @@ SETTINGS: dict[str, float] = {
     "output.carrier_normalization": 0,
     "output.kernel_s": 0.005,
 }
-CHOICES = {"eg.rate_law", "lfo.scope", "scaling.key", "scaling.rate_key", "output.carrier_normalization"}
+CHOICES = {"eg.rate_law", "lfo.scope", "scaling.key", "scaling.rate_key", "output.carrier_normalization", PLAYED}
 SWITCHES = {"eg.attack_jump"}
 
 type Event = tuple[int, str, tuple[float, ...]]
@@ -486,12 +498,19 @@ class Scenario:
                 yield f"setting {name} {'on' if value else 'off'}"
             else:
                 yield f"setting {name} {int(value)}" if name in CHOICES else f"setting {name} ={to_bits(value):016x}"
-        for name, value in self.part.items():
-            yield f"with {name} {to_bits(float(value)):016x}"
+
+        def own(part: dict) -> Iterator[str]:
+            for name, value in part.items():
+                if name == GRAPH:
+                    words = [" ".join(f"{a + 1}>{b + 1}" for a, b in pairs) for pairs in value[:2]]
+                    yield f"{GRAPH} {words[0]} / {words[1]} / {' '.join(str(k + 1) for k in value[2])}"
+                else:
+                    yield f"with {name} {to_bits(float(value)):016x}"
+
+        yield from own(self.part)
         for patch in self.patches:
             yield "patch"
-            for name, value in patch.items():
-                yield f"with {name} {to_bits(float(value)):016x}"
+            yield from own(patch)
         for sample, kind, numbers in self.events:
             yield " ".join([f"event {sample} {kind}", *(f"{to_bits(float(x)):016x}" for x in numbers)])
 
@@ -1082,22 +1101,113 @@ class Swing:
         return found
 
 
-class Graph:
-    """An algorithm (MATH §8): what modulates each operator, the loop that its feedback edge closes and its
-    carriers."""
+# A graph of a part's own in the place of an algorithm's: its modulations, its feedback edges and its carriers.
+GRAPH = "graph"
+type Pair = tuple[int, int]
 
-    def __init__(self, algorithm: int) -> None:
-        """An algorithm's, from 1 on."""
-        modulations, (self.leaves, self.enters), self.carriers = read_algorithms()[algorithm - 1]
-        self.modulators = [[a for a, b in modulations if b == k] for k in range(OPERATORS)]
-        # From the operator that the feedback enters down to the one that it leaves.
-        self.loop = list(range(self.enters, self.leaves - 1, -1))
+
+def loop_gain(sizes: Array) -> Real | None:
+    """The loop gain B of how much outputs that are fed back grow with one another (MATH §9.6), none where the largest
+    eigenvalue of that is not below 1: by elimination, whose pivots are all above 0 where it is."""
+    less = np.eye(len(sizes), dtype=Real) - np.abs(sizes)
+    left = Real(1)
+    for pivot in range(len(less)):
+        over = less[pivot, pivot]
+        if not over > 0:
+            return None
+        left *= over
+        less[pivot + 1 :] -= np.outer(less[pivot + 1 :, pivot] / over, less[pivot])
+    return 1 - left
+
+
+@dataclass(frozen=True)
+class Round:
+    """Operators that hear one another round loops (MATH §9.6): in an order in which each comes after those that it
+    hears but along feedback edges, with the feedback edges by which the loops close and the operators that these
+    leave."""
+
+    order: tuple[int, ...]
+    closing: tuple[Pair, ...]
+    sources: tuple[int, ...]
+
+
+class Graph:
+    """What a part's operators make of one another (MATH §8): what modulates each, which of them lie on loops and which
+    are carriers, among those that are played (§8.4)."""
+
+    def __init__(self, part: dict) -> None:
+        """Its algorithm's, or its own."""
+        if GRAPH in part:
+            modulations, fed, carriers = part[GRAPH]
+        else:
+            modulations, closing, carriers = read_algorithms()[int(part["voice.algorithm"]) - 1]
+            fed = [closing]
+        count = int(part.get(PLAYED, OPERATORS))
+        modulations, self.fed = ([pair for pair in pairs if max(pair) < count] for pairs in (modulations, fed))
+        self.carriers = [k for k in carriers if k < count]
+        self.edges = [*modulations, *self.fed]
+        reach = np.zeros((count, count), dtype=bool)
+        for a, b in self.edges:
+            reach[a, b] = True
+        for k in range(count):
+            reach |= np.outer(reach[:, k], reach[k])
+        self.closing = {(a, b) for a, b in self.fed if reach[b, a] or a == b}
+        self.modulators = [[a for a, b in self.edges if b == k and (a, b) not in self.closing] for k in range(count)]
+        # From the highest operator down, each after those that it hears: a round where its first one comes.
+        placed: list[int] = []
+        while len(placed) < count:
+            waits = (k for k in range(count) if k not in placed)
+            placed.append(max(k for k in waits if all(j in placed for j in self.modulators[k])))
+        self.order: list[int | Round] = []
+        for k in placed:
+            among = tuple(j for j in placed if j == k or (reach[j, k] and reach[k, j]))
+            closing = tuple(sorted(pair for pair in self.closing if pair[0] in among and pair[1] in among))
+            if not closing:
+                self.order.append(k)
+            elif all(not (isinstance(item, Round) and k in item.order) for item in self.order):
+                self.order.append(Round(among, closing, tuple(sorted({a for a, _ in closing}))))
+
+    def rounds(self) -> list[Round]:
+        """Those that lie on loops."""
+        return [item for item in self.order if isinstance(item, Round)]
+
+    def along(self, round_: Round) -> list[int] | None:
+        """The operators of a round that one feedback edge closes and through which one way leads, from the one that the
+        edge enters to the one that it leaves; none of another."""
+        if len(round_.closing) != 1:
+            return None
+        ((leaves, enters),) = round_.closing
+        inside = [[j for j in self.modulators[k] if j in round_.order] for k in round_.order]
+        ways = round_.order[0] == enters and round_.order[-1] == leaves
+        one = all(before == [round_.order[n]] for n, before in enumerate(inside[1:]))
+        return list(round_.order) if ways and one else None
+
+    def grown(self, round_: Round, gains: Array, factors: dict[Pair, Array]) -> Array:
+        """How much the outputs of a round that are fed back grow with one another in radians at the most at each place,
+        a row for each and a column for each (MATH §9.6): each edge by its size, or with its sign where one way alone
+        leads round."""
+        size = np.abs if self.along(round_) is None else lambda of: of
+        count, places = len(round_.sources), gains.shape[1:]
+        sizes = np.zeros((count, count, *places), dtype=Real)
+        for column, source in enumerate(round_.sources):
+            grown: dict[int, Array] = {}
+            for k in round_.order:
+                entered = np.zeros(places, dtype=Real)
+                if (source, k) in round_.closing:
+                    entered = entered + size(factors[source, k])
+                for j in self.modulators[k]:
+                    if j in round_.order:
+                        entered = entered + size(factors[j, k]) * grown[j]
+                grown[k] = TAU * size(gains[k]) * entered
+            for row, other in enumerate(round_.sources):
+                sizes[row, column] = grown[other]
+        return sizes
 
 
 @dataclass
 class Step:
-    """What a step gives: its nodes, each variant's output there, and at its end the phases, what the loop feeds back
-    late and the envelopes' progresses; and how large its carriers' gains are."""
+    """What a step gives: its nodes, each variant's output there, and at its end the phases, what is fed back late of
+    each operator and the envelopes' progresses; and how large its carriers' gains are."""
 
     times: Array
     outputs: Array
@@ -1105,6 +1215,83 @@ class Step:
     lagged: Array
     progress: list[Real]
     largest: float
+
+
+class Work(NamedTuple):
+    """What a step works out at its nodes: each variant's phases of the operators but for what they hear, their gains
+    and their outputs as far as they are known, what each edge of the graph carries, and half of the step's length."""
+
+    own: Array
+    gains: Array
+    outputs: Array
+    factors: dict[Pair, Array]
+    half: Real
+
+
+class Several:
+    """Operators on loops that several ways close at a step's nodes, where a share of what is fed back lags: the search
+    for the outputs that are fed back (MATH §9.6)."""
+
+    def __init__(self, graph: Graph, round_: Round, late: Array, work: Work) -> None:
+        """Of a round of a graph, by the share that lags at each node."""
+        self.graph, self.round, self.late, self.work = graph, round_, late, work
+        self.count = len(round_.sources)
+        # How large they are at the most, by which the search ends.
+        self.size = np.maximum(max(np.abs(work.gains[:, k]).max() for k in round_.sources), NOTHING)
+
+    def through(self, heard: Array) -> tuple[Array, Array]:
+        """What they give where so much is heard of them, and how much that grows with it: as many rows of as many
+        columns at each node."""
+        own, gains, outputs, factors, _ = self.work
+        modulators, sources = self.graph.modulators, self.round.sources
+        slopes: dict[int, Array] = {}
+        for k in self.round.order:
+            turns = own[:, k] + sum(factors[j, k] * outputs[:, j] for j in modulators[k])
+            entered = sum((factors[j, k] * slopes[j] for j in modulators[k] if j in slopes), np.zeros_like(heard))
+            for n, source in enumerate(sources):
+                if (source, k) in self.round.closing:
+                    turns = turns + factors[source, k] * heard[:, n]
+                    entered[:, n] += factors[source, k]
+            turns = TAU * (turns - np.rint(turns))
+            outputs[:, k] = gains[:, k] * np.sin(turns)
+            slopes[k] = (TAU * gains[:, k] * np.cos(turns))[:, None] * entered
+        return (
+            np.stack([outputs[:, k] for k in sources], axis=1),
+            np.stack([slopes[k] for k in sources], axis=1),
+        )
+
+    def over(self, rows: Array, given: Array) -> Array:
+        """The x of (1 - (1 - late) A)x = b at each node, A given row by row: to binary64, which a step of a search asks
+        for."""
+        at_once = (np.moveaxis(rows, 3, 1) * (1 - self.late)[None, :, None, None]).astype(float)
+        matrix = np.eye(self.count) - at_once
+        return np.moveaxis(np.linalg.solve(matrix, np.moveaxis(given, -1, 1).astype(float)), 1, -1)
+
+    def solve(self, back: Array, there: Array) -> tuple[Array, Array] | None:
+        """What they give where so much of them is fed back late, and how much that grows with what is heard: by
+        Newton's steps at every node, each halved where it does not come nearer."""
+        late = self.late
+        value, slopes = self.through((1 - late) * there + late * back)
+        left = np.abs(there - value).max(axis=1)
+        for _ in range(200):
+            if (left <= 4e-18 * self.size).all():
+                return there, slopes
+            step = self.over(slopes, (value - there)[:, :, None, :])[:, :, 0, :]
+            share = np.ones_like(left)
+            for _ in range(60):
+                tried = there + share[:, None] * step
+                value, slopes = self.through((1 - late) * tried + late * back)
+                now = np.abs(tried - value).max(axis=1)
+                worse = (now >= left) & (left > 4e-18 * self.size)
+                if not worse.any():
+                    break
+                share = np.where(worse, share / 2, share)
+            else:
+                return (there, slopes) if (left <= 1e-16 * self.size).all() else None
+            if now.max() > left.max() / 2 and now.max() <= 1e-16 * self.size:
+                return tried, slopes
+            there, left = tried, now
+        return None
 
 
 class Voice:
@@ -1134,8 +1321,8 @@ class Voice:
         if model.foot and glides and model.previous not in (None, self.began):
             self.glide = (self.now, real(model.previous - self.began) / 12)
         self.turns = np.zeros_like(model.pitched)
-        self.lagged = np.zeros(len(model.pitched), dtype=Real)
-        self.ramps: list[tuple[Real, Real] | None] = [None] * OPERATORS
+        self.lagged = np.zeros_like(model.pitched)
+        self.ramps: list[tuple[Real, Real] | None] = [None] * model.count
         self.switches = [Way(float(op.on)) for op in self.operators]
         self.fading, self.released = None, False
         self.pitch.pass_to(self.now)
@@ -1146,7 +1333,7 @@ class Voice:
             Envelope(
                 Operator(there, k), self.offset(k), jump, model.slip, lambda stage, k=k: self.target_rests(k, stage)
             )
-            for k in range(OPERATORS)
+            for k in range(model.count)
         ]
         for envelope, op in zip(self.envelopes, self.operators, strict=True):
             envelope.operator = op
@@ -1156,8 +1343,13 @@ class Voice:
 
     def take(self, part: dict[str, float]) -> None:
         """A patch's laws."""
-        self.part, self.graph = part, Graph(int(part["voice.algorithm"]))
-        self.operators = [Operator(part, k) for k in range(OPERATORS)]
+        before, self.part, self.graph = self.__dict__.get("graph"), part, Graph(part)
+        # Loops that were not there start anew (MATH §8.3).
+        kept = [round_.sources for round_ in self.graph.rounds() if before is not None and round_ in before.rounds()]
+        for k in set(range(self.model.count)).difference(*kept):
+            if before is not None:
+                self.lagged[:, k] = 0
+        self.operators = [Operator(part, k) for k in range(self.model.count)]
         self.transposed = self.key + Fraction(part["voice.transpose"]) - 24 + Fraction(part["part.note_shift"])
 
     def number(self, name: str, times: Array, middle: Real) -> Array:
@@ -1406,7 +1598,8 @@ class Voice:
             rows.append(np.floor(rated))
         if self.model.law == 0 and (rated is not None or self.lines):
             # One that rests at a whole quarter lies there but for its last places.
-            rows.extend(np.floor(self.rate(k, times, middle) / 4 + Real("1e-15")) for k in range(OPERATORS))
+            rates = (self.rate(k, times, middle) for k in range(self.model.count))
+            rows.extend(np.floor(rate / 4 + Real("1e-15")) for rate in rates)
         for chase in [*self.chases.values(), *([] if self.bends is None else [self.bends])]:
             rows.extend(chase.cells(times))
         if self.glide is not None and self.timed():
@@ -1416,7 +1609,7 @@ class Voice:
         if self.lines or self.model.settings["scaling.key"] == 2:
             keys = self.scaled(times, middle)
             rows.append(np.floor(keys))
-            for k in range(OPERATORS):
+            for k in range(self.model.count):
                 level, total, distance = self.levels(k, keys, times, middle)
                 rows.extend([level > 127, level > 1, level > 0, total > 4240, np.floor(distance)])
         return np.stack([row.astype(float) for row in rows])
@@ -1501,8 +1694,9 @@ class Voice:
         if self.glide is not None:
             offset = self.glided(here, self.now)[0]
             self.glide = (self.now, offset) if offset != 0 else None
-        before = [self.offset(k) for k in range(OPERATORS)]
-        laws = [self.laws(k, self.scaled(here, self.now), here, self.now)[0][0] for k in range(OPERATORS)]
+        every = range(self.model.count)
+        before = [self.offset(k) for k in every]
+        laws = [self.laws(k, self.scaled(here, self.now), here, self.now)[0][0] for k in every]
         if whole:
             self.lines = {name: way for name, way in self.lines.items() if name == "voice.feedback"}
         for name, value in part.items():
@@ -1582,19 +1776,21 @@ class Voice:
         # A gain so small counts for nothing, and its own last places for less.
         sizes = np.maximum(sizes, np.maximum(shaken(gains), NOTHING))
         own = self.turns[:, :, None] + half * model.pitched[:, :, None] * (speeds @ UNTIL.T)[None]
-        fed = self.fed(gains, times, middle)
-        if fed is not None and not short:
-            edge = self.onset(fed[1])
-            if edge is not None:
-                return start + half * (1 + edge)
-        sounded = self.sound(own, gains, fed, half)
+        factors = self.factors(times, middle)
+        fed = self.fed(gains, factors)
+        edge = None if short else self.turned(factors)
+        edge = self.onset(fed) if edge is None and not short else edge
+        if edge is not None:
+            return start + half * (1 + edge)
+        work = Work(own, model.louder[:, :, None] * gains[None], np.zeros_like(own), factors, half)
+        sounded = self.sound(work, fed)
         if sounded is None:
             return None
         outputs, lagged, more = sounded
         carriers = outputs[:, self.graph.carriers].sum(axis=1)
         tails = [tail(check) for check in checks] + [tail(speeds, shaken(speeds)), tail(gains, sizes)]
         tails.append(tail(lam, np.maximum(shaken(lam), 1)))
-        heard = [tail(outputs[0], sizes)] + [tail(each, sizes[self.graph.leaves]) for each in more]
+        heard = [tail(outputs[0], sizes)] + [tail(each, sizes[k]) for k, each in more]
         # The roundings of an envelope's progress, in octaves of its gain, which no shorter step lowers.
         least = max(TAIL, float(np.finfo(Real).eps * max(last for _, last in progress)) / 64)
         if not short and (max(tails) > least or max(heard) > least * self.sharpness(fed)):
@@ -1678,83 +1874,176 @@ class Voice:
         count = Real(len(self.graph.carriers))
         return loud / [Real(1), count, np.sqrt(count)][int(model.settings["output.carrier_normalization"])]
 
-    def fed(self, gains: Array, times: Array, middle: Real) -> tuple[Array, Array] | None:
-        """kappa and the loop's gain at the nodes (MATH §9.1, §9.6), none where nothing is fed back."""
-        found = between(self.number("voice.feedback", times, middle), kappa_at)
-        if not found.any():
-            return None
-        return found, np.abs(found) * np.prod([TAU * np.abs(gains[k]) for k in self.graph.loop], axis=0)
+    def factors(self, times: Array, middle: Real) -> dict[Pair, Array]:
+        """What each edge of its graph carries at times: its factor (MATH §8.2), and along a feedback edge kappa times
+        that (§9.1)."""
+        kappa = between(self.number("voice.feedback", times, middle), kappa_at)
+        found = {pair: self.number(edge(*pair), times, middle) for pair in self.graph.edges}
+        return found | {pair: kappa * found[pair] for pair in self.graph.fed}
 
-    def sharpness(self, fed: tuple[Array, Array] | None) -> float:
-        """How many times a rounding comes back out of what the loop feeds back at once, 1/(1 - its gain) at the most:
+    def fed(self, gains: Array, factors: dict[Pair, Array]) -> list[tuple[Round, Array] | None]:
+        """Its rounds, each with how much the outputs that are fed back grow with one another at the nodes; none of one
+        that feeds nothing back."""
+        rounds = self.graph.rounds()
+        feeds = [any(factors[pair].any() for pair in round_.closing) for round_ in rounds]
+        return [
+            (round_, self.graph.grown(round_, gains, factors)) if fed else None
+            for round_, fed in zip(rounds, feeds, strict=True)
+        ]
+
+    def cell(self, sizes: Array) -> tuple[int, Real]:
+        """Of how much outputs that are fed back grow with one another: whether nothing lags, a share does or all of it,
+        and the loop gain, 1 from where it is not below that."""
+        gain = loop_gain(sizes)
+        return (2, Real(1)) if gain is None else (int(gain > self.model.onset), gain)
+
+    def shares(self, sizes: Array) -> Array:
+        """The share that lags at the nodes."""
+        gains = np.array([self.cell(sizes[:, :, n])[1] for n in range(NODES)], dtype=Real)
+        return np.clip((gains - self.model.onset) / (1 - self.model.onset), 0, 1)
+
+    def sharpness(self, fed: list[tuple[Round, Array] | None]) -> float:
+        """How many times a rounding comes back out of what the loops feed back at once, 1/(1 - their gain) at the most:
         ten times where all of a gain at the onset does, by which the outputs' last terms never fall below 1e-17."""
-        if fed is None:
-            return 1.0
-        late = np.clip((fed[1] - self.model.onset) / (1 - self.model.onset), 0, 1)
-        return float(1 / (1 - (fed[1] * (1 - late)).max()))
+        most = 1.0
+        for of in fed:
+            if of is not None:
+                _, sizes = of
+                late = self.shares(sizes)
+                left = [1 - self.cell(sizes[:, :, n] * (1 - late[n]))[1] for n in range(NODES)]
+                most = max(most, float(1 / min(left)))
+        return most
 
-    def onset(self, whole: Array) -> Real | None:
-        """The place on a step at which the loop's gain passes the onset of the lag or 1, by its polynomial."""
-        terms = TERMS @ whole
-
-        def cell(x: Real) -> tuple[bool, bool]:
-            p = legendre(x)
-            gain = sum(terms[n] * p[n] for n in range(NODES))
-            return bool(gain > self.model.onset), bool(gain > 1)
-
+    def onset(self, fed: list[tuple[Round, Array] | None]) -> Real | None:
+        """The first place on a step at which a loop gain passes the onset of the lag or 1, by the polynomials of how
+        much the outputs grow with one another; or at which one of these is without its sign, where several of them
+        are."""
         edge = Real(1e-9)
         places = [edge - 1, *X, 1 - edge]
-        cells = [cell(places[0]), *((bool(at > self.model.onset), bool(at > 1)) for at in whole), cell(places[-1])]
-        for k, (one, other) in enumerate(itertools.pairwise(cells)):
-            if one != other:
-                return halved(lambda x, one=one: cell(x) != one, places[k], places[k + 1])
-        return None
+        found = []
+        for of in fed:
+            if of is None:
+                continue
+            _, sizes = of
+            terms = sizes @ TERMS.T
+
+            def cell(x: Real, terms: Array = terms) -> int:
+                p = np.array(legendre(x)[:NODES], dtype=Real)
+                return self.cell(terms @ p)[0]
+
+            at = [self.cell(sizes[:, :, n])[0] for n in range(NODES)]
+            cells = [cell(places[0]), *at, cell(places[-1])]
+            for k, (one, other) in enumerate(itertools.pairwise(cells)):
+                if one != other:
+                    found.append(halved(lambda x, one=one, cell=cell: cell(x) != one, places[k], places[k + 1]))
+                    break
+        return min(found, default=None)
+
+    def turned(self, factors: dict[Pair, Array]) -> Real | None:
+        """The first place on a step at which what an edge carries changes its sign where that has a corner in a loop
+        gain: on a round of more than one way."""
+        found = []
+        for round_ in self.graph.rounds():
+            if self.graph.along(round_) is not None:
+                continue
+            within = [pair for pair in self.graph.edges if pair[0] in round_.order and pair[1] in round_.order]
+            for pair in within:
+                values = factors[pair]
+                if values.min() < 0 < values.max():
+                    terms = TERMS @ values
+
+                    def sign(x: Real, terms: Array = terms) -> bool:
+                        return bool(terms @ np.array(legendre(x)[:NODES], dtype=Real) > 0)
+
+                    first = bool(values[0] > 0)
+                    found.append(halved(lambda x, first=first, sign=sign: sign(x) != first, Real(-1), Real(1)))
+        return min(found, default=None)
 
     def sound(
-        self, own: Array, gains: Array, fed: tuple[Array, Array] | None, half: Real
-    ) -> tuple[Array, Array, list[Array]] | None:
-        """Every operator's output at the nodes (MATH §8.2, §9), and the loop's lagged output at the end; none where
-        that is not found."""
-        graph, model = self.graph, self.model
-        outputs, more = np.zeros_like(own), []
-        lagged = None
-        gains = model.louder[:, :, None] * gains[None]
-        for k in range(OPERATORS - 1, -1, -1):
-            if fed is not None and k in graph.loop:
-                if k == graph.enters:
-                    found = self.closed(own, gains, outputs, fed[0], half)
-                    if found is None:
-                        return None
-                    lagged, more = found
+        self, work: Work, fed: list[tuple[Round, Array] | None]
+    ) -> tuple[Array, Array, list[tuple[int, Array]]] | None:
+        """Every operator's output at the nodes (MATH §8.2, §9), and what is fed back late of each at the end; none
+        where that is not found."""
+        graph, more, lagged = self.graph, [], self.lagged.copy()
+        own, gains, outputs, factors, _ = work
+        rounds = iter(fed)
+        for item in graph.order:
+            of = next(rounds) if isinstance(item, Round) else None
+            if of is None:
+                for k in item.order if isinstance(item, Round) else [item]:
+                    turns = own[:, k] + sum(factors[j, k] * outputs[:, j] for j in graph.modulators[k])
+                    outputs[:, k] = gains[:, k] * np.sin(TAU * (turns - np.rint(turns)))
+                if isinstance(item, Round):
+                    for k in item.sources:
+                        lagged[:, k] = outputs[:, k] @ LAST
                 continue
-            turns = own[:, k] + sum(outputs[:, j] for j in graph.modulators[k])
-            outputs[:, k] = gains[:, k] * np.sin(TAU * (turns - np.rint(turns)))
-        if lagged is None:
-            lagged = outputs[:, graph.leaves] @ LAST
+            round_, sizes = of
+            loop = self.graph.along(round_)
+            found = self.joined(round_, self.shares(sizes), work) if loop is None else self.closed(loop, work)
+            if found is None:
+                return None
+            for k, (ended, checks) in zip(round_.sources, found, strict=True):
+                lagged[:, k] = ended
+                more.extend((k, check) for check in checks)
         return outputs, lagged, more
 
-    def closed(
-        self, own: Array, gains: Array, outputs: Array, given: Array, half: Real
-    ) -> tuple[Array, list[Array]] | None:
-        """The loop's outputs, written to `outputs`: the share that lies above the onset of the lag is fed back late,
-        the rest at once (MATH §9.4, §9.5, §9.6)."""
-        graph, model = self.graph, self.model
+    def joined(self, round_: Round, late: Array, work: Work) -> list[tuple[Array, list[Array]]] | None:
+        """The outputs of operators on loops that several ways close, where such a share of what is fed back lags: what
+        is fed back late of each of its sources at the end, with what is to be told of its course by polynomials (MATH
+        §9.5, §9.6)."""
+        several, count = Several(self.graph, round_, late, work), len(round_.sources)
+        lagged = self.lagged[:, list(round_.sources)]
+        back = np.repeat(lagged[:, :, None], NODES, axis=2)
+        solved = several.solve(back, back.copy())
+        pace, variants = work.half / self.model.lag, len(work.own)
+        for _ in range(60):
+            if solved is None:
+                return None
+            there, slopes = solved
+            if not late.any():
+                return [(there[:, n] @ LAST, [there[:1, n]]) for n in range(count)]
+            residual = lagged[:, :, None] + pace * ((there - back) @ UNTIL.T) - back
+            # How much each output grows with what is fed back late of another, and by it each residual.
+            grown = several.over(slopes, slopes * late[None, None, None, :])
+            rises = grown - np.eye(count)[None, :, :, None]
+            blocks = np.einsum("ab,vijb->viajb", float(pace) * UNTIL.astype(float), rises)
+            matrix = np.eye(count * NODES)[None] - blocks.reshape(variants, count * NODES, count * NODES)
+            move = np.linalg.solve(matrix, residual.astype(float).reshape(variants, count * NODES, 1))
+            back = back + move.reshape(variants, count, NODES)
+            solved, most = several.solve(back, there), float(np.abs(move).max())
+            if solved is not None and most <= 1e-14 * max(float(several.size), 1e-30):
+                there, _ = solved
+                ended = lagged + pace * ((there - back) @ W)
+                return [(ended[:, n], [there[:1, n], back[:1, n]]) for n in range(count)]
+            if most > 8:
+                return None
+        return None
+
+    def closed(self, loop: list[int], work: Work) -> list[tuple[Array, list[Array]]] | None:
+        """The outputs of a loop of one way and what is fed back late of it at the end, with what is to be told of its
+        course by polynomials: the share that lies above the onset of the lag is fed back late, the rest at once (MATH
+        §9.4, §9.5, §9.6)."""
+        own, gains, outputs, factors, half = work
+        graph, model, (enters, leaves) = self.graph, self.model, (loop[0], loop[-1])
+        given = factors[leaves, enters]
 
         def chain(turned: Array) -> tuple[Array, Array]:
             """What the loop gives where so many turns are fed back, and its slope in them."""
             slopes: dict[int, Array] = {}
-            for k in graph.loop:
-                turns = own[:, k] + sum(outputs[:, j] for j in graph.modulators[k])
-                slope = sum((slopes[j] for j in graph.modulators[k] if j in slopes), np.zeros_like(turned))
-                if k == graph.enters:
+            for k in loop:
+                turns = own[:, k] + sum(factors[j, k] * outputs[:, j] for j in graph.modulators[k])
+                slopes_in = (factors[j, k] * slopes[j] for j in graph.modulators[k] if j in slopes)
+                slope = sum(slopes_in, np.zeros_like(turned))
+                if k == enters:
                     turns, slope = turns + turned, slope + 1
                 turns = TAU * (turns - np.rint(turns))
                 outputs[:, k] = gains[:, k] * np.sin(turns)
                 slopes[k] = TAU * gains[:, k] * np.cos(turns) * slope
-            return outputs[:, graph.leaves].copy(), slopes[graph.leaves]
+            return outputs[:, leaves].copy(), slopes[leaves]
 
-        size = np.abs(gains[:, graph.leaves])
-        whole = np.abs(given) * np.prod([TAU * np.abs(gains[:, k]) for k in graph.loop], axis=0)
+        size = np.abs(gains[:, leaves])
+        within = np.prod([given, *(factors[pair] for pair in itertools.pairwise(loop))], axis=0)
+        whole = np.abs(within) * np.prod([TAU * np.abs(gains[:, k]) for k in loop], axis=0)
         late = np.clip((whole - model.onset) / (1 - model.onset), 0, 1)
         at_once, share = given * (1 - late), given * late
 
@@ -1774,7 +2063,8 @@ class Voice:
                     return value, slope * share / (1 - slope * at_once)
             return None
 
-        back = np.repeat(self.lagged[:, None], NODES, axis=1)
+        lagged = self.lagged[:, leaves]
+        back = np.repeat(lagged[:, None], NODES, axis=1)
         there = np.zeros_like(back)
         pace = half / model.lag
         for _ in range(40):
@@ -1783,8 +2073,8 @@ class Voice:
                 return None
             there, slope = solved
             if not late.any():
-                return there @ LAST, [there[:1]]
-            residual = self.lagged[:, None] + pace * ((there - back) @ UNTIL.T) - back
+                return [(there @ LAST, [there[:1]])]
+            residual = lagged[:, None] + pace * ((there - back) @ UNTIL.T) - back
             rises = (slope - 1).astype(float)
             matrix = np.eye(NODES)[None] - float(pace) * UNTIL.astype(float)[None] * rises[:, None, :]
             move = np.linalg.solve(matrix, residual.astype(float)[:, :, None])[:, :, 0]
@@ -1794,7 +2084,7 @@ class Voice:
                 solved = solve(back, there)
                 if solved is None:
                     return None
-                return self.lagged + pace * ((solved[0] - back) @ W), [solved[0][:1], back[:1]]
+                return [(lagged + pace * ((solved[0] - back) @ W), [solved[0][:1], back[:1]])]
             if most > 8:
                 return None
         return None
@@ -1804,7 +2094,7 @@ def in_lines(name: str) -> bool:
     """Whether a new value of a parameter reaches a sounding note in a line (MATH §0.8)."""
     last = name.rsplit(".", 1)[-1]
     # The LFO holds those of its own.
-    steps = ("algorithm", "wave", "sync", "mode", "on", "left_curve", "right_curve", "speed", "delay")
+    steps = (GRAPH, "algorithm", "wave", "sync", "mode", "on", "left_curve", "right_curve", "speed", "delay")
     return not ("assign" in name or last in steps)
 
 
@@ -1815,9 +2105,10 @@ class Model:
         """One before its input, by itself where the steps moved by those that wait are off."""
         self.scenario, self.rate, self.slip = scenario, scenario.rate, Slip(slip)
         self.settings = SETTINGS | scenario.settings
+        self.count = int(self.settings[PLAYED])
         self.half = Real(self.settings["output.kernel_s"]) * self.rate
         self.end = scenario.length + self.half + 1
-        self.part = INIT | scenario.part
+        self.part = initial(self.count) | scenario.part
         self.law = int(self.settings["eg.rate_law"])
         self.control_glide = Real(self.settings["control.glide_s"]) * self.rate
         self.level_glide = Real(self.settings["param.level_glide_s"]) * self.rate
@@ -1831,14 +2122,14 @@ class Model:
         # The numbers that go along a host's lines, which every note follows (MATH §0.8).
         self.hosted: dict[str, Way] = {}
         # Of each variant, what moves each operator's pitch and its level, as factors.
-        self.pitched = np.ones((1 if slip else VARIANTS, OPERATORS), dtype=Real)
+        self.pitched = np.ones((1 if slip else 1 + 2 * self.count, self.count), dtype=Real)
         self.louder = np.ones_like(self.pitched)
-        for k in range(0 if slip else OPERATORS):
-            self.pitched[1 + k, k] = self.louder[1 + OPERATORS + k, k] = np.exp2(Real(MOVED))
+        for k in range(0 if slip else self.count):
+            self.pitched[1 + k, k] = self.louder[1 + self.count + k, k] = np.exp2(Real(MOVED))
 
     def patched(self, index: int) -> dict[str, float]:
         """The part with one of the scenario's patches."""
-        return INIT | self.scenario.part | self.scenario.patches[index]
+        return initial(self.count) | self.scenario.part | self.scenario.patches[index]
 
     def taken(self, kind: str, numbers: tuple[float, ...]) -> tuple[str, tuple[float, ...], Pace]:
         """An event's kind and its numbers, and how what it gives new values goes to them: along a host's line, whose
@@ -1918,7 +2209,8 @@ class Model:
         """The instants at which what moves the part changes its form."""
         ways = [*self.positions.values(), self.bend, self.volume, self.expression, self.gain]
         found = [cut for way in ways for cut in way.cuts()] + self.swing.cuts(self.end)
-        parts = [INIT | self.scenario.part, *(self.patched(index) for index in range(len(self.scenario.patches)))]
+        patches = (self.patched(index) for index in range(len(self.scenario.patches)))
+        parts = [initial(self.count) | self.scenario.part, *patches]
         steps = [part["function.pitch_bend_step"] for part in parts]
         for step in {*range(1, math.ceil(max(steps)) + 1)}:
             most = 12 // step
@@ -2006,10 +2298,12 @@ class Drawn:
         """One of some things."""
         return choices[self.whole(0, len(choices) - 1)]
 
-    def operators(self, levels: tuple[int, int], *, scaled: bool) -> dict[str, float]:
-        """Six operators, their output levels between two."""
+    def operators(
+        self, levels: tuple[int, int], *, scaled: bool, numbers: range = range(1, OPERATORS + 1)
+    ) -> dict[str, float]:
+        """Operators of some numbers, a voice's six where none are given, their output levels between two."""
         part: dict[str, float] = {}
-        for k in range(1, OPERATORS + 1):
+        for k in numbers:
             name = f"voice.op{k}"
             part |= {f"{name}.eg.rate.{i}": self.whole(45, 99) if i < 4 else self.whole(30, 70) for i in (1, 2, 3, 4)}
             part |= {f"{name}.eg.level.{i}": self.whole(60, 99) for i in (1, 2, 3)}
@@ -2465,6 +2759,142 @@ class Draft(Scenario):
                 at += over
         self.events += [(drawn.whole(100, 1500), "on", (drawn.whole(40, 80), 100)) for _ in range(2)]
 
+    def factors(self) -> None:
+        """Edges with factors of their own, a loop's among them, which new values move past 0 and beyond 1 while notes
+        sound, in lines of the notes' own or a host's; the factor of an edge that there is not; and at times another
+        patch, whose factors are there at once."""
+        drawn = self.drawn
+        algorithm = (4, 6, 22, 19, 1, 16, 12, 30, 5, 2)[self.number]
+        self.part |= {"voice.algorithm": algorithm, "voice.feedback": drawn.whole(3, 5)}
+        self.settings["control.glide_s"] = drawn.pick([0.002, 0.005, 0.01])
+        if self.number in {2, 8}:
+            # Its loop's gain is 1.76 where its factor is 1.
+            self.part["voice.feedback"] = 6
+            self.part |= {f"voice.op6.{name}": 0 for name in ("left_depth", "right_depth", "velocity_sensitivity")}
+            self.part["voice.op6.output_level"] = 92
+        edges = [edge(*pair) for pair in Graph(self.part).edges]
+        self.part |= {name: 2 * drawn.share() - 1 for name in edges if drawn.whole(0, 2)}
+        self.part[edge(0, 5)] = 0.25
+        for index in range(4):
+            patch = dict(self.patches[-1]) if self.patches else {}
+            for _ in range(3):
+                patch[drawn.pick(edges)] = drawn.pick([0, 1, -1, *(3 * drawn.share() - 1.5 for _ in range(4))])
+            if index == 3 and self.number % 5 == 4:
+                patch["voice.algorithm"] = drawn.whole(1, 32)
+            self.patches.append(patch)
+        samples = sorted(self.at() for _ in self.patches)
+        for index, sample in enumerate(samples):
+            if index == 3 and self.number % 5 == 4:
+                self.events.append((sample, "patch", (index,)))
+            elif self.number % 3 == 1:
+                self.events.append((sample, "line values", (drawn.whole(40, 900), index)))
+            else:
+                self.events.append((sample, "values", (index,)))
+
+    def own_graph(self, number: int) -> tuple[tuple[Pair, ...], tuple[Pair, ...], tuple[int, ...]]:
+        """A random graph: modulations along an order of its operators, and feedback edges against it, two at the least
+        that close loops with one another; for some numbers loops apart from one another, or a feedback edge that
+        closes none."""
+        drawn = self.drawn
+        while True:
+            along = sorted(range(OPERATORS), key=lambda _: drawn.share())
+            pairs = [(a, b) for i, a in enumerate(along) for b in along[i + 1 :]]
+            modulations = tuple(pair for pair in pairs if drawn.share() < 0.35)
+            against = [(b, a) for a, b in pairs] + [(k, k) for k in range(OPERATORS)]
+            fed = tuple(pair for pair in against if drawn.share() < 0.2)
+            carriers = tuple(k for k in range(OPERATORS) if drawn.share() < 0.4) or (along[-1],)
+            graph = Graph({GRAPH: (modulations, fed, carriers)})
+            several = [round_ for round_ in graph.rounds() if graph.along(round_) is None]
+            open_ones = len(fed) - len(graph.closing)
+            if several and len(fed) <= 5 and len(graph.rounds()) >= 1 + number % 2 and open_ones == (number % 5 == 4):
+                return modulations, fed, carriers
+
+    def loops(self) -> None:
+        """Graphs of a part's own whose loops several feedback edges close, their gain passing the onset of the lag and
+        1 as the envelopes go; with new values of FB and of the edges' factors, and at times another graph."""
+        drawn = self.drawn
+        self.settings["control.glide_s"] = drawn.pick([0.002, 0.005, 0.01])
+        self.part[GRAPH] = self.own_graph(self.number)
+        for k in range(1, OPERATORS + 1):
+            name = f"voice.op{k}"
+            still = ("left_depth", "right_depth", "velocity_sensitivity", "rate_scaling")
+            self.part |= {f"{name}.{number}": 0 for number in still}
+            self.part |= {f"{name}.output_level": drawn.whole(62, 90), f"{name}.eg.level.1": 99}
+        graph = Graph(self.part)
+        edges = [edge(*pair) for pair in graph.edges]
+        self.part |= {name: 2 * drawn.share() - 1 for name in edges if drawn.whole(0, 1)}
+        # The FB at which the loops' largest gain is between 1 and 2 at the operators' loudest.
+        levels = [int(self.part[f"voice.op{k}.output_level"]) for k in range(1, OPERATORS + 1)]
+        gains = np.array([2 * np.exp2(Real(curve_at(level) - 127) / 8) for level in levels], dtype=Real)
+        factors = {pair: np.asarray(self.part.get(edge(*pair), 1.0), dtype=Real) for pair in graph.edges}
+
+        def lags(kappa: Real) -> bool:
+            """Whether a loop gain is 1 where kappa is so much."""
+            fed = {pair: kappa * factor if pair in graph.fed else factor for pair, factor in factors.items()}
+            return any(loop_gain(graph.grown(round_, gains, fed)) is None for round_ in graph.rounds())
+
+        low, high = Real(0), Real(1)
+        for _ in range(40):
+            middle = (low + high) / 2
+            low, high = (low, middle) if lags(middle) else (middle, high)
+        self.part["voice.feedback"] = min(float(np.log2(high * (1 + drawn.share()))) + 8, 8.0)
+        for index in range(4):
+            patch = dict(self.patches[-1]) if self.patches else {}
+            for _ in range(2):
+                patch[drawn.pick(edges)] = drawn.pick([0, 1, -1, *(2 * drawn.share() - 1 for _ in range(3))])
+            patch["voice.feedback"] = self.part["voice.feedback"] + drawn.share() - 0.5
+            if index == 3 and self.number % 4 == 3:
+                patch[GRAPH] = self.own_graph(0)
+            self.patches.append(patch)
+        samples = sorted(self.at() for _ in self.patches)
+        for index, sample in enumerate(samples):
+            self.events.append((sample, "patch" if GRAPH in self.patches[index] else "values", (index,)))
+
+    def any_graph(self, count: int) -> tuple[tuple[Pair, ...], tuple[Pair, ...], tuple[int, ...]]:
+        """A random graph of so many operators: modulations along an order of them, about as many as these are, and some
+        feedback edges against it or from an operator to itself."""
+        drawn = self.drawn
+        along = sorted(range(count), key=lambda _: drawn.share())
+        pairs = [(a, b) for i, a in enumerate(along) for b in along[i + 1 :]]
+        modulations = tuple(pair for pair in pairs if drawn.share() < 2 / count)
+        against = [(b, a) for a, b in pairs] + [(k, k) for k in range(count)]
+        fed = tuple(pair for pair in against if drawn.share() < 1 / count**1.5)
+        carriers = tuple(k for k in range(count) if drawn.share() < 0.3) or (along[-1],)
+        return modulations, fed, carriers
+
+    def more(self) -> None:
+        """Fewer operators than a voice has, and more, which a part has of its own, in an algorithm, of which the lines
+        between those are left that are played, and in graphs of its own; with new values of their numbers and of the
+        edges' factors, and at times another graph."""
+        drawn, count = self.drawn, (8, 4, 12, 7, 2, 9, 5, 16)[self.number]
+        self.settings |= {PLAYED: count, "control.glide_s": drawn.pick([0.002, 0.005, 0.01])}
+        self.part |= drawn.operators((40, 74), scaled=self.number % 2 == 0, numbers=range(OPERATORS + 1, count + 1))
+        self.swinging()
+        self.part["voice.lfo.amplitude_depth"] = drawn.whole(20, 80)
+        self.part |= {f"voice.op{k}.amplitude_sensitivity": drawn.whole(0, 3) for k in range(1, count + 1)}
+        if self.number not in {1, 4}:
+            self.part[GRAPH] = self.any_graph(max(count, OPERATORS))
+        if self.number % 4 == 3:
+            # Loops, where there are any, whose gain comes near to 1 or passes it.
+            self.part["voice.feedback"] = 7
+            self.part |= {f"voice.op{k}.output_level": drawn.whole(70, 88) for k in range(1, count + 1)}
+        edges = [edge(*pair) for pair in Graph(self.part | {PLAYED: count}).edges]
+        ends = {"output_level": (30, 74), "fine": (0, 99), "detune": (0, 14), "velocity_sensitivity": (0, 7)}
+        for index in range(3):
+            patch = dict(self.patches[-1]) if self.patches else {}
+            for _ in range(3):
+                name = drawn.pick(list(ends))
+                low, high = ends[name]
+                patch[f"voice.op{drawn.whole(1, count)}.{name}"] = low + (high - low) * drawn.share()
+            if edges:
+                patch[drawn.pick(edges)] = 2 * drawn.share() - 1
+            if index == 2 and self.number in {0, 5}:
+                patch[GRAPH] = self.any_graph(count)
+            self.patches.append(patch)
+        samples = sorted(self.at() for _ in self.patches)
+        for index, sample in enumerate(samples):
+            self.events.append((sample, "patch" if GRAPH in self.patches[index] else "values", (index,)))
+
     def high(self) -> None:
         """Every law that moves a voice at the highest rates, in turn, over as long a time as at the others, so that a
         sample is a small part of whatever moves and the kernel is thousands of them long."""
@@ -2509,6 +2939,12 @@ def drafts() -> list[Scenario]:
     scenarios += [Draft(others, "high", number) for number in range(8)]
     others = Drawn(splitmix64(SEED ^ 4))
     scenarios += [Draft(others, "joins", number) for number in range(9)]
+    others = Drawn(splitmix64(SEED ^ 5))
+    scenarios += [Draft(others, "factors", number) for number in range(10)]
+    others = Drawn(splitmix64(SEED ^ 6))
+    scenarios += [Draft(others, "loops", number) for number in range(10)]
+    others = Drawn(splitmix64(SEED ^ 7))
+    scenarios += [Draft(others, "more", number) for number in range(8)]
     for scenario in scenarios:
         del scenario.drawn
     return scenarios

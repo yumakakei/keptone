@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -10,6 +10,7 @@
 //! (docs/DESIGN.md §7).
 
 use keptone_engine::engine::{Key, Notes, Played};
+use keptone_host::edits::Edit;
 use keptone_host::io::{Expression, Input, Message, Output};
 use keptone_host::midi::known_as;
 use keptone_host::parameters::Parameter;
@@ -240,7 +241,7 @@ fn unit(velocity: f64) -> f64 {
 
 /// The parameter of an identifier. One of a part that there is not has no value to set.
 fn parameter(id: u32) -> Option<Parameter> {
-    Parameter::of(ParameterId::from_bits(id)?, u16::MAX)
+    Parameter::named(ParameterId::from_bits(id)?)
 }
 
 /// Where Keptone's events go, their samples counted on from one of the block's, and the block's
@@ -295,6 +296,23 @@ impl Sent {
     }
 }
 
+impl Sent {
+    /// Sends the value that a parameter has now.
+    fn value(&mut self, sample: u32, parameter: Parameter, value: f64, flags: u32) {
+        let sent = self.send(&abi::ParamValueEvent {
+            header: self.header::<abi::ParamValueEvent>(abi::EVENT_PARAM_VALUE, sample, flags),
+            param_id: parameter.id().bits(),
+            cookie: core::ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: parameter.shown(value),
+        });
+        self.missed |= !sent;
+    }
+}
+
 impl Output for Sent {
     fn ended(&mut self, sample: u32, note: &Played) {
         let (channel, id) = known_as(note);
@@ -314,17 +332,20 @@ impl Output for Sent {
     }
 
     fn set(&mut self, sample: u32, parameter: Parameter, value: f64) {
-        let sent = self.send(&abi::ParamValueEvent {
-            header: self.header::<abi::ParamValueEvent>(abi::EVENT_PARAM_VALUE, sample, abi::EVENT_DONT_RECORD),
-            param_id: parameter.id().bits(),
-            cookie: core::ptr::null_mut(),
-            note_id: -1,
-            port_index: -1,
-            channel: -1,
-            key: -1,
-            value: parameter.shown(value),
+        self.value(sample, parameter, value, abi::EVENT_DONT_RECORD);
+    }
+
+    fn edited(&mut self, sample: u32, edit: Edit) {
+        let kind = match edit {
+            // The host records what a user does.
+            Edit::Value(parameter, value) => return self.value(sample, parameter, value, 0),
+            Edit::Begin(_) => abi::EVENT_PARAM_GESTURE_BEGIN,
+            Edit::End(_) => abi::EVENT_PARAM_GESTURE_END,
+        };
+        self.send(&abi::ParamGestureEvent {
+            header: self.header::<abi::ParamGestureEvent>(kind, sample, 0),
+            param_id: edit.parameter().id().bits(),
         });
-        self.missed |= !sent;
     }
 
     fn renewed(&mut self, _: u32, _: usize) {

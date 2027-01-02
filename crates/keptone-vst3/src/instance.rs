@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -13,45 +13,27 @@ use core::ffi::{c_char, c_void};
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use keptone_host::io::Message;
+use keptone_host::parameters::Extent;
 use keptone_host::plugin::{Ask, Error, Plugin, Shape};
 use keptone_rt::open;
 
-use crate::abi::{self, FUnknownVtbl, Interface, Tresult, Tuid};
+use crate::abi::{self, FUnknownVtbl, Tresult, Tuid};
 use crate::changes::Row;
 use crate::host::Host;
+use crate::object::{self, Face, Object, let_go, query_interface};
 use crate::parameters::{CHANNELS, Target};
 use crate::processor::Renders;
 use crate::{component, controller, mapping, processor};
-
-/// An interface of Keptone's own, whose table is one of the library's.
-#[repr(transparent)]
-#[derive(Debug)]
-pub(crate) struct Face<T: 'static>(Interface<T>);
-
-// SAFETY: whoever has it only reads its pointer, which is to a table that is there for as long as the
-// library is and that nobody writes.
-unsafe impl<T: Sync> Sync for Face<T> {}
-// SAFETY: as above.
-unsafe impl<T: Sync> Send for Face<T> {}
-
-impl<T> Face<T> {
-    /// One with a table.
-    pub(crate) const fn new(table: &'static T) -> Self {
-        Self(Interface {
-            vtbl: core::ptr::from_ref(table).cast_mut(),
-        })
-    }
-}
 
 /// An instance of the plugin.
 #[repr(C)]
 #[derive(Debug)]
 pub(crate) struct Instance {
     /// Its interfaces: a host knows it by pointers to these, from each of which it lies as many bytes
-    /// back as [`FACES`] says.
+    /// back as [`Object::FACES`] says.
     component: Face<abi::IComponentVtbl>,
     processor: Face<abi::IAudioProcessorVtbl>,
     requirements: Face<abi::IProcessContextRequirementsVtbl>,
@@ -70,9 +52,50 @@ pub(crate) struct Instance {
     pub(crate) renders: Mutex<Renders>,
     /// Whether something waits for the main thread, and whether the host had no room for a value that
     /// the audio thread sent it, for which it is then to ask.
-    pub(crate) waits: AtomicBool,
+    pub(crate) waits: Arc<AtomicBool>,
     pub(crate) missed: AtomicBool,
+    /// Since when the host is to activate the plugin again.
+    pub(crate) patience: Patience,
     main: Mutex<Main>,
+}
+
+/// For how long a host goes on as it was once it has been asked to activate the plugin again, by the samples that it has
+/// rendered.
+#[derive(Debug, Default)]
+pub(crate) struct Patience {
+    /// How many it may render more before it is asked by another word, 0 where nothing of the kind waits.
+    left: AtomicU32,
+    /// Whether they have gone by.
+    is_over: AtomicBool,
+}
+
+impl Patience {
+    /// Begins to wait for so many samples, or for none any more: on the main thread.
+    fn wait(&self, samples: u32) {
+        self.is_over.store(false, Ordering::Relaxed);
+        self.left.store(samples, Ordering::Relaxed);
+    }
+
+    /// Has so many samples go by, and says whether they were the last ones: on the audio thread.
+    pub(crate) fn pass(&self, samples: u32) -> bool {
+        let before = self.left.load(Ordering::Relaxed);
+        if before == 0 {
+            return false;
+        }
+        let after = before.saturating_sub(samples);
+        // Where the main thread has begun to wait anew meanwhile, that holds.
+        let order = Ordering::Relaxed;
+        let is_over = self.left.compare_exchange(before, after, order, order).is_ok() && after == 0;
+        if is_over {
+            self.is_over.store(true, Ordering::Relaxed);
+        }
+        is_over
+    }
+
+    /// Whether they have gone by, once: on the main thread.
+    fn take(&self) -> bool {
+        self.is_over.swap(false, Ordering::Relaxed)
+    }
 }
 
 /// What the main thread has.
@@ -98,26 +121,26 @@ pub(crate) const MAPPING2: usize = offset_of!(Instance, mapping2);
 pub(crate) const EXPRESSIONS: usize = offset_of!(Instance, expressions);
 pub(crate) const FINGERS: usize = offset_of!(Instance, fingers);
 
-/// The interfaces, by their identifiers, those that are the beginning of another among them.
-const FACES: [(Tuid, usize); 11] = [
-    (abi::FUNKNOWN, COMPONENT),
-    (abi::IPLUGIN_BASE, COMPONENT),
-    (abi::ICOMPONENT, COMPONENT),
-    (abi::IAUDIO_PROCESSOR, PROCESSOR),
-    (abi::IPROCESS_CONTEXT_REQUIREMENTS, REQUIREMENTS),
-    (abi::IEDIT_CONTROLLER, CONTROLLER),
-    (abi::IUNIT_INFO, UNITS),
-    (abi::IMIDI_MAPPING, MAPPING),
-    (abi::IMIDI_MAPPING2, MAPPING2),
-    (abi::INOTE_EXPRESSION_CONTROLLER, EXPRESSIONS),
-    (abi::INOTE_EXPRESSION_PHYSICAL_UI_MAPPING, FINGERS),
-];
+// SAFETY: these are the places of its interfaces, and `make` makes it in a box.
+unsafe impl Object for Instance {
+    const FACES: &'static [(Tuid, usize)] = &[
+        (abi::FUNKNOWN, COMPONENT),
+        (abi::IPLUGIN_BASE, COMPONENT),
+        (abi::ICOMPONENT, COMPONENT),
+        (abi::IAUDIO_PROCESSOR, PROCESSOR),
+        (abi::IPROCESS_CONTEXT_REQUIREMENTS, REQUIREMENTS),
+        (abi::IEDIT_CONTROLLER, CONTROLLER),
+        (abi::IUNIT_INFO, UNITS),
+        (abi::IMIDI_MAPPING, MAPPING),
+        (abi::IMIDI_MAPPING2, MAPPING2),
+        (abi::INOTE_EXPRESSION_CONTROLLER, EXPRESSIONS),
+        (abi::INOTE_EXPRESSION_PHYSICAL_UI_MAPPING, FINGERS),
+    ];
 
-/// Every thread of a host's has the instance.
-const _: () = {
-    const fn shared<T: Send + Sync>() {}
-    shared::<Instance>();
-};
+    fn holders(&self) -> &AtomicU32 {
+        &self.holders
+    }
+}
 
 impl Instance {
     /// Makes one, and gives its interface of an identifier.
@@ -143,8 +166,9 @@ impl Instance {
             host: Host::default(),
             plugin: Plugin::new(),
             renders: Mutex::new(renders),
-            waits: AtomicBool::new(false),
+            waits: Arc::default(),
             missed: AtomicBool::new(false),
+            patience: Patience::default(),
             main: Mutex::new(Main {
                 rate: 0.0,
                 told: None,
@@ -156,9 +180,9 @@ impl Instance {
         let raw = Box::into_raw(instance).cast::<c_void>();
         // The component is the first of them.
         // SAFETY: the instance's own pointer, and the caller's.
-        let result = unsafe { query_interface::<COMPONENT>(raw, interface, object) };
+        let result = unsafe { query_interface::<Self, COMPONENT>(raw, interface, object) };
         // SAFETY: as above, whose first holder this has been.
-        unsafe { release::<COMPONENT>(raw) };
+        unsafe { let_go(raw.cast::<Self>()) };
         result
     }
 
@@ -169,13 +193,8 @@ impl Instance {
     /// The pointer is null, or one to the interface that lies so many bytes behind an instance that
     /// someone holds.
     pub(crate) unsafe fn of<'a, const FACE: usize>(face: *mut c_void) -> Option<&'a Self> {
-        if face.is_null() {
-            return None;
-        }
-        // SAFETY: the caller's; the pointer came of one to the whole instance.
-        let instance = unsafe { face.byte_sub(FACE) };
-        // SAFETY: as above.
-        unsafe { instance.cast::<Self>().as_ref() }
+        // SAFETY: the caller's.
+        unsafe { object::of::<Self, FACE>(face) }
     }
 
     /// Notes what the host sees before it asks for anything, by which it is then told of changes.
@@ -203,9 +222,10 @@ impl Instance {
         u32::try_from(latency).unwrap_or(u32::MAX)
     }
 
-    /// How many parts it has.
-    pub(crate) fn parts(&self) -> u16 {
-        self.plugin.shape().map_or(0, |shape| shape.parts)
+    /// Which parameters of its own a host sees.
+    pub(crate) fn extent(&self) -> Extent {
+        let none = Extent::new(0, 0);
+        self.plugin.shape().map_or(none, |shape| shape.extent)
     }
 
     /// Prepares the engine at the host's rate, and what the host's curves go on from.
@@ -214,16 +234,13 @@ impl Instance {
             return abi::INTERNAL_ERROR;
         };
         match self.plugin.activate(rate) {
-            Ok(()) => {}
+            Ok(()) => self.patience.wait(0),
             // As it is already.
             Err(Error::Active) => return abi::OK,
             Err(_) => return abi::INTERNAL_ERROR,
         }
-        let parts = self.parts();
-        let rows = (0..Target::count(parts))
-            .filter_map(|place| Target::at(place, parts))
-            .map(|target| Row::new(target, self.value(target)))
-            .collect();
+        let targets = Target::all(self.extent());
+        let rows = targets.map(|target| Row::new(target, self.value(target))).collect();
         let Some(mut renders) = open(&self.renders) else {
             return abi::INTERNAL_ERROR;
         };
@@ -283,9 +300,22 @@ impl Instance {
         abi::OK
     }
 
+    /// What says from any thread that something waits for the main one, which looks for it as it is
+    /// called.
+    pub(crate) fn asks(&self) -> impl Fn() + Send + 'static {
+        let waits = Arc::clone(&self.waits);
+        move || waits.store(true, Ordering::Release)
+    }
+
+    /// Does what waits for the main thread, and tells the host of what a user has done in the editor.
+    pub(crate) fn attend_editor(&self) {
+        self.waits.store(true, Ordering::Release);
+        self.attend();
+    }
+
     /// Does what waits for the main thread, if anything does, and tells the host what it is to be
     /// told.
-    fn attend(&self) {
+    pub(crate) fn attend(&self) {
         if !self.waits.swap(false, Ordering::AcqRel) {
             return;
         }
@@ -294,9 +324,15 @@ impl Instance {
             self.waits.store(true, Ordering::Release);
             return;
         };
+        // The processor has heard of what goes to the host here, which sends it there.
+        attention.edits.iter().for_each(|&edit| self.host.edit(edit));
         let mut flags = 0;
         if self.missed.swap(false, Ordering::AcqRel) {
             flags |= abi::PARAM_VALUES_CHANGED;
+        }
+        // The word that hosts take for it which pass over the other one (docs/DESIGN.md §7.2).
+        if self.patience.take() && self.plugin.waits() {
+            flags |= abi::RELOAD_COMPONENT;
         }
         for ask in attention.asks {
             match ask {
@@ -305,6 +341,8 @@ impl Instance {
                 Ask::Changed => self.host.mark_dirty(),
                 Ask::Restart => {
                     flags |= abi::LATENCY_CHANGED;
+                    let rate = open(&self.main).map_or(0.0, |main| main.rate);
+                    self.patience.wait(whole(rate * PATIENCE));
                     let channels = |shape: Option<Shape>| shape.map(|shape| shape.channels);
                     if channels(self.plugin.coming_shape()) != channels(self.plugin.shape()) {
                         flags |= abi::IO_CHANGED;
@@ -331,7 +369,7 @@ impl Instance {
             return 0;
         };
         let mut flags = 0;
-        if (before.parts, &before.supplements) != (shape.parts, &shape.supplements) {
+        if (before.extent, &before.supplements) != (shape.extent, &shape.supplements) {
             flags |= abi::PARAM_TITLES_CHANGED;
         }
         if before.channels != shape.channels {
@@ -341,62 +379,21 @@ impl Instance {
     }
 }
 
+/// For how many seconds of its blocks a host may go on once it has been asked to activate the plugin again.
+const PATIENCE: f64 = 1.0;
+
+/// A count of samples as a number of them.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the nearest count that a u32 holds"
+)]
+fn whole(samples: f64) -> u32 {
+    samples as u32
+}
+
 /// The three functions of the interface that lies so many bytes behind an instance.
 pub(crate) const fn unknown<const FACE: usize>() -> FUnknownVtbl {
-    FUnknownVtbl {
-        query_interface: Some(query_interface::<FACE>),
-        add_ref: Some(add_ref::<FACE>),
-        release: Some(release::<FACE>),
-    }
-}
-
-/// Any thread: another interface, whose holder the caller then is.
-unsafe extern "system" fn query_interface<const FACE: usize>(
-    face: *mut c_void,
-    asked: *const c_char,
-    object: *mut *mut c_void,
-) -> Tresult {
-    if face.is_null() || object.is_null() {
-        return abi::INVALID_ARGUMENT;
-    }
-    // SAFETY: null, or an identifier of the host's.
-    let asked = unsafe { asked.cast::<Tuid>().as_ref() };
-    let found = FACES.iter().find(|(id, _)| Some(id) == asked);
-    let Some(&(_, other)) = found else {
-        // SAFETY: the host's room for a pointer.
-        unsafe { object.write(core::ptr::null_mut()) };
-        return abi::NO_INTERFACE;
-    };
-    // SAFETY: the host gives back what it was given.
-    unsafe { add_ref::<FACE>(face) };
-    // SAFETY: as above, a pointer that came of one to the whole instance.
-    let instance = unsafe { face.byte_sub(FACE) };
-    // SAFETY: the interface lies in the instance.
-    let other = unsafe { instance.byte_add(other) };
-    // SAFETY: the host's room for a pointer.
-    unsafe { object.write(other) };
-    abi::OK
-}
-
-/// Any thread: one holder more.
-unsafe extern "system" fn add_ref<const FACE: usize>(face: *mut c_void) -> u32 {
-    // SAFETY: the host gives back what it was given.
-    let instance = unsafe { Instance::of::<FACE>(face) };
-    instance.map_or(0, |instance| instance.holders.fetch_add(1, Ordering::Relaxed) + 1)
-}
-
-/// Any thread: one less, with the last of whom the instance goes.
-unsafe extern "system" fn release<const FACE: usize>(face: *mut c_void) -> u32 {
-    // SAFETY: the host gives back what it was given.
-    let Some(instance) = (unsafe { Instance::of::<FACE>(face) }) else {
-        return 0;
-    };
-    let left = instance.holders.fetch_sub(1, Ordering::AcqRel) - 1;
-    if left == 0 {
-        // SAFETY: as above.
-        let raw = unsafe { face.byte_sub(FACE) };
-        // SAFETY: the pointer of the box that `make` made, which nobody holds any longer.
-        drop(unsafe { Box::from_raw(raw.cast::<Instance>()) });
-    }
-    left
+    object::unknown::<Instance, FACE>()
 }

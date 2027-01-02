@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -14,6 +14,7 @@
 
 use std::path::Path;
 
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_model::settings::{self, Value};
 use keptone_model::state::State;
 use keptone_model::system::{Block, ProgramSelect};
@@ -93,6 +94,10 @@ impl Bytes<'_> {
             ("syx.accept_bad_checksum", Value::Switch(on(4) == 0)),
             ("syx.report_bytes", Value::Integer(300 * on(5))),
             ("expression.notes", Value::Integer(u64::from(notes % 5))),
+            (
+                "graph.operators",
+                Value::Integer([6, 9, 3, 12][usize::from(notes / 5 % 4)]),
+            ),
             ("voice.max_panels", Value::Integer(16)),
         ] {
             let number = settings::number_of(name).expect("a setting");
@@ -106,6 +111,14 @@ impl Bytes<'_> {
         }
         state
     }
+}
+
+/// The parameter at a place that an input says: of two parts of six operators, or from 1024 on of two parts of twelve. None
+/// at most others.
+pub fn parameter_at(place: u16) -> Option<Parameter> {
+    let place = usize::from(place);
+    let further = || Parameter::at(place.checked_sub(1024)?, Extent::new(2, 12));
+    Parameter::at(place, Extent::new(2, 6)).or_else(further)
 }
 
 /// The channels of the output that a state's settings ask for.
@@ -150,11 +163,33 @@ fn kept(directory: &str, target: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// How many inputs a test makes: a great many of a file's, which is read at once, many of a plugin's, and few of an
+/// editor's, each of whose acts may ask for a frame.
+#[derive(Debug, Clone, Copy)]
+pub enum Often {
+    Always,
+    Many,
+    Few,
+}
+
+impl Often {
+    const fn count(self) -> usize {
+        match (self, cfg!(debug_assertions)) {
+            (Self::Always, false) => 300_000,
+            (Self::Always, true) => 60_000,
+            (Self::Many, false) => 600,
+            (Self::Many, true) => 60,
+            (Self::Few, false) => 120,
+            (Self::Few, true) => 20,
+        }
+    }
+}
+
 /// Drives the plugin by inputs made at random, and by those that once broke a promise, which
 /// fuzz/regressions/ keeps for a target.
-pub fn at_random(target: &str, seed: u64, drive: impl Fn(&[u8])) {
+pub fn at_random(target: &str, seed: u64, often: Often, drive: impl Fn(&[u8])) {
     let mut random = Random(seed);
-    for _ in 0..if cfg!(debug_assertions) { 60 } else { 600 } {
+    for _ in 0..often.count() {
         let input: Vec<u8> = (0..random.below(600)).map(|_| random.byte()).collect();
         drive(&input);
     }
@@ -164,13 +199,13 @@ pub fn at_random(target: &str, seed: u64, drive: impl Fn(&[u8])) {
 }
 
 /// Drives it by a target's seeds in fuzz/seeds/, and by what a few changes make of them.
-pub fn near_the_seeds(target: &str, seed: u64, drive: impl Fn(&[u8])) {
+pub fn near_the_seeds(target: &str, seed: u64, often: Often, drive: impl Fn(&[u8])) {
     let mut random = Random(seed);
     let seeds = kept("seeds", target);
     assert!(!seeds.is_empty(), "no seeds");
     for seed in &seeds {
         drive(seed);
-        for _ in 0..if cfg!(debug_assertions) { 12 } else { 120 } {
+        for _ in 0..often.count() / 5 {
             let mut input = seed.clone();
             for _ in 0..=random.below(6) {
                 let at = random.below(input.len() + 1);

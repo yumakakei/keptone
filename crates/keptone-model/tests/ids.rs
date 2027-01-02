@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -9,7 +9,7 @@
 //! The parameters' IDs and names (docs/DESIGN.md §7.4), which never change, so
 //! that this file lists every one of a part's and of the system set-up's again
 //! by itself: an ID is the
-//! area in bits 31 to 28, the part in 27 to 12 and the number in 11 to 0; the
+//! area in bits 31 to 28, the part in 27 to 18 and the number in 17 to 0; the
 //! voice's numbers are the DX7's \[DEXED-SYSEX\] with the operators' switches
 //! at 155 to 160; and each parameter is read and set as a binary64 of its
 //! kind, and refuses every other value, the part left as it was.
@@ -144,17 +144,25 @@ const CONTROLLER: [&str; 9] = [
 
 /// Every parameter of a part, its area, its number and its name, in the order
 /// of their IDs.
-fn every_parameter() -> Vec<(Area, u16, String)> {
+fn every_parameter(operators: u32) -> Vec<(Area, u32, String)> {
     let mut parameters = Vec::new();
-    for number in 0..126_u16 {
-        let name = format!("voice.op{}.{}", 6 - number / 21, OPERATOR[usize::from(number % 21)]);
-        parameters.push((Area::Voice, number, name));
+    let of_six = (1..=6)
+        .rev()
+        .flat_map(|operator| OPERATOR.map(|name| format!("op{operator}.{name}")));
+    for (number, name) in (0..).zip(of_six) {
+        parameters.push((Area::Voice, number, format!("voice.{name}")));
     }
     for (number, name) in (126..).zip(VOICE) {
         parameters.push((Area::Voice, number, format!("voice.{name}")));
     }
-    for operator in 1..=6_u16 {
+    for operator in 1..=6 {
         parameters.push((Area::Voice, 154 + operator, format!("voice.op{operator}.on")));
+    }
+    for operator in 7..=operators {
+        let first = 1024 + 32 * (operator - 7);
+        for (number, name) in (first..).zip(OPERATOR.into_iter().chain(["on"])) {
+            parameters.push((Area::Voice, number, format!("voice.op{operator}.{name}")));
+        }
     }
     let mut function = vec![
         "polyphony".to_owned(),
@@ -187,35 +195,101 @@ fn every_parameter() -> Vec<(Area, u16, String)> {
     for (number, name) in (0..).zip(CONTROLLER) {
         parameters.push((Area::Controller, number, format!("controller.{name}")));
     }
+    for (from, to) in (0..operators).flat_map(|from| (0..operators).map(move |to| (from, to))) {
+        let name = format!("graph.op{}.to.op{}", from + 1, to + 1);
+        parameters.push((Area::Graph, 512 * from + to, name));
+    }
     parameters
 }
 
 #[test]
 fn every_name_and_number() {
-    let expected = every_parameter();
-    let found: Vec<_> = PartParameter::all()
-        .map(|parameter| (parameter.area(), parameter.number(), parameter.name()))
-        .collect();
-    assert_eq!(found, expected);
-    assert_eq!(found.len(), PartParameter::COUNT);
-    for (area, number, name) in expected {
+    let found = |operators: usize| -> Vec<_> {
+        let every = PartParameter::all(operators);
+        every
+            .map(|parameter| (parameter.area(), parameter.number(), parameter.name()))
+            .collect()
+    };
+    // There are never fewer than those of six operators.
+    for (operators, others) in [(0, 6), (5, 6), (6, 6), (7, 7), (9, 9), (17, 17)] {
+        assert_eq!(found(operators), every_parameter(others), "{operators}");
+    }
+    assert_eq!(found(6).len(), PartParameter::OF_SIX);
+    for (area, number, name) in every_parameter(9) {
         let parameter = PartParameter::new(area, number).expect("a parameter");
         assert_eq!(PartParameter::of_name(&name), Some(parameter), "{name}");
         assert_eq!(parameter.to_string(), name);
+        // An operator's by its name, the switch's the last.
+        let own = name.strip_prefix("voice.op").and_then(|name| name.split_once('.'));
+        let own = own.and_then(|(operator, own)| {
+            let mut every = (0..).zip(OPERATOR.into_iter().chain(["on"]));
+            let place = every.find(|(_, name)| *name == own)?.0;
+            Some((operator.parse::<usize>().expect("a number") - 1, place))
+        });
+        assert_eq!(parameter.of_operator(), own, "{name}");
+        let same = own.and_then(|(operator, place)| PartParameter::of_an_operator(operator, place));
+        assert_eq!(same, own.map(|_| parameter), "{name}");
+        // An edge's as well.
+        let pair = name.strip_prefix("graph.op").and_then(|name| name.split_once(".to.op"));
+        let index = |number: &str| number.parse::<usize>().expect("a number") - 1;
+        let edge = pair.map(|(from, to)| (index(from), index(to)));
+        assert_eq!(parameter.edge(), edge, "{name}");
+        let same = edge.and_then(|(from, to)| PartParameter::of_edge(from, to));
+        assert_eq!(same, edge.map(|_| parameter), "{name}");
+    }
+    // The last of which there are any, of 18 bits for a number, and what comes after them.
+    let last = PartParameter::of_edge(511, 511).expect("a parameter");
+    assert_eq!(
+        (last.number(), last.name()),
+        (262_143, "graph.op512.to.op512".to_owned())
+    );
+    for (from, to) in [(512, 0), (0, 512), (usize::MAX, 0), (1, usize::MAX)] {
+        assert_eq!(PartParameter::of_edge(from, to), None, "{from}, {to}");
+    }
+    let last = PartParameter::of_an_operator(8165, 21).expect("a parameter");
+    assert_eq!((last.number(), last.name()), (262_133, "voice.op8166.on".to_owned()));
+    assert_eq!(PartParameter::of_name("voice.op8166.on"), Some(last));
+    for (operator, place) in [(8166, 0), (usize::MAX, 0), (0, 22), (6, 22), (6, u8::MAX)] {
+        assert_eq!(
+            PartParameter::of_an_operator(operator, place),
+            None,
+            "{operator}, {place}"
+        );
     }
     // The bytes of the name, the DX7's 155 itself and every number beyond an
     // area's last name no parameter; nor does any number of the settings' or of the
     // system set-up's.
-    for number in (145..=154).chain([161, 4095]) {
+    for number in (145..=154).chain([161, 1023, 1046, 1055, 1078, 262_143, 262_144, u32::MAX]) {
         assert_eq!(PartParameter::new(Area::Voice, number), None, "{number}");
     }
     assert_eq!(PartParameter::new(Area::Function, 22), None);
     assert_eq!(PartParameter::new(Area::Supplement, 50), None);
     assert_eq!(PartParameter::new(Area::Part, 10), None);
     assert_eq!(PartParameter::new(Area::Controller, 9), None);
+    assert_eq!(PartParameter::new(Area::Graph, 262_144), None);
     assert_eq!(PartParameter::new(Area::Setting, 0), None);
     assert_eq!(PartParameter::new(Area::System, 0), None);
-    assert_eq!(PartParameter::of_name("voice.name"), None);
+    // Names that are written otherwise than theirs, and those of what there is not.
+    for name in [
+        "voice.name",
+        "voice.op0.on",
+        "voice.op07.on",
+        "voice.op+7.on",
+        "voice.op7",
+        "voice.op7.",
+        "voice.op7.eg.rate.5",
+        "voice.op7.on.on",
+        "voice.op8167.on",
+        "voice.op99999999999999999999999.on",
+        "graph.op0.to.op7",
+        "graph.op7.to.op0",
+        "graph.op7.to.op007",
+        "graph.op7to.op7",
+        "graph.op513.to.op1",
+        "graph.op1.to.op513",
+    ] {
+        assert_eq!(PartParameter::of_name(name), None, "{name}");
+    }
 }
 
 #[test]
@@ -241,10 +315,39 @@ fn the_parameters_that_messages_set_have_their_names() {
 
 #[test]
 fn each_parameter_has_its_place() {
-    for (place, parameter) in PartParameter::all().enumerate() {
-        assert_eq!(parameter.index(), place, "{}", parameter.name());
+    for operators in [0, 6, 7, 8, 33] {
+        let count = PartParameter::count(operators);
+        for (place, parameter) in PartParameter::all(operators).enumerate() {
+            assert_eq!(parameter.index(operators), Some(place), "{}", parameter.name());
+            assert_eq!(PartParameter::at(place, operators), Some(parameter));
+        }
+        assert_eq!(PartParameter::all(operators).count(), count, "{operators}");
+        for place in [count, count + 1, usize::MAX] {
+            assert_eq!(PartParameter::at(place, operators), None, "{operators}");
+        }
+        // What is of an operator beyond them has none.
+        let beyond = operators.max(6);
+        for own in [
+            PartParameter::of_an_operator(beyond, 0),
+            PartParameter::of_edge(beyond, 0),
+            PartParameter::of_edge(0, beyond),
+        ] {
+            assert_eq!(own.expect("a parameter").index(operators), None, "{operators}");
+        }
     }
-    assert_eq!(PartParameter::all().count(), PartParameter::COUNT);
+    // And some of those of as many operators as the edges between them have parameters, and of more.
+    for operators in [300, 512, 600] {
+        for (place, parameter) in PartParameter::all(operators).enumerate().step_by(997) {
+            let own = (parameter.index(operators), PartParameter::at(place, operators));
+            assert_eq!(own, (Some(place), Some(parameter)), "{}", parameter.name());
+        }
+    }
+    // 22 more for each operator, and a line for each pair; of more than have numbers there are no more.
+    let counts = [6, 7, 8, 512, 513, 8166, 8167, usize::MAX].map(PartParameter::count);
+    let [edges, others] = [512 * 512, 278 - 36];
+    assert_eq!(counts[..3], [278, 278 + 22 + 13, 278 + 44 + 28]);
+    let of = |further: usize| others + 22 * further + edges;
+    assert_eq!(counts[3..], [of(506), of(507), of(8160), of(8160), of(8160)]);
 }
 
 #[test]
@@ -257,28 +360,33 @@ fn the_layout_of_an_id() {
         (Area::Part, "part"),
         (Area::System, "system"),
         (Area::Controller, "controller"),
+        (Area::Graph, "graph"),
     ];
     for (bits, (area, name)) in (0..).zip(areas) {
         assert_eq!((area.number(), Area::of_number(bits)), (bits, Some(area)));
         assert_eq!(area.name(), name);
         assert_eq!(area.of_a_part(), !["setting", "system"].contains(&name));
     }
-    assert_eq!(Area::of_number(7), None);
-    let id = ParameterId::new(Area::Supplement, 0xbeef, 0xabc).expect("an ID");
-    assert_eq!(id.bits(), 0x3bee_fabc);
-    assert_eq!((id.area(), id.part(), id.number()), (Area::Supplement, 0xbeef, 0xabc));
-    assert_eq!(id.to_string(), "0x3beefabc");
-    assert_eq!(ParameterId::from_bits(0x3bee_fabc), Some(id));
-    // A number of 2¹², a part of a setting and of the system set-up, and the areas no one
-    // has.
-    assert_eq!(ParameterId::new(Area::Voice, 0, 0x1000), None);
+    assert_eq!(Area::of_number(8), None);
+    let id = ParameterId::new(Area::Supplement, 0x2be, 0x2_fabc).expect("an ID");
+    assert_eq!(id.bits(), 0x3afa_fabc);
+    assert_eq!((id.area(), id.part(), id.number()), (Area::Supplement, 0x2be, 0x2_fabc));
+    assert_eq!(id.to_string(), "0x3afafabc");
+    assert_eq!(ParameterId::from_bits(0x3afa_fabc), Some(id));
+    // The last of all that an area has, and what comes after it: a number of 2¹⁸ and a part of 2¹⁰.
+    assert_eq!((ParameterId::PARTS, ParameterId::NUMBERS), (1024, 262_144));
+    let last = ParameterId::new(Area::Voice, 1023, 262_143).expect("an ID");
+    assert_eq!((last.bits(), last.part(), last.number()), (0x1fff_ffff, 1023, 262_143));
+    assert_eq!(ParameterId::new(Area::Voice, 0, 262_144), None);
+    assert_eq!(ParameterId::new(Area::Voice, 1024, 0), None);
+    // A part of a setting and of the system set-up, and the areas no one has.
     assert_eq!(ParameterId::new(Area::Setting, 1, 0), None);
     assert_eq!(ParameterId::new(Area::System, 1, 0), None);
-    for bits in [0x0000_1000, 0x5000_1000, 0x7000_0000, 0xf000_0000] {
+    for bits in [0x0004_0000, 0x5004_0000, 0x8000_0000, 0xf000_0000] {
         assert_eq!(ParameterId::from_bits(bits), None, "{bits:#x}");
     }
-    for parameter in PartParameter::all() {
-        for part in [0, 1, 0xffff] {
+    for parameter in PartParameter::all(20) {
+        for part in [0, 1, 1023] {
             let id = parameter.id(part);
             assert_eq!(
                 (id.area(), id.part(), id.number()),
@@ -286,10 +394,16 @@ fn the_layout_of_an_id() {
             );
             assert_eq!(ParameterId::from_bits(id.bits()), Some(id));
         }
+        // A part beyond those that have IDs has none of another's but the last one's.
+        assert_eq!(parameter.id(1024), parameter.id(1023));
     }
     assert_eq!(
         PartParameter::of_name("voice.op6.eg.rate.1").map(|parameter| parameter.id(1).bits()),
-        Some(0x1000_1000)
+        Some(0x1004_0000)
+    );
+    assert_eq!(
+        PartParameter::of_name("graph.op6.to.op5").map(|parameter| parameter.id(2).bits()),
+        Some(0x7008_0a04)
     );
 }
 
@@ -390,6 +504,10 @@ fn values_of(kind: Kind) -> (Vec<f64>, Vec<f64>) {
             vec![f64::from(least), f64::from(most)],
             vec![f64::from(least) - 1.0, f64::from(most) + 1.0, f64::from(least) + 0.5],
         ),
+        Kind::Numbered(last, _) => {
+            let last = f64::from(last);
+            (vec![1.0, last, last + 1.0], vec![0.0, last + 2.0, 1.5, last + 0.5])
+        }
         Kind::Choice(names) => {
             // Every choice, so that each of them is read back as it was set.
             let count = f64::from(u32::try_from(names.len()).expect("a few names"));
@@ -417,7 +535,7 @@ fn values_of(kind: Kind) -> (Vec<f64>, Vec<f64>) {
 
 #[test]
 fn every_parameter_takes_its_values_and_no_other() {
-    for parameter in PartParameter::all() {
+    for parameter in PartParameter::all(8) {
         let (takes, refuses) = values_of(parameter.kind());
         for value in takes {
             let mut part = part_with_supplement();
@@ -442,7 +560,7 @@ fn every_parameter_takes_its_values_and_no_other() {
 fn each_parameter_sets_its_field_alone() {
     // Every parameter set to the value furthest from the start that it takes,
     // the others left as they were.
-    for parameter in PartParameter::all() {
+    for parameter in PartParameter::all(8) {
         let start = part_with_supplement();
         let (takes, _) = values_of(parameter.kind());
         let Some(value) = takes.into_iter().find(|&value| {
@@ -454,7 +572,7 @@ fn each_parameter_sets_its_field_alone() {
         };
         let mut part = start.clone();
         assert!(part.set_value(parameter, value));
-        for other in PartParameter::all().filter(|&other| other != parameter) {
+        for other in PartParameter::all(9).filter(|&other| other != parameter) {
             assert_eq!(part.value(other), start.value(other), "{parameter} moved {other}");
         }
     }

@@ -14,15 +14,15 @@
 mod properties;
 mod simulator;
 
-use properties::bytes::{at_random, near_the_seeds};
+use properties::bytes::{Often, at_random, near_the_seeds};
 use properties::drive;
 
 #[test]
 fn a_plugin_takes_calls_of_any_bytes() {
-    at_random("auv2", 0x6175_7632, drive);
+    at_random("auv2", 0x6175_7632, Often::Many, drive);
 }
 
 #[test]
 fn a_plugin_takes_calls_near_the_seeds() {
-    near_the_seeds("auv2", 0x6e65_6172, drive);
+    near_the_seeds("auv2", 0x6e65_6172, Often::Many, drive);
 }

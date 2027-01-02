@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -16,10 +16,11 @@ use std::sync::Mutex;
 
 use keptone_host::io::narrowed;
 use keptone_host::parameters::Parameter;
-use keptone_host::plugin::{Ask, Error, Plugin, Shape};
+use keptone_host::plugin::{Ask, Error, Plugin, Shape, Telling};
 use keptone_rt::open;
 
 use crate::events::{Events, Sent};
+use crate::gui::{self, Gui};
 use crate::host::Host;
 use crate::{abi, extensions, factory};
 
@@ -45,6 +46,10 @@ pub(crate) struct Instance {
     missed: AtomicBool,
     /// What the host has been told, on the main thread.
     told: Mutex<Told>,
+    /// The editor, on the main thread, once the host has made one.
+    pub(crate) gui: Mutex<Option<Gui>>,
+    /// The keys that the editor has no use for, on their way to the main thread, which hands them to the host.
+    pub(crate) keys: gui::Keys,
 }
 
 /// The channels of a piece of a block, in 64 bits as they are rendered and in 32.
@@ -91,7 +96,7 @@ impl Instance {
                 on_main_thread: Some(on_main_thread),
             },
             host,
-            plugin: Plugin::new(),
+            plugin: Plugin::telling(Telling::Blocks),
             piece: Mutex::new(Piece {
                 wide: [[0.0; FRAMES]; 2],
                 narrow: [0.0; FRAMES],
@@ -103,6 +108,8 @@ impl Instance {
                 latency: 0,
                 voices: None,
             }),
+            gui: Mutex::new(None),
+            keys: gui::Keys::default(),
         });
         // A system's `Mutex` may take what it needs at its first use, which is here.
         drop(open(&instance.piece));
@@ -221,7 +228,7 @@ impl Instance {
     }
 
     /// Does what waits for the main thread, and tells the host what it is to be told.
-    fn attend(&self) {
+    pub(crate) fn attend(&self) {
         self.host.expect_main();
         if self.missed.swap(false, Ordering::Relaxed) {
             self.host.rescan_params(abi::PARAM_RESCAN_VALUES);
@@ -244,6 +251,11 @@ impl Instance {
         }
         for report in attention.reports {
             self.host.log(abi::LOG_WARNING, &format!("Keptone: {report}"));
+        }
+        // The host may take the editor down as soon as it hears of that.
+        let has_closed = open(&self.gui).is_some_and(|mut gui| gui.as_mut().is_some_and(Gui::has_closed));
+        if has_closed {
+            self.host.editor_closed();
         }
     }
 
@@ -270,11 +282,9 @@ impl Instance {
             return;
         }
         // Those that there are no longer.
-        let [now, then] = [&shape, &before].map(|shape| Parameter::count(shape.parts));
-        for place in now..then {
-            if let Some(parameter) = Parameter::at(place, before.parts) {
-                self.host.clear_param(parameter.id().bits());
-            }
+        let is_gone = |parameter: &Parameter| parameter.place(shape.extent).is_none();
+        for parameter in Parameter::all(before.extent).filter(is_gone) {
+            self.host.clear_param(parameter.id().bits());
         }
         self.host.rescan_params(abi::PARAM_RESCAN_ALL);
         if before.channels != shape.channels {
@@ -282,15 +292,18 @@ impl Instance {
         }
     }
 
-    /// Takes the events that a host gives where it renders no block.
+    /// Takes the events that a host gives where it renders no block, and gives it those of what a user has moved
+    /// in the editor.
     ///
     /// # Safety
     ///
-    /// As [`Events::of`] has it.
-    pub(crate) unsafe fn flush(&self, events: *const abi::InputEvents) {
+    /// As [`Events::of`] and [`Sent::to`] have it.
+    pub(crate) unsafe fn flush(&self, events: *const abi::InputEvents, sent: *const abi::OutputEvents) {
         // SAFETY: the caller's.
         let events = unsafe { Events::of(events) };
-        let Some(status) = self.plugin.flush(&events) else {
+        // SAFETY: the caller's.
+        let mut sent = unsafe { Sent::to(sent, 0) };
+        let Some(status) = self.plugin.flush_to(&events, &mut sent) else {
             return;
         };
         if status.attend {
@@ -495,5 +508,8 @@ unsafe extern "C" fn on_main_thread(plugin: *const abi::Plugin) {
     // SAFETY: the host gives back what it was given.
     if let Some(instance) = unsafe { Instance::of(plugin) } {
         instance.attend();
+        // SAFETY: as above.
+        unsafe { gui::look(plugin) };
+        gui::forward(instance);
     }
 }

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -30,7 +30,7 @@ use super::flow::abreast::Abreast;
 use super::flow::{Flow, Waiting};
 pub use super::look::Hint;
 use super::look::{Coming, Look};
-use super::{Loop, Plan, Stage};
+use super::{Closing, Loop, Plan, Stage};
 use crate::binary64::finite;
 
 /// x − round(x), exactly.
@@ -141,13 +141,14 @@ impl Signal {
     };
 }
 
-/// What a loop feeds back over a stretch (MATH §9.5): the turns that a unit of its output adds
-/// at once, κ(1 − w), and those that a unit of its lagged output does, κw, in s.
+/// What a feedback edge that closes loops carries over a stretch (MATH §9.5, §9.6): the turns that a unit of
+/// its operator's output adds at once, c(1 − w), and those that a unit of its lagged output does, cw, in s,
+/// c being κ times the edge's factor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Feeding {
-    /// κ(1 − w).
+    /// c(1 − w).
     pub at_once: Series,
-    /// κw.
+    /// cw.
     pub lagged: Series,
 }
 
@@ -171,6 +172,91 @@ impl Feeding {
     }
 }
 
+/// How much of its operator's output an edge of the graph carries over a stretch (MATH §8.4):
+/// a + bs + cs², as the product of two numbers that go in lines is, in s from −1 at the stretch's start
+/// to 1 at its end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Weight([f64; 3]);
+
+impl Weight {
+    /// All of it.
+    pub const ONE: Self = Self::line([1.0, 0.0]);
+
+    /// So much in the stretch's middle, and so much more at its end, along a line.
+    #[must_use]
+    pub const fn line([middle, moved]: [f64; 2]) -> Self {
+        Self([middle, moved, 0.0])
+    }
+
+    /// That of a series of three terms at the most.
+    #[must_use]
+    pub fn of(series: &Series) -> Self {
+        let terms = series.terms();
+        Self(core::array::from_fn(|n| terms.get(n).copied().unwrap_or(0.0)))
+    }
+
+    /// It as a series.
+    #[must_use]
+    pub fn series(&self) -> Series {
+        Series::bent(self.0)
+    }
+
+    /// Whether binary64 holds it over a stretch.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.largest(1.0) <= LARGEST
+    }
+
+    /// Its terms.
+    pub(super) const fn terms(&self) -> &[f64; 3] {
+        &self.0
+    }
+
+    /// Whether it holds still.
+    pub(crate) fn holds(&self) -> bool {
+        self.0[1] == 0.0 && self.0[2] == 0.0
+    }
+
+    /// Whether the edge lets nothing through.
+    pub(super) fn is_nothing(&self) -> bool {
+        self.holds() && self.0[0] == 0.0
+    }
+
+    /// It at a place.
+    pub(crate) fn at(&self, s: f64) -> f64 {
+        let [a, b, c] = self.0;
+        c.mul_add(s, b).mul_add(s, a)
+    }
+
+    /// Adds what its edge lets through of an output at a panel's nodes, whose places in the stretch are `s`.
+    #[inline]
+    fn hear(&self, output: &Values, s: &[Eight], turns: &mut [f64]) {
+        if self.holds() {
+            let weight = self.at(0.0);
+            for (turns, output) in turns.iter_mut().zip(output.as_flattened()) {
+                *turns = weight.mul_add(*output, *turns);
+            }
+            return;
+        }
+        for ((turns, output), s) in turns.as_chunks_mut::<8>().0.iter_mut().zip(output).zip(s) {
+            let weight = horner(&self.0, s);
+            *turns = each(|i| weight[i].mul_add(output[i], turns[i]));
+        }
+    }
+
+    /// Its largest size on a disc of a radius about the stretch's middle.
+    pub(crate) fn largest(&self, radius: f64) -> f64 {
+        let [a, b, c] = self.0.map(f64::abs);
+        c.mul_add(radius, b).mul_add(radius, a)
+    }
+
+    /// The largest size of its slope there.
+    pub(super) fn steepest(&self, radius: f64) -> f64 {
+        let [_, b, c] = self.0.map(f64::abs);
+        (2.0 * c).mul_add(radius, b)
+    }
+}
+
 /// A panel of a voice's output, as its nodes have it.
 #[derive(Debug, Clone, Copy)]
 pub struct Panel {
@@ -189,9 +275,11 @@ pub struct Stretch<'a> {
     pub half: f64,
     /// What each operator does.
     pub signals: &'a [Signal],
-    /// What each loop feeds back, by the operator that it enters.
+    /// What each edge carries by which a loop closes, by its place among the plan's ([`Plan::edges`]).
     pub feedings: &'a [Feeding],
-    /// The lag of what a loop feeds back late, in samples.
+    /// What every other carries, by its place.
+    pub weights: &'a [Weight],
+    /// The lag of what loops feed back late, in samples.
     pub lag: f64,
 }
 
@@ -205,15 +293,15 @@ const LOUD: f64 = 0.5;
 /// within binary64 (MATH §0.5).
 const LARGEST: f64 = f64::from_bits((1023 + 1000) << 52);
 
-/// What a voice's loops keep from one stretch to the next (MATH §9.5), by the operator that each
-/// one's feedback edge enters.
+/// What a voice's loops keep from one stretch to the next (MATH §9.5), by the operators whose outputs
+/// they feed back.
 #[derive(Debug, Clone)]
 pub struct Loops {
-    /// What it feeds back late there, its output wherever nothing of it lags.
+    /// What is fed back late of each there, its output wherever nothing lags.
     lagged: Vec<f64>,
     /// Its output there.
     given: Vec<f64>,
-    /// Whether the two are known: they are not worked out where its κ is 0.
+    /// Whether the two are known: they are not worked out where nothing is fed back.
     known: Vec<bool>,
 }
 
@@ -228,13 +316,13 @@ impl Loops {
         })
     }
 
-    /// Has a loop keep what it feeds back late and its output.
+    /// Keeps what is fed back late of an operator and its output.
     fn keep(&mut self, operator: usize, lagged: f64, given: f64) {
         (self.lagged[operator], self.given[operator]) = (held(lagged), held(given));
         self.known[operator] = true;
     }
 
-    /// Takes the loop that enters an operator back to rest, as a new voice's.
+    /// Takes what is fed back of an operator back to rest, as a new voice's.
     pub fn renew(&mut self, operator: usize) {
         self.keep(operator, 0.0, 0.0);
     }
@@ -246,18 +334,18 @@ impl Loops {
         self.known.fill(true);
     }
 
-    /// Has the loop that enters an operator feed back so much late from here on.
+    /// Has so much be fed back late of an operator from here on.
     pub fn set(&mut self, operator: usize, lagged: f64) {
         self.keep(operator, lagged, 0.0);
     }
 
-    /// The output of the loop that enters an operator, none where its κ was 0.
+    /// The output of an operator that is fed back, none where nothing of its loops' was.
     #[must_use]
     pub fn given(&self, operator: usize) -> Option<f64> {
         self.known[operator].then(|| self.given[operator])
     }
 
-    /// What the loop that enters an operator feeds back late, none where its κ was 0.
+    /// What is fed back late of it, none where nothing of its loops' was fed back.
     #[must_use]
     pub fn lagged(&self, operator: usize) -> Option<f64> {
         self.known[operator].then(|| self.lagged[operator])
@@ -369,45 +457,58 @@ fn held(value: f64) -> f64 {
     if held.is_nan() { 0.0 } else { held }
 }
 
-/// A loop of a graph as a voice's laws take it: the operator that its feedback edge enters, its
-/// operators, and its κ.
+/// Operators on loops among them as a voice's laws take them (MATH §9.6).
 #[derive(Debug, Clone, Copy)]
-pub struct Edge<'a> {
-    /// The operator that the edge enters.
-    pub to: usize,
-    /// The loop's operators.
+pub struct Ring<'a> {
+    /// The operators, each after those that it hears but along feedback edges.
     pub order: &'a [usize],
-    /// Its κ.
-    pub kappa: f64,
+    /// The feedback edges by which their loops close.
+    pub closing: &'a [Closing],
+    /// The operators that these leave, ascending.
+    pub sources: &'a [usize],
 }
 
 impl Plan {
-    /// Its loops that one feedback edge closes, in their order.
-    pub fn loops(&self) -> impl Iterator<Item = Edge<'_>> {
+    /// Its operators on loops, those that hear one another together, in their order.
+    pub fn loops(&self) -> impl Iterator<Item = Ring<'_>> {
         self.stages.iter().filter_map(|stage| match stage {
-            Stage::Feedback(stage) => Some(Edge {
-                to: stage.to,
+            Stage::Feedback(stage) => Some(Ring {
                 order: self.order(stage),
-                kappa: stage.kappa,
+                closing: self.closing(stage),
+                sources: self.sources(stage),
             }),
-            Stage::Operator(_) | Stage::Silent(_) => None,
+            Stage::Operator(_) => None,
         })
     }
 
-    /// Whether the flow takes a loop by itself: one that lags; one through several operators that feeds
-    /// anything back, whose output would else have to be looked for at each node; and an operator that
+    /// What the edges carry by which a stage's loops close.
+    fn feedings<'a>(&'a self, stretch: &Stretch<'a>, stage: &Loop) -> impl Iterator<Item = &'a Feeding> {
+        let feedings = stretch.feedings;
+        self.closing(stage).iter().map(move |edge| &feedings[edge.edge])
+    }
+
+    /// What a stage's operator hears of itself at once, where it lies on no loop with others; nothing for one of
+    /// several.
+    pub(super) fn heard_at_once<'a>(&self, stretch: &Stretch<'a>, stage: &Loop) -> Option<&'a Series> {
+        let own = self.own(stage).map(|edge| &stretch.feedings[edge.edge].at_once);
+        own.filter(|at_once| !is_nothing(at_once))
+    }
+
+    /// Whether the flow takes a stage's loops by themselves: where any of them lags; where several operators feed
+    /// anything back, whose outputs would else have to be looked for at each node; and for an operator that
     /// hears itself with a loop gain above [`LOUD`].
     fn is_stepped(&self, stretch: &Stretch<'_>, stage: &Loop) -> bool {
-        let feeding = &stretch.feedings[stage.to];
         let least = match self.order(stage) {
             &[k] => LOUD / TAU / stretch.signals[k].gain.largest(1.0),
             _ => 0.0,
         };
-        feeding.lags() || !feeding.at_once.holds() || feeding.at_once.largest(1.0) > least
+        self.feedings(stretch, stage)
+            .any(|feeding| feeding.lags() || !feeding.at_once.holds() || feeding.at_once.largest(1.0) > least)
     }
 
     /// Marks the operators whose outputs anything takes on a stretch, from the carriers on to what they hear:
-    /// one that gives nothing hears nobody, and on a loop each hears the others.
+    /// one that gives nothing hears nobody, nobody hears along an edge that lets nothing through, and on a
+    /// loop each hears the others.
     fn hears(&self, stretch: &Stretch<'_>, heard: &mut [bool]) {
         for (heard, role) in heard.iter_mut().zip(&self.roles) {
             *heard = role.carries;
@@ -416,14 +517,13 @@ impl Plan {
             let order = match stage {
                 Stage::Operator(k) => core::slice::from_ref(k),
                 Stage::Feedback(stage) => self.order(stage),
-                Stage::Silent(_) => continue,
             };
             let taken = order.iter().any(|k| heard[*k]);
             for &k in order {
                 heard[k] = taken;
                 if taken && !is_nothing(&stretch.signals[k].gain) {
-                    for from in self.modulators(k) {
-                        heard[from] = true;
+                    for (from, edge) in self.modulators(k) {
+                        heard[from] |= !stretch.weights[edge].is_nothing();
                     }
                 }
             }
@@ -440,7 +540,7 @@ impl Plan {
             match stage {
                 Stage::Operator(k) => {
                     if flowing[*k] {
-                        for from in self.modulators(*k) {
+                        for (from, _) in self.modulators(*k) {
                             flowing[from] = true;
                         }
                     }
@@ -453,13 +553,12 @@ impl Plan {
                             flowing[k] = true;
                         }
                         for &k in order {
-                            for from in self.modulators(k) {
+                            for (from, _) in self.modulators(k) {
                                 flowing[from] = true;
                             }
                         }
                     }
                 }
-                Stage::Silent(_) => {}
             }
         }
         any
@@ -578,16 +677,21 @@ impl Plan {
     }
 
     /// What its loops that begin to feed something back at a stretch's start have fed back late up
-    /// to there: their outputs, at a κ of 0.
+    /// to there: their operators' outputs, as they are where nothing is fed back.
     fn enter(&self, stretch: &Stretch<'_>, loops: &mut Loops, nodes: &mut Nodes) {
         let begins = |stage: &Stage| match stage {
-            Stage::Feedback(stage) => stretch.feedings[stage.to] != Feeding::NONE && !loops.known[stage.to],
-            Stage::Operator(_) | Stage::Silent(_) => false,
+            Stage::Feedback(stage) => {
+                self.sources(stage).iter().any(|k| !loops.known[*k])
+                    && self.feedings(stretch, stage).any(|feeding| *feeding != Feeding::NONE)
+            }
+            Stage::Operator(_) => false,
         };
         if self.stages.iter().any(begins) {
-            self.at_place(stretch, (0.0, -1.0), nodes, false, |_, stage, given| {
-                if !loops.known[stage.to] {
-                    loops.keep(stage.to, given, given);
+            self.at_place(stretch, (0.0, -1.0), nodes, false, |_, stage, outputs| {
+                for &k in self.sources(stage) {
+                    if !loops.known[k] {
+                        loops.keep(k, outputs[k][0][0], outputs[k][0][0]);
+                    }
                 }
             });
         }
@@ -595,40 +699,37 @@ impl Plan {
 
     /// What its loops keep at a stretch's end.
     fn leave(&self, stretch: &Stretch<'_>, loops: &mut Loops, nodes: &mut Nodes) {
-        let feeds =
-            |stage: &Stage| matches!(stage, Stage::Feedback(stage) if stretch.feedings[stage.to] != Feeding::NONE);
+        let feeds = |stage: &Stage| match stage {
+            Stage::Feedback(stage) => self.feedings(stretch, stage).any(|feeding| *feeding != Feeding::NONE),
+            Stage::Operator(_) => false,
+        };
         if !self.stages.iter().any(feeds) {
-            for stage in &self.stages {
-                if let Stage::Feedback(stage) = stage {
-                    loops.known[stage.to] = false;
-                }
+            for &k in &self.sources {
+                loops.known[k] = false;
             }
             return;
         }
         let place = (2.0 * stretch.half, 1.0);
-        self.at_place(stretch, place, nodes, true, |flow, stage, given| {
-            let feeding = &stretch.feedings[stage.to];
-            if let Some(flow) = flow {
-                let (lagged, given) = flow.ends(stage.to, stage.from);
-                loops.keep(stage.to, if feeding.lags() { lagged } else { given }, given);
-                return;
+        self.at_place(stretch, place, nodes, true, |flow, stage, outputs| {
+            let lags = self.feedings(stretch, stage).any(Feeding::lags);
+            for &k in self.sources(stage) {
+                let given = outputs[k][0][0];
+                loops.keep(k, flow.filter(|_| lags).map_or(given, |flow| flow.lagged(k)), given);
             }
-            loops.keep(stage.to, given, given);
-            loops.known[stage.to] = *feeding != Feeding::NONE;
         });
     }
 
     /// Goes through its operators up to its last loop at a place in a stretch, given in samples and
-    /// in s, and gives `keep` each loop and its output there, with the flow where that gives it, whose
-    /// last step ends there. Of the others only operators that hear themselves feed anything back, if
-    /// they are to.
+    /// in s, and gives `keep` each stage of loops and the operators' outputs there, with the flow where that gives
+    /// them, whose last step ends there. Of the others only operators that hear themselves feed anything back,
+    /// if they are to.
     fn at_place(
         &self,
         stretch: &Stretch<'_>,
         place: (f64, f64),
         nodes: &mut Nodes,
         fed: bool,
-        mut keep: impl FnMut(Option<&Flow>, &Loop, f64),
+        mut keep: impl FnMut(Option<&Flow>, &Loop, &[Values]),
     ) {
         let Nodes {
             outputs,
@@ -650,21 +751,17 @@ impl Plan {
                     };
                 }
                 Stage::Feedback(stage) => {
-                    let flow = flowed(stage.to);
-                    let feeding = &stretch.feedings[stage.to];
-                    let share = if fed { feeding.at_once.at(place.1) } else { 0.0 };
+                    let mut flow = None;
+                    let at_once = self.heard_at_once(stretch, stage).filter(|_| fed);
+                    let share = at_once.map_or(0.0, |at_once| at_once.at(place.1));
                     for &k in self.order(stage) {
+                        flow = flowed(k);
                         outputs[k][0][0] = match flow {
                             Some(flow) => flow.last(k),
                             None => self.output((stretch, *level), k, place, share, outputs),
                         };
                     }
-                    keep(flow, stage, outputs[stage.from][0][0]);
-                }
-                Stage::Silent(operators) => {
-                    for &k in operators.of(&self.members) {
-                        outputs[k][0][0] = 0.0;
-                    }
+                    keep(flow, stage, outputs);
                 }
             }
         }
@@ -704,7 +801,7 @@ impl Plan {
         for stage in self.stages_of(*parts) {
             match stage {
                 Stage::Operator(k) if !heard[*k] => {}
-                Stage::Feedback(stage) if !heard[stage.to] => {}
+                Stage::Feedback(stage) if !heard[self.order(stage)[0]] => {}
                 Stage::Operator(k) => {
                     if let Some((flow, flowing)) = flow
                         && flowing[*k]
@@ -725,21 +822,17 @@ impl Plan {
                 Stage::Feedback(stage) => {
                     let order = self.order(stage);
                     if let Some((flow, flowing)) = flow
-                        && flowing[stage.to]
+                        && flowing[order[0]]
                     {
                         for &k in order.iter().filter(|k| flow.is_taken(**k)) {
                             flow.at_nodes(rule, k, panel, &mut outputs[k][..count]);
                         }
-                    } else if is_nothing(&stretch.feedings[stage.to].at_once) {
-                        self.chain(rule, stretch, order, (panel, s), (outputs, turns, *level));
-                    } else {
+                    } else if let Some(at_once) = self.heard_at_once(stretch, stage) {
                         // Alone on its loop, or the flow would have it.
-                        self.closed(rule, stretch, stage.to, (panel, s), (outputs, turns, fed, *level));
-                    }
-                }
-                Stage::Silent(operators) => {
-                    for &k in operators.of(&self.members) {
-                        outputs[k][..count].fill([0.0; 8]);
+                        let own = (order[0], at_once);
+                        self.closed(rule, stretch, own, (panel, s), (outputs, turns, fed, *level));
+                    } else {
+                        self.chain(rule, stretch, order, (panel, s), (outputs, turns, *level));
                     }
                 }
             }
@@ -785,7 +878,7 @@ impl Plan {
                 outputs[k][..s.len()].fill([0.0; 8]);
                 continue;
             }
-            let sines = self.phases(rule, signal, k, (panel, s), (outputs, turns));
+            let sines = self.phases(rule, (signal, stretch.weights), k, (panel, s), (outputs, turns));
             lanes::sin2pi(level, sines);
             let output = outputs[k].as_flattened_mut();
             if signal.gain.holds() {
@@ -803,12 +896,12 @@ impl Plan {
         }
     }
 
-    /// An operator's phases at a panel's nodes, with what its modulators give but for a feedback edge's: `s`
-    /// are the nodes' places in the stretch.
+    /// An operator's phases at a panel's nodes, with what its modulators give by the weights of their edges,
+    /// but for a feedback edge's: `s` are the nodes' places in the stretch.
     fn phases<'a>(
         &self,
         rule: &Rule,
-        signal: &Signal,
+        (signal, weights): (&Signal, &[Weight]),
         k: usize,
         ((start, length), s): ((f64, f64), &[Eight]),
         (outputs, turns): (&[Values], &'a mut Values),
@@ -825,20 +918,22 @@ impl Plan {
             upper.mul_add(s, terms[1]).mul_add(s, terms[0])
         };
         let turns = &mut turns.as_flattened_mut()[..rule.count()];
-        let mut modulators = self.modulators(k);
-        let heard = modulators.next().map_or(&EMPTY, |from| &outputs[from]).as_flattened();
+        let mut modulators = self.modulators(k).map(|(from, edge)| (&outputs[from], &weights[edge]));
+        // The first one in the same loop as well, where its edge's factor holds still.
+        let (one, edge) = modulators.next().unwrap_or((&EMPTY, &Weight::ONE));
+        let (heard, weight) = (one.as_flattened(), if edge.holds() { edge.at(0.0) } else { 0.0 });
         let nodes = rule.nodes.as_flattened().iter().zip(rule.rests.as_flattened());
         let nodes = turns.iter_mut().zip(heard).zip(s.as_flattened()).zip(nodes);
         if step.abs() <= NEAR {
             for (((turns, heard), s), (node, left)) in nodes {
                 let along = step.mul_add(*left, less.mul_add(*node, rest)) + bend(*s);
-                *turns = first + step.mul_add(*node, along) + heard;
+                *turns = weight.mul_add(*heard, first + step.mul_add(*node, along));
             }
         } else {
             for (((turns, heard), s), (node, left)) in nodes {
                 let (high, low) = two_product(step, *node);
                 let along = less.mul_add(*node, step.mul_add(*left, low)) + (rest + bend(*s));
-                *turns = (first + reduced(high)) + along + heard;
+                *turns = weight.mul_add(*heard, (first + reduced(high)) + along);
             }
         }
         if !further.is_empty() {
@@ -850,28 +945,29 @@ impl Plan {
                 });
             }
         }
-        for from in modulators {
-            for (turns, heard) in turns.iter_mut().zip(outputs[from].as_flattened()) {
-                *turns += heard;
-            }
+        if !edge.holds() {
+            edge.hear(one, s, turns);
+        }
+        for (heard, weight) in modulators {
+            weight.hear(heard, s, turns);
         }
         turns
     }
 
-    /// The outputs of an operator that hears itself at a panel's nodes, where nothing of that lags: its
-    /// delay-free solution at each (MATH §9.4).
+    /// The outputs of an operator that hears itself at a panel's nodes, where nothing of that lags and what it
+    /// hears at once holds still: its delay-free solution at each (MATH §9.4).
     fn closed(
         &self,
         rule: &Rule,
         stretch: &Stretch<'_>,
-        k: usize,
+        (k, at_once): (usize, &Series),
         (panel, s): ((f64, f64), &[Eight]),
         (outputs, turns, [gains, betas], level): (&mut [Values], &mut Values, &mut [Values; 2], Level),
     ) {
         let signal = &stretch.signals[k];
-        let sines = self.phases(rule, signal, k, (panel, s), (outputs, turns));
+        let sines = self.phases(rule, (signal, stretch.weights), k, (panel, s), (outputs, turns));
         // One whose share moves the flow takes.
-        let (gain, share) = (signal.gain.terms(), stretch.feedings[k].at_once.middle());
+        let (gain, share) = (signal.gain.terms(), at_once.middle());
         for ((gains, betas), s) in gains.iter_mut().zip(&mut *betas).zip(s) {
             *gains = horner(gain, s);
             *betas = gains.map(|gain| TAU * (gain * share));
@@ -896,7 +992,10 @@ impl Plan {
     ) -> f64 {
         let signal = &stretch.signals[k];
         let own = signal.turns.along(place) + signal.turns.bend.at(s);
-        let turns = self.modulators(k).fold(own, |sum, from| sum + outputs[from][0][0]);
+        let heard = self
+            .modulators(k)
+            .map(|(from, edge)| (outputs[from][0][0], &stretch.weights[edge]));
+        let turns = heard.fold(own, |sum, (heard, weight)| weight.at(s).mul_add(heard, sum));
         let gain = signal.gain.at(s);
         if share == 0.0 {
             return finite(gain * sin_cos2pi(turns).0);
@@ -908,7 +1007,7 @@ impl Plan {
 }
 
 /// Whether a series is 0 throughout, with nothing left out.
-pub(super) fn is_nothing(series: &Series) -> bool {
+pub(crate) fn is_nothing(series: &Series) -> bool {
     series.holds() && series.middle() == 0.0 && series.rest() == 0.0
 }
 
@@ -926,9 +1025,7 @@ mod tests {
     use keptone_math::series::Series;
     use keptone_model::graph::{Edge, Graph, Kind};
 
-    use super::super::super::components;
-    use super::{EMPTY, Feeding, Hint, Loops, Nodes, Plan, Signal, Stretch, Turns, reduced};
-    use crate::compile::FeedbackEdge;
+    use super::{EMPTY, Feeding, Hint, Loops, Nodes, Plan, Signal, Stretch, Turns, Weight, reduced};
 
     /// An operator's phases at a panel's nodes lie within 2u of a turn of the exact ones, however many turns it
     /// makes on the panel and before it: each comes by two additions, of numbers of half a turn at the most, whose
@@ -936,7 +1033,7 @@ mod tests {
     #[test]
     fn a_phase_is_as_exact_after_many_turns() {
         let graph = Graph::new(1, [], [0]).expect("a graph");
-        let plan = Plan::new(&graph, &components(&graph), &[]);
+        let plan = Plan::new(&graph).expect("memory");
         let mut worst = 0.0_f64;
         for (speed, from, length) in [
             (0.013, 0.0, 16.0),
@@ -954,7 +1051,8 @@ mod tests {
             for rule in &RULES {
                 let (mut turns_there, places) = (EMPTY, [[0.0; 8]; 16]);
                 let there = ((from, length), &places[..rule.nodes.len()]);
-                let given = plan.phases(rule, &Signal { turns, gain }, 0, there, (&[], &mut turns_there));
+                let signal = Signal { turns, gain };
+                let given = plan.phases(rule, (&signal, &[]), 0, there, (&[], &mut turns_there));
                 let nodes = rule.nodes.as_flattened().iter().zip(rule.rests.as_flattened());
                 for (given, (node, rest)) in given.iter().zip(nodes) {
                     // The place, then the turns up to there, each as two numbers.
@@ -983,12 +1081,7 @@ mod tests {
             kind: Kind::Feedback,
         };
         let graph = Graph::new(1, [edge], [0]).expect("a graph");
-        let feedback = [FeedbackEdge {
-            from: 0,
-            to: 0,
-            kappa: 1.0,
-        }];
-        let plan = Plan::new(&graph, &components(&graph), &feedback);
+        let plan = Plan::new(&graph).expect("memory");
         let signals = [Signal {
             turns: Turns {
                 start: (0.1, 0.0),
@@ -1005,6 +1098,7 @@ mod tests {
             half: 8.0,
             signals: &signals,
             feedings: &feedings,
+            weights: &[Weight::ONE],
             lag: 1.5,
         };
         let taken = |mut left: u64| {

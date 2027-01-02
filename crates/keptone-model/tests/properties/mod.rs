@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -18,6 +18,7 @@
 use std::fmt::Write as _;
 
 use keptone_model::dx7ii::FractionalScaling;
+use keptone_model::graph::Factors;
 use keptone_model::json::{self, DEFAULT_MAX_DEPTH, Value};
 use keptone_model::part::Part;
 use keptone_model::patch::Patch;
@@ -166,16 +167,22 @@ fn kept_as_clamped(input: &[u8], accept_bad_checksum: bool) {
 /// already ([`Overlay`]), against the same decoded: it is one of the dumps that
 /// a patch takes where that was read as one, of the same channel; and each voice,
 /// supplement or fractional scaling of it, laid over a patch of other values or
-/// over the one before it, is the one decoded, the voice but for its name, and
-/// nothing else of the patch has changed.
+/// over the one before it, is the one decoded, the voice but for its name, with the
+/// edges that it has in a DX7, and nothing else of the patch has changed.
 fn laid_over(message: &[u8], options: Options, result: &Result<Sysex, syx::Error>) {
     let overlay = Overlay::of(message, options);
     let mut there = Patch::init();
     there.voice.operators[2].on = false;
+    assert!(there.factors.set((5, 4), 0.5));
+    // A voice's edges carry the whole of their operators' outputs.
     let layered = |voice: &Voice| {
         let mut voice = voice.clone();
         voice.name = there.voice.name.clone();
-        Patch { voice, ..there.clone() }
+        Patch {
+            voice,
+            factors: Factors::ONES,
+            ..there.clone()
+        }
     };
     let supplemented = |supplement: &Supplement| Patch {
         supplement: Some(supplement.clone()),
@@ -572,8 +579,17 @@ fn names_once(value: &Value) -> bool {
 /// same state, with nothing found, and then the same text written again
 /// (docs/STATE-FORMAT.md). An error lies within the text after a byte order
 /// mark at its start, and names a place in the state, as a JSON Pointer, unless
-/// that text is not JSON or not an object.
+/// that text is not JSON or not an object. The same holds of it as a patch by itself, of which no text is a state as well.
 pub fn read_state(input: &[u8]) {
+    let refused = |error: state::Error| {
+        // The text after a byte order mark at the start, which the reader
+        // passes over (docs/STATE-FORMAT.md §1).
+        let text = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+        assert!(error.offset <= text.len() && error.line >= 1 && error.column >= 1);
+        let object = json::parse(text, DEFAULT_MAX_DEPTH).is_ok_and(|value| value.as_object().is_some());
+        assert_eq!(error.pointer.is_empty(), !object);
+        assert!(error.pointer.is_empty() || error.pointer.starts_with('/'));
+    };
     match state::read(input, DEFAULT_MAX_DEPTH) {
         Ok((read, _)) => {
             let written = state::write(&read);
@@ -583,15 +599,18 @@ pub fn read_state(input: &[u8]) {
             assert_eq!(again, read);
             assert_eq!(state::write(&again), written);
         }
-        Err(error) => {
-            // The text after a byte order mark at the start, which the reader
-            // passes over (docs/STATE-FORMAT.md §1).
-            let text = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
-            assert!(error.offset <= text.len() && error.line >= 1 && error.column >= 1);
-            let object = json::parse(text, DEFAULT_MAX_DEPTH).is_ok_and(|value| value.as_object().is_some());
-            assert_eq!(error.pointer.is_empty(), !object);
-            assert!(error.pointer.is_empty() || error.pointer.starts_with('/'));
+        Err(error) => refused(error),
+    }
+    // And as a patch by itself.
+    match state::read_patch(input, DEFAULT_MAX_DEPTH) {
+        Ok((read, _)) => {
+            let written = state::write_patch(&read);
+            let again = state::read_patch(written.as_bytes(), DEFAULT_MAX_DEPTH).expect("a patch written reads back");
+            assert_eq!(again, (read, None));
+            assert_eq!(state::write_patch(&again.0), written);
+            assert!(state::read(input, DEFAULT_MAX_DEPTH).is_err());
         }
+        Err(error) => refused(error),
     }
 }
 

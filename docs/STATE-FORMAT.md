@@ -1,11 +1,11 @@
 <!--
-SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
 # The native state
 
-This document specifies the native state: what Keptone saves of itself, in a host's project or in a file, and reads back (DESIGN §11.1). `keptone_model::state` reads and writes it. It is Keptone's own format, binary64 throughout; the data of the DX7's family are formats of compatibility (DESIGN §11.2). The names of its members and the numbers of its parameters, which their IDs hold (§8), are fixed from Keptone's first release on: from then, none is given to another parameter or taken back, and what comes later takes names and numbers not yet given.
+This document specifies the native state: what Keptone saves of itself, in a host's project or in a file, and reads back (DESIGN §11.1); and the text of a patch by itself (§12). `keptone_model::state` reads and writes both. It is Keptone's own format, binary64 throughout; the data of the DX7's family are formats of compatibility (DESIGN §11.2). The names of its members and the numbers of its parameters, which their IDs hold (§8), are fixed from Keptone's first release on: from then, none is given to another parameter or taken back, and what comes later takes names and numbers not yet given.
 
 ## 1. The text
 
@@ -90,7 +90,7 @@ Keptone writes the members of each object in the order this document gives them,
 
 ## 5. Parts
 
-Each part (MATH §13.5) is an object of its members in this order: what the part has of its own (§5.5), where its controllers stand (§5.6), its function data (§5.2), its patch's voice and the voice's name (§5.1), the patch's supplement (§5.3) and its fractional scaling (§5.4) where it has them, and the patch's digest (§9). A part has every member below, but the supplement's and the fractional scaling's where its patch has none. "As a part starts" gives the member's value in the state that Keptone starts in (MATH §13.5), where the first part is on and the others are off. A parameter's number is its number in its area, and its ID's (§8).
+Each part (MATH §13.5) is an object of its members in this order: what the part has of its own (§5.5), where its controllers stand (§5.6), its function data (§5.2), its patch's voice and the voice's name (§5.1), the patch's supplement (§5.3) and its fractional scaling (§5.4) where it has them, its operators after the sixth (§5.9) where it says anything of any, the factors of its graph's edges (§5.7) that are not 1, the graph that a user has drawn (§5.8) where there is one, and the patch's digest (§9). A part has every member below, but the supplement's, the fractional scaling's, a user's graph's and those of operators after the sixth where its patch has none, and a factor that is 1. "As a part starts" gives the member's value in the state that Keptone starts in (MATH §13.5), where the first part is on and the others are off. A parameter's number is its number in its area, and its ID's (§8).
 
 ### 5.1 The voice
 
@@ -120,7 +120,7 @@ The voice's area is 1, and its numbers are the DX7's [DEXED-SYSEX]. An operator'
 | 19 | `fine` | 0 to 99 | 0 |
 | 20 | `detune` | 0 to 14 | 7 |
 
-The voice's own follow, the algorithm by its number rather than the DX7's step, and then each operator's switch:
+The voice's own follow, the algorithm by its number rather than the DX7's step, or `"user"`, by which the patch plays the graph that a user has drawn (§5.8), and then each operator's switch:
 
 | Number | Name | Values | As a part starts |
 | --- | --- | --- | --- |
@@ -132,7 +132,7 @@ The voice's own follow, the algorithm by its number rather than the DX7's step, 
 | 131 | `voice.pitch_eg.level.2` | 0 to 99 | 50 |
 | 132 | `voice.pitch_eg.level.3` | 0 to 99 | 50 |
 | 133 | `voice.pitch_eg.level.4` | 0 to 99 | 50 |
-| 134 | `voice.algorithm` | integers 1 to 32 | 1 |
+| 134 | `voice.algorithm` | integers 1 to 32, `"user"` | 1 |
 | 135 | `voice.feedback` | 0 to 7 | 0 |
 | 136 | `voice.oscillator_sync` | `true`, `false` | `true` |
 | 137 | `voice.lfo.speed` | 0 to 99 | 35 |
@@ -277,6 +277,35 @@ The area of the controllers is 6. They are what the messages of the part's chann
 | 7 | `controller.volume` | 0 to 1 | 1 |
 | 8 | `controller.expression` | 0 to 1 | 1 |
 
+### 5.7 The factors of a graph's edges
+
+The graph's area is 7. A patch has a factor for each ordered pair of operators, which the edge from the one to the other has where the graph has one (MATH §8.4), 1 as a part starts; a state has those that are not 1, and a pair whose member it lacks has 1. The member of the edge from operator N to operator M, both among those that the patch has (§5.9), is:
+
+| Member | Values |
+| --- | --- |
+| `graph.opN.to.opM` | −1 to 1 |
+
+Its number is 512 (N − 1) + (M − 1). There are numbers, and members, for the edges between the first 512 operators.
+
+### 5.8 The graph that a user has drawn
+
+Beside its voice's algorithm a patch has a graph of its own (MATH §8.4), which it plays where `voice.algorithm` is `"user"`, and keeps where that is a number. As a part starts it is algorithm 1's, with that one's feedback edge, and is not played. Its members are data, not parameters, and have no numbers (DESIGN §7.4). A state has them where the graph is another than that, where it is played, or where a user has moved one of its operators: the first three together, and the last where its operators have been moved.
+
+| Member | Values |
+| --- | --- |
+| `graph.modulations` | an array of the modulation edges, each an array of the numbers of two operators that the patch has (§5.9), from 1 on: of the one that modulates and then of the one modulated |
+| `graph.feedbacks` | an array of the feedback edges, each written so |
+| `graph.carriers` | an array of the numbers of the carriers |
+| `graph.places` | an array of arrays of two numbers, one for each operator from OP1 on as far as a user has put them: its column, from 0 on the left, and its row, from 0 at the bottom, where the editor draws it (UI.md §3.4) |
+
+One edge at the most goes from an operator to another, or to itself, and every loop has a feedback edge (MATH §8.4): edges that make no such graph are refused. An edge that is written twice is there once. Keptone writes the edges in the order of the operators modulated and then of those that modulate, and the carriers in theirs.
+
+### 5.9 The operators after the sixth
+
+A patch has any number of operators after the six of its voice (MATH §8.4), and each has what these have: the 21 parameters of §5.1's first table and its switch. A state has them up to the last one of which the patch says anything: which has another value than it starts with, has a line or a place in the graph that a user has drawn (§5.8), or from which or to which an edge has a factor of its own (§5.7). Of an operator that it has any member of it has them all, and so of those before that one. Each starts as OP2 to OP6 do (§5.1), and every one that a state does not have is so.
+
+OP7's members are `voice.op7.eg.rate.1` to `voice.op7.detune`, in the order of their places in §5.1's table, and `voice.op7.on`. For N from 7 on, those of operator N have the numbers from 1024 + 32 (N − 7) on, the switch's 21 more than the first one's, as far as there are numbers (§8).
+
 ## 6. The system set-up
 
 `system` holds what belongs to the whole of Keptone rather than to a part (DESIGN §6.4), in the order below. Its area is 5. The master tune is in cents (MATH §2.4). While `system.memory_protect` is `true` the memories and the system set-up take no dump, and while `system.program_change` is `false` no program change selects anything (DESIGN §11.2, §11.7). `system.program_select` says whether one selects a voice for a part or a performance for all of them, and `system.performance_channel` on which channel it selects a performance: 0 for every channel, or 1 to 256, 16 to each group of MIDI 2.0. A block is 32 places of the memory of voices, by its number from 0: the one to which a dump of 32 voices gives them, and the one with which a request for 32 is answered.
@@ -295,7 +324,7 @@ The area of the controllers is 6. They are what the messages of the part's chann
 
 ### 7.1 Voices
 
-`memory` holds the voices from which program changes select, the first program's first (DESIGN §11.2), none as Keptone starts. Each is an object of the members that belong to a part's patch, in a part's order: the voice and its name (§5.1), its supplement (§5.3) and its fractional scaling (§5.4) where it has them, and its digest (§9).
+`memory` holds the voices from which program changes select, the first program's first (DESIGN §11.2), none as Keptone starts. Each is an object of the members that belong to a part's patch, in a part's order: the voice and its name (§5.1), its supplement (§5.3) and its fractional scaling (§5.4) where it has them, its operators after the sixth (§5.9) where it says anything of any, the factors of its graph's edges (§5.7) that are not 1, the graph that a user has drawn (§5.8) where there is one, and its digest (§9).
 
 ### 7.2 Performances
 
@@ -323,11 +352,11 @@ A byte is 0 to 127, as a message holds it, and in the TX802's two formats 0 to 2
 
 ## 8. IDs
 
-A host knows each parameter by an ID of 32 bits (DESIGN §7.4, `keptone_model::id::ParameterId`): its area in bits 31 to 28, the index of its part in bits 27 to 12, 0 for the first part and for what belongs to none, and its number in bits 11 to 0. The settings' area is 0, the voice's 1, the function data's 2, the supplement's 3, that of what a part has of its own 4, the system set-up's 5 and that of a part's controllers 6. So `tuning.a4_hz` is `0x00000000`, and `voice.op6.eg.rate.1` of the second part `0x10001000`.
+A host knows each parameter by an ID of 32 bits (DESIGN §7.4, `keptone_model::id::ParameterId`): its area in bits 31 to 28, the index of its part in bits 27 to 18, 0 for the first part and for what belongs to none, and its number in bits 17 to 0. The settings' area is 0, the voice's 1, the function data's 2, the supplement's 3, that of what a part has of its own 4, the system set-up's 5, that of a part's controllers 6 and that of its graph's edges 7. So `tuning.a4_hz` is `0x00000000`, and `voice.op6.eg.rate.1` of the second part `0x10040000`.
 
 ## 9. The patch's digest
 
-`patch.sha256` is the SHA-256 [FIPS-180-4] of the patch, a part's or the memory's, in 64 hexadecimal digits in small letters: of an object of the members beside it whose names begin `voice.`, `supplement.`, `fractional_scaling.` or `patch.`, but `patch.sha256` itself, those of a later version among them (§10), written in the canonical form of RFC 8785 [RFC8785]: without white space, the members in the order of their names' UTF-16 code units, and each number and string as §2 writes them. Every member that a later version adds to the patch begins so, and no other member does. The digest identifies the patch whatever order its members are in and however its numbers are written: the VOICE INIT's, the patch a part starts with, is `a4c71bc06d4cc4139834b78878df821a6e32fac8073b233bfe9ec2336892efaf`. A reader that finds another digest than its patch's members have reports it and reads the state all the same, and Keptone writes the state with theirs.
+`patch.sha256` is the SHA-256 [FIPS-180-4] of the patch, a part's or the memory's, in 64 hexadecimal digits in small letters: of an object of the members beside it whose names begin `voice.`, `supplement.`, `fractional_scaling.`, `graph.` or `patch.`, but `patch.sha256` itself, those of a later version among them (§10), written in the canonical form of RFC 8785 [RFC8785]: without white space, the members in the order of their names' UTF-16 code units, and each number and string as §2 writes them. Every member that a later version adds to the patch begins so, and no other member does. The digest identifies the patch whatever order its members are in and however its numbers are written: the VOICE INIT's, the patch a part starts with, is `a4c71bc06d4cc4139834b78878df821a6e32fac8073b233bfe9ec2336892efaf`. A reader that finds another digest than its patch's members have reports it and reads the state all the same, and Keptone writes the state with theirs.
 
 ## 10. Versions
 
@@ -345,3 +374,7 @@ A state is read whole or not at all; where it is refused, the plugin is left unc
 - the format of a performance or of an instrument's system set-up is not one of §7's, or its data are not as many bytes as the format has, or a byte of them is beyond those that it takes.
 
 The refusal gives the line and the column of the name of the member that it refuses, or of the opening brace of the object that lacks one, and the member's place as a JSON Pointer [RFC6901], as `/settings/lfo.seed` and `/parts/0/voice.op6.eg.rate.1`.
+
+## 12. A patch by itself
+
+A patch may stand by itself, in a file of its own or in what one program gives another. It is a text of §1's form: an object of `format`, which is `"keptone-patch"`, of `version`, as a state has it, and then of the members that a voice of the memory has (§7.1), among them its digest, which is that of the same patch in a state. What §10 says of versions and of members that a reader does not know, and §11 of what is refused and how, holds for it as it does for a state. `/voice.op6.eg.rate.1` is the place of a member in it. Neither of the two is read as the other one.

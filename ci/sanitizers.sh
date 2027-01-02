@@ -22,7 +22,10 @@
 #   audio thread allocates, locks or calls the system. The build sets the
 #   configuration `keptone_rtsan`, which marks those functions (src/lib.rs of
 #   the three crates). One of each plugin's tests is a canary that allocates as
-#   it renders and has to be reported;
+#   it renders and has to be reported. This build alone has an editor as well,
+#   which a user drives in any way meanwhile (keptone-clap's driven.rs), on the
+#   desktop without a screen that ci/display.sh gives it, or not at all without
+#   one;
 # - address: AddressSanitizer, with its search for leaks;
 # - thread: ThreadSanitizer.
 #
@@ -66,7 +69,7 @@ for sanitizer; do
   echo "== $sanitizer"
   case "$sanitizer" in
     realtime)
-      RUSTC_BOOTSTRAP=1 watched "$linux" \
+      RUSTC_BOOTSTRAP=1 watched "$linux" --test driven \
         --config "target.$linux.rustflags=['-Zsanitizer=realtime', '--cfg', 'keptone_rtsan']"
       ;;
     address) watched "${linux}asan" ;;

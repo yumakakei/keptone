@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -325,7 +325,7 @@ impl Sysex {
             changed(Changed::Name);
             return;
         }
-        let before = values::numbers(taken, PartParameter::all());
+        let before = values::numbers(taken, PartParameter::all(6));
         if !change.lay(taken) {
             return;
         }
@@ -334,7 +334,7 @@ impl Sysex {
             changed(Changed::Patch { part });
             return;
         }
-        values::tell_numbers((part, taken), PartParameter::all(), &before, changed);
+        values::tell_numbers((part, taken), PartParameter::all(6), &before, changed);
     }
 }
 
@@ -347,7 +347,7 @@ fn limit(change: TxStep, part: usize, values: &mut Values, changed: &mut dyn FnM
     let (Some(taken), Some(key)) = (values.parts.get_mut(part), Index::new(change.step())) else {
         return;
     };
-    let own = || PartParameter::all().filter(|parameter| parameter.area() == Area::Part);
+    let own = || PartParameter::all(6).filter(|parameter| parameter.area() == Area::Part);
     let before = values::numbers(taken, own());
     match change.parameter().number() {
         5 => taken.lowest_key = key,

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -299,6 +299,10 @@ pub const EVENT_NOTE_EXPRESSION: u16 = 4;
 pub const EVENT_PARAM_VALUE: u16 = 5;
 /// The amount of a parameter's modulation: [`ParamModEvent`].
 pub const EVENT_PARAM_MOD: u16 = 6;
+/// A user begins to move a parameter: [`ParamGestureEvent`].
+pub const EVENT_PARAM_GESTURE_BEGIN: u16 = 7;
+/// The user has moved it: [`ParamGestureEvent`].
+pub const EVENT_PARAM_GESTURE_END: u16 = 8;
 /// A message of MIDI 1.0's: [`MidiEvent`].
 pub const EVENT_MIDI: u16 = 10;
 /// A system-exclusive one: [`SysexEvent`].
@@ -399,6 +403,16 @@ pub struct ParamModEvent {
     pub key: i16,
     /// The amount.
     pub amount: f64,
+}
+
+/// An event of a movement of a user's, its beginning or its end.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParamGestureEvent {
+    /// What every event begins with.
+    pub header: EventHeader,
+    /// The parameter's identifier.
+    pub param_id: u32,
 }
 
 /// An event of a message of MIDI 1.0's.
@@ -705,6 +719,190 @@ pub struct PluginVoiceInfo {
 pub struct HostVoiceInfo {
     /// Main thread: they are others than they were.
     pub changed: function!(*const Host),
+}
+
+/// The editor: [`PluginGui`] and [`HostGui`].
+pub const EXT_GUI: &core::ffi::CStr = c"clap.gui";
+/// Windows of Windows', whose sizes are in the display's pixels.
+pub const WINDOW_API_WIN32: &core::ffi::CStr = c"win32";
+/// Views of AppKit's, whose sizes are in points, of which the display has one pixel or more each.
+pub const WINDOW_API_COCOA: &core::ffi::CStr = c"cocoa";
+/// Windows of X11's, whose sizes are in the display's pixels.
+pub const WINDOW_API_X11: &core::ffi::CStr = c"x11";
+/// Windows of Wayland's, which are none but floating ones, their sizes in the display's pixels.
+pub const WINDOW_API_WAYLAND: &core::ffi::CStr = c"wayland";
+
+/// A window of the host's.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Window {
+    /// Whose it is, by a name like [`WINDOW_API_X11`].
+    pub api: *const c_char,
+    /// What that has for it, a number of X11's or a pointer.
+    pub ptr: *mut c_void,
+}
+
+/// How the editor may be given another size.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuiResizeHints {
+    /// Whether it may be wider or narrower.
+    pub can_resize_horizontally: bool,
+    /// Whether it may be higher or lower.
+    pub can_resize_vertically: bool,
+    /// Whether its two sides keep their ratio.
+    pub preserve_aspect_ratio: bool,
+    /// The ratio's width.
+    pub aspect_ratio_width: u32,
+    /// The ratio's height.
+    pub aspect_ratio_height: u32,
+}
+
+/// The plugin's editor, on the main thread: a window within the host's, or a floating one.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PluginGui {
+    /// Whether it can be a window of a kind, floating or not.
+    pub is_api_supported: function!(*const Plugin, *const c_char, bool => bool),
+    /// The kind that it had rather be, a constant of the headers, and whether floating.
+    pub get_preferred_api: function!(*const Plugin, *mut *const c_char, *mut bool => bool),
+    /// Makes it, not yet to be seen; of any kind for a floating one where that is null or empty.
+    pub create: function!(*const Plugin, *const c_char, bool => bool),
+    /// Takes it down.
+    pub destroy: function!(*const Plugin),
+    /// Gives it the pixels of the display for each of its own, whatever the system says.
+    pub set_scale: function!(*const Plugin, f64 => bool),
+    /// Its size.
+    pub get_size: function!(*const Plugin, *mut u32, *mut u32 => bool),
+    /// Whether it can have another; not for a floating one, nor are those after it up to
+    /// `set_parent`.
+    pub can_resize: function!(*const Plugin => bool),
+    /// How it can.
+    pub get_resize_hints: function!(*const Plugin, *mut GuiResizeHints => bool),
+    /// The nearest size to one that it can have.
+    pub adjust_size: function!(*const Plugin, *mut u32, *mut u32 => bool),
+    /// Gives it a size.
+    pub set_size: function!(*const Plugin, u32, u32 => bool),
+    /// Puts it into a window.
+    pub set_parent: function!(*const Plugin, *const Window => bool),
+    /// Keeps a floating one above a window.
+    pub set_transient: function!(*const Plugin, *const Window => bool),
+    /// Says what the title of a floating one may be.
+    pub suggest_title: function!(*const Plugin, *const c_char),
+    /// Shows it.
+    pub show: function!(*const Plugin => bool),
+    /// Hides it.
+    pub hide: function!(*const Plugin => bool),
+}
+
+/// What a host does for it, from any thread.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct HostGui {
+    /// [`PluginGui::get_resize_hints`] says something else now.
+    pub resize_hints_changed: function!(*const Host),
+    /// Asks for another size, and whether the host gives it.
+    pub request_resize: function!(*const Host, u32, u32 => bool),
+    /// Asks it to show the editor.
+    pub request_show: function!(*const Host => bool),
+    /// Asks it to hide the editor.
+    pub request_hide: function!(*const Host => bool),
+    /// The editor's window has closed, and is to be taken down where that is said.
+    pub closed: function!(*const Host, bool),
+}
+
+/// The host's own menu of a parameter, by which its user shows that one's automation or gives it a controller.
+pub const EXT_CONTEXT_MENU: &core::ffi::CStr = c"clap.context-menu/1";
+/// A menu of a parameter.
+pub const CONTEXT_MENU_TARGET_KIND_PARAM: u32 = 1;
+
+/// What a menu is of.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextMenuTarget {
+    /// Of what kind that is, [`CONTEXT_MENU_TARGET_KIND_PARAM`].
+    pub kind: u32,
+    /// The parameter's identifier.
+    pub id: u32,
+}
+
+/// What a menu of somebody else's is made by, which Keptone neither makes nor is given.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ContextMenuBuilder {
+    /// Its maker's own.
+    pub ctx: *mut c_void,
+    /// Adds an entry of a kind.
+    pub add_item: function!(*const Self, u32, *const c_void => bool),
+    /// Whether it takes those of a kind.
+    pub supports: function!(*const Self, u32 => bool),
+}
+
+/// The host's side of it, on the main thread.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct HostContextMenu {
+    /// Has the host's entries be added to a menu of the plugin's own, of which Keptone has none.
+    pub populate: function!(*const Host, *const ContextMenuTarget, *const ContextMenuBuilder => bool),
+    /// Does what one of these is there for.
+    pub perform: function!(*const Host, *const ContextMenuTarget, u32 => bool),
+    /// Whether the host shows a menu of its own above the editor as that lies.
+    pub can_popup: function!(*const Host => bool),
+    /// Has it do so, on a screen where that counts, at a place that is measured as the editor is, from the corner of that one
+    /// within the host's window.
+    pub popup: function!(*const Host, *const ContextMenuTarget, i32, i32, i32 => bool),
+}
+
+/// A draft of CLAP's, whose header is not among its own: floating windows on Wayland above the host's, by
+/// xdg-foreign-unstable-v2.
+pub const EXT_GUI_XDG_FOREIGN_V2: &core::ffi::CStr = c"clap.gui-xdg-foreign-v2/1";
+
+/// The plugin's side of it, on the main thread.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PluginGuiXdgForeignV2 {
+    /// Keeps a floating window above the host's, by the handle that the compositor has given that one for it, before it
+    /// is shown or after, or above none where that is null: not where the compositor has no such windows.
+    pub set_transient: function!(*const Plugin, *const c_char => bool),
+}
+
+/// Another draft: floating windows on Wayland that come to the front, by xdg-activation-v1.
+pub const EXT_GUI_XDG_ACTIVATION_V1: &core::ffi::CStr = c"clap.gui-xdg-activation-v1/1";
+
+/// The plugin's side of it, on the main thread.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PluginGuiXdgActivationV1 {
+    /// Has a floating window come to the front as it is shown, or at once where it is, by the word that the compositor
+    /// has given the host for what its user has done.
+    pub set_activation_token: function!(*const Plugin, *const c_char),
+}
+
+/// A third draft: keys that an editor's window has heard and has no use for, by the names of the library that reads a
+/// keyboard's map on X11 and Wayland, handed to the host.
+pub const EXT_GUI_XKB_KEY_FORWARDING: &core::ffi::CStr = c"clap.gui-xkb-key-forwarding/1";
+
+/// What a user does with a key.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XkbKeyEvent {
+    /// Its number in the map: Wayland's with 8 added, and X11's as it is.
+    pub keycode: u32,
+    /// Its symbol with what is held, 0 where it has none.
+    pub keysym: u32,
+    /// Shift, Control, Alt and the system's own key, as they are held, from the lowest bit on.
+    pub modifiers: u32,
+    /// 0 as it is let go, 1 as it is pressed, and 2 as it goes on.
+    pub state: u32,
+}
+
+/// The host's side of it, on the main thread.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct HostGuiXkbKeyForwarding {
+    /// Takes a key as if the host's own window had heard it. Of one that is pressed it hears as well how it goes on
+    /// and is let go.
+    pub forward_key: function!(*const Host, *const XkbKeyEvent),
 }
 
 /// What tells the threads apart: [`HostThreadCheck`].

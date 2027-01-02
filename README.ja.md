@@ -57,8 +57,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 | `keptone-kernels` | 内側のループをベクトル化したアセンブリ（アーキテクチャと命令セットのレベルごとに用意） | M7 |
 | `keptone-sys` | OS の関数（手で宣言） | 必要に応じて |
 | `keptone-platform` | Win32，AppKit，X11，Wayland 上のエディターのウィンドウ | M8a |
-| `keptone-render` | エディターのシーンとそのレンダラー（基準となる CPU 版，Direct3D 11，Metal，Vulkan） | M8a |
-| `keptone-ui` | エディター | M8b |
+| `keptone-render` | エディターのシーンとそのレンダラー（基準となる CPU 版，Direct3D 12，Metal，Vulkan） | M8a |
+| `keptone-ui` | エディター | M8a〜M8e |
 
 ## 仕様
 
@@ -72,7 +72,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## ビルドとテスト
 
-最新の stable の Rust と，Clang および LLD を使います．どのシステムでも，リンクは Clang をドライバーとして LLD で行います（`.cargo/config.toml`）．CI では LLVM 23 を使い，そのリリースを `ci/setup.sh` で固定しています．x86-64 向けのビルドは x86-64-v3（AVX2，FMA，BMI2）を対象とし，AVX-512 向けにコンパイルするコードは，すべて 512 ビット幅のベクトルを使います．macOS 向けのビルドは，Apple シリコンと macOS 27 以降を対象としています．
+最新の stable の Rust と，Clang および LLD を使います．どのシステムでも，リンクは Clang をドライバーとして LLD で行います（`.cargo/config.toml`）．Linux と Windows では，エディターのシェーダーを，ビルドの中で `dxc`（DirectX Shader Compiler）がコンパイルします．PATH にあるもののほか，`KEPTONE_DXC` で指定したものを使うこともできます．CI では LLVM 23 と `dxc` を使い，そのリリースを `ci/setup.sh` で固定しています．x86-64 向けのビルドは x86-64-v3（AVX2，FMA，BMI2）を対象とし，AVX-512 向けにコンパイルするコードは，すべて 512 ビット幅のベクトルを使います．macOS 向けのビルドは，Apple シリコンと macOS 27 以降を対象としています．
 
 ```bash
 cargo build --release --locked

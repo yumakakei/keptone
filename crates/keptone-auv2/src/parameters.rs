@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -9,63 +9,34 @@
 //! The parameters as an Audio Unit has them (docs/DESIGN.md §7.4): their information, and the clumps
 //! under which a host shows them, one for each path.
 
-use std::sync::LazyLock;
-
-use keptone_host::parameters::Parameter;
+use keptone_host::groups;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_host::plugin::Shape;
-use keptone_model::id::{Area, Kind, PartParameter};
+use keptone_model::id::{Area, Kind};
 
 use crate::abi::{AudioUnitParameterInfo, flag, unit};
 use crate::foundation;
 
-/// What of a part its parameters belong to, the same for every part.
-#[derive(Debug)]
-struct Clumps {
-    /// The first parameter of each.
-    first: Vec<PartParameter>,
-    /// The place among them of each parameter's, in the order of [`PartParameter::all`].
-    places: Vec<usize>,
-}
-
-static CLUMPS: LazyLock<Clumps> = LazyLock::new(|| {
-    let path = |parameter| Parameter::Part(0, parameter).path();
-    let mut clumps = Clumps {
-        first: Vec::new(),
-        places: Vec::new(),
-    };
-    for parameter in PartParameter::all() {
-        let own = path(parameter);
-        let found = clumps.first.iter().position(|&first| path(first) == own);
-        clumps.places.push(found.unwrap_or(clumps.first.len()));
-        if found.is_none() {
-            clumps.first.push(parameter);
-        }
-    }
-    clumps
-});
-
-/// The clump of a parameter, none for one that belongs to no part. A clump of 0 is the system's.
+/// The clump of a parameter, which is the number of its group in its part and that of the part from 2¹⁶ on: none for one that
+/// belongs to no part. A clump of 0 is the system's.
 fn clump(parameter: Parameter) -> Option<u32> {
     let Parameter::Part(part, of) = parameter else {
         return None;
     };
-    let place = CLUMPS.places.get(of.index())?;
-    u32::try_from(1 + usize::from(part) * CLUMPS.first.len() + place).ok()
+    // A part has fewer than 2¹⁵ groups.
+    Some((u32::from(part) + 1) << 16 | u32::try_from(groups::of(of)).ok()?)
 }
 
-/// The name of a clump of so many parts', the path of its parameters.
-pub(crate) fn clump_name(clump: u32, parts: u16) -> Option<String> {
-    let place = usize::try_from(clump).ok()?.checked_sub(1)?;
-    let part = u16::try_from(place / CLUMPS.first.len())
-        .ok()
-        .filter(|&part| part < parts)?;
-    let first = CLUMPS.first[place % CLUMPS.first.len()];
-    Some(Parameter::Part(part, first).path())
+/// The name of a clump, the path of its parameters.
+pub(crate) fn clump_name(clump: u32, extent: Extent) -> Option<String> {
+    let part = u16::try_from((clump >> 16).checked_sub(1)?).ok()?;
+    let group = usize::try_from(clump & 0xffff).ok()?;
+    groups::path(group, part, extent).filter(|_| part < extent.parts())
 }
 
 /// The parameters that a host sees: those of a supplement alone where the part's patch has one.
 pub(crate) fn listed(shape: &Shape) -> impl Iterator<Item = Parameter> {
-    Parameter::all(shape.parts).filter(|parameter| match parameter {
+    Parameter::all(shape.extent).filter(|parameter| match parameter {
         Parameter::Part(part, of) if of.area() == Area::Supplement => {
             shape.supplements.get(usize::from(*part)) == Some(&true)
         }
@@ -124,27 +95,25 @@ mod tests {
 
     #[test]
     fn every_parameter_lies_in_the_clump_of_its_path() {
-        for parts in [1, 3] {
+        for (parts, operators) in [(1, 6), (3, 6), (2, 9)] {
+            let extent = Extent::new(parts, operators);
             let mut clumps = HashMap::new();
-            for place in 0..Parameter::count(parts) {
-                let parameter = Parameter::at(place, parts).expect("a parameter");
+            for parameter in Parameter::all(extent) {
                 let path = parameter.path();
                 match clump(parameter) {
                     Some(clump) => {
                         assert!(clump > 0, "{parameter:?}");
-                        assert_eq!(clump_name(clump, parts), Some(path.clone()), "{parameter:?}");
+                        assert_eq!(clump_name(clump, extent), Some(path.clone()), "{parameter:?}");
                         assert_eq!(*clumps.entry(path).or_insert(clump), clump, "{parameter:?}");
                     }
                     None => assert_eq!(path, "", "{parameter:?}"),
                 }
             }
-            // As many as there are paths, and no more have a name.
-            let count = u32::try_from(clumps.len()).expect("a small number");
-            assert!((1..=count).all(|clump| clump_name(clump, parts).is_some()));
-            assert_eq!(
-                [0, count + 1, u32::MAX].map(|clump| clump_name(clump, parts)),
-                [None, None, None]
-            );
+            // As many as there are paths, and no others have a name.
+            let named = (0..=u32::from(extent.parts()) + 1).flat_map(|part| (0..100).map(move |own| part << 16 | own));
+            let named = named.filter(|clump| clump_name(*clump, extent).is_some());
+            assert_eq!(named.count(), clumps.len());
+            assert_eq!(clump_name(u32::MAX, extent), None);
         }
     }
 }

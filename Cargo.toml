@@ -6,11 +6,11 @@
 # Affero General Public License, version 3 or any later version
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
-# Keptone as a Cargo workspace: every crate is under crates/, and none is fetched
-# from crates.io (cargo runs with --locked, and Cargo.lock names the workspace's
-# own crates only). A dependency is added only with its entry in
-# docs/DEPENDENCIES.md, and the operating systems' functions are declared by hand
-# (keptone-sys).
+# Keptone as a Cargo workspace: every crate is under crates/, but for the reader of
+# fonts that the editor takes from crates.io (cargo runs with --locked, and
+# Cargo.lock pins it and what it needs). A dependency is added only with its entry
+# in docs/DEPENDENCIES.md, and the operating systems' functions are declared by
+# hand (keptone-sys).
 #
 # The lints are kiral's and JPEG-Unround's: missing documentation, missing Debug
 # and needless qualifications are errors, clippy's pedantic group too, `as`

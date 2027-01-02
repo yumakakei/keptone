@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -61,7 +61,7 @@ struct Apart {
 /// Whether a parameter is a number that has to do with how a note sounds.
 fn sounds(parameter: PartParameter) -> bool {
     let voice = matches!(parameter.area(), Area::Voice | Area::Function) || parameter.name() == "part.note_shift";
-    voice && matches!(parameter.kind(), Takes::Number(_))
+    (voice && matches!(parameter.kind(), Takes::Number(_))) || parameter.area() == Area::Graph
 }
 
 /// Whether it is one by which the envelopes go, toward it or at its speed.
@@ -102,10 +102,11 @@ fn settings(random: &mut Random, (seconds, level): (f64, f64)) -> Settings {
     settings
 }
 
-/// A drawn part whose transposition and note shift, whose portamento's time, and whose bend and other controllers,
-/// are drawn too.
+/// A drawn part whose transposition and note shift, whose edges' factors, whose portamento's time, and whose bend and
+/// other controllers, are drawn too.
 fn drawn_part(random: &mut Random) -> Part {
     let mut part = scales::part(random);
+    scales::factors(&mut part, &mut Random(!random.0));
     let quick = random.one_in(4);
     let mut number = |most: f64| {
         let step = (random.unit() * (most + 1.0)).floor();
@@ -154,7 +155,7 @@ fn renewed(
     let other = drawn_part(random);
     let mut to = from.clone();
     let mut moved = Vec::new();
-    for (index, parameter) in PartParameter::all().filter(|&parameter| may(parameter)).enumerate() {
+    for (index, parameter) in PartParameter::all(6).filter(|&parameter| may(parameter)).enumerate() {
         let (was, is) = (
             from.value(parameter).expect("a value"),
             other.value(parameter).expect("a value"),
@@ -275,7 +276,7 @@ fn played(
     let mut engines = [&lines, &steps].map(|settings| engine(settings, &from));
     let there = |share: f64| {
         let mut part = from.clone();
-        for parameter in PartParameter::all().filter(|&parameter| may(parameter)) {
+        for parameter in PartParameter::all(6).filter(|&parameter| may(parameter)) {
             if let (Some(a), Some(b)) = (from.value(parameter), to.value(parameter))
                 && a.to_bits() != b.to_bits()
             {
@@ -898,6 +899,72 @@ fn a_number_that_two_ways_hold_goes_on_once_one_is_over() {
     assert!(later.iter().zip(&still).any(|(a, b)| (a - b).abs() > 0.1));
 }
 
+/// Each number stands still once its own line is over, whatever goes on beside it: the factor of an edge (MATH §8.2)
+/// whose line takes 480 samples while an operator's output level goes on for 1440. Since no phase hangs on either, a
+/// note with that factor from its start sounds alike from there on.
+#[test]
+fn a_number_stands_still_once_its_line_is_over_while_others_go_on() {
+    let of = |factor: f64, level: f64| {
+        let mut part = Part::initial(true);
+        for (name, value) in [("voice.op2.output_level", level), ("graph.op2.to.op1", factor)] {
+            let parameter = PartParameter::of_name(name).expect("a parameter");
+            assert!(part.set_value(parameter, value), "{name}");
+        }
+        part
+    };
+    let values = |index| Kind::Values { part: 0, index };
+    let events = [
+        (0, on(57), None),
+        (1000, values(0), Some(480.0)),
+        (1000, values(1), Some(1440.0)),
+    ];
+    let [given, there, before] = [(0.25, 0), (-0.5, 0), (0.25, 1)].map(|(factor, skipped)| {
+        let mut engine = engine(&seconds(0.01, 0.01), &of(factor, 60.0));
+        let to = |level| CompiledPart::new(&of(-0.5, level), engine.configuration());
+        let mut patches = [to(60.0), to(80.0)];
+        let count = events.len() - 2 * skipped;
+        render_over(&mut engine, &mut patches, &events[..count], 3500)
+    });
+    // The output's kernel takes of the signal before it, and it comes late by the kernel's other half.
+    let from = 1000 + 480 + 2 * usize::try_from(engine(&seconds(0.01, 0.01), &of(0.0, 60.0)).latency()).expect("few");
+    assert_alike(&given[from..], &there[from..], "after the factor's line");
+    assert!(given.iter().zip(&before).any(|(a, b)| (a - b).abs() > 0.1));
+}
+
+/// A whole patch ends the lines of the one before it but that of FB, which goes on from where it is (MATH §9.1): an
+/// edge's factor is there at once and stands still, whatever its line had it do. Since no phase hangs on it, the note
+/// sounds from there on as where no line had moved it.
+#[test]
+fn a_whole_patch_ends_the_line_of_a_factor() {
+    let of = |factor: f64, fb: f64| {
+        let mut part = Part::initial(true);
+        let values = [
+            ("voice.op2.output_level", 70.0),
+            ("voice.feedback", fb),
+            ("graph.op2.to.op1", factor),
+        ];
+        for (name, value) in values {
+            let parameter = PartParameter::of_name(name).expect("a parameter");
+            assert!(part.set_value(parameter, value), "{name}");
+        }
+        part
+    };
+    let events = [
+        (0, on(57), None),
+        (1000, Kind::Values { part: 0, index: 0 }, Some(1440.0)),
+        (1500, Kind::Patch { part: 0, index: 1 }, None),
+    ];
+    let [given, there] = [-2.0, 0.25].map(|to| {
+        let mut engine = engine(&seconds(0.01, 0.01), &of(0.25, 1.0));
+        let of = |factor, fb| CompiledPart::new(&of(factor, fb), engine.configuration());
+        let mut patches = [of(to, 3.0), of(0.25, 5.0)];
+        render_over(&mut engine, &mut patches, &events, 3500)
+    });
+    let from = 1500 + 2 * usize::try_from(engine(&seconds(0.01, 0.01), &of(0.0, 1.0)).latency()).expect("few");
+    assert_alike(&given[from..], &there[from..], "after the patch");
+    assert!(given.iter().zip(&there).any(|(a, b)| (a - b).abs() > 0.1));
+}
+
 /// A host's curve is one, however the host cuts it into lines, also where it begins with a jump whose way the
 /// sounding notes have not come to the end of: whatever goes along such lines, the output is the same.
 #[test]
@@ -957,7 +1024,7 @@ fn a_host_s_curve_is_the_same_however_it_is_cut() {
         let (paced, _) = renewed(&mut random, &from, times, |_, _| true);
         let there = |to: &Part, share: f64| {
             let mut part = from.clone();
-            for parameter in PartParameter::all().filter(|&parameter| sounds(parameter)) {
+            for parameter in PartParameter::all(6).filter(|&parameter| sounds(parameter)) {
                 if let (Some(a), Some(b)) = (from.value(parameter), to.value(parameter))
                     && a.to_bits() != b.to_bits()
                 {

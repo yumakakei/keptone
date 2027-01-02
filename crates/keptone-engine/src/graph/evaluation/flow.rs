@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -6,11 +6,11 @@
 // Affero General Public License, version 3 or any later version
 // (LICENSES/AGPL-3.0-or-later.txt).
 
-//! The graph's loops over a stretch of time (docs/MATH.md §9.5, §9.6). What a loop feeds back late
-//! follows τẎ = −Y + y, y the loop's output, which itself takes Y. Every operator on a loop, and
-//! every one that a loop hears, is an analytic function of the time over the stretch, so that from Y
+//! The graph's loops over a stretch of time (docs/MATH.md §9.5, §9.6). What is fed back late of an
+//! operator follows τẎ = −Y + y, y its output, which itself takes what is fed back. Every operator on a loop, and
+//! every one that a loop hears, is an analytic function of the time over the stretch, so that from each Y
 //! at an instant each function's power series there follows, term by term, to the 24th; a step goes
-//! as far as the last terms allow, and Y at its end starts the next. The steps' series are what a
+//! as far as the last terms allow, and each Y at its end starts the next. The steps' series are what a
 //! panel's nodes take of these operators, and tell how large they are off the real line (§11.2). Of
 //! loops of which nothing lags, in which Y has no part, it takes those that a panel's nodes would find
 //! costly.
@@ -29,7 +29,7 @@ use keptone_math::series::{ORDER, horner};
 
 use super::bound::{HUGE, Reach, Tried, each, larger, within};
 use super::panels::Stretch;
-use super::{Plan, Run, Stage};
+use super::{Closing, Plan, Run, Stage};
 use crate::binary64::count_f64;
 
 /// The terms of a power series from the constant up.
@@ -87,10 +87,23 @@ struct Step {
 struct Link {
     /// The operator.
     operator: usize,
-    /// Those that it hears from outside of its loop, a run of what the flow's operators hear.
+    /// Those that it hears from outside of its loops, a run of what the flow's operators hear.
     outside: Run,
-    /// Those that it hears within its loop, but for the feedback edge's.
+    /// Those that it hears within its loops, but along the feedback edges that close them.
     within: Run,
+    /// Those that it hears along these, a run of what the loops return.
+    returned: Run,
+}
+
+/// What an operator hears along an edge that closes a loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Returned {
+    /// The operator whose output that is.
+    from: usize,
+    /// Its place among those of the round whose outputs are fed back.
+    source: usize,
+    /// The place of the edge among the plan's.
+    edge: usize,
 }
 
 /// A stage of a plan that flows.
@@ -98,8 +111,10 @@ struct Link {
 struct Round {
     /// Its operators in their order, a run of the flow's.
     links: Run,
-    /// The operators that its feedback edge enters and leaves, none where it is no loop.
-    ends: Option<(usize, usize)>,
+    /// What these hear along the edges that close its loops, a run of what the loops return.
+    closing: Run,
+    /// Those whose outputs its loops feed back, a run of the flow's sources: none where it has no loop.
+    sources: Run,
 }
 
 /// The steps of a stretch's loops, those that its panels still need, and where they have come to.
@@ -124,14 +139,18 @@ pub struct Flow {
     rounds: Vec<Round>,
     /// Their operators, in their order.
     links: Vec<Link>,
-    /// What those hear.
-    heard: Vec<usize>,
+    /// What those hear: each operator, and the place of the edge from it among the plan's.
+    heard: Vec<(usize, usize)>,
+    /// And what they hear along the edges that close loops.
+    returned: Vec<Returned>,
+    /// The operators whose outputs loops feed back.
+    sources: Vec<usize>,
     /// How small a step leaves the last two terms of each operator's output.
     goals: Vec<f64>,
-    /// What each loop feeds back late where the last step ends, by the operator that it enters.
+    /// What is fed back late of each operator where the last step ends.
     lagged: Vec<f64>,
-    /// Each operator's output there; before the first step that of each operator that a loop leaves,
-    /// from which its delay-free part is looked for.
+    /// Each operator's output there; before the first step that of each whose output is fed back,
+    /// from which their delay-free part is looked for.
     last: Vec<f64>,
     /// A unit of time in samples: one, or the largest power of 2 within the lag and the stretch's length
     /// where one of these is shorter, so that no term leaves binary64 for the unit's sake.
@@ -152,6 +171,8 @@ impl Flow {
             rounds: empty(operators)?,
             links: empty(operators)?,
             heard: empty(operators.checked_mul(operators)?)?,
+            returned: empty(operators.checked_mul(operators)?)?,
+            sources: empty(operators)?,
             goals: filled(operators, 0.0)?,
             lagged: filled(operators, 0.0)?,
             last: filled(operators, 0.0)?,
@@ -159,9 +180,8 @@ impl Flow {
         })
     }
 
-    /// Begins a stretch of a plan some of whose operators flow, from what each loop feeds back late
-    /// at its start and from its output there, by the operator that it enters. It may take so many
-    /// steps.
+    /// Begins a stretch of a plan some of whose operators flow, from what is fed back late of each operator at
+    /// its start and from its output there. It may take so many steps.
     pub(super) fn begin(
         &mut self,
         (plan, flowing): (&Plan, &[bool]),
@@ -172,30 +192,43 @@ impl Flow {
         self.rounds.clear();
         self.links.clear();
         self.heard.clear();
+        self.returned.clear();
+        self.sources.clear();
         for stage in &plan.stages {
-            let (order, ends) = match stage {
-                Stage::Operator(k) => (core::slice::from_ref(k), None),
-                Stage::Feedback(stage) => (plan.order(stage), Some((stage.to, stage.from))),
-                Stage::Silent(_) => continue,
+            let (order, closing, sources): (_, &[Closing], &[usize]) = match stage {
+                Stage::Operator(k) => (core::slice::from_ref(k), &[], &[]),
+                Stage::Feedback(stage) => (plan.order(stage), plan.closing(stage), plan.sources(stage)),
             };
             if !order.iter().any(|k| flowing[*k]) {
                 continue;
             }
-            let start = self.links.len();
+            let (start, first_back) = (self.links.len(), self.returned.len());
             for &operator in order {
                 let [outside, within] = [false, true].map(|inside| {
                     let start = self.heard.len();
                     let heard = plan.modulators(operator);
-                    self.heard.extend(heard.filter(|from| order.contains(from) == inside));
+                    self.heard
+                        .extend(heard.filter(|(from, _)| order.contains(from) == inside));
                     Run {
                         start,
                         len: self.heard.len() - start,
                     }
                 });
+                let first = self.returned.len();
+                let closing = closing.iter().filter(|edge| edge.to == operator);
+                self.returned.extend(closing.map(|edge| Returned {
+                    from: edge.from,
+                    source: sources.iter().position(|source| *source == edge.from).unwrap_or(0),
+                    edge: edge.edge,
+                }));
                 self.links.push(Link {
                     operator,
                     outside,
                     within,
+                    returned: Run {
+                        start: first,
+                        len: self.returned.len() - first,
+                    },
                 });
                 self.goals[operator] = GOAL * stretch.signals[operator].gain.largest(1.0);
             }
@@ -204,7 +237,11 @@ impl Flow {
                     start,
                     len: order.len(),
                 },
-                ends,
+                closing: Run {
+                    start: first_back,
+                    len: self.returned.len() - first_back,
+                },
+                sources: Run::over(&mut self.sources, sources),
             });
         }
         self.taken.fill(false);
@@ -212,14 +249,14 @@ impl Flow {
             self.taken[k] = true;
         }
         for k in (0..plan.operators()).filter(|k| !flowing[*k]) {
-            for from in plan.modulators(k) {
+            for (from, _) in plan.modulators(k) {
                 self.taken[from] = true;
             }
         }
         self.steps.clear();
         (self.gone, self.reached, self.left) = (0, 0.0, left);
-        for (to, from) in self.rounds.iter().filter_map(|round| round.ends) {
-            (self.lagged[to], self.last[from]) = (lagged[to], given[to]);
+        for &k in &self.sources {
+            (self.lagged[k], self.last[k]) = (lagged[k], given[k]);
         }
         let shortest = stretch.lag.at_most(2.0 * stretch.half);
         self.unit = if shortest < 1.0 {
@@ -229,10 +266,9 @@ impl Flow {
         };
     }
 
-    /// What a loop feeds back late at the last step's end, by the operator that it enters, and its
-    /// output there, by the one that it leaves.
-    pub(super) fn ends(&self, entered: usize, left: usize) -> (f64, f64) {
-        (self.lagged[entered], self.last[left])
+    /// What is fed back late of an operator at the last step's end.
+    pub(super) fn lagged(&self, k: usize) -> f64 {
+        self.lagged[k]
     }
 
     /// An operator's output at the last step's end.
@@ -518,7 +554,11 @@ impl Waiting<'_> {
     /// side by side.
     fn is_like(&self, other: &Self) -> bool {
         let (own, other) = (&*self.flow, &*other.flow);
-        own.links == other.links && own.rounds == other.rounds && own.heard == other.heard
+        own.links == other.links
+            && own.rounds == other.rounds
+            && own.heard == other.heard
+            && own.returned == other.returned
+            && own.sources == other.sources
     }
 }
 
@@ -532,15 +572,16 @@ mod tests {
     use keptone_math::{MinMax, cos2pi, exp2, log2, sin2pi};
     use keptone_model::graph::{Edge, Graph, Kind};
 
-    use super::super::super::components;
     use super::super::bound::{HUGE, Tried};
-    use super::super::panels::{Feeding, Signal, Turns};
+    use super::super::panels::{Feeding, Signal, Turns, Weight};
     use super::abreast::{Abreast, SIDE, Steps};
     use super::{Flow, GOAL, Plan, STEPS, Stretch, Waiting};
-    use crate::compile::FeedbackEdge;
 
     /// u = 2⁻⁵³.
     const U: f64 = f64::EPSILON / 2.0;
+
+    /// What edges carry where every factor is 1.
+    const WHOLE: &[Weight] = &[Weight::ONE; 36];
 
     /// The plan of one operator that feeds back to itself.
     fn looped() -> Plan {
@@ -550,12 +591,7 @@ mod tests {
             kind: Kind::Feedback,
         };
         let graph = Graph::new(1, [edge], [0]).expect("a graph");
-        let feedback = [FeedbackEdge {
-            from: 0,
-            to: 0,
-            kappa: 1.0,
-        }];
-        Plan::new(&graph, &components(&graph), &feedback)
+        Plan::new(&graph).expect("memory")
     }
 
     /// Takes the steps for which a flow of one operator waits.
@@ -596,6 +632,7 @@ mod tests {
                 half: 8.0,
                 signals: &signals,
                 feedings: &[Feeding::NONE],
+                weights: WHOLE,
                 lag: 1.5,
             };
             let mut flow = Flow::new(1).expect("room");
@@ -682,6 +719,7 @@ mod tests {
             half: 8.0,
             signals: &signals,
             feedings: &[Feeding::NONE],
+            weights: WHOLE,
             lag: 1.5,
         };
         let mut flow = Flow::new(1).expect("room");
@@ -740,13 +778,14 @@ mod tests {
                 at_once: Series::ZERO,
                 lagged: Series::still(0.4),
             }],
+            weights: WHOLE,
             lag: 0.75 * times,
         };
         let mut flow = Flow::new(1).expect("room");
         flow.begin((&plan, &[true]), &stretch, [&[0.3], &[0.0]], u64::MAX);
         go(&mut flow, stretch);
         assert_eq!(flow.reached(), 4.0 * times);
-        (flow.ends(0, 0).0, flow.steps.len())
+        (flow.lagged(0), flow.steps.len())
     }
 
     /// A lag of some 10⁻¹⁸ samples, whose loop's terms would leave binary64 if they were taken a
@@ -780,13 +819,14 @@ mod tests {
                 at_once: Series::ZERO,
                 lagged: Series::still(0.4),
             }],
+            weights: WHOLE,
             lag: 1.5,
         };
         let mut flow = Flow::new(1).expect("room");
         flow.begin((&plan, &[true]), &stretch, [&[0.3], &[0.0]], u64::MAX);
         go(&mut flow, stretch);
         assert_eq!(flow.reached(), 2.0 * half);
-        let (lagged, given) = flow.ends(0, 0);
+        let (lagged, given) = (flow.lagged(0), flow.last(0));
         // It comes nearer to the output by no more than the time that passes.
         assert!((lagged - 0.3).abs() <= 2.0 * half, "{lagged}");
         let exact = 0.5 * exp2(1.5) * sin2pi(0.4f64.mul_add(lagged, 0.4f64.mul_add(half, 0.1)));
@@ -810,6 +850,7 @@ mod tests {
             half: 50.0,
             signals: &signals,
             feedings: &[Feeding::NONE],
+            weights: WHOLE,
             lag: 1.5,
         };
         let mut flow = Flow::new(1).expect("room");
@@ -857,6 +898,7 @@ mod tests {
             half: 4.0,
             signals,
             feedings: &[Feeding::NONE],
+            weights: WHOLE,
             lag: 1.5,
         });
         for (flow, stretch) in flows.iter_mut().zip(&stretches) {
@@ -901,6 +943,7 @@ mod tests {
             half: 4.0,
             signals: &signals,
             feedings: &feedings,
+            weights: WHOLE,
             lag: 1.5,
         };
         let mut flow = Flow::new(1).expect("room");

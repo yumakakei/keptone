@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -14,7 +14,7 @@
 
 #![allow(dead_code, unreachable_pub, reason = "each of the tests takes some of it")]
 
-use bytes::{Bytes, channels};
+use bytes::{Bytes, channels, parameter_at};
 use keptone_auv2::abi::{self, error, property, scope};
 use keptone_host::parameters::Parameter;
 use keptone_model::id::ParameterId;
@@ -66,14 +66,13 @@ pub fn assert_sound(block: &Block, label: &str) {
 
 /// The parameter that an identifier names, where it names one of any part's.
 fn named(id: u32) -> Option<Parameter> {
-    Parameter::of(ParameterId::from_bits(id)?, u16::MAX)
+    Parameter::named(ParameterId::from_bits(id)?)
 }
 
 impl Bytes<'_> {
     /// A parameter's identifier, by its place among those of two parts, or any at all; and its range.
     fn parameter(&mut self) -> (u32, (f64, f64)) {
-        let place = usize::from(u16::from_le_bytes(self.array()));
-        if let Some(parameter) = Parameter::at(place, 2) {
+        if let Some(parameter) = parameter_at(u16::from_le_bytes(self.array())) {
             return (parameter.id().bits(), parameter.range());
         }
         let id = u32::from_le_bytes(self.array());
@@ -210,8 +209,7 @@ fn sets(host: &Host, bytes: &mut Bytes<'_>, active: bool) {
 /// beyond its scale.
 fn puts(host: &Host, bytes: &mut Bytes<'_>) {
     let (mut state, _) = state::read(&host.save(), 64).expect("a state");
-    let place = usize::from(u16::from_le_bytes(bytes.array()));
-    let parameter = Parameter::at(place, 2);
+    let parameter = parameter_at(u16::from_le_bytes(bytes.array()));
     let (least, most) = parameter.map_or((0.0, 1.0), Parameter::range);
     let number = bytes.number(least, most);
     match parameter {
@@ -220,10 +218,11 @@ fn puts(host: &Host, bytes: &mut Bytes<'_>) {
                 part.set_value(parameter, number);
             }
         }
-        Some(parameter @ (Parameter::Gain | Parameter::A4)) => {
-            state.set_setting(parameter.id().number(), Value::Number(number));
+        _ => {
+            if let Some(setting) = parameter.and_then(Parameter::setting) {
+                state.set_setting(setting, Value::Number(number));
+            }
         }
-        _ => {}
     }
     host.take(&state::write(&state));
 }

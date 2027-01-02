@@ -13,10 +13,14 @@
 
 use std::path::Path;
 
+use keptone_host::parameters::{Extent, Parameter};
+use keptone_model::graph::{Edge, Graph, Kind};
+use keptone_model::patch::Patch;
 use keptone_model::settings::{self, Value};
 use keptone_model::state::State;
 use keptone_model::system::{Block, ProgramSelect};
 use keptone_model::syx::{self, Options};
+use keptone_model::voice::Value as Number;
 
 /// The outputs of a `SplitMix64` generator, one after another.
 pub struct Random(pub u64);
@@ -90,6 +94,49 @@ fn read(names: &[&str]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The most operators of a voice in the states that are drawn.
+pub const OPERATORS: u8 = 14;
+
+/// A parameter drawn at random of two parts of that many operators, of which a plugin has all or fewer.
+pub fn any_parameter(random: &mut Random) -> Parameter {
+    let extent = Extent::new(2, OPERATORS.into());
+    let count = u32::try_from(Parameter::count(extent)).expect("some hundreds");
+    let place = usize::try_from(random.below(count)).expect("a place");
+    Parameter::at(place, extent).expect("a parameter")
+}
+
+/// A graph of so many operators in which few hear one another, and which levels those have that a voice has not.
+fn with_graph(random: &mut Random, patch: &mut Patch, operators: u8) {
+    let mut edges = Vec::new();
+    for from in 1..operators {
+        let to = random.byte(u32::from(from));
+        let kind = random.pick(&[Kind::Modulation, Kind::Modulation, Kind::Feedback]);
+        if random.below(3) > 0 {
+            edges.push((from, to, kind));
+        }
+        if random.below(8) == 0 {
+            edges.push((from, from, Kind::Feedback));
+        }
+    }
+    let edges = edges.into_iter().map(|(from, to, kind)| Edge {
+        from: from.into(),
+        to: to.into(),
+        kind,
+    });
+    let carriers: Vec<usize> = (0..operators)
+        .filter(|_| random.below(3) == 0)
+        .map(usize::from)
+        .collect();
+    let graph = Graph::new(operators.into(), edges, carriers).expect("a graph");
+    assert!(patch.user_graph.draw(&graph));
+    patch.play_user_graph();
+    for operator in 6..usize::from(operators) {
+        let own = patch.operator_mut(operator).expect("an operator");
+        own.output_level = Number::new(random.byte(100).into()).expect("a level");
+        own.coarse = Number::new(random.byte(5).into()).expect("a ratio");
+    }
+}
+
 /// A state of settings drawn among those that a plugin is likely to have, small enough to render
 /// at once.
 pub fn configured(random: &mut Random) -> State {
@@ -108,6 +155,13 @@ pub fn configured(random: &mut Random) -> State {
     set("midi.mpe_lower", Value::Integer(random.pick(&[0, 0, 7])));
     set("syx.report_bytes", Value::Integer(random.pick(&[0, 300, 262_144])));
     set("syx.accept_bad_checksum", Value::Switch(random.below(2) == 0));
+    let operators = random.pick(&[6, 6, 6, 3, 9, OPERATORS]);
+    set("graph.operators", Value::Integer(operators.into()));
+    for part in state.parts_mut() {
+        if random.below(3) == 0 {
+            with_graph(random, &mut part.patch, operators.max(2));
+        }
+    }
     state.system.program_select = random.pick(&[ProgramSelect::Voice, ProgramSelect::Performance]);
     state.system.receive_block = random.pick(&[Block::FIRST, Block::new(2.0).expect("a block")]);
     state

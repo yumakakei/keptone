@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -345,8 +345,9 @@ fn kbm_takes_any_bytes() {
 #[test]
 fn state_takes_any_bytes() {
     // The seeds of the state target: the state Keptone starts in, one of
-    // random values in three parts and members of a later version, and one of
-    // a single part, which scripts/native_state.py writes.
+    // random values in three parts and members of a later version, one of
+    // a single part, and one whose patches have operators after the sixth, and three patches by
+    // themselves, which scripts/native_state.py writes.
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/state");
     let mut seeds: Vec<(String, Vec<u8>)> = std::fs::read_dir(&directory)
         .expect("fuzz/seeds/state/")
@@ -357,10 +358,11 @@ fn state_takes_any_bytes() {
         })
         .collect();
     seeds.sort();
-    assert_eq!(seeds.len(), 3);
-    let tokens: [&[u8]; 20] = [
+    assert_eq!(seeds.len(), 7);
+    let tokens: [&[u8]; 21] = [
         b"\"format\"",
         b"\"keptone-state\"",
+        b"\"keptone-patch\"",
         b"\"version\": 2",
         b"\"settings\"",
         b"\"parts\": []",
@@ -382,8 +384,12 @@ fn state_takes_any_bytes() {
     ];
     let mut random = SplitMix64(15);
     for (name, seed) in &seeds {
-        let read = state::read(seed, json::DEFAULT_MAX_DEPTH);
-        assert!(read.is_ok_and(|(_, findings)| findings.is_empty()), "{name}");
+        let is_read = if name.starts_with("patch-") {
+            state::read_patch(seed, json::DEFAULT_MAX_DEPTH).is_ok_and(|(_, digests)| digests.is_none())
+        } else {
+            state::read(seed, json::DEFAULT_MAX_DEPTH).is_ok_and(|(_, findings)| findings.is_empty())
+        };
+        assert!(is_read, "{name}");
         read_state(seed);
         for _ in 0..MUTATIONS / 5 {
             read_state(&mutate(&mut random, seed, &tokens));

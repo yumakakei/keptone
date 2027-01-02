@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -84,6 +84,7 @@ structures! { program;
         header, param_id, cookie, note_id, port_index, channel, key, value,
     }
     ParamModEvent => "clap_event_param_mod_t" { header, param_id, cookie, note_id, port_index, channel, key, amount }
+    ParamGestureEvent => "clap_event_param_gesture_t" { header, param_id }
     MidiEvent => "clap_event_midi_t" { header, port_index, data }
     SysexEvent => "clap_event_midi_sysex_t" { header, port_index, buffer, size }
     Midi2Event => "clap_event_midi2_t" { header, port_index, data }
@@ -103,6 +104,18 @@ structures! { program;
     VoiceInfo => "clap_voice_info_t" { voice_count, voice_capacity, flags }
     PluginVoiceInfo => "clap_plugin_voice_info_t" { get }
     HostVoiceInfo => "clap_host_voice_info_t" { changed }
+    Window => "clap_window_t" { api, ptr }
+    GuiResizeHints => "clap_gui_resize_hints_t" {
+        can_resize_horizontally, can_resize_vertically, preserve_aspect_ratio, aspect_ratio_width, aspect_ratio_height,
+    }
+    PluginGui => "clap_plugin_gui_t" {
+        is_api_supported, get_preferred_api, create, destroy, set_scale, get_size, can_resize, get_resize_hints,
+        adjust_size, set_size, set_parent, set_transient, suggest_title, show, hide,
+    }
+    HostGui => "clap_host_gui_t" { resize_hints_changed, request_resize, request_show, request_hide, closed }
+    ContextMenuTarget => "clap_context_menu_target_t" { kind, id }
+    ContextMenuBuilder => "clap_context_menu_builder_t" { ctx, add_item, supports }
+    HostContextMenu => "clap_host_context_menu_t" { populate, perform, can_popup, popup }
     HostThreadCheck => "clap_host_thread_check_t" { is_main_thread, is_audio_thread }
     HostLog => "clap_host_log_t" { log }
 }
@@ -139,6 +152,8 @@ fn constants(program: &mut String) {
         EVENT_NOTE_EXPRESSION,
         EVENT_PARAM_VALUE,
         EVENT_PARAM_MOD,
+        EVENT_PARAM_GESTURE_BEGIN,
+        EVENT_PARAM_GESTURE_END,
         EVENT_MIDI,
         EVENT_MIDI_SYSEX,
         EVENT_MIDI2,
@@ -170,6 +185,7 @@ fn constants(program: &mut String) {
         AUDIO_PORT_PREFERS_64BITS,
         AUDIO_PORTS_RESCAN_CHANNEL_COUNT,
         AUDIO_PORTS_RESCAN_PORT_TYPE,
+        CONTEXT_MENU_TARGET_KIND_PARAM,
         LOG_WARNING,
         LOG_ERROR,
         LOG_HOST_MISBEHAVING,
@@ -196,7 +212,7 @@ fn constants(program: &mut String) {
 /// make variables, no constants to C, prints the names of any that differ, and gives back how
 /// many there are.
 fn comparisons(program: &mut String) {
-    let strings: [(&str, &CStr); 12] = strings! {
+    let strings: [(&str, &CStr); 18] = strings! {
         PLUGIN_FACTORY_ID,
         EXT_PARAMS,
         EXT_STATE,
@@ -205,6 +221,12 @@ fn comparisons(program: &mut String) {
         EXT_LATENCY,
         EXT_TAIL,
         EXT_VOICE_INFO,
+        EXT_GUI,
+        EXT_CONTEXT_MENU,
+        WINDOW_API_WIN32,
+        WINDOW_API_COCOA,
+        WINDOW_API_X11,
+        WINDOW_API_WAYLAND,
         EXT_THREAD_CHECK,
         EXT_LOG,
         PORT_MONO,

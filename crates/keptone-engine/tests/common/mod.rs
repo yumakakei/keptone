@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -26,12 +26,15 @@ pub mod scenario;
 pub mod tunings;
 
 use keptone_engine::compile::{CompiledPart, CompiledPatch};
+use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Controller, Ended, Engine, Event, Key, Kind, Notes, Own, Played, Player, To};
 use keptone_engine::peg;
 use keptone_engine::tuning::Tuning;
 use keptone_math::MinMax;
 use keptone_model::dx7ii::Index;
 use keptone_model::function::{Assign, Polyphony, PortamentoMode};
+use keptone_model::graph::{Edge, Graph, Kind as GraphKind, Refusal};
+use keptone_model::id::{Kind as Kinds, PartParameter};
 use keptone_model::part::{KeyFilter, NoteLimit, NoteShift, Part};
 use keptone_model::settings::{Bounds, Kind as SettingKind, SPECS, Settings, Value, number_of};
 use keptone_model::voice::{Algorithm, Curve, Mode, Value as Parameter, Wave};
@@ -477,6 +480,78 @@ pub fn drawn_part(random: &mut Random) -> Part {
     part
 }
 
+/// Gives the edges between a part's first so many operators factors (MATH §8.2), each drawn as given, by a source of
+/// their own, so that whatever else is drawn stays as it is.
+pub fn draw_factors(part: &mut Part, own: &mut Random, operators: usize, drawn: impl Fn(&mut Random) -> f64) {
+    for (from, to) in (0..operators).flat_map(|from| (0..operators).map(move |to| (from, to))) {
+        let factor = drawn(own);
+        assert!(part.patch.factors.set((from, to), factor), "{from}, {to}: {factor}");
+    }
+}
+
+/// Gives a part operators after its voice's six up to so many (MATH §8.4), their numbers drawn as [`Random::wild`] draws
+/// them, and a graph of all of them, which it plays three times in four, its edges with factors of any magnitude, half of
+/// them 1.
+pub fn draw_operators(part: &mut Part, own: &mut Random, operators: usize) {
+    let parameters =
+        (6..operators).flat_map(|k| (0..22).filter_map(move |field| PartParameter::of_an_operator(k, field)));
+    for parameter in parameters {
+        let value = match parameter.kind() {
+            Kinds::Number(end) => own.wild(end),
+            Kinds::Choice(names) => f64::from(u8::try_from(own.index(names.len())).expect("a choice")),
+            _ => f64::from(u8::from(!own.one_in(6))),
+        };
+        assert!(part.set_value(parameter, value), "{parameter}: {value}");
+    }
+    let one_in = [2, 4, 8][own.index(3)];
+    assert!(part.patch.user_graph.draw(&drawn_graph(own, one_in, operators)));
+    if !own.one_in(4) {
+        part.patch.play_user_graph();
+    }
+    draw_factors(
+        part,
+        own,
+        operators,
+        |own| if own.one_in(2) { 1.0 } else { own.wild(1.0) },
+    );
+}
+
+/// A random graph of so many operators (MATH §8.4): one pair in so many is joined, in one direction or the other or both or
+/// an operator to itself, one edge in three a feedback edge, and one of each loop round which modulations alone
+/// would lead.
+pub fn drawn_graph(random: &mut Random, one_in: u64, operators: usize) -> Graph {
+    let mut edges = Vec::new();
+    for (from, to) in (0..operators).flat_map(|from| (0..operators).map(move |to| (from, to))) {
+        if random.one_in(one_in) {
+            let kind = if random.one_in(3) {
+                GraphKind::Feedback
+            } else {
+                GraphKind::Modulation
+            };
+            edges.push(Edge { from, to, kind });
+        }
+    }
+    let carriers: Vec<usize> = (0..operators).filter(|_| random.one_in(2)).collect();
+    loop {
+        match Graph::new(operators, edges.iter().copied(), carriers.iter().copied()) {
+            Ok(graph) => return graph,
+            Err(Refusal::Loop(round)) => {
+                let own = edges.iter_mut().find(|edge| **edge == round[0]);
+                own.expect("one of its edges").kind = GraphKind::Feedback;
+            }
+            Err(refusal) => panic!("{refusal}"),
+        }
+    }
+}
+
+/// A part compiled with a graph of its own in the place of its algorithm's.
+pub fn compiled_with(part: &Part, graph: &Graph, configuration: &Configuration) -> CompiledPart {
+    let mut part = part.clone();
+    assert!(part.patch.user_graph.draw(graph));
+    part.patch.play_user_graph();
+    CompiledPart::new(&part, configuration)
+}
+
 /// A key.
 pub fn key(random: &mut Random) -> Key {
     Key::new(u8::try_from(random.below(128)).expect("a key")).expect("a key")
@@ -704,7 +779,22 @@ pub fn drawn_with(seed: u64, samples: u64, change: impl Fn(&mut Settings)) -> Dr
 /// A render drawn as [`drawn_with`] draws it, its host rate drawn as given in
 /// place of one of the rates from 8 kHz to 384 kHz.
 pub fn drawn_at(seed: u64, samples: u64, change: impl Fn(&mut Settings), rate: impl Fn(&mut Random) -> f64) -> Drawn {
+    drawn_by(seed, samples, (change, rate), |_| {})
+}
+
+/// A render drawn as [`drawn_at`] draws it, each part changed as given once it is drawn.
+pub fn drawn_by(
+    seed: u64,
+    samples: u64,
+    (change, rate): (impl Fn(&mut Settings), impl Fn(&mut Random) -> f64),
+    mut also: impl FnMut(&mut Part),
+) -> Drawn {
     let mut random = Random(seed);
+    let mut drawn_part = |random: &mut Random| {
+        let mut part = drawn_part(random);
+        also(&mut part);
+        part
+    };
     loop {
         let mut settings = drawn_settings(&mut random);
         change(&mut settings);

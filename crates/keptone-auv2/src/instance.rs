@@ -20,6 +20,7 @@ use crate::abi::{
     RenderCallback, error, select,
 };
 use crate::calls::About;
+use crate::editor;
 use crate::foundation::Timer;
 use crate::properties::Room;
 use crate::unit::Unit;
@@ -77,6 +78,7 @@ fn status(result: Result<(), OsStatus>) -> OsStatus {
 unsafe extern "C" fn open(face: *mut c_void, own: AudioUnit) -> OsStatus {
     let open = |instance: &Instance| {
         instance.unit.own.store(own, Ordering::Release);
+        editor::opens(&instance.unit);
         let about = Arc::clone(&instance.unit);
         instance.timer.get_or_init(|| Timer::every(EVERY, about, Unit::attend));
         abi::OK

@@ -1,0 +1,32 @@
+{
+ "base": "ideal-compute",
+ "variant": "light",
+ "name": "明るい é😀",
+ "author": {
+  "name": "nobody",
+  "since": [
+   2026,
+   null,
+   true
+  ]
+ },
+ "colors": {
+  "operators": [
+   "#D10FD920",
+   "#E6155315",
+   "#84946C08",
+   "#0414F93E",
+   "#F6F61946",
+   "#3E19742F"
+  ],
+  "glow": "#3417CC",
+  "a/b~c": 1
+ },
+ "type": {
+  "titles": "Manrope"
+ },
+ "style": {
+  "canvas": "skyline",
+  "shadows": []
+ }
+}

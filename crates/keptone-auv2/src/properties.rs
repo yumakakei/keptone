@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -15,15 +15,16 @@ use core::mem::size_of;
 use keptone_host::io;
 
 use crate::abi::{
-    self, AuChannelInfo, AuMidiOutputCallbackStruct, AuPreset, AudioStreamBasicDescription, AudioUnitParameterInfo,
-    AudioUnitParameterNameInfo, AudioUnitParameterStringFromValue, AudioUnitParameterValueFromString, OsStatus, error,
-    preset, property, scope,
+    self, AuChannelInfo, AuMidiOutputCallbackStruct, AuPreset, AudioStreamBasicDescription, AudioUnitCocoaViewInfo,
+    AudioUnitParameterInfo, AudioUnitParameterNameInfo, AudioUnitParameterStringFromValue,
+    AudioUnitParameterValueFromString, OsStatus, error, preset, property, scope,
 };
 use crate::calls::About;
 use crate::entry::{KIND, MANUFACTURER, SUBTYPE};
 use crate::foundation::{self, Dictionary, Entry, Held, Object};
 use crate::parameters;
 use crate::unit::{Main, UNTITLED, Unit};
+use crate::view;
 
 /// The key of a state's text, in the text of docs/STATE-FORMAT.md, in the dictionary that is the whole
 /// of an instance.
@@ -33,7 +34,7 @@ const STATE: &CStr = c"keptone-state";
 const DUMPS: &str = "Dumps";
 
 /// The properties of one scope that have one size, each with these and whether a host may set it.
-const PROPERTIES: [(u32, u32, usize, bool); 18] = [
+const PROPERTIES: [(u32, u32, usize, bool); 19] = [
     (property::CLASS_INFO, scope::GLOBAL, size_of::<*const c_void>(), true),
     (property::SAMPLE_RATE, scope::OUTPUT, size_of::<f64>(), true),
     (
@@ -57,6 +58,12 @@ const PROPERTIES: [(u32, u32, usize, bool); 18] = [
     ),
     (property::TAIL_TIME, scope::GLOBAL, size_of::<f64>(), false),
     (property::LAST_RENDER_ERROR, scope::GLOBAL, size_of::<OsStatus>(), false),
+    (
+        property::COCOA_UI,
+        scope::GLOBAL,
+        size_of::<AudioUnitCocoaViewInfo>(),
+        false,
+    ),
     (
         property::PARAMETER_STRING_FROM_VALUE,
         scope::GLOBAL,
@@ -219,6 +226,7 @@ impl Unit {
                 parameters::names(parameter).ok_or(error::INVALID_PROPERTY)?;
                 Ok((size_of::<*const c_void>(), false))
             }
+            property::COCOA_UI if !view::IS_THERE => Err(error::INVALID_PROPERTY),
             _ => {
                 let found = PROPERTIES.iter().find(|(own, ..)| *own == id);
                 let &(_, own, size, set) = found.ok_or(error::INVALID_PROPERTY)?;
@@ -289,6 +297,7 @@ impl Unit {
             // A note sounds on for as long as its patch says, or its pedal.
             property::TAIL_TIME => room.give(&[f64::INFINITY]),
             property::LAST_RENDER_ERROR => room.give(&[self.last_failure()]),
+            property::COCOA_UI => room.give(&[view::info().ok_or(error::MEMORY_FULL)?]),
             property::PARAMETER_STRING_FROM_VALUE => return self.text_of_value(room),
             property::PARAMETER_VALUE_FROM_STRING => return self.value_of_text(room),
             property::PARAMETER_CLUMP_NAME => return self.clump_name(room),
@@ -340,8 +349,9 @@ impl Unit {
     fn clump_name(&self, room: Room) -> Result<usize, OsStatus> {
         // SAFETY: as above.
         let mut asked: AudioUnitParameterNameInfo = unsafe { room.asked() };
-        let parts = self.plugin.shape().map_or(0, |shape| shape.parts);
-        let name = parameters::clump_name(asked.id, parts).ok_or(error::INVALID_PROPERTY_VALUE)?;
+        let shape = self.plugin.shape();
+        let name = shape.and_then(|shape| parameters::clump_name(asked.id, shape.extent));
+        let name = name.ok_or(error::INVALID_PROPERTY_VALUE)?;
         asked.name = foundation::text(&name).ok_or(error::MEMORY_FULL)?.give();
         Ok(room.give(&[asked]))
     }

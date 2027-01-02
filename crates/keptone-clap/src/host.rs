@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -19,7 +19,7 @@ use crate::abi;
 #[derive(Debug)]
 pub(crate) struct Host {
     /// The host itself, which every one of its functions is given.
-    raw: *const abi::Host,
+    pub(crate) raw: *const abi::Host,
     /// Its functions.
     table: abi::Host,
     /// Those of its extensions, which a plugin may ask for from its `init` on.
@@ -36,8 +36,30 @@ struct Extensions {
     audio_ports: Option<abi::HostAudioPorts>,
     latency: Option<abi::HostLatency>,
     voice_info: Option<abi::HostVoiceInfo>,
+    gui: Option<abi::HostGui>,
+    context_menu: Option<abi::HostContextMenu>,
     log: Option<abi::HostLog>,
     thread_check: Option<abi::HostThreadCheck>,
+}
+
+/// What has a host call the plugin, from another thread.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Caller {
+    raw: *const abi::Host,
+    request: Option<unsafe extern "C" fn(*const abi::Host)>,
+}
+
+// SAFETY: any thread may call the function for the host.
+unsafe impl Send for Caller {}
+
+impl Caller {
+    /// Has it do so, while the host lives, as it does for as long as the plugin's instance.
+    pub(crate) fn call(self) {
+        if let Some(request) = self.request {
+            // SAFETY: the host lives.
+            unsafe { request(self.raw) };
+        }
+    }
 }
 
 // SAFETY: the pointers are the host's, whose functions the interface has any thread call, or the
@@ -71,13 +93,15 @@ impl Host {
             audio_ports: self.extension(abi::EXT_AUDIO_PORTS),
             latency: self.extension(abi::EXT_LATENCY),
             voice_info: self.extension(abi::EXT_VOICE_INFO),
+            gui: self.extension(abi::EXT_GUI),
+            context_menu: self.extension(abi::EXT_CONTEXT_MENU),
             log: self.extension(abi::EXT_LOG),
             thread_check: self.extension(abi::EXT_THREAD_CHECK),
         });
     }
 
     /// The table of an extension, as the type that its identifier's has.
-    fn extension<T: Copy>(&self, id: &CStr) -> Option<T> {
+    pub(crate) fn extension<T: Copy>(&self, id: &CStr) -> Option<T> {
         let get = self.table.get_extension?;
         // SAFETY: the host lives, and an identifier is a string that ends.
         let table = unsafe { get(self.raw, id.as_ptr()) };
@@ -86,10 +110,13 @@ impl Host {
     }
 
     /// Calls a function of an extension's, where the host has it.
-    fn call<T>(&self, table: impl Fn(&Extensions) -> Option<T>, call: impl FnOnce(T, *const abi::Host)) {
-        if let Some(function) = self.extensions.get().and_then(table) {
-            call(function, self.raw);
-        }
+    fn call<T, R>(
+        &self,
+        table: impl Fn(&Extensions) -> Option<T>,
+        call: impl FnOnce(T, *const abi::Host) -> R,
+    ) -> Option<R> {
+        let function = self.extensions.get().and_then(table);
+        function.map(|function| call(function, self.raw))
     }
 
     /// Has the host ask for the parameters again. Main thread.
@@ -138,10 +165,68 @@ impl Host {
 
     /// Has it call the plugin on the main thread, from any other.
     pub(crate) fn request_callback(&self) {
-        if let Some(request) = self.table.request_callback {
-            // SAFETY: the host lives.
-            unsafe { request(self.raw) };
+        self.caller().call();
+    }
+
+    /// What has it do so wherever it is taken, for as long as the host lives.
+    pub(crate) const fn caller(&self) -> Caller {
+        Caller {
+            raw: self.raw,
+            request: self.table.request_callback,
         }
+    }
+
+    /// What has it come for what a user has moved in the editor, with a block or with a flush, from any thread
+    /// but the audio one, for as long as the host lives.
+    pub(crate) fn fetcher(&self) -> Caller {
+        let params = self.extensions.get().and_then(|extensions| extensions.params);
+        Caller {
+            raw: self.raw,
+            request: params.and_then(|params| params.request_flush),
+        }
+    }
+
+    /// Asks it for another size of the editor's window, and whether it gives that. Any thread, and with nothing
+    /// held that a call of the host's may want meanwhile.
+    pub(crate) fn request_resize(&self, [wide, high]: [u32; 2]) -> bool {
+        let gives = self.call(
+            |extensions| extensions.gui?.request_resize,
+            // SAFETY: the host lives.
+            |request, host| unsafe { request(host, wide, high) },
+        );
+        gives.unwrap_or(false)
+    }
+
+    /// Tells it that the editor's window has closed, for which it takes the editor down. Any thread, and
+    /// with nothing held that a call of the host's may want meanwhile.
+    pub(crate) fn editor_closed(&self) {
+        self.call(
+            |extensions| extensions.gui?.closed,
+            // SAFETY: the host lives.
+            |closed, host| unsafe { closed(host, true) },
+        );
+    }
+
+    /// Has it show its own menu of a parameter at a place in the editor, where it has one for that. Main thread, on which
+    /// it may do anything until the menu closes: nothing of the plugin's is held meanwhile.
+    pub(crate) fn show_menu(&self, id: u32, [x, y]: [i32; 2]) {
+        self.call(
+            |extensions| {
+                let menu = extensions.context_menu?;
+                menu.can_popup.zip(menu.popup)
+            },
+            |(can, popup), host| {
+                let target = abi::ContextMenuTarget {
+                    kind: abi::CONTEXT_MENU_TARGET_KIND_PARAM,
+                    id,
+                };
+                // SAFETY: the host lives, and this is the main thread.
+                if unsafe { can(host) } {
+                    // SAFETY: as above, and what the menu is of is there until the host answers.
+                    unsafe { popup(host, &raw const target, 0, x, y) };
+                }
+            },
+        );
     }
 
     /// Tells it that the state has changed though no parameter has. Main thread.

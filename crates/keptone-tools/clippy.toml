@@ -14,7 +14,7 @@
 # (docs/MATH.md §12, docs/DESIGN.md §4).
 #
 # Names that documentation writes as names, not as code ("..": and clippy's own).
-doc-valid-idents = ["AArch64", "AppKit", "AUv2", "FreeType", "HarfBuzz", "SysEx", ".."]
+doc-valid-idents = ["AArch64", "AppKit", "AUv2", "SysEx", ".."]
 disallowed-methods = [
     { path = "f64::min", reason = "may give either zero where +0 and −0 meet: take keptone-math's MinMax (MATH §0.2)" },
     { path = "f64::max", reason = "may give either zero where +0 and −0 meet: take keptone-math's MinMax (MATH §0.2)" },

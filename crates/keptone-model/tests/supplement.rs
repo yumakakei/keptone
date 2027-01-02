@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -482,7 +482,7 @@ fn values_beyond_their_scales_are_written_as_far_as_their_fields_hold_them() {
     let mut part = Part::initial(true);
     part.patch.supplement = Some(supplement);
     let mut beyond = Vec::new();
-    for parameter in PartParameter::all().filter(|parameter| parameter.area() == Area::Supplement) {
+    for parameter in PartParameter::all(6).filter(|parameter| parameter.area() == Area::Supplement) {
         let above = parameter.number().is_multiple_of(2);
         if let Kind::Number(most) = parameter.kind() {
             assert!(part.set_value(parameter, if above { 1e300 } else { -f64::MAX }));

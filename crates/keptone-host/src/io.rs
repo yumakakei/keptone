@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -11,7 +11,9 @@
 //! they are asked for ([`Input`]), and takes what the processor says ([`Output`]).
 
 use keptone_engine::engine::{Key, Notes, Played};
+use keptone_model::graph::UserGraph;
 
+use crate::edits::Edit;
 use crate::parameters::Parameter;
 
 /// A note expression (docs/DESIGN.md §7.3).
@@ -158,7 +160,30 @@ pub enum Message<'a> {
         /// The value.
         value: f64,
     },
-    /// The same as a format has it whose values all lie from 0 to 1
+    /// A value that a user has given a parameter in the editor, which it takes as it is.
+    Edited {
+        /// The parameter.
+        parameter: Parameter,
+        /// The value.
+        value: f64,
+    },
+    /// The name that a user has written for a part's patch in the editor, by its number among those that
+    /// have been written ([`crate::values::Values::call`]).
+    Named {
+        /// The part, from 0.
+        part: usize,
+        /// The name's number, from 1.
+        name: u64,
+    },
+    /// The graph that a user has drawn for a part's patch in the editor, or its operators moved there
+    /// ([`crate::values::Values::draw`]).
+    Drawn {
+        /// The part, from 0.
+        part: usize,
+        /// The graph.
+        graph: &'a UserGraph,
+    },
+    /// A value of the host's as a format has it whose values all lie from 0 to 1
     /// ([`Parameter::normalized`]), and which may say how a number goes there.
     Normalized {
         /// The parameter.
@@ -168,7 +193,7 @@ pub enum Message<'a> {
         /// Over how many samples a number goes there in the host's own line, where it draws one.
         over: Option<f64>,
     },
-    /// The same as a format has it whose values are of 32 bits ([`Parameter::narrowed`]), which
+    /// One as a format has it whose values are of 32 bits ([`Parameter::narrowed`]), which
     /// lies between two of these inside a line of the host's.
     Narrowed {
         /// The parameter.
@@ -227,6 +252,17 @@ pub enum Message<'a> {
 }
 
 impl Message<'_> {
+    /// The parameter to which it is the host's word on a value, in whichever way a format has values.
+    #[must_use]
+    pub const fn given(&self) -> Option<Parameter> {
+        match *self {
+            Self::Set { parameter, .. } | Self::Normalized { parameter, .. } | Self::Narrowed { parameter, .. } => {
+                Some(parameter)
+            }
+            _ => None,
+        }
+    }
+
     /// Over how many samples what it moves goes to its new value, where the host says it: of what
     /// goes there by way of the values between.
     #[must_use]
@@ -286,6 +322,10 @@ pub trait Output {
     /// A parameter has a value that something else than the host gave it, a message or a
     /// program of the memory, which the host has recorded where it records.
     fn set(&mut self, sample: u32, parameter: Parameter, value: f64);
+
+    /// The user does something in the editor, which the host is told of with the blocks where the
+    /// plugin has been made for that ([`crate::plugin::Telling::Blocks`]).
+    fn edited(&mut self, _sample: u32, _edit: Edit) {}
 
     /// A part has another patch, many of whose parameters have other values, which the host has
     /// to ask for.

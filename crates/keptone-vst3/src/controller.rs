@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -9,7 +9,7 @@
 //! The instance as a controller: its parameters, the units under which a host shows them, and the
 //! programs of the channels (docs/DESIGN.md §7.2, §7.4).
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{CStr, c_char, c_void};
 
 use crate::abi::{
     self, Char16, IBStream, IComponentHandler, IEditControllerVtbl, IPlugView, IUnitInfoVtbl, ParameterInfo,
@@ -19,7 +19,7 @@ use crate::component::{has_bus, initialize, terminate};
 use crate::instance::{CONTROLLER, Instance, UNITS, unknown};
 use crate::parameters::{CHANNELS, PROGRAMS, Target};
 use crate::text::{read, units, write};
-use crate::units;
+use crate::{units, view};
 
 /// The controller's table.
 pub(crate) static TABLE: IEditControllerVtbl = IEditControllerVtbl {
@@ -81,14 +81,14 @@ unsafe extern "system" fn get_state(_: *mut c_void, _: *mut IBStream) -> Tresult
 unsafe fn target<'a>(face: *mut c_void, id: u32) -> Option<(&'a Instance, Target)> {
     // SAFETY: the caller's.
     let instance = unsafe { Instance::of::<CONTROLLER>(face) }?;
-    Some((instance, Target::of(id, instance.parts())?))
+    Some((instance, Target::of(id, instance.extent())?))
 }
 
 /// Main thread: how many parameters there are.
 unsafe extern "system" fn get_parameter_count(face: *mut c_void) -> i32 {
     // SAFETY: the host gives back what it was given.
     let instance = unsafe { Instance::of::<CONTROLLER>(face) };
-    let count = instance.map_or(0, |instance| Target::count(instance.parts()));
+    let count = instance.map_or(0, |instance| Target::count(instance.extent()));
     i32::try_from(count).unwrap_or(i32::MAX)
 }
 
@@ -99,7 +99,7 @@ unsafe extern "system" fn get_parameter_info(face: *mut c_void, place: i32, info
         return abi::INVALID_ARGUMENT;
     };
     let target = usize::try_from(place).ok();
-    let target = target.and_then(|place| Target::at(place, instance.parts()));
+    let target = target.and_then(|place| Target::at(place, instance.extent()));
     let Some(target) = target.filter(|_| !info.is_null()) else {
         return abi::INVALID_ARGUMENT;
     };
@@ -216,16 +216,21 @@ unsafe extern "system" fn set_component_handler(face: *mut c_void, handler: *mut
     abi::OK
 }
 
-/// Main thread: there is no view so far (docs/DESIGN.md §16).
-unsafe extern "system" fn create_view(_: *mut c_void, _: *const c_char) -> *mut IPlugView {
-    core::ptr::null_mut()
+/// Main thread: the editor.
+unsafe extern "system" fn create_view(face: *mut c_void, name: *const c_char) -> *mut IPlugView {
+    // SAFETY: a name of the host's.
+    if name.is_null() || unsafe { CStr::from_ptr(name) } != abi::EDITOR {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the host gives back what it was given.
+    unsafe { view::create(face) }
 }
 
 /// Main thread: how many units there are.
 unsafe extern "system" fn get_unit_count(face: *mut c_void) -> i32 {
     // SAFETY: the host gives back what it was given.
     let instance = unsafe { Instance::of::<UNITS>(face) };
-    let count = instance.map_or(0, |instance| units::count(instance.parts()));
+    let count = instance.map_or(0, |instance| units::count(instance.extent()));
     i32::try_from(count).unwrap_or(i32::MAX)
 }
 
@@ -235,7 +240,7 @@ unsafe extern "system" fn get_unit_info(face: *mut c_void, place: i32, info: *mu
     let instance = unsafe { Instance::of::<UNITS>(face) };
     let place = usize::try_from(place).ok();
     let unit = instance.zip(place);
-    let unit = unit.and_then(|(instance, place)| units::at(place, instance.parts()));
+    let unit = unit.and_then(|(instance, place)| units::at(place, instance.extent()));
     let Some(unit) = unit.filter(|_| !info.is_null()) else {
         return abi::INVALID_ARGUMENT;
     };

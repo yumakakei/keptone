@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -141,6 +141,18 @@ pub fn part(random: &mut Random) -> Part {
         controller.assign.eg_bias = random.one_in(2);
     }
     part
+}
+
+/// Gives the edges between a part's operators factors on their scale, one in three of them 1, by a source of their
+/// own.
+pub fn factors(part: &mut Part, own: &mut Random) {
+    super::draw_factors(part, own, 6, |random| {
+        if random.one_in(3) {
+            1.0
+        } else {
+            random.unit().mul_add(2.0, -1.0)
+        }
+    });
 }
 
 /// Settings drawn among those that change what a voice's laws take: the rates' and the

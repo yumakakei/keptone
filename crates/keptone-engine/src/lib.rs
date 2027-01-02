@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -32,8 +32,8 @@
 //!   its input, and its output, rendered in quanta of a third of a millisecond;
 //! - [`feedback`]: the feedback's strength κ, and the delay-free solution of a loop through
 //!   several operators;
-//! - [`graph`]: the order in which a voice evaluates its operators, a graph's strongly
-//!   connected components, for any graph, and in [`graph::evaluation`] their evaluation
+//! - [`graph`]: in [`graph::evaluation`] the order in which a voice evaluates its operators, the strongly
+//!   connected components of any graph, and their evaluation
 //!   over a stretch of time, in panels of 8 to 128 nodes, with the lag of what loops feed back;
 //! - [`level`]: the level curve, an operator's offset from its output level, its keyboard
 //!   level scaling and the key's velocity, the envelope's part of an operator's total
@@ -70,6 +70,7 @@ pub mod feedback;
 pub mod graph;
 pub mod level;
 pub mod lfo;
+mod loop_gain;
 pub mod numbers;
 pub mod peg;
 pub mod pitch;

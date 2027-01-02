@@ -25,11 +25,13 @@ use keptone_auv2::abi::{
     property, scope, select, unit,
 };
 use keptone_auv2::foundation::{self, Dictionary, Entry, Held};
-use keptone_auv2::{KIND, MANUFACTURER, SUBTYPE, factory};
+use keptone_auv2::{KIND, MANUFACTURER, SUBTYPE, editor, factory};
 use keptone_engine::engine::{Key, Notes, Played};
+use keptone_host::edits::Edit;
 use keptone_host::io::{Message, Output, narrowed};
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_host::plugin::Plugin;
+use keptone_host::view::View;
 use keptone_model::id::{Kind, PartParameter};
 use keptone_model::settings::{self, Value};
 use keptone_model::state::{self, State, Stored};
@@ -264,7 +266,10 @@ fn a_host_reads_the_properties() {
         (property::INSTRUMENT_COUNT, global, 0, 4, false),
         (property::SUPPORTS_START_STOP_NOTE, global, 0, 4, false),
     ];
-    for (id, scope, element, size, set) in properties {
+    // The editor's, where there is one.
+    let editor = cfg!(target_os = "macos").then_some((property::COCOA_UI, global, 0, 16, false));
+    let properties: Vec<_> = properties.into_iter().chain(editor).collect();
+    for &(id, scope, element, size, set) in &properties {
         assert_eq!(host.info(id, scope, element), Ok((size, set)), "{id}");
         assert_eq!(host.size(id, scope, element), Ok(size), "{id}");
         // At another scope there is none, nor at another element.
@@ -374,7 +379,7 @@ fn a_host_sees_every_parameter() {
     let listed = host.parameters();
     // Those of a supplement, which no part has, are not among them.
     let expected: Vec<Parameter> = (0..)
-        .map_while(|place| Parameter::at(place, 2))
+        .map_while(|place| Parameter::at(place, Extent::new(2, 6)))
         .filter(|parameter| !parameter.path().contains("Supplement"))
         .collect();
     assert_eq!(
@@ -472,7 +477,7 @@ fn a_host_sees_every_parameter() {
 #[test]
 fn what_there_is_not_is_refused() {
     let host = Host::new();
-    let none = id(LEVEL) | 2 << 12;
+    let none = id(LEVEL) | 2 << 18;
     for id in [none, u32::MAX, 0xffff_0000] {
         assert_eq!(host.value(id), Err(error::INVALID_PARAMETER));
         assert_eq!(host.move_at(id, 1.0, 0), Err(error::INVALID_PARAMETER));
@@ -1150,6 +1155,53 @@ fn what_a_message_moves_is_told() {
 }
 
 #[test]
+fn what_a_user_moves_is_told_to_the_listeners() {
+    let host = Host::new();
+    let (mut view, attend) = editor::of(host.own().cast()).expect("an instance that is open");
+    let (level, own) = (named(LEVEL), id(LEVEL));
+    assert_eq!(host.activate(RATE), Ok(()));
+    host.told_moves();
+    // Two values in one movement, of which the listeners hear on the main thread, once it is called.
+    for edit in [
+        Edit::Begin(level),
+        Edit::Value(level, 40.7),
+        Edit::Value(level, 62.3),
+        Edit::End(level),
+    ] {
+        view.edit(edit);
+    }
+    assert_eq!(host.told_moves(), []);
+    attend();
+    let kinds = [
+        abi::BEGIN_PARAMETER_CHANGE_GESTURE,
+        abi::PARAMETER_VALUE_CHANGE,
+        abi::END_PARAMETER_CHANGE_GESTURE,
+    ];
+    assert_eq!(host.told_moves(), kinds.map(|kind| (own, kind)));
+    assert_eq!(host.value(own), Ok(narrowed(62.3)));
+    attend();
+    assert_eq!(host.told_moves(), []);
+    // What a host that records it gives back in 32 bits is that value, and the plugin keeps all of its bits.
+    let exact = |view: &mut View| {
+        view.look();
+        view.seen().value(level)
+    };
+    assert_eq!(exact(&mut view), Some(62.3));
+    for _ in 0..3 {
+        assert_eq!(host.move_at(own, narrowed(62.3), 0), Ok(()));
+        host.block(64);
+        host.attend();
+        assert_eq!(exact(&mut view), Some(62.3));
+    }
+    // One of its own is another.
+    assert_eq!(host.move_at(own, 50.5, 0), Ok(()));
+    host.block(64);
+    host.attend();
+    assert_eq!(exact(&mut view), Some(50.5));
+    assert_eq!(host.told_moves(), []);
+}
+
+#[test]
 fn a_request_is_answered_with_a_dump() {
     // One longer than a packet of most kinds, and one that is short, with the render after the one in which
     // the main thread has seen the request.
@@ -1349,7 +1401,7 @@ fn an_instance_prepares_itself_for_other_settings() {
     assert!(host.get::<f64>(property::LATENCY).expect("a latency") < latency);
     assert_eq!(host.format().channels_per_frame, 1);
     let now = host.parameters();
-    let third = named(LEVEL).id().bits() | 2 << 12;
+    let third = named(LEVEL).id().bits() | 2 << 18;
     assert!(now.len() > parameters.len() && now.contains(&third));
     assert_eq!(host.value(third), Ok(0.0));
     // It is ready for renders, whether the host gives one buffer or two, and plays by the new state.
@@ -1374,6 +1426,32 @@ fn an_instance_prepares_itself_for_other_settings() {
         host.told_properties()
             .contains(&(property::PARAMETER_LIST, scope::GLOBAL))
     );
+    host.take(&state::write(&pair()));
+    // More operators in as many parts, by a state and by a user, each with parameters of its own from then on.
+    let list = (property::PARAMETER_LIST, scope::GLOBAL);
+    let ninth = named("voice.op9.output_level").id().bits();
+    let (mut view, attend) = editor::of(host.own().cast()).expect("an instance that is open");
+    let number = settings::number_of("graph.operators").expect("a setting");
+    for (operators, by_a_user) in [(9, false), (6, false), (9, true), (6, true)] {
+        host.told_properties();
+        let count = Value::Integer(operators);
+        if by_a_user {
+            view.look();
+            view.set(number, count);
+            attend();
+        } else {
+            host.take(&state::write(&with(pair(), "graph.operators", count)));
+        }
+        assert!(host.told_properties().contains(&list), "{operators} {by_a_user}");
+        assert_eq!(host.parameters().contains(&ninth), operators == 9);
+        let set = host.move_at(ninth, 40.0, 0);
+        let (expected, value) = if operators == 9 {
+            (Ok(()), Ok(40.0))
+        } else {
+            (Err(error::INVALID_PARAMETER), Err(error::INVALID_PARAMETER))
+        };
+        assert_eq!((set, host.value(ninth)), (expected, value), "{operators} {by_a_user}");
+    }
     // Settings that the engine does not take leave it unready, until others come.
     let more = with(pair(), "voice.count", Value::Integer(1 << 30));
     host.take(&state::write(&more));
@@ -1385,6 +1463,7 @@ fn an_instance_prepares_itself_for_other_settings() {
     host.take(&state::write(&more));
     assert_eq!(host.render(64).result, NOT_READY);
     host.take(&state::write(&pair()));
+    assert_eq!(host.render(64).result, abi::OK);
     assert_eq!(host.initialize(), Ok(()));
     host.midi([0x90, 60, 100], 0).expect("room");
     assert!(!host.block(1000).silent);

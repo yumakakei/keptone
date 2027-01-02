@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -18,7 +18,7 @@ use core::ops::RangeInclusive;
 
 use keptone_engine::configuration::Configuration;
 use keptone_engine::feedback::kappa;
-use keptone_engine::graph::components;
+use keptone_engine::graph::evaluation::Plan;
 use keptone_engine::level::{self, Side};
 use keptone_engine::pitch;
 use keptone_math::MinMax;
@@ -111,9 +111,9 @@ pub fn turns(voice: &VoiceData, configuration: &Configuration, samples: u64) -> 
 /// over τ, and what goes round adds up to no more.
 pub fn outputs(graph: &Graph, kappa: impl Fn(&Edge) -> f64, (peaks, turns, share): (&[f64], &[f64], f64)) -> Vec<f64> {
     let mut errors = vec![0.0; peaks.len()];
-    for component in components(graph) {
+    for (component, _) in Plan::new(graph).expect("memory").components() {
         // From the operator that the feedback enters to the one that it leaves.
-        let mut order = component.operators().to_vec();
+        let mut order = component.to_vec();
         order.sort_unstable_by(|a, b| b.cmp(a));
         let closes =
             |edge: &&Edge| edge.kind == Kind::Feedback && [edge.from, edge.to].iter().all(|k| order.contains(k));

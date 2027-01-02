@@ -23,8 +23,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::mpsc;
 
-use drawn::{Random, compared, configured, dumps, voices};
-use keptone_host::parameters::Parameter;
+use drawn::{Random, any_parameter, compared, configured, dumps, voices};
 use keptone_model::id::Kind;
 use keptone_model::settings::{self, Value};
 use keptone_model::state;
@@ -33,9 +32,9 @@ use properties::assert_sound;
 use properties::bytes::channels;
 use simulator::{Curve, Event, Format, Host, Terms, clumsily, curve};
 
-/// The area of the identifiers of what is MIDI's, and that by which the plugin asks for the main thread.
-const MIDI: u32 = 7 << 28;
-const ATTENTION: u32 = MIDI | 16 << 12;
+/// The first of the identifiers of what is MIDI's, and that by which the plugin asks for the main thread.
+const MIDI: u32 = 1 << 18;
+const ATTENTION: u32 = 17 << 18;
 
 /// That of the positions of the parts' controllers, which MIDI's move.
 const POSITIONS: u32 = 6;
@@ -57,13 +56,9 @@ fn parameter(random: &mut Random) -> u32 {
             } else {
                 random.pick(&steps)
             };
-            MIDI | random.pick(&[0, 0, 0, 1, 2, 15]) << 12 | number
+            MIDI + (random.pick(&[0, 0, 0, 1, 2, 15]) << 18 | number)
         }
-        _ => {
-            let count = u32::try_from(Parameter::count(2)).expect("a few hundred");
-            let place = usize::try_from(random.below(count)).expect("a place");
-            Parameter::at(place, 2).expect("a parameter").id().bits()
-        }
+        _ => any_parameter(random).id().bits(),
     }
 }
 
@@ -297,7 +292,7 @@ fn part((id, points): &(u32, Vec<(i64, f64)>), from: i64, samples: i64) -> Curve
 
 /// A controller of MIDI's that goes from one position to another by way of those between.
 fn moving(random: &mut Random) -> u32 {
-    MIDI | random.pick(&[0, 0, 1]) << 12 | random.pick(&GLIDING)
+    MIDI + (random.pick(&[0, 0, 1]) << 18 | random.pick(&GLIDING))
 }
 
 /// The points of a host that gives one for each message of a controller's and says nothing of what was before it,
@@ -377,9 +372,7 @@ fn a_drawn_session_is_the_same_in_any_blocks() {
         };
         let controlled = !paths.is_empty() || !points.is_empty();
         for _ in 0..if messages { 0 } else { random.below(8) } {
-            let count = u32::try_from(Parameter::count(2)).expect("a few hundred");
-            let place = usize::try_from(random.below(count)).expect("a place");
-            let parameter = Parameter::at(place, 2).expect("a parameter");
+            let parameter = any_parameter(&mut random);
             let id = parameter.id().bits();
             if matches!(parameter.kind(), Kind::Number { .. }) && !(controlled && id >> 28 == POSITIONS) {
                 paths.push(path(&mut random, id, host.value(id), LENGTH));

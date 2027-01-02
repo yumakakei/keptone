@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -15,11 +15,11 @@
 //! `expression.notes` says; a note beyond them sounds, and has nothing of its own.
 
 use keptone_engine::engine::Played;
-use keptone_model::id::PartParameter;
 
 use keptone_math::room::filled;
 
 use crate::io::Expressed;
+use crate::parameters::Extent;
 
 /// A note that lives.
 #[derive(Debug, Clone, Copy)]
@@ -52,8 +52,9 @@ pub(crate) struct Living {
     /// For each place and each part, whether any of its amounts is the note's own, and whether
     /// one has changed since the engine was told.
     own: Vec<Own>,
-    /// How many parts there are.
+    /// How many parts there are, and how many parameters each has.
     parts: usize,
+    count: usize,
 }
 
 /// What of a part's parameters a note modulates.
@@ -64,14 +65,15 @@ struct Own {
 }
 
 impl Living {
-    /// Room for so many notes in so many parts, none where the memory cannot be had.
-    pub fn new(notes: usize, parts: usize) -> Option<Self> {
-        let pairs = notes.checked_mul(parts)?;
+    /// Room for so many notes and what they have of so many parts' parameters, none where the memory cannot be had.
+    pub fn new(notes: usize, parts: usize, extent: Extent) -> Option<Self> {
+        let (pairs, count) = (notes.checked_mul(parts)?, extent.of_a_part());
         Some(Self {
             notes: filled(notes, None)?,
-            amounts: filled(pairs.checked_mul(PartParameter::COUNT)?, f64::NAN)?,
+            amounts: filled(pairs.checked_mul(count)?, f64::NAN)?,
             own: filled(pairs, Own::default())?,
             parts,
+            count,
         })
     }
 
@@ -126,13 +128,13 @@ impl Living {
 
     /// Modulates a part's parameter, by its index among them, for the note at a place.
     pub fn modulate(&mut self, place: usize, part: usize, parameter: usize, amount: f64) {
-        if part >= self.parts || parameter >= PartParameter::COUNT {
+        if part >= self.parts {
             return;
         }
         let pair = place * self.parts + part;
         if let (Some(own), Some(held)) = (
             self.own.get_mut(pair),
-            self.amounts.get_mut(pair * PartParameter::COUNT + parameter),
+            self.amounts.get_mut(pair * self.count + parameter),
         ) && held.to_bits() != amount.to_bits()
         {
             *held = amount;
@@ -148,8 +150,8 @@ impl Living {
     pub fn amounts(&self, place: usize, part: usize) -> Option<&[f64]> {
         let pair = place * self.parts + part;
         self.own.get(pair).filter(|own| own.any)?;
-        let first = pair * PartParameter::COUNT;
-        self.amounts.get(first..first + PartParameter::COUNT)
+        let first = pair * self.count;
+        self.amounts.get(first..first + self.count)
     }
 
     /// The next note, by its part and itself, whose own amounts have changed since the engine was
@@ -171,8 +173,8 @@ impl Living {
         self.notes[place] = None;
         for pair in place * self.parts..(place + 1) * self.parts {
             if core::mem::take(&mut self.own[pair]).any {
-                let first = pair * PartParameter::COUNT;
-                self.amounts[first..first + PartParameter::COUNT].fill(f64::NAN);
+                let first = pair * self.count;
+                self.amounts[first..first + self.count].fill(f64::NAN);
             }
         }
     }

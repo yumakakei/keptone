@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -34,13 +34,17 @@ fuzz/seeds/kbm/ hold scales and keyboard mappings of Scala's: equal steps in cen
 whose parts pass 64 bits, the three ends of a line, ISO 8859-1, a linear mapping, keys left unmapped and a mapping's
 integers past 64 bits. fuzz/seeds/state/ holds native states, written by native_state.py from docs/STATE-FORMAT.md and
 docs/MATH.md §17 alone: the state that Keptone starts in, a state of random values in three parts and a memory of three
-voices, and a state of one part (state_seeds). fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number
-and the message's three, or eight a packet of MIDI 2.0's, after four that say how the decoder starts (midi_seeds).
-fuzz/seeds/plugin/ holds what a host calls of the CLAP plugin, a byte for each call and what it needs after it
-(plugin_seeds), fuzz/seeds/vst3/ what one calls of the VST3 plugin (vst3_seeds), and fuzz/seeds/auv2/ what one calls of
-the Audio Unit (auv2_seeds). The script writes the same bytes every time.
+voices, a state of one part, one whose patches have operators after the sixth, and patches by themselves (state_seeds).
+fuzz/seeds/midi/ holds MIDI's messages, four bytes each, a group's number and the message's three, or eight a packet of
+MIDI 2.0's, after four that say how the decoder starts (midi_seeds). fuzz/seeds/plugin/ holds what a host calls of the
+CLAP plugin, a byte for each call and what it needs after it (plugin_seeds), fuzz/seeds/vst3/ what one calls of the VST3
+plugin (vst3_seeds), and fuzz/seeds/auv2/ what one calls of the Audio Unit (auv2_seeds). fuzz/seeds/editor/ holds what a
+user, a window and a host do to an editor (editor_seeds), fuzz/seeds/theme/ and fuzz/seeds/settings/ the files of themes
+and of a user's settings (theme_seeds and settings_seeds), and fuzz/seeds/bus/ what a session's bus says (bus_seeds).
+The script writes the same bytes every time.
 """
 
+import json
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -209,16 +213,22 @@ def main() -> int:
         "keys.syx": keys,
         "tx802.syx": tx802,
     }
-    write(SEEDS / "syx", seeds)
-    write(SEEDS / "json", json_seeds())
-    write(SEEDS / "scl", scl_seeds())
-    write(SEEDS / "kbm", kbm_seeds())
-    write(SEEDS / "state", state_seeds())
-    write(SEEDS / "midi", midi_seeds())
+    write_seeds(SEEDS / "syx", seeds)
+    for target, own_seeds in (
+        ("json", json_seeds),
+        ("scl", scl_seeds),
+        ("kbm", kbm_seeds),
+        ("state", state_seeds),
+        ("midi", midi_seeds),
+        ("bus", bus_seeds),
+        ("editor", editor_seeds),
+        ("theme", theme_seeds),
+        ("settings", settings_seeds),
+    ):
+        write_seeds(SEEDS / target, own_seeds())
     arranged = [performance, performance_edit, system, edit, tx802_universal(14, b"LM  8952PM", *packed)]
-    write(SEEDS / "plugin", plugin_seeds(voice, arranged))
-    write(SEEDS / "vst3", vst3_seeds(voice, arranged))
-    write(SEEDS / "auv2", auv2_seeds(voice, arranged))
+    for target, seeds_of in (("plugin", plugin_seeds), ("vst3", vst3_seeds), ("auv2", auv2_seeds)):
+        write_seeds(SEEDS / target, seeds_of(voice, arranged))
     return 0
 
 
@@ -646,14 +656,25 @@ def state_seeds() -> dict[str, bytes]:
     well, performances of every format and an instrument's system set-up, with the Scala files of a scale and a keyboard
     mapping, voices' names of quotation marks, backslashes and control characters, and members of a later version at
     every level, among them numbers written as no writer of Keptone writes them and members of a patch, which its digest
-    takes in; and a state of one part, on."""
+    takes in; a state of one part, on; and one whose patches have operators after the sixth. And patches by themselves:
+    the VOICE INIT, the last one of the random state's memory, with a later version's member beside those of the patch,
+    and the one of the last state's."""
     initial = native_state.initial_state()
     single = native_state.initial_state()
     single["settings"]["part.count"] = 1
     single["parts"] = single["parts"][:1]
+    further, random = further_state(splitmix64(9)), random_state(splitmix64(5))
+    init = {name: value for name, value in initial["parts"][0].items() if name.startswith(native_state.OF_PATCH)}
+    patches = {
+        "patch-further.json": further["memory"][0],
+        "patch-initial.json": init,
+        "patch-random.json": random["memory"][2] | {"later": {"kept": [Raw("1E2"), None]}},
+    }
     return {
+        "further.json": native_state.write(further),
         "initial.json": native_state.write(initial),
-        "random.json": native_state.write(random_state(splitmix64(5))),
+        **{name: native_state.write(native_state.alone(patch)) for name, patch in patches.items()},
+        "random.json": native_state.write(random),
         "single.json": native_state.write(single),
     }
 
@@ -793,6 +814,432 @@ def plugin_seeds(voice: bytes, arranged: list[bytes]) -> dict[str, bytes]:
         "states.bin": bytes((0, 2, 6, 4)) + states,
         "values.bin": bytes((1, 1, 0, 0)) + values,
         "performances.bin": bytes((2, 2, 0xE0, 1)) + performed,
+    }
+
+
+def bus_message(
+    kind: int, fields: list[tuple[int, str, str | int]], types: str, body: bytes, order: str = "little"
+) -> bytes:
+    """A message of a session's bus of one of its kinds, by either order of bytes."""
+
+    def number(own: int) -> bytes:
+        return own.to_bytes(4, order)
+
+    def text(own: str) -> bytes:
+        return number(len(own)) + own.encode() + b"\0"
+
+    head = bytearray()
+    for code, of, own in [*fields, (8, "g", types)]:
+        head += b"\0" * (-len(head) % 8) + bytes((code, 1)) + of.encode() + b"\0"
+        if of == "g":
+            head += bytes((len(own),)) + own.encode() + b"\0"
+        else:
+            head += number(own) if of == "u" else text(own)
+    first = b"l" if order == "little" else b"B"
+    whole = first + bytes((kind, 1, 1)) + number(len(body)) + number(9) + number(len(head)) + bytes(head)
+    return whole + b"\0" * (-len(whole) % 8) + body
+
+
+def method_words() -> bytes:
+    """What an input method says over the bus, and what it answers."""
+
+    def written(own: str, *looks: tuple[int, int, int, int]) -> bytes:
+        """A text of an input method's, as IBus has it, with the looks of some of its parts."""
+
+        def number(own: int) -> bytes:
+            return own.to_bytes(4, "little")
+
+        def begin(body: bytearray, types: str, name: str) -> None:
+            body += bytes((len(types),)) + types.encode() + b"\0"
+            body += b"\0" * (-len(body) % 8) + number(len(name)) + name.encode() + b"\0"
+            body += b"\0" * (-len(body) % 4) + number(0)
+            body += b"\0" * (-len(body) % 8)
+
+        body, signs = bytearray(), own.encode()
+        begin(body, "(sa{sv}sv)", "IBusText")
+        body += number(len(signs)) + signs + b"\0"
+        begin(body, "(sa{sv}av)", "IBusAttrList")
+        place = len(body)
+        body += number(0)
+        for look in looks:
+            begin(body, "(sa{sv}uuuu)", "IBusAttribute")
+            body += b"".join(number(own) for own in look)
+        body[place : place + 4] = number(len(body) - place - 4)
+        return bytes(body)
+
+    def signal(name: str, types: str, body: bytes) -> bytes:
+        return bus_message(4, [(1, "o", "/org/freedesktop/IBus/InputContext_1"), (3, "s", name)], types, body)
+
+    def composed(own: str, cursor: int, is_seen: int, *looks: tuple[int, int, int, int]) -> bytes:
+        body = written(own, *looks)
+        body += b"\0" * (-len(body) % 4) + cursor.to_bytes(4, "little") + is_seen.to_bytes(4, "little")
+        return signal("UpdatePreeditText", "vub", body)
+
+    path = "/org/freedesktop/IBus/InputContext_1"
+    given = bus_message(2, [(5, "u", 2)], "o", len(path).to_bytes(4, "little") + path.encode() + b"\0")
+    taken = [bus_message(2, [(5, "u", 6 + n)], "b", (n % 2).to_bytes(4, "little")) for n in range(4)]
+    method = given + bus_message(2, [(5, "u", 4)], "", b"") + composed("おｎ", 2, 1, (1, 1, 0, 2)) + taken[1]
+    method += composed("音色を", 0, 1, (1, 1, 0, 3), (3, 0, 0, 2), (4, 2, 0, 2)) + taken[3] + taken[2]
+    method += signal("HidePreeditText", "", b"") + signal("ShowPreeditText", "", b"")
+    method += signal("CommitText", "v", written("音色")) + composed("", 0, 0)
+    method += signal("ForwardKeyEvent", "uuu", b"".join(n.to_bytes(4, "little") for n in (0xFF51, 105, 1 << 30)))
+    return method
+
+
+def bus_seeds() -> dict[str, bytes]:
+    """The seeds of the bus target, what a session's bus says to whoever asks whether everything is to be dark, in the
+    form in which the property that it checks reads it (`bus` in crates/keptone-ui/tests/said/mod.rs): the length of the
+    pieces in which it comes, and then all of it. In one the desktop's portal answers by both of its functions, and says
+    twice that there is another preference; in one it has the older one alone; one has a message whose bytes are in the
+    other order; one has messages alone; and in one an input method says what it makes of keys."""
+
+    def answer(call: int, own: int, order: str = "little") -> bytes:
+        body = b"\x01u\0\0" + own.to_bytes(4, order)
+        return bus_message(2, [(5, "u", call), (7, "s", ":1.4")], "v", body, order)
+
+    def older(call: int, own: int) -> bytes:
+        body = b"\x01v\0\x01u\0" + b"\0\0" + own.to_bytes(4, "little")
+        return bus_message(2, [(5, "u", call)], "v", body)
+
+    def change(own: int) -> bytes:
+        name, key = "org.freedesktop.appearance", "color-scheme"
+        body = len(name).to_bytes(4, "little") + name.encode() + b"\0" + b"\0"
+        body += len(key).to_bytes(4, "little") + key.encode() + b"\0" + b"\x01u\0"
+        body += b"\0" * (-len(body) % 4) + own.to_bytes(4, "little")
+        fields = [(1, "o", "/org/freedesktop/portal/desktop"), (3, "s", "SettingChanged")]
+        return bus_message(4, [*fields, (2, "s", "org.freedesktop.portal.Settings")], "ssv", body)
+
+    into = b"DATA\r\nOK 0123456789abcdef0123456789abcdef\r\n"
+    name = (4).to_bytes(4, "little") + b":1.7\0"
+    hello = bus_message(2, [(5, "u", 1), (6, "s", ":1.7")], "s", name)
+    hello += bus_message(4, [(3, "s", "NameAcquired")], "s", name) + bus_message(2, [(5, "u", 2)], "", b"")
+    refused = bus_message(3, [(5, "u", 3), (4, "s", "org.freedesktop.DBus.Error.UnknownMethod")], "s", name)
+    return {
+        "both.bin": b"\xff" + into + hello + answer(3, 1) + older(4, 1) + change(2) + change(0),
+        "older.bin": b"\x07" + into + hello + refused + older(4, 2) + change(1),
+        "big.bin": b"\x1f" + into + answer(3, 2, "big") + bus_message(3, [(5, "u", 4)], "", b"", "big"),
+        "messages.bin": b"\x00" + answer(3, 1) + change(2) + refused,
+        "method.bin": b"\x2f" + into + hello + method_words(),
+    }
+
+
+def place(x: float, y: float) -> bytes:
+    return bytes((round(x / 5) + 8, round(y * 240 / 760) + 8))
+
+
+def click(x: float, y: float, keys: int = 0) -> bytes:
+    return b"\x00" + place(x, y) + bytes((keys,))
+
+
+def drag(x: float, y: float, *ways: tuple[int, int], keys: int = 0, call: int = 0x58) -> bytes:
+    """One that is let go, or, by a call of 0x50, held on."""
+    return (
+        bytes((call | len(ways) - 1,))
+        + place(x, y)
+        + bytes((keys,))
+        + b"".join(bytes(by & 255 for by in way) for way in ways)
+    )
+
+
+def move(x: float, y: float) -> bytes:
+    return b"\x80" + place(x, y) + b"\0"
+
+
+def wheel(x: float, y: float, notches: float) -> bytes:
+    """So many notches down."""
+    return b"\x90" + place(x, y) + bytes((0, 0, round(16 * notches) & 255))
+
+
+def key(number: int, keys: int = 0) -> bytes:
+    return bytes((0xA0, number, keys))
+
+
+def write(text: str) -> bytes:
+    return b"".join(bytes((0xB0, "0123456789.,-+eE kHzdBstcradmx%/".index(sign))) for sign in text)
+
+
+def compose(text: str, at: tuple[int, int] = (0, 0), call: int = 0) -> bytes:
+    """What the input method is about to write, by a call of 0x80 after a click on the patch's name."""
+    signs = b"".join(b"\xe0" + sign.encode("utf-16-le") for sign in text)
+    return bytes((0xFF, call | len(text))) + signs + bytes(at)
+
+
+def paste(text: str) -> bytes:
+    return bytes((0xFF, 0x40 | len(text))) + b"".join(b"\xe0" + sign.encode("utf-16-le") for sign in text)
+
+
+def after(time: float) -> bytes:
+    return bytes((0xC0, round(50 * time)))
+
+
+def graph_acts() -> tuple[bytes, bytes, bytes]:
+    """What is done to the graph of algorithm 18 in an editor of a window as it opens, a state's first bytes with a
+    graph of the user's own, with what is done to that, and the same of one of twelve operators, by which that state's
+    patches are played."""
+    # The graph of algorithm 18, of which a line is drawn by a drag, and others by clicks: to the output and back to the
+    # operator itself; one is taken elsewhere, one is selected, its factor written and its kind turned; operators are
+    # moved, change places with Alt held, and their values by a button; then it is tidied and renumbered. And acts on
+    # what the frame has, whatever that is, by its numbers there.
+    shift, alt, enter, again = 1, 3, 2, b"\xf4"
+    line, (lowest, highest) = (590.0, 236.0), ((430.0, 376.0), (590.0, 97.0))
+    graph = b"".join(
+        (
+            *(drag(590.0, 134.0, (-110, 50), (-110, 50), (-100, 49)), click(590.0, 320.0), click(430.0, 436.0)),
+            *(click(270.0, 320.0), click(270.0, 283.0), drag(*line, (-60, 30), (-90, 20)), click(590.0, 143.0), again),
+            *(click(*line), click(750.0, 235.0), write("-0.25"), key(enter), click(793.0, 276.0), click(798.0, 194.0)),
+            *(drag(*highest, (-90, 20), (-60, 60)), drag(*lowest, (110, 20), (50, -113), keys=alt), click(60.0, 78.0)),
+            *(click(270.0, 283.0), click(590.0, 190.0, shift), click(162.0, 78.0), click(286.0, 78.0), again),
+        )
+    )
+    numbers = splitmix64(18)
+
+    def target() -> bytes:
+        return bytes((next(numbers) % 200, 0))
+
+    # Three in four go on to another place.
+    targets = b"".join(
+        bytes((0x30 | n, n % 5)) + target() + (target() if n % 4 else b"") for n in (*range(32), *range(32))
+    )
+    edges, heard = ((1, 0), (2, 0), (3, 1), (4, 3), (5, 4), (0, 5), (3, 3)), (0, 2)
+    bits = sum(1 << 6 * one + other for one, other in edges) | sum(1 << 40 + own for own in heard) | 1 << 63
+    places = bytes((16, 0, 0, 16, 32, 16, 0, 32, 16, 48, 16, 64))
+    drawn = bytes((1, 1, 0, 0, 0xC0, 0)) + 2 * (bits.to_bytes(8, "little") + places)
+    # OP7 to OP12: OP9 modulates OP8, that one OP7 and that one OP1; OP10 hears itself, OP11 modulates OP3 and is heard
+    # as well, and OP12 has no line.
+    lines, beside = bytes((1, 25, 29, 37, 201, 0)), bytes((48, 0, 48, 16, 48, 32, 64, 0, 64, 16, 80, 0))
+    further = bytes((1, 1, 0, 15, 0xC0, 0)) + 2 * ((bits | 3 << 36).to_bytes(8, "little") + lines + places + beside)
+    rows = b"".join(wheel(430.0, 600.0, notches) for notches in (-2.0, -1.0, 4.0))
+    return graph, drawn + bytes((0,)) + targets + again, further + bytes((0,)) + rows + targets + again
+
+
+def editor_seeds() -> dict[str, bytes]:
+    """The seeds of the editor target, what is done to an editor of a window as it opens, 1200 by 760, in the form in
+    which the property that it checks reads it (`drive` in crates/keptone-ui/tests/properties/mod.rs): four bytes of
+    settings, an algorithm or a graph of the user's own with its edges and its places, a seed for the first values, a
+    count of others of them with these, and then a byte for each act and what the act needs. One moves values of an
+    operator by popovers and what is written in them, by drags, wheels and buttons, and pulls points of its plots; one
+    does so for several operators at once, in the inspector and in the table; one opens panels and moves, stretches,
+    folds and closes them; one goes through the tabs of the strip; one has windows of other sizes and scales and closes
+    the editor with something held; one opens the screen of the settings and changes some there, and one those of the
+    project, while the plugin is active and while it is not; one plays notes, moves values as a host does, selects
+    programs and loads states between the user's steps; one plays some and has the graph, the plots, the scope and the
+    spectrum show them in other ways; one does everything by keys; one gives patches names; one has dumps of voices come
+    while something is open, held or begun; and three edit the graph, of an algorithm and of the user's own, the last of
+    twelve operators.
+    Each of them ends with all of its steps taken back and done again."""
+
+    # Shift and Control as a byte of keys has them, and the keys by their numbers.
+    shift, control = 1, 2
+    up, down, enter, escape, home, end, left, back = 0, 1, 2, 3, 4, 5, 8, 10
+    (third, first, fourth), (fine, output, feedback), (called, second) = (
+        ((430.0, 282.0), (430.0, 375.0), (590.0, 282.0)),
+        ((1020.0, 160.0), (950.0, 245.0), (1110.0, 245.0)),
+        (click(300.0, 25.0), click(196.0, 25.0)),
+    )
+    again = b"\xf4"
+    values = (
+        click(*third)
+        + click(*output)
+        + write("44.5")
+        + key(enter)
+        + click(*output)
+        + key(home)
+        + key(up)
+        + write("-12 dB")
+    )
+    values += (
+        key(enter) + key(back) + key(escape) + drag(*output, (0, 25), (0, -60)) + drag(*output, (0, -20), keys=shift)
+    )
+    values += wheel(*fine, 3) + wheel(*fine, -1) + after(1.2) + wheel(*fine, 2) + click(*fine, control)
+    values += click(*feedback) + key(end) + key(down) + click(1110.0, 75.0) + click(1140.0, 122.0)
+    values += (
+        drag(900.0, 325.0, (30, 20), (40, -10))
+        + drag(1095.0, 325.0, (-40, 30))
+        + click(925.0, 455.0)
+        + write("60")
+        + key(enter)
+    )
+    values += click(*output) + key(end) + key(enter) + drag(*output, (0, -40)) + drag(*output, (0, 30), call=0x50)
+    values += wheel(*output, 2) + move(950.0, 150.0) + drag(*output, (0, 20))
+    values += wheel(1000.0, 540.0, -5) + click(950.0, 400.0) + click(650.0, 25.0) + click(620.0, 25.0) + again
+    several = (
+        click(*third)
+        + click(*first, shift)
+        + wheel(*output, -4)
+        + drag(*fine, (0, -30))
+        + click(*output)
+        + key(up)
+        + key(enter)
+    )
+    several += (
+        click(110.0, 470.0)
+        + wheel(390.0, 500.0, 2)
+        + drag(390.0, 520.0, (0, 40))
+        + click(55.0, 545.0)
+        + click(200.0, 497.0)
+    )
+    several += (
+        write("3") + key(enter) + click(240.0, 570.0, control) + click(1110.0, 75.0) + click(*output, control) + again
+    )
+    panels = (
+        click(490.0, 268.0)
+        + click(*fourth)
+        + click(*fourth)
+        + drag(300.0, 120.0, (60, 60), (100, -40))
+        + drag(700.0, 120.0, (-50, 90))
+    )
+    panels += (
+        click(600.0, 300.0)
+        + wheel(600.0, 300.0, -3)
+        + drag(500.0, 560.0, (0, -90))
+        + click(650.0, 90.0)
+        + click(330.0, 90.0)
+        + again
+    )
+    tabs = [(44.0, 641.0), (106.0, 641.0), (166.0, 641.0), (222.0, 641.0), (275.0, 641.0), (320.0, 641.0)]
+    strip = b""
+    for tab in tabs:
+        strip += (
+            click(*tab)
+            + wheel(420.0, 700.0, 2)
+            + click(700.0, 700.0)
+            + key(up)
+            + key(enter)
+            + drag(900.0, 690.0, (0, -30))
+        )
+        strip += click(1000.0, 730.0) + click(420.0, 730.0) + write("7") + key(enter)
+    strip += click(*tabs[-1]) + click(700.0, 740.0) + click(*tabs[1]) + again
+    sizes = (
+        click(*third)
+        + bytes((0xCF, 0, 0, 40))
+        + click(950.0, 245.0)
+        + write("5")
+        + bytes((0xCF, 255, 255, 255))
+        + drag(400.0, 300.0, (9, 9))
+    )
+    sizes += (
+        bytes((0xCF, 60, 30, 100)) + click(500.0, 25.0) + drag(*output, (0, -40), call=0x50) + b"\xd4" + click(*third)
+    )
+    sizes += (
+        click(*output)
+        + key(home)
+        + b"\xd4"
+        + drag(*output, (0, -40), call=0x50)
+        + click(*fine)
+        + key(up)
+        + b"\xcc"
+        + bytes((0xF8, 3, 60, 251, 40, 70))
+        + click(*third)
+        + drag(400.0, 300.0, (30, -9))
+        + again
+    )
+
+    scale, on, default = (900.0, 251.0), (990.0, 251.0), (1163.0, 251.0)
+    screen = b"".join(
+        (
+            *(click(*output), b"\xfa", click(880.0, 188.0), click(940.0, 125.0), click(*scale), write("150 %")),
+            *(key(enter), click(*on), click(*scale), write("9"), click(*default), click(960.0, 331.0)),
+            *(click(100.0, 141.0), click(820.0, 188.0), click(*scale[:1], 188.0), write("59.94"), key(escape)),
+            *(bytes((0xCF, 0, 0, 40)), wheel(600.0, 300.0, 4), click(700.0, 300.0), b"\xfa", click(*fine), again),
+        )
+    )
+
+    # A4 and the gain, which are steps, and fewer parts and voices and more of them, by the buttons and by what is
+    # written.
+    gear, less, field, more, parts = b"\xfa", 820.0, 900.0, 990.0, 465.0
+    project = b"".join(
+        (
+            *(gear, click(100.0, 275.0), click(more, 125.0), click(field, 125.0), write("442.5"), key(enter)),
+            *(click(100.0, 395.0), click(less, 125.0), click(100.0, 305.0), click(more, parts), b"\xf0"),
+            *(click(more, 125.0), click(less, parts), b"\xf0\xf0", click(less, parts), b"\xf0"),
+            *(click(field, 125.0), write("99999999"), key(enter), b"\xf0\xf0", click(900.0, 188.0)),
+            *(click(field, parts), write("3"), key(enter), gear),
+            *(click(*output), write("50"), key(enter), again),
+        )
+    )
+
+    def host(*messages: tuple[int, ...]) -> bytes:
+        return b"\xd8" + b"".join(map(bytes, messages))
+
+    # OP3's level of the part that is on, a note, its end and a program that there is none of.
+    level = (3 + 79).to_bytes(2, "little")
+    note, over, program = (0, 2, 60), (0, 4, 60), (0, 5, 3)
+    hosts = b"".join(
+        (
+            *(b"\xf0", click(*third), wheel(*output, 1), host(note, (0, 0, *level, 90))),
+            *(bytes((0xE8, 60, *note)), after(0.5), wheel(*output, 1), host(over, program)),
+            *(b"\xe8\xff", bytes(over), after(2.0), bytes((0xEC, 1, *level, 140)), click(*output)),
+            *(key(home), bytes((0xEC, 2, *level, 30, 0, 0, 60)), key(up), b"\xf0", wheel(*fine, 1), again),
+            *(b"\xf0", click(690.0, 25.0), again),
+        )
+    )
+    # Other views of the notes: some that a user might have, the least and the largest numbers, and what none may be.
+    sounds = host(note, (0, 0, *level, 90)) + bytes((0xE8, 60, *note)) + after(0.3)
+    views = b"".join(
+        (
+            *(b"\xf0", click(*third), sounds, bytes((0xFC, 43, 48, 100, 70, 120, 1)), sounds, move(*fine)),
+            *(bytes((0xFC, 253, 253, 253, 253, 60, 5)), sounds, bytes((0xFC, 251, 251, 251, 251, 252, 0xF1)), sounds),
+            *(bytes((0xCF, 0, 0, 40, 0xFD, 254, 248, 249, 250, 254, 2)), sounds, host(over, over), after(2.0), again),
+        )
+    )
+    # Everything by keys: an operator, its values one after another, a step back and forth, the tabs of the strip, and
+    # the settings, one of which is written.
+    left, right, letter, tab = 8, 9, 13, 14
+    keys = b"".join(
+        (
+            *(bytes((0xFC, 43, 48, 100, 70, 120, 6)), b"\xcd", key(tab) * 2, key(right) * 3, key(enter)),
+            key(tab) * 2,
+            *(key(down) * 2, write("4"), key(tab), write("25"), key(tab), write("x"), key(tab), key(escape), key(up)),
+            *(key(letter, control), key(letter + 2, control), key(tab, shift), key(left), key(enter), key(tab) * 2),
+            *(key(end), key(home), key(right), key(enter), key(down), key(enter), key(up), key(tab), key(end)),
+            *(key(enter), key(tab) * 2, key(down) * 2, key(right), write("150"), key(tab), key(escape) * 2),
+            *(b"\xce\xcd", key(enter, shift), key(escape), key(enter), again),
+        )
+    )
+    # The patch's name, taken by a key and by a click beside it, left as it was, written in the midst, and that of the
+    # second part.
+    names = b"".join(
+        (
+            *(called, write("Bass 1"), key(enter), called, write("dark"), key(back), click(*third), called, write("x")),
+            *(key(escape), called, click(250.0, 25.0), write(" 2 "), drag(240.0, 25.0, (30, 0)), write("m"), key(tab)),
+            *(second, called, key(back), click(*output), write("30"), called, write("ca"), second, again, b"\xf0"),
+            *(called, write("Es"), after(1.0), key(enter), again),
+            *(compose("おんいろ", (4, 4), 0x80), compose("音色", (0, 2)), write("1"), compose("a", (1, 1)), key(left)),
+            *(paste("2\n3"), compose("x", (9, 9), 0x80), compose("y"), key(enter), again),
+        )
+    )
+
+    def dump(algorithm: int) -> bytes:
+        """One of a voice to the first part, with levels of its own."""
+        return bytes((0xF6, algorithm - 1, 99, 50, 60, 70, 80, 90, 0))
+
+    # A popover, a value under way, a line from OP6's port and one that is being taken elsewhere, and the list of the
+    # algorithms, where the one below the pointer is heard.
+    patches = b"".join(
+        (
+            *(b"\xf0", click(*third), click(*output), dump(18), drag(*output, (0, -40), call=0x50), dump(18)),
+            *(click(590.0, 134.0), dump(18), click(270.0, 283.0), drag(350.0, 333.0, (60, -100), call=0x50), dump(18)),
+            *(bytes((0xFC, 43, 48, 100, 70, 120, 48)), click(520.0, 25.0), move(300.0, 200.0), dump(9)),
+            *(click(520.0, 25.0), move(500.0, 300.0), dump(4), again),
+        )
+    )
+    (graph, drawn, further), begin = graph_acts(), bytes((1, 1, 0, 0, 17))
+    return {
+        "values.bin": begin + bytes((0, 0)) + values,
+        "several.bin": begin + bytes((5, 0)) + several,
+        "panels.bin": begin + bytes((6, 0)) + panels,
+        "strip.bin": begin + bytes((7, 0)) + strip,
+        "sizes.bin": bytes((1, 0, 2, 0, 4, 0, 1, *level, 251)) + sizes,
+        "screen.bin": begin + bytes((8, 0)) + screen,
+        "project.bin": begin + bytes((9, 0)) + project,
+        "views.bin": begin + bytes((9, 77)) + views,
+        "keys.bin": begin + bytes((10, 0)) + keys,
+        "names.bin": begin + bytes((11, 0)) + names,
+        "patches.bin": begin + bytes((13, 0)) + patches,
+        "graph.bin": begin + bytes((12, 0)) + graph,
+        "drawn.bin": drawn,
+        "further.bin": further,
+        "hosts.bin": bytes((3, 1, 0, 3, 31, 0, 0)) + hosts,
     }
 
 
@@ -1002,14 +1449,40 @@ def auv2_seeds(voice: bytes, arranged: list[bytes]) -> dict[str, bytes]:
     }
 
 
+def further_state(numbers: Iterator[int]) -> dict:
+    """A state of one part, played by nine operators, whose patch has nine with a graph and factors of their own, and a
+    memory of a patch of which OP8 alone has other values than it starts with."""
+    state = native_state.initial_state()
+    state["settings"] |= {"part.count": 1, "graph.operators": 9}
+    initial = {name: value for name, value in state["parts"][0].items() if name != native_state.DIGEST}
+
+    def operators(last: int) -> dict:
+        every = [member for operator in range(7, last + 1) for member in native_state.operator_members(operator)]
+        return {member.name: native_state.random_value(numbers, member.kind) for member in every}
+
+    factors = {edge.name: native_state.random_value(numbers, edge.kind) for edge in native_state.graph_members(9)}
+    factors = {name: factor for name, factor in factors.items() if factor != 1 and next(numbers) % 3 == 0}
+    graph = native_state.random_graph(numbers, 9) | {"graph.places": [[operator / 2, 1.5] for operator in range(4)]}
+    values = initial | operators(9) | factors | graph | {"voice.algorithm": "user"}
+    # OP7 as the document has an operator start: as OP2 does.
+    seventh = {name.replace("op2", "op7"): value for name, value in initial.items() if name.startswith("voice.op2.")}
+    eighth = {name: value for name, value in operators(8).items() if name.startswith("voice.op8.")}
+    starts = {member.name: seventh[member.name] for member in native_state.operator_members(7)}
+    return state | {
+        "parts": [native_state.part(values, {})],
+        "memory": [native_state.patch(initial | starts | eighth, {})],
+    }
+
+
 def random_state(numbers: Iterator[int]) -> dict:
     """A state of random values in three parts, as state_seeds says."""
     members = native_state.part_members()
     settings = {name: native_state.random_setting(numbers, written) for name, written, _ in native_state.settings()}
     settings["part.count"] = 3
     settings["later.setting"] = Raw("1.50E+1")
-    # What a program change selected last for each part, from draws of its own.
-    programs = splitmix64(6)
+    # What a program change selected last for each part, the factors that edges have in some patches, and the graphs
+    # that a user has drawn for some, each from draws of its own.
+    programs, factors, graphs = splitmix64(6), splitmix64(7), splitmix64(8)
     parts = []
     memory = []
     for index in [0, 1, 2, 0, 1, 2]:
@@ -1026,6 +1499,12 @@ def random_state(numbers: Iterator[int]) -> dict:
                 values[f"fractional_scaling.op{operator}.offset"] = offset
                 levels = [native_state.random_value(numbers, ("number", 0.0, 255.0)) for _ in range(40)]
                 values[f"fractional_scaling.op{operator}.levels"] = levels
+            drawn = {edge.name: native_state.random_value(factors, edge.kind) for edge in native_state.graph_members()}
+            values |= {name: factor for name, factor in drawn.items() if factor != 1 and next(factors) % 3}
+        if next(graphs) % 3:
+            values |= native_state.random_graph(graphs)
+            if next(graphs) % 2:
+                values["voice.algorithm"] = "user"
         later = {"part.later": [], "voice.later": Raw("-0"), "patch.later": {"b": Raw("1E2"), "a": [True, None]}}
         if len(parts) < 3:
             parts.append(native_state.part(values, later if index == 2 else {}))
@@ -1059,7 +1538,82 @@ def random_state(numbers: Iterator[int]) -> dict:
     }
 
 
-def write(directory: Path, seeds: dict[str, bytes]) -> None:
+def theme_seeds() -> dict[str, bytes]:
+    """The seeds of the theme target (docs/UI.md §6b): a file that says all of a theme, by random colours, some of which
+    let something through, and random lengths; one that goes by a built-in theme and has a few things of its own; and
+    one of the light variant of another, with members that no theme has at every level and a name of characters of
+    several scripts and lengths."""
+
+    numbers = splitmix64(17)
+
+    def colour(codes: int = 3) -> str:
+        """One of three codes, or of four, the last of them its opacity."""
+        return "#" + "".join(f"{next(numbers) % 256:02X}" for _ in range(codes))
+
+    def length() -> float:
+        return next(numbers) % 257 / 4
+
+    opaque = ("ground", "panel", "panel_raised", "field", "canvas", "rule", "text", "text_secondary", "accent")
+    others = ("accent_ink", "edge", "bus", "node_carrier_fill", "node_modulator_fill", "node_carrier_border")
+    more = ("node_modulator_border", "row_selected", "plot_fill")
+    whole = {
+        "format": 1,
+        "name": "whole",
+        "title": "All of It",
+        "variant": "dark",
+        "colors": {name: colour() for name in opaque}
+        | {name: colour(4) for name in others + more}
+        | {"operators": [colour() for _ in range(6)]},
+        "geometry": {name: length() for name in ("radius", "node_radius", "stroke", "stroke_strong")},
+        "type": {"ui": "Space Grotesk", "numerals": "DM Mono"},
+        "style": {"labels": "as-written", "canvas": "dots", "numbers": "full", "meters": "dot"},
+    }
+    few = {"base": "city-night", "colors": {"accent": colour()}, "geometry": {"radius": 0}}
+    light = {
+        "base": "ideal-compute",
+        "variant": "light",
+        "name": "\u660e\u308b\u3044 \u00e9\U0001f600",
+        "author": {"name": "nobody", "since": [2026, None, True]},
+        "colors": {"operators": [colour(4) for _ in range(6)], "glow": colour(), "a/b~c": 1},
+        "type": {"titles": "Manrope"},
+        "style": {"canvas": "skyline", "shadows": []},
+    }
+    return {
+        "whole.json": json.dumps(whole, indent=2).encode(),
+        "few.json": json.dumps(few).encode(),
+        "light.json": json.dumps(light, ensure_ascii=False, indent=1).encode(),
+    }
+
+
+def settings_seeds() -> dict[str, bytes]:
+    """The seeds of the settings target (docs/DESIGN.md §7.6): a file in which every setting is other than without one,
+    and one with wrong values and with what no setting has."""
+    every = {
+        "ui.theme": "ideal-compute",
+        "ui.variant": "light",
+        "ui.renderer": "cpu",
+        "ui.frame_rate": 59.94,
+        "ui.text.hinting": "slight",
+        "ui.text.subpixel": "vrgb",
+        "ui.language": "ja",
+        "ui.scale": 1.25,
+        "ui.size": [900, 600.5],
+    }
+    wrong = {
+        "ui.theme": "",
+        "ui.later": {"kept": [1, None, "\u00e9"]},
+        "ui.frame_rate": -1,
+        "ui.variant": "dim",
+        "ui.text.hinting": "none",
+        "ui.renderer": "gpu",
+        "ui.language": "de",
+        "ui.scale": "2",
+        "ui.size": [1200, 0],
+    }
+    return {name: json.dumps(own, indent=2).encode() for name, own in (("every.json", every), ("wrong.json", wrong))}
+
+
+def write_seeds(directory: Path, seeds: dict[str, bytes]) -> None:
     """Write seeds into a directory of their own."""
     directory.mkdir(parents=True, exist_ok=True)
     for name, content in seeds.items():

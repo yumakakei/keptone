@@ -24,13 +24,18 @@
 # plugins have to pass every test of theirs as well, and the Audio Unit those of
 # the system's own validator, auval: for these it is put where the system looks
 # for Audio Units, among the user's own, in the place of a Keptone.component that
-# lies there.
+# lies there. pluginval opens the editor as well, on Linux where there is a
+# desktop for it, that of ci/display.sh.
 set -euo pipefail
 
 system=$(uname -s)
 out=target/plugins
 rm -rf "$out"
 mkdir -p "$out"
+
+# Whatever opens the editor here has no folder of a user's, so that nothing is read
+# or written of whoever runs this (docs/DESIGN.md §7.6).
+export KEPTONE_FOLDER=none
 
 # Builds a crate as a shared library, which it is here alone: whatever else builds
 # it, a test, a sanitizer's or a fuzzer's build, links it as any other.
@@ -155,7 +160,9 @@ if [ $# -gt 0 ]; then
   "$1" validate "$clap"
 fi
 if [ $# -gt 1 ]; then
-  "$2" validate --strictness-level 10 --skip-gui-tests "$vst3"
+  options=(--strictness-level 10)
+  [ "$system" != Linux ] || [ -n "${KEPTONE_X11:-}" ] || options+=(--skip-gui-tests)
+  "$2" validate "${options[@]}" "$vst3"
 fi
 if [ $# -gt 1 ] && [ "$system" = Darwin ]; then
   installed=$HOME/Library/Audio/Plug-Ins/Components/Keptone.component
@@ -176,6 +183,5 @@ if [ $# -gt 1 ] && [ "$system" = Darwin ]; then
   # value. It hears of them later, on another thread and as they were then, and takes one that comes late
   # for the parameter's in the place of the one that it has just read. This one test looks where that shows,
   # and fails by chance; keptone-auv2's own ask the same of every parameter.
-  "$2" validate --strictness-level 10 --skip-gui-tests \
-    --disabled-tests "Discrete parameter state restoration" "$installed"
+  "$2" validate --strictness-level 10 --disabled-tests "Discrete parameter state restoration" "$installed"
 fi

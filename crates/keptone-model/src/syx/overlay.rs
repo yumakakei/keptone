@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -20,7 +20,7 @@ use crate::dx7ii::FractionalScaling;
 use crate::part::Part;
 use crate::patch::Patch;
 use crate::supplement::Supplement;
-use crate::voice::Voice;
+use crate::voice::{Parameter, Voice};
 
 /// What a dump holds one or many of, that a patch has one of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,14 +99,12 @@ impl<'a> Overlay<'a> {
         };
         let overlay = Self { channel, data, options };
         // A message is taken whole or refused whole: every byte is tried before any is laid.
-        let mut tried = Patch {
-            voice: Voice::zero(),
-            supplement: None,
-            fractional_scaling: None,
+        let mut tried = (Voice::zero(), None, None);
+        let mut over = |place| {
+            let (voice, supplement, scaling) = &mut tried;
+            overlay.over(place, (voice, supplement, scaling))
         };
-        (0..overlay.count())
-            .all(|place| overlay.over(place, &mut tried).is_ok())
-            .then_some(overlay)
+        (0..overlay.count()).all(|place| over(place).is_ok()).then_some(overlay)
     }
 
     /// The groups of a universal bulk dump of fractional scalings.
@@ -167,12 +165,16 @@ impl<'a> Overlay<'a> {
         }
     }
 
-    /// Lays the one at a place, from 0, over a patch's: every value of its voice but the name,
-    /// its operators switched on, as a dump's voice has them; or its supplement, or its
-    /// fractional scaling, one it had or a new one. Nothing where it holds none at the place.
+    /// Lays the one at a place, from 0, over a patch's: every value of its voice but the name, its operators switched on, its
+    /// algorithm's edges carrying all and no graph that a user has drawn, as a dump's voice has them; or its supplement, or
+    /// its fractional scaling, one it had or a new one. Nothing where it holds none at the place.
     pub fn lay(&self, place: usize, patch: &mut Patch) {
+        if self.layer() == Layer::Voice && place < self.count() {
+            patch.clear_beside_the_voice();
+        }
         // [`Overlay::of`] has tried it.
-        let _ = self.over(place, patch);
+        let under = (&mut patch.voice, &mut patch.supplement, &mut patch.fractional_scaling);
+        let _ = self.over(place, under);
     }
 
     /// The ten codes of the name of the voice at a place, from 0; none where it holds none there.
@@ -186,36 +188,40 @@ impl<'a> Overlay<'a> {
         codes?.try_into().ok()
     }
 
-    /// Lays the one at a place over a patch's, or says why the options refuse it.
-    fn over(&self, place: usize, patch: &mut Patch) -> Result<(), Error> {
+    /// Lays the one at a place over a voice, a supplement or a fractional scaling, or says why the options refuse it.
+    fn over(
+        &self,
+        place: usize,
+        (voice, supplement, scaling): (&mut Voice, &mut Option<Supplement>, &mut Option<FractionalScaling>),
+    ) -> Result<(), Error> {
         let options = self.options;
         let findings = &mut Findings::passed_over();
         // The places that a finding would name, and none does.
         let named = 0;
         match self.data {
-            Data::Voice(steps) if place == 0 => lay_voice(&mut patch.voice, steps, named, options, findings),
+            Data::Voice(steps) if place == 0 => lay_voice(voice, steps, named, options, findings),
             Data::Bank(data) => match data.as_chunks::<PACKED_BYTES>().0.get(place) {
                 Some(packed) => {
                     let steps = unpack(packed, named, options, findings)?;
-                    lay_voice(&mut patch.voice, &steps, named, options, findings)
+                    lay_voice(voice, &steps, named, options, findings)
                 }
                 None => Ok(()),
             },
             Data::Supplement(steps) if place == 0 => {
-                let supplement = patch.supplement.get_or_insert_with(Supplement::zero);
+                let supplement = supplement.get_or_insert_with(Supplement::zero);
                 lay_supplement(supplement, steps, named, options, findings)
             }
             Data::Supplements(data) => match data.as_chunks::<PACKED_SUPPLEMENT_BYTES>().0.get(place) {
                 Some(packed) => {
                     let steps = unpack_supplement(packed, named, options, findings)?;
-                    let supplement = patch.supplement.get_or_insert_with(Supplement::zero);
+                    let supplement = supplement.get_or_insert_with(Supplement::zero);
                     lay_supplement(supplement, &steps, named, options, findings)
                 }
                 None => Ok(()),
             },
             Data::Scaling(groups) | Data::Scalings(groups) => match groups.get(place) {
                 Some([_, _, _, _, _, _, _, _, _, _, _, _, data @ .., _]) => {
-                    let scaling = patch.fractional_scaling.get_or_insert_with(FractionalScaling::zero);
+                    let scaling = scaling.get_or_insert_with(FractionalScaling::zero);
                     lay_scaling(scaling, data, usize::from(named), options, findings)
                 }
                 None => Ok(()),
@@ -259,6 +265,9 @@ impl Change {
                 let names = self.character().is_some();
                 if !names {
                     part.patch.voice.keep_step(change.parameter, change.step);
+                    if change.parameter == Parameter::ALGORITHM {
+                        part.patch.play(part.patch.voice.algorithm);
+                    }
                 }
                 !names
             }

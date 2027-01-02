@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -7,8 +7,8 @@
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
 # The long fuzzing. Once a day, and whenever it is started by hand, every fuzz
-# target runs with libFuzzer on Ubuntu (ci/fuzz.sh): for thirty minutes each in
-# the daily run, and for as long as a run started by hand chooses. The short
+# target runs with libFuzzer on Ubuntu (ci/fuzz.sh): for 20 minutes each in the
+# daily run, and for as long as a run started by hand chooses. The short
 # runs of a minute on every push are CI's (ci.yml).
 #
 # A run carries on from the corpus that the last decided run grew and kept as an
@@ -18,7 +18,7 @@
 # replays them before anything else, so that a failure lasts until it is fixed,
 # not until fuzzing happens to miss it. An input that failed goes into
 # fuzz/regressions/<target>/ with the commit that fixes it, where the tests of
-# keptone-model read it on every run.
+# the target's crate read it on every run.
 #
 # This follows ADLplug-Next's fuzzing. Only gh and GitHub's own
 # actions/upload-artifact, pinned to the commit of its release, take part.
@@ -27,7 +27,7 @@ name: Fuzz
 
 # How long each target is fuzzed is the run's to choose, and the run's name says
 # it. The daily run cannot be given an input, and takes the default below.
-run-name: Fuzz, ${{ github.event.inputs.minutes || '30' }} minutes each
+run-name: Fuzz, ${{ github.event.inputs.minutes || '20' }} minutes each
 
 on:
   schedule:
@@ -37,8 +37,8 @@ on:
       minutes:
         description: How long to fuzz each target
         type: choice
-        default: '30'
-        options: ['1', '5', '10', '30']
+        default: '20'
+        options: ['1', '5', '10', '20']
 
 permissions:
   contents: read
@@ -57,11 +57,11 @@ jobs:
   fuzz:
     name: fuzz (ubuntu-26.04)
     runs-on: ubuntu-26.04
-    # Room for nine targets of the longest choice, with the replays, merges and
+    # Room for thirteen targets of the longest choice, with the replays, merges and
     # setup, within the six hours that a hosted runner allows a job.
     timeout-minutes: 350
     env:
-      KEPTONE_FUZZ_MINUTES: ${{ github.event.inputs.minutes || '30' }}
+      KEPTONE_FUZZ_MINUTES: ${{ github.event.inputs.minutes || '20' }}
 
     steps:
       - name: Check out

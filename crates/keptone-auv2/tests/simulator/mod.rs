@@ -56,6 +56,8 @@ pub const STATE: &CStr = c"keptone-state";
 pub struct Seen {
     /// The parameters whose values are others.
     values: Mutex<Vec<u32>>,
+    /// Those that a user moves, each with whether the movement begins or ends, or that it goes on.
+    moves: Mutex<Vec<(u32, u32)>>,
     /// The properties that are, each with its scope.
     properties: Mutex<Vec<(u32, u32)>>,
     /// The messages that went out, each with its time.
@@ -87,11 +89,13 @@ unsafe fn seen<'a>(own: *mut c_void) -> &'a Seen {
 /// The host's listener to values.
 fn hears(event: &AudioUnitEvent) {
     hosted(|| {
-        assert_eq!(event.kind, abi::PARAMETER_VALUE_CHANGE);
         assert_eq!((event.parameter.scope, event.parameter.element), (scope::GLOBAL, 0));
         // SAFETY: the plugin gives back what it was opened with.
         let seen = unsafe { seen(event.parameter.audio_unit.cast()) };
-        note(&seen.values, event.parameter.parameter);
+        note(&seen.moves, (event.parameter.parameter, event.kind));
+        if event.kind == abi::PARAMETER_VALUE_CHANGE {
+            note(&seen.values, event.parameter.parameter);
+        }
     });
 }
 
@@ -256,7 +260,7 @@ impl Host {
     }
 
     /// The pointer by which the plugin knows the instance, and by which it tells of it.
-    fn own(&self) -> *mut c_void {
+    pub fn own(&self) -> *mut c_void {
         ptr::from_ref(&*self.seen).cast_mut().cast()
     }
 
@@ -271,6 +275,11 @@ impl Host {
     /// The parameters of whose values the listeners have been told since this was asked last.
     pub fn told_values(&self) -> Vec<u32> {
         noted(&self.seen.values)
+    }
+
+    /// What they have been told of parameters since then, each with the kind of the event.
+    pub fn told_moves(&self) -> Vec<(u32, u32)> {
+        noted(&self.seen.moves)
     }
 
     /// The properties of which they have.
@@ -725,7 +734,9 @@ impl Drop for Host {
         // SAFETY: the table of the instance.
         let close = unsafe { (*self.face).close }.expect("a function");
         // SAFETY: the instance's own pointer, which is not used again.
-        assert_eq!(unsafe { close(self.face.cast()) }, abi::OK);
+        let closed = unsafe { close(self.face.cast()) };
+        // A test that has failed is told of, and a second panic would end the process before that.
+        assert!(closed == abi::OK || std::thread::panicking());
     }
 }
 

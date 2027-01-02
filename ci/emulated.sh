@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -27,12 +27,6 @@
 # The models, by default: Haswell (the first with all of x86-64-v3), Alder Lake
 # and Arrow Lake (x86-64-v3 and no AVX-512), Skylake-SP (the first with all of
 # x86-64-v4), Ice Lake-SP and Sapphire Rapids.
-#
-# Each test program has one heap for all of its threads (glibc.malloc.arena_max):
-# for a thread's own glibc may ask the system for the very place that it has just
-# let go of (malloc/arena.c, alloc_new_heap), which SDE may have taken for itself
-# meanwhile, and then SDE ends the program: "Non-fixed application mmap request
-# overlapping with existing Pin mapping".
 #
 # The tests of keptone-math against CORE-MATH take 10⁸ random inputs for each
 # function in the release profile, and 10⁶ here, unless KEPTONE_ORACLE_INPUTS
@@ -71,8 +65,6 @@ for model in "${models[@]}"; do
         echo "== $model: left out, the system's own programs do not run as it: ${refusal%%$'\n'*}"
         continue
     fi
-    # What runs a test program, as an array's elements in TOML.
-    runner=$(printf '"%s", ' env GLIBC_TUNABLES=glibc.malloc.arena_max=1 "$sde" "-$model" -chip_check_exe_only 1 --)
     for build in v3 $extra; do
         arguments=(--release --locked --workspace --lib --bins --tests)
         if [[ $build == v3 ]]; then
@@ -86,7 +78,7 @@ for model in "${models[@]}"; do
         echo "== $model, the build for x86-64-$build"
         if ! cargo test "${arguments[@]}" --no-fail-fast --target-dir "$target_dir" \
             --config "target.$triple.rustflags=$flags" \
-            --config "target.$triple.runner=[$runner]" \
+            --config "target.$triple.runner=[\"$sde\", \"-$model\", \"-chip_check_exe_only\", \"1\", \"--\"]" \
             -- --test-threads 4; then
             echo "error: the tests failed on $model in the build for x86-64-$build" >&2
             status=1

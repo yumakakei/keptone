@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -35,7 +35,7 @@
 
 use keptone_math::kernel::Kernel;
 use keptone_math::panel::Eight;
-use keptone_math::room;
+use keptone_math::{MinMax, room};
 use keptone_model::dx7ii::Index;
 use keptone_model::part;
 use keptone_model::settings::Settings;
@@ -55,7 +55,7 @@ use crate::positions::{Depths, Pace, Way, Ways, resting};
 use crate::random::Streams;
 use crate::time::{Instant, Quantum};
 use crate::tuning::{Place, Tuning};
-use crate::voice::{Context, Desk, Gains, Note, Voice};
+use crate::voice::{Context, Desk, Gains, Note, Voice, Working};
 
 mod grid;
 mod slots;
@@ -513,6 +513,25 @@ pub struct Played {
     pub place: u64,
 }
 
+/// The note that started last of those that sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Newest {
+    /// The part that plays it.
+    pub part: usize,
+    /// The slot of its voice there.
+    pub slot: usize,
+    /// Its pitch at the instant of the next sample ([`Voice::pitch`]).
+    pub pitch: f64,
+    /// Its pitch envelope's level in octaves at that instant (MATH §5).
+    pub pitch_envelope: f64,
+    /// The host's sample at which it started, which the output has the latency later
+    /// ([`Engine::latency`]).
+    pub since: u64,
+    /// The one at which it was let go, by its key or by the sustain pedal after that: none while
+    /// it is held.
+    pub until: Option<u64>,
+}
+
 impl Played {
     /// Whether an event names this note, its key down or not: whether it has all of what the
     /// event gives.
@@ -660,8 +679,11 @@ struct Slot {
     down: bool,
     /// Whether the sustain pedal holds the note after its key's release.
     sustained: bool,
-    /// When the note started, in the engine's order of events.
+    /// When the note started, in the engine's order of events, and at which of the host's samples;
+    /// and at which one its voice was let go.
     started: u64,
+    since: u64,
+    until: Option<u64>,
     /// When its key was released, in that order.
     released: u64,
     /// Where another part took its voice, from which the voice fades out.
@@ -685,6 +707,8 @@ impl Slot {
             down: false,
             sustained: false,
             started: 0,
+            since: 0,
+            until: None,
             released: 0,
             fading: None,
             now: 0.0,
@@ -702,6 +726,8 @@ impl Slot {
             down,
             sustained,
             started,
+            since,
+            until,
             released,
             fading,
             now,
@@ -714,6 +740,8 @@ impl Slot {
         *down = false;
         *sustained = false;
         *started = 0;
+        *since = 0;
+        *until = None;
         *released = 0;
         *fading = None;
         (*now, *left, *asked) = (0.0, 0, 0);
@@ -1487,6 +1515,57 @@ impl Engine {
     #[must_use]
     pub const fn sounding(&self) -> usize {
         self.pool
+    }
+
+    /// The note that started last of those that sound; none where none sounds.
+    #[must_use]
+    pub fn newest(&self) -> Option<Newest> {
+        let slots = self
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(part, held)| held.slots.awakes().map(move |(slot, held)| (part, slot, held)));
+        let (part, slot, held) = slots
+            .filter(|(.., held)| held.playing())
+            .max_by_key(|(.., held)| held.started)?;
+        let (now, context) = (self.now(), self.context_of(part, slot)?);
+        Some(Newest {
+            part,
+            slot,
+            pitch: held.voice.pitch(now, &context)?,
+            pitch_envelope: held.voice.pitch_envelope(now, &context),
+            since: held.since,
+            until: held.until,
+        })
+    }
+
+    /// Writes what each operator of the voice in a part's slot does at the instant of the next sample,
+    /// as far as there are places, in which one that the voice does not have is silent.
+    pub fn work(&self, part: usize, slot: usize, operators: &mut [Working]) {
+        operators.fill(Working::SILENT);
+        let voice = self.voice(part, slot).zip(self.context_of(part, slot));
+        if let Some((voice, context)) = voice {
+            voice.working(self.now(), &context, |k, working| {
+                if let Some(own) = operators.get_mut(k) {
+                    *own = working;
+                }
+            });
+        }
+    }
+
+    /// Raises the gain of each of these operators to the greatest that it has among the notes that
+    /// sound in a part, at the instant of the next sample.
+    pub fn raise_gains(&self, part: usize, operators: &mut [Working]) {
+        let slots = self.parts.get(part).into_iter().flat_map(|held| held.slots.awakes());
+        for (slot, held) in slots.filter(|(_, held)| held.playing()) {
+            if let Some(context) = self.context_of(part, slot) {
+                held.voice.working(self.now(), &context, |k, working| {
+                    if let Some(most) = operators.get_mut(k) {
+                        most.gain = most.gain.at_least(working.gain);
+                    }
+                });
+            }
+        }
     }
 
     /// The voice in a part's slot, none beyond them.
@@ -2463,6 +2542,7 @@ impl Engine {
             configuration,
             shared,
             parts,
+            sample,
             order,
             pool,
             ..
@@ -2495,7 +2575,7 @@ impl Engine {
         let before = held.note.replace(played);
         held.down = true;
         held.sustained = false;
-        held.started = *order;
+        (held.started, held.since, held.until) = (*order, *sample, None);
         held.fading = None;
         held.now = Quantum::of(at.sample()).place(at);
         held.left = held.left.max(configuration.max_panels);
@@ -2626,6 +2706,7 @@ impl Engine {
             shared,
             parts,
             order,
+            sample,
             ..
         } = self;
         let PartState { controls, slots, .. } = &mut parts[part];
@@ -2638,6 +2719,7 @@ impl Engine {
         if controls.sustain {
             held.sustained = true;
         } else {
+            held.until = Some(*sample);
             let context = controls.context(configuration, shared);
             let (voice, context) = held.voiced(&context);
             voice.key_off(at, &context);
@@ -2651,6 +2733,7 @@ impl Engine {
             configuration,
             shared,
             parts,
+            sample,
             ..
         } = self;
         let PartState { controls, slots, .. } = &mut parts[part];
@@ -2662,7 +2745,7 @@ impl Engine {
         // A slot that the pedal holds is awake.
         slots.each(|_, held| {
             if held.sustained {
-                held.sustained = false;
+                (held.sustained, held.until) = (false, Some(*sample));
                 let (voice, context) = held.voiced(&context);
                 voice.key_off(at, &context);
             }

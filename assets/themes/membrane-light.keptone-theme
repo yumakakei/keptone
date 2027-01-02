@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "name": "membrane",
+  "title": "Membrane",
+  "variant": "light",
+  "colors": {
+    "ground": "#EFE8DD",
+    "panel": "#FAF6EF",
+    "panel_raised": "#ECE4D8",
+    "field": "#FFFDF9",
+    "canvas": "#F4EEE5",
+    "rule": "#D6CABB",
+    "text": "#2A231C",
+    "text_secondary": "#62554A",
+    "accent": "#0C7355",
+    "accent_ink": "#FFFFFF",
+    "edge": "#86776A",
+    "bus": "#0C7355",
+    "node_carrier_fill": "#FFFDF9",
+    "node_modulator_fill": "#F4EEE5",
+    "node_carrier_border": "#75675A",
+    "node_modulator_border": "#86776A",
+    "row_selected": "#EAE1D3",
+    "plot_fill": "#D3C6B6",
+    "operators": ["#2A231C", "#855600", "#0C7355", "#1C5C9E", "#A93622", "#7345B4"]
+  },
+  "geometry": {
+    "radius": 2,
+    "node_radius": 2,
+    "stroke": 1,
+    "stroke_strong": 2
+  },
+  "type": {
+    "ui": "IBM Plex Sans",
+    "numerals": "IBM Plex Mono"
+  },
+  "style": {
+    "labels": "upper",
+    "canvas": "plain",
+    "numbers": "compact",
+    "meters": "bar"
+  }
+}

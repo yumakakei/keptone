@@ -46,6 +46,7 @@ fn a_ring_is_a_queue_of_so_many() {
         let mut sends = true;
         for number in 0..20_000_u32 {
             assert_eq!(sender.room(), slots - queue.len());
+            assert_eq!(receiver.is_empty(), queue.is_empty());
             if random.next().is_multiple_of(5) {
                 sends = !sends;
             }

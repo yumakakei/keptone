@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -103,7 +103,7 @@ fn every_algorithm_has_the_form_of_the_chart() {
             graph.edges().iter().rev().copied(),
             graph.carriers().iter().rev().copied(),
         );
-        assert_eq!(again.as_ref(), Some(&graph), "algorithm {number}");
+        assert_eq!(again.as_ref(), Ok(&graph), "algorithm {number}");
         // The modulations go down, as the DX7 computes OP6 first. The feedback
         // edge is a self-loop, but for the loops of algorithms 4 and 6.
         let feedback: Vec<_> = graph

@@ -34,11 +34,16 @@ pub(crate) static TABLE: IComponentVtbl = IComponentVtbl {
 
 /// Main thread: the host is there, of whose own object the plugin asks nothing. A host that takes the
 /// component and the controller for two may call this for each.
-pub(crate) unsafe extern "system" fn initialize<const FACE: usize>(face: *mut c_void, _: *mut FUnknown) -> Tresult {
+pub(crate) unsafe extern "system" fn initialize<const FACE: usize>(
+    face: *mut c_void,
+    context: *mut FUnknown,
+) -> Tresult {
     // SAFETY: the host gives back what it was given.
     let Some(instance) = (unsafe { Instance::of::<FACE>(face) }) else {
         return abi::INVALID_ARGUMENT;
     };
+    // SAFETY: null, or the host's own.
+    unsafe { instance.host.begin(context) };
     instance.begin();
     abi::OK
 }
@@ -51,6 +56,8 @@ pub(crate) unsafe extern "system" fn terminate<const FACE: usize>(face: *mut c_v
     };
     // SAFETY: a null pointer, for no handler.
     unsafe { instance.host.meet(core::ptr::null_mut()) };
+    // SAFETY: as above, for no host.
+    unsafe { instance.host.begin(core::ptr::null_mut()) };
     abi::OK
 }
 

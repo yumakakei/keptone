@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -133,7 +133,11 @@ fn events_asked_for_act_as_events_given() {
     for seed in 0..seeds {
         let mut random = Random(0x706c_6179 + seed);
         let settings = scales::settings(&mut random);
-        let parts: Vec<Part> = (0..3).map(|_| scales::part(&mut random)).collect();
+        let mut parts: Vec<Part> = (0..3).map(|_| scales::part(&mut random)).collect();
+        let mut own = Random(!seed);
+        for part in parts.iter_mut().filter(|_| seed.is_multiple_of(2)) {
+            scales::factors(part, &mut own);
+        }
         let samples = 6000;
         let mut events = scales::events(&mut random, samples, 2);
         // Half of them at the sample of the one before.

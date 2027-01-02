@@ -15,3 +15,4 @@
 * text=auto eol=lf
 /fuzz/seeds/** binary
 /fuzz/regressions/** binary
+/assets/fonts/*.ttf binary

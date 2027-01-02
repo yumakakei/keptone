@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -184,7 +184,7 @@ fn named(values: &Values, state: &State) -> Vec<Part> {
         Place::Part(part) => state.parts().get(part).map(|part| &part.patch.voice.name),
         Place::Memory(place) => state.memory.get(place).map(|stored| &stored.value().voice.name),
     };
-    let name = |part| values.name(part).map(|naming: &Naming| naming.name(given));
+    let name = |part| values.name(part).map(|naming: &Naming| naming.name(given, |_| None));
     let mut parts = values.parts.clone();
     for (at, part) in parts.iter_mut().enumerate() {
         part.patch.voice.name = name(at).expect("a name");
@@ -426,13 +426,9 @@ fn a_dump_of_voices_goes_to_the_block_that_receives_it() {
                     Place::Part(_) => None,
                 };
                 let mut patch = patch.clone();
-                patch.voice.name = naming.name(given);
+                patch.voice.name = naming.name(given, |_| None);
                 let expected = match (place.checked_sub(first), state.memory.get(place)) {
-                    (Some(at @ 0..BANK), _) => Patch {
-                        voice: read[at].clone(),
-                        supplement: None,
-                        fractional_scaling: None,
-                    },
+                    (Some(at @ 0..BANK), _) => Patch::of_voice(read[at].clone()),
                     (_, Some(stored)) => stored.value().clone(),
                     // Before the block, where it held none.
                     _ => Patch::init(),
@@ -544,7 +540,7 @@ fn told(before: &Values, after: &Values, patches: &[usize]) -> Vec<Changed> {
             told.push(Changed::Patch { part });
             continue;
         }
-        for parameter in PartParameter::all() {
+        for parameter in PartParameter::all(6) {
             let [was, value] = [before, after].map(|part| part.value(parameter));
             if let Some(value) = value.filter(|_| value != was) {
                 told.push(Changed::Value { part, parameter, value });
@@ -1304,13 +1300,8 @@ fn a_state_loaded_while_the_plugin_plays_has_room_of_its_own() {
     let (message, read) = bank(0);
     block(&plugin, &[sysex(&message), program(0, 127)]);
     state.memory.resize_with(96, || Stored::new(Patch::init()));
-    state.memory.extend(read.into_iter().map(|voice| {
-        Stored::new(Patch {
-            voice,
-            supplement: None,
-            fractional_scaling: None,
-        })
-    }));
+    let read = read.into_iter().map(Patch::of_voice);
+    state.memory.extend(read.map(Stored::new));
     let performance = *state.performances[127].value();
     let parts = performed(&state, performance, Some(127));
     state.parts_mut().clone_from_slice(&parts);
@@ -1327,16 +1318,8 @@ fn a_state_loaded_while_the_plugin_plays_has_room_of_its_own() {
 fn a_request_for_voices_is_answered_with_the_block_that_is_sent() {
     let mut state = furnished(1, &[]);
     let voices: Vec<Voice> = [0, 32, 64].into_iter().flat_map(|first| bank(first).1).collect();
-    state.memory = voices
-        .iter()
-        .map(|voice| {
-            Stored::new(Patch {
-                voice: voice.clone(),
-                supplement: None,
-                fractional_scaling: None,
-            })
-        })
-        .collect();
+    let patches = voices.iter().cloned().map(Patch::of_voice);
+    state.memory = patches.map(Stored::new).collect();
     let request = syx::write_request(Channel::new(2).expect("a channel"), Requested::Bank);
     for (number, first) in [(0.0, 0), (1.0, 32), (2.0, 64), (3.0, 96), (1e19, usize::MAX)] {
         state.system.transmit_block = block_of(number);
@@ -1489,7 +1472,7 @@ fn what_an_instrument_can_say_of_the_parts_comes_back_whole() {
                     Area::Function => instrument == Instrument::Dx1,
                     _ => false,
                 };
-                for parameter in PartParameter::all().filter(of) {
+                for parameter in PartParameter::all(6).filter(of) {
                     let [given, other] = [given, other].map(|part| part.value(parameter));
                     assert_eq!(given, other, "{form:?}, part {part}: {parameter:?}");
                 }

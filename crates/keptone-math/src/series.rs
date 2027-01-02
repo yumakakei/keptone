@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -115,6 +115,17 @@ impl Series {
         series
     }
 
+    /// a + bs + cs².
+    #[must_use]
+    pub const fn bent([a, b, c]: [f64; 3]) -> Self {
+        let mut series = Self::line(a, b);
+        if c != 0.0 {
+            series.terms[2] = c;
+            series.count = 3;
+        }
+        series
+    }
+
     /// size·2^(rate·s): its terms are size·(rate ln 2)ᵏ/k!, the first within a unit in the last
     /// place of itself and each after it within 3u more.
     #[must_use]
@@ -169,6 +180,9 @@ impl Series {
     /// Σ cₖsᵏ, by Horner's rule with fused steps.
     #[must_use]
     pub fn at(&self, s: f64) -> f64 {
+        if self.holds() {
+            return self.terms[0];
+        }
         self.terms().iter().rev().fold(0.0, |sum, term| sum.mul_add(s, *term))
     }
 
@@ -176,6 +190,9 @@ impl Series {
     /// and than its terms on one of any radius.
     #[must_use]
     pub fn largest(&self, radius: f64) -> f64 {
+        if self.holds() {
+            return self.terms[0].abs() + self.rest;
+        }
         let terms = self.terms().iter().rev();
         terms.fold(0.0, |sum: f64, term| sum.mul_add(radius, term.abs())) + self.rest
     }
@@ -189,6 +206,9 @@ impl Series {
     /// Σ k|cₖ|Rᵏ⁻¹, no smaller than the derivative of its terms on the disc of a radius R about 0.
     #[must_use]
     pub fn steepest(&self, radius: f64) -> f64 {
+        if self.holds() {
+            return 0.0;
+        }
         let terms = self.terms().iter().zip(&WHOLE).skip(1).rev();
         terms.fold(0.0, |sum: f64, (term, k)| sum.mul_add(radius, k * term.abs()))
     }
@@ -196,6 +216,9 @@ impl Series {
     /// The derivative of its terms at a place.
     #[must_use]
     pub fn slope_at(&self, s: f64) -> f64 {
+        if self.holds() {
+            return 0.0;
+        }
         let terms = self.terms().iter().zip(&WHOLE).skip(1).rev();
         terms.fold(0.0, |sum: f64, (term, k)| sum.mul_add(s, k * term))
     }

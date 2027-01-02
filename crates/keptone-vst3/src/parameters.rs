@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -11,7 +11,7 @@
 //! one.
 
 use keptone_host::io::{Message, Moved};
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_host::text;
 use keptone_math::MinMax;
 use keptone_model::id::{Kind, ParameterId};
@@ -25,10 +25,10 @@ pub(crate) const CHANNELS: u8 = 16;
 /// The programs of a channel's bank.
 pub(crate) const PROGRAMS: u8 = 128;
 
-/// The area of the identifiers of what is no parameter of Keptone's own, the one after those of
-/// [`ParameterId`], and what they have in the place of a number there, whose part is the channel:
-/// the controllers' own first, and then these.
-const AREA: u32 = 7 << 28;
+/// The bits of a number in an identifier. What is no parameter of Keptone's own has identifiers that
+/// [`ParameterId`] gives none: in the area of the settings, which belong to no part, with the channel
+/// from 1 on in a part's place, and for a number the controllers' own first, and then these.
+const NUMBER: u32 = ParameterId::NUMBERS.trailing_zeros();
 const PRESSURE: u32 = 128;
 const BEND: u32 = 129;
 const PROGRAM: u32 = 130;
@@ -55,16 +55,30 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    /// How many a host sees of so many parts.
-    pub(crate) fn count(parts: u16) -> usize {
-        Parameter::count(parts) + usize::from(CHANNELS) * OF_A_CHANNEL + 1
+    /// How many a host sees: Keptone's own, and those that stand for MIDI's.
+    pub(crate) fn count(extent: Extent) -> usize {
+        Parameter::count(extent) + Self::BESIDE
+    }
+
+    /// Every one of them.
+    pub(crate) fn all(extent: Extent) -> impl Iterator<Item = Self> {
+        let beside = (0..Self::BESIDE).filter_map(Self::beside);
+        Parameter::all(extent).map(Self::Own).chain(beside)
     }
 
     /// The one at a place among them.
-    pub(crate) fn at(place: usize, parts: u16) -> Option<Self> {
-        let Some(place) = place.checked_sub(Parameter::count(parts)) else {
-            return Parameter::at(place, parts).map(Self::Own);
-        };
+    pub(crate) fn at(place: usize, extent: Extent) -> Option<Self> {
+        match place.checked_sub(Parameter::count(extent)) {
+            Some(place) => Self::beside(place),
+            None => Parameter::at(place, extent).map(Self::Own),
+        }
+    }
+
+    /// How many there are beside Keptone's own.
+    const BESIDE: usize = 16 * OF_A_CHANNEL + 1;
+
+    /// The one at a place among these.
+    fn beside(place: usize) -> Option<Self> {
         let channel = u8::try_from(place / OF_A_CHANNEL).ok()?;
         let number = u32::try_from(place % OF_A_CHANNEL).ok()?;
         let number = match number.checked_sub(PROGRAM + 1) {
@@ -93,17 +107,17 @@ impl Target {
         Some(Self::Moved(channel, moved))
     }
 
-    /// The one that an identifier names of so many parts.
-    pub(crate) fn of(id: u32, parts: u16) -> Option<Self> {
-        if id >> 28 == AREA >> 28 {
-            return Self::of_channel(u8::try_from(id >> 12 & 0xffff).ok()?, id & 0xfff);
+    /// The one that an identifier names among those that a host sees.
+    pub(crate) fn of(id: u32, extent: Extent) -> Option<Self> {
+        if let Some(channel) = (id >> NUMBER).checked_sub(1).filter(|_| id >> 28 == 0) {
+            return Self::of_channel(u8::try_from(channel).ok()?, id & (ParameterId::NUMBERS - 1));
         }
-        Parameter::of(ParameterId::from_bits(id)?, parts).map(Self::Own)
+        Parameter::of(ParameterId::from_bits(id)?, extent).map(Self::Own)
     }
 
     /// Its identifier, which never changes.
     pub(crate) fn id(self) -> u32 {
-        let of = |channel: u8, number: u32| AREA | u32::from(channel) << 12 | number;
+        let of = |channel: u8, number: u32| (u32::from(channel) + 1) << NUMBER | number;
         match self {
             Self::Own(parameter) => parameter.id().bits(),
             Self::Moved(channel, moved) => of(
@@ -302,40 +316,47 @@ mod tests {
 
     #[test]
     fn every_parameter_has_a_place_and_an_identifier() {
-        for parts in [1, 2, 5] {
-            let all: Vec<Target> = (0..).map_while(|place| Target::at(place, parts)).collect();
-            assert_eq!(all.len(), Target::count(parts));
-            assert_eq!(all.len(), Parameter::count(parts) + 16 * (128 + 3 + 3) + 1);
+        for (parts, operators) in [(1, 6), (2, 6), (5, 6), (2, 9)] {
+            let extent = Extent::new(parts, operators);
+            let all: Vec<Target> = (0..).map_while(|place| Target::at(place, extent)).collect();
+            assert_eq!(all, Target::all(extent).collect::<Vec<Target>>());
+            assert_eq!(all.len(), Target::count(extent));
+            assert_eq!(all.len(), Parameter::count(extent) + 16 * (128 + 3 + 3) + 1);
             assert_eq!(all.last(), Some(&Target::Attention));
-            assert_eq!(Target::at(all.len(), parts), None);
+            assert_eq!(Target::at(all.len(), extent), None);
             let mut ids: Vec<u32> = all.iter().map(|target| target.id()).collect();
             for (&target, &id) in all.iter().zip(&ids) {
                 // A host keeps those from 2³¹ on for itself.
                 assert!(id < 1 << 31, "{target:?}");
-                assert_eq!(Target::of(id, parts), Some(target));
+                assert_eq!(Target::of(id, extent), Some(target));
             }
             ids.sort_unstable();
             ids.dedup();
             assert_eq!(ids.len(), all.len());
         }
-        // Of a part, a channel, a controller and an area that there are not.
+        // Of a part, a channel, a controller, an edge and an area that there are not.
         for id in [
-            3 << 12 | 1 << 28,
-            AREA | 17 << 12,
-            AREA | 0x83,
-            AREA | 0x101,
+            3 << 18 | 1 << 28,
+            18 << 18,
+            1023 << 18,
+            1 << 18 | 0x83,
+            1 << 18 | 0x101,
+            17 << 18 | 1,
+            7 << 28 | 6,
             1 << 31,
             u32::MAX,
         ] {
-            assert_eq!(Target::of(id, 2), None, "{id:x}");
+            assert_eq!(Target::of(id, Extent::new(2, 6)), None, "{id:x}");
         }
-        assert_eq!(Target::of(AREA | 16 << 12 | 1, 2), None);
+        // The first channel's first controller, and what comes after the last channel's.
+        let [first, last] = [1 << 18, 17 << 18].map(|id| Target::of(id, Extent::new(2, 6)));
+        assert_eq!(first, Some(Target::Moved(0, Moved::Controller(0))));
+        assert_eq!(last, Some(Target::Attention));
     }
 
     #[test]
     fn a_value_is_as_far_along_its_scale() {
-        for place in 0..Target::count(1) {
-            let target = Target::at(place, 1).expect("a parameter");
+        for target in Target::all(Extent::new(1, 6)) {
             let (initial, steps) = (target.initial(), target.steps());
             assert!((0.0..=1.0).contains(&initial), "{target:?}");
             for step in 0..=steps {

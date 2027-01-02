@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -25,7 +25,6 @@ use keptone_vst3::abi::{self, Tuid};
 declared::named! {
     abi::Char16 => "char16_t",
     abi::BusDirections => "Steinberg_Vst_BusDirections",
-    abi::IPlugView => "struct Steinberg_IPlugView",
 }
 
 declared::functions! { "system": (A), (A, B), (A, B, D), (A, B, D, E), (A, B, D, E, F), (A, B, D, E, F, G) }
@@ -108,7 +107,7 @@ macro_rules! interfaces {
         }
         /// The identifiers, each by its name there.
         fn identifiers() -> Vec<(&'static str, Tuid)> {
-            vec![$($(($known, abi::$id)),*),*]
+            vec![$($(($known, abi::$id),)*)*]
         }
     };
 }
@@ -175,10 +174,27 @@ structures! { program;
         physical_ui_type_id = "physicalUITypeID", note_expression_type_id = "noteExpressionTypeID",
     }
     PhysicalUIMapList => "Vst_PhysicalUIMapList" { count, map }
+    ViewRect => "ViewRect" { left, top, right, bottom }
 }
 
 interfaces! { program;
     IBStream, IBStreamVtbl, [IBSTREAM = "IBStream"] => "IBStream" { read, write, seek, tell }
+    IPlugView, IPlugViewVtbl, [IPLUG_VIEW = "IPlugView"] => "IPlugView" {
+        is_platform_type_supported, attached, removed, on_wheel, on_key_down, on_key_up, get_size, on_size, on_focus,
+        set_frame, can_resize, check_size_constraint,
+    }
+    IPlugFrame, IPlugFrameVtbl, [IPLUG_FRAME = "IPlugFrame"] => "IPlugFrame" { resize_view }
+    IEventHandler, IEventHandlerVtbl, [] => "Linux_IEventHandler" { on_fd_is_set = "onFDIsSet" }
+    ITimerHandler, ITimerHandlerVtbl, [ITIMER_HANDLER = "Linux_ITimerHandler"] => "Linux_ITimerHandler" { on_timer }
+    IRunLoop, IRunLoopVtbl, [IRUN_LOOP = "Linux_IRunLoop"] => "Linux_IRunLoop" {
+        register_event_handler, unregister_event_handler, register_timer, unregister_timer,
+    }
+    IHostApplication, IHostApplicationVtbl, [
+        IHOST_APPLICATION = "Vst_IHostApplication"
+    ] => "Vst_IHostApplication" { get_name, create_instance }
+    IPlugViewContentScaleSupport, IPlugViewContentScaleSupportVtbl, [
+        IPLUG_VIEW_CONTENT_SCALE_SUPPORT = "IPlugViewContentScaleSupport"
+    ] => "IPlugViewContentScaleSupport" { set_content_scale_factor }
     IPluginFactory3, IPluginFactory3Vtbl, [
         IPLUGIN_FACTORY = "IPluginFactory",
         IPLUGIN_FACTORY2 = "IPluginFactory2",
@@ -221,6 +237,11 @@ interfaces! { program;
     IComponentHandler2, IComponentHandler2Vtbl, [
         ICOMPONENT_HANDLER2 = "Vst_IComponentHandler2"
     ] => "Vst_IComponentHandler2" { set_dirty, request_open_editor, start_group_edit, finish_group_edit }
+    IComponentHandler3, IComponentHandler3Vtbl, [
+        ICOMPONENT_HANDLER3 = "Vst_IComponentHandler3"
+    ] => "Vst_IComponentHandler3" { create_context_menu }
+    // But for what is there for a plugin's own entries, of which Keptone has none.
+    IContextMenu, IContextMenuVtbl, [ICONTEXT_MENU = "Vst_IContextMenu"] => "Vst_IContextMenu" { get_item_count, popup }
     IMidiMapping, IMidiMappingVtbl, [IMIDI_MAPPING = "Vst_IMidiMapping"] => "Vst_IMidiMapping" {
         get_midi_controller_assignment,
     }
@@ -351,6 +372,7 @@ fn numbers() -> Vec<(&'static str, i64)> {
         ("Vst_RestartFlags_kIoChanged", abi::IO_CHANGED.into()),
         ("Vst_RestartFlags_kParamValuesChanged", abi::PARAM_VALUES_CHANGED.into()),
         ("Vst_RestartFlags_kLatencyChanged", abi::LATENCY_CHANGED.into()),
+        ("Vst_RestartFlags_kReloadComponent", abi::RELOAD_COMPONENT.into()),
         ("Vst_RestartFlags_kParamTitlesChanged", abi::PARAM_TITLES_CHANGED.into()),
         ("Vst_ControllerNumbers_kAfterTouch", abi::AFTER_TOUCH.into()),
         ("Vst_ControllerNumbers_kPitchBend", abi::PITCH_BEND.into()),
@@ -405,15 +427,20 @@ fn comparisons(program: &mut String) {
         )
         .expect("text");
     }
-    let strings: [(&str, &CStr); 2] = [
-        ("PlugType_kInstrumentSynth", abi::INSTRUMENT_SYNTH),
-        ("SDKVersionString", abi::SDK_VERSION),
+    let strings: [(&str, &CStr); 7] = [
+        ("Vst_PlugType_kInstrumentSynth", abi::INSTRUMENT_SYNTH),
+        ("Vst_SDKVersionString", abi::SDK_VERSION),
+        ("Vst_ViewType_kEditor", abi::EDITOR),
+        ("kPlatformTypeHWND", abi::HWND),
+        ("kPlatformTypeNSView", abi::NS_VIEW),
+        ("kPlatformTypeX11EmbedWindowID", abi::X11_EMBED_WINDOW_ID),
+        ("kPlatformTypeWaylandSurfaceID", abi::WAYLAND_SURFACE_ID),
     ];
     for (name, value) in strings {
         let value = value.to_str().expect("ASCII");
         writeln!(
             program,
-            "    if (strcmp(Steinberg_Vst_{name}, \"{value}\") != 0) differ += puts(\"{name}\") >= 0;"
+            "    if (strcmp(Steinberg_{name}, \"{value}\") != 0) differ += puts(\"{name}\") >= 0;"
         )
         .expect("text");
     }

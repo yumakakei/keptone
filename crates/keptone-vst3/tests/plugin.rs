@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -24,7 +24,7 @@ use std::path::Path;
 
 use keptone_engine::engine::{Key, Notes, Played};
 use keptone_host::io::{Expression, Message, Output};
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_host::plugin::Plugin;
 use keptone_math::MinMax;
 use keptone_model::id::{Kind, PartParameter};
@@ -41,9 +41,9 @@ use simulator::{ANY, Block, Curve, Event, Face, Format, Host, Seen, Terms, creat
 /// The host's rate.
 const RATE: f64 = 48_000.0;
 
-/// The area of the identifiers of what is MIDI's, and that by which the plugin asks for the main thread.
-const MIDI: u32 = 7 << 28;
-const ATTENTION: u32 = MIDI | 16 << 12;
+/// The first of the identifiers of what is MIDI's, and that by which the plugin asks for the main thread.
+const MIDI: u32 = 1 << 18;
+const ATTENTION: u32 = 17 << 18;
 
 /// Those of the first channel's pressure, bend and program and of its first registered controller.
 const PRESSURE: u32 = MIDI | 0x80;
@@ -53,7 +53,7 @@ const REGISTERED: u32 = MIDI | 0x100;
 
 /// That of a controller of a channel's.
 const fn controller(channel: u32, number: u32) -> u32 {
-    MIDI | channel << 12 | number
+    MIDI + (channel << 18 | number)
 }
 
 /// A text of an array of bytes.
@@ -380,8 +380,8 @@ fn a_plugin_of_one_channel_gives_one() {
 
 /// Every parameter of Keptone's own that a host sees of two parts.
 fn parameters() -> Vec<Parameter> {
-    (0..Parameter::count(2))
-        .map(|place| Parameter::at(place, 2).expect("a parameter"))
+    (0..Parameter::count(Extent::new(2, 6)))
+        .map(|place| Parameter::at(place, Extent::new(2, 6)).expect("a parameter"))
         .collect()
 }
 
@@ -452,7 +452,7 @@ fn a_host_sees_every_parameter() {
     assert!(host.text(id("voice.algorithm"), f64::NAN).is_none());
     assert_eq!(host.show(id("voice.algorithm"), f64::NAN), abi::INVALID_ARGUMENT);
     assert_eq!(host.show(u32::MAX, 0.0), abi::INVALID_ARGUMENT);
-    assert!(host.value(u32::MAX) == 0.0 && host.value(id("part.on") | 2 << 12) == 0.0);
+    assert!(host.value(u32::MAX) == 0.0 && host.value(id("part.on") | 2 << 18) == 0.0);
 }
 
 /// The parameter of a controller of a channel's, as the plugin names it.
@@ -476,7 +476,7 @@ fn midi_s_controllers_are_parameters() {
     let mut infos = Vec::new();
     for place in 0..host.count() {
         let info = host.info(place).expect("a parameter");
-        if info.id >> 28 == 7 {
+        if info.id >> 28 == 0 && info.id >> 18 > 0 {
             infos.push(info);
         }
     }
@@ -852,7 +852,7 @@ fn what_no_host_should_send_does_nothing() {
     let host = active(&state);
     let wild = [
         curve(u32::MAX, &[(3, 1.0)]),
-        curve(id("part.on") | 2 << 12, &[(3, 0.0)]),
+        curve(id("part.on") | 2 << 18, &[(3, 0.0)]),
         curve(ATTENTION, &[(3, 0.7)]),
         curve(id("voice.op1.output_level"), &[(3, f64::NAN), (9, f64::INFINITY)]),
         curve(id("voice.op2.output_level"), &[]),
@@ -1538,16 +1538,16 @@ fn what_changes_is_told_to_the_host() {
     assert_eq!(Seen::list(&host.seen().lists).len(), 16);
     assert_eq!(
         host.count(),
-        i32::try_from(Parameter::count(3) + 16 * 134 + 1).expect("a few")
+        i32::try_from(Parameter::count(Extent::new(3, 6)) + 16 * 134 + 1).expect("a few")
     );
     let of_a_supplement = PartParameter::of_name("supplement.op1.amplitude_sensitivity")
-        .or_else(|| PartParameter::all().find(|parameter| parameter.name().starts_with("supplement.")));
+        .or_else(|| PartParameter::all(6).find(|parameter| parameter.name().starts_with("supplement.")));
     let shown = Parameter::Part(0, of_a_supplement.expect("a parameter")).id().bits();
     let flags = |id: u32| {
         let info = (0..host.count()).find_map(|place| host.info(place).filter(|info| info.id == id));
         info.expect("a parameter").flags & 1 << 4
     };
-    assert_eq!((flags(shown), flags(shown | 1 << 12)), (0, 1 << 4));
+    assert_eq!((flags(shown), flags(shown | 1 << 18)), (0, 1 << 4));
     // While it is active another count of channels asks for a restart, and is there after it.
     assert!(host.activate(RATE));
     host.take(&state::write(&pair()));
@@ -1566,6 +1566,17 @@ fn what_changes_is_told_to_the_host() {
     host.take(&state::write(&with(pair(), "voice.count", Value::Integer(3))));
     assert_eq!(restarts(), [abi::PARAM_VALUES_CHANGED | abi::LATENCY_CHANGED]);
     host.deactivate();
+    // More operators in as many parts, and six again.
+    for (operators, count) in [(9, 9), (6, 6)] {
+        host.take(&state::write(&with(
+            pair(),
+            "graph.operators",
+            Value::Integer(operators),
+        )));
+        assert_eq!(restarts(), [abi::PARAM_VALUES_CHANGED | abi::PARAM_TITLES_CHANGED]);
+        let own = Parameter::count(Extent::new(2, count));
+        assert_eq!(host.count(), i32::try_from(own + 16 * 134 + 1).expect("a few"));
+    }
     // A state that says what it is already.
     assert!(host.activate(RATE));
     host.show(0, 0.5);
@@ -1593,6 +1604,56 @@ fn what_changes_is_told_to_the_host() {
     host.meet(false);
     host.take(&state::write(&pair()));
     assert_eq!(Seen::list(&host.seen().restarts), []);
+}
+
+/// A host that takes the word for another latency for that alone, as Ardour and Qtractor do, goes on as it was; and a
+/// second of blocks later it is asked to make the plugin anew, which those take for what the first word was to have done.
+#[test]
+fn a_host_that_does_not_activate_the_plugin_again_is_asked_by_another_word() {
+    let host = Host::new();
+    let restarts = || Seen::list(&host.seen().restarts);
+    let take = |voices| {
+        host.take(&state::write(&with(pair(), "voice.count", Value::Integer(voices))));
+        assert_eq!(restarts(), [abi::PARAM_VALUES_CHANGED | abi::LATENCY_CHANGED]);
+    };
+    // So many samples of blocks, with the host's main thread heeding whatever they ask for.
+    let render = |samples: i32| {
+        for _ in 0..samples / 480 {
+            host.attend(&host.block(&[], &[], 480));
+        }
+    };
+    assert!(host.activate(48_000.0));
+    restarts();
+    take(3);
+    render(47_520);
+    assert_eq!(restarts(), []);
+    render(480);
+    assert_eq!(restarts(), [abi::RELOAD_COMPONENT]);
+    // Once.
+    render(96_000);
+    assert_eq!(restarts(), []);
+    // The next setting is waited for as long again, from the last one on.
+    take(4);
+    render(40_000);
+    take(5);
+    render(47_520);
+    assert_eq!(restarts(), []);
+    render(960);
+    assert_eq!(restarts(), [abi::RELOAD_COMPONENT]);
+    // Nothing waits where the host has done it, or where the settings are those again by which the plugin plays.
+    take(6);
+    host.deactivate();
+    assert!(host.activate(48_000.0));
+    // And nothing of that wait goes on, by which the next one would be over as it begins.
+    for _ in 0..100 {
+        host.block(&[], &[], 480);
+    }
+    take(7);
+    host.take(&state::write(&with(pair(), "voice.count", Value::Integer(6))));
+    assert_eq!(restarts(), [abi::PARAM_VALUES_CHANGED]);
+    render(96_000);
+    assert_eq!(restarts(), []);
+    host.deactivate();
 }
 
 #[test]
@@ -1628,7 +1689,7 @@ fn a_state_goes_through_streams_of_any_kind() {
     }
     let view = table.create_view.expect("a controller");
     // SAFETY: the plugin's function, with its own pointer and a name.
-    assert!(unsafe { view(host.controller.raw, c"editor".as_ptr()) }.is_null());
+    assert!(unsafe { view(host.controller.raw, c"another".as_ptr()) }.is_null());
 }
 
 #[test]

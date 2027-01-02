@@ -18,8 +18,8 @@
 //!
 //! - [`abi`]: the declarations;
 //! - [`clap_entry`]: what a host looks for in the library, with the factory of its plugin;
-//! - the plugin's instance, its extensions, the host as it calls it, and the events, which are
-//!   the crate's own.
+//! - the plugin's instance, its extensions, the editor's among them, the host as it calls it, and
+//!   the events, which are the crate's own.
 //!
 //! What a host says is put to `keptone-host`, which knows no format, and what that says to a
 //! host is said in CLAP's terms (docs/DESIGN.md §5, §7.4).
@@ -33,6 +33,7 @@ pub mod abi;
 mod events;
 mod extensions;
 mod factory;
+mod gui;
 mod host;
 mod instance;
 

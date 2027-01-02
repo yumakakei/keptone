@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -43,7 +43,7 @@ fn an_instance_gives_back_all_that_it_took() {
             Event::sysex(20, &request),
         ];
         // A program is selected, whose voice the memory has.
-        let program = curve(7 << 28 | 0x82, &[(1, 3.0 / 127.0)]);
+        let program = curve(1 << 18 | 0x82, &[(1, 3.0 / 127.0)]);
         let block = host.block(&[program], &events, 3000);
         assert!(block.channels[0].iter().any(|x| x.abs() > 0.01));
         // An answer that no block takes, a state that waits for one, and a message that is not read

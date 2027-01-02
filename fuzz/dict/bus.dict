@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2027 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Keptone. The SPDX lines name its copyright holder and its
+# license, in the machine-readable form of the REUSE specification: the GNU
+# Affero General Public License, version 3 or any later version
+# (LICENSES/AGPL-3.0-or-later.txt).
+#
+# What libFuzzer may put into the inputs of the `bus` target (-dict): the words by which a bus lets somebody in, the fields
+# of a message's head with their types, and what the desktop's portal says.
+
+in="OK 0\x0d\x0a"
+data="DATA\x0d\x0a"
+answer="l\x02\x01\x01"
+error="l\x03\x01\x01"
+word="l\x04\x01\x01"
+answer_big="B\x02\x01\x01"
+answers="\x05\x01u\x00\x03\x00\x00\x00"
+answers_older="\x05\x01u\x00\x04\x00\x00\x00"
+types="\x08\x01g\x00\x01v\x00"
+types_word="\x08\x01g\x00\x03ssv\x00"
+member="\x03\x01s\x00\x0e\x00\x00\x00SettingChanged\x00"
+of="org.freedesktop.appearance"
+key="color-scheme"
+number="\x01u\x00\x00"
+within="\x01v\x00\x01u\x00"

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -23,6 +23,7 @@ use keptone_engine::configuration::{Configuration, Refusal};
 use keptone_engine::engine::{Controller, Ended, Engine, Event, Kind, Notes, Own, Played, Player, To};
 use keptone_engine::time::Instant;
 use keptone_engine::tuning::Tuning;
+use keptone_model::graph::UserGraph;
 use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
@@ -33,7 +34,7 @@ use crate::io::{Expressed, Expression, Input, MOVING, Message, Moved, Output, mo
 use crate::living::{Live, Living};
 use crate::midi::{Act, Expressions, MOST_ACTS, MOST_EXPRESSIONS, Midi};
 use crate::packets::Gather;
-use crate::parameters::Parameter;
+use crate::parameters::{Extent, Parameter};
 use crate::sysex::{Changed, Rules, Sysex};
 use crate::values::{Selected, Values};
 
@@ -53,17 +54,27 @@ impl Processor {
     ///
     /// The refusal of the configuration or of the engine's preparation, and [`Refusal::Memory`]
     /// where the memory cannot be had.
-    pub fn new(
+    pub fn new(settings: &Settings, host_rate: f64, values: Values, tuning: Option<Tuning>) -> Result<Self, Refusal> {
+        Self::with_room(settings, host_rate, values, tuning, 0)
+    }
+
+    /// The same with the memory for graphs of so many operators, though neither a patch has one nor so many play: a graph that
+    /// a message of an editor's brings is whole then.
+    pub(crate) fn with_room(
         settings: &Settings,
         host_rate: f64,
         mut values: Values,
         tuning: Option<Tuning>,
+        operators: usize,
     ) -> Result<Self, Refusal> {
         let mut configuration = Configuration::new(settings, host_rate)?;
         // The output starts at the values' gain, to which it would move as the engine is told of
         // it before its first sample; what else it is told then it takes at once.
         configuration.output_gain = values.gain;
         values.resize(configuration.part_count);
+        let values = values
+            .confined(configuration.operators.max(operators))
+            .ok_or(Refusal::Memory)?;
         let hands = Hands::new(settings, &configuration, values, tuning).ok_or(Refusal::Memory)?;
         let engine = Engine::prepared(configuration, &hands.values.parts)?;
         Ok(Self { engine, hands })
@@ -222,10 +233,9 @@ struct Hands {
     /// The amounts by which the parameters that belong to no part are modulated, `output.gain`,
     /// `tuning.a4_hz` and the master tune.
     amounts: [f64; 3],
-    /// Those of the parts' parameters, one part's after another's, and which parts have one that
-    /// is not 0.
+    /// Those of the parts' parameters, one part's after another's, and which parameters those are.
     part_amounts: Vec<f64>,
-    modulated: Vec<bool>,
+    extent: Extent,
     /// A part as its modulation has it, and the patch that a note plays of its own.
     scratch: Part,
     patch: CompiledPart,
@@ -294,9 +304,12 @@ impl Hands {
             Some(Controller::Breath),
         ];
         let parts = values.parts.len();
+        let extent = Extent::new(parts, configuration.operators);
         let notes = usize::try_from(count("expression.notes")).ok()?;
         let compile = |part: &Part| CompiledPart::new(part, configuration);
-        let first = values.parts.first().cloned().unwrap_or_else(|| Part::initial(true));
+        // A part as the engine hears it, by the operators that it plays.
+        let mut scratch = Part::initial(true);
+        scratch.patch = scratch.patch.confine(configuration.operators)?;
         // A message makes an event for each of its acts and each part, and one for each living
         // note and each of its expressions; and as many as there are controllers tell the engine
         // where they stand.
@@ -308,28 +321,28 @@ impl Hands {
             changed: filled(parts, None)?,
             due: None,
             amounts: [0.0; 3],
-            part_amounts: filled(parts.checked_mul(PartParameter::COUNT)?, 0.0)?,
-            modulated: filled(parts, false)?,
-            patch: compile(&first),
-            scratch: first,
+            part_amounts: filled(parts.checked_mul(extent.of_a_part())?, 0.0)?,
+            extent,
+            patch: compile(&scratch),
+            scratch,
             midi: Midi::new(
                 Expressions { pressure, brightness },
                 [count("midi.mpe_lower"), count("midi.mpe_upper")],
             )?,
             gather: Gather::new(usize::try_from(count("syx.report_bytes")).ok()?)?,
             sysex: Sysex::new(parts, Rules::of(settings)),
-            living: Living::new(notes, parts)?,
+            living: Living::new(notes, parts, extent)?,
             starts: None,
             apart: 0.0,
             movers,
             acts: empty(MOST_ACTS)?,
             // As many as a change of a performance's makes of the parts' own and of their function
-            // data, or as a part has.
-            changed_by: empty(parts.checked_mul(PartParameter::COUNT)?.checked_add(2)?)?,
+            // data, or as an instrument's message moves of a part.
+            changed_by: empty(parts.checked_mul(PartParameter::OF_SIX)?.checked_add(2)?)?,
             queue: empty(most)?,
             taken: 0,
             over: None,
-            going: empty(parts.checked_mul(PartParameter::COUNT)?)?,
+            going: empty(parts.checked_mul(PartParameter::OF_SIX)?)?,
             given: 0,
             fresh: true,
             untuned: tuning.is_some(),
@@ -381,6 +394,18 @@ impl Hands {
         }
     }
 
+    /// Has a part's patch have a graph that a user has drawn, and the engine take it with the part: as it takes another
+    /// algorithm, where the patch plays it.
+    fn draw(&mut self, part: usize, graph: &UserGraph) {
+        if self.values.draw(part, graph)
+            && let Some(changed) = self.changed.get_mut(part)
+        {
+            self.changes = self.changes.wrapping_add(1);
+            changed.get_or_insert(Due::Values);
+            self.due = self.over;
+        }
+    }
+
     /// The amount by which the host modulates a parameter as a whole.
     fn modulate(&mut self, parameter: Parameter, amount: f64) {
         if !amount.is_finite() || !parameter.is_number() {
@@ -390,22 +415,22 @@ impl Hands {
             Parameter::Gain => Some(&mut self.amounts[0]),
             Parameter::A4 => Some(&mut self.amounts[1]),
             Parameter::MasterTune => Some(&mut self.amounts[2]),
-            Parameter::Part(part, of) => usize::from(part)
-                .checked_mul(PartParameter::COUNT)
-                .and_then(|first| first.checked_add(of.index()))
-                .and_then(|place| self.part_amounts.get_mut(place)),
+            Parameter::Part(part, of) => {
+                let index = of.index(self.extent.operators());
+                let place = index.map(|index| usize::from(part) * self.extent.of_a_part() + index);
+                place.and_then(|place| self.part_amounts.get_mut(place))
+            }
         };
-        let Some(held) = held.filter(|held| held.to_bits() != amount.to_bits()) else {
-            return;
-        };
-        *held = amount;
-        if let Parameter::Part(part, _) = parameter {
-            let part = usize::from(part);
-            let first = part * PartParameter::COUNT;
-            let amounts = &self.part_amounts[first..first + PartParameter::COUNT];
-            self.modulated[part] = amounts.iter().any(|&amount| amount != 0.0);
+        if let Some(held) = held.filter(|held| held.to_bits() != amount.to_bits()) {
+            *held = amount;
+            self.moved(parameter);
         }
-        self.moved(parameter);
+    }
+
+    /// The amounts of a part's parameters.
+    fn amounts_of(&self, part: usize) -> &[f64] {
+        let count = self.extent.of_a_part();
+        &self.part_amounts[part * count..][..count]
     }
 
     /// Has the engine take a parameter whose value or modulation has changed: by an event, or
@@ -444,12 +469,8 @@ impl Hands {
         if parameter.area() != Area::Controller {
             return None;
         }
-        let amount = self
-            .part_amounts
-            .get(part * PartParameter::COUNT + parameter.index())
-            .copied()
-            .unwrap_or(0.0);
-        let position = self.values.parts.get(part)?.value(parameter)? + amount;
+        let index = parameter.index(self.extent.operators())?;
+        let position = self.values.parts.get(part)?.value(parameter)? + self.amounts_of(part)[index];
         let to = To::Part(part);
         let controller = |controller| Kind::Controller {
             to,
@@ -474,7 +495,7 @@ impl Hands {
     fn tell(&mut self) {
         (self.fresh, self.over) = (false, None);
         for part in 0..self.values.parts.len() {
-            for parameter in PartParameter::all().filter(|parameter| parameter.area() == Area::Controller) {
+            for parameter in PartParameter::all(6).filter(|parameter| parameter.area() == Area::Controller) {
                 if let Some(kind) = self.stands(part, parameter) {
                     self.push(kind);
                 }
@@ -585,9 +606,12 @@ impl Hands {
         if !amount.is_finite() || !parameter.is_modulated_by_notes(true) {
             return;
         }
+        let Some(index) = of.index(self.extent.operators()) else {
+            return;
+        };
         for place in 0..self.living.places() {
             if self.living.at(place).is_some_and(|live| live.note.named(&notes)) {
-                self.living.modulate(place, usize::from(part), of.index(), amount);
+                self.living.modulate(place, usize::from(part), index, amount);
             }
         }
     }
@@ -600,9 +624,9 @@ impl Hands {
         };
         self.scratch.set_from(values);
         let own = note.and_then(|place| self.living.amounts(place, part));
-        let first = part * PartParameter::COUNT;
-        let whole = &self.part_amounts[first..first + PartParameter::COUNT];
-        for (index, (parameter, &whole)) in PartParameter::all().zip(whole).enumerate() {
+        let count = self.extent.of_a_part();
+        let whole = self.part_amounts.iter().skip(part * count).take(count);
+        for (index, (parameter, &whole)) in PartParameter::all(self.extent.operators()).zip(whole).enumerate() {
             let own = own.and_then(|own| own.get(index)).copied().filter(|own| !own.is_nan());
             let amount = own.unwrap_or(whole);
             if amount != 0.0
@@ -695,8 +719,12 @@ impl Playing<'_> {
                 value,
             } => self.hands.express(notes, expression, value),
             Message::Set { parameter, .. }
+            | Message::Edited { parameter, .. }
             | Message::Normalized { parameter, .. }
             | Message::Narrowed { parameter, .. } => self.hands.set(parameter, &message),
+            // Whoever looks at the values has it already.
+            Message::Named { part, name } => self.hands.values.call(part, name),
+            Message::Drawn { part, graph } => self.hands.draw(part, graph),
             Message::Moved {
                 channel,
                 moved,
@@ -870,6 +898,7 @@ impl Playing<'_> {
     /// Another patch of a part's, for the engine and the host.
     fn renew(&mut self, part: usize) {
         self.hands.renewals = self.hands.renewals.wrapping_add(1);
+        self.hands.values.renew(part);
         (self.hands.changed[part], self.hands.due) = (Some(Due::Patch), None);
         self.output.renewed(self.from, part);
     }
@@ -907,7 +936,9 @@ impl Playing<'_> {
                     notes: Some(notes),
                     amount,
                 }) if amount.is_finite() && parameter.is_modulated_by_notes(true) && note.named(&notes) => {
-                    self.hands.living.modulate(place, usize::from(part), of.index(), amount);
+                    if let Some(index) = of.index(self.hands.extent.operators()) {
+                        self.hands.living.modulate(place, usize::from(part), index, amount);
+                    }
                 }
                 _ => {}
             }
@@ -959,7 +990,7 @@ impl Player for Playing<'_> {
     fn compiled(&mut self, index: usize) -> Option<CompiledPart> {
         let hands = &mut *self.hands;
         let mut spare = hands.spares.get_mut(index)?.take()?;
-        let part = if hands.modulated[index] {
+        let part = if hands.amounts_of(index).iter().any(|amount| *amount != 0.0) {
             hands.modulated(index, None);
             &hands.scratch
         } else {
@@ -1025,6 +1056,7 @@ impl Player for Playing<'_> {
 fn is_value(message: &Message<'_>) -> bool {
     match message {
         Message::Set { parameter, .. }
+        | Message::Edited { parameter, .. }
         | Message::Normalized { parameter, .. }
         | Message::Narrowed { parameter, .. }
         | Message::Modulate { parameter, .. } => {
@@ -1071,6 +1103,9 @@ fn changes_values_alone(message: &Message<'_>) -> bool {
         } => alone(0xb0, *number),
         Message::Expression { .. }
         | Message::Set { .. }
+        | Message::Edited { .. }
+        | Message::Named { .. }
+        | Message::Drawn { .. }
         | Message::Normalized { .. }
         | Message::Narrowed { .. }
         | Message::Modulate { .. }

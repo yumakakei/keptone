@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -13,10 +13,12 @@
 //!
 //! No change of a value allocates. A name does not sound, and is a text, of any length: the
 //! texts stay with the main thread, and here each patch has a [`Naming`], which says whose name
-//! of those that it was given with it has now, and what messages have written of it since.
+//! of those that it was given with it has now, or which of those that a user has written, and what
+//! messages have written of it since.
 
 use keptone_math::room;
 use keptone_model::arrangement::Arrangement;
+use keptone_model::graph::UserGraph;
 use keptone_model::id::{Area, PartParameter};
 use keptone_model::part::Part;
 use keptone_model::patch::Patch;
@@ -48,12 +50,14 @@ const WHOLE: u16 = (1 << CHARACTERS) - 1;
 
 /// What a patch is called, without its text: the name that another place's patch, or its own,
 /// had when the values were given their names, or none of them once a dump has brought the patch
-/// one; and the characters that messages have written over it, which are a whole name once they
-/// have written all ten.
+/// one; which of the names that a user has written has taken that one's place; and the characters
+/// that messages have written over it, which are a whole name once they have written all ten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Naming {
     /// Whose name it was.
     from: Option<Place>,
+    /// The number of the one that the user has written for it, 0 where none is.
+    own: u64,
     /// The codes written over it, and the places at which one was, a bit each.
     codes: [u8; CHARACTERS],
     written: u16,
@@ -64,6 +68,7 @@ impl Naming {
     const fn given(place: Place) -> Self {
         Self {
             from: Some(place),
+            own: 0,
             codes: [0; CHARACTERS],
             written: 0,
         }
@@ -73,13 +78,14 @@ impl Naming {
     pub(crate) const fn of(codes: [u8; CHARACTERS]) -> Self {
         Self {
             from: None,
+            own: 0,
             codes,
             written: WHOLE,
         }
     }
 
-    /// Whose name it is, as it was given, but for the characters written since; none where it is
-    /// no one's.
+    /// Whose name it is, or was before the user has written another one, as it was given, but for the
+    /// characters written since; none where it is no one's.
     #[must_use]
     pub const fn from(&self) -> Option<Place> {
         self.from
@@ -91,14 +97,21 @@ impl Naming {
             *written = code;
             self.written |= 1 << place;
             if self.written == WHOLE {
-                self.from = None;
+                (self.from, self.own) = (None, 0);
             }
         }
     }
 
-    /// The name, `given` telling those that the places had.
-    pub fn name<'a>(&self, given: impl FnOnce(Place) -> Option<&'a Name>) -> Name {
-        let mut name = self.from.and_then(given).cloned().unwrap_or_default();
+    /// The name, `given` telling those that the places had, and `written` those of the user's by their
+    /// numbers.
+    pub fn name<'a>(
+        &self,
+        given: impl FnOnce(Place) -> Option<&'a Name>,
+        written: impl FnOnce(u64) -> Option<Name>,
+    ) -> Name {
+        let was = || self.from.and_then(given).cloned();
+        let own = (self.own > 0).then(|| written(self.own)).flatten();
+        let mut name = own.or_else(was).unwrap_or_default();
         for (place, &code) in self.codes.iter().enumerate() {
             if self.written >> place & 1 == 1 {
                 name.set_code(place, code);
@@ -127,8 +140,9 @@ pub struct Values {
     pub a4_hz: f64,
     /// The parts.
     pub parts: Vec<Part>,
-    /// What each part's patch is called.
+    /// What each part's patch is called, and how many messages have given it since the state.
     names: Vec<Naming>,
+    patches: Vec<u64>,
     /// The system set-up.
     pub system: System,
     /// The memory of voices.
@@ -157,6 +171,7 @@ impl Values {
             names: (0..state.parts().len())
                 .map(|part| Naming::given(Place::Part(part)))
                 .collect(),
+            patches: vec![0; state.parts().len()],
             parts: state.parts().to_vec(),
             system: state.system,
             memory: Memory::with_room(
@@ -175,11 +190,24 @@ impl Values {
     pub fn resize(&mut self, count: usize) {
         self.parts.truncate(count);
         self.names.truncate(count);
+        self.patches.resize(count, 0);
         while self.parts.len() < count {
             let part = self.parts.len();
             self.parts.push(Part::initial(false));
             self.names.push(Naming::given(Place::Part(part)));
         }
+    }
+
+    /// The same for the audio thread: each part has the memory for whatever patch it may be given, of so many operators
+    /// or of as many as any patch here says anything of, and its copies have it as well. None where that cannot be had.
+    pub(crate) fn confined(mut self, operators: usize) -> Option<Self> {
+        let patches = self.parts.iter().map(|part| &part.patch).chain(self.memory.voices());
+        let most = patches.map(Patch::operators).fold(operators, Ord::max);
+        for part in &mut self.parts {
+            room::take::<[u8; COPIES]>(Patch::bytes(most)?)?;
+            part.patch = part.patch.clone().confine(most)?;
+        }
+        Some(self)
     }
 
     /// What a part's patch is called.
@@ -188,15 +216,23 @@ impl Values {
         self.names.get(part)
     }
 
+    /// Notes that a message has given a part another patch.
+    pub(crate) fn renew(&mut self, part: usize) {
+        if let Some(patch) = self.patches.get_mut(part) {
+            *patch = patch.wrapping_add(1);
+        }
+    }
+
+    /// How many patches messages have given each part since the state.
+    #[must_use]
+    pub fn patches(&self) -> &[u64] {
+        &self.patches
+    }
+
     /// The value of a parameter, none where nothing has it.
     #[must_use]
     pub fn value(&self, parameter: Parameter) -> Option<f64> {
-        match parameter {
-            Parameter::Gain => Some(self.gain),
-            Parameter::A4 => Some(self.a4_hz),
-            Parameter::MasterTune => Some(self.system.master_tune.cents()),
-            Parameter::Part(part, parameter) => self.parts.get(usize::from(part))?.value(parameter),
-        }
+        value([self.gain, self.a4_hz], &self.system, &self.parts, parameter)
     }
 
     /// Takes a value that a host gives a parameter, and says whether that changed anything
@@ -220,11 +256,20 @@ impl Values {
         value.is_some_and(|value| self.put(parameter, value))
     }
 
+    /// The same of a value that a user has given a parameter in the editor, which is what it is meant to
+    /// be: the end of a parameter's scale as well, for one that lies beyond it.
+    pub fn edit(&mut self, parameter: Parameter, given: f64) -> bool {
+        self.value(parameter)
+            .is_some_and(|value| parameter.is_taken(given) && value.to_bits() != given.to_bits())
+            && self.put(parameter, given)
+    }
+
     /// Takes the value that a message gives a parameter, and says whether that changed anything: as the
     /// message's format has values, and none of any other message.
     pub(crate) fn take(&mut self, message: &Message<'_>) -> bool {
         match *message {
             Message::Set { parameter, value } => self.set(parameter, value),
+            Message::Edited { parameter, value } => self.edit(parameter, value),
             Message::Normalized { parameter, value, .. } => self.set_normalized(parameter, value),
             Message::Narrowed { parameter, value, .. } => self.set_narrowed(parameter, value),
             _ => false,
@@ -233,19 +278,8 @@ impl Values {
 
     /// Gives a parameter another value, and says whether it takes it.
     fn put(&mut self, parameter: Parameter, value: f64) -> bool {
-        match parameter {
-            Parameter::Gain => self.gain = value,
-            Parameter::A4 => self.a4_hz = value,
-            Parameter::MasterTune => match MasterTune::new(value) {
-                Some(tune) => self.system.master_tune = tune,
-                None => return false,
-            },
-            Parameter::Part(part, of) => {
-                let part = self.parts.get_mut(usize::from(part));
-                return part.is_some_and(|part| part.set_value(of, value));
-            }
-        }
-        true
+        let numbers = [&mut self.gain, &mut self.a4_hz];
+        put(numbers, &mut self.system, &mut self.parts, parameter, value)
     }
 
     /// The first part that is on and receives a channel, which a message for one part alone
@@ -363,7 +397,8 @@ impl Values {
             return;
         };
         // What a difference can move, but a voice.
-        let moved = || PartParameter::all().filter(|parameter| matches!(parameter.area(), Area::Part | Area::Function));
+        let moved =
+            || PartParameter::all(6).filter(|parameter| matches!(parameter.area(), Area::Part | Area::Function));
         let parts = self.parts.iter_mut().enumerate();
         for (number, part) in parts.filter(|&(number, _)| difference.reaches(number)) {
             let before = numbers(part, moved());
@@ -408,6 +443,21 @@ impl Values {
         self.performed
     }
 
+    /// Has a part's patch be called by the name of a number that the user has written, whatever has been
+    /// written over the one before.
+    pub fn call(&mut self, part: usize, number: u64) {
+        if let Some(name) = self.names.get_mut(part) {
+            (name.own, name.codes, name.written) = (number, [0; CHARACTERS], 0);
+        }
+    }
+
+    /// Has a part's patch have a graph that a user has drawn, and its operators drawn where that has them, whether the
+    /// patch plays it or not; and says whether there is such a part. It allocates nothing.
+    pub fn draw(&mut self, part: usize, graph: &UserGraph) -> bool {
+        let own = self.parts.get_mut(part).map(|part| &mut part.patch.user_graph);
+        own.map(|own| own.redraw(graph)).is_some()
+    }
+
     /// The name that a dump brings a part's patch.
     pub(crate) fn rename(&mut self, part: usize, codes: [u8; CHARACTERS]) {
         if let Some(name) = self.names.get_mut(part) {
@@ -430,6 +480,7 @@ impl Values {
             a4_hz,
             parts,
             names,
+            patches,
             system,
             memory,
             performances,
@@ -445,11 +496,48 @@ impl Values {
         for (name, other) in self.names.iter_mut().zip(names) {
             *name = *other;
         }
+        for (patch, other) in self.patches.iter_mut().zip(patches) {
+            *patch = *other;
+        }
         self.system = *system;
         self.memory.set_from(memory);
         self.performances.set_from(performances);
         (self.performance, self.performed, self.setup) = (*performance, *performed, *setup);
     }
+}
+
+/// The value of a parameter: of `output.gain` and `tuning.a4_hz`, of the system set-up or of a part.
+/// None where nothing has it.
+pub(crate) fn value([gain, a4_hz]: [f64; 2], system: &System, parts: &[Part], of: Parameter) -> Option<f64> {
+    match of {
+        Parameter::Gain => Some(gain),
+        Parameter::A4 => Some(a4_hz),
+        Parameter::MasterTune => Some(system.master_tune.cents()),
+        Parameter::Part(part, parameter) => parts.get(usize::from(part))?.value(parameter),
+    }
+}
+
+/// Gives one of these another value, and says whether it takes it.
+pub(crate) fn put(
+    [gain, a4_hz]: [&mut f64; 2],
+    system: &mut System,
+    parts: &mut [Part],
+    of: Parameter,
+    value: f64,
+) -> bool {
+    match of {
+        Parameter::Gain => *gain = value,
+        Parameter::A4 => *a4_hz = value,
+        Parameter::MasterTune => match MasterTune::new(value) {
+            Some(tune) => system.master_tune = tune,
+            None => return false,
+        },
+        Parameter::Part(part, parameter) => {
+            let part = parts.get_mut(usize::from(part));
+            return part.is_some_and(|part| part.set_value(parameter, value));
+        }
+    }
+    true
 }
 
 /// Which of an instrument's data a change is of.
@@ -461,10 +549,10 @@ pub(crate) enum Of {
     Setup,
 }
 
-/// The values of some of a part's parameters, 0 for a supplement's where it has none, and after the
-/// last.
-pub(crate) fn numbers(part: &Part, of: impl Iterator<Item = PartParameter>) -> [f64; PartParameter::COUNT] {
-    let mut numbers = [0.0; PartParameter::COUNT];
+/// The values of some of the parameters that an instrument's messages move, which has six operators at the most: 0 for a
+/// supplement's where it has none, and after the last.
+pub(crate) fn numbers(part: &Part, of: impl Iterator<Item = PartParameter>) -> [f64; PartParameter::OF_SIX] {
+    let mut numbers = [0.0; PartParameter::OF_SIX];
     for (number, parameter) in numbers.iter_mut().zip(of) {
         *number = part.value(parameter).unwrap_or(0.0);
     }
@@ -476,7 +564,7 @@ pub(crate) fn numbers(part: &Part, of: impl Iterator<Item = PartParameter>) -> [
 pub(crate) fn tell_numbers(
     (part, now): (usize, &Part),
     of: impl Iterator<Item = PartParameter>,
-    before: &[f64; PartParameter::COUNT],
+    before: &[f64; PartParameter::OF_SIX],
     changed: &mut dyn FnMut(Changed),
 ) {
     for (parameter, before) in of.zip(before) {
@@ -505,6 +593,12 @@ pub struct Memory {
     reached: usize,
 }
 
+/// The memory that there is for the plugin: what its caller leaves it, where that says so ([`room::within`]), and else what
+/// the system has.
+pub(crate) fn available() -> Option<u64> {
+    room::left().or_else(memory::available)
+}
+
 impl Memory {
     /// One that holds these voices.
     #[must_use]
@@ -517,8 +611,7 @@ impl Memory {
     #[must_use]
     pub fn with_room(mut voices: Vec<Patch>, places: usize) -> Self {
         let count = voices.len();
-        let bytes = room::left().or_else(memory::available);
-        let fits = room::within(bytes, || room::take::<[(Patch, Naming); COPIES]>(places)).is_some();
+        let fits = room::within(available(), || room::take::<[(Patch, Naming); COPIES]>(places)).is_some();
         voices.resize(if fits { places } else { 0 }.max(count).max(ROOM), Patch::init());
         Self {
             names: (0..voices.len())

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -9,7 +9,8 @@
 //! The numbers of a voice's parameters, each on its scale (docs/MATH.md §0.8), in one order, by
 //! which a new value of one of them finds what it moves: those of each operator, OP1's first,
 //! and those that the voice has besides, its patch's, its part's function data's and note
-//! shift, and the two tunes that every part has. And the lines on which they go to their new
+//! shift, and the two tunes that every part has, and then the factors of its graph's edges, one
+//! for each ordered pair of its operators (§8.4), as [`CompiledPatch::factors`] has them. And the lines on which they go to their new
 //! values, [`Paths`]: a sounding voice keeps its own, since a note has the values with which it
 //! starts at once, but for those that go along a host's lines, which its part keeps for every note.
 
@@ -99,6 +100,11 @@ const fn goes(place: usize, operators: usize) -> bool {
     place < others || !matches!(place - others, voice::LFO_SPEED | voice::LFO_DELAY)
 }
 
+/// The place of the first of the factors of the edges between so many operators.
+const fn factors(operators: usize) -> usize {
+    operators * operator::COUNT + voice::COUNT
+}
+
 /// How much each number of a voice moves a sample.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Slopes {
@@ -106,12 +112,22 @@ pub struct Slopes {
     pub operators: Vec<[f64; operator::COUNT]>,
     /// Its others, by [`voice`]'s.
     pub voice: [f64; voice::COUNT],
+    /// Its edges' factors', by the places that [`CompiledPatch::factors`] has them at.
+    pub factors: Vec<f64>,
     /// Which of each operator's have moved to where the voice has come to, and of its others
     /// last.
     moved: Vec<Moved>,
 }
 
 impl Slopes {
+    /// Has nothing move.
+    fn clear(&mut self) {
+        self.operators.fill([0.0; operator::COUNT]);
+        self.voice = [0.0; voice::COUNT];
+        self.factors.fill(0.0);
+        self.moved.fill(Moved::default());
+    }
+
     /// Which of an operator's numbers have moved.
     #[must_use]
     pub fn moved(&self, operator: usize) -> Moved {
@@ -177,9 +193,13 @@ fn numbers((old, new): (&Context<'_>, &Context<'_>), mut take: impl FnMut(usize,
             take(k * operator::COUNT + n, [old, new]);
         }
     }
+    let edges = old.patch.factors.iter().zip(&new.patch.factors);
     let [old, new] = [old, new].map(|context| context.patch.numbers(context.others()));
     for (n, (old, new)) in old.into_iter().zip(new).enumerate() {
         take(count * operator::COUNT + n, [old, new]);
+    }
+    for (place, (old, new)) in (factors(count)..).zip(edges) {
+        take(place, [*old, *new]);
     }
 }
 
@@ -190,7 +210,9 @@ impl Paths {
     /// None, with room for those of so many operators, or no memory for them.
     #[must_use]
     pub fn new(operators: usize) -> Option<Self> {
-        empty(operators.checked_mul(operator::COUNT)?.checked_add(voice::COUNT)?).map(Self)
+        let of_operators = operators.checked_mul(operator::COUNT)?;
+        let of_edges = operators.checked_mul(operators)?;
+        empty(of_operators.checked_add(voice::COUNT)?.checked_add(of_edges)?).map(Self)
     }
 
     /// Whether there is one.
@@ -311,9 +333,11 @@ impl Clone for Lines {
 impl Clone for There {
     fn clone(&self) -> Self {
         let operators = copied(&self.patch.operators, self.patch.operators.capacity());
+        let factors = copied(&self.patch.factors, self.patch.factors.capacity());
         Self {
             patch: CompiledPatch {
                 operators,
+                factors,
                 ..self.patch.clone()
             },
             others: self.others,
@@ -330,6 +354,7 @@ impl Lines {
         slopes: Slopes {
             operators: Vec::new(),
             voice: [0.0; voice::COUNT],
+            factors: Vec::new(),
             moved: Vec::new(),
         },
     };
@@ -343,9 +368,10 @@ impl Lines {
     /// None, with room for those of a voice of so many operators, or no memory for them.
     #[must_use]
     pub fn new(operators: usize) -> Option<Self> {
+        let edges = operators.checked_mul(operators)?;
         let there = || {
             Some(There {
-                patch: CompiledPatch::empty(empty(operators)?),
+                patch: CompiledPatch::empty(empty(operators)?, empty(edges)?),
                 others: [0.0; 3],
                 tuning: None,
             })
@@ -356,6 +382,7 @@ impl Lines {
             slopes: Slopes {
                 operators: filled(operators, [0.0; operator::COUNT])?,
                 voice: [0.0; voice::COUNT],
+                factors: filled(edges, 0.0)?,
                 moved: filled(operators.checked_add(1)?, Moved::default())?,
             },
         })
@@ -374,13 +401,13 @@ impl Lines {
         for There { patch, others, tuning } in there {
             let mut operators = core::mem::take(&mut patch.operators);
             operators.clear();
-            *patch = CompiledPatch::empty(operators);
+            let mut factors = core::mem::take(&mut patch.factors);
+            factors.clear();
+            *patch = CompiledPatch::empty(operators, factors);
             *others = [0.0; 3];
             *tuning = None;
         }
-        slopes.operators.fill([0.0; operator::COUNT]);
-        slopes.voice = [0.0; voice::COUNT];
-        slopes.moved.fill(Moved::default());
+        slopes.clear();
     }
 
     /// What the voice takes of its part where it has come to: its part's own, but for the numbers
@@ -452,9 +479,7 @@ impl Lines {
         let Self { paths, there, slopes } = self;
         let There { patch, others, tuning } = &mut there[0];
         let count = patch.operators.len();
-        slopes.operators.fill([0.0; operator::COUNT]);
-        slopes.voice = [0.0; voice::COUNT];
-        slopes.moved.fill(Moved::default());
+        slopes.clear();
         paths.0.retain(|(place, way)| {
             let (value, slope) = way.course(at, Quantum::GRAIN);
             // The two parts of a way may move against each other.
@@ -464,6 +489,8 @@ impl Lines {
                 operator.set_number(n, value, configuration.fixed_detune);
                 slopes.operators[k][n] = slope;
                 slopes.moved[k].0 |= 1 << n;
+            } else if let Some(edge) = place.checked_sub(factors(count)) {
+                (patch.factors[edge], slopes.factors[edge]) = (value, slope);
             } else {
                 let n = place - count * operator::COUNT;
                 match n {
@@ -495,7 +522,7 @@ impl Lines {
 impl There {
     /// One of no operators and no room.
     const NONE: Self = Self {
-        patch: CompiledPatch::empty(Vec::new()),
+        patch: CompiledPatch::empty(Vec::new(), Vec::new()),
         others: [0.0; 3],
         tuning: None,
     };

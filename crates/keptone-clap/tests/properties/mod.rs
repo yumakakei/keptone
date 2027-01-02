@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -16,10 +16,10 @@
 
 use core::sync::atomic::AtomicI64;
 
-use bytes::{Bytes, channels};
+use bytes::{Bytes, channels, parameter_at};
 use keptone_clap::abi;
-use keptone_host::parameters::Parameter;
-use keptone_model::id::ParameterId;
+use keptone_host::parameters::{Extent, Parameter};
+use keptone_model::id::{ParameterId, PartParameter};
 use keptone_model::settings::Value;
 use keptone_model::state::{self, State};
 
@@ -63,8 +63,7 @@ pub fn assert_sound(block: &Rendered, label: &str) {
 impl Bytes<'_> {
     /// A parameter's identifier, by its place among those of two parts, or any at all.
     fn parameter(&mut self) -> (u32, (f64, f64)) {
-        let place = usize::from(u16::from_le_bytes(self.array()));
-        if let Some(parameter) = Parameter::at(place, 2) {
+        if let Some(parameter) = parameter_at(u16::from_le_bytes(self.array())) {
             return (parameter.id().bits(), parameter.range());
         }
         let id = u32::from_le_bytes(self.array());
@@ -74,8 +73,7 @@ impl Bytes<'_> {
     /// Puts a number into a state, a setting's that a host moves or a parameter's of a part, which
     /// may lie beyond its scale; one that it does not take changes nothing.
     fn put(&mut self, state: &mut State) {
-        let place = usize::from(u16::from_le_bytes(self.array()));
-        let Some(parameter) = Parameter::at(place, 2) else {
+        let Some(parameter) = parameter_at(u16::from_le_bytes(self.array())) else {
             return;
         };
         let (least, most) = parameter.range();
@@ -84,8 +82,8 @@ impl Bytes<'_> {
             if let Some(part) = state.parts_mut().get_mut(usize::from(part)) {
                 part.set_value(parameter, number);
             }
-        } else if parameter != Parameter::MasterTune {
-            state.set_setting(parameter.id().number(), Value::Number(number));
+        } else if let Some(setting) = parameter.setting() {
+            state.set_setting(setting, Value::Number(number));
         }
     }
 
@@ -154,18 +152,17 @@ fn seen(host: &Simulator) -> Vec<f64> {
 
 /// The parameter that an identifier names, where it names one.
 fn named(id: u32) -> Option<Parameter> {
-    Parameter::of(ParameterId::from_bits(id)?, u16::MAX)
+    Parameter::named(ParameterId::from_bits(id)?)
 }
 
 /// Whether the host is told to hide a parameter, which nothing has then: one of a supplement's, of a
 /// part whose patch has none.
 fn is_hidden(host: &Simulator, id: u32) -> bool {
-    // Its place among the parameters, whose descriptions take long, all of them.
-    let is_it = |place: &u32| {
-        let place = usize::try_from(*place).expect("a place");
-        named(id).is_some_and(|parameter| Parameter::at(place, u16::MAX) == Some(parameter))
-    };
-    let info = (0..host.count()).find(is_it).and_then(|place| host.info(place));
+    // Its place among the parameters, whose descriptions take long, all of them, is by how many operators a part has.
+    let place = |operators| named(id)?.place(Extent::new(usize::MAX, operators));
+    let places = (6..=PartParameter::OPERATORS).filter_map(place);
+    let mut infos = places.filter_map(|place| host.info(u32::try_from(place).ok()?));
+    let info = infos.find(|info| info.id == id);
     info.is_some_and(|info| info.flags & abi::PARAM_IS_HIDDEN != 0)
 }
 

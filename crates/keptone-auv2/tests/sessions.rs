@@ -22,10 +22,10 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::collections::BTreeSet;
 use std::process::Command;
 
-use drawn::{Random, compared, configured, dumps, voices};
+use drawn::{OPERATORS, Random, any_parameter, compared, configured, dumps, voices};
 use keptone_auv2::abi::{AudioUnitParameterEvent, OsStatus, error};
 use keptone_host::io::narrowed;
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_model::id::{Area, ParameterId};
 use keptone_model::settings::{self, Value};
 use keptone_model::state;
@@ -38,9 +38,7 @@ fn parameter(random: &mut Random) -> (u32, (f64, f64)) {
     if random.below(20) == 0 {
         return (random.below(u32::MAX), (0.0, 1.0));
     }
-    let count = u32::try_from(Parameter::count(2)).expect("a few hundred");
-    let place = usize::try_from(random.below(count)).expect("a place");
-    let parameter = Parameter::at(place, 2).expect("a parameter");
+    let parameter = any_parameter(random);
     (parameter.id().bits(), parameter.range())
 }
 
@@ -269,9 +267,7 @@ fn sensible(random: &mut Random, dumps: &[Vec<u8>], values: bool) -> Said {
         9 => Said::Stop(1 + random.below(3)),
         10 if !dumps.is_empty() => Said::Packet(packets(one(random, dumps))),
         _ if values => {
-            let count = u32::try_from(Parameter::count(2)).expect("a few hundred");
-            let place = usize::try_from(random.below(count)).expect("a place");
-            let parameter = Parameter::at(place, 2).expect("a parameter");
+            let parameter = any_parameter(random);
             Said::Value(parameter.id().bits(), within(random, parameter.range()))
         }
         _ => Said::Midi([0xb0, 64, random.pick(&[0, 127])]),
@@ -285,9 +281,7 @@ type Line = (u32, i32, u32, [f32; 2]);
 fn lines(random: &mut Random, host: &Host, frames: i32) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     for _ in 0..random.below(8) {
-        let count = u32::try_from(Parameter::count(2)).expect("a few hundred");
-        let place = usize::try_from(random.below(count)).expect("a place");
-        let parameter = Parameter::at(place, 2).expect("a parameter");
+        let parameter = any_parameter(random);
         let id = parameter.id().bits();
         let moved = matches!(parameter, Parameter::Part(_, of) if of.area() == Area::Controller);
         let known = lines.iter().any(|&(other, ..)| other == id);
@@ -514,7 +508,8 @@ fn threads_drive_one_plugin() {
         host.attend();
         let (state, _) = state::read(&host.save(), 64).expect("a state");
         for id in host.parameters() {
-            let parameter = ParameterId::from_bits(id).and_then(|id| Parameter::of(id, 3));
+            let parameter =
+                ParameterId::from_bits(id).and_then(|id| Parameter::of(id, Extent::new(3, OPERATORS.into())));
             if let Some(parameter @ Parameter::Part(part, of)) = parameter {
                 let value = state.parts()[usize::from(part)].value(of).expect("a value");
                 assert_eq!(

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -15,9 +15,11 @@
 
 use core::fmt;
 
+use keptone_math::room;
 use keptone_model::settings::{self, Settings, Value};
 
 use crate::binary64::count_f64;
+use crate::compile::CompiledOperator;
 use crate::eg::RateLaw;
 use crate::eg::envelope;
 use crate::pitch::{FixedDetune, TransposeOctave};
@@ -172,18 +174,19 @@ fn normalization(settings: &Settings) -> Normalization {
     }
 }
 
-/// The first setting, in MATH §17's order, whose value the engine does not
-/// compute yet (DESIGN §16): each of these two must have one of the values that
-/// it computes.
+/// The setting whose value the engine does not compute yet (DESIGN §16): the tunings' source, which must be one
+/// of those that it computes.
 fn refused(settings: &Settings) -> Option<Refusal> {
-    let computed: [(&'static str, &[Value]); 2] = [
-        ("tuning.source", &[Value::Choice(0), Value::Choice(1)]),
-        ("graph.operators", &[Value::Integer(6)]),
-    ];
-    computed.into_iter().find_map(|(name, computed)| {
-        let value = value(settings, name)?;
-        (!computed.contains(&value)).then_some(Refusal::Setting { name, value })
-    })
+    let (name, computed) = ("tuning.source", [Value::Choice(0), Value::Choice(1)]);
+    let value = value(settings, name)?;
+    (!computed.contains(&value)).then_some(Refusal::Setting { name, value })
+}
+
+/// Whether there is memory for what a patch of so many operators is compiled to: these, and a factor for each ordered
+/// pair of them.
+fn has_room_for(operators: usize) -> bool {
+    let factors = || operators.checked_mul(operators).and_then(room::empty::<f64>);
+    room::empty::<CompiledOperator>(operators).is_some() && factors().is_some()
 }
 
 /// How a part takes a voice when it has none to spare (MATH §13.2):
@@ -378,19 +381,22 @@ impl Configuration {
     }
 
     /// The configuration of a host rate and a set of settings, or the reason it
-    /// is refused: a host rate that is not finite and above 0, and the first in
-    /// MATH §17's order of `tuning.source = mts-esp` and `graph.operators` other than 6,
-    /// whose values the engine does not compute yet (DESIGN §16).
+    /// is refused: a host rate that is not finite and above 0, `tuning.source = mts-esp`, which the
+    /// engine does not compute yet (DESIGN §16), and more operators than there is memory for.
     ///
     /// # Errors
     ///
-    /// The [`Refusal`] that names the setting refused, or the host rate.
+    /// The [`Refusal`] that names the setting refused, the host rate, or the memory.
     pub fn new(settings: &Settings, host_rate: f64) -> Result<Self, Refusal> {
         if !(host_rate.is_finite() && host_rate > 0.0) {
             return Err(Refusal::HostRate(host_rate));
         }
         if let Some(refusal) = refused(settings) {
             return Err(refusal);
+        }
+        let operators = count(settings, "graph.operators", 6);
+        if !has_room_for(operators) {
+            return Err(Refusal::Memory);
         }
         let kernel_s = number(settings, "output.kernel_s", 0.005);
         let division = division(host_rate, kernel_half(kernel_s, host_rate));
@@ -439,7 +445,7 @@ impl Configuration {
                 0 => AlgorithmScope::Patch,
                 _ => AlgorithmScope::Voice,
             },
-            operators: count(settings, "graph.operators", 6),
+            operators,
             max_panels: integer(settings, "voice.max_panels", 1_048_576),
             kernel_s,
             feedback: Feedback::new(settings),

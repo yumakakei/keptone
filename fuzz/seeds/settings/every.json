@@ -1,0 +1,14 @@
+{
+  "ui.theme": "ideal-compute",
+  "ui.variant": "light",
+  "ui.renderer": "cpu",
+  "ui.frame_rate": 59.94,
+  "ui.text.hinting": "slight",
+  "ui.text.subpixel": "vrgb",
+  "ui.language": "ja",
+  "ui.scale": 1.25,
+  "ui.size": [
+    900,
+    600.5
+  ]
+}

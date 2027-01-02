@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -21,10 +21,10 @@ use keptone_math::room::filled;
 use keptone_math::series::{ORDER, Series};
 use keptone_math::{MinMax, sin_cos2pi};
 
-use super::super::panels::Turns;
-use super::{Ahead, INVERSES, Link, Terms, WHOLE, Waiting};
+use super::super::panels::{Turns, Weight};
+use super::{Ahead, INVERSES, Link, Returned, Run, Terms, WHOLE, Waiting};
 use crate::binary64::finite;
-use crate::feedback::{self, Fed};
+use crate::feedback::{self, Fed, Points};
 
 /// How many flows go on side by side at the most.
 pub const SIDE: usize = 8;
@@ -143,6 +143,61 @@ impl<const W: usize> Local<W> {
     }
 }
 
+/// What an edge carries about each flow's instant, in its unit of time: the terms of its factor, of which there
+/// are three, and whether the two after the first are 0 in every flow (MATH §8.4).
+#[derive(Debug, Clone, Copy)]
+#[repr(C, align(64))]
+struct Carried<const W: usize> {
+    /// The operator whose output it is.
+    from: usize,
+    terms: [Side<W>; 3],
+    holds: bool,
+}
+
+impl<const W: usize> Carried<W> {
+    /// Nothing.
+    const NONE: Self = Self {
+        from: 0,
+        terms: [[0.0; W]; 3],
+        holds: true,
+    };
+
+    /// That of a stretch's edges from an operator about a place s of it in each flow, a unit of time a share of the
+    /// stretch's half length.
+    fn about(from: usize, weights: [&Weight; W], s: &Side<W>, share: &Side<W>) -> Self {
+        let [a, b, c] = core::array::from_fn(|n| weights.map(|weight| weight.terms()[n]));
+        if weights.iter().all(|weight| weight.holds()) {
+            return Self {
+                from,
+                terms: [a, [0.0; W], [0.0; W]],
+                holds: true,
+            };
+        }
+        let slope = fused(&scaled(&c, 2.0), s, &b);
+        Self {
+            from,
+            terms: [
+                fused(&fused(&c, s, &b), s, &a),
+                times(&slope, share),
+                times(&times(&c, share), share),
+            ],
+            holds: false,
+        }
+    }
+
+    /// A sum and the n-th terms of what it carries of an operator's output.
+    #[inline]
+    fn onto(&self, sum: &Side<W>, output: &Rows<W>, n: usize) -> Side<W> {
+        let mut sum = fused(&self.terms[0], &output[n], sum);
+        if !self.holds {
+            for (j, term) in self.terms.iter().enumerate().take(n + 1).skip(1) {
+                sum = fused(term, &output[n - j], &sum);
+            }
+        }
+        sum
+    }
+}
+
 /// What a step works out of an operator in each flow.
 #[derive(Debug, Clone, Copy)]
 #[repr(C, align(64))]
@@ -164,7 +219,7 @@ pub(super) struct Working<const W: usize> {
     beside: [Side<W>; 2],
     /// What they give its output's.
     rest: Side<W>,
-    /// How much its output grows with the phase of the operator that its loop enters.
+    /// How much its output grows with one of those that its loops feed back, along their edges at once.
     through: Side<W>,
     /// Its output where each flow's step ends.
     end: Side<W>,
@@ -213,16 +268,27 @@ impl<const W: usize> Working<W> {
         sines[n] = fused(&cosines[0], &angle, &self.beside[1]);
     }
 
+    /// Adds what so much more of the phases' n-th terms makes of the n-th terms.
+    #[inline]
+    fn add(&mut self, n: usize, turns: &Side<W>) {
+        let angle = scaled(turns, TAU);
+        self.output[n] = fused(&self.slope, turns, &self.output[n]);
+        self.slopes[n] = added(&self.slopes[n], &scaled(&angle, WHOLE[n]));
+        let [cosines, sines] = &mut self.waves;
+        cosines[n] = fused(&sines[0].map(|sine| -sine), &angle, &cosines[n]);
+        sines[n] = fused(&cosines[0], &angle, &sines[n]);
+    }
+
     /// The output's terms of one flow.
     fn of(&self, flow: usize) -> Terms {
         core::array::from_fn(|n| self.output[n][flow])
     }
 }
 
-/// What each loop feeds back late, of each flow.
+/// What is fed back late of an operator, of each flow.
 #[derive(Debug, Clone, Copy)]
 #[repr(C, align(64))]
-struct Returned<const W: usize> {
+struct Late<const W: usize> {
     /// The terms.
     terms: Rows<W>,
     /// What it is where each flow's step ends.
@@ -234,20 +300,47 @@ struct Returned<const W: usize> {
 pub(in super::super) struct Abreast<const W: usize> {
     /// Each operator's working terms.
     working: Vec<Working<W>>,
-    /// What each loop feeds back late, by the operator that it enters.
-    returned: Vec<Returned<W>>,
-    /// The two functions by which a loop feeds back, at once and late.
-    fed: [Local<W>; 2],
+    /// What is fed back late of each operator.
+    late: Vec<Late<W>>,
+    /// What each edge of those that the flow's operators hear carries, in their order.
+    carried: Vec<Carried<W>>,
+    /// What each edge carries that closes a loop, in the order of those that the flow's operators hear: at once and late.
+    fed: Vec<[Local<W>; 2]>,
+    /// The n-th terms of the turns that each of these brings.
+    coming: Vec<Side<W>>,
+    /// How many turns a unit of each output that is fed back brings each operator at once, by all ways round: a row
+    /// for each operator.
+    entered: Vec<Side<W>>,
+    /// How much less than their own terms of one order the outputs that are fed back make of one another's: a
+    /// matrix's factors, row by row, the reciprocals of its pivots in their places ([`Abreast::eliminate`]).
+    less: Vec<Side<W>>,
+    /// Their terms of that order.
+    solved: Vec<Side<W>>,
+    /// Room for the outputs at an instant.
+    points: Points,
 }
 
-/// A loop on its way round: its operators, what those hear, and the two that its feedback edge enters
-/// and leaves.
+/// Loops on their way round: their operators, along which edges they close, and those whose outputs are fed back.
 #[derive(Clone, Copy)]
 struct Ring<'a> {
     links: &'a [Link],
-    heard: &'a [usize],
-    to: usize,
-    from: usize,
+    returned: &'a [Returned],
+    closing: Run,
+    sources: &'a [usize],
+}
+
+impl Ring<'_> {
+    /// The edges that close its loops, each with its place among those of its flow.
+    fn closing(&self) -> impl Iterator<Item = (usize, &Returned)> {
+        self.closing.places().zip(self.closing.of(self.returned))
+    }
+}
+
+/// The n-th terms of what is fed back late of an operator, n from 1 on, from the terms before these of its output and
+/// of itself, and how many lags a unit of time is: τẎ = −Y + y.
+#[inline]
+fn after<const W: usize>(n: usize, output: &Side<W>, late: &Side<W>, rate: &Side<W>) -> Side<W> {
+    core::array::from_fn(|i| (output[i] - late[i]) * (INVERSES[n] * rate[i]))
 }
 
 /// Σ aₙxⁿ of each flow, held within binary64.
@@ -259,14 +352,21 @@ fn at<const W: usize>(terms: &Rows<W>, x: &Side<W>) -> Side<W> {
 impl<const W: usize> Abreast<W> {
     /// Room for flows of so many operators, none where the memory cannot be had.
     pub(in super::super) fn new(operators: usize) -> Option<Self> {
-        let none = Returned {
+        let none = Late {
             terms: [[0.0; W]; ORDER + 1],
             end: [0.0; W],
         };
+        let edges = operators.checked_mul(operators)?;
         Some(Self {
             working: filled(operators, Working::NONE)?,
-            returned: filled(operators, none)?,
-            fed: [Local::NONE; 2],
+            late: filled(operators, none)?,
+            carried: filled(edges, Carried::NONE)?,
+            fed: filled(edges, [Local::NONE; 2])?,
+            coming: filled(edges, [0.0; W])?,
+            entered: filled(edges, [0.0; W])?,
+            less: filled(edges, [0.0; W])?,
+            solved: filled(operators, [0.0; W])?,
+            points: Points::new(operators)?,
         })
     }
 
@@ -288,9 +388,9 @@ impl<const W: usize> Abreast<W> {
             let working = &mut self.working[link.operator];
             working.end = at(&working.output, &shares);
         }
-        for (to, _) in first.flow.rounds.iter().filter_map(|round| round.ends) {
-            let returned = &mut self.returned[to];
-            returned.end = at(&returned.terms, &shares);
+        for &k in &first.flow.sources {
+            let late = &mut self.late[k];
+            late.end = at(&late.terms, &shares);
         }
         for (i, (lane, step)) in lanes.iter_mut().flatten().zip(&steps).enumerate() {
             let flow = &mut *lane.flow;
@@ -302,8 +402,8 @@ impl<const W: usize> Abreast<W> {
             for link in &flow.links {
                 flow.last[link.operator] = self.working[link.operator].end[i];
             }
-            for (to, _) in flow.rounds.iter().filter_map(|round| round.ends) {
-                flow.lagged[to] = self.returned[to].end[i];
+            for &k in &flow.sources {
+                flow.lagged[k] = self.late[k].end[i];
             }
         }
     }
@@ -341,6 +441,14 @@ impl<const W: usize> Abreast<W> {
         let s: Side<W> = core::array::from_fn(|i| starts[i] / lanes[i].stretch.half - 1.0);
         let share: Side<W> = core::array::from_fn(|i| units[i] / lanes[i].stretch.half);
         let flow = &*lanes[0].flow;
+        for (carried, (from, edge)) in self.carried.iter_mut().zip(&flow.heard) {
+            *carried = Carried::about(*from, lanes.map(|lane| &lane.stretch.weights[*edge]), &s, &share);
+        }
+        for ([at_once, late], returned) in self.fed.iter_mut().zip(&flow.returned) {
+            let feedings = lanes.map(|lane| &lane.stretch.feedings[returned.edge]);
+            at_once.set(feedings.map(|feeding| &feeding.at_once), &s, &share);
+            late.set(feedings.map(|feeding| &feeding.lagged), &s, &share);
+        }
         for round in &flow.rounds {
             let links = round.links.of(&flow.links);
             for link in links {
@@ -354,27 +462,17 @@ impl<const W: usize> Abreast<W> {
                 turns.terms[0] = added(&turns.terms[0], &own);
                 turns.terms[1] = fused(&signals.map(|signal| signal.turns.speed.0), &units, &turns.terms[1]);
                 turns.count = turns.count.max(2);
-                for &from in link.outside.of(&flow.heard) {
-                    if let Ok([own, heard]) = self.working.get_disjoint_mut([k, from]) {
-                        for (turns, heard) in own.turns.terms.iter_mut().zip(&heard.output) {
-                            *turns = added(turns, heard);
+                for carried in link.outside.of(&self.carried) {
+                    if let Ok([own, heard]) = self.working.get_disjoint_mut([k, carried.from]) {
+                        for (n, turns) in own.turns.terms.iter_mut().enumerate() {
+                            *turns = carried.onto(turns, &heard.output, n);
                         }
                         own.turns.count = ORDER + 1;
                     }
                 }
             }
-            if let Some((to, from)) = round.ends {
-                let feedings = lanes.map(|lane| &lane.stretch.feedings[to]);
-                self.fed[0].set(feedings.map(|feeding| &feeding.at_once), &s, &share);
-                self.fed[1].set(feedings.map(|feeding| &feeding.lagged), &s, &share);
-                let ring = Ring {
-                    links,
-                    heard: &flow.heard,
-                    to,
-                    from,
-                };
-                self.go_round(ring, lanes, level);
-            } else {
+            let sources = round.sources.of(&flow.sources);
+            if sources.is_empty() {
                 for link in links {
                     let working = &mut self.working[link.operator];
                     let turns = working.turns.terms[0];
@@ -385,123 +483,269 @@ impl<const W: usize> Abreast<W> {
                         working.go_on(n, &turns);
                     }
                 }
+            } else {
+                let ring = Ring {
+                    links,
+                    returned: &flow.returned,
+                    closing: round.closing,
+                    sources,
+                };
+                self.go_round(ring, lanes, level);
             }
         }
     }
 
-    /// The terms of a loop's operators and of what it feeds back late, each flow's by the time of its own
-    /// lag. What it feeds back of its own output at once takes that output's n-th term, which the loop's
-    /// slope at the instant gives.
+    /// The terms of the operators on loops and of what is fed back late of them, each flow's by the time of its
+    /// own lag. What is fed back at once takes the outputs' own n-th terms, which solve as many linear
+    /// equations as there are such outputs, by the loops' slopes at the instant.
     fn go_round(&mut self, ring: Ring<'_>, lanes: &[&Waiting<'_>; W], level: Level) {
-        let Ring { to, from, .. } = ring;
         let rate = lanes.map(|lane| lane.flow.unit / lane.stretch.lag);
-        let [first, late] = [self.fed[0].terms[0], self.fed[1].terms[0]];
-        let lagged = lanes.map(|lane| lane.flow.lagged[to]);
-        self.returned[to].terms[0] = lagged;
-        let mut back = times(&late, &lagged);
-        // Whether any hears itself at once, if only from the instant on, and how much its output then grows
-        // with what enters it.
-        let at_once = self.fed[0].count > 1 || first.iter().any(|first| *first != 0.0);
+        for &k in ring.sources {
+            self.late[k].terms[0] = lanes.map(|lane| lane.flow.lagged[k]);
+        }
+        // Whether any is heard at once, if only from the instant on.
+        let mut at_once = false;
+        for (place, returned) in ring.closing() {
+            let [first, late] = &self.fed[place];
+            at_once |= first.count > 1 || first.terms[0].iter().any(|first| *first != 0.0);
+            self.coming[place] = times(&late.terms[0], &self.late[returned.from].terms[0]);
+        }
         if at_once {
-            let solved: Side<W> = core::array::from_fn(|i| {
-                if first[i] == 0.0 {
-                    0.0
-                } else {
-                    self.solve(ring, i, (first[i], back[i]), lanes[i].flow.last[from])
-                }
-            });
-            back = fused(&first, &solved, &back);
+            for (i, lane) in lanes.iter().enumerate() {
+                self.solve(ring, i, &lane.flow.last);
+            }
+            self.return_at_once(ring);
         }
         for link in ring.links {
-            let turns = self.entering(ring, link, 0, &back);
+            let turns = self.entering(link, 0);
             self.working[link.operator].start(&turns, level);
         }
-        let slope = if at_once { self.slope(ring) } else { [0.0; W] };
-        let over: Side<W> = core::array::from_fn(|i| 1.0 / (1.0 - slope[i] * first[i]));
-        let mut given = self.working[from].output[0];
+        if at_once {
+            self.eliminate(ring);
+        }
+        if let ([link], Run { start, len: 1 }) = (ring.links, ring.closing) {
+            self.hear_itself((link.operator, start), &rate, at_once);
+            return;
+        }
         for n in 1..=ORDER {
-            let returned = &mut self.returned[to].terms;
-            returned[n] = core::array::from_fn(|i| (given[i] - returned[n - 1][i]) * (INVERSES[n] * rate[i]));
-            let mut back = fused(&late, &returned[n], &self.fed[1].beside(n, returned));
-            if at_once {
-                back = added(&back, &self.fed[0].beside(n, &self.working[from].output));
+            for &k in ring.sources {
+                let late = &mut self.late[k].terms;
+                late[n] = after(n, &self.working[k].output[n - 1], &late[n - 1], &rate);
+            }
+            for (place, returned) in ring.closing() {
+                let ([first, late], lagged) = (&self.fed[place], &self.late[returned.from].terms);
+                let mut back = fused(&late.terms[0], &lagged[n], &late.beside(n, lagged));
+                if at_once {
+                    back = added(&back, &first.beside(n, &self.working[returned.from].output));
+                }
+                self.coming[place] = back;
             }
             for link in ring.links {
-                let turns = self.entering(ring, link, n, &back);
+                let turns = self.entering(link, n);
                 let working = &mut self.working[link.operator];
                 working.ready(n);
                 working.go_on(n, &turns);
             }
-            given = self.working[from].output[n];
             if at_once {
-                // Without its own n-th term first, and then with what that makes.
-                given = times(&given, &over);
-                back = fused(&first, &given, &back);
-                for link in ring.links {
-                    let turns = self.entering(ring, link, n, &back);
-                    self.working[link.operator].go_on(n, &turns);
-                }
+                // That was without what the outputs' own n-th terms bring.
+                self.substitute(ring, n);
+                self.add(ring, n);
             }
         }
     }
 
-    /// The n-th terms of the whole phase of an operator on a loop, where so much comes back to the one
-    /// that the loop enters.
-    #[inline]
-    fn entering(&self, ring: Ring<'_>, link: &Link, n: usize, back: &Side<W>) -> Side<W> {
-        let mut turns = self.working[link.operator].turns.terms[n];
-        for &from in link.within.of(ring.heard) {
-            turns = added(&turns, &self.working[from].output[n]);
+    /// The terms from the first on of an operator that hears itself along one edge and is on no other loop, as on
+    /// most loops: the same without looking for anything else.
+    fn hear_itself(&mut self, (k, place): (usize, usize), rate: &Side<W>, at_once: bool) {
+        let (working, late) = (&mut self.working[k], &mut self.late[k].terms);
+        let ([first, lagged], entered, over) = (&self.fed[place], &self.entered[k], &self.less[0]);
+        for n in 1..=ORDER {
+            late[n] = after(n, &working.output[n - 1], &late[n - 1], rate);
+            let mut back = fused(&lagged.terms[0], &late[n], &lagged.beside(n, late));
+            if at_once {
+                back = added(&back, &first.beside(n, &working.output));
+            }
+            let turns = added(&working.turns.terms[n], &back);
+            working.ready(n);
+            working.go_on(n, &turns);
+            if at_once {
+                working.add(n, &times(entered, &times(&working.output[n], over)));
+            }
         }
-        if link.operator == ring.to {
-            turns = added(&turns, back);
+    }
+
+    /// Adds to the n-th terms what the outputs' that were just solved for bring at once.
+    fn add(&mut self, ring: Ring<'_>, n: usize) {
+        let count = ring.sources.len();
+        for k in ring.links.iter().map(|link| link.operator) {
+            let entered = self.entered[count * k..][..count].iter().zip(&self.solved);
+            let turns = entered.fold([0.0; W], |turns, (entered, solved)| fused(entered, solved, &turns));
+            self.working[k].add(n, &turns);
+        }
+    }
+
+    /// Adds to what comes along the edges that close loops what the terms just solved for bring at once.
+    fn return_at_once(&mut self, ring: Ring<'_>) {
+        for (place, returned) in ring.closing() {
+            let solved = &self.solved[returned.source];
+            self.coming[place] = fused(&self.fed[place][0].terms[0], solved, &self.coming[place]);
+        }
+    }
+
+    /// The n-th terms of the whole phase of an operator on loops.
+    #[expect(
+        clippy::inline_always,
+        reason = "a call takes as long as what it does, some 25 times for each operator"
+    )]
+    #[inline(always)]
+    fn entering(&self, link: &Link, n: usize) -> Side<W> {
+        let mut turns = self.working[link.operator].turns.terms[n];
+        for carried in link.within.of(&self.carried) {
+            turns = carried.onto(&turns, &self.working[carried.from].output, n);
+        }
+        for coming in link.returned.of(&self.coming) {
+            turns = added(&turns, coming);
         }
         turns
     }
 
-    /// How much the output that each loop feeds back grows with the phase of the operator that it
-    /// enters, at the instant.
-    fn slope(&mut self, ring: Ring<'_>) -> Side<W> {
-        for link in ring.links {
-            let mut entered = [if link.operator == ring.to { 1.0 } else { 0.0 }; W];
-            for &from in link.within.of(ring.heard) {
-                entered = added(&entered, &self.working[from].through);
-            }
-            let working = &mut self.working[link.operator];
-            working.through = times(&working.slope, &entered).map(finite);
-        }
-        self.working[ring.from].through
-    }
-
-    /// The output of a flow's loop at the instant, of which so many turns a unit come back at once
-    /// beside those that come back late, looked for from a value of it (MATH §9.6).
-    fn solve(&mut self, ring: Ring<'_>, flow: usize, (first, late): (f64, f64), start: f64) -> f64 {
-        let bound = self.working[ring.from].gain.terms[0][flow].abs();
-        let own = self.working[ring.to].turns.terms[0][flow] + late;
-        feedback::fixed_point(start.clamp(-bound, bound), bound, first, |given| {
+    /// Readies the equations that the n-th terms y of the outputs solve that are fed back, the same for every n: of
+    /// what they are without what they bring at once, e, y = e + Dy, D how much each grows with another's along
+    /// the loops at the instant. I − D has pivots above 0 without rows being exchanged, as the sizes of D's
+    /// entries leave it a matrix of a largest eigenvalue below 1 (MATH §9.6).
+    fn eliminate(&mut self, ring: Ring<'_>) {
+        let count = ring.sources.len();
+        for column in 0..count {
             for link in ring.links {
-                let (mut turns, mut entered) = (self.working[link.operator].turns.terms[0][flow], 0.0);
-                for &from in link.within.of(ring.heard) {
-                    turns += self.working[from].output[0][flow];
-                    entered += self.working[from].through[flow];
+                let mut entered = [0.0; W];
+                for (returned, [first, _]) in link.returned.of(ring.returned).iter().zip(link.returned.of(&self.fed)) {
+                    if returned.source == column {
+                        entered = added(&entered, &first.terms[0]);
+                    }
                 }
-                if link.operator == ring.to {
-                    turns = first.mul_add(given, turns + late);
-                    entered += 1.0;
+                for carried in link.within.of(&self.carried) {
+                    entered = fused(&carried.terms[0], &self.working[carried.from].through, &entered);
                 }
                 let working = &mut self.working[link.operator];
-                let (sine, cosine) = sin_cos2pi(turns);
-                let gain = working.gain.terms[0][flow];
-                working.output[0][flow] = finite(gain * sine);
-                working.through[flow] = finite(TAU * (gain * cosine) * entered);
+                working.through = times(&working.slope, &entered).map(finite);
+                self.entered[count * link.operator + column] = entered;
             }
-            let working = &self.working[ring.from];
-            Fed {
-                turns: first.mul_add(given, own),
-                value: working.output[0][flow],
-                slope: finite(working.through[flow] * first),
+            for (row, &other) in ring.sources.iter().enumerate() {
+                let one = if row == column { 1.0 } else { 0.0 };
+                self.less[count * row + column] = self.working[other].through.map(|through| one - through);
             }
-        })
+        }
+        for pivot in 0..count {
+            let over = self.less[count * pivot + pivot].map(|pivot| 1.0 / pivot);
+            self.less[count * pivot + pivot] = over;
+            for row in pivot + 1..count {
+                let share = times(&self.less[count * row + pivot], &over);
+                self.less[count * row + pivot] = share;
+                for column in pivot + 1..count {
+                    let above = self.less[count * pivot + column].map(|above| -above);
+                    let own = &mut self.less[count * row + column];
+                    *own = fused(&share, &above, own);
+                }
+            }
+        }
+    }
+
+    /// Solves these equations for the n-th terms, from those that the outputs have without what they bring at once.
+    fn substitute(&mut self, ring: Ring<'_>, n: usize) {
+        if let [source] = ring.sources {
+            self.solved[0] = times(&self.working[*source].output[n], &self.less[0]);
+            return;
+        }
+        let count = ring.sources.len();
+        for (row, &source) in ring.sources.iter().enumerate() {
+            let mut own = self.working[source].output[n];
+            for column in 0..row {
+                let share = self.less[count * row + column].map(|share| -share);
+                own = fused(&share, &self.solved[column], &own);
+            }
+            self.solved[row] = own;
+        }
+        for row in (0..count).rev() {
+            let mut own = self.solved[row];
+            for column in row + 1..count {
+                let share = self.less[count * row + column].map(|share| -share);
+                own = fused(&share, &self.solved[column], &own);
+            }
+            self.solved[row] = times(&own, &self.less[count * row + row]);
+        }
+    }
+
+    /// The outputs of a flow at the instant that are fed back at once beside what comes late, looked for from a
+    /// value of each (MATH §9.6): one between its bounds, and several by Newton's steps for all of them.
+    fn solve(&mut self, ring: Ring<'_>, flow: usize, start: &[f64]) {
+        let Self {
+            working,
+            carried,
+            fed,
+            coming,
+            solved,
+            points,
+            ..
+        } = self;
+        let count = ring.sources.len();
+        let firsts = ring.closing().map(|(place, _)| fed[place][0].terms[0][flow].abs());
+        let largest = firsts.fold(0.0, f64::at_least);
+        if largest == 0.0 {
+            solved[..count].iter_mut().for_each(|solved| solved[flow] = 0.0);
+            return;
+        }
+        for ((value, bound), &source) in points.values.iter_mut().zip(&mut points.bounds).zip(ring.sources) {
+            (*value, *bound) = (start[source], working[source].gain.terms[0][flow].abs());
+        }
+        // The outputs where those that are fed back are so large, and how much each grows with another.
+        let mut given = |values: &[f64], outputs: &mut [f64], slopes: &mut [f64]| {
+            for column in 0..count {
+                for link in ring.links {
+                    // The outputs themselves on the first way round.
+                    let (mut turns, mut entered) = (working[link.operator].turns.terms[0][flow], 0.0);
+                    for carried in link.within.of(carried) {
+                        let (factor, other) = (carried.terms[0][flow], &working[carried.from]);
+                        turns = factor.mul_add(other.output[0][flow], turns);
+                        entered = factor.mul_add(other.through[flow], entered);
+                    }
+                    for (place, returned) in link.returned.places().zip(link.returned.of(ring.returned)) {
+                        let first = fed[place][0].terms[0][flow];
+                        turns = first.mul_add(values[returned.source], turns + coming[place][flow]);
+                        entered += if returned.source == column { first } else { 0.0 };
+                    }
+                    let working = &mut working[link.operator];
+                    if column == 0 {
+                        let (sine, cosine) = sin_cos2pi(turns);
+                        let gain = working.gain.terms[0][flow];
+                        working.output[0][flow] = finite(gain * sine);
+                        working.slope[flow] = finite(TAU * (gain * cosine));
+                    }
+                    working.through[flow] = finite(working.slope[flow] * entered);
+                }
+                for (row, other) in ring.sources.iter().enumerate() {
+                    slopes[count * row + column] = working[*other].through[flow];
+                }
+            }
+            for (output, source) in outputs.iter_mut().zip(ring.sources) {
+                *output = working[*source].output[0][flow];
+            }
+        };
+        if let [bound] = points.bounds[..count] {
+            let root = feedback::fixed_point(points.values[0], bound, largest, |value| {
+                let (mut output, mut slope) = ([0.0], [0.0]);
+                given(&[value], &mut output, &mut slope);
+                Fed {
+                    value: output[0],
+                    slope: slope[0],
+                }
+            });
+            solved[0][flow] = root;
+        } else {
+            feedback::fixed_points(points, count, given);
+            for (solved, value) in solved.iter_mut().zip(&points.values[..count]) {
+                solved[flow] = *value;
+            }
+        }
     }
 }
 
@@ -543,14 +787,17 @@ impl Steps {
         let mut lanes: [Option<Waiting<'a>>; SIDE] = core::array::from_fn(|_| waiting.next());
         let count = lanes.iter().flatten().count();
         let mut rest = &mut lanes[..count];
-        while let [first, others @ ..] = rest {
+        while !rest.is_empty() {
             // Those that are like the first go with it.
-            let alike = |lane: &Option<Waiting<'a>>| match (lane, &*first) {
-                (Some(lane), Some(first)) => lane.is_like(first),
-                _ => false,
-            };
-            others.sort_unstable_by_key(|lane| !alike(lane));
-            let alike = 1 + others.partition_point(alike);
+            let mut alike = 1;
+            for i in 1..rest.len() {
+                if let (Some(first), Some(lane)) = (&rest[0], &rest[i])
+                    && lane.is_like(first)
+                {
+                    rest.swap(alike, i);
+                    alike += 1;
+                }
+            }
             let (together, others) = rest.split_at_mut(alike);
             while together.iter().flatten().all(Waiting::wants) {
                 match alike {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -12,7 +12,8 @@
 
 Takes the DX7's 32 algorithms, as crates/keptone-model/tests/data/algorithms.txt gives them, over stretches of
 up to 16 samples in which each operator's phase is a quadratic in time and its gain an exponential, and what a
-loop feeds back at once and late goes in lines (docs/MATH.md §8.2, §9.4, §9.5, §9.6, §11). For each it computes
+loop feeds back at once and late goes in lines (docs/MATH.md §8.2, §9.4, §9.5, §9.6, §11), and in some of them
+the factors of the edges as well, which are 1 in the others (§8.4). For each it computes
 with mpmath at 40 digits the integral over the stretch of the carriers' sum times cos 2 pi nu x at three
 frequencies nu, by Gauss-Legendre rules of 40 nodes on so many panels that half as many again change it by less
 than 10^-26; a loop's delay-free solution at every node by secants; and a lagging loop's course by its Taylor
@@ -40,6 +41,9 @@ ALGORITHMS = ROOT / "crates" / "keptone-model" / "tests" / "data" / "algorithms.
 OUTPUT = ROOT / "crates" / "keptone-engine" / "tests" / "data" / "stretches.txt"
 SEED = 0x67726170685F3332
 STILL, CLOSED, LAGGING = 64, 48, 48
+# As many again of each kind, their edges with factors of their own.
+FACTORED = 0x666163746F7273
+EDGES = 6
 FREQUENCIES = (0.0, 0.2, 0.45)
 ORDER = 48
 PLACES = 160
@@ -47,7 +51,7 @@ ONE = 1 << PLACES
 NODES = 40
 
 HEADER = """\
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Written by scripts/stretch_references.py with mpmath; do not edit.
@@ -55,9 +59,12 @@ HEADER = """\
 # stretch in samples and the lag in samples; for each of six operators theta0, speed and bend, its phase in
 # turns theta0 + speed x + bend x^2 at x samples, and size and rate, its gain size 2^(rate s) at s = 2x/length - 1;
 # what the loop feeds back, a unit of its output a0 + a1 s turns at once and a unit of its lagged output
-# b0 + b1 s, and the lagged output at the start; then the three integrals over the stretch of the carriers' sum
-# times cos 2 pi nu x at nu = 0, 0.2 and 0.45, and the loop's output and its lagged output at the end, each
-# hi lo.
+# b0 + b1 s, and the lagged output at the start; for each of six places f0, f1 and f2, the factor
+# f0 + f1 s + f2 s^2 of one of the algorithm's modulations, in the ascending order of the operator modulated and
+# then of the one that modulates, and 1, 0 and 0 past the last; then the three integrals over the stretch of the
+# carriers' sum times cos 2 pi nu x at nu = 0, 0.2 and 0.45, and the loop's output and its lagged output at the
+# end, each hi lo; and how much the loop's output there moves with the phases of its operators and of those that
+# these hear, one after another, in its gains a turn.
 """
 
 mpmath.mp.dps = 40
@@ -86,6 +93,10 @@ def read_algorithms() -> list[tuple[list[tuple[int, int]], tuple[int, int], list
     return algorithms
 
 
+# What an edge carries on a stretch, f0 + f1 s + f2 s^2, by these three.
+Factor = tuple[float, float, float]
+
+
 @dataclass
 class Case:
     """A case: its algorithm, the stretch and the operators' laws, all in binary64."""
@@ -97,11 +108,14 @@ class Case:
     at_once: tuple[float, float]
     late: tuple[float, float]
     lagged: float
+    factors: list[Factor]
 
     def numbers(self) -> list[float]:
         """Its numbers as its line writes them."""
         operators = [number for operator in self.operators for number in operator]
-        return [float(self.algorithm), self.length, self.lag, *operators, *self.at_once, *self.late, self.lagged]
+        factors = [number for factor in self.factors for number in factor]
+        loop = [*self.at_once, *self.late, self.lagged]
+        return [float(self.algorithm), self.length, self.lag, *operators, *loop, *factors]
 
 
 class Graph:
@@ -109,22 +123,26 @@ class Graph:
 
     def __init__(self, algorithm: tuple[list[tuple[int, int]], tuple[int, int], list[int]]) -> None:
         modulations, (self.giver, self.taker), self.carriers = algorithm
-        self.modulators = [[a for a, b in modulations if b == k] for k in range(6)]
+        # Each operator's modulators, with the places of their edges.
+        edges = sorted(modulations, key=lambda edge: (edge[1], edge[0]))
+        self.modulators = [[(a, place) for place, (a, b) in enumerate(edges) if b == k] for k in range(6)]
         self.order: list[int] = []
         while len(self.order) < 6:
-            ready = [k for k in range(6) if k not in self.order and all(m in self.order for m in self.modulators[k])]
+            ready = [k for k in range(6) if k not in self.order and all(m in self.order for m, _ in self.modulators[k])]
             self.order.append(max(ready))
         # The loop's operators, those before them and those that hear them.
         reached, leads = {self.taker}, {self.giver}
         for k in self.order:
-            if any(m in reached for m in self.modulators[k]):
+            if any(m in reached for m, _ in self.modulators[k]):
                 reached.add(k)
         for k in reversed(self.order):
-            if any(k in self.modulators[j] for j in leads):
+            if any(k == m for j in leads for m, _ in self.modulators[j]):
                 leads.add(k)
         self.loop = [k for k in self.order if k in reached and k in leads]
         self.beyond = [k for k in self.order if k in reached and k not in leads]
         self.before = [k for k in self.order if k not in reached]
+        # The places of the edges within it.
+        self.within = [place for k in self.loop for m, place in self.modulators[k] if m in self.loop]
 
     def fastest(self, case: Case) -> float:
         """A bound of the turns a sample that a carrier makes."""
@@ -133,11 +151,25 @@ class Graph:
         share = sum(abs(x) for x in (*case.at_once, *case.late))
         for _ in range(6 if self.loop else 1):
             for k in self.order:
-                heard = sum(gains[m] * speeds[m] for m in self.modulators[k])
+                heard = sum(
+                    gains[m] * (speeds[m] * largest(case.factors[i]) + steepest(case.factors[i], case.length))
+                    for m, i in self.modulators[k]
+                )
                 if k == self.taker:
                     heard += share * gains[self.giver] * speeds[self.giver]
                 speeds[k] = abs(case.operators[k][1]) * 1.5 + 2.0 * math.pi * heard
         return max(speeds[k] for k in self.carriers)
+
+
+def largest(factor: Factor) -> float:
+    """A bound of a factor's size over a stretch."""
+    return sum(abs(x) for x in factor)
+
+
+def steepest(factor: Factor, length: float) -> float:
+    """A bound of its slope's, a sample of a stretch of so many."""
+    _, slope, bend = factor
+    return 2.0 * (abs(slope) + 2.0 * abs(bend)) / length
 
 
 class Laws:
@@ -149,6 +181,7 @@ class Laws:
         self.operators = [tuple(Number(x) for x in operator) for operator in case.operators]
         self.at_once = tuple(Number(x) for x in case.at_once)
         self.late = tuple(Number(x) for x in case.late)
+        self.factors = [tuple(Number(x) for x in factor) for factor in case.factors]
 
     def s(self, x: Number) -> Number:
         """The place in the stretch from -1 to 1."""
@@ -158,6 +191,12 @@ class Laws:
         """An operator's own phase in turns."""
         theta, speed, bend, _, _ = self.operators[k]
         return theta + x * (speed + x * bend)
+
+    def factor(self, place: int, x: Number) -> Number:
+        """What an edge carries."""
+        first, slope, bend = self.factors[place]
+        s = self.s(x)
+        return first + s * (slope + s * bend)
 
     def gain(self, k: int, x: Number) -> Number:
         """An operator's gain."""
@@ -223,6 +262,16 @@ class Course:
             for n in range(1, ORDER + 1):
                 gain.append(gain[-1] * logarithm / n)
             gains.append([fixed(term) for term in gain])
+        # How far along the stretch a unit goes.
+        pace = 2 * unit / laws.length
+        factors = [
+            [
+                fixed(laws.factor(place, start)),
+                fixed((slope + 2 * bend * laws.s(start)) * pace),
+                fixed(bend * pace**2),
+            ]
+            for place, (_, slope, bend) in enumerate(laws.factors)
+        ]
         turn = fixed(TWO_PI)
         lag = fixed(unit / Number(laws.case.lag))
         sines, cosines, slopes, outputs = ([[0] * (ORDER + 1) for _ in range(6)] for _ in range(4))
@@ -239,7 +288,8 @@ class Course:
             outputs[k][n] = folded(gains[k], sines[k], n)
 
         def turns_of(k: int, n: int) -> int:
-            return (own[k][n] if n < 3 else 0) + sum(outputs[m][n] for m in graph.modulators[k])
+            heard = sum(folded(factors[i], outputs[m], n) for m, i in graph.modulators[k])
+            return (own[k][n] if n < 3 else 0) + heard
 
         for n in range(ORDER + 1):
             for k in graph.before:
@@ -284,6 +334,25 @@ def horner(terms: list[int], x: int) -> int:
     return value
 
 
+def swayed(graph: Graph, laws: Laws, course: Course | None) -> Number:
+    """How much the loop's output at the stretch's end moves with its operators' phases there, one after another, in its
+    gains a turn."""
+    small = Number(10) ** -18
+
+    def given() -> Number:
+        if course is None:
+            return outputs_at(graph, laws, laws.length)[graph.giver]
+        outputs, _ = course.expand(laws.length, course.lagged, Number(1) / 1024)
+        return number(outputs[graph.giver][0])
+
+    there, whole = given(), Number(0)
+    for k, kept in enumerate(laws.operators):
+        laws.operators[k] = (kept[0] + small, *kept[1:])
+        whole += abs(given() - there) / small
+        laws.operators[k] = kept
+    return whole / laws.gain(graph.giver, laws.length)
+
+
 def solution(around: Callable[[Number], Number], bound: Number) -> Number:
     """The value that a loop gives back of itself, the only one, by a few halvings and then by secants."""
     low, high = -abs(bound), abs(bound)
@@ -311,9 +380,10 @@ def outputs_at(graph: Graph, laws: Laws, x: Number) -> list[Number]:
     gains = [laws.gain(k, x) for k in range(6)]
     phases = [laws.phase(k, x) for k in range(6)]
     share = laws.at_once[0] + laws.at_once[1] * laws.s(x)
+    factors = [laws.factor(place, x) for place in range(EDGES)]
 
     def take(k: int, fed: Number) -> None:
-        turns = sum((outputs[m] for m in graph.modulators[k]), phases[k] + fed)
+        turns = sum((factors[i] * outputs[m] for m, i in graph.modulators[k]), phases[k] + fed)
         outputs[k] = gains[k] * mpmath.sin(TWO_PI * turns)
 
     def through(given: Number) -> Number:
@@ -369,10 +439,10 @@ def integrals(at: Callable[[Number], Number], length: Number, panels: int) -> li
 def line(case: Case) -> str:
     """A case's line."""
     graph, laws = Graph(read_algorithms()[case.algorithm]), Laws(case)
-    if case.late == (0.0, 0.0):
+    course = None if case.late == (0.0, 0.0) else Course(graph, laws)
+    if course is None:
         outputs, lagged = (lambda x: outputs_at(graph, laws, x)), None
     else:
-        course = Course(graph, laws)
         outputs, lagged = course.at, course.lagged
 
     def total(x: Number) -> Number:
@@ -390,10 +460,26 @@ def line(case: Case) -> str:
     given = outputs(laws.length)[graph.giver]
     values = [*finer, given, given if lagged is None else lagged]
     numbers = [*case.numbers(), *(part for value in values for part in double_double(value))]
-    return binary64.line(numbers)
+    return binary64.line([*numbers, float(swayed(graph, laws, course))])
 
 
-def drawn(randoms: Iterator[int], number: int) -> Case:
+def factor_of(draw: Callable[[float, float], float], number: int, *, within: bool) -> Factor:
+    """The factor of an edge: one that holds still, one that goes along a line, perhaps through 0, one that bends, as
+    the product of two that go along lines does, or for an edge outside of the loop 0 itself, always or in the middle
+    alone."""
+    first = draw(-1.5, 1.5)
+    if within:
+        first = math.copysign(max(abs(first), 0.2), first)
+    elif draw(0.0, 1.0) < 0.1:
+        return 0.0, 0.0, 0.0
+    size = 0.3 if within else 1.0
+    slope = draw(-0.5, 0.5) * size if number % 2 else 0.0
+    if number % 4 == 1 and not within:
+        first = 0.0
+    return first, slope, draw(-0.4, 0.4) * size if number % 3 == 1 else 0.0
+
+
+def drawn(randoms: Iterator[int], number: int, *, factored: bool) -> Case:
     """The case of a number: without a loop's feedback, with one that is solved at once, or with one that lags."""
 
     def draw(low: float, high: float) -> float:
@@ -413,10 +499,15 @@ def drawn(randoms: Iterator[int], number: int) -> Case:
         rate = draw(-0.05, 0.05) if number % 5 else draw(-1.0, 0.2)
         operators.append((draw(-0.5, 0.5), speed, bend, size, rate))
     at_once, late, lagged, lag = (0.0, 0.0), (0.0, 0.0), 0.0, 1.4665146651465146
+    graph = Graph(read_algorithms()[algorithm])
+    count = sum(len(modulators) for modulators in graph.modulators)
+    factors = [(1.0, 0.0, 0.0)] * EDGES
+    if factored:
+        factors[:count] = [factor_of(draw, number, within=place in graph.within) for place in range(count)]
     if kind:
         # The turns that take the loop's gain to a number of radians.
-        graph = Graph(read_algorithms()[algorithm])
         gain = math.prod(2.0 * math.pi * operators[k][3] * 2.0 ** abs(operators[k][4]) for k in graph.loop)
+        gain *= math.prod(largest(factors[place]) for place in graph.within)
         if kind == 1:
             share = draw(-0.85, 0.85) / gain
             at_once = (share, 0.05 * share * draw(-1.0, 1.0))
@@ -427,13 +518,16 @@ def drawn(randoms: Iterator[int], number: int) -> Case:
             late = (weight * share, 0.05 * share * draw(-1.0, 1.0))
             lagged = draw(-1.0, 1.0) * operators[graph.giver][3]
             lag *= 2.0 ** draw(-0.5, 2.0)
-    return Case(algorithm, length, lag, operators, at_once, late, lagged)
+    return Case(algorithm, length, lag, operators, at_once, late, lagged, factors)
 
 
 def main() -> None:
     """Write the file."""
-    randoms = splitmix64(SEED)
-    cases = [drawn(randoms, number) for number in range(STILL + CLOSED + LAGGING)]
+    count = STILL + CLOSED + LAGGING
+    cases = []
+    for seed, factored in [(SEED, False), (FACTORED, True)]:
+        randoms = splitmix64(seed)
+        cases += [drawn(randoms, number, factored=factored) for number in range(count)]
     with ProcessPoolExecutor() as pool:
         lines = list(pool.map(line, cases, chunksize=1))
     OUTPUT.write_text(HEADER + "\n".join(lines) + "\n", encoding="utf-8")

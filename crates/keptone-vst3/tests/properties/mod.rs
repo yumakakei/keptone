@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -16,7 +16,7 @@
 
 use core::cell::Cell;
 
-use bytes::{Bytes, channels};
+use bytes::{Bytes, channels, parameter_at};
 use keptone_host::parameters::Parameter;
 use keptone_model::state;
 use keptone_vst3::abi;
@@ -83,9 +83,9 @@ impl Bytes<'_> {
     /// A parameter's identifier: one of the parts' own, one of a channel's, or any at all.
     fn parameter(&mut self) -> u32 {
         let place = u16::from_le_bytes(self.array());
-        match (Parameter::at(usize::from(place), 2), place >> 13) {
+        match (parameter_at(place), place >> 13) {
             (Some(parameter), _) => parameter.id().bits(),
-            (None, 1..=6) => 7 << 28 | u32::from(place >> 8 & 0x1f) << 12 | u32::from(place & 0xff) << (place >> 15),
+            (None, 1..=6) => u32::from(place >> 8 & 0x1f) << 18 | u32::from(place & 0xff) << (place >> 15),
             _ => u32::from_le_bytes(self.array()),
         }
     }
@@ -248,9 +248,9 @@ pub fn drive(input: &[u8]) {
             0xe0..=0xef => {
                 let saved = host.save(1 << 16, usize::MAX).expect("a state");
                 let (mut state, _) = state::read(&saved, 64).expect("a state");
-                let place = usize::from(u16::from_le_bytes(bytes.array()));
+                let place = u16::from_le_bytes(bytes.array());
                 let number = 200.0 * bytes.number(0.0, 1.0);
-                if let Some(Parameter::Part(part, parameter)) = Parameter::at(place, 2)
+                if let Some(Parameter::Part(part, parameter)) = parameter_at(place)
                     && let Some(part) = state.parts_mut().get_mut(usize::from(part))
                 {
                     part.set_value(parameter, number);

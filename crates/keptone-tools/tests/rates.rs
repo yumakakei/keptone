@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -115,7 +115,7 @@ fn what_cannot_be_measured_is_refused() {
     let silent = frames("9000", &["--set", "output.gain=0"]);
     assert_eq!(apart(&whole, &silent), Err(Error::Silent));
     // A render that the engine refuses.
-    let refused = options("9000", &["--set", "graph.operators=7"]);
+    let refused = options("9000", &["--set", "tuning.source=mts-esp"]);
     let given = measure(Source::Syx(&source()), &refused, 18_000.0);
     assert!(
         matches!(given, Err(Error::Render(render::Error::Refused(_)))),

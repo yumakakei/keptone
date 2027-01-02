@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -19,7 +19,7 @@ use keptone_engine::configuration::Refusal;
 use keptone_engine::engine::{Controller, Engine, Event, Key, Kind, Notes, Played, To};
 use keptone_engine::tuning::Tuning;
 use keptone_host::io::{Expression, Message, Moved, Output};
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_host::processor::Processor;
 use keptone_host::values::{Memory, Values};
 use keptone_model::id::PartParameter;
@@ -1738,7 +1738,7 @@ fn other_values_come_without_the_line_before_them() {
 #[test]
 fn what_the_engine_refuses_is_refused() {
     let refused = Processor::new(
-        &settings(&[("graph.operators", Value::Integer(7))]),
+        &settings(&[("tuning.source", Value::Choice(2))]),
         RATE,
         values(vec![Part::initial(true)]),
         None,
@@ -1746,7 +1746,7 @@ fn what_the_engine_refuses_is_refused() {
     assert!(matches!(
         refused,
         Err(Refusal::Setting {
-            name: "graph.operators",
+            name: "tuning.source",
             ..
         })
     ));
@@ -1865,7 +1865,7 @@ fn drawn_normalized(random: &mut Random, parameter: Parameter) -> Message<'stati
 /// A drawn message, `dumps` the system-exclusive ones.
 fn drawn<'a>(random: &mut Random, dumps: &'a [Vec<u8>]) -> Message<'a> {
     let parameter = loop {
-        let parameter = Parameter::at(usize::try_from(random.below(500)).expect("a place"), 2);
+        let parameter = Parameter::at(usize::try_from(random.below(500)).expect("a place"), Extent::new(2, 6));
         // No feedback, whose loops make more of a rounding than can be bounded here.
         let feeds = |parameter: &Parameter| parameter.name().ends_with("Feedback");
         if let Some(parameter) = parameter.filter(|parameter| !feeds(parameter)) {

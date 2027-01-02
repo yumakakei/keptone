@@ -14,6 +14,7 @@
 //! as variables.
 
 use core::ffi::{c_char, c_void};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -148,6 +149,27 @@ pub fn typed(name: &str, field: &str, pointer: &str) -> String {
     format!("static_assert(_Generic((typeof((({name} *)0)->{field}) *)0, {own}, default: 0));\n")
 }
 
+/// A structure's name, its size, its alignment, and where its fields lie.
+#[allow(dead_code, reason = "the formats' structures have a way of their own")]
+pub type Layout<'a> = (&'a str, usize, usize, &'a [(&'a str, usize)]);
+
+/// The assertions of structures and of the values of constants.
+#[allow(dead_code, reason = "the formats' structures have a way of their own")]
+pub fn laid_out(structures: &[Layout<'_>], constants: &[(&str, i64)]) -> String {
+    let mut program = String::new();
+    for (name, size, alignment, fields) in structures {
+        let _ = writeln!(program, "static_assert(sizeof({name}) == {size});");
+        let _ = writeln!(program, "static_assert(alignof({name}) == {alignment});");
+        for (field, offset) in *fields {
+            program.push_str(&placed(name, field, *offset));
+        }
+    }
+    for (name, value) in constants {
+        let _ = writeln!(program, "static_assert({name} == {value});");
+    }
+    program
+}
+
 /// Compiles a program against headers, which lie in a directory once a script has fetched them, or are
 /// the system's own, and runs it: its assertions hold, and it finds nothing that differs.
 pub fn assert_holds(program: &str, headers: Option<(&Path, &str)>) {
@@ -176,4 +198,58 @@ pub fn assert_holds(program: &str, headers: Option<(&Path, &str)>) {
     let ran = Command::new(&compiled).output().expect("the program runs");
     let differ = String::from_utf8_lossy(&ran.stdout);
     assert!(ran.status.success(), "these differ from the headers':\n{differ}");
+}
+
+/// Holds how the results and the arguments of functions go, an interface's among them, by a letter each and their
+/// bytes, against the headers that a program in C++ includes, or in Objective-C++ where it imports them: whether each is
+/// a pointer, which a reference goes as, a structure, or a number with a sign, without one or with a fraction, and how
+/// large.
+#[allow(dead_code, reason = "the formats' functions lie in structures")]
+pub fn assert_passed(includes: &str, functions: &[(&str, &[(char, usize)])]) {
+    let mut program = format!(
+        "{includes}
+template <class T> constexpr int as = __is_pointer(T) || __is_reference(T) ? 'p' << 8
+    : (__is_class(T) || __is_union(T) ? 's' : __is_floating_point(T) ? 'f' : __is_signed(T) ? 'i' : 'u') << 8 | int(sizeof(T));
+template <> constexpr int as<void> = 'v' << 8;
+template <int...> struct Ways;
+template <class> struct Function;
+template <class R, class... A> struct Function<R (*)(A...)> {{ using Goes = Ways<as<R>, as<A>...>; }};
+template <class R, class I, class... A> struct Function<R (I::*)(A...)> {{ using Goes = Ways<as<R>, as<A>...>; }};
+"
+    );
+    for (name, ways) in functions {
+        let ways: Vec<String> = ways
+            .iter()
+            .map(|(letter, bytes)| format!("'{letter}' << 8 | {bytes}"))
+            .collect();
+        let ways = ways.join(", ");
+        let _ = writeln!(
+            program,
+            "static_assert(__is_same(Function<decltype(&{name})>::Goes, Ways<{ways}>));"
+        );
+    }
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("passed.cpp");
+    std::fs::write(&source, program).expect("a file");
+    let clang = std::env::var_os("KEPTONE_CLANG").unwrap_or_else(|| "clang".into());
+    let language = if includes.contains("#import") {
+        "objective-c++"
+    } else {
+        "c++"
+    };
+    let made = Command::new(clang)
+        .args([
+            "-x",
+            language,
+            "-std=c++26",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-Werror",
+            "-fsyntax-only",
+        ])
+        .arg(&source)
+        .output()
+        .expect("clang runs");
+    let said = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "the functions differ from the headers':\n{said}");
 }

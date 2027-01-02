@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -331,6 +331,17 @@ fn sums_and_multiples_are_those_of_the_terms() {
     }
 }
 
+/// What bends has three terms, a line two and a number one.
+#[test]
+fn a_bend_has_as_many_terms_as_it_needs() {
+    assert_eq!(Series::bent([2.0, 0.0, 0.0]), Series::still(2.0));
+    assert_eq!(Series::bent([2.0, -1.0, 0.0]), Series::line(2.0, -1.0));
+    for terms in [[2.0, -1.0, 0.5], [0.0, 0.0, 0.5]] {
+        let bent = Series::bent(terms);
+        assert_eq!((bent.terms(), bent.rest(), bent.holds()), (&terms[..], 0.0, false));
+    }
+}
+
 /// The values at several places side by side as at each of them; and the sizes: no larger than `largest` on a disc, and the
 /// steepest course no smaller than a difference's.
 #[test]
@@ -376,7 +387,11 @@ fn what_has_no_series_says_so() {
     assert!(!Series::line(0.0, 40.0).waves().1.rest().is_finite());
     assert!(!Series::power(1.0, 40.0).rest().is_finite());
     assert!(Series::line(0.0, 40.0).exp2().rest() > 1.0);
-    // Numbers stay numbers.
+    // Numbers stay numbers, as large as they are on either side of 0.
+    for value in [-2.5, 0.0, 2.5] {
+        let number = Series::still(value);
+        assert_eq!((number.largest(0.5), number.largest(2.0)), (value.abs(), value.abs()));
+    }
     assert!(Series::still(3.0).exp2().holds() && Series::still(8.0).log2() == Some(Series::still(3.0)));
     assert!(Series::power(2.0, 0.0).holds() && Series::line(0.1, 0.0).waves().1.holds());
     assert_eq!(Series::line(1.0, 0.5).times(&Series::ZERO), Series::ZERO);

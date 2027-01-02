@@ -7,7 +7,7 @@
 # (LICENSES/AGPL-3.0-or-later.txt).
 #
 # Names that documentation writes as names, not as code ("..": and clippy's own).
-doc-valid-idents = ["AArch64", "AppKit", "AUv2", "FreeType", "HarfBuzz", "SysEx", ".."]
+doc-valid-idents = ["AArch64", "AppKit", "AUv2", "SysEx", ".."]
 #
 # f64's and f32's min and max refused: where +0 and −0 meet they may give
 # either, and processors and builds differ in which they give; every crate

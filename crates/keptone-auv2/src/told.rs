@@ -43,11 +43,26 @@ fn tell(event: &AudioUnitEvent) {
 
 /// Tells them that a parameter of an instance has another value.
 pub(crate) fn value(own: AudioUnit, id: u32) {
+    parameter(own, id, abi::PARAMETER_VALUE_CHANGE);
+}
+
+/// Tells them that a user begins to move one, or has moved it.
+pub(crate) fn gesture(own: AudioUnit, id: u32, begins: bool) {
+    let kind = if begins {
+        abi::BEGIN_PARAMETER_CHANGE_GESTURE
+    } else {
+        abi::END_PARAMETER_CHANGE_GESTURE
+    };
+    parameter(own, id, kind);
+}
+
+/// Tells them something of a parameter.
+fn parameter(own: AudioUnit, id: u32, kind: u32) {
     if own.is_null() {
         return;
     }
     tell(&AudioUnitEvent {
-        kind: abi::PARAMETER_VALUE_CHANGE,
+        kind,
         parameter: AudioUnitParameter {
             audio_unit: own,
             parameter: id,

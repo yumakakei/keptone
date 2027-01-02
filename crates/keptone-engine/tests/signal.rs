@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -23,17 +23,58 @@
 
 mod common;
 
-use common::Random;
 use common::scenario::kind;
+use common::{Random, compiled_with};
 use keptone_engine::compile::CompiledPart;
+use keptone_engine::configuration::Configuration;
 use keptone_engine::engine::{Engine, Event, Kind};
 use keptone_math::MinMax;
+use keptone_model::graph::{Edge, Graph, Kind as GraphKind};
 use keptone_model::id::PartParameter;
 use keptone_model::part::Part;
 use keptone_model::settings::{self, Settings, Value};
 
 /// u = 2⁻⁵³, the unit roundoff of binary64.
 const U: f64 = f64::EPSILON / 2.0;
+
+/// A part of a scenario, and the graph that it has in the place of its algorithm's, if any.
+#[derive(Clone)]
+struct Own {
+    part: Part,
+    graph: Option<Graph>,
+}
+
+impl Own {
+    /// It compiled, with its graph.
+    fn compiled(&self, configuration: &Configuration) -> CompiledPart {
+        let own = self.graph.as_ref();
+        own.map_or_else(
+            || CompiledPart::new(&self.part, configuration),
+            |graph| compiled_with(&self.part, graph, configuration),
+        )
+    }
+}
+
+/// The graph of a line: its modulations, its feedback edges and its carriers, a stroke between them, each
+/// operator by its number.
+fn graph(words: &[&str]) -> Graph {
+    let index = |number: &str| number.parse::<usize>().expect("an operator") - 1;
+    let mut runs = words.split(|word| *word == "/");
+    let mut edges = Vec::new();
+    for kind in [GraphKind::Modulation, GraphKind::Feedback] {
+        // Where there are none an empty word stands between two others.
+        for word in runs.next().expect("edges").iter().filter(|word| !word.is_empty()) {
+            let (from, to) = word.split_once('>').expect("an edge");
+            edges.push(Edge {
+                from: index(from),
+                to: index(to),
+                kind,
+            });
+        }
+    }
+    let carriers = runs.next().expect("carriers").iter().map(|word| index(word));
+    Graph::new(16, edges, carriers).expect("a graph")
+}
 
 /// A scenario of the references: its rate, its length, its settings, its part, those that
 /// its events bring in, its events at samples, each with the samples of a host's line where it goes
@@ -44,8 +85,8 @@ struct Scenario {
     rate: f64,
     length: u64,
     settings: Settings,
-    part: Part,
-    patches: Vec<Part>,
+    part: Own,
+    patches: Vec<Own>,
     events: Vec<(u64, Kind, Option<f64>)>,
     outputs: Vec<(u64, f64, f64)>,
 }
@@ -63,7 +104,10 @@ impl Scenario {
             rate: words[1].parse().expect("a rate"),
             length: words[2].parse().expect("a length"),
             settings: Settings::new(),
-            part: Part::initial(true),
+            part: Own {
+                part: Part::initial(true),
+                graph: None,
+            },
             patches: Vec::new(),
             events: Vec::new(),
             outputs: Vec::new(),
@@ -79,6 +123,7 @@ impl Scenario {
                     (Some(bits), _) => Value::Number(number(bits)),
                     (None, "on") => Value::Switch(true),
                     (None, "off") => Value::Switch(false),
+                    (None, count) if words[0] == "graph.operators" => Value::Integer(count.parse().expect("a count")),
                     (None, choice) => Value::Choice(choice.parse().expect("a choice")),
                 };
                 let setting = settings::number_of(words[0]).expect("a setting");
@@ -86,8 +131,12 @@ impl Scenario {
             }
             "with" => {
                 let parameter = PartParameter::of_name(words[0]).expect("a parameter");
-                let part = self.patches.last_mut().unwrap_or(&mut self.part);
-                assert!(part.set_value(parameter, number(words[1])), "{}", words[0]);
+                let own = self.patches.last_mut().unwrap_or(&mut self.part);
+                assert!(own.part.set_value(parameter, number(words[1])), "{}", words[0]);
+            }
+            "graph" => {
+                let own = self.patches.last_mut().unwrap_or(&mut self.part);
+                own.graph = Some(graph(words));
             }
             "patch" => self.patches.push(self.part.clone()),
             "event" => {
@@ -110,12 +159,16 @@ impl Scenario {
     /// that `block` gives.
     fn render(&self, mut block: impl FnMut() -> u64) -> Vec<f64> {
         let index = |samples: u64| usize::try_from(samples).expect("a short render");
-        let mut engine = Engine::new(&self.settings, self.rate, std::slice::from_ref(&self.part)).expect("an engine");
-        let mut patches: Vec<CompiledPart> = self
-            .patches
-            .iter()
-            .map(|part| CompiledPart::new(part, engine.configuration()))
-            .collect();
+        let first = std::slice::from_ref(&self.part.part);
+        let mut engine = Engine::new(&self.settings, self.rate, first).expect("an engine");
+        let all = self.patches.iter().chain([&self.part]);
+        let mut patches: Vec<CompiledPart> = all.map(|own| own.compiled(engine.configuration())).collect();
+        // Its own graph is there from the start on.
+        let own = Kind::Patch {
+            part: 0,
+            index: self.patches.len(),
+        };
+        let own = self.part.graph.as_ref().map(|_| (0, own, None));
         let latency = engine.latency();
         let length = self.length + latency + 1;
         let mut out = vec![0.0; index(length)];
@@ -123,9 +176,9 @@ impl Scenario {
         let mut done = 0;
         while done < length {
             let taken = block().clamp(1, length - done);
-            let within: Vec<Event> = self
-                .events
+            let within: Vec<Event> = own
                 .iter()
+                .chain(&self.events)
                 .filter(|(at, ..)| (done..done + taken).contains(at))
                 .map(|&(at, kind, over)| Event {
                     offset: u32::try_from(at - done).expect("a short block"),
@@ -305,6 +358,33 @@ fn notes_along_a_host_s_lines_agree_with_the_exact_signal() {
 #[test]
 fn notes_that_join_a_host_s_curve_agree_with_the_exact_signal() {
     scenarios_agree("joins");
+}
+
+#[test]
+fn edges_with_factors_of_their_own_agree_with_the_exact_signal() {
+    scenarios_agree("factors");
+}
+
+#[test]
+fn loops_that_several_edges_close_agree_with_the_exact_signal() {
+    scenarios_agree("loops");
+}
+
+#[test]
+fn any_number_of_operators_agree_with_the_exact_signal() {
+    scenarios_agree("more");
+}
+
+/// Every scenario of the references is of a kind that one of these tests takes.
+#[test]
+fn no_kind_of_scenario_is_passed_over() {
+    let named = |text: &'static str, before: &'static str| text.split(before).skip(1);
+    let tests = named(include_str!("signal.rs"), "scenarios_agree(\"");
+    let tests: Vec<&str> = tests.filter_map(|rest| rest.split('"').next()).collect();
+    for scenario in named(include_str!("data/signal.txt"), "\nscenario ") {
+        let kind = scenario.split('-').next().expect("a name");
+        assert!(tests.contains(&kind), "{kind}");
+    }
 }
 
 #[test]

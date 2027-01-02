@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -393,14 +393,19 @@ fn a_mono_part_s_keys_sound_with_their_own_patches() {
 /// What a modulation adds to numbers, by their parameters.
 type Amounts = Vec<(PartParameter, f64)>;
 
+/// Whether a parameter is one of a voice's or of its graph's.
+fn is_the_voice_s(parameter: PartParameter) -> bool {
+    matches!(parameter.area(), Area::Voice | Area::Graph)
+}
+
 /// What a modulation of a note adds to the numbers of its voice, some to each but FB, and to the LFO's speed and
 /// delay only where the note has an LFO of its own; and no ratio below 0, whose phase the bounds do not tell.
 fn amounts(random: &mut Random, own_lfo: bool) -> Amounts {
     let mut found = Vec::new();
-    for parameter in PartParameter::all().filter(|parameter| parameter.area() == Area::Voice) {
+    for parameter in PartParameter::all(6).filter(|own| is_the_voice_s(*own)) {
         let name = parameter.name();
         let takes = name != "voice.feedback" && (own_lfo || !matches!(&*name, "voice.lfo.speed" | "voice.lfo.delay"));
-        if let (Takes::Number(most), true) = (parameter.kind(), takes) {
+        if let (Takes::Number(most) | Takes::Signed(most), true) = (parameter.kind(), takes) {
             let amount = 0.2 * most * (random.unit() - 0.5);
             found.push((
                 parameter,
@@ -419,8 +424,8 @@ fn amounts(random: &mut Random, own_lfo: bool) -> Amounts {
 /// added.
 fn between(from: &Part, to: &Part, share: f64, amounts: &[(PartParameter, f64)]) -> Part {
     let mut part = to.clone();
-    let numbers = PartParameter::all().filter(|parameter| matches!(parameter.kind(), Takes::Number(_)));
-    for parameter in numbers.filter(|parameter| parameter.area() == Area::Voice) {
+    let is_one = |own: &PartParameter| matches!(own.kind(), Takes::Number(_) | Takes::Signed(_));
+    for parameter in PartParameter::all(6).filter(|own| is_one(own) && is_the_voice_s(*own)) {
         let [from, to] = [from, to].map(|part| part.value(parameter).expect("a value"));
         let own = amounts.iter().find(|(of, _)| *of == parameter);
         let value = (to - from).mul_add(share, from) + own.map_or(0.0, |(_, amount)| *amount);

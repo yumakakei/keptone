@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use keptone_engine::configuration::Refusal;
 use keptone_engine::engine::{Key, Notes, Played};
 use keptone_host::io::{Input, Message, Output};
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_host::plugin::{Ask, Error, Plugin, Shape, Status};
 use keptone_host::processor::Processor;
 use keptone_host::values::Values;
@@ -219,11 +219,7 @@ fn voices() -> Vec<Voice> {
 
 /// The patch that a voice's dump brings, without what belongs to another model's.
 fn of_a_dump(voice: &Voice) -> Patch {
-    Patch {
-        voice: voice.clone(),
-        supplement: None,
-        fractional_scaling: None,
-    }
+    Patch::of_voice(voice.clone())
 }
 
 /// A state whose memory holds some voices, under names that no dump could hold, and whose first
@@ -448,7 +444,7 @@ fn a_state_that_is_loaded_sounds_from_the_next_block_on() {
     assert_eq!(saved(&plugin), second);
     // What the host sees stays that of the activation until the next.
     let shape = |parts: u16| Shape {
-        parts,
+        extent: Extent::new(usize::from(parts), 6),
         channels: 2,
         voices: 16,
         lfo_per_voice: false,
@@ -888,13 +884,13 @@ fn a_text_that_is_no_state_changes_nothing() {
     );
     // One that the engine does not take leaves the plugin without an engine, and as it was.
     let mut state = State::new();
-    assert!(state.set_setting(number("graph.operators"), Value::Integer(7)));
+    assert!(state.set_setting(number("tuning.source"), Value::Choice(2)));
     plugin.load(state::write(&state).as_bytes()).expect("a state");
     let refused = plugin.activate(RATE);
     assert!(matches!(
         refused,
         Err(Error::Refused(Refusal::Setting {
-            name: "graph.operators",
+            name: "tuning.source",
             ..
         }))
     ));
@@ -1150,7 +1146,7 @@ fn a_host_sees_the_shape_that_the_settings_ask_for() {
     let plugin = Plugin::new();
     plugin.load(state::write(&state).as_bytes()).expect("a state");
     let mut shape = Shape {
-        parts: 4,
+        extent: Extent::new(4, 6),
         channels: 1,
         voices: 7,
         lfo_per_voice: true,
@@ -1162,13 +1158,19 @@ fn a_host_sees_the_shape_that_the_settings_ask_for() {
     plugin.load(state::write(&State::new()).as_bytes()).expect("a state");
     let coming = plugin.coming_shape().expect("a shape");
     assert_eq!(
-        (coming.parts, coming.channels, coming.voices, coming.lfo_per_voice),
-        (2, 2, 16, false)
+        (coming.extent, coming.channels, coming.voices, coming.lfo_per_voice),
+        (Extent::new(2, 6), 2, 16, false)
     );
-    assert_eq!(plugin.shape().map(|shape| (shape.parts, shape.channels)), Some((4, 1)));
+    assert_eq!(
+        plugin.shape().map(|shape| (shape.extent.parts(), shape.channels)),
+        Some((4, 1))
+    );
     plugin.deactivate().expect("no one else calls it");
     assert_eq!(plugin.shape(), plugin.coming_shape());
-    assert_eq!(plugin.shape().map(|shape| (shape.parts, shape.channels)), Some((2, 2)));
+    assert_eq!(
+        plugin.shape().map(|shape| (shape.extent.parts(), shape.channels)),
+        Some((2, 2))
+    );
     plugin.load(state::write(&state).as_bytes()).expect("a state");
     plugin.activate(RATE).expect("an active plugin");
     // The dump of a supplement, for the first part.

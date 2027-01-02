@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -68,7 +68,7 @@ fn called(naming: &Naming) -> String {
         Place::Memory(place) => Name::new(format!("voice {place}")),
     };
     let was = naming.from().map(given);
-    naming.name(|_| was.as_ref()).as_str().to_owned()
+    naming.name(|_| was.as_ref(), |_| None).as_str().to_owned()
 }
 
 /// What a message of the first group changes.
@@ -118,9 +118,9 @@ fn dumps(on: u8) -> Dumps {
     let patches = voices.iter().zip(supplements.iter()).zip(&scalings);
     let patches: Vec<Patch> = patches
         .map(|((voice, supplement), scaling)| Patch {
-            voice: voice.clone(),
             supplement: Some(supplement.clone()),
             fractional_scaling: Some(scaling.clone()),
+            ..Patch::of_voice(voice.clone())
         })
         .collect();
     Dumps {
@@ -145,9 +145,9 @@ fn alike(patch: &Patch, other: &Patch) -> bool {
 /// A patch of a voice alone, or with what else is given of another's.
 fn with(patch: &Patch, supplement: bool, scaling: bool) -> Patch {
     Patch {
-        voice: patch.voice.clone(),
         supplement: patch.supplement.clone().filter(|_| supplement),
         fractional_scaling: patch.fractional_scaling.clone().filter(|_| scaling),
+        ..Patch::of_voice(patch.voice.clone())
     }
 }
 
@@ -377,7 +377,7 @@ fn changes(part: &mut Values, change: Change) -> Vec<(String, f64)> {
         })
         .collect();
     // Every parameter that has changed is given, with its value, and no other.
-    let differ: Vec<(String, f64)> = PartParameter::all()
+    let differ: Vec<(String, f64)> = PartParameter::all(6)
         .filter(|&parameter| part.parts[0].value(parameter) != before.value(parameter))
         .map(|parameter| (parameter.name(), part.parts[0].value(parameter).expect("a value")))
         .collect();

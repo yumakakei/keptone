@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -10,7 +10,7 @@
 //! the names the native state writes them by (docs/DESIGN.md §7.4).
 //!
 //! A [`ParameterId`] holds an [`Area`] in its bits 31 to 28, a part's index in
-//! bits 27 to 12 and a number within the area in bits 11 to 0, so that a
+//! bits 27 to 18 and a number within the area in bits 17 to 0, so that a
 //! part's parameters keep their IDs whatever `part.count` is. The areas of the
 //! settings and of the system set-up belong to no part, their index always 0,
 //! and the settings' numbers are the places of [`crate::settings::SPECS`]. Each
@@ -25,21 +25,30 @@
 //! value, its number 1 to 32 rather than its step; its six operators'
 //! switches, which the DX7 carries together as its parameter 155, take 155 to
 //! 160, OP1's first. The bytes of the name, the DX7's 145 to 154, are no
-//! parameter here: the name is data, as a fractional scaling is. The other
+//! parameter here: the name is data, as a fractional scaling is. An operator after the sixth
+//! has 32 numbers of the voice's, OP7 those from 1024 on, and of these its parameters have the first ones in the
+//! DX7's order, and its switch the next. The factor of a
+//! graph's edge from one operator to another has 512 times the index of the one and
+//! the index of the other, OP1's 0. The other
 //! areas number their parameters in the order of the model's fields.
 //! [`PartParameter`] is a parameter of a part, and [`Part::value`] and
-//! [`Part::set_value`] read and set it as a binary64 of its [`Kind`];
+//! [`Part::set_value`] read and set it as a binary64 of its [`Kind`]; how many a part has goes by how many operators
+//! there are;
 //! [`SystemParameter`] is one of the system set-up, which [`System::value`] and
 //! [`System::set_value`] read and set.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::ops::Range;
+use std::sync::LazyLock;
 
 use crate::dx7ii::Index;
 use crate::function::{Function, Polyphony, PortamentoMode};
 use crate::part::{KeyFilter, NoteLimit, NoteShift, Part, Position};
+use crate::patch::Patch;
 use crate::supplement::{BendMode, LfoTrigger, PitchEgRange, ScalingMode, Supplement};
 use crate::system::{Block, MasterTune, ProgramSelect, System};
-use crate::voice::{self, Algorithm, Parameter, Value, Voice};
+use crate::voice::{self, Algorithm, Parameter, Value};
 
 /// What of Keptone's a parameter belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,6 +67,8 @@ pub enum Area {
     System,
     /// Where a part's controllers stand: 6.
     Controller,
+    /// The factors of the edges of a part's patch's graph: 7.
+    Graph,
 }
 
 impl Area {
@@ -72,6 +83,7 @@ impl Area {
             Self::Part => 4,
             Self::System => 5,
             Self::Controller => 6,
+            Self::Graph => 7,
         }
     }
 
@@ -86,6 +98,7 @@ impl Area {
             4 => Some(Self::Part),
             5 => Some(Self::System),
             6 => Some(Self::Controller),
+            7 => Some(Self::Graph),
             _ => None,
         }
     }
@@ -101,6 +114,7 @@ impl Area {
             Self::Part => "part",
             Self::System => "system",
             Self::Controller => "controller",
+            Self::Graph => "graph",
         }
     }
 
@@ -111,29 +125,40 @@ impl Area {
     }
 }
 
+/// The bits of an ID that hold a number within an area, the lowest.
+const NUMBER_BITS: u32 = 18;
+
 /// A parameter's ID: what a host knows it by, for as long as Keptone is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ParameterId(u32);
 
 impl ParameterId {
-    /// How many numbers an area has room for: 2¹².
-    pub const NUMBERS: u16 = 1 << 12;
+    /// How many numbers an area has room for: 2¹⁸.
+    pub const NUMBERS: u32 = 1 << NUMBER_BITS;
 
-    /// The ID of a number of an area in a part, if the number is below 2¹²
-    /// and the part is 0 where the area belongs to none.
+    /// Of how many parts the parameters have IDs: 2¹⁰. Of more parts than these the
+    /// others have none.
+    pub const PARTS: u16 = 1 << (28 - NUMBER_BITS);
+
+    /// The ID of a number of an area in a part, if the number is below 2¹⁸, and the
+    /// part below 2¹⁰, 0 where the area belongs to none.
     #[must_use]
-    pub fn new(area: Area, part: u16, number: u16) -> Option<Self> {
-        (number < Self::NUMBERS && (area.of_a_part() || part == 0))
-            .then(|| Self(u32::from(area.number()) << 28 | u32::from(part) << 12 | u32::from(number)))
+    pub fn new(area: Area, part: u16, number: u32) -> Option<Self> {
+        let is_one = number < Self::NUMBERS && part < Self::PARTS && (area.of_a_part() || part == 0);
+        is_one.then(|| Self::of(area, part, number))
+    }
+
+    /// The ID of what has one.
+    fn of(area: Area, part: u16, number: u32) -> Self {
+        Self(u32::from(area.number()) << 28 | u32::from(part) << NUMBER_BITS | number)
     }
 
     /// The ID that 32 bits are, if they are one.
     #[must_use]
     pub fn from_bits(bits: u32) -> Option<Self> {
         let area = Area::of_number(u8::try_from(bits >> 28).ok()?)?;
-        let part = u16::try_from(bits >> 12 & 0xffff).ok()?;
-        let number = u16::try_from(bits & 0xfff).ok()?;
-        Self::new(area, part, number)
+        let id = Self(bits);
+        Self::new(area, id.part(), id.number())
     }
 
     /// Its 32 bits.
@@ -155,13 +180,13 @@ impl ParameterId {
     /// The index of its part, 0 for the first, and for what belongs to none.
     #[must_use]
     pub fn part(self) -> u16 {
-        u16::try_from(self.0 >> 12 & 0xffff).unwrap_or_default()
+        u16::try_from(self.0 << 4 >> (4 + NUMBER_BITS)).unwrap_or_default()
     }
 
     /// Its number within its area.
     #[must_use]
-    pub fn number(self) -> u16 {
-        u16::try_from(self.0 & 0xfff).unwrap_or_default()
+    pub const fn number(self) -> u32 {
+        self.0 & (Self::NUMBERS - 1)
     }
 }
 
@@ -183,6 +208,9 @@ pub enum Kind {
     Signed(f64),
     /// An integer from the first to the second.
     Integer(u32, u32),
+    /// An integer from 1 to this, or the one after it, which the native state and a host
+    /// know by this name.
+    Numbered(u32, &'static str),
     /// The index of one of these, each the name the native state writes it
     /// by.
     Choice(&'static [&'static str]),
@@ -200,13 +228,17 @@ pub struct PartParameter {
     /// Its area.
     area: Area,
     /// Its number in the area.
-    number: u16,
+    number: u32,
 }
 
 impl PartParameter {
-    /// How many parameters a part has: 151 of the voice, 22 of the function
-    /// data, 50 of the supplement, 10 of its own and 9 of its controllers.
-    pub const COUNT: usize = 242;
+    /// How many parameters a part has where its patches have six operators: 151 of the voice, 22 of the function
+    /// data, 50 of the supplement, 10 of its own, 9 of its controllers and 36 of its graph's edges.
+    pub const OF_SIX: usize = 278;
+
+    /// Of how many operators of a patch, from OP1 on, there are parameters: those after them have no numbers in the
+    /// voice's area.
+    pub const OPERATORS: usize = 8_166;
 
     /// `function.polyphony`, which MIDI's mode messages set (docs/DESIGN.md §7.5), as
     /// others set those below.
@@ -252,7 +284,7 @@ impl PartParameter {
     pub const EXPRESSION: Self = Self::of_controllers(8);
 
     /// The function data's parameter of a number.
-    const fn of_function(number: u16) -> Self {
+    const fn of_function(number: u32) -> Self {
         Self {
             area: Area::Function,
             number,
@@ -260,7 +292,7 @@ impl PartParameter {
     }
 
     /// The parameter of a number of the controllers'.
-    const fn of_controllers(number: u16) -> Self {
+    const fn of_controllers(number: u32) -> Self {
         Self {
             area: Area::Controller,
             number,
@@ -269,51 +301,128 @@ impl PartParameter {
 
     /// The parameter of a number in an area, if the number names one.
     #[must_use]
-    pub fn new(area: Area, number: u16) -> Option<Self> {
+    pub fn new(area: Area, number: u32) -> Option<Self> {
         let names = match area {
             Area::Setting | Area::System => false,
-            Area::Voice => number <= LAST_OF_VOICE || (FIRST_SWITCH..FIRST_SWITCH + 6).contains(&number),
-            Area::Function => usize::from(number) < FUNCTION.len(),
-            Area::Supplement => usize::from(number) < OPERATOR_SUPPLEMENT + SUPPLEMENT.len(),
-            Area::Part => usize::from(number) < PART.len(),
-            Area::Controller => usize::from(number) < CONTROLLER.len(),
+            Area::Voice => {
+                let is_further = || further(number).is_some() && number < ParameterId::NUMBERS;
+                number <= LAST_OF_VOICE || (FIRST_SWITCH..=LAST_SWITCH).contains(&number) || is_further()
+            }
+            Area::Function => number < length(FUNCTION.len()),
+            Area::Supplement => number < length(OPERATOR_SUPPLEMENT + SUPPLEMENT.len()),
+            Area::Part => number < length(PART.len()),
+            Area::Controller => number < length(CONTROLLER.len()),
+            Area::Graph => number < ParameterId::NUMBERS,
         };
         names.then_some(Self { area, number })
     }
 
-    /// Every parameter of a part, in the order of their IDs.
-    pub fn all() -> impl Iterator<Item = Self> {
-        let of = |area, numbers: std::ops::Range<u16>| numbers.map(move |number| Self { area, number });
-        of(Area::Voice, 0..LAST_OF_VOICE + 1)
-            .chain(of(Area::Voice, FIRST_SWITCH..FIRST_SWITCH + 6))
-            .chain(of(Area::Function, 0..length(FUNCTION.len())))
-            .chain(of(Area::Supplement, 0..length(OPERATOR_SUPPLEMENT + SUPPLEMENT.len())))
-            .chain(of(Area::Part, 0..length(PART.len())))
-            .chain(of(Area::Controller, 0..length(CONTROLLER.len())))
+    /// How many parameters a part has where its patches have so many operators, six at the least: 22 more for each after the
+    /// sixth, and one for each ordered pair of them. Of more operators than have numbers in their area the others have none.
+    #[must_use]
+    pub fn count(operators: usize) -> usize {
+        let [further, paired] = Self::counted(operators);
+        Self::OF_SIX + OF_AN_OPERATOR * further + paired * paired - 36
     }
 
-    /// Its place among them all ([`PartParameter::all`]), below [`PartParameter::COUNT`].
+    /// Of how many operators after the sixth there are parameters, and of how many the edges have any.
+    fn counted(operators: usize) -> [usize; 2] {
+        let paired = operators.clamp(6, place(PAIRED));
+        [operators.clamp(6, Self::OPERATORS) - 6, paired]
+    }
+
+    /// The numbers of a part's parameters that follow one another in an area, in the order of their IDs, where its patches
+    /// have so many operators.
+    fn runs(operators: usize) -> impl Iterator<Item = (Area, Range<u32>)> {
+        let [further, paired] = Self::counted(operators).map(length);
+        let further = (0..further).map(|own| FURTHER + STRIDE * own);
+        let pairs = (0..paired).map(move |from| (Area::Graph, PAIRED * from..PAIRED * from + paired));
+        let voice = [0..LAST_OF_VOICE + 1, FIRST_SWITCH..LAST_SWITCH + 1].into_iter();
+        let voice = voice.chain(further.map(|first| first..first + length(OF_AN_OPERATOR)));
+        let others = [
+            (Area::Function, 0..length(FUNCTION.len())),
+            (Area::Supplement, 0..length(OPERATOR_SUPPLEMENT + SUPPLEMENT.len())),
+            (Area::Part, 0..length(PART.len())),
+            (Area::Controller, 0..length(CONTROLLER.len())),
+        ];
+        voice.map(|numbers| (Area::Voice, numbers)).chain(others).chain(pairs)
+    }
+
+    /// Every parameter of a part whose patches have so many operators, in the order of their IDs.
+    pub fn all(operators: usize) -> impl Iterator<Item = Self> {
+        let of = |(area, numbers): (Area, Range<u32>)| numbers.map(move |number| Self { area, number });
+        Self::runs(operators).flat_map(of)
+    }
+
+    /// The one at a place among them all ([`PartParameter::index`]), found without those before it.
     #[must_use]
-    pub fn index(self) -> usize {
-        let number = usize::from(self.number);
-        let voice = usize::from(LAST_OF_VOICE) + 1;
-        let function = voice + 6;
+    pub fn at(mut place: usize, operators: usize) -> Option<Self> {
+        Self::runs(operators).find_map(|(area, mut numbers)| {
+            let count = numbers.len();
+            let number = numbers.nth(place);
+            place = place.saturating_sub(count);
+            Some(Self { area, number: number? })
+        })
+    }
+
+    /// Its place among them all ([`PartParameter::all`]), below [`PartParameter::count`]; none where patches of so many
+    /// operators do not have it.
+    #[must_use]
+    pub fn index(self, operators: usize) -> Option<usize> {
+        let number = place(self.number);
+        let [further_ones, paired] = Self::counted(operators);
+        let voice = place(LAST_OF_VOICE) + 1;
+        let function = voice + 6 + OF_AN_OPERATOR * further_ones;
         let supplement = function + FUNCTION.len();
         let part = supplement + OPERATOR_SUPPLEMENT + SUPPLEMENT.len();
-        match self.area {
-            Area::Voice if self.number >= FIRST_SWITCH => voice + number - usize::from(FIRST_SWITCH),
-            Area::Voice | Area::Setting | Area::System => number,
+        Some(match self.area {
+            Area::Voice => match further(self.number) {
+                Some((own, field)) if own < further_ones => voice + 6 + OF_AN_OPERATOR * own + usize::from(field),
+                Some(_) => return None,
+                None if self.number >= FIRST_SWITCH => voice + number - place(FIRST_SWITCH),
+                None => number,
+            },
+            Area::Setting | Area::System => number,
             Area::Function => function + number,
             Area::Supplement => supplement + number,
             Area::Part => part + number,
             Area::Controller => part + PART.len() + number,
-        }
+            Area::Graph => {
+                let [from, to] = [self.number / PAIRED, self.number % PAIRED].map(place);
+                if from.max(to) >= paired {
+                    return None;
+                }
+                part + PART.len() + CONTROLLER.len() + paired * from + to
+            }
+        })
     }
 
     /// The parameter of a name, if one has it.
     #[must_use]
     pub fn of_name(name: &str) -> Option<Self> {
-        Self::all().find(|parameter| parameter.name() == name)
+        static NAMED: LazyLock<HashMap<String, PartParameter>> =
+            LazyLock::new(|| PartParameter::all(6).map(|each| (each.name(), each)).collect());
+        NAMED.get(name).copied().or_else(|| Self::of_others(name))
+    }
+
+    /// The same of an operator after the sixth, or of an edge to or from one.
+    fn of_others(name: &str) -> Option<Self> {
+        // As it is written by its name: without a sign or a 0 before it.
+        let index = |digits: &str| {
+            let number: usize = digits
+                .parse()
+                .ok()
+                .filter(|number: &usize| number.to_string() == digits)?;
+            number.checked_sub(1)
+        };
+        if let Some(own) = name.strip_prefix("voice.op") {
+            let (number, field) = own.split_once('.')?;
+            let fields = OPERATOR.iter().map(|(name, _)| *name).chain([SWITCH]);
+            let (_, field) = fields.zip(0..).find(|(name, _)| *name == field)?;
+            return Self::of_an_operator(index(number)?, field);
+        }
+        let (from, to) = name.strip_prefix("graph.op")?.split_once(".to.op")?;
+        Self::of_edge(index(from)?, index(to)?)
     }
 
     /// Its area.
@@ -324,28 +433,73 @@ impl PartParameter {
 
     /// Its number in its area.
     #[must_use]
-    pub const fn number(self) -> u16 {
+    pub const fn number(self) -> u32 {
         self.number
     }
 
-    /// Its ID in the part of an index.
+    /// The index of the operator whose it is among the voice's, 0 for OP1, and its number among
+    /// those of an operator, 0 to 20 (docs/STATE-FORMAT.md §5.1), or 21 for its switch; none where it is no operator's.
+    #[must_use]
+    pub fn of_operator(self) -> Option<(usize, u8)> {
+        let own = |number| match number {
+            0..126 => {
+                let number = u8::try_from(number).ok()?;
+                Some((usize::from(5 - number / 21), number % 21))
+            }
+            FIRST_SWITCH..=LAST_SWITCH => Some((place(number - FIRST_SWITCH), SWITCHED)),
+            _ => further(number).map(|(own, field)| (6 + own, field)),
+        };
+        (self.area == Area::Voice).then(|| own(self.number)).flatten()
+    }
+
+    /// The parameter of an operator of an index, 0 for OP1, and of a number among those of an operator
+    /// ([`PartParameter::of_operator`]), if there is one.
+    #[must_use]
+    pub fn of_an_operator(index: usize, field: u8) -> Option<Self> {
+        let own = u32::try_from(index).ok()?;
+        let number = match (own.checked_sub(6), u32::from(field)) {
+            _ if field > SWITCHED => return None,
+            (Some(own), field) => own.checked_mul(STRIDE)?.checked_add(FURTHER + field)?,
+            (None, field) if field < u32::from(SWITCHED) => 21 * (5 - own) + field,
+            (None, _) => FIRST_SWITCH + own,
+        };
+        Self::new(Area::Voice, number)
+    }
+
+    /// The factor of the edge from one operator to another, by their indices, if both have such ones.
+    #[must_use]
+    pub fn of_edge(from: usize, to: usize) -> Option<Self> {
+        let [from, to] = [from, to].map(|operator| u32::try_from(operator).ok().filter(|operator| *operator < PAIRED));
+        Self::new(Area::Graph, PAIRED * from? + to?)
+    }
+
+    /// The indices of the operators between which the edge lies whose factor it is, from the one to
+    /// the other; none where it is no edge's.
+    #[must_use]
+    pub fn edge(self) -> Option<(usize, usize)> {
+        (self.area == Area::Graph).then(|| (place(self.number / PAIRED), place(self.number % PAIRED)))
+    }
+
+    /// Its ID in the part of an index, and in the last part that has any
+    /// ([`ParameterId::PARTS`]) where that one has none.
     #[must_use]
     pub fn id(self, part: u16) -> ParameterId {
-        ParameterId(u32::from(self.area.number()) << 28 | u32::from(part) << 12 | u32::from(self.number))
+        ParameterId::of(self.area, part.min(ParameterId::PARTS - 1), self.number)
     }
 
     /// Its name, which never changes.
     #[must_use]
     pub fn name(self) -> String {
-        let n = usize::from(self.number);
+        let n = place(self.number);
         match self.area {
-            Area::Voice => voice_name(self.number),
+            Area::Voice => voice_name(self),
             Area::Function => format!("function.{}", FUNCTION[n].name),
             Area::Supplement if n < OPERATOR_SUPPLEMENT => {
                 format!("supplement.op{}.{}", n / 2 + 1, OPERATOR_SUPPLEMENT_NAMES[n % 2])
             }
             Area::Supplement => format!("supplement.{}", SUPPLEMENT[n - OPERATOR_SUPPLEMENT].name),
             Area::Controller => format!("controller.{}", CONTROLLER[n].name),
+            Area::Graph => format!("graph.op{}.to.op{}", self.number / PAIRED + 1, self.number % PAIRED + 1),
             // Only `new` and `all` make one, never of an area that belongs to none.
             Area::Part | Area::Setting | Area::System => format!("part.{}", PART[n].name),
         }
@@ -354,13 +508,14 @@ impl PartParameter {
     /// What values it takes.
     #[must_use]
     pub fn kind(self) -> Kind {
-        let n = usize::from(self.number);
+        let n = place(self.number);
         match self.area {
-            Area::Voice => voice_kind(self.number),
+            Area::Voice => voice_kind(self),
             Area::Function => FUNCTION[n].kind,
             Area::Supplement if n < OPERATOR_SUPPLEMENT => OPERATOR_SUPPLEMENT_KINDS[n % 2],
             Area::Supplement => SUPPLEMENT[n - OPERATOR_SUPPLEMENT].kind,
             Area::Controller => CONTROLLER[n].kind,
+            Area::Graph => Kind::Signed(1.0),
             Area::Part | Area::Setting | Area::System => PART[n].kind,
         }
     }
@@ -377,9 +532,12 @@ impl Part {
     /// are its patch's only where the patch has one.
     #[must_use]
     pub fn value(&self, parameter: PartParameter) -> Option<f64> {
-        let n = usize::from(parameter.number);
+        let n = place(parameter.number);
         match parameter.area {
-            Area::Voice => Some(voice_value(&self.patch.voice, parameter.number)),
+            Area::Voice => Some(match parameter.of_operator() {
+                Some((own, field)) => self.patch.operator(own).value_of(field),
+                None => voice_value(&self.patch, parameter.number),
+            }),
             Area::Function => Some((FUNCTION[n].get)(&self.function)),
             Area::Supplement => self
                 .patch
@@ -387,6 +545,7 @@ impl Part {
                 .as_ref()
                 .map(|supplement| supplement_value(supplement, n)),
             Area::Controller => Some((CONTROLLER[n].get)(self)),
+            Area::Graph => parameter.edge().map(|(from, to)| self.patch.factors.get(from, to)),
             Area::Part | Area::Setting | Area::System => Some((PART[n].get)(self)),
         }
     }
@@ -394,11 +553,17 @@ impl Part {
     /// Sets a parameter to a value, if the part has the parameter and the
     /// value is one it takes, and says whether it did. A value out of the
     /// parameter's [`Kind`], and a supplement's parameter where the patch has
-    /// no supplement, leave the part as it was.
+    /// no supplement, or one of an operator for which the patch has no room ([`Patch::confine`]), leave the part as it was.
     pub fn set_value(&mut self, parameter: PartParameter, value: f64) -> bool {
-        let n = usize::from(parameter.number);
+        let n = place(parameter.number);
         match parameter.area {
-            Area::Voice => set_voice_value(&mut self.patch.voice, parameter.number, value),
+            Area::Voice => match parameter.of_operator() {
+                Some((own, field)) => {
+                    let own = self.patch.operator_mut(own);
+                    own.is_some_and(|own| own.set_value_of(field, value))
+                }
+                None => set_voice_value(&mut self.patch, parameter.number, value),
+            },
             Area::Function => (FUNCTION[n].set)(&mut self.function, value),
             Area::Supplement => self
                 .patch
@@ -406,6 +571,7 @@ impl Part {
                 .as_mut()
                 .is_some_and(|supplement| set_supplement_value(supplement, n, value)),
             Area::Controller => (CONTROLLER[n].set)(self, value),
+            Area::Graph => parameter.edge().is_some_and(|edge| self.patch.factors.set(edge, value)),
             Area::Part | Area::Setting | Area::System => (PART[n].set)(self, value),
         }
     }
@@ -427,7 +593,7 @@ impl SystemParameter {
 
     /// Every parameter of the system set-up, in the order of their IDs.
     pub fn all() -> impl Iterator<Item = Self> {
-        (0..length(SYSTEM.len())).map(Self)
+        (0..).take(SYSTEM.len()).map(Self)
     }
 
     /// The parameter of a name, if one has it.
@@ -445,7 +611,7 @@ impl SystemParameter {
     /// Its ID.
     #[must_use]
     pub fn id(self) -> ParameterId {
-        ParameterId(u32::from(Area::System.number()) << 28 | u32::from(self.0))
+        ParameterId::of(Area::System, 0, u32::from(self.0))
     }
 
     /// Its name, which never changes.
@@ -482,13 +648,39 @@ impl System {
 }
 
 /// The highest of the voice's numbers that are the DX7's, the transpose's.
-const LAST_OF_VOICE: u16 = 144;
+const LAST_OF_VOICE: u32 = 144;
 
-/// The number of OP1's switch; OP2's to OP6's follow it.
-const FIRST_SWITCH: u16 = 155;
+/// The number of OP1's switch and of OP6's; the others' lie between them.
+const FIRST_SWITCH: u32 = 155;
+const LAST_SWITCH: u32 = FIRST_SWITCH + 5;
 
-/// The DX7's number of the algorithm, whose value here is its number.
-const ALGORITHM: u16 = 134;
+/// The first number of the operators after the sixth, and by how much the first numbers of two that follow one
+/// another differ.
+const FURTHER: u32 = 1024;
+const STRIDE: u32 = 32;
+
+/// How many parameters an operator has, and the number of its switch among them, the last, which follows those of
+/// [`OPERATOR`]; and that one's name, after `voice.opN.`.
+const OF_AN_OPERATOR: usize = 22;
+pub(crate) const SWITCHED: u8 = 21;
+const SWITCH: &str = "on";
+
+/// By how much the numbers of a graph's edges differ whose first operators follow one another: of so
+/// many operators at the most they have any.
+const PAIRED: u32 = 512;
+
+/// Which operator after the sixth has a number of the voice's, 0 for OP7, and which of its own that is; none where it is
+/// none of theirs.
+fn further(number: u32) -> Option<(usize, u8)> {
+    let own = number.checked_sub(FURTHER)?;
+    let field = u8::try_from(own % STRIDE).ok().filter(|field| *field <= SWITCHED)?;
+    Some((place(own / STRIDE), field))
+}
+
+/// The DX7's number of the algorithm, whose value here is its number, and how many there are: the
+/// value after them has the patch play the graph that a user has drawn.
+const ALGORITHM: u32 = 134;
+const ALGORITHMS: u32 = 32;
 
 /// The names of the curves of keyboard level scaling, by their steps.
 const CURVES: &[&str] = &["-lin", "-exp", "+exp", "+lin"];
@@ -536,7 +728,7 @@ const VOICE: [(&str, Kind); 19] = [
     ("pitch_eg.level.2", Kind::Number(99.0)),
     ("pitch_eg.level.3", Kind::Number(99.0)),
     ("pitch_eg.level.4", Kind::Number(99.0)),
-    ("algorithm", Kind::Integer(1, 32)),
+    ("algorithm", Kind::Numbered(ALGORITHMS, "user")),
     ("feedback", Kind::Number(7.0)),
     ("oscillator_sync", Kind::Switch),
     ("lfo.speed", Kind::Number(99.0)),
@@ -549,53 +741,56 @@ const VOICE: [(&str, Kind); 19] = [
     ("transpose", Kind::Number(48.0)),
 ];
 
-/// The name of a voice's parameter of a number that names one.
-fn voice_name(number: u16) -> String {
-    let n = usize::from(number);
-    match number {
-        0..=125 => format!("voice.op{}.{}", 6 - n / 21, OPERATOR[n % 21].0),
-        126..=LAST_OF_VOICE => format!("voice.{}", VOICE[n - 126].0),
-        _ => format!("voice.op{}.on", number - FIRST_SWITCH + 1),
+/// The name of a voice's parameter that names one.
+fn voice_name(parameter: PartParameter) -> String {
+    match parameter.of_operator() {
+        Some((own, field)) => {
+            let field = OPERATOR.get(usize::from(field)).map_or(SWITCH, |(name, _)| *name);
+            format!("voice.op{}.{field}", own + 1)
+        }
+        None => format!("voice.{}", VOICE[place(parameter.number) - 126].0),
     }
 }
 
-/// The kind of a voice's parameter of a number that names one.
-fn voice_kind(number: u16) -> Kind {
-    let n = usize::from(number);
-    match number {
-        0..=125 => OPERATOR[n % 21].1,
-        126..=LAST_OF_VOICE => VOICE[n - 126].1,
-        _ => Kind::Switch,
+/// The kind of a voice's parameter that names one.
+fn voice_kind(parameter: PartParameter) -> Kind {
+    match parameter.of_operator() {
+        Some((_, field)) => OPERATOR.get(usize::from(field)).map_or(Kind::Switch, |(_, kind)| *kind),
+        None => VOICE[place(parameter.number) - 126].1,
     }
 }
 
 /// The voice's parameter that the DX7 numbers so.
-fn dx7_parameter(number: u16) -> Option<Parameter> {
+fn dx7_parameter(number: u32) -> Option<Parameter> {
     u8::try_from(number).ok().and_then(Parameter::new)
 }
 
-/// The value of a voice's parameter of a number that names one.
-fn voice_value(voice: &Voice, number: u16) -> f64 {
+/// The value of a patch's parameter of a number that names one of its voice's, but for its operators'.
+fn voice_value(patch: &Patch, number: u32) -> f64 {
+    let voice = &patch.voice;
     match number {
+        ALGORITHM if patch.user_graph.is_played() => f64::from(ALGORITHMS + 1),
         ALGORITHM => f64::from(voice.algorithm.number()),
-        0..=LAST_OF_VOICE => dx7_parameter(number).map_or(0.0, |parameter| voice.value(parameter)),
-        _ => f64::from(voice.operators[usize::from(number - FIRST_SWITCH)].on),
+        _ => dx7_parameter(number).map_or(0.0, |parameter| voice.value(parameter)),
     }
 }
 
-/// Sets a voice's parameter of a number that names one, as
+/// Sets a patch's parameter of a number that names one of its voice's, but for its operators', as
 /// [`Part::set_value`] does.
-fn set_voice_value(voice: &mut Voice, number: u16, value: f64) -> bool {
+fn set_voice_value(patch: &mut Patch, number: u32, value: f64) -> bool {
+    let voice = &mut patch.voice;
     match number {
-        ALGORITHM => integer_of(value, 1, 32)
-            .and_then(|number| u8::try_from(number).ok())
-            .and_then(Algorithm::new)
-            .map(|algorithm| voice.algorithm = algorithm)
-            .is_some(),
-        0..=LAST_OF_VOICE => dx7_parameter(number).is_some_and(|parameter| voice.set_value(parameter, value)),
-        _ => voice::switch_of(value)
-            .map(|on| voice.operators[usize::from(number - FIRST_SWITCH)].on = on)
-            .is_some(),
+        ALGORITHM => match integer_of(value, 1, ALGORITHMS + 1).and_then(|number| u8::try_from(number).ok()) {
+            Some(number) => {
+                match Algorithm::new(number) {
+                    Some(algorithm) => patch.play(algorithm),
+                    None => patch.play_user_graph(),
+                }
+                true
+            }
+            None => false,
+        },
+        _ => dx7_parameter(number).is_some_and(|parameter| voice.set_value(parameter, value)),
     }
 }
 
@@ -945,6 +1140,11 @@ const fn length_u8(length: usize) -> u8 {
 }
 
 /// A table's length as the end of a range of numbers.
-fn length(length: usize) -> u16 {
-    u16::try_from(length).unwrap_or(u16::MAX)
+fn length(length: usize) -> u32 {
+    u32::try_from(length).unwrap_or(u32::MAX)
+}
+
+/// A number as a place in a table.
+fn place(number: u32) -> usize {
+    usize::try_from(number).unwrap_or(usize::MAX)
 }

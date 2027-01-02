@@ -20,11 +20,12 @@ use std::fmt::Write as _;
 
 use declared::{C, pointer_to};
 use keptone_auv2::abi::{self, action, error, flag, preset, property, scope, select, unit};
-use keptone_sys::foundation::CfString;
+use keptone_sys::foundation::{CfString, CfUrl};
 
 declared::named! {
     abi::ComponentInstanceRecord => "struct ComponentInstanceRecord",
     CfString => "struct __CFString",
+    CfUrl => "struct __CFURL",
 }
 
 declared::functions! {
@@ -97,6 +98,9 @@ structures! { program;
     }
     AudioUnitParameterNameInfo => "AudioUnitParameterNameInfo" {
         id = "inID", desired_length = "inDesiredLength", name = "outName",
+    }
+    AudioUnitCocoaViewInfo => "AudioUnitCocoaViewInfo" {
+        bundle = "mCocoaAUViewBundleLocation", class = "mCocoaAUViewClass",
     }
     AudioUnitParameterStringFromValue => "AudioUnitParameterStringFromValue" {
         parameter = "inParamID", value = "inValue", string = "outString",
@@ -352,6 +356,14 @@ fn numbers() -> Vec<(&'static str, i64)> {
             "kAudioUnitEvent_ParameterValueChange",
             abi::PARAMETER_VALUE_CHANGE.into(),
         ),
+        (
+            "kAudioUnitEvent_BeginParameterChangeGesture",
+            abi::BEGIN_PARAMETER_CHANGE_GESTURE.into(),
+        ),
+        (
+            "kAudioUnitEvent_EndParameterChangeGesture",
+            abi::END_PARAMETER_CHANGE_GESTURE.into(),
+        ),
         ("kAUParameterListener_AnyParameter", abi::ANY_PARAMETER.into()),
     ]
 }
@@ -360,6 +372,7 @@ fn numbers() -> Vec<(&'static str, i64)> {
 fn properties() -> Vec<(&'static str, i64)> {
     vec![
         ("kAudioUnitProperty_ClassInfo", property::CLASS_INFO.into()),
+        ("kAudioUnitProperty_CocoaUI", property::COCOA_UI.into()),
         ("kAudioUnitProperty_SampleRate", property::SAMPLE_RATE.into()),
         ("kAudioUnitProperty_ParameterList", property::PARAMETER_LIST.into()),
         ("kAudioUnitProperty_ParameterInfo", property::PARAMETER_INFO.into()),

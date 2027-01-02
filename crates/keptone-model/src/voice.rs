@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -274,6 +274,9 @@ impl Wave {
 pub struct Algorithm(u8);
 
 impl Algorithm {
+    /// The first of them, VOICE INIT's.
+    pub const FIRST: Self = Self(1);
+
     /// The algorithm of a number, if the number is 1 to 32.
     #[must_use]
     pub fn new(number: u8) -> Option<Self> {
@@ -393,7 +396,7 @@ impl Envelope {
     };
 }
 
-/// One of a voice's six operators.
+/// An operator: one of a voice's six, or of those that a patch has after them (docs/MATH.md §8.4).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Operator {
     /// Its envelope (MATH §4).
@@ -432,6 +435,18 @@ pub struct Operator {
 }
 
 impl Operator {
+    /// As the DX7's VOICE INIT has its second to sixth ([`Voice::init`]), and as every one after the sixth starts: at the
+    /// key's pitch, its envelope up at once and down at once, and at output level 0, by which nobody hears it.
+    pub const INITIAL: Self = Self {
+        envelope: Envelope {
+            rates: [Value(99.0); 4],
+            levels: [Value(99.0), Value(99.0), Value(99.0), Value::ZERO],
+        },
+        coarse: Value(1.0),
+        detune: Value(7.0),
+        ..Self::ZERO
+    };
+
     /// Every step 0, and the operator on.
     const ZERO: Self = Self {
         envelope: Envelope::ZERO,
@@ -450,6 +465,25 @@ impl Operator {
         detune: Value::ZERO,
         on: true,
     };
+
+    /// The value of its parameter of a number among its own, as [`Voice::value`] gives it: 0 to 20 as the single-voice
+    /// dump has them, and from there on its switch's.
+    pub(crate) fn value_of(&self, number: u8) -> f64 {
+        if number <= OperatorField::LAST {
+            self.value(OperatorField::of(number))
+        } else {
+            f64::from(self.on)
+        }
+    }
+
+    /// Sets that one to a value, as [`Voice::set_value`] does.
+    pub(crate) fn set_value_of(&mut self, number: u8, value: f64) -> bool {
+        if number <= OperatorField::LAST {
+            self.set_value(OperatorField::of(number), value)
+        } else {
+            switch_of(value).map(|on| self.on = on).is_some()
+        }
+    }
 
     /// The value of one of its parameters, as [`Voice::value`] gives it.
     fn value(&self, field: OperatorField) -> f64 {
@@ -619,16 +653,7 @@ impl Voice {
     #[must_use]
     pub fn init() -> Self {
         let full = Value::saturating(99);
-        let operator = Operator {
-            envelope: Envelope {
-                rates: [full; 4],
-                levels: [full, full, full, Value::ZERO],
-            },
-            coarse: Value::saturating(1),
-            detune: Value::saturating(7),
-            ..Operator::ZERO
-        };
-        let mut operators = [operator; 6];
+        let mut operators = [Operator::INITIAL; 6];
         operators[0].output_level = full;
         Self {
             operators,
@@ -816,6 +841,9 @@ pub(crate) fn switch_of(value: f64) -> Option<bool> {
 pub struct Parameter(u8);
 
 impl Parameter {
+    /// The algorithm.
+    pub(crate) const ALGORITHM: Self = Self(134);
+
     /// The number of parameters: 156.
     pub const COUNT: u8 = 156;
 
@@ -1022,6 +1050,9 @@ enum OperatorField {
 }
 
 impl OperatorField {
+    /// The last one's offset.
+    const LAST: u8 = 20;
+
     /// The field of an operator's parameter of this offset, 0 to 20, in the
     /// order of the single-voice dump.
     fn of(offset: u8) -> Self {

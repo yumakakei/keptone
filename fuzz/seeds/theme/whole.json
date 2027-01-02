@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "name": "whole",
+  "title": "All of It",
+  "variant": "dark",
+  "colors": {
+    "ground": "#63D18C",
+    "panel": "#035EEA",
+    "panel_raised": "#04353A",
+    "field": "#20A0AA",
+    "canvas": "#859635",
+    "rule": "#EA0F2B",
+    "text": "#B265A3",
+    "text_secondary": "#E89509",
+    "accent": "#451B53",
+    "accent_ink": "#B7C168B9",
+    "edge": "#1C59A338",
+    "bus": "#6B28DF8A",
+    "node_carrier_fill": "#F7EB3F0D",
+    "node_modulator_fill": "#AC78D346",
+    "node_carrier_border": "#6837CBA3",
+    "node_modulator_border": "#C5DB9C56",
+    "row_selected": "#FA7DB384",
+    "plot_fill": "#5E709FE3",
+    "operators": [
+      "#983276",
+      "#E45CEC",
+      "#C0F785",
+      "#1A3926",
+      "#159F8F",
+      "#1D9B26"
+    ]
+  },
+  "geometry": {
+    "radius": 58.75,
+    "node_radius": 16.5,
+    "stroke": 60.75,
+    "stroke_strong": 38.5
+  },
+  "type": {
+    "ui": "Space Grotesk",
+    "numerals": "DM Mono"
+  },
+  "style": {
+    "labels": "as-written",
+    "canvas": "dots",
+    "numbers": "full",
+    "meters": "dot"
+  }
+}

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -15,14 +15,17 @@
 # it is up to date.
 #
 # A target is one of the parsers of keptone-model, one of the decoders of
-# keptone-host, or the plugin of keptone-auv2, of keptone-clap or of keptone-vst3
-# as a host calls it, given what libFuzzer makes up, and held to the property of
-# it that its crate's mutation tests check (tests/properties/ of each). The lints
-# are the workspace's.
+# keptone-host, one of the readers of keptone-ui for a user's files, that of
+# keptone-platform for the session's bus, the editor as a user, a window and a host
+# act on it, or the plugin of keptone-auv2, of
+# keptone-clap or of keptone-vst3 as a host calls it, given what libFuzzer makes
+# up, and held to the property of it that its crate's mutation tests check
+# (tests/properties/ of each, and tests/files/ and tests/said/ of keptone-ui). The
+# lints are the workspace's.
 
 [package]
 name = "keptone-fuzz"
-description = "The fuzz targets of Keptone's parsers, for cargo-fuzz and libFuzzer"
+description = "The fuzz targets of Keptone, for cargo-fuzz and libFuzzer"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
@@ -40,14 +43,32 @@ keptone-auv2 = { path = "../../crates/keptone-auv2" }
 keptone-clap = { path = "../../crates/keptone-clap" }
 keptone-engine = { path = "../../crates/keptone-engine" }
 keptone-host = { path = "../../crates/keptone-host" }
+keptone-math = { path = "../../crates/keptone-math" }
 keptone-model = { path = "../../crates/keptone-model" }
+keptone-platform = { path = "../../crates/keptone-platform" }
+keptone-render = { path = "../../crates/keptone-render" }
 keptone-sys = { path = "../../crates/keptone-sys" }
+keptone-ui = { path = "../../crates/keptone-ui" }
 keptone-vst3 = { path = "../../crates/keptone-vst3" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
 name = "auv2"
 path = "fuzz_targets/auv2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bus"
+path = "fuzz_targets/bus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "editor"
+path = "fuzz_targets/editor.rs"
 test = false
 doc = false
 bench = false
@@ -88,6 +109,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "settings"
+path = "fuzz_targets/settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "state"
 path = "fuzz_targets/state.rs"
 test = false
@@ -97,6 +125,13 @@ bench = false
 [[bin]]
 name = "syx"
 path = "fuzz_targets/syx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "theme"
+path = "fuzz_targets/theme.rs"
 test = false
 doc = false
 bench = false

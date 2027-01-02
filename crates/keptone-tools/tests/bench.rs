@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -96,7 +96,7 @@ fn every_note_sounds_and_takes_some_time() {
     assert!(load.heaviest > load.mean && load.mean > 0.0, "{load:?}");
     assert!(matches!(measure(&["--dump", "2"]), Err(Error::NoVoice(2))));
     assert!(matches!(
-        measure(&["--set", "graph.operators=7"]),
+        measure(&["--set", "tuning.source=mts-esp"]),
         Err(Error::Refused(_))
     ));
 }

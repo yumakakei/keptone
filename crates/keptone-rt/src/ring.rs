@@ -101,10 +101,16 @@ impl<T> Sender<T> {
 }
 
 impl<T> Receiver<T> {
+    /// Whether there is no value that it has not taken.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.taken == self.shared.sent.load(Ordering::Acquire)
+    }
+
     /// Takes the value that was sent first of those that it has not taken, none where there is
     /// none. It allocates, frees and waits for nothing.
     pub fn receive(&mut self) -> Option<T> {
-        if self.taken == self.shared.sent.load(Ordering::Acquire) {
+        if self.is_empty() {
             return None;
         }
         let value = self.shared.slot(self.taken).and_then(open)?.take();

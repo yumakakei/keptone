@@ -19,9 +19,9 @@ mod simulator;
 
 use std::process::Command;
 
-use drawn::{Random, compared, configured, dumps};
+use drawn::{OPERATORS, Random, any_parameter, compared, configured, dumps};
 use keptone_clap::abi;
-use keptone_host::parameters::Parameter;
+use keptone_host::parameters::{Extent, Parameter};
 use keptone_model::settings::{self, Value};
 use keptone_model::state;
 use properties::assert_sound;
@@ -56,7 +56,6 @@ fn drawn(random: &mut Random, time: u32, dumps: &[Vec<u8>]) -> Event {
         random.pick(&[0, 0, 0, 1, 2, -1, 15, 16]),
         random.pick(&[36, 48, 60, 64, 67, 72, -1, 127, 128]),
     ];
-    let parameter = || Parameter::at(0, 2).expect("a parameter");
     match random.below(28) {
         24.. => Event::packet(time, packet(random)),
         0..=5 => Event::note(abi::EVENT_NOTE_ON, time, id, place, random.number(0.0, 1.0)),
@@ -67,9 +66,7 @@ fn drawn(random: &mut Random, time: u32, dumps: &[Vec<u8>]) -> Event {
             Event::expression(time, expression, id, random.number(0.0, 2.0))
         }
         13..=16 => {
-            let count = u32::try_from(Parameter::count(2)).expect("a few hundred");
-            let at = usize::try_from(random.below(count)).expect("a place");
-            let parameter = Parameter::at(at, 2).unwrap_or_else(parameter);
+            let parameter = any_parameter(random);
             let (least, most) = parameter.range();
             let id = match random.below(12) {
                 0 => random.below(u32::MAX),
@@ -215,15 +212,16 @@ fn sensible(event: &Event) -> bool {
             amount: given,
             ..
         }) => {
-            let named = (0..Parameter::count(2))
-                .filter_map(|at| Parameter::at(at, 2))
+            let extent = Extent::new(2, OPERATORS.into());
+            let named = (0..Parameter::count(extent))
+                .filter_map(|at| Parameter::at(at, extent))
                 .find(|parameter| parameter.id().bits() == *param_id);
             let Some((least, most)) = named.map(Parameter::range) else {
                 return false;
             };
             (*given, if least < least - most { least } else { least - most }, most)
         }
-        Event::Midi(_) | Event::Packet(_) | Event::Sysex(..) | Event::Other(_) => (0.0, 0.0, 0.0),
+        Event::Gesture(_) | Event::Midi(_) | Event::Packet(_) | Event::Sysex(..) | Event::Other(_) => (0.0, 0.0, 0.0),
     };
     (least..=most).contains(&value)
 }

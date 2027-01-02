@@ -11,7 +11,8 @@
 use core::ffi::{CStr, c_char, c_void};
 
 use crate::abi::{self, FUnknown, FUnknownVtbl, IPluginFactory3, IPluginFactory3Vtbl, Tresult, Tuid};
-use crate::instance::{Face, Instance};
+use crate::instance::Instance;
+use crate::object::Face;
 use crate::text::{ascii, units};
 
 #[cfg(not(any(windows, target_os = "macos")))]

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -18,18 +18,20 @@
 )]
 
 use core::cell::{Cell, RefCell};
-use core::ffi::{c_char, c_void};
+use core::ffi::{CStr, c_char, c_void};
 use core::hint::black_box;
 use core::mem::MaybeUninit;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use keptone_vst3::abi::{
     self, Char16, FUnknown, FUnknownVtbl, IAudioProcessorVtbl, IBStream, IBStreamVtbl, IComponentHandler,
-    IComponentHandler2, IComponentHandler2Vtbl, IComponentHandlerVtbl, IComponentVtbl, IEditControllerVtbl, IEventList,
-    IEventListVtbl, IParamValueQueue, IParamValueQueueVtbl, IParameterChanges, IParameterChangesVtbl, IUnitHandler,
-    IUnitHandlerVtbl, IUnitInfoVtbl, Interface, Tresult, Tuid,
+    IComponentHandler2, IComponentHandler2Vtbl, IComponentHandler3, IComponentHandler3Vtbl, IComponentHandlerVtbl,
+    IComponentVtbl, IContextMenu, IContextMenuVtbl, IEditControllerVtbl, IEventList, IEventListVtbl, IParamValueQueue,
+    IParamValueQueueVtbl, IParameterChanges, IParameterChangesVtbl, IPlugFrame, IPlugView,
+    IPlugViewContentScaleSupportVtbl, IPlugViewVtbl, IUnitHandler, IUnitHandlerVtbl, IUnitInfoVtbl, Interface, Tresult,
+    Tuid, ViewRect,
 };
 use keptone_vst3::{CLASS, factory};
 
@@ -474,6 +476,21 @@ pub struct Seen {
     pub dirty: AtomicU32,
     /// The lists of programs with other names.
     pub lists: Mutex<Vec<(i32, i32)>>,
+    /// What a user has done to parameters.
+    pub edits: Mutex<Vec<Edit>>,
+    /// The menus that it has shown, each by its view, its parameter and its place, and how many there are that somebody holds.
+    pub menus: Mutex<Vec<(usize, u32, [i32; 2])>>,
+    pub held_menus: AtomicU32,
+    /// Whether it takes the view out of its window while it shows one.
+    pub removes: AtomicBool,
+}
+
+/// What a plugin tells its host of a user's movement of a parameter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Edit {
+    Begin(u32),
+    Perform(u32, f64),
+    End(u32),
 }
 
 impl Seen {
@@ -493,15 +510,17 @@ impl Seen {
 pub struct Handler {
     first: IComponentHandler,
     second: IComponentHandler2,
+    third: IComponentHandler3,
     units: IUnitHandler,
     holders: AtomicU32,
     pub seen: Seen,
-    /// Whether it has the two others beside the first.
+    /// Whether it has the others beside the first.
     whole: bool,
 }
 
 /// How many bytes the interfaces lie behind it.
 const SECOND: usize = core::mem::offset_of!(Handler, second);
+const THIRD: usize = core::mem::offset_of!(Handler, third);
 const UNITS: usize = core::mem::offset_of!(Handler, units);
 
 const fn counted<const FACE: usize>() -> FUnknownVtbl {
@@ -514,9 +533,9 @@ const fn counted<const FACE: usize>() -> FUnknownVtbl {
 
 static FIRST_TABLE: IComponentHandlerVtbl = IComponentHandlerVtbl {
     unknown: counted::<0>(),
-    begin_edit: None,
-    perform_edit: None,
-    end_edit: None,
+    begin_edit: Some(begin_edit),
+    perform_edit: Some(perform_edit),
+    end_edit: Some(end_edit),
     restart_component: Some(restart),
 };
 
@@ -527,6 +546,88 @@ static SECOND_TABLE: IComponentHandler2Vtbl = IComponentHandler2Vtbl {
     start_group_edit: None,
     finish_group_edit: None,
 };
+
+static THIRD_TABLE: IComponentHandler3Vtbl = IComponentHandler3Vtbl {
+    unknown: counted::<THIRD>(),
+    create_context_menu: Some(create_menu),
+};
+
+/// A menu of the host's, until nobody holds it.
+#[repr(C)]
+struct Menu {
+    interface: IContextMenu,
+    holders: AtomicU32,
+    seen: *const Seen,
+    view: *mut IPlugView,
+    id: u32,
+}
+
+static MENU_TABLE: IContextMenuVtbl = IContextMenuVtbl {
+    unknown: FUnknownVtbl {
+        query_interface: Some(no_other),
+        add_ref: Some(menu_add),
+        release: Some(menu_release),
+    },
+    get_item_count: None,
+    get_item: None,
+    add_item: None,
+    remove_item: None,
+    popup: Some(menu_popup),
+};
+
+unsafe extern "system" fn create_menu(raw: *mut c_void, view: *mut IPlugView, id: *const u32) -> *mut IContextMenu {
+    on_main();
+    // SAFETY: the plugin gives back what it was given.
+    let seen = &unsafe { handler::<THIRD>(raw) }.seen;
+    seen.held_menus.fetch_add(1, Ordering::Relaxed);
+    let menu = Menu {
+        interface: interface(&MENU_TABLE),
+        holders: AtomicU32::new(1),
+        seen,
+        view,
+        // SAFETY: the plugin's identifier.
+        id: unsafe { id.read() },
+    };
+    // Its interface is the first of its fields.
+    Box::into_raw(Box::new(menu)).cast()
+}
+
+unsafe extern "system" fn menu_add(raw: *mut c_void) -> u32 {
+    // SAFETY: the plugin gives back what it was given.
+    unsafe { own::<Menu>(raw) }.holders.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+unsafe extern "system" fn menu_release(raw: *mut c_void) -> u32 {
+    // SAFETY: as above.
+    let menu = unsafe { own::<Menu>(raw) };
+    let left = menu.holders.fetch_sub(1, Ordering::Relaxed) - 1;
+    if left == 0 {
+        // SAFETY: the handler lives for as long as its host.
+        unsafe { &*menu.seen }.held_menus.fetch_sub(1, Ordering::Relaxed);
+        // SAFETY: nobody holds it any longer, and `create_menu` has put it in a box.
+        drop(unsafe { Box::from_raw(raw.cast::<Menu>()) });
+    }
+    left
+}
+
+unsafe extern "system" fn menu_popup(raw: *mut c_void, x: i32, y: i32) -> Tresult {
+    on_main();
+    // SAFETY: as above.
+    let menu = unsafe { own::<Menu>(raw) };
+    // SAFETY: the handler lives for as long as its host.
+    let seen = unsafe { &*menu.seen };
+    seen.menus
+        .lock()
+        .expect("a list")
+        .push((menu.view.addr(), menu.id, [x, y]));
+    if seen.removes.load(Ordering::Relaxed) {
+        // SAFETY: the plugin's view, for which it has asked.
+        let view = unsafe { Face::<IPlugViewVtbl>::of(menu.view.cast()) };
+        // SAFETY: the plugin's function, with its own pointer.
+        assert_eq!(unsafe { view.table.removed.unwrap()(view.raw) }, abi::OK);
+    }
+    abi::OK
+}
 
 static UNITS_TABLE: IUnitHandlerVtbl = IUnitHandlerVtbl {
     unknown: counted::<UNITS>(),
@@ -559,6 +660,7 @@ unsafe extern "system" fn handler_query<const FACE: usize>(
         (abi::FUNKNOWN, 0),
         (abi::ICOMPONENT_HANDLER, 0),
         (abi::ICOMPONENT_HANDLER2, SECOND),
+        (abi::ICOMPONENT_HANDLER3, THIRD),
         (abi::IUNIT_HANDLER, UNITS),
     ];
     let found = known.iter().find(|&&(own, at)| own == id && (at == 0 || of.whole));
@@ -600,6 +702,34 @@ unsafe extern "system" fn restart(raw: *mut c_void, flags: i32) -> Tresult {
     let seen = &unsafe { handler::<0>(raw) }.seen;
     seen.restarts.lock().expect("a list").push(flags);
     abi::OK
+}
+
+/// Notes what a user has done.
+///
+/// # Safety
+///
+/// The pointer is that of a handler's first interface.
+unsafe fn note(raw: *mut c_void, edit: Edit) -> Tresult {
+    on_main();
+    // SAFETY: the caller's.
+    let seen = &unsafe { handler::<0>(raw) }.seen;
+    seen.edits.lock().expect("a list").push(edit);
+    abi::OK
+}
+
+unsafe extern "system" fn begin_edit(raw: *mut c_void, id: u32) -> Tresult {
+    // SAFETY: the plugin gives back what it was given.
+    unsafe { note(raw, Edit::Begin(id)) }
+}
+
+unsafe extern "system" fn perform_edit(raw: *mut c_void, id: u32, value: f64) -> Tresult {
+    // SAFETY: as above.
+    unsafe { note(raw, Edit::Perform(id, value)) }
+}
+
+unsafe extern "system" fn end_edit(raw: *mut c_void, id: u32) -> Tresult {
+    // SAFETY: as above.
+    unsafe { note(raw, Edit::End(id)) }
 }
 
 unsafe extern "system" fn set_dirty(raw: *mut c_void, state: u8) -> Tresult {
@@ -668,7 +798,7 @@ impl<T: Copy> Face<T> {
     /// # Safety
     ///
     /// The pointer is one to an interface whose table is a `T`.
-    unsafe fn of(raw: *mut c_void) -> Self {
+    pub unsafe fn of(raw: *mut c_void) -> Self {
         // SAFETY: the caller's.
         let vtbl = unsafe { raw.cast::<Interface<T>>().read() }.vtbl;
         // SAFETY: as above.
@@ -757,12 +887,23 @@ impl Host {
 
     /// The same with a handler that has the other interfaces, or the first alone.
     pub fn with(whole: bool) -> Self {
+        // SAFETY: none.
+        unsafe { Self::within(whole, ptr::null_mut()) }
+    }
+
+    /// The same, which gives the instance what a host is to its plugins.
+    ///
+    /// # Safety
+    ///
+    /// The pointer is null, or one to an interface of the host's that is there for as long as this is.
+    pub unsafe fn within(whole: bool, application: *mut FUnknown) -> Self {
         let component = create(&CLASS, &abi::ICOMPONENT).expect("a component");
         // SAFETY: an interface of the plugin's.
         let of = |id: &Tuid| unsafe { query(component, id) }.expect("an interface");
         let handler = Box::new(Handler {
             first: interface(&FIRST_TABLE),
             second: interface(&SECOND_TABLE),
+            third: interface(&THIRD_TABLE),
             units: interface(&UNITS_TABLE),
             holders: AtomicU32::new(1),
             seen: Seen::default(),
@@ -782,8 +923,8 @@ impl Host {
             time: Cell::new(None),
         };
         let initialize = host.component.table.initialize.expect("a component");
-        // SAFETY: the plugin's function, with its own pointer; the plugin asks nothing of the host.
-        assert_eq!(unsafe { initialize(host.component.raw, ptr::null_mut()) }, abi::OK);
+        // SAFETY: the plugin's function, with its own pointer and the caller's.
+        assert_eq!(unsafe { initialize(host.component.raw, application) }, abi::OK);
         host.meet(true);
         host
     }
@@ -1011,7 +1152,7 @@ impl Host {
     /// Tells the controller what the processor changed in a block, on the main thread, as a host does,
     /// and says whether it was asked for that thread among it.
     pub fn attend(&self, block: &Block) -> bool {
-        let asks = 7 << 28 | 16 << 12;
+        let asks = 17 << 18;
         for curve in &block.changes {
             for &(_, value) in &curve.points {
                 assert_eq!(self.show(curve.id, value), abi::OK);
@@ -1060,6 +1201,10 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        // A test that has failed is told of, and a second panic would end the process before that.
+        if std::thread::panicking() {
+            return;
+        }
         let terminate = self.component.table.terminate.expect("a component");
         // SAFETY: the plugin's function, with its own pointer.
         assert_eq!(unsafe { terminate(self.component.raw) }, abi::OK);
@@ -1084,3 +1229,91 @@ impl Drop for Host {
 
 /// The type of an interface that a host asks an object for without calling it.
 pub type Unknown = FUnknown;
+
+/// A view of the plugin's, called as a host calls it.
+pub struct View(pub Face<IPlugViewVtbl>);
+
+impl View {
+    /// One of a name, none where the controller has none of it.
+    pub fn of(host: &Host, name: Option<&CStr>) -> Option<Self> {
+        let make = host.controller.table.create_view.unwrap();
+        // SAFETY: the plugin's function, with its own pointer and a string that ends, or null.
+        let raw = unsafe { make(host.controller.raw, name.map_or(ptr::null(), CStr::as_ptr)) };
+        // SAFETY: an interface with such a table.
+        (!raw.is_null()).then(|| Self(unsafe { Face::of(raw.cast()) }))
+    }
+
+    pub fn supports(&self, system: Option<&CStr>) -> Tresult {
+        let system = system.map_or(ptr::null(), CStr::as_ptr);
+        // SAFETY: the plugin's function, with its own pointer and a string that ends, or null.
+        unsafe { self.0.table.is_platform_type_supported.unwrap()(self.0.raw, system) }
+    }
+
+    /// Puts it into a window of a system's, by what the format has as the pointer to one.
+    pub fn attach(&self, window: *mut c_void, system: Option<&CStr>) -> Tresult {
+        let system = system.map_or(ptr::null(), CStr::as_ptr);
+        // SAFETY: as above.
+        unsafe { self.0.table.attached.unwrap()(self.0.raw, window, system) }
+    }
+
+    pub fn remove(&self) -> Tresult {
+        // SAFETY: the plugin's function, with its own pointer.
+        unsafe { self.0.table.removed.unwrap()(self.0.raw) }
+    }
+
+    pub fn size(&self) -> [i32; 2] {
+        let mut size = rect([-1, -1, -1, -1]);
+        // SAFETY: as above, with room for the answer.
+        let result = unsafe { self.0.table.get_size.unwrap()(self.0.raw, &raw mut size) };
+        assert_eq!(result, abi::OK);
+        assert_eq!([size.left, size.top], [0, 0]);
+        [size.right, size.bottom]
+    }
+
+    pub fn resize(&self, edges: [i32; 4]) -> Tresult {
+        let mut size = rect(edges);
+        // SAFETY: as above, with a size.
+        unsafe { self.0.table.on_size.unwrap()(self.0.raw, &raw mut size) }
+    }
+
+    pub fn adjusted(&self, edges: [i32; 4]) -> [i32; 4] {
+        let mut size = rect(edges);
+        // SAFETY: as above, with a size to change.
+        let result = unsafe { self.0.table.check_size_constraint.unwrap()(self.0.raw, &raw mut size) };
+        assert_eq!(result, abi::OK);
+        [size.left, size.top, size.right, size.bottom]
+    }
+
+    /// Gives it a frame, which outlives it, or null for none.
+    pub fn put_in(&self, frame: *mut IPlugFrame) {
+        // SAFETY: as above, with a frame that lies there, or null.
+        assert_eq!(unsafe { self.0.table.set_frame.unwrap()(self.0.raw, frame) }, abi::OK);
+    }
+
+    pub fn scale(&self, scale: f32) -> Tresult {
+        // SAFETY: an interface of the plugin's.
+        let scaling = unsafe { query(self.0.raw, &abi::IPLUG_VIEW_CONTENT_SCALE_SUPPORT) }.unwrap();
+        // SAFETY: the type of that identifier.
+        let table = unsafe { Face::<IPlugViewContentScaleSupportVtbl>::of(scaling) }.table;
+        // SAFETY: the plugin's function, with its own pointer.
+        let result = unsafe { table.set_content_scale_factor.unwrap()(scaling, scale) };
+        // SAFETY: an interface that the host has held, once.
+        assert!(unsafe { release(scaling) } > 0);
+        result
+    }
+
+    /// Lets go of it, whose last holder the host is.
+    pub fn end(self) {
+        // SAFETY: as above.
+        assert_eq!(unsafe { release(self.0.raw) }, 0);
+    }
+}
+
+pub fn rect([left, top, right, bottom]: [i32; 4]) -> ViewRect {
+    ViewRect {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}

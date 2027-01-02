@@ -36,7 +36,7 @@ These parts are **binding** and must match the implementation:
   The scope and spectrum are a real render of that patch (A3, 96 kHz).
 
   The implementation must show the same numbers for the same patch. Use them as test vectors for the value formatting (UI.md §8).
-- **The theme tokens.** They are in `assets/themes/*.keptone-theme`. The mockups use exactly these values.
+- **The theme tokens.** They are in `assets/themes/*.keptone-theme`. The mockups use these values, but for the lines of the graph and those about the modulators, which are lighter in the files, as their contrast asks for it (UI.md §6).
 
 These parts are **illustrative**:
 

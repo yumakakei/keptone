@@ -28,12 +28,16 @@
 # .tbd files of the macOS 27 SDK name a target, arm64e.x1, that ld64.lld reads
 # from 23.1.3 on: an older LLD links nothing against that SDK.
 #
-# To move to another version of LLVM, of a validator or of the emulator, change the
-# values below; each pin is the latest release at the time it is set: LLVM's the
-# latest with an archive for the system, which not every release has, and
-# pluginval's a preliminary one, since the stable one before it does not hold
-# Steinberg's validator for VST3. GitHub lists the SHA-256 of release archives as
-# the asset's digest, and Intel the SHA-512 on the emulator's download page.
+# On Linux and Windows the build of keptone-render needs the DirectX Shader
+# Compiler as well, which KEPTONE_DXC names, from the archives of a pinned release,
+# checked by their SHA-256.
+#
+# To move to another version of any of them, change the values below; each pin is
+# the latest release at the time it is set: LLVM's the latest with an archive for
+# the system, which not every release has, and pluginval's a preliminary one, since
+# the stable one before it does not hold Steinberg's validator for VST3. GitHub
+# lists the SHA-256 of release archives as the asset's digest, and Intel the
+# SHA-512 on the emulator's download page.
 set -euo pipefail
 
 llvm_major=23
@@ -44,6 +48,12 @@ macos_release=23.1.5
 macos_archive=LLVM-$macos_release-macOS-ARM64.tar.zst
 macos_sha256=503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
 apt_key_fingerprint=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+
+shaders_release=v1.10.2611
+shaders_linux_archive=linux_dxc_2026_11_25.x86_x64.tar.gz
+shaders_linux_sha256=71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005
+shaders_windows_archive=dxc_2026_11_26.zip
+shaders_windows_sha256=c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113
 
 validator_release=0.4.1
 validator_build=127-g152b982
@@ -144,6 +154,29 @@ extract_zip() {  # archive directory
   fi
 }
 
+# Fetches the DirectX Shader Compiler's release, with the libraries beside it that
+# its program takes.
+setup_shaders() {  # archive sha256
+  local temp=$RUNNER_TEMP
+  if [ "$RUNNER_OS" = Windows ]; then
+    temp=$(cygpath --unix "$temp")
+  fi
+  local archive=$temp/$1
+  local program=$temp/dxc/bin/dxc
+  download "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$shaders_release/$1" \
+    "$archive" "$2"
+  mkdir -p "$temp/dxc"
+  if [ "$RUNNER_OS" = Windows ]; then
+    extract_zip "$archive" "$temp/dxc"
+    program=$(cygpath --windows "$temp/dxc/bin/x64/dxc.exe")
+  else
+    tar -x -z -f "$archive" -C "$temp/dxc"
+  fi
+  rm -f "$archive"
+  "$program" --version
+  echo "KEPTONE_DXC=$program" >> "$GITHUB_ENV"
+}
+
 # Fetches clap-validator's release for a system: a zip, which holds the program
 # itself on Windows, and elsewhere an archive of tar's with it.
 setup_validator() {  # system sha256
@@ -211,8 +244,14 @@ llvm_bin=
 validator_bin=
 pluginval_bin=
 case "${RUNNER_OS:-}" in
-  Linux) setup_linux ;;
-  Windows) setup_windows ;;
+  Linux)
+    setup_linux
+    setup_shaders "$shaders_linux_archive" "$shaders_linux_sha256"
+    ;;
+  Windows)
+    setup_windows
+    setup_shaders "$shaders_windows_archive" "$shaders_windows_sha256"
+    ;;
   macOS) setup_macos ;;
   *) echo "error: unsupported runner '${RUNNER_OS:-}'" >&2; exit 1 ;;
 esac

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -51,43 +51,56 @@ pub(crate) fn answer(request: &Request, group: u8, state: &State, values: &Value
     };
     let (bytes, rounded, rest) = match request.requested {
         Requested::Voice => {
-            let (bytes, loss) = syx::write_voice(&patch()?.voice, channel, export);
-            (bytes, loss.rounded.len(), [loss.switched_off.len(), loss.renamed.len()])
+            let (voice, is_whole) = patch()?.as_voice();
+            let (bytes, loss) = syx::write_voice(&voice, channel, export);
+            let rest = [loss.switched_off.len(), loss.renamed.len(), usize::from(!is_whole)];
+            (bytes, loss.rounded.len(), rest)
         }
         Requested::Bank => {
-            let mut voices = memory().map(|patch| patch.voice.clone());
-            let voices: [Voice; 32] = std::array::from_fn(|_| voices.next().unwrap_or_else(Voice::init));
+            let (mut patches, mut others) = (memory(), 0);
+            let voices: [Voice; 32] = std::array::from_fn(|_| {
+                let Some((voice, is_whole)) = patches.next().map(Patch::as_voice) else {
+                    return Voice::init();
+                };
+                others += usize::from(!is_whole);
+                voice.into_owned()
+            });
             let (bytes, loss) = syx::write_bank(&voices, channel, export);
-            (bytes, loss.rounded.len(), [loss.switched_off.len(), loss.renamed.len()])
+            let rest = [loss.switched_off.len(), loss.renamed.len(), others];
+            (bytes, loss.rounded.len(), rest)
         }
         Requested::Supplement => {
             let (bytes, rounded) = syx::write_supplement(patch()?.supplement.as_ref()?, channel, export);
-            (bytes, rounded.len(), [0; 2])
+            (bytes, rounded.len(), [0; 3])
         }
         Requested::Supplements => {
             let supplements: Vec<Supplement> = first(memory(), |patch| patch.supplement.clone())?;
             let (bytes, rounded) = syx::write_supplements(&supplements.try_into().ok()?, channel, export);
-            (bytes, rounded.len(), [0; 2])
+            (bytes, rounded.len(), [0; 3])
         }
         Requested::Universal { format, .. } if format.bytes() == *SCALING[0] => {
             let scaling = patch()?.fractional_scaling.as_ref()?;
             let (bytes, rounded) = syx::write_fractional_scaling(scaling, channel);
-            (bytes, rounded.len(), [0; 2])
+            (bytes, rounded.len(), [0; 3])
         }
         Requested::Universal { format, .. } if format.bytes() == *SCALING[1] => {
             let scalings: Vec<FractionalScaling> = first(memory(), |patch| patch.fractional_scaling.clone())?;
             let (bytes, rounded) = syx::write_fractional_scalings(&scalings, channel);
-            (bytes, rounded.len(), [0; 2])
+            (bytes, rounded.len(), [0; 3])
         }
         Requested::Performance | Requested::Performances | Requested::Condition | Requested::Universal { .. } => {
             return None;
         }
     };
-    let [switched, renamed] = rest;
+    let [switched, renamed, others] = rest;
     let lines = [
         (rounded, "values that are not steps of its format"),
         (switched, "voices with an operator switched off"),
         (renamed, "names that do not fit ten characters of ASCII"),
+        (
+            others,
+            "voices with a graph that is no algorithm's or more than six operators",
+        ),
     ];
     let said: Vec<String> = lines
         .iter()
