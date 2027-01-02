@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -19,7 +19,7 @@ mod simulator;
 
 use std::process::Command;
 
-use drawn::{Random, configured, dumps};
+use drawn::{Random, compared, configured, dumps};
 use keptone_clap::abi;
 use keptone_host::parameters::Parameter;
 use keptone_model::settings::{self, Value};
@@ -236,9 +236,7 @@ fn a_drawn_session_is_the_same_in_any_blocks() {
     let sessions = if cfg!(debug_assertions) { 6 } else { 60 };
     for seed in 0..sessions {
         let mut random = Random(0x626c_6f63 ^ seed << 32);
-        let mut state = configured(&mut random);
-        let stereo = settings::number_of("output.channels").expect("a setting");
-        assert!(state.set_setting(stereo, Value::Choice(0)));
+        let state = compared(&mut random);
         let state = state::write(&state);
         let mut events: Vec<Event> = (0..60)
             .map(|_| {

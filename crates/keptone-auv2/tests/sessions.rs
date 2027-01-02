@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -22,11 +22,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::collections::BTreeSet;
 use std::process::Command;
 
-use drawn::{Random, configured, dumps, voices};
+use drawn::{Random, compared, configured, dumps, voices};
 use keptone_auv2::abi::{AudioUnitParameterEvent, OsStatus, error};
 use keptone_host::io::narrowed;
 use keptone_host::parameters::Parameter;
-use keptone_model::id::Area;
+use keptone_model::id::{Area, ParameterId};
 use keptone_model::settings::{self, Value};
 use keptone_model::state;
 use properties::assert_sound;
@@ -312,6 +312,21 @@ fn lines(random: &mut Random, host: &Host, frames: i32) -> Vec<Line> {
     lines
 }
 
+/// The parameters of which renders have told themselves, but for those of which they need not: one that the host has set as
+/// well, as a message's value that the host's own follows in the same render is none, and where a dump has come all but the
+/// controllers, since the main thread tells of what it has moved.
+fn told_by_itself(told: &[u32], said: &[(u32, Said)]) -> BTreeSet<u32> {
+    let is_set = |id: u32| {
+        said.iter()
+            .any(|(_, said)| matches!(said, Said::Value(other, _) if *other == id))
+    };
+    let has_dumps = said.iter().any(|(_, said)| matches!(said, Said::Packet(_)));
+    let is_moved_by_dumps = |id: u32| ParameterId::from_bits(id).is_none_or(|id| id.area() != Area::Controller);
+    let own = told.iter().copied();
+    own.filter(|&id| !(is_set(id) || has_dumps && is_moved_by_dumps(id)))
+        .collect()
+}
+
 #[test]
 fn a_drawn_session_is_the_same_in_any_renders() {
     const LENGTH: u32 = 7000;
@@ -320,9 +335,7 @@ fn a_drawn_session_is_the_same_in_any_renders() {
     let sessions = if cfg!(debug_assertions) { 12 } else { 60 };
     for seed in 0..sessions {
         let mut random = Random(0x626c_6f63 ^ seed << 32);
-        let mut state = configured(&mut random);
-        let stereo = settings::number_of("output.channels").expect("a setting");
-        assert!(state.set_setting(stereo, Value::Choice(0)));
+        let state = compared(&mut random);
         // The instruments' messages move the numbers that a host's lines would move as well, in whose
         // stead the next render then puts its own.
         let messages = seed % 2 == 0;
@@ -334,9 +347,13 @@ fn a_drawn_session_is_the_same_in_any_renders() {
             assert_eq!(host.prepare(48_000.0, 4096), Ok(()));
             host
         };
-        let mut lengths = Vec::new();
-        while lengths.iter().sum::<u32>() < LENGTH {
-            lengths.push(random.pick(&[1, 5, 64, 100, 333, 1024]));
+        // Two halves, and what these are cut into.
+        let halves = [LENGTH / 2, LENGTH - LENGTH / 2];
+        let (mut lengths, mut done) = (Vec::new(), 0);
+        while done < LENGTH {
+            let end = if done < halves[0] { halves[0] } else { LENGTH };
+            lengths.push(random.pick(&[1, 5, 64, 100, 333, 1024]).min(end - done));
+            done += lengths[lengths.len() - 1];
         }
         let lines = if messages {
             Vec::new()
@@ -391,16 +408,10 @@ fn a_drawn_session_is_the_same_in_any_renders() {
             host.uninitialize();
             (samples, values, shown)
         };
-        let halves = [LENGTH / 2, LENGTH - LENGTH / 2];
         let (whole, cut) = (play(&halves), play(&lengths));
-        // Of a message's value that one of the host's own follows in the same render it is told nothing.
-        let own = |id: u32| {
-            said.iter()
-                .any(|(_, said)| matches!(said, Said::Value(other, _) if *other == id))
-        };
         // One render tells of what a message moves where it ends at another value, and so do the renders into
         // which it is cut.
-        let told_of = |told: &[u32]| -> BTreeSet<u32> { told.iter().copied().filter(|&id| !own(id)).collect() };
+        let told_of = |told| told_by_itself(told, &said);
         assert!(told_of(&whole.1).is_subset(&told_of(&cut.1)), "session {seed}");
         // The values to which they come, those on their way along a line by its law.
         assert_eq!(whole.2.len(), cut.2.len(), "session {seed}");
@@ -503,7 +514,7 @@ fn threads_drive_one_plugin() {
         host.attend();
         let (state, _) = state::read(&host.save(), 64).expect("a state");
         for id in host.parameters() {
-            let parameter = keptone_model::id::ParameterId::from_bits(id).and_then(|id| Parameter::of(id, 3));
+            let parameter = ParameterId::from_bits(id).and_then(|id| Parameter::of(id, 3));
             if let Some(parameter @ Parameter::Part(part, of)) = parameter {
                 let value = state.parts()[usize::from(part)].value(of).expect("a value");
                 assert_eq!(

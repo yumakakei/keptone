@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -110,5 +110,18 @@ pub fn configured(random: &mut Random) -> State {
     set("syx.accept_bad_checksum", Value::Switch(random.below(2) == 0));
     state.system.program_select = random.pick(&[ProgramSelect::Voice, ProgramSelect::Performance]);
     state.system.receive_block = random.pick(&[Block::FIRST, Block::new(2.0).expect("a block")]);
+    state
+}
+
+/// The same for sessions that are held to one another in other blocks: with two channels, and with as many panels as a
+/// voice asks for, since one that runs out of them is silent for a quantum, and how many it asks for goes by where a block's
+/// end cuts a line of the host's.
+pub fn compared(random: &mut Random) -> State {
+    let mut state = configured(random);
+    for name in ["output.channels", "voice.max_panels"] {
+        let number = settings::number_of(name).expect("a setting");
+        let initial = settings::SPECS[usize::from(number)].default;
+        assert!(state.set_setting(number, initial));
+    }
     state
 }

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -66,15 +66,16 @@ impl Held {
     }
 }
 
-/// What a parameter that has a value takes another for that a host gives it ([`Parameter::taken`]),
-/// none where that changes nothing.
+/// The value that a parameter which has one is to have where a host gives it another
+/// ([`Parameter::taken`]): the same where the host means that, and none where what it gives stands for
+/// none.
 fn taken(parameter: Parameter, value: f32, given: f32) -> Option<f32> {
-    let whole = parameter.taken(f64::from(value), f64::from(given))?;
-    // A number is taken as it is.
-    Some(if parameter.is_number() {
-        given
-    } else {
-        io::narrowed(whole)
+    let [now, next] = [value, given].map(f64::from);
+    parameter.has_one_for(next).then(|| match parameter.taken(now, next) {
+        // A number is taken as it is.
+        Some(_) if parameter.is_number() => given,
+        Some(whole) => io::narrowed(whole),
+        None => value,
     })
 }
 
@@ -142,9 +143,10 @@ impl Cells {
         Some(parameter.narrowed(f64::from(held.value())))
     }
 
-    /// Takes a value that the host sets, for the next render to take at a frame of its, but the one that
-    /// the host is shown already. Where it takes the place of one that no render has taken, and whose
-    /// frame comes before its own, a function is given that one with its frame first.
+    /// Takes a value that the host sets, for the next render to take at a frame of its: the one that the
+    /// host is shown already as well, which a message of that render may have moved by then. Where it takes
+    /// the place of one that no render has taken, and whose frame comes before its own, a function is given
+    /// that one with its frame first.
     pub(crate) fn set(&self, parameter: Parameter, given: f32, at: u32, mut gives_way: impl FnMut(f32, u32)) {
         while let Some(held) = self.held(parameter)
             && let Some(own) = taken(parameter, held.value(), given)
@@ -289,11 +291,15 @@ mod tests {
     fn a_value_keeps_its_mark_until_a_render_has_taken_it() {
         let (cells, mut values, level) = cells();
         let before = cells.get(level).expect("a value");
-        // The one that is there marks nothing, and nor does what is no value.
-        for given in [before, f32::NAN, f32::INFINITY] {
+        // What is no value marks nothing, and the one that is there does as any other.
+        for given in [f32::NAN, f32::INFINITY] {
             set(&cells, level, given, 3);
         }
         assert_eq!(marked(&cells), []);
+        set(&cells, level, before, 3);
+        assert_eq!(marked(&cells), [(level, before, 3)]);
+        assert!(!cells.settle(level, cells.held(level), (&values, STATE)));
+        assert_eq!((cells.marks().count(), cells.get(level)), (0, Some(before)));
         set(&cells, level, 12.5, 30);
         assert_eq!(cells.get(level), Some(12.5));
         assert_eq!(marked(&cells), [(level, 12.5, 30)]);
@@ -307,14 +313,15 @@ mod tests {
         assert!(values.set(level, 13.0));
         assert!(cells.settle(level, cells.held(level), (&values, STATE)));
         assert_eq!((cells.marks().count(), cells.get(level)), (0, Some(13.0)));
-        // One beyond the scale is taken as it is, and shown as the end, which marks nothing. A frame beyond
-        // what a cell holds is the last that it does.
+        // One beyond the scale is taken as it is, and shown as the end, by which the host means it again. A
+        // frame beyond what a cell holds is the last that it does.
         set(&cells, level, 120.0, 1 << 31);
         assert_eq!(cells.get(level), Some(99.0));
         assert_eq!(marked(&cells), [(level, 120.0, LAST)]);
         assert!(values.set(level, 120.0));
+        set(&cells, level, 99.0, LAST);
+        assert_eq!(marked(&cells), [(level, 120.0, LAST)]);
         assert!(!cells.settle(level, cells.held(level), (&values, STATE)));
-        set(&cells, level, 99.0, 0);
         assert_eq!((cells.get(level), marked(&cells)), (Some(99.0), vec![]));
         // One between the whole ones of a parameter that takes no others is the one below.
         let wave = Parameter::at(3 + 142, PARTS).expect("a parameter");
@@ -323,8 +330,9 @@ mod tests {
         assert_eq!((cells.get(wave), marked(&cells)), (Some(2.0), vec![(wave, 2.0, 0)]));
         assert!(values.set(wave, 2.0));
         assert!(!cells.settle(wave, cells.held(wave), (&values, STATE)));
-        set(&cells, wave, 2.5, 0);
-        assert_eq!(marked(&cells), []);
+        set(&cells, wave, 2.5, 4);
+        assert_eq!(marked(&cells), [(wave, 2.0, 4)]);
+        cells.settle(wave, cells.held(wave), (&values, STATE));
         // What the engine does not take, as it has no place for it, is shown as it is there.
         let supplement = Parameter::all(1).find(|&of| values.value(of).is_none()).expect("one");
         set(&cells, supplement, supplement.narrowed(supplement.range().1), 0);
@@ -337,6 +345,9 @@ mod tests {
         let (cells, values, level) = cells();
         assert_eq!(given_way(&cells, level, 1.0, 5), []);
         assert_eq!(given_way(&cells, level, 2.0, 9), [(1.0, 5)]);
+        // The same value once more as well, between which a message may move it.
+        assert_eq!(given_way(&cells, level, 2.0, 11), [(2.0, 9)]);
+        assert_eq!(given_way(&cells, level, 2.0, 9), []);
         // Not one at its own frame or a later one, in whose stead the host has set it.
         assert_eq!(given_way(&cells, level, 3.0, 9), []);
         assert_eq!(given_way(&cells, level, 4.0, 0), []);

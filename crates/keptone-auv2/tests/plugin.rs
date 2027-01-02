@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -1478,4 +1478,47 @@ fn a_render_without_frames_takes_what_waits() {
     let block = host.block(1000);
     let messages = [(0, gives(LEVEL, 60.0, None)), (0, midi([0x90, 60, 100]))];
     assert_one(&block.channels[0], &hosted(&state, &messages, 1000).0[0]);
+}
+
+/// A message of a render may move a parameter before the frame at which the host sets it to the value that it has as the
+/// render begins, and that is no less the host's word for it.
+#[test]
+fn a_value_that_is_there_already_acts_at_its_frame() {
+    // Mono, and poly again.
+    let (mono, poly) = ([0xb0, 126, 1], [0xb0, 127, 0]);
+    let modes = id("function.polyphony");
+    for blocks in [&[400][..], &[100, 300], &[15, 385], &[7, 20, 373]] {
+        let after = |messages: &[(u32, [u8; 3])], values: &[(u32, f32)]| {
+            let host = active(&pair());
+            assert_eq!(host.value(modes), Ok(0.0));
+            let mut from = 0;
+            for &length in blocks {
+                let frame = |at: u32| at.checked_sub(from).filter(|at| *at < length);
+                // Each in the order of the frames: the host's calls are.
+                for at in 0..length {
+                    for (_, bytes) in messages.iter().filter(|own| frame(own.0) == Some(at)) {
+                        host.midi(*bytes, at).expect("room");
+                    }
+                    for (_, value) in values.iter().filter(|own| frame(own.0) == Some(at)) {
+                        host.move_at(modes, *value, at).expect("a parameter");
+                    }
+                }
+                host.block(length);
+                from += length;
+            }
+            host.value(modes).expect("a value")
+        };
+        assert_eq!(after(&[(10, mono)], &[]), 1.0);
+        assert_eq!(after(&[(10, mono)], &[(20, 0.0)]), 0.0, "{blocks:?}");
+        assert_eq!(after(&[(10, mono)], &[(5, 0.0)]), 1.0, "{blocks:?}");
+        // Between two messages, and once more after both.
+        let messages = [(10, mono), (30, mono)];
+        assert_eq!(after(&messages, &[(20, 0.0)]), 1.0, "{blocks:?}");
+        assert_eq!(after(&messages, &[(20, 0.0), (40, 0.0)]), 0.0, "{blocks:?}");
+        assert_eq!(
+            after(&[(10, mono), (30, poly)], &[(20, 1.0), (40, 1.0)]),
+            1.0,
+            "{blocks:?}"
+        );
+    }
 }

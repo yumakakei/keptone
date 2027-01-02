@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -185,6 +185,13 @@ impl Parameter {
         value.clamp(least, most)
     }
 
+    /// Whether a number that a host gives stands for a value of it, whatever that is taken for
+    /// ([`Parameter::taken`]): any finite one does, of A4 one above 0.
+    #[must_use]
+    pub fn has_one_for(self, given: f64) -> bool {
+        given.is_finite() && (self != Self::A4 || given > 0.0)
+    }
+
     /// What a value that a host gives changes one to, none where it changes nothing: where it is
     /// not finite, or a frequency for A4 that is not above 0, where it is the one that it has already,
     /// and where it is the end of the range that the host was shown for one beyond it, which some hosts
@@ -193,8 +200,7 @@ impl Parameter {
     /// 2⁻¹⁰ short of it at most, by a host's roundings; and within the range.
     #[must_use]
     pub fn taken(self, value: f64, given: f64) -> Option<f64> {
-        let none = !given.is_finite() || (self == Self::A4 && given <= 0.0);
-        if none || same(given, self.shown(value)) {
+        if !self.has_one_for(given) || same(given, self.shown(value)) {
             return None;
         }
         let given = if self.is_number() {

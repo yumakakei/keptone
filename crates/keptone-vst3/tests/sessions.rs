@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -19,10 +19,11 @@ mod drawn;
 mod properties;
 mod simulator;
 
+use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::mpsc;
 
-use drawn::{Random, configured, dumps, voices};
+use drawn::{Random, compared, configured, dumps, voices};
 use keptone_host::parameters::Parameter;
 use keptone_model::id::Kind;
 use keptone_model::settings::{self, Value};
@@ -301,8 +302,9 @@ fn moving(random: &mut Random) -> u32 {
 
 /// The points of a host that gives one for each message of a controller's and says nothing of what was before it,
 /// by their samples in a session of blocks of these lengths: what they are is the same in any blocks but where the
-/// message comes with the first of a block's samples or with its last.
-fn messages_alone(random: &mut Random, lengths: &[i64], samples: i64) -> Vec<(i64, u32, f64)> {
+/// message comes with the first of a block's samples or with its last, or repeats where its controller is, as the point
+/// does that a host that draws a curve has to give before a jump.
+fn messages_alone(random: &mut Random, lengths: &[i64], (samples, host): (i64, &Host)) -> Vec<(i64, u32, f64)> {
     let mut borders = vec![0, samples - 1];
     let mut from = 0;
     for length in lengths {
@@ -317,6 +319,11 @@ fn messages_alone(random: &mut Random, lengths: &[i64], samples: i64) -> Vec<(i6
         .filter(|(at, ..)| !borders.contains(at))
         .collect();
     points.sort_by_key(|&(at, ..)| at);
+    let mut rests = BTreeMap::new();
+    points.retain(|&(_, id, value)| {
+        let before = rests.insert(id, value).unwrap_or_else(|| host.value(id));
+        before.to_bits() != value.to_bits()
+    });
     points
 }
 
@@ -345,9 +352,7 @@ fn a_drawn_session_is_the_same_in_any_blocks() {
     let sessions = if cfg!(debug_assertions) { 12 } else { 60 };
     for seed in 0..sessions {
         let mut random = Random(0x626c_6f63 ^ seed << 32);
-        let mut state = configured(&mut random);
-        let stereo = settings::number_of("output.channels").expect("a setting");
-        assert!(state.set_setting(stereo, Value::Choice(0)));
+        let state = compared(&mut random);
         // The instruments' messages move the numbers that a host's curves would move as well, in whose
         // stead a host's next block then puts its own.
         let messages = seed % 2 == 0;
@@ -368,7 +373,7 @@ fn a_drawn_session_is_the_same_in_any_blocks() {
             let paths = ids.iter().map(|&id| path(&mut random, id, host.value(id), LENGTH));
             (paths.collect::<Vec<_>>(), Vec::new())
         } else {
-            (Vec::new(), messages_alone(&mut random, &lengths, LENGTH))
+            (Vec::new(), messages_alone(&mut random, &lengths, (LENGTH, &host)))
         };
         let controlled = !paths.is_empty() || !points.is_empty();
         for _ in 0..if messages { 0 } else { random.below(8) } {
