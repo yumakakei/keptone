@@ -150,30 +150,31 @@ def fed(sine_relative: mpmath.mpf, largest: float = 0.95) -> None:
 
 
 def spreading() -> None:
-    """What a value at a place s from -1 to 1 of its cell gives a point of the grid, whose weight is a polynomial in s
-    by fused steps from the highest power down: v s^m is within m u of itself, each coefficient within half a unit in
-    its last place, and each step's sum rounds by as much; beside the largest weight, 1 (keptone-math's kernel)."""
+    """What a value at a place s from -1 to 1 of its cell gives a point of the grid, whose weight is a polynomial in s:
+    its even powers and its odd ones by fused steps of their own from the highest down, and the sum or the difference of
+    the two. v s^m is within m u of itself, each coefficient within half a unit in its last place, and each step's sum
+    rounds by as much; beside the largest weight, 1 (keptone-math's kernel)."""
     text = SPREADING.read_text(encoding="utf-8")
     text = text[text.index("static SPREAD") : text.index("static UNDOING")]
     found = [
         struct.unpack("<d", struct.pack("<Q", int(bits.replace("_", ""), 16)))[0]
         for bits in re.findall(r"from_bits\(0x([0-9a-f_]+)\)", text)
     ]
-    rows = [found[row : row + 16] for row in range(0, len(found), 16)]
+    rows = [found[row : row + 8] for row in range(0, len(found), 8)]
 
     def half(x: float) -> float:
         """Half a unit in the last place, in u."""
         return 2.0 ** (math.frexp(x)[1] - 1) if x else 0.0
 
     worst = 0.0
-    for point in range(16):
+    for point in range(8):
         for step in range(-POINTS, POINTS + 1):
-            s, total, error = step / POINTS, 0.0, 0.0
+            s, sums, error = step / POINTS, [0.0, 0.0], 0.0
             for m in reversed(range(16)):
                 c = rows[m][point]
-                total += c * s**m
-                error += (m * abs(c) + half(c)) * abs(s) ** m + half(total)
-            worst = max(worst, error)
+                sums[m % 2] += c * s**m
+                error += (m * abs(c) + half(c)) * abs(s) ** m + half(sums[m % 2])
+            worst = max(worst, error + max(half(sums[0] + sums[1]), half(sums[0] - sums[1])))
     print("The spreading of the output's kernel:")
     show("what a value gives a point, beside its size (u)", mpmath.mpf(worst))
 

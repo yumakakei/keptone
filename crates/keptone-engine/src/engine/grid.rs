@@ -176,7 +176,7 @@ impl Grid {
             self.panels = panels;
             // Each cell onto the points about it, 8 before and 8 after what lies in it.
             for (from, cell) in self.cells.iter_mut().enumerate() {
-                if *cell != Cell::EMPTY {
+                if !cell.is_empty() {
                     if let Some(points) = self.points[from..].first_chunk_mut() {
                         kernel::onto_points(cell, points);
                     }

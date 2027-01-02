@@ -493,14 +493,14 @@ Where the modulation is deep, most of a voice's time goes into the operators at 
 | --- | --- | --- |
 | The sine and the cosine of many phases, and powers of 2 and logarithms of many values | §12.1, §12.3, §12.4 | mutos-math's, for AVX2, AVX-512 and NEON |
 | An operator at a panel's nodes: its phase, what it hears, its sine, its gain | §12.1 | AVX2, AVX-512, NEON |
-| The sine that hears itself, at many phases | §9.4 | to be measured |
+| The sine that hears itself, at many phases | §9.4 | none: the compiler fills AVX2's vectors with the portable form |
 | The spreading of a panel's nodes: into the cells of the grid | §12.9 | AVX2, AVX-512, NEON |
-| The cells onto the grid's points | §12.9 | to be measured |
-| The output's sum over the grid | §12.9 | to be measured |
+| The cells onto the grid's points | §12.9 | none: the compiler fills AVX2's vectors with the portable form |
+| The output's sum over the grid | §12.9 | none: it waits for the memory at high rates, and takes little at low ones |
 | The power series of a loop's operators, for four voices or eight side by side | §9.5 | AVX2, AVX-512, NEON |
-| What these give at a panel's nodes | §9.5 | to be measured |
-| The bound of what a panel's rule leaves out | §11.2 | to be measured |
-| The power series of the laws over a stretch | §12.10 | to be measured |
+| What these give at a panel's nodes | §9.5 | none: the compiler fills AVX2's vectors with the portable form |
+| The bound of what a panel's rule leaves out | §11.2 | none: the compiler fills AVX2's vectors with the portable form |
+| The power series of the laws over a stretch | §12.10 | none: their time is spread over many short functions |
 
 ## 11. Data formats
 

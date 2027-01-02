@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 SPDX-License-Identifier: AGPL-3.0-or-later
 
 This file is part of Keptone. The SPDX lines name its copyright
@@ -77,13 +77,13 @@ Safeguarded Newton on $`h(\Theta) - \Phi`$:
 f(\delta) = \delta - \beta\,\sin(\Phi + \delta) = 0,\qquad \left|\delta\right| \le \left|\beta\right|,
 ```
 
-for a β of either sign. The sine and the cosine of Φ are taken once, by §12.1; those of $`\Phi + \delta`$ follow from them and from those of δ, whose Taylor polynomials up to $`\delta^{17}`$ and $`\delta^{18}`$ leave out less than $`0.04u`$ for $`\left|\delta\right| \le 0.95`$. The first δ is Halley's step from 0, $`x/(1 + x^2/2)`$ with $`x = \beta\,\sin\,\Phi/(1 - \beta\,\cos\,\Phi)`$. Each step after it is that of the inverse function's series in Newton's $`t = -f/f'`$,
+for a β of either sign. The sine and the cosine of Φ are taken once, by §12.1; those of $`\Phi + \delta`$ follow from them and from those of δ, whose Taylor polynomials up to $`\delta^{17}`$ and $`\delta^{18}`$ leave out less than $`0.04u`$ for $`\left|\delta\right| \le 0.95`$. The first δ is Halley's step from 0, $`x/(1 + x^2/2)`$ with $`x = \beta\,\sin\,\Phi/(1 - \beta\,\cos\,\Phi)`$; where a $`\left|\beta\right|`$ is above 0.17, a second one from there follows, $`t\,(1 - at/2)`$ in the terms of what comes next, by the polynomials' terms up to $`\delta^5`$ and $`\delta^4`$ alone, as what it is off by the next step makes good. Each step after it is that of the inverse function's series in Newton's $`t = -f/f'`$,
 
 ```math
 t\left(1 - \frac{a}{2}\,t + \left(\frac{a^2}{2} - \frac{b}{6}\right)t^2\right),\qquad a = \frac{f''}{f'},\quad b = \frac{f'''}{f'},
 ```
 
-which asks for no other sine: $`f' = 1 - \beta\,\cos\,\Theta`$, $`f'' = \beta\,\sin\,\Theta`$ and $`f''' = \beta\,\cos\,\Theta`$. For $`\left|\beta\right| \le 0.95`$ a step leaves at most 9.3 times its own fourth power, so that one of $`2^{-14}`$ or less is the last: the first where $`\left|\beta\right|`$ is up to 0.17, the second up to 0.81 and the third beyond that, wherever it was tried. The sine at the last step's end follows from that at its start. What is left of the equation there, $`y - \sin(\Phi + \beta y)`$, is at most $`8.8u`$ (`scripts/rounding_bounds.py`), and $`y`$ errs by that over $`1 - \beta\,\cos\,\Theta`$. A β beyond 0.95, which only a `feedback.relaxation_onset` (§9.5) above that feeds back at once, takes the solver above, and leaves $`17u`$ at most.
+which asks for no other sine: $`f' = 1 - \beta\,\cos\,\Theta`$, $`f'' = \beta\,\sin\,\Theta`$ and $`f''' = \beta\,\cos\,\Theta`$. For $`\left|\beta\right| \le 0.95`$ a step leaves at most 9.3 times its own fourth power, so that one of $`2^{-14}`$ or less is the last: the first where $`\left|\beta\right|`$ is up to 0.7, the second up to 0.94 and the third beyond that, wherever it was tried. The sine at the last step's end follows from that at its start. What is left of the equation there, $`y - \sin(\Phi + \beta y)`$, is at most $`8.8u`$ (`scripts/rounding_bounds.py`), and $`y`$ errs by that over $`1 - \beta\,\cos\,\Theta`$. A β beyond 0.95, which only a `feedback.relaxation_onset` (§9.5) above that feeds back at once, takes the solver above, and leaves $`17u`$ at most.
 
 ### 9.5 The lag of the feedback
 

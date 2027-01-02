@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+# SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -164,11 +164,17 @@ def render() -> str:
         return f"f64::from_bits(0x{panel_rule.bits(panel_rule.nearest(value))})"
 
     rows = spread()
-    lines.append("/// For each power of u from 0 up, its coefficient at each of the 16 points of the grid.")
-    lines.append(f"pub(crate) static SPREAD: [[f64; {WIDTH}]; {DEGREE + 1}] = [")
+    for power in range(DEGREE + 1):
+        for before, after in zip(rows, reversed(rows), strict=True):
+            if panel_rule.nearest(before[power]) != panel_rule.nearest((-1) ** power * after[power]):
+                raise ValueError("phi is not even")
+    lines.append("/// For each power of u from 0 up, its coefficient at each of the first 8 of the 16 points of the")
+    lines.append("/// grid. At the last one it is that at the first, of the other sign where the power is odd, and")
+    lines.append("/// so on.")
+    lines.append(f"pub(crate) static SPREAD: [[f64; {WIDTH // 2}]; {DEGREE + 1}] = [")
     for power in range(DEGREE + 1):
         lines.append("    [")
-        lines.extend(f"        {bits(row[power])}," for row in rows)
+        lines.extend(f"        {bits(row[power])}," for row in rows[: WIDTH // 2])
         lines.append("    ],")
     lines.extend(["];", ""])
     lines.append("/// The taps of the filter that undoes the spreading, at 0 to 14 steps either side, each as")

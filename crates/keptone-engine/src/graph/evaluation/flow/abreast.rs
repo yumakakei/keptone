@@ -51,14 +51,14 @@ fn times<const W: usize>(a: &Side<W>, b: &Side<W>) -> Side<W> {
 /// Takes the terms of a stretch's series about a place s of it in each flow, a unit of time a share of
 /// the stretch's half length.
 fn set<const W: usize>(local: &mut Local<W>, series: [&Series; W], s: &Side<W>, share: &Side<W>) {
-    let terms = series.map(Series::terms);
-    let count = terms.iter().fold(1, |most, terms| most.max(terms.len()));
-    // Beside the terms that a series has, and those of the last time, there are to be 0s.
+    let count = series.iter().fold(1, |most, series| most.max(series.terms().len()));
+    // Where the last time had more of them, they are to be 0s, as are those that a series has after its own.
     let last = core::mem::replace(&mut local.count, count).max(count);
-    for (k, row) in local.rows[..last].iter_mut().enumerate() {
-        *row = terms.map(|terms| terms.get(k).copied().unwrap_or(0.0));
+    let terms = series.map(Series::all);
+    for (k, row) in local.rows.iter_mut().enumerate().take(last) {
+        *row = terms.map(|terms| terms[k]);
     }
-    let terms = &mut local.rows;
+    let terms = &mut local.rows[..count];
     for first in 0..count - 1 {
         for k in (first..count - 1).rev() {
             terms[k] = fused(&terms[k + 1], s, &terms[k]);

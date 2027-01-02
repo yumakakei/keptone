@@ -701,6 +701,7 @@ impl Plan {
             turns,
             places,
             fed,
+            most,
             heard,
             vast,
             flowing,
@@ -767,30 +768,29 @@ impl Plan {
                 }
             }
         }
-        // The first carrier's, and the others' added to it.
-        let mut own = self
-            .carriers
-            .iter()
-            .filter(|k| (parts.0..parts.1).contains(&self.roles[**k].part));
-        let first = own.next().map_or(&EMPTY, |k| &outputs[*k]);
-        let sum = &mut sum.as_flattened_mut()[..rule.count()];
-        sum.copy_from_slice(&first.as_flattened()[..rule.count()]);
-        for k in own {
-            for (sum, output) in sum.iter_mut().zip(outputs[*k].as_flattened()) {
-                *sum += output;
-            }
-        }
+        let own = |k: &&usize| (parts.0..parts.1).contains(&self.roles[**k].part);
+        let carriers = self.carriers.iter().filter(own);
+        // What they come to at the most: binary64 holds it all but where a gain is beyond any scale.
+        let largest = carriers.clone().fold(0.0, |sum, k| sum + most[*k].gain[0]) * loudness.largest(1.0);
+        let given = together(carriers.map(|k| &outputs[*k]), &mut turns[..count]).unwrap_or(&EMPTY[..count]);
+        let sum = &mut sum[..count];
         if loudness.holds() {
-            for sum in &mut *sum {
-                *sum = held(loudness.middle() * *sum);
+            let loudness = loudness.middle();
+            for (sum, given) in sum.iter_mut().zip(given) {
+                *sum = given.map(|given| loudness * given);
             }
         } else {
-            for (sum, s) in sum.as_chunks_mut::<8>().0.iter_mut().zip(s) {
+            for ((sum, given), s) in sum.iter_mut().zip(given).zip(s) {
                 let loudness = horner(loudness.terms(), s);
-                *sum = each(|i| held(loudness[i] * sum[i]));
+                *sum = each(|i| loudness[i] * given[i]);
             }
         }
-        sum.as_chunks::<8>().0
+        if largest.is_nan() || largest > LARGEST {
+            for sum in &mut *sum {
+                *sum = sum.map(held);
+            }
+        }
+        sum
     }
 
     /// The outputs at a panel's nodes of an operator that hears nothing of itself.

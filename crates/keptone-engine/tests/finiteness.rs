@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Yuma Kakei <yumasansansan@gmail.com>
+// SPDX-FileCopyrightText: 2026-2027 Yuma Kakei <yumasansansan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // This file is part of Keptone. The SPDX lines name its copyright holder and its
@@ -122,6 +122,27 @@ fn held_at_the_loudest(change: impl Fn(&mut Voice)) {
             "sample {n}: {given:e} against {exact:e}"
         );
     }
+}
+
+/// A voice whose signal is beyond what binary64 holds, by the loudest gain of an operator and the output's, is held at
+/// 2¹⁰⁰⁰ before the output sums it (MATH §0.5): a wave that lies at that number or its negative but at the nodes beside a
+/// step, and nowhere what an infinity less another would leave. Its kernel passes such a step by a fifth, and a panel's rule,
+/// which is for what has no steps, puts it half a node off.
+#[test]
+fn a_signal_beyond_binary64_is_held_before_it_is_summed() {
+    let mut part = Part::initial(true);
+    part.patch.voice.operators[0].output_level = value(30_000.0);
+    let settings = settings_of(&[("output.gain", Value::Number(1e300))]);
+    let mut engine = Engine::new(&settings, 48_000.0, core::slice::from_ref(&part)).expect("an engine");
+    let (mut left, mut right) = (vec![0.0; 4000], vec![0.0; 4000]);
+    let on = Event::at(0, kind("on", &[69.0, 100.0]));
+    engine.render(&[on], &mut [], &mut [&mut left, &mut right]);
+    let held = f64::from_bits((1023 + 1000) << 52);
+    for (n, given) in left.iter().enumerate() {
+        assert!(given.abs() <= 1.5 * held, "sample {n}: {given:e}");
+    }
+    let beside = left.iter().skip(1000).filter(|given| given.abs() > 0.8 * held).count();
+    assert!(beside > 2500, "{beside} of 3000 samples near the largest");
 }
 
 #[test]

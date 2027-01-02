@@ -44,18 +44,26 @@ const U: f64 = f64::EPSILON / 2.0;
 /// A value between p and p + 1 goes to the 16 points about it with the weights φ(d) = I₀(43√(1 − (d/8)²))/I₀(43) at each
 /// point's distance d in steps, 0 from 8 steps on (MATH §12.9). There each weight is a polynomial of degree 15 in the
 /// value's place, within 2⁻⁶² of φ, so that a cell's sums hold all that any number of values give the points. What a value
-/// v gives a point is within 2.2u|v| of its share, beside φ's largest value, 1: the powers' roundings, the coefficients'
-/// and those of the fused steps, from the highest power down.
+/// v gives a point is within 2.7u|v| of its share, beside φ's largest value, 1: the powers' roundings, the coefficients'
+/// and those of the fused steps, from the highest power down, of the even powers and of the odd ones by themselves.
 #[inline]
 pub fn onto_points(cell: &Cell, points: &mut [f64; WIDTH]) {
-    let mut given = [0.0_f64; WIDTH];
-    for (coefficients, sum) in SPREAD.iter().zip(&cell.0).rev() {
-        for (given, coefficient) in given.iter_mut().zip(coefficients) {
-            *given = coefficient.mul_add(*sum, *given);
+    // φ is even, so that the even powers give two points as far from the middle on either side the same and the odd ones
+    // the opposite.
+    let [mut even, mut odd] = [[0.0_f64; WIDTH / 2]; 2];
+    let pairs = SPREAD.as_chunks::<2>().0.iter().zip(cell.0.as_chunks::<2>().0);
+    for ([evens, odds], [first, second]) in pairs.rev() {
+        for (given, coefficient) in even.iter_mut().zip(evens) {
+            *given = coefficient.mul_add(*first, *given);
+        }
+        for (given, coefficient) in odd.iter_mut().zip(odds) {
+            *given = coefficient.mul_add(*second, *given);
         }
     }
-    for (point, given) in points.iter_mut().zip(given) {
-        *point += given;
+    let (before, after) = points.split_at_mut(WIDTH / 2);
+    for ((before, after), (even, odd)) in before.iter_mut().zip(after.iter_mut().rev()).zip(even.iter().zip(&odd)) {
+        *before += even + odd;
+        *after += even - odd;
     }
 }
 

@@ -91,7 +91,7 @@ fn a_value_s_weights_are_the_spreading_s() {
         for (weight, exact) in given.iter().zip(&line[1..]) {
             let error = (weight - exact).abs();
             assert!(
-                error <= 2.2 * U + 0.5 * U * exact,
+                error <= 2.7 * U + 0.5 * U * exact,
                 "at {}: {weight}, not {exact}",
                 line[0]
             );
@@ -126,7 +126,7 @@ fn many_values_are_spread_as_each_of_them() {
                     (*sum, *rest) = (next, *rest + error + less);
                 }
             }
-            // Each value's weight within 2.2u and half a unit more alone and beside the others, and as many roundings of
+            // Each value's weight within 2.7u and half a unit more alone and beside the others, and as many roundings of
             // the sums as there are values that go in together, and a few.
             let together = 8.0 * f64::from(u32::try_from(count.min(16)).expect("a few"));
             let bound = (2.0 * 2.7 + together + 4.0) * U * size;

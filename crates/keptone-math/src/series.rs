@@ -148,6 +148,12 @@ impl Series {
         &self.terms[..self.count]
     }
 
+    /// c₀ to c₂₄, 0 from where its own terms end.
+    #[must_use]
+    pub const fn all(&self) -> &[f64; ORDER + 1] {
+        &self.terms
+    }
+
     /// c₀, its value at 0 but for its rest.
     #[must_use]
     pub const fn middle(&self) -> f64 {

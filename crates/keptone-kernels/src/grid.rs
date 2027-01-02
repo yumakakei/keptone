@@ -23,6 +23,14 @@ pub struct Cell(pub [f64; WIDTH]);
 impl Cell {
     /// One with nothing in it.
     pub const EMPTY: Self = Self([0.0; WIDTH]);
+
+    /// Whether nothing lies in it. All of its sums are looked at at once, as most cells of a quantum of slow voices have
+    /// none.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().fold(0, |bits, sum| bits | sum.to_bits()) == 0
+    }
 }
 
 /// The most nodes that go into the cells together; of a longer rule so many after one another.

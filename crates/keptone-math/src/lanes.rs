@@ -19,9 +19,9 @@
 //! and whatever lies beside it. The values whose β lies near 1 take the solver of Kepler's
 //! equation at one value ([`crate::kepler::solve`]).
 //!
-//! On an i7-1360P's performance core, x86-64-v3, one that hears itself takes 4.7 ns for |β| up to 0.17, 7.3 up to 0.81 and 9.7 beyond, where
-//! the solution of Kepler's equation and its sine take 129 to 151 one at a time (32 values at a
-//! time, the best of 9 runs of 4000 at 3.8 GHz).
+//! On an i7-1360P's performance core, x86-64-v3, one that hears itself takes 4.4 ns for |β| up to
+//! 0.17, 5.4 up to 0.7 and 7.7 beyond, where the solution of Kepler's equation and its sine take some
+//! 130 one at a time (32 values at a time, the best of 60 runs of 500 at 4.9 GHz).
 
 use crate::kepler::solve;
 
@@ -33,6 +33,9 @@ const PASS: usize = 64;
 
 /// The largest |β| that goes side by side with others.
 const LARGEST: f64 = 0.95;
+
+/// The |β| up to which Halley's first step leaves what one more step takes.
+const SHALLOW: f64 = 0.17;
 
 /// The step after which none is left to take, 2⁻¹⁴: what a step leaves goes as its fourth power,
 /// no more than 9.3 times that for a β of up to [`LARGEST`], here 1.2 u.
@@ -91,7 +94,8 @@ pub fn sin2pi_fed(level: Level, phases: &mut [f64], betas: &[f64]) {
 ///
 /// It solves for δ = Θ − 2πφ, no larger than |β|: f(δ) = δ − β sin(2πφ + δ) = 0. The sine and the
 /// cosine of 2πφ are taken once, and those of δ are short sums. The first δ is where Halley's step
-/// from 0 leads. Each step then is that of the inverse function's series to the third power of
+/// from 0 leads, or where a |β| above [`SHALLOW`] asks for it another one by the first terms of these
+/// sums alone. Each step then is that of the inverse function's series to the third power of
 /// Newton's step t = −f/f′, for which f″ = β sin Θ and f‴ = β cos Θ are there already.
 fn pass(level: Level, phases: &mut [f64], betas: &[f64]) {
     let count = phases.len().min(betas.len());
@@ -107,6 +111,20 @@ fn pass(level: Level, phases: &mut [f64], betas: &[f64]) {
         let x = beta * sines[i] / (-beta).mul_add(cosines[i], 1.0);
         deltas[i] = if together { x / (0.5 * x).mul_add(x, 1.0) } else { 0.0 };
         others += u64::from(!together);
+    }
+    if betas.iter().fold(false, |deep, beta| deep | (beta.abs() > SHALLOW)) {
+        // By the first terms alone: the next step needs no better.
+        for i in 0..count {
+            let (beta, delta) = (betas[i], deltas[i]);
+            let square = delta * delta;
+            let turned = (delta * square).mul_add((1.0 / 120.0f64).mul_add(square, -1.0 / 6.0), delta);
+            let fallen = square * (1.0 / 24.0f64).mul_add(square, -0.5);
+            let sine = cosines[i].mul_add(turned, sines[i].mul_add(fallen, sines[i]));
+            let cosine = (-sines[i]).mul_add(turned, cosines[i].mul_add(fallen, cosines[i]));
+            let over = 1.0 / (-beta).mul_add(cosine, 1.0);
+            let newton = beta.mul_add(sine, -delta) * over;
+            deltas[i] = (-0.5 * newton * newton).mul_add(beta * sine * over, delta + newton);
+        }
     }
     for _ in 0..STEPS {
         let mut left = 0_u64;

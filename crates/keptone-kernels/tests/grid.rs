@@ -320,3 +320,16 @@ fn the_shortest_slice_says_how_many_there_are() {
         into_cells(level, &whole, &values, &mut []);
     }
 }
+
+/// A cell is empty where none of its sums is anything, whichever it is.
+#[test]
+fn a_cell_with_any_sum_is_not_empty() {
+    assert!(Cell::EMPTY.is_empty());
+    for m in 0..WIDTH {
+        for sum in [1e-300, -2.0, f64::INFINITY, f64::NAN] {
+            let mut cell = Cell::EMPTY;
+            cell.0[m] = sum;
+            assert!(!cell.is_empty(), "{m}: {sum}");
+        }
+    }
+}
